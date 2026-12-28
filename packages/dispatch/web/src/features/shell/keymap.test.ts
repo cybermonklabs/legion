@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { renderHook } from "@testing-library/react";
 
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
+import { stripComments } from "../../__tests__/strip-comments";
 import { askCardLeadKeys, registerAskCard, useAskCardKeys } from "../inbox/ask-card-keys";
 import {
   ALT_KEY_LABEL,
@@ -97,6 +100,28 @@ test("? matches the shifted character and $mod matches the platform's command ke
   press("p");
   expect(pin.fired()).toBe(1);
   expect(priority.fired()).toBe(1);
+});
+
+test("a held shortcut that opens a reply field types nothing until a fresh key press", () => {
+  const { keymap, press } = harness();
+  const reply = document.createElement("textarea");
+  document.body.appendChild(reply);
+  const action = binding("reply", "r", {
+    effect: "moves the reader",
+    run: () => reply.focus(),
+    suppressRepeat: true,
+  });
+  keymap.register("inbox", [action.definition]);
+  keymap.pushScope("inbox");
+  try {
+    expect(press("r", { code: "KeyR" })).toBe(true);
+    expect(reply).toHaveFocus();
+    expect(press("r", { code: "KeyR", repeat: true, target: reply })).toBe(true);
+    expect(press("r", { code: "KeyR", target: reply })).toBe(false);
+    expect(press("r", { code: "KeyR", repeat: true, target: reply })).toBe(false);
+  } finally {
+    reply.remove();
+  }
 });
 
 test("$mod+Alt+m preserves AltGr typing away from a Mac and matches Option's physical M key on one", () => {
@@ -947,6 +972,7 @@ test("no two card bindings can act at once in any scope, and the card's scope ta
     const option = element.appendChild(document.createElement("input"));
     option.type = "radio";
     option.setAttribute("data-ask-option", "");
+    option.setAttribute("data-ask-option-key", "1");
     option.addEventListener("click", () => ran.push(`${name} option`));
     const box = element.appendChild(document.createElement("textarea"));
     box.setAttribute("data-ask-answer", "");
@@ -1029,6 +1055,155 @@ test("no two card bindings can act at once in any scope, and the card's scope ta
       element.remove();
     }
   }
+});
+
+const BROWSER_AND_MACOS_KEYS: readonly {
+  readonly page: string;
+  readonly keys: readonly string[];
+}[] = [
+  {
+    page: "Chrome, https://support.google.com/chrome/answer/157179 (no Ctrl+Alt letter key on Windows or Linux)",
+    keys: [
+      "Cmd+Option+B",
+      "Cmd+Option+F",
+      "Cmd+Option+I",
+      "Cmd+Option+J",
+      "Cmd+Option+N",
+      "Cmd+Option+P",
+      "Cmd+Option+U",
+      "Cmd+Option+Shift+A",
+      "Cmd+Option+Shift+I",
+    ],
+  },
+  {
+    page: "Firefox, https://support.mozilla.org/en-US/kb/keyboard-shortcuts-perform-firefox-tasks-quickly (its Internet Archive copy)",
+    keys: [
+      "Ctrl+Alt+G",
+      "Ctrl+Alt+P",
+      "Ctrl+Alt+R",
+      "Ctrl+Alt+Z",
+      "Cmd+Option+G",
+      "Cmd+Option+P",
+      "Cmd+Option+F",
+      "Cmd+Option+R",
+    ],
+  },
+  {
+    page: "Safari, https://support.apple.com/guide/safari/keyboard-and-other-shortcuts-cpsh003/mac",
+    keys: ["Control+Cmd+1", "Control+Cmd+2"],
+  },
+  {
+    page: "macOS, https://support.apple.com/en-us/102650, outside its Finder section (the keys that act in a browser window)",
+    keys: [
+      "Option+Cmd+H",
+      "Option+Cmd+M",
+      "Option+Cmd+W",
+      "Option+Cmd+D",
+      "Option+Cmd+F",
+      "Option+Cmd+T",
+      "Option+Cmd+C",
+      "Option+Cmd+V",
+      "Option+Cmd+I",
+      "Option+Shift+Cmd+Q",
+      "Option+Shift+Cmd+V",
+      "Control+Cmd+F",
+      "Control+Cmd+Q",
+      "Control+Cmd+D",
+      "Control+Option+Cmd+8",
+    ],
+  },
+];
+
+const FINDER_ONLY_KEY = {
+  key: "Option+Cmd+Y",
+  page: "macOS, https://support.apple.com/en-us/102650, its Finder section",
+} as const;
+
+type Press = string;
+
+const MODIFIERS: Readonly<Record<string, readonly string[]>> = {
+  $mod: ["Control", "Meta"],
+  Mod: ["Control", "Meta"],
+  Alt: ["Alt"],
+  Cmd: ["Meta"],
+  Control: ["Control"],
+  Ctrl: ["Control"],
+  Meta: ["Meta"],
+  Option: ["Alt"],
+  Shift: ["Shift"],
+};
+
+function pressesOf(key: string, separator: "+" | "-"): Press[] {
+  const parts = key.split(separator);
+  const last = parts.pop();
+  if (last === undefined || last === "" || parts.length === 0) return [];
+  let presses: string[][] = [[]];
+  for (const part of parts) {
+    const choices = MODIFIERS[part];
+    if (choices === undefined) return [];
+    presses = presses.flatMap((held) => choices.map((modifier) => [...held, modifier]));
+  }
+  return presses.map((held) => [...new Set(held)].sort().concat(last.toLowerCase()).join("+"));
+}
+
+function modifiedKeysIn(
+  root: string,
+  pattern: RegExp,
+  separator: "+" | "-"
+): { readonly file: string; readonly key: string; readonly presses: Press[] }[] {
+  const found: { file: string; key: string; presses: Press[] }[] = [];
+  for (const entry of readdirSync(root, { recursive: true })) {
+    const file = String(entry);
+    if (!/\.tsx?$/.test(file) || /\.test\.tsx?$/.test(file) || file.includes("__tests__")) {
+      continue;
+    }
+    const source = stripComments(readFileSync(join(root, file), "utf8"), file);
+    for (const match of source.matchAll(pattern)) {
+      const key = match[2] ?? "";
+      found.push({ file, key, presses: pressesOf(key, separator) });
+    }
+  }
+  return found;
+}
+
+test("Define's modified key binds nothing else and is no browser's or macOS's key", () => {
+  const define = new Set(pressesOf("$mod+Alt+y", "+"));
+  expect([...define].sort()).toEqual(["Alt+Control+y", "Alt+Meta+y"]);
+
+  const web = modifiedKeysIn(
+    join(import.meta.dir, "..", ".."),
+    /(["'`])((?:\$mod|Control|Ctrl|Meta|Alt|Shift)(?:\+[^"'`\s+]+)+)\1/g,
+    "+"
+  );
+  expect(web.length, "the scan found none of the app's modified keys").toBeGreaterThan(0);
+  expect(
+    web
+      .filter(({ presses }) => presses.some((press) => define.has(press)))
+      .map(({ file, key }) => ({ file, key }))
+  ).toEqual([{ file: join("features", "doc", "ProofDocument.tsx"), key: "$mod+Alt+y" }]);
+
+  const editor = modifiedKeysIn(
+    join(import.meta.dir, "..", "..", "..", "..", "..", "proof-editor", "src"),
+    /(["'`])((?:Mod|Ctrl|Control|Cmd|Meta|Alt|Shift)(?:-[^"'`\s-]+)+)\1/g,
+    "-"
+  );
+  expect(
+    editor
+      .filter(({ presses }) => presses.some((press) => define.has(press)))
+      .map(({ file, key }) => ({ file, key }))
+  ).toEqual([]);
+
+  for (const { keys, page } of BROWSER_AND_MACOS_KEYS) {
+    for (const key of keys) {
+      const presses = pressesOf(key, "+");
+      expect(presses, `${page}: ${key} names a modifier this table does not know`).toHaveLength(1);
+      expect(
+        presses.filter((press) => define.has(press)),
+        `${page}: ${key} is Define's key`
+      ).toEqual([]);
+    }
+  }
+  expect(pressesOf(FINDER_ONLY_KEY.key, "+"), FINDER_ONLY_KEY.page).toEqual(["Alt+Meta+y"]);
 });
 
 test("keyTokens formats each step of a chord as plain strings with modifier and key glyphs", () => {

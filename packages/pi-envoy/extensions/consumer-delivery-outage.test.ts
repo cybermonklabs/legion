@@ -16,10 +16,12 @@ import {
   rowProbe,
   settle,
   useExtensionHarness,
+  useListenerRetryDelay,
 } from "../test/extension-harness";
 import { inRow, natsState } from "../test/listener-stand-in";
 
 useExtensionHarness();
+useListenerRetryDelay(0);
 
 const RECEIVED_NOTHING = /receive[sd]? nothing/;
 

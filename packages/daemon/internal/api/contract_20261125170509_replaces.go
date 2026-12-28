@@ -12,12 +12,9 @@ package api
 // `previous_session_id` in its Envoy role claim, soft or hard, and the Envoy listener hands the
 // claimant that session's unread direct and role messages. The operator's controller
 // (`controller: operator`) registers on no claim and is answered no `replaces`. The records from
-// this entry on hold `replaces` on both answers, and no record before it does: a caller whose
-// contract (the one it states, else its pod's highest) is below this entry's number is served
-// both answers without it (the two registration rows of shaping.go's shapeAnswer, at
-// `entryNumber(replacesContract)`), and placedByPod places the caller of a registration that
-// carries it by its pod. The two answers were identity answers of the numbered entries until this
-// entry, and shapeAnswer names them now (frozenIdentityAnswers holds neither).
+// this entry on hold `replaces` on both answers, and no record before it does. The daemon omits
+// the key from both answers for a caller that states a contract below this entry's number.
+// The two registration rows in shaping.go's shapeAnswer replaced those answers' identity rows.
 // `packages/contracts/src/legion-api.ts` mirrors the key as optional on both answers. No value of
 // an enumerated field moves, and no request a plugin sends to the daemon changes.
 //

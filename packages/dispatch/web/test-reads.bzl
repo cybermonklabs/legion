@@ -4,10 +4,16 @@ _PMDOC = "../envoy/internal/dispatch/pmdoc/testdata/"
 _API = "../envoy/internal/dispatch/api/testdata/"
 _STYLES = ["web/src/styles.css"]
 
-WEB_READS = {
+WEB_WIDE_READS = {
+    "web/src/features/shell/keymap.test.ts": ["web/src/", "../proof-editor/src/"],
+    "web/src/theme/no-raw-colors.test.ts": ["web/src/"],
+    "web/src/theme/text-on-background.test.ts": ["web/src/"],
+    "web/src/theme/theme-tokens.test.ts": ["web/src/"],
+}
+
+WEB_READS = WEB_WIDE_READS | {
     "../design/checks/classes-in-build-css.ts": [],
     "../design/checks/design-rules.ts": ["../design/checks/rules/"],
-    "../design/checks/font-hash.ts": [],
     "../design/checks/raw-color-pattern.ts": [],
     "../proof-editor/src/lib.css": ["../proof-editor/src/nesting-room.css", "../proof-editor/src/outliner.css"],
     "../test-fixtures/src/deadline.ts": [],
@@ -44,16 +50,17 @@ WEB_READS = {
     "web/src/precompressed-assets.ts": [],
     "web/src/theme/built-css-tokens.test.ts": ["web/src/theme/fixtures/"],
     "web/src/theme/color-tokens.test.ts": _STYLES,
-    "web/src/theme/text-on-background.test.ts": _STYLES,
     "web/src/theme/theme-colours.test.ts": _STYLES + ["../design/src/theme.css"],
     "web/src/theme/typography.test.ts": [],
 }
 
-# These readers open declared inputs, installed packages, or test-owned paths.
-WEB_DYNAMIC_READERS = [
+# Broad tests supply the scan roots themselves. The design checks' shared path-taking utilities
+# get paths from their callers (the only Dispatch caller that walks the tree is the raw-colour
+# test). The test-fixture modules below read only the host or temporary paths made for the test,
+# and the typography test reads only the stylesheets of the installed tailwindcss package.
+WEB_DYNAMIC_READERS = sorted(WEB_WIDE_READS.keys()) + [
     "../design/checks/classes-in-build-css.ts",
     "../design/checks/design-rules.ts",
-    "../design/checks/font-hash.ts",
     "../design/checks/raw-color-pattern.ts",
     "../test-fixtures/src/host-tools.ts",
     "../test-fixtures/src/remove-trees.ts",

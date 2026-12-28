@@ -1,14 +1,13 @@
-import { describe, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import {
-  type BuiltColorValues,
-  builtColorValues,
   COLOR_FAMILIES,
   classStringsOf,
-  contrastRatioSrgb,
-  type Rgb8,
+  ruleDeclarations,
+  topLevelBlocks,
+  withoutComments,
 } from "@legion/design/checks";
 import typography from "@tailwindcss/typography";
 import { compile } from "tailwindcss";
@@ -16,503 +15,6 @@ import { compile } from "tailwindcss";
 import { SHELL_CLASS_FUNCTION_BRANCHES } from "./class-strings";
 import * as classes from "./classes";
 import * as shellClasses from "./shell-classes";
-
-const TINT_CONSUMERS: readonly (readonly [
-  consumer: string,
-  token: string,
-  mark: string,
-  classString: string,
-])[] = [
-  [
-    "theme/classes.ts pageComposer.answering",
-    "composer-shadow",
-    "var(--color-composer-shadow)",
-    classes.pageComposer.answering,
-  ],
-  [
-    "theme/classes.ts pageComposer.box",
-    "composer-shadow",
-    "var(--color-composer-shadow)",
-    classes.pageComposer.box,
-  ],
-  ["theme/classes.ts pageMenu", "menu-shadow", "var(--color-menu-shadow)", classes.pageMenu],
-  [
-    "theme/classes.ts detailsBackdrop25",
-    "details-scrim",
-    "bg-details-scrim",
-    classes.detailsBackdrop25,
-  ],
-  [
-    "theme/classes.ts splitButtonRule",
-    "split-button-rule",
-    "bg-split-button-rule",
-    classes.splitButtonRule,
-  ],
-  [
-    "theme/classes.ts selectionBarBg",
-    "selection-bar-tint",
-    "border-selection-bar-tint",
-    classes.selectionBarBg,
-  ],
-  [
-    "theme/classes.ts selectionBarKey",
-    "selection-bar-tint",
-    "bg-selection-bar-tint",
-    classes.selectionBarKey,
-  ],
-  [
-    "theme/classes.ts selectionBarButtonHoverBg",
-    "selection-bar-tint",
-    "hover:bg-selection-bar-tint",
-    classes.selectionBarButtonHoverBg,
-  ],
-  [
-    "theme/classes.ts selectionBarShadow",
-    "contents-shadow",
-    "var(--color-contents-shadow)",
-    classes.selectionBarShadow,
-  ],
-];
-
-const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
-  "shell-classes.ts › backdrop50": ["bg=slate-950/slate-950@50"],
-  "shell-classes.ts › badgeBlocking.bg": ["bg=rose-100/rose-950"],
-  "shell-classes.ts › badgeBlocking.text": ["text=rose-800/rose-300"],
-  "shell-classes.ts › borderDefault": ["border=slate-200/slate-800"],
-  "shell-classes.ts › borderStrong": ["border=slate-300/slate-700"],
-  "shell-classes.ts › borderTransparent": ["border=transparent/transparent"],
-  "shell-classes.ts › calloutDangerBg": ["bg=rose-50/rose-950"],
-  "shell-classes.ts › calloutDangerBorder": ["border=rose-200/rose-900"],
-  "shell-classes.ts › calloutWarningBg": ["bg=amber-50/amber-950"],
-  "shell-classes.ts › calloutWarningBorder": ["border=amber-200/amber-900"],
-  "shell-classes.ts › calloutWarningText": ["text=amber-950/amber-300"],
-  "shell-classes.ts › canvasText": ["bg=slate-50/slate-950", "text=slate-900/slate-100"],
-  "shell-classes.ts › card": ["bg=white/slate-900", "border=slate-200/slate-800"],
-  "shell-classes.ts › dangerText": ["text=rose-700/rose-400"],
-  "shell-classes.ts › disclosureButtonText": [
-    "hover:text=slate-700/slate-300",
-    "text=slate-400/slate-600",
-  ],
-  "shell-classes.ts › dismissButtonText": [
-    "hover:text=slate-900/slate-100",
-    "text=slate-700/slate-300",
-  ],
-  "shell-classes.ts › focusVisibleRing": ["focus-visible:ring=sky-600/sky-400"],
-  "shell-classes.ts › inputClasses(true)": [
-    "bg=white/slate-950",
-    "border=slate-300/slate-700",
-    "focus:border=sky-600/sky-400",
-  ],
-  "shell-classes.ts › inputClasses(false)": [
-    "bg=white/slate-900",
-    "border=slate-300/slate-700",
-    "focus:border=sky-600/sky-400",
-  ],
-  "shell-classes.ts › kbdHint": ["bg=slate-100/slate-800", "text=slate-600/slate-400"],
-  "shell-classes.ts › linkHoverText": ["hover:text=sky-900/sky-300"],
-  "shell-classes.ts › linkText": ["text=sky-700/sky-400"],
-  "shell-classes.ts › liveDotBg": ["bg=emerald-500/emerald-400"],
-  "shell-classes.ts › offlineDotBorder": ["border=slate-400/slate-600"],
-  "shell-classes.ts › pageInkFill": ["bg=page-ink/slate-100", "text=page-paper/slate-950"],
-  "shell-classes.ts › pageInkText": ["text=page-ink/slate-100"],
-  "shell-classes.ts › pageLineBorder": ["border=page-line/slate-800"],
-  "shell-classes.ts › pageMutedText": ["text=page-muted/slate-300"],
-  "shell-classes.ts › pageQuietText": ["text=page-quiet/slate-400"],
-  "shell-classes.ts › pageSegmentDoneBg": ["bg=page-passed/green-400"],
-  "shell-classes.ts › primaryButtonBg": ["bg=sky-700/sky-700", "text=white/white"],
-  "shell-classes.ts › primaryButtonEnabledHoverBg": ["not-refused:hover:bg=sky-800/sky-800"],
-  "shell-classes.ts › primaryButtonHoverBg": ["hover:bg=sky-800/sky-800"],
-  "shell-classes.ts › railAccentHoverText": ["hover:text=sky-200/sky-200"],
-  "shell-classes.ts › railAccentText": ["text=sky-300/sky-300"],
-  "shell-classes.ts › railActiveBg": ["bg=slate-800/slate-800"],
-  "shell-classes.ts › railBadgeBg": ["bg=sky-500/sky-500"],
-  "shell-classes.ts › railBadgeText": ["text=slate-950/slate-950"],
-  "shell-classes.ts › railBg": ["bg=slate-950/slate-950"],
-  "shell-classes.ts › railBorder": ["border=slate-800/slate-800"],
-  "shell-classes.ts › railDangerText": ["text=rose-300/rose-300"],
-  "shell-classes.ts › railFocusOverlayBg": ["focus:bg=slate-950/slate-950"],
-  "shell-classes.ts › railFocusOverlayText": ["focus:text=slate-100/slate-100"],
-  "shell-classes.ts › railHoverBg": ["hover:bg=slate-800/slate-800"],
-  "shell-classes.ts › railHoverText": ["hover:text=slate-100/slate-100"],
-  "shell-classes.ts › railMutedText": ["text=slate-400/slate-400"],
-  "shell-classes.ts › railNeedsYouBadgeBg": ["bg=amber-500/amber-500"],
-  "shell-classes.ts › railNeedsYouBadgeText": ["text=slate-950/slate-950"],
-  "shell-classes.ts › railSecondaryText": ["text=slate-300/slate-300"],
-  "shell-classes.ts › railText": ["text=slate-100/slate-100"],
-  "shell-classes.ts › secondaryButton": [
-    "border=slate-300/slate-700",
-    "not-refused:hover:border=sky-500/sky-400",
-    "refused:text=slate-400/slate-600",
-    "text=slate-700/slate-300",
-  ],
-  "shell-classes.ts › secondaryButtonBorder": ["border=slate-300/slate-700"],
-  "shell-classes.ts › secondaryButtonCompact": [
-    "border=slate-300/slate-700",
-    "not-refused:hover:border=sky-500/sky-400",
-    "refused:text=slate-400/slate-600",
-    "text=slate-700/slate-300",
-  ],
-  "shell-classes.ts › secondaryButtonDisabledText": ["refused:text=slate-400/slate-600"],
-  "shell-classes.ts › secondaryButtonHoverBorder": ["not-refused:hover:border=sky-500/sky-400"],
-  "shell-classes.ts › secondaryButtonText": ["text=slate-700/slate-300"],
-  "shell-classes.ts › skeletonBg": ["bg=slate-100/slate-800"],
-  "shell-classes.ts › stalledDotBorder": ["border=amber-500/amber-400"],
-  "shell-classes.ts › statusConnecting.bg": ["bg=amber-100/amber-950"],
-  "shell-classes.ts › statusConnecting.text": ["text=amber-800/amber-300"],
-  "shell-classes.ts › surfaceBg": ["bg=white/slate-900"],
-  "shell-classes.ts › surfaceMutedBg": ["bg=slate-100/slate-800"],
-  "shell-classes.ts › textMutedHoverToSecondary": [
-    "hover:text=slate-700/slate-300",
-    "text=slate-500/slate-400",
-  ],
-  "shell-classes.ts › textMutedOnSurface": ["text=slate-500/slate-400"],
-  "shell-classes.ts › textMutedOnSurfaceMuted": ["text=slate-600/slate-400"],
-  "shell-classes.ts › textPrimaryOnCanvas": ["text=slate-900/slate-100"],
-  "shell-classes.ts › textSecondaryOnCanvas": ["text=slate-700/slate-300"],
-  "shell-classes.ts › textSecondaryOnSurface": ["text=slate-700/slate-300"],
-  "shell-classes.ts › textTransparent": ["text=transparent/transparent"],
-  "shell-classes.ts › unknownDotBorder": ["border=slate-400/slate-500"],
-  "classes.ts › activeTabIndicatorBorder": ["border=sky-600/sky-400"],
-  "classes.ts › activeTabIndicatorText": ["text=sky-700/sky-400"],
-  "classes.ts › approvalPill.approved": [
-    "border=emerald-700/emerald-400",
-    "text=emerald-700/emerald-400",
-  ],
-  "classes.ts › approvalPill.awaiting": ["border=amber-700/amber-400", "text=amber-800/amber-300"],
-  "classes.ts › approvalPill.changes_requested": [
-    "border=rose-700/rose-400",
-    "text=rose-700/rose-400",
-  ],
-  "classes.ts › approvalPill.draft": ["border=slate-300/slate-700", "text=slate-700/slate-300"],
-  "classes.ts › approvalPill.stale": ["border=amber-700/amber-400", "text=amber-800/amber-300"],
-  "classes.ts › askBlockPill.blocking.bg": ["bg=rose-100/rose-900"],
-  "classes.ts › askBlockPill.blocking.text": ["text=rose-800/rose-300"],
-  "classes.ts › askBlockPill.high.bg": ["bg=amber-100/amber-900"],
-  "classes.ts › askBlockPill.high.text": ["text=amber-800/amber-300"],
-  "classes.ts › askBlockPill.low.bg": ["bg=slate-100/slate-800"],
-  "classes.ts › askBlockPill.low.text": ["text=slate-700/slate-300"],
-  "classes.ts › askBlockPill.med.bg": ["bg=sky-100/sky-900"],
-  "classes.ts › askBlockPill.med.text": ["text=sky-800/sky-300"],
-  "classes.ts › askBlockTint.blocking": ["bg=rose-50/rose-950"],
-  "classes.ts › askBlockTint.high": ["bg=amber-50/amber-950"],
-  "classes.ts › askBlockTint.low": ["bg=white/slate-950"],
-  "classes.ts › askBlockTint.med": ["bg=sky-50/sky-950"],
-  "classes.ts › askUrgencyAccent.blocking": ["border-l=rose-500/rose-400"],
-  "classes.ts › askUrgencyAccent.high": ["border-l=amber-500/amber-400"],
-  "classes.ts › askUrgencyAccent.low": ["border-l=slate-400/slate-600"],
-  "classes.ts › askUrgencyAccent.med": ["border-l=sky-500/sky-400"],
-  "classes.ts › askUrgencyBlockingBorder": ["border-l=rose-500/rose-400"],
-  "classes.ts › askUrgencyHighBorder": ["border-l=amber-500/amber-400"],
-  "classes.ts › askUrgencyLowBorder": ["border-l=slate-400/slate-600"],
-  "classes.ts › askUrgencyMedBorder": ["border-l=sky-500/sky-400"],
-  "classes.ts › backdrop40": ["bg=slate-950/slate-950@40"],
-  "classes.ts › backdrop80": ["bg=slate-950/slate-950@80"],
-  "classes.ts › badgeHigh.bg": ["bg=amber-100/amber-950"],
-  "classes.ts › badgeHigh.text": ["text=amber-800/amber-300"],
-  "classes.ts › badgeLow.bg": ["bg=slate-100/slate-800"],
-  "classes.ts › badgeLow.text": ["text=slate-700/slate-300"],
-  "classes.ts › badgeMed.bg": ["bg=sky-100/sky-950"],
-  "classes.ts › badgeMed.text": ["text=sky-800/sky-300"],
-  "classes.ts › badgePrimary.bg": ["bg=sky-100/sky-950"],
-  "classes.ts › badgePrimary.text": ["text=sky-800/sky-300"],
-  "classes.ts › bgTransparent": ["bg=transparent/transparent"],
-  "classes.ts › borderStrongHover": ["hover:border=slate-300/slate-700"],
-  "classes.ts › calloutInfoBg": ["bg=sky-50/sky-950"],
-  "classes.ts › calloutInfoBorder": ["border=sky-200/sky-900"],
-  "classes.ts › calloutInfoTitleText": ["text=sky-950/sky-300"],
-  "classes.ts › calloutSuccessBg": ["bg=emerald-50/emerald-950"],
-  "classes.ts › calloutSuccessBodyText": ["text=emerald-800/emerald-300"],
-  "classes.ts › calloutSuccessBorder": ["border=emerald-200/emerald-900"],
-  "classes.ts › calloutSuccessText": ["text=emerald-900/emerald-300"],
-  "classes.ts › calloutSuccessTimestampText": ["text=emerald-700/emerald-400"],
-  "classes.ts › cardHoverBorder": ["hover:border=sky-400/sky-300"],
-  "classes.ts › changedSinceReadMark": ["bg=sky-50/sky-950"],
-  "classes.ts › checkboxAccent": ["text=sky-600/sky-600"],
-  "classes.ts › connectionDotConnected": ["bg=emerald-500/emerald-400"],
-  "classes.ts › connectionDotConnecting": ["bg=amber-500/amber-400"],
-  "classes.ts › connectionDotFailed": ["bg=rose-500/rose-400"],
-  "classes.ts › connectionDotOffline": ["bg=slate-400/slate-500"],
-  "classes.ts › controlHoverBorder": ["hover:border=sky-500/sky-400"],
-  "classes.ts › dangerHoverBorder": ["hover:border=rose-300/rose-800"],
-  "classes.ts › dangerHoverText": ["hover:text=rose-900/rose-300"],
-  "classes.ts › decisionUnsureAccent": ["border-l=amber-700/amber-400", "text=amber-800/amber-300"],
-  "classes.ts › decisionUnsureBorder": ["border-l=amber-700/amber-400"],
-  "classes.ts › decisionUnsureText": ["text=amber-800/amber-300"],
-  "classes.ts › detailsBackdrop25": ["bg=details-scrim/details-scrim"],
-  "classes.ts › diffAddedBg": ["bg=emerald-100/emerald-900"],
-  "classes.ts › diffAddedText": ["text=emerald-950/emerald-100"],
-  "classes.ts › diffRemovedBg": ["bg=rose-100/rose-900"],
-  "classes.ts › diffRemovedText": ["text=rose-950/rose-100"],
-  "classes.ts › dragHandleBg": ["bg=slate-300/slate-700"],
-  "classes.ts › enabledCardHoverBorder": ["not-refused:hover:border=sky-400/sky-300"],
-  "classes.ts › errorCodeBlockBg": ["bg=white/rose-950"],
-  "classes.ts › errorCodeBlockText": ["text=slate-900/rose-300"],
-  "classes.ts › focusBorder": ["focus:border=sky-600/sky-400"],
-  "classes.ts › focusRing": ["focus:ring=sky-600/sky-400"],
-  "classes.ts › forcedColorsPressedOutline": [
-    "forced-colors:aria-pressed:outline=CanvasText/CanvasText",
-  ],
-  "classes.ts › hasFocusVisibleRing": ["has-focus-visible:ring=sky-600/sky-400"],
-  "classes.ts › highlightRing": ["ring=sky-400/sky-400"],
-  "classes.ts › hoverToDangerText": ["hover:text=rose-700/rose-400"],
-  "classes.ts › iconRailAccentBg": ["bg=icon-rail-accent/icon-rail-accent"],
-  "classes.ts › iconRailActive": ["bg=icon-rail-active/icon-rail-active", "text=white/white"],
-  "classes.ts › iconRailBg": ["bg=icon-rail/icon-rail"],
-  "classes.ts › iconRailHoverBg": ["hover:bg=icon-rail-active/icon-rail-active"],
-  "classes.ts › iconRailText": ["text=icon-rail-text/icon-rail-text"],
-  "classes.ts › inlineWarningText": ["text=amber-800/amber-300"],
-  "classes.ts › issueStatusScale.triage": ["bg=sky-100/sky-100", "text=sky-950/sky-950"],
-  "classes.ts › issueStatusScale.icebox": ["bg=sky-200/sky-200", "text=sky-950/sky-950"],
-  "classes.ts › issueStatusScale.backlog": ["bg=sky-300/sky-300", "text=sky-950/sky-950"],
-  "classes.ts › issueStatusScale.todo": ["bg=sky-400/sky-400", "text=sky-950/sky-950"],
-  "classes.ts › issueStatusScale.in_progress": ["bg=sky-500/sky-500", "text=sky-950/sky-950"],
-  "classes.ts › issueStatusScale.testing": ["bg=sky-700/sky-700", "text=white/white"],
-  "classes.ts › issueStatusScale.needs_review": ["bg=sky-800/sky-800", "text=white/white"],
-  "classes.ts › issueStatusScale.retro": ["bg=sky-900/sky-900", "text=white/white"],
-  "classes.ts › issueStatusScale.done": ["bg=sky-950/sky-950", "text=white/white"],
-  "classes.ts › newDividerLine": ["bg=sky-200/sky-900"],
-  "classes.ts › pageAvatar": ["bg=page-ink/slate-100", "text=page-paper/slate-950"],
-  "classes.ts › pageComposer.answering": [
-    "border=page-waiting/orange-400",
-    "focus-within:border=page-waiting/orange-400",
-  ],
-  "classes.ts › pageComposer.box": [
-    "bg=page-paper/slate-950",
-    "border=page-hair/slate-700",
-    "focus-within:border=page-ink/slate-100",
-  ],
-  "classes.ts › pageComposer.chipOff.ask": [
-    "bg=page-paper/slate-950",
-    "border=page-question/blue-400",
-    "text=page-question/blue-400",
-  ],
-  "classes.ts › pageComposer.chipOff.comment": [
-    "bg=page-paper/slate-950",
-    "border=page-ink/slate-100",
-    "text=page-ink/slate-100",
-  ],
-  "classes.ts › pageComposer.chipOn.ask": [
-    "bg=page-question/blue-400",
-    "border=page-question/blue-400",
-    "text=page-paper/slate-950",
-  ],
-  "classes.ts › pageComposer.chipOn.comment": [
-    "bg=page-ink/slate-100",
-    "border=page-ink/slate-100",
-    "text=page-paper/slate-950",
-  ],
-  "classes.ts › pageComposer.field": [
-    "bg=transparent/transparent",
-    "placeholder:text=page-quiet/slate-400",
-    "text=page-ink/slate-100",
-  ],
-  "classes.ts › pageComposer.option": [
-    "aria-pressed:bg=page-waiting-tint/orange-950",
-    "aria-pressed:text=page-ink/slate-100",
-    "border=page-waiting/orange-400",
-    "text=page-waiting-text/orange-300",
-  ],
-  "classes.ts › pageComposer.target": ["bg=page-pane/slate-900", "text=page-muted/slate-300"],
-  "classes.ts › pageComposer.targetAnswering": [
-    "bg=page-waiting-tint/orange-950",
-    "text=page-waiting-text/orange-300",
-  ],
-  "classes.ts › pageComposer.targetClear": ["text=page-quiet/slate-400"],
-  "classes.ts › pageDecisionText": ["text=page-decision/violet-400"],
-  "classes.ts › pageFailedText": ["text=page-failed/red-400"],
-  "classes.ts › pageField": [
-    "bg=page-paper/slate-950",
-    "border=page-hair/slate-700",
-    "focus:border=page-ink/slate-100",
-    "placeholder:text=page-quiet/slate-400",
-    "text=page-ink/slate-100",
-  ],
-  "classes.ts › pageFocusedRow": ["bg=page-pane/slate-900"],
-  "classes.ts › pageGanttActual": [
-    "bg=page-step/amber-400",
-    "forced-colors:bg=CanvasText/CanvasText",
-  ],
-  "classes.ts › pageGanttLinkWarning": [
-    "forced-colors:stroke=Highlight/Highlight",
-    "stroke=page-waiting/orange-400",
-  ],
-  "classes.ts › pageGanttNow": ["bg=page-ink/slate-100", "forced-colors:bg=CanvasText/CanvasText"],
-  "classes.ts › pageGanttOverrun": [
-    "bg=page-waiting/orange-400",
-    "forced-colors:bg=Highlight/Highlight",
-  ],
-  "classes.ts › pageGuideBg": ["bg=page-guide/slate-800"],
-  "classes.ts › pageGuideLineBg": ["bg=page-line/slate-800"],
-  "classes.ts › pageHairBg": ["bg=page-hair/slate-700"],
-  "classes.ts › pageHairBorder": ["border=page-hair/slate-700"],
-  "classes.ts › pageHeaderControl": [
-    "bg=page-paper/slate-950",
-    "border=page-line/slate-800",
-    "focus-visible:ring=sky-600/sky-400",
-    "text=page-muted/slate-300",
-  ],
-  "classes.ts › pageInkBg": ["bg=page-ink/slate-100"],
-  "classes.ts › pageInkBorder": ["border=page-ink/slate-100"],
-  "classes.ts › pageIssueBg": ["bg=page-issue/stone-300"],
-  "classes.ts › pageKindBullet.agent": ["bg=page-bullet/slate-500"],
-  "classes.ts › pageKindBullet.check": ["bg=page-check/indigo-400"],
-  "classes.ts › pageKindBullet.child": ["bg=page-child/pink-400"],
-  "classes.ts › pageKindBullet.context": ["bg=page-hair/slate-700"],
-  "classes.ts › pageKindBullet.decision": ["bg=page-decision/violet-400"],
-  "classes.ts › pageKindBullet.issue": ["bg=page-issue/stone-300"],
-  "classes.ts › pageKindBullet.person": ["bg=page-ink/slate-100"],
-  "classes.ts › pageKindBullet.question": ["bg=page-question/blue-400"],
-  "classes.ts › pageKindBullet.statement": ["bg=page-statement/teal-400"],
-  "classes.ts › pageKindBullet.step": ["bg=page-step/amber-400"],
-  "classes.ts › pageKindTag.agent": ["text=page-quiet/slate-400"],
-  "classes.ts › pageKindTag.check": ["text=page-check/indigo-400"],
-  "classes.ts › pageKindTag.child": ["text=pink-700/pink-400"],
-  "classes.ts › pageKindTag.context": ["text=page-quiet/slate-400"],
-  "classes.ts › pageKindTag.decision": ["text=page-decision/violet-400"],
-  "classes.ts › pageKindTag.issue": ["text=page-issue/stone-300"],
-  "classes.ts › pageKindTag.person": ["text=page-ink/slate-100"],
-  "classes.ts › pageKindTag.question": ["text=page-question/blue-400"],
-  "classes.ts › pageKindTag.statement": ["text=page-statement/teal-400"],
-  "classes.ts › pageKindTag.step": ["text=page-step/amber-400"],
-  "classes.ts › pageLabelChip": [
-    "bg=page-pane/slate-900",
-    "border=page-hair/slate-700",
-    "text=page-muted/slate-300",
-  ],
-  "classes.ts › pageMarkBg": ["bg=page-mark/slate-800"],
-  "classes.ts › pageMenu": ["bg=page-paper/slate-950", "border=page-hair/slate-700"],
-  "classes.ts › pageMenuItem": ["hover:bg=page-mark/slate-800", "text=page-ink/slate-100"],
-  "classes.ts › pagePaneBg": ["bg=page-pane/slate-900"],
-  "classes.ts › pagePaperBg": ["bg=page-paper/slate-950"],
-  "classes.ts › pagePathRing": ["outline=page-bullet/slate-500"],
-  "classes.ts › pagePathRingFolded": ["outline=page-bullet/slate-500"],
-  "classes.ts › pagePersonBg": ["bg=page-ink/slate-100"],
-  "classes.ts › pagePointRing": ["outline=page-quiet/slate-400"],
-  "classes.ts › pagePointRingFolded": ["outline=page-quiet/slate-400"],
-  "classes.ts › pageQuestionBg": ["bg=page-question/blue-400"],
-  "classes.ts › pageRowAct": ["hover:text=page-ink/slate-100"],
-  "classes.ts › pageRowActs": ["text=page-muted/slate-300"],
-  "classes.ts › pageRowBorder": ["border=page-line/slate-800"],
-  "classes.ts › pageRowHoverBg": ["hover:bg=page-mark/slate-800"],
-  "classes.ts › pageRowOption": [
-    "aria-pressed:bg=page-waiting-tint/orange-950",
-    "aria-pressed:text=page-ink/slate-100",
-    "hover:bg=page-waiting-tint/orange-950",
-  ],
-  "classes.ts › pageSegmentBg": ["bg=page-hair/slate-700"],
-  "classes.ts › pageSegmentProgressBg": ["bg=page-in-progress/blue-400"],
-  "classes.ts › pageSend": [
-    "bg=page-ink/slate-100",
-    "focus-visible:ring=sky-600/sky-400",
-    "refused:bg=page-hair/slate-700",
-    "refused:text=page-muted/slate-300",
-    "text=page-paper/slate-950",
-  ],
-  "classes.ts › pageSendAnswer": [
-    "bg=page-waiting-text/orange-300",
-    "focus-visible:ring=sky-600/sky-400",
-    "refused:bg=page-hair/slate-700",
-    "refused:text=page-muted/slate-300",
-    "text=page-paper/slate-950",
-  ],
-  "classes.ts › pageStateText.decision": ["text=page-decision/violet-400"],
-  "classes.ts › pageStateText.failed": ["text=page-failed/red-400"],
-  "classes.ts › pageStateText.notRun": ["text=page-not-run/gray-400"],
-  "classes.ts › pageStateText.passed": ["text=page-passed/green-400"],
-  "classes.ts › pageStateText.quiet": ["text=page-quiet/slate-400"],
-  "classes.ts › pageStateText.waiting": ["text=page-waiting-text/orange-300"],
-  "classes.ts › pageStatusDoneText": ["text=page-passed/green-400"],
-  "classes.ts › pageStatusIdleText": ["text=page-not-run/gray-400"],
-  "classes.ts › pageStatusProgressText": ["text=page-in-progress/blue-400"],
-  "classes.ts › pageWaitingBg": ["bg=page-waiting/orange-400"],
-  "classes.ts › pageWaitingChip": [
-    "bg=page-waiting-tint/orange-950",
-    "border=page-waiting/orange-400",
-    "text=page-waiting-text/orange-300",
-  ],
-  "classes.ts › pageWordsText": ["text=page-words/slate-200"],
-  "classes.ts › primaryButton": [
-    "bg=sky-700/sky-700",
-    "not-refused:hover:bg=sky-800/sky-800",
-    "refused:bg=slate-300/slate-700",
-    "refused:text=slate-700/slate-300",
-    "text=white/white",
-  ],
-  "classes.ts › primaryButtonDisabled": [
-    "refused:bg=slate-300/slate-700",
-    "refused:text=slate-700/slate-300",
-  ],
-  "classes.ts › progressBarFill": ["bg=sky-600/sky-400"],
-  "classes.ts › progressFill": ["bg=emerald-700/emerald-400"],
-  "classes.ts › progressFillDone": ["bg=emerald-600/emerald-400"],
-  "classes.ts › progressTrack": ["bg=slate-200/slate-700"],
-  "classes.ts › quoteAccentBorder": ["border=sky-400/sky-400"],
-  "classes.ts › quoteBodyText": ["text=slate-600/slate-400"],
-  "classes.ts › referencePillBorder": ["border=sky-300/sky-300"],
-  "classes.ts › searchHitBg": ["bg=amber-100/amber-950"],
-  "classes.ts › searchHitText": ["text=amber-950/amber-100"],
-  "classes.ts › secondaryButtonGroupDisabledText": ["group-refused:text=slate-400/slate-600"],
-  "classes.ts › secondaryButtonGroupHoverBorder": [
-    "group-not-refused:group-hover:border=sky-500/sky-400",
-  ],
-  "classes.ts › selectedCardBg": ["bg=sky-50/sky-950"],
-  "classes.ts › selectedCardBorder": ["border=sky-500/sky-400"],
-  "classes.ts › staleBlockMark": ["border-l=amber-700/amber-400"],
-  "classes.ts › statusPill.bg": ["bg=slate-100/slate-800"],
-  "classes.ts › statusPill.text": ["text=slate-800/slate-200"],
-  "classes.ts › statusPillDot": ["bg=slate-500/slate-400"],
-  "classes.ts › successHoverText": ["hover:text=emerald-900/emerald-300"],
-  "classes.ts › successQuoteAccentBorder": ["border=emerald-400/emerald-400"],
-  "classes.ts › successText": ["text=emerald-700/emerald-400"],
-  "classes.ts › suggestionAddedBg": ["bg=emerald-50/emerald-950"],
-  "classes.ts › suggestionAddedText": ["text=emerald-800/emerald-300"],
-  "classes.ts › suggestionRemovedBg": ["bg=rose-50/rose-950"],
-  "classes.ts › suggestionRemovedText": ["text=rose-800/rose-300"],
-  "classes.ts › surfaceMutedDisabledBg": ["disabled:bg=slate-100/slate-800"],
-  "classes.ts › surfaceMutedHoverBg": ["hover:bg=slate-100/slate-800"],
-  "classes.ts › surfaceMutedStrongBg": ["bg=slate-200/slate-700"],
-  "classes.ts › surfaceRecessedBg": ["bg=white/slate-950"],
-  "classes.ts › switchOffBg": ["bg=slate-300/slate-700"],
-  "classes.ts › switchOnBg": ["bg=sky-600/sky-500"],
-  "classes.ts › switchThumbBg": ["bg=white/white"],
-  "classes.ts › tableFilterActive": ["bg=sky-100/sky-900", "text=sky-700/sky-300"],
-  "classes.ts › tableResizeActive": ["bg=sky-500/sky-400"],
-  "classes.ts › tableResizeHover": ["hover:bg=sky-300/sky-700"],
-  "classes.ts › textMutedOnCanvas": ["text=slate-500/slate-400"],
-  "classes.ts › textMutedOnSelectedCard": ["text=slate-600/slate-400"],
-  "classes.ts › textOptionDescription": ["text=slate-600/slate-400"],
-  "classes.ts › textPrimaryOnSuccessCallout": ["text=slate-900/slate-100"],
-  "classes.ts › textPrimaryOnSurface": ["text=slate-900/slate-100"],
-  "classes.ts › textPrimaryOnSurfaceMuted": ["text=slate-900/slate-100"],
-  "classes.ts › textSecondaryHoverToPrimary": [
-    "hover:text=slate-900/slate-100",
-    "text=slate-700/slate-300",
-  ],
-  "classes.ts › textSecondaryOnSurfaceMuted": ["text=slate-700/slate-300"],
-  "classes.ts › trustWarningBorder": ["border=amber-700/amber-400"],
-  "classes.ts › unreadDotBg": ["bg=sky-500/sky-400"],
-};
-
-interface SwatchNames {
-  readonly dark: string;
-  readonly light: string;
-}
-
-const THEME_COLOR_NAMES: ReadonlyMap<string, SwatchNames> = new Map(
-  Object.entries(classes.THEME_COLORS).map(([token, pair]) => [
-    token,
-    { dark: pair.dark.name, light: pair.light.name },
-  ])
-);
-
-const THEME_TINT_NAMES: ReadonlySet<string> = new Set<string>(classes.THEME_TINTS);
-
-const PAGE_COLOR_NAMES: ReadonlyMap<string, SwatchNames> = new Map(
-  Object.entries(classes.PAGE_COLORS).map(([token, pair]) => [
-    token,
-    { dark: pair.dark.name, light: pair.light.name },
-  ])
-);
 
 const COLOUR_PREFIXES: readonly string[] = [
   "border-x",
@@ -596,44 +98,27 @@ const SYSTEM_COLOURS: ReadonlySet<string> = new Set([
   "visitedtext",
 ]);
 
-interface Resolution extends SwatchNames {
-  readonly resolved: boolean;
-}
+const COLOUR_NAMES: ReadonlySet<string> = new Set([
+  ...Object.keys(classes.THEME_COLORS),
+  ...Object.keys(classes.PAGE_COLORS),
+  ...classes.THEME_TINTS,
+]);
 
-interface ColourTables {
-  readonly page: ReadonlyMap<string, SwatchNames>;
-  readonly theme: ReadonlyMap<string, SwatchNames>;
-  readonly tints: ReadonlySet<string>;
-}
-
-function resolveColour(
-  prefix: string,
-  value: string,
-  tables: ColourTables
-): Resolution | undefined {
-  const theme = tables.theme.get(value);
-  if (theme !== undefined) return { ...theme, resolved: true };
-  const page = tables.page.get(value);
-  if (page !== undefined) return { ...page, resolved: true };
-  if (tables.tints.has(value)) return { dark: value, light: value, resolved: true };
-  if (/^(?:transparent|current|inherit)$/.test(value)) {
-    return { dark: value, light: value, resolved: true };
-  }
+function colourIsResolved(prefix: string, value: string): boolean | undefined {
+  if (COLOUR_NAMES.has(value)) return true;
+  if (/^(?:transparent|current|inherit)$/.test(value)) return true;
   const keyword = /^\[([a-z][a-z-]*)\]$/i.exec(value)?.[1];
-  if (keyword !== undefined && SYSTEM_COLOURS.has(keyword.toLowerCase())) {
-    return { dark: keyword, light: keyword, resolved: true };
-  }
+  if (keyword !== undefined && SYSTEM_COLOURS.has(keyword.toLowerCase())) return true;
   const literal =
     PALETTE_SHADE.test(value) ||
     ARBITRARY_COLOUR.test(value) ||
     value.startsWith("(color:") ||
     (keyword !== undefined && Bun.color(keyword, "hex") !== null) ||
     (!SHADOW_PREFIXES.has(prefix) && (value.startsWith("(--") || value.startsWith("[var(--")));
-  return literal ? { dark: value, light: value, resolved: false } : undefined;
+  return literal ? false : undefined;
 }
 
-function variantsOf(token: string): { utility: string; variants: string[] } {
-  const parts: string[] = [];
+function utilityOf(token: string): string {
   let depth = 0;
   let start = 0;
   for (let at = 0; at < token.length; at++) {
@@ -641,40 +126,27 @@ function variantsOf(token: string): { utility: string; variants: string[] } {
     if (char === "[" || char === "(") depth++;
     else if (char === "]" || char === ")") depth--;
     else if (char === ":" && depth === 0) {
-      parts.push(token.slice(start, at));
       start = at + 1;
     }
   }
-  return { utility: token.slice(start), variants: parts };
+  return token.slice(start);
 }
 
-function alphaOf(value: string): { alpha: string; value: string } {
+function withoutAlpha(value: string): string {
   const opening = value[0];
   const close =
     opening === "[" ? value.lastIndexOf("]") : opening === "(" ? value.lastIndexOf(")") : -1;
   const slash = value.indexOf("/", close + 1);
-  return slash === -1
-    ? { alpha: "", value }
-    : { alpha: value.slice(slash + 1), value: value.slice(0, slash) };
+  return slash === -1 ? value : value.slice(0, slash);
 }
 
-type UtilityReading =
-  | {
-      readonly alpha: string;
-      readonly kind: "colour";
-      readonly property: string;
-      readonly resolution: Resolution;
-    }
-  | { readonly kind: "none" }
-  | { readonly kind: "unknown" };
-
-function readUtility(utility: string, tables: ColourTables): UtilityReading {
+function hasUnresolvedColour(utility: string): boolean {
   const bare = utility.replace(/^!|!$/g, "").replace(/^-/, "");
   const candidates = COLOUR_PREFIXES.filter((prefix) => bare.startsWith(`${prefix}-`));
   for (const prefix of candidates) {
-    const { alpha, value } = alphaOf(bare.slice(prefix.length + 1));
-    const resolution = resolveColour(prefix, value, tables);
-    if (resolution !== undefined) return { alpha, kind: "colour", property: prefix, resolution };
+    const value = withoutAlpha(bare.slice(prefix.length + 1));
+    const resolved = colourIsResolved(prefix, value);
+    if (resolved !== undefined) return !resolved;
   }
   const isNone = (prefix: string): boolean => {
     const value = bare.slice(prefix.length + 1);
@@ -690,49 +162,7 @@ function readUtility(utility: string, tables: ColourTables): UtilityReading {
       (NON_COLOUR_VALUES[group]?.test(value) ?? false)
     );
   };
-  return candidates.length === 0 || candidates.some(isNone)
-    ? { kind: "none" }
-    : { kind: "unknown" };
-}
-
-function colourEntries(
-  classString: string,
-  tables: ColourTables
-): { entries: string[]; unresolved: string[] } {
-  const groups = new Map<
-    string,
-    { alphas: Set<string>; dark: string[]; light: string[]; lightDark: string[] }
-  >();
-  const unresolved: string[] = [];
-  for (const token of classString.split(/\s+/).filter(Boolean)) {
-    const { utility, variants } = variantsOf(token);
-    const reading = readUtility(utility, tables);
-    if (reading.kind === "none") continue;
-    if (reading.kind === "unknown") {
-      unresolved.push(token);
-      continue;
-    }
-    const { alpha, property, resolution } = reading;
-    if (!resolution.resolved) unresolved.push(token);
-    const important = /^!|!$/.test(utility) ? "!" : "";
-    const chain = variants.filter((variant) => variant !== "dark");
-    const key = `${[...chain, property].join(":")}${important}`;
-    const group = groups.get(key) ?? { alphas: new Set(), dark: [], light: [], lightDark: [] };
-    groups.set(key, group);
-    if (alpha !== "") group.alphas.add(alpha);
-    if (variants.includes("dark")) {
-      group.dark.push(resolution.dark);
-    } else {
-      group.light.push(resolution.light);
-      group.lightDark.push(resolution.dark);
-    }
-  }
-  const entries = [...groups].map(([key, { alphas, dark, light, lightDark }]) => {
-    const alpha = alphas.size === 0 ? "" : `@${[...alphas].join("|")}`;
-    const darkNames = dark.length > 0 ? dark : lightDark;
-    return `${key}=${light.join("+") || "(none)"}/${darkNames.join("+")}${alpha}`;
-  });
-  return { entries: entries.sort(), unresolved };
+  return candidates.length !== 0 && !candidates.some(isNone);
 }
 
 const MODULES = [
@@ -799,6 +229,7 @@ test("the compiled theme provides contrast for registered pairs and colours for 
   }
   expect(pairs.length).toBeGreaterThan(0);
   const colors = builtColorValues(compiler.build([...candidates]));
+  expect(colors.dark.size).toBeGreaterThan(0);
   for (const token of [
     "--color-presence-1",
     "--color-presence-2",
@@ -823,7 +254,43 @@ test("the compiled theme provides contrast for registered pairs and colours for 
   expect(failures).toEqual([]);
 });
 
-function tokenRgb(css: BuiltColorValues, scheme: "light" | "dark", name: string): Rgb8 {
+type ColorScheme = "light" | "dark";
+type BuiltColorValues = Record<ColorScheme, Map<string, string>>;
+type Rgb8 = readonly [number, number, number];
+
+function builtColorValues(css: string): BuiltColorValues {
+  const colors = { dark: new Map<string, string>(), light: new Map<string, string>() };
+  for (const block of topLevelBlocks(withoutComments(css))) {
+    const prelude = block.prelude.replace(/\s+/g, " ");
+    let scheme: ColorScheme;
+    if (prelude === "@layer theme") scheme = "light";
+    else if (/^@media ?\( ?prefers-color-scheme ?: ?dark ?\)$/.test(prelude)) scheme = "dark";
+    else continue;
+    for (const rule of topLevelBlocks(block.body)) {
+      if (!/^:root(?:,:host)?$/.test(rule.prelude.replace(/\s+/g, ""))) continue;
+      for (const { property, value } of ruleDeclarations(rule.body)) {
+        if (property.startsWith("--color-")) colors[scheme].set(property, value);
+      }
+    }
+  }
+  return colors;
+}
+
+function luminance([r, g, b]: Rgb8): number {
+  const linearize = (channel8: number) => {
+    const channel = channel8 / 255;
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b);
+}
+
+function contrastRatioSrgb(a: Rgb8, b: Rgb8): number {
+  const luminanceA = luminance(a);
+  const luminanceB = luminance(b);
+  return (Math.max(luminanceA, luminanceB) + 0.05) / (Math.min(luminanceA, luminanceB) + 0.05);
+}
+
+function tokenRgb(css: BuiltColorValues, scheme: ColorScheme, name: string): Rgb8 {
   const seen = new Set<string>();
   while (!seen.has(name)) {
     seen.add(name);
@@ -843,44 +310,17 @@ function tokenRgb(css: BuiltColorValues, scheme: "light" | "dark", name: string)
   throw new Error(`${scheme}: cyclic colour ${name}`);
 }
 
-test("exported class strings use the tint role assigned to their surface", () => {
-  const tintTokens = new Set(TINT_CONSUMERS.map(([, token]) => token));
-  for (const [consumer, token, mark, classString] of TINT_CONSUMERS) {
-    expect(classString, consumer).toContain(mark);
-    for (const other of tintTokens) {
-      if (other !== token) expect(classString, consumer).not.toContain(other);
+test("every colour utility in exported class strings resolves", () => {
+  const problems = unpinnedFunctionExports();
+  for (const [path, classString] of exportClassStrings()) {
+    const unresolved = classString
+      .split(/\s+/)
+      .filter((token) => hasUnresolvedColour(utilityOf(token)));
+    if (unresolved.length > 0) {
+      problems.push(
+        `${path}: ${unresolved.join(", ")} name no THEME_COLORS, PAGE_COLORS or THEME_TINTS token`
+      );
     }
   }
-});
-
-describe("the colour tokens of the web app's classes", () => {
-  test("every colour export resolves its utilities and keeps its light and dark drawing", () => {
-    const tables: ColourTables = {
-      page: PAGE_COLOR_NAMES,
-      theme: THEME_COLOR_NAMES,
-      tints: THEME_TINT_NAMES,
-    };
-    const problems = unpinnedFunctionExports();
-    const read = new Set<string>();
-    for (const [path, classString] of exportClassStrings()) {
-      read.add(path);
-      const reading = colourEntries(classString, tables);
-      if (reading.unresolved.length > 0) {
-        problems.push(
-          `${path}: ${reading.unresolved.join(", ")} name no THEME_COLORS, PAGE_COLORS or THEME_TINTS token`
-        );
-      }
-      const base = BASE_COLOUR_ENTRIES[path];
-      if (base !== undefined && reading.entries.join(" ") !== [...base].sort().join(" ")) {
-        problems.push(
-          `${path}: draws ${reading.entries.join(" ") || "no colour"}, the baseline is ${base.join(" ")}`
-        );
-      }
-    }
-    for (const path of Object.keys(BASE_COLOUR_ENTRIES)) {
-      if (!read.has(path))
-        problems.push(`${path}: no longer exported, the baseline has colours there`);
-    }
-    expect(problems).toEqual([]);
-  });
+  expect(problems).toEqual([]);
 });

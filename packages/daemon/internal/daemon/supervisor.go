@@ -308,10 +308,6 @@ func (s *supervisor) ShownClaimsPage(ctx context.Context, after claim.Token, lim
 	return s.store.ShownClaimsPage(ctx, s.project, s.dispatchProject, time.Now().UTC(), after, limit)
 }
 
-func (s *supervisor) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
-	return s.store.ReadClaim(ctx, token)
-}
-
 func (s *supervisor) Step(ctx context.Context, token claim.Token) (supervise.StepRecord, error) {
 	return s.store.ClaimStep(ctx, token)
 }
@@ -757,7 +753,11 @@ func knownClaims(claims []supervise.Claim, unread map[claim.Token]bool) []runtim
 	known := make([]runtime.Known, 0, max(0, len(claims)-len(unread)))
 	for _, c := range claims {
 		if !unread[c.Token] {
-			known = append(known, runtime.Known{Claim: c.Token, Locator: c.Locator})
+			entry := runtime.Known{Claim: c.Token, Locator: c.Locator}
+			if c.Locator != nil && c.Locator.Runtime == runtime.RuntimeTmux && c.SessionRun.Backend == runtime.BackendCodex {
+				entry.Backend, entry.Generation = c.SessionRun.Backend, c.Generation
+			}
+			known = append(known, entry)
 		}
 	}
 	return known
