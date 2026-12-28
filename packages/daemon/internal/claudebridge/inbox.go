@@ -28,18 +28,16 @@ type InboxDelivery struct {
 	Blocks    []json.RawMessage `json:"blocks,omitempty"`
 	Carried   string            `json:"carried,omitempty"`
 	InputUUID string            `json:"inputUuid,omitempty"`
-	// Repeats is the InputUUID of an earlier line with the same message.
-	Repeats string `json:"repeats,omitempty"`
+	Repeats   string            `json:"repeats,omitempty"`
 }
 
 type InboxAnswer struct {
-	ID        string    `json:"id"`
-	OK        bool      `json:"ok"`
-	Error     string    `json:"error,omitempty"`
-	Code      string    `json:"code,omitempty"`
-	Outcome   string    `json:"outcome,omitempty"`
-	Withdrawn *[]string `json:"withdrawn,omitempty"`
-	// WithdrawnInputs has the first InputUUID of each withdrawn message, which tells its attempts apart.
+	ID              string             `json:"id"`
+	OK              bool               `json:"ok"`
+	Error           string             `json:"error,omitempty"`
+	Code            string             `json:"code,omitempty"`
+	Outcome         string             `json:"outcome,omitempty"`
+	Withdrawn       *[]string          `json:"withdrawn,omitempty"`
 	WithdrawnInputs *[]string          `json:"withdrawnInputs,omitempty"`
 	Capabilities    *InboxCapabilities `json:"capabilities,omitempty"`
 }
