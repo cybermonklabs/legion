@@ -175,6 +175,17 @@ SERVICES = {
         },
         data = ["//bazel/clickhouse:state_migrated"],
     ),
+    "clickhouse_volume_timeline_held": struct(
+        label = "//bazel/clickhouse:server_volume_timeline_held",
+        env = {
+            "TELEMETRY_CLICKHOUSE_BACKUP_RUNFILE": "$(rlocationpath //bazel/clickhouse:state_migrated)",
+            "TELEMETRY_CLICKHOUSE_HOLDS_VIEWS": "1",
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_timeline_held.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_timeline_held.http}",
+        },
+        data = ["//bazel/clickhouse:state_migrated"],
+    ),
     "clickhouse_ci_wait_volume": struct(
         label = "//bazel/clickhouse:server_volume_ci_wait_volume",
         env = {

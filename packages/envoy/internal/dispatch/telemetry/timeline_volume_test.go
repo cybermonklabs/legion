@@ -47,7 +47,9 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 	t.Run("IssueRoots", func(t *testing.T) {
 		const at = "2026-12-19 09:00:00"
 		const issues = "P1-%"
-		refreshTreeFacts(t, store)
+		// On a store that holds its views, this first refresh starts tree_fact_rows_refresh.
+		needViews(t, store, treeFactsRefresh)
+		refreshView(t, store, treeFactsRefresh)
 		if got := timelineRows(t, store, rootsQuery("issue_roots", "P1-9900", at)); got != "P1\tP1-9900\tCH-9901\tCH-9932\t32" {
 			t.Errorf("the 32-link tree on the volume store: got %q", got)
 		}
@@ -263,6 +265,7 @@ func seedTimelineVolume(t *testing.T) *telemetrytest.Store {
 	store := migratedStoreWith(t, telemetrytest.EnvOptions())
 	t.Logf("setting up the migrated store and reader took %s", time.Since(setupStarted))
 	holdTimelineRefreshes(t, store)
+	needViews(t, store, timelineRefresh)
 	timelineIssues(t).send(store)
 	admin := store.Client(telemetrytest.Admin)
 	if err := admin.Exec(t.Context(), `INSERT INTO events.issue_facts (event_id, type, project, issue_key, issued_at, payload)

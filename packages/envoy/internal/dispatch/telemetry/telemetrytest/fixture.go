@@ -64,8 +64,24 @@ func PartRows(ctx context.Context, admin *telemetry.Client, tables []string) ([]
 }
 
 // RestoreFixture restores the prebuilt store in dir into the server at endpoint, which holds no
-// events database and none of the store's logins and roles.
-func RestoreFixture(ctx context.Context, endpoint, dir string) (err error) {
+// events database and none of the store's logins and roles, and starts the store's refreshable
+// views.
+func RestoreFixture(ctx context.Context, endpoint, dir string) error {
+	return restoreFixture(ctx, endpoint, dir, false)
+}
+
+// RestoreHeldFixture restores the prebuilt store as RestoreFixture does, into a server that holds
+// its refreshable views from its start (stop_refreshable_materialized_views_on_startup, which
+// bazel/clickhouse/run-clickhouse.sh sets for CLICKHOUSE_HOLD_VIEWS=1), and starts none of them:
+// there the restore creates every view held. It runs each of the store's snapshot views
+// (FixtureStartup.Refresh) once, as it starts it, and holds it again, so that their snapshots are
+// there before use, and it fails unless every view of the store is held at its end. A case then
+// starts each view it refreshes.
+func RestoreHeldFixture(ctx context.Context, endpoint, dir string) error {
+	return restoreFixture(ctx, endpoint, dir, true)
+}
+
+func restoreFixture(ctx context.Context, endpoint, dir string, held bool) (err error) {
 	data, err := os.ReadFile(filepath.Join(dir, "startup.json"))
 	if err != nil {
 		return err
@@ -114,16 +130,35 @@ func RestoreFixture(ctx context.Context, endpoint, dir string) (err error) {
 			return fmt.Errorf("restored ClickHouse fixture rows %v, want %v", rows, boot.Rows)
 		}
 	}
-	statements := []string{boot.Versions, "SYSTEM START VIEWS"}
-	for _, view := range boot.Refresh {
-		statements = append(statements, "SYSTEM REFRESH VIEW "+view)
+	statements := []string{boot.Versions}
+	each := func(statement string) {
+		for _, view := range boot.Refresh {
+			statements = append(statements, statement+" "+view)
+		}
 	}
-	for _, view := range boot.Refresh {
-		statements = append(statements, "SYSTEM WAIT VIEW "+view)
+	if held {
+		// A held view keeps a refresh asked of it until it starts, and runs that refresh as it starts.
+		each("SYSTEM REFRESH VIEW")
+		each("SYSTEM START VIEW")
+		each("SYSTEM WAIT VIEW")
+		each("SYSTEM STOP VIEW")
+	} else {
+		statements = append(statements, "SYSTEM START VIEWS")
+		each("SYSTEM REFRESH VIEW")
+		each("SYSTEM WAIT VIEW")
 	}
 	for _, statement := range statements {
 		if err := admin.Exec(ctx, statement); err != nil {
 			return err
+		}
+	}
+	if held {
+		running, err := admin.Query(ctx, "SELECT view, status FROM system.view_refreshes WHERE database = 'events' AND status != 'Disabled' FORMAT TabSeparated")
+		if err != nil {
+			return err
+		}
+		if running = strings.TrimSpace(running); running != "" {
+			return fmt.Errorf("the restored store's refreshable views are not held, so the server does not hold them from its start (stop_refreshable_materialized_views_on_startup): %q", running)
 		}
 	}
 	return nil

@@ -54,6 +54,7 @@ type Options struct {
 	replicaNative [2]string
 	prebuilt      bool
 	backup        string
+	holdsViews    bool
 }
 
 func EnvOptions() Options {
@@ -65,6 +66,7 @@ func EnvOptions() Options {
 		replicaNative:    [2]string{os.Getenv("TELEMETRY_REPLICA_NATIVE_1"), os.Getenv("TELEMETRY_REPLICA_NATIVE_2")},
 		prebuilt:         os.Getenv("TELEMETRY_CLICKHOUSE_STATE") != "",
 		backup:           runfile(os.Getenv("TELEMETRY_CLICKHOUSE_BACKUP_RUNFILE")),
+		holdsViews:       os.Getenv("TELEMETRY_CLICKHOUSE_HOLDS_VIEWS") != "",
 	}
 }
 
@@ -97,6 +99,9 @@ type Store struct {
 	heldSubjects map[string]bool
 	heldMessages map[heldMessageKey]bool
 	caseMessages map[heldMessageKey]bool
+
+	holdsViews     bool
+	startAtRefresh map[string]bool
 }
 
 type SharedStore struct {
@@ -165,10 +170,10 @@ func Start(t testing.TB, options Options) *Store {
 		// The server restored this backup when it started; a later case gets the same store
 		// back, not a migration of an empty one.
 		started := time.Now()
-		if err := RestoreStore(ctx, servers[0], options.backup); err != nil {
+		if err := RestoreStore(ctx, servers[0], options.backup, options.holdsViews); err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("restored the prebuilt store on %s in %s", servers[0].Name, time.Since(started))
+		t.Logf("restored the prebuilt store on %s in %s (refreshable views held: %t)", servers[0].Name, time.Since(started), options.holdsViews)
 	} else {
 		if err := ResetStore(ctx, admin, servers); err != nil {
 			t.Fatal(err)
@@ -177,7 +182,7 @@ func Start(t testing.TB, options Options) *Store {
 	}
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
-		servers:  servers, down: map[string]bool{}, managedReplicas: replicated}
+		servers:  servers, down: map[string]bool{}, managedReplicas: replicated, holdsViews: options.holdsViews}
 	if !options.WithoutCI {
 		store.ProvisionCI(t)
 	}
@@ -236,15 +241,47 @@ func ResetStore(ctx context.Context, admin *telemetry.Client, servers []Server) 
 }
 
 // RestoreStore clears the store on server as ResetStore does, then restores the prebuilt store
-// in backup (cmd/storestate), which the server restored when it started.
-func RestoreStore(ctx context.Context, server Server, backup string) error {
+// in backup (cmd/storestate), which the server restored when it started: with holdViews, on a
+// server that holds its refreshable views from its start, as RestoreHeldFixture does.
+func RestoreStore(ctx context.Context, server Server, backup string, holdViews bool) error {
 	if err := clearStore(ctx, telemetry.NewClient(server.URL, Admin), []Server{server}); err != nil {
 		return err
 	}
-	if err := RestoreFixture(ctx, server.URL, backup); err != nil {
+	restore := RestoreFixture
+	if holdViews {
+		restore = RestoreHeldFixture
+	}
+	if err := restore(ctx, server.URL, backup); err != nil {
 		return fmt.Errorf("restore the prebuilt store in %s on %s: %w", backup, server.Name, err)
 	}
 	return nil
+}
+
+// HoldsViews reports whether the store's server holds its refreshable views from its start
+// (TELEMETRY_CLICKHOUSE_HOLDS_VIEWS, bazel/clickhouse/run-clickhouse.sh's CLICKHOUSE_HOLD_VIEWS):
+// its restore starts none of them, and a case starts each view it refreshes (StartAtRefresh).
+func (s *Store) HoldsViews() bool {
+	return s.holdsViews
+}
+
+// StartAtRefresh records that each of views, held, starts with the case's next refresh of it
+// (TakeStart). A held view that has never run runs as it starts, so a start before that refresh
+// would run it once more.
+func (s *Store) StartAtRefresh(views ...string) {
+	if s.startAtRefresh == nil {
+		s.startAtRefresh = map[string]bool{}
+	}
+	for _, view := range views {
+		s.startAtRefresh[view] = true
+	}
+}
+
+// TakeStart reports whether view starts with this refresh (StartAtRefresh), and if so records
+// that it has started.
+func (s *Store) TakeStart(view string) bool {
+	start := s.startAtRefresh[view]
+	delete(s.startAtRefresh, view)
+	return start
 }
 
 // clearStore drops the store's databases on each server, and its logins and roles.

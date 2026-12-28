@@ -38,14 +38,22 @@ func run() error {
 	out := flag.String("out", "", "the directory that receives the fixture backup")
 	memory := flag.Int64("memory", 0, "the max_server_memory_usage, in bytes, of the server that migrates and fills the store")
 	restore := flag.String("restore", "", "restore this fixture into a new running server")
+	holdViews := flag.Bool("hold-views", false, "with -restore: the server holds its refreshable views from its start "+
+		"(stop_refreshable_materialized_views_on_startup); start none of them (telemetrytest.RestoreHeldFixture)")
 	endpoint := flag.String("url", "", "HTTP URL of the server receiving the fixture")
 	flag.Parse()
+	if *holdViews && *restore == "" {
+		return errors.New("-hold-views needs -restore")
+	}
 	if *restore != "" {
 		if *endpoint == "" {
 			return errors.New("-url is required with -restore")
 		}
 		if err := awaitServer(*endpoint, nil); err != nil {
 			return err
+		}
+		if *holdViews {
+			return telemetrytest.RestoreHeldFixture(context.Background(), *endpoint, *restore)
 		}
 		return telemetrytest.RestoreFixture(context.Background(), *endpoint, *restore)
 	}

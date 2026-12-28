@@ -76,14 +76,69 @@ func runRefreshable(t *testing.T, store *telemetrytest.Store, view string) {
 	}
 }
 
+// needViews names held views the case refreshes, in the order their rows flow, on a store whose
+// server holds its refreshable views from its start (telemetrytest.Store.HoldsViews); on another
+// store it does nothing. Each must be held, and starts with the case's first refresh of it
+// (refreshView). A view no case named stays held, and runRefreshable refuses it.
+func needViews(t *testing.T, store *telemetrytest.Store, views ...string) {
+	t.Helper()
+	if !store.HoldsViews() {
+		return
+	}
+	for _, view := range views {
+		state := store.Query(t, telemetrytest.Admin, "SELECT status FROM system.view_refreshes WHERE database = 'events' AND view = '"+view+"'")
+		if state != "Disabled" {
+			t.Fatalf("events.%s is not held on a store that holds its refreshable views: %q in system.view_refreshes", view, state)
+		}
+	}
+	store.StartAtRefresh(views...)
+}
+
+// refreshView refreshes view: as its start, where needViews named it and it has not started, and
+// otherwise with runRefreshable.
+func refreshView(t *testing.T, store *telemetrytest.Store, view string) {
+	t.Helper()
+	if store.TakeStart(view) {
+		startRefreshable(t, store, view)
+		return
+	}
+	runRefreshable(t, store, view)
+}
+
+// startRefreshable runs a held view's first refresh, and starts the view with it. A held view keeps
+// a refresh asked of it until it starts, and runs that refresh as it starts; with its schedule
+// held first, the start runs no other. After the refresh it checks the view as runRefreshable does.
+func startRefreshable(t *testing.T, store *telemetrytest.Store, view string) {
+	t.Helper()
+	admin := store.Client(telemetrytest.Admin)
+	for _, statement := range []string{
+		"ALTER TABLE events." + view + " MODIFY REFRESH EVERY 50 YEAR APPEND",
+		"SYSTEM REFRESH VIEW events." + view,
+		"SYSTEM START VIEW events." + view,
+		"SYSTEM WAIT VIEW events." + view,
+	} {
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	state := store.Query(t, telemetrytest.Admin, "SELECT status, exception FROM system.view_refreshes WHERE database = 'events' AND view = '"+view+"'")
+	status, failure, found := strings.Cut(state, "\t")
+	if !found || status == "" || status == "Disabled" || strings.Contains(state, "\n") {
+		t.Fatalf("events.%s has no enabled refresh in system.view_refreshes after its start: %q", view, state)
+	}
+	if failure != "" {
+		t.Fatalf("events.%s's refresh failed: %s", view, failure)
+	}
+}
+
 func refreshTimeline(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
-	runRefreshable(t, store, timelineRefresh)
+	refreshView(t, store, timelineRefresh)
 }
 
 func reconcileTimeline(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
-	runRefreshable(t, store, timelineReconcile)
+	refreshView(t, store, timelineReconcile)
 }
 
 func refreshCI(t *testing.T, store *telemetrytest.Store) {
@@ -375,6 +430,9 @@ func startFollowsEachChange(t *testing.T, first int) *followsEachChange {
 	t.Helper()
 	store := migratedStoreWith(t, telemetrytest.EnvOptions())
 	holdTimelineRefreshes(t, store)
+	// On a store that holds its views, the part's first refresh, after the replay, starts the
+	// timeline refresh.
+	needViews(t, store, timelineRefresh)
 	f := newTimelineFixture(t)
 	f.ids = "timeline fixture"
 	timelineIssuesOf(f)
@@ -721,6 +779,7 @@ func (c *followsEachChange) theReconcile() {
 	}
 	t, store := c.t, c.store
 	c.ran("the reconcile")
+	needViews(t, store, timelineReconcile)
 	if stored, live := storedAndLiveAfter(t, store, func() {
 		reconcileTimeline(t, store)
 		refreshTimeline(t, store)

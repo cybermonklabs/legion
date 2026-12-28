@@ -134,6 +134,10 @@ clickhouse_state(
     memory = "858993459",
 )
 
+# Servers that hold every refreshable view from their start, through each restore of their state
+# (run-clickhouse.sh, CLICKHOUSE_HOLD_VIEWS): a test starts each view it refreshes.
+_HOLDS_VIEWS = ["server_volume_timeline_held"]
+
 [
     itest_service(
         name = name,
@@ -173,7 +177,7 @@ clickhouse_state(
             "CLICKHOUSE_STATE_TOOL": "$(rlocationpath %s)" % _STATE_TOOL if state else "",
             "LEGION_REPLICA": replica,
             "MALLOC_CONF": "dirty_decay_ms:0,percpu_arena:disabled,narenas:2",
-        } | ({"CLICKHOUSE_SHM_MIB": shm_mib} if shm_mib else {}),
+        } | ({"CLICKHOUSE_SHM_MIB": shm_mib} if shm_mib else {}) | ({"CLICKHOUSE_HOLD_VIEWS": "1"} if name in _HOLDS_VIEWS else {}),
         exe = ":run_clickhouse_in_memory" if shm_mib else ":run_clickhouse",
         health_check = ":clickhouse_ready",
         health_check_args = [named_port(
@@ -211,6 +215,7 @@ clickhouse_state(
         ("replica_1", "858993459", "clickhouse-1", "", ""),
         ("replica_2", "858993459", "clickhouse-2", "", ""),
         ("server_volume_timeline", "1717986918", "", ":state_migrated", "512"),
+        ("server_volume_timeline_held", "1717986918", "", ":state_migrated", "512"),
     ]
 ]
 
