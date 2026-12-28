@@ -79,9 +79,16 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
-- A route is one route file in package `api`, whose declaration states its policy; its module's defaults fill each policy field the declaration leaves at its zero value.
+- A route is declared once, with its policy; its module's defaults fill each policy field the declaration leaves at its zero value.
+  A subject with a web package of its own declares each route as an operation in `dispatchops/<subject>`, which a client can import, since it holds the types and the policy and no handler.
+  Its web package `internal/dispatch/<subject>/routes` binds each operation to a handler, and imports neither package `api` nor `internal/dispatch/app`; `internal/dispatch/github` is the first such subject.
+  The routes of every other subject are route files in package `api`.
   `internal/dispatch/app` composes the API from its module list.
-  A new route is a `/api/v2` row file, and only a test hook is a new `/api/v1` file.
+  A new route is served at `/api/v2`, and only a test hook is new at `/api/v1`.
+
+- Only package `internal/dispatch/github` writes the tables that hold what GitHub allows a reader to see: the linked accounts, the readers' proofs, each repository's visibility and generation, and the snippet cache.
+  Every other package calls its functions, so one place decides when a proof or a cached file ends.
+  A test of another package seeds those tables through `internal/dispatch/github/githubtest`.
 
 - Each route of the table and each socket declares who may call it, its caller rule, and the router refuses a caller the rule does not admit before the handler runs (`internal/dispatch/api/route_callers.go`).
   The server refuses to start with a route or a socket that declares none, so a new route cannot leave it out.

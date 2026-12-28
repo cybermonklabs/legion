@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Dispatch's GitHub code stands in packages of its own. `internal/dispatch/github` alone writes the
+  linked accounts, the readers' proofs, each repository's visibility and generation, and the snippet
+  cache. `dispatchops/github` declares the six GitHub operations, with their types in
+  `dispatchwire/github`, and `internal/dispatch/github/routes` serves them. Every route answers as
+  before. `store`'s GitHub files, `githubauthority` and package `api`'s GitHub handlers are gone.
+time: 2026-12-28T15:50:00Z
+custom:
+  Issue: INFRA-7486
