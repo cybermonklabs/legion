@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -18,6 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/roles"
+	envoystore "github.com/sjawhar/envoy/internal/store"
 )
 
 type stoppedPass struct {
@@ -108,6 +112,41 @@ func laneStateForward(owner string) *chain {
 	})
 }
 
+func laneStateKeep(owner string) *chain {
+	return laneStateChainOf(owner, destination{
+		subject: "notifications.role.reviewer", label: "role", id: "reviewer", role: "reviewer",
+		forward: &roleForward{keptFor: "reviewer", resolvedAt: time.Now()},
+	})
+}
+
+type handoverReads struct {
+	heldRoles
+	claimed func(ctx context.Context) error
+	kept    contracts.Envelope
+}
+
+func (r handoverReads) RoleClaim(ctx context.Context, role string) (envoystore.RoleClaim, error) {
+	if err := r.claimed(ctx); err != nil {
+		return envoystore.RoleClaim{}, err
+	}
+	return r.heldRoles.RoleClaim(ctx, role)
+}
+
+func (handoverReads) NextStoredMessage(context.Context, string, uint64) (bus.StoredMessage, error) {
+	return bus.StoredMessage{}, nats.ErrMsgNotFound
+}
+
+func (r handoverReads) NextKeptMessage(_ context.Context, _ string, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
+	data, err := json.Marshal(r.kept)
+	return bus.StoredMessage{Sequence: after + 1, Data: data}, searched, err
+}
+
+func (handoverReads) ReadKeptRoleCursor(context.Context, string) (bus.StoredKeptRoleCursor, error) {
+	return bus.StoredKeptRoleCursor{}, nil
+}
+
+func (handoverReads) StreamID(context.Context) (string, error) { return "", bus.ErrNoStreamID }
+
 func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 	batchStopped := &bus.BatchStopError{Cause: errors.New("the stream denied the batch's second message")}
 	timedOut := fmt.Errorf("%w: the acknowledgement timed out", bus.ErrNotAcknowledged)
@@ -118,6 +157,20 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 	notConnected := fmt.Errorf("%w: nats: connection closed", bus.ErrUnavailable)
 	unsentFor := func(cause error) error { return fmt.Errorf("%w: %w", bus.ErrUnsent, cause) }
 	failedRead := fmt.Errorf("%w: load the attempt: the database refused the read", model.ErrRelayUnsent)
+	untilTheStop := func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	atOnce := func(context.Context) error { return nil }
+	failing := func(context.Context) error { return errRoleBucketUnreachable }
+	keepAcknowledged := func(t *testing.T, p *stoppedPass) { p.sender.give(p.sender.kept(t, 0), nil) }
+	handoverRefused := func(cause error) func(*testing.T, *stoppedPass) {
+		return func(t *testing.T, p *stoppedPass) {
+			keepAcknowledged(t, p)
+			synctest.Wait()
+			p.sender.give(p.sender.request(t, 0), unsentFor(cause))
+		}
+	}
 	end := func(index int, outcome bus.BatchOutcome) func(*testing.T, *stoppedPass) {
 		return func(t *testing.T, p *stoppedPass) { p.batch(t, index).answer <- outcome }
 	}
@@ -134,6 +187,9 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 		itemRefusals  []error
 		refusal       error
 		pausesForward bool
+		pausesSettle  bool
+		pausesProbe   bool
+		claimed       func(ctx context.Context) error
 		before        func(t *testing.T, p *stoppedPass)
 		holds         bool
 		after         func(t *testing.T, p *stoppedPass)
@@ -447,6 +503,80 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			want: [][]sendState{{lost, lost, lost}, {lost}},
 		},
 		{
+			name:    "a keep the stream acknowledged whose handover the stop cut at the role's claim",
+			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateKeep("T-1")} },
+			claimed: untilTheStop,
+			before:  keepAcknowledged,
+			want:    [][]sendState{{lost}},
+		},
+		{
+			name:    "a keep the stream acknowledged whose handover the stop cut at its forward",
+			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateKeep("T-1")} },
+			claimed: atOnce,
+			before:  keepAcknowledged,
+			want:    [][]sendState{{lost}},
+			check: func(t *testing.T, p *stoppedPass, _ []*chain) {
+				p.sender.request(t, 0)
+			},
+		},
+		{
+			name:        "a keep the stream acknowledged whose handover failed a read, the stop coming while its probe ran",
+			chains:      func(*stoppedPass) []*chain { return []*chain{laneStateKeep("T-1")} },
+			claimed:     failing,
+			pausesProbe: true,
+			before:      keepAcknowledged,
+			holds:       true,
+			after:       func(_ *testing.T, p *stoppedPass) { close(p.sender.probing) },
+			want:        [][]sendState{{lost}},
+		},
+		{
+			name:    "a keep the stream acknowledged whose handover failed a read and whose probe answered before the stop",
+			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateKeep("T-1")} },
+			claimed: failing,
+			before:  keepAcknowledged,
+			want:    [][]sendState{{reached}},
+		},
+		{
+			name:    "a keep the stream acknowledged whose handover the hold's deadline refused",
+			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateKeep("T-1")} },
+			claimed: atOnce,
+			before:  handoverRefused(bus.ErrWindowDeadline),
+			want:    [][]sendState{{lost}},
+		},
+		{
+			name:    "a keep the stream acknowledged whose handover the reply path's fence refused",
+			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateKeep("T-1")} },
+			claimed: atOnce,
+			before:  handoverRefused(bus.ErrReplyPathShut),
+			want:    [][]sendState{{lost}},
+		},
+		{
+			name:         "a keep whose cut handover answered before the pass saw the stop",
+			chains:       func(*stoppedPass) []*chain { return []*chain{laneStateSingle("T-1"), laneStateKeep("T-2")} },
+			claimed:      untilTheStop,
+			pausesSettle: true,
+			before: func(t *testing.T, p *stoppedPass) {
+				keepAcknowledged(t, p)
+				p.sender.give(p.sender.single(t, 0), nil)
+			},
+			holds:   true,
+			after:   func(_ *testing.T, p *stoppedPass) { p.handForwardOn() },
+			want:    [][]sendState{{reached}, {lost}},
+			singles: 1,
+		},
+		{
+			name:    "a keep whose handover forwarded the copy before the stop",
+			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateKeep("T-1"), laneStateSingle("T-2")} },
+			claimed: atOnce,
+			before: func(t *testing.T, p *stoppedPass) {
+				keepAcknowledged(t, p)
+				synctest.Wait()
+				p.sender.give(p.sender.request(t, 0), nil)
+			},
+			want:    [][]sendState{{reached}, {lost}},
+			singles: 1,
+		},
+		{
 			name: "a relay launched ahead answered before the stop",
 			chains: func(p *stoppedPass) []*chain {
 				return []*chain{p.relayChain("T-1", "first", "second"), laneStateSingle("T-2")}
@@ -672,10 +802,28 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 					deps.clock = p.now
 					defer p.handForwardOn()
 				}
+				if row.pausesProbe {
+					p.sender.probing = make(chan struct{})
+				}
+				settled := func(string) {}
+				if row.pausesSettle {
+					p.handOn = make(chan struct{})
+					settled = func(string) { <-p.handOn }
+					defer p.handForwardOn()
+				}
 				chains := row.chains(p)
+				if row.claimed != nil {
+					reads := handoverReads{heldRoles: heldRoles{Windows: roles.Windows{Now: roleRigNow}}, claimed: row.claimed}
+					for _, c := range chains {
+						if send := c.sends[0]; send.dest.forward != nil {
+							reads.kept = routedEnvelope(send)
+						}
+					}
+					deps.RoleClaims, deps.Sessions, deps.KeptLanes = reads, reads, reads
+				}
 				done := make(chan struct{})
 				go func() {
-					sendChains(ctx, deps, unfenced{}, uuid.Nil, p.sender, chains, func(string) {})
+					sendChains(ctx, deps, unfenced{}, uuid.Nil, p.sender, chains, settled)
 					close(done)
 				}()
 				synctest.Wait()
@@ -743,5 +891,25 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+func TestASendThatThePassesOwnStopEndedIsReleasedWithNoFailure(t *testing.T) {
+	recorder := &logtest.Recorder{}
+	logtest.SetDefault(t, recorder)
+	deps, registry := countingRefusals(Deps{})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cut := fmt.Errorf("the handover the stop cut: %w", ctx.Err())
+
+	if verdict := judgeSend(ctx, deps, cut, &roleForward{keptFor: "reviewer"}, "expired copy"); verdict != (sendVerdict{outcome: sendReleased}) {
+		t.Errorf("a send the pass's own stop ended is judged %+v, want it released at once", verdict)
+	}
+	if lines := recorder.Records(); len(lines) != 0 {
+		t.Errorf("a send the pass's own stop ended logged %v, want nothing", lines)
+	}
+	if reasons := failureReasons(t, registry); strings.Contains(reasons, "envoy_dispatch_outbox_publish_failures_total{") {
+		t.Errorf("a send the pass's own stop ended counted a publish failure:\n%s", reasons)
 	}
 }
