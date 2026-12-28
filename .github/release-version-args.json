@@ -297,5 +297,50 @@
       ".github/go-release-targets.json",
       ".github/agent-secrets-client-targets.json"
     ]
+  },
+  "pi_cipher": {
+    "npm": ["@sjawhar/pi-cipher"],
+    "content_decision": true,
+    "patch_paths": [
+      "skills/agent-secrets/",
+      "scripts/pi-plugin-prepack.sh",
+      "scripts/plugin-skills.ts"
+    ],
+    "paths": [
+      "plugins/pi-cipher/",
+      "skills/agent-secrets/",
+      "scripts/pi-plugin-prepack.sh",
+      "scripts/plugin-skills.ts"
+    ]
+  },
+  "claude_code_cipher": {
+    "npm": ["@sjawhar/claude-code-cipher"],
+    "content_decision": true,
+    "patch_paths": [
+      "skills/agent-secrets/",
+      "scripts/cipher-pack-skills.sh",
+      "scripts/plugin-skills.ts"
+    ],
+    "paths": [
+      "plugins/claude-code-cipher/",
+      "skills/agent-secrets/",
+      "scripts/cipher-pack-skills.sh",
+      "scripts/plugin-skills.ts"
+    ]
+  },
+  "codex_cipher": {
+    "npm": ["@sjawhar/codex-cipher"],
+    "content_decision": true,
+    "patch_paths": [
+      "skills/agent-secrets/",
+      "scripts/cipher-pack-skills.sh",
+      "scripts/plugin-skills.ts"
+    ],
+    "paths": [
+      "plugins/codex-cipher/",
+      "skills/agent-secrets/",
+      "scripts/cipher-pack-skills.sh",
+      "scripts/plugin-skills.ts"
+    ]
   }
 }

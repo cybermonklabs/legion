@@ -28,6 +28,9 @@ FAMILIES = {
     "pi_dispatch": ("pi-dispatch-v", "77.8.9", "76.7.8", True, True),
     "claude_envoy": ("claude-envoy-v", "55.6.7", "54.5.6", True, True),
     "codex_envoy": ("codex-envoy-v", "56.7.8", "55.6.7", True, True),
+    "pi_cipher": ("pi-cipher-v", "88.9.0", "87.8.9", True, True),
+    "claude_code_cipher": ("claude-code-cipher-v", "89.0.1", "88.9.0", True, True),
+    "codex_cipher": ("codex-cipher-v", "90.1.2", "89.0.1", True, True),
     "envoy_infra": ("envoy-infra-v", "66.7.8", "65.6.7", False, False),
 }
 IMAGE_DIGEST = "sha256:" + "9" * 64
@@ -38,7 +41,7 @@ WORKER_IMAGE = "ghcr.io/example/project-worker"
 LISTENER_IMAGE = "example.invalid/listener"
 CLAUDE_GROUPS = ("claude_npm", "claude_release")
 CODEX_GROUPS = ("codex_npm", "codex_release")
-PLUGIN_GROUPS = ("pi_envoy", "pi_legion", "pi_dispatch", *CLAUDE_GROUPS, *CODEX_GROUPS)
+PLUGIN_GROUPS = ("pi_envoy", "pi_legion", "pi_dispatch", "pi_cipher", "claude_code_cipher", "codex_cipher", *CLAUDE_GROUPS, *CODEX_GROUPS)
 LEGION_GROUPS = ("worker_version", "legion_release")
 ENVOY_GROUPS = ("listener", "listener_version")
 
@@ -300,7 +303,7 @@ case $program in
     event assets "$1" "${@:3}"
     event release "$1" ;;
   release-publish-npm.sh) event npm "$1" "$2" "$(tar -xOf "$3" package/package.json)" ;;
-  release-npm-package-exists.sh) [ "$1" = @sjawhar/pi-dispatch ]; echo true ;;
+  release-npm-package-exists.sh) echo true ;;
   release-push.sh)
     case $1 in
       push-pin) [ -n "$DEPLOY_KEY" ]; event pin "$2" ;;
@@ -314,7 +317,7 @@ case $program in
     event consume legion "$2" "$VERSION" "$PI_ENVOY_VERSION" "$PI_LEGION_VERSION"
     mkdir -p assets out; echo "$2" > out/target; echo "legion $2" > "assets/legion-${2/\//-}.tar.gz" ;;
   release-smoke-legion.sh) event consume legion-smoke "$(<out/target)" "$VERSION" "$PI_ENVOY_VERSION" "$PI_LEGION_VERSION" ;;
-  release-pi-envoy-version.sh | release-pi-legion-version.sh | release-claude-envoy-version.sh | release-claude-envoy-check-packed.sh | release-codex-envoy-check-packed.sh | release-pi-dispatch-manifest.sh)
+  release-pi-envoy-version.sh | release-pi-legion-version.sh | release-claude-envoy-version.sh | release-codex-envoy-version.sh | release-claude-envoy-check-packed.sh | release-codex-envoy-check-packed.sh | release-claude-envoy-manifest-repository.sh | release-pi-dispatch-manifest.sh | release-cipher-manifest.sh)
     event consume "$program" "$VERSION" ;;
   release-build-agent-secrets.sh)
     event consume agent-secrets "$TAG"
@@ -492,6 +495,7 @@ class ReleaseFixtures:
             "plan", "create", "publish-npm", "push", "build-legion", "smoke-legion", "pi-envoy-version",
             "pi-legion-version", "claude-envoy-version", "claude-envoy-check-packed", "codex-envoy-check-packed",
             "build-agent-secrets", "build-envoy-infra", "publish-index", "registry-image", "npm-package-exists", "pi-dispatch-manifest",
+            "cipher-manifest",
         )] + [scripts / "repo-paths.sh", scripts / "check-loadtest-image.sh", provider / "build.sh"] + [
             self.seed / "bin" / name for name in ("go", "docker", "skopeo", "gh", "npm", "bazel")
         ]:
@@ -510,7 +514,10 @@ class ReleaseFixtures:
             ("repo/packages/pi-legion", "pi-legion", "pi_legion"),
             ("repo/plugins/pi-dispatch", "pi-dispatch", "pi_dispatch"),
             ("repo/packages/claude-envoy", "claude-envoy", "claude_envoy"),
-            ("temp/codex-envoy-tarball", "codex-envoy", "claude_envoy"),
+            ("temp/codex-envoy-tarball", "codex-envoy", "codex_envoy"),
+            ("repo/plugins/pi-cipher", "pi-cipher", "pi_cipher"),
+            ("repo/plugins/claude-code-cipher", "claude-code-cipher", "claude_code_cipher"),
+            ("repo/plugins/codex-cipher", "codex-cipher", "codex_cipher"),
         ):
             (self.seed / path).mkdir(parents=True, exist_ok=True)
             (self.seed / path / f"sjawhar-{package}.tgz").write_bytes(
@@ -640,6 +647,9 @@ def expected_effects(sha):
         "pi_envoy": [("npm", "@sjawhar/pi-envoy", "33.4.5"), ("release", "pi-envoy-v33.4.5")],
         "pi_legion": [("npm", "@sjawhar/pi-legion", "44.5.6"), ("release", "pi-legion-v44.5.6")],
         "pi_dispatch": [("npm", "@sjawhar/pi-dispatch", "77.8.9"), ("release", "pi-dispatch-v77.8.9")],
+        "pi_cipher": [("npm", "@sjawhar/pi-cipher", "88.9.0"), ("release", "pi-cipher-v88.9.0")],
+        "claude_code_cipher": [("npm", "@sjawhar/claude-code-cipher", "89.0.1"), ("release", "claude-code-cipher-v89.0.1")],
+        "codex_cipher": [("npm", "@sjawhar/codex-cipher", "90.1.2"), ("release", "codex-cipher-v90.1.2")],
         "claude_npm": [("npm", "@sjawhar/claude-envoy", "55.6.7")],
         "codex_npm": [("npm", "@sjawhar/codex-envoy", "56.7.8")],
         "claude_release": [("release", "claude-envoy-v55.6.7")],
@@ -978,7 +988,7 @@ class WorkflowRun:
         elif key == "contract_order":
             return True, {"stamp": "v1:fixture"}
         elif "run" in step and (kind != "build" or re.search(
-            r"scripts/(release-(plan|build|smoke|\w+-\w+-(version|check-packed)|pi-dispatch-manifest\.sh)|repo-paths|check-loadtest-image)"
+            r"scripts/(release-(plan|build|smoke|\w+-\w+-(version|check-packed)|(pi-dispatch|cipher)-manifest\.sh)|repo-paths|check-loadtest-image)"
             r"|aws-provider/(build\.sh|pins\.json)|worker\.oci\.tar|bazel/images/|LOADTEST_DOCKERFILE|TestIntakeImageInventory", step["run"]
         )) and key != "go":
             values = {name: string(value) for name, value in (ctx["env"] | {
@@ -1532,6 +1542,7 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
             ("release-pi-envoy-version.sh", "33.4.5"), ("release-pi-legion-version.sh", "44.5.6"), ("release-pi-dispatch-manifest.sh", "77.8.9"),
             ("release-claude-envoy-version.sh", "55.6.7"), ("release-claude-envoy-check-packed.sh", "55.6.7"),
             ("release-claude-envoy-version.sh", "56.7.8"), ("release-codex-envoy-check-packed.sh", "56.7.8"),
+            ("release-cipher-manifest.sh", "88.9.0"), ("release-cipher-manifest.sh", "89.0.1"), ("release-cipher-manifest.sh", "90.1.2"),
             ("agent-secrets", "legion-envoy-v22.3.4"), ("envoy-infra", "66.7.8"),
         ]))
         [worker] = run.ledger("worker-input")

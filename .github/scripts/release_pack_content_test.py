@@ -39,9 +39,12 @@ class PackContentDecisionTest(unittest.TestCase):
          ".github/scripts/release-pack-prebuild-claude.sh"),
         ("codex_envoy", "packages/claude-envoy/codex", "@sjawhar/codex-envoy",
          ".github/scripts/release-pack-prebuild-codex.sh"),
+        ("pi_cipher", "plugins/pi-cipher", "@sjawhar/pi-cipher", None),
+        ("claude_code_cipher", "plugins/claude-code-cipher", "@sjawhar/claude-code-cipher", None),
+        ("codex_cipher", "plugins/codex-cipher", "@sjawhar/codex-cipher", None),
     ]
 
-    # Four mutations and the families whose pack changes for each.
+    # Five mutations and the families whose pack changes for each.
     MUTATIONS = [
         {
             "label": "dispatch-http.ts (DispatchClient via DISPATCH_URL_SETTING constant)",
@@ -66,6 +69,12 @@ class PackContentDecisionTest(unittest.TestCase):
             "file": "packages/pi-shared/src/legion-phase-ops.test.ts",
             "sed": r"$ a\// test-only mutation marker",
             "expected_changed": set(),
+        },
+        {
+            "label": "agent-secrets SKILL.md (shipped skill in all cipher and envoy families)",
+            "file": "skills/agent-secrets/SKILL.md",
+            "sed": r"$ a\<!-- cipher mutation marker -->",
+            "expected_changed": {"pi_envoy", "claude_envoy", "codex_envoy", "pi_cipher", "claude_code_cipher", "codex_cipher"},
         },
     ]
 
