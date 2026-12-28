@@ -413,9 +413,14 @@ The three share one module, which pins their dependency versions, and one image;
   Two Dispatch processes whose roles include `worker` write the bucket at once with no lease; a write that deleted a key reads the private projects again, lists the bucket after that read, and puts each key of that read the bucket lacks, so a project private at a write's last read holds its key once that write and every write that deleted it before that read have ended.
 
 - Three gates decide who gets a private record: an ordinary listener's relay by the session's entry, an edge listener's by its own admission, while that entry names the same projects, and a relay socket by the token that opened it.
-  While the two differ, or name no project, or a registration that narrowed them still runs, an edge gives every frame of the session back, since a frame it drops never comes again.
-  That wait ends within the registration's budget and the time that the write of its known-session record has after it, and the frames are then judged by the projects that stand.
-  An edge removes no GitHub topic of a session meanwhile, since the topic can be one of a project that only the entry names.
+  While the two differ, or name no project, an edge gives every frame of the session back, since a frame it drops never comes again; that wait ends at the next registration or role claim that makes them the same.
+  A registration that takes a project away marks the entry with the time by which it must have ended (`session.SessionEntry.NarrowedUntil`), and until then an edge gives back each frame that the entry's projects do not pass, since the registration can still add the project that the frame needs.
+  The mark is on the entry, so it holds for the edge that relays the session, whichever listener runs the registration.
+  Only the registration's own write of the entry takes its mark away, since no other writer can tell whether that registration has ended; where it makes no such write, the mark ends by its time, which is the registration's budget and the time that the write of its known-session record has after it.
+  A registration that finds the mark of another one replaces it with a later mark that neither takes away, since either can end first.
+  The mark ends by itself because a session has at most 16 frames in flight at an edge: under a mark with no end, as many frames outside its projects would stop all its messages.
+  Each listener reads the mark's time by its own clock: one that runs ahead of the writer's ends the wait early by the difference, and drops such a frame although the registration can still run, while one that runs behind only makes frames wait longer.
+  An edge removes no GitHub topic of a session while the two differ or the mark stands, since the topic can be one of a project that only one of them names or that the registration adds.
   A role claim changes an edge's admission only once the entry names its token's projects, so the admission never runs ahead of the entry on a claim that is refused.
   One function answers all three for a record on a private subject; for a public one each keeps its own rule, since an edge passes only its sessions' own projects and holds no list of private ones.
   A registration that the session's recorded key or proof allows, and whose token leaves out a project that the entry or an edge's admission names, narrows both once, before its topics are judged, so no later refusal or failure leaves the access of an earlier token in place, whatever the consumer's filter still matches.

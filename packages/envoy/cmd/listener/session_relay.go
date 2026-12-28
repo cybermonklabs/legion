@@ -2467,17 +2467,22 @@ func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) 
 	if m.repositories == nil {
 		return m.privateWithholds(sessionID, msg)
 	}
-	projects, stands, admitted := m.delivery.admissions.standing(sessionID)
+	projects, admitted := m.delivery.admissions.of(sessionID)
 	if !admitted {
 		return frameHolds()
 	}
-	if !stands {
+	narrowing := false
+	if m.sessions != nil {
+		var names bool
+		if names, narrowing = entryNames(m.sessions, sessionID, projects); !names {
+			return frameGivesBack()
+		}
+	}
+	verdict := edgeFrameVerdict(m.repositories, projects, messageScope(sessionID, msg))
+	if narrowing && verdict.action != framePass {
 		return frameGivesBack()
 	}
-	if m.sessions != nil && !entryNames(m.sessions, sessionID, projects) {
-		return frameGivesBack()
-	}
-	return edgeFrameVerdict(m.repositories, projects, messageScope(sessionID, msg))
+	return verdict
 }
 
 func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.SessionMessage, reason string) bool {

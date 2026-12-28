@@ -750,9 +750,10 @@ func pruneEdgeInterests(ctx context.Context, d *listenerDeps, machineID string) 
 			}
 			continue
 		}
-		projects, stands, admitted := d.consumers.admissions.standing(item.SessionID)
+		projects, admitted := d.consumers.admissions.of(item.SessionID)
+		names, narrowing := entryNames(d.sessions, item.SessionID, projects)
 		repositories, complete := d.repositories.standing(projects)
-		if !admitted || !stands || !complete || !entryNames(d.sessions, item.SessionID, projects) {
+		if !admitted || !names || narrowing || !complete {
 			if failing[item.SessionID] {
 				unremoved[item.SessionID] = true
 			}

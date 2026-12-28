@@ -89,8 +89,8 @@ func (c *accessCase) requireNone(t *testing.T) relayedFrame {
 
 func (c *accessCase) forgetScope(t *testing.T) {
 	t.Helper()
-	if _, narrowed, err := c.rig.deps.sessions.NarrowCredentialWithin(t.Context(), accessSession, nil); err != nil || !narrowed {
-		t.Fatalf("take the recorded projects away: narrowed %t, %v", narrowed, err)
+	if _, mark, err := c.rig.deps.sessions.NarrowCredentialWithin(t.Context(), accessSession, nil, 0, false); err != nil || mark == 0 {
+		t.Fatalf("take the recorded projects away: mark %d, %v", mark, err)
 	}
 	testwait.Eventually(t, "the session's access to be one nothing recorded", func() bool {
 		entry, err := c.rig.deps.sessions.Get(accessSession)
@@ -271,8 +271,8 @@ func TestAnEdgeRelaysAPrivateRecordByTheSessionsAccess(t *testing.T) {
 	t.Parallel()
 	both, own := []string{"INFRA", "PRIV"}, []string{"INFRA"}
 	refusedElsewhere := func(t *testing.T, c *accessCase, projects ...string) (waiting []contracts.Envelope) {
-		if _, narrowed, err := c.rig.deps.sessions.NarrowCredentialWithin(t.Context(), accessSession, own); err != nil || !narrowed {
-			t.Fatalf("the other replica's narrowing: %t, %v", narrowed, err)
+		if _, mark, err := c.rig.deps.sessions.NarrowCredentialWithin(t.Context(), accessSession, own, 0, false); err != nil || mark == 0 {
+			t.Fatalf("the other replica's narrowing: mark %d, %v", mark, err)
 		}
 		for _, project := range projects {
 			waiting = append(waiting, c.record(t, project, true))
@@ -295,6 +295,7 @@ func TestAnEdgeRelaysAPrivateRecordByTheSessionsAccess(t *testing.T) {
 		}},
 		{name: "a registration that lost it is refused", start: both, action: frameDrop, change: func(t *testing.T, c *accessCase) {
 			c.register(t, http.StatusForbidden, c.token(own...), c.topics("INFRA", "PRIV")...)
+			c.endNarrowing()
 		}},
 		{name: "another replica's refusal is followed by a registration that lost it", start: both, action: frameDrop, change: func(t *testing.T, c *accessCase) {
 			waiting := refusedElsewhere(t, c, "INFRA", "PRIV")
@@ -312,6 +313,7 @@ func TestAnEdgeRelaysAPrivateRecordByTheSessionsAccess(t *testing.T) {
 			waiting := refusedElsewhere(t, c, append(slices.Repeat([]string{"PRIV"}, relayEdgeInFlight+1), "INFRA")...)
 			c.rig.repositories.failWith(http.StatusServiceUnavailable)
 			c.register(t, http.StatusServiceUnavailable, c.token(own...), append(c.topics("INFRA"), "notifications.github.acme.priv.>")...)
+			c.endNarrowing()
 			requireFrames(t, c.standIn.receive(t, 1), waiting[len(waiting)-1])
 		}},
 		{name: "the stored entry names the same projects in another order", start: both, action: framePass, change: func(t *testing.T, c *accessCase) {
@@ -380,9 +382,10 @@ func (c *accessCase) awaitGivenBack(t *testing.T, messages int) {
 
 // TestAnEdgeKeepsAGithubEventWhileTheSessionsAccessChanges: a session's token names INFRA, then PRIV,
 // and both work in acme/pub. The first registration with the new token narrows the session's access
-// to no project and then fails, before the listener admits it or after. An event of acme/pub waits
-// until the next registration and arrives then, with no gap. It fails where the relay asks which
-// repositories no project works in: it then acknowledges the event as withheld and tells of a gap.
+// to no project and then fails, before the listener admits it or after. An event of acme/pub that
+// comes once the time of the failed one has passed waits until the next registration and arrives
+// then, with no gap. It fails where the relay asks which repositories no project works in: it then
+// acknowledges the event as withheld and tells of a gap.
 func TestAnEdgeKeepsAGithubEventWhileTheSessionsAccessChanges(t *testing.T) {
 	t.Parallel()
 	const event = "notifications.github.acme.pub.>"
@@ -410,6 +413,7 @@ func TestAnEdgeKeepsAGithubEventWhileTheSessionsAccessChanges(t *testing.T) {
 
 			restore := row.fail(t, c)
 			c.register(t, row.status, c.token("PRIV"), append(c.topics("PRIV"), event)...)
+			c.endNarrowing()
 			stored := c.rig.storeGithubEvent(t, "acme/pub", "pr.9")
 			c.awaitGivenBack(t, 1)
 			restore()

@@ -294,16 +294,16 @@ func TestAClaimThatNamesNoProjectIsRecordedOnlyForAService(t *testing.T) {
 // A refused registration narrows the projects an entry records to those the refused token names,
 // and only over the credential its first read found (NarrowCredentialWithin): an entry of
 // [INFRA PRIV] refused for a token naming [INFRA NEW] reads [INFRA], never NEW, with every other
-// field as it stood; one refused for a token naming none of its projects reads [] with its
-// credential as one nothing recorded, never as a token of no project's, which every token is shown;
-// a gap mark or a role claim's refresh landing between the read and the write keeps that
-// credential, so the write that lost reads again and narrows; a role claim's credential naming
-// [INFRA PRIV QA] landing there keeps [INFRA PRIV QA], and a registration naming [INFRA PRIV]
-// admitted there keeps [INFRA PRIV]. Each row runs on a clock that moves between the writes and on
-// one frozen in a single millisecond, where only the admitted registration's admission token tells
-// it from the one the refusal read. Controls: a registration admitted after the narrowing writes
-// [INFRA PRIV] as every registration does, and a token naming every project of the entry writes
-// nothing.
+// field but the narrowing's mark as it stood; one refused for a token naming none of its projects
+// reads [] with its credential as one nothing recorded, never as a token of no project's, which
+// every token is shown; a gap mark or a role claim's refresh landing between the read and the write
+// keeps that credential, so the write that lost reads again and narrows; a role claim's credential
+// naming [INFRA PRIV QA] landing there keeps [INFRA PRIV QA], and a registration naming
+// [INFRA PRIV] admitted there keeps [INFRA PRIV]. Each row runs on a clock that moves between the
+// writes and on one frozen in a single millisecond, where only the admitted registration's
+// admission token tells it from the one the refusal read. Controls: a registration admitted after
+// the narrowing writes [INFRA PRIV] as every registration does, and a token naming every project
+// of the entry writes nothing.
 func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 	t.Parallel()
 	type step func(t *testing.T, r *SessionRegistry, now *clocktest.Fake, sessionID string, frozen bool)
@@ -386,7 +386,8 @@ func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 				if row.between != nil {
 					r.callThrough(t, &raceOnFirstWrite{KeyValue: r.watcher.KV().Legacy(), before: func() { row.between(t, other, now, sessionID, frozen) }})
 				}
-				wrote, narrows, err := r.NarrowCredentialWithin(ctx, sessionID, row.token)
+				wrote, mark, err := r.NarrowCredentialWithin(ctx, sessionID, row.token, time.Second, false)
+				narrows := mark != 0
 				if err != nil {
 					t.Fatalf("narrow %s's credential: %v", sessionID, err)
 				}
@@ -416,6 +417,108 @@ func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 	}
 }
 
+// TestAnEntryReadsAsNarrowedUntilTheRegistrationThatNarrowedItIsStored: a registration narrows a
+// session's projects, and the entry reads so for every listener. Every other write leaves it so: a
+// renewal, a role claim's refresh and its credential, a gap mark, an unchanged rewrite, and the full
+// write of another registration. It ends with the registration's own full write, or once the time
+// that the registration may take has passed. Where two registrations that narrowed it overlap, it
+// ends once the time of both has passed.
+func TestAnEntryReadsAsNarrowedUntilTheRegistrationThatNarrowedItIsStored(t *testing.T) {
+	t.Parallel()
+	client := setupNATS(t)
+	now := clocktest.New(time.Date(2026, 12, 28, 6, 0, 0, 0, time.UTC))
+	r, other := openBindingRegistry(t, client, WithSessionClock(now.Now)), openBindingRegistry(t, client, WithSessionClock(now.Now))
+	ctx := testwait.Context(t)
+	const sessionID, lasts = "ses_narrowed_until", 4 * time.Second
+	both, kept := []string{"INFRA", "OSS"}, []string{"OSS"}
+	marks := map[string]int64{}
+	entry := func(mark string, projects ...string) SessionEntry {
+		return SessionEntry{MachineID: "edge-a", Projects: projects, BrokerToken: true, NarrowedUntil: marks[mark]}
+	}
+	register := func(mark string) func() error {
+		return func() error {
+			_, _, err := r.PutWithin(ctx, sessionID, entry(mark, both...), nil)
+			return err
+		}
+	}
+	narrow := func(mark string, admissionToo bool) func() error {
+		return func() (err error) {
+			_, marks[mark], err = r.NarrowCredentialWithin(ctx, sessionID, kept, lasts, admissionToo)
+			return err
+		}
+	}
+	pass := func(d time.Duration) func() error {
+		return func() error { now.Advance(d); return nil }
+	}
+	for _, step := range []struct {
+		name     string
+		write    func() error
+		projects []string
+		narrowed bool
+	}{
+		{"a registration", register(""), both, false},
+		{"a narrowing", narrow("alone", false), kept, true},
+		{"its registration's full write", register("alone"), both, false},
+		{"the first narrowing", narrow("first", false), kept, true},
+		{"a renewal", func() error {
+			return other.RenewWithin(ctx, sessionID, func(SessionEntry) bool { return true }, nil)
+		}, kept, true},
+		{"a gap mark", func() error { return other.SetRepositoryGap(ctx, sessionID, "owed", nil) }, kept, true},
+		{"the gap mark's end", func() error { return other.ClearRepositoryGap(ctx, sessionID, "owed", nil) }, kept, true},
+		{"an unchanged rewrite", func() error { _, _, err := other.RewriteUnchanged(ctx, sessionID, nil); return err }, kept, true},
+		{"an unchanged registration", func() error {
+			held, revision, found := other.CachedWithRevision(sessionID)
+			if !found {
+				return errors.New("the registry's own copy holds no entry")
+			}
+			_, _, lost, err := other.PutAt(ctx, sessionID, held, revision, nil)
+			if err == nil && lost {
+				return errors.New("the write lost at the revision that the copy holds")
+			}
+			return err
+		}, kept, true},
+		{"a role claim", func() error {
+			_, _, registration, err := other.PutClearingGap(ctx, sessionID, "edge-b", true)
+			if err != nil {
+				return err
+			}
+			_, err = other.ClaimCredentialWithin(ctx, sessionID, registration, both, true)
+			return err
+		}, both, true},
+		{"another registration's narrowing", narrow("second", false), kept, true},
+		{"the other registration's full write", register("second"), both, true},
+		{"the first registration's full write", register("first"), both, true},
+		{"a full write of a registration that narrowed nothing", register(""), both, true},
+		{"the time that the two may take", pass(lasts + time.Millisecond), both, false},
+		{"a narrowing whose registration is never stored", narrow("third", false), kept, true},
+		{"almost all the time that its registration may take", pass(lasts - time.Millisecond), kept, true},
+		{"the rest of it", pass(time.Millisecond), kept, false},
+		{"a narrowing of a listener's admission alone", narrow("fourth", true), kept, true},
+		{"its registration's full write, which sets a told resume point back", func() error {
+			_, _, err := r.PutSettingTold(ctx, sessionID, entry("fourth", both...), nil, nil)
+			return err
+		}, both, false},
+	} {
+		if err := step.write(); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		stored, found, err := other.StoredByWriter(ctx, sessionID)
+		if err != nil || !found {
+			t.Fatalf("read the entry after %s: found %t, %v", step.name, found, err)
+		}
+		if narrowed := other.Narrowing(stored); narrowed != step.narrowed || !slices.Equal(stored.Projects, step.projects) {
+			t.Errorf("after %s the entry names %v, narrowed %t; want %v, %t", step.name, stored.Projects, narrowed, step.projects, step.narrowed)
+		}
+	}
+	const absent = "ses_narrowed_absent"
+	if _, _, err := r.PutWithin(ctx, absent, entry("fourth", both...), nil); err != nil {
+		t.Fatalf("register %s: %v", absent, err)
+	}
+	if stored, err := r.Get(absent); err != nil || stored.NarrowedUntil != 0 {
+		t.Errorf("a registration over no entry carries the mark %d, %v; want none", stored.NarrowedUntil, err)
+	}
+}
+
 // A refused registration narrows nothing of an entry a service credential wrote: it records no
 // project to narrow, so its credential stays recorded as a service's, which every token is shown
 // and the relay hands every frame. Control: the same narrowing of a broker token's entry writes.
@@ -435,7 +538,8 @@ func TestARefusedRegistrationNarrowsNoServiceEntry(t *testing.T) {
 		if _, _, err := r.PutWithin(ctx, row.sessionID, row.entry, nil); err != nil {
 			t.Fatalf("%s: register: %v", row.name, err)
 		}
-		_, narrows, err := r.NarrowCredentialWithin(ctx, row.sessionID, []string{"INFRA"})
+		_, mark, err := r.NarrowCredentialWithin(ctx, row.sessionID, []string{"INFRA"}, time.Second, false)
+		narrows := mark != 0
 		if err != nil {
 			t.Fatalf("%s: narrow: %v", row.name, err)
 		}

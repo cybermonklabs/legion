@@ -2298,14 +2298,25 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				return
 			}
 			landed = true
+			var unrecorded error
 			if mayRecord && (brokerToken || !own) {
 				mayRecord, unjudged = d.judgeClaimant(ctx, r, body.SessionID)
 				if mayRecord {
-					if err := d.recordClaimant(ctx, r, body.SessionID, registration); err != nil {
-						writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
-						return
-					}
+					unrecorded = d.recordClaimant(ctx, r, body.SessionID, registration)
 				}
+			}
+			var handoverWarning string
+			var handoverErr error
+			if unjudged == nil && unrecorded == nil {
+				handoverWarning, handoverErr = claimHandover(ctx, r, d, logger, body.Role, replaced, body.SessionID, tries.replaced == replaced)
+			}
+			startHandover(*d.delivery, body.Role, runTakenRoleDrain)
+			if tries.replaced != "" {
+				narrowFormerHolder(ctx, d, logger, body.Role, body.SessionID, tries.replaced)
+			}
+			if unrecorded != nil {
+				writeStoreError(ctx, w, unrecorded, http.StatusServiceUnavailable)
+				return
 			}
 			if unjudged != nil {
 				logger.Warn("listener role claim landed, but its token was not judged by the session's known-session record; the session's projects stay as they were and the claim is answered 503 so its client claims again",
@@ -2313,11 +2324,6 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				w.Header().Set("Retry-After", "1")
 				writeJSONError(w, http.StatusServiceUnavailable, unjudged.Error())
 				return
-			}
-			handoverWarning, handoverErr := claimHandover(ctx, r, d, logger, body.Role, replaced, body.SessionID, tries.replaced == replaced)
-			startHandover(*d.delivery, body.Role, runTakenRoleDrain)
-			if tries.replaced != "" {
-				narrowFormerHolder(ctx, d, logger, body.Role, body.SessionID, tries.replaced)
 			}
 			if handoverErr != nil {
 				logger.Warn("listener role claim landed, but the handover of the session it replaces was not judged or its record did not store; the claim is answered 503 so its client claims again",
@@ -2853,7 +2859,7 @@ func (d *listenerDeps) registerSession(
 	ctx context.Context,
 	budgetEnds time.Time,
 	machineID string,
-	body listenerwire.SubscribeRequest, planned, projects []string, brokerToken bool,
+	body listenerwire.SubscribeRequest, planned, projects []string, brokerToken bool, narrowed int64,
 	hold *edgeTopicHold,
 	notice *registrationGap,
 	move *registrationMove,
@@ -2916,7 +2922,7 @@ func (d *listenerDeps) registerSession(
 		}
 		var leftOut []filterLeftOut
 		plan, leftOut = planWithoutLeftOut(body.SessionID, plan)
-		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects, brokerToken, notice, move)
+		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects, brokerToken, narrowed, notice, move)
 		registered.dropped = dropped
 		if refusal != nil {
 			filtered = filtered || refusal.filtered
@@ -2986,7 +2992,7 @@ func (d *listenerDeps) registerPass(
 	ctx context.Context,
 	budgetEnds time.Time,
 	machineID string,
-	body listenerwire.SubscribeRequest, plan store.InterestPlan, projects []string, brokerToken bool,
+	body listenerwire.SubscribeRequest, plan store.InterestPlan, projects []string, brokerToken bool, narrowed int64,
 	notice *registrationGap,
 	move *registrationMove,
 ) (registeredSession, bool, *deliveryRefusal, error) {
@@ -3028,7 +3034,7 @@ func (d *listenerDeps) registerPass(
 	}
 	observeRegistrationBeforeEntryWrite(ctx, body.SessionID)
 	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects, brokerToken, session.SessionEntry{})
-	entry.AdmissionToken = id.New()
+	entry.AdmissionToken, entry.NarrowedUntil = id.New(), narrowed
 	sent := sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "sessions")
 	var written uint64
 	var registeredAt int64
@@ -3235,8 +3241,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			w.Header().Set("Retry-After", "1")
 			refusals.writeError(w, r, refusedKnownRecordUnreadable, http.StatusServiceUnavailable, err.Error())
 		}
-		narrowed := func() {}
-		defer func() { narrowed() }()
+		var narrowed int64
 		narrowOnce := sync.OnceValues(func() (kept []string, err error) {
 			kept, narrowed, err = narrowRecorded(ctx, d, body.SessionID, projects)
 			return kept, err
@@ -3407,7 +3412,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			generation = d.consumers.registrations.begin(body.SessionID)
 			defer d.consumers.registrations.finish(body.SessionID, generation, nil)
 		}
-		registered, refusal, err = d.registerSession(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, hold, notice, move, logger)
+		registered, refusal, err = d.registerSession(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, narrowed, hold, notice, move, logger)
 		unchanged = registered.unchanged
 		if refusal != nil {
 			answerRefusal(refusal)

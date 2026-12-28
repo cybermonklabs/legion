@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -310,21 +313,77 @@ func TestARoleClaimLandsWhereTheReadOfTheSessionsRecordDoesNotAnswer(t *testing.
 			t.Parallel()
 			c, reads := newClaimCase(t, edge)
 			c.register(t, http.StatusOK, c.token("PRIV"), c.topics("PRIV")...)
-			clock := c.rig.harness.sessionClock
-			onStillClock(c.rig.deps, clock)
-			reads.arm(accessSession, func(ctx context.Context, _ int) error {
-				for ctx.Err() == nil {
-					clock.Advance(sendRequestBound(handoverReadBound))
-				}
-				return ctx.Err()
-			}, nil)
+			endNoRead(c, reads)
 			claim := c.claimWith(t, c.rig.caller, c.token("PRIV"), accessSession)
 			reads.disarm()
 			requireStatus(t, claim, http.StatusServiceUnavailable, "the claim whose read of the session's record does not answer")
-			held, err := c.rig.deps.registry.RoleClaimFromLeader(testwait.Context(t), accessRole)
-			if err != nil || held.HolderSessionID != accessSession {
-				t.Fatalf("after the claim %q holds the role, %v; want %q", held.HolderSessionID, err, accessSession)
+			c.requireHolds(t, accessRole)
+		})
+	}
+}
+
+func endNoRead(c *accessCase, reads *knownLeaderReads) {
+	clock := c.rig.harness.sessionClock
+	onStillClock(c.rig.deps, clock)
+	reads.arm(accessSession, func(ctx context.Context, _ int) error {
+		for ctx.Err() == nil {
+			clock.Advance(sendRequestBound(handoverReadBound))
+		}
+		return ctx.Err()
+	}, nil)
+}
+
+func (c *accessCase) requireHolds(t *testing.T, role string) {
+	t.Helper()
+	held, err := c.rig.deps.registry.RoleClaimFromLeader(testwait.Context(t), role)
+	if err != nil || held.HolderSessionID != accessSession {
+		t.Fatalf("after the claim %q holds %s, %v; want %q", held.HolderSessionID, role, err, accessSession)
+	}
+}
+
+// TestAControllersNoticesLeaveItsFormerHolderWithAClaimThatIsNotAnswered200: a claim takes a
+// controller's role from another session and lands, and its answer is an error, since the session's
+// record did not answer or the claim's projects could not be stored on it. A notice published after
+// the answer does not reach the former holder.
+func TestAControllersNoticesLeaveItsFormerHolderWithAClaimThatIsNotAnswered200(t *testing.T) {
+	t.Parallel()
+	const former, role, lane = "ses_access_former", "legion-access-controller", "notifications.legion.access.controller"
+	for _, row := range []struct {
+		name   string
+		status int
+		fail   func(*testing.T, *accessCase, *knownLeaderReads) (restore func())
+	}{
+		{"the session's record does not answer", http.StatusServiceUnavailable, func(_ *testing.T, c *accessCase, reads *knownLeaderReads) func() {
+			endNoRead(c, reads)
+			return reads.disarm
+		}},
+		{"the projects are not stored", http.StatusRequestEntityTooLarge, func(t *testing.T, c *accessCase, _ *knownLeaderReads) func() {
+			return limitMessageSize(t, c.rig.relayRig, "KV_"+bus.KnownSessionBucket, 1)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c, reads := newClaimCase(t, false)
+			standIn := startSessionStandIn(t, c.rig.url, former, answerDone)
+			holder := c.rig.personToken(former, "PRIV")
+			claims := func(token, sessionID string) *httptest.ResponseRecorder {
+				return c.rig.call(t, http.MethodPost, token, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, sessionID, role))
 			}
+			requireStatus(t, c.rig.subscribe(t, holder, former), http.StatusOK, "the former holder's registration")
+			requireStatus(t, claims(holder, former), http.StatusOK, "the former holder's claim")
+			requireStatus(t, c.rig.subscribe(t, holder, former, lane), http.StatusOK, "the former holder's registration for its notices")
+			noticed, _ := c.rig.storeEvent(t, lane)
+			requireFrames(t, standIn.receive(t, 1), noticed)
+			c.register(t, http.StatusOK, c.token("INFRA", "PRIV"), c.topics("INFRA", "PRIV")...)
+
+			restore := row.fail(t, c, reads)
+			claim := claims(c.token("PRIV"), accessSession)
+			restore()
+			requireStatus(t, claim, row.status, "the claim that takes the role")
+			c.requireHolds(t, role)
+
+			c.rig.storeEvent(t, lane)
+			c.rig.noneThroughMarker(t, standIn, former)
 		})
 	}
 }
@@ -485,28 +544,50 @@ func TestARoleClaimThatNamesNoProjectShowsAPrivateSessionToNoOther(t *testing.T)
 }
 
 type projectSwap struct {
-	c        *accessCase
 	answered chan *httptest.ResponseRecorder
 	release  func()
 }
 
-func swapAProject(t *testing.T) *projectSwap {
+const sharedEvents = "notifications.github.acme.pub.>"
+
+func newSwapCase(t *testing.T, sessionOptions ...session.SessionRegistryOption) *accessCase {
 	t.Helper()
-	const event = "notifications.github.acme.pub.>"
-	c := &accessCase{rig: newEdgeRigServing(t, []string{"INFRA", "OSS", "PRIV"}, func(relays *sessionRelays) { relays.nakDelay = 20 * time.Millisecond })}
+	url := testnats.URL(t)
+	c := &accessCase{rig: newEdgeRigServingOn(t, []string{"INFRA", "OSS", "PRIV"},
+		newRelayRigUnownedOnAs(t, relayRigClient(t, url), url, relayPauseFirst, relayPauseMax, nil, sessionOptions...),
+		func(relays *sessionRelays) { relays.nakDelay = 20 * time.Millisecond })}
+	onStillClock(c.rig.deps, c.rig.harness.sessionClock)
+	c.serveSharedRepository()
+	c.standIn = startSessionStandIn(t, c.rig.url, accessSession, answerDone)
+	return c
+}
+
+func (c *accessCase) serveSharedRepository() {
 	c.rig.repositories.serve("INFRA", "OSS", "PRIV")
 	c.rig.repositories.answer("INFRA", "acme/pub")
 	c.rig.repositories.answer("OSS", "acme/oss")
-	c.standIn = startSessionStandIn(t, c.rig.url, accessSession, answerDone)
-	c.register(t, http.StatusOK, c.token("INFRA", "OSS"), append(c.topics("INFRA", "OSS"), event)...)
-	c.requireNone(t)
+}
 
-	swap := &projectSwap{c: c, answered: make(chan *httptest.ResponseRecorder, 1), release: c.rig.repositories.hold()}
+func (c *accessCase) registerForSwap(t *testing.T) {
+	t.Helper()
+	c.register(t, http.StatusOK, c.token("INFRA", "OSS"), append(c.topics("INFRA", "OSS"), sharedEvents)...)
+	c.requireNone(t)
+}
+
+func (c *accessCase) startSwap(t *testing.T, listener *accessCase) *projectSwap {
+	t.Helper()
+	swap := &projectSwap{answered: make(chan *httptest.ResponseRecorder, 1), release: listener.rig.repositories.hold()}
 	t.Cleanup(swap.release)
 	token := c.token("OSS", "PRIV")
 	go func() {
-		swap.answered <- c.rig.subscribe(t, token, accessSession, append(c.topics("OSS", "PRIV"), event)...)
+		swap.answered <- listener.rig.subscribe(t, token, accessSession, append(c.topics("OSS", "PRIV"), sharedEvents)...)
 	}()
+	return swap
+}
+
+func (c *accessCase) swapThrough(t *testing.T, listener *accessCase) *projectSwap {
+	t.Helper()
+	swap := c.startSwap(t, listener)
 	testwait.Eventually(t, "the registration to narrow the session's projects", func() bool {
 		entry, err := c.rig.deps.sessions.Get(accessSession)
 		return err == nil && slices.Equal(entry.Projects, []string{"OSS"})
@@ -514,33 +595,67 @@ func swapAProject(t *testing.T) *projectSwap {
 	return swap
 }
 
-func (s *projectSwap) storeWaiting(t *testing.T) contracts.Envelope {
+func (c *accessCase) endNarrowing() {
+	c.rig.harness.sessionClock.Advance(c.rig.deps.registrationBudgetOr() + knownRecordWriteBound())
+}
+
+func (c *accessCase) anotherEdge(t *testing.T, machine string) *accessCase {
 	t.Helper()
-	consumers := s.c.rig.deps.consumers.consumers
-	info := func() *jetstream.ConsumerInfo {
-		t.Helper()
-		info, err := consumers.Info(testwait.Context(t), accessSession)
-		if err != nil {
-			t.Fatalf("read the session's consumer: %v", err)
-		}
-		return info
+	other := &accessCase{standIn: c.standIn, rig: newEdgeRigServingOn(t, c.rig.projects,
+		newRelayRigUnownedOn(t, relayRigClient(t, c.rig.url), c.rig.url, relayPauseFirst, relayPauseMax),
+		func(relays *sessionRelays) { relays.machineID, relays.nakDelay = machine, 20*time.Millisecond })}
+	onStillClock(other.rig.deps, other.rig.harness.sessionClock)
+	other.serveSharedRepository()
+	other.rig.relays.setOwned(machine != c.rig.relays.machineID)
+	other.rig.broker, other.rig.caller = c.rig.broker, c.rig.caller
+	routes, logger := http.NewServeMux(), other.rig.harness.config.logger
+	registerV1Routes(routes, other.rig.deps, machine, logger)
+	other.rig.handler = apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, c.rig.broker), edgeProjects: other.rig.projects, logger: logger}, routes)
+	return other
+}
+
+func (c *accessCase) consumer(t *testing.T) *jetstream.ConsumerInfo {
+	t.Helper()
+	info, err := c.rig.deps.consumers.consumers.Info(testwait.Context(t), accessSession)
+	if err != nil {
+		t.Fatalf("read the session's consumer: %v", err)
 	}
-	before := info().Delivered.Consumer
-	stored := s.c.rig.storeGithubEvent(t, "acme/pub", "pr.9")
-	judged := testwait.Until(t, "the relay to judge the event", func() (*jetstream.ConsumerInfo, bool) {
-		info := info()
-		return info, info.Delivered.Consumer > before+1 || info.Delivered.Consumer > before && info.NumAckPending == 0
+	return info
+}
+
+func (c *accessCase) storeWaiting(t *testing.T) contracts.Envelope {
+	t.Helper()
+	before := c.consumer(t).Delivered.Consumer
+	stored := c.rig.storeGithubEvent(t, "acme/pub", "pr.9")
+	testwait.Eventually(t, "the event to reach the relay", func() bool { return c.consumer(t).Delivered.Consumer > before })
+	c.requireWaiting(t)
+	return stored
+}
+
+func (c *accessCase) requireWaiting(t *testing.T) {
+	t.Helper()
+	before := c.consumer(t).Delivered.Consumer
+	judged := testwait.Until(t, "the relay to judge the event again", func() (*jetstream.ConsumerInfo, bool) {
+		info := c.consumer(t)
+		return info, info.NumAckPending == 0 || info.Delivered.Consumer > before+1
 	})
 	if judged.NumAckPending == 0 {
 		t.Fatalf("the relay ended the event of acme/pub while the registration still ran, so the session never gets it")
 	}
-	return stored
+}
+
+func (c *accessCase) awaitEnded(t *testing.T) {
+	t.Helper()
+	testwait.Eventually(t, "the relay to end every message of the session", func() bool {
+		info := c.consumer(t)
+		return info.NumPending == 0 && info.NumAckPending == 0
+	})
 }
 
 // TestAnEdgeKeepsAGithubEventWhileARegistrationSwapsAProject: an event of a repository that the
 // project a session loses and the one it gains share arrives between the two. It waits until the
-// registration has ended. The session then gets it once, or, where the registration failed and left
-// it the project it kept alone, not at all.
+// registration has ended. The session then gets it once, and nothing of the session waits longer,
+// or, where the registration failed and left it the project it kept alone, not at all.
 func TestAnEdgeKeepsAGithubEventWhileARegistrationSwapsAProject(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -550,9 +665,10 @@ func TestAnEdgeKeepsAGithubEventWhileARegistrationSwapsAProject(t *testing.T) {
 	}{{"the registration is stored", http.StatusOK, 0}, {"the registration fails", http.StatusServiceUnavailable, http.StatusServiceUnavailable}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			swap := swapAProject(t)
-			c := swap.c
-			stored := swap.storeWaiting(t)
+			c := newSwapCase(t)
+			c.registerForSwap(t)
+			swap := c.swapThrough(t, c)
+			stored := c.storeWaiting(t)
 			c.rig.repositories.failWith(row.fails)
 			swap.release()
 			requireStatus(t, testwait.Receive(t, "the registration's answer", swap.answered), row.status, "the registration that swaps INFRA for PRIV")
@@ -561,7 +677,11 @@ func TestAnEdgeKeepsAGithubEventWhileARegistrationSwapsAProject(t *testing.T) {
 				frames := c.standIn.receive(t, 1)
 				requireFrames(t, frames, stored)
 				requireFrameGap(t, frames[0], false)
+				if entry, err := c.rig.deps.sessions.Get(accessSession); err != nil || c.rig.deps.sessions.Narrowing(entry) {
+					t.Errorf("after the registration the entry reads as one that a registration still changes, until %d, %v", entry.NarrowedUntil, err)
+				}
 			} else {
+				c.endNarrowing()
 				testwait.Eventually(t, "the relay to withhold the event by the project that the session kept", func() bool {
 					return c.rig.withheld(t, withheldNotInProject) == 1
 				})
@@ -571,21 +691,187 @@ func TestAnEdgeKeepsAGithubEventWhileARegistrationSwapsAProject(t *testing.T) {
 	}
 }
 
+// TestAnEdgeKeepsAWaitingGithubEventWhileARegistrationNarrowsItsAdmission: a refusal through another
+// listener left the entry OSS alone, so an event of a repository of INFRA waits at the edge that
+// admitted INFRA and OSS. A registration there swaps INFRA for PRIV, which shares the repository. It
+// takes no project from the entry, and the event waits on before and after its write of the entry.
+// The session gets it once the registration has ended.
+func TestAnEdgeKeepsAWaitingGithubEventWhileARegistrationNarrowsItsAdmission(t *testing.T) {
+	t.Parallel()
+	var swapping atomic.Bool
+	writing, write := make(chan struct{}), make(chan struct{})
+	goOn := sync.OnceFunc(func() { close(write) })
+	entries := &bucketWriteProbe{beforeUpdate: func(key string) {
+		if key == accessSession && swapping.CompareAndSwap(true, false) {
+			close(writing)
+			<-write
+		}
+	}}
+	c := newSwapCase(t, session.WithSessionBucketWrap(entries.wrap))
+	t.Cleanup(goOn)
+	c.registerForSwap(t)
+	if _, mark, err := c.rig.deps.sessions.NarrowCredentialWithin(t.Context(), accessSession, []string{"OSS"}, 0, false); err != nil || mark == 0 {
+		t.Fatalf("the other listener's narrowing: mark %d, %v", mark, err)
+	}
+	stored := c.storeWaiting(t)
+
+	swapping.Store(true)
+	asked := c.rig.repositories.calls.Load()
+	swap := c.startSwap(t, c)
+	testwait.Receive(t, "the registration to write the entry", writing)
+	c.requireWaiting(t)
+	goOn()
+	testwait.Eventually(t, "the registration to wait for a repository answer", func() bool { return c.rig.repositories.calls.Load() > asked })
+	c.requireWaiting(t)
+
+	swap.release()
+	requireStatus(t, testwait.Receive(t, "the registration's answer", swap.answered), http.StatusOK, "the registration that swaps INFRA for PRIV")
+	requireFrames(t, c.standIn.receive(t, 1), stored)
+	c.requireNone(t)
+}
+
 // TestAnEdgeKeepsATopicWhileARegistrationSwapsAProject: the pass that removes the topics of a
 // repository no project of the session works in runs between the two, and the session goes on
 // following the repository they share.
 func TestAnEdgeKeepsATopicWhileARegistrationSwapsAProject(t *testing.T) {
 	t.Parallel()
-	const event = "notifications.github.acme.pub.>"
-	swap := swapAProject(t)
-	pruneEdgeInterests(t.Context(), swap.c.rig.deps, "test-machine")
-	row, _, err := swap.c.rig.deps.registry.FromLeader(testwait.Context(t), accessSession)
-	if err != nil {
-		t.Fatalf("read the session's interests: %v", err)
-	}
-	if !slices.Contains(row.Topics, event) {
-		t.Fatalf("after the pass the session follows %v, want %s among them", row.Topics, event)
-	}
+	c := newSwapCase(t)
+	c.registerForSwap(t)
+	swap := c.swapThrough(t, c)
+	c.requireFollows(t, sharedEvents)
 	swap.release()
 	requireStatus(t, testwait.Receive(t, "the registration's answer", swap.answered), http.StatusOK, "the registration that swaps INFRA for PRIV")
+}
+
+// TestAnEdgeKeepsAGithubEventWhileARegistrationRunsThroughAnotherListener: the session once
+// registered through an edge listener with OSS, and later through another one with INFRA and OSS. A
+// registration through the other swaps INFRA for PRIV, and an event of a repository that INFRA and
+// PRIV share reaches the first, which relays the session: as another replica of the same machine, or
+// since a claim with the older token moved the relay there. That claim is refused, or it lands and
+// the event comes before it has recorded its projects. The session gets the event, and goes on
+// following the repository.
+func TestAnEdgeKeepsAGithubEventWhileARegistrationRunsThroughAnotherListener(t *testing.T) {
+	t.Parallel()
+	const role, peer = "INFRA.access-reviewer", "ses_access_peer"
+	for _, row := range []struct {
+		name, machine string
+		claim         int
+	}{
+		{"of the same machine", "test-machine", 0},
+		{"of another machine, and a claim is refused", "another-machine", http.StatusConflict},
+		{"of another machine, and a claim lands", "another-machine", http.StatusOK},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c, reads := newSwapCase(t), &knownLeaderReads{}
+			c.rig.deps.known = openKnownSessionsOn(t, c.rig.harness.client.Conn, time.Now, session.WithKnownSessionBucketWrap(reads.wrap))
+			reads.open(t, c.rig.url)
+			other := c.anotherEdge(t, row.machine)
+			other.rig.deps.known = openKnownSessionsOn(t, other.rig.harness.client.Conn, time.Now)
+			claims := func(token, sessionID string) *httptest.ResponseRecorder {
+				return c.rig.call(t, http.MethodPost, token, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true}`, sessionID, role))
+			}
+			if row.claim == http.StatusConflict {
+				token := c.rig.personToken(peer, "INFRA")
+				requireStatus(t, c.rig.subscribe(t, token, peer), http.StatusOK, "the peer's registration")
+				requireStatus(t, claims(token, peer), http.StatusOK, "the peer's claim")
+			}
+			c.register(t, http.StatusOK, c.token("OSS"), c.topics("OSS")...)
+			older := c.token("INFRA", "OSS")
+			other.register(t, http.StatusOK, older, append(c.topics("INFRA", "OSS"), sharedEvents)...)
+			c.rig.tick(t)
+
+			swap := c.swapThrough(t, other)
+			var stored contracts.Envelope
+			if row.claim == http.StatusOK {
+				landed, record, claimed := make(chan struct{}), make(chan struct{}), make(chan *httptest.ResponseRecorder, 1)
+				goOn := sync.OnceFunc(func() { close(record) })
+				t.Cleanup(goOn)
+				reads.arm(accessSession, func(_ context.Context, n int) error {
+					if n == 2 {
+						close(landed)
+						<-record
+					}
+					return nil
+				}, nil)
+				go func() { claimed <- claims(older, accessSession) }()
+				testwait.Receive(t, "the claim to land", landed)
+				stored = c.storeWaiting(t)
+				goOn()
+				requireStatus(t, testwait.Receive(t, "the claim's answer", claimed), row.claim, "the claim with the older token")
+			} else {
+				if row.claim != 0 {
+					requireStatus(t, claims(older, accessSession), row.claim, "the claim with the older token")
+				}
+				stored = c.storeWaiting(t)
+			}
+			c.requireFollows(t, sharedEvents)
+
+			swap.release()
+			requireStatus(t, testwait.Receive(t, "the registration's answer", swap.answered), http.StatusOK, "the registration that swaps INFRA for PRIV")
+			if row.machine == "test-machine" {
+				c.register(t, http.StatusOK, c.token("OSS", "PRIV"), append(c.topics("OSS", "PRIV"), sharedEvents)...)
+			}
+			frames := c.standIn.receive(t, 1)
+			requireFrames(t, frames, stored)
+			requireFrameGap(t, frames[0], false)
+			c.requireNone(t)
+		})
+	}
+}
+
+// TestAnEdgesClockDecidesOnlyHowLongAnEventWaits: a registration through one edge listener swaps
+// INFRA for PRIV while another one relays the session, and their clocks differ by more than the
+// registration may take. Where the relay's runs ahead, it ends an event of a repository that the two
+// projects share while the registration still runs. Where it runs behind, the event waits longer
+// once the registration has failed. A record of INFRA reaches the session in neither, and the
+// events after the next registration arrive.
+func TestAnEdgesClockDecidesOnlyHowLongAnEventWaits(t *testing.T) {
+	t.Parallel()
+	const skew = time.Minute
+	for _, row := range []struct {
+		name          string
+		ahead, behind time.Duration
+		status        int
+	}{
+		{"it runs ahead", skew, 0, http.StatusOK},
+		{"it runs behind", 0, skew, http.StatusServiceUnavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := newSwapCase(t)
+			other := c.anotherEdge(t, "test-machine")
+			c.rig.harness.sessionClock.Advance(row.ahead)
+			other.rig.harness.sessionClock.Advance(row.behind)
+			c.register(t, http.StatusOK, c.token("OSS"), c.topics("OSS")...)
+			other.register(t, http.StatusOK, c.token("INFRA", "OSS"), append(c.topics("INFRA", "OSS"), sharedEvents)...)
+			c.rig.tick(t)
+
+			swap := c.swapThrough(t, other)
+			c.record(t, "INFRA", true)
+			c.requireNone(t)
+			if row.status == http.StatusOK {
+				c.rig.storeGithubEvent(t, "acme/pub", "pr.9")
+				c.awaitEnded(t)
+				c.requireNone(t)
+			} else {
+				c.storeWaiting(t)
+				other.rig.repositories.failWith(row.status)
+			}
+			swap.release()
+			requireStatus(t, testwait.Receive(t, "the registration's answer", swap.answered), row.status, "the registration that swaps INFRA for PRIV")
+			if row.status != http.StatusOK {
+				c.endNarrowing()
+				c.awaitGivenBack(t, 2)
+				c.rig.harness.sessionClock.Advance(2 * skew)
+				c.awaitEnded(t)
+				c.requireNone(t)
+			}
+
+			c.register(t, http.StatusOK, c.token("OSS", "PRIV"), append(c.topics("OSS", "PRIV"), sharedEvents)...)
+			later := c.rig.storeGithubEvent(t, "acme/pub", "pr.10")
+			requireFrames(t, c.standIn.receive(t, 1), later)
+			c.requireNone(t)
+		})
+	}
 }

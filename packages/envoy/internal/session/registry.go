@@ -64,15 +64,19 @@ type SessionEntry struct {
 	// rewritten the start, ConsumerHoldsStored answers that the consumer holds it. Zero for a
 	// session on the core path, and for one whose entry an earlier release wrote, which the
 	// fan-out reads as today: the consumer holds every stored message of it.
-	ConsumerStart    uint64           `json:"consumer_start,omitempty"`
-	Plugin           string           `json:"plugin,omitempty"`
-	PluginVersion    string           `json:"plugin_version,omitempty"`
-	ClientInstanceID string           `json:"client_instance_id,omitempty"`
-	Projects         []string         `json:"projects"`
-	BrokerToken      bool             `json:"broker_token,omitempty"`
-	CredentialAt     int64            `json:"credential_at,omitempty"`
-	RepositoryGap    string           `json:"repository_gap,omitempty"`
-	ToldResumeGap    *ToldResumePoint `json:"told_resume_gap,omitempty"`
+	ConsumerStart    uint64   `json:"consumer_start,omitempty"`
+	Plugin           string   `json:"plugin,omitempty"`
+	PluginVersion    string   `json:"plugin_version,omitempty"`
+	ClientInstanceID string   `json:"client_instance_id,omitempty"`
+	Projects         []string `json:"projects"`
+	BrokerToken      bool     `json:"broker_token,omitempty"`
+	CredentialAt     int64    `json:"credential_at,omitempty"`
+	// NarrowedUntil is set while Projects holds only what a registration that is still under way
+	// left of them (SessionRegistry.NarrowCredentialWithin): the latest moment that registration
+	// can end, in Unix milliseconds on the clock that stamps UpdatedAt. Narrowing reads it.
+	NarrowedUntil int64            `json:"narrowed_until,omitempty"`
+	RepositoryGap string           `json:"repository_gap,omitempty"`
+	ToldResumeGap *ToldResumePoint `json:"told_resume_gap,omitempty"`
 
 	unknown map[string]json.RawMessage
 }
@@ -774,6 +778,10 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // its holder's registration by. sent is the series the caller counts this write's attempts on, nil
 // for none: each compare-and-swap it sends, a refused one and a retry after it included, counted
 // as it is sent (write, writeEntryAt).
+//
+// entry.NarrowedUntil is the mark that this registration's own narrowing wrote, 0 for none
+// (NarrowCredentialWithin). The write takes that mark away, and keeps any other the stored
+// registration carries, since the registration that wrote it may still run (stampClaim).
 func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry SessionEntry, sent bus.Sent) (revision uint64, updatedAt int64, err error) {
 	return r.write(ctx, sessionID, func(cur SessionEntry, found bool, now int64) SessionEntry {
 		next := stampClaim(sessionID, cur, found, entry, now)
@@ -1231,16 +1239,27 @@ func KeptProjects(recorded, named []string) []string {
 // NarrowCredentialWithin narrows the projects sessionID's entry records to those among projects,
 // the projects the token of a registration names (cmd/listener's narrowRecorded), so the relay of
 // every listener withholds a project that token does not name from the moment its session cache
-// holds the write (cmd/listener's privateWithholds and edgeWithholds). It answers the projects it
-// wrote and true, and false where it wrote nothing. It never adds a project, and it writes no other
-// field but one: the broker-token mark, the machine, the delivery, the registration time and the
-// admission token stand as read, so the session's state and the listener that relays it read as
-// before. Where none of the entry's projects is among projects, it also writes the credential as
-// one nothing recorded (CredentialAt 0): an entry recorded as a token of no project is shown to
-// every token, which neither the token that wrote it nor the registration's may be, while a scope
-// nothing recorded is held as a private project's the reader's token does not name, and its frames
-// of a private project are given back, not dropped, until a registration, or a role claim that
-// lands with a broker token that names a project, records a scope.
+// holds the write (cmd/listener's privateWithholds and edgeWithholds). It never adds a project, and
+// of the other fields it writes the mark below and at most the credential: the broker-token mark,
+// the machine, the delivery, the registration time and the admission token stand as read, so the
+// session's state and the listener that relays it read as before. Where none of the entry's
+// projects is among projects, it writes the credential as one nothing recorded (CredentialAt 0): an
+// entry recorded as a token of no project is shown to every token, which neither the token that
+// wrote it nor the registration's may be, while a scope nothing recorded is held as a private
+// project's the reader's token does not name, and its frames of a private project are given back,
+// not dropped, until a registration, or a role claim that lands with a broker token that names a
+// project, records a scope.
+//
+// Each narrowing marks the entry as one that a registration still changes, for lasts from now on
+// this registry's clock (SessionEntry.NarrowedUntil, Narrowing). marks is true where the caller
+// takes a project away from its own admission of the session, and then the entry is marked although
+// it loses no project itself. The registration's full write takes its mark away (PutWithin), and a
+// mark whose registration makes no such write ends by itself. A narrowing that finds the mark of
+// another registration replaces it with a later one that no registration takes away, since either
+// can end first.
+//
+// It answers the projects it wrote, nil where the entry lost none, and the mark that the
+// registration's full write is to take away, 0 for none.
 //
 // It is fenced to the credential its first read finds: it writes at that read's revision
 // (rewriteStoredEntry), and a write that loses reads the entry again and narrows it only while the
@@ -1252,13 +1271,11 @@ func KeptProjects(recorded, named []string) []string {
 // claim's refresh, the gap mark's - leaves the narrowing to land. An entry the bucket holds no
 // writer's record for writes nothing and is no error, and a write every pass of which lost is
 // ErrWriteConflict.
-func (r *SessionRegistry) NarrowCredentialWithin(ctx context.Context, sessionID string, projects []string) ([]string, bool, error) {
+func (r *SessionRegistry) NarrowCredentialWithin(ctx context.Context, sessionID string, projects []string, lasts time.Duration, marks bool) (wrote []string, mark int64, err error) {
 	missing := errors.New("the bucket holds no entry of the session")
 	var read *SessionEntry
-	var wrote []string
-	var narrows bool
-	err := r.rewriteStoredEntry(ctx, sessionID, "narrow its credential to a registration's projects", missing, func(entry *SessionEntry) bool {
-		wrote, narrows = nil, false
+	err = r.rewriteStoredEntry(ctx, sessionID, "narrow its credential to a registration's projects", missing, func(entry *SessionEntry) bool {
+		wrote, mark = nil, 0
 		if read == nil {
 			first := *entry
 			read = &first
@@ -1266,22 +1283,36 @@ func (r *SessionRegistry) NarrowCredentialWithin(ctx context.Context, sessionID 
 			return false
 		}
 		narrowed := KeptProjects(entry.Projects, projects)
-		if len(narrowed) == len(entry.Projects) {
+		narrows := len(narrowed) < len(entry.Projects)
+		if !narrows && !marks {
 			return false
 		}
-		entry.Projects, wrote, narrows = narrowed, narrowed, true
-		if len(narrowed) == 0 {
-			entry.CredentialAt = 0
+		if narrows {
+			entry.Projects, wrote = narrowed, narrowed
+			if len(narrowed) == 0 {
+				entry.CredentialAt = 0
+			}
+		}
+		overlaps := r.Narrowing(*entry)
+		entry.NarrowedUntil = max(r.now().Add(lasts).UnixMilli(), entry.NarrowedUntil+1)
+		if !overlaps {
+			mark = entry.NarrowedUntil
 		}
 		return true
 	}, nil)
 	switch {
 	case err == missing:
-		return nil, false, nil
+		return nil, 0, nil
 	case err != nil:
-		return nil, false, err
+		return nil, 0, err
 	}
-	return wrote, narrows, nil
+	return wrote, mark, nil
+}
+
+// Narrowing reports whether entry's projects are what a registration left of them that may still
+// run (SessionEntry.NarrowedUntil), so a frame outside them may yet be the session's to read.
+func (r *SessionRegistry) Narrowing(entry SessionEntry) bool {
+	return entry.NarrowedUntil > r.now().UnixMilli()
 }
 
 func readEntryFromLeader(ctx context.Context, kv bus.KeyValue, sessionID string) (entry SessionEntry, revision uint64, found bool, err error) {

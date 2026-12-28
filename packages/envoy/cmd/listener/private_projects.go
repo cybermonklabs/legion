@@ -134,38 +134,43 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 	return nil
 }
 
-func narrowRecorded(ctx context.Context, d *listenerDeps, sessionID string, named []string) (kept []string, ended func(), err error) {
-	ended = func() {}
-	if d.consumers != nil {
-		ended = d.consumers.admissions.narrow(sessionID, named)
+func narrowRecorded(ctx context.Context, d *listenerDeps, sessionID string, named []string) (kept []string, mark int64, err error) {
+	lasts := d.registrationBudgetOr() + knownRecordWriteBound()
+	if d.consumers == nil {
+		return d.sessions.NarrowCredentialWithin(ctx, sessionID, named, lasts, false)
 	}
-	kept, _, err = d.sessions.NarrowCredentialWithin(ctx, sessionID, named)
-	return kept, ended, err
+	admitted, _ := d.consumers.admissions.of(sessionID)
+	kept, mark, err = d.sessions.NarrowCredentialWithin(ctx, sessionID, named, lasts, leavesOut(admitted, named))
+	d.consumers.admissions.narrow(sessionID, named)
+	return kept, mark, err
+}
+
+func leavesOut(recorded, named []string) bool {
+	return len(session.KeptProjects(recorded, named)) < len(recorded)
 }
 
 func recordsBeyond(ctx context.Context, d *listenerDeps, sessionID string, named []string) bool {
-	leavesOut := func(recorded []string) bool { return len(session.KeptProjects(recorded, named)) < len(recorded) }
 	entry, err := d.sessions.Get(sessionID)
 	if err != nil {
 		entry, _, err = d.sessions.StoredByWriter(ctx, sessionID)
 	}
-	if err != nil || leavesOut(entry.Projects) {
+	if err != nil || leavesOut(entry.Projects, named) {
 		return true
 	}
 	if d.consumers == nil {
 		return false
 	}
 	admitted, _ := d.consumers.admissions.of(sessionID)
-	return leavesOut(admitted)
+	return leavesOut(admitted, named)
 }
 
 func sameProjects(a, b []string) bool {
 	return slices.Equal(a, b) || slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
 }
 
-func entryNames(sessions *session.SessionRegistry, sessionID string, projects []string) bool {
+func entryNames(sessions *session.SessionRegistry, sessionID string, projects []string) (names, narrowing bool) {
 	entry, err := sessions.Get(sessionID)
-	return err == nil && len(projects) > 0 && sameProjects(projects, entry.Projects)
+	return err == nil && len(projects) > 0 && sameProjects(projects, entry.Projects), sessions.Narrowing(entry)
 }
 
 const registrationRepairFailed = "registration_repair_failed"

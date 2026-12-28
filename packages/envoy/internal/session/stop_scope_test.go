@@ -105,8 +105,8 @@ func TestAStopRecordsNoScopeWhereABrokerTokensEntryHasNone(t *testing.T) {
 			t.Parallel()
 			s := newStopScopeRig(t)
 			s.registers(t, "admission-a", "INFRA", "PRIV")
-			if _, narrowed, err := s.r.NarrowCredentialWithin(testwait.Context(t), stopScopeSession, row.kept); err != nil || !narrowed {
-				t.Fatalf("narrow the entry's projects to %v: narrowed %t, %v", row.kept, narrowed, err)
+			if _, mark, err := s.r.NarrowCredentialWithin(testwait.Context(t), stopScopeSession, row.kept, time.Second, false); err != nil || mark == 0 {
+				t.Fatalf("narrow the entry's projects to %v: mark %d, %v", row.kept, mark, err)
 			}
 			var claim ClaimRegistration
 			if row.claims {
