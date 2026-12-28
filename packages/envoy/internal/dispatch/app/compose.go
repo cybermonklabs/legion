@@ -31,8 +31,9 @@ type Composition struct {
 	// is one.
 	Faults []string
 
-	deps  api.Deps
-	built []Built
+	deps    api.Deps
+	modules []Module
+	built   []Built
 }
 
 // MountAPI composes the module list and mounts what it composed on mux: package api's table, whose
@@ -64,7 +65,10 @@ func (c Composition) Mount(mux api.RouteMux, lifetime context.Context) api.Backg
 	}
 	deps.Reads = func(name string) api.Read { return reads[name] }
 	background := api.Register(mux, lifetime, deps)
-	for _, line := range c.built {
+	for index, line := range c.built {
+		if len(line.Operations) > 0 {
+			panic("app.MountAPI: module " + c.modules[index].Name + " has operations, which its routes would list and nothing would answer")
+		}
 		if line.Background != nil {
 			line.Background(&background)
 		}
@@ -85,7 +89,7 @@ func Compose(modules []Module, deps api.Deps) ([]ComposedRoute, []string) {
 // policy leaves its read class or its write scope undecided, and a /api/v1 declaration whose
 // approve or delegation policy names a /api/v2 route that no module serves.
 func Build(modules []Module, deps api.Deps) Composition {
-	composition := Composition{deps: deps}
+	composition := Composition{deps: deps, modules: modules}
 	for _, module := range modules {
 		composition.built = append(composition.built, module.Build(deps))
 	}

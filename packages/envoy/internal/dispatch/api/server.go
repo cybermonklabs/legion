@@ -1543,7 +1543,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 		s.testHooks = startTestHookFanout(s, lifetime)
 	}
 	routes := s.routes()
-	s.operations = operationsByName(composedOperations(deps.Routes))
+	s.operations = operationsByName(routes)
 	s.resultsRefusal = resultsOnlyRefusal(routes)
 	s.deploysRefusal = deploysOnlyRefusal(routes)
 	s.approveRefusal = approveOnlyRefusalFor(routes)
