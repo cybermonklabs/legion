@@ -153,6 +153,10 @@ sh_binary(
 
 postgres_server(
     name = "server",
+    args = [
+        "-c",
+        "io_method=sync",
+    ],
     visibility = ["//visibility:public"],
 )
 
