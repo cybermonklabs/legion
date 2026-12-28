@@ -189,16 +189,7 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 			plain, zipped := openAPILiveRepresentations(t, client, process, host)
 			compareOpenAPILiveInventory(t, index, plain.body, mount.hooks)
 
-			if mount.hooks {
-				path, err := committedOpenAPIPath(api.OpenAPIV2DocumentPath)
-				if err != nil {
-					t.Fatal(err)
-				}
-				committed, err := openapifiles.Read(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				openAPILiveBodies(t, "hooked server and committed document", plain.body, committed)
+			if mount.hooks == testSettingsTaken {
 				boot, err := resolveBootConfig(devSignInEnvironment(settings))
 				if err != nil {
 					t.Fatal(err)
@@ -210,7 +201,18 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 				if recorder.Code != http.StatusOK {
 					t.Fatalf("in-process document = %d: %.512s", recorder.Code, recorder.Body.Bytes())
 				}
-				openAPILiveBodies(t, "hooked server and in-process router", plain.body, recorder.Body.Bytes())
+				openAPILiveBodies(t, "server and in-process router", plain.body, recorder.Body.Bytes())
+			}
+			if mount.hooks {
+				path, err := committedOpenAPIPath(api.OpenAPIV2DocumentPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				committed, err := openapifiles.Read(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				openAPILiveBodies(t, "hooked server and committed document", plain.body, committed)
 				again, _ := startOpenAPILive(t, settings, true)
 				for _, row := range []struct{ encoding, tag string }{{"", plain.header.Get("ETag")}, {"gzip", zipped.header.Get("ETag")}} {
 					answer := readOpenAPILive(t, client, http.MethodGet, again.url(liveOpenAPIPath), host, http.Header{"Accept-Encoding": {row.encoding}}, "")

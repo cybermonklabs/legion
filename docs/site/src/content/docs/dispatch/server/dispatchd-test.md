@@ -29,7 +29,7 @@ The untagged vet fails if a file names a tag-only symbol without the tag, and `/
 
 ## Builds from before the tag
 
-A build from before the `testhooks` tag, such as the previous release that the two-build test and the browser suite's cross-build run start (`packages/envoy/scripts/build-dispatch-build.sh`), mounts its hooks and takes the other `DISPATCH_TEST_*` settings only with `DISPATCH_TEST_HOOKS=1`.
+A build from before the `testhooks` tag, such as the previous release that the two-build test and the browser suite's cross-build run start (`packages/envoy/scripts/build-dispatch-build.sh`), mounts its hooks and takes the other `DISPATCH_TEST_*` settings, but for `DISPATCH_TEST_RUM_INTAKE_ORIGIN`, only with `DISPATCH_TEST_HOOKS=1`.
 Every launcher that can start such a build sets it.
 `dispatchd-test` takes that setting and ignores it, and the production build refuses it as it refuses every other test setting.
 When the last pin to a build from before the tag moves to a tagged build, remove the setting from the launchers and remove its row from `dispatchd-test`'s settings table.

@@ -6,6 +6,8 @@ import "net/url"
 
 const testSettingsTaken = false
 
+type bootTestSettings struct{}
+
 func collectBootTestSettings(_ settingValues, boot bootConfig, _ *settingProblems) bootConfig {
 	return boot
 }

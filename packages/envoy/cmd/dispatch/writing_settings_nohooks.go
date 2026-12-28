@@ -2,7 +2,7 @@
 
 package main
 
-type testModelGroups struct{}
+type writingTestSettings struct{}
 
 func resolveWritingTestSettings(settingValues, *writingSettings, *settingProblems) standInModel {
 	return standInModel{}

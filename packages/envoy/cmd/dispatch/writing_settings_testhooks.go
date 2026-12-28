@@ -11,7 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
-type testModelGroups map[string]modelGroup
+type writingTestSettings struct {
+	TestModelURL string
+	TestModels   map[string]modelGroup
+}
 
 var testModelsLeastCharge = leastChargeText(testModelSpec(modelKindAzure))
 

@@ -102,12 +102,11 @@ func ruleSetNames(sets ...reviewer.RuleSet) []string {
 }
 
 type writingSettings struct {
+	writingTestSettings
 	ReviewerRules      []reviewer.RuleSet
 	RewriteDefineModel modelGroup
 	CommandBarModel    modelGroup
 	DeploymentQuotas   map[string]int
-	TestModelURL       string
-	TestModels         testModelGroups
 }
 
 type modelGroup struct {

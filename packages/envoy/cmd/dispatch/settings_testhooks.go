@@ -26,6 +26,18 @@ import (
 
 const testSettingsTaken = true
 
+type bootTestSettings struct {
+	ExtraLeaseCaller         string
+	MigrateTestRetryBudget   time.Duration
+	DeliveryShortHolds       bool
+	DeliveryStandbyReports   bool
+	SafeDeleteHooks          *safedeletehooks.Switches
+	CoverageStatementTimeout time.Duration
+	OIDCGiveUp               clock.Deadline
+	CreateStaged             bool
+	DeliveryCommit           string
+}
+
 var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_HOOKS", Required: "no",
 		Description: "Taken and ignored: `dispatchd-test`, the build with `-tags testhooks`, mounts the end-to-end tests' hook routes and takes every other `DISPATCH_TEST_*` setting whatever this says. A launcher still sets it to `1` for a build from before that tag, which mounted the hooks and took those settings only with it. The production build refuses it, as it refuses every `DISPATCH_TEST_*` setting this table lists." +

@@ -395,9 +395,11 @@ if [ "$fake_model" = 1 ] && ! listed DISPATCH_TEST_MODEL_URL; then
 fi
 only_listed=()
 if [ "$probed" = 1 ]; then
-  only_listed=(bash -c 'for name in $(compgen -e); do
-    [[ $name != DISPATCH_TEST_* || $1 == *"\"$name\""* ]] || unset "$name"
+  only_listed=(bash -c 'left_out=()
+  for name in $(compgen -e); do
+    [[ $name != DISPATCH_TEST_* || $1 == *"\"$name\""* ]] || { left_out+=("$name"); unset "$name"; }
   done
+  [ "${#left_out[@]}" -eq 0 ] || printf "run-server.sh: the server lists no such setting, so it is started without: %s\n" "${left_out[*]}" >&2
   shift
   exec "$@"' only-listed "$listed_names")
 fi

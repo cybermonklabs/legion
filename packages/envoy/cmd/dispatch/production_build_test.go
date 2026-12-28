@@ -28,7 +28,7 @@ func runProductionBuild(t *testing.T, env map[string]string, args ...string) (in
 
 func TestTheProductionServerRefusesToStartWithATestSetting(t *testing.T) {
 	t.Parallel()
-	for _, name := range dispatchdTestSettingNames {
+	for _, name := range testSettingNames {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			want := name + " is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it"
@@ -47,14 +47,14 @@ func TestTheProductionMigrateNamesEveryTestSettingBeforeItOpensTheDatabase(t *te
 		"DATABASE_URL":               "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
 		"DISPATCH_TEST_DATABASE_URL": "postgres://test@127.0.0.1:1/never-read", "DISPATCH_TEST_BUILD": "1",
 	}
-	for _, name := range dispatchdTestSettingNames {
+	for _, name := range testSettingNames {
 		env[name] = "1"
 	}
 	code, out, errOut := runProductionBuild(t, env, "migrate")
 	if code != 1 || out != "" {
 		t.Errorf("migrate with every test setting set ended with %d and printed %q, want 1 and nothing", code, out)
 	}
-	for _, name := range dispatchdTestSettingNames {
+	for _, name := range testSettingNames {
 		if !strings.Contains("\n"+errOut, "\n"+name+": refused\n") {
 			t.Errorf("migrate did not name %s as refused:\n%s", name, errOut)
 		}

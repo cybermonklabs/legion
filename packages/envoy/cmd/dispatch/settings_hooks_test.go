@@ -526,31 +526,24 @@ func rumTestOriginReachesOnlyTheForward(t *testing.T) {
 	}
 }
 
-// dispatchd-test's own rows of the settings table (testSettingRows, the group it declares last), the
-// names the production build refuses (testSettingNames) and the settings written out for the tests
-// (dispatchdTestSettingNames) are one list, in one order: the production build refuses exactly what
-// dispatchd-test takes. A name that one list lacks fails naming it, and a list in another order
-// fails too. The table ends with those rows, so `dispatchd-test settings` prints them after the
-// rows every build reads, and no other row of it is a DISPATCH_TEST_ setting: one added to another
-// group would be taken by the production build too, and refused by nothing.
+// dispatchd-test's own rows of the settings table (testSettingRows, the group it declares last) and
+// the names the production build refuses (testSettingNames) are one list, in one order: the
+// production build refuses exactly what dispatchd-test takes. A name that one list lacks fails naming
+// it, and a list in another order fails too. The table ends with those rows, so `dispatchd-test
+// settings` prints them after the rows every build reads, and no other row of it is a DISPATCH_TEST_
+// setting: one added to another group would be taken by the production build too, and refused by
+// nothing.
 func TestTheTestSettingRowsAreTheRefusedNames(t *testing.T) {
 	t.Parallel()
 	var rows []string
 	for _, row := range testSettingRows {
 		rows = append(rows, row.Name)
 	}
-	want := dispatchdTestSettingNames
 	for _, mismatch := range nameMismatches("the testhooks rows", rows, "testSettingNames", testSettingNames) {
 		t.Error(mismatch)
 	}
-	for _, mismatch := range nameMismatches("testSettingNames", testSettingNames, "dispatchdTestSettingNames", want) {
-		t.Error(mismatch)
-	}
-	if !slices.Equal(rows, want) {
-		t.Errorf("the testhooks rows are %q, want them in dispatchdTestSettingNames' order, %q", rows, want)
-	}
-	if !slices.Equal(testSettingNames, want) {
-		t.Errorf("testSettingNames is %q, want it in dispatchdTestSettingNames' order, %q", testSettingNames, want)
+	if !slices.Equal(rows, testSettingNames) {
+		t.Errorf("the testhooks rows are %q, want them in testSettingNames' order, %q", rows, testSettingNames)
 	}
 	table := settings()
 	if len(table) < len(rows) {
@@ -560,8 +553,8 @@ func TestTheTestSettingRowsAreTheRefusedNames(t *testing.T) {
 	for _, row := range table[len(table)-len(rows):] {
 		tail = append(tail, row.Name)
 	}
-	if !slices.Equal(tail, want) {
-		t.Errorf("the settings table ends with %q, want dispatchd-test's rows in dispatchdTestSettingNames' order, %q", tail, want)
+	if !slices.Equal(tail, testSettingNames) {
+		t.Errorf("the settings table ends with %q, want dispatchd-test's rows in testSettingNames' order, %q", tail, testSettingNames)
 	}
 	for _, row := range table[:len(table)-len(rows)] {
 		if strings.HasPrefix(row.Name, "DISPATCH_TEST_") {
@@ -644,8 +637,8 @@ func oidcGiveUpEndsEachIssuerRead(t *testing.T) {
 		iap := iapBoot(t, keys, nil)
 		iap.OIDCGiveUp = run.giveUp
 		_, verified := requestIdentityFor(iap, testSigningKey, nil, nil, nil, nil).(identity.IAPIdentity).Verifier.Verify(ctx, assertion)
-		signIn := bootConfig{SignInIssuer: pool.URL(), SignInClientID: cookieClientID, SignInClientSecret: cookieClientSecret, OIDCGiveUp: run.giveUp}
-		services := bootConfig{OIDCIssuers: []oidc.NamedIssuer{{Name: "pods", URL: pods.URL()}}, OIDCAudience: "dispatch", OIDCGiveUp: run.giveUp}
+		signIn := bootConfig{SignInIssuer: pool.URL(), SignInClientID: cookieClientID, SignInClientSecret: cookieClientSecret, bootTestSettings: bootTestSettings{OIDCGiveUp: run.giveUp}}
+		services := bootConfig{OIDCIssuers: []oidc.NamedIssuer{{Name: "pods", URL: pods.URL()}}, OIDCAudience: "dispatch", bootTestSettings: bootTestSettings{OIDCGiveUp: run.giveUp}}
 		for reader, err := range map[string]error{
 			"the sign-in issuer's discovery":          signInFlow(signIn).Discover(ctx),
 			"the service-account issuer's discovery":  serviceTokenVerifier(services).Discover(ctx),
@@ -657,3 +650,5 @@ func oidcGiveUpEndsEachIssuerRead(t *testing.T) {
 		}
 	}
 }
+
+func giveUpOIDCAt(boot *bootConfig, at clock.Deadline) { boot.OIDCGiveUp = at }
