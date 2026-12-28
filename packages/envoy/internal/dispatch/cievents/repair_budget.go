@@ -192,7 +192,7 @@ func (u *unsettledRequests) admit(key unsettledKey, w githubrate.Window, since u
 	defer u.mu.Unlock()
 	e := u.entry(key)
 	e.see(w.Used, w.Reset)
-	if atCeiling(w, e.count+int64(e.pending)+int64(u.ended[key]-since), now) {
+	if atCeiling(w, e.count+int64(u.ended[key]-since), now) {
 		if e.empty() {
 			delete(u.open, key)
 		}
