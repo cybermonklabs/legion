@@ -18,7 +18,7 @@ import {
 } from "./agent-name";
 import { setLiveSessions, setSessionLive } from "./agents";
 import { askCard } from "./inbox-pane";
-import { devices, expect, test } from "./test";
+import { devices, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
 // SLOW(>=2s): the seed's session writes and four page views - the issue, the Conversation, the
@@ -89,6 +89,7 @@ test("Claimed by, a Conversation turn, an Inbox ask card and a margin comment sh
 test("the live link opens that agent's conversation, running or not", async ({ browser }) => {
   const seeded = await seed();
   const alice = await asUser(browser, "alice");
+  const bylineTrace: string[] = [];
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${seeded.runIssue}`);
@@ -101,6 +102,11 @@ test("the live link opens that agent's conversation, running or not", async ({ b
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(runCurrent);
 
     await page.goto(`/issues/${seeded.runIssue}/spec`);
+    await observeStoppedByline(page, seeded.stopComment, bylineTrace).catch((error: unknown) => {
+      bylineTrace.push(
+        JSON.stringify({ event: "observer-setup-failed", error: String(error).slice(0, 240) })
+      );
+    });
     const stopThread = await openMarginThread(page, seeded.stopComment);
     const stopLink = agentIn(stopThread, stopId).locator(`a[href="${livePath(stopId)}"]`);
     await expect(stopLink).toBeVisible();
@@ -108,6 +114,12 @@ test("the live link opens that agent's conversation, running or not", async ({ b
     await expect(page).toHaveURL(new RegExp(`${livePath(stopId)}$`));
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(stopShort);
   } finally {
+    const body =
+      bylineTrace.length === 0 ? '{"event":"no-browser-records"}\n' : `${bylineTrace.join("\n")}\n`;
+    await test
+      .info()
+      .attach("stopped-agent-byline.jsonl", { body, contentType: "application/jsonl" })
+      .catch(() => process.stdout.write(body));
     await alice.close();
   }
 });
@@ -194,3 +206,108 @@ test("on a phone the ask card's asker reads its whole name beside the live link,
     await alice.close();
   }
 });
+
+async function observeStoppedByline(page: Page, commentId: string, trace: string[]): Promise<void> {
+  const prefix = "stopped-agent-byline ";
+  page.on("console", (message) => {
+    const text = message.text();
+    if (text.startsWith(prefix) && trace.length < 41) trace.push(text.slice(prefix.length));
+  });
+  await page.evaluate(
+    ({ commentId, agentId, href, prefix }) => {
+      const root = document.getElementById("root") ?? document.body;
+      const cardSelector = `[data-margin-item="${CSS.escape(commentId)}"]`;
+      const agentSelector = `[data-agent-name="${CSS.escape(agentId)}"]`;
+      const linkSelector = `a[href="${CSS.escape(href)}"]`;
+      const listeners = new AbortController();
+      let entries = 0;
+      let lastState = "";
+      const emit = (event: string, detail: object) => {
+        if (entries > 40) return;
+        const row =
+          entries++ === 40 ? { event: "truncated" } : { event, ms: performance.now(), ...detail };
+        console.debug(prefix + JSON.stringify(row));
+      };
+      const snapshot = () => {
+        const cards = [...root.querySelectorAll(cardSelector)];
+        const state = {
+          cardCount: cards.length,
+          articleCount: cards.filter((card) => card.localName === "article").length,
+          cards: cards.slice(0, 4).map((card) => {
+            const agents = [...card.querySelectorAll(agentSelector)];
+            const [first, ...later] = agents;
+            const laterWithExpectedHref = later.filter((agent) => agent.querySelector(linkSelector));
+            return {
+              expanded: card.getAttribute("aria-expanded"),
+              agentCount: agents.length,
+              firstState: first?.getAttribute("data-agent-state") ?? null,
+              firstHrefs: [...(first?.querySelectorAll("a") ?? [])]
+                .slice(0, 4)
+                .map((link) => link.getAttribute("href")?.slice(0, 160) ?? null),
+              firstHasExpectedHref: Boolean(first?.querySelector(linkSelector)),
+              laterWithExpectedHref: laterWithExpectedHref.length,
+            };
+          }),
+        };
+        const signature = JSON.stringify(state);
+        if (signature === lastState) return;
+        lastState = signature;
+        emit("card", state);
+      };
+      const observer = new MutationObserver((records) => {
+        for (const { attributeName, oldValue, target } of records) {
+          if (
+            attributeName === "aria-expanded" &&
+            target instanceof Element &&
+            target.matches(cardSelector)
+          ) {
+            emit("expansion", { oldValue, atDelivery: target.getAttribute("aria-expanded") });
+          }
+        }
+        snapshot();
+      });
+      observer.observe(root, {
+        attributeFilter: ["aria-expanded", "data-agent-name", "data-agent-state", "href"],
+        attributeOldValue: true,
+        childList: true,
+        subtree: true,
+      });
+      const capture = (event: Event) => {
+        const target = event.target instanceof Element ? event.target : null;
+        const card = target?.closest("[data-margin-item]");
+        const button = target?.closest("button") ?? null;
+        const link = target?.closest("a");
+        const onExpectedCard = card?.matches(cardSelector) === true;
+        emit(event.type, {
+          target: target?.localName ?? null,
+          card: card?.getAttribute("data-margin-item") ?? null,
+          expanded: card?.getAttribute("aria-expanded") ?? null,
+          onExpectedDisclosure:
+            onExpectedCard &&
+            button !== null &&
+            button === card?.querySelector('button[aria-expanded="false"]'),
+          href: link?.getAttribute("href")?.slice(0, 160) ?? null,
+        });
+        if (
+          event.type === "click" &&
+          onExpectedCard &&
+          link?.matches(`${agentSelector} ${linkSelector}`)
+        ) {
+          snapshot();
+          observer.disconnect();
+          listeners.abort();
+        }
+      };
+      for (const type of ["pointerdown", "pointerup", "click"]) {
+        window.addEventListener(type, capture, {
+          capture: true,
+          passive: true,
+          signal: listeners.signal,
+        });
+      }
+      emit("start", { commentId, agentId, href });
+      snapshot();
+    },
+    { commentId, agentId: stopId, href: livePath(stopId), prefix }
+  );
+}
