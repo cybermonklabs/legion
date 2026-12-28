@@ -42,6 +42,7 @@ import {
 } from "../api/queries";
 import { refreshQueries } from "../api/query-refresh";
 import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/types";
+import { conversationAskThreadsKey } from "../features/conversation/conversation-pages";
 import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { useAskAnswerForm } from "../features/inbox/useAskAnswerForm";
@@ -361,6 +362,26 @@ function refreshedReads(event: DispatchEvent, page: Partial<PageOptions> = {}): 
   refreshQueries(queryClient, eventRefreshTargets(event, "alice"));
   return names.filter((name) => queryClient.getQueryState(READS[name].key)?.isInvalidated);
 }
+
+test("a project default change refreshes open unassigned asks even on a later Conversation page", () => {
+  const client = new QueryClient();
+  const waiting = { asked_of: null, state: "open" };
+  const assigned = { asked_of: "dave@example.com", state: "open" };
+  const keys = ["CORE-1", "CORE-2", "OTHER-1"].map(conversationAskThreadsKey);
+  for (const key of keys) {
+    client.setQueryData(key, {
+      pageParams: [null, "older"],
+      pages: [{ threads: [assigned] }, { threads: [key[1] === "CORE-2" ? assigned : waiting] }],
+    });
+  }
+  const change = event(
+    "settings.project_default_assignee.updated",
+    { assignee: "carol", project: "CORE", thread_logins: ["bob", "carol"] },
+    { issue_key: null }
+  );
+  refreshQueries(client, eventRefreshTargets(change, "alice"));
+  expect(keys.map((key) => client.getQueryState(key)?.isInvalidated)).toEqual([true, false, false]);
+});
 
 test("only an ask reply that changes a listed question refreshes the full Inbox", () => {
   const reply = event("comment.created", { anchor: null, ask_id: "ask-1", id: "comment-2" });

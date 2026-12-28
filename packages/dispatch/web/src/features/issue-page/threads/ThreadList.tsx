@@ -1,11 +1,14 @@
 import {
   type InfiniteData,
+  type QueryKey,
   type UseInfiniteQueryResult,
   useInfiniteQuery,
   useQueries,
   useQuery,
+  useQueryClient,
 } from "@tanstack/react-query";
 import {
+  memo,
   type ReactNode,
   useCallback,
   useEffect,
@@ -17,6 +20,7 @@ import {
 
 import { isNotOfferedYet } from "../../../api/client";
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
+import { owesRefresh } from "../../../api/query-refresh";
 import type { IssueDetails, MyReplyRow } from "../../../api/types";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
@@ -32,7 +36,7 @@ import { ShowNext } from "./ShowNext";
 import { FIRST_CHOICE, type ThreadChoice, ThreadChoices } from "./ThreadChoices";
 import { ThreadRow } from "./ThreadRow";
 import { type MarkReads, recordMark } from "./thread-marks";
-import { mergeThreads, type ThreadPage } from "./thread-merge";
+import { mergeThreads, recordsOf, type ThreadPage } from "./thread-merge";
 import {
   askThreadsQuery,
   commentThreadsQuery,
@@ -40,8 +44,8 @@ import {
   THREADS_PAGE,
   threadEventsQuery,
 } from "./thread-reads";
-import { type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
-import { type RowNames, threadRow } from "./thread-row";
+import type { ThreadRecord, ThreadSource } from "./thread-records";
+import { type RowNames, type RowText, threadRow } from "./thread-row";
 
 export function useRowNames(
   project: string,
@@ -75,12 +79,14 @@ export interface ChoiceView {
   readonly rows: readonly ThreadRecord[] | undefined;
   readonly left: number;
   readonly busy: boolean;
+  readonly held: boolean;
   readonly failed: readonly FailedRead[];
   readonly olderBuild: boolean;
 }
 
 interface RouteRead {
   readonly id: string;
+  readonly key: QueryKey;
   readonly pages: readonly ThreadPage[] | undefined;
   readonly error: unknown;
   readonly failure: number;
@@ -94,6 +100,7 @@ interface RouteRead {
 
 function routeRead<P extends ThreadPage>(
   id: string,
+  key: QueryKey,
   query: UseInfiniteQueryResult<InfiniteData<P, unknown>, unknown>
 ): RouteRead {
   return {
@@ -102,6 +109,7 @@ function routeRead<P extends ThreadPage>(
     fetching: query.isFetching,
     hasNext: query.hasNextPage,
     id,
+    key,
     next: () => void query.fetchNextPage({ cancelRefetch: false }),
     nextFailed: query.isFetchNextPageError,
     pages: query.data?.pages,
@@ -133,22 +141,109 @@ function useMergedChoice({
   readonly routes: readonly RouteRead[];
   readonly shown: number;
 }): ChoiceView {
-  const merged = mergeThreads({ mine, routes: routes.map((route) => route.pages ?? []), shown });
+  const queryClient = useQueryClient();
+  const answered = routes.filter(
+    (route) =>
+      route.pages !== undefined ||
+      (route.error === null && route.failure === 0) ||
+      isNotOfferedYet(route.error)
+  );
+  const whole = useRef(false);
+  const merged = mergeThreads({
+    mine,
+    routes: answered.map((route) => route.pages ?? []),
+    shown: whole.current && shown > THREADS_PAGE ? Number.POSITIVE_INFINITY : shown,
+  });
   useEffect(() => {
     if (!on) return;
     for (const at of merged.refill) {
-      const route = routes[at];
+      const route = answered[at];
       if (route?.hasNext === true && !route.fetching && !route.nextFailed) route.next();
     }
   });
-  const drawn = on && routes.every((route) => route.pages !== undefined);
-  return {
-    busy: merged.refill.length > 0,
-    failed: on ? routes.flatMap(failedRoute) : [],
-    left: drawn ? merged.left : 0,
-    olderBuild: on && routes.some((route) => isNotOfferedYet(route.error)),
-    rows: drawn ? merged.rows : undefined,
+  const drawn = on && answered.length > 0 && answered.every((route) => route.pages !== undefined);
+  const waiting = merged.refill.length > 0;
+  const refilling = waiting && merged.refill.every((at) => answered[at]?.nextFailed !== true);
+  const refreshing = new Set(
+    routes
+      .filter((route) => {
+        const query = queryClient.getQueryCache().find({ exact: true, queryKey: route.key });
+        return route.fetching || (query !== undefined && owesRefresh(queryClient, query));
+      })
+      .map((route) => route.id)
+  );
+  const lastDrawn = useRef<DrawnRows | undefined>(undefined);
+  const fresh: DrawnRows = {
+    left: merged.left,
+    routeOf: routeOfRecords(answered),
+    rows: merged.rows,
   };
+  const now: DrawnRows | undefined = !drawn
+    ? undefined
+    : waiting
+      ? (lastDrawn.current ?? fresh)
+      : keptThrough(fresh, lastDrawn.current, refreshing);
+  useLayoutEffect(() => {
+    if (now === undefined || waiting) return;
+    lastDrawn.current = now;
+    if (refreshing.size === 0) {
+      whole.current =
+        shown > THREADS_PAGE && merged.left === 0 && answered.length === routes.length;
+    }
+  });
+  return {
+    busy: refilling,
+    failed: on ? routes.flatMap(failedRoute) : [],
+    held: drawn && waiting && !refilling,
+    left: now?.left ?? 0,
+    olderBuild: on && routes.some((route) => isNotOfferedYet(route.error)),
+    rows: now?.rows,
+  };
+}
+
+interface DrawnRows {
+  readonly left: number;
+  readonly rows: readonly ThreadRecord[];
+  readonly routeOf: ReadonlyMap<string, string>;
+}
+
+function routeOfRecords(routes: readonly RouteRead[]): ReadonlyMap<string, string> {
+  const routeOf = new Map<string, string>();
+  for (const route of routes) {
+    for (const page of route.pages ?? []) {
+      for (const source of page.threads ?? []) {
+        for (const record of recordsOf(source)) {
+          if (!routeOf.has(record.id)) routeOf.set(record.id, route.id);
+        }
+      }
+    }
+  }
+  return routeOf;
+}
+
+function keptThrough(
+  fresh: DrawnRows,
+  before: DrawnRows | undefined,
+  refreshing: ReadonlySet<string>
+): DrawnRows {
+  if (refreshing.size === 0 || before === undefined) return fresh;
+  const present = new Set(fresh.rows.map((record) => record.id));
+  const rows = [...fresh.rows];
+  const routeOf = new Map(fresh.routeOf);
+  let anchor: string | undefined;
+  for (const record of before.rows) {
+    if (present.has(record.id)) {
+      anchor = record.id;
+      continue;
+    }
+    const route = before.routeOf.get(record.id);
+    if (route === undefined || !refreshing.has(route) || fresh.routeOf.has(record.id)) continue;
+    const after = anchor;
+    rows.splice(after === undefined ? 0 : rows.findIndex((one) => one.id === after) + 1, 0, record);
+    routeOf.set(record.id, route);
+    anchor = record.id;
+  }
+  return rows.length === fresh.rows.length ? fresh : { left: fresh.left, routeOf, rows };
 }
 
 function heldThreads(routes: readonly RouteRead[]): ReadonlyMap<string, readonly ThreadRecord[]> {
@@ -156,7 +251,7 @@ function heldThreads(routes: readonly RouteRead[]): ReadonlyMap<string, readonly
   for (const route of routes) {
     for (const page of route.pages ?? []) {
       for (const source of page.threads ?? []) {
-        const records = threadRecords(source);
+        const records = recordsOf(source);
         const thread = records[0]?.thread;
         if (thread !== undefined && !held.has(thread)) held.set(thread, records);
       }
@@ -200,7 +295,7 @@ function useWaitingChoice({
   for (const [at, row] of unheld.entries()) {
     const read = reads[at];
     if (read?.data !== undefined) {
-      fetched.set(row.thread_id, threadRecords(read.data as ThreadSource));
+      fetched.set(row.thread_id, recordsOf(read.data as ThreadSource));
     } else if (read?.isError === true) {
       fetched.set(row.thread_id, []);
       failed.push({
@@ -235,6 +330,7 @@ function useWaitingChoice({
   return {
     busy: ready < asked.length,
     failed: on ? failed : [],
+    held: false,
     left: pages?.left ?? 0,
     olderBuild: false,
     read: unheld.flatMap((row) => fetched.get(row.thread_id) ?? []),
@@ -272,28 +368,44 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
   const state = useQuery({ ...userStateQuery(), ...EVENT_FRESH });
   const events = useInfiniteQuery({ ...threadEventsQuery(key), ...EVENT_FRESH });
 
+  const reads = {
+    agents: messageThreadsQuery(key, "none"),
+    asks: askThreadsQuery(key),
+    comments: commentThreadsQuery(key),
+    messages: messageThreadsQuery(key, "in"),
+    mineAsks: askThreadsQuery(key, login),
+    mineComments: commentThreadsQuery(key, login),
+    mineMessages: messageThreadsQuery(key, "in", login),
+  };
   const all = [
-    routeRead("comments", useInfiniteQuery(commentThreadsQuery(key))),
-    routeRead("messages", useInfiniteQuery(messageThreadsQuery(key, "in"))),
-    routeRead("asks", useInfiniteQuery(askThreadsQuery(key))),
+    routeRead("comments", reads.comments.queryKey, useInfiniteQuery(reads.comments)),
+    routeRead("messages", reads.messages.queryKey, useInfiniteQuery(reads.messages)),
+    routeRead("asks", reads.asks.queryKey, useInfiniteQuery(reads.asks)),
   ];
   const mineOn = opened.has("mine") && login !== undefined;
   const mine = [
     routeRead(
       "mine-comments",
-      useInfiniteQuery({ ...commentThreadsQuery(key, login), enabled: mineOn })
+      reads.mineComments.queryKey,
+      useInfiniteQuery({ ...reads.mineComments, enabled: mineOn })
     ),
     routeRead(
       "mine-messages",
-      useInfiniteQuery({ ...messageThreadsQuery(key, "in", login), enabled: mineOn })
+      reads.mineMessages.queryKey,
+      useInfiniteQuery({ ...reads.mineMessages, enabled: mineOn })
     ),
-    routeRead("mine-asks", useInfiniteQuery({ ...askThreadsQuery(key, login), enabled: mineOn })),
+    routeRead(
+      "mine-asks",
+      reads.mineAsks.queryKey,
+      useInfiniteQuery({ ...reads.mineAsks, enabled: mineOn })
+    ),
   ];
   const agentsOn = opened.has("agents");
   const agents = [
     routeRead(
       "agents",
-      useInfiniteQuery({ ...messageThreadsQuery(key, "none"), enabled: agentsOn })
+      reads.agents.queryKey,
+      useInfiniteQuery({ ...reads.agents, enabled: agentsOn })
     ),
   ];
 
@@ -395,6 +507,45 @@ const EMPTY_LINES: Readonly<Record<ThreadChoice, string>> = {
   waiting: EMPTY_STATE_LINES.threads_waiting,
 };
 
+const ListRow = memo(
+  function ListRow({
+    issueKey,
+    mark,
+    record,
+    text,
+  }: {
+    readonly issueKey: string;
+    readonly mark: string | undefined;
+    readonly record: ThreadRecord;
+    readonly text: RowText;
+  }): ReactNode {
+    return (
+      <ThreadRow
+        href={buildIssuePath({ key: issueKey, kind: "threads", record: record.id })}
+        issueKey={issueKey}
+        mark={mark}
+        record={record}
+        text={text}
+      />
+    );
+  },
+  (before, after) =>
+    before.issueKey === after.issueKey &&
+    before.mark === after.mark &&
+    before.record === after.record &&
+    sameRowText(before.text, after.text)
+);
+
+function sameRowText(one: RowText, two: RowText): boolean {
+  return (
+    one.kind === two.kind &&
+    one.agent === two.agent &&
+    one.activity === two.activity &&
+    one.people.length === two.people.length &&
+    one.people.every((name, at) => name === two.people[at])
+  );
+}
+
 export function ThreadList({
   issue,
   lists,
@@ -436,8 +587,7 @@ export function ThreadList({
       ) : (
         <ol className="min-w-0">
           {view.rows.map((record) => (
-            <ThreadRow
-              href={buildIssuePath({ key: issue.key, kind: "threads", record: record.id })}
+            <ListRow
               issueKey={issue.key}
               key={record.id}
               mark={recordMark(record, marks)}
@@ -447,7 +597,7 @@ export function ThreadList({
           ))}
         </ol>
       )}
-      <ShowNext busy={view.busy} left={view.left} onShow={showNext} />
+      <ShowNext busy={view.busy} held={view.held} left={view.left} onShow={showNext} />
       <button
         className={`self-start rounded-lg border px-3 py-1 text-sm font-medium ${focusVisibleRing} ${pageLineBorder} ${pageMutedText}`}
         onClick={onNewThread}

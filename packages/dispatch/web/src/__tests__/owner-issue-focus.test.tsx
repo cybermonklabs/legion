@@ -123,6 +123,7 @@ async function onShell(at: string, body: () => Promise<void>, held: Held) {
       spyOn(api, "listHandoffs").mockResolvedValue([]),
       spyOn(api, "listIssueAsks").mockResolvedValue([]),
       spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
+      spyOn(api, "listAskThreads").mockResolvedValue({ before: null, remaining: 0, threads: [] }),
       spyOn(api, "listIssueMessages").mockResolvedValue([]),
       spyOn(api, "getComment").mockImplementation(async (id) => {
         await held.commentRead;

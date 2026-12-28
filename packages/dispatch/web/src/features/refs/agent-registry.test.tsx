@@ -254,6 +254,59 @@ test("the route changes: the first read at the new route names no session a moun
   }
 });
 
+test("opening a thread's record and going back to the Threads list keeps the set and draws no text reader again, while another issue's Threads tab starts the set again", async () => {
+  const listed = [session("s-1"), session("s-2"), session("s-3")];
+  const view = page(() => listed);
+  let drawn = 0;
+  function CountedCitation(): ReactNode {
+    const text = useAgentText("one source on every Threads address");
+    drawn += 1;
+    return <p data-testid="counted">{text.author({ id: "s-1", kind: "session" })}</p>;
+  }
+  try {
+    await view.show(
+      <>
+        <CountedCitation />
+        <Routes>
+          <Route
+            element={<Reader name="b" sessions={["s-2"]} />}
+            path="/issues/CORE-1/threads/:record"
+          />
+          <Route element={<Reader name="c" sessions={["s-3"]} />} path="/issues/CORE-2/threads" />
+        </Routes>
+      </>
+    );
+    await view.navigate("/issues/CORE-1/threads");
+    await tick(0);
+    expect(text("counted")).toBe("Title of s-1");
+    const before = drawn;
+    await view.navigate("/issues/CORE-1/threads/0195f3a4-7b2c-7d10-9a3e-5c1d2e3f4a5b");
+    await tick(0);
+    expect(text("b")).toBe("s-2:running:-");
+    expect(view.reads.at(-1)?.sessions, "the record's name did not join the set").toEqual([
+      "s-1",
+      "s-2",
+    ]);
+    const opened = view.reads.length;
+    await view.navigate("/issues/CORE-1/threads");
+    await tick(0);
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads.length, "no poll ran after the record closed").toBeGreaterThan(opened);
+    expect(view.reads.at(-1)?.sessions, "closing the record dropped its name").toEqual([
+      "s-1",
+      "s-2",
+    ]);
+    expect(drawn, "a record's address drew the text reader again").toBe(before);
+    await view.navigate("/issues/CORE-2/threads");
+    await tick(0);
+    expect(text("c")).toBe("s-3:running:-");
+    expect(drawn, "another issue's Threads tab kept the set").toBeGreaterThan(before);
+    expect(view.reads.at(-1)?.sessions).toEqual(["s-1", "s-3"]);
+  } finally {
+    view.end();
+  }
+});
+
 test("101 ids are read in two chunks, the first of 100 and the second of one, and a 102nd id changes only the last chunk's request", async () => {
   const ids = Array.from({ length: 102 }, (_, index) => `s-${String(index).padStart(3, "0")}`);
   const listed = ids.map((id) => session(id));
@@ -306,7 +359,6 @@ async function pressedChunks(names: RegistryNames, held: boolean) {
   }
 }
 
-// If this test fails because it is brittle, delete it.
 test("one set of names, named in two orders, reads each chunk under one query key at one address, whether the page cut it or a press chunked it outside a held cut", async () => {
   const ids = Array.from({ length: 101 }, (_, index) => `s-${String(index).padStart(3, "0")}`);
   const oneWay = { roles: ["reviewer", "implementer"], sessions: ids };

@@ -6,10 +6,12 @@ import { DASHBOARD_WORDS } from "../page-words";
 
 export function ShowNext({
   busy,
+  held,
   left,
   onShow,
 }: {
   readonly busy: boolean;
+  readonly held: boolean;
   readonly left: number;
   readonly onShow: () => void;
 }): ReactNode {
@@ -17,9 +19,10 @@ export function ShowNext({
   return (
     <button
       aria-busy={busy || undefined}
-      className={`self-start rounded-lg border px-3 py-1 text-sm font-medium aria-busy:opacity-50 ${pageLineBorder} ${pageMutedText}`}
+      aria-disabled={held || undefined}
+      className={`self-start rounded-lg border px-3 py-1 text-sm font-medium aria-busy:opacity-50 aria-disabled:opacity-50 ${pageLineBorder} ${pageMutedText}`}
       onClick={() => {
-        if (!busy) onShow();
+        if (!busy && !held) onShow();
       }}
       type="button"
       {...pageChrome}

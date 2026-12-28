@@ -58,6 +58,7 @@ export function GoneReply({
   actor,
   agentNames = "live",
   deleted = false,
+  listing,
   parentKind,
   waits = false,
   words,
@@ -65,6 +66,7 @@ export function GoneReply({
   readonly actor: Actor;
   readonly agentNames?: AgentNames;
   readonly deleted?: boolean;
+  readonly listing?: "deleted" | "gone" | "unknown";
   readonly parentKind: ReplyTarget["parentKind"];
   readonly waits?: boolean;
   readonly words?: GoneReplyWords;
@@ -85,7 +87,7 @@ export function GoneReply({
         {GONE_REPLY_WORDS.before[parentKind]}
         <CachedAuthor actor={actor} />
         {GONE_REPLY_WORDS.answered}
-        {deleted ? GONE_REPLY_WORDS.became.deleted : GONE_REPLY_WORDS.became.gone}
+        {GONE_REPLY_WORDS.became[listing ?? (deleted ? "deleted" : "gone")]}
         {GONE_REPLY_WORDS.kept}
         {waits ? GONE_REPLY_WORDS.waits : ""}
         {GONE_REPLY_WORDS.end}
@@ -97,7 +99,7 @@ export function GoneReply({
       {GONE_REPLY_WORDS.before[parentKind]}
       <AgentName actor={actor} inline />
       {GONE_REPLY_WORDS.answered}
-      {deleted ? GONE_REPLY_WORDS.became.deleted : GONE_REPLY_WORDS.became.gone}
+      {GONE_REPLY_WORDS.became[listing ?? (deleted ? "deleted" : "gone")]}
       {GONE_REPLY_WORDS.kept}
       {waits ? GONE_REPLY_WORDS.waits : ""}
       {GONE_REPLY_WORDS.end}
