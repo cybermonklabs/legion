@@ -2133,13 +2133,15 @@ key in each writing box on a text of the boxes' size, and the key's other rows r
 in `textarea-list-continue.e2e.ts`.
 `code-highlighting-timing.e2e.ts` also runs only in `chromium-alone`: up to the first draw, it
 compares the main thread's processor time for a version of 20 Go code blocks with that for the same
-blocks with no info string. Processor time shows no wait, so no timer with a delay fires in either
-page, and a request that the first plain page did not make gets no answer until the last page is
-drawn. The highlighting rows themselves run in `chromium`, in `code-highlighting.e2e.ts`.
+blocks with no info string. Processor time shows no wait, so in either page a timer with a delay
+that starts once the document is on the page never fires, and a request that the first plain page
+did not make gets no answer until the last page is drawn. The highlighting rows themselves run in
+`chromium`, in `code-highlighting.e2e.ts`.
 The clock projects select by `testMatch` alone, where `webkit` and `firefox` select by an engine tag:
 their axis is the file, not a behaviour. Every row of a clock-read file runs here whatever it
-asserts, because what puts it here is that its claim is a wall-clock time, and
-`heavy-bodies.e2e.ts` carries no engine tag at all - the two tagged projects ignore it.
+asserts, because what puts it here is that its claim is a time: a wall-clock time, or, in
+`code-highlighting-timing.e2e.ts`, the main thread's processor time. `heavy-bodies.e2e.ts` carries
+no engine tag at all - the two tagged projects ignore it.
 Each also sets `retries: 0`, which Playwright takes per project as it takes `workers`,
 against the one retry the run takes on CI. The reason is these rows' own, and holds whatever
 the reporting around them does: a row whose claim is a wall-clock time has nothing to gain
