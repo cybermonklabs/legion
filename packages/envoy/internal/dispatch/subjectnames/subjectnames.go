@@ -90,11 +90,11 @@ func prefixPattern(prefix string) string {
 
 var agentNamePattern = prefixPattern(contracts.AgentTopicPrefix) + `((` + projectKey + `|` + contracts.NoProject + `|\*)\.)?[^.]+$`
 
-// DispatchFormSessionSQL is the SQL expression of the session that expr, a SQL expression of a
+// dispatchFormSessionSQL is the SQL expression of the session that expr, a SQL expression of a
 // subject, names as Dispatch's form of a session's copy: the session of a subject
 // native.ParseDispatchAgentSubject accepts, and null for every other subject. deliveryaudit's
 // comments.sql, a script psql runs, holds its text for d.subject.
-func DispatchFormSessionSQL(expr string) string {
+func dispatchFormSessionSQL(expr string) string {
 	session := `substring(` + expr + ` from '^` + regexp.QuoteMeta(native.DispatchAgentPrefix) +
 		`(?:` + regexp.QuoteMeta(contracts.NoProject) + `|` + projectKey + `)\.(` + native.SessionIDShape + `)$')`
 	return `(case when octet_length(` + session + `) <= ` + strconv.Itoa(native.NativeSessionIDMaxBytes) + ` then ` + session + ` end)`
@@ -105,7 +105,7 @@ func DispatchFormSessionSQL(expr string) string {
 func AgentSessionSQL(expr string) string {
 	session := `split_part(` + expr + `, '.', -1)`
 	return `(case when ` + expr + ` ~ '` + agentNamePattern + `' and ` + session + ` not in ('*', '>') then ` + session +
-		` else ` + DispatchFormSessionSQL(expr) + ` end)`
+		` else ` + dispatchFormSessionSQL(expr) + ` end)`
 }
 
 // RoleClaimSQL is RoleClaim as an SQL expression over the subject expr, by contracts.RoleClaimOf's
