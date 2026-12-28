@@ -196,11 +196,11 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc,
 	case write.rebuilt:
 		fork, updates = crdt.New(forkOptions(write.clientID)...), write.updates[write.rebuiltAt:]
 	case write.cold:
-		loaded, err := s.persistence.Load(ctx, write.artifactID)
+		loaded, decoded, err := s.loadFork(ctx, write.artifactID, write.clientID)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 		}
-		if fork, err = buildFork(write.clientID, loaded.Update); err != nil {
+		if fork, err = forkLoaded(write.clientID, loaded, decoded); err != nil {
 			return nil, fmt.Errorf("fork live document: %w", err)
 		}
 	default:
@@ -283,7 +283,7 @@ func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) 
 }
 
 func (s *Service) coldFork(ctx context.Context, write *liveWrite, head, deletes int64) (*crdt.Doc, error) {
-	loaded, err := s.persistence.Load(ctx, write.artifactID)
+	loaded, decoded, err := s.loadFork(ctx, write.artifactID, write.clientID)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
@@ -298,7 +298,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head, deletes 
 		loaded.Update = nil
 		return s.warmFork(write, live)
 	}
-	fork, err := buildFork(write.clientID, loaded.Update)
+	fork, err := forkLoaded(write.clientID, loaded, decoded)
 	loaded.Update = nil
 	if err != nil {
 		s.failRoom(write.artifactID, fmt.Errorf("decode live document: %w", err))
@@ -336,6 +336,17 @@ func buildFork(client crdt.ClientID, state []byte) (*crdt.Doc, error) {
 		return nil, err
 	}
 	return fork, nil
+}
+
+func (s *Service) loadFork(ctx context.Context, room string, client crdt.ClientID) (persistence.LoadResult, *crdt.Doc, error) {
+	return loadDecoded(ctx, s.persistence, room, maxUpdateItems, crdt.WithClientID(client))
+}
+
+func forkLoaded(client crdt.ClientID, loaded persistence.LoadResult, decoded *crdt.Doc) (*crdt.Doc, error) {
+	if decoded != nil {
+		return decoded, nil
+	}
+	return buildFork(client, loaded.Update)
 }
 
 func (w *liveWrite) heldThrough() int64 {

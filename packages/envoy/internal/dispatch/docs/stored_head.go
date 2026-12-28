@@ -99,14 +99,16 @@ func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.Queryer, wri
 			return lost, lossErr
 		}
 	}
-	loaded, err := s.persistence.Load(ctx, room)
+	loaded, doc, err := loadDecoded(ctx, s.persistence, room, maxUpdateItems)
 	if err != nil {
 		return nil, fmt.Errorf("load the stored document: %w", err)
 	}
-	doc := newDocumentCopy()
-	if len(loaded.Update) > 0 {
-		if err := crdt.ApplyUpdateV1(doc, loaded.Update, nil); err != nil {
-			return nil, fmt.Errorf("decode the stored document: %w", err)
+	if doc == nil {
+		doc = newDocumentCopy()
+		if len(loaded.Update) > 0 {
+			if err := crdt.ApplyUpdateV1(doc, loaded.Update, nil); err != nil {
+				return nil, fmt.Errorf("decode the stored document: %w", err)
+			}
 		}
 	}
 	return write.loss.lost(doc)

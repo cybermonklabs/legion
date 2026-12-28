@@ -24,17 +24,18 @@ func parksOrGuards(doc *crdt.Doc) bool {
 	return pending.Items > 0 || pending.DeleteRanges > 0 || pending.Guarded > 0
 }
 
-func stateThrough(logger *slog.Logger, room string, version persistence.Version, updates updateSource, maxPending int) ([]byte, error) {
-	state, _, misread, err := fold(updates, maxPending)
+func stateThrough(logger *slog.Logger, room string, version persistence.Version, updates updateSource, maxPending int, readBack ...crdt.DocOption) ([]byte, *crdt.Doc, error) {
+	state, doc, misread, err := fold(updates, maxPending, readBack...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if misread == nil {
-		return state, nil
+		return state, doc, nil
 	}
 	logTo(logger).Warn(misreadWarning+"; serving them merged",
 		"room", room, "version", int64(version), "error", misread)
-	return mergedThrough(updates)
+	merged, err := mergedThrough(updates)
+	return merged, nil, err
 }
 
 func documentThrough(logger *slog.Logger, room string, version persistence.Version, updates updateSource, maxPending int) (*crdt.Doc, error) {
@@ -173,7 +174,7 @@ func memoryUpdates(ctx context.Context, updates [][]byte) updateSource {
 	}
 }
 
-func fold(updates updateSource, maxPending int) (state []byte, readBack *crdt.Doc, misread error, err error) {
+func fold(updates updateSource, maxPending int, readBackOptions ...crdt.DocOption) (state []byte, readBack *crdt.Doc, misread error, err error) {
 	var doc *crdt.Doc
 	apply := func(update []byte) error {
 		if doc == nil {
@@ -227,12 +228,12 @@ func fold(updates updateSource, maxPending int) (state []byte, readBack *crdt.Do
 		}
 	}
 	doc = nil
-	readBack, misread = readsBackOtherwise(state, made, maxPending)
+	readBack, misread = readsBackOtherwise(state, made, maxPending, readBackOptions...)
 	return state, readBack, misread, nil
 }
 
-func readsBackOtherwise(state []byte, made crdt.StateVector, maxPending int) (*crdt.Doc, error) {
-	doc := newCappedDocumentCopy(maxPending)
+func readsBackOtherwise(state []byte, made crdt.StateVector, maxPending int, options ...crdt.DocOption) (*crdt.Doc, error) {
+	doc := newCappedDocumentCopy(maxPending, options...)
 	if err := decodeStoredState(doc, state); err != nil {
 		return nil, fmt.Errorf("decode the folded state: %w", err)
 	}

@@ -74,9 +74,36 @@ func NewPgVersioned(database *store.Store) *PgVersioned {
 }
 
 func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, _, err := p.loadReadBack(ctx, room, nil)
+	return loaded, err
+}
+
+type readBackDoc struct {
+	maxPending int
+	options    []crdt.DocOption
+}
+
+func loadDecoded(ctx context.Context, store VersionedStore, room string, maxPending int, options ...crdt.DocOption) (persistence.LoadResult, *crdt.Doc, error) {
+	direct, ok := store.(*PgVersioned)
+	if !ok {
+		loaded, err := store.Load(ctx, room)
+		return loaded, nil, err
+	}
+	return direct.loadReadBack(ctx, room, &readBackDoc{maxPending: maxPending, options: options})
+}
+
+func (p *PgVersioned) loadReadBack(ctx context.Context, room string, want *readBackDoc) (persistence.LoadResult, *crdt.Doc, error) {
+	if want != nil && !readBackFits(p.maxPendingItems, want.maxPending) {
+		want = nil
+	}
+	var options []crdt.DocOption
+	if want != nil {
+		options = want.options
+	}
 	var update []byte
+	var readBack *crdt.Doc
 	stamp, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
-		update, err = stateThrough(p.logger, room, head, updates, p.maxPendingItems)
+		update, readBack, err = stateThrough(p.logger, room, head, updates, p.maxPendingItems, options...)
 		if err != nil {
 			return err
 		}
@@ -88,13 +115,25 @@ func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadRe
 			*sink = guarded
 			return nil
 		}
+		if len(guarded) > 0 {
+			readBack = nil
+		}
 		update, err = stateWithGuarded(update, guarded, p.maxPendingItems)
 		return err
 	})
 	if err != nil {
-		return persistence.LoadResult{}, err
+		return persistence.LoadResult{}, nil, err
 	}
-	return persistence.LoadResult{Update: update, Version: persistence.Version(stamp.Version)}, nil
+	loaded := persistence.LoadResult{Update: update, Version: persistence.Version(stamp.Version)}
+	if want == nil || readBack == nil {
+		return loaded, nil, nil
+	}
+	readBack.SetMaxPendingItems(want.maxPending)
+	return loaded, readBack, nil
+}
+
+func readBackFits(storeCap, callerCap int) bool {
+	return storeCap > 0 && storeCap <= callerCap
 }
 
 func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, error) {
@@ -433,7 +472,7 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 	if err != nil {
 		return nil, err
 	}
-	update, err := stateThrough(p.logger, room, version, storedUpdates(ctx, tx, room, version, cuts), p.maxPendingItems)
+	update, _, err := stateThrough(p.logger, room, version, storedUpdates(ctx, tx, room, version, cuts), p.maxPendingItems)
 	if err != nil {
 		return nil, err
 	}
