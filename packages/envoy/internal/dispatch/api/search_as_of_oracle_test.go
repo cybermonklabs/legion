@@ -226,9 +226,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // oracle (cutMainMeaningQuery), on the same database by the six rules of the walk's acceptance:
 // rules 1 to 4 for each meaning arm's walk (cutWalkRules), rule 5 for every stage after it
 // (cutStageProblems) and rule 6 for each arm's reads, no more blocks under the head's statement
-// than under main's statement of the same search at the same cut (cutReadsCostProblems). The ask and
-// message arms test each post that they reach and so read by the window: where that is more than
-// main's, each may read cutReadsFilteredPerWindow blocks for each window that it checks. Each
+// than under main's statement of the same search at the same cut (cutReadsCostProblems). Each
 // rule has a control, which plants the rule's fault on a copy of what the head's side gave and
 // fails unless that rule's checker finds it (cutControl, cutControlReadsExtraScan); rule 6 has a
 // second, which runs main's statement on both sides and fails unless its checker finds nothing and
@@ -1702,16 +1700,17 @@ func cutControlPostFilters(t *testing.T, database *store.Store, search cutSearch
 	t.Helper()
 	at := cut.Literal()
 	planted := search.live
-	for _, of := range []struct{ kind, table string }{{"ask", "asks"}, {"message", "messages"}} {
-		filters := searchAsOfPostFilters(of.table, at)
-		if count := strings.Count(planted.SQL, filters); count != 1 {
-			t.Fatalf("%s: the head's statement holds %d of the status and updated_since filters of the %s arm's held, want 1: the control has nothing to plant on",
-				label, count, of.kind)
+	for _, of := range []struct{ kind, table, post string }{{"ask", "asks", "k"}, {"message", "messages", "m"}} {
+		for _, filters := range []string{searchAsOfPostFilters(of.post, at), searchAsOfEntryWrittenSince(of.table)} {
+			if count := strings.Count(planted.SQL, filters); count != 1 {
+				t.Fatalf("%s: the head's statement holds %d of the %s arm's status and updated_since filters %q, want 1: the control has nothing to plant on",
+					label, count, of.kind, filters)
+			}
+			planted.SQL = strings.Replace(planted.SQL, filters, "", 1)
 		}
-		planted.SQL = strings.Replace(planted.SQL, filters, "", 1)
 	}
 	cutControlPostArms(t, database, search, arms, planted, label, func(kind string) string {
-		return "took the status and updated_since filters out of the " + kind + " arm's held"
+		return "took the status and updated_since filters out of the " + kind + " arm"
 	})
 }
 
@@ -1769,10 +1768,9 @@ func cutReadsCostProblems(t *testing.T, head, main map[string]cutReadsArm, label
 		ratio := headArm.blocks / mainArm.blocks
 		t.Logf("READ COST %s arm=%s main=%.0f head=%.0f ratio=%.3f main_walk=%.0f head_walk=%.0f checked=%.0f",
 			label, kind, mainArm.blocks, headArm.blocks, ratio, mainArm.walk, headArm.walk, headArm.checked)
-		most := max(mainArm.blocks, mainArm.walk+cutReadsFilteredPerWindow[kind]*headArm.checked)
-		if headArm.blocks > most {
-			problems[kind] = fmt.Sprintf("rule 6: the %s arm reads %.0f blocks under the head's statement at the cut, %.3f times the %.0f it reads under main's, and more than the %.0f it may",
-				kind, headArm.blocks, ratio, mainArm.blocks, most)
+		if headArm.blocks > mainArm.blocks {
+			problems[kind] = fmt.Sprintf("rule 6: the %s arm reads %.0f blocks under the head's statement at the cut, %.3f times the %.0f it reads under main's",
+				kind, headArm.blocks, ratio, mainArm.blocks)
 			t.Logf("%s: the %s arm under the head's statement at the cut, by scan:\n%s", label, kind, headArm.reads)
 			t.Logf("%s: the %s arm under main's statement at the cut, by scan:\n%s", label, kind, mainArm.reads)
 		}

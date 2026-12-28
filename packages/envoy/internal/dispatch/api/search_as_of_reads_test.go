@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -46,9 +47,7 @@ var cutReadsCounts = asOfSyntheticCounts{
 	messageWindows: 1_800, askWindows: 1_800,
 }
 
-var cutReadsPerWindow = map[string]float64{"issue": 14.4, "ask": 9.8, "message": 9.8}
-
-var cutReadsFilteredPerWindow = map[string]float64{"ask": 13.6, "message": 13.6}
+var cutReadsPerWindow = map[string]float64{"issue": 14.4, "ask": 13.4, "message": 13.4}
 
 var cutReadsWalk = map[string]float64{"issue": 3482, "ask": 3799, "message": 3977}
 
@@ -191,6 +190,102 @@ func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestTheTestOfATextAtACutCostsNoMoreInAProjectOfMoreIssues: the estimated cost of the ask and the
+// message arm of a search of one project does not double when the database has two thousand times
+// its issues, with each filter: a read of the kept posts' issues, once for the arm, may add to it.
+// It stands for the choice between two ways to the nearest texts of a project: a sort of them all,
+// which is exact, and a walk of the vector index, which can miss some. Postgres takes the two for
+// equal once their difference is under 1% of the whole, and the test of each text is in the whole,
+// so a test that reads the issues of the project for each text can turn the sort into the walk on a
+// large database. This one is too small to show the turn, so the planner is told of three million
+// issues.
+func TestTheTestOfATextAtACutCostsNoMoreInAProjectOfMoreIssues(t *testing.T) {
+	t.Parallel()
+	built := newCutReadsCorpus(t, cutReadsCounts, false)
+	database, cut := built.database, built.cut
+	at := store.TextVersions{Cut: cut.Time()}
+	status, since := cutReadsFilters(t, database, built.project, cut)
+	var author string
+	if err := database.Pool.QueryRow(t.Context(), `select m.author->>'id' from messages m join issues i on i.key = m.issue_key
+		where i.project_key = $1 group by 1 order by count(*) desc, 1 limit 1`, built.project).Scan(&author); err != nil {
+		t.Fatalf("read who wrote the most messages of %s: %v", built.project, err)
+	}
+	filters := []struct {
+		name string
+		set  func(*searchParameters)
+	}{
+		{"no filter", func(*searchParameters) {}},
+		{"one author", func(p *searchParameters) { p.author = author }},
+		{"one status", func(p *searchParameters) { p.status = status }},
+		{"changed since", func(p *searchParameters) { p.since = &since }},
+	}
+	costs := func() []map[string]float64 {
+		t.Helper()
+		found := make([]map[string]float64, len(filters))
+		for index, filter := range filters {
+			parameters := searchParameters{text: searchAtCutQuery, project: built.project, limit: searchDefaultLimit,
+				who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+			filter.set(&parameters)
+			bound, err := asof.Bind(searchAsOfMeaningScopedQuery(at, parameters.ranksFirstAtACut(), 0), cut)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), parameters, queryVector(), (&fakeEmbedder{}).Identity())
+			found[index] = searchArmCosts(t, database, explaintest.Statement{SQL: bound, Args: args})
+		}
+		return found
+	}
+	before := costs()
+	if _, err := database.Pool.Exec(t.Context(), `select pg_restore_relation_stats('schemaname', 'public', 'relname', 'issues',
+		'relpages', greatest(pg_relation_size('public.issues') / current_setting('block_size')::bigint, 1)::integer,
+		'reltuples', 3000000::real, 'relallvisible', 0::integer)`); err != nil {
+		t.Fatalf("tell the planner of three million issues: %v", err)
+	}
+	for index, after := range costs() {
+		for _, kind := range []string{"ask", "message"} {
+			if was := before[index][kind]; after[kind] > 2*was {
+				t.Errorf("%s: the %s arm is estimated at %.0f, and at %.0f once the planner is told of three million issues: its test of a text reads more than the text's own issue",
+					filters[index].name, kind, was, after[kind])
+			}
+		}
+	}
+}
+
+func searchArmCosts(t *testing.T, database *store.Store, statement explaintest.Statement) map[string]float64 {
+	t.Helper()
+	plan := explainSearch(t, database, statement, searchMeaningScan, "costs", "search at the cut", 1)
+	type costed struct {
+		Total float64  `json:"Total Cost"`
+		Plans []costed `json:"Plans"`
+	}
+	var root costed
+	if err := json.Unmarshal(plan, &root); err != nil {
+		t.Fatalf("decode the costs of the plan: %v", err)
+	}
+	var totals []float64
+	var collect func(node costed)
+	collect = func(node costed) {
+		totals = append(totals, node.Total)
+		for _, child := range node.Plans {
+			collect(child)
+		}
+	}
+	collect(root)
+	arms, found := newSearchPlanTree(t, plan).meaningArms(t, newPlanIndexCatalog(database))
+	if !found {
+		t.Fatalf("the meaning statement's plan holds no kinds union:\n%s", explaintest.Outline(t, plan))
+	}
+	costs := map[string]float64{}
+	for _, kind := range []string{"ask", "message"} {
+		nodes := arms[searchMeaningArmKinds[kind]]
+		if len(nodes) == 0 {
+			t.Fatalf("the plan has no %s arm:\n%s", kind, explaintest.Outline(t, plan))
+		}
+		costs[kind] = totals[nodes[0]]
+	}
+	return costs
 }
 
 func searchRowsAtTheCut(t *testing.T, w *searchAtCutWorld, statements *statementCounter, cut asof.Cut, target, part string, scan, hits []string, tables ...string) rowsRead {
