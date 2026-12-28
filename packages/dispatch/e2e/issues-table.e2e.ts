@@ -1115,10 +1115,9 @@ test("phone headers, saved widths, popover focus and short-window paging stay us
     await page.reload();
     const box = page.getByTestId("issues-table-scroll");
     await page.getByRole("button", { name: "Columns", exact: true }).click();
-    await page
-      .getByRole("dialog", { name: "Columns" })
-      .getByRole("checkbox", { name: "Updated", exact: true })
-      .check();
+    const columns = page.getByRole("dialog", { name: "Columns" });
+    await columns.getByText("Updated", { exact: true }).click();
+    await expect(columns.getByRole("checkbox", { name: "Updated", exact: true })).toBeChecked();
     await page.keyboard.press("Escape");
     await expect(page.getByRole("searchbox", { name: "Search issues" })).toBeVisible();
     const search = await page.getByRole("searchbox", { name: "Search issues" }).boundingBox();
