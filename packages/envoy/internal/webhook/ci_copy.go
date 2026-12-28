@@ -113,7 +113,7 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, item.Topic})
 		return true, false
 	}
-	if after, err := o.readCICopyEpoch(ctx); err != nil || after != epoch {
+	if after, err := o.readCICopyEpoch(ctx); err != nil || after == epoch {
 		if err == nil {
 			err = fmt.Errorf("CI copy stream was replaced during the publish: epoch %d before it, %d after its acknowledgement", epoch, after)
 		}
