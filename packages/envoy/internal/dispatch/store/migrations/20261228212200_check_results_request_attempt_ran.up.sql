@@ -1,4 +1,4 @@
--- 20261224174500_check_results_request_attempt_ran.up.sql
+-- 20261228212200_check_results_request_attempt_ran.up.sql
 --
 -- A check result records the request its attempt answered (request_id: step/<Legion step record
 -- id> or delivery/<delivery id>, as the recording request named it), the attempt Dispatch numbered
