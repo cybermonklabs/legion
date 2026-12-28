@@ -14,8 +14,8 @@ compiled against, and a link where the changed package's fingerprint is another 
 `fingerprint mismatch`.
 
 Nothing imports the program's own package, so no fingerprint would show a change of it, and
-link_variant refuses one. A variant is linked without the go_binary's gc_linkopts and static, which
-its archive does not name.
+link_variant refuses one. It also refuses a program whose go_binary gives gc_linkopts or static: the
+program's archive does not name them, so the variant would be linked without them.
 
 A rule that calls link_variant is made by go_variant_rule and builds in the configuration of its
 gotags and race, which must be those of the program's go_binary, so that both read the same archives.
@@ -26,6 +26,37 @@ load("@rules_go//go/private/rules:transition.bzl", "go_transition", "non_go_tran
 
 # The cfg of an attribute of a go_variant_rule whose target the program's tags and race do not reach.
 WITHOUT_GO_SETTINGS = non_go_transition
+
+_ProgramLinkInfo = provider(
+    doc = "What a go_binary gives its link that its archive does not name.",
+    fields = {"given": "Each such attribute that is not at its default, as <name> = <value>."},
+)
+
+_UNNAMED_LINK_ATTRS = {"gc_linkopts": [], "static": "auto"}
+
+def _program_link_impl(_target, ctx):
+    return [_ProgramLinkInfo(given = [
+        "%s = %r" % (name, getattr(ctx.rule.attr, name))
+        for name, default in _UNNAMED_LINK_ATTRS.items()
+        if getattr(ctx.rule.attr, name) != default
+    ])]
+
+_program_link = aspect(
+    _program_link_impl,
+    doc = "Reads the attributes of a program's go_binary that link_variant refuses.",
+)
+
+def program_attr(doc, **kwargs):
+    """The attribute of a go_variant_rule that names a program for link_variant.
+
+    Args:
+      doc: the attribute's documentation.
+      **kwargs: passed to attr.label.
+
+    Returns:
+      The mandatory label attribute of a go_binary.
+    """
+    return attr.label(mandatory = True, providers = [GoArchive], aspects = [_program_link], doc = doc, **kwargs)
 
 def go_variant_rule(implementation, attrs, **kwargs):
     """A rule whose implementation may call link_variant.
@@ -69,7 +100,7 @@ def link_variant(ctx, name, program, library, srcs = {}, embeds = {}):
     Args:
       ctx: the context of a rule go_variant_rule made.
       name: the variant's name, as variant_path takes it.
-      program: the go_binary target to link again.
+      program: the go_binary target to link again, of an attribute program_attr made.
       library: the go_library target of the package to change.
       srcs: each Go source file to change, by its path from the package: the File to compile in
         its place, declared at variant_path.
@@ -83,6 +114,8 @@ def link_variant(ctx, name, program, library, srcs = {}, embeds = {}):
     main = program[GoArchive]
     if main.source.mode != go.mode:
         fail("%s: %s is built with the tags %s and race %s, and this rule with %s and %s: give the go_binary's gotags and race, and no other mode" % (ctx.label, program.label, main.source.mode.tags, main.source.mode.race, go.mode.tags, go.mode.race))
+    if program[_ProgramLinkInfo].given:
+        fail("%s: %s gives %s, which link_variant does not carry over to the variant's link" % (ctx.label, program.label, " and ".join(program[_ProgramLinkInfo].given)))
     changed = go.archive(go, _changed_source(ctx, name, library[GoInfo], srcs, embeds)).data
     if changed.importmap == main.data.importmap:
         fail("%s: %s is the package %s is the program of, and link_variant changes only a package it imports" % (ctx.label, library.label, program.label))
