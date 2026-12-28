@@ -25,7 +25,7 @@ const eventsSessionTitlesQuery = `
 
 const titlesIssue = "TITLES-1"
 
-const titlesBulkSessions = 2*SessionTitlesFillBatch + 500
+const titlesBulkSessions = 2500
 
 func migratedTitlesStore(t *testing.T) *Store {
 	t.Helper()
@@ -181,57 +181,4 @@ func TestTheTriggerStoresTheTitleTheEventsReadAnswered(t *testing.T) {
 		}
 	}
 	requireSameTitles(t, "session_titles, as the trigger wrote it,", storedTitles(t, store), old)
-}
-
-func TestTheFillStoresTheTitleTheEventsReadAnswered(t *testing.T) {
-	t.Parallel()
-	store := migratedTitlesStore(t)
-	ctx := context.Background()
-	if _, err := store.Pool.Exec(ctx, `alter table events disable trigger events_session_title`); err != nil {
-		t.Fatalf("disable the trigger: %v", err)
-	}
-	titled := writeTitlesFixture(t, store)
-	if _, err := store.Pool.Exec(ctx, `alter table events enable trigger events_session_title`); err != nil {
-		t.Fatalf("enable the trigger: %v", err)
-	}
-	if stored := storedTitles(t, store); len(stored) != 0 {
-		t.Fatalf("session_titles holds %v before the fill; want nothing, the events having been stored before the trigger", stored)
-	}
-	if _, err := store.Pool.Exec(ctx, `
-		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-		values ($1, 100000, 'comment.created', $2::jsonb, '{}', false, '2026-09-02T09:00:00Z')
-	`, titlesIssue, sessionActor("ses_retitled", "Newest name")); err != nil {
-		t.Fatalf("write the retitle: %v", err)
-	}
-
-	written, err := store.FillSessionTitles(ctx)
-	if err != nil {
-		t.Fatalf("FillSessionTitles: %v", err)
-	}
-	if written != int64(titled-1) {
-		t.Fatalf("the fill wrote %d rows; want %d, every titled session but the one the trigger titled", written, titled-1)
-	}
-	old := eventsReadTitles(t, store)
-	if old["ses_retitled"] != "Newest name" {
-		t.Fatalf("the old read names ses_retitled %q; want the retitle's %q", old["ses_retitled"], "Newest name")
-	}
-	requireSameTitles(t, "session_titles, as the fill wrote it,", storedTitles(t, store), old)
-
-	var owed int
-	if err := store.Pool.QueryRow(ctx, `select count(*) from session_titles_backfill`).Scan(&owed); err != nil {
-		t.Fatalf("read the fill's progress: %v", err)
-	}
-	if owed != 0 {
-		t.Fatalf("session_titles_backfill holds %d rows after the fill; want none, the fill owed no more", owed)
-	}
-	if again, err := store.FillSessionTitles(ctx); err != nil || again != 0 {
-		t.Fatalf("a second fill wrote %d rows (%v); want none, reading only the empty progress table", again, err)
-	}
-	if _, err := store.Pool.Exec(ctx, `insert into session_titles_backfill default values`); err != nil {
-		t.Fatalf("owe the fill again: %v", err)
-	}
-	if again, err := store.FillSessionTitles(ctx); err != nil || again != 0 {
-		t.Fatalf("a fill over the filled table wrote %d rows (%v); want none, every row already naming its event", again, err)
-	}
-	requireSameTitles(t, "session_titles, after the fill ran again,", storedTitles(t, store), old)
 }

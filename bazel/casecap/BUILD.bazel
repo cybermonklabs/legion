@@ -7,6 +7,7 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")
 # and go_census, so each one it imports is named here.
 exports_files(
     [
+        "bun-timeout-ast.cjs",
         "bun_timeouts.py",
         "go_census.py",
         "graph.py",
@@ -15,6 +16,7 @@ exports_files(
     visibility = [
         "//bazel:__pkg__",
         "//bazel/go:__pkg__",
+        "//tools/inventory:__pkg__",
     ],
 )
 
@@ -54,6 +56,7 @@ harness_test(
         "graph_test.py",
         "stale.py",
         "//bazel:bazel_patterns.py",
+        "//bazel:ratchet_moves.py",
     ],
 )
 
@@ -71,6 +74,7 @@ tool_harness_test(
         "bun_timeouts.py",
         "graph.py",
         "//bazel:bazel_patterns.py",
+        "//bazel:ratchet_moves.py",
     ],
     tools = ["bun"],
 )
@@ -90,10 +94,14 @@ tool_harness_test(
         "bun_timeouts_test.py",
         "graph.py",
         "//bazel:bazel_patterns.py",
+        "//bazel:ratchet_moves.py",
         "//bazel/bun:typescript",
     ],
     env = {
         "BUN_TIMEOUT_TYPESCRIPT_RUNFILE": "$(rlocationpath //bazel/bun:typescript)",
     },
-    tools = ["node"],
+    tools = [
+        "git",
+        "node",
+    ],
 )

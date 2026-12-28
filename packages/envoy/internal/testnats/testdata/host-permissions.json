@@ -86,7 +86,11 @@
     "deny": [
       "notifications.dispatch.>",
       "notifications.github.>",
-      "notifications.ci.>"
+      "notifications.ci.>",
+      "notifications.envoy.hold.barrier",
+      "notifications.envoy.mailbox.hold.barrier",
+      "notifications.legion.*.wake",
+      "private.*.notifications.legion.*.wake"
     ]
   },
   "subscribe": {

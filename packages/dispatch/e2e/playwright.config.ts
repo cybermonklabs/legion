@@ -2,7 +2,6 @@ import "./module-timing";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, devices, type Project, type ReporterDescription } from "@playwright/test";
-import { baseUrl } from "./api";
 import { heldFromHostNetwork } from "./chromium-network";
 import {
   busSpecPattern,
@@ -18,12 +17,14 @@ import {
   timingFileWithoutProject,
   verifiedGithubSpecs,
 } from "./configurations";
+import { supervisedStackVariable } from "./cross-build-channel";
 import { expectTimeout } from "./expect-timeout";
+import { baseUrlOf } from "./harness-ports";
 import { binaryB, harnessProcessCount } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
 import { measuring } from "./measure";
 import { plainHttpHost, plainHttpOrigin } from "./plain-http-origin";
-import { stubOrigin } from "./stub/origin";
+import { stubListening, stubOrigin } from "./stub/origin";
 import { stubSelection } from "./stub/selection";
 
 const plainHttpSpecs = /\/plain-http-origin\.e2e\.ts$/;
@@ -336,7 +337,7 @@ function stubUse(name: string) {
   return {
     ...devices[project.device],
     browserName: project.engine,
-    baseURL: stub.recording ? baseUrl : stubOrigin(),
+    baseURL: stub.recording ? baseUrlOf() : stubOrigin(),
   };
 }
 
@@ -389,12 +390,18 @@ const stubLayerProjects = [
 
 function shardWeightsFile(): string | undefined {
   if (harnessProcessCount !== 2) return undefined;
-  if (harnessSignIn === "oidc") return "verified-github-shard-weights.json";
+  if (harnessSignIn === "oidc") {
+    const lane = process.env.DISPATCH_E2E_GITHUB_EVENTS === "1" ? "events" : "ui";
+    return `verified-github-${lane}-shard-weights.json`;
+  }
   if (process.env.DISPATCH_E2E_DASHBOARD_SHARD === "1") return "multiprocess-shard-weights.json";
   return undefined;
 }
 
 export default defineConfig({
+  build: process.env[supervisedStackVariable]
+    ? { external: ["**/packages/contracts/dist/**"] }
+    : undefined,
   captureGitInfo: { commit: false, diff: false },
   metadata: process.env.DISPATCH_E2E_LEG_ROWS_DIR ? { ci: {} } : undefined,
   testDir: ".",
@@ -409,7 +416,7 @@ export default defineConfig({
     [fileURLToPath(new URL("./failure-reporter.ts", import.meta.url))],
     [
       fileURLToPath(new URL("./shard-reporter.ts", import.meta.url)),
-      { weightsFile: shardWeightsFile() },
+      { listsEveryCase: harnessSignIn === "oidc", weightsFile: shardWeightsFile() },
     ],
     ...(measuring
       ? [[fileURLToPath(new URL("./measure-reporter.ts", import.meta.url))] as const]
@@ -441,7 +448,7 @@ export default defineConfig({
   use: {
     ...devices["Desktop Chrome"],
     actionTimeout,
-    baseURL: baseUrl,
+    baseURL: baseUrlOf(),
     headless: true,
     trace: {
       mode: "retain-on-first-failure",
@@ -459,10 +466,9 @@ export default defineConfig({
       : {
           command: "bun e2e/stub/static-server.ts",
           cwd: fileURLToPath(new URL("..", import.meta.url)),
-          reuseExistingServer: false,
           stdout: "pipe",
           timeout: 60_000,
-          url: `${stubOrigin()}/index.html`,
+          wait: { stdout: stubListening },
         },
   projects: heldFromHostNetwork(
     harnessProcessCount === 2

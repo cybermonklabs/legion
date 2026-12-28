@@ -12,15 +12,16 @@ cd packages/envoy
 
 It prints the `DATABASE_URL` to use for development and tests.
 Run again, it reuses the same `dispatch-pg` container, and starts it where it is stopped, unless it refuses it (below).
-The container runs its pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1; the migrations need its `vector` and `pg_textsearch` extensions.
+The container runs its pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1; the migrations need its `vector` extension, and the BM25 ranking of a search needs `pg_textsearch`.
 The script preloads `pg_stat_statements` and `pg_textsearch` with `-c shared_preload_libraries=pg_stat_statements,pg_textsearch`, replacing the image's own preload argument, and turns `pg_textsearch`'s segment compression off with `-c pg_textsearch.compress_segments=off`: `pg_textsearch` 1.5.1 cannot read a compressed posting block near a segment's end ([Keyword search of the present](/legion/dispatch/server/search/)).
 The priorities read's bound test, `TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan`, reads each statement's database time from `pg_stat_statements` and stops where that module is not preloaded.
 The script also starts the server with `-c max_prepared_transactions=10`, since four tests prepare transactions, which PostgreSQL allows none of by default: `TestAPreparedTransactionThatWritesNoEventHoldsNoHorizon` and `TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead` in `internal/dispatch/events`, and `TestMeaningVectorOwnerRepairPreparedTransaction` and `TestMeaningVectorRepairNamesStalledTransactions` in `internal/dispatch/store`.
 The first fails without them; the other three skip.
 The migrations also need `btree_gin`, a contrib extension that PostgreSQL includes.
-A migration creates each of the three extensions.
+The migrations create `vector` and `btree_gin`, and the boot creates `pg_textsearch`.
 `pg_textsearch` provides the BM25 index access method that a [search of the present](/legion/dispatch/server/search/) ranks its keyword half by.
-A server that does not load it in `shared_preload_libraries` fails that migration, and the boot says so (`explainMigrateError`).
+On a server that does not load it in `shared_preload_libraries`, Dispatch ranks with PostgreSQL's built-in text search and the boot logs why ([Ranking without pg_textsearch](/legion/dispatch/server/search/#ranking-without-pg_textsearch)).
+A database that already holds the extension needs the library: Dispatch refuses to start on it without.
 On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
 The script refuses a `dispatch-pg` on any other image or PostgreSQL major.
 It also refuses a running or stopped container with less than 1 GiB of shared memory at `/dev/shm`, which Docker sizes when it creates the container.
