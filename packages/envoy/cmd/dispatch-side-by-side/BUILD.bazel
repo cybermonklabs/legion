@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 go_library(
     name = "dispatch-side-by-side_lib",
     srcs = [
+        "ages.go",
         "compare.go",
         "db.go",
         "ids.go",
@@ -38,6 +39,7 @@ go_test(
     name = "dispatch-side-by-side_test",
     size = "small",
     srcs = [
+        "ages_test.go",
         "answers_test.go",
         "clock_test.go",
         "db_test.go",

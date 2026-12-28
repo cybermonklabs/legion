@@ -331,6 +331,7 @@ func (s *sideServers) send(ctx context.Context, client *http.Client, request sid
 	if request.Socket {
 		return dialSocket(ctx, address, request, header)
 	}
+	sent := time.Now()
 	sending, err := http.NewRequestWithContext(ctx, request.Method, address+request.Target, bytes.NewReader(request.Body))
 	if err != nil {
 		return answer{}, fmt.Errorf("build the request: %w", err)
@@ -352,7 +353,7 @@ func (s *sideServers) send(ctx context.Context, client *http.Client, request sid
 	if err != nil {
 		return answer{}, fmt.Errorf("read the answer: %w", err)
 	}
-	return answer{Status: response.StatusCode, Header: response.Header, Body: body}, nil
+	return answer{Status: response.StatusCode, Header: response.Header, Body: body, asked: window{start: sent, end: time.Now()}}, nil
 }
 
 func dialSocket(ctx context.Context, address string, request sidebyside.Request, header http.Header) (answer, error) {

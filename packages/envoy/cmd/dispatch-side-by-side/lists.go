@@ -87,6 +87,7 @@ func (c *comparer) lists(at int, left, right served) []difference {
 	differ := func(where, l, r string) {
 		found = append(found, difference{Request: at, Where: where, Base: l, Head: r})
 	}
+	c.readFrom(left.answer.asked, right.answer.asked, lrest, rrest)
 	c.values("body ", "", lrest, rrest, leftOutAnswerMembers, differ)
 	if l, r := orderOf(left.list), orderOf(right.list); l != r {
 		differ("body /items (their order by id)", l, r)

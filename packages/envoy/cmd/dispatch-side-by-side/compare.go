@@ -40,6 +40,8 @@ type answer struct {
 	Status int
 	Header http.Header
 	Body   []byte
+	// asked is the span from the send of the request to the end of its answer.
+	asked window
 }
 
 // difference is one place where the two servers disagree, charged to the request at index Request
@@ -72,9 +74,8 @@ var traceHeaders = map[string]string{
 // every value the run leaves out, whether each side holds it, how many times and as which JSON kind
 // is compared.
 var leftOutHeaders = map[string]string{
-	"Date":                           "the server's clock at the answer",
-	"X-Dispatch-Snippet-Validity-Ms": "the milliseconds left until the snippet expires, by the server's clock at the answer",
-	"Sec-Websocket-Accept":           "a digest of the random key the run sends to open each socket, which the run's own client checks as it opens one",
+	"Date":                 "the server's clock at the answer",
+	"Sec-Websocket-Accept": "a digest of the random key the run sends to open each socket, which the run's own client checks as it opens one",
 }
 
 // derivedHeaders are digests or sizes of the body's bytes, which a matched id or time changes;
@@ -115,6 +116,10 @@ type comparer struct {
 	tokens map[string]string
 	// tagKey is the key the world's servers seal a question map's ETag with.
 	tagKey []byte
+	// readAt is, for each side, the span that holds the moment the answer being compared counts its ages
+	// from, and slack how far apart that moment's clock and the run's may be.
+	readAt [2]window
+	slack  time.Duration
 }
 
 func newComparer() *comparer {
@@ -244,13 +249,18 @@ func (c *comparer) behindRequest(left, right time.Time) bool {
 }
 
 // sameSecond holds two times each named to the whole second to have been made at the same step of the
-// run: some moment of the one's second lies where some moment of the other's does. A second wholly
-// before the run is the seed's, the same on both sides, and one wholly past it is sameTime's to judge.
+// run. A second wholly before the run is the seed's, the same on both sides, and one wholly past it is
+// sameTime's to judge.
 func (c *comparer) sameSecond(left, right time.Time) bool {
 	const second = time.Second - time.Nanosecond
-	l, lend := c.place(base, left).rank(), c.place(base, left.Add(second)).rank()
-	r, rend := c.place(head, right).rank(), c.place(head, right.Add(second)).rank()
-	from, to := max(l, r), min(lend, rend)
+	return c.sameStep(window{start: left, end: left.Add(second)}, window{start: right, end: right.Add(second)})
+}
+
+// sameStep answers whether some moment of the base's span lies at the same step of the run, its boot
+// among them, as some moment of the head's.
+func (c *comparer) sameStep(left, right window) bool {
+	from := max(c.place(base, left.start).rank(), c.place(head, right.start).rank())
+	to := min(c.place(base, left.end).rank(), c.place(head, right.end).rank())
 	return from <= to && to > place{kind: beforeRun}.rank() && from < place{kind: beyond}.rank()
 }
 
@@ -452,6 +462,10 @@ func (c *comparer) heads(at int, left, right answer) []difference {
 			if !slices.EqualFunc(l, r, func(l, r string) bool { return isNumber(l) == isNumber(r) }) {
 				differ("header "+name, lt, rt)
 			}
+		case timesLeft[name] != "":
+			if !slices.EqualFunc(l, r, func(l, r string) bool { return c.sameTimeLeft(l, r, left.asked, right.asked) }) {
+				differ("header "+name, lt, rt)
+			}
 		case name == "Content-Length":
 			if sameBytes && lt != rt {
 				differ("header "+name, lt, rt)
@@ -482,6 +496,7 @@ func (c *comparer) answers(at int, left, right answer) []difference {
 		}
 		return found
 	}
+	c.readFrom(left.asked, right.asked, lv, rv)
 	c.values("body ", "", lv, rv, leftOutAnswerMembers, differ)
 	return found
 }
@@ -631,6 +646,10 @@ func (c *comparer) values(prefix, pointer string, left, right any, leftOut map[s
 				}
 			case c.sameTokenPart(key, lv, rv):
 			case prefix == "body " && computedTimes[step] != "" && c.sameComputed(lv, rv):
+			case prefix == "body " && ages[anyIndex.ReplaceAllString(step, "/*$1")] != "":
+				if !c.sameAge(lv, rv) {
+					differ(prefix+step, render(lv), render(rv))
+				}
 			default:
 				c.values(prefix, step, lv, rv, leftOut, differ)
 			}
@@ -682,39 +701,29 @@ func (c *comparer) sameComputed(left, right any) bool {
 	return lok && rok && c.behindRequest(lt, rt)
 }
 
-const (
-	lackingAge = "how many seconds the oldest item that lacks a vector had waited at the server's clock when it answered"
-	checkTimes = "read from the related checks' times, which the server measured on its own clock"
-)
+const checkTimes = "read from the related checks' times, which the server measured on its own clock"
 
 // leftOutAnswerMembers are the members of an answer's JSON whose value the run leaves out, by their JSON
 // pointer with each array index written *, each with its reason.
 var leftOutAnswerMembers = map[string]string{
-	"/calls/*/elapsed_ms":                          "a duration the server measured on its own clock",
-	"/calls/*/queued_ms":                           "a duration the server measured on its own clock",
-	"/items/*/calls/*/elapsed_ms":                  "a duration the server measured on its own clock",
-	"/items/*/calls/*/queued_ms":                   "a duration the server measured on its own clock",
-	"/took_ms":                                     "how long the server took to answer the search, by its own clock",
-	"/read_ms":                                     "how long the near-copy check's read took, by the server's own clock",
-	"/items/*/read_ms":                             "how long the near-copy check's read took, by the server's own clock",
-	"/items/*/total_us":                            "how long the listed search took, by the server's own clock",
-	"/items/*/less_embed_us":                       "how long the listed search took but for its embedding, by the server's own clock",
-	"/items/*/steps/*/us":                          "how long the listed search's step took, by the server's own clock",
-	"/asks/*/age_seconds":                          "the ask's age in whole seconds at the server's clock when it answered; created_at is compared",
-	"/total/oldest_lacking_seconds":                lackingAge,
-	"/kinds/issue/oldest_lacking_seconds":          lackingAge,
-	"/kinds/document_block/oldest_lacking_seconds": lackingAge,
-	"/kinds/comment_block/oldest_lacking_seconds":  lackingAge,
-	"/kinds/message_block/oldest_lacking_seconds":  lackingAge,
-	"/kinds/ask_part/oldest_lacking_seconds":       lackingAge,
-	"/keyword_ms/p50":                              checkTimes,
-	"/keyword_ms/p95":                              checkTimes,
-	"/keyword_ms/max":                              checkTimes,
-	"/keyword_ms/over_300ms":                       checkTimes,
-	"/total_ms/p50":                                checkTimes,
-	"/total_ms/p95":                                checkTimes,
-	"/total_ms/max":                                checkTimes,
-	"/total_ms/over_300ms":                         checkTimes,
+	"/calls/*/elapsed_ms":         "a duration the server measured on its own clock",
+	"/calls/*/queued_ms":          "a duration the server measured on its own clock",
+	"/items/*/calls/*/elapsed_ms": "a duration the server measured on its own clock",
+	"/items/*/calls/*/queued_ms":  "a duration the server measured on its own clock",
+	"/took_ms":                    "how long the server took to answer the search, by its own clock",
+	"/read_ms":                    "how long the near-copy check's read took, by the server's own clock",
+	"/items/*/read_ms":            "how long the near-copy check's read took, by the server's own clock",
+	"/items/*/total_us":           "how long the listed search took, by the server's own clock",
+	"/items/*/less_embed_us":      "how long the listed search took but for its embedding, by the server's own clock",
+	"/items/*/steps/*/us":         "how long the listed search's step took, by the server's own clock",
+	"/keyword_ms/p50":             checkTimes,
+	"/keyword_ms/p95":             checkTimes,
+	"/keyword_ms/max":             checkTimes,
+	"/keyword_ms/over_300ms":      checkTimes,
+	"/total_ms/p50":               checkTimes,
+	"/total_ms/p95":               checkTimes,
+	"/total_ms/max":               checkTimes,
+	"/total_ms/over_300ms":        checkTimes,
 }
 
 // leftOutEnvelopeMembers are the members of a published envelope whose value the run leaves out, by their
