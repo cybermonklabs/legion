@@ -141,7 +141,7 @@ func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applie
 		where repo = lower($1) and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
 			and stream_epoch = $7 and answered_through < $8 and raw_seq <= $8
 			and ((raw_stream = $9 and $10) or
-				(raw_stream = $11 and $12 and (claimed_through = $8 or claimed_through < raw_seq) and exists (select 1 from ci_event_positions
+				(raw_stream = $11 and $12 and claimed_through = $8 and exists (select 1 from ci_event_positions
 					where durable = $13 and worker = 0 and stream_epoch = $7)))`,
 		r.Repo, r.HeadSHA, r.Kind, r.ObjectID, r.ObjectName, r.Attempt, r.BoundaryEpoch, int64(r.Boundary),
 		bus.Stream, legacy, cievidence.CopiesStream, dedicated, copyPositionKey(cievidence.CopiesStream))
