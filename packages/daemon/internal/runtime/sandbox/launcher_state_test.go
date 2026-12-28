@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -226,5 +227,40 @@ func TestAnEarlierLaunchersRestoreReportIsDroppedAndLeavesTheConnection(t *testi
 	}
 	if warned := strings.Count(logs.String(), "level=WARN"); warned != 1 {
 		t.Errorf("the daemon logged %d warnings, want one, for the restore that failed: %s", warned, logs.String())
+	}
+}
+
+// A launcher takes its state snapshot under its lock and writes it after, so a snapshot that names
+// generation 7 running can reach the daemon after the frame that reported 7's exit. The exit stands:
+// the connected state reads 7 exited with no child, and a close hands the exit on.
+func TestAnExitIsKeptPastAnOlderSnapshotThatArrivesAfterIt(t *testing.T) {
+	t.Parallel()
+	launchers := testLaunchers()
+	reports := make(chan struct{}, 4)
+	launchers.reported = func(claim.Token) { reports <- struct{}{} }
+	lost := make(chan shimwire.LauncherExit, 1)
+	launchers.lost = func(_ claim.Token, _ string, exit shimwire.LauncherExit) { lost <- exit }
+	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+	server, peer := net.Pipe()
+	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	writer := shimwire.NewWriter(peer)
+	for _, frame := range []shimwire.LauncherState{
+		{LastExit: &shimwire.LauncherExit{Generation: 7, Code: 1}},
+		{Child: &shimwire.LauncherChild{Generation: 7, PID: 41}},
+	} {
+		if err := writer.WriteFrame(frame); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Receive(t, "the daemon's reading of the state frame", reports)
+	}
+	state, connected := launchers.state(workerToken, "pod")
+	if !connected || state.Child != nil || state.LastExit == nil || state.LastExit.Generation != 7 {
+		t.Fatalf("after generation 7's exit and then an older snapshot of it running, the launcher reads connected=%t state child=%+v exit=%+v, want 7 exited and no child",
+			connected, state.Child, state.LastExit)
+	}
+	_ = peer.Close()
+	if exit := testwait.Receive(t, "the exit handed on when the route drops", lost); exit.Generation != 7 || exit.Code != 1 {
+		t.Fatalf("the route's close handed on %+v, want generation 7's exit with code 1", exit)
 	}
 }
