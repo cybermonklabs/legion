@@ -3,6 +3,7 @@
 package testnats
 
 import (
+	"cmp"
 	"net"
 	"os"
 	"strings"
@@ -24,7 +25,7 @@ func StartHubImage(t testing.TB, config string) string {
 	t.Helper()
 	testbridge.RequireReaperOff(t)
 	const configPath = "/etc/nats/nats-server.conf"
-	ctx, ready, image := Context(t), left(t), loadedHubImage(t)
+	ctx, ready, image := Context(t), left(t), loadedHubImage()
 	hub, err := tcnats.Run(ctx, image,
 		testcontainers.WithCmd("-c", configPath, "-js"),
 		testcontainers.WithFiles(testcontainers.ContainerFile{Reader: strings.NewReader(config), ContainerFilePath: configPath, FileMode: 0o644}),
@@ -46,20 +47,6 @@ func StartHubImage(t testing.TB, config string) string {
 	return "nats://" + net.JoinHostPort(address, "4222")
 }
 
-// loadedHubImage is the tag that a Bazel target loads for its tests, which must be the pull of
-// HubImage's digest, and HubImage itself under go test.
-func loadedHubImage(t testing.TB) string {
-	t.Helper()
-	loaded := os.Getenv(hubImageLoaded)
-	if loaded == "" {
-		return HubImage
-	}
-	_, digest, ok := strings.Cut(HubImage, "@sha256:")
-	if !ok || len(digest) < 8 {
-		t.Fatalf("HubImage is %s, which names no sha256 digest", HubImage)
-	}
-	if !strings.Contains(loaded, digest[:8]) {
-		t.Fatalf("%s names %s, the image this target loads, and its tag lacks %s, the start of HubImage's digest: load the pull of that digest", hubImageLoaded, loaded, digest[:8])
-	}
-	return loaded
-}
+// loadedHubImage is the image that this tree builds, which a Bazel target loads for its tests, and
+// HubImage under go test. //bazel/images/nats-hub:nats_hub_image_test holds the two to one digest.
+func loadedHubImage() string { return cmp.Or(os.Getenv(hubImageLoaded), HubImage) }

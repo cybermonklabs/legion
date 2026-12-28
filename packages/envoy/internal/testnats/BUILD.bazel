@@ -1,9 +1,15 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
-load("//bazel/images:tags.bzl", "IMAGE_TAGS")
+load("//bazel/images:tags.bzl", "built_image_tag")
 
 # gazelle:build_tags bazel
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace
+
+# keep
+exports_files(
+    ["nats.go"],
+    visibility = ["//bazel/images/nats-hub:__pkg__"],
+)
 
 go_library(
     name = "testnats",
@@ -270,7 +276,7 @@ go_test(
     }),
 )
 
-_HUB_IMAGE = "//bazel/images:ci_nats_hub"
+_HUB_IMAGE = "//bazel/images/nats-hub:nats_hub_image_built_load"
 
 _RELEASE_FILES = [
     "//bazel/go:nats_server_stamp.bzl",
@@ -286,7 +292,7 @@ go_tagged_test(
     of = "testnats_test",
     data = _RELEASE_FILES,
     deadline = 60,
-    env = {"LEGION_TEST_NATS_HUB_IMAGE": IMAGE_TAGS[_HUB_IMAGE]},
+    env = {"LEGION_TEST_NATS_HUB_IMAGE": built_image_tag(_HUB_IMAGE)},
     images = [_HUB_IMAGE],
     tag = "natslive",
     tags = ["requires-docker"],
