@@ -133,7 +133,7 @@ func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) {
 		return
 	}
 	ask, held := z.reads[key]
-	if !held || ask.asks == 0 || ask.snapshot != r.snapshot {
+	if !held || ask.snapshot != r.snapshot {
 		ask = readAsk{snapshot: r.snapshot, nextAt: first}
 	}
 	if now >= ask.nextAt {
