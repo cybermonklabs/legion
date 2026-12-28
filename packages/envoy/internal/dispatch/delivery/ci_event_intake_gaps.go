@@ -749,7 +749,7 @@ func proveCIGapRows(ctx context.Context, tx pgx.Tx, gap ciGap) (bool, error) {
 	_, err = tx.Exec(ctx, `with cut as materialized (
 		select id from ci_event_gaps
 		where stream_epoch = $1 and not unmeasured and not durable_proved and first_seq <= $3 and last_seq >= $2
-			and (not operator_purge or first_seq >= $2 and last_seq <= $3)
+			and (not operator_purge or first_seq >= $2 and last_seq <= $3) and false
 	), outside as (
 		insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, detected_at, closed_at, counted_at, unmeasured)
 		select g.stream_epoch, p.first_seq, p.last_seq, g.gap_from, g.gap_to, g.detected_at, g.closed_at, g.counted_at, false
