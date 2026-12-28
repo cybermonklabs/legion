@@ -38,3 +38,14 @@ func GitHubTokenInSealedFormForTest(value string) bool {
 	_, ok := sealedGitHubTokenBody(value)
 	return ok
 }
+
+// TaskRunStartsSelectionForTest, TaskRunStartsTextReadForTest and TaskRunStartsValueWriteForTest
+// are the text of the task run starts fill's owed selection, which a fill sends with more clauses
+// after it, of its text read and of its value write, which a test finds among the statements a
+// fill sent.
+const (
+	TaskRunStartsSelectionForTest  = taskRunStartsSelectionStatement
+	TaskRunStartsValueWriteForTest = taskRunStartsFormWrite
+)
+
+var TaskRunStartsTextReadForTest = taskRunStartsTextsStatement

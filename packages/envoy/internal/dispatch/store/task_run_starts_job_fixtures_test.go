@@ -320,12 +320,15 @@ func requireRunStarts(t *testing.T, db *store.Store, artifactID string, history 
 type runStartsTrace struct {
 	mu         sync.Mutex
 	statements []pgx.TraceQueryStartData
+	backend    uint32
 	onStart    func(pgx.TraceQueryStartData)
+	onEnd      func(pgx.TraceQueryEndData)
 }
 
-func (r *runStartsTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+func (r *runStartsTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	r.mu.Lock()
 	r.statements = append(r.statements, data)
+	r.backend = conn.PgConn().PID()
 	onStart := r.onStart
 	r.mu.Unlock()
 	if onStart != nil {
@@ -334,13 +337,32 @@ func (r *runStartsTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data 
 	return ctx
 }
 
-func (r *runStartsTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (r *runStartsTrace) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	r.mu.Lock()
+	onEnd := r.onEnd
+	r.mu.Unlock()
+	if onEnd != nil {
+		onEnd(data)
+	}
+}
 
 func (r *runStartsTrace) watch(onStart func(pgx.TraceQueryStartData)) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.onStart = onStart
 	return len(r.statements)
+}
+
+func (r *runStartsTrace) watchEnds(onEnd func(pgx.TraceQueryEndData)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.onEnd = onEnd
+}
+
+func (r *runStartsTrace) lastBackend() uint32 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.backend
 }
 
 func (r *runStartsTrace) since(mark int) []pgx.TraceQueryStartData {
@@ -365,6 +387,17 @@ func runStartsTextReads(statements []pgx.TraceQueryStartData) []runStartsPositio
 		}
 	}
 	return read
+}
+
+func runStartsWritten(data pgx.TraceQueryStartData) []runStartsPosition {
+	numbers, starts := data.Args[1].([]int), data.Args[2].([]*string)
+	var written []runStartsPosition
+	for i, artifactID := range data.Args[0].([]string) {
+		if starts[i] != nil {
+			written = append(written, runStartsPosition{artifactID, numbers[i]})
+		}
+	}
+	return written
 }
 
 func runStartsSelections(statements []pgx.TraceQueryStartData) []int {

@@ -5,8 +5,8 @@
 --
 -- task_run_starts_fill_unreadable holds each version whose text the fill could not reconstruct or
 -- whose tasks it could not parse, with the class of the error (the SQLSTATE of a read, the class
--- of a parse error, or `unclassified`), so that the fill does not count it as owed, reads it once
--- and logs it once. The version after it continues from its stored value, or starts its runs
+-- of a parse error, or `unclassified`), so that the fill does not count it as owed. The version
+-- after it continues from its stored value, or starts its runs
 -- again where it has none.
 --
 -- The migration creates one table of its own and reads, locks and alters no existing table; no

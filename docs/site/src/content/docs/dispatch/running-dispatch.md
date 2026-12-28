@@ -1661,19 +1661,22 @@ of 128 versions), so a server that takes over after another dies starts from wha
   reads and stores one version at a time until its 30 seconds end. So a server killed in a batch
   loses that batch alone, and the next attempt reads no version that holds its value. A batch runs
   again when another writer, before the batch commits, gives a value to one of its versions or to
-  a version after which the batch starts a version's runs again.
+  a version after which the batch starts a version's runs again, deletes the unreadable record of
+  such a version, or deletes one of its versions.
   A version whose text the build cannot get, or whose text holds `plan_task` and does not parse, is
   recorded in `task_run_starts_fill_unreadable` with the class of its error rather than its text:
   the SQLSTATE where the build cannot get the text, and otherwise the class of the parse error, or
   `unclassified`. The log names the first such version of each document that an attempt records
   (`dispatch: record a version whose task run starts cannot be read`). A text without `plan_task`
   reads, and its version stores an empty value. A version that the first read of an attempt takes
-  alone, and that the attempt ends in during that read, stays owed: the log names it with the time
+  alone, when that read begins within 5 seconds of the attempt's start, and that the attempt ends
+  in during that read or while it parses that text, stays owed: the log names it with the time
   spent (`dispatch: a task run starts pass ended while it read one version alone`), and that server
   passes over its document from then on, so that the other documents are filled. An attempt that
   ends while it stores that version passes over nothing. A version that stores no value because
   the version before it has a text and no value is read once, and the later attempts of that
-  server leave it unread until the version before it holds a value. An attempt that finds only
+  server leave it unread until the version before it holds a value; each selection after one that
+  skipped such versions takes twice as many more, up to 128. An attempt that finds only
   versions it cannot fill stores nothing, and the repair waits before its next attempt. An attempt
   that has read the last owed version reads `store.TaskRunStartsOwed`, whether any version is
   still owed, such as one that an earlier build wrote during a roll or after a rollback, or one
