@@ -2,8 +2,8 @@
 # shellcheck disable=SC2154 # daemon-go-job-fakes.sh, which the test sources first, sets lib, scratch, repo, git_env and origin.
 
 # daemon_go_runner_fixture makes $tools, the runner as the Job extracts it, whose fixture preparer
-# routes TestCI of step 2 to CI alone; fakes of curl, cc and daemon-go-job-auth; the Go and Bun
-# releases curl serves, with $go_sha the Go archive's SHA-256; and $runner_tree, a tested tree
+# routes TestCI of step 2 to CI alone; fakes of curl, unzip, cc and daemon-go-job-auth; the Go and
+# Bun releases curl serves, with $go_sha the Go archive's SHA-256; and $runner_tree, a tested tree
 # whose origin is $origin (daemon_go_origin), which pins those releases and holds
 # scripts/e2e/probe.sh. The fixture preparer, Bun and probe.sh write their environments to
 # FAKE_CALLS; probe.sh also adds its directory to FAKE_CALLS/probe-ran, and reports the case
@@ -51,9 +51,20 @@ case $url in
   *) exit 22 ;;
 esac
 BASH
+  cat >"$scratch/bin/unzip" <<'PY'
+#!/usr/bin/env python3
+import os, sys, zipfile
+
+quiet, overwrite, source, into, directory = sys.argv[1:]
+if [quiet, overwrite, into] != ["-q", "-o", "-d"]:
+    sys.exit(f"unzip: unexpected arguments: {sys.argv[1:]}")
+with zipfile.ZipFile(source) as archive:
+    for entry in archive.infolist():
+        os.chmod(archive.extract(entry, directory), entry.external_attr >> 16)
+PY
   printf '#!/usr/bin/env bash\n' >"$scratch/bin/cc"
   printf '#!/usr/bin/env bash\n' >"$scratch/bin/daemon-go-job-auth"
-  chmod +x "$scratch/bin/curl" "$scratch/bin/cc" "$scratch/bin/daemon-go-job-auth"
+  chmod +x "$scratch/bin/curl" "$scratch/bin/unzip" "$scratch/bin/cc" "$scratch/bin/daemon-go-job-auth"
   export FAKE_DOWNLOADS="$scratch/downloads"
   cp "$scratch/bin/go" "$scratch/downloads/go/bin/go"
   tar -C "$scratch/downloads" -czf "$scratch/downloads/go.tgz" go
