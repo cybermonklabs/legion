@@ -1,0 +1,70 @@
+name: Prepared PostgreSQL proof
+on:
+  push:
+    branches: ['proof/infra-6469-prepared-postgres-near']
+permissions:
+  contents: read
+jobs:
+  near:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [tree, envoy]
+    name: ${{ matrix.part }}
+    steps:
+      - run: |
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift /usr/local/share/powershell /opt/{az,google,microsoft,pipx} /usr/share/miniconda
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Check out the merge without this workflow
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          set -euo pipefail
+          cp "proof/near-$PART" "$RUNNER_TEMP/labels"
+          git fetch -q --no-tags --unshallow --filter=blob:none origin "$GITHUB_SHA"
+          merge=$(git rev-parse HEAD^1) base=$(git rev-parse HEAD^1^1)
+          git checkout --quiet --detach "$merge"
+          git update-ref refs/remotes/origin/main "$base"
+          printf '%s\n' "LEGION_BASE_SHA=$base" LEGION_BASE_KIND=pull-request "TESTED_SHA=$merge" REGISTRY_MODE=head "REGISTRY_BASE_SHA=$base" "REGISTRY_HEAD_SHA=$merge" >> "$GITHUB_ENV"
+          echo "FACT merge $merge base $base change $(git rev-parse HEAD^2) labels $(wc -l < "$RUNNER_TEMP/labels")"
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+          restore-repository-cache: 'false'
+      - name: Stage the base files
+        run: |
+          set -euo pipefail
+          python3 -I - bazel/stage-change-base.py "$LEGION_BASE_SHA" "$RUNNER_TEMP/change-base" <<'PY'
+          from pathlib import Path
+          import runpy, sys
+          runpy.run_path(sys.argv[1])["stage"](Path.cwd(), sys.argv[2], Path(sys.argv[3]), True, None)
+          PY
+          printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$RUNNER_TEMP/change-base" >> "$GITHUB_ENV"
+          settings=$(bash bazel/tools/test-docker.sh start)
+          printf '%s\n' "$settings" >> "$GITHUB_ENV"
+          net=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< "$settings")
+          echo "build --sandbox_writable_path=/sys/fs/cgroup${net:?}" >> "$HOME/.bazelrc"
+      - name: Inventory
+        if: matrix.part == 'tree'
+        run: |
+          status=0
+          bash bazel/check-inventory.sh || status=$?
+          echo "FACT inventory exit $status"
+      - name: Build, then test
+        run: |
+          set -uo pipefail
+          flags=(--config=ci --keep_going --nobuild_runfile_links --skip_incompatible_explicit_targets "--target_pattern_file=$RUNNER_TEMP/labels"
+            "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA" "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND" "--repo_env=REGISTRY_MODE=$REGISTRY_MODE"
+            "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA" "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA")
+          sandbox=$(grep -F LEGION_TEST_SANDBOX "$HOME/.bazelrc")
+          bazel build "${flags[@]}" --config=test-env "${sandbox#test }" --config=ci-test-env > "$RUNNER_TEMP/build.log" 2>&1
+          echo "FACT build exit $?"
+          grep -E '^ERROR' "$RUNNER_TEMP/build.log" | head -20
+          bazel test "${flags[@]}" --jobs=8 --test_timeout=60,300,900,4200
+          echo "FACT test exit $?"
