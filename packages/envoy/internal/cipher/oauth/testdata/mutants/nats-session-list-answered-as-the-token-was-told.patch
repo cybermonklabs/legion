@@ -1,0 +1,14 @@
+# nats-session-list-answered-as-the-token-was-told: an introspection that asks is answered the problem that the token was told, also once the other list is free.
+# package: ./internal/cipher/oauth/
+# must fail: TestAnIntrospectionThatAsksIsAnsweredByTheListAsItIsNow/after_it
+--- a/packages/envoy/internal/cipher/oauth/session_path.go
++++ b/packages/envoy/internal/cipher/oauth/session_path.go
+@@ -167,7 +167,7 @@
+ 		}
+ 		return unknown, nil
+ 	}
+-	if differs != nil {
++	if answer.Path.Problem == string(sessionpath.AnotherList) {
+ 		stored.Problem = sessionpath.AnotherList
+ 	}
+ 	return stored, differs

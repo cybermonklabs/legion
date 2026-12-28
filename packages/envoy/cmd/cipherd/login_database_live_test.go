@@ -74,16 +74,16 @@ func TestEveryUseOfTheLoginsTablesIsInTheDatabaseThatItsSettingNames(t *testing.
 	s.holdWriters(t, holdKey)
 	s.requireOperatorWritesAndReads(t)
 	p := s.session(t, "ses_moved")
-	p.requireAdmittedOn(t, "native")
+	login, broker := connectTo(t, loginURL), connectTo(t, s.databaseURL)
+	p.holdListForAnHour(t, login)
 	s.moved(t, p.name, pathAsked{Transfer: moveID(1), From: "native", To: "legacy"})
 	if status, answer := s.ask(t, p.name, pathAsked{Transfer: moveID(2), From: "native", To: "legacy"}); status != http.StatusConflict {
 		t.Fatalf("a move from a path that the session left = %d %v, want 409", status, answer)
 	}
 
-	login, broker := connectTo(t, loginURL), connectTo(t, s.databaseURL)
 	for table, want := range map[string]int{
 		"nats_hold": 1, "nats_hold_log": 3, "connection_label_key": 1,
-		"session_paths": 1, "session_path_changes": 1, "session_path_refusals": 1, "nats_login_schema_migrations": 2,
+		"session_paths": 1, "session_path_changes": 1, "session_path_refusals": 1, "session_lists": 1, "nats_login_schema_migrations": 3,
 	} {
 		if got := rowsOf(t, login, table); got != want {
 			t.Errorf("the login's database holds %d rows of %s, want %d", got, table, want)

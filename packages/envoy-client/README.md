@@ -434,11 +434,21 @@ nothing: the token client trades again 30 s after it (`PATH_ASK_EVERY_MS`), the 
 only with a token without that problem, and a first dial takes the token again before each redial.
 Where a token landed that the keeper did not trade itself, a session switch's or one that a CONNECT
 took, the connection's next status sets the keeper's timer by that token's own renewal time.
+The hub also refuses a token whose answer named the problem `another_list`, while another connection
+of the session holds another list of projects. The keeper takes such a token in hand and does not
+reconnect with it, so the running connection goes on to its own end and the next dial presents the
+token. Its refusals count as any other token's: the second one drops it and trades for one more,
+once until the connection is back. The hub admits the same token once the other list is free. The
+keeper's warning of such a refusal, and the error of a first dial that ends in one, say which parts
+of the list differ (`projects`, `access` or `identity`) and name no project. A host reads the parts
+from the credential's `listDiffers()`, with a token file too; it answers undefined once the hub has
+admitted the token.
 `followNatsCredential(connection, credential,
 boundMs?)` is a session switch's: it takes the token of the session the name reads now and, where
-the hub has not admitted the connection with that token yet (`BrokerNatsCredential.awaitsAdmission`),
+the hub has not admitted the connection as that session yet, or a newer token without either problem
+is in hand (`BrokerNatsCredential.awaitsAdmission`),
 reconnects and returns only once the connection
-is back admitted with it, so a caller subscribes the new session's subjects after it, never
+is back and admitted, so a caller subscribes the new session's subjects after it, never
 before (the server refuses a subscribe the old session's user was not granted, and nats.js
 closes that subscription). A call after one that failed waits for that admission too. It takes at
 most `boundMs`, `FOLLOW_DEADLINE_MS` (28 s) by default:
