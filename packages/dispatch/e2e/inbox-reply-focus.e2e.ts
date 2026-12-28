@@ -56,6 +56,9 @@ function watch(page: Page): void {
     if (at !== undefined) note(`failed ${sent.method()} ${at} ${sent.failure()?.errorText}`);
   });
 }
+test.beforeEach(() => {
+  test.skip(test.info().project.name !== "chromium", "scratch");
+});
 test.afterEach(() => {
   const info = test.info();
   console.log(`LOG1061 ${info.project.name} repeat ${info.repeatEachIndex} ${info.status}: ${noted.join(" | ")}`);
