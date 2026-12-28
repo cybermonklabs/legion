@@ -504,6 +504,31 @@ func TestSettingsOfNamesThePrivateNameRuleFileByItsPathAlone(t *testing.T) {
 	}
 }
 
+func TestSettingsOfLeavesOutTheTLSFiles(t *testing.T) {
+	t.Parallel()
+	const cert = "/fixture/daemon-tls-certificate.pem"
+	const key = "/fixture/daemon-tls-private.key"
+	const url = "https://daemon.example.test:13370"
+	const configFile = minimalSettingsFile + "daemon_url: " + url + "\ntls_cert_file: " + cert + "\ntls_key_file: " + key + "\n"
+	for _, tc := range []struct{ name, setting, path string }{
+		{"certificate", "tls_cert_file", cert},
+		{"key", "tls_key_file", key},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			encoded, err := json.Marshal(SettingsOf(apifixture.LoadSettings(t, configFile)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := string(keysOf(t, encoded)["daemon_url"]); got != `"`+url+`"` {
+				t.Fatalf("settings.daemon_url = %s, want %q", got, url)
+			}
+			if bytes.Contains(encoded, []byte(`"`+tc.setting+`"`)) || bytes.Contains(encoded, []byte(tc.path)) {
+				t.Errorf("settings expose %s or its configured path: %s", tc.setting, encoded)
+			}
+		})
+	}
+}
+
 func TestSettingsOfLeavesOutTheCommitIssueTrailerRepositories(t *testing.T) {
 	t.Parallel()
 	const stamped = "acme/stamped"
