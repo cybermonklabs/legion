@@ -15,6 +15,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+func resultIDsOf(results []displaymodel.CheckResult) []string {
+	ids := make([]string, len(results))
+	for index := range results {
+		ids[index] = results[index].ID
+	}
+	return ids
+}
+
 func checkResultsSeen(ctx context.Context, q store.Queryer, ids []string) (map[string]struct{}, error) {
 	seen := make(map[string]struct{}, len(ids))
 	stored := make([]string, 0, len(ids))
@@ -48,9 +56,7 @@ func (s *server) hideUnseenResults(ctx context.Context, reader *comparisonReader
 	}
 	var ids []string
 	for i := range checks {
-		for j := range checks[i].Results {
-			ids = append(ids, checks[i].Results[j].ID)
-		}
+		ids = append(ids, resultIDsOf(checks[i].Results)...)
 	}
 	seen, err := checkResultsSeen(ctx, s.deps.Store.Pool, ids)
 	if err != nil {

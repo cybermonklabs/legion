@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A write of a check's result gives everybody the same answer about the results that already exist. A carried pass is refused where a hidden issue recorded a fail at the earlier commit, and a pass for an absent CI job is refused where CI's own run already replaced a hidden result. The refusal names nothing of the hidden issue, and only a pass that the caller may see is copied.
+time: 2026-12-28T15:02:00Z
+custom:
+  Issue: INFRA-10019

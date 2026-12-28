@@ -123,8 +123,11 @@ func refuseSupersededCIResult(ctx context.Context, q queryer, check resolvedChec
 		return nil
 	}
 	words := resultCheckWords(check)
-	state, err := readCISupersession(ctx, q, &words, repo, sha)
-	if err != nil {
+	var state ciSupersession
+	if err := store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
+		state, err = readCISupersession(ctx, q, &words, repo, sha)
+		return err
+	}); err != nil {
 		return err
 	}
 	if state != ciNeverSuperseded {
