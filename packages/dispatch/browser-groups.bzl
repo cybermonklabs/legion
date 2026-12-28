@@ -801,6 +801,17 @@ BROWSER_SPLIT_SPECS = {
             2012,
         ],
     },
+    "e2e/ask-card-define-ends-held.e2e.ts": {
+        "env": {
+            "DISPATCH_TEST_DEFINE_BOUND": "10s",
+        },
+        "seconds": 30,
+        "size": "small",
+        "workers": 2,
+        "shards": [
+            2196,
+        ],
+    },
     "e2e/ask-card-rewrite.e2e.ts": {
         "seconds": 48,
         "shards": [

@@ -32,9 +32,13 @@ const DEFINING = `Defining “${WORDS}”…`;
 const FAILED = "Dispatch could not define these words.";
 const DEFINITIONS_PATH = "/api/v1/definitions";
 const BOUND_MS = 150_000;
+const SERVER_BOUND_MS = durationMs(process.env.DISPATCH_TEST_DEFINE_BOUND || "150s");
+const SHORT_BOUND = SERVER_BOUND_MS < BOUND_MS;
+const RECOVERY_ROOM_MS = 30_000;
+const ENDED_WITHIN_MS = 10_000;
 const WATCH_MS = 210_000;
-const RELEASE_BY_MS = WATCH_MS + 60_000;
-export const DEFINE_ROW_TIMEOUT_MS = RELEASE_BY_MS + 60_000;
+const RELEASE_BY_MS = SHORT_BOUND ? SERVER_BOUND_MS + 20_000 : WATCH_MS + 60_000;
+export const DEFINE_ROW_TIMEOUT_MS = RELEASE_BY_MS + (SHORT_BOUND ? 15_000 : 60_000);
 const AFTER_ANSWER_MS = 30_000;
 const AGAIN_MS = 35_000;
 const PAST_MS = 1_000;
@@ -61,6 +65,17 @@ const HOLD_MS: Partial<Record<DefineCase, number>> = {
   d: 45_000,
   i: KEYED_SEND_ATTEMPT_MS + 5_000,
 };
+
+function durationMs(text: string): number {
+  const units: Readonly<Record<string, number>> = { h: 3_600_000, m: 60_000, ms: 1, s: 1_000 };
+  const parts = [...text.matchAll(/(\d+)(ms|h|m|s)/g)];
+  if (parts.length === 0 || parts.map((part) => part[0]).join("") !== text) {
+    throw new Error(
+      `DISPATCH_TEST_DEFINE_BOUND=${JSON.stringify(text)} is not a duration such as 10s or 2m30s`
+    );
+  }
+  return parts.reduce((sum, [, count, unit]) => sum + Number(count) * (units[unit ?? ""] ?? 0), 0);
+}
 
 interface Entry {
   readonly at: number;
@@ -669,7 +684,7 @@ export async function checkDefineEnds(
   testInfo: TestInfo,
   letter: DefineCase
 ): Promise<void> {
-  const attached: Fields = { case: letter, words: WORDS };
+  const attached: Fields = { case: letter, serverBoundMs: SERVER_BOUND_MS, words: WORDS };
   await seedProject();
   const seeded = await seedSurface("inbox row");
   await setLiveSessions([TESTER]);
@@ -873,13 +888,15 @@ export async function checkDefineEnds(
         first?.endedAt,
         `(${letter}) Dispatch ended the held statement, or it finished sleeping`
       ).toEqual(expect.any(Number));
-      if (letter === "e") {
-        expect(
-          first?.endedAt ?? 0,
-          "(e) the insert stayed held until the popover answered"
-        ).toBeGreaterThanOrEqual(answerSeen ?? Infinity);
-      }
+      expect(
+        first?.endedAt ?? 0,
+        `(${letter}) the insert stayed held until the popover answered`
+      ).toBeGreaterThanOrEqual(answerSeen ?? Infinity);
       if (first !== undefined && first.leftAt !== null) {
+        expect(
+          SHORT_BOUND,
+          `(${letter}) under a ${SERVER_BOUND_MS / 1_000}-second bound Dispatch ended the statement before the trigger's sleep did`
+        ).toBe(false);
         expect(
           first.leftAt - first.enteredAt,
           `(${letter}) the trigger completed its 200-second sleep`
@@ -889,6 +906,10 @@ export async function checkDefineEnds(
           ["cancelled", "ended"],
           `(${letter}) Dispatch, not the fixture, cancelled or ended the statement`
         ).toContain(first?.endedBy);
+        expect(
+          (first?.endedAt ?? Infinity) - (first?.enteredAt ?? 0),
+          `(${letter}) Dispatch ended the held statement within its ${SERVER_BOUND_MS / 1_000}-second bound`
+        ).toBeLessThanOrEqual(SERVER_BOUND_MS + ENDED_WITHIN_MS);
       }
       expect(
         beforeCount?.inserts.some((insert) => insert.held),
@@ -1001,6 +1022,12 @@ export async function checkDefineEnds(
       expect(answered?.popover?.reason, "the reason is visible text, not a tooltip").toBe(reason);
     } else {
       expect(rows.length).toBeLessThanOrEqual(1);
+      if ((letter === "e" || letter === "h") && SERVER_BOUND_MS <= RECOVERY_ROOM_MS) {
+        expect(
+          rows,
+          `(${letter}) under a ${SERVER_BOUND_MS / 1_000}-second bound, which leaves no room to recover, no definition row commits`
+        ).toHaveLength(0);
+      }
       if (letter === "b" || letter === "c") {
         expect(answered?.popover?.reason, "the visible reason names the model's refusal").toBe(
           `the model gave no definition: the model's provider answered ${letter === "b" ? "429 Too Many Requests" : "500 Internal Server Error"}`

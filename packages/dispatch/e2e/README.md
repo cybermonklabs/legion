@@ -387,10 +387,13 @@ With `page.clock` installed, the reader uses Playwright's bound native `requestA
 Decision-block and record headers use CSS layout and need no frame wait.
 Outside `NoTooltips`, the asker/session group stays on one line and only time may add the next provenance line; an extra line cannot hide a reordered group.
 
-`e2e/ask-card-define-ends.e2e.ts` checks Define under a model delayed by 40 seconds, model refusals of 429 and 500, a database insert delayed by 45 or 200 seconds, a refused insert, and a second press on the same word 35 seconds into the 200-second hold (check df2038f1, cases a–f and h).
+`e2e/ask-card-define-ends.e2e.ts` checks Define under a model delayed by 40 seconds, model refusals of 429 and 500, a database insert delayed by 45 seconds and a refused insert (check df2038f1, cases a–d and f).
 It also checks an insert held past the page's 15-second try and then refused (case i). A refused insert makes no model call.
-It is an untagged general spec, so the full browser lane (`dispatch-browser`) runs it in its desktop Chromium project; `bun run e2e:ask-card` does not run it.
-The before-merge proof of check df2038f1 also runs it by name: `bun run e2e:define-ends:run` runs those eight rows over an already-built dashboard, with four isolated stacks and no retries.
+`e2e/ask-card-define-ends-held.e2e.ts` checks an insert that sleeps for 200 seconds until Dispatch's own bound on one Define ends it, and a second press on the same word 35 seconds into that hold, on the page's clock (cases e and h).
+Its full-lane shard gives Dispatch a 10-second bound (`DISPATCH_TEST_DEFINE_BOUND`, set in its `browser-groups.bzl` entry), shorter than the page's own 145-second one; every other browser row keeps the 150-second default, and a Go test checks the production bound on a fake clock (`rewrite_define_test.go`, "its own bound").
+Both rows read the bound in force and check that the page answered before Dispatch ended the insert, that Dispatch ended the statement within its bound, that no model call was made, and, under a bound of 30 seconds or less, which leaves Dispatch no room to recover, that no definition row committed.
+Both are untagged general specs, so the full browser lane (`dispatch-browser`) runs them in its desktop Chromium project; `bun run e2e:ask-card` does not run them.
+The before-merge proof of check df2038f1 also runs them by name: `bun run e2e:define-ends:run` runs those eight rows over an already-built dashboard, with four isolated stacks and no retries, at the bound its environment gives (150 seconds when unset).
 Each row asserts the fault's own evidence before the outcome: an answer within 150 seconds of the first press, visible defining words until then, no pending-change card for Define, no send under its key after the answer or the bound, and the case's definition, failure reason, model-call count and stored-row count.
 The test measures the actual browser keydown and records page mutations, every keyed send and its answer, the stand-in's actual response and times, and every trigger attempt.
 It observes sends until 30 seconds after the popover answers or 210 seconds after the press, whichever comes first, and leaves the page open until held inserts finish or Dispatch cancels them before counting rows.
