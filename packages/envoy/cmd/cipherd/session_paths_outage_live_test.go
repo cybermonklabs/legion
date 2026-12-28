@@ -1,0 +1,160 @@
+//go:build unix
+
+package main
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func (s *pathStand) movePathTables(t *testing.T, away bool) {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), s.databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	if err := pgx.BeginFunc(t.Context(), conn, func(tx pgx.Tx) error {
+		for _, table := range pathTables {
+			from, to := table, "away_"+table
+			if !away {
+				from, to = to, from
+			}
+			if _, err := tx.Exec(t.Context(), `alter table `+from+` rename to `+to); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// releasedProgram is a program from before the paths: it presents the token that held names at each
+// login, for as long as the hub refuses it, and asks for no other.
+func (p pathSession) releasedProgram(t *testing.T, held *atomic.Pointer[string], options ...nats.Option) *nats.Conn {
+	t.Helper()
+	token := func() string { return *held.Load() }
+	sign := func(nonce []byte) ([]byte, error) {
+		proof, err := cipherclient.ConnectionProof(p.proof, token(), string(nonce))
+		return []byte(proof), err
+	}
+	conn, err := nats.Connect(p.hub, append(options, nats.UserJWT(func() (string, error) { return "-", nil }, sign), nats.TokenHandler(token),
+		nats.IgnoreAuthErrorAbort(), nats.MaxReconnects(-1), nats.ReconnectWait(time.Second), nats.Timeout(10*time.Second))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	return conn
+}
+
+func countRefusals() (nats.Option, *atomic.Int64) {
+	var refusals atomic.Int64
+	return nats.ReconnectErrHandler(func(_ *nats.Conn, err error) {
+		if errors.Is(err, nats.ErrAuthorization) {
+			refusals.Add(1)
+		}
+	}), &refusals
+}
+
+func awaitRefusals(t *testing.T, what string, refusals *atomic.Int64, want int64) {
+	t.Helper()
+	testwait.Until(t, what, func() (int64, bool) {
+		got := refusals.Load()
+		return got, got >= want
+	})
+}
+
+// requireNoPathCanBeTold requires what both auth processes answer while the paths' tables are away.
+func (s *pathStand) requireNoPathCanBeTold(t *testing.T, p pathSession, before string) {
+	t.Helper()
+	p.refused(t, before, "with its token from before the outage")
+	for process, broker := range s.brokers {
+		token, told, problem := p.token(t, broker)
+		if told != "" || problem != "try_again" {
+			t.Errorf("during the outage process %d gives %s a token with the path %q and the problem %q, want none and try_again", process, p.name, told, problem)
+		}
+		p.refused(t, token, "with a token from the outage")
+		if got, want := s.storedPathOf(t, broker, before), (storedPathAnswer{path: "unknown", problem: "try_again"}); got != want {
+			t.Errorf("during the outage process %d answers the listener %+v for %s, want %+v", process, got, p.name, want)
+		}
+	}
+}
+
+func TestAProgramIsBackOnItsPathByItselfAfterThePathsCouldNotBeRead(t *testing.T) {
+	t.Parallel()
+	s := newPathStand(t)
+	s.start(t, []string{offersNative, startsOnNative}, []string{offersNative})
+	native, released, fresh := s.session(t, "ses_on_native"), s.session(t, "ses_of_a_released_program"), s.session(t, "ses_new")
+	native.requireAdmittedOn(t, "native")
+	countNative, nativeRefused := countRefusals()
+	countReleased, releasedRefused := countRefusals()
+	program, client := native.program(t, s.brokers[1], countNative)
+	var held atomic.Pointer[string]
+	held.Store(new(released.releasedToken(t, s.brokers[0])))
+	releasedProgram := released.releasedProgram(t, &held, countReleased)
+	for _, begun := range []struct {
+		conn       *nats.Conn
+		name, want string
+	}{{program, native.name, "native"}, {releasedProgram, released.name, "legacy"}} {
+		if got, err := pathOf(begun.conn, begun.name); err != nil || got != begun.want {
+			t.Fatalf("before the outage %s has the rights of %q (%v), want %s", begun.name, got, err, begun.want)
+		}
+	}
+	before, _, _ := fresh.token(t, s.brokers[0])
+
+	s.movePathTables(t, true)
+	s.requireNoPathCanBeTold(t, fresh, before)
+	held.Store(new(released.releasedToken(t, s.brokers[0])))
+	awaitRefusals(t, "the hub to refuse the released program's token from the outage", releasedRefused, releasedRefused.Load()+2)
+	awaitRefusals(t, "the hub to refuse the program's token from before the outage twice, and then its token from the outage", nativeRefused, 3)
+	s.movePathTables(t, false)
+	back := time.Now()
+
+	if got := s.stored(t, fresh.name); got != "none" {
+		t.Errorf("after the outage %s has the stored path %s, want none: nobody was admitted", fresh.name, got)
+	}
+	awaitBackOn(t, releasedProgram, released.name, "legacy")
+	awaitBackOn(t, program, native.name, "native")
+	if took := time.Since(back); took > time.Minute {
+		t.Errorf("the programs were back on their paths %s after the outage, want one minute at most", took)
+	}
+	if token, err := client.Token(t.Context()); err != nil || token.Path != "native" || token.PathProblem != "" {
+		t.Errorf("after the outage the program holds a token for %+v (%v), want one that names native", token, err)
+	}
+}
+
+func TestATypeScriptHostIsBackOnItsPathByItselfAfterThePathsCouldNotBeRead(t *testing.T) {
+	t.Parallel()
+	s := newPathStand(t)
+	s.start(t, []string{offersNative, startsOnNative}, []string{offersNative})
+	session := s.session(t, "ses_host")
+	session.requireAdmittedOn(t, "native")
+	host := session.startHost(t, s.brokers[1], false)
+	t.Cleanup(func() { t.Logf("the host said:\n%s", host.Output.String()) })
+	first, _ := host.admittedOn(t, "native", -1)
+
+	s.movePathTables(t, true)
+	refused, _ := host.await(t, "the hub to refuse the host's token from the outage", func(events []pathHostEvent) int {
+		return slices.IndexFunc(events, func(e pathHostEvent) bool {
+			return e.Event == "refused" && e.Path == "" && e.Trade > events[first].Trade
+		})
+	})
+	s.movePathTables(t, false)
+	back := time.Now()
+	host.admittedOn(t, "native", refused)
+	if took := time.Since(back); took > time.Minute {
+		t.Errorf("the host was back on its path %s after the outage, want one minute at most", took)
+	}
+	host.end(t)
+}

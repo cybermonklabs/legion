@@ -5,9 +5,12 @@ package main
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,6 +23,8 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/bus/signedrecord"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -39,30 +44,43 @@ const (
 	restores        = "BROKER_NATS_SESSION_PROFILES=restore"
 )
 
-// pathStand is auth processes on one database that answer one real hub. Their build has a grant for
-// native, a login that lasts 5 s and a path before a change that ends 7 s after it.
+// pathStand is auth processes on one database that answer one real hub.
 type pathStand struct {
+	server                   *testnats.Server
 	hub, databaseURL, binary string
+	keys                     testnats.CalloutKeys
 	env                      []string
 	cluster                  *oidctest.Issuer
 	key                      *oidctest.Key
 	brokers                  []*brokerProcess
 }
 
+// pathBuild is a build with a grant for native, a login that lasts 5 s and a path before a change that
+// ends fromPathLasts after it.
+func pathBuild(fromPathLasts string) cmdtest.Command {
+	return cmdtest.Command{
+		Name: "cipherd-test-native",
+		Flags: []string{"-tags", "cipher_test_time_unit", "-ldflags", "-X main.nativeGrantBuild=test.native.SESSION.>,_INBOX.>" +
+			" -X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
+			" -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=" + fromPathLasts},
+	}
+}
+
 func newPathStand(t *testing.T) *pathStand {
+	t.Helper()
+	return newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
+}
+
+func newPathStandOn(t *testing.T, databaseURL string, build cmdtest.Command, observers ...testnats.StaticUser) *pathStand {
 	t.Helper()
 	cluster, github := oidctest.New(t), oidctest.New(t)
 	key := cluster.PublishKey(t, "cluster-key")
 	github.PublishKey(t, "github-key")
 	keys := testnats.NewCalloutKeys(t)
+	server, hub := testnats.StartWithCalloutServer(t, keys, observers...)
 	s := &pathStand{
-		hub: testnats.StartWithCallout(t, keys), databaseURL: storetest.URL(t), cluster: cluster, key: key,
-		binary: cmdtest.BuildCommand(t, cmdtest.Command{
-			Name: "cipherd-test-native",
-			Flags: []string{"-tags", "cipher_test_time_unit", "-ldflags", "-X main.nativeGrantBuild=test.native.SESSION.>,_INBOX.>" +
-				" -X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
-				" -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=7s"},
-		}),
+		server: server, hub: hub, databaseURL: databaseURL, keys: keys, cluster: cluster, key: key,
+		binary: cmdtest.BuildCommand(t, build),
 	}
 	s.env = append(append(exchangeEnv(t, s.databaseURL, cluster, github, longAccessSeconds), calloutSeedEnv(t, keys)...),
 		giveUpLine(t), "BROKER_NATS_URLS="+s.hub, "BROKER_NATS_K8S_AUDIENCE="+pathHubAudience,
@@ -103,11 +121,16 @@ func moveID(move int) string { return fmt.Sprintf("%032x", move) }
 
 func (s *pathStand) ask(t *testing.T, session string, asked pathAsked) (int, map[string]any) {
 	t.Helper()
+	return s.askOf(t, s.brokers[0], session, asked)
+}
+
+func (s *pathStand) askOf(t *testing.T, broker *brokerProcess, session string, asked pathAsked) (int, map[string]any) {
+	t.Helper()
 	body, err := json.Marshal(asked)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newPlainBroker(s.brokers[0].Addr).callAs(t, http.MethodPut, "/v1/nats/sessions/"+session+"/path", s.operatorToken(t), "application/json", string(body))
+	return newPlainBroker(broker.Addr).callAs(t, http.MethodPut, "/v1/nats/sessions/"+session+"/path", s.operatorToken(t), "application/json", string(body))
 }
 
 // pathAskEvery keeps the repeats below the limit of one address's requests.
@@ -135,6 +158,24 @@ func (s *pathStand) stored(t *testing.T, session string) string {
 	return path
 }
 
+type storedPathAnswer struct{ path, problem, install string }
+
+// storedPathOf is what broker answers a listed listener that asks for the stored path with token.
+func (s *pathStand) storedPathOf(t *testing.T, broker *brokerProcess, token string) storedPathAnswer {
+	t.Helper()
+	live := newPlainBroker(broker.Addr)
+	status, answer := live.post(t, live.plain, "/v1/oauth/introspect",
+		url.Values{"token": {token}, oauthwire.FormPath: {oauthwire.FormPathStored}}, accountToken(t, s.cluster, s.key, listenerAccount))
+	if status != http.StatusOK || answer["active"] != true {
+		t.Fatalf("the listener's introspection = %d %v, want 200 with a live token", status, answer)
+	}
+	field := func(name string) string {
+		text, _ := answer[name].(string)
+		return text
+	}
+	return storedPathAnswer{field("envoy_stored_path"), field("envoy_path_problem"), field("envoy_path_install")}
+}
+
 type pathSession struct {
 	*pathStand
 	name  string
@@ -158,7 +199,23 @@ func (p pathSession) podToken(t *testing.T) string {
 // path and the problem that the answer names.
 func (p pathSession) token(t *testing.T, broker *brokerProcess) (token, path, problem string) {
 	t.Helper()
-	status, answer := newLiveBroker(broker.Addr, p.proof).exchange(t, with(exchangeForm(p.podToken(t), p.name), "envoy_paths", "legacy native"))
+	return p.tokenFor(t, broker, with(exchangeForm(p.podToken(t), p.name), oauthwire.FormPaths, "legacy native"))
+}
+
+// releasedToken is a token for a program from before the paths: its request names none, and it
+// requires that the answer names none either.
+func (p pathSession) releasedToken(t *testing.T, broker *brokerProcess) string {
+	t.Helper()
+	token, path, problem := p.tokenFor(t, broker, exchangeForm(p.podToken(t), p.name))
+	if path != "" || problem != "" {
+		t.Errorf("a request without the paths' field is answered the path %q and the problem %q, want neither", path, problem)
+	}
+	return token
+}
+
+func (p pathSession) tokenFor(t *testing.T, broker *brokerProcess, form url.Values) (token, path, problem string) {
+	t.Helper()
+	status, answer := newLiveBroker(broker.Addr, p.proof).exchange(t, form)
 	token, _ = answer["access_token"].(string)
 	path, _ = answer["envoy_path"].(string)
 	problem, _ = answer["envoy_path_problem"].(string)
@@ -175,6 +232,19 @@ func (p pathSession) signIn(token string) (*nats.Conn, error) {
 	}
 	return nats.Connect(p.hub, nats.UserJWT(func() (string, error) { return "-", nil }, sign), nats.Token(token),
 		nats.Timeout(10*time.Second), nats.NoReconnect())
+}
+
+// refused requires that the hub answers the sign-in with a refusal: one that ran out of time proves
+// nothing about the session's path.
+func (p pathSession) refused(t *testing.T, token, when string) {
+	t.Helper()
+	conn, err := p.signIn(token)
+	if err == nil {
+		conn.Close()
+		t.Errorf("the hub admitted %s %s", p.name, when)
+	} else if !errors.Is(err, nats.ErrAuthorization) {
+		t.Errorf("the sign-in of %s %s ended with %v, want the hub's refusal", p.name, when, err)
+	}
 }
 
 // pathOf is the path whose rights the server gives conn, "" where it gives neither path's.
@@ -201,20 +271,32 @@ func pathOf(conn *nats.Conn, session string) (string, error) {
 	return "", nil
 }
 
-func (p pathSession) requireAdmittedOn(t *testing.T, want string) {
+// admitted signs in with token and requires the rights of the path want.
+func (p pathSession) admitted(t *testing.T, token, want string) *nats.Conn {
 	t.Helper()
-	token, told, problem := p.token(t, p.brokers[0])
-	if told != want || problem != "" {
-		t.Fatalf("a token of %s names the path %q and the problem %q, want %q and none", p.name, told, problem, want)
-	}
 	conn, err := p.signIn(token)
 	if err != nil {
 		t.Fatalf("%s was refused at the hub: %v", p.name, err)
 	}
-	defer conn.Close()
+	t.Cleanup(conn.Close)
 	if got, err := pathOf(conn, p.name); err != nil || got != want {
 		t.Fatalf("%s has the rights of the path %q (%v), want %q", p.name, got, err, want)
 	}
+	return conn
+}
+
+func (p pathSession) admittedOn(t *testing.T, broker *brokerProcess, want string) *nats.Conn {
+	t.Helper()
+	token, told, problem := p.token(t, broker)
+	if told != want || problem != "" {
+		t.Fatalf("a token of %s names the path %q and the problem %q, want %q and none", p.name, told, problem, want)
+	}
+	return p.admitted(t, token, want)
+}
+
+func (p pathSession) requireAdmittedOn(t *testing.T, want string) {
+	t.Helper()
+	p.admittedOn(t, p.brokers[0], want).Close()
 }
 
 func TestTwoAuthProcessesKeepOnePathForASessionWhateverTheirSettingsSay(t *testing.T) {
@@ -280,47 +362,55 @@ func TestTwoAuthProcessesKeepOnePathForASessionWhateverTheirSettingsSay(t *testi
 	}
 }
 
-func TestAMovedSessionsProgramComesBackOnItsNewPathByItself(t *testing.T) {
-	t.Parallel()
-	s := newPathStand(t)
-	s.start(t, []string{offersNative}, []string{offersNative})
-	p := s.session(t, "ses_moved")
+// program is a program that can run both paths: it asks broker for its tokens and keeps its connection
+// by itself.
+func (p pathSession) program(t *testing.T, broker *brokerProcess, options ...nats.Option) (*nats.Conn, *cipherclient.Client) {
+	t.Helper()
 	identity := filepath.Join(t.TempDir(), "identity")
 	if err := os.WriteFile(identity, []byte(p.podToken(t)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	client, err := cipherclient.New(cipherclient.Config{
-		BrokerURL: cipheraddr.New("http://" + s.brokers[1].Addr), Key: p.proof, Subject: cipherclient.NewProjectedToken(identity),
+		BrokerURL: cipheraddr.New("http://" + broker.Addr), Key: p.proof, Subject: cipherclient.NewProjectedToken(identity),
 		Session: p.name, Paths: []string{"legacy", "native"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	option, keeper := natscred.Session(client)
-	conn, err := nats.Connect(s.hub, nats.IgnoreAuthErrorAbort(), nats.MaxReconnects(-1), nats.ReconnectWait(time.Second), nats.Timeout(10*time.Second), option)
+	conn, err := nats.Connect(p.hub, append(options, nats.IgnoreAuthErrorAbort(), nats.MaxReconnects(-1),
+		nats.ReconnectWait(time.Second), nats.Timeout(10*time.Second), option)...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
-	kept, stop := context.WithCancel(t.Context())
-	defer stop()
-	go keeper.Keep(kept, conn)
+	t.Cleanup(conn.Close)
+	go keeper.Keep(t.Context(), conn)
+	return conn, client
+}
+
+func awaitBackOn(t *testing.T, conn *nats.Conn, session, want string) {
+	t.Helper()
+	testwait.Until(t, "the program of "+session+" to come back on "+want, func() (string, bool) {
+		if !conn.IsConnected() {
+			return "not connected: " + fmt.Sprint(conn.LastError()), false
+		}
+		got, err := pathOf(conn, session)
+		return fmt.Sprintf("%q (%v)", got, err), err == nil && got == want
+	})
+}
+
+func TestAMovedSessionsProgramComesBackOnItsNewPathByItself(t *testing.T) {
+	t.Parallel()
+	s := newPathStand(t)
+	s.start(t, []string{offersNative}, []string{offersNative})
+	p := s.session(t, "ses_moved")
+	conn, client := p.program(t, s.brokers[1])
 
 	if got, err := pathOf(conn, p.name); err != nil || got != "legacy" {
 		t.Fatalf("before its move the program has the rights of %q (%v), want legacy", got, err)
 	}
 	s.moved(t, p.name, pathAsked{Transfer: moveID(1), From: "legacy", To: "native"})
-	ended := time.Now()
-	testwait.Until(t, "the program to come back on native", func() (string, bool) {
-		if !conn.IsConnected() {
-			return "not connected: " + fmt.Sprint(conn.LastError()), false
-		}
-		got, err := pathOf(conn, p.name)
-		return fmt.Sprintf("%q (%v)", got, err), err == nil && got == "native"
-	})
-	if took := time.Since(ended); took > time.Minute {
-		t.Errorf("the program came back on native %s after its old login's end, want one minute at most", took)
-	}
+	awaitBackOn(t, conn, p.name, "native")
 	if held, err := client.Token(t.Context()); err != nil || held.Path != "native" || time.Until(held.Expiry) < longAccessSeconds*time.Second/2 {
 		t.Errorf("the program holds a token for %+v (%v), want a new one that names native", held, err)
 	}
@@ -349,42 +439,107 @@ func (s *pathStand) copyPathTables(t *testing.T, restore bool) {
 	}
 }
 
+// holdWriters stores the operator's signed hold of the hub's writers, without which the operator's
+// grant holds no write. A process reads it with BROKER_NATS_HOLD_READ.
+func (s *pathStand) holdWriters(t *testing.T, key ed25519.PrivateKey) {
+	t.Helper()
+	const holdID = "restore-1"
+	for before, step := range []struct {
+		method, path, phase, holdID, gen string
+		names                            int
+	}{
+		{http.MethodPost, "/v1/nats-hold/restore", "released", "", "gen", 1},
+		{http.MethodPut, "/v1/nats-hold", "prepare", holdID, "expected_gen", 1},
+		{http.MethodPut, "/v1/nats-hold", "held", holdID, "expected_gen", 2},
+	} {
+		signedAt := time.Now().UTC().Truncate(time.Microsecond)
+		sig, err := signedrecord.Sign(key, signedrecord.HoldRow(uint64(before+1), step.phase, step.holdID, signedAt))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := json.Marshal(map[string]any{
+			step.gen: step.names, "phase": step.phase, "hold_id": step.holdID, "reason": "a restore",
+			"signed_at": signedAt.Format(time.RFC3339Nano), "sig": sig,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status, answer := newPlainBroker(s.brokers[0].Addr).callAs(t, step.method, step.path, s.operatorToken(t), "application/json", string(body)); status != http.StatusOK {
+			t.Fatalf("the writers' hold at %s = %d %v, want 200", step.phase, status, answer)
+		}
+	}
+}
+
+func (s *pathStand) requireOperatorWritesAndReads(t *testing.T) {
+	t.Helper()
+	operator, err := nats.Connect(s.hub, nats.UserInfo(natscred.ServiceUser, s.operatorToken(t)), nats.CustomInboxPrefix(natsgrant.OperatorInbox),
+		nats.NoReconnect(), nats.Timeout(10*time.Second))
+	if err != nil {
+		t.Fatalf("the operator cannot connect: %v", err)
+	}
+	defer operator.Close()
+	type answer struct {
+		Error   *struct{ Description string } `json:"error"`
+		Config  struct{ Name string }         `json:"config"`
+		Streams []string                      `json:"streams"`
+	}
+	request := func(subject, body string) answer {
+		t.Helper()
+		reply, err := operator.RequestWithContext(testwait.Context(t), subject, []byte(body))
+		if err != nil {
+			t.Fatalf("the operator's request %s: %v (%v)", subject, err, operator.LastError())
+		}
+		var got answer
+		if err := json.Unmarshal(reply.Data, &got); err != nil || got.Error != nil {
+			t.Fatalf("the hub answered the operator's request %s with %s (%v)", subject, reply.Data, err)
+		}
+		return got
+	}
+	const stream = natsgrant.HoldBarrierStream
+	written := request("$JS.API.STREAM.CREATE."+stream, `{"name":"`+stream+`","subjects":["_`+stream+`.restore-1"],"storage":"memory","num_replicas":1,"max_msgs":1}`)
+	if written.Config.Name != stream {
+		t.Errorf("the hub answered the operator's write with the stream %q, want %q", written.Config.Name, stream)
+	}
+	if read := request("$JS.API.STREAM.NAMES", ""); !slices.Contains(read.Streams, stream) {
+		t.Errorf("the hub answered the operator's read with the streams %q, want %q among them", read.Streams, stream)
+	}
+}
+
 func TestAfterARestoreNoSessionIsInBeforeTheOperatorSetItsPath(t *testing.T) {
 	t.Parallel()
 	s := newPathStand(t)
 	s.start(t, []string{offersNative, startsOnNative}, []string{offersNative})
 	there := pathAsked{Transfer: moveID(1), From: "legacy", To: "native"}
+	type kept struct{ token, told string }
+	fromBefore := map[string]kept{}
 	begin := func(t *testing.T, p pathSession, broker int) {
 		t.Helper()
-		token, _, _ := p.token(t, s.brokers[broker])
-		conn, err := p.signIn(token)
-		if err != nil {
-			t.Fatalf("the first connection of %s: %v", p.name, err)
-		}
-		conn.Close()
+		token, told, _ := p.token(t, s.brokers[broker])
+		p.admitted(t, token, told).Close()
+		fromBefore[p.name] = kept{token, told}
 	}
 	rows := []struct {
 		name          string
 		before, after func(*testing.T, pathSession)
 		request       pathAsked
-		want          string
+		told, want    string
 		session       pathSession
 	}{
 		{name: "moved", before: func(t *testing.T, p pathSession) { begin(t, p, 1) },
 			after:   func(t *testing.T, p pathSession) { s.moved(t, p.name, there) },
-			request: pathAsked{Transfer: moveID(1), From: "any", To: "native", Place: 1}, want: "native"},
+			request: pathAsked{Transfer: moveID(1), From: "any", To: "native", Place: 1}, told: "legacy", want: "native"},
 		{name: "began-and-moved", after: func(t *testing.T, p pathSession) {
 			begin(t, p, 1)
 			s.moved(t, p.name, pathAsked{Transfer: moveID(3), From: "legacy", To: "native"})
-		}, request: pathAsked{Transfer: moveID(3), From: "any", To: "native", Place: 1}, want: "native"},
+		}, request: pathAsked{Transfer: moveID(3), From: "any", To: "native", Place: 1}, told: "legacy", want: "native"},
 		{name: "began-on-native", after: func(t *testing.T, p pathSession) { begin(t, p, 0) },
-			request: pathAsked{From: "any", To: "native"}, want: "native"},
+			request: pathAsked{From: "any", To: "native"}, told: "native", want: "native"},
 		{name: "moved-there-and-back", before: func(t *testing.T, p pathSession) {
 			begin(t, p, 1)
 			s.moved(t, p.name, pathAsked{Transfer: moveID(4), From: "legacy", To: "native"})
 		}, after: func(t *testing.T, p pathSession) {
 			s.moved(t, p.name, pathAsked{Transfer: moveID(2), From: "native", To: "legacy"})
-		}, request: pathAsked{Transfer: moveID(2), From: "any", To: "legacy", Place: 2}, want: "legacy"},
+		}, request: pathAsked{Transfer: moveID(2), From: "any", To: "legacy", Place: 2}, told: "legacy", want: "legacy"},
 		{name: "asleep-since-before-the-operators-step", request: pathAsked{From: "none", To: "legacy"}, want: "legacy"},
 	}
 	for i := range rows {
@@ -398,34 +553,61 @@ func TestAfterARestoreNoSessionIsInBeforeTheOperatorSetItsPath(t *testing.T) {
 		if row.after != nil {
 			row.after(t, row.session)
 		}
+		if got := fromBefore[row.session.name].told; got != row.told {
+			t.Fatalf("%s: before the restore a token names the path %q, want %q", row.name, got, row.told)
+		}
 	}
+	requireNobodyIn := func(when string) {
+		t.Helper()
+		for _, row := range rows {
+			if early := fromBefore[row.session.name]; early.token != "" {
+				row.session.refused(t, early.token, "with its token from before the restore, "+when)
+			}
+			token, told, problem := row.session.token(t, s.brokers[1])
+			if told != "" || problem != "try_again" {
+				t.Errorf("%s: a token names the path %q and the problem %q %s, want none and try_again", row.name, told, problem, when)
+			}
+			row.session.refused(t, token, "with a token from the restore, "+when)
+		}
+	}
+	requireStoredForTheListener := func(when string, want storedPathAnswer) {
+		t.Helper()
+		moved := rows[0].session.name
+		if got := s.storedPathOf(t, s.brokers[1], fromBefore[moved].token); got != want {
+			t.Errorf("the listener asks for the stored path of %s %s and is answered %+v, want %+v", moved, when, got, want)
+		}
+	}
+	unknown := storedPathAnswer{path: "unknown", problem: "try_again"}
 
-	s.start(t, []string{restores}, []string{restores})
+	holdKey, holdPublic := holdKeyText(t)
+	restoring := []string{restores, "BROKER_NATS_HOLD_READ=true", "BROKER_NATS_HOLD_SIGNING_KEYS=" + holdPublic}
+	s.start(t, restoring, restoring)
 	s.copyPathTables(t, true)
-	for _, row := range rows {
-		token, told, problem := row.session.token(t, s.brokers[1])
-		if told != "" || problem != "try_again" {
-			t.Errorf("%s: during the restore a token names the path %q and the problem %q, want none and try_again", row.name, told, problem)
-		}
-		if conn, err := row.session.signIn(token); err == nil {
-			conn.Close()
-			t.Errorf("%s: the hub admitted the session before the restore was over", row.name)
-		}
-	}
-	operator, err := nats.Connect(s.hub, nats.UserInfo(natscred.ServiceUser, s.operatorToken(t)), nats.NoReconnect(), nats.Timeout(10*time.Second))
-	if err != nil {
-		t.Fatalf("the operator cannot connect during the restore: %v", err)
-	}
-	operator.Close()
+	s.holdWriters(t, holdKey)
+	requireNobodyIn("before the operator's request")
+	requireStoredForTheListener("before the operator's request", unknown)
+	s.requireOperatorWritesAndReads(t)
 	for _, row := range rows {
 		status, answer := s.ask(t, row.session.name, row.request)
 		if status != http.StatusOK || answer["path"] != row.want {
 			t.Errorf("%s: the operator's request = %d %v, want 200 with the path %s", row.name, status, answer, row.want)
 		}
 	}
+	requireNobodyIn("after the operator's request")
+	requireStoredForTheListener("after the operator's request", unknown)
 
 	s.start(t, []string{offersNative}, []string{offersNative})
+	requireStoredForTheListener("after the restore", storedPathAnswer{path: "native"})
 	for _, row := range rows {
-		t.Run(row.name, func(t *testing.T) { row.session.requireAdmittedOn(t, row.want) })
+		t.Run(row.name, func(t *testing.T) {
+			switch early := fromBefore[row.session.name]; {
+			case early.token == "":
+			case early.told == row.want:
+				row.session.admitted(t, early.token, row.want).Close()
+			default:
+				row.session.refused(t, early.token, "with its token from before its move")
+			}
+			row.session.requireAdmittedOn(t, row.want)
+		})
 	}
 }

@@ -1,0 +1,6 @@
+# one-label-key-everywhere: the migration gives each database the same key of the labels.
+--- a/packages/envoy/internal/cipher/store/migrations/0073_session_paths.up.sql
++++ b/packages/envoy/internal/cipher/store/migrations/0073_session_paths.up.sql
+@@ -1,2 +1,2 @@
+-	values (sha256(uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid())));
++	values (sha256('one key'));
