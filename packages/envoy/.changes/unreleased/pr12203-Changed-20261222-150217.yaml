@@ -7,6 +7,7 @@ body: |-
   Its first call runs 30 seconds after boot, and it waits 2 seconds after a call that changed rows or left claimable documents and 30 seconds otherwise.
   `DISPATCH_VERSION_PASS=off`, read once at boot, starts no pass, and a process with the `worker` role logs `dispatch: version pass deferred` once; `DISPATCH_TEST_VERSION_PASS_INTERVAL` replaces its waits in a test process.
   It logs `dispatch: version pass` for each call that changed, marked or failed anything, `dispatch: version pass sweep finished` when its sweep of the stored documents ends, and `dispatch: version pass left` with the rows it still owes, counted at most once an hour.
+  The read role `dispatch_reader` reads every column of the pass's two tables, `artifact_version_pass_owed` and `artifact_version_pass_sweep`.
   The test hook `PUT /api/v1/artifacts/_test/version-pass` runs the pass in its process until no document is owed and the sweep has finished, and answers its totals.
   `envoy-dispatch versions-repack-check` repacks a copy of a database's documents with the most versions in a PostgreSQL cluster of its own and compares every version as the accessor reads it before and after, printing counts, byte totals and digests and never a version's text.
   Of the documents with the most versions it copies each one whose text fits within `--max-text-bytes` (32 GiB) beside the ones before it, leaves out one too large on its own, and prints how many it copied and left out for size.
