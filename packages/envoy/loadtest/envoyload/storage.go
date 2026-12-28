@@ -32,6 +32,8 @@ const (
 	maxErrorAnswer  = 1 << 20
 )
 
+const storageRequestLimit = 2 * time.Minute
+
 // ErrPreconditionFailed is the 412 answer: an insert found the object already written.
 var ErrPreconditionFailed = errors.New("storage: precondition failed")
 
@@ -338,6 +340,8 @@ func (c *StorageClient) do(ctx context.Context, method, target, contentType stri
 }
 
 func (c *StorageClient) doUpTo(ctx context.Context, method, target, contentType string, body io.Reader, limit int64) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, storageRequestLimit)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
 		return nil, err

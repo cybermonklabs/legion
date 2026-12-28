@@ -126,8 +126,8 @@ func TestConsumerSamplerCountsOnlyObservedReadingServices(t *testing.T) {
 			if want := []Recipient{{Kind: RecipientServiceDurable, ID: "service-reading"}}; !slices.Equal(got.Recipients, want) || got.ByKind[RecipientServiceDurable] != 1 {
 				t.Fatalf("actual consumer-list census = %+v, want only the durable that read the stored message", got)
 			}
-			work.tracker.RecordStored(message)
-			work.tracker.RecordStored(unmatched)
+			work.tracker.recordStored(message, nil, "")
+			work.tracker.recordStored(unmatched, nil, "")
 			phase := work.serviceConsumerCensus([]StoredMessage{message, unmatched}, from, until)
 			var value any
 			if err := json.Unmarshal(workloadRaw(phase), &value); err != nil {

@@ -135,3 +135,24 @@ func TestTheStreamBytesReadGrowWithTheConsumersThatRead(t *testing.T) {
 		t.Errorf("the programs' total is %d, want the session's %d", total, got[StreamReadSession].Bytes)
 	}
 }
+
+func TestStreamReadsKeepOnlyTheMeasuredWindowsConsumersAndRepeats(t *testing.T) {
+	t.Parallel()
+	reads := &streamReadTracker{}
+	info := func(name string, delivered uint64) *jetstream.ConsumerInfo {
+		return &jetstream.ConsumerInfo{Name: name, Created: judgeT0,
+			Config:    jetstream.ConsumerConfig{Durable: name, FilterSubject: "notifications.>"},
+			Delivered: jetstream.SequenceInfo{Stream: 1, Consumer: delivered}}
+	}
+	message := StoredMessage{StreamSeq: 1, Subject: "notifications.test", Bytes: 100, StoredAt: judgeT0}
+	all := []StoredMessage{message}
+	reads.observe(judgeT0, info("listener-old", 3))
+	reads.observe(judgeT0, info("listener-live", 4))
+	reads.beginWindow(judgeT0.Add(time.Second))
+	reads.observe(judgeT0.Add(2*time.Second), info("listener-live", 4))
+	reads.observe(judgeT0.Add(3*time.Second), info("listener-live", 5))
+	got := reads.summarize(nil, all)[StreamReadListener]
+	if want := (StreamReads{Consumers: 1, Deliveries: 1, Redelivered: 1, Bytes: 100}); got != want {
+		t.Fatalf("measured reads %+v, want %+v; the old consumer and ramp repeats are outside the window", got, want)
+	}
+}

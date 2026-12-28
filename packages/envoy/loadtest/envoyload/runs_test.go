@@ -5,16 +5,15 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -232,31 +231,6 @@ func checkRunEntry(t *testing.T, rf *RunFile, e *runEntry) {
 	}
 }
 
-func sameScheduleIssues(memory, audit *RunFile) []string {
-	var issues []string
-	differ := func(what string, m, a any) {
-		if !reflect.DeepEqual(m, a) {
-			issues = append(issues, fmt.Sprintf("%s: %v in the memory run, %v in the audit run", what, m, a))
-		}
-	}
-	differ("seed", memory.Seed, audit.Seed)
-	differ("builds", memory.Builds, audit.Builds)
-	differ("programs", memory.Programs, audit.Programs)
-	differ("session_assignment", memory.Sessions, audit.Sessions)
-	differ("nats", memory.NATS, audit.NATS)
-	if len(memory.Phases) != len(audit.Phases) {
-		return append(issues, fmt.Sprintf("%d phases in the memory run, %d in the audit run", len(memory.Phases), len(audit.Phases)))
-	}
-	for i, m := range memory.Phases {
-		a, where := audit.Phases[i], fmt.Sprintf("phases[%d]", i)
-		differ(where+" profile", m.Profile, a.Profile)
-		differ(where+" steps", m.Steps, a.Steps)
-		differ(where+" ramp", m.Ramp, a.Ramp)
-		differ(where+" step_duration", m.StepDuration, a.StepDuration)
-	}
-	return issues
-}
-
 func readCommittedRun(t *testing.T, file string) *RunFile {
 	t.Helper()
 	data, err := os.ReadFile(file)
@@ -274,55 +248,42 @@ func TestEveryCheckHasItsRunFilesAndControls(t *testing.T) {
 	t.Parallel()
 	entries := map[string]*runEntry{}
 	listed := map[string][]string{}
-	var named, sideBNamed []string
+	var named []string
 	var expectations [][]string
-	tableFiles := []string{"README.md"}
-	switch _, err := os.Stat("COUNTERS.md"); {
-	case err == nil:
-		tableFiles = append(tableFiles, "COUNTERS.md")
-	case !errors.Is(err, fs.ErrNotExist):
-		t.Fatal(err)
-	}
-	for _, file := range tableFiles {
-		for _, table := range readChecksTables(t, file) {
+	for _, table := range readChecksTables(t, "README.md") {
+		for _, row := range table.rows {
+			for _, cell := range row {
+				for _, tok := range cellTokens(cell) {
+					if checksFilePattern.MatchString(tok) && !slices.Contains(named, tok) {
+						named = append(named, tok)
+					}
+				}
+			}
+		}
+		switch {
+		case len(table.header) == 2 && strings.HasSuffix(table.header[1], "required clause ids"):
+			side, _, _ := strings.Cut(table.header[1], "'s ")
 			for _, row := range table.rows {
-				for _, cell := range row {
-					for _, tok := range cellTokens(cell) {
-						if checksFilePattern.MatchString(tok) && !slices.Contains(named, tok) {
-							named = append(named, tok)
+				listed[side+"/"+strings.Trim(row[0], "`")] = cellTokens(row[1])
+			}
+		case len(table.header) == 4 && table.header[0] == "Check":
+			for _, row := range table.rows {
+				check := strings.Trim(strings.Fields(row[0])[0], "`")
+				for _, cell := range row[1:3] {
+					for entry := range strings.SplitSeq(cell, ";") {
+						toks := cellTokens(entry)
+						if len(toks) == 0 || !strings.HasPrefix(toks[0], "runs/") {
+							continue
 						}
-						if file != "README.md" && strings.HasPrefix(tok, "runs/") {
-							sideBNamed = append(sideBNamed, tok)
+						if entries[toks[0]] != nil {
+							t.Errorf("README.md names %s in two entries", toks[0])
 						}
+						entries[toks[0]] = &runEntry{check: check, tokens: toks[1:]}
 					}
 				}
 			}
-			switch {
-			case len(table.header) == 2 && strings.HasSuffix(table.header[1], "required clause ids"):
-				side, _, _ := strings.Cut(table.header[1], "'s ")
-				for _, row := range table.rows {
-					listed[side+"/"+strings.Trim(row[0], "`")] = cellTokens(row[1])
-				}
-			case file != "README.md":
-			case len(table.header) == 4 && table.header[0] == "Check":
-				for _, row := range table.rows {
-					check := strings.Trim(strings.Fields(row[0])[0], "`")
-					for _, cell := range row[1:3] {
-						for entry := range strings.SplitSeq(cell, ";") {
-							toks := cellTokens(entry)
-							if len(toks) == 0 || !strings.HasPrefix(toks[0], "runs/") {
-								continue
-							}
-							if entries[toks[0]] != nil {
-								t.Errorf("README.md names %s in two entries", toks[0])
-							}
-							entries[toks[0]] = &runEntry{check: check, tokens: toks[1:]}
-						}
-					}
-				}
-			case strings.HasPrefix(table.header[0], "Control run"):
-				expectations = append(expectations, table.rows...)
-			}
+		case strings.HasPrefix(table.header[0], "Control run"):
+			expectations = append(expectations, table.rows...)
 		}
 	}
 
@@ -358,7 +319,7 @@ func TestEveryCheckHasItsRunFilesAndControls(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, file := range files {
-			if entries[file] == nil && !slices.Contains(sideBNamed, file) {
+			if entries[file] == nil {
 				t.Errorf("%s is committed, and no entry of the checks tables names it", file)
 			}
 		}
@@ -369,23 +330,16 @@ func TestEveryCheckHasItsRunFilesAndControls(t *testing.T) {
 		t.Errorf("the checks tables do not name the API audit control record and both its copies: %v", named)
 	}
 
-	sides := []string{SideA}
-	if len(tableFiles) > 1 {
-		sides = append(sides, SideB)
-	}
-	for _, side := range sides {
-		label := "Side " + side
-		for _, m := range AllCheckManifests() {
-			var want []string
-			for _, c := range m.Clauses {
-				if c.Side == side {
-					want = append(want, c.ID)
-				}
+	for _, m := range AllCheckManifests() {
+		var want []string
+		for _, c := range m.Clauses {
+			if c.Side == SideA {
+				want = append(want, c.ID)
 			}
-			got, ok := listed[label+"/"+m.Check]
-			if (ok || len(want) > 0) && !slices.Equal(got, want) {
-				t.Errorf("%s's required clause ids of %s are %v, the manifest's %v", label, m.Check, got, want)
-			}
+		}
+		got, ok := listed["Side "+SideA+"/"+m.Check]
+		if (ok || len(want) > 0) && !slices.Equal(got, want) {
+			t.Errorf("Side %s's required clause ids of %s are %v, the manifest's %v", SideA, m.Check, got, want)
 		}
 	}
 	for key := range listed {
@@ -444,20 +398,36 @@ func TestEveryCheckHasItsRunFilesAndControls(t *testing.T) {
 		if len(memory.Phases) == 0 || slices.ContainsFunc(memory.Phases, func(p RunPhase) bool { return len(p.Steps) == 0 }) {
 			t.Errorf("the memory run's phases %+v are not each a stepped schedule", memory.Phases)
 		}
-		for _, issue := range sameScheduleIssues(memory, audit) {
+		judged := func(change func(*EffectiveRun)) []string {
+			stated, err := statedRun(committedRunFiles, RunMeta{File: "runs/h-v-api-audit.yaml"}, testHarnessCommit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			change(stated.run)
+			return (&JudgeInput{Run: stated.run, RunFiles: committedRunFiles, Record: &EndRecord{Harness: HarnessMeta{Commit: testHarnessCommit}}}).memoryScheduleIssues()
+		}
+		for _, issue := range judged(func(*EffectiveRun) {}) {
 			t.Error(issue)
 		}
-		for name, change := range map[string]func(*RunFile){
-			"seed":          func(rf *RunFile) { rf.Seed++ },
-			"profile":       func(rf *RunFile) { rf.Phases[0].Profile = "r1-2026-12-14" },
-			"step_duration": func(rf *RunFile) { rf.Phases[0].StepDuration = "7m" },
-			"store volume":  func(rf *RunFile) { rf.NATS.StoreGiB = DefaultNATSStoreGiB },
+		if m, a := memory.Phases, audit.Phases; len(m) != len(a) || !slices.EqualFunc(m, a, func(m, a RunPhase) bool { return slices.Equal(m.Steps, a.Steps) }) {
+			t.Errorf("the memory run's phases are %+v, and the audit run's %+v: want the same steps", m, a)
+		}
+		for _, row := range []struct {
+			part   string
+			change func(*EffectiveRun)
+		}{
+			{"seed", func(run *EffectiveRun) { run.Run.Seed++ }},
+			{"builds", func(run *EffectiveRun) { run.Run.Builds[0].Commit = strings.Repeat("a", 40) }},
+			{"programs", func(run *EffectiveRun) { run.Run.Programs = run.Run.Programs[1:] }},
+			{"session_assignment", func(run *EffectiveRun) { run.Run.Sessions[0].Share = 0.4 }},
+			{"nats", func(run *EffectiveRun) { run.Run.NATS.StoreGiB = DefaultNATSStoreGiB }},
+			{"runs r1-2026-12-14", func(run *EffectiveRun) { run.Run.Phases[0].Profile = "r1-2026-12-14" }},
+			{"at 3 times", func(run *EffectiveRun) { run.Run.Phases[0].Steps[1] = 3 }},
+			{"for 7m0s", func(run *EffectiveRun) { run.Phases[0].StepDuration = 7 * time.Minute }},
+			{"a ramp of 2m0s", func(run *EffectiveRun) { run.Phases[0].Ramp = 2 * time.Minute }},
 		} {
-			changed := *audit
-			changed.Phases = slices.Clone(audit.Phases)
-			change(&changed)
-			if issues := sameScheduleIssues(memory, &changed); len(issues) == 0 {
-				t.Errorf("an audit run with another %s passes the same-schedule check", name)
+			if issues := judged(row.change); len(issues) == 0 || !strings.Contains(issues[0], row.part) {
+				t.Errorf("an audit run that differs in %q reads %q", row.part, issues)
 			}
 		}
 	})

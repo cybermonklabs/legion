@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -33,7 +34,9 @@ func prepareStartup(build buildOptions) *startupState {
 		slog.Error("dispatch: resolve boot config", "error", err)
 		os.Exit(1)
 	}
+	runner, leaseCallers, leases, declaredCallers := reserveLeases(boot)
 	logConnectionBudget(boot.ConnectionBudget)
+
 	if boot.EnvoyGoogleAudience != "" {
 		if err := dispatchenvoy.CheckGoogleIdentity(context.Background()); err != nil {
 			slog.Error("dispatch: Envoy listener identity", "error", err)
@@ -81,7 +84,7 @@ func prepareStartup(build buildOptions) *startupState {
 	} else {
 		slog.Info("dispatch: loaded github app", "slug", appCfg.Slug, "client_id", appCfg.ClientID, "source", appSource.String())
 	}
-	if boot.DevSignIn {
+	if boot.DevSignIn && boot.Roles.Has(dispatchroles.API) {
 		cookies := "cookies are valid on this process only"
 		if boot.DevSignInSharedKey != "" {
 			cookies = "cookies are valid on every process given this DISPATCH_DEV_SIGNIN_SHARED_KEY"
@@ -106,6 +109,10 @@ func prepareStartup(build buildOptions) *startupState {
 		serveFailure:         build.serveFailure,
 		holdStop:             build.holdStop,
 		ctx:                  ctx,
+		runner:               runner,
+		leaseCallers:         leaseCallers,
+		leases:               leases,
+		declaredCallers:      declaredCallers,
 		intakeLimits:         build.limits,
 		githubRateFirstAfter: build.githubRateFirstAfter,
 		met:                  metrics.New(),

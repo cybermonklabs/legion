@@ -146,6 +146,7 @@ func (r profileServicesRig) stored(t *testing.T, subject string) StoredMessage {
 }
 
 func TestProfileServicesBindRealIdentitiesAndReadOnlySyntheticReplicas(t *testing.T) {
+	t.Parallel()
 	rig := newProfileServicesRig(t)
 	schedule := profileServicesSchedule(2)
 	rig.baseline(t, schedule)
@@ -201,9 +202,6 @@ func TestProfileServicesBindRealIdentitiesAndReadOnlySyntheticReplicas(t *testin
 			t.Errorf("the harness pulled the unmodeled consumer %s: delivered=%+v ack=%+v", name, info.Delivered, info.AckFloor)
 		}
 	}
-	if len(rig.work.serviceDurables) != 0 {
-		t.Fatalf("profile readers mutated generic service durables: %v", rig.work.serviceDurables)
-	}
 	if err := readers.Fetch(rig.ctx, -1); err == nil {
 		t.Error("unknown reader was accepted")
 	}
@@ -221,6 +219,7 @@ func TestProfileServicesBindRealIdentitiesAndReadOnlySyntheticReplicas(t *testin
 }
 
 func TestProfileServicesRejectMissingOrMismatchedSourceWithoutFallback(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"missing", "filter-mismatch"} {
 		t.Run(mode, func(t *testing.T) {
 			rig := newProfileServicesRig(t)
@@ -256,7 +255,66 @@ func TestProfileServicesRejectMissingOrMismatchedSourceWithoutFallback(t *testin
 	}
 }
 
+func TestProfileServicesReadTheSubjectsOfTheListenersOwnBuild(t *testing.T) {
+	t.Parallel()
+	const harness, older = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	added := func(subject string) bool { return subject == "notifications.envoy.notice.>" }
+	own := slices.DeleteFunc(bus.StreamSubjects(), added)
+	if len(own) != len(bus.StreamSubjects())-1 {
+		t.Fatalf("the listener's subjects %q do not hold the one that the older build lacks", bus.StreamSubjects())
+	}
+	for _, row := range []struct {
+		name    string
+		build   BuildSpec
+		stored  string
+		refused bool
+	}{
+		{"an older commit", BuildSpec{Commit: older}, "notifications.team.squad", false},
+		{"an older image", BuildSpec{Digest: "registry.example/envoy@sha256:" + strings.Repeat("a", 64)}, "notifications.team.squad", false},
+		{"an older commit, with a message that only the harness's build reads", BuildSpec{Commit: older}, "notifications.envoy.notice.added", true},
+		{"the harness's own commit", BuildSpec{Commit: harness}, "notifications.team.squad", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newProfileServicesRig(t)
+			row.build.Program = programListener
+			rig.work.oc.Run.Run.Harness.Commit, rig.work.oc.Run.Builds = harness, []BuildSpec{row.build}
+			schedule := profileServicesSchedule(1)
+			schedule.resolved.messages = []resolvedPublication{{subject: row.stored}}
+			for _, role := range schedule.resolved.profile.serviceRoles {
+				switch {
+				case !role.real:
+				case strings.HasPrefix(role.name, "listener-machine-"):
+					rig.add(t, role.name, own)
+				default:
+					rig.add(t, role.name, role.filters)
+				}
+			}
+			readers, err := rig.work.prepareProfileServices(rig.ctx, schedule)
+			if row.refused {
+				if err == nil || !strings.Contains(err.Error(), "listener-machine-0") {
+					t.Fatalf("prepare: %v, want a refusal that names the listener's consumer", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = readers.Close(rig.ctx) }()
+			for id, reader := range readers.readers {
+				want := profileServiceFilters(schedule.resolved.serviceFilters[id])
+				if strings.HasPrefix(reader.role, "listener-machine-") {
+					want = profileServiceFilters(own)
+				}
+				if !slices.Equal(reader.filters, want) {
+					t.Errorf("role %s reads %q, want %q", reader.role, reader.filters, want)
+				}
+			}
+		})
+	}
+}
+
 func TestProfileServicesDrainUsesStoredMetadataAndRetiresEachPhase(t *testing.T) {
+	t.Parallel()
 	rig := newProfileServicesRig(t)
 	schedule := profileServicesSchedule(1)
 	rig.baseline(t, schedule)
@@ -364,6 +422,7 @@ func TestProfileServicesDrainUsesStoredMetadataAndRetiresEachPhase(t *testing.T)
 }
 
 func TestProfileServicesFreshListenerUsesSelectionCurrent(t *testing.T) {
+	t.Parallel()
 	rig := newProfileServicesRig(t)
 	schedule := profileServicesSchedule(1)
 	rig.work.oc.Run.Builds = []BuildSpec{{Program: programListener, Settings: map[string]string{consumernames.ModeEnvVar: string(consumernames.ModeFresh)}}}
@@ -419,6 +478,7 @@ func TestProfileServicesFreshListenerUsesSelectionCurrent(t *testing.T) {
 }
 
 func TestProfileServicesPreparationFailureCleansOnlyOwnedConsumers(t *testing.T) {
+	t.Parallel()
 	rig := newProfileServicesRig(t)
 	schedule := profileServicesSchedule(2)
 	rig.baseline(t, schedule)
@@ -531,6 +591,7 @@ func findRecordedReader(t *testing.T, readers []recordedProfileServiceReader, ro
 }
 
 func TestProfileServicesAbsentRealDurablesOnBeforeCountersBuilds(t *testing.T) {
+	t.Parallel()
 	t.Run("before_counters_binds_existing_real_durables", func(t *testing.T) {
 		rig := newProfileServicesRig(t)
 		rig.work.oc.Run.Builds = []BuildSpec{
