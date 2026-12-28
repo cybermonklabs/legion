@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // DeliveryIntent is one row of delivery_intents: one delivery of one post to one addressee, which
@@ -68,18 +70,62 @@ type DeliveryIntent struct {
 	CreatedAt time.Time
 	SettledAt *time.Time
 	// PastBound is no column of delivery_intents: the outbox reads it from the database's clock
-	// when it selects an intent, and the relay checks the clock again before sending.
+	// when it selects an intent, and the relay checks the clock again before sending. The relay
+	// also sets it when it cannot decode the intent's post, attempt or event IntentMaxRetryAge
+	// after its commit.
 	PastBound bool
 }
 
-// GivesUp reports whether the intent had reached its bound when the outbox read it.
+// GivesUp reports PastBound: the relay ends the intent without sending it.
 func (intent DeliveryIntent) GivesUp() bool {
 	return intent.PastBound
 }
 
-// IntentMaxRetryAge is the bound from an intent's commit. An intent still pending at the bound
-// settles failed without another send, whether or not it was tried before.
+// WindowBound is the end of the window in which intent may be sent at all, with attemptCreatedAt
+// its attempt row's creation: IntentSendWindow after the earlier of its commit and its attempt's
+// creation. An adopted intent's commit is its adoption, so its window runs from its attempt's.
+func (intent DeliveryIntent) WindowBound(attemptCreatedAt time.Time) time.Time {
+	from := intent.CreatedAt
+	if !attemptCreatedAt.IsZero() && attemptCreatedAt.Before(from) {
+		from = attemptCreatedAt
+	}
+	return from.Add(IntentSendWindow)
+}
+
+// RetryDeadline is intent's bound, with attemptCreatedAt its attempt row's creation and now the
+// database's clock as a try reads it: IntentMaxRetryAge after its commit for an intent a relay
+// first tried inside that span, where that comes before its window bound, and its window bound
+// (WindowBound) for any other - a try of an intent whose FirstTriedAt is nil being its first, made
+// now. The relay of a message meant only for a session running now ends it IntentMaxRetryAge after
+// its commit, tried or not (relayAttemptState.deadline in internal/dispatch/api): the longer
+// window would send it to a session it no longer concerns. Pending at its bound, an intent settles
+// failed without another send, tried or not. The intent pass's read of a past-bound intent spells
+// this rule in SQL (intentPastBoundOf in internal/dispatch/outbox), without the earlier end of a
+// message for a running session, which the relay alone knows.
+func (intent DeliveryIntent) RetryDeadline(attemptCreatedAt, now time.Time) time.Time {
+	window := intent.WindowBound(attemptCreatedAt)
+	firstTried := now
+	if intent.FirstTriedAt != nil {
+		firstTried = *intent.FirstTriedAt
+	}
+	day := intent.CreatedAt.Add(IntentMaxRetryAge)
+	if firstTried.Before(day) && day.Before(window) {
+		return day
+	}
+	return window
+}
+
+// IntentMaxRetryAge is the bound, from its commit, of an intent a relay first tried inside it
+// (RetryDeadline).
 const IntentMaxRetryAge = 24 * time.Hour
+
+// IntentSendWindow is how long after the earlier of an intent's commit and its attempt's creation
+// the relay may send it at all (WindowBound): the stream's duplicate window, inside which the
+// listener drops a repeat of the key. An intent a relay did not try within its first
+// IntentMaxRetryAge stays in the ordinary due read until then, because a send of a later release
+// can wait untried for longer than that, while a process of this build relays or after a rollback
+// to it, and that release bounds its own sends by this rule.
+const IntentSendWindow = contracts.DeliveryDuplicateWindow
 
 // The kinds of post a delivery intent delivers (DeliveryIntent.PostKind).
 const (
