@@ -61,8 +61,6 @@ import { ask, isDue, pause, recall, startAgain, type Wait } from "./wait";
 
 export const END_MS = 10_000;
 
-/** How long a release waits on a new connection for the answers to the receipts that go before it.
- * One that overtakes them leaves their messages to the next holder. */
 const ENDS_FIRST_MS = 5_000;
 const HOLDER_MS = 5_000;
 const SILENT_MS = 2 * 60_000;
@@ -139,18 +137,14 @@ export interface Role {
   readonly mail: HandOver;
   readonly calls: number;
   readonly leaseWait: Wait | undefined;
-  /** The end of a wait that the service named for a claim or a read. */
   readonly leaseRest: number;
-  /** The end of a wait that the service named for a release. */
   readonly releaseRest: number;
-  /** The tries of the last epoch's release that got no answer. Each of them can still arrive. */
   readonly releaseTries: { readonly epoch: bigint; readonly unanswered: number } | undefined;
   readonly readWait: Wait | undefined;
   readonly lastRead: { readonly call: number; readonly epoch: bigint } | undefined;
   readonly after: bigint;
   readonly endWaits: ReadonlyMap<string, Wait>;
   readonly letGoBy: number;
-  /** Until when a release lets the receipts of this connection go first. */
   readonly endsBy: number;
   readonly questions: readonly Question[];
   readonly silent: Standstill | undefined;
@@ -478,9 +472,6 @@ class Step {
     this.#set({ releaseTries: { epoch, unanswered: unanswered + by } });
   }
 
-  /** The host wants a role again that it has let go. Where no try of the release can arrive, since
-   * none went out or the service told each one to wait, no release goes: the role would be free for
-   * a moment, and its messages would come again. */
   #keepUnreleased(): void {
     const { lease, leaseWait, releaseTries } = this.#role;
     if (!lease.wanted || lease.denied) return;

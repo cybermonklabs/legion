@@ -23,7 +23,6 @@ export interface Heartbeat {
   readonly ending: "no" | "yes" | "done";
   readonly beats: number;
   readonly open: { readonly beat: number; readonly at: number } | undefined;
-  /** The presence that had no answer when the end began. The service can write it after an `end`. */
   readonly last: { readonly beat: number; readonly at: number } | undefined;
   readonly nextAt: number;
   readonly againAt: number | undefined;

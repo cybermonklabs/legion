@@ -94,6 +94,11 @@ What stands behind it, the connection with its rights, is not written here yet.
 
 - Before a role goes, each message that the host is done with has had its receipt or refusal under the epoch that goes, also where a late claim has just brought that epoch.
   Else the service gives the message to the next holder again.
+  On a new connection the release waits up to 5 seconds for their answers, since one that overtakes them has the same effect.
+  After the answer `claim_again` it waits for nothing: the service holds that epoch no longer.
+
+- A role that the host wants again before a release can have reached the service stays held, with no release at all.
+  Else it would be free for a moment, and its messages would come again.
 
 - What the host asked for stays asked until a claim that went for it has a definite answer.
   Neither the answer to an older claim, nor the word `lost`, nor new rights end it: a claim by force can already have put the holder out, and then nobody would have the role.
@@ -114,6 +119,7 @@ What stands behind it, the connection with its rights, is not written here yet.
 
 - The end of a program releases no role, so that mail that waits wakes the next start.
   The end of its presence goes last, and after it nothing.
+  A presence that had no answer when the end began can still be written after that end, so the end goes once more when it is answered or its time for an answer is over.
 
 - A message reaches the host with the envelope that the library has read, so that no host takes for mail what the library refuses.
 

@@ -275,8 +275,6 @@ export function released(lease: Lease, now: number): LeaseChange {
   return left(dropped, now);
 }
 
-/** The lease of a role that the host wants again, and whose release under `epoch` never took effect.
- * A soft claim renews it, also where the host asked by force: the session is the holder. */
 export function kept(lease: Lease, epoch: bigint, now: number): LeaseChange {
   const { force, open } = lease;
   const isOfOther = force?.seen !== undefined && force.seen !== epoch;
