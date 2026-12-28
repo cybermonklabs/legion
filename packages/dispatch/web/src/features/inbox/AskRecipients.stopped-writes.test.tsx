@@ -103,6 +103,48 @@ test("AskRecipients and Pending changes say that an unfollow whose repeat was re
   }
 });
 
+test.each(["Unfollow", "Unsubscribe"] as const)(
+  "AskRecipients stays while the Retry of a refused %s of its last agent is out, and goes once it is taken",
+  async (action) => {
+    const refused = Promise.withResolvers<void>();
+    const retried = Promise.withResolvers<void>();
+    let sends = 0;
+    const send = () => {
+      sends += 1;
+      return (sends === 1 ? refused : retried).promise;
+    };
+    const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockImplementation(send);
+    const page = await renderRecipients({
+      removeFollower: send,
+      subscribers: action === "Unfollow" ? [] : [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+    });
+    const recipients = () => screen.queryByRole("region", { name: "Recipients" });
+    try {
+      if (action === "Unfollow") await unfollowFirst(page.user, true);
+      else await unsubscribePlatformPo(page.user);
+      await act(async () =>
+        refused.reject(new ApiError(409, { code: "NOT_REMOVABLE", error: "refused" }))
+      );
+      page.getIssueSubscribers.mockResolvedValue([]);
+      page.rerender({ followers: [] });
+      await act(() => page.queryClient.invalidateQueries({ queryKey: ["subscribers"] }));
+      fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
+      await tick(1_000);
+      expect(sends).toBe(2);
+      expect(recipients()).toBeInTheDocument();
+
+      await act(async () => retried.resolve());
+      await tick(1_000);
+      expect(recipients()).not.toBeInTheDocument();
+    } finally {
+      realClock();
+      page.unmount();
+      page.queryClient.clear();
+      unsubscribeIssueSession.mockRestore();
+    }
+  }
+);
+
 test("AskRecipients says that it unfollows the pressed follower alone, and takes no press on another meanwhile", async () => {
   const held = Promise.withResolvers<void>();
   const page = await renderRecipients({ removeFollower: () => held.promise });
@@ -165,7 +207,7 @@ test("AskRecipients holds no button of another ask while an unfollow of the ask 
   }
 });
 
-test("AskRecipients closes an open dialog when it draws another ask, so a Confirm reaches only the ask it was read on", async () => {
+test("AskRecipients closes an open dialog when it draws another ask or its ask moves, so a Confirm reaches only what it was read on", async () => {
   const page = await renderRecipients({
     subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
   });
@@ -182,6 +224,10 @@ test("AskRecipients closes an open dialog when it draws another ask, so a Confir
       page.rerender({ askId: "ask-1", owner: { artifact_id: null, issue_key: "CORE-1" } });
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     }
+    const rows = await screen.findByRole("list", { name: "Via issue subscription" });
+    await page.user.click(within(rows).getByRole("button", { name: "Unsubscribe" }));
+    page.rerender({ owner: { artifact_id: null, issue_key: "CORE-2" } });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   } finally {
     page.unmount();
     page.queryClient.clear();

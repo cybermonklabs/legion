@@ -28,6 +28,7 @@ import {
   OneRequestPerWriteError,
   refusedByDispatch,
   SEND_DEADLINE_MS,
+  SendAnewError,
   SendExpiredError,
   SendInterruptedError,
   SendStoppedError,
@@ -3192,7 +3193,7 @@ test("an unsubscribe that an earlier build kept long ago is kept as this build's
       pressedLongAgo(tab, key);
       for (const writes of [takenUp(), takenUp()]) {
         expect(row(writes)).toMatchObject({ key, kind: "unsubscribe", status: "refused" });
-        expect(row(writes)).toHaveProperty("refusal", expect.any(SendExpiredError));
+        expect(row(writes)).toHaveProperty("refusal", expect.any(SendAnewError));
         expect(tab.kept(key)).toMatchObject({ kind: "unsubscribe", request: unsubscribeRequest });
       }
       const writes = takenUp();

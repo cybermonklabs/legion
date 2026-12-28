@@ -2,6 +2,7 @@ import {
   type DefaultError,
   type MutateOptions,
   type MutationFunctionContext,
+  type QueryKey,
   type UseMutateAsyncFunction,
   type UseMutateFunction,
   type UseMutationOptions,
@@ -66,6 +67,7 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
     context: MutationFunctionContext
   ) => unknown;
   readonly reread?: (variables: TVariables) => Promise<unknown>;
+  readonly rereads?: (variables: TVariables) => QueryKey;
   readonly keyed?: false;
   readonly subject?: (variables: TVariables) => string | undefined;
 } & SubjectWriteOptions<TData> &
@@ -312,6 +314,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   refreshesUnanswered,
   request,
   reread,
+  rereads,
   subject,
   target,
   write,
@@ -355,6 +358,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         presentation: "indicator",
         press: madeUnder.get(press)?.press,
         refreshesUnanswered: refreshesUnanswered?.(variables),
+        rereads: rereads?.(variables),
         subject: subject?.(variables),
         unseen,
       } as const;

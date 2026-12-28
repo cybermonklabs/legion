@@ -1,5 +1,5 @@
 import { DISPATCH_LOGIN_CHANGED } from "@legion/contracts/dispatch-api-constants";
-import { hashKey, type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef, useSyncExternalStore } from "react";
 
 import {
@@ -10,7 +10,7 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import { askSignInAgain } from "../../api/query-client";
+import { askSignInAgain, invalidateWaitingForPaused } from "../../api/query-client";
 import type { AuthenticatedUser } from "../../api/types";
 import {
   ACTION_BOUND_MS,
@@ -243,6 +243,7 @@ interface WriteSpecBase<D, K> {
   readonly inline?: InlineRefusal;
   readonly subject?: string;
   readonly refreshesUnanswered?: boolean;
+  readonly rereads?: QueryKey;
   readonly target?: string;
   readonly issue?: string;
   readonly key?: string;
@@ -268,7 +269,12 @@ export type WriteOutcome =
       readonly readBack?: Promise<void>;
       readonly request?: WriteRequest;
     }
-  | { readonly kind: "refused"; readonly write: Write; readonly refusal: Error }
+  | {
+      readonly kind: "refused";
+      readonly write: Write;
+      readonly refusal: Error;
+      readonly readBack?: Promise<void>;
+    }
   | { readonly kind: "discarded"; readonly write: Write };
 
 export type IssueWritePhase = "out" | "landed" | "refused" | "discarded";
@@ -369,6 +375,7 @@ interface Entry {
   press: Settlement | undefined;
   follows: ((end: WriteEnd) => void) | undefined;
   readonly refreshesUnanswered?: boolean;
+  readonly rereads?: QueryKey;
   turn: Turn | undefined;
   expiry: ReturnType<typeof setTimeout> | undefined;
   readonly endsAfterMs?: number;
@@ -523,6 +530,7 @@ export class Writes {
       outdated: false,
       press,
       refreshesUnanswered: spec.refreshesUnanswered,
+      rereads: spec.rereads,
       replaces,
       request: request ?? null,
       stop: new AbortController(),
@@ -1214,7 +1222,9 @@ export class Writes {
     this.#outdate(entry.write);
     const refreshedAll =
       kind?.landed === undefined && (!awaited || (answer === null && !entry.refreshesUnanswered));
-    const readBack = kind?.landed?.(this.#client, entry.write, answer, awaited);
+    const readBack =
+      kind?.landed?.(this.#client, entry.write, answer, awaited) ??
+      this.#reread(refreshedAll ? undefined : entry.rereads);
     const landed = { answer, kind: "landed", write: entry.write } as const;
     const request = entry.request === null ? {} : { request: entry.request };
     this.#emit(
@@ -1223,6 +1233,10 @@ export class Writes {
     if (refreshedAll) void this.#client.invalidateQueries();
     this.#settleOut(entry, "landed", refreshedAll);
     this.#advance(entry.write.target);
+  }
+
+  #reread(queryKey: QueryKey | undefined): Promise<void> | undefined {
+    return queryKey === undefined ? undefined : invalidateWaitingForPaused(this.#client, queryKey);
   }
 
   #refused(entry: Entry, refusal: Error): void {
@@ -1252,7 +1266,13 @@ export class Writes {
     else this.#remove(entry);
     if (stays && isConflict(refusal)) this.#supersedeUnsent("all");
     kinds.get(write.kind)?.undone?.(this.#client, write);
-    this.#emit({ kind: "refused", refusal, write });
+    const readBack = this.#reread(entry.rereads);
+    this.#emit({
+      kind: "refused",
+      refusal,
+      write,
+      ...(readBack === undefined ? {} : { readBack }),
+    });
     this.#settleOut(entry, "refused");
     this.#advance(write.target);
     this.#signOutEnded(entry);

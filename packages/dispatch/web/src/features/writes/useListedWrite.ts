@@ -1,6 +1,9 @@
+import { type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
 import type { WriteBounds, WriteRequest } from "../../api/client";
+import { invalidateWaitingForPaused } from "../../api/query-client";
+import { readWithinBound } from "../../api/read-bound";
 import { pressOfWrite, pressWriteOut } from "../../components/focus-place";
 import { type KeyedWriteKind, useKeyedWrite } from "./useKeyedWrite";
 import { isLive, useWriteSelection, useWrites, type Write } from "./write-store";
@@ -9,7 +12,8 @@ export type ListedWriteOptions<TList, D, K> = KeyedWriteKind<ListedPress<TList>,
   readonly label: (press: ListedPress<TList>) => string;
   readonly list: TList | undefined;
   readonly request: (press: ListedPress<TList>) => WriteRequest<void>;
-  readonly reread: () => Promise<unknown>;
+  readonly holdThrough?: (read: Promise<unknown>) => Promise<unknown>;
+  readonly readOf: (list: TList) => QueryKey;
   readonly subjectOf: (list: TList) => string;
   readonly write: (press: ListedPress<TList>, bounds: WriteBounds) => Promise<void>;
 };
@@ -46,15 +50,18 @@ function agentIn(request: WriteRequest | undefined): string | undefined {
 }
 
 export function useListedWrite<TList, D = null, K = D>({
+  holdThrough = readWithinBound,
   list,
-  reread,
+  readOf,
   subjectOf,
   ...made
 }: ListedWriteOptions<TList, D, K>): ListedWrite {
+  const client = useQueryClient();
   const writes = useWrites();
   const subject = list === undefined ? undefined : subjectOf(list);
   const press = useKeyedWrite<void, ListedPress<TList>, unknown, D, K>({
     ...made,
+    rereads: (pressed) => readOf(pressed.list),
     subject: (pressed) => subjectOf(pressed.list),
     target: () => undefined,
   });
@@ -67,8 +74,13 @@ export function useListedWrite<TList, D = null, K = D>({
   const [landed, setLanded] = useState<{ readonly joined: number; readonly of: string }>();
   const settling = read !== undefined && read.of === subject;
   const pressedIn = useRef<string>(undefined);
-  const latestReread = useRef(reread);
-  latestReread.current = reread;
+  const readThrough = (read: Promise<void> | undefined) =>
+    holdThrough(
+      read ??
+        (list === undefined ? Promise.resolve() : invalidateWaitingForPaused(client, readOf(list)))
+    );
+  const latestReadThrough = useRef(readThrough);
+  latestReadThrough.current = readThrough;
   const pressOut = useRef<() => void>(undefined);
   useEffect(() => {
     const endPress = () => {
@@ -85,7 +97,7 @@ export function useListedWrite<TList, D = null, K = D>({
         outcome.kind === "landed" ? outcome.request : writes.requestOf(outcome.write.id);
       const now = { agent: agentIn(request), of: subject };
       setRead(now);
-      void latestReread.current().finally(() => {
+      void latestReadThrough.current(outcome.readBack).finally(() => {
         setRead((last) => (last === now ? undefined : last));
         end?.();
       });

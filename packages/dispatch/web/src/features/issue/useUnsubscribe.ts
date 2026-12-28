@@ -1,5 +1,3 @@
-import { useQueryClient } from "@tanstack/react-query";
-
 import {
   api,
   unsubscribeArtifactRequest,
@@ -7,10 +5,13 @@ import {
   type WriteBounds,
   type WriteRequest,
 } from "../../api/client";
-import { readWithinBound } from "../../api/read-bound";
 import type { Subscriber } from "../../api/types";
 import { useCachedAgentText } from "../refs/AgentName";
-import { type ListedWrite, useListedWrite } from "../writes/useListedWrite";
+import {
+  type ListedWrite,
+  type ListedWriteOptions,
+  useListedWrite,
+} from "../writes/useListedWrite";
 import { unsubscribeWriteName } from "./unsubscribe-words";
 import { subscribersOf, unsubscribeWrite } from "./unsubscribe-write";
 
@@ -42,12 +43,12 @@ export function subscribedDocument(id: string, label: string): Subscribed {
 export function useUnsubscribe(
   list: Subscribed | undefined,
   subscribers: readonly Subscriber[] | undefined,
-  reread?: () => Promise<unknown>
+  holdThrough?: ListedWriteOptions<Subscribed, null, null>["holdThrough"]
 ): ListedWrite {
-  const queryClient = useQueryClient();
   const agentText = useCachedAgentText();
   return useListedWrite<Subscribed>({
     ...unsubscribeWrite,
+    holdThrough,
     label: ({ list: { label }, sessionId }) =>
       unsubscribeWriteName(
         agentText.sessionText(
@@ -57,11 +58,8 @@ export function useUnsubscribe(
         label
       ),
     list,
+    readOf: ({ id }) => ["subscribers", id],
     request: ({ list: { request }, sessionId }) => request(sessionId),
-    reread:
-      reread ??
-      (() =>
-        readWithinBound(queryClient.invalidateQueries({ queryKey: ["subscribers", list?.id] }))),
     subjectOf: ({ id }) => subscribersOf(id),
     write: ({ list: { remove }, sessionId }, bounds) => remove(sessionId, bounds),
   });

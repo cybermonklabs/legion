@@ -654,6 +654,64 @@ test("the dialog that unfollows an agent with an open request says that answers 
   });
 });
 
+const UNFOLLOW_LOST =
+  "Dispatch has not confirmed the unfollow: it may have been made. A Retry sends the same change again, which is the same however often it is made.";
+
+for (const ending of ["its repeat is refused", "the reader stops it"] as const) {
+  // SLOW(>=2s): a page loads twice, and it waits before it repeats a send that got no answer.
+  test(`an unfollow of a question's one follower that got no answer says that it may have been made once ${ending}, also after a reload, until its Retry`, async ({
+    browser,
+  }) => {
+    const seeded = await seedQuestion();
+    await createComment(
+      seeded.owner.key,
+      { ask_id: seeded.askId, body: "The tests are green." },
+      { actor: { id: WORKER.session_id, kind: "session" }, as: "agent" }
+    );
+    await setInterests([]);
+    await withAlice(browser, async (page) => {
+      const statuses: number[] = [];
+      await page.route(
+        (url) => url.pathname === `/api/v1/asks/${seeded.askId}/followers/${WORKER.session_id}`,
+        async (route) => {
+          if (route.request().method() !== "DELETE") return route.fallback();
+          if (statuses.length > 0 && ending === "its repeat is refused") {
+            return route.fulfill({
+              json: { code: "SESSION_SCOPE", error: "refused" },
+              status: 403,
+            });
+          }
+          statuses.push((await route.fetch()).status());
+          return route.abort("failed");
+        }
+      );
+      if (ending === "the reader stops it") await page.clock.install();
+      let { list } = await openQuestion(page, seeded);
+      await workerIn(list).getByRole("button", { exact: true, name: "Unfollow" }).click();
+      await page
+        .getByRole("dialog", { exact: true, name: "Unfollow" })
+        .getByRole("button", { exact: true, name: "Confirm" })
+        .click();
+      await expect.poll(() => statuses.at(0), "Dispatch made the unfollow").toBe(204);
+      if (ending === "the reader stops it") {
+        await page.clock.fastForward(SEND_DEADLINE_MS + 1);
+        await pendingWrites(page).getByRole("button", { exact: true, name: "Stop trying" }).click();
+      }
+      await expect(list.getByRole("alert")).toContainText(UNFOLLOW_LOST);
+      await expect(workerIn(list)).toHaveCount(0);
+
+      ({ list } = await openQuestion(page, seeded));
+      await expect(list.getByRole("alert")).toContainText(UNFOLLOW_LOST);
+      await expect(pendingWrites(page).getByRole("listitem")).toHaveCount(1);
+
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await list.getByRole("button", { exact: true, name: "Retry" }).click();
+      await expect(pendingWrites(page)).toHaveCount(0);
+      await expect(list).toHaveCount(0);
+    });
+  });
+}
+
 // SLOW(>=2s): two people load the issue, one of them presses, and a report follows.
 test("a second page open on the issue during a press shows the mark and no button, and then no agent, without a reload", async ({
   browser,

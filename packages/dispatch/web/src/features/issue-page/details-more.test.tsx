@@ -735,6 +735,40 @@ test("an Unsubscribe that goes with its agent hands the focus on only where the 
   }
 });
 
+test("an Unsubscribe of an agent that Dispatch no longer finds hands the focus to the next agent's Unsubscribe", async () => {
+  const tester: Subscriber = { ...SUBSCRIBER, session_id: "tester", title: "Tester" };
+  const reviewer: Subscriber = { ...SUBSCRIBER, session_id: "reviewer", title: "Reviewer" };
+  let subscribed = [SUBSCRIBER, tester, reviewer];
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
+    async () => subscribed
+  );
+  const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockImplementation(
+    async (_key, session) => {
+      subscribed = subscribed.filter((one) => one.session_id !== session);
+      throw new ApiError(404, { code: "SUBSCRIBER_NOT_FOUND", error: "session is not subscribed" });
+    }
+  );
+  const view = renderPeople();
+  try {
+    const user = userEvent.setup();
+    const subscribers = await screen.findByRole("button", { name: SUBSCRIBERS });
+    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:3`));
+    await user.click(subscribers);
+    const [, testerOff, reviewerOff] = screen.getAllByRole("button", { name: "Unsubscribe" });
+    act(() => testerOff?.focus());
+    await user.keyboard("{Enter}");
+    act(() => within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" }).focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:2`));
+    expect(screen.getByRole("alert")).toBeDefined();
+    expect(document.activeElement).toBe(reviewerOff ?? null);
+  } finally {
+    view.unmount();
+    getIssueSubscribers.mockRestore();
+    unsubscribeIssueSession.mockRestore();
+  }
+});
+
 test("an Unsubscribe that turns into its request's mark hands the focus to the next agent's Unsubscribe, past the agents marked already", async () => {
   const tester: Subscriber = { ...SUBSCRIBER, session_id: "tester", title: "Tester" };
   const reviewer: Subscriber = { ...SUBSCRIBER, session_id: "reviewer", title: "Reviewer" };

@@ -9,6 +9,7 @@ import {
   notConfirmedRowNote,
   retriesUnderItsKey,
   retryNote,
+  SendAnewError,
   SendExpiredError,
   SendInterruptedError,
   SendStoppedError,
@@ -413,7 +414,8 @@ test.each(
 test("a press sent elsewhere and never under this key comes back as one whose Retry is a new write", () => {
   for (const ended of [new SendInterruptedError(), new SendStoppedError()]) {
     const refusal = refusalFrom(keptRefusal(ended), KEY, null, PRESSED_AT, "elsewhere");
-    expect(refusal).toBeInstanceOf(SendExpiredError);
+    expect(refusal).toBeInstanceOf(SendAnewError);
+    expect(refusal).not.toBeInstanceOf(SendExpiredError);
     expect(retryNote(true, refusal, "saved", OWN_WORDS)).toBe(OWN_WORDS.anew);
   }
 });

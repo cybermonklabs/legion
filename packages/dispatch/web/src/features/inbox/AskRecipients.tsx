@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useState } from "react";
 
 import {
@@ -8,7 +8,6 @@ import {
   removedEvenIfGone,
   type WriteBounds,
 } from "../../api/client";
-import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
@@ -181,7 +180,6 @@ export function AskRecipients({
   routeHolder,
   routeStatus,
 }: AskRecipientsProps): ReactNode {
-  const queryClient = useQueryClient();
   const subscription = ownerSubscription(owner);
   const subscribed = !useContext(ReferenceReadsHeld);
   const human = useIsHuman({ subscribed });
@@ -210,7 +208,11 @@ export function AskRecipients({
   });
   const counted = !readsSubscribers || (!subscribersQuery.isPending && !subscribersQuery.isError);
   const [confirming, setConfirming] = useState<Confirming | undefined>(undefined);
-  if (confirming !== undefined && confirming.askId !== askId) setConfirming(undefined);
+  const asksAnother =
+    confirming !== undefined &&
+    (confirming.askId !== askId ||
+      (confirming.kind === "subscriber" && confirming.subscription.id !== subscription?.id));
+  if (asksAnother) setConfirming(undefined);
   const text = useAgentText(confirming?.sessionId);
   const [unfollowUnsettled, holdUnfollowThrough] = useReadBound(["ask-thread", askId]);
   const [unsubscribeUnsettled, holdUnsubscribeThrough] = useReadBound([
@@ -219,20 +221,17 @@ export function AskRecipients({
   ]);
   const unsettled = unfollowUnsettled ?? unsubscribeUnsettled;
   const unfollow = useListedWrite<string>({
+    holdThrough: (read) => holdUnfollowThrough(read, null),
     label: ({ sessionId }) => `${text.cached.sessionText(sessionId, undefined)} taken off this ask`,
     list: askId,
+    readOf: (ask) => ["ask-thread", ask],
     request: (press) => askFollowerRequest(press.list, press.sessionId),
-    reread: () =>
-      holdUnfollowThrough(invalidateWaitingForPaused(queryClient, ["ask-thread", askId]), null),
     subjectOf: followersOf,
     write: (press, bounds) =>
       removedEvenIfGone(removeFollower(press.list, press.sessionId, bounds), isFollowerNotFound),
   });
-  const unsubscribe = useUnsubscribe(subscription, subscribers, () =>
-    holdUnsubscribeThrough(
-      invalidateWaitingForPaused(queryClient, ["subscribers", subscription?.id]),
-      null
-    )
+  const unsubscribe = useUnsubscribe(subscription, subscribers, (read) =>
+    holdUnsubscribeThrough(read, null)
   );
   const unfollowHeld = useHeldThroughAnswer(unfollow.isPending);
   const unsubscribeHeld = useHeldThroughAnswer(unsubscribe.isPending);
@@ -244,8 +243,7 @@ export function AskRecipients({
     issueRows.length === 0 &&
     subscribers.length === 0 &&
     !subscribersQuery.isError &&
-    !unfollow.isError &&
-    !unsubscribe.isError
+    ![unfollow, unsubscribe].some((press) => press.isPending || press.isError)
   ) {
     return null;
   }

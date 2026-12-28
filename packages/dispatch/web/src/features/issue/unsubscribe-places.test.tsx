@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -32,7 +32,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { MAX_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS, type KeptState } from "../writes/write-storage";
-import { writesOf } from "../writes/write-store";
+import { isLive, writesOf } from "../writes/write-store";
 import { eventDescription } from "./event-description";
 import { idlePriorityWrite, mockHeaderReads } from "./header-fixture";
 import { IssueHeader } from "./IssueHeader";
@@ -773,6 +773,61 @@ test.each(LISTS)(
   }
 );
 
+test.each([
+  {
+    answers: [refusedWith("NOT_REMOVABLE", 409)],
+    ending: "was refused at its only send",
+    row: notSaved(ON_ISSUE),
+  },
+  {
+    answers: [lost, refusedWith("NOT_REMOVABLE", 409)],
+    ending: "got no answer and was then refused under its key",
+    row: notSaved(ON_ISSUE),
+  },
+  {
+    answers: [lost, refusedBeforeKey("SESSION_SCOPE", 403), refusedWith("NOT_REMOVABLE", 409)],
+    ending: "may have been saved and whose Retry under a new key was refused",
+    row: notConfirmed(ON_ISSUE, NEW_REQUEST),
+  },
+  {
+    answers: [lost, refusedBeforeKey("SESSION_SCOPE", 403), lost],
+    ending: "may have been saved and whose Retry under a new key got no answer",
+    row: notConfirmed(ON_ISSUE, PERHAPS_NEW),
+  },
+])(
+  "Pending changes says the same before and after a reload of a press that $ending",
+  async ({ answers: [first, repeat, retried], row }) => {
+    const place = { ...ON_ISSUE, name: "the issue page's header", open: openHeader };
+    answer = first ?? lost;
+    let page = await place.open();
+    try {
+      jest.useFakeTimers();
+      try {
+        await confirmUnsubscribe(page, userOnFakeClock());
+        await tick(0);
+        if (repeat !== undefined) {
+          answer = repeat;
+          await tick(5_000);
+        }
+        if (retried !== undefined) {
+          answer = retried;
+          await press(within(page.container).getByRole("button", { name: "Retry" }));
+          await tick(1_000);
+        }
+        if (retried === lost) await stopTheLateWrite(page.client);
+        expect(pendingRows(page)).toEqual([row]);
+      } finally {
+        realClock();
+      }
+      expect(distinctSends()).toHaveLength(retried === undefined ? 1 : 2);
+      page = await reload(place, page);
+      expect(pendingRows(page)).toEqual([row]);
+    } finally {
+      page.close();
+    }
+  }
+);
+
 test.each(LISTS)(
   "$name says that a request was not taken once a Retry in Pending changes under the same key proves it",
   async (place) => {
@@ -821,6 +876,41 @@ test.each(LISTS)(
       expect(distinctSends()).toHaveLength(1);
     } finally {
       await act(async () => held.resolve(await taken()));
+      page.close();
+    }
+  }
+);
+
+const ENDINGS = [
+  { ending: "taken", ends: taken, rows: 0 },
+  { ending: "refused with a 404", ends: refusedWith("SUBSCRIBER_NOT_FOUND", 404), rows: 1 },
+] as const;
+
+test.each(LISTS.flatMap((place) => ENDINGS.map((ending) => ({ ...ending, ...place }))))(
+  "$name, closed while its press is out, has its list read once when the press is $ending",
+  async ({ ends, rows, ...place }) => {
+    const held = Promise.withResolvers<Response>();
+    answer = () => held.promise;
+    const page = await place.open();
+    const reads = jest.fn(async () => listed);
+    try {
+      await unsubscribeAgent(page, "Planner");
+      await waitFor(() => expect(sent).toHaveLength(1));
+      page.close();
+      const stopReading = new QueryObserver(page.client, {
+        queryFn: reads,
+        queryKey: ["subscribers", place.owner.issue_key ?? place.owner.artifact_id],
+        staleTime: Number.POSITIVE_INFINITY,
+      }).subscribe(() => {});
+      expect(reads).not.toHaveBeenCalled();
+
+      held.resolve(await ends());
+      await waitFor(() => expect(writesOf(page.client).rows().filter(isLive)).toEqual([]));
+      await waitFor(() => expect(page.client.isFetching()).toBe(0));
+      expect(reads).toHaveBeenCalledTimes(1);
+      expect(writesOf(page.client).rows()).toHaveLength(rows);
+      stopReading();
+    } finally {
       page.close();
     }
   }

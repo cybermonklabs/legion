@@ -370,10 +370,6 @@ export function isArtifactDeleted(error: unknown): boolean {
   return error instanceof ApiError && error.status === 410 && error.code === "ARTIFACT_DELETED";
 }
 
-export function isSubscriberNotFound(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 404 && error.code === "SUBSCRIBER_NOT_FOUND";
-}
-
 export function isFollowerNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && error.code === "FOLLOWER_NOT_FOUND";
 }
