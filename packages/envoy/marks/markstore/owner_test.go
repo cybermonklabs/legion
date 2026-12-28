@@ -3,6 +3,7 @@
 package markstore_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
@@ -23,7 +25,6 @@ import (
 
 const other = "legion"
 
-// ownerRights are what INFRA-7057 gives an owner on the store of marks.
 func ownerRights(owner string) testnats.Grant {
 	reader := stream + "." + topology.OwnerReaderName(owner)
 	keys := "$KV." + native.MarksBucket + "."
@@ -173,12 +174,19 @@ func TestAKeyThatAnotherProcessTookIsUnknownUntilTheNextReading(t *testing.T) {
 	set(t, side, "ses_a", first)
 	set(t, side, "ses_b", second)
 	readAll(t, former)
-	side.AfterReset(func() {
-		_, err := former.Next(5 * time.Second)
+	side.BeforeFetch(func(number int) {
+		if number > 0 {
+			return
+		}
+		took, err := former.Next(5 * time.Second)
 		require.NoError(t, err)
+		for _, session := range []string{"ses_new_1", "ses_new_2"} {
+			_, err = former.Set(ctx, took, session, standsAs(first))
+			require.NoError(t, err)
+		}
 	})
 	own := readAll(t, side)
-	require.Equal(t, 2, own.Unread)
+	require.Equal(t, 2, own.Unread, "two new keys do not stand for the two that the former process took")
 	_, isKnown := own.Of("ses_a")
 	require.False(t, isKnown)
 	_, err := side.Set(ctx, own, "ses_c", standsAs(first))
@@ -186,10 +194,37 @@ func TestAKeyThatAnotherProcessTookIsUnknownUntilTheNextReading(t *testing.T) {
 	_, err = side.SetComplete(ctx, own)
 	require.ErrorIs(t, err, markstore.ErrUnread)
 
-	side.AfterReset(func() {})
+	side.BeforeFetch(func(int) {})
 	own = readAll(t, side)
 	require.Zero(t, own.Unread)
-	require.Equal(t, []string{"ses_a", "ses_b"}, own.Sessions())
+	require.Equal(t, []string{"ses_a", "ses_b", "ses_new_1", "ses_new_2"}, own.Sessions())
+}
+
+func TestAReaderThatAnotherProcessSetsBackGivesNoReading(t *testing.T) {
+	r := startOwners(t)
+	ctx := testwait.Context(t)
+	const sessions = 300
+	for i := range sessions {
+		_, err := r.js.Publish(fmt.Sprintf("$KV.%s.%s.%s.ses_%d", native.MarksBucket, native.MarkKindMark, owner, i), nil)
+		require.NoError(t, err)
+	}
+	another, err := jetstream.New(testnats.Connect(t, r.server.AdminURL))
+	require.NoError(t, err)
+	side := r.open(t)
+	side.BeforeFetch(func(number int) {
+		if number == 1 {
+			_, err := another.ResetConsumerToSequence(ctx, stream, topology.OwnerReaderName(owner), 1)
+			require.NoError(t, err)
+		}
+	})
+	_, err = side.ReadAll(ctx)
+	var outage *markstore.Outage
+	require.ErrorAs(t, err, &outage)
+
+	side.BeforeFetch(func(int) {})
+	own := readAll(t, side)
+	require.Zero(t, own.Unread)
+	require.Len(t, own.Marks, sessions)
 }
 
 func TestAKeyThatTheServerCannotReadIsUnknown(t *testing.T) {

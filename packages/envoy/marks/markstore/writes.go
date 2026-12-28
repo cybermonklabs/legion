@@ -19,8 +19,6 @@ import (
 
 type publish = func(ctx context.Context, revision uint64) (uint64, error)
 
-// writes are the writes of one connection. first makes the first write of a key: it proves the key
-// missing, since the store takes a write at revision 0 also over a value that it cannot read.
 type writes struct {
 	conn   *nats.Conn
 	endTTL time.Duration

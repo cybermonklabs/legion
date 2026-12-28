@@ -36,7 +36,6 @@ type rig struct {
 	store *markstore.Store
 }
 
-// open connects to url, makes the store anew under identity and returns the store over the connection.
 func open(t *testing.T, url, identity string, maxBytes int64) rig {
 	t.Helper()
 	conn := testnats.Connect(t, url, nats.ReconnectBufSize(-1), nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond))

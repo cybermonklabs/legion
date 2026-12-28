@@ -25,12 +25,12 @@ var ErrNoStore = errors.New("the reader does not name its store")
 // Owner is an owner's side of the store of marks: it reads and writes the keys of this owner alone. One
 // goroutine uses an Owner.
 type Owner struct {
-	name       string
-	conn       *nats.Conn
-	reader     *Reader
-	endTTL     time.Duration
-	afterReset func()
-	last       OwnMarks
+	name        string
+	conn        *nats.Conn
+	reader      *Reader
+	endTTL      time.Duration
+	beforeFetch func(number int)
+	last        OwnMarks
 }
 
 // OwnMarks is what an owner knows of its keys: its last full reading with every change since. Store is
@@ -60,7 +60,7 @@ func NewOwner(conn *nats.Conn, owner string) (*Owner, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Owner{name: owner, conn: conn, reader: reader, endTTL: native.MarkEndedTTL, afterReset: func() {}}, nil
+	return &Owner{name: owner, conn: conn, reader: reader, endTTL: native.MarkEndedTTL, beforeFetch: func(int) {}}, nil
 }
 
 // ReadAll reads all keys of the owner again (Reader.ReadAll). sessions are those under a mark by the
@@ -69,7 +69,7 @@ func NewOwner(conn *nats.Conn, owner string) (*Owner, error) {
 func (o *Owner) ReadAll(ctx context.Context, sessions ...string) (OwnMarks, error) {
 	op := "read all marks of " + o.name
 	read := OwnMarks{Marks: map[string]Value{}, owner: o.name, connection: o.conn.Stats().Reconnects}
-	keys, info, err := o.reader.readAll(ctx, o.afterReset)
+	keys, info, err := o.reader.readAll(ctx, o.beforeFetch)
 	if err != nil {
 		return OwnMarks{}, err
 	}
@@ -85,7 +85,6 @@ func (o *Owner) ReadAll(ctx context.Context, sessions ...string) (OwnMarks, erro
 	return o.known(), nil
 }
 
-// ask reads each key that read lacks and that the store can hold, until none is unread.
 func (o *Owner) ask(ctx context.Context, read *OwnMarks, sessions []string) error {
 	var missing []string
 	if read.Complete.Data == nil {
@@ -200,8 +199,6 @@ func (o *Owner) SetComplete(ctx context.Context, m OwnMarks) (uint64, error) {
 	return o.writes().complete(ctx, m.of(""))
 }
 
-// writes proves a key missing by the full reading: the callers refuse a first write while a value is
-// unread.
 func (o *Owner) writes() writes {
 	return writes{conn: o.conn, endTTL: o.endTTL, first: func(ctx context.Context, _ string, publish publish) (uint64, error) {
 		return publish(ctx, 0)

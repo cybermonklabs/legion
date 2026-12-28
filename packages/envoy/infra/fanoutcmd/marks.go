@@ -169,6 +169,11 @@ func writeComplete(ctx context.Context, call marksCall) int {
 			fmt.Fprintf(call.stdout, "goes on counting: %s\n", describe(at))
 		}
 	}
+	for _, entry := range news.Unreadable {
+		if entry.Owner == owner {
+			fmt.Fprintf(call.stdout, "goes on counting: mark.%s.%s, which the server cannot read\n", owner, entry.Session)
+		}
+	}
 	if reading.IsComplete() {
 		fmt.Fprintln(call.stdout, "nothing to write")
 		return 0

@@ -32,10 +32,11 @@ type Key struct {
 	Value
 }
 
-// Keys is one full reading: every key that the bucket holds for the owner. Unread counts those that the
-// bucket holds and did not give, because another process of the owner took them, or because the server
-// cannot read one: the reader stops there, and gives no key behind it either. Nobody knows which they
-// are: where Unread is not 0, a key that is not in Keys is unknown, not missing.
+// Keys is one full reading: every key that the bucket holds for the owner. Unread counts the values that
+// did not come: those that another process of the owner took, by the number that the reader gives to each
+// delivery, and those that still wait where the reader has stopped, which it does at a value that the
+// server cannot read. Nobody knows which they are: where Unread is not 0, a key that is not in Keys is
+// unknown, not missing. A key that was written meanwhile can come two times, the newer value last.
 type Keys struct {
 	Keys   []Key
 	Unread int
@@ -55,55 +56,59 @@ func NewReader(conn *nats.Conn, bucket, owner string) (*Reader, error) {
 // from it, and a key that the servers lost without a word. An error is a reading that did not come to
 // its end, and says nothing about any key.
 func (r *Reader) ReadAll(ctx context.Context) (Keys, error) {
-	keys, _, err := r.readAll(ctx, func() {})
+	keys, _, err := r.readAll(ctx, func(int) {})
 	return keys, err
 }
 
-func (r *Reader) readAll(ctx context.Context, afterReset func()) (Keys, *jetstream.ConsumerInfo, error) {
+func (r *Reader) readAll(ctx context.Context, beforeFetch func(number int)) (Keys, *jetstream.ConsumerInfo, error) {
 	op := "read all keys of " + r.durable + " in " + r.stream
 	failed := func(err error) (Keys, *jetstream.ConsumerInfo, error) { return Keys{}, nil, &Outage{Op: op, Err: err} }
-	reset, err := r.js.ResetConsumerToSequence(ctx, r.stream, r.durable, 1)
-	if err != nil {
+	if _, err := r.js.ResetConsumerToSequence(ctx, r.stream, r.durable, 1); err != nil {
 		return failed(err)
 	}
-	afterReset()
+	var err error
 	if r.consumer, err = r.js.Consumer(ctx, r.stream, r.durable); err != nil {
 		return failed(err)
 	}
 	var keys Keys
-	names := map[string]struct{}{}
-	held := int(reset.NumPending)
-	info := r.consumer.CachedInfo()
-	for stopped := false; len(names) < held; {
+	var info *jetstream.ConsumerInfo
+	given, last := 0, uint64(0)
+	for number, stopped := 0, false; ; number++ {
+		beforeFetch(number)
 		batch, err := r.consumer.FetchNoWait(readerBatch)
 		if err != nil {
 			return failed(err)
 		}
-		read, err := r.keysOf(batch)
+		read, deliveries, err := r.keysOf(batch)
 		if err != nil {
 			return failed(err)
 		}
-		for _, key := range read {
-			names[key.Name] = struct{}{}
+		for _, delivery := range deliveries {
+			if delivery <= last {
+				return failed(errors.New("another process set the reader back meanwhile"))
+			}
+			last = delivery
 		}
+		given += len(read)
 		keys.Keys = append(keys.Keys, read...)
-		if len(read) > 0 {
+		if len(read) == readerBatch {
 			stopped = false
 			continue
 		}
 		if info, err = r.consumer.Info(ctx); err != nil {
 			return failed(err)
 		}
-		if info.NumPending == 0 || stopped {
+		if info.NumPending == 0 || stopped && len(read) == 0 {
 			break
 		}
-		stopped = true
+		stopped = len(read) == 0
 	}
-	keys.Unread = max(0, held-len(names))
+	keys.Unread = max(0, int(info.Delivered.Consumer)-given+int(info.NumPending))
 	return keys, info, nil
 }
 
-// Next returns the changes since the last reading, and none where wait passes without one.
+// Next returns the changes since the last reading, and none where wait passes without one. A change that
+// another process took, or that an error swallowed, comes with the next full reading.
 func (r *Reader) Next(wait time.Duration) ([]Key, error) {
 	op := "read the changes of " + r.durable + " in " + r.stream
 	if r.consumer == nil {
@@ -113,7 +118,7 @@ func (r *Reader) Next(wait time.Duration) ([]Key, error) {
 	if err != nil {
 		return nil, &Outage{Op: op, Err: err}
 	}
-	keys, err := r.keysOf(batch)
+	keys, _, err := r.keysOf(batch)
 	if err != nil {
 		return nil, &Outage{Op: op, Err: err}
 	}
@@ -121,25 +126,25 @@ func (r *Reader) Next(wait time.Duration) ([]Key, error) {
 		if batch, err = r.consumer.FetchNoWait(readerBatch); err != nil {
 			return nil, &Outage{Op: op, Err: err}
 		}
-		if more, err = r.keysOf(batch); err != nil {
+		if more, _, err = r.keysOf(batch); err != nil {
 			return nil, &Outage{Op: op, Err: err}
 		}
 	}
 	return keys, nil
 }
 
-func (r *Reader) keysOf(batch jetstream.MessageBatch) ([]Key, error) {
-	var keys []Key
+func (r *Reader) keysOf(batch jetstream.MessageBatch) (keys []Key, deliveries []uint64, err error) {
 	for msg := range batch.Messages() {
 		meta, err := msg.Metadata()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+		deliveries = append(deliveries, meta.Sequence.Consumer)
 		key := Key{Name: strings.TrimPrefix(msg.Subject(), r.prefix), Value: Value{Revision: meta.Sequence.Stream}}
 		if !bus.IsKeyMarker(msg.Headers()) {
 			key.Data = append([]byte{}, msg.Data()...)
 		}
 		keys = append(keys, key)
 	}
-	return keys, batch.Error()
+	return keys, deliveries, batch.Error()
 }

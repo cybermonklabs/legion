@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// roomPercent is how full the store may be when fan-out lets a new mark count. The rest is for the end
-// of each mark that stands.
 const roomPercent = 90
 
 const marksFilter = keySubject + native.MarkKindMark + ".>"
@@ -32,8 +30,8 @@ type Entry struct {
 // position to ask from next. IsWhole says that Entries holds every mark of the store, so a mark that
 // the caller knows and that is in neither Entries nor Unreadable is gone. Unreadable names each mark
 // that the store lists and cannot read, by its owner and session. Only a whole reading finds one.
-// HasRoom says that the store may take a new mark: an end, and a mark that is written again after a
-// loss, needs no such room.
+// HasRoom says that the store may take a new mark: it is at most 90 percent full, and the rest is for the
+// end of each mark that stands. An end, and a mark that is written again after a loss, needs no such room.
 type News struct {
 	Entries    []Entry
 	Unreadable []Entry
@@ -77,8 +75,6 @@ func (s *Store) Since(ctx context.Context, from Position) (News, error) {
 	return news, nil
 }
 
-// walk reads the marks after number at, up to number last or the first that the server does not give,
-// and returns the number of the last one that it read.
 func (s *Store) walk(ctx context.Context, at, last uint64) ([]Entry, uint64, error) {
 	var entries []Entry
 	for at < last {
@@ -97,8 +93,6 @@ func (s *Store) walk(ctx context.Context, at, last uint64) ([]Entry, uint64, err
 	return entries, at, nil
 }
 
-// compare adds to a whole reading each mark that the leader's index lists and that walk did not give:
-// the walk ends at a value that the server cannot read, as at the last one.
 func (s *Store) compare(ctx context.Context, news *News) error {
 	listed, err := bus.ListSubjects(ctx, s.api, stream, marksFilter)
 	if err != nil {
