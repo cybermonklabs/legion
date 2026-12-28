@@ -58,10 +58,6 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
 - Times that one process writes and another compares come from the database's clock, never a host's:
   an issue's `claimed_at`, an ask's answer time (the answer route's and a carried approval's, the `created_at` of the `ask.answered` event beside it) and the "snooze must be in the future" check, as the delivery claims' lease, the route roster's age and the GitHub rate limits are.
 
-- `GET /api/v2/agents` pages a stored copy of the route roster, newest heartbeat first.
-  Where the database refuses to store a newer listener answer, it answers `503 DATABASE_UNAVAILABLE` with `Retry-After` rather than page the older copy, while `GET /api/v1/agents` still lists that answer.
-  A forward `after` walk never repeats a session, but a session that heartbeats past the cursor before it is read waits for the next walk from the first page; a reverse `before` walk can repeat one.
-
 - The keyword fill stays on one holder because it pauses for slow answer reads on that holder's own process; taking a lease per batch would let it escape that pressure by moving to another process.
 
 - <a id="parent-status-repair"></a>The parent status repair reopens each closed issue of a listed project with an open descendant, and changes no links.
