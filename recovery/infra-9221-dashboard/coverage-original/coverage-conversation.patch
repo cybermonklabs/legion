@@ -1,0 +1,52 @@
+diff --git a/packages/dispatch/web/src/features/issue/coverage-reader-orders.test.tsx b/packages/dispatch/web/src/features/issue/coverage-reader-orders.test.tsx
+index ac49846690a8..63b6068d061a 100644
+--- a/packages/dispatch/web/src/features/issue/coverage-reader-orders.test.tsx
++++ b/packages/dispatch/web/src/features/issue/coverage-reader-orders.test.tsx
+@@ -24,6 +24,7 @@ import { coverageRead } from "../issue-page/spec-filter/spec-fixtures";
+ const coverageKey = ["issue", "CORE-1", "coverage"];
+ const plainKey = [...coverageKey, "plain"];
+ const route = { key: "CORE-1", kind: "issue" } as const;
++const conversation = { key: "CORE-1", kind: "conversation" } as const;
+ const path = "/api/v1/issues/CORE-1/coverage";
+ 
+ function newVersion(): DispatchEvent {
+@@ -60,7 +61,11 @@ function coverageAnswer(trees: boolean, round: number) {
+   };
+ }
+ 
+-function visit(issue = Promise.resolve(issueDetails()), holdPlain?: Promise<void>) {
++function visit(
++  issue = Promise.resolve(issueDetails()),
++  holdPlain?: Promise<void>,
++  address = "/issues/CORE-1"
++) {
+   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+   client.setQueryData(["legion-issue", "CORE-1"], { configured: false, state: null });
+   const restore = stubViewRowReads([
+@@ -94,7 +99,7 @@ function visit(issue = Promise.resolve(issueDetails()), holdPlain?: Promise<void
+ 
+   function page(children: ReactNode) {
+     return (
+-      <MemoryRouter initialEntries={["/issues/CORE-1"]}>
++      <MemoryRouter initialEntries={[address]}>
+         <AppProviders client={client}>{children}</AppProviders>
+       </MemoryRouter>
+     );
+@@ -199,7 +204,7 @@ test("Today draws only plain Coverage on load and refresh", async () => {
+ function Outline({ rowFirst }: { rowFirst: boolean }): ReactNode {
+   const issue = useQuery(issueQuery("CORE-1", true));
+   if (issue.data === undefined) return <output>Loading issue</output>;
+-  const props = { issue: issue.data, route };
++  const props = { issue: issue.data, route: conversation };
+   const row = <ViewRowSlot {...props} />;
+   const foot = <FootSlot {...props} />;
+   return (
+@@ -214,7 +219,7 @@ for (const rowFirst of [true, false]) {
+   const order = rowFirst ? "row before foot" : "foot before row";
+   test(`cold outline, ${order}: load and refresh each draw one tree answer`, async () => {
+     const issue = Promise.withResolvers<IssueDetails>();
+-    const page = visit(issue.promise);
++    const page = visit(issue.promise, undefined, "/issues/CORE-1/conversation");
+     const drafts = unsentDraftsOf(page.client);
+     const name = composerNameOf(["issue-composer", "CORE-1"]);
+     for (const version of [1, 2]) {

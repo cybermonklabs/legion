@@ -1,0 +1,1452 @@
+diff --git a/packages/dispatch/e2e/dashboard-seed.ts b/packages/dispatch/e2e/dashboard-seed.ts
+index ea99aa100cc3beb7d93da3352d5328157fbce0b7..b192def59a7bd8f0db99aa29699f6eac3da9e0fc 100644
+--- a/packages/dispatch/e2e/dashboard-seed.ts
++++ b/packages/dispatch/e2e/dashboard-seed.ts
+@@ -468,6 +468,38 @@ async function awaitApproval(
+   }
+ }
+ 
++async function writeDashboardThreads(key: string) {
++  const comment = await createComment(key, { body: "Does the count drop as soon as I act?" });
++  await createComment(
++    key,
++    { body: "It drops when the write lands, with no reload.", reply_to: comment.id },
++    asPlanner
++  );
++  const message = await createMessage(
++    key,
++    { body: "The tiles read the results and the coverage." },
++    asPlanner
++  );
++  await createMessage(key, { body: "And the children?", in_reply_to: message.id });
++  await createMessage(
++    key,
++    { body: "The children from the issue read.", in_reply_to: message.id },
++    asPlanner
++  );
++  return { comment: comment.id, message: message.id };
++}
++
++export async function seedDashboardThreadIssue() {
++  await createProject({ key: DASHBOARD_PROJECT, name: "Acme" });
++  const { key } = await createIssue({
++    project: DASHBOARD_PROJECT,
++    title: "Dashboard links to unread threads",
++  });
++  const threads = await writeDashboardThreads(key);
++  await awaitUnread(key, [threads.comment, threads.message]);
++  return { key, threads };
++}
++
+ export async function seedDashboard(
+   holds: MainHolds,
+   legion: LegionStateSeed = SEEDED_LEGION
+@@ -631,23 +663,7 @@ export async function seedDashboard(
+   );
+   await awaitApproval(key, verificationArtifactId, "stale", READER);
+ 
+-  const comment = await createComment(key, { body: "Does the count drop as soon as I act?" });
+-  await createComment(
+-    key,
+-    { body: "It drops when the write lands, with no reload.", reply_to: comment.id },
+-    asPlanner
+-  );
+-  const message = await createMessage(
+-    key,
+-    { body: "The tiles read the results and the coverage." },
+-    asPlanner
+-  );
+-  await createMessage(key, { body: "And the children?", in_reply_to: message.id });
+-  await createMessage(
+-    key,
+-    { body: "The children from the issue read.", in_reply_to: message.id },
+-    asPlanner
+-  );
++  const threads = await writeDashboardThreads(key);
+   const daemon = await createMessage(
+     key,
+     { body: "Planning started." },
+@@ -655,7 +671,7 @@ export async function seedDashboard(
+   );
+   await createMessage(key, { body: "Thank you.", in_reply_to: daemon.id });
+   await createMessage(key, { body: "The plan is on its way.", in_reply_to: daemon.id }, asPlanner);
+-  await awaitUnread(key, [comment.id, message.id, daemon.id]);
++  await awaitUnread(key, [threads.comment, threads.message, daemon.id]);
+ 
+   return {
+     asks: {
+@@ -687,8 +703,8 @@ export async function seedDashboard(
+     },
+     holds,
+     items: [
+-      { id: message.id, kind: "thread" },
+-      { id: comment.id, kind: "thread" },
++      { id: threads.message, kind: "thread" },
++      { id: threads.comment, kind: "thread" },
+       { id: verificationArtifactId, kind: "stale" },
+       { id: approval.id, kind: "approval" },
+       { id: second, kind: "decision" },
+@@ -712,7 +728,7 @@ export async function seedDashboard(
+       ...legion.roles.map(({ role }) => role),
+     ],
+     specArtifactId,
+-    threads: { comment: comment.id, daemon: daemon.id, message: message.id },
++    threads: { ...threads, daemon: daemon.id },
+     tiles: {
+       children: { ids: done, whole: children.length },
+       met: { ids: MET, whole: Object.keys(REQUIREMENTS).length },
+diff --git a/packages/dispatch/e2e/dashboard-support.ts b/packages/dispatch/e2e/dashboard-support.ts
+index 3a08e201da8744daa2bce9a94b5a87ac69b3a08e..cbe04c8afaa16e8a35e441fa97c870aafc643bf1 100644
+--- a/packages/dispatch/e2e/dashboard-support.ts
++++ b/packages/dispatch/e2e/dashboard-support.ts
+@@ -158,7 +158,15 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
+ }
+ 
+ function routeOf(sent: ApiRequest): string {
+-  return `${sent.method} ${sent.route}`;
++  // The shell's reads are matched by route AND by the names of their parameters. A route alone
++  // would let a read of one shape stand for a read of another: the shell's whole-issue read would
++  // hide a narrowed read of the same issue sent in the same window, which is the read this row
++  // exists to catch. Values are left out, so a poll whose cursor moves still matches itself.
++  const at = sent.path.indexOf("?");
++  const names = [...new URLSearchParams(at === -1 ? "" : sent.path.slice(at + 1)).keys()]
++    .sort()
++    .join(",");
++  return `${sent.method} ${sent.route}${names === "" ? "" : `?${names}`}`;
+ }
+ 
+ export function shellRoutesOf(shell: ApiRequests): ReadonlySet<string> {
+diff --git a/packages/dispatch/e2e/issue-page-dashboard.e2e.ts b/packages/dispatch/e2e/issue-page-dashboard.e2e.ts
+index d47941230556199be49688c09a46bdd621f6a757..c4b1d03a94a8ffac78db21d2e915f68b8c0d23bc 100644
+--- a/packages/dispatch/e2e/issue-page-dashboard.e2e.ts
++++ b/packages/dispatch/e2e/issue-page-dashboard.e2e.ts
+@@ -46,6 +46,7 @@ import {
+   type RoundIds,
+   SEEDED_LEGION,
+   seedDashboard,
++  seedDashboardThreadIssue,
+   seedPhaseIssue,
+   type WaitingItem,
+   writeRounds,
+@@ -543,9 +544,9 @@ test("the header counts Dashboard's items on every view and drops one per act",
+   });
+ });
+ 
+-// SLOW(>=2s): the whole Dashboard seed, then two loads of Dashboard, each followed by a thread's
++// SLOW(>=2s): two loads of Dashboard, each followed by opening an unread thread.
+ test("a thread item's link opens the thread", async ({ browser }) => {
+-  await phase(browser, seeded, async (page, seed) => {
++  await phase(browser, seedDashboardThreadIssue, async (page, seed) => {
+     for (const id of [seed.threads.message, seed.threads.comment]) {
+       const thread = {
+         address: buildIssuePath({ key: seed.key, kind: "threads", record: id }),
+diff --git a/packages/dispatch/web/src/api/event-compatibility.test.ts b/packages/dispatch/web/src/api/event-compatibility.test.ts
+index 834d506ff0abaf79cadca7c895e9d30550fad3a6..41b3a488126ac866f52b97659697164fbd54edac 100644
+--- a/packages/dispatch/web/src/api/event-compatibility.test.ts
++++ b/packages/dispatch/web/src/api/event-compatibility.test.ts
+@@ -221,6 +221,13 @@ for (const [lister, listing] of [
+     "its details",
+     { key: ["issue", "CORE-1"], data: { artifacts: ISSUE_DOCUMENTS, primary_artifact_id: SPEC } },
+   ],
++  [
++    "its whole-issue details",
++    {
++      key: ["issue", "CORE-1", "full"],
++      data: { artifacts: ISSUE_DOCUMENTS, primary_artifact_id: SPEC },
++    },
++  ],
+   ["its documents list", { key: ["artifacts", "CORE-1"], data: ISSUE_DOCUMENTS }],
+ ] as const) {
+   test(`unknown issue event refreshes the question maps of the documents ${lister} lists`, () => {
+diff --git a/packages/dispatch/web/src/api/event-refresh.ts b/packages/dispatch/web/src/api/event-refresh.ts
+index 8c3bd843304eb6e58cc8f0f38dc7819ac111c806..e088a2cd9567f9766fe21f002d4fa44a08031c3f 100644
+--- a/packages/dispatch/web/src/api/event-refresh.ts
++++ b/packages/dispatch/web/src/api/event-refresh.ts
+@@ -174,10 +174,15 @@ function contentTargets(
+ 
+ function cachedIssueDocumentIds(issue: string, client: QueryClient | undefined): string[] {
+   return [
+-    ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
+-    ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
+-    ...(client?.getQueryData<Artifact[]>(["artifacts", issue]) ?? []),
+-  ].map((document) => document.id);
++    ...new Set(
++      [
++        ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
++        ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
++        ...(client?.getQueryData<IssueDetails>(["issue", issue, "full"])?.artifacts ?? []),
++        ...(client?.getQueryData<Artifact[]>(["artifacts", issue]) ?? []),
++      ].map((document) => document.id)
++    ),
++  ];
+ }
+ 
+ function payloadValue(event: DispatchEvent, key: string): unknown {
+diff --git a/packages/dispatch/web/src/api/queries.ts b/packages/dispatch/web/src/api/queries.ts
+index 766cd0817aa70f724ad03d517a8e1c02b822e277..2b457272bb8ec7b62b2dcf0e472c62fa5e4f0e71 100644
+--- a/packages/dispatch/web/src/api/queries.ts
++++ b/packages/dispatch/web/src/api/queries.ts
+@@ -2,6 +2,7 @@ import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
+ 
+ import {
+   infiniteQueryOptions,
++  type QueryClient,
+   type QueryFunctionContext,
+   queryOptions,
+   replaceEqualDeep,
+@@ -140,6 +141,33 @@ export const issueQuery = (key: string | undefined, full = false) =>
+       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
+   });
+ 
++/** The issue read a page already holds, else the narrow one: a reader that picks the other shape
++ *  sends a second read of the same issue. Where both are held, the newer answer wins, because a
++ *  reader that took the page's shape over a fresher answer would draw what the issue no longer says. */
++export function heldIssueQuery(client: QueryClient, key: string | undefined) {
++  if (key === undefined) return issueQuery(key);
++  const whole = client.getQueryState<IssueDetails>(issueQuery(key, true).queryKey);
++  const narrow = client.getQueryState<IssueDetails>(issueQuery(key).queryKey);
++  // A whole-issue read already on its way is the page's read: asking for the other shape while it
++  // is in flight is the second read of one issue this accessor exists to prevent.
++  if (whole?.data === undefined) {
++    return issueQuery(key, whole?.fetchStatus === "fetching");
++  }
++  if (narrow?.data === undefined) return issueQuery(key, true);
++  // The issue's own `updated_at` orders the two answers. A cache time orders writes, not answers:
++  // an act that shows its own result in both entries advances both cache times and changes neither
++  // answer, which would hand the reader the older of the two.
++  // The two moments are compared as moments: `2026-09-09T00:00:00.12Z` is later than
++  // `…00.1Z` and earlier as text. A moment either answer does not carry leaves the order to the
++  // cache times.
++  const told =
++    isTimestamp(whole.data.updated_at) && isTimestamp(narrow.data.updated_at)
++      ? compareTimestamps(whole.data.updated_at, narrow.data.updated_at)
++      : 0;
++  if (told !== 0) return issueQuery(key, told > 0);
++  return issueQuery(key, whole.dataUpdatedAt >= narrow.dataUpdatedAt);
++}
++
+ export const issueArtifactsQuery = (key: string | undefined) =>
+   queryOptions({
+     queryKey: ["artifacts", key],
+diff --git a/packages/dispatch/web/src/features/dashboard/DashboardTab.tsx b/packages/dispatch/web/src/features/dashboard/DashboardTab.tsx
+index 6ccf27b21e743a1c16b517794c9ce6cb5ddf5308..dc62e343ae41c6cb4d0fdb01c97749f948118402 100644
+--- a/packages/dispatch/web/src/features/dashboard/DashboardTab.tsx
++++ b/packages/dispatch/web/src/features/dashboard/DashboardTab.tsx
+@@ -50,7 +50,8 @@ export default function DashboardTab({
+   issueKey,
+   page,
+ }: DashboardTabProps): ReactNode {
+-  const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH });
++  const newPage = page === "new";
++  const issue = useQuery({ ...issueQuery(issueKey, newPage), ...EVENT_FRESH });
+   const legion = useQuery(legionIssueQuery(issueKey)).data;
+   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
+   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
+@@ -61,12 +62,11 @@ export default function DashboardTab({
+     enabled: active,
+     staleTime: 0,
+   });
+-  const trees = page === "new";
+-  const coverage = useQuery({ ...issueCoverageQuery(issueKey, trees), ...EVENT_FRESH });
+-  const { items, loaded } = useWaitingItems(issueKey, { trees });
++  const coverage = useQuery({ ...issueCoverageQuery(issueKey, newPage), ...EVENT_FRESH });
++  const { items, loaded } = useWaitingItems(issueKey, { fullIssue: newPage, trees: newPage });
+   const [drawn, setDrawn] = useState(WAITING_STEP);
+   const walkRoot = useWaitingWalk({
+-    active: page === "new",
++    active: newPage,
+     drawn,
+     items,
+     loaded,
+diff --git a/packages/dispatch/web/src/features/issue/coverage-reader-orders.test.tsx b/packages/dispatch/web/src/features/issue/coverage-reader-orders.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..e2e2b1ec30d67965532603e41e8ed9e7d1b85193
+--- /dev/null
++++ b/packages/dispatch/web/src/features/issue/coverage-reader-orders.test.tsx
+@@ -0,0 +1,285 @@
++import { expect, spyOn, test } from "bun:test";
++import { useQuery } from "@tanstack/react-query";
++import { act, render, screen, waitFor } from "@testing-library/react";
++import type { ReactNode } from "react";
++import { MemoryRouter } from "react-router-dom";
++
++import { api } from "../../api/client";
++import { eventRefreshTargets } from "../../api/event-refresh";
++import { issueQuery } from "../../api/queries";
++import { DispatchQueryClient } from "../../api/query-client";
++import { refreshQueries } from "../../api/query-refresh";
++import type { DispatchEvent, IssueCoverage, IssueDetails } from "../../api/types";
++import { composerNameOf } from "../conversation/composer-names";
++import { unsentDraftsOf } from "../conversation/unsent-drafts";
++import DashboardTab from "../dashboard/DashboardTab";
++import { goneDrafts, KEPT_FOR_STATEMENT, keptLines } from "../issue-page/composer-fixture";
++import { decisionsRead, issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
++import { FootSlot } from "../issue-page/slots/foot";
++import { ProvidersSlot } from "../issue-page/slots/providers";
++import { AppProviders, stubViewRowReads } from "../issue-page/slots/stage-fixtures";
++import { ViewRowSlot } from "../issue-page/slots/view-row";
++import { coverageRead } from "../issue-page/spec-filter/spec-fixtures";
++
++const coverageKey = ["issue", "CORE-1", "coverage"];
++const plainKey = [...coverageKey, "plain"];
++const route = { key: "CORE-1", kind: "issue" } as const;
++const conversation = { key: "CORE-1", kind: "conversation" } as const;
++const path = "/api/v1/issues/CORE-1/coverage";
++
++function newVersion(): DispatchEvent {
++  const now = new Date().toISOString();
++  return {
++    actor: { id: "alice", kind: "user" },
++    artifact_id: "artifact-spec",
++    created_at: now,
++    id: 12,
++    issue_key: "CORE-1",
++    notify: true,
++    payload: {
++      artifact_id: "artifact-spec",
++      name: "spec.md",
++      version: { authors: [], created_at: now, named: false, number: 2, summary: null },
++    },
++    project: "CORE",
++    seq: 4,
++    type: "artifact.version",
++  };
++}
++
++function coverageAnswer(trees: boolean, round: number) {
++  const answer = coverageRead(Array.from({ length: round }, (_, i) => `r${i + 1}`));
++  return {
++    ...answer,
++    requirements: (answer.requirements ?? []).map((requirement, index) => ({
++      ...requirement,
++      text: `${trees ? "with trees" : "plain"} ${round}`,
++      ...(trees
++        ? { text_tree: { text: `Rule ${index + 1}, version ${round}`, type: "text" } }
++        : {}),
++    })),
++  };
++}
++
++function visit(
++  issue = Promise.resolve(issueDetails()),
++  holdPlain?: Promise<void>,
++  address = "/issues/CORE-1"
++) {
++  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
++  client.setQueryData(["legion-issue", "CORE-1"], { configured: false, state: null });
++  const restore = stubViewRowReads([
++    spyOn(api, "getIssue").mockReturnValue(issue),
++    spyOn(api, "listHandoffs").mockResolvedValue([]),
++    spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
++    spyOn(api, "getIssueResults").mockResolvedValue({
++      checks: [],
++      issue: "CORE-1",
++      verification_artifact_id: "",
++    }),
++    spyOn(api, "listIssueAsks").mockResolvedValue([]),
++    spyOn(api, "listComments").mockResolvedValue([]),
++    spyOn(api, "listIssueMessages").mockResolvedValue([]),
++    spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
++    spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
++    spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
++  ]);
++  const original = globalThis.fetch;
++  const reads: { method: string; url: string; trees: string | null }[] = [];
++  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
++    const request = input instanceof Request ? input : undefined;
++    const url = new URL(request?.url ?? String(input), "https://dispatch.test");
++    if (!url.pathname.includes("/coverage")) return Response.json([]);
++    const trees = new Headers(init?.headers ?? request?.headers).get("dispatch-trees");
++    const method = init?.method ?? request?.method ?? "GET";
++    const round = reads.push({ method, trees, url: url.pathname + url.search });
++    if (trees === null) await holdPlain;
++    return Response.json(coverageAnswer(trees === "1", round));
++  }) as typeof fetch;
++
++  function page(children: ReactNode) {
++    return (
++      <MemoryRouter initialEntries={[address]}>
++        <AppProviders client={client}>{children}</AppProviders>
++      </MemoryRouter>
++    );
++  }
++  const view = render(page(null));
++  return {
++    client,
++    draw: (children: ReactNode) => view.rerender(page(children)),
++    requests: (...headers: (string | null)[]) => {
++      expect(reads).toEqual(headers.map((trees) => ({ method: "GET", trees, url: path })));
++    },
++    refresh: () =>
++      act(async () => {
++        refreshQueries(client, eventRefreshTargets(newVersion(), "alice"));
++      }),
++    close: () => {
++      view.unmount();
++      globalThis.fetch = original;
++      restore();
++      client.clear();
++    },
++  };
++}
++
++function dashboardShows(count: number) {
++  expect(screen.getByRole("meter", { name: "Statements met" })).toHaveAttribute(
++    "aria-valuemax",
++    String(count)
++  );
++}
++
++function rowShows(count: number) {
++  const row = screen.getByTestId("issue-presets");
++  expect(row.querySelector('[data-preset-count="spec"]')?.textContent).toBe(String(count));
++}
++
++function treeAnswer(client: DispatchQueryClient, round: number) {
++  const rows = client.getQueryData<IssueCoverage>(coverageKey)?.requirements;
++  expect(rows).toHaveLength(round);
++  expect(rows?.[0]).toMatchObject({
++    text: `with trees ${round}`,
++    text_tree: { text: `Rule 1, version ${round}`, type: "text" },
++  });
++}
++
++function plainAnswer(client: DispatchQueryClient, round: number) {
++  const rows = client.getQueryData<IssueCoverage>(plainKey)?.requirements;
++  expect(rows).toHaveLength(round);
++  expect(rows?.[0]?.text).toBe(`plain ${round}`);
++  expect(rows?.[0]?.text_tree).toBeUndefined();
++}
++
++for (const rowFirst of [true, false]) {
++  const order = rowFirst ? "outline first" : "Dashboard first";
++  test(`new page, ${order}: both readers draw the same tree answer on load and refresh`, async () => {
++    const page = visit();
++    const props = { issue: issueDetails(), route };
++    const row = <ViewRowSlot {...props} />;
++    const dashboard = <DashboardTab issueKey="CORE-1" page="new" />;
++    try {
++      page.draw(
++        <ProvidersSlot {...props}>
++          {rowFirst ? row : dashboard}
++          {rowFirst ? dashboard : row}
++        </ProvidersSlot>
++      );
++      const drawn = (round: number) =>
++        waitFor(() => {
++          rowShows(round);
++          dashboardShows(round);
++          treeAnswer(page.client, round);
++        });
++      await drawn(1);
++      page.requests("1");
++      await page.refresh();
++      await drawn(2);
++      page.requests("1", "1");
++      expect(page.client.getQueryData(plainKey)).toBeUndefined();
++    } finally {
++      page.close();
++    }
++  });
++}
++
++test("Today draws only plain Coverage on load and refresh", async () => {
++  const page = visit();
++  try {
++    page.draw(<DashboardTab issueKey="CORE-1" page="today" />);
++    await waitFor(() => dashboardShows(1));
++    page.requests(null);
++    plainAnswer(page.client, 1);
++    await page.refresh();
++    await waitFor(() => dashboardShows(2));
++    page.requests(null, null);
++    plainAnswer(page.client, 2);
++    expect(page.client.getQueryData(coverageKey)).toBeUndefined();
++  } finally {
++    page.close();
++  }
++});
++
++function Outline({ rowFirst }: { rowFirst: boolean }): ReactNode {
++  const issue = useQuery(issueQuery("CORE-1", true));
++  if (issue.data === undefined) return <output>Loading issue</output>;
++  const props = { issue: issue.data, route: conversation };
++  const row = <ViewRowSlot {...props} contentsPaned />;
++  const foot = <FootSlot {...props} />;
++  return (
++    <ProvidersSlot {...props}>
++      {rowFirst ? row : foot}
++      {rowFirst ? foot : row}
++    </ProvidersSlot>
++  );
++}
++
++for (const rowFirst of [true, false]) {
++  const order = rowFirst ? "row before foot" : "foot before row";
++  test(`cold outline, ${order}: load and refresh each draw one tree answer`, async () => {
++    const issue = Promise.withResolvers<IssueDetails>();
++    const page = visit(issue.promise, undefined, "/issues/CORE-1/conversation");
++    const drafts = unsentDraftsOf(page.client);
++    const name = composerNameOf(["issue-composer", "CORE-1"]);
++    for (const version of [1, 2]) {
++      drafts.keepAway(name, {
++        draft: { body: `My note on version ${version}`, replacement: "" },
++        owner: { issueKey: "CORE-1", kind: "issue" },
++        replyTo: null,
++        statement: { artifact: "spec", quote: `Rule 1, version ${version}`, row: "spec#b-r1" },
++      });
++    }
++    const offered = () => goneDrafts().map((offer) => offer.draft);
++    try {
++      page.draw(<Outline rowFirst={rowFirst} />);
++      expect(screen.getByText("Loading issue")).toBeDefined();
++      page.requests();
++      issue.resolve(issueDetails());
++      await waitFor(() => rowShows(1));
++      await waitFor(() => expect(offered()).toEqual(["My note on version 2"]));
++      expect(keptLines()).toEqual([KEPT_FOR_STATEMENT]);
++      treeAnswer(page.client, 1);
++      page.requests("1");
++      await page.refresh();
++      await waitFor(() => rowShows(2));
++      await waitFor(() => expect(offered()).toEqual(["My note on version 1"]));
++      expect(keptLines()).toEqual([KEPT_FOR_STATEMENT]);
++      treeAnswer(page.client, 2);
++      page.requests("1", "1");
++    } finally {
++      page.close();
++    }
++  });
++}
++
++for (const plain of ["fresh", "in flight"]) {
++  test(`outline draws trees when Today's plain Coverage is ${plain} on the same client`, async () => {
++    const hold = Promise.withResolvers<void>();
++    const page = visit(undefined, hold.promise);
++    try {
++      page.draw(<DashboardTab issueKey="CORE-1" page="today" />);
++      await waitFor(() => page.requests(null));
++      if (plain === "fresh") {
++        hold.resolve();
++        await waitFor(() => dashboardShows(1));
++      }
++      page.draw(<Outline rowFirst />);
++      await waitFor(() => rowShows(2));
++      page.requests(null, "1");
++      treeAnswer(page.client, 2);
++      hold.resolve();
++      await waitFor(() => plainAnswer(page.client, 1));
++      rowShows(2);
++      treeAnswer(page.client, 2);
++      await page.refresh();
++      await waitFor(() => rowShows(3));
++      treeAnswer(page.client, 3);
++      expect(page.client.getQueryState(plainKey)?.isInvalidated).toBe(true);
++      page.requests(null, "1", "1");
++    } finally {
++      hold.resolve();
++      page.close();
++    }
++  });
++}
+diff --git a/packages/dispatch/web/src/features/issue/issue-field-looks.ts b/packages/dispatch/web/src/features/issue/issue-field-looks.ts
+index feeb4fba57db2cc666e83c0ebf2aeeeac582f470..e2c3135f1090c690d0b8197e6a73a68488a26083 100644
+--- a/packages/dispatch/web/src/features/issue/issue-field-looks.ts
++++ b/packages/dispatch/web/src/features/issue/issue-field-looks.ts
+@@ -1,7 +1,7 @@
+ import type { IssueListPageV2 } from "@legion/contracts/dispatch-api-v2";
+ import type { QueryClient, QueryKey } from "@tanstack/react-query";
+ import { isPages } from "../../api/corrected-post";
+-import { inboxQuery, projectDefaultAssigneesQuery } from "../../api/queries";
++import { heldIssueQuery, inboxQuery, projectDefaultAssigneesQuery } from "../../api/queries";
+ import type {
+   InboxRow,
+   Issue,
+@@ -105,7 +105,7 @@ const answerNames: readonly string[] = [
+ 
+ type IssueAnswer = Pick<Issue, "key"> &
+   Omit<IssueFields, "due_date"> &
+-  Partial<Pick<IssueFields, "due_date">>;
++  Partial<Pick<IssueFields, "due_date"> & Pick<Issue, "updated_at">>;
+ 
+ export function issueAnswer(answer: unknown): IssueAnswer | undefined {
+   if (typeof answer !== "object" || answer === null) return undefined;
+@@ -169,8 +169,12 @@ export function cachedLook(
+   client: QueryClient,
+   { field, issueKey }: IssueFieldPick
+ ): Look | undefined {
++  // The shape the page holds, by the same rule the hover card uses: taking the narrow entry first
++  // would save and restore an answer the issue has moved past, so a refused edit would put an older
++  // field back on a page that holds a newer one.
+   const issue =
+-    client.getQueryData<IssueDetails>(["issue", issueKey]) ?? listedIssue(client, issueKey);
++    client.getQueryData<IssueDetails>(heldIssueQuery(client, issueKey).queryKey) ??
++    listedIssue(client, issueKey);
+   return lookOf(
+     field,
+     issue,
+@@ -178,6 +182,40 @@ export function cachedLook(
+   );
+ }
+ 
++/**
++ * When an issue's answer was written, by the issue's own clock, for each issue an answer names.
++ * Two reads of one issue can land in an order of their own, and the later request can carry the
++ * older answer: a rollback that ranks them by request order would put back what the issue has
++ * moved past.
++ */
++export function answeredMoments(queryKey: QueryKey, data: unknown): Map<string, string> {
++  const moments = new Map<string, string>();
++  const cache = cacheOf(queryKey);
++  const [, detailOf] = queryKey;
++  if (cache === "detail") {
++    const answer = data as { updated_at?: unknown } | null;
++    if (typeof detailOf === "string" && typeof answer?.updated_at === "string") {
++      moments.set(detailOf, answer.updated_at);
++    }
++    return moments;
++  }
++  if (cache === "list") {
++    for (const row of listRows(data)) {
++      const at = (row as { updated_at?: unknown }).updated_at;
++      if (typeof at === "string" && !moments.has(row.key)) moments.set(row.key, at);
++    }
++    return moments;
++  }
++  if (cache === "inbox" && Array.isArray(data)) {
++    for (const row of data as InboxRow[]) {
++      const key = row.issue_key;
++      const at = (row.issue as { updated_at?: unknown } | null)?.updated_at;
++      if (key !== null && typeof at === "string" && !moments.has(key)) moments.set(key, at);
++    }
++  }
++  return moments;
++}
++
+ export function answeredLooks(queryKey: QueryKey, data: unknown): Map<string, Look> {
+   const looks = new Map<string, Look>();
+   const cache = cacheOf(queryKey);
+@@ -260,7 +298,9 @@ function defaultAssignee(client: QueryClient, issueKey: string): string | undefi
+ 
+ export function cacheOf(queryKey: QueryKey): "detail" | "inbox" | "list" | undefined {
+   const [head, second] = queryKey;
+-  if (head === "issue" && queryKey.length === 2) return "detail";
++  // The new issue page holds its issue under the whole-issue key, so a field shown before its
++  // write answers has to reach that read as well as the narrow one.
++  if (head === "issue" && (queryKey.length === 2 || queryKey[2] === "full")) return "detail";
+   if (head === "issues" && issueLists.includes(second)) return "list";
+   return head === inboxKey[0] ? "inbox" : undefined;
+ }
+diff --git a/packages/dispatch/web/src/features/issue/issue-field-writes.test.tsx b/packages/dispatch/web/src/features/issue/issue-field-writes.test.tsx
+index 0265f23279ef2bb735edd956f09db9fc660b7c67..84bd59a35422d72f3a164a1985ae9c03b0d5e89e 100644
+--- a/packages/dispatch/web/src/features/issue/issue-field-writes.test.tsx
++++ b/packages/dispatch/web/src/features/issue/issue-field-writes.test.tsx
+@@ -61,6 +61,7 @@ import { issuePriority } from "./issue-priority";
+ import { RepoControl } from "./RepoControl";
+ import { useIssueDueDate } from "./useIssueDueDate";
+ import { useIssueFieldWrite } from "./useIssueFieldWrite";
++import { cachedLook } from "./issue-field-looks";
+ 
+ function claimedPick(key: string | undefined) {
+   return expect.objectContaining({ claimed: true, key, status: "refused" });
+@@ -4176,3 +4177,222 @@ test("a pick that is late and still being tried stays shown over the reads that
+     realClock();
+   }
+ });
++
++// The value a refused edit puts back is the one `cachedLook` saved, so the entry it reads decides
++// whether a page that holds the whole issue gets its own answer back or the one the issue moved past.
++test("the saved look of a page holding both issue reads comes from the shape the page holds", () => {
++  const older = { ...details, priority: 3, updated_at: "2026-09-09T00:00:00Z" };
++  const newer = { ...details, priority: 0, updated_at: "2026-09-09T00:05:00Z" };
++  const narrowKey = ["issue", issue.key] as const;
++  const wholeKey = ["issue", issue.key, "full"] as const;
++  const pick = { field: "priority" as const, issueKey: issue.key, value: 1 as IssuePriority };
++  const both = signedInHolding([narrowKey, older], [wholeKey, newer]);
++  const whole = signedInHolding([wholeKey, newer]);
++  const narrow = signedInHolding([narrowKey, older]);
++  expect(
++    cachedLook(both, pick),
++    "the look came from the narrow entry the issue has moved past"
++  ).toEqual(cachedLook(whole, pick));
++  expect(cachedLook(both, pick)).not.toEqual(cachedLook(narrow, pick));
++});
++
++// Task 29's proof: the page's three reads of one issue start in a fixed order, finish in each of
++// the six orders, and a refused pick puts back the answer the issue is newest at while the
++// recovery read is still open. A single-key stale read is the seventh case: an answer the cache
++// rejects as older must not become the answer the refusal puts back.
++const WHOLE_KEY = ["issue", issue.key, "full"] as const;
++const OLDEST = "2026-09-09T00:00:00Z";
++const NEWEST = "2026-09-09T00:05:00Z";
++
++function landingAnswers() {
++  return {
++    inbox: [
++      {
++        ...inboxRow,
++        issue: { assignee: issue.assignee, key: issue.key, title: issue.title },
++        priority: 2 as IssuePriority,
++      },
++    ] as InboxRow[],
++    narrow: { ...details, priority: 3 as IssuePriority, updated_at: OLDEST },
++    whole: { ...details, priority: 0 as IssuePriority, updated_at: NEWEST },
++  };
++}
++
++async function refusePick(
++  client: DispatchQueryClient,
++  refusal: { reject: (e: Error) => void },
++  lastPatch: () => unknown
++) {
++  const reads = dispatchReads();
++  reads.store(2, { updated_at: "2026-09-09T00:10:00Z" });
++  const answer = reads.hold();
++  const detail = mock(reads.detail);
++  const view = renderIn(client, <CachedPriority reads={{ ...reads, detail }} />);
++  try {
++    await pickPriority(userEvent.setup(), "P1");
++    await waitFor(() => expect(lastPatch()).toEqual({ priority: 1 }));
++    expect(shownPriority()).toBe("P1");
++    expect(client.getQueryData<IssueDetails>(detailKey)?.priority).toBe(1);
++    const calls = detail.mock.calls.length;
++    await act(async () => refusal.reject(closed()));
++    expect(await screen.findByRole("alert")).toHaveTextContent("Could not update the priority");
++    await waitFor(() => expect(detail.mock.calls.length).toBe(calls + 1));
++    expect(client.getQueryState(detailKey)?.fetchStatus).toBe("fetching");
++    expect(shownPriority()).toBe("P0");
++    expect(client.getQueryData<IssueDetails>(detailKey)?.priority).toBe(0);
++    await act(async () => answer());
++    await waitFor(() => expect(shownPriority()).toBe("P2"));
++  } finally {
++    answer();
++    view.unmount();
++  }
++}
++
++for (const order of [
++  ["whole", "inbox", "narrow"],
++  ["whole", "narrow", "inbox"],
++  ["narrow", "whole", "inbox"],
++  ["narrow", "inbox", "whole"],
++  ["inbox", "whole", "narrow"],
++  ["inbox", "narrow", "whole"],
++] as const) {
++  test(`a refused pick keeps the newest answer when the reads finish ${order.join(", ")}`, async () => {
++    const refusal = Promise.withResolvers<Issue>();
++    const patchIssue = answerIssuePatches().mockImplementationOnce(() => refusal.promise);
++    const client = signedInHolding();
++    writesOf(client);
++    const answers = landingAnswers();
++    const gates = {
++      inbox: Promise.withResolvers<void>(),
++      narrow: Promise.withResolvers<void>(),
++      whole: Promise.withResolvers<void>(),
++    };
++    // The reads START in one order, always, and only their FINISH order varies.
++    const started = [
++      client.fetchQuery({
++        queryFn: async () => {
++          await gates.whole.promise;
++          return answers.whole;
++        },
++        queryKey: WHOLE_KEY,
++      }),
++      client.fetchQuery({
++        queryFn: async () => {
++          await gates.inbox.promise;
++          return answers.inbox;
++        },
++        queryKey: inboxKey,
++      }),
++      client.fetchQuery({
++        queryFn: async () => {
++          await gates.narrow.promise;
++          return answers.narrow;
++        },
++        queryKey: detailKey,
++      }),
++    ];
++    try {
++      for (const name of order) {
++        await act(async () => {
++          gates[name].resolve();
++          await Promise.resolve();
++        });
++      }
++      await act(async () => {
++        await Promise.all(started);
++      });
++      expect(client.getQueryData<IssueDetails>(WHOLE_KEY)?.priority).toBe(0);
++
++      await refusePick(client, refusal, () => bodies(patchIssue).at(-1));
++    } finally {
++      patchIssue.mockRestore();
++    }
++  });
++}
++
++test("a refused pick keeps the newest answer when one key answers with an older reply", async () => {
++  const refusal = Promise.withResolvers<Issue>();
++  const patchIssue = answerIssuePatches().mockImplementationOnce(() => refusal.promise);
++  const client = signedInHolding([detailKey, { ...details, priority: 0 }]);
++  writesOf(client);
++  const answers = landingAnswers();
++  await act(async () => {
++    await client.fetchQuery({ queryFn: async () => answers.whole, queryKey: WHOLE_KEY });
++  });
++  // The same key answers again with something the issue has moved past.
++  await act(async () => {
++    const reply = await client.fetchQuery({
++      queryKey: WHOLE_KEY,
++      queryFn: async () => answers.narrow,
++      staleTime: 0,
++    });
++    expect(reply.priority).toBe(3);
++  });
++  try {
++    await refusePick(client, refusal, () => bodies(patchIssue).at(-1));
++  } finally {
++    patchIssue.mockRestore();
++  }
++});
++
++test("a P0 write stays confirmed when a later read returns an older P3 before P1 is refused", async () => {
++  const refusal = Promise.withResolvers<Issue>();
++  const patchIssue = answerIssuePatches()
++    .mockResolvedValueOnce({ ...issue, priority: 0, updated_at: NEWEST })
++    .mockImplementationOnce(() => refusal.promise);
++  const client = signedIn();
++  const reads = dispatchReads();
++  reads.store(3, { updated_at: OLDEST });
++  const first = renderIn(client, <CachedPriority reads={reads} />);
++  try {
++    await pickPriority(userEvent.setup(), "P0");
++    await waitFor(() => expect(bodies(patchIssue)).toEqual([{ priority: 0 }]));
++    await waitFor(() => expect(writesOf(client).rows()).toHaveLength(0));
++    await waitFor(() => expect(client.getQueryState(detailKey)?.fetchStatus).toBe("idle"));
++    first.unmount();
++    const stale = await client.fetchQuery({
++      queryKey: WHOLE_KEY,
++      queryFn: async () => landingAnswers().narrow,
++    });
++    expect(stale.priority).toBe(3);
++    await refusePick(client, refusal, () => bodies(patchIssue).at(-1));
++  } finally {
++    first.unmount();
++    patchIssue.mockRestore();
++  }
++});
++
++test("a filtered list that drops a row cannot undo its committed P0 when P1 is refused", async () => {
++  const commit = Promise.withResolvers<Issue>();
++  const refusal = Promise.withResolvers<Issue>();
++  const patchIssue = answerIssuePatches()
++    .mockImplementationOnce(() => commit.promise)
++    .mockImplementationOnce(() => refusal.promise);
++  const client = signedInHolding([detailKey, { ...details, priority: 3, updated_at: OLDEST }]);
++  const filtered = ["issues", "advances", "priority-3"] as const;
++  const first = renderIn(client, <CachedPriority reads={dispatchReads()} />);
++  try {
++    await client.fetchQuery({
++      queryKey: filtered,
++      queryFn: async () => [{ ...summary, priority: 3, updated_at: OLDEST }],
++    });
++    expect(shownPriority()).toBe("P3");
++    await pickPriority(userEvent.setup(), "P0");
++    await waitFor(() => expect(bodies(patchIssue)).toEqual([{ priority: 0 }]));
++    first.unmount();
++    await act(async () => {
++      commit.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "already made" }));
++      await commit.promise.catch(() => undefined);
++    });
++    await waitFor(() => expect(writesOf(client).rows()).toHaveLength(0));
++    expect(client.getQueryData<IssueDetails>(detailKey)?.priority).toBe(0);
++    await client.fetchQuery({ queryKey: filtered, queryFn: async () => [], staleTime: 0 });
++    expect(client.getQueryData<IssueSummary[]>(filtered)).toEqual([]);
++    // Keep the picker on the committed answer until the refusal starts recovery.
++    client.setQueryDefaults(detailKey, { refetchOnMount: false });
++    await refusePick(client, refusal, () => bodies(patchIssue).at(-1));
++  } finally {
++    first.unmount();
++    patchIssue.mockRestore();
++  }
++});
+diff --git a/packages/dispatch/web/src/features/issue/issue-field-writes.ts b/packages/dispatch/web/src/features/issue/issue-field-writes.ts
+index 82df80fe53493005529b7736d7bc616328b30f7d..4e0740570b3018ecfabacd5d609f33abbf59d627 100644
+--- a/packages/dispatch/web/src/features/issue/issue-field-writes.ts
++++ b/packages/dispatch/web/src/features/issue/issue-field-writes.ts
+@@ -19,6 +19,7 @@ import { DispatchQueryClient } from "../../api/query-client";
+ import { pressThroughReads } from "../../api/read-bound";
+ import type { Issue, IssuePriority } from "../../api/types";
+ import type { WritePress } from "../../components/focus-place";
++import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
+ import type { BoardMoveVariables } from "../project/board-moves";
+ import { type Shape, shape } from "../writes/tab-storage";
+ import type { KeyedPress } from "../writes/useKeyedWrite";
+@@ -32,6 +33,7 @@ import {
+ } from "../writes/write-store";
+ import {
+   answeredLooks,
++  answeredMoments,
+   cachedLook,
+   cacheOf,
+   everyField,
+@@ -303,19 +305,15 @@ function newestPicks(client: QueryClient, watch: Watch, issueKey?: string): Show
+ let clock = 0;
+ const sentAt = new WeakMap<Query, number>();
+ 
+-interface Read {
+-  readonly at: number;
+-  readonly looks: ReadonlyMap<string, Look>;
+-}
+-
+ interface Confirmed {
+   readonly at: number;
+   readonly look: Look;
++  readonly moment?: string | undefined;
+ }
+ 
+ interface Answers {
+   readonly landings: Map<string, Confirmed>;
+-  readonly reads: Map<string, Read>;
++  readonly reads: Map<string, ReadonlyMap<string, Confirmed>>;
+   readonly shown: Map<string, Look>;
+ }
+ 
+@@ -336,11 +334,45 @@ function keepAnswer(client: QueryClient, query: Query): void {
+   const { queryHash, queryKey } = query;
+   void query.promise?.then((data) => {
+     if (client.getQueryCache().get(queryHash) !== query) return;
++    const moments = answeredMoments(queryKey, data);
++    const current = new Map<string, Confirmed>();
++    for (const [issueKey, look] of answeredLooks(queryKey, data)) {
++      current.set(issueKey, { at, look, moment: moments.get(issueKey) });
++    }
++    // A filtered list can omit a row or return an older version. Keep the original request
++    // order with the retained answer so it cannot cross a later successful write.
++    for (const [issueKey, held] of reads.get(queryHash) ?? []) {
++      if (held.moment === undefined || !isTimestamp(held.moment)) continue;
++      if (!laterAnswer(at, moments.get(issueKey), held)) current.set(issueKey, held);
++    }
+     reads.delete(queryHash);
+-    reads.set(queryHash, { at, looks: answeredLooks(queryKey, data) });
++    reads.set(queryHash, current);
+   });
+ }
+ 
++/**
++ * Which of two answers of one issue says the later thing. The issue's own clock decides, so the
++ * order in which the reads happened to finish cannot put back what the issue has moved past; an
++ * answer carrying no moment of its own, as an Inbox row does, cannot outrank one that carries a
++ * later moment, and two answers that say nothing about their moments keep the order they had.
++ */
++function laterAnswer(
++  at: number,
++  moment: string | undefined,
++  newest: { at: number; moment?: string | undefined }
++): boolean {
++  const mine = moment !== undefined && isTimestamp(moment) ? moment : undefined;
++  const theirs =
++    newest.moment !== undefined && isTimestamp(newest.moment) ? newest.moment : undefined;
++  if (mine !== undefined && theirs !== undefined) {
++    const told = compareTimestamps(mine, theirs);
++    return told === 0 ? at >= newest.at : told > 0;
++  }
++  if (theirs !== undefined) return false;
++  if (mine !== undefined) return true;
++  return at >= newest.at;
++}
++
+ function confirmedOf(
+   client: QueryClient,
+   of: Pick<IssueFieldPick, "field" | "issueKey">
+@@ -350,14 +382,21 @@ function confirmedOf(
+   const name = fieldName(of);
+   let newest = kept.landings.get(name);
+   let inbox: Confirmed | undefined;
+-  for (const { at, looks } of kept.reads.values()) {
+-    const answered = looks.get(of.issueKey);
+-    if (answered === undefined) continue;
++  for (const read of kept.reads.values()) {
++    const answer = read.get(of.issueKey);
++    if (answer === undefined) continue;
++    const { at, look: answered, moment } = answer;
+     const waits = of.field === "assignee" && answered.waiting !== undefined;
+     if (waits && (inbox === undefined || at >= inbox.at)) inbox = { at, look: answered };
+-    if (newest !== undefined && at < newest.at) continue;
++    // The issue's own clock ranks two answers of the same issue; the request's order ranks an
++    // answer against a write, and against a read that started before it.
++    const landed = kept.landings.get(name);
++    // The boundary a successful write draws stands: an answer from a read that started before it
++    // says nothing about what that write did.
++    if (landed !== undefined && at < landed.at) continue;
++    if (newest !== undefined && !laterAnswer(at, moment, newest)) continue;
+     const look = fieldLook(answered, of.field);
+-    if (look !== undefined) newest = { at, look };
++    if (look !== undefined) newest = { at, look, moment };
+   }
+   if (newest === undefined) {
+     const shown = kept.shown.get(name);
+@@ -385,14 +424,12 @@ function confirmLanding(
+     for (const field of everyField) {
+       if (!Object.hasOwn(issue, field)) continue;
+       const name = fieldName({ field, issueKey: issue.key });
+-      landings.set(name, { at, look: issueLook(field, issue) });
++      landings.set(name, { at, look: issueLook(field, issue), moment: issue.updated_at });
+     }
+   }
+   return sets.map((pick) => {
+     if (issue?.key === pick.issueKey) {
+-      return Object.hasOwn(issue, pick.field)
+-        ? { at, look: issueLook(pick.field, issue) }
+-        : undefined;
++      return Object.hasOwn(issue, pick.field) ? landings.get(fieldName(pick)) : undefined;
+     }
+     const fields = { ...confirmedOf(client, pick)?.look.fields, ...pickLook(pick).fields };
+     const landing = { at, look: { fields } };
+diff --git a/packages/dispatch/web/src/features/issue/useIssueComponents.test.tsx b/packages/dispatch/web/src/features/issue/useIssueComponents.test.tsx
+index cef0ba847f5c68dada3125714ae22df4dadfa42e..b9f5efdc6356db2e99c01900b3100fc784cda967 100644
+--- a/packages/dispatch/web/src/features/issue/useIssueComponents.test.tsx
++++ b/packages/dispatch/web/src/features/issue/useIssueComponents.test.tsx
+@@ -626,3 +626,44 @@ test("a read of the issue's coverage already out at a components press is not ca
+     patchIssue.mockRestore();
+   }
+ });
++
++function useWholeIssueComponents() {
++  const details = useQuery(issueQuery(issue.key, true));
++  return { components: details.data?.components, write: useIssueComponents(issue) };
++}
++
++test("a page that reads the whole issue shows a components press before its save answers", async () => {
++  const client = new DispatchQueryClient({
++    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
++  });
++  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
++  client.setQueryData(issueQuery(issue.key, true).queryKey, issue);
++  const save = Promise.withResolvers<Issue>();
++  const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
++  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
++  const getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(unassignedTree);
++  const hook = renderHook(useWholeIssueComponents, {
++    wrapper: ({ children }: { children: ReactNode }) => (
++      <QueryClientProvider client={client}>{children}</QueryClientProvider>
++    ),
++  });
++  try {
++    await waitFor(() => expect(hook.result.current.components?.mode).toBe("inherit"));
++    act(() => {
++      void hook.result.current.write.submit({ mode: "none", reason: "Hiring" });
++    });
++    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
++    await waitFor(() => expect(hook.result.current.components).toEqual(notArchitectural));
++
++    await act(async () => {
++      const { artifacts: _a, children: _c, open_asks: _o, ...answer } = issue;
++      save.resolve({ ...answer, components: notArchitectural });
++    });
++    await waitFor(() => expect(client.isMutating()).toBe(0));
++  } finally {
++    hook.unmount();
++    getArchitecture.mockRestore();
++    getIssue.mockRestore();
++    patchIssue.mockRestore();
++  }
++});
+diff --git a/packages/dispatch/web/src/features/issue/useIssueComponents.ts b/packages/dispatch/web/src/features/issue/useIssueComponents.ts
+index f1c41a3ad34f63c3339150411a9e873e31883d8b..3f180e3bfa6c659142fbf13b9fedf6c68ddc85de 100644
+--- a/packages/dispatch/web/src/features/issue/useIssueComponents.ts
++++ b/packages/dispatch/web/src/features/issue/useIssueComponents.ts
+@@ -21,10 +21,12 @@ export interface IssueComponentsWrite {
+ }
+ 
+ interface Snapshot {
+-  details: IssueDetails | undefined;
++  details: readonly (readonly [IssueDetailKey, IssueDetails | undefined])[];
+   tree: ArchitectureTree | undefined;
+ }
+ 
++type IssueDetailKey = readonly [string, string] | readonly [string, string, string];
++
+ function predictComponents(input: IssueComponentsInput): IssueComponents | undefined {
+   if (input.mode === "explicit") {
+     return {
+@@ -45,28 +47,35 @@ export function useIssueComponents(
+   issue: ArchitectureTreeIssueRef & { project: string }
+ ): IssueComponentsWrite {
+   const queryClient = useQueryClient();
+-  const detailKey = ["issue", issue.key] as const;
++  // The new issue page holds its issue under the whole-issue key, so a write shown before it
++  // answers has to reach that read as well as the narrow one.
++  const detailKeys: readonly IssueDetailKey[] = [
++    ["issue", issue.key],
++    ["issue", issue.key, "full"],
++  ];
+   const treeKey = ["architecture", issue.project] as const;
+   const mutation = useKeyedWrite({
+-    holds: () => ({ endsOn: componentsWritten(issue.key), keys: [detailKey, treeKey] }),
++    holds: () => ({ endsOn: componentsWritten(issue.key), keys: [...detailKeys, treeKey] }),
+     inline: true,
+     label: () => `Components of ${issue.key}`,
+     target: () => `issue:${issue.key}`,
+     request: (input: IssueComponentsInput) => issuePatchRequest(issue.key, { components: input }),
+     onMutate: async (input): Promise<Snapshot> => {
+       await Promise.all([
+-        queryClient.cancelQueries({ exact: true, queryKey: detailKey }),
++        ...detailKeys.map((key) => queryClient.cancelQueries({ exact: true, queryKey: key })),
+         queryClient.cancelQueries({ exact: true, queryKey: treeKey }),
+       ]);
+       const snapshot: Snapshot = {
+-        details: queryClient.getQueryData<IssueDetails>(detailKey),
++        details: detailKeys.map((key) => [key, queryClient.getQueryData<IssueDetails>(key)]),
+         tree: queryClient.getQueryData<ArchitectureTree>(treeKey),
+       };
+       const components = predictComponents(input);
+       if (components !== undefined) {
+-        queryClient.setQueryData<IssueDetails>(detailKey, (current) =>
+-          current === undefined ? undefined : { ...current, components }
+-        );
++        for (const key of detailKeys) {
++          queryClient.setQueryData<IssueDetails>(key, (current) =>
++            current === undefined ? undefined : { ...current, components }
++          );
++        }
+       }
+       queryClient.setQueryData<ArchitectureTree>(treeKey, (current) =>
+         current === undefined
+@@ -76,8 +85,8 @@ export function useIssueComponents(
+       return snapshot;
+     },
+     onError: (_error, _input, snapshot) => {
+-      if (snapshot?.details !== undefined) {
+-        queryClient.setQueryData<IssueDetails>(detailKey, snapshot.details);
++      for (const [key, details] of snapshot?.details ?? []) {
++        if (details !== undefined) queryClient.setQueryData<IssueDetails>(key, details);
+       }
+       if (snapshot?.tree !== undefined) {
+         queryClient.setQueryData<ArchitectureTree>(treeKey, snapshot.tree);
+diff --git a/packages/dispatch/web/src/features/refs/RefPreview.test.tsx b/packages/dispatch/web/src/features/refs/RefPreview.test.tsx
+index 60f73846c90249836a390429d64a82375f05dc68..bb5c3ac73e39584b4aab6d434c3f0432e5f74012 100644
+--- a/packages/dispatch/web/src/features/refs/RefPreview.test.tsx
++++ b/packages/dispatch/web/src/features/refs/RefPreview.test.tsx
+@@ -2022,3 +2022,191 @@ test("a reference to a block a standing post never held reads as the words writt
+     drawn.restore();
+   }
+ });
++
++test("the hover card of an issue the page holds whole draws its title at once, in that shape", async () => {
++  // The read is held open through the assertions below, so a title drawn here came from the cache
++  // and not from an answer that arrived first.
++  const answered = Promise.withResolvers<IssueDetails>();
++  const getIssue = spyOn(api, "getIssue").mockReturnValue(answered.promise as never);
++  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
++  client.setQueryData(["issue", "CORE-1", "full"], issues["CORE-1"]);
++  const view = render(
++    <MemoryRouter>
++      <QueryClientProvider client={client}>
++        <Link to="/issues/CORE-1" {...referenceTriggerProps({ key: "CORE-1", kind: "issue" })}>
++          first
++        </Link>
++        <RefPreviewHost />
++      </QueryClientProvider>
++    </MemoryRouter>
++  );
++  try {
++    await act(async () => {
++      screen.getByRole("link", { name: "first" }).focus();
++    });
++    const card = screen.getByRole("tooltip");
++    expect(card, "the card drew its title from the read the page holds").toHaveTextContent(
++      "Design decision"
++    );
++    await act(async () => {});
++    // Exactly one refresh, of the shape the page holds: an expected list built from the calls
++    // themselves would accept none, or several.
++    await act(async () => {});
++    expect(
++      getIssue.mock.calls.map(([, query]) => query),
++      "the card did not refresh the shape the page holds exactly once"
++    ).toStrictEqual([{ referenced_by_count: "none" }]);
++  } finally {
++    view.unmount();
++    getIssue.mockRestore();
++  }
++});
++
++test("the hover card draws the newer answer when the page's shape is the older one", async () => {
++  const answered = Promise.withResolvers<IssueDetails>();
++  const getIssue = spyOn(api, "getIssue").mockReturnValue(answered.promise as never);
++  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
++  const older = issues["CORE-1"] as IssueDetails;
++  client.setQueryData(["issue", "CORE-1", "full"], older, { updatedAt: Date.now() - 60_000 });
++  client.setQueryData(
++    ["issue", "CORE-1"],
++    { ...older, title: "Renamed since" },
++    { updatedAt: Date.now() }
++  );
++  const view = render(
++    <MemoryRouter>
++      <QueryClientProvider client={client}>
++        <Link to="/issues/CORE-1" {...referenceTriggerProps({ key: "CORE-1", kind: "issue" })}>
++          first
++        </Link>
++        <RefPreviewHost />
++      </QueryClientProvider>
++    </MemoryRouter>
++  );
++  try {
++    await act(async () => {
++      screen.getByRole("link", { name: "first" }).focus();
++    });
++    const card = screen.getByRole("tooltip");
++    expect(card, "the card drew the older of the two answers it holds").toHaveTextContent(
++      "Renamed since"
++    );
++  } finally {
++    answered.resolve(older);
++    view.unmount();
++    getIssue.mockRestore();
++  }
++});
++
++test("the hover card keeps the newer answer after an act writes both cached shapes", async () => {
++  const answered = Promise.withResolvers<IssueDetails>();
++  const getIssue = spyOn(api, "getIssue").mockReturnValue(answered.promise as never);
++  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
++  const older = { ...(issues["CORE-1"] as IssueDetails), updated_at: "2026-09-09T00:00:00Z" };
++  const newer = { ...older, title: "Renamed since", updated_at: "2026-09-09T00:05:00Z" };
++  client.setQueryData(["issue", "CORE-1", "full"], older, { updatedAt: Date.now() - 60_000 });
++  client.setQueryData(["issue", "CORE-1"], newer, { updatedAt: Date.now() - 30_000 });
++  // What a Components press writes: each entry keeps its own answer and both cache times advance.
++  for (const key of [["issue", "CORE-1"], ["issue", "CORE-1", "full"]]) {
++    client.setQueryData<IssueDetails>(key, (current) =>
++      current === undefined ? undefined : { ...current, components: older.components }
++    );
++  }
++  const view = render(
++    <MemoryRouter>
++      <QueryClientProvider client={client}>
++        <Link to="/issues/CORE-1" {...referenceTriggerProps({ key: "CORE-1", kind: "issue" })}>
++          first
++        </Link>
++        <RefPreviewHost />
++      </QueryClientProvider>
++    </MemoryRouter>
++  );
++  try {
++    await act(async () => {
++      screen.getByRole("link", { name: "first" }).focus();
++    });
++    expect(
++      screen.getByRole("tooltip"),
++      "an act that touched both entries handed the reader the older answer"
++    ).toHaveTextContent("Renamed since");
++  } finally {
++    answered.resolve(older);
++    view.unmount();
++    getIssue.mockRestore();
++  }
++});
++
++test("the hover card takes the later of two answers whose moments differ only in their fraction", async () => {
++  const answered = Promise.withResolvers<IssueDetails>();
++  const getIssue = spyOn(api, "getIssue").mockReturnValue(answered.promise as never);
++  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
++  const base = issues["CORE-1"] as IssueDetails;
++  // As text ".12Z" sorts before ".1Z"; as a moment it is later.
++  const whole = { ...base, title: "Renamed since", updated_at: "2026-09-09T00:00:00.12Z" };
++  const narrow = { ...base, updated_at: "2026-09-09T00:00:00.1Z" };
++  client.setQueryData(["issue", "CORE-1", "full"], whole, { updatedAt: Date.now() - 60_000 });
++  client.setQueryData(["issue", "CORE-1"], narrow, { updatedAt: Date.now() });
++  const view = render(
++    <MemoryRouter>
++      <QueryClientProvider client={client}>
++        <Link to="/issues/CORE-1" {...referenceTriggerProps({ key: "CORE-1", kind: "issue" })}>
++          first
++        </Link>
++        <RefPreviewHost />
++      </QueryClientProvider>
++    </MemoryRouter>
++  );
++  try {
++    await act(async () => {
++      screen.getByRole("link", { name: "first" }).focus();
++    });
++    expect(
++      screen.getByRole("tooltip"),
++      "the card took the earlier answer, ordering the moments as text"
++    ).toHaveTextContent("Renamed since");
++  } finally {
++    answered.resolve(narrow);
++    view.unmount();
++    getIssue.mockRestore();
++  }
++});
++
++test("the hover card of an issue whose whole read is still in flight sends no second read", async () => {
++  // Task 29's count: with the page's whole-issue read pending and nothing cached, the card must
++  // follow that read, not start the other shape beside it.
++  const answered = Promise.withResolvers<IssueDetails>();
++  const getIssue = spyOn(api, "getIssue").mockReturnValue(answered.promise as never);
++  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
++  const pending = client.fetchQuery({
++    queryFn: () => answered.promise,
++    queryKey: ["issue", "CORE-1", "full"],
++  });
++  const view = render(
++    <MemoryRouter>
++      <QueryClientProvider client={client}>
++        <Link to="/issues/CORE-1" {...referenceTriggerProps({ key: "CORE-1", kind: "issue" })}>
++          first
++        </Link>
++        <RefPreviewHost />
++      </QueryClientProvider>
++    </MemoryRouter>
++  );
++  try {
++    await act(async () => {
++      screen.getByRole("link", { name: "first" }).focus();
++    });
++    await act(async () => {});
++    expect(
++      getIssue.mock.calls.map(([, query]) => query),
++      "the card asked for the other shape beside a read already on its way"
++    ).toStrictEqual([]);
++    answered.resolve(issues["CORE-1"] as IssueDetails);
++    await act(async () => {
++      await pending;
++    });
++  } finally {
++    view.unmount();
++    getIssue.mockRestore();
++  }
++});
+diff --git a/packages/dispatch/web/src/features/refs/RefPreview.tsx b/packages/dispatch/web/src/features/refs/RefPreview.tsx
+index cda4fcb7de7801e80cb92a2d6fde4d9ea00882ec..72e7b72bc201dc32801ed64472854a4c5a5083ab 100644
+--- a/packages/dispatch/web/src/features/refs/RefPreview.tsx
++++ b/packages/dispatch/web/src/features/refs/RefPreview.tsx
+@@ -11,7 +11,7 @@ import {
+ } from "react";
+ import { createPortal } from "react-dom";
+ import { primarySpec } from "../../api/issue-cache";
+-import { issueQuery } from "../../api/queries";
++import { heldIssueQuery } from "../../api/queries";
+ import type { DisplayTree } from "../../api/types";
+ import { AttentionBadge } from "../../components/Badge";
+ import { LabelsInline } from "../../components/list/labels";
+@@ -337,8 +337,9 @@ const SPEC_PREVIEW_BOUND = { maxNodes: 384, wholeWords: true };
+ 
+ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
+   const key = "key" in route ? route.key : undefined;
++  const queryClient = useQueryClient();
+   const { data: issue } = useQuery({
+-    ...issueQuery(key),
++    ...heldIssueQuery(queryClient, key),
+     ...REFERENCE_READ,
+     enabled: key !== undefined,
+   });
+diff --git a/packages/dispatch/web/src/features/refs/reference-target.test.ts b/packages/dispatch/web/src/features/refs/reference-target.test.ts
+index 071271e98c2a8c5acb81e03c2dd786c9d0899427..8df1e8ec3c133ac8d8714b549074c15eeb76de04 100644
+--- a/packages/dispatch/web/src/features/refs/reference-target.test.ts
++++ b/packages/dispatch/web/src/features/refs/reference-target.test.ts
+@@ -21,7 +21,13 @@ import { artifactAtAddress } from "../../api/issue-cache";
+ import { whoAmIQuery } from "../../api/queries";
+ import { queryRetry } from "../../api/query-client";
+ import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
+-import type { Agent, DispatchEvent, GraphReferences, IssueReferenceSummary } from "../../api/types";
++import type {
++  Agent,
++  DispatchEvent,
++  GraphReferences,
++  IssueDetails,
++  IssueReferenceSummary,
++} from "../../api/types";
+ import { appClient, refocus } from "../issue-page/window-focus-fixture";
+ import { anchoredAsk, comment as commentFixture } from "../margin/margin-fixture";
+ import { namesValues } from "./agent-registry";
+@@ -438,6 +444,34 @@ test("hovering an issue warms the full issue and its spec text, which the hover
+   expect(reads.getIssueSummary).not.toHaveBeenCalled();
+ });
+ 
++// If this test fails because it is brittle, delete it.
++test("hovering an issue a page holds whole warms its spec from that read and refreshes that shape", async () => {
++  const reads = spyReads();
++  // The refresh is held open, so a warm seen before it resolves came from the held answer and not
++  // from the refresh's own answer: both name the same spec, and only the order tells them apart.
++  const refreshed = Promise.withResolvers<IssueDetails>();
++  reads.getIssue.mockReturnValue(refreshed.promise as never);
++  const queryClient = new QueryClient();
++  const held = {
++    artifacts: [{ id: "spec-1", kind: "doc" }],
++    key: "CORE-1",
++    primary_artifact_id: "spec-1",
++  };
++  queryClient.setQueryData(["issue", "CORE-1", "full"], held);
++  prefetchReference(queryClient, { key: "CORE-1", kind: "issue" });
++  await waitFor(() =>
++    expect(reads.getArtifactText, "the warm waited for the refresh").toHaveBeenCalledWith("spec-1")
++  );
++  expect(reads.getIssue.mock.calls.map(([, query]) => query)).toStrictEqual([
++    { referenced_by_count: "none" },
++  ]);
++  refreshed.resolve(held as never);
++  await expectKeys(queryClient, [
++    ["issue", "CORE-1", "full"],
++    ["artifact", "spec-1", "text"],
++  ]);
++});
++
+ // If this test fails because it is brittle, delete it.
+ test("hovering an issue's document warms its issue summary and its text, not the full issue", async () => {
+   const reads = spyReads();
+@@ -1084,3 +1118,21 @@ test("a session the registry lists reads as its title trimmed, one it lists unti
+   });
+   expect(listAgentStates).not.toHaveBeenCalled();
+ });
++
++
++// If this test fails because it is brittle, delete it.
++test("hovering an issue whose held answer is old still reads it in the hover's delay", async () => {
++  const reads = spyReads();
++  const queryClient = new QueryClient();
++  queryClient.setQueryData(
++    ["issue", "CORE-1"],
++    { artifacts: [{ id: "spec-1", kind: "doc" }], key: "CORE-1", primary_artifact_id: "spec-1" },
++    { updatedAt: Date.now() - 600_000 }
++  );
++  prefetchReference(queryClient, { key: "CORE-1", kind: "issue" });
++  await expectKeys(queryClient, [
++    ["issue", "CORE-1"],
++    ["artifact", "spec-1", "text"],
++  ]);
++  expect(reads.getIssue, "the hover left its held answer unrefreshed").toHaveBeenCalledTimes(1);
++});
+diff --git a/packages/dispatch/web/src/features/refs/reference-target.ts b/packages/dispatch/web/src/features/refs/reference-target.ts
+index 9ecd6d9d43bef2c2fcfad478c080e9e31f552662..6e778fa393152a36d6e0a8e2772204fe9871216f 100644
+--- a/packages/dispatch/web/src/features/refs/reference-target.ts
++++ b/packages/dispatch/web/src/features/refs/reference-target.ts
+@@ -29,8 +29,8 @@ import {
+ import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
+ import { routeUrl } from "../../api/paths";
+ import {
++  heldIssueQuery,
+   issueCollaboratorsQuery,
+-  issueQuery,
+   referenceTargetsQuery,
+   usersQuery,
+ } from "../../api/queries";
+@@ -579,7 +579,12 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
+       void queryClient.prefetchQuery(architectureQuery(route.project));
+       return;
+     default: {
+-      const query = issueQuery(route.key);
++      // The warm starts here, in the hover's delay, whether or not the page holds an answer: a
++      // held answer can be stale, and a card that waits for its mount to refresh draws what the
++      // issue said before.
++      const query = heldIssueQuery(queryClient, route.key);
++      const held = queryClient.getQueryData(query.queryKey);
++      if (held !== undefined) warmText(primarySpec(held), undefined);
+       void queryClient
+         .prefetchQuery(query)
+         .then(() => warmText(primarySpec(queryClient.getQueryData(query.queryKey)), undefined));

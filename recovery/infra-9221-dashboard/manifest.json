@@ -1,0 +1,34 @@
+{
+  "source_heads": {
+    "coverage-original": "dfbf84d65364c14af2a351a700cc8ceea0f3d777",
+    "fixture-draft": "8a8fe6d391855c6900b346263303df4e8afaae11",
+    "fixture": "253d26da8446f4698a9c45dd2b611fcfdef8a143",
+    "fixtures-first": "1928f7b00ac5846bd75dcdfcb8a6f64de0a7ebc0",
+    "fixtures-qualified": "ec98e9ad619793b2b8668600a03a1bb328e064e2",
+    "review-assertions": "7b05b4554d5f5d6d6e6c98847d2331c2c1645418",
+    "inbox-rollback": "e9f962918e922b34250e9445e80cab99398799f7"
+  },
+  "inputs": {
+    "coverage-original/candidate-overlay.patch": "be104febbe4f73b57894412c35eba30bb5a9bee97f06cb7e227b43826b1214aa",
+    "coverage-original/coverage-conversation.patch": "a097167cf403e4fcd4bc6e3c0fd366ccda77e0d32851d0f63960826e67e95491",
+    "coverage-original/qualify-coverage.sh": "e3221e495b0dfce4a88236a20ae2c2fe6a048f697f9f23ea2d3eb7a8a95aced7",
+    "fixtures-first/candidate.patch": "3083fbd61378f76bb5919fe598a7e5862019532391d6e6d370604d902ff83f0a",
+    "fixtures-first/verify.sh": "ecdfeebbf370ddcbfe014d5e3a9cacf237bf87bdad8e23eb8e3d0cace4ffd755",
+    "fixtures-qualified/candidate.patch": "a42b2def94f65997d0b566300a2bd67a7d03a6d80b3f1edbf2677a7746bc9711",
+    "fixtures-qualified/verify-app.sh": "1e992cef8e93462d58357ce1fcc7c7cae9b5c07fb1e91750a688a75f89af64de",
+    "fixtures-qualified/verify-browser.sh": "781493957aa9809c300f6226ae455d28e49429d8239c65914276249c5789c64f",
+    "fixtures-qualified/verify-units.sh": "0a6b637bcfaa186111cc0cdd0b410d006d7561256984377f29a3cb5368ebf0c6",
+    "fixtures-qualified/browser/check-result.py": "bd038b2cff917a53f0e46b37b5b882de6147c2cae408fdc9e4099d4de0002f12",
+    "fixtures-qualified/inspect-browser.py": "c1a0a2af7d0c7e37d939d99745cf0e90559d4ef30465b3cde255402ffcb01cda",
+    "review-assertions/candidate.patch": "01e136e339574eeb55af9fcc564d230a57bc823bebc14cbf4981ec5a93890bb0",
+    "review-assertions/verify.sh": "b40aea18abf54a27c9faf437efa650e694b2d44306d0b326314323a70aa78e09",
+    "review-assertions/verify-complete.sh": "6e40d111260d911eae79c83451e05a09febdedf285b5a35e8622a661dc33a6b1",
+    "inbox-rollback/candidate.patch": "15416c288187667465b3f8a6f73c1646f970f54af28d06d45a94e281b2a73d65",
+    "inbox-rollback/verify.sh": "30a0103f26b8ea0ddc0244fbf80231dc4bc0aa715d7d88bfc2d6c59e6c9af3ba",
+    "inbox-rollback/before-inbox-ordering.patch": "0d97786dde146165465989b94f8deb230db54294104a630fdecab17079a19472",
+    "artifact-readers/read-thread-timing.py": "ffab75688fb3f3cfc4f115799aa949b3221b4e22b4fe6201b49ef4035cf26c19",
+    "artifact-readers/read-delivery-receipts.py": "a79d90f5047006e3b34282c1a384fdc4a738fe2e970e32e819a0954028b7557f",
+    "artifact-readers/read-reports.py": "980c04d8522c10efb3009b82ecf622b8a8181c325c919b205553dbd9955fd62a",
+    "artifact-readers/hydrate-main.py": "6d9aad78ef614f2e54372e09f3e912f35e348f340c691fcc7e4aade44c871cd9"
+  }
+}
