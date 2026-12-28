@@ -439,6 +439,8 @@ cmd_replay_prepare() {
   local db=dispatch_replay_$BUILD_KEY rec=$REPLAY_DIR/prepared/$BUILD_KEY.json
   if [ -f "$rec" ] && db_exists "$db" && [ "$(jq -r .seed_dump_sha256 "$rec")" = "$seed_sha" ] &&
     retired_fills_finished sql "$db" "$build_versions"; then
+    # A template made before the move into public still holds the old names.
+    replay_move_ids "$db"
     seed_template_check sql "$db" "$build_versions"
     touch_prepared "$rec"
     note "prepared template $db for this build (envoy-dispatch from $BUILD_COMMIT) exists; reused"
@@ -456,30 +458,15 @@ cmd_replay_prepare() {
   stop_one listener
   sql postgres "drop database if exists $db" >/dev/null
   sql postgres "create database $db template $REPLAY_SEED_DB" >/dev/null
+  # The seed of 2026-10-26 created LINUX under the stack's shared bearer, which names no person, and
+  # migration 20261111210103_projects_default_assignee_not_null refuses a project that neither an
+  # issue nor its creator ties to somebody who has signed in. A newer seed creates its project as
+  # seedPerson (replay_seed.go); this gives the copy the same two facts.
   sql "$db" "insert into people (email) values ('person-seed') on conflict do nothing;
     update events set actor = actor || jsonb_build_object('owner', 'person-seed')
     where type = 'project.created' and coalesce(actor->>'kind', '') <> 'user'
       and coalesce(actor->>'owner', '') = ''" >/dev/null
-  local legacy_names
-  legacy_names=$(
-    cat <<'SQL'
-do $$ begin
-  if to_regclass('loadtest.replay_ids') is not null and to_regclass('public.loadtest_replay_ids') is null then
-    alter table loadtest.replay_ids rename to loadtest_replay_ids;
-    alter table loadtest.loadtest_replay_ids set schema public;
-  end if;
-  if to_regclass('loadtest.replay_anchors') is not null and to_regclass('public.loadtest_replay_anchors') is null then
-    alter table loadtest.replay_anchors rename to loadtest_replay_anchors;
-    alter table loadtest.loadtest_replay_anchors set schema public;
-  end if;
-  if to_regnamespace('loadtest') is not null
-    and not exists (select from pg_catalog.pg_class where relnamespace = to_regnamespace('loadtest')) then
-    drop schema loadtest;
-  end if;
-end $$
-SQL
-  )
-  sql "$db" "$legacy_names" >/dev/null
+  replay_move_ids "$db"
   stop_one nats
   start_nats
   start_listener
@@ -510,6 +497,16 @@ SQL
       block_index_excluded: $excluded, created_at: $at, last_used_at: $at}' >"$rec"
   note "prepared template $db in $((SECONDS - started)) s: $(jq -c . "$rec")"
   prune_prepared
+}
+
+replay_move_ids() {
+  local old gone
+  old=$(sql "$1" "$REPLAY_IDS_OLD_SQL") || die "replay-prepare: reading where $1 keeps the seed's id map failed"
+  [ "$old" = t ] || return 0
+  sql "$1" "$REPLAY_IDS_MOVE_SQL" >/dev/null ||
+    die "replay-prepare: moving $1's loadtest.replay_ids and loadtest.replay_anchors to public.loadtest_replay_ids and public.loadtest_replay_anchors failed"
+  gone=$(sql "$1" "$REPLAY_IDS_GONE_SQL") || die "replay-prepare: reading whether $1 keeps the schema loadtest failed"
+  note "replay-prepare: $1: $(replay_ids_moved_note "$gone")"
 }
 
 wait_block_index_backfill() {
