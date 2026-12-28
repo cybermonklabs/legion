@@ -44,8 +44,10 @@ func sessionIsStored(ctx context.Context, q store.Queryer, sessionID string) (bo
 const noSession = " "
 
 const (
-	hiddenSessionReadScope = "A session that the caller may not see answers as an id that nobody has. "
-	hiddenAuthorReadScope  = "A session that the caller may not see is an author of nothing. "
+	hiddenSessionReadScope = "A session that the caller may not see answers as an id that nobody has. " +
+		"An entry whose writer the caller sees as Dispatch counts for no session. "
+	hiddenAuthorReadScope = "A session that the caller may not see is an author of nothing. " +
+		"An entry whose writer the caller sees as Dispatch is found by no author. "
 )
 
 func (s *server) sessionToRead(ctx context.Context, session string) (string, error) {
