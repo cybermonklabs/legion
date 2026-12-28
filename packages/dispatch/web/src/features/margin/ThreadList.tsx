@@ -1,8 +1,15 @@
-import { type ReactNode, useMemo } from "react";
+import {
+  type ReactNode,
+  type PointerEvent as ReactPointerEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import type { SaveCommentEdit } from "../conversation/send-request";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
-import { useCardStack } from "./card-stack";
+import { regionOrigin, useCardStack } from "./card-stack";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
 import type { CommentActionFailure } from "./useCommentActionQueue";
@@ -122,6 +129,77 @@ export function ThreadList({
     placementOf,
     anchorElementFor
   );
+  const [pressedLayout, setPressedLayout] = useState<{
+    readonly keys: readonly string[];
+    readonly height: number;
+    readonly origin: number;
+    readonly topOf: (key: string) => number;
+  }>();
+  const [pressedOffset, setPressedOffset] = useState(0);
+  const stopPress = useRef<(() => void) | undefined>(undefined);
+  useLayoutEffect(() => () => stopPress.current?.(), []);
+  useLayoutEffect(() => {
+    const stack = region.current;
+    if (pressedLayout === undefined || stack === null) return;
+    // Keep the held offsets aligned when content above the stack arrives.
+    setPressedOffset(pressedLayout.origin - regionOrigin(stack));
+  });
+  const drawnAnchored = useMemo(() => {
+    if (pressedLayout === undefined) return anchored;
+    const currentThreads = new Map(anchored.map((thread) => [thread.key, thread]));
+    return pressedLayout.keys
+      .map((key) => currentThreads.get(key))
+      .filter((thread) => thread !== undefined);
+  }, [anchored, pressedLayout]);
+  const drawnLayout = pressedLayout ?? { height, topOf };
+  const offset = pressedLayout === undefined ? 0 : pressedOffset;
+
+  const holdPlacement = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const stack = region.current;
+    if (
+      stack === null ||
+      event.button !== 0 ||
+      !event.isPrimary ||
+      !(event.target instanceof Node) ||
+      !event.currentTarget.contains(event.target)
+    ) {
+      return;
+    }
+    const { pointerId } = event;
+    const origin = regionOrigin(stack);
+    stopPress.current?.();
+    setPressedLayout((held) => held ?? { keys: anchored.map(threadKey), height, origin, topOf });
+    const pressEnd = new AbortController();
+    let afterRelease: number | undefined;
+    const stop = () => {
+      window.clearTimeout(afterRelease);
+      pressEnd.abort();
+      stopPress.current = undefined;
+    };
+    const finish = () => {
+      stop();
+      setPressedLayout(undefined);
+    };
+    const release = () => {
+      afterRelease ??= window.setTimeout(finish, 0);
+    };
+    const releasePointer = (up: PointerEvent) => {
+      if (up.pointerId === pointerId) release();
+    };
+    const recoverMissedRelease = (move: PointerEvent) => {
+      if (move.pointerId === pointerId && (move.buttons & 1) === 0 && afterRelease === undefined) {
+        finish();
+      }
+    };
+    const capture = { capture: true, signal: pressEnd.signal };
+    window.addEventListener("pointerup", releasePointer, capture);
+    window.addEventListener("pointercancel", releasePointer, capture);
+    window.addEventListener("pointermove", recoverMissedRelease, capture);
+    window.addEventListener("contextmenu", release, capture);
+    window.addEventListener("dragend", release, capture);
+    window.addEventListener("blur", release, { signal: pressEnd.signal });
+    stopPress.current = stop;
+  };
 
   const card = (thread: Thread, composerClassName?: string) => (
     <ThreadCard
@@ -151,24 +229,25 @@ export function ThreadList({
 
   return (
     <div className="space-y-3">
-      {anchored.length === 0 ? null : (
+      {drawnAnchored.length === 0 ? null : (
         <section
           aria-label="Anchored comments"
           className="relative"
           ref={region}
           style={{
-            minHeight: height,
+            minHeight: drawnLayout.height,
           }}
         >
-          {anchored.map((thread) => (
+          {drawnAnchored.map((thread) => (
             <div
               key={thread.key}
+              onPointerDownCapture={holdPlacement}
               ref={cardRef(thread.key)}
               style={{
                 left: 0,
                 position: "absolute",
                 right: 0,
-                top: topOf(thread.key),
+                top: drawnLayout.topOf(thread.key) + offset,
               }}
             >
               {card(thread)}
