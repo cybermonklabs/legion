@@ -1530,7 +1530,7 @@ func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1R
 	if len(listed) <= blocks.first {
 		t.Fatalf("the listing of every issue holds %d issues, no more than the stream's first block of %d, so no row of it comes after the first write", len(listed), blocks.first)
 	}
-	anchor := listed[len(listed)-1].Key
+	anchor := listed[blocks.first].Key
 	if first {
 		anchor = listed[0].Key
 	}
