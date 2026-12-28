@@ -11,17 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The outbox's read of a link carries the mark of a clear's read from its row onto the fact it
-// applies (dispatch://INFRA-5910 D3): the read a clear of the issue's generation queued records a
-// pull request GitHub shows merged nothing of it and marks the link, and any other read records the
-// merge, as GitHub shows it. CAPTURE-1, in implementing, links acme/deploy#87 and acme/deploy#88,
-// each merged on GitHub, and the record holds no row of either. The outbox runs the read of #87 as
-// a clear queues it (record.PullRequestLinkRead.Cleared) and the read of #88 as a new link queues
-// it: #87 stays unrecorded and its link is marked, and #88 is recorded merged.
-//
-// The fault it catches: an executor that drops the row's mark (outbox.pullRequestLinkRead), under
-// which a clear's read in the running daemon records the merge the clear deleted, since the
-// workflow's tests hand the mark to the workflow directly and the daemon's tests queue no clear.
 func TestTheOutboxCarriesTheMarkOfAClearsReadOntoItsRead(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

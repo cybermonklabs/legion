@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// LeaveTextTreePartitionPending starts a concurrent detach of name, a partition of text_trees, and
-// ends it while the detach waits for a transaction that holds a lock on text_trees, after its first
-// step committed: the partition is left pending (pg_inherits.inhdetachpending), as a newer build's
-// retention leaves it when its detach runs past its statement_timeout or its pod stops. Package
-// store's own tests keep a copy of their own (leaveDetachPending), since they cannot import this
-// package. Its two connections, the holder's and the detacher's, close when it returns, on a
-// failure too (t.Fatal runs deferred calls), so a test holds neither past this call and registers
-// no cleanup.
 func LeaveTextTreePartitionPending(t testing.TB, database *store.Store, name string) {
 	t.Helper()
 	ctx := context.Background()

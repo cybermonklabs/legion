@@ -11,13 +11,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The list keeps one row per session and its last heartbeat, but only topics that deliver on
-// the requested subject. A project-wide subscription matches only the project form of the
-// subject. The subject never bypasses the list's refusals.
 func TestTheInterestListAnswersTheRowsThatFollowASubject(t *testing.T) {
 	t.Parallel()
 	const (
@@ -35,10 +33,9 @@ func TestTheInterestListAnswersTheRowsThatFollowASubject(t *testing.T) {
 	assertListRefilling(t, rig.get(route))
 	assertListRefilling(t, rig.get(pathFor(legacy+".marker")))
 
-	// The edge refuses before it checks whether the copy can be served.
 	for _, path := range []string{route, pathFor(legacy + ".marker")} {
 		response := httptest.NewRecorder()
-		request := httptest.NewRequestWithContext(withEdgeHold(t.Context(), logging.New("test")), http.MethodGet, path, nil)
+		request := httptest.NewRequestWithContext(withEdgeHold(testwait.Context(t), logging.New("test")), http.MethodGet, path, nil)
 		rig.handler.ServeHTTP(response, request)
 		requireEdgeRefusal(t, response, http.StatusForbidden, "session_not_in_project", "GET "+path)
 	}
@@ -63,9 +60,9 @@ func TestTheInterestListAnswersTheRowsThatFollowASubject(t *testing.T) {
 			t.Fatalf("store %s: %v", row.SessionID, err)
 		}
 	}
-	testwait.Eventually(t, "the watcher to reach the last interest write", func() bool {
+	testwait.Until(t, "the watcher to reach the last interest write", func() (store.Interest, bool) {
 		row, ok := rig.registry.Cached(stoppedSession)
-		return ok && row.Stopped
+		return row, ok && row.Stopped
 	})
 
 	read := func(path string) []listenerwire.InterestRow {

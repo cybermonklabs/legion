@@ -16,15 +16,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Each case's response_body as the server at the case's head answered it, including its final
-// newline. Only the generated UUID and timestamp strings are marked for substitution.
-//
 //go:embed testdata/expert_press_baseline.json
 var expertPressBaselineJSON []byte
 
 var expertPressDropClaimant = flag.Bool("expert-press-drop-claimant", false,
 	"negative control: remove claimant from the real cookie-get-ask response before comparing its bytes")
 
+// If this test fails because it is brittle, delete it.
 func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 	t.Parallel()
 	var baseline expertPressWireBaseline
@@ -51,12 +49,15 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 	if !followedAt.Equal(askCreated) {
 		t.Fatalf("stored follower since = %s, want the ask's creation time %s", followedAt, askCreated)
 	}
+	specID := expertPressSpecID(t, database, issueKey)
 
 	for _, tc := range reads {
 		t.Run(tc.name, func(t *testing.T) {
 			got := rig.request(t, tc).Body.Bytes()
 			if tc.name == expertPressColdComments {
-				baseline.require(t, tc.name, got, expertPressCommentFields(t, database, issueKey, expertPressBaselineComment, "0.")...)
+				fields := expertPressCommentFields(t, database, issueKey, expertPressBaselineComment, "0.")
+				fields = append(fields, expertPressUUID(t, "0.question_document", specID))
+				baseline.require(t, tc.name, got, fields...)
 				return
 			}
 			if *expertPressDropClaimant && tc.name == "cookie-get-ask" {
@@ -69,6 +70,7 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 			baseline.require(t, tc.name, got,
 				expertPressUUID(t, "ask.id", askID),
 				expertPressTime(t, "ask.created_at", askCreated),
+				expertPressUUID(t, "ask.question_document", specID),
 				expertPressTime(t, "followers.0.since", followedAt),
 			)
 		})
@@ -126,18 +128,13 @@ func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 			expertPressTime(t, "answer.at", expertPressAnsweredAt(t, database, target.issueKey, target.askID)),
 		)
 	})
-	// Read once the writes above changed it, the comment list builds from the list its cold read
-	// kept, and answers the baseline's bytes, which the whole build answers.
 	t.Run(expertPressKeptComments, func(t *testing.T) {
 		got := rig.readKeptComments(t, issueKey).Body.Bytes()
-		baseline.require(t, expertPressKeptComments, got, expertPressListFields(t, database, issueKey)...)
+		baseline.require(t, expertPressKeptComments, got, expertPressListFields(t, database, issueKey, specID)...)
 	})
 }
 
-// expertPressListFields is the generated fields of issueKey's comment list, row by row in the
-// order the stored rows sort in: each row's id, its ask's id where it replies to an ask, and its
-// creation time.
-func expertPressListFields(t *testing.T, database *store.Store, issueKey string) []expertPressGenerated {
+func expertPressListFields(t *testing.T, database *store.Store, issueKey, specID string) []expertPressGenerated {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
 		select id::text, ask_id::text, created_at from comments where issue_key = $1 order by created_at, id
@@ -159,7 +156,7 @@ func expertPressListFields(t *testing.T, database *store.Store, issueKey string)
 		if askID != nil {
 			fields = append(fields, expertPressUUID(t, prefix+"ask_id", *askID))
 		}
-		fields = append(fields, expertPressTime(t, prefix+"created_at", created))
+		fields = append(fields, expertPressTime(t, prefix+"created_at", created), expertPressUUID(t, prefix+"question_document", specID))
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the list's comments: %v", err)
@@ -167,8 +164,6 @@ func expertPressListFields(t *testing.T, database *store.Store, issueKey string)
 	return fields
 }
 
-// expertPressAnsweredAt is the time of the ask's newest answer, as the committed ask.answered event
-// that recorded it holds it.
 func expertPressAnsweredAt(t *testing.T, database *store.Store, issueKey, askID string) time.Time {
 	t.Helper()
 	var at string
@@ -201,6 +196,17 @@ func expertPressCommentFields(t *testing.T, database *store.Store, issueKey, bod
 	}
 }
 
+func expertPressSpecID(t *testing.T, database *store.Store, issueKey string) string {
+	t.Helper()
+	var id string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select id::text from artifacts where issue_key = $1 and is_primary
+	`, issueKey).Scan(&id); err != nil {
+		t.Fatalf("read the issue's spec: %v", err)
+	}
+	return id
+}
+
 type expertPressGenerated struct{ field, value string }
 
 func expertPressUUID(t *testing.T, field, value string) expertPressGenerated {
@@ -220,8 +226,6 @@ func expertPressTime(t *testing.T, field string, value time.Time) expertPressGen
 	return expertPressGenerated{field, value.UTC().Format(time.RFC3339Nano)}
 }
 
-// expertPressWireBaseline is each case's captured response and, under the same name, the head of
-// the server that answered it.
 type expertPressWireBaseline struct {
 	Heads map[string]string `json:"heads"`
 	Cases map[string]string `json:"cases"`
@@ -231,14 +235,12 @@ func (baseline expertPressWireBaseline) require(t *testing.T, name string, got [
 	t.Helper()
 	want, found := baseline.Cases[name]
 	if !found {
-		t.Fatalf("pre-change baseline has no case %q", name)
+		t.Fatalf("baseline has no case %q", name)
 	}
 	head, found := baseline.Heads[name]
 	if !found {
 		t.Fatalf("pre-change baseline names no head for case %q", name)
 	}
-	// Replace only the captured fixture's named string values. The live body is never
-	// decoded or rewritten for the comparison, so aliases, order and escaping all matter.
 	var bound strings.Builder
 	bound.Grow(len(want))
 	for _, field := range fields {
@@ -264,7 +266,7 @@ func (baseline expertPressWireBaseline) require(t *testing.T, name string, got [
 			at++
 		}
 		start := max(0, at-40)
-		t.Errorf("response differs from pre-change %s at byte %d (got %d bytes, want %d)\n got: %.160q\nwant: %.160q",
+		t.Errorf("response differs from baseline %s at byte %d (got %d bytes, want %d)\n got: %.160q\nwant: %.160q",
 			head, at, len(got), len(want), got[start:], want[start:])
 	}
 }

@@ -17,15 +17,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/timewords"
 )
 
-// writer uses the same redacting JSON handler as the daemon in cmd/legion/main.go.
-// The alert policy reads jsonPayload.msg, so the tests read the handler's msg field.
 func writer(t *testing.T) (*Writer, *testlog.Buffer) {
 	t.Helper()
 	buf := &testlog.Buffer{}
 	return New(slog.New(slog.NewJSONHandler(buf, redact.HandlerOptions(nil))), "ACME"), buf
 }
 
-// lines decodes every JSON log entry in the buffer.
 func lines(t *testing.T, buf *testlog.Buffer) []map[string]any {
 	t.Helper()
 	var out []map[string]any
@@ -42,7 +39,6 @@ func lines(t *testing.T, buf *testlog.Buffer) []map[string]any {
 	return out
 }
 
-// alertLines is each entry of buf that starts with the fixed text the policy matches.
 func alertLines(t *testing.T, buf *testlog.Buffer) []map[string]any {
 	t.Helper()
 	var out []map[string]any
@@ -54,8 +50,6 @@ func alertLines(t *testing.T, buf *testlog.Buffer) []map[string]any {
 	return out
 }
 
-// The fixed text is the contract with the deployment repository's alert policy, which matches
-// it in jsonPayload.msg. Neither side changes it alone.
 func TestTheFixedTextIsTheContractWithTheAlertPolicy(t *testing.T) {
 	if Prefix != "LEGION FLEET ALERT" {
 		t.Fatalf("the fixed text is %q; the deployment repository's alert policy matches %q in jsonPayload.msg", Prefix, "LEGION FLEET ALERT")
@@ -142,8 +136,6 @@ func TestEachClaimOfOneCaseHasItsOwnLine(t *testing.T) {
 	}
 }
 
-// A closed case the writer never opened changes nothing: a caller that ends a case it never
-// raised (a daemon that booted with the case already over) writes no line and clears nothing else.
 func TestClosingACaseThatIsNotOpenChangesNothing(t *testing.T) {
 	w, buf := writer(t)
 
@@ -183,6 +175,7 @@ func TestTheWriterKnowsEachCaseOfR6(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestASentenceThatNamesABoundSaysItFromTheBoundsConstant(t *testing.T) {
 	if ListSilentFor != 20*time.Minute {
 		t.Errorf("ListSilentFor = %s, want 20 minutes", ListSilentFor)
@@ -222,9 +215,6 @@ func TestASentenceThatNamesABoundSaysItFromTheBoundsConstant(t *testing.T) {
 	}
 }
 
-// heldLines is a store of open lines that outlives the writers it is loaded into, as the
-// daemon's database outlives a daemon. refuseDelete refuses its next delete, and refusePut its next
-// put. readErr refuses a read and puts counts all put requests, including refusals.
 type heldLines struct {
 	open         map[Line]bool
 	refuseDelete error
@@ -259,7 +249,6 @@ func (h *heldLines) DeleteLine(_ context.Context, l Line) error {
 	return nil
 }
 
-// boot is a writer of a daemon that has just booted over held.
 func boot(t *testing.T, held Lines) (*Writer, *testlog.Buffer) {
 	t.Helper()
 	w, buf := writer(t)
@@ -269,8 +258,6 @@ func boot(t *testing.T, held Lines) (*Writer, *testlog.Buffer) {
 	return w, buf
 }
 
-// A daemon's boot ends no case: one the last daemon opened and nothing ended writes no line
-// from the daemon that boots next, and one that ended before the boot writes again when it comes back.
 func TestALineOpenBeforeABootIsNotWrittenAgainAfterIt(t *testing.T) {
 	held := &heldLines{open: map[Line]bool{}}
 	first, firstLog := boot(t, held)
@@ -279,7 +266,7 @@ func TestALineOpenBeforeABootIsNotWrittenAgainAfterIt(t *testing.T) {
 	if got := len(alertLines(t, firstLog)); got != 2 {
 		t.Fatalf("the first daemon wrote %d alert lines, want 2", got)
 	}
-	first.Wait()
+	testwait.Returns(t, "the first daemon's writer to drain its records", first.Wait)
 
 	second, secondLog := boot(t, held)
 	bootEntries := 0
@@ -306,7 +293,7 @@ func TestALineOpenBeforeABootIsNotWrittenAgainAfterIt(t *testing.T) {
 	}
 
 	second.Close(ControllerUnreachable, "claim-1")
-	second.Wait()
+	testwait.Returns(t, "the second daemon's writer to drain the close", second.Wait)
 	third, thirdLog := boot(t, held)
 	if wrote := third.Open(ControllerUnreachable, "claim-1"); !wrote {
 		t.Error("a case that ended before the boot and came back wrote nothing")
@@ -317,31 +304,27 @@ func TestALineOpenBeforeABootIsNotWrittenAgainAfterIt(t *testing.T) {
 	if got := len(alertLines(t, thirdLog)); got != 1 {
 		t.Fatalf("the third daemon wrote %d alert lines, want the one of the case that came back", got)
 	}
-	third.Wait()
+	testwait.Returns(t, "the third daemon's writer to drain its open", third.Wait)
 }
 
-// A close the store refused is kept and made again at the next close of the same line, so the
-// next daemon does not read a case that ended as open.
 func TestAClosedLineTheStoreKeptIsDeletedAtTheNextClose(t *testing.T) {
 	held := &heldLines{open: map[Line]bool{}}
 	w, _ := boot(t, held)
 	w.Open(SessionListUnreadable, "")
-	w.Wait()
+	testwait.Returns(t, "the writer to drain the open", w.Wait)
 	held.refuseDelete = errors.New("the database is restarting")
 	w.Close(SessionListUnreadable, "")
-	w.Wait()
+	testwait.Returns(t, "the writer to drain the refused delete", w.Wait)
 	if !held.open[Line{Word: SessionListUnreadable.Word}] {
 		t.Fatal("the refused delete took the line out of the store")
 	}
 	w.Close(SessionListUnreadable, "")
-	w.Wait()
+	testwait.Returns(t, "the writer to drain the next delete", w.Wait)
 	if held.open[Line{Word: SessionListUnreadable.Word}] {
 		t.Fatal("the next close of the line did not delete it from the store")
 	}
 }
 
-// A case whose end only the caller can read — a lock-out the worker stream no longer holds — is
-// ended for each claim that reading no longer holds, and kept for each it still holds.
 func TestCloseEndedEndsTheLinesWhoseCaseNoLongerHolds(t *testing.T) {
 	held := &heldLines{open: map[Line]bool{}}
 	w, _ := boot(t, held)
@@ -350,20 +333,18 @@ func TestCloseEndedEndsTheLinesWhoseCaseNoLongerHolds(t *testing.T) {
 	w.Open(ControllerUnreachable, "claim-1")
 
 	w.CloseEnded(NewerProcessRefused, func(claim string) bool { return claim == "claim-2" })
-	w.Wait()
+	testwait.Returns(t, "the writer to drain CloseEnded's deletes", w.Wait)
 	want := map[Line]bool{{Word: NewerProcessRefused.Word, Claim: "claim-2"}: true, {Word: ControllerUnreachable.Word, Claim: "claim-1"}: true}
 	if !maps.Equal(held.open, want) {
 		t.Fatalf("the open lines are %v, want %v", held.open, want)
 	}
 }
 
-// An open whose record the store refused is kept again at the case's next open, which writes no
-// second line, so the daemon that boots next reads the case as open and writes nothing for it.
 func TestAnOpenTheStoreRefusedIsKeptAtTheCasesNextOpen(t *testing.T) {
 	held := &heldLines{open: map[Line]bool{}, refusePut: errors.New("the database is restarting")}
 	w, buf := boot(t, held)
 	w.Open(ClaimRelaunchRefused, "claim-1")
-	w.Wait()
+	testwait.Returns(t, "the writer to drain the refused put", w.Wait)
 	line := Line{Word: ClaimRelaunchRefused.Word, Claim: "claim-1"}
 	if held.open[line] {
 		t.Fatal("the refused put kept the line in the store")
@@ -371,7 +352,7 @@ func TestAnOpenTheStoreRefusedIsKeptAtTheCasesNextOpen(t *testing.T) {
 	if wrote := w.Open(ClaimRelaunchRefused, "claim-1"); wrote {
 		t.Fatal("the case's next open wrote a second line")
 	}
-	w.Wait()
+	testwait.Returns(t, "the writer to drain the next open's put", w.Wait)
 	if !held.open[line] {
 		t.Fatal("the case's next open did not keep the line in the store")
 	}
@@ -384,31 +365,26 @@ func TestAnOpenTheStoreRefusedIsKeptAtTheCasesNextOpen(t *testing.T) {
 	}
 }
 
-// A line CloseEnded closed whose delete the store refused is deleted again by the next
-// CloseEnded of its case, as the next Close of it would, so a reading that ends cases only through
-// CloseEnded leaves no ended case open in the store.
 func TestCloseEndedDeletesAgainALineWhoseDeleteTheStoreRefused(t *testing.T) {
 	held := &heldLines{open: map[Line]bool{}}
 	w, _ := boot(t, held)
 	w.Open(NewerProcessRefused, "claim-1")
-	w.Wait()
+	testwait.Returns(t, "the writer to drain the open", w.Wait)
 	held.refuseDelete = errors.New("the database is restarting")
 	ended := func(string) bool { return false }
 	w.CloseEnded(NewerProcessRefused, ended)
-	w.Wait()
+	testwait.Returns(t, "the writer to drain the refused delete", w.Wait)
 	line := Line{Word: NewerProcessRefused.Word, Claim: "claim-1"}
 	if !held.open[line] {
 		t.Fatal("the refused delete took the line out of the store")
 	}
 	w.CloseEnded(NewerProcessRefused, ended)
-	w.Wait()
+	testwait.Returns(t, "the writer to drain the next delete", w.Wait)
 	if held.open[line] {
 		t.Fatal("the next CloseEnded of the case did not delete the line from the store")
 	}
 }
 
-// blockingLines is a store of open lines whose puts wait until release closes. entered receives
-// each line whose put has begun.
 type blockingLines struct {
 	*heldLines
 	entered chan Line
@@ -421,8 +397,6 @@ func (b *blockingLines) PutLine(ctx context.Context, l Line) error {
 	return b.heldLines.PutLine(ctx, l)
 }
 
-// A store that does not answer holds back the record of a line, never another line: the writer
-// writes each line, and answers its caller, while the store still waits on an earlier record.
 func TestAStoreThatDoesNotAnswerStallsNoOtherLine(t *testing.T) {
 	held := &blockingLines{heldLines: &heldLines{open: map[Line]bool{}}, entered: make(chan Line, 2), release: make(chan struct{})}
 	defer close(held.release)
@@ -491,7 +465,7 @@ func TestALoadWhoseReadFailsIsAnErrorAndKeepsNoStore(t *testing.T) {
 	if !w.Open(NoLiveSession, "") {
 		t.Error("the case did not open after Load failed")
 	}
-	w.Wait()
+	testwait.Returns(t, "the writer to drain after the failed Load", w.Wait)
 	if got := len(alertLines(t, buf)); got != 1 {
 		t.Errorf("Open after Load failed wrote %d alert lines, want 1: %s", got, buf.String())
 	}

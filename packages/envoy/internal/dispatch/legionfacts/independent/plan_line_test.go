@@ -10,7 +10,7 @@ import (
 // tester and reviewer in the serial default's phase order reads as no line of the plan's own
 // (nil), and a join in the other order puts reviewing before testing. A join that holds a step of
 // no phase, the merger's, reads the default steps. The fault
-// it catches is the word read whole, `tester+reviewer` as a role of the deployment, which would put
+// it catches is the word read whole, `tester+reviewer` as a role of the issue's plan, which would put
 // the phase step where the tester and the reviewer stand (its control: planLine with the word
 // uncut, under which the second row reads design, implementing, step, retro and merging).
 func TestAJoinedStepWordIsEachOfItsStepsOnThePlansLine(t *testing.T) {
@@ -24,7 +24,7 @@ func TestAJoinedStepWordIsEachOfItsStepsOnThePlansLine(t *testing.T) {
 			[]string{phaseDesign, phaseImplementing, phaseReviewing, phaseTesting, phaseRetro, phaseMerging}},
 		{"a join of keyed steps", []string{"implementer", "tester:t+reviewer:r", "acceptance:owner"},
 			[]string{phaseDesign, phaseImplementing, phaseTesting, phaseReviewing, phaseAccepting, phaseRetro, phaseMerging}},
-		{"a join of a role of the deployment", []string{"implementer", "tester+prober"},
+		{"a join of a role of the issue's plan", []string{"implementer", "tester+prober"},
 			[]string{phaseDesign, phaseImplementing, phaseTesting, phaseStep, phaseRetro, phaseMerging}},
 		{"a join that holds the merger", []string{"implementer", "tester+merger"}, nil},
 	} {

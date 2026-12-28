@@ -6,10 +6,6 @@ import (
 	"time"
 )
 
-// TestARedeliveryRequestsBackoffKeepsItsSchedule: a delivery GitHub keeps failing waits 2 minutes
-// after its first redelivery request, twice as long after each request after it, and an hour after
-// every request once the doubling reaches it, read as decide reads it: requestBackoff's Ceiling of
-// the requests made, from the first.
 func TestARedeliveryRequestsBackoffKeepsItsSchedule(t *testing.T) {
 	t.Parallel()
 	want := []time.Duration{

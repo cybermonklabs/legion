@@ -18,28 +18,18 @@ import (
 	"unicode/utf8"
 )
 
-// maxListResults is the most objects one list page holds, Cloud Storage's own cap on maxResults
-// and its default.
 const maxListResults = 1000
 
-// defaultContentType is the content type Cloud Storage gives an object whose upload named none.
 const defaultContentType = "application/octet-stream"
 
-// crc32cTable is the Castagnoli polynomial's table, the CRC32C Cloud Storage keeps of each object.
 var crc32cTable = crc32.MakeTable(crc32.Castagnoli)
 
-// errPrecondition is install's answer when the upload's ifGenerationMatch does not hold.
 var errPrecondition = errors.New("fakegcs: the generation precondition does not hold")
 
-// objectKey names one live object: its bucket and its name.
 type objectKey struct {
 	bucket, name string
 }
 
-// object is one live object: its bucket and name, the generation it was written as, what its
-// upload said of it (content type, custom metadata) and what the double computed of its bytes
-// (size, MD5, CRC32C), when it was written, and the file under Options.Root/objects that holds its
-// bytes. An object never changes once installed; a later upload of its name replaces it whole.
 type object struct {
 	bucket      string
 	name        string
@@ -53,10 +43,6 @@ type object struct {
 	path        string
 }
 
-// objectResource is Cloud Storage's JSON object resource, in the fields and the order its answer
-// to an object read holds, all of them strings as Cloud Storage writes them, generation and size
-// included, and the custom metadata an upload carried (Metadata): Cloud Storage leaves the field
-// out where there is none, and so does the double.
 type objectResource struct {
 	Kind           string            `json:"kind"`
 	ID             string            `json:"id"`
@@ -75,17 +61,12 @@ type objectResource struct {
 	Metadata       map[string]string `json:"metadata,omitempty"`
 }
 
-// objectList is Cloud Storage's JSON answer to a list: no items where none matched, and a
-// nextPageToken only where a page follows.
 type objectList struct {
 	Kind          string           `json:"kind"`
 	Items         []objectResource `json:"items,omitempty"`
 	NextPageToken string           `json:"nextPageToken,omitempty"`
 }
 
-// resource is the object's JSON resource. Its metageneration is always 1, since the double changes
-// no object's metadata after its upload, and its etag is Cloud Storage's encoding of generation and
-// metageneration: protocol buffer fields 1 and 2 as varints, in base64.
 func (o *object) resource() objectResource {
 	etag := binary.AppendUvarint([]byte{0x08}, uint64(o.generation))
 	etag = binary.AppendUvarint(append(etag, 0x10), 1)
@@ -110,26 +91,19 @@ func (o *object) resource() objectResource {
 	}
 }
 
-// encodeCRC32C is a CRC32C as Cloud Storage writes it: its four bytes, big-endian, in base64.
 func encodeCRC32C(sum uint32) string {
 	return base64.StdEncoding.EncodeToString(binary.BigEndian.AppendUint32(nil, sum))
 }
 
-// validName reports whether name is an object name Cloud Storage takes: 1 to 1024 bytes of UTF-8
-// holding no carriage return or line feed. The double never makes a path of a name, so it needs no
-// other check.
 func validName(name string) bool {
 	return name != "" && len(name) <= 1024 && utf8.ValidString(name) && !strings.ContainsAny(name, "\r\n")
 }
 
-// precondition is the ifGenerationMatch a request carries: none (set false), 0 for an object that
-// must not exist yet, or the generation the live object must have.
 type precondition struct {
 	set        bool
 	generation int64
 }
 
-// holds reports whether the precondition holds for the live object o, nil where there is none.
 func (p precondition) holds(o *object) bool {
 	switch {
 	case !p.set:
@@ -140,12 +114,8 @@ func (p precondition) holds(o *object) bool {
 	return o != nil && o.generation == p.generation
 }
 
-// unsupportedConditions are the preconditions Cloud Storage takes besides ifGenerationMatch, which
-// the double refuses rather than ignore, since no client of the cache sends them.
 var unsupportedConditions = []string{"ifGenerationNotMatch", "ifMetagenerationMatch", "ifMetagenerationNotMatch", "generation"}
 
-// readPrecondition reads a request's ifGenerationMatch, answering 400 and false where it is no
-// whole number, or where the request names a precondition the double does not implement.
 func readPrecondition(w http.ResponseWriter, query url.Values) (precondition, bool) {
 	if name := unsupportedParameter(query, unsupportedConditions...); name != "" {
 		writeStorageError(w, http.StatusBadRequest, invalid(fmt.Sprintf("fakegcs does not implement the %s parameter", name)))
@@ -163,9 +133,6 @@ func readPrecondition(w http.ResponseWriter, query url.Values) (precondition, bo
 	return precondition{set: true, generation: generation}, true
 }
 
-// unsupportedParameter answers the first of names that query sets to anything but empty or false,
-// or "" where it sets none: the Go client sends a list's every parameter, unset ones as empty or
-// false, so only a value says a client asked for one.
 func unsupportedParameter(query url.Values, names ...string) string {
 	for _, name := range names {
 		if value := query.Get(name); value != "" && value != "false" {
@@ -175,10 +142,6 @@ func unsupportedParameter(query url.Values, names ...string) string {
 	return ""
 }
 
-// list answers a list of bucket's objects: those whose names start with prefix, in the byte order
-// of their names, after the page pageToken ended, at most maxResults of them (at most
-// maxListResults), and a nextPageToken only where more follow. The token is the last name the page
-// held, encoded; Cloud Storage's is opaque, so a client reads nothing in it.
 func (s *Server) list(w http.ResponseWriter, r *http.Request, bucket string) {
 	query := r.URL.Query()
 	if name := unsupportedParameter(query, "delimiter", "startOffset", "endOffset", "versions", "includeTrailingDelimiter", "matchGlob", "includeFoldersAsPrefixes", "softDeleted", "filter"); name != "" {
@@ -223,9 +186,6 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, bucket string) {
 	writeJSON(w, http.StatusOK, answer)
 }
 
-// get answers bucket/name's object resource: 404 where there is no such object, and 412 where the
-// request's ifGenerationMatch does not hold for it. The double serves an object's bytes through a
-// signed download alone, so it refuses alt=media.
 func (s *Server) get(w http.ResponseWriter, r *http.Request, bucket, name string) {
 	query := r.URL.Query()
 	if alt := query.Get("alt"); alt != "" && alt != "json" {
@@ -249,9 +209,6 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, bucket, name string
 	}
 }
 
-// delete removes bucket/name's object and answers 204 with no body, as Cloud Storage does: 404
-// where there is no such object, 412 where the request's ifGenerationMatch does not hold for it, and
-// the status FailDelete armed for this request, deleting nothing.
 func (s *Server) delete(w http.ResponseWriter, r *http.Request, bucket, name string) {
 	cond, ok := readPrecondition(w, r.URL.Query())
 	if !ok {
@@ -281,9 +238,6 @@ func (s *Server) delete(w http.ResponseWriter, r *http.Request, bucket, name str
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// Put makes bucket/name hold content's bytes, with custom metadata and the default content type,
-// as a completed upload with no precondition would, and answers its generation: for a test that
-// needs objects in place before the code under test runs. It takes no Hold and no FailUpload.
 func (s *Server) Put(bucket, name string, content io.Reader, metadata map[string]string) (int64, error) {
 	if !validBucket(bucket) || !validName(name) {
 		return 0, fmt.Errorf("fakegcs: %q/%q is no bucket and object name Cloud Storage takes", bucket, name)
@@ -300,9 +254,6 @@ func (s *Server) Put(bucket, name string, content io.Reader, metadata map[string
 	return o.generation, nil
 }
 
-// Corrupt inverts the first byte of bucket/name's stored bytes and leaves its metadata as it was, so
-// its size and checksums no longer describe what a download serves: what a bucket that changed a
-// pack looks like to a reader that checks what it read.
 func (s *Server) Corrupt(bucket, name string) error {
 	s.mu.Lock()
 	o := s.objects[objectKey{bucket, name}]
@@ -329,11 +280,6 @@ func (s *Server) Corrupt(bucket, name string) error {
 	return f.Close()
 }
 
-// install makes the received bytes the live object bucket/name, where its precondition holds for
-// the object live now (errPrecondition otherwise): it renames the temporary file into objectsDir
-// under the object's new generation and puts the object in the index in one step under s.mu, so a
-// list, a metadata read or a download sees the object whole or not at all. The object it replaced
-// loses its file; a download already reading it keeps reading the file it opened.
 func (s *Server) install(attrs uploadAttrs, got received) (*object, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -368,22 +314,16 @@ func (s *Server) install(attrs uploadAttrs, got received) (*object, error) {
 	return o, nil
 }
 
-// storageError is Cloud Storage's JSON error answer.
 type storageError struct {
 	Error storageErrorBody `json:"error"`
 }
 
-// storageErrorBody is a storageError's one field: the status, the message, and the one error item
-// Cloud Storage lists.
 type storageErrorBody struct {
 	Code    int                `json:"code"`
 	Message string             `json:"message"`
 	Errors  []storageErrorItem `json:"errors"`
 }
 
-// storageErrorItem is one error item of a storageError: its message, its domain (always
-// "global"), its reason, and, for a refused header, where (LocationType "header", Location its
-// name).
 type storageErrorItem struct {
 	Message      string `json:"message"`
 	Domain       string `json:"domain"`
@@ -392,8 +332,6 @@ type storageErrorItem struct {
 	Location     string `json:"location,omitempty"`
 }
 
-// conditionNotMet is Cloud Storage's refusal of a generation precondition that does not hold,
-// word for word as Cloud Storage writes it.
 var conditionNotMet = storageErrorItem{
 	Message:      "At least one of the pre-conditions you specified did not hold.",
 	Reason:       "conditionNotMet",
@@ -401,35 +339,27 @@ var conditionNotMet = storageErrorItem{
 	Location:     "If-Match",
 }
 
-// noSuchObject is Cloud Storage's answer for an object that does not exist.
 func noSuchObject(bucket, name string) storageErrorItem {
 	return storageErrorItem{Message: "No such object: " + bucket + "/" + name, Reason: "notFound"}
 }
 
-// invalid is Cloud Storage's refusal of a request it cannot take, with message saying why.
 func invalid(message string) storageErrorItem {
 	return storageErrorItem{Message: message, Reason: "invalid"}
 }
 
-// injected is the error item of a request FailUpload or FailDelete made fail with status.
 func injected(status int) storageErrorItem {
 	return storageErrorItem{Message: fmt.Sprintf("fakegcs: a test made this request fail with %d %s", status, http.StatusText(status)), Reason: "injected"}
 }
 
-// writeStorageError answers status with Cloud Storage's JSON error holding item, whose message is
-// the error's message too, and whose domain is "global".
 func writeStorageError(w http.ResponseWriter, status int, item storageErrorItem) {
 	item.Domain = "global"
 	writeJSON(w, status, storageError{Error: storageErrorBody{Code: status, Message: item.Message, Errors: []storageErrorItem{item}}})
 }
 
-// storageNotFound answers a Storage path of no shape the double serves.
 func storageNotFound(w http.ResponseWriter, _ *http.Request) {
 	writeStorageError(w, http.StatusNotFound, storageErrorItem{Message: "Not Found", Reason: "notFound"})
 }
 
-// storageMethodNotAllowed answers a Storage path the double serves, asked with a method it does not
-// serve there.
 func storageMethodNotAllowed(w http.ResponseWriter, r *http.Request) {
 	writeStorageError(w, http.StatusMethodNotAllowed, storageErrorItem{Message: "fakegcs does not serve " + r.Method + " " + r.URL.Path, Reason: "methodNotAllowed"})
 }

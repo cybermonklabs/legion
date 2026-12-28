@@ -12,11 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// auditLegionRole is a Legion workflow role token the agent registry takes.
 const auditLegionRole = "legion-infra-infra-204-tester"
 
-// withAuditHandoff puts a Legion agent registry on d, records one stopped agent of
-// auditLegionRole and states that the project answers for it, exactly as the daemon does.
 func withAuditHandoff(t *testing.T, d *listenerDeps) {
 	t.Helper()
 	agents, err := legionagents.Open(t.Context(), d.client.Conn, legionagents.WithReplicas(1))
@@ -43,14 +40,6 @@ func withAuditHandoff(t *testing.T, d *listenerDeps) {
 	d.delivery.handoff = d.handoff
 }
 
-// A publish to a Legion role nobody holds and the registry holds no entry for must still be kept
-// for the role's next holder (INFRA-514's 202): no session of the role has run, so no daemon
-// answers for one, and the role's first worker claims it. The hand-off replaces the 404
-// writeRoleHolderError gives, not the keep (plan 2.2). The control is a publish to auditLegionRole,
-// a role of the same issue whose newest entry is a stopped agent, under the
-// same answering project: it is handed off, whether or not its issue has left the workflow, so the
-// rig reaches the hand-off and only the missing entry keeps the first publish. A hand-off that
-// waits for the role's entry to be finished keeps that control too.
 func TestAuditAPublishToALegionRoleWithNoEntryIsStillKeptForItsNextHolder(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)

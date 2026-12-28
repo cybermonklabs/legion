@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// The way back restores the previous schema, including its migration version. Removing any
-// column drop or the version deletion makes this comparison fail.
 func TestTheWayBackOfCompletedPhaseAssignment(t *testing.T) {
 	t.Parallel()
 	const version = 20261211074433

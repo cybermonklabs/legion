@@ -10,21 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// expectSameCallersAsConversationRead holds route, a read that answers what one agent session's
-// conversation holds, to the callers GET /api/v1/agents/{session_id}/messages admits: every kind
-// of caller that read tells apart - no credential, a person's browser, a person's own token with
-// and without the person scope, the deployment's shared token, and the broker's tokens for a
-// person, for one project, for a service with no person and for a machine login - is answered by
-// route exactly as it is answered by session's conversation. Both read `session` as every person
-// route does, so the broker's token for a person, which proved a session, naming another is
-// refused both, 403 ACTOR_SESSION_MISMATCH.
-//
-// Every such route calls this, so a kind of caller added to Dispatch is covered for all of them
-// at once rather than written out again for each and forgotten for one. what names route in the
-// failures ("the file list"), and the caller a request names is written as route's own path takes
-// one, `&session=` where it already carries a query and `?session=` where it carries none.
-// The rig's store is the caller's to seed before the call: the comparison is of who is answered,
-// not of what the answer holds.
 func expectSameCallersAsConversationRead(t *testing.T, rig *brokerTokenRig, what, session, route string) {
 	t.Helper()
 	caller := newBrokerCaller(t)
@@ -110,7 +95,6 @@ func expectSameCallersAsConversationRead(t *testing.T, rig *brokerTokenRig, what
 			admitted++
 		}
 	}
-	// The comparison proves nothing if every caller is refused both reads, or admitted to both.
 	if admitted == 0 || admitted == len(answers) {
 		t.Fatalf("the conversation read admits %d of %d callers, want some admitted and some refused: %+v",
 			admitted, len(answers), answers)

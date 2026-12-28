@@ -9,19 +9,6 @@ import (
 
 var browserSpreadAttr = []byte("pmdoc-browser-spread")
 
-// browserListSpacing records on every list and every list item the spread the browser editor's
-// parser reads for it (readSpreads, prepare_list.go), which is a port of that parser's own two
-// steps: micromark's container machine, which says which lines each container holds and what is
-// left of each line once their prefixes are stripped, and mdast-util-from-markdown's prepareList,
-// which reads the spread off that. No list is left to goldmark's looseness and no spacing is
-// refused.
-//
-// The blank lines indented code keeps past where goldmark ends it are that code's, and space
-// nothing (heldCodeLines).
-//
-// One shape is still refused, where goldmark reads the blocks themselves otherwise than that
-// parser does: an empty list item before a blank line and a block its outer item holds, where
-// goldmark ends the outer item (emptyItemEndsOuterItem).
 func browserListSpacing(root ast.Node, source []byte) error {
 	lines := newSourceLines(source)
 	lines.held = heldCodeLines(root, lines)
@@ -45,10 +32,6 @@ func browserListSpacing(root ast.Node, source []byte) error {
 	})
 }
 
-// emptyItemEndsOuterItem reports whether goldmark ends a list item around item, an empty one, at a
-// blank line before a block the browser editor's parser keeps in it: one indented at least as far
-// as that item's content. Goldmark ends every item around the empty one there, so each is checked,
-// out to the first that goldmark's tree holds the block in.
 func emptyItemEndsOuterItem(item *ast.ListItem, lines sourceLines) bool {
 	if item.FirstChild() != nil {
 		return false
@@ -63,12 +46,6 @@ func emptyItemEndsOuterItem(item *ast.ListItem, lines sourceLines) bool {
 	}
 	line := lines.lineOf(startOf(next))
 	for outer, nested := ancestor[*ast.ListItem](item); nested && !isAncestor(outer, next); outer, nested = ancestor[*ast.ListItem](outer) {
-		// That parser goes on with an item only on lines carrying a marker for each quote around
-		// it, and measures the next block's text past those markers, where a quote the line opens
-		// further in is the item's when its marker stands at the item's content or past it. A line
-		// with fewer markers ends the quotes it lacks, and the item with them. Goldmark ends the
-		// quotes around the empty item at the blank line and re-opens one for the next line, so the
-		// next block's own quotes do not say which quotes those are.
 		depth := quoteDepth(outer)
 		carries := func(line []byte) bool { return leadingQuoteMarkers(line) >= depth }
 		if lines.blanksBefore(startOf(next), func(line []byte) bool { return markersOrWhitespace(line) && carries(line) }) < blanks || !carries(lines.text(line)) {
@@ -81,11 +58,6 @@ func emptyItemEndsOuterItem(item *ast.ListItem, lines sourceLines) bool {
 	return false
 }
 
-// browserOnlyShape names the first shape in the document that the browser editor's parser and
-// this one read alike only since this one reads it as that parser does - a container holding
-// nothing, or a list item opening with another block, read holding an empty paragraph
-// (emptyParagraphFirst); a table with no body row; a footnote definition ending in a block other
-// than a paragraph, whether or not anything refers to it - or "" when it holds none.
 func browserOnlyShape(root ast.Node) string {
 	var shape string
 	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
@@ -126,9 +98,6 @@ func browserOnlyShape(root ast.Node) string {
 	return shape
 }
 
-// heldCodeLines is the lines each indented code block holds past where goldmark ends it
-// (codeHeldAttr): the code's text, which spaces nothing, so no counter of blank lines counts them
-// (sourceLines.held).
 func heldCodeLines(root ast.Node, lines sourceLines) map[int]bool {
 	var held map[int]bool
 	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
@@ -200,10 +169,6 @@ func nextBlock(node ast.Node) ast.Node {
 	return nil
 }
 
-// startOf is where block starts in the source: a paragraph's text where its first line does, and
-// any other block where goldmark records opening it. Goldmark's record counts a tab before the
-// block as the columns it spans, and it records nothing on the text block that replaces a tight
-// list item's paragraph.
 func startOf(block ast.Node) int {
 	if isParagraph(block) || block.Pos() < 0 {
 		return block.Lines().At(0).Start

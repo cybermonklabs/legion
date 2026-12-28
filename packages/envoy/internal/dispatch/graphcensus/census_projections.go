@@ -9,49 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The kinds the census holds the store to. The first three are the kinds a table projects, each
-// with that table; the two after them are the runs of the command bar and their frames, which
-// going_requests and going_events project; the four after those are the people and the agents,
-// which no table projects; the eight after those are the ties of decisions, readings and asks
-// that block_refs, document_blocks, asks and ask_followers project; the six after those are the
-// same ties as graph_edges answers them (edgeProjection), each one that view answers; and the last
-// six are the visibility and the state of each run, lens, finding, risk, constraint and lens kind,
-// held to the store's own record of them (baseAttributeCensus).
-//
-// Each of the first five holds a row to the tuples that answer it as well as to its node row.
-// A row that names its node is answered from the tuples by graph_edges, refs.Edges and
-// refs.BacklinkCounts (migration 20261109215947), so a link whose tuple is missing or retracted
-// is gone from every read while the node row still stands, and a census of the node rows alone
-// reads zero differences over a store that has lost edges. A row's digest therefore carries
-// every link the row states (statedLinks), and its node's digest carries every link the store
-// states now under the same tuple kinds (currentLinks): the two agree exactly when the store
-// states each link the row names and no other.
-//
-// An address past the store's bound (graphstore.MaxAddressBytes) is deliberately no part of the
-// store: a block whose address is longer carries no node, a role name of 1,400 bytes is no node
-// and no page, a comment anchored to a document whose ref_key is longer states no such tuple, and
-// a session named past it is no node either. Each row side leaves those addresses out and counts
-// them as a class of its own (pastBound), so the census reports no difference the writers made on
-// purpose, in both directions.
-//
-// The two block kinds hold a block to what refs.IndexBlocks projects of it and to nothing else. A
-// block of a lens's finding (graphstore.FindingIDSQL) is a block node no document holds, so no
-// table projects it and neither block kind reads it. And a tuple another writer states out of a
-// block - a requirement's constrained_by, a changed_by_run, a finding's authored_by - is no link a
-// block_refs row names, so the block_ref kind reads only the kinds that writer projects into
-// block_refs (blockRefKinds, read from the store inside the census's own snapshot) and the block
-// kind only a block's placement.
-//
-// A run of the command bar is an interaction node, which going_requests projects, and each of
-// its frames a frame value of that node, which a going_events row projects
-// (spec requirement r-interaction): the interaction kind holds a row to its node and
-// its authored_by, and the frame kind every frame a run's rows hold to every frame value its node
-// holds. A run is readable for one hour; then the sweep states its node gone and removes its rows
-// (api's sweepGoingRequests), and a run whose rows a process of the release before deleted an hour
-// old is a node the sweep and the backfill state gone (backfillGoneRuns): a gone node no row may
-// project, which presentNodes reads past, so it is no difference either way. The node's source is
-// the table that projects it, going_requests, which no column of the row holds: the row side
-// states it as that constant, beside the columns the node's other attributes are held to.
 var projections = []projection{{
 	name:     graphstore.KindComment,
 	nodeKind: graphstore.KindComment,
@@ -95,8 +52,6 @@ var projections = []projection{{
 		from document_blocks d
 		join artifacts a on a.id = d.artifact_id
 		where octet_length(d.node_id) <= ` + addressBound,
-	// A finding of a lens is a block no document holds, so no document_blocks row projects it
-	// (graphstore.FindingIDSQL).
 	nodes: `
 		select n.id, md5(n.id || '|' || ` + placedLinks(kindIn("t.kind", blockPlacementKinds)) + `)
 		from graph_nodes n where n.kind = '` + refs.BlockNodeKind + `' and not ` + graphstore.FindingIDSQL("n.id"),
@@ -114,12 +69,6 @@ var projections = []projection{{
 		" type nodes declare, at any state), whether a row names it or not, and the digest is every link the" +
 		" rows of that block name against every such link its node states now; a row an ask's node holds, and" +
 		" a decision's shaped, from_ask and decided_by, are no part of this kind",
-	// The kinds are blockRefKinds, read from the store's own type nodes inside the census's
-	// snapshot, since the schema a census reads under is the store's and not only the one this
-	// binary embeds. A row marked with an ask's node is the ask's shaped, which hangs on that node
-	// and not on the block (refs.TypedFacts.pairs), and a decision's shaped, from_ask and
-	// decided_by are ties held triple by triple by kinds of their own: none of them is a link of
-	// the block this kind holds rows to.
 	rows: `
 		select 'block_ref ' || r.from_node || ' ' || r.kind || ' -> ' || r.to_kind || ' ' || r.to_id,
 		       r.node_kind, r.node_address, md5(r.from_node || '|' || named.links)
@@ -135,12 +84,6 @@ var projections = []projection{{
 		) named on named.from_node = r.from_node
 		where octet_length(r.from_node) <= ` + addressBound + ` and octet_length(r.to_id) <= ` + addressBound + `
 		  and r.kind in (` + blockRefKinds + `) and r.node_kind is distinct from '` + graphstore.KindAsk + `'`,
-	// Every block node is read, and not only those a row names: a mention or a pointer the store
-	// states out of a block no block_refs row names is a link graph_edges answers, and a node
-	// side that began at the rows could never find it. A block whose only links are of other
-	// kinds - its placement, its from_ask, its decided_by, or tuples no block_refs row projects -
-	// states no link here and is no node of this kind; the block kind holds its placement. A
-	// finding of a lens is a block no document holds, so no block_refs row names it.
 	nodes: `
 		select held.id, md5(held.id || '|' || held.links)
 		from (
@@ -194,8 +137,6 @@ var projections = []projection{{
 			from going_events f
 			group by f.request_id
 		) run on run.request_id = e.request_id`,
-	// A frame value is never retracted, and two writes of one frame state the same text, which
-	// the distinct reads once; two values at one sequence are two frames, and the digest says so.
 	nodes: `
 		select held.id, md5(held.frames)
 		from (
@@ -363,11 +304,6 @@ var projections = []projection{{
 			      then '`+graphstore.TupleDecidedBy+`>`+graphstore.KindPerson+`:' || `+answerer+` end`) + `)
 		from asks k
 		where k.node_kind is not null and k.answer is not null`,
-		// The values are read as a current value is, the newest tuple of each kind while it asserts,
-		// and the two relations as a current relation is; selected is read as the JSON it holds,
-		// as the row's is, so the labels are compared character for character whatever spacing
-		// either encoding put between them. A value that is no JSON is compared as it is written,
-		// and so differs.
 		nodes: `
 		select held.id, md5(held.id || '|' || held.facts)
 		from (
@@ -435,17 +371,8 @@ var projections = []projection{{
 	baseAttributeCensus(graphstore.KindLensKind, graphstore.KindLensKind, nil, graphstore.VisibilityProject),
 }
 
-// addressBound is the store's address bound (graphstore.MaxAddressBytes) as a statement spells
-// it. It is written into the text rather than bound as a parameter because each side is spliced
-// into a statement of its own and one shared constant keeps the two sides reading the same bound.
 var addressBound = strconv.Itoa(graphstore.MaxAddressBytes)
 
-// The tuple kinds a comment's, a block's and a run's projection rows state of their node, which
-// the census digests against the tuples of those kinds the node states now (currentLinks,
-// placedLinks): a comment's anchor, its owner and its author; a block's document and the block or
-// document holding it; and a run's author. tieKinds are the ties of a decision that block_refs
-// projects, which kinds of their own hold triple by triple (tieProjection). A block_refs row of a
-// block states the kinds blockRefKinds reads out of the store.
 var (
 	commentLinkKinds    = []string{graphstore.TupleAnchoredTo, graphstore.TupleOwnedBy, graphstore.TupleAuthoredBy}
 	blockPlacementKinds = []string{refs.TupleInDocument, graphstore.TuplePartOf}
@@ -453,41 +380,14 @@ var (
 	tieKinds            = []string{refs.TupleShaped, refs.TupleFromAsk, graphstore.TupleDecidedBy}
 )
 
-// blockRefKinds is a select of every tuple kind the block_ref kind holds a block's rows and its
-// node to: every kind refs.IndexBlocks writes into block_refs (refs.BlockRefKindsSQL, a mention or
-// a pointer of a block[] attribute the store's type nodes declare, at any state), but the ties of
-// a decision a kind of their own holds triple by triple (tieProjection): a decision's shaped is a
-// pointer of its block, and held here as well it would read a correct row of a drifted decision as
-// a difference, every row of that block sharing one digest.
 var blockRefKinds = `select linked.kind from (` + refs.BlockRefKindsSQL + `) linked (kind)
 			where not ` + kindIn("linked.kind", tieKinds)
 
-// kindIn is true of the kind column - a node's, a tuple's or an edge's - whose value is one of
-// kinds, a non-empty list of this build's constants (store.QuoteLiterals).
 func kindIn(column string, kinds []string) string {
 	return column + ` in (` + store.QuoteLiterals(kinds) + `)`
 }
 
-// baseAttributeCensus is the census of the visibility and the state each node of one kind - a
-// run, a lens, a finding, a risk, a constraint or a lens kind - carries, name the kind as the
-// report names it and nodeKind the kind the store keys its nodes by, narrowed by narrow over a
-// node id where it is not nil (a finding is a block node whose id names its lens). A node's row is
-// the projection of its own base-attribute tuples (cybermonklabs/legion#3178's R8), and no table
-// projects these kinds, so the store's own record stands on the row side: for each node that
-// states either attribute, the newest tuple of each, read as graphstore.CurrentValue reads one,
-// against the node row's visibility and state columns. A column with no tuple behind it is a node
-// no row projects, a tuple whose node has no row is a row naming a node the store does not hold,
-// and a column that differs from its newest tuple is a row and a node that disagree; a node whose
-// newest state is gone is held to a row at gone as the other kinds are (presentNodes,
-// rowDifferences). The digest names each attribute and carries its value's md5, never a value of
-// any other attribute.
-//
-// fixed is the one visibility R1 gives every node of the kind - author for a run, project for a
-// lens kind - or empty for a kind whose nodes take either. The row side states it kept, and the
-// node side reads whether the node's column keeps it, so a node at any other visibility is a
-// difference even where its tuple says the same.
 func baseAttributeCensus(name, nodeKind string, narrow func(id string) string, fixed string) projection {
-	// narrowed is narrow's predicate over id, and true where narrow is nil.
 	narrowed := func(id string) string {
 		if narrow == nil {
 			return "true"
@@ -536,28 +436,11 @@ func baseAttributeCensus(name, nodeKind string, narrow func(id string) string, f
 	}
 }
 
-// statedLinks is the links a projection row states, as one value its digest can carry: links are
-// SQL expressions over the row, each answering one link written kind>to_kind:to_id, or null where
-// the row states no such link. They are joined in order as currentLinks joins the store's, and
-// a row that states none reads the empty string.
 func statedLinks(links ...string) string {
 	return `(select coalesce(string_agg(stated.link, ',' order by stated.link), '')
 		from (values (` + strings.Join(links, `), (`) + `)) stated (link))`
 }
 
-// currentLinks is every link the node n of kind fromKind states now under the tuple kinds the
-// predicate kinds selects (written over t.kind), read as a statement reads a current relation:
-// the newest tuple per (kind, far end), kept while that newest one asserts
-// (graphstore.CurrentTupleRead). Each is written kind>to_kind:to_id, as statedLinks writes a
-// row's, and they are joined in order, so a node that states none reads the empty string. A link
-// whose newest tuple is a retraction is absent here exactly as a tuple never written is. The read
-// walks graph_tuples_current where kinds lists the kinds it reads, which proves that index's
-// predicate, and graph_tuples_as_of_out where kinds lists the kinds it leaves out, as a block's
-// links do: graph_tuples_current leaves delivered_to out, and such a list does not.
-//
-// A block's part_of is one of these links, so a block that states no parent at all and a block
-// the document holds directly read differently: the first has no part_of link and the second
-// has the one to its document, which is the link its row's null parent_block_id states.
 func currentLinks(fromKind, kinds string) string {
 	return `(select coalesce(string_agg(held.link, ',' order by held.link), '')
 	 from (

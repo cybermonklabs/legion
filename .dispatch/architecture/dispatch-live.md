@@ -1,6 +1,6 @@
 ---
 title: Dispatch live frames
 parent: dispatch-server
-depends_on: []
+depends_on: {}
 paths: [packages/envoy/dispatchwire/live]
 ---

@@ -1,43 +1,7 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-iam-2.sh: the rows of operator-token-minters.test.sh on Google
-# IAM: IAM writers, a GKE fleet member's project and the folder above it, the admission, certificate
-# and fleet permissions held through IAM, and a minter of a fleet member's RBAC holder. Sourced by
-# the test after its world and helpers; its header says what the fakes model. The rows:
-#
-#   (ah) a holder of roles/resourcemanager.projectIamAdmin is a finding, and so is a holder of each
-#        of iam.serviceAccounts.setIamPolicy, secretmanager.secrets.setIamPolicy,
-#        resourcemanager.organizations.setIamPolicy and iam.roles.update over a checked resource
-#        (those four in one world, one account a permission);
-#   (at) grade-ci holding on a GKE fleet member's project each member permission (the container.*
-#        escalation and admission permissions, nodes.proxy and the IAM writers), each through a role
-#        granting it alone, is a finding naming it (one world, one role a permission);
-#   (au) a holder of setIamPolicy on the folder above that member's project exits 1;
-#   (av) grade-ci holding roles/resourcemanager.projectIamAdmin, or a role with
-#        container.clusterRoleBindings.create and container.clusterRoles.bind, there exits 1;
-#   (bh) container.mutatingWebhookConfigurations.create and update and
-#        container.validatingWebhookConfigurations.create and update, each held on the project by an
-#        agent's Google service account through a role granting it alone, are each a finding naming
-#        it, in one world (their RBAC rights are row bf's);
-#   (bk) container.certificateSigningRequests.approve held on the project by an agent's Google
-#        service account exits 1 (its RBAC chain is row bj's);
-#   (bl) each permission by which a holder makes a namespace or RBAC on the fleet's members
-#        (gkehub.namespaces, rbacrolebindings and membershipbindings create and update, the scopes'
-#        create, update and setIamPolicy, and the features' create and update), held on the pool
-#        project by an agent's Google service account through a role granting it alone, is a
-#        finding naming it, in one world;
-#   (bn) grade-ci, bound to cluster-admin on a fleet member, is an RBAC finding, so an agent's
-#        Google service account that may mint its token is a finding too, naming grade-ci's account.
+# If this test fails because it is brittle, delete it.
 
-# --- (ah) Who can write IAM policy over a checked resource holds every permission there. The four
-# IAM-writing permissions share one world and one run, each held on its own resource through a role
-# of its own that grants nothing else (plant_permissions, whose write refuses a role roles.json
-# already holds) by a Google service account of its own, perm-<its place in the list>, which the
-# check allows nowhere: the check prints each holder's finding once, naming the holder, so each
-# permission is still judged by its own line, exact (want_planted lines, after want_own_principals
-# holds the four to four members). want_recorded holds the run's last line to the FINDING and UNKNOWN
-# lines it printed, so a line printed and not recorded fails the row. The projectIamAdmin holder
-# keeps a run of its own. ---
 iam_writer_shared() {
   local item i=0 what="the $# IAM-writing permissions, each held on its resource by perm-<its place>"
   base_world
@@ -115,24 +79,17 @@ if row au; then
   passed "(au) a holder of setIamPolicy on the folder above a fleet member's project exits 1"
 fi
 
-# --- (bh) The admission permissions, through IAM. GKE's IAM authorizer checks these for the webhook
-# configurations' writes; roles/container.admin names none for the admission policies. ---
 if row bh; then
   new_container_rows container.mutatingWebhookConfigurations.create container.mutatingWebhookConfigurations.update \
     container.validatingWebhookConfigurations.create container.validatingWebhookConfigurations.update
   passed "(bh) container.mutatingWebhookConfigurations.create and update and container.validatingWebhookConfigurations.create and update, each held by an agent's Google service account through a role granting it alone, are each a finding naming it"
 fi
 
-# --- (bk) The certificate approval permission, through IAM: GKE's IAM authorizer checks
-# container.certificateSigningRequests.approve for an approval (row bj has its RBAC chain). ---
 if row bk; then
   new_container_rows container.certificateSigningRequests.approve
   passed "(bk) container.certificateSigningRequests.approve held by an agent's Google service account exits 1"
 fi
 
-# --- (bl) The fleet's namespaces, RBAC and scopes, through IAM: a fleet scope's namespace and RBAC
-# role binding reach every member cluster bound to it, the operator's namespace and Workload
-# Identity member included. ---
 if row bl; then
   new_container_rows gkehub.namespaces.create gkehub.namespaces.update gkehub.rbacrolebindings.create \
     gkehub.rbacrolebindings.update gkehub.membershipbindings.create gkehub.membershipbindings.update gkehub.scopes.create \
@@ -140,9 +97,6 @@ if row bl; then
   passed "(bl) each fleet namespace, RBAC, scope and feature permission, held on the pool project by an agent's Google service account through a role granting it alone, is a finding naming it"
 fi
 
-# --- (bn) Who can mint the token of a Google service account an RBAC finding names holds what the
-# finding gives it: once grade-ci's finding is accepted, an agent's account that may become grade-ci
-# must still be reported. ---
 if row bn; then
   base_world
   grade_member

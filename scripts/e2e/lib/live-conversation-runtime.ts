@@ -13,19 +13,14 @@ export type Runtime = {
   rpcLog: string;
   stderr: string;
 };
-/** The Codex CLI session `envoy-session-delivery.sh --codex` starts under its stand-in `codex`. */
 export type CodexRuntime = {
   id: string;
-  /** The rollout the stand-in keeps and the plugin's follower reads. */
   transcript: string;
   home: string;
   codexHome: string;
-  /** The installed plugin, `<codexHome>/plugins/cache/<marketplace>/codex-envoy/<version>`. */
   plugin: string;
-  /** The plugin's state directory, which Codex hands its hooks as `PLUGIN_DATA`. */
   pluginData: string;
   cwd: string;
-  /** The stand-in's input, one command a line, and its answers. */
   fifo: string;
   out: string;
   stderr: string;
@@ -42,16 +37,12 @@ export type Rig = {
   plugins: string;
   web: string;
   ccInbox: string;
-  /** The bridge's private runtime directory, which holds `ccInbox`. */
   ccRuntime: string;
   claudeReported: string;
   nativeModelUrl?: string;
-  /** The stack script's pid, which restarts Claude Code on SIGUSR1 and Oh My Pi on SIGUSR2. */
   stackPid: number;
   dispatchLog: string;
-  /** This file, which the stack writes again after each restart. */
   manifest: string;
-  /** How many times each session has started; each restart writes the manifest again. */
   launches: { pi: number; cc: number };
   pi: Runtime;
   cc: Runtime;
@@ -77,7 +68,6 @@ export function render(value: unknown): string {
 export const fixturePng =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6YsAAAAASUVORK5CYII=";
 
-// Indexed kinds not already covered by the dedicated native runtime and delivery cases.
 export const piCustomKinds = [
   "irc:incoming",
   "mid-run-todo-nudge",
@@ -112,7 +102,6 @@ export const piCustomKinds = [
   "ttsr-injection",
   "workflow-notice",
   "xdev-mount-notice",
-  // Historical messages with no proven producer.
   "inbox-message",
   "post-compaction-reminder",
   "post-compaction-stream-goals",
@@ -120,7 +109,6 @@ export const piCustomKinds = [
   "rules-refresh",
   "served-model-notice",
   "native-legacy-probe",
-  // Additional messages written by the pinned runtime or in-tree plug-ins.
   "anthropic-usage-wrap-up",
   "autolearn-nudge",
   "background-tan-dispatch",
@@ -157,7 +145,6 @@ export const piLongTail = "The last words are violet paper boats.";
 export type PiModeKind = "prewalk-plan" | "vibe-mode-context";
 export const piModeEntry = "envoy-runtime-context";
 export const piModeLog = "conversation-native-modes";
-// The native bodies have different opening words even in a folded preview.
 export const piModePrefixChars = 96;
 export const piModePrompts = {
   prewalk: "Reply CONVERSATION-PREWALK-ACK only. Do not call any tool.",
@@ -202,17 +189,14 @@ export function readObject(line: string): Fields {
   try {
     return fields(JSON.parse(line));
   } catch {
-    // A process can be midway through appending its next line.
     return {};
   }
 }
 
-/** Read only complete appends, numbering lines from the starting byte offset (zero by default). */
 export class Journal {
   private partial = "";
   private readonly decoder = new TextDecoder();
   private readonly rows: TranscriptRow[] = [];
-  /** The read that runs now, which every caller meanwhile shares, so no two read the same bytes. */
   private reading: Promise<TranscriptRow[]> | undefined;
 
   constructor(
@@ -227,7 +211,6 @@ export class Journal {
     return this.reading;
   }
 
-  /** Reads the bytes after the offset, then decodes and appends their complete lines. */
   private async append(): Promise<TranscriptRow[]> {
     const file = await open(this.path, "r").catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT" && this.offset === 0) return undefined;
@@ -259,8 +242,6 @@ export function transcript(path: string): Promise<TranscriptRow[]> {
 
 export class WaitTimeout extends Error {}
 
-/** A runtime's refusal or failure of an RPC command, with the code its answer gave beside it
- *  (`session_busy` from a busy session), or "" where it gave none. */
 export class RpcRefused extends Error {
   constructor(
     message: string,
@@ -323,7 +304,6 @@ export function waitFor<T>(
   );
 }
 
-/** The rig already holds the other end of the FIFO open. No runtime or plugin is emulated. */
 export function rpc(
   runtime: Runtime,
   command: Fields,
@@ -335,7 +315,6 @@ export function rpc(
   return within(
     `${kind} ${completion}`,
     async (budget) => {
-      // Read before the command is written: no row before it can answer the new id.
       const log = new Journal(runtime.rpcLog, (await stat(runtime.rpcLog)).size);
       const fifo = await open(runtime.fifo, "r+");
       try {
@@ -392,12 +371,6 @@ export async function idle(runtime: Runtime, signal: AbortSignal): Promise<void>
   );
 }
 
-/**
- * Restarts one served session as `envoy-session-delivery.sh` does on its signal, SIGUSR2 for Oh
- * My Pi and SIGUSR1 for Claude Code: a SIGKILL, then a resume under the same id. Waits for the
- * stack to write its manifest again with that session's next launch, and puts the session's new
- * logs, the bridge's new inbox and the launch counts into `rig` in place.
- */
 export async function restartSession(
   rig: Rig,
   label: "pi" | "cc",
@@ -424,7 +397,6 @@ export async function restartSession(
   rig.ccInbox = fresh.ccInbox;
 }
 
-/** Send native input blocks to the fresh Claude bridge and wait for its own receipt. */
 export function claudeInput(
   socketPath: string,
   content: string,
@@ -459,7 +431,6 @@ export function claudeInput(
   );
 }
 
-/** A version-2 journal containing the one historical role the current host no longer writes. */
 export async function legacySession(runtime: Runtime): Promise<Runtime> {
   const id = crypto.randomUUID();
   const date = new Date();

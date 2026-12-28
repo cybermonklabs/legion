@@ -6,20 +6,12 @@ import (
 	"math/bits"
 )
 
-// pathWalk reads one function body in path order: each statement from what can come before it,
-// an if, a for, a range, a switch and a select each merging what their branches leave, a path
-// ending at a return and at a call of panic, a go and a defer statement passed over, and a for's
-// and a range's body read twice, the second time from what the first left. The walk carries the
-// calls read so far, and records at each call every call that can come before it on some path: a
-// rule then asks of those calls what it asks of the order of the locks they take (copylockorder),
-// once it knows what each call runs.
 type pathWalk struct {
 	calls map[*ast.CallExpr]*call
 	next  int
 	now   bitset
 }
 
-// walkPaths reads n's body, setting each call's first and after.
 func walkPaths(n *node) {
 	w := &pathWalk{calls: map[*ast.CallExpr]*call{}}
 	for _, c := range n.calls {
@@ -28,8 +20,6 @@ func walkPaths(n *node) {
 	w.statements(n.body.List, nil)
 }
 
-// statements reads list from before, returning what can have been read after it and whether
-// every path through it ends.
 func (w *pathWalk) statements(list []ast.Stmt, before bitset) (bitset, bool) {
 	for _, statement := range list {
 		var ended bool
@@ -116,8 +106,6 @@ func (w *pathWalk) statement(statement ast.Stmt, before bitset) (bitset, bool) {
 	}
 }
 
-// clauses reads a switch's or a select's clauses, each from before; a switch with no default can
-// also run none of them.
 func (w *pathWalk) clauses(body *ast.BlockStmt, before bitset) (bitset, bool) {
 	var afters []bitset
 	var ended []bool
@@ -149,7 +137,6 @@ func (w *pathWalk) clauses(body *ast.BlockStmt, before bitset) (bitset, bool) {
 	return merged(afters, ended)
 }
 
-// merged is what the paths that do not end leave, and whether all of them end.
 func merged(afters []bitset, ended []bool) (bitset, bool) {
 	var result bitset
 	all := true
@@ -163,8 +150,6 @@ func merged(afters []bitset, ended []bool) (bitset, bool) {
 	return result, all
 }
 
-// evaluate reads the calls in node in the order they run: a call's receiver and arguments before
-// the call. A function literal runs only where it is called or passed.
 func (w *pathWalk) evaluate(node ast.Node) {
 	if node == nil {
 		return
@@ -191,7 +176,6 @@ func (w *pathWalk) evaluate(node ast.Node) {
 	})
 }
 
-// call records what can come before c and adds c to what has been read.
 func (w *pathWalk) call(expression *ast.CallExpr) {
 	c := w.calls[expression]
 	if c == nil {
@@ -205,11 +189,8 @@ func (w *pathWalk) call(expression *ast.CallExpr) {
 	w.now = w.now.with(c.first)
 }
 
-// bitset is a set of small non-negative integers. A set is never changed once made, since the
-// walk's states share them.
 type bitset []uint64
 
-// union is the set of s and t.
 func (s bitset) union(t bitset) bitset {
 	switch {
 	case len(t) == 0:
@@ -225,7 +206,6 @@ func (s bitset) union(t bitset) bitset {
 	return out
 }
 
-// with is s and i.
 func (s bitset) with(i int) bitset {
 	out := make(bitset, max(len(s), i/64+1))
 	copy(out, s)
@@ -233,7 +213,6 @@ func (s bitset) with(i int) bitset {
 	return out
 }
 
-// all is each member of s, in ascending order.
 func (s bitset) all() iter.Seq[int] {
 	return func(yield func(int) bool) {
 		for index, word := range s {

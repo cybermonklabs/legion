@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "dedupe_test",
+    size = "small",  # keep
     srcs = ["dedupe_test.go"],
     embed = [":dedupe"],
 )

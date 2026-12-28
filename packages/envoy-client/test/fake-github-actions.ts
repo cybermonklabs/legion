@@ -3,109 +3,50 @@ import { isIP } from "node:net";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { z } from "zod";
 
-// The stand-in of GitHub that a CI job's result path meets twice: once as the issuer of the
-// job's OIDC token, which the secrets broker verifies (BROKER_EXCHANGE_GITHUB_ISSUER), and once
-// as the GitHub API, which Dispatch reads the job's check run and the spec files at the run's
-// commit from (DISPATCH_GITHUB_API_BASE). It serves:
-//
-//   - the OIDC discovery document and the key set of its test issuer;
-//   - the Actions token endpoint a runner gives a job granted `id-token: write`
-//     (ACTIONS_ID_TOKEN_REQUEST_URL): GET /_actions/token?audience=…, under the bearer
-//     ACTIONS_ID_TOKEN_REQUEST_TOKEN names, which mints the claims of the run that bearer was
-//     added for, as GitHub mints a run's own;
-//   - GET /repos/{owner}/{repo}, the repository's default branch;
-//   - GET /repos/{owner}/{repo}/compare/{base}...{head}, with the requested comparison order;
-//   - GET /repos/{owner}/{repo}/check-runs/{id}, the one check run Dispatch reads by its id;
-//   - GET /repos/{owner}/{repo}/git/trees/{sha}:{dir} and GET .../git/blobs/{sha}, the reads of
-//     githubapp.Client.Dir and DirFiles;
-//   - GET /repos/{owner}/{repo}/contents/{path}?ref={sha}, the read of githubapp.Client.File, by
-//     which Dispatch reads the run's workflow file to know which job makes the run's check run;
-//   - the App installation of a repository and the installation token Dispatch mints there.
-//
-// Fixture mode answers only what this process set, and returns GitHub's 404 for the rest.
-// Metadata mode has no issuer and forwards repository GETs to its read-only metadata source;
-// App installation and installation-token answers remain fixtures.
-
-/** The `iss` of a token GitHub's own hosts mint for an Actions run. */
 export const GITHUB_ACTIONS_ISSUER = "https://token.actions.githubusercontent.com";
 
-/** The key id both of the stand-in's signing keys carry, so a forged token differs from a real
- *  one in its signature alone. */
 const KEY_ID = "actions-local-key";
 
-/** How long a run's token lasts, as GitHub's own last a few minutes. */
 const TOKEN_SECONDS = 300;
 
-/** One job of one workflow run, as the claims of GitHub's token for it describe it. */
 export interface ActionsRun {
-  /** `<owner>/<name>`, the repository the run belongs to. */
   readonly repository: string;
-  /** The workflow file's path in the repository, as `.github/workflows/<name>.yaml`. */
   readonly workflow: string;
-  /** The `job_workflow_ref` of the job, `<owner>/<name>/<path>@<ref>`: the copy of the workflow
-   *  file the job is written in. Left out, it is the run's own workflow at its own ref, as for a
-   *  job written directly in the workflow the run entered through; a result entry's run names the
-   *  entry's workflow at the default branch, which the branch's workflow calls as a reusable
-   *  workflow. */
   readonly jobWorkflowRef?: string;
-  /** The ref the run was pushed to, as `refs/heads/<branch>`. */
   readonly ref: string;
-  /** The commit the run tested, 40 lowercase hex characters. */
   readonly sha: string;
   readonly runId: number;
   readonly runAttempt: number;
-  /** The check run of the job, which GitHub names after the job. */
   readonly checkRunId: number;
-  /** The check run's name: the job's name, then its matrix values in parentheses. */
   readonly checkRunName: string;
-  /** Whether each token of the run is signed by a key the issuer's key set does not hold. */
   readonly forged?: boolean;
 }
 
-/** The two variables a runner sets in a job granted `id-token: write`. */
 export interface ActionsTokenRequest {
-  /** ACTIONS_ID_TOKEN_REQUEST_URL. It carries a query of its own, as GitHub's does. */
   readonly requestUrl: string;
-  /** ACTIONS_ID_TOKEN_REQUEST_TOKEN. */
   readonly requestToken: string;
 }
 
-/** The stand-in, once it serves. */
 export interface FakeGitHubActions {
-  /** Its base URL, which is both the issuer and the API base. */
   readonly url: string;
-  /** The run's token endpoint, and the check run Dispatch reads for it. */
   addRun(run: ActionsRun): ActionsTokenRequest;
-  /** The files of `dir` at `sha`: the whole directory, by file name. */
   setFiles(
     repository: string,
     sha: string,
     dir: string,
     files: Readonly<Record<string, string>>
   ): void;
-  /** The one file at `path` at `sha`, as the contents read answers it. */
   setFile(repository: string, sha: string, path: string, content: string): void;
-  /** The default branch answered by the repository read in fixture mode. */
   setDefaultBranch(repository: string, branch: string): void;
-  /** GitHub's comparison status, with base and head in the request's order. */
   setCompare(repository: string, base: string, head: string, status: string): void;
-  /** Holds every metadata read answered in API-only mode. Credentials are never recorded. */
   readonly reads: MetadataRead[];
   stop(): Promise<void>;
 }
 
-/** What a caller may change about the stand-in. */
 export interface FakeGitHubActionsOptions {
-  /** The `iss` of each token it mints; its own URL by default. */
   readonly issuer?: string;
-  /** The repositories the App is installed on, by `<owner>/<name>`, each with its installation. */
   readonly installations?: Readonly<Record<string, number>>;
-  /**
-   * API-only mode. Repository GETs come from this source, not the fixture maps.
-   * No discovery, key-set or Actions token endpoint exists in this mode.
-   */
   readonly metadata?: GitHubMetadataSource;
-  /** The only permitted controlled metadata change. All other fields remain genuine. */
   readonly checkRunHead?: { readonly id: string; readonly sha: string };
 }
 
@@ -113,12 +54,10 @@ export interface MetadataAnswer {
   readonly status: number;
   readonly answer: unknown;
   readonly source: "GITHUB_TOKEN" | "fixture";
-  /** Present only for the controlled check-run head replacement. */
   readonly original_head_sha?: string;
   readonly fixture_override?: "check-run-head";
 }
 
-/** A read-only source receives a repository API path and an Accept media type, never a bearer. */
 export type GitHubMetadataSource = (route: string, accept: string) => Promise<MetadataAnswer>;
 
 export interface MetadataRead extends MetadataAnswer {
@@ -126,7 +65,6 @@ export interface MetadataRead extends MetadataAnswer {
   readonly route: string;
 }
 
-/** Keeps identity and content digests, not arbitrary upstream text, in public receipts. */
 function metadataSummary(route: string, status: number, answer: unknown): unknown {
   if (status < 200 || status >= 300) return { answered: false };
   const value = answer as Record<string, unknown>;
@@ -187,10 +125,6 @@ function metadataSummary(route: string, status: number, answer: unknown): unknow
   return keep(["default_branch"]);
 }
 
-/**
- * Reads GitHub without writes, redirects, retries or caller credentials.
- * Errors contain neither the request token nor GitHub's response body.
- */
 export function githubTokenMetadata(
   token: string,
   api = "https://api.github.com",
@@ -248,7 +182,6 @@ export function githubTokenMetadata(
   };
 }
 
-/** Records one read after it finishes. Its public answer is an allow-listed summary. */
 export async function readMetadata(
   source: GitHubMetadataSource,
   reads: MetadataRead[],
@@ -278,7 +211,6 @@ export async function readMetadata(
   }
 }
 
-/** A JWT signed with RS256 by `key`, whose header names `kid` (KEY_ID by default). */
 export function signJwt(
   key: KeyObject,
   claims: Readonly<Record<string, unknown>>,
@@ -290,14 +222,11 @@ export function signJwt(
   return `${input}.${sign("sha256", Buffer.from(input), key).toString("base64url")}`;
 }
 
-/** GitHub's answer for a resource it does not have. */
 function notFound(what: string): Response {
   return Response.json({ message: `Not Found: ${what}` }, { status: 404 });
 }
 
-/** Starts the stand-in on a loopback port the system picks; it serves once this returns. */
 export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): FakeGitHubActions {
-  // The API-only adapter holds no issuer signing key.
   const keys =
     options.metadata === undefined
       ? {
@@ -314,10 +243,8 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
   );
   const runs = new Map<string, ActionsRun>();
   const checkRuns = new Map<string, ActionsRun>();
-  // "<owner>/<name>@<sha>:<dir>" → file name → blob id, and blob id → content.
   const trees = new Map<string, Map<string, string>>();
   const blobs = new Map<string, string>();
-  // "<owner>/<name>@<sha>:<path>" → content, for the contents read.
   const contents = new Map<string, string>();
   const defaultBranches = new Map<string, string>();
   const comparisons = new Map<string, string>();
@@ -386,18 +313,11 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
           iat: now,
           nbf: now,
           exp: now + TOKEN_SECONDS,
-          // A fresh one for each request, as GitHub mints one: the broker spends each once.
           jti: crypto.randomUUID(),
           repository: run.repository,
           repository_owner: owner,
           workflow_ref: workflowRef,
-          // A job written directly in its workflow gets job_workflow_ref equal to workflow_ref
-          // (measured on real runs on 2026-11-16); a job of a reusable workflow gets that file at
-          // the ref it was called at (run.jobWorkflowRef), as a result entry's run is. The broker
-          // refuses a token without it.
           job_workflow_ref: run.jobWorkflowRef ?? workflowRef,
-          // The commit of that file the job ran, which the broker requires of a result entry's
-          // run: here the run's own commit, the one commit setFile serves the file at.
           job_workflow_sha: run.sha,
           ref: run.ref,
           ref_type: "branch",
@@ -437,7 +357,6 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
         );
       }
 
-      // Every read of a repository's contents and checks takes an installation token.
       const repositoryRead = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)(?:\/(.+))?$/);
       if (request.method === "GET" && repositoryRead !== null) {
         const repository = `${repositoryRead[1]}/${repositoryRead[2]}`;
@@ -517,8 +436,6 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
           });
         }
 
-        // `git/trees/{sha}:{dir}`, the ":" kept and the "/" of the directory percent-encoded, as
-        // the Go client escapes it.
         const tree = rest.match(/^git\/trees\/([^/]+)$/);
         if (tree !== null) {
           const [sha = "", dir = ""] = decodeURIComponent(tree[1] ?? "").split(":", 2);
@@ -545,8 +462,6 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
             encoding: "base64",
           });
         }
-        // `contents/{path}?ref={sha}`, each part of the path percent-encoded, as the Go client
-        // escapes it; GitHub's 404 both for a path the commit does not hold and for no such ref.
         const file = rest.match(/^contents\/(.+)$/);
         if (file !== null) {
           const path = (file[1] ?? "").split("/").map(decodeURIComponent).join("/");

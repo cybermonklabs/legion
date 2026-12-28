@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// Whether an App is installed on a repository is GitHub's answer to the App's own JWT on GET
-// /repos/{owner}/{repo}/installation: 2xx is installed, 404 is not, and anything else is no
-// answer, transient when GitHub's trouble: an outage (httpoutage.Is: a 5xx, a 408 or a 429)
-// or a rate limit. It is read per repository, as an installation on an owner may cover only some
-// of its repositories.
 func TestInstalledOnReadsTheRepositorysInstallationForEachApp(t *testing.T) {
 	key, privatePEM := testAppKey(t)
 	now := time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
@@ -68,13 +63,6 @@ func TestInstalledOnReadsTheRepositorysInstallationForEachApp(t *testing.T) {
 	}
 }
 
-// A read under a name's own name (InstalledUnder) follows no redirect, and InstalledOn follows it.
-// GitHub answers the API path of a repository it moved with a 301 to where the repository is now,
-// and the App JWT is kept on a redirect within one host, so the following read of the name the
-// repository left answers the installation that covers it where it is: installed. The read under
-// that name answers not installed, and asks GitHub nothing past the 301. A name GitHub answers for
-// itself is read alike by both. Control: with InstalledUnder following the redirect (installedOn's
-// client the Manager's own for both reads), it answers sjawhar/legion installed.
 func TestInstalledUnderAnswersANameGitHubRedirectsNotInstalled(t *testing.T) {
 	key, privatePEM := testAppKey(t)
 	now := time.Date(2026, 11, 19, 12, 54, 55, 0, time.UTC)
@@ -129,10 +117,6 @@ func TestInstalledUnderAnswersANameGitHubRedirectsNotInstalled(t *testing.T) {
 	}
 }
 
-// An App's bot login is its slug's, read under the App's own JWT (GET /app): it needs no
-// installation on any repository, so a daemon serving no repository yet still knows the review
-// App's login the engine judges pushes and reviews by. GitHub's trouble, an outage (a 5xx, a 408,
-// a 429), is transient, which the daemon's review App login waits out rather than refuses on.
 func TestAppLoginReadsTheAppsSlugUnderItsOwnJWT(t *testing.T) {
 	key, privatePEM := testAppKey(t)
 	now := time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)

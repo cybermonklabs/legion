@@ -18,8 +18,6 @@ import (
 var errStoreUnavailable = errors.New("the known-session bucket is not open")
 var errStoreBound = errors.New("the census bucket reached its byte limit")
 
-// knownBucketStore uses the bucket and census view the listener already opens and watches.
-// Every write is conditional on the clock subject's last sequence; no record is ever deleted.
 type knownBucketStore struct {
 	bucket func() (bus.KeyValue, bool)
 	rows   func(func(string, session.CensusRow))
@@ -78,8 +76,6 @@ func (s *knownBucketStore) writeClock(ctx context.Context, expected uint64, reco
 	return clockEntry{Record: record, Stored: stored.Created(), Revision: revision}, nil
 }
 
-// load reads the existing census view once its watcher is Following, never a new watch or a
-// per-key read of the leader. Its caller waits for the view to catch up before calling here.
 func (s *knownBucketStore) load(ctx context.Context) (map[string]storedMark, error) {
 	kv, err := s.handle()
 	if err != nil {
@@ -126,8 +122,6 @@ func (s *knownBucketStore) put(ctx context.Context, clock uint64, key string, re
 	return storeBound(err)
 }
 
-// JetStream's store-failed code covers other failures too; only its byte-limit description is
-// the DiscardNew bound refusal (the same classification as bus.streamFull).
 func storeBound(err error) error {
 	var modern *jetstream.APIError
 	var legacy *nats.APIError

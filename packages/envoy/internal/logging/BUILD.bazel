@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "logging_test",
+    size = "small",  # keep
     srcs = [
         "byte_log_helpers_test.go",
         "logging_test.go",

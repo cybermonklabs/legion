@@ -12,15 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// The seed of TestTheBlockBatchAnswersTheSameRowsWithItsLookupsMaterializedOrNot: materializedIssues
-// issues, each with one document, and materializedProjectDocs documents of the project itself,
-// each at materializedVersions versions with materializedBlocksPerVersion block rows naming no
-// node changed at each version. Version 1 of each document has its artifact.version event, version
-// 2 two of them (the lookup answers the newer), and version 3 none, beside a decoy: an
-// artifact.version event naming the document and that version, written to another issue's log,
-// which the lookup's owner clause leaves out.
 const (
 	materializedIssues           = 6
 	materializedProjectDocs      = 3
@@ -28,18 +22,6 @@ const (
 	materializedBlocksPerVersion = 3
 )
 
-// TestTheBlockBatchAnswersTheSameRowsWithItsLookupsMaterializedOrNot holds BlockRowsStatement's
-// `caused as materialized (` to changing its plan and not its rows: the word is one of the marking
-// statements' (docs' markingStatementDigests), and refs.BlockIndexMarkingRule stays at the rule it
-// was because the rows the backfill selects, and so the documents it marks, are the same with it
-// or without it. The seed (the constants above) is walked whole from the empty address, as the
-// backfill walks it, in batches of 7, which splits a document's version across batches, and of
-// backfillBatch, under each plan-cache mode, by the statement as it stands and by the same
-// statement with the word taken out: every batch of the two must answer the same rows, in the same
-// order, and each walk must answer every seeded block once, a third of them with the sentinel. The
-// control is the statement with its lookup reversed to the oldest event of a version, which
-// answers other rows for version 2: the comparison must see it differ, so it can tell two
-// statements that answer differently apart.
 func TestTheBlockBatchAnswersTheSameRowsWithItsLookupsMaterializedOrNot(t *testing.T) {
 	database := storetest.Open(t)
 	pool := database.Pool
@@ -82,10 +64,6 @@ func TestTheBlockBatchAnswersTheSameRowsWithItsLookupsMaterializedOrNot(t *testi
 	}
 }
 
-// walkBlockRows walks the block rows naming no node with statement, BlockRowsStatement or a
-// variant of it, from the empty address in batches of batch, as readBlockRows reads them, in one
-// transaction under plan_cache_mode mode, and answers each row it read as text, batch by batch.
-// pgx prepares the statement, so force_generic_plan plans it once for every batch.
 func walkBlockRows(t *testing.T, pool *store.Pool, statement, mode string, batch int) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -124,7 +102,6 @@ func walkBlockRows(t *testing.T, pool *store.Pool, statement, mode string, batch
 	}
 }
 
-// firstDifference describes where two walks first part.
 func firstDifference(want, got []string) string {
 	for i := range min(len(want), len(got)) {
 		if want[i] != got[i] {
@@ -134,8 +111,6 @@ func firstDifference(want, got []string) string {
 	return fmt.Sprintf("  %d rows against %d", len(got), len(want))
 }
 
-// seedMaterializedWalk writes the seed TestTheBlockBatchAnswersTheSameRowsWithItsLookupsMaterializedOrNot
-// reads (the constants above say what it holds) and analyzes the tables its statement plans over.
 func seedMaterializedWalk(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	ctx := context.Background()
@@ -166,8 +141,6 @@ func seedMaterializedWalk(t *testing.T, pool *store.Pool) {
 			select a.id, 'b' || v || '-' || k, a.ref_key || '#b' || v || '-' || k, 'paragraph', '', 'Block ' || v || '-' || k, v, now()
 			from artifacts a cross join generate_series(1, $1::int) v cross join generate_series(1, $2::int) k
 			where a.project_key = 'BMT'`, []any{materializedVersions, materializedBlocksPerVersion}},
-		// Version 1 one event, version 2 two, version 3 none, each in the log of the document's
-		// owner: its issue's, or the document's own where it belongs to the project alone.
 		{"record versions 1 and 2's artifact.version events", `
 			insert into events (issue_key, artifact_id, seq, type, actor, payload, notify)
 			select a.issue_key, case when a.issue_key is null then a.id end, recorded.seq, 'artifact.version',
@@ -182,10 +155,12 @@ func seedMaterializedWalk(t *testing.T, pool *store.Pool) {
 			       jsonb_build_object('artifact_id', a.id::text, 'version', jsonb_build_object('number', 3)), false
 			from artifacts a join issues i on i.key = a.issue_key
 			where a.project_key = 'BMT'`, []any{materializedIssues}},
-		{"analyze the seeded tables", `analyze events, document_blocks, artifacts, issues`, nil},
 	} {
 		if _, err := pool.Exec(ctx, step.sql, step.args...); err != nil {
 			t.Fatalf("%s: %v", step.what, err)
 		}
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze events, document_blocks, artifacts, issues`); err != nil {
+		t.Fatalf("analyze the seeded tables: %v", err)
 	}
 }

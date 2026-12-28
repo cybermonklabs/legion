@@ -8,20 +8,13 @@ import (
 	"time"
 )
 
-// beforeRefsGrammar is the last migration before the re-index queue: 20261103205037_refs_grammar_owed
-// through 20261103205042_refs_grammar_seed apply after it. lastRefsGrammarTrigger is the last of
-// the triggers (20261103205038-20261103205041) that the seed runs after.
 const (
 	beforeRefsGrammar      = 20261101183525
 	lastRefsGrammarTrigger = 20261103205041
 )
 
-// owedSource keys a row of any owed queue these helpers read (refs_*_owed, block_grammar_owed): a
-// source owed an index, or, for the kind `scope`, a document whose sources are.
 type owedSource struct{ kind, id string }
 
-// readOwedIn is every row of queue, a refs_*_owed table or block_grammar_owed, with the
-// enqueued_at it holds.
 func readOwedIn(t *testing.T, store *Store, queue string) map[owedSource]time.Time {
 	t.Helper()
 	rows, err := store.Pool.Query(context.Background(), `select kind, id::text, enqueued_at from `+queue)
@@ -44,7 +37,6 @@ func readOwedIn(t *testing.T, store *Store, queue string) map[owedSource]time.Ti
 	return owed
 }
 
-// assertOwedIn fails unless queue holds exactly the sources in want, and returns what it holds.
 func assertOwedIn(t *testing.T, store *Store, queue string, want ...owedSource) map[owedSource]time.Time {
 	t.Helper()
 	owed := readOwedIn(t, store, queue)
@@ -62,10 +54,6 @@ func assertOwedIn(t *testing.T, store *Store, queue string, want ...owedSource) 
 	return owed
 }
 
-// refsGrammarFixture is one of every reference source, written by raw SQL as a server of the
-// release before the queue writes them - which is what such a write is at the database, a row and
-// nothing indexed from it: a document with a markdown version, an image whose version has none, an
-// ask, a comment, an issue message and a direct message.
 type refsGrammarFixture struct {
 	document, image, ask, comment, message, direct string
 }
@@ -107,11 +95,6 @@ func writeRefsGrammarFixture(t *testing.T, store *Store) refsGrammarFixture {
 	return fixture
 }
 
-// Text stored before this release was indexed without the whole grammar - the bare issue keys, the
-// `#id`s and the short ids it resolves - so the seed owes a re-index to every comment, every ask,
-// every issue message and every document with a markdown version, and to each such document's
-// scope, with no edit and no command run. An image's version and a direct message, which no
-// mention is indexed from, are owed nothing.
 func TestTheRefsGrammarSeedOwesTextStoredBeforeIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -131,9 +114,6 @@ func TestTheRefsGrammarSeedOwesTextStoredBeforeIt(t *testing.T) {
 		owedSource{"message", fixture.message})
 }
 
-// The triggers are live before the seed runs, so a write that lands between them is owed by its
-// trigger and keeps the enqueued_at that write gave it: the seed adds the rows it finds missing
-// and rewrites none.
 func TestTheRefsGrammarSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -161,13 +141,6 @@ func TestTheRefsGrammarSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
 	}
 }
 
-// What a build that predates the whole grammar writes during the roll is owed a re-index by the
-// triggers, whatever its text says: no SQL predicate finds a bare issue key, a `#id` or a short
-// id. A comment, an ask and an issue message are owed on insert and on an edit of the text or of
-// the columns that say which document a `#id` in it resolves against; a document version owes its
-// document and its scope; an ask that gains a question block owes that document's scope; and an
-// image's version, a direct message, an update of a column the index does not read and a write
-// that leaves every column it does read as it found it - an anchor refresh - owe nothing.
 func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -183,7 +156,6 @@ func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	message := owedSource{"message", fixture.message}
 	owed := assertOwedIn(t, store, queue, document, scope, comment, ask, message)
 
-	// A drain settles what it indexed; an edit of the text owes it again.
 	if _, err := store.Pool.Exec(ctx, `delete from refs_grammar_owed`); err != nil {
 		t.Fatalf("drain the queue: %v", err)
 	}
@@ -205,8 +177,6 @@ func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	}
 	assertOwedIn(t, store, queue, comment, message)
 
-	// A later write of a row already owed moves its enqueued_at, so a drain that listed the
-	// earlier time leaves it owed.
 	past := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	if _, err := store.Pool.Exec(ctx, `update refs_grammar_owed set enqueued_at = $2 where kind = 'comment' and id = $1`, fixture.comment, past); err != nil {
 		t.Fatalf("age the owed comment: %v", err)
@@ -218,12 +188,6 @@ func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 		t.Fatalf("an edited owed comment kept enqueued_at %v, want it moved past %v", at, past)
 	}
 
-	// A write of a column the index reads owes the row only where it changes that column: the
-	// anchor refreshes a settlement makes move no edge, since a `#id` resolves against the
-	// document the anchor's artifact_id names and nothing else of the anchor
-	// (refs.ScopeOf) - docs/marks.go rewrites anchor.quote and anchor.orphaned as a quote moves,
-	// and docs/anchor_blocks.go writes anchor.block_id - and neither settles the row it would
-	// otherwise owe, so the drain would re-index a text that had not changed on every one.
 	write := func(what, query string, args ...any) {
 		t.Helper()
 		if _, err := store.Pool.Exec(ctx, query, args...); err != nil {
@@ -254,20 +218,15 @@ func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 			where id = $1`, item.id)
 		assertOwedIn(t, store, queue)
 
-		// The document the anchor names is the one a `#id` in the text resolves against, so
-		// moving it owes the row.
 		write("anchor the "+item.owed.kind+" to another document", `update `+item.table+`
 			set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text))
 			where id = $1`, item.id, notes)
 		assertOwedIn(t, store, queue, item.owed)
 	}
-	// The ask's text is its question, as the comment's and the message's is their body.
 	write("drain the queue", `delete from refs_grammar_owed`)
 	write("edit the ask's question", `update asks set question = question || ' And CORE-1.' where id = $1`, fixture.ask)
 	assertOwedIn(t, store, queue, ask)
 
-	// A body written back as it stands cites what it cited; the comment a comment replies to
-	// says which document its `#id` resolves against where it names none of its own.
 	write("drain the queue", `delete from refs_grammar_owed`)
 	write("rewrite the comment's body as it stands", `update comments set body = body where id = $1`, fixture.comment)
 	assertOwedIn(t, store, queue)
@@ -278,7 +237,6 @@ func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	write("make the comment a reply", `update comments set reply_to = $2 where id = $1`, fixture.comment, reply)
 	assertOwedIn(t, store, queue, comment)
 
-	// A version of a document owes the document and its scope; an image's version owes neither.
 	if _, err := store.Pool.Exec(ctx, `delete from refs_grammar_owed`); err != nil {
 		t.Fatalf("drain the queue: %v", err)
 	}
@@ -294,8 +252,6 @@ func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	}
 	assertOwedIn(t, store, queue, document, scope)
 
-	// The settlement of a question block is an ask that gains it, and every `#id` naming that
-	// block in the document's scope resolves from then on: the document's scope is owed.
 	if _, err := store.Pool.Exec(ctx, `delete from refs_grammar_owed`); err != nil {
 		t.Fatalf("drain the queue: %v", err)
 	}
@@ -306,9 +262,6 @@ func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	}
 	assertOwedIn(t, store, queue, ask, scope)
 
-	// The drain's read, exactly as refs.OwedSources runs it, goes through the queue's own index
-	// and in the order the index holds: no sort, so the limit cuts the backlog before it is read
-	// rather than after, which matters where the seed gives every row one enqueued_at.
 	const read = `select o.kind, o.id::text, o.enqueued_at from refs_grammar_owed o order by o.enqueued_at, o.kind, o.id limit 200`
 	plan := explainWithoutSeqScan(t, store, read)
 	if !strings.Contains(plan, "refs_grammar_owed_enqueued") || strings.Contains(plan, "Sort") {

@@ -11,51 +11,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// The HTTP side of the dismiss routes, POST /api/v1/me/inbox/dismiss and POST
-// /api/v1/me/inbox/dismiss-by-type: their bodies, what each reads and refuses in one, and the two
-// handlers. The work both hand their request to - the plan, the reads, the locks and the writes -
-// is api/inbox_dismiss.go's, from dismissInboxUnder down.
-
-// inboxDismissRequest is the body: either the row ids to change, with what the page drew in each
-// of them (seen_replies), or the list's own narrowing (inboxThreadFilters, api/inbox_scope.go,
-// which the mark-all takes too) with the mark to change through, never both, and restore, which
-// puts the threads back in the Inbox instead of taking them out.
 type inboxDismissRequest struct {
-	Threads []string `json:"threads"`
-	// SeenReplies is one object per row threads names, keyed by the row id threads names it
-	// with, holding what the page drew in that row: inboxDismissSeenReply for a reply: row and
-	// inboxDismissSeenAgent for an agent: one. A mark is written only where the thread still
-	// holds what the page drew, so a write that landed since is never dismissed unread
-	// (readInboxDismissSeen). The entries stay raw here so each is read in the shape its own
-	// row's kind takes, and refused in this route's words rather than the decoder's.
+	Threads        []string                   `json:"threads"`
 	SeenReplies    map[string]json.RawMessage `json:"seen_replies"`
 	DismissThrough *string                    `json:"dismiss_through"`
 	Restore        bool                       `json:"restore"`
 	inboxThreadFilters
 }
 
-// inboxTypedDismissRequest is the body of POST /api/v1/me/inbox/dismiss-by-type: the list's
-// narrowing by type (inboxTypedThreadFilters, api/inbox_scope.go) with the mark to change through,
-// and restore. It names no rows: a press that names its rows names them by id, whatever their type,
-// on the route by kind.
 type inboxTypedDismissRequest struct {
 	DismissThrough *string `json:"dismiss_through"`
 	Restore        bool    `json:"restore"`
 	inboxTypedThreadFilters
 }
 
-// inboxDismissSeenReply and inboxDismissSeenAgent carry what the page saw in each row.
-// packages/contracts/src/dispatch-api-inbox.ts defines InboxDismissSeenReply and
-// InboxDismissSeenAgent. A Reply row carries only the version returned by GET /api/v1/me/replies.
-// inboxDismissMarkThreads writes the mark under that version. An Agent row carries no version.
-// It carries newest_reply (the displayed reply.id) and unread_replies (the displayed
-// unread_reply_ids, which may be empty). inboxDismissCheckAgentRoots checks both fields.
-//
-// A row's entry is read in its own kind's shape and no other, and a member that shape does not
-// declare is ignored there (readInboxDismissSeenEntry), so an entry of the other kind is refused
-// for carrying none of this kind's fields rather than for the fields it does carry. Each field
-// is a pointer, so an entry that leaves one out and one that carries it zero are different
-// requests (readInboxDismissSeen).
 type inboxDismissSeenReply struct {
 	Version *int64 `json:"version"`
 }
@@ -65,17 +34,10 @@ type inboxDismissSeenAgent struct {
 	UnreadReplies *[]string `json:"unread_replies"`
 }
 
-// inboxDismissResponse answers how many threads the request changed: the Reply threads whose mark
-// moved plus the Agent threads whose dismissal row it wrote or deleted. A request that changes
-// nothing answers 0.
 type inboxDismissResponse struct {
 	Dismissed int `json:"dismissed"`
 }
 
-// parseInboxDismissRows reads the threads list: `reply:<thread id>` and `agent:<message id>`, each
-// id a uuid, sorted so two requests over one set of rows write them in one order. An Ask row's id is
-// refused with its own words, since the Inbox draws no Dismiss on one, and any other spelling is
-// refused as the shape it is not.
 func parseInboxDismissRows(values []string) (inboxDismissRows, error) {
 	rows := inboxDismissRows{}
 	for _, value := range values {
@@ -108,10 +70,6 @@ func parseInboxDismissRows(values []string) (inboxDismissRows, error) {
 	return rows, nil
 }
 
-// inboxDismissSeenTakesReply and inboxDismissSeenTakesAgent are what each kind of row carries,
-// and the words an entry of any other shape is refused in: what a row's kind takes is one fact,
-// so a page that sent something else - a value of the wrong type, a field of the other kind, or
-// one of its own left out - is told that whole fact once.
 const (
 	inboxDismissSeenTakesReply = "takes version alone: a " + inboxDismissReplyPrefix +
 		"<id> row is one user_threads row, and what the page drew in it is that row's version," +
@@ -121,18 +79,6 @@ const (
 		" the page drew in it is the newest session reply it showed and the ids it drew as unread"
 )
 
-// readInboxDismissSeen reads seen_replies onto the rows a dismissal named: what the page drew in
-// each of them, which is what the writes hold the row to (inboxDismissMarkThreads and
-// inboxDismissCheckAgentRoots). It is the page's answer to the question the filtered form
-// answers out of the database, the server being the page there (readInboxDismissThreads).
-//
-// Five refusals of its own, each 400 INVALID_QUERY: a row threads names and seen_replies leaves
-// out, since a dismissal with nothing to hold a row to is a dismissal nothing can check; a key
-// naming a row threads does not, which is a page asking about a row it did not ask to dismiss;
-// a reply: entry that is not that row's own version; an agent: entry that is not the two things
-// the page drew of its thread; and an id that is not a uuid. The other two - seen_replies on a
-// restore, and with the filtered form - belong to the handler, which knows the direction and the
-// form (dismissInbox). The POST /api/v1/me/inbox/dismiss route description lists all seven.
 func readInboxDismissSeen(rows *inboxDismissRows, seen map[string]json.RawMessage) error {
 	drawn, err := inboxDismissSeenByRow(rows, seen)
 	if err != nil {
@@ -173,23 +119,16 @@ func readInboxDismissSeen(rows *inboxDismissRows, seen map[string]json.RawMessag
 			rows.seenUnread = append(rows.seenUnread, parsed.String())
 		}
 	}
-	// The check binds every root's drawn unread replies as one set (inboxDismissCheckAgentRoots),
-	// so an id two rows drew is bound once.
 	slices.Sort(rows.seenUnread)
 	rows.seenUnread = slices.Compact(rows.seenUnread)
 	return nil
 }
 
-// inboxDismissSeenByRow keys the entries by the row each is about, so the two loops above read
-// every row the request named rather than whatever the body happened to key its entries by.
 func inboxDismissSeenByRow(
 	rows *inboxDismissRows, seen map[string]json.RawMessage,
 ) (map[string]json.RawMessage, error) {
 	drawn := make(map[string]json.RawMessage, len(seen))
 	for key, value := range seen {
-		// The key is read as a row id by the parser threads itself is read by, so a key spelled
-		// in another casing names the row it means. A key of no shape at all names no row the
-		// request named, which is the one refusal both it and an unnamed row answer.
 		named, err := parseInboxDismissRows([]string{key})
 		row := ""
 		switch {
@@ -209,15 +148,6 @@ func inboxDismissSeenByRow(
 	return drawn, nil
 }
 
-// readInboxDismissSeenEntry reads one row's entry into the shape its kind takes. A member that
-// shape does not declare is ignored, as decodeJSON ignores one in the body around it: a page of
-// a newer build may carry a member of its own in what it drew, and a release rolls with that
-// page's requests reaching this build (docs/site/src/content/docs/dispatch/server/processes.md,
-// "Two builds at once"). What still refuses an entry of the other kind is the caller's own read
-// of what the shape took: a Reply row's entry is refused where it carries no version, and an
-// Agent row's where it carries no newest_reply or no unread_replies (readInboxDismissSeen), and
-// an entry of the other kind carries none of them, whatever else it holds. takes is what this
-// kind carries, and the words a row left out or an entry of another shape is refused in.
 func readInboxDismissSeenEntry(
 	drawn map[string]json.RawMessage, row, takes string, entry any,
 ) error {
@@ -233,8 +163,6 @@ func readInboxDismissSeenEntry(
 	return nil
 }
 
-// inboxDismissSeenRefused is that refusal, and inboxDismissSeenNoReply the one an id that is not
-// a uuid answers, whichever field of whichever kind carried it.
 func inboxDismissSeenRefused(row, takes string) error {
 	return errorf(apicode.InvalidQuery, "seen_replies[%s] %s", row, takes)
 }
@@ -245,7 +173,6 @@ func inboxDismissSeenNoReply(row, field string) error {
 		row, field)
 }
 
-// dismissInbox answers POST /api/v1/me/inbox/dismiss.
 func (s *server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -261,18 +188,12 @@ func (s *server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// Which form the body is, read once here and once in the transaction's own read
-	// (readInboxDismissThreads). The two are exclusive: a request carrying both would leave it to
-	// the server to decide whether the filters narrow the named rows or name rows of their own.
 	named := rows.named()
 	if named && (input.DismissThrough != nil || input.narrows()) {
 		writeError(w, r, apicode.InvalidQuery,
 			"name threads or the list's filters with dismiss_through, not both")
 		return
 	}
-	// seen_replies belongs to a dismissal that named its rows and to nothing else: a restore
-	// holds a row to nothing, and under the list's filters the read that chooses the rows draws
-	// them (readInboxDismissThreads), the server standing in for the page there.
 	if input.SeenReplies != nil && input.Restore {
 		writeError(w, r, apicode.InvalidQuery,
 			"a restore clears the marks and takes no seen_replies")
@@ -290,9 +211,6 @@ func (s *server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// The narrowing a filtered request matches its rows by. A request that named its rows is read by
-	// those ids alone (readInboxDismissThreads), so this stands unread for it, and a reply: row it
-	// names whose thread is an ask the caller does not see is marked (markHiddenTargets) and held as
 	// a row the caller does not hold, by the rule withinSeenTarget states.
 	scope := inboxReadScope{reply: true, agent: true, priorityNone: true, projectNone: true, urgencyNone: true}
 	if named {
@@ -301,8 +219,6 @@ func (s *server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		// Without named rows the request is the list's own filters, and it needs the mark they are
-		// matched against (inboxDismissMark).
 		if !s.inboxDismissMark(w, r, input.DismissThrough) {
 			return
 		}
@@ -315,8 +231,6 @@ func (s *server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 	s.dismissInboxUnder(w, r, actor, inboxDismissPlanOf(input), rows, scope)
 }
 
-// dismissInboxByType answers POST /api/v1/me/inbox/dismiss-by-type: the dismissal, or the restore,
-// by the list's narrowing alone, narrowed by thread type.
 func (s *server) dismissInboxByType(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -339,9 +253,6 @@ func (s *server) dismissInboxByType(w http.ResponseWriter, r *http.Request) {
 	s.dismissInboxUnder(w, r, actor, plan, inboxDismissRows{}, scope)
 }
 
-// inboxDismissMark checks the mark a dismissal by the list's narrowing matches its rows against,
-// read as every mark on these routes is read (RFC3339, no further ahead of the server clock than a
-// minute) and carried on as the caller's own text, or writes the refusal and answers false.
 func (s *server) inboxDismissMark(w http.ResponseWriter, r *http.Request, through *string) bool {
 	if through == nil {
 		writeError(w, r, apicode.InvalidState, "dismiss_through is required")

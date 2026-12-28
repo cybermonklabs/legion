@@ -6,25 +6,12 @@ import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import { typeText, withMarksEditor } from "./marks-editor";
 import { pasteHtml, withHTMLElementGlobal } from "./paste";
 
-// A person types a block's Markdown marker on an empty line, one character at a time, and the
-// commonmark preset's input rule takes the last one: it deletes the marker and turns the line into
-// the block, and never inserts the space that triggered it. Then they type into the new block.
-// The editor is `withMarksEditor`'s, as Dispatch's document builds it, with authorship marks on
-// and the reader `alice`, so what she types carries `proofAuthored` by `human:alice`. Authorship
-// is read in the editor and in the shared Yjs document, which is where Dispatch stores it: the
-// Markdown of a code block typed with no language holds none of its marks (upstream's
-// `code-block-ext.ts` writes them after the fence's language), and the server's Markdown holds
-// no authorship at all. The next paragraph's Markdown is held to what it was.
-
-/** A text block's text in runs, each with the author its `proofAuthored` mark names, or null
- *  where no authorship mark covers it. */
 type Runs = [string, string | null][];
 
 const TYPIST = "human:alice";
 const OTHER_AUTHOR = "human:bob";
 const WORDS = "New words";
 
-/** The paragraph after the empty line, as the editor's Markdown writes it, and its text's runs. */
 const NEXT_PARAGRAPHS: { label: string; markdown: string; runs: Runs }[] = [
   { label: "no marks", markdown: "After", runs: [["After", null]] },
   {
@@ -34,7 +21,6 @@ const NEXT_PARAGRAPHS: { label: string; markdown: string; runs: Runs }[] = [
   },
 ];
 
-/** Each marker, the block its input rule makes of the empty line, and that block's text block. */
 const MARKERS = [
   {
     marker: "## ",
@@ -68,18 +54,14 @@ function authorship(block: ProseMirrorNode | null): Runs {
   return runs;
 }
 
-/** The Markdown of the document's last block, which is the paragraph after the empty line: the
- *  block after the last blank line, since that paragraph is one line. */
 function lastBlockMarkdown(markdown: string): string {
   return markdown.slice(markdown.lastIndexOf("\n\n") + 2);
 }
 
-/** Types `text` one character at a time, each through the keystroke's own path (`typeText`). */
 function typeEach(view: EditorView, text: string): void {
   for (const character of text) typeText(view, character);
 }
 
-/** The position `offset` characters into the text of the document's block `index`. */
 function inBlock(view: EditorView, index: number, offset: number): number {
   return view.state.doc.resolve(0).posAtIndex(index) + 1 + offset;
 }
@@ -101,7 +83,6 @@ for (const { marker, made, block, textblock } of MARKERS) {
         expect(view.state.doc.child(1).content.size).toBe(0);
         const nextParagraph = view.state.doc.child(2).toJSON();
         const nextMarkdown = lastBlockMarkdown(handle.getMarkdown());
-        // The seed: the paragraph after the empty line holds the marks it was written with.
         expect(authorship(view.state.doc.child(2))).toEqual(next.runs);
         expect(shared().child(2).toJSON()).toEqual(nextParagraph);
         expect(nextMarkdown).toBe(`${next.markdown}\n`);
@@ -132,8 +113,6 @@ test("text typed into or over another author's words is the typist's, and their 
   await withMarksEditor(`Before\n\n${seeded}\n`, ({ view, ydoc }) => {
     expect(authorship(view.state.doc.child(1))).toEqual([["After words", OTHER_AUTHOR]]);
 
-    // A caret inside the run: the typed character takes the run's mark as it goes in, and the
-    // typist's mark replaces it on that character alone.
     select(view, inBlock(view, 1, "Af".length));
     typeText(view, "X");
     expect(authorship(view.state.doc.child(1))).toEqual([
@@ -142,7 +121,6 @@ test("text typed into or over another author's words is the typist's, and their 
       ["ter words", OTHER_AUTHOR],
     ]);
 
-    // Text typed over a selection: the selected words go, and the typed text is the typist's.
     select(view, inBlock(view, 1, "AfX".length), inBlock(view, 1, "AfXter".length));
     typeText(view, "YZ");
     const runs: Runs = [
@@ -157,13 +135,6 @@ test("text typed into or over another author's words is the typist's, and their 
   });
 });
 
-// A paste reaches the tracker only where both clipboard plugins before it decline, which is in a
-// code block (`clipboardPastePlugin`, src/clipboard-paste.ts, and Milkdown's own): the tracker
-// pastes the slice and marks what it put in the document `unknown:pasted`, unless the slice holds
-// authorship of its own. Each paste here is a whole browser paste (`pasteHtml`, tests/paste.ts)
-// over "left" in a code block whose text Bob wrote. The editor's Markdown keeps a code block's
-// marks in its fence's info string, after the language (upstream's `code-block-ext.ts`).
-
 const PASTED = "unknown:pasted";
 const BOBS_CODE = "const left = 1; const right = 2;";
 const BOBS_MARKS = [
@@ -173,7 +144,6 @@ const BOBS_CODE_BLOCK = `\`\`\`ts proof:${btoa(JSON.stringify(BOBS_MARKS))}\n${B
 const PREFIX: [string, string | null] = ["const ", OTHER_AUTHOR];
 const SUFFIX: [string, string | null] = [" = 1; const right = 2;", OTHER_AUTHOR];
 
-/** Every text block's runs, in document order. */
 function documentRuns(doc: ProseMirrorNode): Runs {
   const runs: Runs = [];
   doc.descendants((node) => {

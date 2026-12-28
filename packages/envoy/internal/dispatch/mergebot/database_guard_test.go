@@ -89,6 +89,11 @@ func runDatabaseTestProcess(t *testing.T, name string, values map[string]string)
 	command := exec.CommandContext(t.Context(), executable, "-test.run=^"+name+"$", "-test.v", "-test.timeout=90s")
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
+		// The child runs the named witness even if it belongs to another shard.
+		switch key {
+		case "TEST_SHARD_INDEX", "TEST_TOTAL_SHARDS", "TEST_SHARD_STATUS_FILE":
+			continue
+		}
 		if _, changed := values[key]; !changed {
 			command.Env = append(command.Env, entry)
 		}

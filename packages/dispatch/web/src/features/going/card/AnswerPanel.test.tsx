@@ -1,9 +1,8 @@
-import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import {
   GOING_ERROR_ANSWER_DID_NOT_ARRIVE,
   GOING_ERROR_ANSWER_FAILED,
   GOING_ERROR_NO_MODEL_CONFIGURED,
-  GOING_EVENT_BLOCK,
   GOING_EVENT_END,
   GOING_EVENT_ERROR,
   GOING_EVENT_ITEM,
@@ -12,16 +11,18 @@ import {
   GOING_EVENT_WAIT,
 } from "@legion/contracts";
 import { screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { renderWithQueries } from "../../../__tests__/query-provider";
 import { installResizeObserver, type ResizeControl } from "../../../__tests__/scroll-box";
 import { api } from "../../../api/client";
-import type { GoingBlockData, GoingEvent } from "../../../api/types";
+import { clockWords } from "../../../lib/clock-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { clockWords } from "../../search/blocks/block-cells";
+import { AnswerBlock } from "../../search/blocks/AnswerBlock";
 import { AnswerPanel } from "./AnswerPanel";
-import { freshAnswer, type GoingAnswer, withFrame } from "./useGoingAnswer";
+import { freshAnswer, type GoingAnswer, type ShortGoingEvent, withFrame } from "./useGoingAnswer";
 
 beforeAll(warmMarkdownRenderer);
 
@@ -33,30 +34,41 @@ afterEach(() => {
   resize.restore();
 });
 
-function answerOf(frames: readonly GoingEvent[]): GoingAnswer {
-  return frames.reduce(withFrame, freshAnswer("what is open in DEMO?", false, "run-1"));
+function answerOf(frames: readonly ShortGoingEvent[]): GoingAnswer {
+  return frames.reduce(withFrame, freshAnswer("what is open in DEMO?", "run-1"));
 }
 
 function draw(
   answer: GoingAnswer,
-  { onOpenInPanel, onStop }: { onOpenInPanel?: () => void; onStop?: () => void } = {}
+  {
+    children,
+    onOpenInPanel,
+    onStop,
+  }: { children?: ReactNode; onOpenInPanel?: () => void; onStop?: () => void } = {}
 ): HTMLElement {
   renderWithQueries(
     <MemoryRouter>
-      <AnswerPanel answer={answer} onOpenInPanel={onOpenInPanel} onStop={onStop} stale={false} />
+      <AnswerPanel answer={answer} onOpenInPanel={onOpenInPanel} onStop={onStop} stale={false}>
+        {children}
+      </AnswerPanel>
     </MemoryRouter>
   );
   return screen.getByTestId("going-answer");
 }
 
-const text = (words: string): GoingEvent => ({ data: { text: words }, event: GOING_EVENT_TEXT });
-const plan: GoingEvent = {
+const text = (words: string): ShortGoingEvent => ({
+  data: { text: words },
+  event: GOING_EVENT_TEXT,
+});
+const plan: ShortGoingEvent = {
   data: { href: "/DEMO/artifact/plan-md", id: "plan-md", kind: "document", title: "Plan" },
   event: GOING_EVENT_ITEM,
 };
-const end = (items: number): GoingEvent => ({ data: { items, words: 4 }, event: GOING_EVENT_END });
-const failure = (code: string): GoingEvent => ({ data: { code }, event: GOING_EVENT_ERROR });
-const block = (data: GoingBlockData): GoingEvent => ({ data, event: GOING_EVENT_BLOCK });
+const end = (items: number): ShortGoingEvent => ({
+  data: { items, words: 4 },
+  event: GOING_EVENT_END,
+});
+const failure = (code: string): ShortGoingEvent => ({ data: { code }, event: GOING_EVENT_ERROR });
 
 test("a streaming answer draws its text so far and its sources, busy, with Stop and no Open in panel where none is offered", () => {
   const card = draw(answerOf([text("Two issues are open\\."), plan]), { onStop: () => undefined });
@@ -69,6 +81,125 @@ test("a streaming answer draws its text so far and its sources, busy, with Stop 
   expect(source.getAttribute("href")).toBe("/DEMO/artifact/plan-md");
   expect(screen.getByTestId("going-answer-stop").textContent).toBe("Stop");
   expect(screen.queryByTestId("going-answer-open")).toBeNull();
+});
+
+test("the answer actions are native buttons and only Stop leaves focus in the question", async () => {
+  const user = userEvent.setup();
+  const onStop = mock(() => {});
+  const onOpenInPanel = mock(() => {});
+  renderWithQueries(
+    <MemoryRouter>
+      <input aria-label="Question" />
+      <AnswerPanel
+        answer={answerOf([text("Two issues are open\\.")])}
+        onOpenInPanel={onOpenInPanel}
+        onStop={onStop}
+        stale={false}
+      />
+    </MemoryRouter>
+  );
+  const question = screen.getByRole("textbox", { name: "Question" });
+  const stop = screen.getByRole("button", { name: "Stop" });
+  const open = screen.getByRole("button", { name: "Open in panel" });
+
+  expect(stop).toBe(screen.getByTestId("going-answer-stop"));
+  expect(open).toBe(screen.getByTestId("going-answer-open"));
+  for (const button of [stop, open]) {
+    expect(button).toBeInstanceOf(HTMLButtonElement);
+    expect(button.getAttribute("type")).toBe("button");
+  }
+
+  await user.click(question);
+  expect(document.activeElement).toBe(question);
+
+  await user.pointer({ keys: "[MouseLeft>]", target: stop });
+  expect(document.activeElement, "Stop's press moved focus off the question").toBe(question);
+  expect(onStop).not.toHaveBeenCalled();
+  await user.pointer({ keys: "[/MouseLeft]", target: stop });
+  expect(document.activeElement).toBe(question);
+  expect(onStop).toHaveBeenCalledTimes(1);
+  expect(onOpenInPanel).not.toHaveBeenCalled();
+
+  await user.pointer({ keys: "[MouseLeft>]", target: open });
+  expect(document.activeElement, "Open in panel's press did not take focus").toBe(open);
+  expect(onOpenInPanel).not.toHaveBeenCalled();
+  await user.pointer({ keys: "[/MouseLeft]", target: open });
+  expect(onOpenInPanel).toHaveBeenCalledTimes(1);
+  expect(onStop).toHaveBeenCalledTimes(1);
+});
+
+test("an inline issue citation takes the current router to the issue", async () => {
+  const key = "CORE-1";
+  const href = `/issues/${key}`;
+  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key,
+    project: "CORE",
+    status: "todo",
+    title: "Quasar log",
+  });
+  const answer = answerOf([
+    text(`Read ${key}.`),
+    { data: { href, id: key, kind: "issue", title: "Quasar log" }, event: GOING_EVENT_ITEM },
+    end(1),
+  ]);
+  function Location() {
+    return <output data-testid="router-path">{useLocation().pathname}</output>;
+  }
+  const view = renderWithQueries(
+    <MemoryRouter>
+      <Location />
+      <AnswerPanel answer={answer} onOpenInPanel={undefined} onStop={undefined} stale={false} />
+    </MemoryRouter>
+  );
+  try {
+    const citation = await within(screen.getByTestId("going-answer-text")).findByRole("link");
+    expect(citation.getAttribute("href")).toBe(href);
+    await userEvent.setup().click(citation);
+    expect(screen.getByTestId("router-path").textContent).toBe(href);
+  } finally {
+    view.unmount();
+    summary.mockRestore();
+  }
+});
+
+test("an issue link in the answer table takes the current router to the issue", async () => {
+  const key = "CORE-1";
+  const href = `/issues/${key}`;
+  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key,
+    project: "CORE",
+    status: "todo",
+    title: "Quasar log",
+  });
+  const answer = answerOf([end(0)]);
+  const block = {
+    kind: "table",
+    rows: [{ key, title: "Quasar log" }],
+    spec: { columns: ["key", "title"], params: {}, source: "read_progress", table: "issues" },
+    title: "Open issues",
+  } as const;
+  function Location() {
+    return <output data-testid="router-path">{useLocation().pathname}</output>;
+  }
+  const view = renderWithQueries(
+    <MemoryRouter>
+      <Location />
+      <AnswerPanel answer={answer} onOpenInPanel={undefined} onStop={undefined} stale={false}>
+        <AnswerBlock block={block} />
+      </AnswerPanel>
+    </MemoryRouter>
+  );
+  try {
+    const link = await within(screen.getByRole("table")).findByRole("link");
+    expect(link.getAttribute("href")).toBe(href);
+    await userEvent.setup().click(link);
+    expect(screen.getByTestId("router-path").textContent).toBe(href);
+  } finally {
+    view.unmount();
+    summary.mockRestore();
+  }
 });
 
 test("an answer the server replaced shows only the answer that took its place, and says so", () => {
@@ -130,36 +261,40 @@ test("a failure this page does not know is said in words, not as its code", () =
   );
 });
 
-test("a chart the answer draws follows its text, captioned with its title, from its frame's rows", () => {
-  draw(
-    answerOf([
-      text("Events rose"),
-      block({
-        kind: "chart",
-        rows: [
-          { events: 3, week: "2026-W44" },
-          { events: 5, week: "2026-W45" },
-        ],
-        spec: {
-          mark: "line",
-          params: { project: "DEMO" },
-          source: "read_project_activity",
-          table: "weeks",
-          x: "week",
-          y: "events",
-        },
-        title: "Events by week",
-      }),
-      end(0),
-    ])
-  );
+test("a supplied chart follows the answer text and keeps its caption and source", () => {
+  draw(answerOf([text("Events rose"), end(0)]), {
+    children: (
+      <AnswerBlock
+        block={{
+          kind: "chart",
+          rows: [
+            { events: 3, week: "2026-W44" },
+            { events: 5, week: "2026-W45" },
+          ],
+          spec: {
+            mark: "line",
+            params: { project: "DEMO" },
+            source: "read_project_activity",
+            table: "weeks",
+            x: "week",
+            y: "events",
+          },
+          title: "Events by week",
+        }}
+      />
+    ),
+  });
   const figure = screen.getByTestId("going-block");
+  expect(
+    screen.getByTestId("going-answer-text").compareDocumentPosition(figure) &
+      Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   expect(figure.dataset.kind).toBe("chart");
   expect(within(figure).getByTestId("going-block-caption").textContent).toBe("Events by week");
   expect(screen.queryByTestId("going-answer-no-source")).toBeNull();
 });
 
-test("a table the answer draws shows a row for each row of its frame, its issues as chips", async () => {
+test("a supplied table shows a row for each result, with its issues as chips", async () => {
   const summaries = spyOn(api, "getIssueSummary").mockImplementation(async (key: string) => ({
     documents: [],
     key,
@@ -167,24 +302,26 @@ test("a table the answer draws shows a row for each row of its frame, its issues
     status: "todo",
     title: `The issue ${key}`,
   }));
-  draw(
-    answerOf([
-      block({
-        kind: "table",
-        rows: [
-          { key: "DEMO-12", status: "todo", title: "Twelve" },
-          { key: "DEMO-13", status: "done", title: "Thirteen" },
-        ],
-        spec: {
-          columns: ["key", "status"],
-          params: { project: "DEMO" },
-          source: "read_progress",
-          table: "issues",
-        },
-        title: "Open issues",
-      }),
-    ])
-  );
+  draw(answerOf([]), {
+    children: (
+      <AnswerBlock
+        block={{
+          kind: "table",
+          rows: [
+            { key: "DEMO-12", status: "todo", title: "Twelve" },
+            { key: "DEMO-13", status: "done", title: "Thirteen" },
+          ],
+          spec: {
+            columns: ["key", "status"],
+            params: { project: "DEMO" },
+            source: "read_progress",
+            table: "issues",
+          },
+          title: "Open issues",
+        }}
+      />
+    ),
+  });
   const figure = screen.getByTestId("going-block");
   expect(figure.dataset.kind).toBe("table");
   expect(within(figure).getAllByRole("row")).toHaveLength(3);

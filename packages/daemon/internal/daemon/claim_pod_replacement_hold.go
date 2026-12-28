@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A successful replacement can delete its notice record before shutdown frames arrive.
-// Recovery therefore reads preparations independently of those records, including a memory
-// hold whose release committed but whose acknowledgement was lost.
 func (s *supervision) reconcilePodReplacementHolds(ctx context.Context, claims []supervise.Claim) {
 	reader, ok := s.runtime.(runtime.ActReader)
 	if !ok {

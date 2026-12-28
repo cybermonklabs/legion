@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// Without the attach's repair, a sync planned against the old partition list
-// can miss the row moved out of the default partition while it waits.
 func TestMeaningVectorAttachRepairsConcurrentSourceRemoval(t *testing.T) {
 	t.Parallel()
 	for _, operation := range []string{"delete", "clear"} {
@@ -127,8 +125,6 @@ func TestMeaningVectorAttachRepairsConcurrentSourceRemoval(t *testing.T) {
 	}
 }
 
-// Distinct repair keys come from the rows actually moved, not from owner_id,
-// which lacks the comment/message/ask prefix used by the repair function.
 func TestMeaningVectorAttachQueuesDistinctMovedOwnersAndRollsBack(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)

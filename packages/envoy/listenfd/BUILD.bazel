@@ -28,6 +28,7 @@ go_library(
 
 go_test(
     name = "listenfd_test",
+    size = "small",
     srcs = [
         "check_test.go",
         "inspect_test.go",

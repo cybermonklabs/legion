@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -32,7 +33,6 @@ type Server struct {
 // Option changes what New composes.
 type Option func(*settings)
 
-// settings is what New composes: the module list, and whether the server serves the test hooks.
 type settings struct {
 	modules     []app.Module
 	noTestHooks bool
@@ -62,14 +62,11 @@ func New(t testing.TB, options ...Option) Server {
 		t.Fatalf("the composition refused the module list: %s", strings.Join(faults, "; "))
 	}
 	mux := &routing.RecordingMux{}
-	background := routes.MountOn(appContext(t, !set.noTestHooks), mux, app.MountModules(set.modules))
+	background := routes.MountOn(appContext(t, !set.noTestHooks), mux, app.MountModules(set.modules), roles.All)
 	testcleanup.Add(t, background.Wait)
 	return Server{Mux: mux, Modules: set.modules, Composed: composed}
 }
 
-// appContext is the application context New mounts the router of: no database, an in-memory
-// people store, header identity over it, a document service with no store, the test hooks on or
-// off and the test's own lifetime.
 func appContext(t testing.TB, testHooks bool) *routes.AppContext {
 	t.Helper()
 	people := &memoryPeople{people: map[string]auth.PersonMembership{}}
@@ -94,8 +91,6 @@ func appContext(t testing.TB, testHooks bool) *routes.AppContext {
 	return ctx
 }
 
-// memoryPeople is a people store that keeps who signed in, in memory: a composition mounts routes
-// and reads nobody, so nothing here is dated.
 type memoryPeople struct {
 	mu     sync.Mutex
 	people map[string]auth.PersonMembership

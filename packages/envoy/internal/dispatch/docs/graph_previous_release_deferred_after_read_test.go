@@ -14,32 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A version the release before this one writes during a roll and leaves owed an index reaches the
-// store when this build's tick reads its event while the index is still owed and that release's
-// own block-index reconciliation indexes the version before this build's drain reaches the
-// document, and the census reaches zero with no second backfill.
-//
-// That release defers the index of a version as this build does (deferBlockIndexBlocks): it
-// records the version and its artifact.version event, migration 0122's trigger sets
-// document_block_versions.version null, the debt every release reads and drains, and it indexes
-// nothing yet. This build's tick reads the event while the version is still null and marks the
-// document with this build's own mark (markVersionedDocuments): a null version is not the version
-// this build's store stated. Before this build's drain reaches the document, that release's
-// block-index reconciliation indexes the version itself: it deletes the row of the link the
-// version moves off the inner paragraph, inserts the row of the link it moves onto the middle one
-// naming no node, sets the version and records it indexed, and never touches store_owed_at. The
-// version is then non-null, a document whose version is non-null is owed this build's pass only
-// through the mark (owedDocuments, refs.OwedBlockIndexDebts), and the event is already behind this
-// build's cursor. Were a null version not marked, nothing would bring this build back to the
-// document: the link row would keep naming no node, the store would go on asserting the link the
-// version dropped, and the census would refuse both until someone ran the backfill again, which
-// nothing tells anyone to do.
-//
-// The test puts that release's index between this build's read of the event and its drain: it
-// runs the tick's first step on its own (readEventsAfterCursor, which commits its mark), has the
-// stand-in for that release's block index index the deferred version
-// (indexVersionAsThePreviousRelease), and then runs this build's ticks while that release serves
-// and once it has left.
 func TestADeferredVersionThePreviousReleaseIndexesAfterThisBuildsTickReadItReachesTheStore(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -49,8 +23,6 @@ func TestADeferredVersionThePreviousReleaseIndexesAfterThisBuildsTickReadItReach
 	const slug = "deferred-after-read"
 	document := createOwedDocument(t, database, service, "CORE-1", "", slug, nestedSpec(slug), "")
 	settle(t, database, document)
-	// Rows of every other kind the census reads, as TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore
-	// seeds them, so the census can pass only on agreement and never refuses an empty kind here.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into comments (issue_key, author, body) values
 			('CORE-1', '{"kind":"user","id":"Alice"}', 'A remark written before the store existed.'),
@@ -68,12 +40,9 @@ func TestADeferredVersionThePreviousReleaseIndexesAfterThisBuildsTickReadItReach
 	requireCensusReadsZero(t, database, "after this build drained the backfill's mark, before any version of the previous release")
 	awaitedBlockIndexTick(t, service)
 
-	// A roll: a process of this build and one of the release before serve side by side.
 	registerProcess(t, database, "")
 	previousLeaves := registerProcess(t, database, previousReleaseCommit)
 
-	// The release before this one writes a version that moves the mention onto the middle
-	// paragraph and leaves its index owed.
 	deferred := deferAsThePreviousRelease(t, database, service, document, slug)
 	if stands := blockIndexAt(t, database, document); stands != nil {
 		t.Fatalf("the previous release's deferred version left the blocks of %s standing at %d, want them owed an index: this test proves nothing", document, *stands)
@@ -82,8 +51,6 @@ func TestADeferredVersionThePreviousReleaseIndexesAfterThisBuildsTickReadItReach
 		t.Fatalf("%d document(s) hold this build's mark after the previous release's deferred version, want none: this test proves nothing", marked)
 	}
 
-	// This build's tick reads the version's event while the version is still owed an index: the
-	// tick's first step on its own, once the safe horizon has reached the event.
 	if _, err := service.blockIndexHorizon().Await(testwait.Context(t)); err != nil {
 		t.Fatalf("await the event log's safe horizon: %v", err)
 	}
@@ -103,8 +70,6 @@ func TestADeferredVersionThePreviousReleaseIndexesAfterThisBuildsTickReadItReach
 		t.Errorf("document %s holds no mark of this build's after its tick read the event of a version still owed an index, want it marked", document)
 	}
 
-	// Before this build's drain reaches the document, the previous release's block-index
-	// reconciliation indexes the deferred version itself.
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +87,6 @@ func TestADeferredVersionThePreviousReleaseIndexesAfterThisBuildsTickReadItReach
 		t.Fatalf("the previous release's link row of %s names its node (%d block row(s) name none), so this test proves nothing", document, blocks)
 	}
 
-	// This build's ticks while the previous release serves, then once it has left.
 	awaitedBlockIndexTick(t, service)
 	drainBlockIndex(t, service, "after the previous release indexed the deferred version")
 	previousLeaves()
@@ -146,9 +110,6 @@ func TestADeferredVersionThePreviousReleaseIndexesAfterThisBuildsTickReadItReach
 	requireCensusReadsZero(t, database, "after the previous release indexed a version this build's tick had read while it was owed, and this build ticked, with no second backfill")
 }
 
-// deferredVersion is a version the stand-in for the release before this one wrote and left owed
-// an index (deferAsThePreviousRelease): its number, its time and the event that recorded it, its
-// render, and the link it moves, dropped off the inner paragraph and added onto the middle one.
 type deferredVersion struct {
 	number         int
 	at             time.Time
@@ -158,16 +119,6 @@ type deferredVersion struct {
 	dropped, added blockLinkRow
 }
 
-// deferAsThePreviousRelease has the stand-in for the release before this one write the next
-// version of document slug, a nestedSpec whose blocks this build has stated, and leave its index
-// owed: the inner paragraph's mention of CORE-2 moves onto the middle paragraph, as
-// moveLinkAsThePreviousRelease moves it, the edit reaches the store through the room, and the
-// settlement writes the version and its artifact.version event and clears the pending settlement
-// (settleVersionAsThePreviousRelease). It indexes no block: migration 0122's trigger leaves the
-// version null, and nothing here touches store_owed_at. That release's version write indexes the
-// version's own text with the whole grammar all the same (refs.SettleOwed), so the row the
-// version's insert owes the re-index queue is settled here, as moveLinkAsThePreviousRelease
-// settles it, and the version's event is the only way left for this build to reach the document.
 func deferAsThePreviousRelease(t *testing.T, database *store.Store, service *Service, document, slug string) deferredVersion {
 	t.Helper()
 	ctx := context.Background()

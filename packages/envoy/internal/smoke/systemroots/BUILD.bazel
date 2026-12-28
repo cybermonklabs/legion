@@ -10,5 +10,6 @@ go_library(
 go_binary(
     name = "systemroots",
     embed = [":systemroots_lib"],
+    pure = "on",
     visibility = ["//packages/envoy:__subpackages__"],
 )

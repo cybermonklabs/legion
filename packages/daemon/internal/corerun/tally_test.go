@@ -11,20 +11,16 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(testpg.Main("legion_corerun_test", m.Run)) }
-
-// The tally core is the smallest core that has every kind of effect the runner handles: an answer
-// it neither carries nor keeps, and an ask it carries into a queue and keeps until its result names
-// it or a withdrawal settles it. Its state is its own table, as a core's is. It shares no project
-// state, asks for no points and holds no fact; the cores that embed it add each where a test needs
-// it.
+func TestMain(m *testing.M) {
+	os.Exit(testpg.Main("legion_corerun_test", func() int { return testwait.Run(m) }))
+}
 
 type tallyState struct {
 	Total  int64
@@ -123,7 +119,6 @@ func (tally) SaveAt(ctx context.Context, tx pgx.Tx, subject string, _ core.Time,
 	return nil
 }
 
-// errNoPoints is the tally core's answer to a point: it asks for none.
 var errNoPoints = errors.New("the tally core asks for no points")
 
 func (tally) PointEvent(context.Context, pgx.Tx, corerun.Point) (tallyEvent, bool, error) {
@@ -154,7 +149,6 @@ func (tally) Names(e tallyEvent) core.EffectID {
 	return 0
 }
 
-// errCarry is the failing write a fail ask plants after the step: its queue row is written first.
 var errCarry = errors.New("the queue refused the ask after its row was written")
 
 func (tally) Carry(ctx context.Context, tx pgx.Tx, subject string, at core.Time, f tallyEffect) error {
@@ -167,7 +161,6 @@ func (tally) Carry(ctx context.Context, tx pgx.Tx, subject string, at core.Time,
 	return nil
 }
 
-// tallyPool is a migrated database with the tally core's own tables.
 func tallyPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	pool := testpg.ClonePool(t, "legion_corerun_test")
@@ -179,13 +172,16 @@ func tallyPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
+func factPool(pool *pgxpool.Pool) corerun.Pool {
+	return testpg.ForProject(pool).(corerun.Pool)
+}
+
 var epoch = time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
 
-// ms is the runner time of t.
 func ms(t time.Time) core.Time { return core.Time(t.UnixMilli()) }
 
 func newTally(pool *pgxpool.Pool, c *clocktest.Fake) *corerun.Runner[tallyState, tallyEvent, tallyEffect] {
-	return corerun.NewComposed[tallyState, tallyEvent, tallyEffect](store.NewPool(pool), tally{}).WithClock(c)
+	return corerun.NewComposed[tallyState, tallyEvent, tallyEffect](factPool(pool), tally{}).WithClock(c)
 }
 
 func apply(t *testing.T, r *corerun.Runner[tallyState, tallyEvent, tallyEffect], subject, key string, e tallyEvent) corerun.Result[tallyEffect] {

@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 )
 
-// clientClosingFileStore is a file store whose Put and Get close the request's client while they
-// run, as a client that leaves while the store works, and answer what the call's context then
-// answers, as a store call the close cut off. Until closeClient is set it is the memory store it
-// wraps, so a test uploads through it first.
 type clientClosingFileStore struct {
 	*filestest.Memory
 	closeClient context.CancelFunc
@@ -38,9 +34,6 @@ func (s *clientClosingFileStore) Get(ctx context.Context, sha string) (*files.Ob
 	return nil, s.closed(ctx)
 }
 
-// closed closes the client and answers the call's context's error: the request's cancel, which
-// ends the call's context at once when the call runs on the request's context, and otherwise an
-// error that is no cancel, which the route then logs as the store's fault.
 func (s *clientClosingFileStore) closed(ctx context.Context) error {
 	s.closeClient()
 	if err := ctx.Err(); err != nil {
@@ -49,10 +42,6 @@ func (s *clientClosingFileStore) closed(ctx context.Context) error {
 	return errors.New("the store call's context did not end with its client's")
 }
 
-// requireClosedByClient fails the test unless logged holds one request line for method and route
-// reading 499, the one debug line of a request its client closed and no level=ERROR line, and
-// unless response is the answer the route gives a store that failed, 502 FILE_STORE_UNAVAILABLE,
-// which a client still reading takes for the failure it is.
 func requireClosedByClient(t *testing.T, logged *logBuffer, response *httptest.ResponseRecorder, method, route string) {
 	t.Helper()
 	lines := routeLines(t, logged, method, route)
@@ -70,11 +59,8 @@ func requireClosedByClient(t *testing.T, logged *logBuffer, response *httptest.R
 	}
 }
 
-// An upload whose client closes it while the file store writes its bytes is no fault of the
-// store's: the request line reads 499, it writes the debug line and no level=ERROR line, it is
-// still answered 502 FILE_STORE_UNAVAILABLE, and no version is left behind.
+//nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestAnUploadItsClientClosedIsLoggedAs499(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	store := &clientClosingFileStore{Memory: filestest.NewMemory()}
 	handler, database, _ := newTestServer(t, testServerOptions{files: store})
 	issue := fileIssue(t, handler)
@@ -103,12 +89,8 @@ func TestAnUploadItsClientClosedIsLoggedAs499(t *testing.T) {
 	}
 }
 
-// A file version's read whose client closes it while the file store opens the object is no fault
-// of the store's: the request line reads 499, it writes the debug line and no level=ERROR line, and
-// it is still answered 502 FILE_STORE_UNAVAILABLE. The version's row holds no bytes, since the
-// server stores them in the bucket, so the read goes to the store.
+//nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestAFileReadItsClientClosedIsLoggedAs499(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	store := &clientClosingFileStore{Memory: filestest.NewMemory()}
 	handler, _, _ := newTestServer(t, testServerOptions{files: store})
 	issue := fileIssue(t, handler)

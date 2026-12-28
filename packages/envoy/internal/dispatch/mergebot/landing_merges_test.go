@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// A unit every layer of which merged at its tested head, but not as the bot's merge lands it, is
-// not journalled as the bot's merge when its landing ends: a member found merged onto a parent
-// other than the commit the bot read, or a stack whose layers another token merged out of stack
-// order. Its row records the failure, with each layer's commit, and no confirmation.
 func TestMergeBotLandsDirectJournalsNoMergeOutsideTheLandingAsItsOwn(t *testing.T) {
 	t.Run("merged onto another parent", func(t *testing.T) {
 		r, g := newLandingRig(t)
@@ -55,13 +51,6 @@ func TestMergeBotLandsDirectJournalsNoMergeOutsideTheLandingAsItsOwn(t *testing.
 	})
 }
 
-// The bot's merge of a group's first unit that it finds done, after main moved before that merge
-// to another commit holding the staging's tree, is journalled on the commit the bot read before its
-// post, the parent of its squash commit, and not on the staging's base. Here main stands at such a
-// commit, and either GitHub refused the bot's merge of #1 and the bot's failure post on its head
-// did not go out, so another token merged #1 on the success standing there; or the outcome of the
-// bot's merge call was unknown, the bot read #1 unmerged and posted failure on it, and GitHub then
-// applied the merge.
 func TestMergeBotLandsDirectJournalsAFoundFirstMergeOnTheCommitItRead(t *testing.T) {
 	for _, tc := range []string{"a refused merge another token made", "a merge GitHub applied after the bot read it unmerged"} {
 		t.Run(tc, func(t *testing.T) {
@@ -103,9 +92,6 @@ func TestMergeBotLandsDirectJournalsAFoundFirstMergeOnTheCommitItRead(t *testing
 	}
 }
 
-// The bot's own merge that GitHub made onto another commit than the one the bot read, after a push
-// moved main between the bot's read and its merge call, is the bot's merge, and the group stops
-// there: no later member merges onto that untested base.
 func TestMergeBotLandsDirectStoppingWhenItsOwnMergeLandsOnAnotherCommit(t *testing.T) {
 	r, g := newLandingRig(t)
 	moved := false
@@ -130,9 +116,6 @@ func TestMergeBotLandsDirectStoppingWhenItsOwnMergeLandsOnAnotherCommit(t *testi
 	}
 }
 
-// Land merges no GitHub stack in a repository whose stack route is not proven (Bot.Stacks),
-// whatever group its staging came from: the landing stops at the stack's unit, before any post on
-// its heads, and the units before it stay merged.
 func TestMergeBotLandsDirectNoStackOfAnUnprovenRepository(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
 	r.b.Stacks = nil
@@ -146,15 +129,11 @@ func TestMergeBotLandsDirectNoStackOfAnUnprovenRepository(t *testing.T) {
 	}
 }
 
-// Land starts no staging from a group another mode recorded, built at that mode's size and with the
-// stacks stage takes whatever their route: it waits for the window's next pass to record the land
-// group.
 func TestMergeBotLandsDirectStartsNoStagingFromAnotherModesGroup(t *testing.T) {
 	r := newStagingRig(t)
 	wireLandingGitHub(r)
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
 	r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: 2}
-	// A staging step with no window pass before it: the last group is the one stage recorded.
 	r.readiness.Evaluation.Judgement, r.readiness.Evaluation.PassAt = r.group.Judgement, r.group.PassAt
 	mergebot.StagingEvaluationForTest(r.b, stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
 	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
@@ -167,8 +146,6 @@ func TestMergeBotLandsDirectStartsNoStagingFromAnotherModesGroup(t *testing.T) {
 	}
 }
 
-// Each merge-bot failure the bot posts says why the pull request did not merge and what it waits
-// for: a later group's test, before which no success stands on its head.
 func TestMergeBotJustInTimeCheckFailureSaysWhatThePullRequestWaitsFor(t *testing.T) {
 	const next = "tested again in a later group"
 	t.Run("a refused merge", func(t *testing.T) {

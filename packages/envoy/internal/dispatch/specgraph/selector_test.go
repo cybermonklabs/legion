@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// MatchTests picks the entries of exactly the selector's package and test: neither a test whose
-// name only starts with the name nor the same name in another package.
 func TestMatchTestsIsExact(t *testing.T) {
 	t.Parallel()
 	ran := []TestOutcome{
@@ -25,7 +23,6 @@ func TestMatchTestsIsExact(t *testing.T) {
 	}
 }
 
-// A name that runs in both package b and package b_test matches twice (v-citations fixture 6).
 func TestMatchTestsFindsTwo(t *testing.T) {
 	t.Parallel()
 	got, err := MatchTests(Test{Runner: "go", Selector: "example.com/acme/gotest/b TestB"}, readReport(t, "p-and-p-test.jsonl"))
@@ -37,8 +34,6 @@ func TestMatchTestsFindsTwo(t *testing.T) {
 	}
 }
 
-// Another runner, and a go selector that names no one top-level test, are refused with
-// ErrSelector.
 func TestMatchTestsRefusesOtherRunners(t *testing.T) {
 	t.Parallel()
 	ran := []TestOutcome{{Package: "example.com/acme/p", Test: "TestA", Outcome: "pass"}}
@@ -54,7 +49,6 @@ func TestMatchTestsRefusesOtherRunners(t *testing.T) {
 	}
 }
 
-// A go selector is a Go import path and a top-level test name, separated by one space.
 func TestParseSelector(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

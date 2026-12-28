@@ -9,14 +9,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // holdRenew is how often the fill's hold is renewed (holdOptions.Renew), and the bound on the
@@ -35,6 +34,10 @@ const MaxReleaseTimeout = holdRenew
 // The holder stops writing at the loss margin before the row expires; Renew also bounds the
 // take and release statements.
 var holdOptions = duty.HoldOptions{TTL: 15 * time.Second, Renew: holdRenew, Margin: 2 * time.Second}
+
+// ShortTestHoldRenewal is the interval used by subprocess failover tests with ShortTestHold.
+// Those tests can observe several renewals without waiting for the deployment's schedule.
+const ShortTestHoldRenewal = 2 * time.Second
 
 const (
 	// standbyRetry is the interval between attempts without a wake. A dead holder is replaced
@@ -57,29 +60,27 @@ var failRetryBackoff = retry.Backoff{Base: rereadFirst, Cap: failRetryMax}
 // for a caller that bounds Config.StandbyRetry by it: a test shortens the retry, never lengthens it.
 const StandbyRetryBound = standbyRetry
 
-// The lease pool's callers the fill reserves (ReserveLeases): its own goroutine, which takes and
-// releases its hold and runs its batches and its reads one at a time, and the hold's renewal
-// goroutine, which renews the hold beside them.
+// The fill's goroutine takes and releases its hold and runs its batches and reads one at a time.
+// The renewal goroutine renews the hold while the fill runs.
 const (
 	fillCaller        = "search text versions fill"
 	fillRenewalCaller = "search text versions fill hold renewal"
 )
 
-// ReserveLeases reserves the fill's two connections of the lease pool, its own goroutine's and its
-// hold's renewal's (store.LeaseCallers.ForAll), and answers the pool they are taken from, which is
-// the Config.Leases Run takes. The server reserves them while it wires itself, as every caller of
-// the lease pool does, so the count it checks against store.LeasePoolSize is the one the pool is
-// sized for.
-func ReserveLeases(callers *store.LeaseCallers) (*pgxpool.Pool, error) {
-	return callers.ForAll(fillCaller, fillRenewalCaller)
+// LeaseCallers returns the names boot reserves for the fill and its hold renewal.
+func LeaseCallers() []string { return []string{fillCaller, fillRenewalCaller} }
+
+// Leases is the pool surface used to hold, renew, and write fill batches.
+type Leases interface {
+	duty.Holds
+	txBeginner
 }
 
 // Config is what a serving process runs the fill with (Run).
 type Config struct {
 	// Leases is the lease pool the fill takes its hold on, renews it on and writes its batches
-	// through (ReserveLeases): on a pool of its own, a batch waits for no request and a renewal
-	// waits for no batch.
-	Leases *pgxpool.Pool
+	// through. A batch waits for no request and a renewal waits for no batch.
+	Leases Leases
 	// Horizon is the process's one event horizon, which every pass reads the log up to.
 	Horizon *events.Horizon
 	// Latency is the statistic of the answers reads this process serves, which the server
@@ -100,6 +101,9 @@ type Config struct {
 	// StandbyRetry sets the interval between a standby's tries for the hold, the ticker standBy
 	// runs on the fill's clock. Zero keeps standbyRetry (10 s).
 	StandbyRetry time.Duration
+	// ShortTestHold shortens the test's renewal interval and expiry, not the loss margin or
+	// the SQL that takes, renews, and fences the hold. Deployment callers leave it false.
+	ShortTestHold bool
 	// Logger is where the fill logs; nil is slog.Default.
 	Logger *slog.Logger
 	// ReleaseTimeout bounds the holder's release of its hold as Run stops (runner.end): zero, as
@@ -138,13 +142,23 @@ type Config struct {
 	sweepWritten    func(ctx context.Context, tx pgx.Tx, result sweepResult)
 }
 
-// releaseBound is how long the holder's release of its hold may take (runner.end): one renewal
-// interval, MaxReleaseTimeout, or c.ReleaseTimeout where that is set and shorter.
-func (c Config) releaseBound() time.Duration {
-	if c.ReleaseTimeout > 0 {
-		return min(c.ReleaseTimeout, MaxReleaseTimeout)
+func (c Config) holdOptions() duty.HoldOptions {
+	opts := holdOptions
+	if c.ShortTestHold {
+		opts.Renew = ShortTestHoldRenewal
+		opts.TTL = 3 * ShortTestHoldRenewal
 	}
-	return MaxReleaseTimeout
+	return opts
+}
+
+// releaseBound is how long the holder's release of its hold may take (runner.end): one renewal
+// interval, or c.ReleaseTimeout where that is set and shorter.
+func (c Config) releaseBound() time.Duration {
+	renew := c.holdOptions().Renew
+	if c.ReleaseTimeout > 0 {
+		return min(c.ReleaseTimeout, renew)
+	}
+	return renew
 }
 
 // Run fills search_text_versions under fillHoldName until ctx ends. It waits for cfg.Serving
@@ -220,8 +234,10 @@ func newRunner(cfg Config) (*runner, error) {
 	}
 	// Zero is the reach's margin of every serving process, the store's 1 s (textVersionsReachMargin,
 	// through store.ComputeTextVersionsReach). A test sets a shorter one on a filler of its own:
-	// testFiller passes the store's TextVersionsReachMargin to newFiller.
-	fill := newFiller(cfg.Leases, cfg.Horizon, c, 0)
+	// testFiller passes the store's TextVersionsReachMargin to newFiller. The fill reads document
+	// versions in the head schema's form (versions.HeadForm): only a serving process runs it, and a
+	// serving process serves a migrated database.
+	fill := newFiller(cfg.Leases, cfg.Horizon, c, 0, versions.HeadForm)
 	fill.logger = logger
 	fill.holder = uuid.New()
 	fill.pause = sessionanswers.Pause(cfg.Latency, c.Now, c.Sleep, logger, keywordPauseLines)
@@ -314,9 +330,9 @@ func (r *runner) standBy(ctx context.Context) *duty.Hold {
 // fill's clock. The hold runs on that clock too (duty.HoldOptions.Clock): its renewals every
 // holdOptions.Renew and its loss deadline, which lost reads on the same clock.
 func (r *runner) tryHold(ctx context.Context) (*duty.Hold, error) {
-	bounded, cancel := r.fill.clock.WithTimeout(ctx, holdOptions.Renew)
+	opts := r.cfg.holdOptions()
+	bounded, cancel := r.fill.clock.WithTimeout(ctx, opts.Renew)
 	defer cancel()
-	opts := holdOptions
 	opts.Clock = r.fill.clock
 	return duty.TryHold(bounded, r.cfg.Leases, fillHoldName, r.fill.holder, opts)
 }

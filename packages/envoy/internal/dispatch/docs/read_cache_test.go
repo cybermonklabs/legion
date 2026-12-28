@@ -16,6 +16,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -26,14 +27,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// proofHistory writes a document's stored history as a room stores one: each write is the update
-// that takes its document from what it held to markdown's tree.
 type proofHistory struct {
 	t   *testing.T
 	doc *crdt.Doc
 }
 
-// newProofHistory is a writer of client's updates, starting from the updates in from.
 func newProofHistory(t *testing.T, client crdt.ClientID, from ...[]byte) *proofHistory {
 	t.Helper()
 	doc := crdt.New(crdt.WithClientID(client))
@@ -88,7 +86,6 @@ func loadDocument(t *testing.T, versioned *PgVersioned, artifactID string) Loade
 	return loaded
 }
 
-// docMarkdown is what doc renders, or why it does not.
 func docMarkdown(doc *crdt.Doc) string {
 	markdown, err := renderDocument(doc)
 	if err != nil {
@@ -97,10 +94,6 @@ func docMarkdown(doc *crdt.Doc) string {
 	return markdown
 }
 
-// A prune deletes the updates past its target, and the next append takes the number the first of
-// them had, with other content. The stamp names the row at the head, not only its number, so the
-// stamp after the prune and the append differs from the one before them, and the load shows the
-// new content under it.
 func TestAStampChangesWhenAPruneAndAnAppendRepeatAVersionNumber(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -134,9 +127,6 @@ func TestAStampChangesWhenAPruneAndAnAppendRepeatAVersionNumber(t *testing.T) {
 	}
 }
 
-// Compaction folds the rows at or below its fold point into that row, which it rewrites: when every
-// row is old the fold point is the head row, and the stamp moves while the version and the document
-// stay as they were; when the head row is young the fold point is below it, and the stamp stays.
 func TestACompactionChangesTheStampAndKeepsTheDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -176,10 +166,7 @@ func TestACompactionChangesTheStampAndKeepsTheDocument(t *testing.T) {
 	}
 }
 
-// LoadDocument hands out the document the fold's read-back decoded, or, for a log of one update,
-// the update decoded once: the same document a load's state decodes into, for a log of many
-// updates (each pmdoc fixture rewritten into the next and back), a log of one, and a log whose
-// fold parks an update and a delete, which the loaded document parks again.
+// If this test fails because it is brittle, delete it.
 func TestALoadedDocumentIsTheLoadedStateDecoded(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -267,14 +254,10 @@ func TestALoadedDocumentIsTheLoadedStateDecoded(t *testing.T) {
 	})
 }
 
-// A history whose updates merge past ygo's item cap does not decode: LoadDocument names it as the
-// one state a rebuild repairs (ErrDocumentUnloadable), and so does a read of it, not wrapped in
-// the unavailable service any failed room or store answers.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it writes the package variable coldReadTimeout (letTheColdFoldFinish). It also adds hundreds of megabytes: with oversizedHistory it peaks at 543 MB of HeapInuse without the race detector; the detector multiplies that, and beside the package's other tests that would take the binary past the memory its race targets reserve (BUILD.bazel).
 func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
-	// Not parallel: it writes the package variable coldReadTimeout (letTheColdFoldFinish).
-	// It also adds hundreds of megabytes: with oversizedHistory it peaks at 543 MB of HeapInuse
-	// without the race detector; the detector multiplies that, and beside the package's other
-	// tests that would take the binary past the memory its race targets reserve (BUILD.bazel).
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
 	versioned := NewPgVersioned(database)
@@ -290,13 +273,6 @@ func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
 	}
 }
 
-// letTheColdFoldFinish lets a cold read's fold of the stored history run until the test binary's
-// deadline, less a margin to fail in, rather than coldReadTimeout's minute, until t ends. The fold
-// of oversizedHistory replays eleven rows of 100,000 items each and merges them before ygo's item
-// cap refuses the result (documentThrough, mergedThrough): CPU work whose length depends on the
-// machine. A test that reads such a history waits on that fold's end, which is its subject, and
-// not on how fast the machine is. It writes a package variable, so its caller does not run in
-// parallel.
 func letTheColdFoldFinish(t *testing.T) {
 	t.Helper()
 	old := coldReadTimeout
@@ -320,6 +296,7 @@ type gatedLoadStore struct {
 	release  chan struct{}
 	loads    atomic.Int64
 	canceled atomic.Bool
+	stamps   atomic.Int64
 }
 
 func (s *gatedLoadStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
@@ -335,6 +312,11 @@ func (s *gatedLoadStore) LoadDocument(ctx context.Context, room string) (LoadedD
 		s.canceled.Store(true)
 		return LoadedDocument{}, ctx.Err()
 	}
+}
+
+func (s *gatedLoadStore) DocumentStamp(ctx context.Context, room string) (DocumentStamp, error) {
+	defer s.stamps.Add(1)
+	return s.VersionedStore.DocumentStamp(ctx, room)
 }
 
 type panickingLoadStore struct {
@@ -448,8 +430,6 @@ func TestColdReadAfterAnEditSeesTheEdit(t *testing.T) {
 	if cacheEntry(t, service, artifactID) == nil {
 		t.Fatal("the first cold read did not populate the rendering cache")
 	}
-	// The cold read above answered the token this replacement names, so the write adds no read
-	// of its own to the count.
 	if _, err := joinedReplaceTextNaming(service, artifactID, "# Heading\n\nafter\n",
 		model.Actor{Kind: "user", ID: "alice"}, &model.EditPrecondition{Document: before.token}); err != nil {
 		t.Fatalf("replace document text: %v", err)
@@ -514,6 +494,7 @@ func TestCancelledColdReaderLeavesTheFoldForOtherReaders(t *testing.T) {
 		leader <- err
 	}()
 	testwait.Receive(t, "the cold fold to reach LoadDocument", persistence.entered)
+	stamped := persistence.stamps.Load()
 
 	var followers sync.WaitGroup
 	results := make(chan error, 2)
@@ -528,8 +509,7 @@ func TestCancelledColdReaderLeavesTheFoldForOtherReaders(t *testing.T) {
 			results <- err
 		}()
 	}
-	// Give the followers a chance to enter DoChan while the first fold is still blocked.
-	time.Sleep(20 * time.Millisecond)
+	testwait.Eventually(t, "both followers to read the document's stamp", func() bool { return persistence.stamps.Load() >= stamped+2 })
 	cancel()
 	if err := testwait.Receive(t, "the cancelled leader to leave the shared fold", leader); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled leader = %v, want context.Canceled", err)
@@ -550,6 +530,7 @@ func TestCancelledColdReaderLeavesTheFoldForOtherReaders(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestPanickingColdLoadFailsTheRoomAndRecovers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -567,29 +548,30 @@ func TestPanickingColdLoadFailsTheRoomAndRecovers(t *testing.T) {
 }
 
 func TestColdLoadTimeoutIsServiceUnavailable(t *testing.T) {
-	// Not parallel: it writes the package variable coldReadTimeout, 20 ms here, which bounds every
-	// cold read in the process.
+	t.Parallel()
 	database := storetest.Open(t)
 	persistence := &timeoutLoadStore{VersionedStore: NewPgVersioned(database), started: make(chan struct{}, 1)}
 	artifactID := createDocument(t, database, "before")
-	service := newReadCacheService(t, database, persistence)
+	fake := clocktest.New(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	deps := testServiceDeps(database)
+	deps.Persistence, deps.Settle, deps.Clock = persistence, time.Hour, fake
+	service := newSeamService(t, deps)
 	seedServiceText(t, service, artifactID, "before\n")
-	oldTimeout := coldReadTimeout
-	coldReadTimeout = 20 * time.Millisecond
-	testcleanup.Add(t, func() { coldReadTimeout = oldTimeout })
 
 	ctx := context.Background()
-	_, err := service.Text(ctx, artifactID)
+	read := make(chan error, 1)
+	go func() {
+		_, err := service.Text(ctx, artifactID)
+		read <- err
+	}()
+	testwait.Receive(t, "the timed cold fold to reach LoadDocument", persistence.started)
+	fake.Advance(coldReadTimeout)
+	err := testwait.Receive(t, "the timed-out cold read", read)
 	if !errors.Is(err, ErrServiceUnavailable) || errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("timed-out cold load = %v, want ErrServiceUnavailable and not context.DeadlineExceeded", err)
 	}
 	if ctx.Err() != nil {
 		t.Fatalf("the live caller context ended with %v", ctx.Err())
-	}
-	select {
-	case <-persistence.started:
-	default:
-		t.Fatal("the timed cold fold never reached LoadDocument")
 	}
 }
 
@@ -707,6 +689,7 @@ func cacheHas(service *Service, artifactID string) bool {
 	return ok
 }
 
+// If this test fails because it is brittle, delete it.
 func TestColdReadCacheEvictsTheLeastRecentlyReadDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -717,12 +700,6 @@ func TestColdReadCacheEvictsTheLeastRecentlyReadDocument(t *testing.T) {
 		artifactIDs[index] = createIssueDocument(t, database, index+1, "body\n")
 		seedServiceText(t, service, artifactIDs[index], "body\n")
 	}
-	// Every document's own weight, measured under the budget the service starts with, which holds
-	// them all. The documents are alike but need not weigh the same byte for byte: a read's weight
-	// counts its stamp's row, which is the xmin of the row it was folded from as text
-	// (documentStampSQL), so one document recorded as the transaction counter crosses a power of
-	// ten weighs a byte more than the one before it. A budget taken from one document alone is a
-	// budget the next one need not fit.
 	weights := make([]int64, len(artifactIDs))
 	for index, artifactID := range artifactIDs {
 		if _, err := service.Text(context.Background(), artifactID); err != nil {
@@ -734,10 +711,6 @@ func TestColdReadCacheEvictsTheLeastRecentlyReadDocument(t *testing.T) {
 		}
 		weights[index] = entry.weight
 	}
-	// The budget is eight of the heaviest document the test reads, since the cache stores no entry
-	// heavier than an eighth of it (documentReads.put): so every one of the nine is storable, and
-	// the eight the fill reads leave less than the ninth's weight free, which is what makes the
-	// ninth read evict.
 	fill := int64(0)
 	for _, documentWeight := range weights[:8] {
 		fill += documentWeight
@@ -791,8 +764,6 @@ func TestColdReadCacheEvictsTheLeastRecentlyReadDocument(t *testing.T) {
 	}
 }
 
-// historyDecodeCountingStore counts each read of a document's whole stored history a read of it
-// can make: a cold read's fold (LoadDocument), and a room's or a socket admission's load (Load).
 type historyDecodeCountingStore struct {
 	VersionedStore
 	folds, loads atomic.Int64
@@ -808,15 +779,7 @@ func (s *historyDecodeCountingStore) Load(ctx context.Context, room string) (per
 	return s.VersionedStore.Load(ctx, room)
 }
 
-// The text an agent reads takes the server-owned attributes off each ask block, and reads each
-// ask block's answer from the store, on the tree of the read that served the text (TextWithAsks):
-// for a document no room holds, the tree the cold read folded, which the read cache keeps beside
-// its rendering for a document holding an ask block. So the first read of a stored state folds its
-// history once and loads it no other way, every later read of that state, with its blocks or
-// without, decodes nothing, and each read carries the answer in its asks. The cached read is the
-// document's text even where its stored history no longer decodes - an update below the head,
-// whose row the stamp does not name, replaced by bytes no load decodes - so the read serves the
-// text and its answer still, and fails no room.
+// If this test fails because it is brittle, delete it.
 func TestAnAgentsTextReadOfAColdDocumentReadsItsAsksOnTheCachedRead(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

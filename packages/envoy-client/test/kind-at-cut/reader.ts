@@ -12,8 +12,6 @@ export function fileHash(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-/** The environment `dispatchCliEnvironment` gives the CLI, as dispatch-cli-live.ts runs it, in
- *  session ses-kind-at-cut. No caller endpoint or credential is inherited. */
 export function readerEnvironment(
   home: string,
   url: string,
@@ -37,9 +35,6 @@ type ReaderTransport = (
   body: Buffer
 ) => Promise<Exchange>;
 
-/** Run a supplied bundle, not this checkout's reader. Keep refusals as results. Each reader's
- *  directory and process are made through `owner`, so neither is made once its stop has begun, and
- *  a reader that stop ended is no result. */
 export async function runBundle(
   bundle: string,
   commands: Readonly<Record<string, readonly string[]>>,
@@ -77,7 +72,6 @@ export async function runBundle(
       );
       indexes.push(exchanges.length);
       exchanges.push(exchange);
-      // The new connection owns its framing. The captured header array remains unchanged.
       const headers: string[] = [];
       for (let index = 0; index < exchange.headers.length; index += 2) {
         const name = exchange.headers[index] ?? "";
@@ -89,7 +83,6 @@ export async function runBundle(
       outgoing.end(bytesOf(exchange));
     } catch (error) {
       failures.push(`${source}: ${method} ${route}: ${String(error)}`);
-      // An unmatched replay request gets no invented HTTP answer.
       outgoing.destroy(error instanceof Error ? error : new Error(String(error)));
     }
   });

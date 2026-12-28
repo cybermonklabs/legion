@@ -10,22 +10,13 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// The plugin's Construct copies a consumer's inputs into NatsHubArgs, and refuses a plain-typed
-// field whose input carries a dependency or is unknown (Pulumi SDK v3.265.0
-// go/pulumi/provider.go:764-776), a path pulumi.WithMocks never takes. tailnetAuthKey, network
-// and subnetwork are the inputs a consumer takes from its own resources, so these tests send each
-// as an output of another resource, then unknown as under preview.
-
-// upstream is the resource tailnetAuthKey, network and subnetwork come from.
 var upstream = resource.URN("urn:pulumi:s::p::example:index:Network::upstream")
 
-// construct serves the plugin in process with gcp's mocks behind it, constructs a hub named
-// example-hub from inputs with a gcp provider, and returns what the mocks saw, Construct's
-// response and its error.
 func construct(t *testing.T, inputs map[string]property.Value, dryRun bool) (*pulumitest.Mocks, p.ConstructResponse, error) {
 	t.Helper()
 	m := newMocks()
@@ -35,9 +26,12 @@ func construct(t *testing.T, inputs map[string]property.Value, dryRun bool) (*pu
 	return m, resp, err
 }
 
-// plainInputs are exampleArgs' plain fields, as a consumer sends them.
 func plainInputs() map[string]property.Value {
 	return map[string]property.Value{
+		"protectedConsumers": property.New(property.NewMap(map[string]property.Value{
+			"projects":           stringArray("INFRA"),
+			"listenerMachineIds": stringArray("example-hub", "envoy-hub", "example-dispatch", "example-listener-a"),
+		})),
 		"users": property.New(property.NewArray([]property.Value{
 			property.New(property.NewMap(map[string]property.Value{
 				"name":      property.New("example-host-a"),
@@ -50,6 +44,7 @@ func plainInputs() map[string]property.Value {
 				"permissions": property.New(property.NewMap(map[string]property.Value{
 					"publish": property.New(property.NewMap(map[string]property.Value{
 						"allow": property.New(property.NewArray([]property.Value{property.New(">")})),
+						"deny":  stringArray(core.RequiredDenySubjects()...),
 					})),
 					"subscribe": property.New(property.NewMap(map[string]property.Value{
 						"allow": property.New(property.NewArray([]property.Value{property.New(">")})),
@@ -86,7 +81,6 @@ func plainInputs() map[string]property.Value {
 	}
 }
 
-// requireNatsURL requires Construct's state to hold natsUrl, known and plain.
 func requireNatsURL(t *testing.T, resp p.ConstructResponse) {
 	t.Helper()
 	natsURL, ok := resp.State.GetOk("natsUrl")
@@ -126,8 +120,6 @@ func TestConstructTakesAnUnknownAuthKeyAndNetworkUnderPreview(t *testing.T) {
 	m, resp, err := construct(t, inputs, true)
 	require.NoError(t, err)
 
-	// The children are the ones a known network records; only the inputs taken from the
-	// unknown network and auth key are unknown.
 	requireChildren(t, m, constructURN, wantChildren(t, "example-network", "example-subnetwork"),
 		map[string][]string{firewallType: {"network"}, templateType: {"networkInterfaces"}})
 	data, _ := pulumitest.Plain(m.One(t, versionType).Inputs["secretData"])
@@ -135,10 +127,6 @@ func TestConstructTakesAnUnknownAuthKeyAndNetworkUnderPreview(t *testing.T) {
 	requireNatsURL(t, resp)
 }
 
-// tailnetAuthKey is a secret Input, which the hub reads only once it resolves: a value holding an
-// nkey seed is refused then, naming the input and never the value, so no Secret Manager version
-// is written with it and no registration carries it, plainly or as a secret. The key arrives as a
-// secret from another resource, as a consumer's does, and in each spelling the detector reads.
 func TestConstructRefusesASeedAsTheTailnetAuthKey(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
@@ -164,9 +152,6 @@ func TestConstructRefusesASeedAsTheTailnetAuthKey(t *testing.T) {
 	}
 }
 
-// A plain field is for a literal: Construct refuses one whose input carries a dependency, before
-// the hub registers anything. This is the path the two tests above prove tailnetAuthKey, network
-// and subnetwork stay clear of.
 func TestConstructRefusesAPlainFieldFromAnotherResource(t *testing.T) {
 	t.Parallel()
 	inputs := plainInputs()
@@ -175,4 +160,23 @@ func TestConstructRefusesAPlainFieldFromAnotherResource(t *testing.T) {
 	m, _, err := construct(t, inputs, false)
 	require.ErrorContains(t, err, "hostname")
 	require.Empty(t, m.Types())
+}
+
+func TestProtectedConsumerHubRefusesAComputedInventory(t *testing.T) {
+	t.Parallel()
+	for _, hub := range []string{"vm", "clustered"} {
+		t.Run(hub, func(t *testing.T) {
+			inputs := plainInputs()
+			invoke := construct
+			if hub == "clustered" {
+				inputs, invoke = clusteredPlainInputs(), constructClustered
+				inputs["kubeconfig"] = property.New(kubeconfig).WithSecret(true)
+			}
+			inputs["tailnetAuthKey"] = property.New(authKey).WithSecret(true)
+			inputs["protectedConsumers"] = inputs["protectedConsumers"].WithDependencies([]resource.URN{upstream})
+			m, _, err := invoke(t, inputs, false)
+			require.ErrorContains(t, err, "protectedConsumers")
+			require.Empty(t, m.Types())
+		})
+	}
 }

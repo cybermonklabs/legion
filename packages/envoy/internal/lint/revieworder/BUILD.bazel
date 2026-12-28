@@ -4,7 +4,10 @@ go_library(
     name = "revieworder",
     srcs = ["revieworder.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/revieworder",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/lint/internal/report",
         "//packages/envoy/internal/lint/internal/sqltext",
@@ -14,15 +17,11 @@ go_library(
 
 go_analysis_test(
     name = "revieworder_test",
+    size = "small",
     srcs = ["revieworder_test.go"],
-    data = glob(["testdata/**"]) + [
-        # The census test stats each module file or package directory the analyzer's data names:
-        # the go_files of each package that holds one (internal/lint/internal/linttest).
-        "//packages/envoy/internal/dispatch/api:go_files",  # keep
-    ],
+    data = glob(["testdata/**"]),
     deps = [
         ":revieworder",
-        "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

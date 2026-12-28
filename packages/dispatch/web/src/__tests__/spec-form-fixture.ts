@@ -5,12 +5,6 @@ const findingLines = [
   '- claim v-ship in spec.md version 12: ASD-STE100 does not permit a semicolon: ";".',
 ].join("\n");
 
-/**
- * What Dispatch answers a person's approval of a document that breaks the form of The Spec, as
- * its 409 `SPEC_FORM` body carries it: `error` names each text and the person's next step, which
- * `refusal` and `next_step` hold apart, and `changes_reason` is the reason a request for changes
- * then sends to the author.
- */
 const refusal = `Dispatch refused this approval, because 2 texts break the form of The Spec.\n${findingLines}`;
 const nextStep = "To send these findings to the author, choose Request changes.";
 export const specFormRefusalBody = {
@@ -46,7 +40,6 @@ export const specFormRefusalBody = {
   refusal,
 };
 
-/** That refusal, as the client raises it. */
 export function specFormRefusal(): ApiError {
   return new ApiError(409, specFormRefusalBody);
 }
