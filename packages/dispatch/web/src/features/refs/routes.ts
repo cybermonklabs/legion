@@ -321,7 +321,7 @@ function pageRoutes(
   if (route.kind === "handoff") {
     return undefined;
   }
-  if (route.kind === "dashboard") {
+  if (route.kind === "dashboard" || route.kind === "tree") {
     return undefined;
   }
   if (route.kind === "threads") {
