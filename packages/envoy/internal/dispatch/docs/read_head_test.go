@@ -113,15 +113,20 @@ func (pair readPair) leaveReaderBehind(t *testing.T, what string, write func()) 
 
 func (pair readPair) joinedRead(t *testing.T, read func(ctx context.Context) error) error {
 	t.Helper()
-	ctx := poolguard.WithTransactionTracking(context.Background())
-	tx, err := pair.reader.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the read's transaction: %v", err)
+	var err error
+	if runErr := pair.reader.SpellingTries(poolguard.WithTransactionTracking(context.Background()), nil, func(ctx context.Context) {
+		tx, beginErr := pair.reader.store.Pool.Begin(ctx)
+		if beginErr != nil {
+			t.Fatalf("begin the read's transaction: %v", beginErr)
+		}
+		defer tx.Rollback(ctx)
+		joined, ledger := pair.reader.Join(ctx, tx)
+		defer ledger.Discard()
+		err = read(joined)
+	}); runErr != nil {
+		return runErr
 	}
-	defer tx.Rollback(ctx)
-	joined, ledger := pair.reader.Join(ctx, tx)
-	defer ledger.Discard()
-	return read(joined)
+	return err
 }
 
 func (pair readPair) typeIntoTheRoomBehindTheHead(t *testing.T, text string) (land func()) {
