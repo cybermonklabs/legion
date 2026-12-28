@@ -691,6 +691,10 @@ func (r *upgradeRun) firstRoundKeeps(s *upgradeStep) {
 		kept := decline.keeps(r.pod1.UID, r.part2Since)
 		return kept && round.Round == "", fmt.Sprintf("decline %+v, round %+v", decline, round)
 	})
+	r.keepMark = r.model.last()
+	if held := r.origin.holds(r.work1); len(held) > 0 {
+		s.fail("origin holds work 1 on %v before the role pushed it", held)
+	}
 	if r.control == "replace-unsafe" {
 		zero := int64(0)
 		err := r.kube.CoreV1().Pods(roleProfileNamespace).Delete(context.Background(), r.pod1.Name, metav1.DeleteOptions{GracePeriodSeconds: &zero})
@@ -703,12 +707,8 @@ func (r *upgradeRun) firstRoundKeeps(s *upgradeStep) {
 	}) {
 		s.fail("the round that kept the pod %s did not keep it: the task runs in %+v", r.pod1.UID, pods)
 	}
-	if held := r.origin.holds(r.work1); len(held) > 0 {
-		s.fail("origin holds work 1 on %v before the role pushed it", held)
-	}
 	r.snapshot(s, "the-first-round-keeps-the-pod")
-	s.note("the round %s ended with no replacement and the pod %s stays with work 1 unpushed: %s", r.round1.Round, r.pod1.UID, read)
-	r.keepMark = r.model.last()
+	s.note("the round %s ended with no replacement and with work 1 unpushed, and the pod %s stayed: %s", r.round1.Round, r.pod1.UID, read)
 }
 
 func (r *upgradeRun) pushAfterKeep(s *upgradeStep) {
