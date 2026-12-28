@@ -29,7 +29,8 @@ func main() {
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("dispatch-migrate", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to migrate (required)")
+	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to migrate (required unless --database-url-env is set)")
+	databaseURLEnv := flags.String("database-url-env", "", "the name of the environment variable that holds the Postgres DSN (required unless --database-url is set)")
 	migrationsDir := flags.String("migrations-dir", "", "read migration files from this directory and apply this build's earlier-text list. Use a directory from main's history at or after the listed texts (default: use the embedded migrations)")
 	versionsFile := flags.String("versions-file", "", "read the migration versions to apply from this file (default: apply all migrations)")
 	if err := flags.Parse(args); err != nil {
@@ -41,23 +42,45 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if flags.NArg() > 0 {
-		fmt.Fprintf(stderr, "dispatch-migrate: %d unexpected argument(s), not printed, since one can be a database URL and its password; the command takes flags alone: give the database as --database-url\n", flags.NArg())
+		fmt.Fprintf(stderr, "dispatch-migrate: %d unexpected argument(s), not printed, since one can be a database URL and its password; the command takes flags alone: give the database as --database-url or --database-url-env\n", flags.NArg())
 		return 2
 	}
-	if err := pgdsnflag.CheckFlag("--database-url", *databaseURL); err != nil {
-		fmt.Fprintf(stderr, "dispatch-migrate: %v\n", err)
-		return 2
-	}
-	var useVersionsFile bool
+	var useDatabaseURL, useDatabaseURLEnv, useVersionsFile bool
 	var migrationFS fs.FS
 	flags.Visit(func(f *flag.Flag) {
 		switch f.Name {
+		case "database-url":
+			useDatabaseURL = true
+		case "database-url-env":
+			useDatabaseURLEnv = true
 		case "migrations-dir":
 			migrationFS = os.DirFS(*migrationsDir)
 		case "versions-file":
 			useVersionsFile = true
 		}
 	})
+	if useDatabaseURL && useDatabaseURLEnv {
+		fmt.Fprintln(stderr, "dispatch-migrate: --database-url and --database-url-env cannot be used together")
+		return 2
+	}
+	databaseFlag := "--database-url"
+	if useDatabaseURLEnv {
+		if *databaseURLEnv == "" || strings.ContainsAny(*databaseURLEnv, "=\x00") {
+			fmt.Fprintln(stderr, "dispatch-migrate: --database-url-env requires a valid environment variable name")
+			return 2
+		}
+		value, ok := os.LookupEnv(*databaseURLEnv)
+		if !ok || strings.TrimSpace(value) == "" {
+			fmt.Fprintln(stderr, "dispatch-migrate: --database-url-env requires a set environment variable with a nonempty, non-whitespace value")
+			return 2
+		}
+		*databaseURL = value
+		databaseFlag = "--database-url-env"
+	}
+	if err := pgdsnflag.CheckFlag(databaseFlag, *databaseURL); err != nil {
+		fmt.Fprintf(stderr, "dispatch-migrate: %v\n", err)
+		return 2
+	}
 	var versions []int
 	if useVersionsFile {
 		var err error
