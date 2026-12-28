@@ -249,6 +249,37 @@ test("keeps the record when the accept fails, and the frame keeps its card", asy
   );
 });
 
+test.each([
+  { code: "ACCEPT_ALREADY_ACCEPTED", status: 409, keeps: false },
+  { code: "INTERNAL", status: 500, keeps: true },
+])("a kept request that Dispatch answers with $code is kept: $keeps", async (refused) => {
+  const session = host({
+    accept: () => {
+      throw new DispatchServiceError(refused.code, refused.status, "attempt 1 was refused");
+    },
+  });
+  const forgotten: string[] = [];
+  const accepting = acceptUserTurn({
+    rendered: renderInbound(personSends("Ship it?"), SESSION, DIRECT),
+    retained: {
+      forget: async ({ id, attempt }) => {
+        forgotten.push(`${id}#${attempt}`);
+      },
+      request: async (_delivery, create) => create?.(),
+    },
+    ...session,
+  });
+
+  if (refused.keeps) {
+    await expect(accepting).rejects.toThrow("attempt 1 was refused");
+    expect(session.refusals).toEqual([]);
+  } else {
+    expect(await accepting).toBeUndefined();
+    expect(session.refusals.map(({ reason }) => reason)).toEqual(["failed"]);
+  }
+  expect(forgotten).toEqual(refused.keeps ? [] : [`${MESSAGE}#1`]);
+});
+
 test("an attempt this session already handled is never accepted twice", async () => {
   const session = host({ handledAlready: [`${MESSAGE}#1`] });
   const accepted = await acceptUserTurn({
