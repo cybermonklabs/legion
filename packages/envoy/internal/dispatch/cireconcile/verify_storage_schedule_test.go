@@ -189,6 +189,13 @@ func (k simStorageLegacy) LastRevisionFromLeader(ctx context.Context, keys strin
 	return k.kv.LastRevisionFromLeader(ctx, keys)
 }
 
+func (k simStorageLegacy) StoredKeys(ctx context.Context, keys string, through uint64) ([]string, error) {
+	if err := k.storage.natsCall(ctx, keys, "key scan"); err != nil {
+		return nil, err
+	}
+	return k.kv.StoredKeys(ctx, keys, through)
+}
+
 type simStorageWatch struct {
 	jetstream.KeyValue
 	storage *simStorage
