@@ -58,7 +58,7 @@ func (i *Importer) markDue(ctx context.Context, repo, branch string, claim func(
 				for update
 			)
 			update architecture_sources s
-			set read_owed_at = coalesce(s.read_owed_at, now()), read_marks = s.read_marks + 1
+			set read_owed_at = coalesce(s.read_owed_at, now()), read_marks = s.read_marks
 			from locked where s.project_key = locked.project_key and s.id = locked.id
 		`, repo, branch)
 		marked = tag.RowsAffected()

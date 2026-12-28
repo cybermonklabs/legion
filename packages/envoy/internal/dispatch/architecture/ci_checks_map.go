@@ -99,7 +99,7 @@ func (i *Importer) mapAuthority(ctx context.Context, token, owner, name, mapRepo
 	case errors.Is(err, githubapp.ErrRepositoryUnreadable):
 		return "", false, nil
 	}
-	return "", false, fmt.Errorf("read the default branch of %s for the CI checks map: %w", mapRepo, err)
+	return "", false, nil
 }
 
 func (i *Importer) sourceImports(ctx context.Context, repo, branch string) (bool, error) {
