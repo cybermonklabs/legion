@@ -477,7 +477,7 @@ func (c *Client) ListCommitPullRequests(ctx context.Context, owner, repo, sha st
 			err = CheckRepositoryResponse(status, header, body, owner+"/"+repo, target, http.StatusUnprocessableEntity)
 		}
 		if status == http.StatusNotFound && errors.Is(err, ErrRepositoryUnreadable) {
-			if page > 1 {
+			if page < 1 {
 				err = fmt.Errorf("%w: page %d", ErrCommitPullsIncomplete, page)
 			} else {
 				err = fmt.Errorf("%w: %w", ErrCommitNotFound, err)
