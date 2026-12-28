@@ -3,7 +3,7 @@
 # decide writes use=true/false to GITHUB_OUTPUT. start takes the verified bazel-remote binary and
 # its version, and starts it reading and writing the R2 bucket straight over HTTPS. GitHub's post
 # action runs drain: it waits for queued uploads before the runner ends the cache process, and
-# prints the sizes of the cache's folder and of Bazel's output bases.
+# prints the calls the cache refused and the sizes of its folder and of Bazel's output bases.
 set -euo pipefail
 
 usage() {
@@ -325,6 +325,14 @@ drain() {
   done
 }
 
+# Bazel builds on after a refused call, so without this line nothing shows that --max_size is too low.
+print_refusals() {
+  local refused level=
+  refused=$(grep -cF "is larger than the cache's maximum size" "$RUNNER_TEMP/bazel-remote.log") || true
+  if [ "$refused" != 0 ]; then level=::warning::; fi
+  echo "${level}setup-bazel: calls bazel-remote refused because --max_size left no room: ${refused:-not known}"
+}
+
 # A full disk ends a job with no word of what filled it, so each job's log gives these sizes.
 print_sizes() {
   local seconds=${BAZEL_REMOTE_SIZE_SECONDS:-20} workspace=$GITHUB_WORKSPACE measured size i
@@ -364,7 +372,7 @@ verb=${1:-}
 case "$verb" in
   decide) [ "$#" -eq 1 ] || usage; decide ;;
   start) [ "$#" -eq 3 ] || usage; start "$2" "$3" ;;
-  drain) [ "$#" -eq 1 ] || usage; drain; print_sizes ;;
+  drain) [ "$#" -eq 1 ] || usage; drain; print_refusals; print_sizes ;;
   capture) [ "$#" -eq 1 ] || usage; capture ;;
   stop) [ "$#" -eq 1 ] || usage; stop ;;
   *) usage ;;

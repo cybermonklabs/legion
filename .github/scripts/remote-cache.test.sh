@@ -67,10 +67,12 @@ log="$RUNNER_TEMP/bazel-remote.log"
 proxy="$RUNNER_TEMP/bazel-remote"
 build="$HOME/.cache/bazel/_bazel_$(id -un)/$(printf %s "$GITHUB_WORKSPACE/source" | md5sum | cut -c1-32)"
 comparison="$RUNNER_TEMP/bazel-diff.x1/base-output"
+refusals="setup-bazel: calls bazel-remote refused because --max_size left no room:"
 
 fill "$proxy" 1
 drain
 check "drain passes when the job has neither output base" "$(is "$status" 0)"
+check "drain says that no call was refused" "$(is "$(grep refused <<< "$output")" "$refusals 0")"
 check "drain gives the proxy folder's size once" "$(says "bazel-remote's folder: $(size_of "$proxy")")"
 check "drain says that the build's output base is absent" "$(says "the build's Bazel output base: absent")"
 check "drain says that the comparison's output base is absent" "$(says "the comparison's Bazel output base: absent")"
@@ -91,7 +93,7 @@ check "drain waits for an upload whose blob the folder no longer holds, and then
 check "drain gives the size of the build's output base once" "$(says "the build's Bazel output base: $(size_of "$build")")"
 check "drain gives the size of the comparison's output base once" \
   "$(says "the comparison's Bazel output base: $(size_of "$comparison")")"
-check "drain prints three lines" "$(is "$(wc -l <<< "$output")" 3)"
+check "drain prints four lines" "$(is "$(wc -l <<< "$output")" 4)"
 check "drain does not name the bucket" "$(says "$LEGION_CACHE_R2_BUCKET" 0)"
 
 rmdir "$GITHUB_WORKSPACE/source"
@@ -100,6 +102,14 @@ fill "$build" 2
 drain
 check "a job that builds in the workspace itself gets that output base's size" \
   "$(says "the build's Bazel output base: $(size_of "$build")")"
+
+for verb in READ WRITE; do
+  printf "2026/12/28 10:00:03 GRPC BYTESTREAM %s FAILED: %s The item (9) + reserved space (8) is larger than the cache's maximum size (6).\n" \
+    "$verb" "$hash" >> "$log"
+done
+drain
+check "drain passes after a refusal" "$(is "$status" 0)"
+check "drain warns of the refused calls" "$(is "$(grep refused <<< "$output")" "::warning::$refusals 2")"
 
 drain capture
 check "capture passes" "$(is "$status" 0)"
