@@ -25,7 +25,7 @@ go_test(
         "lock_waits_test.go",
     ],
     embed = [":pushstore"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/dispatch/store/storetest",
         "@com_github_jackc_pgx_v5//:pgx",
