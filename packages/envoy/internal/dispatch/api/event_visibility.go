@@ -100,6 +100,7 @@ type eventReader struct {
 	sessions               map[string]bool
 	follows                map[string]map[string][]asks.FollowEntry
 	seesEveryWriter        bool
+	seesAgent              func(session string) bool
 	pullRequests           map[stepPullRequestKey]bool
 	posts                  map[string]bool
 	resultRoles            map[string]string
@@ -122,7 +123,7 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 		Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open,
 	})
 	people := namedPeopleFilter{ctx: ctx, q: s.deps.Store.Pool, viewer: viewer}
-	var sessions, posts, results, askIDs []string
+	var sessions, holders, posts, results, askIDs []string
 	var agents []contracts.DispatchWorkflowActor
 	var stepPullRequests []stepPullRequestKey
 	seenStepPRs := map[stepPullRequestKey]bool{}
@@ -136,6 +137,9 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 		named, err := eventSessions(event)
 		if err != nil {
 			return eventReader{}, fmt.Errorf("decode event %d: %w", event.ID, err)
+		}
+		if agentFieldEvents[event.Type] {
+			holders, named = append(holders, named...), nil
 		}
 		sessions = append(sessions, named...)
 		followers, err := eventFollowersOf(event)
@@ -202,6 +206,9 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 			return eventReader{}, err
 		}
 	}
+	if reader.seesAgent, err = shownSessionsTo(ctx, s.deps.Store.Pool, viewer, holders); err != nil {
+		return eventReader{}, err
+	}
 	if len(sessions) == 0 {
 		return reader, nil
 	}
@@ -210,6 +217,9 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 	}
 	return reader, nil
 }
+
+// agentFieldEvents are the events that name an agent by its id alone, in a field that is no list of followers.
+var agentFieldEvents = map[string]bool{projectControllerChanged: true, roleHoldersChangedEvent: true, model.StepRecordedEventType: true}
 
 func appendEventAgents(agents []contracts.DispatchWorkflowActor, event model.Event, payload json.RawMessage, sessions []string) ([]contracts.DispatchWorkflowActor, error) {
 	agents = append(agents, workflowActor(event.Actor), agentOfAct(event.Actor))
@@ -475,7 +485,7 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 		}
 		if event.Type == model.StepRecordedEventType {
 			var session string
-			if json.Unmarshal(fields["session"], &session) == nil && session != "" && !reader.sessions[session] {
+			if json.Unmarshal(fields["session"], &session) == nil && session != "" && !reader.seesAgent(session) {
 				fields["session"] = json.RawMessage(`""`)
 				changed = true
 			}
@@ -522,7 +532,7 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 			if err := json.Unmarshal(raw, &session); err != nil {
 				return nil, err
 			}
-			if session != nil && !reader.sessions[*session] {
+			if session != nil && !reader.seesAgent(*session) {
 				fields[field] = json.RawMessage("null")
 				changed = true
 			}
@@ -538,7 +548,7 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 			if err := json.Unmarshal(raw, &holders); err != nil {
 				return nil, err
 			}
-			if seen := seenRoleHolders(holders, reader.sessions); len(seen) != len(holders) {
+			if seen := seenRoleHolders(holders, reader.seesAgent); len(seen) != len(holders) {
 				fields[field], _ = json.Marshal(seen)
 				changed = true
 			}

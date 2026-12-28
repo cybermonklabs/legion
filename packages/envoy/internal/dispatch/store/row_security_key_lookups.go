@@ -18,7 +18,8 @@ var keyLookups = []keyLookup{
      and t.author->>'kind' = 'user'
      and lower(t.author->>'id') = login`},
 	{"asks", "dispatch_session_ask_keys", "session_ids text[]", "text[]", []RowSecurityColumn{{"id", "uuid"}}, `t.author->>'kind' = 'session'
-     and t.author->>'id' = any(session_ids)`},
+     and t.author->>'id' = any(session_ids)
+     and ` + ownerNamesAgentSQL("t.author", "(t.author->>'id')")},
 	{"asks", "dispatch_ask_block_keys", "document_ids uuid[], block_ids text[]", "uuid[], text[]", []RowSecurityColumn{{"id", "uuid"}}, `t.block_id is not null
      and t.block_artifact_id = any(document_ids)
      and public.block_id_key(t.block_id) = any(array(select public.block_id_key(named.id) from unnest(block_ids) named(id)))

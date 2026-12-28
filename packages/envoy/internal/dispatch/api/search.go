@@ -222,7 +222,8 @@ func searchStatusFilter(status string) string {
 
 func searchAuthorFilter(author string) string {
 	return `
-     and (q.author_filter = '' or ` + author + `->>'id' = q.author_filter)`
+     and (q.author_filter = '' or ` + author + `->>'id' = q.author_filter)
+     and ` + searchPlanNeutral(`(case when q.author_filter = '' then true else `+store.NamesAgentSQL(author, "q.author_filter")+` end)`)
 }
 
 func searchWrittenFilter(written string, window searchWindow) string {
