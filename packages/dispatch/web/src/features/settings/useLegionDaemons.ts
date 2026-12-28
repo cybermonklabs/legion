@@ -1,34 +1,29 @@
-import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 
-import { errorReplaces, useErrorReplaces } from "../../api/page-error";
+import { type PageRead, usePageReads } from "../../api/page-error";
 import { legionDaemonQuery, projectsQuery } from "../../api/queries";
 import type { LegionSetting, Project } from "../../api/types";
-import type { PageRead } from "../../components/RefreshFailed";
 
 export interface LegionDaemons {
   readonly daemons: readonly LegionSetting[] | undefined;
   readonly projects: readonly Project[] | undefined;
   readonly isPending: boolean;
   readonly reads: readonly PageRead[];
-  /** Whether the error of a read takes the list's place (`useErrorReplaces`). */
+  /** Whether the error of a read takes the list's place (`ReadState`). */
   readonly replaced: boolean;
-  readonly retry: () => void;
 }
 
 export function useLegionDaemons(): LegionDaemons {
-  const client = useQueryClient();
   const projects = useQuery(projectsQuery());
-  const projectsReplaced = useErrorReplaces(projectsQuery().queryKey)(projects);
-  const keys = projects.data?.map((project) => project.key) ?? [];
-  const settings = useQueries({ queries: keys.map((key) => legionDaemonQuery(key)) });
-  const replaced =
-    projectsReplaced ||
-    settings.some((setting, at) =>
-      errorReplaces(client, legionDaemonQuery(keys[at] ?? "").queryKey, setting)
-    );
-  const isPending = projects.isPending || settings.some((setting) => setting.isPending);
+  const queries = projects.data?.map((project) => legionDaemonQuery(project.key)) ?? [];
+  const settings = useQueries({ queries });
+  const reads = usePageReads(
+    [projectsQuery(), ...queries].map(({ queryKey }) => queryKey),
+    [projects, ...settings]
+  );
+  const replaced = reads.some((read) => read.replaced);
+  const isPending = !replaced && reads.some(({ kind }) => kind === "loading");
   const ready = !replaced && !isPending;
-  const reads = [projects, ...settings];
   return {
     daemons: ready
       ? settings
@@ -39,8 +34,5 @@ export function useLegionDaemons(): LegionDaemons {
     projects: ready ? projects.data : undefined,
     reads,
     replaced,
-    retry: () => {
-      for (const read of reads) if (read.isError) void read.refetch();
-    },
   };
 }

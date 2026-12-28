@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 
 import { ApiError } from "../api/client";
 import { focusedName } from "./held-press";
@@ -13,4 +13,15 @@ export function expectKept(what: string, control: Element, name: string): void {
     screen.getByText(`Could not refresh ${what}. Showing what was last loaded.`)
   ).toBeInTheDocument();
   expect(focusedName(control, name)).toBe(name);
+}
+
+/** Dispatch's refusal of a read, at which its error takes the place of what a page draws. */
+export const refusal = (): ApiError => new ApiError(403, { error: "You cannot read this" });
+
+/** The error `message` stands where the page was, and its Retry has the focus that the page lost. */
+export function expectReplaced(message: string): void {
+  const alert = screen.getByText(message).closest<HTMLElement>('[role="alert"]');
+  if (alert === null) throw new Error(`"${message}" stands in no alert`);
+  const retry = within(alert).getByRole("button", { name: "Retry" });
+  expect(focusedName(retry, "the error's Retry")).toBe("the error's Retry");
 }

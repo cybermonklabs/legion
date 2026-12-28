@@ -1,6 +1,6 @@
 import { hashKey } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useId, useRef, useState } from "react";
-import { useErrorReplaces } from "../../api/page-error";
+import { usePageRead } from "../../api/page-error";
 import { askThreadQuery } from "../../api/queries";
 import { RefreshFailed } from "../../components/RefreshFailed";
 
@@ -62,10 +62,9 @@ export function AskThreadDisclosure({
     toggle,
   });
   const unsentReply = useUnsentReply(ask);
-  const replaced = useErrorReplaces(askThreadQuery(ask.id).queryKey)(thread);
-  if (replaced) {
-    const message =
-      thread.error instanceof Error ? thread.error.message : "Unable to load replies.";
+  const read = usePageRead(askThreadQuery(ask.id).queryKey, thread);
+  if (read.replaced) {
+    const message = read.error instanceof Error ? read.error.message : "Unable to load replies.";
     return (
       <QuoteRecoveryPlace pending={false} quiet={quietQuote} ref={recoveryPlace} region={region}>
         <button
@@ -140,7 +139,7 @@ export function AskThreadDisclosure({
       ref={recoveryPlace}
       region={region}
     >
-      <RefreshFailed className="mt-3" reads={[thread]} what="the replies" />
+      <RefreshFailed className="mt-3" reads={[read]} what="the replies" />
       {composerFirst(order) ? (
         <>
           {composer}

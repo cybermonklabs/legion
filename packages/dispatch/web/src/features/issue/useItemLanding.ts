@@ -2,9 +2,8 @@ import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { useQuery } from "@tanstack/react-query";
 
 import { ApiError, ambiguousItems } from "../../api/client";
-import { useErrorReplaces } from "../../api/page-error";
+import { type PageRead, usePageRead } from "../../api/page-error";
 import type { IDCandidate, IssueDetails } from "../../api/types";
-import type { PageRead } from "../../components/RefreshFailed";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { askQuery, commentQuery, messageQuery, useWholeRouteRead } from "../refs/reference-target";
 import { type DispatchReferenceRoute, documentItemPath } from "../refs/routes";
@@ -48,10 +47,10 @@ export function useItemLanding(
     ...messageRead,
     enabled: route.kind === "message" && id !== undefined,
   });
-  const replaced = useErrorReplaces(
-    { ask: askRead, comment: commentRead, message: messageRead }[
-      isItemRoute(route) ? route.kind : "comment"
-    ].queryKey
+  const kind = isItemRoute(route) ? route.kind : "comment";
+  const itemRead = usePageRead(
+    { ask: askRead, comment: commentRead, message: messageRead }[kind].queryKey,
+    { ask, comment, message }[kind]
   );
 
   if (!isItemRoute(route)) {
@@ -87,7 +86,6 @@ export function useItemLanding(
           artifactID: comment.data?.comment.anchor?.artifact_id,
           blockID: undefined,
           item: comment.data?.comment,
-          query: comment,
         }
       : route.kind === "ask"
         ? {
@@ -97,24 +95,26 @@ export function useItemLanding(
               ask.data?.ask.approval?.artifact_id,
             blockID: ask.data?.ask.block_id ?? undefined,
             item: ask.data?.ask,
-            query: ask,
           }
         : {
             artifactID: undefined,
             blockID: undefined,
             item: message.data?.message,
-            query: message,
           };
-  const { artifactID, blockID, item, query } = resolved;
-  if (query.isPending) {
-    return { kind: "pending" };
-  }
-  if (replaced<unknown, Error>(query)) {
-    const dead =
-      query.error instanceof ApiError && (query.error.status === 404 || query.error.status === 400);
+  const { artifactID, blockID, item } = resolved;
+  if (itemRead.replaced) {
+    const { error, fetchStatus, refetch } = itemRead;
+    const dead = error instanceof ApiError && (error.status === 404 || error.status === 400);
     return dead
       ? { kind: "missing" }
-      : { kind: "unavailable", retry: () => void query.refetch(), retrying: query.isFetching };
+      : {
+          kind: "unavailable",
+          retry: () => void refetch(),
+          retrying: fetchStatus === "fetching",
+        };
+  }
+  if (itemRead.kind === "loading") {
+    return { kind: "pending" };
   }
 
   if (item === undefined) {
@@ -130,18 +130,18 @@ export function useItemLanding(
         };
   }
   if (route.kind === "message") {
-    return { kind: "turn", read: query };
+    return { kind: "turn", read: itemRead };
   }
 
   if (artifactID === undefined) {
-    return { kind: "turn", read: query };
+    return { kind: "turn", read: itemRead };
   }
   if (issue === undefined) {
     return { kind: "pending" };
   }
   const artifact = (issue.artifacts ?? []).find((candidate) => candidate.id === artifactID);
   if (artifact === undefined || artifact.kind !== "doc") {
-    return { kind: "turn", read: query };
+    return { kind: "turn", read: itemRead };
   }
   return {
     kind: "redirect",

@@ -1539,6 +1539,17 @@ export function causedByReader(element: Element): boolean {
   return press !== null && !leftPress(press) && ownsElement(press, element);
 }
 
+/**
+ * The `ref` of the control of an error that takes the place of what a page drew. Where the control
+ * that had the focus went with the page, and the reader's press on it lasts, the focus goes here.
+ */
+export function takeFocusOfReplaced(control: HTMLElement | null): void {
+  const press = armed;
+  const lost = press?.note?.element;
+  if (control === null || press === null || lost === undefined || lost.isConnected) return;
+  if (focusLost() && causedByReader(lost) && landWhole(control)) press.follow(control);
+}
+
 export function pressMadeIn(place: Element): boolean {
   const press = armed;
   return press !== null && !leftPress(press) && madeInPlace(press, place);

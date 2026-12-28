@@ -9,7 +9,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { expectKept, noAnswer } from "../../__tests__/kept-page";
+import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { statesOf } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
@@ -125,7 +125,9 @@ function renderTab(
       initialEntries={[`${buildIssuePath({ key: "CORE-1", kind: "artifacts" })}${search}`]}
     >
       <QueryClientProvider client={queryClient}>
-        <ArtifactsTab isClosed={isClosed} />
+        <main>
+          <ArtifactsTab isClosed={isClosed} />
+        </main>
         <Location />
       </QueryClientProvider>
     </MemoryRouter>
@@ -432,6 +434,38 @@ test("Upload keeps the focus, and the page, when the read after it gets no answe
       within(bar()).getByRole("button", { name: "Upload" }),
       "the bar's Upload"
     );
+  } finally {
+    view.unmount();
+    stopFixup();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+    uploadArtifact.mockRestore();
+  }
+});
+
+test("Upload hands the focus to the error's Retry when Dispatch refuses the read after it", async () => {
+  const user = userEvent.setup();
+  const { getIssueReferences, listArtifacts, view } = renderTab([artifact], undefined, {
+    queryClient: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
+  });
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(madeResponse());
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    await screen.findByTestId("artifact-diagram-png");
+    await user.upload(
+      screen.getByLabelText("Upload artifact"),
+      new File(["png"], "photo.png", { type: "image/png" })
+    );
+    await screen.findByRole("textbox", { name: "Summary (optional)" });
+    const pressed = screen.getByRole("button", { name: "Upload" });
+    listArtifacts.mockRejectedValue(refusal());
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
+    await screen.findByText("Could not load artifacts.");
+    await afterFrameAndTasks();
+    expect(pressed).not.toBeInTheDocument();
+    expectReplaced("Could not load artifacts.");
   } finally {
     view.unmount();
     stopFixup();

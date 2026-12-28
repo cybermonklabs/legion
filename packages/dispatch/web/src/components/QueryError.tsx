@@ -1,5 +1,5 @@
 import type { FetchStatus } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, type Ref, useEffect, useRef } from "react";
 
 import { AGENT_LIST_REFILLING, isAgentListRefilling } from "../api/client";
 import { dangerText, textSecondaryOnSurface } from "../theme/shell-classes";
@@ -16,6 +16,7 @@ export interface QueryErrorProps {
   retrying?: boolean;
   /** Why Retry is refused for now. */
   refusal?: string | null;
+  retryRef?: Ref<HTMLButtonElement>;
 }
 
 export function AgentListRefilling({ className }: { className?: string }): ReactNode {
@@ -41,6 +42,7 @@ export function QueryError({
   onRetry,
   refusal = null,
   retryLabel = "Retry",
+  retryRef,
   retrying = false,
 }: QueryErrorProps): ReactNode {
   const refilling = isAgentListRefilling(error);
@@ -63,6 +65,7 @@ export function QueryError({
               onRetry();
             })}
             {...reason}
+            ref={retryRef}
             type="button"
           >
             {retryLabel}

@@ -11,9 +11,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { isText } from "../../api/artifact-version";
-import { api } from "../../api/client";
-import { useErrorReplaces } from "../../api/page-error";
+import { useVersionText } from "../../api/artifact-version";
+import { usePageRead } from "../../api/page-error";
 import { whoAmIQuery } from "../../api/queries";
 import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -237,45 +236,23 @@ function ApprovalBody({
   const user = useQuery(whoAmIQuery()).data;
   const onPhone = useContext(ReadingViewSlotsContext) !== null;
   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
-  const artifactReplaced = useErrorReplaces(artifactQueryOptions(artifactId).queryKey);
-  const baselineQuery = useQuery({
-    enabled: settled && approvedVersion !== undefined,
-    queryFn: () => {
-      if (approvedVersion === undefined) {
-        throw new Error("A baseline read needs the approved version.");
-      }
-      return api.getArtifactVersion(artifactId, approvedVersion);
-    },
-    queryKey: ["artifact", artifactId, "version", approvedVersion],
-  });
+  const artifactRead = usePageRead(artifactQueryOptions(artifactId).queryKey, artifactQuery);
+  const baselineRead = useVersionText(artifactId, approvedVersion, { enabled: settled });
 
   const artifact = artifactQuery.data;
   const documents = useRequestDocuments(approval, artifact !== undefined);
-  const baselineText = isText(baselineQuery.data) ? baselineQuery.data : undefined;
+  const baselineText = baselineRead.data;
   const changeBaseline =
     baselineText === undefined
       ? undefined
       : { markdown: baselineText.markdown, tree: baselineText.markdown_tree };
   const latestVersion =
     artifact === undefined ? undefined : versionsNewestFirst(artifact.versions)[0]?.number;
-  const failed =
-    artifactReplaced(artifactQuery) || (artifact !== undefined && latestVersion === undefined);
-  const versionQuery = useQuery({
-    enabled: settled && latestVersion !== undefined,
-    queryFn: () => {
-      if (latestVersion === undefined) {
-        throw new Error("A version read needs the latest version.");
-      }
-      return api.getArtifactVersion(artifactId, latestVersion);
-    },
-    queryKey: ["artifact", artifactId, "version", latestVersion],
-  });
+  const failed = artifactRead.replaced || (artifact !== undefined && latestVersion === undefined);
+  const versionRead = useVersionText(artifactId, latestVersion, { enabled: settled });
   const issueKey = artifact?.issue_key ?? null;
   const readsAsks =
-    settled &&
-    artifact !== undefined &&
-    isText(versionQuery.data) &&
-    versionQuery.data.markdown.includes(":ask{");
+    settled && artifact !== undefined && versionRead.data?.markdown.includes(":ask{") === true;
   const asksQuery = useQuery({
     ...ownerAsksQueryOptions(artifactId, issueKey),
     enabled: readsAsks,
@@ -283,7 +260,7 @@ function ApprovalBody({
   const liveTextQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: readsAsks });
   const servedAsk = (blockId: string): ServedAsk | undefined =>
     servedAskOfBlock(asksQuery.data ?? [], liveTextQuery.data, artifactId, blockId);
-  const opened = isText(versionQuery.data) ? ask.id : undefined;
+  const opened = versionRead.data === undefined ? undefined : ask.id;
   useEffect(() => {
     const column = scroller.current;
     if (column === null) {
@@ -352,15 +329,11 @@ function ApprovalBody({
       artifact === undefined ||
       user === undefined ||
       latestVersion === undefined ||
-      (approvedVersion !== undefined && baselineQuery.isPending);
+      (approvedVersion !== undefined && baselineRead.kind === "loading");
     return (
       <>
         {question}
-        <RefreshFailed
-          className="mb-3"
-          reads={[artifactQuery, versionQuery]}
-          what="this document"
-        />
+        <RefreshFailed className="mb-3" reads={[artifactRead, versionRead]} what="this document" />
         <ApprovalExchange ask={ask} key={ask.id} />
         <FloorHeld per={ask.id}>
           {opening ? (

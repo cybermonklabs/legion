@@ -1,14 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { useErrorReplaces } from "../../api/page-error";
+import { usePageRead } from "../../api/page-error";
 
 import {
   projectArchitectureSourcesQuery,
   projectAsksWaitingCountQuery,
   projectsQuery,
 } from "../../api/queries";
-import { QueryError } from "../../components/QueryError";
+import { PageError } from "../../components/PageError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { type TabDefinition, Tabs } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
@@ -92,11 +92,11 @@ export function ProjectPage(): ReactNode {
     enabled: human && projectKey !== undefined,
   }).data;
   const projects = useQuery(projectsQuery());
-  const projectsReplaced = useErrorReplaces(projectsQuery().queryKey)(projects);
+  const projectsRead = usePageRead(projectsQuery().queryKey, projects);
   const project = projects.data?.find((candidate) => candidate.key === route?.project);
-  const sourcesRead = projectArchitectureSourcesQuery(projectKey ?? "");
-  const sources = useQuery({ ...sourcesRead, enabled: projectKey !== undefined });
-  const sourcesReplaced = useErrorReplaces(sourcesRead.queryKey)(sources);
+  const sourcesQuery = projectArchitectureSourcesQuery(projectKey ?? "");
+  const sources = useQuery({ ...sourcesQuery, enabled: projectKey !== undefined });
+  const sourcesRead = usePageRead(sourcesQuery.queryKey, sources);
   const hasSource = (sources.data?.length ?? 0) > 0;
   const params = useAddressParams();
   const view = params.get("view");
@@ -117,7 +117,8 @@ export function ProjectPage(): ReactNode {
       when: () => route?.kind === "issues",
     },
   ]);
-  const standaloneAccess = route?.kind === "access" && project === undefined && !projects.isPending;
+  const standaloneAccess =
+    route?.kind === "access" && project === undefined && projectsRead.kind !== "loading";
   useDocumentTitle(
     project === undefined || route === undefined
       ? "Not found · Dispatch"
@@ -132,30 +133,29 @@ export function ProjectPage(): ReactNode {
     return <NotFoundPage />;
   }
   const sourceError = (
-    <QueryError
+    <PageError
       message="Could not load this project's architecture sources."
-      onRetry={() => void sources.refetch()}
-      retrying={sources.isFetching}
+      reads={[sourcesRead]}
     />
   );
   if (standaloneAccess) {
     return <ProjectAccessPanel key={route.project} project={route.project} standalone />;
   }
-  if (projects.isPending) {
-    return <p className={textMutedOnCanvas}>Loading project…</p>;
+  if (projectsRead.replaced) {
+    return <PageError message="Could not load this project." reads={[projectsRead]} />;
   }
-  if (projectsReplaced) {
-    return <p className={dangerText}>Could not load this project.</p>;
+  if (projects.data === undefined) {
+    return <p className={textMutedOnCanvas}>Loading project…</p>;
   }
   if (project === undefined) {
     return <NotFoundPage />;
   }
   if (route.kind === "project") {
-    if (sources.isPending) {
-      return null;
-    }
-    if (sourcesReplaced) {
+    if (sourcesRead.replaced) {
       return sourceError;
+    }
+    if (sources.data === undefined) {
+      return null;
     }
     if (hasSource) {
       return (
@@ -170,11 +170,11 @@ export function ProjectPage(): ReactNode {
     );
   }
   if (route.kind === "architecture") {
-    if (sources.isPending) {
-      return null;
-    }
-    if (sourcesReplaced) {
+    if (sourcesRead.replaced) {
       return sourceError;
+    }
+    if (sources.data === undefined) {
+      return null;
     }
     if (!hasSource) {
       return <NotFoundPage />;
@@ -188,11 +188,7 @@ export function ProjectPage(): ReactNode {
 
   return (
     <section>
-      <RefreshFailed
-        className="mb-3"
-        reads={sources.data === undefined ? [projects] : [projects, sources]}
-        what="this project"
-      />
+      <RefreshFailed className="mb-3" reads={[projectsRead, sourcesRead]} what="this project" />
       <header className="flex flex-wrap items-center gap-2 md:min-h-12">
         <div className="flex min-w-0 max-w-full items-center gap-2 md:max-w-[50%]">
           <h1

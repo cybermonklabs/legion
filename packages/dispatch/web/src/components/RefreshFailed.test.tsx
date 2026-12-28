@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { disarm } from "../__tests__/armed-press";
 import { afterFrameAndTasks } from "../__tests__/frames";
 import { pressHeld } from "../__tests__/held-press";
+import { usePageReads } from "../api/page-error";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { RefreshFailed } from "./RefreshFailed";
 
@@ -18,7 +19,10 @@ function Page({ notes, page }: Record<"notes" | "page", () => Promise<string>>):
   return (
     <main>
       <button type="button">Pin</button>
-      <RefreshFailed reads={[pageRead, notesRead]} what="this page" />
+      <RefreshFailed
+        reads={usePageReads([["page"], ["notes"]], [pageRead, notesRead])}
+        what="this page"
+      />
       <p>{pageRead.data}</p>
     </main>
   );

@@ -11176,6 +11176,54 @@ test("Request changes from the column's chip marks its row as leaving until remo
   }
 });
 
+test.each([
+  ["the reading column", true, REVIEWED_ROWS],
+  ["the reading view", false, REVIEWED_ROWS],
+  ["the reading view of their last question", false, REVIEWED_ROWS.slice(2, 3)],
+] as const)(
+  "a reader who pressed Approve in %s, and then o, stays on the page that o opened when the approval lands",
+  async (_where, wide, rows) => {
+    const user = userEvent.setup();
+    const restoreLayout = wide ? widenToReadingPane() : () => {};
+    const row = approvalRow("ask-c", "CORE-3");
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([...rows]);
+    const reads = mockReviewColumnReads(rows);
+    const landing = Promise.withResolvers<Ask>();
+    const answerAsk = answerAskAnswers().mockReturnValue(landing.promise);
+    const { unmount } = renderInbox(wide ? "/?group=none&item=ask-c" : "/?group=none");
+    try {
+      if (!wide) {
+        await waitFor(() => expect(rowIds()).toEqual(rows.map(({ id }) => id)));
+        await user.keyboard(`${"j".repeat(rows.findIndex(({ id }) => id === "ask-c") + 1)}{Enter}`);
+      }
+      const pane = await screen.findByTestId("inbox-pane");
+      const approve = await within(pane).findByRole("button", { name: "Approve" });
+      act(() => approve.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+      await user.keyboard("o");
+      const opened = address();
+      expect(opened).toStartWith("/issues/");
+
+      await act(async () =>
+        landing.resolve({
+          ...(row as Ask),
+          answer: { at: "2026-09-11T03:00:00Z", selected: ["Approve"], text: "", user: "alice" },
+          state: "answered",
+        })
+      );
+      await afterFrameAndTasks();
+      expect(address()).toBe(opened);
+    } finally {
+      unmount();
+      restoreLayout();
+      answerAsk.mockRestore();
+      reads();
+      getInbox.mockRestore();
+    }
+  }
+);
+
 test("when Dispatch refuses Request changes from the column's chip, the row and selection stay in place", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();

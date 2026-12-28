@@ -1,13 +1,11 @@
 import type { DocumentJSON, YDoc } from "@legion/proof-editor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
-
-import { isText } from "../../api/artifact-version";
-import { api } from "../../api/client";
-import { useErrorReplaces } from "../../api/page-error";
+import { useVersionText } from "../../api/artifact-version";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
+import { PageError } from "../../components/PageError";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReadTogether, usePageReadsPending } from "../refs/reference-reads-together";
@@ -62,11 +60,7 @@ export function VersionView({
   const [highlightMissing, setHighlightMissing] = useState(false);
   const [renderError, setRenderError] = useState<string | undefined>(undefined);
   const { createEditor } = useContext(DocumentRuntime);
-  const versionQuery = useQuery({
-    queryKey: ["artifact", artifactId, "version", version],
-    queryFn: () => api.getArtifactVersion(artifactId, version),
-  });
-  const replaced = useErrorReplaces(["artifact", artifactId, "version", version]);
+  const read = useVersionText(artifactId, version);
   const definable = definePlace !== undefined;
   const { define, popover: definition } = useDocumentDefine(
     root,
@@ -77,10 +71,8 @@ export function VersionView({
   useKeymap(keyScope, definable ? [defineKey(root, () => editorHandle)] : []);
   const login = useQuery(whoAmIQuery()).data?.login;
   const queryClient = useQueryClient();
-  const tree = (isText(versionQuery.data) ? versionQuery.data.markdown_tree : undefined) as
-    | DocumentJSON
-    | undefined;
-  const markdown = isText(versionQuery.data) ? versionQuery.data.markdown : undefined;
+  const tree = read.data?.markdown_tree as DocumentJSON | undefined;
+  const markdown = read.data?.markdown;
   const textSource = useMemo(() => documentSourceOf(artifactId, issueKey), [artifactId, issueKey]);
   const followReference = useReferenceClick();
 
@@ -181,13 +173,13 @@ export function VersionView({
     };
   }, [baseline, createEditor, define, definable, highlighted, login, markdown, queryClient, tree]);
 
-  usePageReadsPending(versionQuery.isPending);
+  usePageReadsPending(read.kind === "loading");
 
-  if (versionQuery.isPending) {
-    return <p>Loading version…</p>;
+  if (read.replaced) {
+    return <PageError message="Could not load this document version." reads={[read]} />;
   }
-  if (replaced(versionQuery) || markdown === undefined) {
-    return <p>Could not load this document version.</p>;
+  if (markdown === undefined) {
+    return <p>Loading version…</p>;
   }
 
   return (

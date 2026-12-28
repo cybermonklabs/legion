@@ -3,12 +3,11 @@ import { type ReactNode, useCallback, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { api, isSubscriberNotFound, removedEvenIfGone } from "../../api/client";
-import { useErrorReplaces } from "../../api/page-error";
+import { usePageRead } from "../../api/page-error";
 import { readWithinBound } from "../../api/read-bound";
 import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
-import { dangerText } from "../../theme/shell-classes";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactBlobView, ArtifactHeader } from "../artifacts/ArtifactHeader";
 import { ArtifactNotFound, ArtifactQueryStates } from "../artifacts/ArtifactQueryStates";
@@ -97,14 +96,14 @@ export function DocumentPage(): ReactNode {
     }
   }, []);
   const artifact = useProjectArtifact(documentRoute);
-  const artifactReplaced = useErrorReplaces(projectArtifactQuery(documentRoute).queryKey)(artifact);
+  const read = usePageRead(projectArtifactQuery(documentRoute).queryKey, artifact);
   usePageReadsPending(documentRoute !== undefined && artifact.isPending);
   useSelectionBarKeys("document");
   const query = new URLSearchParams(location.search);
   const highlightTerm = firstHighlightTerm(query.get("q") ?? "");
   const project = documentRoute?.project;
   useDocumentTitle(
-    artifact.data === undefined || artifactReplaced || project === undefined
+    artifact.data === undefined || read.replaced || project === undefined
       ? "Dispatch"
       : `${artifact.data.name} · ${project} · Dispatch`
   );
@@ -112,7 +111,7 @@ export function DocumentPage(): ReactNode {
   if (documentRoute === undefined) {
     return null;
   }
-  if (artifact.isPending || artifactReplaced) {
+  if (artifact.data === undefined || read.replaced) {
     const notFoundLinkText = `Back to ${documentRoute.project} documents`;
     const notFoundTo = buildProjectPath({ kind: "documents", project: documentRoute.project });
     const keptEdits = (
@@ -141,12 +140,9 @@ export function DocumentPage(): ReactNode {
         notFoundLabel="Document not found"
         notFoundLinkText={notFoundLinkText}
         notFoundTo={notFoundTo}
-        query={artifact}
+        query={read}
       />
     );
-  }
-  if (artifact.data === undefined) {
-    return <p className={dangerText}>Could not load this document.</p>;
   }
 
   const owner = {
@@ -171,7 +167,7 @@ export function DocumentPage(): ReactNode {
 
   return (
     <section className="space-y-6">
-      <RefreshFailed reads={[artifact]} what="this document" />
+      <RefreshFailed reads={[read]} what="this document" />
       <ArtifactHeader
         artifact={artifact.data}
         highlight={false}

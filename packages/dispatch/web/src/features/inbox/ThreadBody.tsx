@@ -4,7 +4,7 @@ import { type QueryClient, useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "../../api/client";
-import { useErrorReplaces } from "../../api/page-error";
+import { type PageRead, usePageRead } from "../../api/page-error";
 import { agentMessagesQuery, askThreadQuery, issueQuery } from "../../api/queries";
 import type {
   Actor,
@@ -20,6 +20,7 @@ import type {
 import { afterComponents } from "../../components/after-components";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
+import { PageError } from "../../components/PageError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
@@ -387,20 +388,20 @@ function CommentThreadBody({
     queryFn: ({ signal }) =>
       timing.read((press) => api.getComment(thread.thread_id, press, signal)),
   });
-  const replaced = useErrorReplaces(commentsKey);
+  const shown = usePageRead(commentsKey, comments);
   useInboxOpenResult(timing.open, comments.data, thread.thread_id);
   const replies = useMemo(
     () => (comments.data?.replies ?? []).map(commentTurn),
     [comments.data?.replies]
   );
-  if (comments.isPending) return <LoadingSkeleton label="Opening the thread" />;
-  if (replaced(comments)) {
-    return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
+  if (shown.replaced) {
+    return <ThreadLoadError read={shown} what="thread" />;
   }
+  if (comments.data === undefined) return <LoadingSkeleton label="Opening the thread" />;
   const root = comments.data.comment;
   return (
     <>
-      <RefreshFailed className="mt-2" reads={[comments]} what="this thread" />
+      <RefreshFailed className="mt-2" reads={[shown]} what="this thread" />
       <QuotableReplyThread
         composer={
           postDeletion(root) !== null ? (
@@ -513,17 +514,17 @@ function MessageThreadBody({
     queryKey: messagesKey,
     queryFn: () => timing.read((press) => api.listIssueMessages(issueKey, press)),
   });
-  const replaced = useErrorReplaces(messagesKey);
+  const shown = usePageRead(messagesKey, messages);
   const read = messages.data?.find((candidate) => candidate.message.id === thread.thread_id);
   useInboxOpenResult(
     timing.open,
     messages.isSuccess && read !== undefined ? messages.data : undefined,
     thread.thread_id
   );
-  if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
-  if (replaced(messages)) {
-    return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
+  if (shown.replaced) {
+    return <ThreadLoadError read={shown} what="thread" />;
   }
+  if (messages.data === undefined) return <LoadingSkeleton label="Opening the thread" />;
   const root = read?.message;
   const rootTurn = root === undefined ? undefined : messageTurn(root);
   const replies = (read?.replies ?? []).map((message) => messageTurn(message));
@@ -532,7 +533,7 @@ function MessageThreadBody({
   const target = root?.target;
   return (
     <>
-      <RefreshFailed className="mt-2" reads={[messages]} what="this thread" />
+      <RefreshFailed className="mt-2" reads={[shown]} what="this thread" />
       <QuotableReplyThread
         composer={
           root === undefined ? null : postDeletion(root) !== null ? (
@@ -592,19 +593,19 @@ function AskThreadBody({
         : { artifact: artifactId }
   );
   const { open, thread: read } = useInboxAskRead(thread.thread_id);
-  const replaced = useErrorReplaces(askThreadQuery(thread.thread_id).queryKey);
+  const shown = usePageRead(askThreadQuery(thread.thread_id).queryKey, read);
   useInboxOpenResult(
     open,
     read.isSuccess && read.data.ask.id === thread.thread_id ? read.data : undefined,
     thread.thread_id
   );
-  if (read.isPending) return <LoadingSkeleton label="Opening the thread" />;
-  if (replaced(read)) {
-    return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
+  if (shown.replaced) {
+    return <ThreadLoadError read={shown} what="thread" />;
   }
+  if (read.data === undefined) return <LoadingSkeleton label="Opening the thread" />;
   return (
     <div className="mt-2" data-inbox-thread={thread.thread_id} ref={markNewest}>
-      <RefreshFailed reads={[read]} what="this thread" />
+      <RefreshFailed reads={[shown]} what="this thread" />
       {}
       <AskCard
         ask={read.data.ask}
@@ -616,6 +617,20 @@ function AskThreadBody({
         unread={unreadWrites(thread, read.data.replies ?? [])}
         variant="full"
       />
+    </div>
+  );
+}
+
+function ThreadLoadError({
+  read,
+  what,
+}: {
+  readonly read: PageRead;
+  readonly what: string;
+}): ReactNode {
+  return (
+    <div className="mt-2">
+      <PageError message={`Could not load this ${what}.`} reads={[read]} />
     </div>
   );
 }
@@ -660,7 +675,7 @@ function AgentThreadBody({
     ...options,
     queryFn: () => timing.read((press) => api.listAgentMessages(sessionId, press)),
   });
-  const replaced = useErrorReplaces(options.queryKey);
+  const shown = usePageRead(options.queryKey, messages);
   const live = useAgentStates({ sessions: [sessionId] });
   const agent = registeredAgent(live.agents, sessionId);
   const sendKey = threadSendKey(thread.thread_id);
@@ -674,10 +689,10 @@ function AgentThreadBody({
     thread.thread_id
   );
   const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES);
-  if (messages.isPending) return <LoadingSkeleton label="Opening the conversation" />;
-  if (replaced(messages)) {
-    return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this conversation.</p>;
+  if (shown.replaced) {
+    return <ThreadLoadError read={shown} what="conversation" />;
   }
+  if (messages.data === undefined) return <LoadingSkeleton label="Opening the conversation" />;
   const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read.message);
   const turn = (message: MessageWithTrees): ThreadTurn => {
     const withdrawn = withdrawnFromSession(message.deliveries, sessionId);
@@ -693,7 +708,7 @@ function AgentThreadBody({
   const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
   return (
     <>
-      <RefreshFailed className="mt-2" reads={[messages]} what="this conversation" />
+      <RefreshFailed className="mt-2" reads={[shown]} what="this conversation" />
       <QuotableText
         onQuote={
           agent === undefined ||

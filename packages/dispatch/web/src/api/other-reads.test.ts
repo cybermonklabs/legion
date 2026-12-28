@@ -5,8 +5,9 @@ import { projectArtifactQuery } from "../features/document/useProjectArtifact";
 import { artifactQueryOptions } from "../features/inbox/PaneDocument";
 import { askQuery } from "../features/refs/reference-target";
 import { ApiError } from "./client";
+import { readState } from "./page-error";
 import { askThreadQuery, issueQuery, prioritiesQuery, prioritySummaryQuery } from "./queries";
-import { DispatchQueryClient, refusalStands } from "./query-client";
+import { DispatchQueryClient } from "./query-client";
 
 const document = { project: "CORE", slug: "notes" };
 
@@ -36,7 +37,7 @@ test.each(
   async ({ other, refused }) => {
     const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     const item = { id: "artifact-1" };
-    const stands = () => [refusalStands(client, refused), refusalStands(client, other)];
+    const stands = () => [readState(client, refused).kind, readState(client, other).kind];
     const succeed = (queryKey: readonly unknown[]) =>
       client.fetchQuery({ queryFn: async () => ({ ...item }), queryKey });
     const fail = (status: number) =>
@@ -49,21 +50,21 @@ test.each(
     await succeed(refused);
     await succeed(other);
     await succeed(["issue", "CORE-2"]);
-    expect(stands()).toEqual([false, false]);
+    expect(stands()).toEqual(["current", "current"]);
 
     await fail(404);
-    expect(stands()).toEqual([true, true]);
-    expect(refusalStands(client, ["issue", "CORE-2"])).toBe(false);
+    expect(stands()).toEqual(["refused", "refused"]);
+    expect(readState(client, ["issue", "CORE-2"]).kind).toBe("current");
 
     await succeed(other);
-    expect(stands()).toEqual([true, false]);
+    expect(stands()).toEqual(["refused", "current"]);
     await fail(503);
-    expect(stands()).toEqual([true, false]);
+    expect(stands()).toEqual(["refused", "current"]);
     await fail(404);
-    expect(stands()).toEqual([true, true]);
+    expect(stands()).toEqual(["refused", "refused"]);
     await succeed(other);
     await succeed(refused);
-    expect(stands()).toEqual([false, false]);
+    expect(stands()).toEqual(["current", "current"]);
 
     const retried = Promise.withResolvers<void>();
     const cut = client
@@ -83,6 +84,6 @@ test.each(
     await cut;
     await succeed(other);
     await fail(503);
-    expect(stands()).toEqual([true, false]);
+    expect(stands()).toEqual(["refused", "current"]);
   }
 );

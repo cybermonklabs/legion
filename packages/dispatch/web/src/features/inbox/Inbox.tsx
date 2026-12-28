@@ -15,7 +15,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
-import { useErrorReplaces } from "../../api/page-error";
+import { usePageRead } from "../../api/page-error";
 import {
   askThreadQuery,
   inboxQuery,
@@ -52,6 +52,7 @@ import { PriorityControl } from "../../components/list/priority";
 import { UrgencyBadge } from "../../components/list/urgency";
 import { askUrgency } from "../../components/list/urgency-words";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
+import { PageError } from "../../components/PageError";
 import { pillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
@@ -1499,8 +1500,9 @@ function InboxBody({
   // One inbox query, which only this page and its drawer read; the list below is a client-side
   // partition of it, so an answered row leaves every list of it at once.
   const inbox = useQuery(inboxQuery());
-  const inboxReplaced = useErrorReplaces(inboxQuery().queryKey)(inbox);
+  const inboxRead = usePageRead(inboxQuery().queryKey, inbox);
   const whoAmI = useQuery(whoAmIQuery());
+  const whoAmIRead = usePageRead(whoAmIQuery().queryKey, whoAmI);
   /** Which of the reader's two lists is showing: their Inbox, or Done - what they have dismissed
    *  out of it and the asks they answered. Reading a thread alone does not dismiss it. */
   const show: InboxShow = filter.show ?? "inbox";
@@ -3890,7 +3892,7 @@ function InboxBody({
   // stands over it in every state, first in one fragment, so the line is the same element from
   // the first draw on: the drawer's close button keeps the focus the dialog gave it as the list
   // lands, and a reader who pressed `f` while the list loaded keeps typing in the same box.
-  if (inbox.isPending || whoAmI.isPending) {
+  if (inboxRead.kind === "loading" || whoAmI.isPending) {
     return (
       <>
         {headerLineOf(false)}
@@ -3898,11 +3900,11 @@ function InboxBody({
       </>
     );
   }
-  if (inboxReplaced || viewer === undefined || place === undefined) {
+  if (inboxRead.replaced || viewer === undefined || place === undefined) {
     return (
       <>
         {headerLineOf(false)}
-        <p className={dangerText}>Could not load your inbox.</p>
+        <PageError message="Could not load your inbox." reads={[inboxRead, whoAmIRead]} />
         {header.kind === "page" ? <InboxWithoutFirstScreenContent /> : null}
       </>
     );
@@ -4980,7 +4982,7 @@ function InboxBody({
     return (
       <>
         {headerLineOf(mode === "reading" && emptySubject !== undefined)}
-        <RefreshFailed className="mb-3" reads={[inbox]} what="your inbox" />
+        <RefreshFailed className="mb-3" reads={[inboxRead]} what="your inbox" />
         {page(
           <IndependentReadTogether>{empty}</IndependentReadTogether>,
           emptySubject,
@@ -5203,7 +5205,7 @@ function InboxBody({
   return (
     <>
       {headerLineOf(mode === "reading" && selectedRow !== undefined)}
-      <RefreshFailed className="mb-3" reads={[inbox]} what="your inbox" />
+      <RefreshFailed className="mb-3" reads={[inboxRead]} what="your inbox" />
       {page(<IndependentReadTogether>{list}</IndependentReadTogether>, selectedRow)}
     </>
   );

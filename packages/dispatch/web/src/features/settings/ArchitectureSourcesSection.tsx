@@ -3,14 +3,15 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api, apiErrorMessage, isSourceNotFound, removedEvenIfGone } from "../../api/client";
-import { useErrorReplaces } from "../../api/page-error";
+import { usePageRead } from "../../api/page-error";
 import { architectureSourcesQuery, projectsQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import { pressOfWrite } from "../../components/focus-place";
 import { heldField, heldOrDisabled, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
-import { QueryError, retryOver } from "../../components/QueryError";
+import { PageError } from "../../components/PageError";
+import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import {
   TableBody,
@@ -61,9 +62,10 @@ export function ArchitectureSourcesSection(): ReactNode {
   const submitGuard = useSubmitGuard();
   const readKey = architectureSourcesQuery().queryKey;
   const sources = useQuery(architectureSourcesQuery());
-  const sourcesReplaced = useErrorReplaces(readKey)(sources);
+  const sourcesRead = usePageRead(readKey, sources);
   const projects = useQuery(projectsQuery());
-  const projectsReplaced = useErrorReplaces(projectsQuery().queryKey)(projects);
+  const projectsRead = usePageRead(projectsQuery().queryKey, projects);
+  const replaced = sourcesRead.replaced || projectsRead.replaced;
   const saveSource = useKeyedWrite({
     inline: true,
     label: (input: { project: string; repo: string; branch: string }) =>
@@ -135,29 +137,22 @@ export function ArchitectureSourcesSection(): ReactNode {
         repository the project already has changes its branch.
       </p>
 
-      {sources.isPending || projects.isPending ? (
+      {!replaced && (sources.data === undefined || projects.data === undefined) ? (
         <p className={`mt-6 ${textMutedOnCanvas}`}>Loading architecture sources…</p>
       ) : null}
-      {sourcesReplaced || projectsReplaced ? (
+      {replaced ? (
         <div className="mt-6">
-          <QueryError
+          <PageError
             message="Couldn't load architecture sources."
-            onRetry={() => {
-              if (sourcesReplaced) void sources.refetch();
-              if (projectsReplaced) void projects.refetch();
-            }}
-            {...retryOver([sources, projects])}
+            reads={[sourcesRead, projectsRead]}
           />
         </div>
       ) : null}
-      {sourcesReplaced ||
-      projectsReplaced ||
-      sources.data === undefined ||
-      projects.data === undefined ? null : (
+      {replaced || sources.data === undefined || projects.data === undefined ? null : (
         <>
           <RefreshFailed
             className="mt-6"
-            reads={[sources, projects]}
+            reads={[sourcesRead, projectsRead]}
             what="the architecture sources"
           />
           <TableShell

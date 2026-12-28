@@ -5,7 +5,7 @@ import { useLocation } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
-import { errorReplaces, useErrorReplaces, useRefusalStands } from "../../api/page-error";
+import { readState, usePageRead, useReadState } from "../../api/page-error";
 import { issueCommentsKey, issueQuery, userStateQuery } from "../../api/queries";
 import type {
   Actor,
@@ -80,12 +80,13 @@ export function useMarginOwner(): MarginOwner | undefined {
 }
 
 function useOwnerRefused(owner: MarginOwner | undefined, newPage: boolean): boolean {
-  return useRefusalStands(
+  const { kind } = useReadState(
     owner?.kind === "document"
       ? projectArtifactQuery({ kind: "document", project: owner.project, slug: owner.slug })
           .queryKey
       : issueQuery(owner?.key, newPage).queryKey
   );
+  return kind === "refused";
 }
 
 export type MarginItemAction = CommentAction;
@@ -409,8 +410,8 @@ export function useMarginItems(
     },
     ...freshness,
   });
-  const commentsReplaced = useErrorReplaces(commentsQueryKey)(comments);
-  const commentRows = commentsReplaced ? undefined : comments.data;
+  const commentsRead = usePageRead(commentsQueryKey, comments);
+  const commentRows = commentsRead.replaced ? undefined : comments.data;
   const userState = useQuery({ ...userStateQuery(), enabled: owner?.kind === "issue" });
   const dismissed =
     owner?.kind === "issue" ? (userState.data?.[owner.key]?.dismissed ?? NO_PINS) : NO_PINS;
@@ -426,7 +427,7 @@ export function useMarginItems(
       return fetchPinnedEvents(api.getIssueEvents.bind(api), owner.key, pinnedIds);
     },
   });
-  const pinnedReplaced = useErrorReplaces(pinnedKey)(pinned);
+  const pinnedReplaced = usePageRead(pinnedKey, pinned).replaced;
   const showsDecisions =
     owner?.kind === "issue" && visibleArtifact?.primary === true && documentShown;
   const answeredAsks = useAnsweredAsks(owner, visibleArtifact?.id, {
@@ -451,7 +452,7 @@ export function useMarginItems(
       return Promise.all(pinnedMessageIds.map((id) => api.getMessage(owner.key, id)));
     },
   });
-  const pinnedMessageRows = useErrorReplaces(pinnedMessagesKey)(pinnedMessages)
+  const pinnedMessageRows = usePageRead(pinnedMessagesKey, pinnedMessages).replaced
     ? undefined
     : pinnedMessages.data;
   const scopedComments = useMemo(
@@ -468,7 +469,7 @@ export function useMarginItems(
     queries: pinnedCommentQueries,
     combine: (reads) =>
       reads.map((read, at) =>
-        errorReplaces(queryClient, pinnedCommentQueries[at]?.queryKey ?? [], read)
+        readState(queryClient, pinnedCommentQueries[at]?.queryKey ?? []).replaced
           ? undefined
           : read.data?.comment
       ),
@@ -597,8 +598,9 @@ export function useMarginItems(
   );
   const decisionsRead = issueDecisionsQuery(issueKey ?? "", showsDecisions, "spec-marks");
   const decisionsView = useQuery({ ...decisionsRead, ...freshness });
-  const decisionsReplaced = useErrorReplaces(decisionsRead.queryKey)(decisionsView);
-  const decisionEntries = decisionsReplaced ? undefined : decisionsView.data?.entries;
+  const decisionEntries = usePageRead(decisionsRead.queryKey, decisionsView).replaced
+    ? undefined
+    : decisionsView.data?.entries;
   const specRefKey = visibleArtifact?.ref_key;
   const decisions = useMemo<DecisionMarginItem[]>(() => {
     if (!showsDecisions) return [];
@@ -714,7 +716,7 @@ export function useMarginItems(
   return {
     actionFailure,
     answeredAsksPending: answeredAsks.pending,
-    commentsError: comments.isError,
+    commentsError: comments.isError || commentsRead.replaced,
     commentsFetching: comments.isFetching,
     commentsPending: readsComments && comments.isPending,
     commentRecords: commentRows ?? [],

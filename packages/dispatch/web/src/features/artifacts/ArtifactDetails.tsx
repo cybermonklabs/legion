@@ -1,8 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
-import { comparedTexts } from "../../api/artifact-version";
-import { api } from "../../api/client";
+import { comparedTexts, useVersionText } from "../../api/artifact-version";
 import type { Artifact, Version } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -106,16 +104,9 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
   const [after, setAfter] = useState<number | undefined>();
   const beforeVersion = before ?? beforeDefault;
   const afterVersion = after ?? afterDefault;
-  const beforeContent = useQuery({
-    enabled: compareOpen && artifact.kind === "doc" && beforeVersion !== undefined,
-    queryKey: ["artifact", artifact.id, "version", beforeVersion],
-    queryFn: () => api.getArtifactVersion(artifact.id, beforeVersion ?? 0),
-  });
-  const afterContent = useQuery({
-    enabled: compareOpen && artifact.kind === "doc" && afterVersion !== undefined,
-    queryKey: ["artifact", artifact.id, "version", afterVersion],
-    queryFn: () => api.getArtifactVersion(artifact.id, afterVersion ?? 0),
-  });
+  const enabled = compareOpen && artifact.kind === "doc";
+  const beforeContent = useVersionText(artifact.id, beforeVersion, { enabled });
+  const afterContent = useVersionText(artifact.id, afterVersion, { enabled });
   const beforeBlob = versions.find((version) => version.number === beforeVersion);
   const afterBlob = versions.find((version) => version.number === afterVersion);
   const compared = comparedTexts(beforeContent, afterContent);

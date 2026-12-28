@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
-import { useErrorReplaces } from "../../api/page-error";
+import { usePageRead } from "../../api/page-error";
 import { issueAsksQuery, issueDocumentAsksQuery, issueOpenAsksQuery } from "../../api/queries";
 import type { AskWithTrees } from "../../api/types";
 import { useNewIssuePageFreshness } from "../refs/reference-target";
@@ -67,10 +67,10 @@ export function useAnsweredAsks(
     queryKey: reachedEvery?.queryKey ?? ["asks", undefined],
     ...freshness,
   });
-  const queryReplaced = useErrorReplaces(scoped?.queryKey ?? ["asks", undefined])(query);
-  const everyReplaced = useErrorReplaces(reachedEvery?.queryKey ?? ["asks", undefined])(every);
-  const scopedAsks = queryReplaced ? NO_ASKS : (query.data ?? NO_ASKS);
-  const everyAsk = reachedEvery === undefined || everyReplaced ? undefined : every.data;
+  const scopedState = usePageRead(scoped?.queryKey ?? ["asks", undefined], query);
+  const everyState = usePageRead(reachedEvery?.queryKey ?? ["asks", undefined], every);
+  const scopedAsks = scopedState.replaced ? NO_ASKS : (query.data ?? NO_ASKS);
+  const everyAsk = reachedEvery === undefined || everyState.replaced ? undefined : every.data;
   const all = useMemo(() => {
     if (everyAsk === undefined) return scopedAsks;
     const listed = new Set(scopedAsks.map((ask) => ask.id));
@@ -88,7 +88,12 @@ export function useAnsweredAsks(
   return {
     all,
     asks,
-    error: query.isError ? query : every.isError ? every : undefined,
+    error:
+      query.isError || scopedState.replaced
+        ? query
+        : every.isError || everyState.replaced
+          ? every
+          : undefined,
     pending: query.isPending,
     updatedAt: query.dataUpdatedAt,
   };

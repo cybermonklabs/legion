@@ -9,7 +9,7 @@ import {
   isCapExceeded,
   isSpecFormRefusal,
 } from "../../api/client";
-import { useMayBeOld } from "../../api/page-error";
+import { useReadState } from "../../api/page-error";
 import { readWithinBound } from "../../api/read-bound";
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { pressOfWrite, useFocusLossOwner, type WritePress } from "../../components/focus-place";
@@ -435,7 +435,7 @@ export function ApprovalChip({
   const chipRef = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
-  const refusal = useMayBeOld(read) ? REVIEW_WORDS.may_be_old : null;
+  const refusal = useReadState(read).kind === "old" ? REVIEW_WORDS.may_be_old : null;
   const { props: refusalProps, words: refusalWords } = useRefusal(refusal);
   const tooltips = useTooltips();
   const page = usePageWords();

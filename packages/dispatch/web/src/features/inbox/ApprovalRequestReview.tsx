@@ -2,7 +2,7 @@ import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack
 import { type ReactNode, useRef, useState } from "react";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
-import { useMayBeOld } from "../../api/page-error";
+import { useReadState } from "../../api/page-error";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
@@ -255,7 +255,7 @@ export function ApprovalRequestReview({
       ? undefined
       : stoppedNote(approve, APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made);
   const pending = approve.isPending || approve.keptPending;
-  const mayBeOld = useMayBeOld(artifactQueryOptions(artifact.id).queryKey);
+  const mayBeOld = useReadState(artifactQueryOptions(artifact.id).queryKey).kind === "old";
   const requested = documents.find(
     ({ document }) => document.artifact_id === artifact.id
   )?.document;

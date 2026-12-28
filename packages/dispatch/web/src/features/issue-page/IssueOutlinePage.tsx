@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 
-import { useErrorReplaces } from "../../api/page-error";
+import { usePageRead } from "../../api/page-error";
 import { issueQuery } from "../../api/queries";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
@@ -62,23 +62,23 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   // While the page is mounted, the shell's Details drawer draws its head in the page's words and
   // lands an address on its cards by the page's rule.
   useDrawerPage(issue.data);
-  const issueReplaced = useErrorReplaces(read.queryKey)(issue);
+  const issueRead = usePageRead(read.queryKey, issue);
 
   // The title bar holds no markup, so an issue's key and title go in as the characters they
   // are; the reading list's `issue-outline-page-title` (`DISPATCH_READING_SURFACES`) says why.
   useDocumentTitle(
-    issue.data === undefined || issueReplaced
+    issue.data === undefined || issueRead.replaced
       ? "Dispatch"
       : `${issue.data.key} · ${issue.data.title} · Dispatch`
   );
 
   // The shell gives the page's column no padding of its own (`app.tsx`), so what the page draws
   // in place of its slots takes the inset its header would.
-  if (issueReplaced) {
+  if (issueRead.replaced) {
     return (
       <IssueLoadError
         className={`pt-2 ${PAGE_INSET}`}
-        error={issue.error}
+        error={issueRead.error}
         issueKey={route.key}
         onRetry={() => void issue.refetch()}
         retrying={issue.isFetching}
@@ -101,7 +101,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   const props: SlotProps = { issue: issue.data, route };
   return (
     <ProvidersSlot {...props}>
-      <RefreshFailed className={`pt-2 ${PAGE_INSET}`} reads={[issue]} what="this issue" />
+      <RefreshFailed className={`pt-2 ${PAGE_INSET}`} reads={[issueRead]} what="this issue" />
       <HeaderSlot {...props} />
       <ViewRowSlot {...props} />
       <div className="flex min-w-0 items-start">

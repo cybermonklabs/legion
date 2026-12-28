@@ -4,7 +4,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiErrorMessage } from "../../api/client";
-import { useErrorReplaces } from "../../api/page-error";
+import { usePageRead } from "../../api/page-error";
 import { issueArtifactsQuery } from "../../api/queries";
 import {
   issueReferenceCountsQuery,
@@ -24,6 +24,7 @@ import { textGlyph } from "../../components/bar-look";
 import { barActionOrMoreIn } from "../../components/control-names";
 import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
+import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -32,7 +33,6 @@ import { compareTimestamps } from "../../lib/timestamps";
 import { badgePrimary } from "../../theme/classes";
 import {
   borderDefault,
-  dangerText,
   linkHoverText,
   linkText,
   textMutedOnSurface,
@@ -556,7 +556,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
     ...issueArtifactsQuery(issueKey),
     enabled: issueKey !== undefined,
   });
-  const replaced = useErrorReplaces(issueArtifactsQuery(issueKey).queryKey);
+  const read = usePageRead(issueArtifactsQuery(issueKey).queryKey, artifacts);
   const references = useQuery(issueReferenceCountsQuery(issueKey));
   const orderedArtifacts = useMemo(
     () =>
@@ -593,11 +593,15 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
       <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Open an issue to view its artifacts.</p>
     );
   }
-  if (artifacts.isPending) {
-    return <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Loading artifacts…</p>;
+  if (read.replaced) {
+    return (
+      <div className="pt-3">
+        <PageError message={ARTIFACTS_NOT_LOADED} reads={[read]} />
+      </div>
+    );
   }
-  if (replaced(artifacts)) {
-    return <p className={`pt-3 text-sm ${dangerText}`}>{ARTIFACTS_NOT_LOADED}</p>;
+  if (artifacts.data === undefined) {
+    return <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Loading artifacts…</p>;
   }
 
   const actions: BarActionProps[] = [
@@ -609,7 +613,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
 
   return (
     <div className="space-y-3 pt-3" ref={tab}>
-      <RefreshFailed reads={[artifacts]} what="the artifacts" />
+      <RefreshFailed reads={[read]} what="the artifacts" />
       <ControlRow
         actions={actions}
         search={{

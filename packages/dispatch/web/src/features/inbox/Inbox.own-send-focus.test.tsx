@@ -16,6 +16,7 @@ import {
   viewOwnSendOrders,
 } from "../../__tests__/inbox-send-fixture";
 import { pickIn } from "../../__tests__/issue-picks";
+import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { watchMoves } from "../../__tests__/laid-out-rows";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
@@ -692,7 +693,7 @@ test("a thread's own Send from the reading column, its thread dismissed elsewher
   }
 });
 
-test("a thread's own Send from the reading column hands the focus to the thread's pane when the thread's read after it gets no answer, and leaves it there when a later one does", async () => {
+test("a thread's own Send from the reading column keeps the focus, and the thread, when the thread's read after it gets no answer, and when a later one does", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const own = heldThreadSend();
@@ -719,18 +720,16 @@ test("a thread's own Send from the reading column hands the focus to the thread'
     await afterFrameAndTasks();
     expect(send).toHaveFocus();
 
-    await act(async () => reread.reject(new ApiError(503, { error: "down" })));
-    await waitFor(() => expect(send).not.toBeInTheDocument());
+    await act(async () => reread.reject(noAnswer()));
+    await screen.findByText("Could not refresh this thread. Showing what was last loaded.");
     await afterFrameAndTasks();
-    const pane = screen.getByRole("region", { name: "Question body" });
-    expect(pane).toHaveTextContent("Could not load this thread.");
-    expect(pane).toHaveFocus();
+    expectKept("this thread", send, "Send");
 
     getComment.mockResolvedValue(answered);
     await act(async () => queryClient.invalidateQueries({ queryKey: ["comment", "comment-1"] }));
-    await waitFor(() => expect(pane).not.toHaveTextContent("Could not load this thread."));
+    await waitFor(() => expect(screen.queryByText(/^Could not refresh this thread/)).toBeNull());
     await afterFrameAndTasks();
-    expect(pane).toHaveFocus();
+    expect(send).toHaveFocus();
   } finally {
     reread.reject(new Error("closed"));
     unmount();

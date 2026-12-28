@@ -1,8 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 
-import { comparedTexts } from "../../api/artifact-version";
-import { api } from "../../api/client";
+import { comparedTexts, useVersionText } from "../../api/artifact-version";
 import type { AskApproval } from "../../api/types";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
 import { useTooltips } from "../../components/tooltips";
@@ -34,14 +32,8 @@ function ApprovedChangeView({
   version: number;
 }): ReactNode {
   const tones = TONES[palette];
-  const before = useQuery({
-    queryKey: ["artifact", artifactId, "version", approvedVersion],
-    queryFn: () => api.getArtifactVersion(artifactId, approvedVersion),
-  });
-  const after = useQuery({
-    queryKey: ["artifact", artifactId, "version", version],
-    queryFn: () => api.getArtifactVersion(artifactId, version),
-  });
+  const before = useVersionText(artifactId, approvedVersion);
+  const after = useVersionText(artifactId, version);
   const compared = comparedTexts(before, after);
   const beforeMarkdown = typeof compared === "string" ? undefined : compared.before;
   const afterMarkdown = typeof compared === "string" ? undefined : compared.after;

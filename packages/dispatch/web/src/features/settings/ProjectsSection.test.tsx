@@ -7,7 +7,7 @@ import userEvent from "@testing-library/user-event";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusedName, pressHeld } from "../../__tests__/held-press";
-import { expectKept, noAnswer } from "../../__tests__/kept-page";
+import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, panelOf, pick, rows, textBoxes } from "../../__tests__/list-picks";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -381,7 +381,7 @@ function projectServer(initial: Project[]): ProjectServer {
 function renderOverServer(server: ProjectServer) {
   const listProjects = spyOn(api, "listProjects").mockImplementation(server.list);
   const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   render(
     <QueryClientProvider client={queryClient}>
@@ -564,10 +564,10 @@ test.each([
       await waitFor(() => expect(listProjects).toHaveBeenCalledTimes(3));
       await afterFrameAndTasks();
       await afterFrameAndTasks();
-      await act(async () => refused.reject(new ApiError(403, { error: "no" })));
+      await act(async () => refused.reject(refusal()));
       await waitFor(() => expect(pressed).not.toBeInTheDocument());
       await afterFrameAndTasks();
-      expect(screen.getByRole("main")).toHaveFocus();
+      expectReplaced("Couldn't load projects.");
     } finally {
       read.resolve(withDefault);
       done();

@@ -128,7 +128,7 @@ export class DispatchQueryClient extends QueryClient {
   constructor(config?: QueryClientConfig) {
     super(config);
     const cache = this.getQueryCache();
-    cache.subscribe((event) => noteRefusal(cache, event));
+    cache.subscribe((event) => noteRead(cache, event));
   }
 
   readonly onAttempt = (listener: (queryHash: string) => void): (() => void) => {
@@ -290,38 +290,71 @@ export class DispatchQueryClient extends QueryClient {
   }
 }
 
-const refusedAttempts = new WeakSet<Query>();
-const refusals = new WeakSet<Query>();
+/** How the last read of a query failed, and with which error. */
+export interface FailedRead {
+  /** Whether Dispatch refused the read, or another read of the same item, and none succeeded since. */
+  readonly refused: boolean;
+  /** Of a refusal, the first one's own error, also where a later attempt failed in another way. */
+  readonly error: unknown;
+}
 
-function noteRefusal(cache: QueryCache, event: QueryCacheNotifyEvent): void {
+const refusedAttempts = new WeakMap<Query, unknown>();
+const failedReads = new WeakMap<Query, FailedRead>();
+
+function endsRead(event: QueryCacheNotifyEvent): boolean {
+  if (event.type !== "updated") return false;
+  const { action } = event;
+  if (action.type === "success") return action.manual !== true;
+  return action.type === "error" && !(action.error instanceof CancelledError);
+}
+
+function noteRead(cache: QueryCache, event: QueryCacheNotifyEvent): void {
   if (event.type !== "updated") return;
   const { action, query } = event;
+  const ended = endsRead(event);
   if (action.type === "success") {
-    if (action.manual === true) return;
+    if (!ended) return;
     refusedAttempts.delete(query);
-    refusals.delete(query);
+    failedReads.delete(query);
     return;
   }
-  if (
-    (action.type !== "failed" && action.type !== "error") ||
-    action.error instanceof CancelledError
-  )
-    return;
+  if (!ended && action.type !== "failed") return;
+  const { error } = action as { readonly error: unknown };
   const reads = [query, ...otherReadsOf(cache, query)];
-  if (isReadRefusal(action.error)) for (const read of reads) refusedAttempts.add(read);
-  if (action.type !== "error" || !refusedAttempts.has(query)) return;
-  for (const read of reads) if (refusedAttempts.delete(read)) refusals.add(read);
+  if (isReadRefusal(error)) {
+    for (const read of reads) if (!refusedAttempts.has(read)) refusedAttempts.set(read, error);
+  }
+  if (!ended) return;
+  if (!refusedAttempts.has(query)) {
+    noteFailure(query, { error, refused: false });
+    return;
+  }
+  for (const read of reads) {
+    if (!refusedAttempts.has(read)) continue;
+    noteFailure(read, { error: refusedAttempts.get(read), refused: true });
+    refusedAttempts.delete(read);
+  }
+}
+
+function noteFailure(query: Query, failed: FailedRead): void {
+  if (failedReads.get(query)?.refused !== true) failedReads.set(query, failed);
+}
+
+function failureOf(query: Query): FailedRead | undefined {
+  const { error, status } = query.state;
+  const noted = failedReads.get(query);
+  if (noted !== undefined || status !== "error") return noted;
+  return { error, refused: isReadRefusal(error) };
 }
 
 /**
- * Whether a read of `queryKey`, or another read of the same item (`otherReadsOf`), ended after
- * Dispatch refused it, and no read of `queryKey` has succeeded since. The query itself does not
- * say: it keeps its data, names only its newest error, and a write that merges its answer into the
- * data clears that.
+ * How the last read of `queryKey` failed, or nothing where Dispatch answered it. The query itself
+ * does not say: it names only its newest error, and clears that when a write puts its answer into
+ * the data and when the next read starts with no data. Only `api/page-error.ts` draws from this.
  */
-export function refusalStands(client: QueryClient, queryKey: QueryKey): boolean {
+export function failedRead(client: QueryClient, queryKey: QueryKey): FailedRead | undefined {
   const query = client.getQueryCache().get(hashKey(queryKey));
-  return query !== undefined && refusals.has(query);
+  return query === undefined ? undefined : failureOf(query);
 }
 
 const waitingForPaused = new WeakSet<QueryClient>();
@@ -360,20 +393,12 @@ function nextAnswer(client: QueryClient, query: Query): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   const stop = cache.subscribe((event) => {
     if (event.query !== query) return;
-    const action = event.type === "updated" ? event.action : undefined;
-    const answered =
-      (action?.type === "success" && action.manual !== true) ||
-      (action?.type === "error" && isReadRefusal(action.error));
+    const answered = endsRead(event) && failureOf(query)?.refused !== false;
     if (!answered && drawn()) return;
     stop();
     resolve();
   });
   return promise;
-}
-
-/** Whether the last read of a query that holds data ended with no answer. A refusal is an answer. */
-export function endedUnanswered({ state }: Pick<Query, "state">): boolean {
-  return state.status === "error" && state.data !== undefined && !isReadRefusal(state.error);
 }
 
 /**
@@ -382,7 +407,7 @@ export function endedUnanswered({ state }: Pick<Query, "state">): boolean {
  */
 export function untilAnswered(client: QueryClient, queryHash: string): Promise<void> {
   const query = client.getQueryCache().get(queryHash);
-  return query?.state.status === "error" && !isReadRefusal(query.state.error)
+  return query !== undefined && failureOf(query)?.refused === false
     ? nextAnswer(client, query)
     : Promise.resolve();
 }

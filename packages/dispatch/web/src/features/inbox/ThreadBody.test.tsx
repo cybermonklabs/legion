@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterFrameAndTasks, holdFrames, nextFrame } from "../../__tests__/frames";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
-import { expectKept, noAnswer } from "../../__tests__/kept-page";
+import { expectKept, noAnswer, refusal } from "../../__tests__/kept-page";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { answerIssueComments } from "../../__tests__/send-answers";
@@ -166,7 +166,9 @@ function renderCard(thread: MyReplyRow): QueryClient {
   const tree: ReactNode = (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <ThreadRowCard thread={thread} />
+        <main>
+          <ThreadRowCard thread={thread} />
+        </main>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -1627,7 +1629,12 @@ test("the agent-turn Markdown keeps the ellipsis rule on a retained edit", async
   expect(view.getByRole("link", { name: /…$/ })).toBe(anchor);
 });
 
-test.each<[body: string, what: string, name: string, draw: () => () => unknown]>([
+const REPLY_BOXES: readonly [
+  body: string,
+  what: string,
+  name: string,
+  draw: () => (ending: Error) => unknown,
+][] = [
   [
     "a comment thread",
     "this thread",
@@ -1639,7 +1646,7 @@ test.each<[body: string, what: string, name: string, draw: () => () => unknown]>
         comment("own-reply", "Raise it to five.", { reply_to: "comment-1" })
       );
       renderCard(commentRow({ unread: false, unread_count: 0 }));
-      return () => read.mockRejectedValue(noAnswer());
+      return (ending: Error) => read.mockRejectedValue(ending);
     },
   ],
   [
@@ -1666,7 +1673,7 @@ test.each<[body: string, what: string, name: string, draw: () => () => unknown]>
           unread_count: 0,
         })
       );
-      return () => read.mockRejectedValue(noAnswer());
+      return (ending: Error) => read.mockRejectedValue(ending);
     },
   ],
   [
@@ -1690,7 +1697,7 @@ test.each<[body: string, what: string, name: string, draw: () => () => unknown]>
           unread_count: 0,
         })
       );
-      return () => read.mockRejectedValue(noAnswer());
+      return (ending: Error) => read.mockRejectedValue(ending);
     },
   ],
   [
@@ -1708,10 +1715,12 @@ test.each<[body: string, what: string, name: string, draw: () => () => unknown]>
         message("own-reply", "Raise it to five.", { in_reply_to: "message-1" })
       );
       renderCard(plannerAgentRow({ unread: false, unread_count: 0, unread_reply_ids: [] }));
-      return () => read.mockRejectedValue(noAnswer());
+      return (ending: Error) => read.mockRejectedValue(ending);
     },
   ],
-])(
+];
+
+test.each(REPLY_BOXES)(
   "the reply box of %s keeps the focus, and the page, when the read after its send gets no answer",
   async (_body, what, name, draw) => {
     const user = userEvent.setup();
@@ -1720,10 +1729,30 @@ test.each<[body: string, what: string, name: string, draw: () => () => unknown]>
     const box = await screen.findByRole("textbox", { name });
     act(() => box.focus());
     await user.paste("Raise it to five.");
-    failReads();
+    failReads(noAnswer());
     await user.keyboard("{Control>}{Enter}{/Control}");
     await screen.findByText(`Could not refresh ${what}. Showing what was last loaded.`);
     await afterFrameAndTasks();
     expectKept(what, box, name);
+  }
+);
+
+test.each(REPLY_BOXES)(
+  "the reply box of %s hands the focus to a control that stays in the card when Dispatch refuses the read after its send",
+  async (_body, what, name, draw) => {
+    const user = userEvent.setup();
+    restores.push({ mockRestore: emulateChromiumFocusFixup() });
+    const failReads = draw();
+    const box = await screen.findByRole("textbox", { name });
+    act(() => box.focus());
+    await user.paste("Raise it to five.");
+    failReads(refusal());
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    const error = `Could not load ${what}.`;
+    await screen.findByText(error);
+    await afterFrameAndTasks();
+    expect(box).not.toBeInTheDocument();
+    const card = screen.getByText(error).closest("[data-inbox-thread-card]");
+    expect(card?.contains(document.activeElement), document.activeElement?.tagName).toBe(true);
   }
 );

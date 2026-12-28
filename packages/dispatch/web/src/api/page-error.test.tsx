@@ -4,7 +4,7 @@ import { act, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { ApiError, NetworkError, RequestTimeoutError } from "./client";
-import { useErrorReplaces } from "./page-error";
+import { usePageRead } from "./page-error";
 import { DispatchQueryClient } from "./query-client";
 
 const KEY = ["page"];
@@ -13,9 +13,9 @@ const down = new ApiError(503, { error: "Dispatch is starting" });
 
 function Page({ read }: { read: () => Promise<string> }): ReactNode {
   const page = useQuery({ queryFn: read, queryKey: KEY });
-  const replaced = useErrorReplaces(KEY);
+  const { replaced } = usePageRead(KEY, page);
   if (page.isPending) return <p>Loading</p>;
-  return <p data-testid="page">{replaced(page) ? "The page is gone" : page.data}</p>;
+  return <p data-testid="page">{replaced ? "The page is gone" : page.data}</p>;
 }
 
 async function openPage(retry: number | false = false) {

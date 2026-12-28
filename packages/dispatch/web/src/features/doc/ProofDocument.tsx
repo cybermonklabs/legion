@@ -23,6 +23,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation } from "react-router-dom";
+import { useVersionText } from "../../api/artifact-version";
 import {
   api,
   isArtifactDeleted,
@@ -30,9 +31,7 @@ import {
   isDocumentRemoved,
   isDocumentSchemaError,
   isDocumentUnloadable,
-  isReadRefusal,
 } from "../../api/client";
-import { useErrorReplaces } from "../../api/page-error";
 import { artifactBlocksQuery, issueAsksQuery, issueDocumentAsksQuery } from "../../api/queries";
 import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
@@ -46,7 +45,7 @@ import type {
 } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
-import { QueryError, retryOver } from "../../components/QueryError";
+import { PageError } from "../../components/PageError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
@@ -488,14 +487,7 @@ export function ProofDocument({
   const hasBlockReferences = blockReferencesQuery.data?.some(
     (block) => block.references.comments + block.references.asks > 0
   );
-  const versionQuery = useQuery({
-    enabled: version !== undefined,
-    queryKey: ["artifact", artifact.id, "version", version],
-    queryFn: () => api.getArtifactVersion(artifact.id, version ?? 0),
-  });
-  const versionReplaced = useErrorReplaces(["artifact", artifact.id, "version", version])(
-    versionQuery
-  );
+  const versionRead = useVersionText(artifact.id, version);
   const asksQuery = useQuery(
     ownerAsksQueryOptions(artifact.id, owner.kind === "issue" ? owner.key : null, artifact.primary)
   );
@@ -584,24 +576,19 @@ export function ProofDocument({
     write: (_variables, bounds) => api.rebuildArtifact(artifact.id, undefined, bounds),
   });
   const liveMarkdown = liveTextQuery.data?.markdown ?? "";
-  const versionMarkdown =
-    versionQuery.data !== undefined && "markdown" in versionQuery.data
-      ? versionQuery.data.markdown
-      : undefined;
+  const versionMarkdown = versionRead.data?.markdown;
   const versions = useMemo(() => {
     if (versionCount === undefined) {
       return versionsNewestFirst(artifactQuery.data?.versions ?? artifact.versions);
     }
     const kept = artifact.versions ?? [];
-    const selected = versionQuery.data;
+    const selected = versionRead.data;
     return versionsNewestFirst(
-      selected !== undefined &&
-        "markdown" in selected &&
-        !kept.some((item) => item.number === selected.number)
+      selected !== undefined && !kept.some((item) => item.number === selected.number)
         ? [...kept, selected]
         : kept
     );
-  }, [artifactQuery.data?.versions, artifact.versions, versionCount, versionQuery.data]);
+  }, [artifactQuery.data?.versions, artifact.versions, versionCount, versionRead.data]);
   const specMarks = useSpecMarks({
     artifact,
     enabled: page && version === undefined && artifact.primary && owner.kind === "issue",
@@ -1515,7 +1502,7 @@ export function ProofDocument({
           </aside>
         ) : null}
       </article>
-      {version === undefined ? null : versionReplaced && isReadRefusal(versionQuery.error) ? (
+      {version === undefined ? null : versionRead.kind === "refused" ? (
         <section aria-label={`Document version ${version}`} className="space-y-3">
           <p>
             No version {version} of {artifact.name}.
@@ -1540,18 +1527,17 @@ export function ProofDocument({
             View current version
           </Link>
         </section>
-      ) : versionReplaced ? (
-        <QueryError
-          error={versionQuery.error}
+      ) : versionRead.replaced ? (
+        <PageError
+          error={versionRead.error}
           message={`Could not load version ${version} of ${artifact.name}.`}
-          onRetry={() => void versionQuery.refetch()}
-          {...retryOver([versionQuery])}
+          reads={[versionRead]}
         />
-      ) : versionQuery.isPending ? (
+      ) : versionRead.data === undefined ? (
         <p>Loading version…</p>
       ) : (
         <>
-          <RefreshFailed reads={[versionQuery]} what={`version ${version}`} />
+          <RefreshFailed reads={[versionRead]} what={`version ${version}`} />
           {showDiff && versionMarkdown !== undefined ? (
             <ChangeView after={liveMarkdown} before={versionMarkdown} />
           ) : (

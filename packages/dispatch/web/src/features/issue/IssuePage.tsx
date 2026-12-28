@@ -18,7 +18,7 @@ import {
   useNavigationType,
 } from "react-router-dom";
 
-import { useErrorReplaces } from "../../api/page-error";
+import { usePageRead } from "../../api/page-error";
 import { issueCoverageQuery, issueQuery, userStateQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
@@ -301,9 +301,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   useEffect(() => {
     loadTrigger.current = firstLoadTrigger(pathname, { pushed });
   }, [pathname]);
-  const issueReplaced = useErrorReplaces(issueQuery(route.key).queryKey)(issue);
-  const stateReplaced = useErrorReplaces(userStateQuery().queryKey)(state);
-  const answered = issue.data !== undefined || issue.isError;
+  const issueRead = usePageRead(issueQuery(route.key).queryKey, issue);
+  const stateRead = usePageRead(userStateQuery().queryKey, state);
+  const answered = issueRead.kind !== "loading";
   // biome-ignore lint/correctness/useExhaustiveDependencies: the answer, the issue and the tab are the triggers; the address is read as it stands, since a replaced one keeps the record
   useEffect(() => {
     if (!answered) return;
@@ -316,8 +316,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     if (answered) loadTrigger.current = undefined;
   }, [answered, pathname]);
   usePageReadsPending(
-    !issueReplaced &&
-      !stateReplaced &&
+    !issueRead.replaced &&
+      !stateRead.replaced &&
       (issue.isPending || state.isPending || artifactPending) &&
       activeTab in drawn
   );
@@ -465,16 +465,16 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   );
 
   useDocumentTitle(
-    issue.data === undefined || issueReplaced
+    issue.data === undefined || issueRead.replaced
       ? "Dispatch"
       : `${issue.data.key} · ${issue.data.title} · Dispatch`
   );
 
-  if (issueReplaced || stateReplaced) {
+  if (issueRead.replaced || stateRead.replaced) {
     return (
       <IssueLoadError
         elementTiming={PAGE_ERROR}
-        error={issue.error}
+        error={issueRead.error}
         issueKey={route.key}
         onRetry={() => {
           void issue.refetch();
@@ -527,7 +527,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     <section ref={page}>
       <RefreshFailed
         className="mb-3"
-        reads={landing?.kind === "turn" ? [issue, state, landing.read] : [issue, state]}
+        reads={
+          landing?.kind === "turn" ? [issueRead, stateRead, landing.read] : [issueRead, stateRead]
+        }
         what="this issue"
       />
       <IssueHeader

@@ -7,7 +7,8 @@ import { replaceQueryData } from "../../api/query-client";
 import type { LegionSetting } from "../../api/types";
 import { heldField, heldOrDisabled, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
-import { QueryError, retryOver } from "../../components/QueryError";
+import { PageError } from "../../components/PageError";
+import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import {
   TableBody,
@@ -203,11 +204,7 @@ export function LegionDaemonsSection(): ReactNode {
       ) : null}
       {legion.replaced ? (
         <div className="mt-6">
-          <QueryError
-            message="Couldn't load the Legion daemons."
-            onRetry={legion.retry}
-            {...retryOver(legion.reads)}
-          />
+          <PageError message="Couldn't load the Legion daemons." reads={legion.reads} />
         </div>
       ) : null}
       {legion.daemons !== undefined && legion.projects !== undefined ? (

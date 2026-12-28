@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { useErrorReplaces } from "../../api/page-error";
+import { usePageRead } from "../../api/page-error";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { usePageAddress } from "../../lib/page-address";
 import { agentArtifactQuery } from "../refs/reference-target";
@@ -19,17 +19,15 @@ export function AgentArtifactPage(): ReactNode {
     ...agentArtifactQuery(route?.session, route?.slug),
     enabled: route !== undefined,
   });
-  const replaced = useErrorReplaces(agentArtifactQuery(route?.session, route?.slug).queryKey)(
-    artifact
-  );
+  const read = usePageRead(agentArtifactQuery(route?.session, route?.slug).queryKey, artifact);
   useDocumentTitle(
-    artifact.data === undefined || replaced ? "Dispatch" : `${artifact.data.name} · Dispatch`
+    artifact.data === undefined || read.replaced ? "Dispatch" : `${artifact.data.name} · Dispatch`
   );
 
   if (route === undefined) {
     return <NotFoundPage backLabel="Back to agents" backTo="/agents" />;
   }
-  if (artifact.isPending || replaced) {
+  if (artifact.data === undefined || read.replaced) {
     return (
       <ArtifactQueryStates
         errorMessage="Could not load this artifact."
@@ -37,13 +35,13 @@ export function AgentArtifactPage(): ReactNode {
         notFoundLabel="Artifact not found"
         notFoundLinkText="Back to agents"
         notFoundTo="/agents"
-        query={artifact}
+        query={read}
       />
     );
   }
   return (
     <section className="space-y-4">
-      <RefreshFailed reads={[artifact]} what="this artifact" />
+      <RefreshFailed reads={[read]} what="this artifact" />
       <ArtifactHeader
         artifact={artifact.data}
         highlight={false}

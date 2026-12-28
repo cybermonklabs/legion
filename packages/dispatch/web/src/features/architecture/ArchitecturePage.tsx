@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
-import { useErrorReplaces } from "../../api/page-error";
+import { usePageRead } from "../../api/page-error";
 import { architectureSourcesQuery } from "../../api/queries";
 import { readWithinBound } from "../../api/read-bound";
 import type {
@@ -15,7 +15,7 @@ import { Chip } from "../../components/Chip";
 import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
-import { QueryError } from "../../components/QueryError";
+import { PageError } from "../../components/PageError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { TruncatedText } from "../../components/TruncatedText";
 import {
@@ -146,7 +146,7 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
     queryFn: () => api.getArchitecture(project),
     staleTime: 15_000,
   });
-  const replaced = useErrorReplaces(["architecture", project]);
+  const read = usePageRead(["architecture", project], tree);
   const readTree = () =>
     Promise.all([
       queryClient.invalidateQueries({ queryKey: ["architecture", project] }),
@@ -162,21 +162,15 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
     reread: () => readWithinBound(readTree()),
   });
 
-  if (tree.isPending) {
-    return <LoadingSkeleton label="Loading architecture" />;
+  if (read.replaced) {
+    return <PageError message="Could not load the architecture." reads={[read]} />;
   }
-  if (replaced(tree)) {
-    return (
-      <QueryError
-        message="Could not load the architecture."
-        onRetry={() => void tree.refetch()}
-        retrying={tree.isFetching}
-      />
-    );
+  if (tree.data === undefined) {
+    return <LoadingSkeleton label="Loading architecture" />;
   }
   return (
     <>
-      <RefreshFailed className="mb-3" reads={[tree]} what="the architecture" />
+      <RefreshFailed className="mb-3" reads={[read]} what="the architecture" />
       <ArchitectureTreeView
         onRefresh={(repo) => refresh.mutate(repo)}
         project={project}

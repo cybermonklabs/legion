@@ -1294,7 +1294,8 @@ test("a late read after Approve leaves the Request changes that the reader has o
   const awaiting = artifact({ latest_version: 3, state: "awaiting" });
   const key = ["artifact", awaiting.id];
   client.setQueryData(key, awaiting);
-  const read = spyOn(api, "getArtifact").mockRejectedValue(new ApiError(503, { error: "down" }));
+  const first = Promise.withResolvers<Artifact>();
+  const read = spyOn(api, "getArtifact").mockReturnValue(first.promise);
   const review = answerArtifactReviews().mockResolvedValue({} as ArtifactReview);
   function HeaderChip(): ReactNode {
     const { data } = useQuery({ queryFn: () => api.getArtifact(awaiting.id), queryKey: key });
@@ -1314,13 +1315,18 @@ test("a late read after Approve leaves the Request changes that the reader has o
     await user.click(screen.getByRole("button", { name: "Approve" }));
     await tick(1_000, 100);
     expect(review).toHaveBeenCalledTimes(1);
+    await act(async () => first.reject(new ApiError(503, { error: "down" })));
+    const readAgain = async () => {
+      await act(() => client.invalidateQueries({ queryKey: key }));
+      await tick(1_000, 100);
+    };
+    read.mockResolvedValue(awaiting);
+    await readAgain();
     await user.click(screen.getByRole("button", { name: "Request changes" }));
     const words = within(screen.getByRole("dialog")).getByRole("textbox");
     await user.type(words, "One more point");
 
-    read.mockResolvedValue(awaiting);
-    await act(() => client.invalidateQueries({ queryKey: key }));
-    await tick(1_000, 100);
+    await readAgain();
     expect(words).toBeInTheDocument();
     expect(words).toHaveValue("One more point");
   } finally {
@@ -1381,7 +1387,8 @@ test.each([
     await afterFrameAndTasks();
     expect(button).toHaveFocus();
 
-    expect(button).not.toHaveAttribute("aria-disabled");
+    if (paused) expect(button).not.toHaveAttribute("aria-disabled");
+    else expect(button).toHaveAttribute("aria-disabled", "true");
 
     if (paused) resumeReads();
     else {

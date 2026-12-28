@@ -1,12 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useRef, useState } from "react";
 import { ApiError, api, apiErrorMessage } from "../../api/client";
-import { useErrorReplaces } from "../../api/page-error";
+import { usePageRead } from "../../api/page-error";
 import { meQuery, projectAccessQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { ProjectAccess } from "../../api/types";
 import { focusNoScroll } from "../../components/focus-place";
 import { heldField, heldPress } from "../../components/held-press";
+import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { switchOffBg, switchOnBg, switchThumbBg } from "../../theme/classes";
@@ -83,8 +84,8 @@ export function ProjectAccessPanel({
   const queryClient = useQueryClient();
   const query = projectAccessQuery(project);
   const access = useQuery(query);
-  const replaced = useErrorReplaces(query.queryKey)(access);
-  const drawn = !replaced && access.data !== undefined;
+  const read = usePageRead(query.queryKey, access);
+  const drawn = !read.replaced && access.data !== undefined;
   useDocumentTitle(`${project} access · Dispatch`, standalone && drawn);
   const me = useQuery({ ...meQuery(), enabled: drawn });
   const full = me.isSuccess && me.data.kind === "user" && me.data.member_kind === "full";
@@ -137,15 +138,14 @@ export function ProjectAccessPanel({
     if (canEdit && !change.isPending) change.mutate(input);
   };
 
-  if (access.error instanceof ApiError && access.error.code === "PROJECT_NOT_FOUND") {
+  if (read.error instanceof ApiError && read.error.code === "PROJECT_NOT_FOUND") {
     return <NotFoundPage />;
   }
-  if (replaced) {
+  if (read.replaced) {
     return (
-      <QueryError
-        message={apiErrorMessage(access.error, "Could not load project access.")}
-        onRetry={() => void access.refetch()}
-        retrying={access.isFetching}
+      <PageError
+        message={apiErrorMessage(read.error, "Could not load project access.")}
+        reads={[read]}
       />
     );
   }
@@ -170,7 +170,7 @@ export function ProjectAccessPanel({
   const notSignedIn = showFullList ? new Set(record.not_signed_in) : undefined;
   return (
     <div className="max-w-2xl space-y-6">
-      <RefreshFailed reads={[access]} what="the project access" />
+      <RefreshFailed reads={[read]} what="the project access" />
       <section aria-labelledby="project-access-heading" className="space-y-2">
         {standalone ? (
           <h1

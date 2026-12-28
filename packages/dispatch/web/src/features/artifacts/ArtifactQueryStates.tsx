@@ -2,19 +2,13 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { ApiError, isArtifactDeleted } from "../../api/client";
-import { QueryError } from "../../components/QueryError";
+import type { PageRead } from "../../api/page-error";
+import { PageError } from "../../components/PageError";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, linkText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 
-interface ArtifactQueryState {
-  error: unknown;
-  isFetching: boolean;
-  isPending: boolean;
-  refetch: () => unknown;
-}
-
 export interface ArtifactQueryStatesProps {
-  query: ArtifactQueryState;
+  query: PageRead;
   loadingLabel: string;
   notFoundLabel: string;
   notFoundTo: string;
@@ -59,7 +53,7 @@ export function ArtifactQueryStates({
   errorMessage,
   deleted,
 }: ArtifactQueryStatesProps): ReactNode {
-  if (query.isPending) {
+  if (query.kind === "loading") {
     return <p className={textMutedOnCanvas}>{loadingLabel}</p>;
   }
   if (query.error instanceof ApiError && query.error.status === 404) {
@@ -72,11 +66,5 @@ export function ArtifactQueryStates({
   if (deleted !== undefined && isArtifactDeleted(query.error)) {
     return deleted;
   }
-  return (
-    <QueryError
-      message={errorMessage}
-      onRetry={() => void query.refetch()}
-      retrying={query.isFetching}
-    />
-  );
+  return <PageError message={errorMessage} reads={[query]} />;
 }
