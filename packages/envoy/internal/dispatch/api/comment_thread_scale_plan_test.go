@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -21,6 +23,8 @@ const (
 	threadScaleGrowth          = 10
 	threadScaleRowsPerThread   = 4
 	threadScaleReader          = "alice"
+	threadScaleThreadsPerWrite = 5
+	threadScaleWriters         = 6
 )
 
 const threadScaleSlack = 32
@@ -93,14 +97,31 @@ func TestAThreadReadStaysFlatAsItsOwnersOtherThreadsGrowTenfold(t *testing.T) {
 		{"the base", threadScaleIssueThreads, threadScaleDocumentThreads},
 		{"ten times the history", threadScaleGrowth * threadScaleIssueThreads, threadScaleGrowth * threadScaleDocumentThreads},
 	}
+	measured := append(slices.Clone(reads), control)
 	counted := map[string][][]threadScaleCounted{}
 	for _, size := range sizes {
 		shape.grow(t, size)
-		for _, read := range append(slices.Clone(reads), control) {
-			counted[read.name] = append(counted[read.name], measureThreadScaleRead(t, shape, read, size))
+		sent := make([][]dismissedScaleSent, len(measured))
+		for index, read := range measured {
+			sent[index] = sendThreadScaleRead(t, shape, read, size)
 			if read.name != control.name {
 				checkThreadScaleTrees(t, shape.handler, read, size)
 			}
+		}
+		// The reads write nothing, so each read's statements count the same once every read is sent.
+		works := make([][]threadScaleCounted, len(measured))
+		if !t.Run("count at "+size.name, func(t *testing.T) {
+			for index, read := range measured {
+				t.Run(read.name, func(t *testing.T) {
+					t.Parallel()
+					works[index] = countThreadScaleRead(t, shape, read, size, sent[index])
+				})
+			}
+		}) {
+			t.FailNow()
+		}
+		for index, read := range measured {
+			counted[read.name] = append(counted[read.name], works[index])
 		}
 	}
 
@@ -210,22 +231,66 @@ func seedThreadScaleConversation(t *testing.T, shape *threadScaleShape) (string,
 	return root, []string{first, nested, beside}
 }
 
+type threadScaleWrite struct {
+	what, statement string
+	from, to        int
+	written         int64
+	err             error
+}
+
 func (shape *threadScaleShape) grow(t *testing.T, size threadScaleSize) {
 	t.Helper()
 	ctx := context.Background()
-	from, to := shape.issueThreads+1, size.issueThreads
+	// The watermark trigger bumps the issue's one comment_watermarks row for each comment, and each bump
+	// leaves a version of that row the later bumps pass over: the issue's thousands of comments made the
+	// writes quadratic. The bumps are counted here and added to the row once.
+	if _, err := shape.database.Pool.Exec(ctx, "alter table comments disable trigger comments_watermark"); err != nil {
+		t.Fatalf("hold the comment watermark trigger: %v", err)
+	}
+	writes := []*threadScaleWrite{}
 	for _, seed := range []struct{ what, statement string }{
 		{"comment threads", threadScaleIssueComments},
 		{"message threads", threadScaleIssueMessages},
 	} {
-		var written int64
-		if err := shape.database.Pool.QueryRow(ctx, seed.statement, shape.issue, from, to).Scan(&written); err != nil {
-			t.Fatalf("write the issue's other %s %d to %d: %v", seed.what, from, to, err)
-		}
-		if want := int64(threadScaleRowsPerThread * (to - from + 1)); written != want {
-			t.Fatalf("wrote %d rows of the issue's other %s %d to %d, want %d", written, seed.what, from, to, want)
+		for first := shape.issueThreads + 1; first <= size.issueThreads; first += threadScaleThreadsPerWrite {
+			writes = append(writes, &threadScaleWrite{what: seed.what, statement: seed.statement,
+				from: first, to: min(first+threadScaleThreadsPerWrite-1, size.issueThreads)})
 		}
 	}
+	var next atomic.Int64
+	var writers sync.WaitGroup
+	for range threadScaleWriters {
+		writers.Go(func() {
+			for at := next.Add(1) - 1; at < int64(len(writes)); at = next.Add(1) - 1 {
+				write := writes[at]
+				write.err = shape.database.Pool.QueryRow(ctx, write.statement, shape.issue, write.from, write.to).Scan(&write.written)
+			}
+		})
+	}
+	writers.Wait()
+	if _, err := shape.database.Pool.Exec(ctx, "alter table comments enable trigger comments_watermark"); err != nil {
+		t.Fatalf("restore the comment watermark trigger: %v", err)
+	}
+	var comments int64
+	for _, write := range writes {
+		if write.err != nil {
+			t.Fatalf("write the issue's other %s %d to %d: %v", write.what, write.from, write.to, write.err)
+		}
+		if want := int64(threadScaleRowsPerThread * (write.to - write.from + 1)); write.written != want {
+			t.Fatalf("wrote %d rows of the issue's other %s %d to %d, want %d", write.written, write.what, write.from, write.to, want)
+		}
+		if write.statement == threadScaleIssueComments {
+			comments += write.written
+		}
+	}
+	bumped, err := shape.database.Pool.Exec(ctx, `
+		update comment_watermarks set seq = seq + $2 where issue_key = $1`, shape.issue, comments)
+	if err != nil || bumped.RowsAffected() != 1 {
+		t.Fatalf("add the issue's %d new comments to its watermark: %d rows, %v", comments, bumped.RowsAffected(), err)
+	}
+	// Each post moves the document's and the project's last_seq. Beside an open transaction the
+	// versions it leaves could not be pruned, and the artifacts table the issue's reads scan would
+	// grow pages the base did not have.
 	post := shape.commentOnDocument(t)
 	authors := []string{"bob", "carol", "dana", "erin"}
 	for g := shape.documentThreads + 1; g <= size.documentThreads; g++ {
@@ -360,6 +425,11 @@ func threadScaleListed(selected int) func(*testing.T, string, *httptest.Response
 
 func measureThreadScaleRead(t *testing.T, shape *threadScaleShape, read threadScaleRead, size threadScaleSize) []threadScaleCounted {
 	t.Helper()
+	return countThreadScaleRead(t, shape, read, size, sendThreadScaleRead(t, shape, read, size))
+}
+
+func sendThreadScaleRead(t *testing.T, shape *threadScaleShape, read threadScaleRead, size threadScaleSize) []dismissedScaleSent {
+	t.Helper()
 	shape.trace.take()
 	ctx := context.WithValue(context.Background(), dismissedScaleTraced{}, true)
 	request := newDispatchRequest(t, http.MethodGet, read.target, nil, threadScaleReader).WithContext(ctx)
@@ -373,6 +443,13 @@ func measureThreadScaleRead(t *testing.T, shape *threadScaleShape, read threadSc
 	if len(sent) == 0 {
 		t.Fatalf("%s at %s sent no statement the trace saw: nothing was measured", read.name, size.name)
 	}
+	return sent
+}
+
+func countThreadScaleRead(
+	t *testing.T, shape *threadScaleShape, read threadScaleRead, size threadScaleSize, sent []dismissedScaleSent,
+) []threadScaleCounted {
+	t.Helper()
 	connection, err := shape.database.Pool.Acquire(context.Background())
 	if err != nil {
 		t.Fatalf("acquire a connection to count %s: %v", read.name, err)
