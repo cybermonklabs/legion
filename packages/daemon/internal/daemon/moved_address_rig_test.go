@@ -336,21 +336,46 @@ func (m *movedAddressRig) wantKept(pod string, generation uint64) {
 	}
 }
 
-// awaitReplacedOnce waits for the restarted daemon's one decision to replace the process at the
-// current address, then checks no second decision follows through the window. The rig shows the
-// decision and its order, not the start it leads to: a launch into the kept issue pod sends the
-// slot's GitHub credential, which the rig's single-role launchers cannot take
-// (launcher/pool.go refreshGitHub writes under --roles-dir), and the pod a moved stream replaces is
-// the launch path's to make (relaunch.go).
-func (m *movedAddressRig) awaitReplacedOnce() {
+// awaitReplacedOnce waits for the one replacement the moved address asks for, and its start: the
+// decision names the moved address, the claim runs a later generation that registered again, a
+// moved stream replaces the pod, and an address of the environment starts that generation in the
+// pod it ran in. It then checks no second replacement follows through the window.
+func (m *movedAddressRig) awaitReplacedOnce(pod string, generation uint64, registered int) {
 	t := m.t
 	t.Helper()
-	idleRigEventually(t, "the restarted daemon deciding to replace the process of "+m.issue.key+" at the current "+m.kind.name, func() bool {
-		return m.sinceMove(movedRepointLine) > 0
+	starts := m.pods.starts(m.issue.pod)
+	idleRigEventually(t, "the process of "+m.issue.key+" replaced at the current "+m.kind.name+" and registered again", func() bool {
+		c := m.claim()
+		replacedPod := m.podUID(m.issue) != pod && m.podUID(m.issue) != ""
+		return m.sinceMove(movedRepointLine) > 0 && c.Generation > generation && replacedPod == m.kind.podLevel &&
+			m.agents.role(m.issue.key, string(m.issue.role)).Registered > registered &&
+			(c.State == supervise.StateReady || c.State == supervise.StateWorking || c.State == supervise.StateIdle)
 	})
-	if testwait.Holds(movedWindow, idleRigPoll, func() bool { return m.sinceMove(movedRepointLine) != 1 }) {
-		t.Fatalf("the moved %s of %s was decided for replacement %d times, want once", m.kind.name, m.issue.key, m.sinceMove(movedRepointLine))
+	for _, entry := range m.entriesSinceMove() {
+		if entry["msg"] == movedRepointLine && !strings.Contains(fmt.Sprint(entry["detail"]), m.kind.variable+" ") {
+			t.Fatalf("the replacement of %s names %s, want its moved %s (%s)", m.issue.key, entry["detail"], m.kind.name, m.kind.variable)
+		}
 	}
+	if !m.kind.podLevel && m.pods.starts(m.issue.pod) != starts {
+		t.Fatalf("the moved %s of %s started its pod %d times, want its next generation in the pod it ran in", m.kind.name, m.issue.key, m.pods.starts(m.issue.pod)-starts)
+	}
+	after, generationAfter := m.podUID(m.issue), m.claim().Generation
+	if testwait.Holds(movedWindow, idleRigPoll, func() bool {
+		return m.sinceMove(movedRepointLine) != 1 || m.podUID(m.issue) != after || m.claim().Generation != generationAfter
+	}) {
+		t.Fatalf("the moved %s of %s was replaced more than once: %d replacement lines, pod %s then %s, generation %d then %d",
+			m.kind.name, m.issue.key, m.sinceMove(movedRepointLine), after, m.podUID(m.issue), generationAfter, m.claim().Generation)
+	}
+}
+
+// readTurnEnd reports whether a log entry is the end of the held generation's turn read from its
+// stream: not a turn outcome the agent posted (sequence), nor an end the daemon wrote for a turn
+// whose end it never read (endRead=false).
+func readTurnEnd(entry map[string]any, generation uint64) bool {
+	_, outcome := entry["sequence"]
+	_, unread := entry["endRead"]
+	held, _ := entry["generation"].(float64)
+	return entry["msg"] == movedTurnEnded && !outcome && !unread && uint64(held) == generation
 }
 
 func movedAddressReachable(t *testing.T, kind movedAddressKind) {
@@ -361,23 +386,21 @@ func movedAddressReachable(t *testing.T, kind movedAddressKind) {
 	m.awaitHold()
 	m.awaitRedialled()
 	m.wantKept(pod, generation)
+	registered := m.agents.role(m.issue.key, string(m.issue.role)).Registered
 	m.agents.setPlan(m.issue.key, string(m.issue.role), idleRigPlan{TakeTurn: true})
-	m.awaitReplacedOnce()
+	m.awaitReplacedOnce(pod, generation, registered)
 	ended, replaced := -1, -1
 	for i, entry := range m.entriesSinceMove() {
-		switch entry["msg"] {
-		case movedTurnEnded:
-			if ended < 0 {
-				ended = i
-			}
-		case movedRepointLine:
-			if replaced < 0 {
-				replaced = i
-			}
+		switch {
+		case ended < 0 && readTurnEnd(entry, generation):
+			ended = i
+		case replaced < 0 && entry["msg"] == movedRepointLine:
+			replaced = i
 		}
 	}
 	if ended < 0 || replaced < ended {
-		t.Fatalf("the restarted daemon read the turn's end at line %d and replaced the process at line %d of its log for %s, want the end read first, over the old route", ended, replaced, m.issue.key)
+		t.Fatalf("the restarted daemon read generation %d's turn end at line %d and replaced the process at line %d of its log for %s, want the end read first, over the old route",
+			generation, ended, replaced, m.issue.key)
 	}
 }
 
@@ -395,8 +418,10 @@ func movedAddressIdle(t *testing.T, kind movedAddressKind) {
 	idleRigEventually(t, "the "+string(m.issue.role)+" of "+m.issue.key+" idle after its first turn", func() bool {
 		return m.claim().State == supervise.StateIdle
 	})
+	pod, generation := m.podUID(m.issue), m.claim().Generation
+	registered := m.agents.role(m.issue.key, string(m.issue.role)).Registered
 	m.move(false)
-	m.awaitReplacedOnce()
+	m.awaitReplacedOnce(pod, generation, registered)
 	if held := m.sinceMove(movedHoldLine); held != 0 {
 		t.Fatalf("the idle %s of %s was held %d times for a turn it was not in, want it replaced at once", m.issue.role, m.issue.key, held)
 	}

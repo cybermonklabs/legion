@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -702,6 +703,10 @@ func (a *issueSandboxAPI) requireServed(t *testing.T) {
 }
 
 func (a *issueSandboxAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if pod, ok := evictionPath(r.URL.Path); ok && r.Method == http.MethodPost {
+		a.evict(w, r, pod)
+		return
+	}
 	resource, name, ok := kubePath(r.URL.Path)
 	if !ok {
 		a.unserved(w, r)
@@ -764,6 +769,63 @@ func kubePath(path string) (resource, name string, ok bool) {
 		return "", "", false
 	}
 	return "", "", false
+}
+
+// evictionPath names the pod of a request to its Eviction subresource.
+func evictionPath(path string) (pod string, ok bool) {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	for i, part := range parts {
+		if part == "namespaces" && i+2 < len(parts) {
+			if rest := parts[i+2:]; len(rest) == 3 && rest[0] == "pods" && rest[2] == "eviction" {
+				return rest[1], true
+			}
+			return "", false
+		}
+	}
+	return "", false
+}
+
+// evict answers an eviction as the API server and the kubelet do for a pod no disruption budget
+// covers: a pod whose UID the eviction's precondition names stops its containers, then its object
+// is deleted, and the controller stand-in (reconcile) makes the Sandbox's next pod from its
+// template.
+func (a *issueSandboxAPI) evict(w http.ResponseWriter, r *http.Request, name string) {
+	var eviction struct {
+		DeleteOptions *metav1.DeleteOptions `json:"deleteOptions"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&eviction); err != nil && err != io.EOF {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	uidOf := func() (string, bool) {
+		object, ok := a.objects["pods"][name]
+		meta, _ := object["metadata"].(map[string]any)
+		uid, _ := meta["uid"].(string)
+		return uid, ok
+	}
+	a.mu.Lock()
+	uid, ok := uidOf()
+	gone := a.onPodGone
+	a.mu.Unlock()
+	if !ok {
+		kubeStatus(w, http.StatusNotFound, metav1.StatusReasonNotFound)
+		return
+	}
+	if o := eviction.DeleteOptions; o != nil && o.Preconditions != nil && o.Preconditions.UID != nil && string(*o.Preconditions.UID) != uid {
+		kubeStatus(w, http.StatusConflict, metav1.StatusReasonConflict)
+		return
+	}
+	if gone != nil {
+		gone(name)
+	}
+	a.mu.Lock()
+	if now, ok := uidOf(); ok && now == uid {
+		a.deleteLocked("pods", name)
+	}
+	a.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: "Success"})
 }
 
 func kubeStatus(w http.ResponseWriter, code int, reason metav1.StatusReason) {
@@ -1138,4 +1200,56 @@ func kubeSelected(object map[string]any, selector string) bool {
 		}
 	}
 	return true
+}
+
+// The stand-in's eviction is a control of its own: an eviction whose UID precondition names a pod
+// the stand-in no longer holds is refused and stops nothing, and only the eviction of the pod it
+// holds stops that pod's containers and deletes it.
+func TestTheSandboxAPIStandInRefusesTheEvictionOfAStalePod(t *testing.T) {
+	t.Parallel()
+	const pod = "legion-evicted"
+	a := newIssueSandboxAPI()
+	url := a.serve(t)
+	var mu sync.Mutex
+	var stopped []string
+	a.onPodGone = func(name string) {
+		mu.Lock()
+		defer mu.Unlock()
+		stopped = append(stopped, name)
+	}
+	stops := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(stopped)
+	}
+	a.mu.Lock()
+	a.putLocked("pods", pod, map[string]any{"apiVersion": "v1", "kind": "Pod",
+		"metadata": map[string]any{"name": pod, "namespace": sandboxNamespace, "uid": "uid-current"}})
+	a.mu.Unlock()
+	evict := func(uid string) int {
+		t.Helper()
+		body := fmt.Sprintf(`{"apiVersion":"policy/v1","kind":"Eviction","metadata":{"name":%q,"namespace":%q},"deleteOptions":{"preconditions":{"uid":%q}}}`,
+			pod, sandboxNamespace, uid)
+		response, err := http.Post(url+"/api/v1/namespaces/"+sandboxNamespace+"/pods/"+pod+"/eviction", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		return response.StatusCode
+	}
+	if code := evict("uid-stale"); code != http.StatusConflict || !a.pod(pod) || len(stops()) != 0 {
+		t.Fatalf("an eviction naming the stale UID answered %d, pod kept %t, pods stopped %v; want 409, the pod kept and nothing stopped", code, a.pod(pod), stops())
+	}
+	if code := evict("uid-current"); code != http.StatusCreated || a.pod(pod) || !slices.Equal(stops(), []string{pod}) {
+		t.Fatalf("an eviction naming the pod's UID answered %d, pod kept %t, pods stopped %v; want 201, the pod deleted and its containers stopped once", code, a.pod(pod), stops())
+	}
+	if code := evict("uid-current"); code != http.StatusNotFound || len(stops()) != 1 {
+		t.Fatalf("an eviction of a pod already gone answered %d, pods stopped %v; want 404 and nothing stopped again", code, stops())
+	}
+	a.mu.Lock()
+	unexpected := slices.Clone(a.unexpected)
+	a.mu.Unlock()
+	if len(unexpected) != 0 {
+		t.Fatalf("the stand-in served %v as unexpected requests, want every eviction served", unexpected)
+	}
 }
