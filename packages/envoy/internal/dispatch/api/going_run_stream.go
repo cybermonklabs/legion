@@ -25,6 +25,7 @@ const (
 	goingReadersPerPerson = 20
 	goingRunStreamIdle    = 5 * time.Minute
 	goingRunStreamCheck   = 15 * time.Second
+	goingRunCallerCheck   = 200 * time.Millisecond
 	goingStoppedByPerson  = "STOPPED: its person stopped it"
 )
 
@@ -361,11 +362,13 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	defer idle.Stop()
 	check := time.NewTicker(goingRunStreamCheck)
 	defer check.Stop()
+	callerCheck := time.NewTicker(goingRunCallerCheck)
+	defer callerCheck.Stop()
 	pass := func() bool {
 		woken, done := s.goingRunEvents.wait(id)
 		defer done()
 		state, frames, err := goingrun.Frames(r.Context(), s.deps.Store.Pool, id, login, after)
-		if err != nil {
+		if err != nil || s.streamCallerStands(r) != nil {
 			return false
 		}
 		for _, frame := range frames {
@@ -386,19 +389,26 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 		if goingrun.Ended(state) {
 			return false
 		}
-		select {
-		case <-woken:
-		case <-check.C:
-		case <-idle.C:
-			_, _ = fmt.Fprint(w, "event: keepalive\ndata: {}\n\n")
-			_ = stream.Flush()
-			return false
-		case <-r.Context().Done():
-			return false
-		case <-s.lifetime.Done():
-			return false
+		for {
+			select {
+			case <-woken:
+				return true
+			case <-check.C:
+				return true
+			case <-callerCheck.C:
+				if s.streamCallerStands(r) != nil {
+					return false
+				}
+			case <-idle.C:
+				_, _ = fmt.Fprint(w, "event: keepalive\ndata: {}\n\n")
+				_ = stream.Flush()
+				return false
+			case <-r.Context().Done():
+				return false
+			case <-s.lifetime.Done():
+				return false
+			}
 		}
-		return true
 	}
 	for pass() {
 	}

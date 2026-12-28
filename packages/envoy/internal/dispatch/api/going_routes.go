@@ -369,6 +369,9 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 			}
 			state.Withdrawn = !visible
 		}
+		if s.streamCallerStands(r) != nil {
+			return
+		}
 		if state.Withdrawn {
 			ending, err := s.goingWithdrawal(ctx, id, state)
 			if err != nil {

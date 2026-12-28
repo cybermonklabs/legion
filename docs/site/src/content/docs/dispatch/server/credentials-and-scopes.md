@@ -112,6 +112,13 @@ If that access is gone, Dispatch stores none of the batch and closes the room wi
 Tabs that still have access reload the stored document and resend pending edits; the caller that lost access cannot reopen the socket.
 An HTTP edit or version capture that encounters such a refusal while flushing the room stores nothing and returns `503 DOC_SERVICE_UNAVAILABLE`; retry once the room has reloaded.
 
+A credential is judged again while its request lasts.
+A write's body asks at the first bytes that come a second or more after the last resolution, so a write whose body ends after a sign-out, a revoke or an expiry gets the refusal the credential's next request gets, writes nothing and claims no request key (`drainedBody`).
+No limit is set on how long a body may take: a slow upload under a live credential is stored.
+The event streams of a definition, a Rewrite, an answer and a command run ask before each thing they send, and five times a second while a command run says nothing (`streamCallerStands`).
+A stream whose caller no longer resolves ends with no `end` event, and a client that opens it again is judged as any request is.
+The RUM forward and the completion of a GitHub account link judge their person once the body is in, and the link again just before it is recorded: a person signed out by then is linked to nothing, and GitHub is told to revoke the token it gave.
+
 A broker-issued token acting for its person holds `person`, plus `approve` for a confirmed box sign-in (`brokerTokenActor`).
 A Dispatch sign-in holds the scopes its person approved: `person`, `p0`, `settings` and `issue-create`, each only if requested and approved, possibly none.
 Of the broker-issued tokens, only a Dispatch sign-in's may hold `p0` or `settings`; it may also hold `issue-create`, and may request any of them without `person`.

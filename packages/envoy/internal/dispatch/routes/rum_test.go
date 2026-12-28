@@ -225,6 +225,65 @@ func TestRUMForwardRejectsWithoutContactingIntake(t *testing.T) {
 	}
 }
 
+// meanwhile is an empty part of a request's body that runs what happens before the next part comes.
+type meanwhile func()
+
+func (happens meanwhile) Read([]byte) (int, error) {
+	happens()
+	return 0, io.EOF
+}
+
+// A forward judges its person once their body is in: one whose body ends after their sign-in did is
+// refused and reaches no intake, and the same body as late under a live sign-in reaches it.
+//
+// Control: the person judged before the body alone is forwarded in both rows.
+func TestRUMForwardJudgesItsPersonAfterItsBody(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name            string
+		signsOut        bool
+		status, forward int
+	}{
+		{"signed in", false, http.StatusAccepted, 1},
+		{"signed out", true, http.StatusUnauthorized, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var calls atomic.Int32
+			capture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				w.WriteHeader(http.StatusAccepted)
+			}))
+			t.Cleanup(capture.Close)
+			sessions := &memorySessionStore{generations: map[string]int64{testRUMPerson: 0}}
+			handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
+				options.Sessions = sessions
+				options.Identity = identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
+				options.RUM = rumFixtureConfig(t, capture)
+				options.ServerURL = testRUMDispatchOrigin
+			})
+			cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(testRUMPerson, 0, testSigningKey, false))
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(http.MethodPost, testRUMForwardURL+rumForwardTarget("/api/v2/rum"), io.MultiReader(strings.NewReader(`{"type":"view"`), meanwhile(func() {
+				if row.signsOut {
+					if err := sessions.RevokeSessions(context.Background(), testRUMPerson); err != nil {
+						t.Error(err)
+					}
+				}
+			}), strings.NewReader("}")))
+			request.Header.Set("Origin", testRUMDispatchOrigin)
+			request.AddCookie(cookie)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != row.status || int(calls.Load()) != row.forward {
+				t.Errorf("the forward: %d %s and %d requests at the intake, want %d and %d", response.Code, response.Body, calls.Load(), row.status, row.forward)
+			}
+		})
+	}
+}
+
 func TestRUMForwardReturnsRedirectWithoutFollowingIt(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int32

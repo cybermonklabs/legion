@@ -94,6 +94,27 @@ func (s *server) callerStillResolves(r *http.Request) error {
 	return err
 }
 
+// callerResolvesAgain is whether r's caller, resolved once before, would resolve now, refused as a
+// new request of the same credential is. A broker token is asked for without its proof, which the
+// first resolution spent, and for as long as a new request waits for the broker: callerStillResolves
+// bounds that wait to a socket's check instead, and closes for a reopen past it.
+func (s *server) callerResolvesAgain(r *http.Request) error {
+	if _, presented := ciphertoken.Presented(r); presented {
+		defer authTimeOf(r.Context()).span()()
+		if _, _, err := s.deps.BrokerTokens.LiveKeptUntil(r.Context(), r); err != nil {
+			return s.verifyRefusal(err)
+		}
+		return nil
+	}
+	_, _, err := s.optionalActor(withoutResolvedCaller(r))
+	return err
+}
+
+// withoutResolvedCaller is r with its caller to be resolved from its credential again.
+func withoutResolvedCaller(r *http.Request) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, nil))
+}
+
 func (s *server) brokerTokenStillLive(r *http.Request) error {
 	if s.deps.BrokerTokens == nil {
 		return errNoBrokerConfigured()

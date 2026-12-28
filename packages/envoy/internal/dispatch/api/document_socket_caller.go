@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -74,7 +73,7 @@ func (s *server) documentSocketStillResolves(r *http.Request) error {
 		_, err := s.signInLogin(r)
 		return err
 	default:
-		resolved, err := s.pageCallerOf(r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, nil)))
+		resolved, err := s.pageCallerOf(withoutResolvedCaller(r))
 		if err != nil {
 			return err
 		}

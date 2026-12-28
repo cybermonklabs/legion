@@ -268,7 +268,7 @@ func (s *server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 	statement := `
 		select draft, ` + pendingDefinition + `, (` + pendingDefinition + ` and ` + stoppedRun("d", options.Bound) + `)
 		from definitions d where id = $1 and person = $2 and ` + definitionVisible("d", "$3")
-	draftstream.Serve(w, r, options, func(ctx context.Context) (json.RawMessage, bool, error) {
+	draftstream.Serve(w, r, options, s.whileCallerStands(r, func(ctx context.Context) (json.RawMessage, bool, error) {
 		var draft json.RawMessage
 		var pending, stopped bool
 		viewer, err := s.viewerOf(ctx, caller)
@@ -284,7 +284,7 @@ func (s *server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 			return nil, false, s.resumeDefinition(ctx, id, person.ID)
 		}
 		return draft, false, nil
-	})
+	}))
 }
 
 func (s *server) resumeStoppedDefinitions(ctx context.Context) {

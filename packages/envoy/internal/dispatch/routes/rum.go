@@ -75,6 +75,10 @@ func (r *router) forwardRUM(w http.ResponseWriter, req *http.Request) {
 	}
 
 	ctx := context.WithoutCancel(req.Context())
+	// The body may outlast the sign-in it came with, so its person is judged again once it is in.
+	if _, ok := r.login(w, req.WithContext(ctx)); !ok {
+		return
+	}
 
 	out, err := http.NewRequestWithContext(ctx, http.MethodPost, intake.String(), bytes.NewReader(body))
 	if err == nil {

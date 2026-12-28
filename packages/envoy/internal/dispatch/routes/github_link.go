@@ -259,18 +259,14 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusServiceUnavailable, "GitHub account linking is not configured on this server", codeGitHubLinkUnconfigured)
 		return
 	}
-	email, principal, verified, err := r.browserPrincipal(req)
-	if err != nil {
-		identity.WriteError(w, err)
-		return
-	}
-	accesslog.Note(req.Context(), accesslog.KindUser, email)
-	if !verified {
-		writeAPIRefusal(w, req, apicode.BrowserSignInRequired, "linking a GitHub account needs a verified browser sign-in, and this request carries none")
-		return
-	}
+	// The form may outlast the sign-in it came with, so its person is judged once it is in.
 	req.Body = http.MaxBytesReader(w, req.Body, githubLinkMaxBody)
-	if err := req.ParseForm(); err != nil {
+	unreadable := req.ParseForm()
+	email, principal, ok := r.requireLinkPerson(w, req)
+	if !ok {
+		return
+	}
+	if unreadable != nil {
 		writeCodeError(w, http.StatusBadRequest, "the completion's form could not be read", codeGitHubLinkParamsInvalid)
 		return
 	}
@@ -313,6 +309,10 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		writeGitHubLinkFailure(w, email, "read the account at /user", err)
 		return
 	}
+	if _, _, ok := r.requireLinkPerson(w, req.WithContext(work)); !ok {
+		revokeUnkeptGitHubToken(work, client, tokens.AccessToken)
+		return
+	}
 	if err := connections.CompleteLink(work, claim, user, tokens, client); err != nil {
 		if errors.Is(err, store.ErrGitHubLinkOutcomeUnknown) {
 			slog.Error("dispatch: a GitHub account link's outcome is unknown", "email", email, "error", err)
@@ -330,6 +330,22 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 	}
 	slog.Info("dispatch: GitHub account linked", "email", email, "github_user_id", user.ID, "origin", flow.Origin)
 	api.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// requireLinkPerson is the person at a verified browser sign-in whom req links an account to, or
+// writes why there is none.
+func (r *router) requireLinkPerson(w http.ResponseWriter, req *http.Request) (string, auth.Principal, bool) {
+	email, principal, verified, err := r.browserPrincipal(req)
+	if err != nil {
+		identity.WriteError(w, err)
+		return "", auth.Principal{}, false
+	}
+	accesslog.Note(req.Context(), accesslog.KindUser, email)
+	if !verified {
+		writeAPIRefusal(w, req, apicode.BrowserSignInRequired, "linking a GitHub account needs a verified browser sign-in, and this request carries none")
+		return "", auth.Principal{}, false
+	}
+	return email, principal, true
 }
 
 func (r *router) githubLinkInFlight(req *http.Request, signed string) (githubLinkFlow, bool) {
