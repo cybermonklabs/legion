@@ -1,17 +1,14 @@
 package apicode
 
 import (
-	"slices"
+	"fmt"
 	"sync"
-	"unique"
 )
 
-// Set is a set of codes. It holds a bit for each code this package declares, by the order it
-// declares them, and lists any other code (Relayed). Sets that hold the same declared codes share
-// one copy of their bits.
+// Set is a set of the codes this package declares. It holds a bit for each, by the order the
+// package declares them.
 type Set struct {
-	bits  unique.Handle[string]
-	other []Code
+	bits string
 }
 
 var ordinals = sync.OnceValue(func() map[Code]int {
@@ -22,44 +19,30 @@ var ordinals = sync.OnceValue(func() map[Code]int {
 	return ordinal
 })
 
-// NewSet is the set of codes.
+// NewSet is the set of codes. It panics on a code this package does not declare, such as a
+// Relayed one.
 func NewSet(codes ...Code) Set {
 	return Set{}.With(codes...)
 }
 
-// With is s with codes added. s is unchanged.
+// With is s with codes added. s is unchanged. It panics on a code this package does not declare.
 func (s Set) With(codes ...Code) Set {
-	bits := []byte(s.bitString())
-	other := slices.Clone(s.other)
+	bits := []byte(s.bits)
 	for _, code := range codes {
 		i, declared := ordinals()[code]
 		if !declared {
-			if !slices.Contains(other, code) {
-				other = append(other, code)
-			}
-			continue
+			panic(fmt.Sprintf("apicode: a Set holds only declared codes, not %s", code))
 		}
 		if need := i/8 + 1; need > len(bits) {
 			bits = append(bits, make([]byte, need-len(bits))...)
 		}
 		bits[i/8] |= 1 << (i % 8)
 	}
-	return Set{bits: unique.Make(string(bits)), other: other}
+	return Set{bits: string(bits)}
 }
 
 // Has reports whether s holds code.
 func (s Set) Has(code Code) bool {
 	i, declared := ordinals()[code]
-	if !declared {
-		return slices.Contains(s.other, code)
-	}
-	bits := s.bitString()
-	return i/8 < len(bits) && bits[i/8]&(1<<(i%8)) != 0
-}
-
-func (s Set) bitString() string {
-	if s.bits == (unique.Handle[string]{}) {
-		return ""
-	}
-	return s.bits.Value()
+	return declared && i/8 < len(s.bits) && s.bits[i/8]&(1<<(i%8)) != 0
 }

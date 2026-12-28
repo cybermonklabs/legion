@@ -17,15 +17,18 @@ const (
 type mountKey struct{}
 
 type mount struct {
-	version apiVersion
-	route   *apiRoute
-	name    string
-	loneCRs loneCRWarner
+	version   apiVersion
+	route     *apiRoute
+	name      string
+	loneCRs   loneCRWarner
+	policy    *apirefusal.RoutePolicy
+	planWrite *apirefusal.RoutePolicy
 }
 
 func withMountedRoute(route apiRoute, loneCRs loneCRWarner, handler http.HandlerFunc) http.HandlerFunc {
 	policy := route.refusalPolicy()
-	mounted := withMount(&mount{version: route.Version, route: &route, name: route.Method + " " + route.Pattern, loneCRs: loneCRs}, policy, route.planWritePolicy(policy), handler)
+	mounted := withMount(&mount{version: route.Version, route: &route, name: route.Method + " " + route.Pattern, loneCRs: loneCRs,
+		policy: policy, planWrite: route.planWritePolicy(policy)}, handler)
 	hold := heldV2Answers
 	if route.Version != apiV2 || hold == nil {
 		return mounted
@@ -40,15 +43,15 @@ func withMountedRoute(route apiRoute, loneCRs loneCRWarner, handler http.Handler
 var heldV2Answers func(w http.ResponseWriter, r *http.Request, route apiRoute) (http.ResponseWriter, func())
 
 func withAPIVersion(version apiVersion, handler http.HandlerFunc) http.HandlerFunc {
-	return withMount(&mount{version: version}, nil, nil, handler)
+	return withMount(&mount{version: version}, handler)
 }
 
-func withMount(served *mount, policy, planWrite *apirefusal.RoutePolicy, handler http.HandlerFunc) http.HandlerFunc {
+func withMount(served *mount, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := context.WithValue(r.Context(), mountKey{}, served)
-		chosen := policy
+		chosen := served.policy
 		if goingMutation(ctx) != nil {
-			chosen = planWrite
+			chosen = served.planWrite
 		}
 		if chosen != nil {
 			ctx = apirefusal.WithRoutePolicy(ctx, chosen)

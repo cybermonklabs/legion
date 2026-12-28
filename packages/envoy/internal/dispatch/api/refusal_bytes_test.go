@@ -271,7 +271,7 @@ func TestEachCodeKeepsItsRenderedBytes(t *testing.T) {
 		}{
 			{fmt.Sprintf("v1 %s", code), code.InV1(), withAPIVersion(apiV1, write)},
 			{fmt.Sprintf("v2 %s", code), code.InV2(), withAPIVersion(apiV2, write)},
-			{fmt.Sprintf("v2 problem %s", code), code.InV2(), withMount(&mount{version: apiV2, route: bound}, nil, nil, write)},
+			{fmt.Sprintf("v2 problem %s", code), code.InV2(), withMount(&mount{version: apiV2, route: bound}, write)},
 		} {
 			if !form.written {
 				continue

@@ -71,10 +71,6 @@ func (route apiRoute) refusalPolicy() *apirefusal.RoutePolicy {
 	return policy
 }
 
-// planWritePolicy is the policy of a command plan's review or reversal that writes through the
-// route (serveGoingWrite): the plan's mutation rides on that request alone, and its checks answer
-// GOING_PLAN_CHANGED, which the plan's own route declares and relays, so the route's document
-// leaves it out.
 func (route apiRoute) planWritePolicy(policy *apirefusal.RoutePolicy) *apirefusal.RoutePolicy {
 	if policy == nil || !goingWriteRoute(route.Method, route.Pattern) {
 		return policy

@@ -42,7 +42,7 @@ func newKeptReplayRig(t *testing.T, version apiVersion, method, pattern, target 
 		mounted.route = &row
 	}
 	rig := &keptReplayRig{served: served, database: database, method: method, pattern: pattern, target: target, answers: map[string]http.HandlerFunc{}}
-	mux.HandleFunc(name, routeContext(withMount(mounted, nil, nil,
+	mux.HandleFunc(name, routeContext(withMount(mounted,
 		served.gateCallerScopes(route, served.keyedWrites(route, func(w http.ResponseWriter, r *http.Request) {
 			answer, named := rig.answers[r.Header.Get(contracts.IdempotencyKeyHeader)]
 			if !named {
