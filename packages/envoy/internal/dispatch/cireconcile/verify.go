@@ -227,7 +227,11 @@ func (r *Reconciler) every(def time.Duration) time.Duration { return cmp.Or(r.Ve
 // other ids, so it places none of the runs read, and the head stays held. A job list GitHub
 // refuses for good (a 403 that is no rate limit, a 404) is logged and leaves the runs unplaced:
 // what was read is written, and the listener asks again on its own waits. Given up as a failed
-// read, it would delete every read request of the head unread for verifyForget.
+// read, it would delete every read request of the head unread for verifyForget. Any other failure
+// of the list has the head read again after the backoff, and is passed over in the same way once
+// the request has failed rerunJobsTries times in a row, so a list that keeps failing is read only
+// as long as the listener asks. A verify request passes it over at once: the settlement it holds
+// back waits on no job's attempt. A rate limit is never passed over.
 //
 // Neither request of a former head of an open pull request, a head a `synchronize` push replaced
 // (pull_request_former_heads), is read from GitHub: a read request is deleted unread, and a verify
@@ -594,7 +598,7 @@ type requestedRead struct {
 	pull     pullHead
 }
 
-func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head contracts.CIHead, created time.Time, before *headStanding, c *counts, answered func(headAnswer)) requestedRead {
+func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head contracts.CIHead, created time.Time, before *headStanding, lastTry bool, c *counts, answered func(headAnswer)) requestedRead {
 	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, head.Owner, head.Repo)
 	if at := r.stopAt(err, githubapp.AppScope); at != nil {
 		return requestedRead{stopped: true, goOn: at.scope != githubapp.AppScope}
@@ -614,7 +618,7 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 		held, _ := writer.ReadHead(head.Owner, head.Repo, head.Number, head.SHA)
 		err = r.readWorkflowRuns(ctx, pull, held, &answer, c)
 		if err == nil {
-			err = r.readRerunJobs(ctx, pull, held, &answer, c)
+			err = r.readRerunJobs(ctx, pull, held, lastTry, &answer, c)
 		}
 	}
 	if err != nil {
@@ -791,7 +795,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 	// is written, so a write that fails keeps them for the next read too.
 	var judged suiteJudgement
 	var unanswered error
-	requested := r.readRequested(ctx, writer, head, time.Time{}, standing, &c, func(answer headAnswer) {
+	requested := r.readRequested(ctx, writer, head, time.Time{}, standing, true, &c, func(answer headAnswer) {
 		judged = judgeSuites(answer.suites, answer.runs, failed.suiteRuns, now, r.every(verifyRetry))
 		failed.suiteRuns = judged.runs
 		if judged.held != "" {
@@ -1179,7 +1183,7 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 		return true
 	}
 	var c counts
-	read := r.readRequested(ctx, writer, head, request.Created, &standing, &c, nil)
+	read := r.readRequested(ctx, writer, head, request.Created, &standing, failed.failures+1 >= rerunJobsTries, &c, nil)
 	r.readRequestCalls.Add(int64(c.restRequests))
 	if !read.stopped && read.err == nil {
 		decided = true

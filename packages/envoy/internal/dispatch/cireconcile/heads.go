@@ -30,6 +30,8 @@ const maxWorkflowRunPages = 10
 
 const runJobsPerPage = 40
 
+const rerunJobsTries = 3
+
 type Writer interface {
 	RecordWorkflowRuns(context.Context, contracts.CIHead, []contracts.SuiteEventObservation, []string) (bool, error)
 	RecordHeadRuns(context.Context, contracts.CIHead, []contracts.CIObservation) (bool, error)
@@ -232,7 +234,7 @@ func (r *Reconciler) readWorkflowRuns(ctx context.Context, head pullHead, held h
 	return nil
 }
 
-func (r *Reconciler) readRerunJobs(ctx context.Context, head pullHead, held headRecord, answer *headAnswer, c *counts) error {
+func (r *Reconciler) readRerunJobs(ctx context.Context, head pullHead, held headRecord, lastTry bool, answer *headAnswer, c *counts) error {
 	short := held.ShortReruns(r.VerdictAppID)
 	for _, run := range answer.workflowRuns {
 		if suite := restGitHubID(run.CheckSuiteID); short[suite] == "" {
@@ -258,8 +260,8 @@ func (r *Reconciler) readRerunJobs(ctx context.Context, head pullHead, held head
 			continue
 		}
 		var refused *githubapp.ActionsPageStatusError
-		final := permanentVerifyFailure(err) || errors.As(err, &refused) && refused.Status == http.StatusForbidden
-		if r.stopAt(err, head.scope) != nil || !final {
+		final := lastTry || permanentVerifyFailure(err) || errors.As(err, &refused) && refused.Status == http.StatusForbidden
+		if r.stopAt(err, head.scope) != nil || ctx.Err() != nil || !final {
 			return err
 		}
 		c.restRequests++
