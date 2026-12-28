@@ -200,11 +200,16 @@ func resetWait(header http.Header, now time.Time) (time.Duration, bool) {
 //     secondary refusal, of an unclassified 429, and of a primary refusal whose reset 2 does not
 //     read (one with no X-RateLimit-Reset, or whose message names the limit while requests
 //     remain);
-//  4. a minute for an unclassified 403 or 422 whose body mentions a rate limit
-//     (BodyReading.MentionsRateLimit).
+//  4. the wording floor: LimitWait of a 403 or a 422 whose body mentions a rate limit anywhere
+//     (BodyReading.MentionsRateLimit: "rate limit", "secondary rate-limit" or "abuse detection
+//     mechanism", in any case), whatever the rule reads it as, an unclassified refusal and a
+//     refusal of no rate among them;
+//  5. the header floor: a minute for a 403, a 422 or a 429 (a refusal the rule reads, but a 401)
+//     that shows X-RateLimit-Remaining 0 and no reset 2 reads, or a Retry-After 1 cannot read,
+//     whatever the rule reads it as.
 //
-// A refusal of no rate (BodyReading.NonRate) holds by 1 and 2 alone, and a 401 by none of them,
-// since its headers describe the caller's address rather than the credential. kind is
+// A refusal of no rate (BodyReading.NonRate) holds by 1, 2, 4 and 5 alone, and a 401 by none of
+// them, since its headers describe the caller's address rather than the credential. kind is
 // PrimaryLimit when the hold ends at a reset (2, or a reset LimitWait read), else SecondaryLimit,
 // and wait is the hold's end less now. An answer that holds nothing is NoLimit and 0. Only the
 // hold of a 403 or a 422 depends on its body (holdReadsBody).
@@ -219,6 +224,14 @@ func HoldOf(status int, header http.Header, body []byte, whole bool, now time.Ti
 	}
 	retryAfterUntil, retryAfter := retryAfterWait(header, now)
 	resetUntil, reset := resetWait(header, now)
+	limitWait := func() {
+		if reset && !retryAfter {
+			note(PrimaryLimit, LimitWait(header, now))
+		} else {
+			note(SecondaryLimit, LimitWait(header, now))
+		}
+	}
+	reading := ReadBody(status, header, body, whole)
 	if status != http.StatusUnauthorized {
 		if retryAfter {
 			note(SecondaryLimit, retryAfterUntil)
@@ -226,19 +239,17 @@ func HoldOf(status int, header http.Header, body []byte, whole bool, now time.Ti
 		if reset {
 			note(PrimaryLimit, resetUntil)
 		}
+		if reading.Read && (header.Get("X-RateLimit-Remaining") == "0" && !reset || header.Get("Retry-After") != "" && !retryAfter) {
+			note(SecondaryLimit, time.Minute)
+		}
 	}
-	reading := ReadBody(status, header, body, whole)
 	unclassified := reading.Class == UnclassifiedLimit.RefusalClass()
 	if reading.Class == SecondaryLimit.RefusalClass() || unclassified && status == http.StatusTooManyRequests ||
 		reading.Class == PrimaryLimit.RefusalClass() && !reset {
-		if reset && !retryAfter {
-			note(PrimaryLimit, LimitWait(header, now))
-		} else {
-			note(SecondaryLimit, LimitWait(header, now))
-		}
+		limitWait()
 	}
-	if unclassified && reading.MentionsRateLimit && holdReadsBody(status) {
-		note(SecondaryLimit, time.Minute)
+	if reading.MentionsRateLimit && holdReadsBody(status) {
+		limitWait()
 	}
 	return kind, wait
 }

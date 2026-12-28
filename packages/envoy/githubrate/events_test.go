@@ -158,19 +158,24 @@ func (h counterHold) String() string {
 // (HoldOf), with no classifier of its own, until the latest of: the Retry-After of any 4xx but a
 // 401; the reset of any 4xx but a 401 that shows X-RateLimit-Remaining 0 and an X-RateLimit-Reset;
 // the rule's own hold of a secondary refusal, of an unclassified 429, or of a primary refusal that
-// names no reset (its Retry-After, else a minute); and a minute for an unclassified 403 or 422
-// whose body mentions a rate limit. A refusal of no rate (a 401, a 403 of a non-rate message) holds
-// by the first two alone, and a 401 by neither, since its headers describe the caller's address. A
-// hold that ends at a reset names the primary limit as its cause, and any other the secondary
-// limit. Only a hold of the secondary limit holds the rate readings (SecondaryUntil), since they
-// read past a primary limit: a primary 403 with no request remaining and a reset leaves it zero,
-// and a secondary 403 with Retry-After sets it to the hold's end. No answer is held for less than
-// it was before this rule (today, in each row), and the rule's census of each answer is
-// unchanged: a permission's 403 is still counted as one, whatever its hold. The named reverts:
+// names no reset (its Retry-After, else a minute); the wording floor, its Retry-After, else its
+// reset, else a minute, for a 403 or a 422 whose body mentions a rate limit anywhere ("rate limit",
+// "secondary rate-limit" or "abuse detection mechanism"), whatever the rule reads it as; and the
+// header floor, a minute for a 403, a 422 or a 429 with X-RateLimit-Remaining 0 and no readable
+// reset, or with a Retry-After that is neither seconds nor a date, whatever the rule reads it as. A
+// refusal of no rate (a 401, a 403 of a non-rate message) holds by the first two and the two floors
+// alone, and a 401 by none of them, since its headers describe the caller's address. A hold that
+// ends at a reset names the primary limit as its cause, and any other the secondary limit. Only a
+// hold of the secondary limit holds the rate readings (SecondaryUntil), since they read past a
+// primary limit: a primary 403 with no request remaining and a reset leaves it zero, and a
+// secondary 403 with Retry-After sets it to the hold's end. No answer is held for less than it was
+// before this rule (today, in each row), and the rule's census of each answer is unchanged: a
+// permission's 403 is still counted as one, whatever its hold. The named reverts:
 // githubrate-counter-hold-by-its-own-classifier, githubrate-counter-hold-ignores-retry-after,
 // githubrate-counter-hold-drops-the-reset-floor, githubrate-counter-hold-floors-take-401,
-// githubrate-counter-hold-drops-the-unclassified-floor and
-// githubrate-counter-primary-hold-holds-the-readings.
+// githubrate-counter-hold-drops-the-unclassified-floor,
+// githubrate-counter-hold-drops-the-wording-floor, githubrate-counter-hold-drops-the-header-floor
+// and githubrate-counter-primary-hold-holds-the-readings.
 func TestTheCountersHoldTakesTheRulesReading(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 19, 3, 41, 30, 0, time.UTC)
@@ -222,6 +227,16 @@ func TestTheCountersHoldTakesTheRulesReading(t *testing.T) {
 			`{"message":"Repository access blocked"}`, none, none, []string{"class=unclassified"}, false},
 		{"a headerless 403 of admin rights", http.StatusForbidden, http.Header{}, `{"message":"Must have admin rights to Repository."}`,
 			none, none, []string{"kind=permission"}, false},
+		{"a permission 403 with none remaining and no reset", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}}, permission,
+			none, secondaryFor(time.Minute), []string{"kind=permission"}, false},
+		{"a permission 403 whose Retry-After is neither seconds nor a date", http.StatusForbidden, http.Header{"Retry-After": {"soon"}}, permission,
+			secondaryFor(time.Minute), secondaryFor(time.Minute), []string{"kind=permission"}, false},
+		{"a headerless permission 403 that mentions a rate limit after its message's own words", http.StatusForbidden, http.Header{},
+			`{"message":"Resource not accessible by integration. Retry after the rate limit resets."}`, secondaryFor(time.Minute),
+			secondaryFor(time.Minute), []string{"kind=permission"}, false},
+		{"a headerless 403 that names the abuse limit after other words", http.StatusForbidden, http.Header{},
+			`{"message":"Your request was blocked because you have triggered an abuse detection mechanism."}`, secondaryFor(time.Minute),
+			secondaryFor(time.Minute), []string{"class=unclassified"}, false},
 		{"a secondary 403 with Retry-After 120", http.StatusForbidden, http.Header{"Retry-After": {"120"}, "X-Ratelimit-Remaining": {"4000"}}, secondary,
 			secondaryFor(120 * time.Second), secondaryFor(120 * time.Second), []string{"class=secondary"}, false},
 		{"a 403 with none remaining, a reset in 600s and Retry-After 30, naming the installation's limit", http.StatusForbidden,
@@ -231,6 +246,8 @@ func TestTheCountersHoldTakesTheRulesReading(t *testing.T) {
 			`{"message":"Not Found"}`, none, untilReset, nil, false},
 		{"a 401 with none remaining and a reset in 600s", http.StatusUnauthorized, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}},
 			`{"message":"Bad credentials"}`, none, none, []string{"kind=unauthorized"}, false},
+		{"a 401 with none remaining and no reset", http.StatusUnauthorized, http.Header{"X-Ratelimit-Remaining": {"0"}}, `{"message":"Bad credentials"}`,
+			none, none, []string{"kind=unauthorized"}, false},
 		{"a permission 403 whose errors name a limit, with Retry-After 120", http.StatusForbidden, http.Header{"Retry-After": {"120"}},
 			`{"message":"Resource not accessible by integration","errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation ID 7."}]}`,
 			secondaryFor(120 * time.Second), secondaryFor(120 * time.Second), nil, true},

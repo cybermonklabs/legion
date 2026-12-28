@@ -107,12 +107,15 @@ func TestReadBodyNamesTheStatusesTheRuleReads(t *testing.T) {
 }
 
 // TestReadBodyNamesAMentionOfARateLimit: ReadBody's MentionsRateLimit is whether the bytes its
-// caller read mention a rate limit, "rate limit" in any case, whole or cut off, as the counter's
-// peek read them before: an undocumented 403 that mentions one does, whole or cut off after the
-// mention, as a documented rate message does; a non-rate message and a body that mentions none do
-// not; and a body of a content encoding, whose bytes are not its text, is not read for it. The
-// counter holds an unclassified 403 or 422 for a minute on it (HoldOf). The named revert:
-// githubrate-counter-hold-drops-the-unclassified-floor.
+// caller read mention a rate limit anywhere in them, "rate limit", "secondary rate-limit" or "abuse
+// detection mechanism" in any case, whole or cut off: an undocumented 403 that mentions one does,
+// whole or cut off after the mention, as a documented rate message does, and so do a permission's
+// message that mentions one after its own words, an error after the message that names the
+// secondary rate-limit with a hyphen, and a message that names the abuse detection mechanism after
+// other words; a non-rate message and a body that mentions none do not; and a body of a content
+// encoding, whose bytes are not its text, is not read for it. The counter holds a 403 or a 422 at
+// least its LimitWait on it, whatever its class (HoldOf's wording floor). The named revert:
+// githubrate-counter-hold-drops-the-wording-floor.
 func TestReadBodyNamesAMentionOfARateLimit(t *testing.T) {
 	t.Parallel()
 	const mention = `{"message":"Repository RATE LIMIT reached for this integration"}`
@@ -127,6 +130,12 @@ func TestReadBodyNamesAMentionOfARateLimit(t *testing.T) {
 		{"that message cut off after the mention", http.Header{}, mention[:40], false, true},
 		{"the installation's limit", http.Header{}, `{"message":"API rate limit exceeded for installation ID 7."}`, true, true},
 		{"a message that mentions none", http.Header{}, `{"message":"Repository access blocked"}`, true, false},
+		{"a permission's message that mentions one after its own words", http.Header{},
+			`{"message":"Resource not accessible by integration. Retry after the rate limit resets."}`, true, true},
+		{"an error after the message that names the secondary rate-limit with a hyphen", http.Header{},
+			`{"message":"Repository access blocked","errors":[{"message":"You have exceeded a Secondary Rate-Limit"}]}`, true, true},
+		{"a message that names the abuse detection mechanism after other words", http.Header{},
+			`{"message":"Your request was blocked because you have triggered an Abuse Detection Mechanism."}`, true, true},
 		{"a permission's message", http.Header{}, `{"message":"Must have admin rights to Repository."}`, true, false},
 		{"a gzip body whose bytes hold the words", http.Header{"Content-Encoding": {"gzip"}}, mention, true, false},
 	} {
