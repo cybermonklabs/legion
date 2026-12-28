@@ -571,6 +571,7 @@ func (r report) markdown() string {
 	section("Background work not covered", r.Background)
 	section("Store writes replayed, not served", r.Replayed)
 	section("Not covered", r.NotCovered)
+	r.kindReport.byRoute(line)
 	return text.String()
 }
 

@@ -24,6 +24,7 @@ type Kind string
 const (
 	KindCaller Kind = "the valid request as each caller"
 	KindStep   Kind = "a tour step"
+	KindMix    Kind = "a request of the mix's plan"
 )
 
 // The kinds Generate makes from a route's declaration and its valid request.
@@ -455,8 +456,8 @@ var (
 	digitShape = regexp.MustCompile(`^\d+$`)
 )
 
-// pathNames answers the names of the pattern's wildcards.
-func pathNames(pattern string) []string {
+// PathNames answers the names of the pattern's wildcards.
+func PathNames(pattern string) []string {
 	var named []string
 	for _, segment := range strings.Split(pattern, "/") {
 		if found := wildcard.FindStringSubmatch(segment); found != nil {
@@ -510,7 +511,7 @@ func missingValue(collection, name, value string) string {
 }
 
 func (g *generator) path() {
-	named := pathNames(g.of.Pattern)
+	named := PathNames(g.of.Pattern)
 	for _, name := range named {
 		g.add(KindMissingRecord, "{"+name+"}", atNoRecord(g.of.Pattern, name))
 	}
@@ -967,7 +968,7 @@ func (g *generator) twoRefusals() {
 		g.cannot(kind, "a refused body with an Idempotency-Key", "it takes no Idempotency-Key")
 	}
 	g.addAs(kind, "a refused body with another project's credential", CallerElsewhere, refusedBody)
-	named := pathNames(g.of.Pattern)
+	named := PathNames(g.of.Pattern)
 	for _, name := range named {
 		missing := atNoRecord(g.of.Pattern, name)
 		g.add(kind, "a refused body for a missing {"+name+"}", func(valid Template) Template { return refusedBody(missing(valid)) })
