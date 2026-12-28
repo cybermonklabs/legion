@@ -47,7 +47,6 @@ GROUPS = [
         "TestAStepThatDropsAHeldRoleIsRefused",
         "TestBaselineBuildIsResolvedBeforeSubmission",
         "TestDropAfterStorageIsPlantedOnTheNormalRunPath",
-        "TestNoCapturedFileNamesABucketOrAHost",
         "TestStoredThroughAnswersEveryMessageTheStreamHoldsInOrder",
         "TestTheAuthorizationFileGivesEachUserItsGrant",
         "TestTheLedgerSpansTheDriversRegistrationsStopsAndRoleClaims",
@@ -190,6 +189,15 @@ GROUPS = [
         "TestAStepFollowsARevocation",
         "TestEachTimeOfR3MovesWithTheThingItNames",
         "TestProfileWebhookRuntimeSlackRetryOfARefusedOriginalKeepsItsRefusal",
+    ],
+    [
+        "TestNoCapturedFileNamesABucketOrAHost",
+    ],
+    [
+        "TestTheJudgeReadsEachCheckFromItsRecord",
+    ],
+    [
+        "TestThePhaseCountsWhatTheListenerSawInRandomHistories",
     ],
 ]
 

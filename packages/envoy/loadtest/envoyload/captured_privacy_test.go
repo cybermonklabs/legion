@@ -82,7 +82,11 @@ func TestNoCapturedFileNamesABucketOrAHost(t *testing.T) {
 			}
 		}
 
-		return namesNothingPrivate(t, scrub, rel, data)
+		t.Run(rel, func(t *testing.T) {
+			t.Parallel()
+			namesNothingPrivate(t, scrub, rel, data)
+		})
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("walk %s: %v", root, err)
@@ -105,34 +109,35 @@ func TestNoShortRunNamesABucketOrAHost(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return namesNothingPrivate(t, scrub, filepath.ToSlash(path), data)
+		namesNothingPrivate(t, scrub, filepath.ToSlash(path), data)
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 }
 
-func namesNothingPrivate(t *testing.T, scrub *scrubber, rel string, data []byte) error {
+func namesNothingPrivate(t *testing.T, scrub *scrubber, rel string, data []byte) {
 	t.Helper()
 	switch filepath.Ext(rel) {
 	case ".gz":
 		gr, err := gzip.NewReader(bytes.NewReader(data))
 		if err != nil {
-			return err
+			t.Fatalf("open %s: %v", rel, err)
 		}
 		data, err = io.ReadAll(gr)
 		_ = gr.Close()
 		if err != nil {
-			return err
+			t.Fatalf("read %s: %v", rel, err)
 		}
 	case ".zst":
 		zr, err := zstd.NewReader(bytes.NewReader(data))
 		if err != nil {
-			return err
+			t.Fatalf("open %s: %v", rel, err)
 		}
 		defer zr.Close()
 		if data, err = io.ReadAll(zr); err != nil {
-			return err
+			t.Fatalf("read %s: %v", rel, err)
 		}
 	}
 	for _, f := range scrub.residue(rel, data, "") {
@@ -149,7 +154,6 @@ func namesNothingPrivate(t *testing.T, scrub *scrubber, rel string, data []byte)
 			t.Errorf("%s:%d names the private address %s", rel, line, addr)
 		}
 	}
-	return nil
 }
 
 // TestNoCapturedSocketTableNamesAPrivateAddress reads node/proc-net-tcp, the driver container's
