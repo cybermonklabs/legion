@@ -228,29 +228,62 @@ func TestASweepAnsweredByAFormerLeaderLeavesTheEarlierWalkStanding(t *testing.T)
 	t.Run("between the start and its mark", func(t *testing.T) {
 		t.Parallel()
 		const role, holder = "kept-former-leader-mark", "ses_kept_former_leader_mark"
-		var newest atomic.Uint64
-		harness, _ := heldSessionHarness(t, setupPublishTestClientOn(t, startFormerLeader(t, &newest)))
-		lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
-		direct := setupPublishTestClient(t)
-		finished := keepUnended(t, direct, role)
-		waiting := keepUnended(t, direct, role)
-		snap, err := testnats.SnapshotStream(testwait.Context(t), direct.Conn, bus.Stream)
-		if err != nil {
-			t.Fatalf("take a snapshot of the stream: %v", err)
-		}
-		cursor := writeCursor(t, direct, role, bus.KeptRoleCursor{Kept: finished}, 0)
-		sweep := newKeptRoleSweep()
-		sweepAgain(t, *lane.deps.delivery, sweep)
-		if sweep.from != waiting || sweep.mark.seq != cursor {
-			t.Fatalf("the first sweep left its next walk's start at %d, resting on %d; want the waiting copy, %d, resting on the cursor at %d", sweep.from, sweep.mark.seq, waiting, cursor)
-		}
-		newest.Store(waiting)
-		sweepAgain(t, *lane.deps.delivery, sweep)
-		newest.Store(0)
-		restoreNotificationStream(t, direct, snap)
+		marked := sweepToALaterMark(t, role)
+		marked.newest.Store(marked.waiting)
+		sweepAgain(t, *marked.lane.deps.delivery, marked.sweep)
+		marked.newest.Store(0)
+		restoreNotificationStream(t, marked.direct, marked.before)
 
-		requireBothKeptCopiesForwarded(t, lane, direct, role, holder, finished)
+		requireBothKeptCopiesForwarded(t, marked.lane, marked.direct, role, holder, marked.waiting-1)
 	})
+	t.Run("between the start and its mark, under a live holder", func(t *testing.T) {
+		t.Parallel()
+		const role, holder = "kept-former-leader-holder", "ses_kept_former_leader_holder"
+		marked := sweepToALaterMark(t, role)
+		marked.lane.register(t, holder)
+		if _, _, err := marked.lane.harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
+			t.Fatalf("claim %s for %s: %v", role, holder, err)
+		}
+		marked.newest.Store(marked.waiting)
+
+		sweepAgain(t, *marked.lane.deps.delivery, marked.sweep)
+
+		if handed := marked.lane.keys(); !slices.Equal(handed, marked.keys[1:]) {
+			t.Fatalf("the pass handed the holder %v, want the waiting copy, %v", handed, marked.keys[1:])
+		}
+	})
+}
+
+type markedSweep struct {
+	lane    *keptLaneUnderClaim
+	direct  *bus.Client
+	newest  *atomic.Uint64
+	sweep   *keptRoleSweep
+	keys    []string
+	waiting uint64
+	before  testnats.StreamSnapshot
+}
+
+// sweepToALaterMark ends a pass over two copies of role, the first of them finished by a cursor stored
+// after both, so the next walk starts at the second and rests on that cursor. before holds the stream
+// as it was without the cursor.
+func sweepToALaterMark(t *testing.T, role string) markedSweep {
+	t.Helper()
+	marked := markedSweep{newest: new(atomic.Uint64), sweep: newKeptRoleSweep(), direct: setupPublishTestClient(t)}
+	harness, _ := heldSessionHarness(t, setupPublishTestClientOn(t, startFormerLeader(t, marked.newest)))
+	marked.lane = newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
+	marked.keys = marked.lane.keep(t, role, role, 2)
+	marked.waiting = streamLastSeq(t, marked.direct)
+	var err error
+	if marked.before, err = testnats.SnapshotStream(testwait.Context(t), marked.direct.Conn, bus.Stream); err != nil {
+		t.Fatalf("take a snapshot of the stream: %v", err)
+	}
+	cursor := writeCursor(t, marked.direct, role, bus.KeptRoleCursor{Kept: marked.waiting - 1}, 0)
+	sweepAgain(t, *marked.lane.deps.delivery, marked.sweep)
+	if marked.sweep.from != marked.waiting || marked.sweep.mark.seq != cursor {
+		t.Fatalf("the first sweep left its next walk's start at %d, resting on %d; want the waiting copy, %d, resting on the cursor at %d", marked.sweep.from, marked.sweep.mark.seq, marked.waiting, cursor)
+	}
+	return marked
 }
 
 func requireBothKeptCopiesForwarded(t *testing.T, lane *keptLaneUnderClaim, client *bus.Client, role, holder string, first uint64) {
