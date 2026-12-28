@@ -1,6 +1,5 @@
 import type {
   Actor,
-  Artifact,
   ArtifactUploadResponse,
   CreateArtifactInput,
   IssueComponentsInput,
@@ -20,6 +19,7 @@ import {
   type DispatchClientOptions,
   type DispatchRunWait,
   type DispatchWriteRetry,
+  type DocumentArtifact,
 } from "../dispatch-http";
 import type { Owner, ParsedDispatchRef } from "../dispatch-owner";
 import type { AgentArtifactRef, LocalPicture, ToolImage } from "../dispatch-pictures";
@@ -101,7 +101,7 @@ export type DryRunVerdict =
 export interface ResolvedArtifact {
   readonly owner: Owner;
   readonly issue?: IssueDetails;
-  readonly artifact: Artifact;
+  readonly artifact: DocumentArtifact;
   readonly retired?: true;
 }
 export interface OwnerResolution {
@@ -240,7 +240,7 @@ export interface CommandContext extends SessionContext {
     owner: string,
     upload: (upload: CreateArtifactInput) => Promise<ArtifactUploadResponse>
   ): Promise<string>;
-  writePictures(resolved: ResolvedArtifact | undefined, text: string): Promise<string>;
+  writePictures(owner: Owner, text: string): Promise<string>;
   readonly shown: Set<string> | undefined;
 }
 

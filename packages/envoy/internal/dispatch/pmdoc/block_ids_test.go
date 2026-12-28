@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 )
 
 func TestEnsureBlockIDsStampsMissingBlocksInPreorder(t *testing.T) {
@@ -357,7 +359,7 @@ func TestParseForWriteParsesADocumentWithoutRepeatsAsParseDoes(t *testing.T) {
 			t.Fatal(err)
 		}
 		SetBlockIDGenerator(counterBlockIDs())
-		parsed, err := Parse(LineFeeds(string(markdown)))
+		parsed, err := Parse(lineending.ToLF(string(markdown)))
 		if err != nil {
 			t.Fatalf("%s: Parse: %v", path, err)
 		}
