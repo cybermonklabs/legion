@@ -124,12 +124,14 @@ own_steps() {
   while read -r pid; do
     grep -qzxF -- "FAKE_DIR=$fake" "/proc/$pid/environ" 2>/dev/null || continue
     printf '%s %s\n' "$pid" "$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null)"
-  done < <(pgrep -f -- "$cluster step --namespace $ns ")
+  done < <(pgrep -f -- "$cluster step --namespace $ns " | sort -un)
 }
 
 part_processes_gone() {
   local action=$1 proc pid cmdline pending=0
-  grep -lszxF -- "CLUSTER_TEST_MARK=$mark" /proc/[0-9]*/environ >"$scan" || true
+  local -a listed=(/proc/[0-9]*/environ) environs=()
+  mapfile -d '' -t environs < <(printf '%s\0' "${listed[@]}" | uniq -z)
+  grep -lszxF -- "CLUSTER_TEST_MARK=$mark" "${environs[@]}" >"$scan" || true
   while IFS= read -r proc; do
     pid=${proc#/proc/}
     pid=${pid%/environ}
@@ -1240,8 +1242,10 @@ write_lock() {
 readonly other_run=lt-20261028t080000-beef
 
 session_live() {
-  local stat line state sid pid found=1
+  local stat line state sid pid last='' found=1
   for stat in /proc/[0-9]*/stat; do
+    [ "$stat" != "$last" ] || continue
+    last=$stat
     { read -r line <"$stat"; } 2>/dev/null || continue
     read -r state _ _ sid _ <<<"${line##*) }"
     if [ "$sid" != "$1" ] || [ "$state" = Z ]; then continue; fi
