@@ -3,9 +3,9 @@
 // it takes effect (connect.go's certificate, send.go). The fake broker commits it at that moment
 // (fakeGrants.commit, activate), so nothing here waits for a race. The controls are
 // proxy-handshake-not-decided-again, proxy-send-unchecked, proxy-unread-head-passes,
-// proxy-activation-counts-as-a-try, proxy-sent-request-sent-again,
-// proxy-removed-host-keeps-its-connection, proxy-switch-ends-open-calls, proxy-copy-under-another-credential
-// and proxy-lost-answer-refused (testdata/mutants).
+// proxy-activation-counts-as-a-try, proxy-broken-request-sent-again,
+// proxy-removed-host-keeps-its-connection, proxy-switch-ends-open-calls, proxy-copy-under-another-credential,
+// proxy-lost-request-refused-at-the-switch and proxy-lost-answer-refused (testdata/mutants).
 package proxy
 
 import (
@@ -345,6 +345,11 @@ func TestAHeadThatCannotBeReadSendsNothing(t *testing.T) {
 // own failure, as for a request the Transport would not repeat: no refusal takes its place. The rows with
 // no activation are the measure of how often the service reads each.
 //
+// A row with an activation runs with this process told of it and with the notice lost. The row whose next
+// policy refuses the request runs with it lost alone, so its second connection is what finds the new head:
+// a process that is told decides the open call at once, and can end it with that refusal before the
+// connection asks.
+//
 // Controls: proxy-lost-request-refused-at-the-switch, which refuses the second copy with 503 for the
 // activation alone, proxy-broken-request-sent-again, which decides every broken request again,
 // proxy-copy-under-another-credential, which sends the second copy with the credential changed, and
@@ -376,66 +381,76 @@ func TestARequestItsTransportWouldSendAgainIsDecidedAgain(t *testing.T) {
 		{"a POST with an idempotency key and a body, and no activation", http.MethodPost, "a body", keyed, nil, http.StatusBadGateway, "unknown", []string{workerValue}, false},
 		{"a POST with an idempotency key and a body the next policy admits", http.MethodPost, "a body", keyed, []string{boundHost, keptHost}, http.StatusBadGateway, "unknown", []string{workerValue}, false},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			r := newRig(t, Options{})
-			leaf, _, err := r.service.Authority().Leaf([]string{boundHost})
-			if err != nil {
-				t.Fatal(err)
+		ways := moves[1:]
+		if slices.Contains(row.next, boundHost) {
+			ways = moves
+		}
+		for _, way := range ways {
+			name := row.name
+			if row.next != nil {
+				name += ", " + way.name
 			}
-			var mu sync.Mutex
-			var values []string
-			service := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-				if request.URL.Path != "/v1/lost" {
-					io.WriteString(w, "the service answered")
-					return
-				}
-				_, _ = io.Copy(io.Discard, request.Body)
-				mu.Lock()
-				values = append(values, strings.TrimPrefix(request.Header.Get("Authorization"), "Bearer "))
-				first := len(values) == 1
-				mu.Unlock()
-				if !first {
-					io.WriteString(w, "the service answered the copy")
-					return
-				}
-				if row.next != nil {
-					if !row.keeps {
-						r.grants.setValues(testGrantID, map[string]requests.AirlockSecret{
-							workerName: {Slots: map[string]string{requests.SlotValue: nextValue}},
-						})
-					}
-					r.grants.activate(rulesOn(row.next...))
-				}
-				conn, _, err := http.NewResponseController(w).Hijack()
+			t.Run(name, func(t *testing.T) {
+				r := newRig(t, Options{})
+				leaf, _, err := r.service.Authority().Leaf([]string{boundHost})
 				if err != nil {
-					t.Errorf("take the service's connection over: %v", err)
-					return
+					t.Fatal(err)
 				}
-				conn.Close()
-			}))
-			service.TLS = &tls.Config{Certificates: []tls.Certificate{*leaf}}
-			service.StartTLS()
-			t.Cleanup(service.Close)
-			r.dialTo[net.JoinHostPort(boundHost, "443")] = service.Listener.Addr().String()
+				var mu sync.Mutex
+				var values []string
+				service := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+					if request.URL.Path != "/v1/lost" {
+						io.WriteString(w, "the service answered")
+						return
+					}
+					_, _ = io.Copy(io.Discard, request.Body)
+					mu.Lock()
+					values = append(values, strings.TrimPrefix(request.Header.Get("Authorization"), "Bearer "))
+					first := len(values) == 1
+					mu.Unlock()
+					if !first {
+						io.WriteString(w, "the service answered the copy")
+						return
+					}
+					if row.next != nil {
+						if !row.keeps {
+							r.grants.setValues(testGrantID, map[string]requests.AirlockSecret{
+								workerName: {Slots: map[string]string{requests.SlotValue: nextValue}},
+							})
+						}
+						way.move(r.grants, rulesOn(row.next...))
+					}
+					conn, _, err := http.NewResponseController(w).Hijack()
+					if err != nil {
+						t.Errorf("take the service's connection over: %v", err)
+						return
+					}
+					conn.Close()
+				}))
+				service.TLS = &tls.Config{Certificates: []tls.Certificate{*leaf}}
+				service.StartTLS()
+				t.Cleanup(service.Close)
+				r.dialTo[net.JoinHostPort(boundHost, "443")] = service.Listener.Addr().String()
 
-			client := r.client(workerPlaceholder)
-			if answer, body, _ := onConnection(t, client, "/v1/before", workerPlaceholder); answer.StatusCode != http.StatusOK {
-				t.Fatalf("the request that opens the kept connection = %d %q; want 200", answer.StatusCode, body)
-			}
-			answer, body := r.do(client, row.method, "https://"+boundHost+"/v1/lost", row.body, append([]string{"Authorization", "Bearer " + workerPlaceholder}, row.headers...)...)
-			if answer.StatusCode != row.status || answer.Header.Get(forwardedHeader) != row.forwarded {
-				t.Errorf("the request whose connection broke = %d %s, forwarded %s (%s); want %d, forwarded %s",
-					answer.StatusCode, answer.Header.Get(codeHeader), answer.Header.Get(forwardedHeader), body, row.status, row.forwarded)
-			}
-			if code := answer.Header.Get(codeHeader); row.status == http.StatusBadGateway && code != codeUpstream {
-				t.Errorf("the broken request is answered with the code %q; want its connection's failure, %s", code, codeUpstream)
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			if !slices.Equal(values, row.values) {
-				t.Errorf("the service read the request with the values %q; want %q", values, row.values)
-			}
-		})
+				client := r.client(workerPlaceholder)
+				if answer, body, _ := onConnection(t, client, "/v1/before", workerPlaceholder); answer.StatusCode != http.StatusOK {
+					t.Fatalf("the request that opens the kept connection = %d %q; want 200", answer.StatusCode, body)
+				}
+				answer, body := r.do(client, row.method, "https://"+boundHost+"/v1/lost", row.body, append([]string{"Authorization", "Bearer " + workerPlaceholder}, row.headers...)...)
+				if answer.StatusCode != row.status || answer.Header.Get(forwardedHeader) != row.forwarded {
+					t.Errorf("the request whose connection broke = %d %s, forwarded %s (%s); want %d, forwarded %s",
+						answer.StatusCode, answer.Header.Get(codeHeader), answer.Header.Get(forwardedHeader), body, row.status, row.forwarded)
+				}
+				if code := answer.Header.Get(codeHeader); row.status == http.StatusBadGateway && code != codeUpstream {
+					t.Errorf("the broken request is answered with the code %q; want its connection's failure, %s", code, codeUpstream)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if !slices.Equal(values, row.values) {
+					t.Errorf("the service read the request with the values %q; want %q", values, row.values)
+				}
+			})
+		}
 	}
 }
 

@@ -1,4 +1,48 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel:controls.bzl", "go_control_run_test")  # keep
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The tests of the last check before a send, in a target of their own that the controls below run.
+_SEND_TESTS = [
+    "TestAHeadThatCannotBeReadSendsNothing",
+    "TestARequestItsTransportWouldSendAgainIsDecidedAgain",
+    "TestARequestWaitingForItsConnectionFinishesAsItWasAuthorized",
+]
+
+# Each fault of that check, by its patch in testdata/mutants: the test it must fail, and what that
+# test must print.
+_SEND_FAULTS = {
+    "proxy-broken-request-sent-again": (
+        "TestARequestItsTransportWouldSendAgainIsDecidedAgain",
+        ["the request whose connection broke = 200 , forwarded true (the service answered the copy); want 502, forwarded unknown"],
+    ),
+    "proxy-copy-under-another-credential": (
+        "TestARequestItsTransportWouldSendAgainIsDecidedAgain",
+        [
+            "the request whose connection broke = 200 , forwarded true (the service answered the copy); want 502, forwarded unknown",
+            "the-real-value-of-the-next-policy",
+        ],
+    ),
+    "proxy-lost-answer-refused": (
+        "TestARequestItsTransportWouldSendAgainIsDecidedAgain",
+        ["the request whose connection broke = 403 NO_NAME_BOUND, forwarded unknown"],
+    ),
+    "proxy-lost-request-refused-at-the-switch": (
+        "TestARequestItsTransportWouldSendAgainIsDecidedAgain",
+        ["the request whose connection broke = 503 POLICY_STALE, forwarded unknown"],
+    ),
+    "proxy-send-unchecked": (
+        "TestAHeadThatCannotBeReadSendsNothing",
+        ["a request whose last check failed = 200 , forwarded true"],
+    ),
+    "proxy-switch-ends-open-calls": (
+        "TestARequestWaitingForItsConnectionFinishesAsItWasAuthorized/the_next_policy_refuses_it",
+        [
+            "the waiting request = ",
+            "could not decide it under the new one in time",
+            "; want 403",
+        ],
+    ),
+}
 
 go_library(
     name = "proxy",
@@ -127,6 +171,10 @@ go_test(
         "value_cache_test.go",
         "zone_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_SEND_TESTS),
+    ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = [],  # keep
     embed = [":proxy"],
@@ -188,3 +236,38 @@ go_test(
         "@org_golang_x_oauth2//:oauth2",
     ],
 )
+
+# keep
+go_test_part(
+    name = "proxy_send_test",
+    size = "small",
+    of = "proxy_test",
+    args = [
+        "-test.run",
+        anchored(_SEND_TESTS),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+    tags = ["no-test-services"],
+)
+
+# keep
+[
+    go_control_run_test(
+        name = "control_" + fault.replace("-", "_") + "_run",
+        size = "small",
+        deadline = 60,
+        filter = test,
+        library = ":proxy",
+        message = printed,
+        patch = "testdata/mutants/%s.patch" % fault,
+        services = [],
+        tags = [
+            "nightly-harness-control",
+            "no-test-services",
+        ],
+        test = ":proxy_send_test",
+    )
+    for fault, (test, printed) in _SEND_FAULTS.items()
+]
