@@ -1,0 +1,129 @@
+diff --git a/packages/dispatch/BUILD.bazel b/packages/dispatch/BUILD.bazel
+index a339f3ba8959035632b2cd1b49be0a20cdad535b..0c7448b53bee01cd6221549ca3bc843773d4a35a 100644
+--- a/packages/dispatch/BUILD.bazel
++++ b/packages/dispatch/BUILD.bazel
+@@ -7,7 +7,7 @@ load(":browser-legs.bzl", "browser_legs")
+ load(":e2e/browser-reads.bzl", "E2E_READS")
+ load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_LAYOUT_SPECS", "E2E_OTHER_STEP_SPECS")
+ load(":e2e/import-closure.bzl", "e2e_import_closure")
+-load(":e2e/population.bzl", "FULL_STUB_PROJECTS", "e2e_population")
++load(":e2e/population.bzl", "FULL_STUB_PROJECTS", "browser_runners", "e2e_population")
+ load(":e2e/visual-runtime.bzl", "visual_runtime")
+ load(":web-dist.bzl", "image_web_dist")
+ load(":web-test-shards.bzl", "web_test_shard", "web_test_shards")
+@@ -1510,6 +1510,7 @@ bun_test(
+     srcs = ["e2e/spec-targets.test.ts"],
+     bun_args = ["e2e/spec-targets.test.ts"],
+     data = [":e2e_population"],
++    env = {"BROWSER_RUNNERS": " ".join(browser_runners())},
+     install = False,
+     script = None,
+     tools = ["tar"],
+diff --git a/packages/dispatch/e2e/README.md b/packages/dispatch/e2e/README.md
+index df9a0499393780af51d6a3aba29a88db1cf6ea2d..e1dcafaaa64bb78647726fcefe7b7eff24816236 100644
+--- a/packages/dispatch/e2e/README.md
++++ b/packages/dispatch/e2e/README.md
+@@ -1256,8 +1256,9 @@ server for every row of its stack, so the project sets `default: false`, `worker
+ 
+ For a current commit, run the Bazel targets that own the browser tests on a Linux x86_64 build machine or submit those labels to the [build service](../../../docs/testing/running-tests-with-bazel.md). The targets declare their tools and inputs; there is no separate browser runtime setup.
+ `bazel build //packages/dispatch:e2e_population` writes `e2e_population.json`, the index these tools read with `--population`: each target that runs a browser spec, with its label, identity tags, stack (`real` when its data holds the Dispatch server's binaries, else `stub`), Playwright projects and spec files, and each spec file with the targets that run it or the reason none does.
+-`e2e/population.bzl` builds it from the rules the BUILD file has made, so it cannot drift from them, and `//packages/dispatch:e2e_all` is the test suite of every target it lists.
+-`//packages/dispatch:spec_targets_test` fails on a spec file that no target runs and that names no reason in `e2e_population`'s `on_demand`, and on a target that runs no spec.
++`e2e/population.bzl` reads each target's data, browser import closure and arguments. `//packages/dispatch:e2e_all` runs every target in the index.
++`//packages/dispatch:spec_targets_test` checks the index against the browser tags and launch commands, so it catches a missing runner even when another target runs the same spec.
++It also rejects a target with no spec or project and a spec with neither a target nor an `on_demand` reason.
+ `bun e2e/tools/lane-cost.ts --records <dir>` counts fresh browser rows from the saved target outputs and Bazel `TestResult` events. Add `--population <json>` with the index from the same run to check completeness or group by stack. A merged `--report` without records cannot satisfy either row-seconds budget. See [What a spec costs the browser lane](../../../docs/testing/what-a-spec-costs-the-browser-lane.md).
+ With `--requests`, the tool joins each fresh row to its worker's request log. The legacy seed figures use navigation start, not first page load. They are diagnostic and do not satisfy the first-hook-to-first-load seed check; a browser archive without a page-load receipt leaves that interval unknown.
+ Those figures port two scripts of BrowserRows, kept as written in `e2e/tools/reference/` so that the port can be checked against them on the same run: `python3 e2e/tools/reference/prof.py <out prefix> <blobs dir> <artifacts dir>` (the requests a row's worker served while the row ran) and `python3 e2e/tools/reference/setup.py <blobs dir> <artifacts dir> <spec>...` (the seed phase, the seed calls and the duplicate seed groups).
+diff --git a/packages/dispatch/e2e/population.bzl b/packages/dispatch/e2e/population.bzl
+index f671384bed8296d78d80db9a569f4bc2acbf0062..ecd5a3037702f10cd7573ddfb478b69a8bc03ef7 100644
+--- a/packages/dispatch/e2e/population.bzl
++++ b/packages/dispatch/e2e/population.bzl
+@@ -1,8 +1,7 @@
+ """The index of every target of this package that runs a browser spec, and of every spec file.
+ 
+ `e2e_population()` reads the rules the BUILD file has already made (`native.existing_rules()`), so
+-a target's entry is the target: its spec files are the ones its own data and args name. It writes
+-`<name>.json`:
++a target's spec files come from its data, its browser import closure and its args. It writes `<name>.json`:
+ 
+     {"targets": [{"label", "tags", "stack", "projects", "specs"}],
+      "specs":   [{"spec", "targets", "reason"}]}
+@@ -116,17 +115,29 @@ def _projects_of(name, tags, words):
+           "tag, or add its runner to _RUNNER_PROJECTS in e2e/population.bzl") %
+          (native.package_name(), name))
+ 
+-def _entry(name, attributes):
++def browser_runners():
++    """Tests identified by their browser tag or launch command, independently of the data index."""
++    runners = []
++    for name, rule in native.existing_rules().items():
++        args = rule.get("args") or []
++        if "browser" in (rule.get("tags") or []) or (
++            type(args) in _SEQUENCES and "e2e/tools/dispatch-browser-built-inputs.sh" in args
++        ):
++            runners.append("//%s:%s" % (native.package_name(), name))
++    return sorted(runners)
++
++def _entry(name, attributes, closures):
+     data = attributes.get("data")
+     if data == None:
+         return None
+     if type(data) not in _SEQUENCES:
+-        if [entry for entry in _BROWSER_DATA if entry in str(data)]:
++        if [entry for entry in _BROWSER_DATA + closures.keys() if entry in str(data)]:
+             fail("//%s:%s takes its browser data inside a select(), where the population index cannot read it" %
+                  (native.package_name(), name))
+         return None
+     names = [_name(entry) for entry in data]
+-    if not [entry for entry in names if entry in _BROWSER_DATA]:
++    overlays = [entry for entry in names if entry in closures]
++    if not overlays and not [entry for entry in names if entry in _BROWSER_DATA]:
+         return None
+     args = attributes.get("args") or []
+     if type(args) not in _SEQUENCES:
+@@ -134,6 +145,9 @@ def _entry(name, attributes):
+              (native.package_name(), name))
+     words = _words(args)
+     specs = {entry: True for entry in names + words if entry.endswith(".e2e.ts")}
++    for overlay in overlays:
++        for spec in closures[overlay]:
++            specs[_name(spec)] = True
+     tags = [
+         tag
+         for tag in (attributes.get("tags") or [])
+@@ -158,8 +172,14 @@ def e2e_population(name, specs, on_demand):
+       on_demand: for each spec file no target runs, the reason it runs on demand.
+     """
+     entries = []
+-    for target, attributes in native.existing_rules().items():
+-        entry = _entry(target, attributes)
++    rules = native.existing_rules()
++    closures = {
++        target: attributes["specs"]
++        for target, attributes in rules.items()
++        if attributes["kind"] == "e2e_import_closure" and attributes["stack"] in ["real", "stub"]
++    }
++    for target, attributes in rules.items():
++        entry = _entry(target, attributes, closures)
+         if entry:
+             entries.append(entry)
+     entries = sorted(entries, key = lambda entry: entry["label"])
+diff --git a/packages/dispatch/e2e/spec-targets.test.ts b/packages/dispatch/e2e/spec-targets.test.ts
+index e7401dcaddf5a5331a87fe9b1bff695c41f3feb2..dbe92af21c0eed5f9c6f861c8c0421f6eec023ca 100644
+--- a/packages/dispatch/e2e/spec-targets.test.ts
++++ b/packages/dispatch/e2e/spec-targets.test.ts
+@@ -27,6 +27,13 @@ test("the index holds targets and spec files", () => {
+   expect(index.specs.length).toBeGreaterThan(0);
+ });
+ 
++test("the index covers each browser runner even when another target runs its spec", () => {
++  const runners = process.env.BROWSER_RUNNERS?.split(" ").filter(Boolean) ?? [];
++  expect(runners.length).toBeGreaterThan(0);
++  const indexed = new Set(index.targets.map((target) => target.label));
++  expect(runners.filter((label) => !indexed.has(label))).toEqual([]);
++});
++
+ test("each spec file runs in a target or names why none runs it", () => {
+   const unrun = index.specs.filter((spec) => spec.targets.length === 0 && !spec.reason);
+   expect(unrun.map((spec) => spec.spec)).toEqual([]);
