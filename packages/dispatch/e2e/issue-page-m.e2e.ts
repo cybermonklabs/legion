@@ -96,7 +96,7 @@ import {
 } from "./history-scroll";
 import { backToList, inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { focusAfterStaleness } from "./inbox-pane-scroll";
-import { replyRowId } from "./inbox-threads";
+import { COMPACT_VIEWPORT_WIDTH, replyRowId } from "./inbox-threads";
 import { seedConversationState } from "./issue-layout-seed";
 import { asPlanner, PROJECT } from "./issue-layout-seed-support";
 import { requirementText } from "./issue-layout-seed-text";
@@ -192,7 +192,7 @@ import { commentWithBody } from "./margin-helpers";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { expectIssueReference } from "./reference-surfaces";
 import { safariPress } from "./safari-press";
 import { setCreatedAt, setEventCreatedAt, sqlLiteral } from "./seed";
@@ -2732,9 +2732,9 @@ test("a person hands an ask to another person and it moves between the two Inbox
     aliceNew = await reader(browser, "alice");
     bobNew = await reader(browser, "bob");
     const alicePage = await alice.newPage();
-    await alicePage.setViewportSize({ height: 900, width: 1100 });
+    await alicePage.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
     const bobPage = await bob.newPage();
-    await bobPage.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await bobPage.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
     const aliceIssue = await aliceNew.newPage();
     await aliceIssue.setViewportSize(DESKTOP);
     const aliceAgents = await alice.newPage();
@@ -2762,6 +2762,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
       agentRow(bobAgents, asker.actor.id).getByRole("link", { name: "Needs you 1" })
     ).toBeVisible();
 
+    await alicePage.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
     await selectRow(alicePage, moved.id);
     const rowCard = inboxPane(alicePage).getByTestId(`ask-${moved.id}`);
     await expect(cardHandOn(rowCard)).toHaveCount(1);
@@ -2770,6 +2771,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await expect(alicePage.locator(`[data-inbox-reading-row="${stays.id}"]`)).toBeVisible();
     await backToList(alicePage);
     await handsOff(alicePage);
+    await alicePage.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
 
     await expect(inboxRow(alicePage, moved.id)).toHaveCount(0);
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(1);
@@ -5126,6 +5128,7 @@ test("what references the focused row names a task whose block opens with long a
     async (page, seeded) => {
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expect(tree(page)).toBeVisible();
+      await expectOpeningLanded(page);
       const facts = await focusedRowFacts(page, seeded.statement);
       const references = facts.locator("[data-node-references]");
       await references
