@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The delivery-rank rollback proof selects the Envoy test-hook build for its nested
+  two-build scenarios, preserving the four required migration and rollback cases.
+  The daemon itself still builds without the testhooks tag.
+time: 2026-12-27T01:25:00Z
+custom:
+    Issue: INFRA-7385

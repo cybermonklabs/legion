@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package pmdoc
 
 import (
@@ -13,6 +15,8 @@ import (
 // version (CreateStagedForTest). It is apart from the manifest, so the store's installer, which
 // installs the manifest again at each wake, leaves it as it is.
 var createStaged atomic.Bool
+
+func createsStaged() bool { return createStaged.Load() }
 
 // CreateStagedForTest makes this process create each element its manifest reads but stages for
 // the next version, until restore is called: refuseUncreatable refuses none. It changes what a
