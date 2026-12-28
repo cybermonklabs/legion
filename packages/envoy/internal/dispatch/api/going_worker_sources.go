@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,11 +11,11 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -28,17 +29,45 @@ import (
 const goingSourceLimit = 128
 
 func recordGoingSources(ctx context.Context, q interface {
-	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
-}, run, tool string, paths []string, args json.RawMessage) error {
+	Begin(context.Context) (pgx.Tx, error)
+}, run, tool string, paths []string, _ json.RawMessage) error {
 	if run == "" || len(paths) == 0 {
 		return nil
 	}
-	_, err := q.Exec(ctx, `
-		insert into going_run_sources (run_id, tool, arguments, path)
-		select $1::uuid, $2, $3::jsonb, path from unnest($4::text[]) source(path)
-		on conflict (run_id, tool, path) do nothing
-	`, run, tool, argumentsOrNull(args), paths)
-	return err
+	tx, err := q.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `select id from going_runs where id = $1::uuid for no key update`, run); err != nil {
+		return err
+	}
+	var fits bool
+	err = tx.QueryRow(ctx, `
+		with proposed as materialized (
+			select distinct path from unnest($3::text[]) as input(path)
+		), capacity as materialized (
+			select $2 = $4 or (
+				(select count(*) from (select from going_run_sources
+					where run_id = $1::uuid and tool <> $4 limit $5 + 1) old)
+				+ (select count(*) from proposed p where not exists (
+					select from going_run_sources old where old.run_id = $1::uuid and old.tool = $2 and old.path = p.path
+				)) <= $5
+			) as fits
+		), recorded as (
+			insert into going_run_sources (run_id, tool, path)
+			select $1::uuid, $2, proposed.path from proposed, capacity where capacity.fits
+			on conflict (run_id, tool, path) do nothing
+		)
+		select fits from capacity
+	`, run, tool, paths, agentwire.ReadRoster, goingSourceLimit).Scan(&fits)
+	if err != nil {
+		return err
+	}
+	if !fits {
+		return goingAgentRefusal(agentwire.CodeCallRefused, "too many released sources to recheck")
+	}
+	return tx.Commit(ctx)
 }
 
 const emptyRosterSource = "/api/v1/agents?empty=1"
@@ -61,23 +90,44 @@ func goingRosterSources(body []byte) ([]string, error) {
 	return paths, nil
 }
 
-func goingIssueRelationshipSources(body []byte) ([]string, error) {
-	var issue struct {
-		Parent       string   `json:"parent"`
-		PriorityFrom string   `json:"priority_from"`
-		BlockedBy    []string `json:"blocked_by"`
-		Needs        []string `json:"needs"`
-	}
-	if err := json.Unmarshal(body, &issue); err != nil {
-		return nil, err
-	}
-	keys := append(issue.BlockedBy, issue.Needs...)
-	keys = append(keys, issue.Parent, issue.PriorityFrom)
-	var paths []string
-	for _, key := range keys {
+type goingIssueRelations struct {
+	Parent       string   `json:"parent"`
+	PriorityFrom string   `json:"priority_from"`
+	BlockedBy    []string `json:"blocked_by"`
+	Needs        []string `json:"needs"`
+}
+
+func (issue goingIssueRelations) appendSources(paths []string) []string {
+	for _, key := range append(append(issue.BlockedBy, issue.Needs...), issue.Parent, issue.PriorityFrom) {
 		if text.IsIssueKey(key) {
 			paths = append(paths, "/api/v2/issues/"+url.PathEscape(key))
 		}
+	}
+	return paths
+}
+
+func goingIssueRelationshipSources(body []byte, list bool) ([]string, error) {
+	if !list {
+		var issue goingIssueRelations
+		if err := json.Unmarshal(body, &issue); err != nil {
+			return nil, err
+		}
+		return issue.appendSources(nil), nil
+	}
+	var page struct {
+		Items []goingIssueRelations `json:"items"`
+	}
+	body = bytes.TrimSpace(body)
+	if len(body) != 0 && body[0] == '[' {
+		if err := json.Unmarshal(body, &page.Items); err != nil {
+			return nil, err
+		}
+	} else if err := json.Unmarshal(body, &page); err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, item := range page.Items {
+		paths = item.appendSources(paths)
 	}
 	return paths, nil
 }
@@ -113,13 +163,6 @@ func goingPlanSources(plan *goingplan.Plan) ([]string, error) {
 		}
 	}
 	return paths, nil
-}
-
-func argumentsOrNull(args json.RawMessage) any {
-	if len(args) == 0 || !json.Valid(args) {
-		return nil
-	}
-	return []byte(args)
 }
 
 // confirmWorkerPublication checks the live grant and released sources on the publishing transaction.
@@ -397,6 +440,9 @@ func (targets *goingTargets) add(sources []releasedWorkerSource) error {
 func checkWorkerSourceSet(ctx context.Context, tx pgx.Tx, caller resolvedCaller, sources []releasedWorkerSource, savedIssue string, hold bool) error {
 	var targets goingTargets
 	if savedIssue != "" {
+		if !text.IsIssueKey(savedIssue) {
+			return goingAgentRefusal(agentwire.CodeCallRefused, "a saved evidence source has no supported read target")
+		}
 		targets.issues = append(targets.issues, savedIssue)
 	}
 	if err := targets.add(sources); err != nil {
@@ -486,7 +532,7 @@ func discoverGoingSources(ctx context.Context, tx pgx.Tx, login string, issues, 
 			union select session_id from asked where session_id is not null
 		), projects_to_hold as (
 			select unnest($1::text[]) as key
-			union select project_key from issues where key = any($2::text[])
+			union select split_part(issue.key, '-', 1) from unnest($2::text[]) as issue(key)
 			union select project_key from asked where project_key is not null
 			union select pairs.project_key from session_projects pairs join sessions on sessions.id = pairs.session_id
 			union select reached.project_key from session_reached_projects reached join sessions on sessions.id = reached.session_id
@@ -558,19 +604,29 @@ func lockGoingSources(ctx context.Context, tx pgx.Tx, login string, issues, proj
 	}
 }
 
-// workerPublicationConfirm is the confirmation a private worker's publication carries, and nil for
-// the local Unix fixture, whose caller is the supervisor rather than an untrusted worker.
+func (a *AgentListener) workerReleaseContext(ctx context.Context, run string) context.Context {
+	if a.private != nil {
+		return a.publicationContext(ctx, run)
+	}
+	return goingrun.WithPublicationCheck(a.storeContext(ctx), func(ctx context.Context, tx pgx.Tx) (func(context.Context, pgx.Tx) error, error) {
+		deadline, err := goingrun.WorkBudgetDeadline(ctx, tx, run)
+		if err != nil {
+			return nil, err
+		}
+		return func(ctx context.Context, tx pgx.Tx) error {
+			return checkWorkerGrantDeadline(ctx, tx, run, deadline)
+		}, nil
+	})
+}
+
 func (a *AgentListener) workerPublicationConfirm(run, token string) func(context.Context, pgx.Tx) error {
 	return a.workerPublicationConfirmEvidence(run, token, false)
 }
 
 func (a *AgentListener) workerPublicationConfirmEvidence(run, token string, saved bool) func(context.Context, pgx.Tx) error {
-	if a.private == nil {
-		return nil
-	}
-	if !saved {
+	if !saved || a.private == nil {
 		return func(ctx context.Context, tx pgx.Tx) error {
-			return a.markDeniedPublication(a.confirmWorkerPublication(ctx, tx, run, token))
+			return markDeniedWorkerPublication(a.confirmWorkerPublication(ctx, tx, run, token))
 		}
 	}
 	return func(ctx context.Context, tx pgx.Tx) error {

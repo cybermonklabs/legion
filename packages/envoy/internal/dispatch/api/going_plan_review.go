@@ -242,6 +242,11 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 		return nil, err
 	}
 	if next.State == "approved" {
+		if caller.actor.Credential != nil && caller.actor.Credential.TokenID != "" {
+			if err := reader.keepTransferredReviewRevisions(ctx, tx, next); err != nil {
+				return nil, err
+			}
+		}
 		available, err := goingrun.ReserveResume(ctx, tx, login)
 		if err != nil {
 			return nil, err
@@ -313,6 +318,41 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 		return nil, err
 	}
 	return &next, nil
+}
+
+func (b *planBackend) keepTransferredReviewRevisions(ctx context.Context, tx pgx.Tx, plan goingplan.Plan) error {
+	type keptRow struct {
+		Row   int `json:"row"`
+		Shown struct {
+			goingplan.Observation
+			ReviewedIssueSequence int `json:"reviewed_issue_sequence"`
+		} `json:"shown"`
+	}
+	var kept []keptRow
+	for _, row := range plan.Rows {
+		if row.State != "approved" || !goingPlanRelationshipRow(row) {
+			continue
+		}
+		issue, err := b.issue(ctx, row.Issue)
+		if err != nil {
+			return err
+		}
+		saved := keptRow{Row: row.Number}
+		saved.Shown.Observation = row.Observation
+		saved.Shown.ReviewedIssueSequence = issue.LastSeq
+		kept = append(kept, saved)
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	body, err := json.Marshal(kept)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `update going_plan_rows n set shown = r.shown
+		from json_to_recordset($3::json) as r(row integer, shown json)
+		where n.run_id=$1::uuid and n.plan=$2 and n.row=r.row`, plan.Run, plan.Number, body)
+	return err
 }
 
 // Check the recorded inputs again under the same transaction as the write.

@@ -14,8 +14,11 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -183,6 +186,141 @@ func TestCommandSourceAuthority(t *testing.T) {
 	}
 }
 
+func TestCommandUnixWriteRechecksSourceAfterTargetLockWait(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"live", "withdrawn"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newCommandWitness(t)
+			const original, approved = "Original dock name", "Approved dock name"
+			issue := createTestIssue(t, w.alice, commandWitnessProject, original)
+			client, proposal, source := commandUnixPlanWithSource(t, w)
+			id := proposal.Run
+			proposal.Proposal = &agentwire.PlanProposal{Summary: "Rename the dock", Changes: []agentwire.PlanChange{
+				e4Rename(t, issue, approved),
+			}}
+			if answer, err := client.Call(t.Context(), proposal); err != nil || answer.Status != http.StatusOK {
+				t.Fatalf("propose the Unix write: HTTP %d %s, %v", answer.Status, answer.Body, err)
+			}
+			path := commandBarRuns + "/" + id
+			plan := w.readPlan(t, path)
+			requireCommandStatus(t, "approve with a live source", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+			run, step := claimCommandRows(t, client, id, []int{0})
+			row := run.Rows[0]
+			ctx := testwait.Context(t)
+			writer, err := w.db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writer.Rollback(context.WithoutCancel(ctx))
+			if err := store.LockOwner(ctx, writer, store.IssueOwner(issue)); err != nil {
+				t.Fatal(err)
+			}
+			sent := e4CallPlanAsynchronously(ctx, client, agentwire.CallRequest{
+				Run: id, LeaseToken: run.LeaseToken, Kind: agentwire.KindRoute, Step: step, Call: 1,
+				Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments,
+			})
+			storetest.WaitForLockWaiters(t, writer, 1)
+			if name == "withdrawn" {
+				by := model.Actor{Kind: "user", ID: commandWitnessBob}
+				if _, _, err := access.SetVisibility(ctx, writer, w.server.deps.Events, "CHART", model.ProjectPrivate, by); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := writer.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			got := testwait.Receive(t, "approved Unix write after releasing the target", sent)
+			var landings int
+			if err := w.db.Pool.QueryRow(ctx, `select count(*) from going_plan_landings where run_id=$1 and plan=$2 and row=0`,
+				id, plan.Number).Scan(&landings); err != nil {
+				t.Fatal(err)
+			}
+			if name == "withdrawn" {
+				requireCommandStatus(t, "source is no longer readable", dispatchRequest(t, w.alice,
+					http.MethodGet, "/api/v2/issues/"+source, nil, ""), http.StatusNotFound)
+				requireAgentCode(t, got.err, agentwire.CodeCallRefused)
+				workerTLSRequireRefusalEnd(t, w.db, client, run, agentwire.StateFailed, agentwire.CodeCallRefused)
+				e4IssueTitle(t, w.alice, issue, "", original)
+				if landings != 0 {
+					t.Fatalf("withdrawn source left %d write landings", landings)
+				}
+				return
+			}
+			if got.err != nil || got.answer.Status != http.StatusOK || landings != 1 {
+				t.Fatalf("live source did not commit one approved row: HTTP %d %s, %v, landings %d", got.answer.Status, got.answer.Body, got.err, landings)
+			}
+			e4IssueTitle(t, w.alice, issue, "", approved)
+		})
+	}
+}
+
+func TestCommandUnixPlanRechecksPriorSourceBeforePublication(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"live", "withdrawn"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newCommandWitness(t)
+			issue := createTestIssue(t, w.alice, commandWitnessProject, "Original dock name")
+			client, proposal, source := commandUnixPlanWithSource(t, w)
+			proposal.Proposal = &agentwire.PlanProposal{Summary: "Rename the dock", Changes: []agentwire.PlanChange{
+				e4Rename(t, issue, "Approved dock name"),
+			}}
+			ctx := testwait.Context(t)
+			writer, err := w.db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writer.Rollback(context.WithoutCancel(ctx))
+			if _, err := writer.Exec(ctx, `lock table going_run_events in share mode`); err != nil {
+				t.Fatal(err)
+			}
+			sent := e4CallPlanAsynchronously(ctx, client, proposal)
+			storetest.WaitForLockWaiters(t, writer, 1)
+			if name == "withdrawn" {
+				by := model.Actor{Kind: "user", ID: commandWitnessBob}
+				if _, _, err := access.SetVisibility(ctx, writer, w.server.deps.Events, "CHART", model.ProjectPrivate, by); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := writer.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			got := testwait.Receive(t, "Unix proposal after the plan event lock", sent)
+			if name == "withdrawn" {
+				requireCommandStatus(t, "source is no longer readable", dispatchRequest(t, w.alice,
+					http.MethodGet, "/api/v2/issues/"+source, nil, ""), http.StatusNotFound)
+				requireAgentCode(t, got.err, agentwire.CodeCallRefused)
+				e4RequirePlanCounts(t, w.db, proposal.Run, e4PlanCounts{})
+				run := &agentwire.ClaimedRun{ID: proposal.Run, LeaseToken: proposal.LeaseToken}
+				workerTLSRequireRefusalEnd(t, w.db, client, run, agentwire.StateFailed, agentwire.CodeCallRefused)
+				return
+			}
+			if got.err != nil || got.answer.Status != http.StatusOK {
+				t.Fatalf("live source did not publish the proposal: HTTP %d %s, %v", got.answer.Status, got.answer.Body, got.err)
+			}
+			e4RequirePlanCounts(t, w.db, proposal.Run, e4PlanCounts{1, 1, 1})
+		})
+	}
+}
+
+func commandUnixPlanWithSource(t *testing.T, w commandWitness) (agentwire.Client, agentwire.CallRequest, string) {
+	t.Helper()
+	const title = "Source chart for the dock name"
+	source := createTestIssue(t, w.bob, "CHART", title)
+	id := s7CreatedRun(t, dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns,
+		goingRunInput{Words: "Rename the dock using the chart", Line: agentwire.LineDo}, ""))
+	client, proposal := e4Lease(t, w.server, id)
+	read, err := client.Call(t.Context(), agentwire.CallRequest{
+		Run: id, LeaseToken: proposal.LeaseToken, Kind: agentwire.KindRoute, Step: 1, Call: 1,
+		Tool: agentwire.ReadProgress, Arguments: commandJSON(t, map[string]string{"issue": source}),
+	})
+	if err != nil || read.Status != http.StatusOK || !strings.Contains(string(read.Body), title) {
+		t.Fatalf("the Unix worker did not read its source: HTTP %d %s, %v", read.Status, read.Body, err)
+	}
+	return client, proposal, source
+}
+
 func TestCommandTransferUsesFreshApproval(t *testing.T) {
 	t.Parallel()
 	w := newCommandWitness(t)
@@ -299,34 +437,45 @@ func TestCommandPersonalReadGrant(t *testing.T) {
 	t.Parallel()
 	for _, change := range []string{"revoked", "expired", "scope", "owner"} {
 		t.Run(change, func(t *testing.T) {
-			w := newCommandWitness(t)
-			ctx := t.Context()
+			probe := &commandSnapshotClose{}
+			w := newHeaderCommandWitnessWithOptions(t, testServerOptions{tracer: probe})
+			const words = "Read the ferry timetable"
+			id := s7CreatedRun(t, dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns,
+				goingRunInput{Words: words}, ""))
+			path := commandBarRuns + "/" + id
 			token := mintPersonalToken(t, w.alice, "", "read command history", []string{"read", "person"})
-			actor, err := w.server.personalTokenActor(ctx, token.Token)
-			if err != nil || actor.Credential == nil || !actor.Credential.ReadOnly {
-				t.Fatalf("resolve a personal read-only token: %v", err)
+			get := func() *httptest.ResponseRecorder {
+				return agentRequest(t, w.handler, http.MethodGet, path, nil, token.Token)
 			}
-			grant, ok := w.server.goingGrantOf(httptest.NewRequest(http.MethodGet, commandBarRuns, nil), actor, false)
-			if !ok {
-				t.Fatal("missing read grant")
-			}
-			if err := w.server.checkGoingReader(ctx, grant); err != nil {
-				t.Fatalf("live personal read grant: %v", err)
+			live := get()
+			requireCommandStatus(t, "live personal read grant", live, http.StatusOK)
+			if !strings.Contains(live.Body.String(), id) || !strings.Contains(live.Body.String(), words) {
+				t.Fatalf("the reader did not receive the owned run: %s", live.Body)
 			}
 			start := agentRequest(t, w.handler, http.MethodPost, commandBarRuns, goingRunInput{Words: "Read my runs"}, token.Token)
 			requireCommandStatus(t, "a reader cannot start work", start, http.StatusForbidden)
-			switch change {
-			case "revoked":
-				s7Exec(t, w.db, `update agent_read_tokens set revoked_at=clock_timestamp() where id=$1`, token.ID)
-			case "expired":
-				s7Exec(t, w.db, `update agent_read_tokens set expires_at=clock_timestamp() where id=$1`, token.ID)
-			case "scope":
-				s7Exec(t, w.db, `update agent_read_tokens set scopes='{read}' where id=$1`, token.ID)
-			case "owner":
-				s7Exec(t, w.db, `update agent_read_tokens set owner=$2 where id=$1`, token.ID, commandWitnessBob)
+			withdrew := false
+			probe.withdraw = func() {
+				switch change {
+				case "revoked":
+					s7Exec(t, w.db, `update agent_read_tokens set revoked_at=clock_timestamp() where id=$1`, token.ID)
+				case "expired":
+					s7Exec(t, w.db, `update agent_read_tokens set expires_at=clock_timestamp() where id=$1`, token.ID)
+				case "scope":
+					s7Exec(t, w.db, `update agent_read_tokens set scopes='{read}' where id=$1`, token.ID)
+				case "owner":
+					s7Exec(t, w.db, `update agent_read_tokens set owner=$2 where id=$1`, token.ID, commandWitnessBob)
+				}
+				withdrew = true
 			}
-			if err := w.server.checkGoingReader(ctx, grant); !errors.Is(err, pgx.ErrNoRows) {
-				t.Fatalf("stale reader after %s: %v", change, err)
+			probe.watch.Store(true)
+			stale := get()
+			if !withdrew {
+				t.Fatal("the admitted request did not reach the release check")
+			}
+			requireCommandStatus(t, "credential changed before release", stale, http.StatusNotFound)
+			if strings.Contains(stale.Body.String(), id) || strings.Contains(stale.Body.String(), words) {
+				t.Fatalf("the released response disclosed the run: %s", stale.Body)
 			}
 		})
 	}

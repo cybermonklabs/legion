@@ -36,7 +36,7 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		body []byte
 		plan *goingplan.Plan
 	)
-	err := goingrun.WithLeasedPlan(a.publicationContext(ctx, request.Run), a.s.deps.Store.Pool, request.Run, request.LeaseToken, park, func(tx pgx.Tx) (int, error) {
+	err := goingrun.WithLeasedPlan(a.workerReleaseContext(ctx, request.Run), a.s.deps.Store.Pool, request.Run, request.LeaseToken, park, func(tx pgx.Tx) (int, error) {
 		caller, refused := a.authorizeCallOn(ctx, tx, request, true)
 		if refused != nil {
 			return 0, a.markDeniedPublication(refused)
@@ -100,9 +100,9 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 			if err := recordGoingSources(ctx, tx, request.Run, agentwire.KindPlan, paths, nil); err != nil {
 				return err
 			}
-			if err := confirmReleasedWorkerSources(ctx, tx, caller, request.Run); err != nil {
-				return a.markDeniedPublication(err)
-			}
+		}
+		if err := confirmReleasedWorkerSources(ctx, tx, caller, request.Run); err != nil {
+			return markDeniedWorkerPublication(err)
 		}
 		if park != nil {
 			if _, refused := holdPlannerSignIn(ctx, tx, request.Run, caller); refused != nil {
