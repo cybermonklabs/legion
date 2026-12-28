@@ -1,0 +1,4 @@
+PASS
+PASS
+2026/12/25 14:23:39 case cap: no framed package PASS from Go testing.M.Run
+//bazel/go:case_cap_reexec_test: case cap instrumentation: /work/.tmp/tester-13417.6eBC1NYI/framing.onLpq4D8/reexec-unset/casecap/go-460592.jsonl: missing completion footer

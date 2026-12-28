@@ -1,0 +1,8 @@
+10	2	go/tools/builders/generate_test_main.go
+2	0	go/tools/bzltestutil/BUILD.bazel
+9	0	go/tools/bzltestutil/caprunner/BUILD.bazel
+24	0	go/tools/bzltestutil/caprunner/main.go
+358	0	go/tools/bzltestutil/casecap.go
+302	0	go/tools/bzltestutil/casecap_test.go
+16	0	go/tools/bzltestutil/test2json.go
+140	23	go/tools/bzltestutil/wrap.go

@@ -1,0 +1,3 @@
+M	/work/.tmp/tester-13417.6eBC1NYI/parent/go/tools/bzltestutil/casecap.go
+M	/work/.tmp/tester-13417.6eBC1NYI/parent/go/tools/bzltestutil/casecap_test.go
+M	/work/.tmp/tester-13417.6eBC1NYI/parent/go/tools/bzltestutil/test2json.go

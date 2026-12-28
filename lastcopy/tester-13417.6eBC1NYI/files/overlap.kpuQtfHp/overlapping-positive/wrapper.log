@@ -1,0 +1,16 @@
+=== RUN   TestCase
+=== PAUSE TestCase
+=== NAME  
+=== CONT  TestCase
+=== RUN   TestCase/0
+=== PAUSE TestCase/0
+=== NAME  TestCase
+=== RUN   TestCase/1
+=== PAUSE TestCase/1
+=== NAME  TestCase
+=== CONT  TestCase/0
+=== CONT  TestCase/1
+--- PASS: TestCase/1 (0.65s)
+--- PASS: TestCase/0 (0.65s)
+--- PASS: TestCase (0.00s)
+PASS

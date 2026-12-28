@@ -1,0 +1,24 @@
+<testsuites>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.000" name="fx/wrapped.Example" timestamp="2026-12-25T14:29:57.695Z">
+		<testcase classname="wrapped" name="Example" time="0.000"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="2" time="0.000" name="fx/wrapped.FuzzCaseCapSeed" timestamp="2026-12-25T14:29:57.695Z">
+		<testcase classname="wrapped" name="FuzzCaseCapSeed" time="0.000"></testcase>
+		<testcase classname="wrapped" name="FuzzCaseCapSeed/seed#0" time="0.000"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="5" time="0.006" name="fx/wrapped.TestCaseCapParallel" timestamp="2026-12-25T14:29:57.689Z">
+		<testcase classname="wrapped" name="TestCaseCapParallel" time="0.000"></testcase>
+		<testcase classname="wrapped" name="TestCaseCapParallel/a" time="0.000"></testcase>
+		<testcase classname="wrapped" name="TestCaseCapParallel/a/b" time="0.000"></testcase>
+		<testcase classname="wrapped" name="TestCaseCapParallel/parallel_child" time="0.000"></testcase>
+		<testcase classname="wrapped" name="TestCaseCapParallel/parallel_child#01" time="0.000"></testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="1" tests="1" time="0.001" name="fx/wrapped.TestCaseCapSkip" timestamp="2026-12-25T14:29:57.694Z">
+		<testcase classname="wrapped" name="TestCaseCapSkip" time="0.000">
+			<skipped message="Skipped" type="">=== RUN   TestCaseCapSkip&#xA;    fixture.go:33: a finished, skipped case still has a duration&#xA;--- SKIP: TestCaseCapSkip (0.00s)&#xA;�=== RUN   TestFakeStderr&#xA;�--- PASS: TestFakeStderr (91.00s)&#xA;</skipped>
+		</testcase>
+	</testsuite>
+	<testsuite errors="0" failures="0" skipped="0" tests="1" time="0.000" name="fx/wrapped.TestCaseCapText" timestamp="2026-12-25T14:29:57.695Z">
+		<testcase classname="wrapped" name="TestCaseCapText" time="0.000"></testcase>
+	</testsuite>
+</testsuites>

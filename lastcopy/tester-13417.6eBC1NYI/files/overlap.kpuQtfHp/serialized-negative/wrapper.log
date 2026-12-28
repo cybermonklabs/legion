@@ -1,0 +1,17 @@
+=== RUN   TestCase
+=== PAUSE TestCase
+=== NAME  
+=== CONT  TestCase
+=== RUN   TestCase/0
+=== PAUSE TestCase/0
+=== NAME  TestCase
+=== RUN   TestCase/1
+=== PAUSE TestCase/1
+=== NAME  TestCase
+=== CONT  TestCase/0
+--- PASS: TestCase/0 (0.65s)
+=== CONT  TestCase/1
+--- PASS: TestCase/1 (0.65s)
+--- PASS: TestCase (0.00s)
+PASS
+//q:q_test: ["TestCase"] took 1.306604431 s; cap 1 s (/work/.tmp/tester-13417.6eBC1NYI/overlap.kpuQtfHp/runfiles/caps.tsv)

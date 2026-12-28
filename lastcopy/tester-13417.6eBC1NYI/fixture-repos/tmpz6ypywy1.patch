@@ -1,0 +1,40 @@
+From 8dd2316ac5711bd747ad3d9a4c552a94daa84f7d Mon Sep 17 00:00:00 2001
+From: Fixture <fixture@example.invalid>
+Date: Fri, 25 Dec 2026 14:27:16 +0000
+Subject: [PATCH] base
+
+Omp-Session: 01a29252-238b-7351-8aba-dfa861b7b783
+---
+ a/a_test.go | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+ create mode 100644 a/a_test.go
+
+diff --git a/a/a_test.go b/a/a_test.go
+new file mode 100644
+index 0000000..ac7aa37
+--- /dev/null
++++ b/a/a_test.go
+@@ -0,0 +1,20 @@
++package a
++func TestRemoved00(t *testing.T) {}
++func TestRemoved01(t *testing.T) {}
++func TestRemoved02(t *testing.T) {}
++func TestRemoved03(t *testing.T) {}
++func TestRemoved04(t *testing.T) {}
++func TestRemoved05(t *testing.T) {}
++func TestRemoved06(t *testing.T) {}
++func TestRemoved07(t *testing.T) {}
++func TestRemoved08(t *testing.T) {}
++func TestRemoved09(t *testing.T) {}
++func TestRemoved10(t *testing.T) {}
++func TestRemoved11(t *testing.T) {}
++func TestRemoved12(t *testing.T) {}
++func TestRemoved13(t *testing.T) {}
++func TestRemoved14(t *testing.T) {}
++func TestRemoved15(t *testing.T) {}
++func TestRemoved16(t *testing.T) {}
++func TestRemoved17(t *testing.T) {}
++func TestKept(t *testing.T) {}
+-- 
+2.47.3
+
