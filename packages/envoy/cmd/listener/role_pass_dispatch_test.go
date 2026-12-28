@@ -842,7 +842,7 @@ func TestAnEventDoesNotWaitForAKeptMessageThatNATSCannotRead(t *testing.T) {
 			}
 			reads.Fail(row.read, row.subject, -1)
 			receivePassed(t, "the second event", rig.start(t, passOf(t, passDispatch(), second))).require(t, "the second event", http.StatusOK)
-			if logged := logLines(rig.harness.logs.String(), "listener role send does not wait for its role's kept messages: NATS lists a message of their lane and cannot read it"); len(logged) != 1 {
+			if logged := logLines(rig.harness.logs.String(), "listener role send does not wait for its role's kept messages: NATS lists a kept message, of this role or another, and cannot read it"); len(logged) != 1 {
 				t.Fatalf("the log has %d lines on the message that NATS cannot read, want 1: %v", len(logged), logged)
 			}
 			reads.Heal()
@@ -890,8 +890,8 @@ func TestAnEventGoesOnWhereNATSCannotReadTheKeptMessageThatItWaitsFor(t *testing
 			testwait.Receive(t, "the second event's second forward", secondTry)
 			rig.requireWindowEnds(t, "the second event", answered)
 			for line, want := range map[string]int{
-				"listener role send does not wait for its role's kept messages: NATS lists a message of their lane and cannot read it": 1,
-				"listener role send ended behind an older message that is kept for its role":                                           0,
+				"listener role send does not wait for its role's kept messages: NATS lists a kept message, of this role or another, and cannot read it": 1,
+				"listener role send ended behind an older message that is kept for its role":                                                            0,
 			} {
 				if logged := logLines(rig.harness.logs.String(), line); len(logged) != want {
 					t.Fatalf("the log has %d lines %q, want %d: %v", len(logged), line, want, logged)

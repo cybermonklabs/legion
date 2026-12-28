@@ -37,6 +37,7 @@ import {
   type ModEvent,
   type ModRequestsBody,
   RECOVERY_MARKER_PREFIX,
+  WITHDRAWABLE_MESSAGE_LIMIT,
 } from "../hooks/mod-protocol"
 import type { ChannelNotifier } from "../src/envoy-channel-server"
 import { ModRequestUnansweredError, startModLink } from "../src/mod-link"
@@ -88,14 +89,16 @@ function personSends(
     readonly mode?: "aside" | "steer" | "btw"
     readonly attempt?: number
     readonly eventId?: string
+    readonly id?: string
   } = {},
 ): string {
+  const id = overrides.id ?? MESSAGE
   return JSON.stringify({
     event_id: overrides.eventId ?? "evt-send",
     source: "dispatch",
     source_event_id: "src-send",
     topic: DIRECT,
-    dedupe_key: `agent.${SESSION}.${MESSAGE}:${overrides.mode ?? "steer"}`,
+    dedupe_key: `agent.${SESSION}.${id}:${overrides.mode ?? "steer"}`,
     issued_at: 1_760_000_000_000,
     payload_summary: body,
     payload: JSON.stringify({
@@ -107,7 +110,7 @@ function personSends(
           body,
           created_at: "2026-09-30T00:00:00Z",
           deliveries: [],
-          id: MESSAGE,
+          id,
           in_reply_to: null,
           issue_key: null,
           target: `session:${SESSION}`,
@@ -162,7 +165,7 @@ function fakeMod(answers: { [N in ModCallName]?: Answer<N> } = {}): FakeMod {
 
 interface Harness {
   readonly router: Pick<UserTurnRouter, "prepare" | "idle"> & {
-    route(rendered: RenderInboundResult): Promise<boolean | "withdrawn" | "refused">
+    route(rendered: RenderInboundResult): Promise<boolean | "withdrawn" | "refused" | "waits">
   }
   readonly close: () => Promise<void>
   readonly session: ModSession
@@ -298,7 +301,7 @@ async function harness(input: {
         )
         if (write === undefined) return false
         const outcome = await write.handoff()
-        if (typeof outcome === "object") return "withdrawn"
+        if (typeof outcome === "object") return "settlement" in outcome ? "waits" : "withdrawn"
         return outcome === "withdrawn" || outcome === "refused" ? outcome : true
       },
     },
@@ -1734,6 +1737,122 @@ test("a recovered Dispatch Send does not answer the delivery before the exact Cl
     await until("the recovered terminal take marker", async () =>
       (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
     )
+  } finally {
+    await session.close()
+  }
+})
+
+test("a later post with the words of one that a Stop withdrew, or that became a row, is recorded as itself", async () => {
+  const LATER = "77777777-7777-4777-8777-777777777777"
+  for (const end of ["withdrawn", "row"] as const) {
+    let waits = true
+    const mod = fakeMod({
+      "session.message": () => (waits ? { as: "prompt", waits: true } : { as: "prompt" }),
+    })
+    const session = await harness({
+      link: mod.link,
+      accept: (id) => ({ ...accepted("continue"), message_id: id }),
+    })
+    const row = (uuid: string, id: string): ModEvent => ({
+      kind: "append",
+      uuid,
+      door: "prompt",
+      origin: { kind: "plugin", name: "claude-envoy", asUser: true },
+      message: { type: "user", role: "user", content: [{ type: "text", text: "continue" }] },
+      wrote: "message",
+      dispatchMessageId: id,
+    })
+    try {
+      expect(await session.router.route(frame(personSends("continue")))).toBe("waits")
+      session.observe(
+        end === "row"
+          ? row("first-row", MESSAGE)
+          : {
+              kind: "turn-complete",
+              turnId: "turn",
+              stopReason: "aborted",
+              stop: { token: "stop", withdrawn: [MESSAGE] },
+            },
+      )
+      waits = false
+      expect(await session.router.route(frame(personSends("continue", { id: LATER })))).toBe(true)
+      const { dispatchMessageId: _, ...unstamped } = row("later-row", LATER) as Extract<
+        ModEvent,
+        { kind: "append" }
+      >
+      session.observe(unstamped)
+      await session.close()
+      expect(session.state.messageOf("later-row")).toBe(LATER)
+      expect(session.state.messageOf("first-row")).toBe(end === "row" ? MESSAGE : undefined)
+    } finally {
+      await session.close()
+    }
+  }
+})
+
+test("the kept text of a waiting post goes when a Stop withdraws it before its repeat is written, or the repeat is refused", async () => {
+  const directory = turnDirectory()
+  const kept = async () => (await readUserTurnState(userTurnStateFile(directory, SESSION))).waiting
+  for (const end of ["withdrawn", "refused"] as const) {
+    let answer: ModCallResults["session.message"] = { as: "prompt", waits: true }
+    const input = {
+      link: fakeMod({ "session.message": () => answer }).link,
+      accept: () => accepted("continue"),
+      directory,
+    }
+    const attempt = end === "withdrawn" ? 1 : 2
+    const post = () => frame(personSends("continue", { attempt }))
+    const first = await harness(input)
+    expect(await first.router.route(post())).toBe("waits")
+    await first.close()
+    expect(await kept()).toMatchObject([{ message_id: MESSAGE, body: "continue" }])
+
+    const resumed = await harness(input)
+    if (end === "withdrawn") {
+      resumed.observe({
+        kind: "turn-complete",
+        turnId: "turn",
+        stopReason: "aborted",
+        stop: { token: "stop", withdrawn: [MESSAGE] },
+      })
+    } else {
+      answer = { as: "prompt", deny: "This session already holds 100 queued messages." }
+      await resumed.router.route(post())
+    }
+    await resumed.close()
+    expect(await kept()).toBeUndefined()
+  }
+})
+
+test("one post more than the session can hold ends none of those that wait", async () => {
+  let held = 0
+  const mod = fakeMod({
+    "session.message": () =>
+      held++ < WITHDRAWABLE_MESSAGE_LIMIT
+        ? { as: "prompt", waits: true }
+        : { as: "prompt", deny: "This session already holds 100 queued messages." },
+  })
+  const session = await harness({
+    link: mod.link,
+    accept: (id) => ({ ...accepted("continue"), message_id: id }),
+  })
+  const idOf = (index: number) => `88888888-8888-4888-8888-${String(index).padStart(12, "0")}`
+  const ends: unknown[] = []
+  try {
+    for (let index = 0; index <= WITHDRAWABLE_MESSAGE_LIMIT; index += 1) {
+      const write = await session.router.prepare(
+        frame(personSends("continue", { id: idOf(index) })),
+        () => undefined,
+        () => undefined,
+      )
+      const outcome = await write?.handoff()
+      if (typeof outcome === "object" && "settlement" in outcome) {
+        void outcome.settlement.then((end) => ends.push([index, end]))
+      }
+    }
+    await session.close()
+    expect(held).toBe(WITHDRAWABLE_MESSAGE_LIMIT + 1)
+    expect(ends).toEqual([])
   } finally {
     await session.close()
   }

@@ -443,6 +443,7 @@ func TestSettings(t *testing.T) {
 		{"unknown scope word", "scope is none of", trusted(`[` + row("daemon", "infra", strings.Replace(scope, "named", "root", 1)) + `]`)},
 		{"daemon that its project's token does not name", `the daemon of project INFRA is named "infra"`, trusted(`[` + row("daemon", "legion-infra", scope) + `]`)},
 		{"daemon of no one project", "names its one project", trusted(`[` + row("daemon", "infra", strings.Replace(scope, `"named","read_only":false,"approve_only":false,"projects":["INFRA"]`, `"all","read_only":false,"approve_only":false,"projects":[]`, 1)) + `]`)},
+		{"daemon of every project", "a daemon's scope is named", trusted(`[` + row("daemon", "infra", strings.Replace(scope, `"named"`, `"all"`, 1)) + `]`)},
 		{"session row", "ENVOY_ROLE_TRUSTED_SCOPES", trusted(`[` + row("session", "ses_a", scope) + `]`)},
 		{"listener row", "ENVOY_ROLE_TRUSTED_SCOPES", trusted(`[` + row("listener", "a", scope) + `]`)},
 		{"dispatch row", "ENVOY_ROLE_TRUSTED_SCOPES: row 1: take the row out: the auth service proves which dispatch sends",
