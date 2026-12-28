@@ -24,8 +24,11 @@ type Operation[I, O any] struct {
 	Body    RequestBody
 	Answers AnswerSet
 
-	DecisionBlockExempt bool
-	GoingExempt         bool
+	// DecisionBlockExempt is why the operation leaves an ask block in its body unrefused, and
+	// GoingExempt why the going catalogue leaves its write out: each a reason, as a row states it,
+	// and empty for an operation that is not exempt.
+	DecisionBlockExempt string
+	GoingExempt         string
 
 	module    string
 	generated bool
@@ -61,8 +64,8 @@ type OperationFacts struct {
 	Output  reflect.Type
 
 	Generated           bool
-	DecisionBlockExempt bool
-	GoingExempt         bool
+	DecisionBlockExempt string
+	GoingExempt         string
 }
 
 func (op Operation[I, O]) Facts() OperationFacts {

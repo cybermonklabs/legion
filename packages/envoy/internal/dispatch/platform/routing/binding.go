@@ -27,24 +27,28 @@ type File struct {
 	Content     []byte
 }
 
-// Request is what the chain read of one request before Huma's step, which a bound handler reads
-// through In: the decoder's read, the path values, the headers the operation's handler reads, the
-// API version and the caller resolver. Huma hands the handler a context alone, so the chain puts
-// the value there (WithRequest).
+// Request is what the chain read of one request before the operation's handler, which a typed
+// handler reads through In: the decoder's read, the path values, the headers, the API version and
+// the caller resolver. Huma hands a typed handler a context alone, so the chain puts the value
+// there (WithRequest); a handler outside package api that takes the request itself reads it from
+// the request's context (RequestOf).
 type Request struct {
-	Query      any
-	Values     map[string][]string
-	Body       any
-	Members    map[string]json.RawMessage
-	Raw        []byte
-	File       *File
-	MediaType  string
-	PathValues map[string]string
-	Headers    http.Header
-	Version    int
-	Callers    Callers
+	Query     any
+	Values    map[string][]string
+	Body      any
+	Members   map[string]json.RawMessage
+	Raw       []byte
+	File      *File
+	MediaType string
+	// PathValue is the request's own PathValue.
+	PathValue func(name string) string
+	Headers   http.Header
+	Version   int
+	Callers   Callers
 	// ReadInput is the input reader a module declares for a request the decoder does not read.
 	ReadInput func() (any, error)
+	// ErrorWriter answers an error as the server's error writer does, for WriteError.
+	ErrorWriter func(w http.ResponseWriter, r *http.Request, err error)
 }
 
 type requestKey struct{}
@@ -123,7 +127,7 @@ func (in *In[Q, B]) Values() map[string][]string         { return in.request.Val
 func (in *In[Q, B]) Members() map[string]json.RawMessage { return in.request.Members }
 func (in *In[Q, B]) Raw() []byte                         { return in.request.Raw }
 func (in *In[Q, B]) MediaType() string                   { return in.request.MediaType }
-func (in *In[Q, B]) Path(name string) string             { return in.request.PathValues[name] }
+func (in *In[Q, B]) Path(name string) string             { return in.request.PathValue(name) }
 func (in *In[Q, B]) Header(name string) string           { return in.request.Headers.Get(name) }
 func (in *In[Q, B]) Version() int                        { return in.request.Version }
 func (in *In[Q, B]) Callers() Callers                    { return in.request.Callers }
@@ -291,17 +295,12 @@ func Compose(api huma.API, version int, layer Layer, bindings []Binding) ([]Oper
 	return served, nil
 }
 
-// innermost is the chain's innermost handler: a typed operation's request value goes on the
-// context and Huma's next step runs on the chain's writer, with Accept: application/json, since
-// the server answers JSON whatever the client accepts; a generated operation's handler takes the
-// chain's request and writer.
+// innermost is the chain's innermost handler. It puts the operation's request value on the
+// context. For a typed operation Huma's next step then runs on the chain's writer, with Accept:
+// application/json, since the server answers JSON whatever the client accepts; a generated
+// operation's handler takes the chain's request and writer.
 func (binding Binding) innermost(layer Layer, facts OperationFacts) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !binding.typed {
-			binding.handler(w, r)
-			return
-		}
-		step := r.Context().Value(nextKey{}).(humaNext)
 		if value := layer.Request(r, facts); value != nil {
 			if binding.reader != nil {
 				request := r
@@ -309,6 +308,11 @@ func (binding Binding) innermost(layer Layer, facts OperationFacts) http.Handler
 			}
 			r = r.WithContext(WithRequest(r.Context(), value))
 		}
+		if !binding.typed {
+			binding.handler(w, r)
+			return
+		}
+		step := r.Context().Value(nextKey{}).(humaNext)
 		r.Header.Set("Accept", "application/json")
 		step.next(humago.NewContext(step.operation, r, w))
 	})

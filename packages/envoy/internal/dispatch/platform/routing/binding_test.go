@@ -142,12 +142,10 @@ func TestABoundOperationReadsItsRequestValue(t *testing.T) {
 			Raw:       []byte(`{"title":"a & b"}`),
 			File:      &File{Name: "notes.txt"},
 			MediaType: "application/json",
-			PathValues: map[string]string{
-				"id": r.PathValue("id"),
-			},
-			Headers: http.Header{"If-Match": r.Header["If-Match"]},
-			Version: 2,
-			Callers: NewCallers(func() (any, bool, error) { return "ada", true, nil }, nil, nil),
+			PathValue: r.PathValue,
+			Headers:   http.Header{"If-Match": r.Header["If-Match"]},
+			Version:   2,
+			Callers:   NewCallers(func() (any, bool, error) { return "ada", true, nil }, nil, nil),
 		}
 	}, binding)
 

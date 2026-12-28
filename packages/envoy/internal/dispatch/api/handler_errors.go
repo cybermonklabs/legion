@@ -394,6 +394,7 @@ func init() {
 		(*server).refuseStatusChangeKey,
 		(*server).refuseKeyed,
 		(*server).refusePriorityWrite,
+		routing.WriteError,
 	} {
 		handlerErrorWriters[runtime.FuncForPC(reflect.ValueOf(writer).Pointer()).Name()] = true
 	}

@@ -3509,17 +3509,9 @@ func invalidJSONBody(err error) error {
 	return errorf(apicode.InvalidJSON, "invalid JSON body: %v", err)
 }
 
-// WriteJSON writes body as the JSON response with the given status.
+// WriteJSON writes body as the JSON response with the given status (routing.WriteJSON).
 func WriteJSON(w http.ResponseWriter, status int, body any) {
-	if writer, ok := w.(interface{ writeJSON(int, any) }); ok {
-		writer.writeJSON(status, body)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	if err := json.NewEncoder(w).Encode(body); err != nil {
-		slog.Warn("dispatch: write json failed", "error", err)
-	}
+	routing.WriteJSON(w, status, body)
 }
 
 // errorBody is the body of every refusal writeError answers, on every route.
