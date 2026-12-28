@@ -3246,11 +3246,16 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	fixture := newChangedAfterFixture(t, database, corpus)
 	roster.set("ses_changed_after_live", changedAfterLiveRole)
 
-	// Each subtest takes the newest event as its cursor and writes the changes it reads after it,
-	// so it needs no write of another subtest. Each runs on its own copy of the fixture's database,
-	// with its own server, beside the others; one after another, they were most of the case's time.
+	// Each subtest takes the newest event as its cursor and writes the changes it reads after it.
+	// Each runs on its own copy of the fixture's database, with its own server, beside the others;
+	// one after another, they were most of the case's time. Every subtest after the first ran after
+	// the first's writes, so each reads a copy of the database those writes left (afterFirst).
 	source := database.Pool.Config().ConnString()
+	sourceHorizon := fixture.maxEventID()
 	database.Pool.Close()
+	if err := storetest.WaitForNoClientSessions(t, source); err != nil {
+		t.Fatalf("the changed_after fixture's database before its copies: %v", err)
+	}
 	type changedAfterCopy struct {
 		database *store.Store
 		fixture  *changedAfterFixture
@@ -3260,13 +3265,9 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 		served   *server
 	}
 	var rigs sync.Map
-	ownCopy := func(t *testing.T) changedAfterCopy {
+	ownCopy := func(t *testing.T, from string) changedAfterCopy {
 		t.Helper()
-		database, err := store.Open(ctx, storetest.CopyOf(t, source))
-		if err != nil {
-			t.Fatalf("open a copy of the changed_after fixture's database: %v", err)
-		}
-		testcleanup.Add(t, database.Pool.Close)
+		database := storetest.OpenCopyOf(t, from)
 		sent := &storetest.SentStatements{}
 		trace := &speedTrace{}
 		handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{
@@ -3310,12 +3311,11 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	visibleTo := func(login string) func(storedIssueMeta) bool {
 		return func(m storedIssueMeta) bool { return login != outsider || m.Project != corpus.PrivateProject }
 	}
-
-	runBeside, waitBeside := sideBySide(t)
-	defer waitBeside()
-	runBeside("the exact set and order, pages that fill and reads that examine every issue up to the horizon", func(t *testing.T) {
-		c := ownCopy(t)
-		database, fixture := c.database, c.fixture
+	// writeFirst makes the first subtest's writes: 30 issues of P02 and 10 of the public project
+	// change, four of them twice. It answers the cursor before them, the four changed twice and
+	// their newest changes.
+	writeFirst := func(t *testing.T, database *store.Store, fixture *changedAfterFixture) (int64, []string, map[string]int64) {
+		t.Helper()
 		issues := loadStoredIssues(t, database)
 		var pa []string
 		for _, key := range corpus.Keys {
@@ -3333,9 +3333,29 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 		}
 		fixture.change(order...)
 		twice := []string{fixture.flat[25], fixture.flat[3], pa[2], fixture.flat[17]}
-		second := fixture.change(twice...)
+		return cursor, twice, fixture.change(twice...)
+	}
+	afterFirst := func() string {
+		database := storetest.OpenCopyOf(t, source)
+		copied := *fixture
+		copied.database = database
+		writeFirst(t, database, &copied)
+		after := database.Pool.Config().ConnString()
+		database.Pool.Close()
+		if err := storetest.WaitForNoClientSessions(t, after); err != nil {
+			t.Fatalf("the copy after the first subtest's writes: %v", err)
+		}
+		return after
+	}()
+
+	runBeside, waitBeside := sideBySide(t)
+	defer waitBeside()
+	runBeside("the exact set and order, pages that fill and reads that examine every issue up to the horizon", func(t *testing.T) {
+		c := ownCopy(t, source)
+		database, fixture := c.database, c.fixture
+		cursor, twice, second := writeFirst(t, database, fixture)
 		horizon := fixture.maxEventID()
-		issues = loadStoredIssues(t, database)
+		issues := loadStoredIssues(t, database)
 		all := changedOracle(issues, cursor, horizon, nil)
 		if len(all) != 40 {
 			t.Fatalf("the row changed %d issues, want 40", len(all))
@@ -3391,12 +3411,15 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	})
 
 	runBeside("changed_after=0 answers every issue with an event and not the one with none", func(t *testing.T) {
-		c := ownCopy(t)
+		c := ownCopy(t, afterFirst)
 		database, fixture, rig := c.database, c.fixture, c.rig
 		horizon := fixture.maxEventID()
 		issues := loadStoredIssues(t, database)
 		if issues[corpus.Eventless].LastEventID != nil {
 			t.Fatalf("%s has an event, so the row proves nothing", corpus.Eventless)
+		}
+		if changed := changedOracle(issues, sourceHorizon, horizon, func(m storedIssueMeta) bool { return m.Project == "P02" }); len(changed) != 30 {
+			t.Fatalf("%d issues of P02 changed after the fixture's horizon %d, want the first subtest's 30, which this read ran after", len(changed), sourceHorizon)
 		}
 		for _, login := range []string{owner, outsider} {
 			items, _ := readChangedPages(t, readAs(t, login), "/api/v2/issues?limit=250", 0)
@@ -3413,7 +3436,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	})
 
 	runBeside("the sparse status=retro read over 1,500 changed issues", func(t *testing.T) {
-		c := ownCopy(t)
+		c := ownCopy(t, afterFirst)
 		database, fixture, served := c.database, c.fixture, c.served
 		cursor := fixture.maxEventID()
 		ids := fixture.change(fixture.flat...)
@@ -3447,7 +3470,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	})
 
 	runBeside("the outsider's reads examine no change of the private project", func(t *testing.T) {
-		c := ownCopy(t)
+		c := ownCopy(t, afterFirst)
 		fixture, rig := c.fixture, c.rig
 		cursor := fixture.maxEventID()
 		public := slices.Clone(fixture.flat[:4])
@@ -3521,7 +3544,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	})
 
 	runBeside("ancestor= of 1,500 changed descendants", func(t *testing.T) {
-		c := ownCopy(t)
+		c := ownCopy(t, afterFirst)
 		database, fixture := c.database, c.fixture
 		cursor := fixture.maxEventID()
 		reversed := slices.Clone(fixture.descendants)
@@ -3563,7 +3586,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	})
 
 	runBeside("priority=1 and advances= inherited by 1 of 1,500 changed issues", func(t *testing.T) {
-		c := ownCopy(t)
+		c := ownCopy(t, afterFirst)
 		database, fixture := c.database, c.fixture
 		for _, row := range []struct{ name, query, match string }{
 			{"priority=1", "priority=1", fixture.priorityChild},
@@ -3614,7 +3637,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	})
 
 	runBeside("key= of one issue behind 1,500 other changes", func(t *testing.T) {
-		c := ownCopy(t)
+		c := ownCopy(t, afterFirst)
 		database, fixture := c.database, c.fixture
 		cursor := fixture.maxEventID()
 		fixture.change(fixture.flat...)
@@ -3651,7 +3674,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	})
 
 	runBeside("ref= alone behind 1,500 unrelated changes", func(t *testing.T) {
-		c := ownCopy(t)
+		c := ownCopy(t, afterFirst)
 		fixture := c.fixture
 		cursor := fixture.maxEventID()
 		fixture.change(fixture.flat...)
@@ -3673,7 +3696,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	})
 
 	runBeside("a dense page of 1,000 readable changes reads at most 51 index entries", func(t *testing.T) {
-		c := ownCopy(t)
+		c := ownCopy(t, afterFirst)
 		fixture := c.fixture
 		cursor := fixture.maxEventID()
 		ids := fixture.change(fixture.flat[:changedAfterBound]...)
@@ -3693,7 +3716,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	})
 
 	runBeside("key= of a parent of 99 changed children", func(t *testing.T) {
-		c := ownCopy(t)
+		c := ownCopy(t, afterFirst)
 		database, fixture := c.database, c.fixture
 		cursor := fixture.maxEventID()
 		fixture.change(fixture.children99...)
@@ -3717,8 +3740,11 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	})
 
 	runBeside("a cursor above the horizon", func(t *testing.T) {
-		c := ownCopy(t)
+		c := ownCopy(t, afterFirst)
 		fixture := c.fixture
+		// P02's newest change is older than the global horizon, as it was after the subtests before
+		// this one, so a project route that answered its project's newest change fails.
+		fixture.change(fixture.anchor)
 		horizon := fixture.maxEventID()
 		for _, target := range []string{"/api/v2/issues", "/api/v2/projects/P02/issues", "/api/v2/issues?key=" + fixture.flat[0], "/api/v2/issues?ancestor=" + fixture.anchor} {
 			page := read(t, owner, fromCursor(target, horizon+50))
@@ -3730,7 +3756,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	})
 
 	runBeside("route_status=live whose one match comes after the first 1,000 changes", func(t *testing.T) {
-		c := ownCopy(t)
+		c := ownCopy(t, afterFirst)
 		fixture := c.fixture
 		cursor := fixture.maxEventID()
 		ids := fixture.change(fixture.flat[:changedAfterBound]...)
@@ -3754,7 +3780,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	})
 
 	runBeside("the offset and the cursor's refusals", func(t *testing.T) {
-		c := ownCopy(t)
+		c := ownCopy(t, afterFirst)
 		fixture, rig := c.fixture, c.rig
 		cursor := fixture.maxEventID()
 		fixture.change(fixture.flat[:20]...)
@@ -3775,9 +3801,16 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	})
 
 	runBeside("a child.added on the parent moves the parent", func(t *testing.T) {
-		c := ownCopy(t)
+		c := ownCopy(t, afterFirst)
 		database, fixture, handler := c.database, c.fixture, c.handler
 		parent := fixture.flat[5]
+		var before *int64
+		if err := database.Pool.QueryRow(ctx, `select (select l.last_event_id from issue_last_event l where l.key = $1)`, parent).Scan(&before); err != nil {
+			t.Fatalf("read %s's last_event_id: %v", parent, err)
+		}
+		if before == nil {
+			t.Fatalf("%s has no event before the attach, so the row proves nothing of an issue whose event moves on", parent)
+		}
 		created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": "P02", "title": "A child the parent's log names once it is attached", "force": true}, owner)
 		if created.Code != http.StatusCreated {
@@ -3812,13 +3845,16 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	})
 
 	runBeside("a task-progress reconciliation that writes no event moves nothing", func(t *testing.T) {
-		c := ownCopy(t)
+		c := ownCopy(t, afterFirst)
 		database, fixture, deps := c.database, c.fixture, c.deps
 		target := fixture.flat[7]
 		cursor := fixture.maxEventID()
 		var before *int64
 		if err := database.Pool.QueryRow(ctx, `select (select l.last_event_id from issue_last_event l where l.key = $1)`, target).Scan(&before); err != nil {
 			t.Fatalf("read %s's last_event_id: %v", target, err)
+		}
+		if before == nil {
+			t.Fatalf("%s has no event before the reconciliation, so the row proves nothing of an event id it keeps", target)
 		}
 		if _, err := database.Pool.Exec(ctx, `update issues set tasks_done = null, tasks_total = null, tasks_version = null where key = $1`, target); err != nil {
 			t.Fatalf("clear %s's task count: %v", target, err)
@@ -3962,13 +3998,12 @@ func TestTheChangedAfterFixtureWritesWhatItsInsertWrites(t *testing.T) {
 	}
 	source := setup.Pool.Config().ConnString()
 	setup.Pool.Close()
+	if err := storetest.WaitForNoClientSessions(t, source); err != nil {
+		t.Fatalf("the fixture's setup before its copies: %v", err)
+	}
 
 	write := func(batched bool) []string {
-		database, err := store.Open(ctx, storetest.CopyOf(t, source))
-		if err != nil {
-			t.Fatalf("open a copy of the fixture's setup: %v", err)
-		}
-		testcleanup.Add(t, database.Pool.Close)
+		database := storetest.OpenCopyOf(t, source)
 		written := storetest.Bracket(t, database, func() {
 			if batched {
 				if err := writeChangedAfterIssues(ctx, database, keys, changedAfterIssuesInsert, arguments...); err != nil {

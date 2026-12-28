@@ -604,26 +604,20 @@ func TestTheScaleProfileHoldsOneProjectOfItsSize(t *testing.T) {
 	}
 }
 
-// The seeds of Scale and AccessTree fill issue_resolved and priority_members in batches with their
-// triggers off (layout.fillDerived). Each leaves every row of every table as the triggers do
-// (storetest.EveryRow, which reads a timestamp or a transaction id the seed left against the others
-// it left, and any other value as itself), and every trigger in the state it had.
-func TestASeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
+// Scale's seed fills issue_resolved and priority_members in batches with their triggers off
+// (layout.fillDerived). It leaves every row of every table as the triggers do (storetest.EveryRow,
+// which reads a timestamp or a transaction id the seed left against the others it left, and any
+// other value as itself), and every trigger in the state it had.
+func TestAScaleSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 	t.Parallel()
 	const scaleIssues = 2*derivedBatch + derivedBatch/2
-	for _, each := range []struct {
-		profile Profile
-		layout  func() *layout
-		issues  int
-	}{
-		{Scale(scaleIssues), func() *layout { return scaleLayout(scaleIssues) }, scaleIssues},
-		{AccessTree, accessTreeLayout, 939},
-	} {
-		t.Run(each.profile.String(), func(t *testing.T) {
-			t.Parallel()
-			seedInBatchesLeavesWhatItsTriggersWrite(t, each.profile, each.layout, each.issues)
-		})
-	}
+	seedInBatchesLeavesWhatItsTriggersWrite(t, Scale(scaleIssues), func() *layout { return scaleLayout(scaleIssues) }, scaleIssues)
+}
+
+// AccessTree's seed fills the same tables in batches, as Scale's does, and leaves the same.
+func TestAnAccessTreeSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
+	t.Parallel()
+	seedInBatchesLeavesWhatItsTriggersWrite(t, AccessTree, accessTreeLayout, 939)
 }
 
 func seedInBatchesLeavesWhatItsTriggersWrite(t *testing.T, profile Profile, newLayout func() *layout, issues int) {

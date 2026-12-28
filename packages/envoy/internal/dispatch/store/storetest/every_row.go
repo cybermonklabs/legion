@@ -2,7 +2,6 @@ package storetest
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -55,7 +54,9 @@ func Bracket(t testing.TB, database *store.Store, write func()) Write {
 //   - Each row's xmin, and each xid or xid8 column, reads, where write assigned it, as "xact" and
 //     its rank among the distinct transaction ids write assigned that database's rows hold, so
 //     the rows one transaction wrote read alike, and a transaction id taken from another
-//     transaction differs.
+//     transaction differs. An xid8 is within write by its whole value, so one an epoch away is not.
+//   - Every table, a partition and an empty one included, reads as its count of rows, so a table
+//     one database holds and the other lacks differs though it holds no row.
 //   - search_coverage_issues.inputs, a fingerprint, reads with its issue's created_at and its
 //     embedding's id and xmin named, since EveryRow reads those where their rows are. Every
 //     fingerprint of an issue must start with them: one that does not fails t, so a wrong
@@ -86,9 +87,12 @@ func EveryRow(t testing.TB, database *store.Store, write Write) []string {
 		t.Fatalf("storetest: list the tables: %v", err)
 	}
 	// A transaction id is read as its low 32 bits, as xmin and xid hold it; Bracket refused a
-	// span that wrapped round, so within it the low bits keep the ids' order.
+	// span that wrapped round, so within it the low bits keep the ids' order. An xid8 is within
+	// write by its whole value (wide), and then read by its low bits like the others.
 	low := func(column string) string { return "(" + column + "::text::bigint % 4294967296)" }
+	wide := func(column string) string { return "(" + column + "::text::bigint)" }
 	inWrite := fmt.Sprintf("between %d and %d", write.xidFrom%(1<<32), write.xidTo%(1<<32)-1)
+	inWriteWide := fmt.Sprintf("between %d and %d", write.xidFrom, write.xidTo-1)
 	var stamped, assigned []string
 	for _, each := range tables {
 		source := "public." + pgx.Identifier{each.name}.Sanitize() + " r"
@@ -96,8 +100,12 @@ func EveryRow(t testing.TB, database *store.Store, write Write) []string {
 			stamped = append(stamped, fmt.Sprintf(`select r.%s::timestamptz as at from %s`, pgx.Identifier{stamp}.Sanitize(), source))
 		}
 		assigned = append(assigned, fmt.Sprintf(`select %s as id from %s`, low("r.xmin"), source))
-		for _, column := range slices.Concat(each.xid8s, each.xids) {
+		for _, column := range each.xids {
 			assigned = append(assigned, fmt.Sprintf(`select %s as id from %s`, low("r."+pgx.Identifier{column}.Sanitize()), source))
+		}
+		for _, column := range each.xid8s {
+			name := "r." + pgx.Identifier{column}.Sanitize()
+			assigned = append(assigned, fmt.Sprintf(`select %s as id from %s where %s %s`, low(name), source, wide(name), inWriteWide))
 		}
 	}
 	var written []time.Time
@@ -114,19 +122,24 @@ func EveryRow(t testing.TB, database *store.Store, write Write) []string {
 		t.Fatalf("storetest: the rows hold %d timestamps and %d transaction ids from within the write, from %s to %s and from transaction id %d to %d: want some of each, or the write left nothing to read",
 			len(written), len(xacts), write.from, write.to, write.xidFrom, write.xidTo)
 	}
-	xact := func(column string) string {
-		return fmt.Sprintf(`case when %[1]s %[2]s then to_jsonb('xact ' || array_position(w.xacts, %[1]s)) else to_jsonb(%[3]s::text) end`, low(column), inWrite, column)
+	xact := func(column, within string) string {
+		return fmt.Sprintf(`case when %[2]s then to_jsonb('xact ' || array_position(w.xacts, %[1]s)) else to_jsonb(%[3]s::text) end`, low(column), within, column)
 	}
 	var lines []string
 	for _, each := range tables {
-		readAs := []string{`'xmin', ` + xact("r.xmin")}
+		readAs := []string{`'xmin', ` + xact("r.xmin", low("r.xmin")+" "+inWrite)}
 		for _, stamp := range each.stamps {
 			name := pgx.Identifier{stamp}.Sanitize()
 			readAs = append(readAs, fmt.Sprintf(`%s, coalesce(to_jsonb('written ' || array_position(w.stamps, r.%s::timestamptz)), to_jsonb(r.*) -> %s)`,
 				quoted(stamp), name, quoted(stamp)))
 		}
-		for _, column := range slices.Concat(each.xid8s, each.xids) {
-			readAs = append(readAs, quoted(column)+", "+xact("r."+pgx.Identifier{column}.Sanitize()))
+		for _, column := range each.xids {
+			name := "r." + pgx.Identifier{column}.Sanitize()
+			readAs = append(readAs, quoted(column)+", "+xact(name, low(name)+" "+inWrite))
+		}
+		for _, column := range each.xid8s {
+			name := "r." + pgx.Identifier{column}.Sanitize()
+			readAs = append(readAs, quoted(column)+", "+xact(name, wide(name)+" "+inWriteWide))
 		}
 		source := "public." + pgx.Identifier{each.name}.Sanitize() + " r"
 		if each.name == "search_coverage_issues" {
@@ -159,6 +172,28 @@ func EveryRow(t testing.TB, database *store.Store, write Write) []string {
 		}
 		lines = append(lines, read...)
 	}
+	rows, err = database.Pool.Query(ctx, `select c.relname from pg_class c
+		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') order by 1`)
+	if err != nil {
+		t.Fatalf("storetest: list every table and partition: %v", err)
+	}
+	relations, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("storetest: list every table and partition: %v", err)
+	}
+	counted := make([]string, len(relations))
+	for i, relation := range relations {
+		counted[i] = fmt.Sprintf(`select format('count %%s %%s', %s, count(*)) from only public.%s`, quoted(relation), pgx.Identifier{relation}.Sanitize())
+	}
+	rows, err = database.Pool.Query(ctx, strings.Join(counted, " union all ")+" order by 1")
+	if err != nil {
+		t.Fatalf("storetest: count the rows of every table and partition: %v", err)
+	}
+	counts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("storetest: count the rows of every table and partition: %v", err)
+	}
+	lines = append(lines, counts...)
 	rows, err = database.Pool.Query(ctx, `select format('trigger %s %s %s', tgrelid::regclass, tgname, tgenabled) from pg_trigger where not tgisinternal order by 1`)
 	if err != nil {
 		t.Fatalf("storetest: read the triggers: %v", err)

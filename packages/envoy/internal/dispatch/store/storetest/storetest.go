@@ -836,6 +836,19 @@ func CopyOf(t testing.TB, source string) string {
 	return newTestDatabase(t, config.Database)
 }
 
+// OpenCopyOf opens a store on CopyOf(t, source), as Open opens its clone: through the package's
+// decorators, with the locking deadline at t's give-up, and after t ends its pool closes through the
+// shared wait (closeThroughTheSharedWait) before the copy is dropped.
+func OpenCopyOf(t testing.TB, source string) *store.Store {
+	t.Helper()
+	database, err := store.Open(context.Background(), CopyOf(t, source), store.WithDecorator(defaultDecorators...))
+	if err != nil {
+		t.Fatalf("storetest.OpenCopyOf: open the copy: %v", err)
+	}
+	closeThroughTheSharedWait(t, "a copy's database pool", database.Pool)
+	return withTestDeadline(t, database)
+}
+
 // hostPort is the address a connection to host and port dials.
 func hostPort(host string, port uint16) string {
 	return net.JoinHostPort(host, strconv.Itoa(int(port)))
