@@ -218,11 +218,23 @@ func TestRelatedTermsARefreshItStartsIsInFlightOnceTheStartReturns(t *testing.T)
 	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
 	createSuggestionProject(t, handler, "INFLIGHT")
+	hold, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("open the transaction that holds INFLIGHT's refresh: %v", err)
+	}
+	if _, err := hold.Exec(t.Context(), `insert into search_term_totals (project_key, items, refreshed_at) values ('INFLIGHT', 0, now())`); err != nil {
+		_ = hold.Rollback(context.Background())
+		t.Fatalf("hold INFLIGHT's totals row, which the refresh claims first: %v", err)
+	}
 	started := srv.ensureSearchTermStats("INFLIGHT")
 	barrierLed := errors.New("the barrier led a flight of its own")
-	joined := testwait.Receive(t, "a flight on INFLIGHT's statistics to end", srv.termStats.DoChan("INFLIGHT", func() (any, error) {
+	barrier := srv.termStats.DoChan("INFLIGHT", func() (any, error) {
 		return nil, barrierLed
-	}))
+	})
+	if err := hold.Rollback(t.Context()); err != nil {
+		t.Fatalf("release INFLIGHT's refresh: %v", err)
+	}
+	joined := testwait.Receive(t, "a flight on INFLIGHT's statistics to end", barrier)
 	if errors.Is(joined.Err, barrierLed) {
 		t.Fatal("a flight on INFLIGHT's statistics, asked for once ensureSearchTermStats returned, led a flight of its own: the refresh it started was not in flight")
 	}

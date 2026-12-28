@@ -78,21 +78,40 @@ func startServing(cancel context.CancelFunc, server *http.Server, listener net.L
 	return serveErr
 }
 
-func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, serveErr <-chan error,
-	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, closeAfterDrain func(), running func() map[string]int,
-	deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds) (time.Time, error) {
+type shutdownPlan struct {
+	server          *http.Server
+	documents       *docs.Service
+	pool            *store.Pool
+	armExit         func(time.Time)
+	lost            <-chan error
+	background      []shutdownStep
+	intakes         *intakeJoin
+	closeAfterDrain func()
+	running         func() map[string]int
+	deregister      func()
+	outboxStopped   <-chan struct{}
+	httpDrain       time.Duration
+	probes          silenceBounds
+}
+
+type shutdownStep struct {
+	name string
+	wait func()
+}
+
+func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, serveErr <-chan error, plan shutdownPlan) (time.Time, error) {
 	var refused error
 	select {
 	case <-ctx.Done():
-	case refused = <-lost:
+	case refused = <-plan.lost:
 		slog.Error("dispatch: this server process no longer shares its signing keys with a live server process", "error", refused)
 		cancel()
 	}
 	exitDeadline := time.Now().Add(stopGrace - shutdownExitReserve)
-	armExit(exitDeadline)
-	pool.ArmLeaseExit(exitDeadline)
+	plan.armExit(exitDeadline)
+	plan.pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
-	shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, closeAfterDrain, running, deregister, outboxStopped, httpDrain, exitDeadline, probes)
+	shutdown(clock.Real(), plan, exitDeadline)
 	select {
 	case err := <-serveErr:
 		return exitDeadline, err
@@ -101,30 +120,30 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	}
 }
 
-func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, closeAfterDrain func(), running func() map[string]int,
-	deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
+func shutdown(c clock.Clock, plan shutdownPlan, exitDeadline time.Time) {
+	steps := append(slices.Clip(plan.background), plan.intakes.handToShutdown()...)
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
-		if err := server.Shutdown(context.Background()); err != nil {
+		if err := plan.server.Shutdown(context.Background()); err != nil {
 			slog.Warn("dispatch: shutdown", "error", err)
 		}
 	}()
 	select {
 	case <-drained:
-	case <-c.After(httpDrain):
+	case <-c.After(plan.httpDrain):
 		slog.Warn("dispatch: settle documents with requests still in flight")
 	}
 	documentCtx, cancelDocuments := c.WithTimeout(context.Background(), documentShutdownTimeout)
 	defer cancelDocuments()
-	if err := documentService.Shutdown(documentCtx); err != nil {
+	if err := plan.documents.Shutdown(documentCtx); err != nil {
 		slog.Warn("dispatch: shutdown document service", "error", err)
 	}
-	joined, joins := startJoins(drained, waitBackground, waitIntakes, closeAfterDrain)
-	if waitUntilIdle(joined, joins, running, pool, probes) {
-		waitForOutbox(c, outboxStopped, exitDeadline)
-		deregister()
-		closePool(pool, probes)
+	joined, joins := startJoins(drained, steps, plan.closeAfterDrain)
+	if waitUntilIdle(joined, joins, plan.running, plan.pool, plan.probes) {
+		waitForOutbox(c, plan.outboxStopped, exitDeadline)
+		plan.deregister()
+		closePool(plan.pool, plan.probes)
 	}
 }
 
@@ -147,22 +166,38 @@ func waitForOutbox(c clock.Clock, outboxStopped <-chan struct{}, by time.Time) {
 }
 
 type shutdownJoin struct {
-	step     string
-	returned <-chan struct{}
+	step              string
+	started, returned <-chan struct{}
 }
 
-func startJoins(drained <-chan struct{}, waitBackground, waitIntakes, closeAfterDrain func()) (<-chan struct{}, []shutdownJoin) {
-	background, intakes, afterDrain := make(chan struct{}), make(chan struct{}), make(chan struct{})
+func joinStep(name string, wait func()) (shutdownJoin, func()) {
+	started, returned := make(chan struct{}), make(chan struct{})
+	return shutdownJoin{name, started, returned}, func() {
+		close(started)
+		wait()
+		close(returned)
+	}
+}
+
+func startJoins(drained <-chan struct{}, steps []shutdownStep, closeAfterDrain func()) (<-chan struct{}, []shutdownJoin) {
+	joins := make([]shutdownJoin, 0, len(steps)+2)
+	runs := make([]func(), 0, len(steps))
+	for _, step := range steps {
+		join, run := joinStep(step.name, step.wait)
+		joins, runs = append(joins, join), append(runs, run)
+	}
+	draining := make(chan struct{})
+	close(draining)
+	afterDrain, runAfterDrain := joinStep("after_drain", closeAfterDrain)
+	joins = append(joins, shutdownJoin{"http_drain", draining, drained}, afterDrain)
 	go func() {
-		waitBackground()
-		close(background)
-		waitIntakes()
-		close(intakes)
+		for _, run := range runs {
+			run()
+		}
 		<-drained
-		closeAfterDrain()
-		close(afterDrain)
+		runAfterDrain()
 	}()
-	return afterDrain, []shutdownJoin{{"background", background}, {"intakes", intakes}, {"http_drain", drained}, {"after_drain", afterDrain}}
+	return afterDrain.returned, joins
 }
 
 func waitUntilIdle(joined <-chan struct{}, joins []shutdownJoin, running func() map[string]int, pool *store.Pool, bounds silenceBounds) bool {
@@ -189,9 +224,7 @@ const stillJoiningWarning = "dispatch: stopped waiting for background work once 
 func warnStillJoining(joins []shutdownJoin, running map[string]int) {
 	var waiting []string
 	for _, join := range joins {
-		select {
-		case <-join.returned:
-		default:
+		if isClosed(join.started) && !isClosed(join.returned) {
 			waiting = append(waiting, join.step)
 		}
 	}
@@ -203,6 +236,15 @@ func warnStillJoining(joins []shutdownJoin, running map[string]int) {
 		attrs = append(attrs, kind, running[kind])
 	}
 	slog.Warn(stillJoiningWarning, attrs...)
+}
+
+func isClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
 }
 
 func closePool(pool *store.Pool, bounds silenceBounds) {

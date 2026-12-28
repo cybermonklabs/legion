@@ -235,8 +235,7 @@ func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check disp
 }
 
 func fetchSideBySide(ctx context.Context, count int, fetch func(ctx context.Context, index int)) {
-	var running duty.Work
-	group, groupCtx := running.Group(ctx, resultsReadConcurrency)
+	group, groupCtx := duty.NewGroup(ctx, resultsReadConcurrency)
 	for index := range count {
 		if groupCtx.Err() != nil {
 			break

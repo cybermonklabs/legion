@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"sync/atomic"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubrate"
@@ -21,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (state *startupState) startDelivery() (waitIntakes func()) {
+func (state *startupState) startDelivery() *intakeJoin {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
 	broker, attributor, boot := state.broker, state.attributor, state.boot
 	envoyConfig, env := state.envoyConfig, state.env
@@ -30,11 +31,11 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	settingsWake, legionSettingsWake, deployFanOutWake := wakes.settings, wakes.legionSettings, wakes.deployFanOut
 	cancel := state.cancel
 	hasIntakes := state.startsIntakes()
-	waitIntakes = func() {}
+	intakes := &intakeJoin{}
 	returned := false
 	defer func() {
 		if !returned && hasIntakes {
-			stopIntakesOnExit(cancel, waitIntakes)
+			stopIntakesOnExit(cancel, intakes)
 		}
 	}()
 	var reconcile *delivery.Reconcile
@@ -72,7 +73,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
 				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
 		}
-		stopIntakes := func() {}
+		var started []shutdownStep
 		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
 		if runner.allows(jobDeliveryIntakes) {
 			stop, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, leases.deliveryIntakes, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels,
@@ -85,26 +86,24 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 				state.stopGitHubRate()
 				state.exitBoot()
 			}
-			stopIntakes = stop
+			started = append(started, shutdownStep{"delivery_intakes", stop})
 			if appCtx.GitHub() != nil {
 				runner.recordJob(jobDeliveryIntakes)
 			}
 		}
-		stopLegionIntake := func() {}
 		if runner.allows(jobLegionIntake) {
 			readers := legion.StateReaders{TokenDir: boot.LegionStateTokenDir, URLs: boot.LegionStateTokenURLs}
 			stop, err := legion.StartIntake(ctx, connectIntake, database.Pool, leases.legionIntake, legionSettingsWake, readers, takeDeadline)
 			if err != nil {
 				slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
 				cancel()
-				stopIntakes()
+				waitSteps(started)
 				state.stopGitHubRate()
 				state.exitBoot()
 			}
-			stopLegionIntake = stop
+			started = append(started, shutdownStep{"legion_intake", stop})
 			runner.recordJob(jobLegionIntake)
 		}
-		stopCIIntake := func() {}
 		if runner.allows(jobCIIntake) {
 			connectCIIntake := func(name string) (*bus.Client, error) {
 				return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name))...)
@@ -114,26 +113,21 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			if err != nil {
 				slog.Error("dispatch: connect the CI intake to NATS", "error", err)
 				cancel()
-				stopIntakes()
-				stopLegionIntake()
+				waitSteps(started)
 				state.stopGitHubRate()
 				state.exitBoot()
 			}
-			stopCIIntake = stop
+			started = append(started, shutdownStep{"ci_intake", stop})
 			runner.recordJob(jobCIIntake)
 		}
-		waitIntakes = func() {
-			stopIntakes()
-			stopLegionIntake()
-			stopCIIntake()
-		}
+		intakes.steps = started
 	} else if runner.allows(jobDeliveryIntakes) || runner.allows(jobLegionIntake) || runner.allows(jobCIIntake) {
 		slog.Info("dispatch: no NATS client — the delivery intakes, the Legion state intake and the CI intake are idle; the delivery reconcile alone still runs")
 	}
 	state.reconcile = reconcile
-	state.waitIntakes = waitIntakes
+	state.waitIntakes = intakes.wait
 	returned = true
-	return waitIntakes
+	return intakes
 }
 
 func (state *startupState) startsIntakes() bool {
@@ -148,9 +142,34 @@ func (boot *bootConfig) pullRequestCloser(pool *store.Pool, github *githubapp.Cl
 	return prclose.New(pool, github, broker, attributor, envoyClient)
 }
 
-func stopIntakesOnExit(cancel context.CancelFunc, waitIntakes func()) {
+type intakeJoin struct {
+	steps  []shutdownStep
+	handed atomic.Bool
+}
+
+func (j *intakeJoin) wait() {
+	waitSteps(j.steps)
+}
+
+func (j *intakeJoin) handToShutdown() []shutdownStep {
+	if j == nil {
+		return nil
+	}
+	j.handed.Store(true)
+	return j.steps
+}
+
+func waitSteps(steps []shutdownStep) {
+	for _, step := range steps {
+		step.wait()
+	}
+}
+
+func stopIntakesOnExit(cancel context.CancelFunc, intakes *intakeJoin) {
 	cancel()
-	waitIntakes()
+	if !intakes.handed.Load() {
+		intakes.wait()
+	}
 }
 
 const ciRepairUserAgent = "envoy-dispatch-ci-repair"

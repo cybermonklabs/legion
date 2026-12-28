@@ -154,8 +154,7 @@ func (s *server) writeMeInbox(w http.ResponseWriter, r *http.Request, body meInb
 	head, tail := empty[:len(opening)], append(empty[len(opening):], '\n')
 	chunks := make([][]byte, (len(body.Items)+meInboxChunkEntries-1)/meInboxChunkEntries)
 	sums := make([][sha256.Size]byte, len(chunks))
-	var running duty.Work
-	group, _ := running.Group(r.Context(), runtime.GOMAXPROCS(0))
+	group, _ := duty.NewGroup(r.Context(), runtime.GOMAXPROCS(0))
 	for index := range chunks {
 		group.Go(func() error {
 			entries := body.Items[index*meInboxChunkEntries : min((index+1)*meInboxChunkEntries, len(body.Items))]
@@ -235,8 +234,7 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	var agents []displaymodel.MyReplyRow
 	threads := make([]displaymodel.MyReplyRow, len(page.Threads))
 	threadRanks := make([]*meInboxPriorityRank, len(page.Threads))
-	var running duty.Work
-	group, groupCtx := running.Group(ctx, 0)
+	group, groupCtx := duty.NewGroup(ctx, 0)
 	group.Go(func() error {
 		reads, ranks, err := s.decodeInboxAsks(groupCtx, page.Asks, request.RewriteBound)
 		if err != nil {

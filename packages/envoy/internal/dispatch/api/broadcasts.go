@@ -225,8 +225,7 @@ func (s *server) resolveBroadcastSessions(
 	var mu sync.Mutex
 	live := make(map[string]dispatchenvoy.Session, len(requested))
 	decided := 0
-	var running duty.Work
-	group, groupCtx := running.Group(ctx, broadcastResolveConcurrency)
+	group, groupCtx := duty.NewGroup(ctx, broadcastResolveConcurrency)
 	for _, sessionID := range requested {
 		if groupCtx.Err() != nil {
 			break

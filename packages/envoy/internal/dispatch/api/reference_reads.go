@@ -83,8 +83,7 @@ func (s *server) listReferenceReads(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	answers := make([]referenceRead, len(listed.Items))
 	var panicked atomic.Pointer[memberPanic]
-	var running duty.Work
-	group, _ := running.Group(ctx, referenceReadsAtOnce)
+	group, _ := duty.NewGroup(ctx, referenceReadsAtOnce)
 	for index, read := range listed.Items {
 		group.Go(func() error {
 			defer func() {

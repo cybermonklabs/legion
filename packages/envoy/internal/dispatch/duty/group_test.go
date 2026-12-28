@@ -10,8 +10,7 @@ import (
 func TestAGroupsFirstErrorEndsItsContextAndIsWhatWaitReturns(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		var w Work
-		group, ctx := w.Group(t.Context(), 0)
+		group, ctx := NewGroup(t.Context(), 0)
 		first, later := errors.New("the first failure"), errors.New("a failure after the group's context ended")
 		fail := make(chan struct{})
 		group.Go(func() error { <-fail; return first })
@@ -34,8 +33,7 @@ func TestAGroupsFirstErrorEndsItsContextAndIsWhatWaitReturns(t *testing.T) {
 func TestAGroupsLimitBoundsHowManyOfItsFunctionsRunAtOnce(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		var w Work
-		group, _ := w.Group(t.Context(), 2)
+		group, _ := NewGroup(t.Context(), 2)
 		started := make(chan struct{}, 3)
 		finish := make(chan struct{})
 		launched := make(chan struct{})
@@ -66,74 +64,10 @@ func TestAGroupsLimitBoundsHowManyOfItsFunctionsRunAtOnce(t *testing.T) {
 	})
 }
 
-func TestAGroupOnAStoppedWorkRefusesAndRunsNothing(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		var w Work
-		w.Stop()
-		group, _ := w.Group(t.Context(), 1)
-		ran := make(chan struct{}, 2)
-		admitted := make(chan bool, 2)
-		launched := make(chan struct{})
-		go func() {
-			defer close(launched)
-			for range 2 {
-				admitted <- group.Go(func() error {
-					ran <- struct{}{}
-					return nil
-				})
-			}
-		}()
-		requireReturned(t, "two Go calls on a stopped Work", launched)
-		for range 2 {
-			if <-admitted {
-				t.Fatal("Go admitted a function on a stopped Work")
-			}
-		}
-		if len(ran) != 0 {
-			t.Fatal("a function the group refused ran")
-		}
-		waited := make(chan struct{})
-		go func() {
-			defer close(waited)
-			if err := group.Wait(); err != nil {
-				t.Errorf("Wait = %v after Go refused every function, want nil", err)
-			}
-		}()
-		requireReturned(t, "the group's Wait after Go refused every function", waited)
-		requireRunning(t, &w, false)
-	})
-}
-
-func TestAWorkCountsItsGroupsFunctionsAndItsWaitJoinsThem(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		var w Work
-		group, _ := w.Group(t.Context(), 0)
-		finish := make(chan struct{})
-		for range 2 {
-			if !group.Go(func() error { <-finish; return nil }) {
-				t.Fatal("Go refused a function before its Work stopped")
-			}
-		}
-		if got := w.Running(); got != 2 {
-			t.Fatalf("Running = %d with two of a group's functions running, want 2", got)
-		}
-		returned := waitIn(&w)
-		requireBlocked(t, "the Work's Wait", returned)
-		close(finish)
-		requireReturned(t, "the Work's Wait", returned)
-		if err := group.Wait(); err != nil {
-			t.Fatalf("Wait = %v, want nil: no function failed", err)
-		}
-	})
-}
-
 func TestAGroupsWaitWaitsForItsFunctionsAndEndsItsContext(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		var w Work
-		group, ctx := w.Group(t.Context(), 0)
+		group, ctx := NewGroup(t.Context(), 0)
 		finish := make(chan struct{})
 		group.Go(func() error { <-finish; return nil })
 		waited := make(chan error, 1)

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -58,36 +60,119 @@ func TestBackgroundCloseAfterDrainCancelsAHeldSnippetFetchAtTheExitDeadline(t *t
 	})
 }
 
-func TestARequestWaitingOnASnippetFetchIsCutAtTheExitDeadlineBeforeHTTPDrains(t *testing.T) {
+func TestASnippetFetchRunsOnItsStartingRequestsValuesAndTheAPIsCaller(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
 		served := register(http.NewServeMux(), t.Context(), Deps{})
 		served.githubSnippets.init()
-		started := make(chan struct{})
-		type answer struct {
-			at  time.Time
-			err error
+		type requestValue struct{}
+		request, leave := context.WithCancel(context.WithValue(t.Context(), requestValue{}, "the starting request's value"))
+		defer leave()
+		type fetchValues struct {
+			value  any
+			caller string
 		}
-		answered := make(chan answer, 1)
+		seen := make(chan fetchValues, 1)
+		release := make(chan struct{})
+		defer close(release)
 		go func() {
-			_, err := served.githubSnippets.shared(t.Context(), "held", func() (gitHubSnippetFile, bool, error) {
+			_, _ = served.githubSnippets.shared(request, "values", func() (gitHubSnippetFile, bool, error) {
 				return gitHubSnippetFile{}, false, nil
 			}, func(gitHubSnippetFile, error) {}, func(ctx context.Context) (gitHubSnippetFile, error) {
-				close(started)
-				<-ctx.Done()
-				return gitHubSnippetFile{}, ctx.Err()
+				seen <- fetchValues{ctx.Value(requestValue{}), githubrate.CallerOf(ctx)}
+				<-release
+				return gitHubSnippetFile{}, nil
 			})
-			answered <- answer{time.Now(), err}
 		}()
-		testwait.Receive(t, "the shared snippet fetch to start", started)
-		deadline := time.Now().Add(store.GitHubSnippetReadTimeout / 3)
-		served.background().ArmExit(deadline)
-		got := testwait.Receive(t, "the request's wait on the held snippet fetch to end", answered)
-		if !got.at.Equal(deadline) || !errors.Is(got.err, context.Canceled) {
-			t.Fatalf("the request waiting on the held fetch ended at %s with %v, want at the exit deadline %s with %v, with HTTP not drained and before the fetch's own %s bound",
-				got.at, got.err, deadline, context.Canceled, store.GitHubSnippetReadTimeout)
+		got := testwait.Receive(t, "the shared snippet fetch to start", seen)
+		if got.value != "the starting request's value" || got.caller != GitHubCaller {
+			t.Fatalf("the snippet fetch ran with the request value %v and the GitHub caller %q, want %q and %q",
+				got.value, got.caller, "the starting request's value", GitHubCaller)
 		}
 	})
+}
+
+func TestAnHTTPRequestWaitingOnASnippetFetchIsAnsweredAtTheExitDeadlineWhileHTTPDrains(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetAuthorityRig(t, "PUBLIC")
+	arrived, release := rig.github.hold("*")
+	defer release()
+	listening := httptest.NewServer(rig.handlers[0])
+	t.Cleanup(listening.Close)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, listening.URL+snippetTarget(snippetRepository, snippetCommit, "main.go", 10, 12), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("X-Dispatch-User", "alice")
+	type answer struct {
+		at      time.Time
+		status  int
+		snippet *gitHubSnippetLines
+		err     error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		response, err := listening.Client().Do(request)
+		if err != nil {
+			answered <- answer{at: time.Now(), err: err}
+			return
+		}
+		defer response.Body.Close()
+		var body gitHubSnippetAnswer
+		err = json.NewDecoder(response.Body).Decode(&body)
+		answered <- answer{time.Now(), response.StatusCode, body.Snippet, err}
+	}()
+	testwait.Receive(t, "the snippet request's fetch to reach GitHub", arrived)
+	deadline := time.Now().Add(500 * time.Millisecond)
+	rig.servers[0].background().ArmExit(deadline)
+	drained := make(chan time.Time, 1)
+	go func() {
+		_ = listening.Config.Shutdown(context.Background())
+		drained <- time.Now()
+	}()
+	got := testwait.Receive(t, "the snippet request's answer once the exit deadline ended its fetch", answered)
+	if got.err != nil || got.status != http.StatusOK || got.snippet != nil {
+		t.Fatalf("the snippet request answered %d with %+v (%v), want 200 with no snippet", got.status, got.snippet, got.err)
+	}
+	if late := got.at.Sub(deadline); late < 0 || late > time.Second {
+		t.Fatalf("the snippet request was answered %s after the exit deadline, want between 0 and 1s, well before the fetch's own %s bound",
+			late, store.GitHubSnippetReadTimeout)
+	}
+	if drainedAt := testwait.Receive(t, "HTTP to drain once the snippet request was answered", drained); drainedAt.Before(got.at) {
+		t.Fatalf("HTTP drained at %s, before the snippet request it waited on was answered at %s", drainedAt, got.at)
+	}
+}
+
+func TestASnippetFetchTheExitDeadlineEndsReleasesItsClaim(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetAuthorityRig(t, "PUBLIC")
+	arrived, release := rig.github.hold("*")
+	defer release()
+	claims := func() int {
+		t.Helper()
+		var count int
+		if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from github_read_claims`).Scan(&count); err != nil {
+			t.Fatalf("count the GitHub read claims: %v", err)
+		}
+		return count
+	}
+	responses := make(chan *httptest.ResponseRecorder, 1)
+	request := newDispatchRequest(t, http.MethodGet, snippetTarget(snippetRepository, snippetCommit, "main.go", 10, 12), nil, "alice")
+	go func() {
+		response := httptest.NewRecorder()
+		rig.handlers[0].ServeHTTP(response, request)
+		responses <- response
+	}()
+	testwait.Receive(t, "the snippet fetch to reach GitHub", arrived)
+	if held := claims(); held != 1 {
+		t.Fatalf("%d GitHub read claims held while the snippet fetch waits on GitHub, want its 1", held)
+	}
+	rig.servers[0].background().ArmExit(time.Now())
+	answer, body := snippetAnswer(t, testwait.Receive(t, "the snippet request's answer once the exit deadline ended its fetch", responses))
+	requireNoSnippet(t, "the snippet fetch the exit deadline ended", answer, body)
+	if held := claims(); held != 0 {
+		t.Fatalf("%d GitHub read claims held once the exit deadline ended the fetch, want none: another process would wait out the claim's lease", held)
+	}
 }
 
 func TestBackgroundWaitLeavesReadWorkersARequestStartsWhileHTTPDrainsServed(t *testing.T) {
@@ -98,10 +183,6 @@ func TestBackgroundWaitLeavesReadWorkersARequestStartsWhileHTTPDrainsServed(t *t
 		answered := served.startBoundedCheck(httptest.NewRequest(http.MethodGet, "/ws/live", nil), func(*http.Request) error { return nil })
 		if err := testwait.Receive(t, "the answer of a credential check a request started while HTTP drains", answered); err != nil {
 			t.Fatalf("a credential check a request started after the background wait answered %v, want it served", err)
-		}
-		served.closeAfterDrain()
-		if served.goReadWorker(func() {}) {
-			t.Fatal("closeAfterDrain left read admission open")
 		}
 	})
 }

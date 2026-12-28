@@ -200,7 +200,7 @@ func (state *startupState) prepareServer() {
 	state.exitAfterIntakes = exitAfterIntakes
 }
 
-func (state *startupState) serve() {
+func (state *startupState) serve(intakes *intakeJoin) {
 	ctx, cancel, database := state.ctx, state.cancel, state.database
 	boot, routesHandler, met := state.boot, state.routesHandler, state.met
 	natsClient, outboxPublisher, fileStore := state.natsClient, state.outboxPublisher, state.fileStore
@@ -292,23 +292,27 @@ func (state *startupState) serve() {
 	deferredIndexesDone := state.startDeferredIndexMigrations()
 	slog.Info("dispatch: jobs", "jobs", strings.Join(runner.started, ", "))
 	close(serving)
-	waitBackground := func() {
-		background.Wait()
-		repairWorkers.Wait()
-		appCtx.Architecture().Close()
-		waitFill()
-		waitCounts()
-		waitShares()
-		waitCancel()
-		state.waitPush()
-		waitForJob(deferredIndexesDone)
+	backgroundSteps := []shutdownStep{
+		{"api", background.Wait},
+		{"boot_repairs", repairWorkers.Wait},
+		{"architecture_import", appCtx.Architecture().Close},
+		{"keyword_fill", waitFill},
+		{"search_coverage_counts", waitCounts},
+		{"caller_shares", waitShares},
+		{"merge_group_cancel", waitCancel},
+		{"push_sender", state.waitPush},
+		{"deferred_indexes", func() { waitForJob(deferredIndexesDone) }},
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	if !boot.MigrateStep {
 		state.serveErr = startServing(cancel, state.server, state.listener)
 	}
-	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes, background.CloseAfterDrain, background.Running,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe))
+	exitDeadline, err := serveUntilStopped(ctx, cancel, state.serveErr, shutdownPlan{
+		server: state.server, documents: documentService, pool: database.Pool, armExit: background.ArmExit, lost: registration.Lost(),
+		background: backgroundSteps, intakes: intakes, closeAfterDrain: background.CloseAfterDrain, running: background.Running,
+		deregister: deregisterAfterDrain(registration), outboxStopped: outboxStopped, httpDrain: httpDrain,
+		probes: shutdownProbes(boot.ShutdownProbe),
+	})
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)

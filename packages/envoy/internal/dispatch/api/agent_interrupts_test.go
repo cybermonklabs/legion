@@ -496,11 +496,12 @@ func TestShutdownEndsPendingLateStopWork(t *testing.T) {
 				go func() {
 					defer close(waited)
 					served.waitBackground()
+					served.closeAfterDrain()
 				}()
 				synctest.Wait()
 				select {
 				case <-waited:
-					t.Fatal("the background wait returned with a pending Stop")
+					t.Fatal("the background joins returned with a pending Stop")
 				default:
 				}
 				shutdown()
@@ -508,7 +509,7 @@ func TestShutdownEndsPendingLateStopWork(t *testing.T) {
 				if row.stalled {
 					select {
 					case <-waited:
-						t.Fatal("the background wait returned while the cancelled interrupt transport still ran and no exit deadline had passed")
+						t.Fatal("the background joins returned while the cancelled interrupt transport still ran and no exit deadline had passed")
 					default:
 					}
 					release()
@@ -517,7 +518,7 @@ func TestShutdownEndsPendingLateStopWork(t *testing.T) {
 				select {
 				case <-waited:
 				default:
-					t.Fatal("the background wait did not return after lifetime cancellation and the interrupt transport's return")
+					t.Fatal("the background joins did not return after lifetime cancellation and the interrupt transport's return")
 				}
 				if err := reply.Err(); !errors.Is(err, context.Canceled) {
 					t.Fatalf("late reply context error = %v, want cancellation before the cutoff", err)
