@@ -54,13 +54,47 @@ func (s AgentState) String() string {
 }
 
 // Agent is what an owner's record holds of one agent. MarkID is the id of its mark, and IsMarkOver says that
-// the owner has seen this mark ended. Mail and Roles are the answers "nothing waits" to this mark that the
-// owner has kept, and on which it froze the agent.
+// the owner has seen this mark ended. An agent that runs with a mark that is not over is owed its end. Mail and
+// Roles are the answers "nothing waits" to this mark that the owner has kept, and on which it froze the agent.
 type Agent struct {
 	State       AgentState
 	MarkID      string
 	IsMarkOver  bool
 	Mail, Roles Found
+}
+
+// IsAtRest reports whether the owner has nothing to look at for the agent: it runs, and no mark is owed its end.
+func (a Agent) IsAtRest() bool {
+	return a.State == AgentRunning && (a.MarkID == "" || a.IsMarkOver)
+}
+
+// Suspend is the record of the agent once its owner wants to suspend it. Only one that runs changes.
+func (a Agent) Suspend() Agent {
+	if a.State != AgentRunning {
+		return a
+	}
+	return Agent{State: AgentSuspending}
+}
+
+// Start is the record of the agent once it has to work: one that is suspended is started, and one that is still
+// suspending goes on working, as when its owner gives the suspend up.
+func (a Agent) Start() Agent {
+	switch a.State {
+	case AgentSuspending:
+		a.State = AgentRunning
+	case AgentSuspended:
+		a.State = AgentStarting
+	}
+	return a
+}
+
+// ReportBack is the record of the agent once it has reported back after its start: the read service has answered
+// a call that the agent sent after it. Only one that is starting changes.
+func (a Agent) ReportBack() Agent {
+	if a.State == AgentStarting {
+		a.State = AgentRunning
+	}
+	return a
 }
 
 // Act is what an owner does about an agent after one look. It makes each change of its record on the
