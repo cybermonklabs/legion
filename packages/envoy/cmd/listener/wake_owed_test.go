@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -350,6 +351,34 @@ func TestAPrivateProjectsWakeTakesItsPrivateLaneAloneOnlyWhereItsSettingIsOn(t *
 		requirePrivateWakeAlone(t, "a wake owed until its private project resolved", followedCopiesOn(t, client, follower, topic),
 			followedRaised(follower, topic), owedPrivateLane)
 	})
+}
+
+func TestAnIssueEventInBothSubjectFormsLeavesOneOwedWakeUntilItsProjectResolves(t *testing.T) {
+	t.Parallel()
+	rig := newWakeCopiesRig(t)
+	client := rig.harness.client
+	h := rig.deps.handoff
+	routePrivateWakes(t, h, strings.ToUpper(wakeRowProject))
+	follower := "ses_owed_both_forms_" + id.New()
+	topic := contracts.DispatchIssueTopicPrefix + "ACME.ACME-" + fmt.Sprint(rig.issues.Add(1)) + ".issue.updated"
+	legacy, ok := contracts.LegacyTwin(topic)
+	if !ok {
+		t.Fatalf("%s has no old form", topic)
+	}
+	putStoppedFollower(t, rig.harness, follower, topic)
+	for _, form := range []string{legacy, topic} {
+		rig.deliverFollowed(t, rig.cfg(), form)
+	}
+	if copies := storedWakeCopies(t, client, wakeKindFollowed, follower); len(copies) != 0 {
+		t.Fatalf("unresolved wake while ACME is private: stored %v, want no copies", copies)
+	}
+	if records := owedWakesOf(t, h, wakeReport{Session: follower}); records != 1 {
+		t.Fatalf("the two subject forms of one issue event left %d owed wakes, want one", records)
+	}
+	rig.agentOf(t, follower, wakeRowProject)
+	retryOwedWakes(t, h)
+	requirePrivateWakeAlone(t, "the owed wake of an issue event stored in both subject forms",
+		storedWakeCopies(t, client, wakeKindFollowed, follower), followedRaised(follower, topic), owedPrivateLane)
 }
 
 func TestAWakeWhoseEntryFirstAnswersPastTheStreamsMaximumAgeIsLostAndNotPublished(t *testing.T) {

@@ -277,6 +277,25 @@ func wakeProducers() []wakeProducer {
 				return wakeRaised{kind: wakeKindFollowed, name: follower, key: "legion.wake.followed." + follower + "." + topic + ".", keyPrefix: true}
 			},
 		},
+		{
+			site: "followed_wake.go reportFollowedWakes: an issue event a stopped session follows, stored in both of its subject forms",
+			raise: func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised {
+				follower := "ses_wake_row_issue_follower_" + id.New()
+				key := fmt.Sprintf("%s-%d", strings.ToUpper(project), rig.issues.Add(1))
+				topic := contracts.DispatchIssueTopicPrefix + strings.ToUpper(project) + "." + key + ".issue.updated"
+				legacy, ok := contracts.LegacyTwin(topic)
+				if !ok {
+					t.Fatalf("%s has no old form", topic)
+				}
+				rig.agentOf(t, follower, project)
+				putWakeFollower(t, rig.harness, follower, topic, true)
+				handler := durableTestHandler(t, rig.cfg())
+				for _, form := range []string{legacy, topic} {
+					handFollowedMessage(t, rig.harness.client, handler, rig.store(t, listenerTestEnvelope(form, "wake-row-"+form)))
+				}
+				return wakeRaised{kind: wakeKindFollowed, name: follower, key: "legion.wake.followed." + follower + "." + topic + ".", keyPrefix: true}
+			},
+		},
 	}
 }
 
