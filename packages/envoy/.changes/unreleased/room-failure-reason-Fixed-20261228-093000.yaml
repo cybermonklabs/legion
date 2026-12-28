@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  When a document's room fails, its sockets now close for the room's own failure. The
+  room let its open repair go before it recorded the failure, so a send that waited for
+  the repair could record a dropped edit as the reason first and log
+  `dispatch: closed a document room's sockets: an edit they were to receive is not
+  stored`. The close code is the same as before.
+time: 2026-12-28T09:30:00Z
+custom:
+  Issue: room-failure-reason

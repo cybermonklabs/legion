@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -515,6 +516,37 @@ func (r *storeHoldRig) queuedRepair(t *testing.T) []byte {
 		return fmt.Sprintf("the room queues %d updates, none of them a repair", len(state.updateClasses)), false
 	})
 	return repair
+}
+
+func failRoomAtItsInstance(t *testing.T, rig *storeHoldRig, instance *roomInstance) (letGo bool) {
+	t.Helper()
+	instance.unstoredMu.Lock()
+	unlock := sync.OnceFunc(instance.unstoredMu.Unlock)
+	testcleanup.Add(t, unlock)
+	if open := len(instance.delivery.repairs); open != 1 {
+		t.Fatalf("the instance holds %d open repairs, want one", open)
+	}
+	repair := instance.delivery.repairs[0].slot
+
+	failing, failed := make(chan uint64, 1), make(chan struct{})
+	go func() {
+		defer close(failed)
+		failing <- goroutinetest.ID()
+		rig.service.failRoom(rig.artifactID, errInjectedRoomFailure)
+	}()
+	id := testwait.Receive(t, "the goroutine that fails the room", failing)
+	testwait.Until(t, "the room's failure to wait for the instance's lock", func() (string, bool) {
+		trace, _ := goroutinetest.Trace(id)
+		return trace, strings.Contains(trace, "sync.Mutex.Lock") && strings.Contains(trace, "(*roomInstance).failDelivery")
+	})
+	select {
+	case <-repair.ready:
+		letGo = true
+	default:
+	}
+	unlock()
+	testwait.Receive(t, "the room's failure to return", failed)
+	return letGo
 }
 
 func appendedParagraph(t *testing.T, text string) func(*pmdoc.Node) *pmdoc.Node {
@@ -1077,7 +1109,10 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 				<-release
 			}
 		}
-		rig.service.failRoom(rig.artifactID, errInjectedRoomFailure)
+		if letGo := failRoomAtItsInstance(t, rig, instance); letGo {
+			close(release)
+			t.Fatal("the room's failure let its open repair go before the instance held the failure: a send that waits for the repair can fail the instance first, as an edit the store dropped")
+		}
 		if failure := testwait.Receive(t, "the failed room's eviction to start", evicting); !errors.Is(failure, errInjectedRoomFailure) {
 			close(release)
 			t.Fatalf("the room's failure left its instance failed with %v as the eviction started, want the room's failure: the instance holding only a repair was not failed with its room", failure)
