@@ -469,6 +469,10 @@ func TestPolicySingleton(t *testing.T) {
 	policy.Metadata.Name = "default"
 	saved, err := c.CreateActorEgressPolicy(t.Context(), create)
 	must(t, err)
+	uid := saved.GetMetadata().GetUid()
+	if uid == "" {
+		t.Fatalf("created policy has no UID: %s", saved)
+	}
 	_, err = c.CreateActorEgressPolicy(t.Context(), create)
 	code(t, err, codes.AlreadyExists)
 	saved.Rules = []*ateapi.EgressRule{{TlsPassthrough: &ateapi.TlsPassthroughRule{Hostnames: []string{"api.example.com"}}}}
@@ -476,7 +480,7 @@ func TestPolicySingleton(t *testing.T) {
 	must(t, err)
 	got, err := c.GetActorEgressPolicy(t.Context(), &ateapi.GetActorEgressPolicyRequest{Actor: ref, Name: "default"})
 	must(t, err)
-	if got.GetMetadata().GetVersion() != 2 || got.GetMetadata().GetUid() != saved.GetMetadata().GetUid() {
+	if got.GetMetadata().GetVersion() != 2 || got.GetMetadata().GetUid() != uid || saved.GetMetadata().GetUid() != uid {
 		t.Fatal(got)
 	}
 	if rules := got.GetRules(); len(rules) != 1 || !slices.Equal(rules[0].GetTlsPassthrough().GetHostnames(), []string{"api.example.com"}) {

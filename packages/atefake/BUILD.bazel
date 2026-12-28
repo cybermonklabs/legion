@@ -11,6 +11,7 @@ go_library(
         "egress.go",
         "faults.go",
         "lifecycle.go",
+        "paging.go",
         "process.go",
         "server.go",
         "workers.go",
@@ -32,9 +33,18 @@ go_test(
     size = "small",
     srcs = [
         "api_pin_test.go",
+        "paging_test.go",
         "server_test.go",
     ],
+    data = [
+        "@dev_ate_go_substrate//cmd/ateapi/internal/controlapi:pagination.go",
+        "@dev_ate_go_substrate//cmd/ateapi/internal/store/atepg:pagetoken.go",
+    ],
     embed = [":atefake"],
+    env = {
+        "ATEFAKE_FORK_PAGETOKEN": "$(rlocationpath @dev_ate_go_substrate//cmd/ateapi/internal/store/atepg:pagetoken.go)",
+        "ATEFAKE_FORK_PAGINATION": "$(rlocationpath @dev_ate_go_substrate//cmd/ateapi/internal/controlapi:pagination.go)",
+    },
     deps = [
         "@dev_ate_go_substrate//api/ateapi/v1:ateapi",
         "@org_golang_google_grpc//:grpc",

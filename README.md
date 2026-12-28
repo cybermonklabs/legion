@@ -209,7 +209,7 @@ restore a dead process's memory. Egress policies are recorded, not enforced.
 `ctl drain --worker NAME` stops new placement on that worker without signaling its actors.
 Use `ctl terminate --worker NAME` to simulate worker shutdown.
 It sends `SIGTERM` to the worker's actors. When the shutdown budget expires, it stops each signaled
-process that still runs the signaled activation, or that a revert or delete left without an actor.
+process that still runs the signaled activation, or that a revert or delete detached from its actor.
 An actor suspended or resumed on another worker since the signal keeps its process.
 Use `serve --termination-budget` to shorten the budget in a test.
 

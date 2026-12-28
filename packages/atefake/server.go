@@ -2,7 +2,6 @@
 package atefake
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -12,7 +11,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"sync"
 	"time"
 
@@ -280,54 +278,23 @@ func (s *Server) GetActor(ctx context.Context, r *ateapi.GetActorRequest) (*atea
 
 func (s *Server) ListActors(ctx context.Context, r *ateapi.ListActorsRequest) (*ateapi.ListActorsResponse, error) {
 	return call(ctx, s, "ListActors", nil, func() (*ateapi.ListActorsResponse, error) {
+		space := r.GetAtespace()
 		var actors []*ateapi.Actor
 		for id, a := range s.actors {
-			if r.GetAtespace() == "" || id.space == r.GetAtespace() {
+			if space == "" || id.space == space {
 				actors = append(actors, a.record)
 			}
 		}
-		slices.SortFunc(actors, func(a, b *ateapi.Actor) int {
-			return compareMetadata(a.GetMetadata(), b.GetMetadata())
-		})
-		actors, token, err := page(r.GetOptions(), actors)
+		l, key := listing{kindActor, space, 1}, func(a *ateapi.Actor) []string { return []string{a.GetMetadata().GetName()} }
+		if space == "" {
+			l.keyParts = 2
+			key = func(a *ateapi.Actor) []string {
+				return []string{a.GetMetadata().GetAtespace(), a.GetMetadata().GetName()}
+			}
+		}
+		actors, token, err := page(r.GetOptions(), l, actors, key)
 		return &ateapi.ListActorsResponse{Actors: actors, NextPageToken: token}, err
 	})
-}
-
-func compareMetadata(a, b *ateapi.ResourceMetadata) int {
-	if order := cmp.Compare(a.GetAtespace(), b.GetAtespace()); order != 0 {
-		return order
-	}
-	return cmp.Compare(a.GetName(), b.GetName())
-}
-
-func page[T proto.Message](opt *ateapi.ListOptions, rows []T) ([]T, string, error) {
-	offset := 0
-	if token := opt.GetPageToken(); token != "" {
-		var err error
-		offset, err = strconv.Atoi(token)
-		if err != nil || offset < 0 {
-			return nil, "", status.Error(codes.InvalidArgument, "invalid page token")
-		}
-	}
-	size := int(opt.GetPageSize())
-	if size < 0 {
-		return nil, "", status.Error(codes.InvalidArgument, "invalid page size")
-	}
-	if offset >= len(rows) {
-		return nil, "", nil
-	}
-	end := len(rows)
-	next := ""
-	if size > 0 && size < end-offset {
-		end = offset + size
-		next = strconv.Itoa(end)
-	}
-	result := make([]T, end-offset)
-	for i, r := range rows[offset:end] {
-		result[i] = proto.CloneOf(r)
-	}
-	return result, next, nil
 }
 
 func (s *Server) UpdateActor(ctx context.Context, r *ateapi.UpdateActorRequest) (*ateapi.Actor, error) {

@@ -3,7 +3,6 @@ package atefake
 import (
 	"context"
 	"maps"
-	"slices"
 	"syscall"
 	"time"
 
@@ -108,8 +107,7 @@ func (s *Server) ListWorkers(ctx context.Context, r *ateapi.ListWorkersRequest) 
 		for _, w := range s.workers {
 			workers = append(workers, w.record)
 		}
-		slices.SortFunc(workers, func(a, b *ateapi.Worker) int { return compareMetadata(a.Metadata, b.Metadata) })
-		workers, token, err := page(r.GetOptions(), workers)
+		workers, token, err := page(r.GetOptions(), listing{kindWorker, "", 1}, workers, func(w *ateapi.Worker) []string { return []string{w.GetMetadata().GetName()} })
 		return &ateapi.ListWorkersResponse{Workers: workers, NextPageToken: token}, err
 	})
 }
@@ -132,8 +130,7 @@ func (s *Server) ListWorkerActorAssignments(ctx context.Context, r *ateapi.ListW
 			u := a.record.Metadata.Uid
 			assignments = append(assignments, &ateapi.ActorAssignment{Metadata: &ateapi.ResourceMetadata{Name: u}, Actor: &ateapi.ObjectRef{Atespace: id.space, Name: id.name}, ActorUid: u})
 		}
-		slices.SortFunc(assignments, func(a, b *ateapi.ActorAssignment) int { return compareMetadata(a.Metadata, b.Metadata) })
-		assignments, token, err := page(r.GetOptions(), assignments)
+		assignments, token, err := page(r.GetOptions(), listing{kindWorkerAssign, w.record.Metadata.Name, 1}, assignments, func(a *ateapi.ActorAssignment) []string { return []string{a.GetActorUid()} })
 		return &ateapi.ListWorkerActorAssignmentsResponse{ActorAssignments: assignments, NextPageToken: token}, err
 	})
 }
