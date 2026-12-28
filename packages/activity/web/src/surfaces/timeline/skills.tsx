@@ -3,11 +3,12 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import type { Receipt, Selection } from "../../../../shared/contract";
 import {
+  readableSessionSkillsSchema,
   type SkillRead,
-  sessionSkillsSchema,
+  skillSubagentsLoadingSource,
   skillSubagentsSchema,
   skillSubagentsUnknown,
-  skillTranscriptSource,
+  skillTranscriptCoverage,
   unmatchedSkillOffers,
   workflowSkillSessionsSchema,
 } from "../../../../shared/skills";
@@ -173,14 +174,14 @@ function SkillEvidence({
     retry: false,
     async queryFn({ signal }) {
       try {
-        return await readActivity(path, sessionSkillsSchema, selection, signal, params);
+        return await readActivity(path, readableSessionSkillsSchema, selection, signal, params);
       } catch (error) {
         if (
           !(error instanceof ActivityReadError) ||
           !["skills_timeout", "skills_unavailable", "busy"].includes(error.code)
         )
           throw error;
-        return readActivity(path, sessionSkillsSchema, selection, signal, {
+        return readActivity(path, readableSessionSkillsSchema, selection, signal, {
           ...params,
           period: "window",
         });
@@ -205,9 +206,8 @@ function SkillEvidence({
     query.data.sessions;
   const transcriptIssue =
     callsObserved === null
-      ? (query.data.receipt.coverage.find(
-          (row) => row.source === skillTranscriptSource && row.host === host
-        )?.detail ?? "This transcript changed after the selected Timeline generation.")
+      ? (skillTranscriptCoverage(query.data.receipt.coverage, host)?.detail ??
+        "The transcript evidence could not be verified for this generation.")
       : null;
   const historyChecked = earlierReads !== null;
   const priorReads = earlierReads ?? [];
@@ -235,13 +235,15 @@ function SkillEvidence({
           </p>
         )}
         {transcriptIssue ? (
-          <p>
+          <p role="status" aria-label="Skill read coverage" data-state="unknown">
             <strong className={tones.unknown}>Unknown.</strong> {transcriptIssue}
           </p>
         ) : reads.length === 0 && callsObserved === 0 ? (
-          <p>No tool calls were recorded in this window.</p>
+          <p role="status" aria-label="Skill read coverage" data-state="empty">
+            No tool calls were recorded in this window.
+          </p>
         ) : reads.length === 0 ? (
-          <p>
+          <p role="status" aria-label="Skill read coverage" data-state="unknown">
             <strong className={tones.unknown}>Unknown.</strong> No successful skill read was
             recorded for this session in this window.
           </p>
@@ -328,11 +330,22 @@ function SkillSubagents({
           : "The subagent list could not be checked."}
       </p>
     );
-  const { subagents, total, next } = query.data;
+  const { receipt, subagents, total, next } = query.data;
+  const parentCoverage = params.host
+    ? skillTranscriptCoverage(receipt.coverage, params.host)
+    : undefined;
+  const childCoverage = receipt.coverage.find(
+    (row) =>
+      row.source === skillSubagentsLoadingSource &&
+      row.host === params.host &&
+      row.state === "partial"
+  );
   if (total === 0) return null;
   return (
     <section className="space-y-1">
       <h3 className="font-semibold">Subagents ({total})</h3>
+      {parentCoverage && <p className="ins-note">{parentCoverage.detail}</p>}
+      {childCoverage?.detail && <p className="ins-note">{childCoverage.detail}</p>}
       <ul className="space-y-1">
         {subagents.map((child) => (
           <li key={child.sessionId}>

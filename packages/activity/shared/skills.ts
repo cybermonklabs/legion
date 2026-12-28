@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { receiptSchema, timestampSchema } from "./contract";
+import { type Coverage, coverageSchema, receiptSchema, timestampSchema } from "./contract";
 
 const readFields = {
   id: z.string().min(1),
@@ -33,8 +33,20 @@ const skillReadSchema = z.discriminatedUnion("state", [
   }),
 ]);
 
-/** The receipt entry for transcript evidence of the requested host and session. */
-export const skillTranscriptSource = "skill transcript";
+const skillTranscriptSourceSchema = z.enum([
+  "skill transcript absent",
+  "skill transcript loading",
+  "skill transcript changed",
+]);
+const skillTranscriptCoverageSchema = coverageSchema.extend({
+  source: skillTranscriptSourceSchema,
+  host: z.string().min(1),
+  state: z.enum(["unknown", "partial"]),
+  detail: z.string().trim().min(1),
+});
+
+export type SkillTranscriptSource = z.infer<typeof skillTranscriptSourceSchema>;
+export const skillSubagentsLoadingSource = "skill subagents loading";
 export const skillSubagentsUnknown = "skill_subagents_unknown";
 
 const sessionSkillReadsSchema = z.strictObject({
@@ -49,7 +61,7 @@ const sessionSkillReadsSchema = z.strictObject({
     .nonnegative()
     .nullable()
     .describe(
-      `Null when the selected transcript is unavailable. The "${skillTranscriptSource}" receipt entry gives the reason.`
+      `Null requires one unknown receipt coverage entry with a host and detail. Its source is ${skillTranscriptSourceSchema.options.join(", ")}.`
     ),
   appended: z
     .literal(true)
@@ -58,18 +70,44 @@ const sessionSkillReadsSchema = z.strictObject({
       "The transcript grew after the selected generation. Unmatched offers remain unknown."
     ),
   reads: z.array(skillReadSchema),
-  earlierReads: z.array(skillReadSchema).nullable(),
+  earlierReads: z
+    .array(skillReadSchema)
+    .nullable()
+    .describe("Retained earlier reads may be incomplete when callsObserved is null."),
 });
 
-export const sessionSkillsSchema = z.strictObject({
+/** The success payload also accepted from servers predating structured transcript reasons. */
+export const readableSessionSkillsSchema = z.strictObject({
   receipt: receiptSchema,
   sessions: z.tuple([sessionSkillReadsSchema]),
 });
 
+export const sessionSkillsSchema = readableSessionSkillsSchema.refine(
+  ({ receipt, sessions: [session] }) => {
+    const reasons = receipt.coverage.filter(
+      (row) => skillTranscriptSourceSchema.safeParse(row.source).success
+    );
+    if (session.callsObserved !== null) return reasons.length === 0;
+    const reason = skillTranscriptCoverageSchema.safeParse(reasons[0]);
+    return reasons.length === 1 && reason.success && reason.data.state === "unknown";
+  },
+  { path: ["receipt", "coverage"], message: "Unknown skill counts require one transcript reason." }
+);
+
+export function skillTranscriptCoverage(coverage: readonly Coverage[], host: string) {
+  for (const row of coverage) {
+    const reason = skillTranscriptCoverageSchema.safeParse(row);
+    if (reason.success && reason.data.host === host) return reason.data;
+  }
+}
+
 export const skillSubagentsSchema = z.strictObject({
   receipt: receiptSchema,
   subagents: z.array(z.strictObject({ sessionId: z.string(), role: z.string().nullable() })),
-  total: z.int().nonnegative(),
+  total: z
+    .int()
+    .nonnegative()
+    .describe("Counts visible children. The receipt reports any incomplete transcript coverage."),
   next: z.int().nonnegative().nullable(),
 });
 

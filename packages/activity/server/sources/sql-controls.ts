@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { parseSkillLoads } from "../skill-loads";
 import {
+  readSessionSkills,
+  readSkillSubagents,
   skillCallsQuery,
   skillHistoryCallsQuery,
   skillPriorCallsQuery,
@@ -28,6 +30,7 @@ import {
   s,
   sqlCut,
 } from "./sql-workload";
+import type { StoreReader } from "./store";
 
 const time = (offset: number) => `fromUnixTimestamp64Milli(${at + offset}, 'UTC')`;
 const json = (value: unknown) => quote(JSON.stringify(value));
@@ -413,9 +416,112 @@ function readClickHouse(tq: string, sql: string) {
   return output.stdout.toString();
 }
 
+/** Exercise the transcript snapshot and child page SQL against inline fixture rows. */
+export async function verifySkillTranscriptCoverage(read: (sql: string) => string) {
+  const committedAt = time(sqlCut.observedAt - at - 1);
+  const cutoff = time(sqlCut.observedAt - at);
+  const relations = {
+    "transcripts.loads": `values('host String, batch Int32, loaded_at DateTime64(3)',
+      ('${h}',1,${committedAt}), ('${h}',2,${cutoff}), ('${other}',1,${committedAt}))`,
+    "transcripts.calls": `values('host String, session_id String, batch Int32, started_at Nullable(DateTime64(3))',
+      ('${h}','held',1,${time(10)}))`,
+    "transcripts.tool_calls": `values('host String, session_id String, call_id String, raw_file String, tool Nullable(String), command Nullable(String), started_at Nullable(DateTime64(3)), ended_at Nullable(DateTime64(3)), is_error Nullable(Bool), exit_code Nullable(Int64), is_async Nullable(Bool), result_line Nullable(Int64), batch Int32, rev Int32',
+      ('${h}','held','read','fixture.jsonl','read','{"path":"skill://fixture"}',${time(10)},${time(11)},false,NULL,false,2,1,1))`,
+    "transcripts.messages": `values('host String, session_id String, batch Int32, ts Nullable(DateTime64(3)), kind String, text String, raw_file String, raw_line Int64, tool_call_id Nullable(String)',
+      ('${h}','held',1,${time(11)},'tool_result','[Skill file: /fixture/SKILL.md]','fixture.jsonl',2,'read'))`,
+    "transcripts.resets":
+      "values('host String, batch Int32, session_id String, scope Nullable(String), raw_file String', ('other',1,'spare',NULL,'fixture.jsonl'))",
+    "transcripts.system_prompts":
+      "values('host String, session_id String, raw_file String, ts Nullable(DateTime64(3)), kind String, block_index Int32, payload String, batch Int32', ('other','spare','fixture.jsonl',NULL,'none',0,'',1))",
+  };
+  let retainOlder = true;
+  const store: StoreReader = async function* (sql, params, decode) {
+    const sessions = `values('host String, session_id String, batch Int32, parent_session Nullable(String), role Nullable(String), started_at DateTime64(3)',
+      ('${h}','silent',1,NULL,NULL,${time(10)}),
+      ('${other}','wrong-host',1,NULL,NULL,${time(10)}),
+      ('${h}','held',2,NULL,NULL,${time(10)}),
+      ('${h}','uncommitted',3,NULL,NULL,${time(10)}),
+      ('${h}','mixed-parent',1,NULL,NULL,${time(10)}),
+      ('${h}','confirmed-child',1,'mixed-parent','tester',${time(12)}),
+      ('${h}','loading-child',2,'mixed-parent','reviewer',${time(13)}),
+      ('${h}','replacement-parent',1,NULL,NULL,${time(10)}),
+      ('${h}','replaced-child',2,'replacement-parent','reviewer',${time(14)}),
+      ('${other}','other-host-child',2,'replacement-parent','reviewer',${time(10)}),
+      ('${h}','out-of-window-child',3,'replacement-parent','reviewer',${time(120_000)})${
+        retainOlder
+          ? `, ('${h}','held',1,NULL,NULL,${time(10)}),
+               ('${h}','replaced-child',1,'replacement-parent','tester',${time(14)})`
+          : ""
+      })`;
+    const bindings = Object.entries(params).map(([name, value]): [string, string] => [
+      name,
+      String(value),
+    ]);
+    const result = read(
+      fixtureQuery(sql, bindings, { ...relations, "transcripts.sessions": sessions })
+    );
+    for (const line of result.trim().split("\n")) {
+      if (line) yield decode(JSON.parse(line));
+    }
+  };
+  const selection = { ...sqlCut, host: h, issue: "" };
+  const signal = new AbortController().signal;
+  for (const [session, count, reason] of [
+    ["silent", 0, undefined],
+    ["wrong-host", null, "skill transcript absent"],
+    ["uncommitted", null, "skill transcript loading"],
+  ] as const) {
+    const evidence = await readSessionSkills(store, { ...selection, session }, signal);
+    assert.equal(evidence.sessions[0].callsObserved, count, session);
+    assert.equal(evidence.transcriptIssue?.source, reason, session);
+  }
+  for (const retain of [true, false]) {
+    retainOlder = retain;
+    const evidence = await readSessionSkills(store, { ...selection, session: "held" }, signal);
+    assert.equal(evidence.sessions[0].callsObserved, null);
+    assert.equal(evidence.transcriptIssue?.source, "skill transcript loading");
+    assert.deepEqual(
+      evidence.sessions[0].reads.map(({ name, state }) => [name, state]),
+      [["fixture", "loaded"]]
+    );
+    const page = await readSkillSubagents(
+      store,
+      { ...selection, session: "replacement-parent", child: "", limit: 20, offset: 0 },
+      signal
+    );
+    assert.equal(page.total, retain ? 1 : 0);
+    assert.equal(page.loading, !retain);
+    assert.deepEqual(
+      page.rows.map(({ sessionId, role }) => [sessionId, role]),
+      retain ? [["replaced-child", "tester"]] : []
+    );
+    assert.equal(page.transcriptIssue, null);
+  }
+  const committed = await readSessionSkills(
+    store,
+    { ...selection, session: "held", observedAt: selection.observedAt + 1 },
+    signal
+  );
+  assert.equal(committed.sessions[0].callsObserved, 1);
+  assert.equal(committed.transcriptIssue, undefined);
+  const mixed = await readSkillSubagents(
+    store,
+    { ...selection, session: "mixed-parent", child: "", limit: 20, offset: 0 },
+    signal
+  );
+  assert.equal(mixed.total, 1);
+  assert.equal(mixed.loading, true);
+  assert.deepEqual(
+    mixed.rows.map(({ sessionId }) => sessionId),
+    ["confirmed-child"]
+  );
+  console.log("skill transcript control: host, cutoff, retained reads and loading child pages");
+}
+
 if (import.meta.main) {
   const tq = Bun.which("tq");
   assert(tq, "Install tq to run the synthetic SQL controls");
+  await verifySkillTranscriptCoverage((query) => readClickHouse(tq, query));
   const names = new Set<string>([
     ...Object.values(queries),
     experimentMembershipQuery({ ...sqlCut, previous: null }, undefined).sql,
@@ -601,7 +707,8 @@ if (import.meta.main) {
     .split("\n")
     .filter(Boolean)
     .map((line) => JSON.parse(line));
-  assert.equal(evidenceRows.find(({ present }) => present === 1)?.sessionId, s);
+  assert.equal(evidenceRows.length, 2);
+  assert.equal(evidenceRows.find(({ transcript }) => transcript === "present")?.sessionId, s);
   const callRows = evidenceRows.filter(({ candidates }) => candidates.length > 0);
   assert.equal(callRows.length, 1);
   const evidenceStates = Object.fromEntries(
@@ -694,7 +801,7 @@ if (import.meta.main) {
       sessionId: string;
       candidates: [string, ...unknown[]][];
       appended: number;
-      present: number;
+      transcript: string | null;
     }[] = readClickHouse(
       tq,
       fixtureQuery(
@@ -712,7 +819,8 @@ if (import.meta.main) {
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
-    assert.equal(result.find(({ present }) => present === 1)?.sessionId, s);
+    assert.equal(result.length, 2);
+    assert.equal(result.find(({ transcript }) => transcript === "present")?.sessionId, s);
     const reads = result.filter(({ candidates }) => candidates.length > 0);
     assert.equal(reads.length, 1);
     const [row] = reads;

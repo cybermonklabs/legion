@@ -174,7 +174,17 @@ test("Ask about this session opens the experiment selection with a host-qualifie
 test("the Skills tab shows one session and opens a subagent separately", () => {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   const { host, sessionId } = session;
-  const params = { issue: issue.key, host, session: sessionId, generation: receipt.generation };
+  const trialSelection: Selection = {
+    ...selection,
+    scope: { kind: "experiments", ids: [experiment.key] },
+  };
+  const trialReceipt = { ...receipt, scope: trialSelection.scope };
+  const params = {
+    experimentId: experiment.key,
+    host,
+    session: sessionId,
+    generation: receipt.generation,
+  };
   const read: SkillRead = {
     id: "confirmed-read",
     at: session.startedAt,
@@ -185,7 +195,7 @@ test("the Skills tab shows one session and opens a subagent separately", () => {
     reason: null,
   };
   const data: SessionSkills = {
-    receipt,
+    receipt: trialReceipt,
     sessions: [
       {
         sessionId,
@@ -210,16 +220,32 @@ test("the Skills tab shows one session and opens a subagent separately", () => {
       },
     ],
   };
-  client.setQueryData(["/api/timeline/skills", selection, params], data);
-  client.setQueryData(["/api/timeline/skill-subagents", selection, { ...params, offset: "0" }], {
-    receipt,
-    subagents: [{ sessionId: "child", role: "reviewer" }],
-    total: 21,
-    next: 20,
-  });
+  client.setQueryData(["/api/timeline/skills", trialSelection, params], data);
+  const partialChildren = "A child batch still needs to commit.";
+  client.setQueryData(
+    ["/api/timeline/skill-subagents", trialSelection, { ...params, offset: "0" }],
+    {
+      receipt: {
+        ...trialReceipt,
+        coverage: [
+          ...trialReceipt.coverage,
+          {
+            source: "skill subagents loading",
+            host,
+            through: null,
+            state: "partial",
+            detail: partialChildren,
+          },
+        ],
+      },
+      subagents: [{ sessionId: "child", role: "reviewer" }],
+      total: 21,
+      next: 20,
+    }
+  );
   const child = { ...params, session: "child", parent: sessionId };
-  client.setQueryData(["/api/timeline/skills", selection, child], {
-    receipt,
+  client.setQueryData(["/api/timeline/skills", trialSelection, child], {
+    receipt: trialReceipt,
     sessions: [
       {
         ...data.sessions[0],
@@ -230,18 +256,21 @@ test("the Skills tab shows one session and opens a subagent separately", () => {
       },
     ],
   } satisfies SessionSkills);
-  client.setQueryData(["/api/timeline/skill-subagents", selection, { ...child, offset: "0" }], {
-    receipt,
-    subagents: [],
-    total: 0,
-    next: null,
-  });
+  client.setQueryData(
+    ["/api/timeline/skill-subagents", trialSelection, { ...child, offset: "0" }],
+    {
+      receipt: trialReceipt,
+      subagents: [],
+      total: 0,
+      next: null,
+    }
+  );
   render(
     <QueryClientProvider client={client}>
       <SkillsPanel
-        group={{ kind: "issue", key: issue.key }}
-        selection={selection}
-        receipt={receipt}
+        group={experiment}
+        selection={trialSelection}
+        receipt={trialReceipt}
         host={host}
         session={sessionId}
         reload={() => undefined}
@@ -263,6 +292,7 @@ test("the Skills tab shows one session and opens a subagent separately", () => {
   expect(prior?.querySelector("time")?.dateTime).toBe("2024-12-31T22:10:00.000Z");
   expect(prior?.textContent).toContain("The tool returned selected lines.");
   expect(page.getByRole("heading", { name: "Subagents (21)" })).toBeDefined();
+  expect(page.getByText(partialChildren)).toBeDefined();
   expect(page.getByRole("button", { name: "Next subagents" })).toBeDefined();
   expect(page.queryByText("skill://child-guide")).toBeNull();
   fireEvent.click(page.getByRole("button", { name: "reviewer · child" }));
@@ -289,11 +319,11 @@ test.each([
     earlierReads: null,
     coverage: [
       {
-        source: "skill transcript",
+        source: "skill transcript absent",
         host: session.host,
         through: null,
         state: "unknown" as const,
-        detail: "No retained transcript is available for host-a at the selected generation.",
+        detail: "No transcript row for the fixture's selected host.",
       },
     ],
   },
@@ -303,14 +333,33 @@ test.each([
     earlierReads: null,
     coverage: [
       {
-        source: "skill transcript",
+        source: "skill transcript changed",
         host: session.host,
         through: null,
         state: "unknown" as const,
-        detail:
-          "An invalidation removed the transcript evidence for host-a after the selected generation.",
+        detail: "The fixture reports an invalidation after observation.",
       },
     ],
+  },
+  {
+    name: "waiting on a batch",
+    callsObserved: null,
+    earlierReads: null,
+    coverage: [
+      {
+        source: "skill transcript loading",
+        host: session.host,
+        through: null,
+        state: "unknown" as const,
+        detail: "The next fixture batch has no commit receipt.",
+      },
+    ],
+  },
+  {
+    name: "unavailable on an older server",
+    callsObserved: null,
+    earlierReads: null,
+    coverage: [],
   },
 ])(
   "the Skills tab explains when the transcript is $name",
@@ -353,14 +402,11 @@ test.each([
       </QueryClientProvider>
     );
     const page = within(document.body);
+    const evidence = page.getByRole("status", { name: "Skill read coverage" });
+    expect(evidence.getAttribute("data-state")).toBe(callsObserved === null ? "unknown" : "empty");
     const reason = coverage[0]?.detail;
-    const evidence = page.getByText((_, node) => {
-      if (node?.tagName !== "P") return false;
-      const text = node.textContent ?? "";
-      return reason ? text.includes(reason) : /\bno\b.*\btool[ -]calls?\b/i.test(text);
-    });
-    expect(/\bunknown\b/i.test(evidence.textContent ?? "")).toBe(callsObserved === null);
-    expect(page.queryByText(/^Not observed/)).toBeNull();
+    if (reason) expect(evidence.textContent).toContain(reason);
+    if (callsObserved === null && !reason) expect(evidence.textContent).not.toMatch(/\bchanged\b/i);
   }
 );
 
@@ -373,6 +419,7 @@ test("the Skills tab explains an unavailable transcript-based subagent list", as
     session: sessionId,
     generation: receipt.generation,
   };
+  const reason = "No commit receipt is available for the fixture child.";
   const read = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(
       async (url: RequestInfo | URL) => {
@@ -382,7 +429,7 @@ test("the Skills tab explains an unavailable transcript-based subagent list", as
           {
             error: {
               code: "skill_subagents_unknown",
-              message: "The selected transcript is unavailable for host-a.",
+              message: reason,
             },
           },
           { status: 409 }
@@ -425,10 +472,7 @@ test("the Skills tab explains an unavailable transcript-based subagent list", as
       </QueryClientProvider>
     );
     const page = within(document.body);
-    expect(
-      await page.findByText(/subagents unknown.*transcript is unavailable for host-a/i)
-    ).toBeDefined();
-    expect(page.queryByRole("heading", { name: /^Subagents \(/ })).toBeNull();
+    expect(await page.findByText(reason, { exact: false })).toBeDefined();
   } finally {
     read.mockRestore();
   }

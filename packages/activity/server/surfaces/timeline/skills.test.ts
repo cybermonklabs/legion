@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { sessionSkillsSchema } from "../../../shared/skills";
 import { createHandler } from "../../http";
 import { openModel } from "../../model";
 import type { StoreReader } from "../../sources/store";
@@ -29,39 +30,17 @@ const emptyEvidence = {
   changed: 0,
   payload: null,
   candidates: [],
-  present: 0,
+  transcript: null,
 };
 
 const retainedCalls: StoreReader = async function* (sql, params, decode) {
   expect(sql).toBe(skillHistoryCallsQuery);
   expect(params).toEqual(target);
-  if (Array.isArray(params.sessions) && params.sessions.includes("child"))
-    yield decode({
-      sessionId: "child",
-      callsObserved: "1",
-      changed: 0,
-      present: 0,
-      payload: null,
-      candidates: [
-        [
-          "child-call",
-          start + 2,
-          "exec_command",
-          "cat skills/example/SKILL.md",
-          null,
-          null,
-          null,
-          true,
-          null,
-          null,
-        ],
-      ],
-    });
   yield decode({
     sessionId: "worker",
     callsObserved: "2",
     changed: 0,
-    present: 0,
+    transcript: null,
     payload: null,
     candidates: [
       [
@@ -82,24 +61,22 @@ const retainedCalls: StoreReader = async function* (sql, params, decode) {
     sessionId: "worker",
     callsObserved: "0",
     changed: 0,
-    present: 0,
+    transcript: null,
     candidates: [],
     payload: JSON.stringify("<skills>\n- example: An example.\n- other: Another offer.\n</skills>"),
   });
 };
 
 const store: StoreReader = async function* (sql, params, decode, signal) {
-  yield decode({ ...emptyEvidence, present: 1 });
+  yield decode({ ...emptyEvidence, transcript: "present" });
   yield* retainedCalls(sql, params, decode, signal);
 };
 
-test("opening the worker loads one session even when subagent metadata exists", async () => {
+test("opening the worker loads only the selected session", async () => {
   const requested: string[] = [];
   const traced: StoreReader = async function* (sql, params, decode, signal) {
     if (sql === skillHistoryCallsQuery) {
-      requested.push(
-        ...(Array.isArray(params.sessions) ? params.sessions.map(String) : [String(params.session)])
-      );
+      requested.push(String(params.session));
     }
     yield* store(sql, params, decode, signal);
   };
@@ -178,9 +155,13 @@ test("a transcript append preserves committed reads and marks the coverage parti
   });
 });
 
-test("retained reads survive when the session transcript cannot be seen at the cutoff", async () => {
+test("retained reads survive while a new transcript batch waits to commit", async () => {
+  const storeWithLoadingBatch: StoreReader = async function* (sql, params, decode, signal) {
+    yield decode({ ...emptyEvidence, transcript: "loading" });
+    yield* retainedCalls(sql, params, decode, signal);
+  };
   const { sessions, transcriptIssue } = await readSessionSkills(
-    retainedCalls,
+    storeWithLoadingBatch,
     target,
     new AbortController().signal
   );
@@ -189,13 +170,13 @@ test("retained reads survive when the session transcript cannot be seen at the c
     offered: null,
     reads: [{ name: "example", state: "loaded" }],
   });
-  expect(transcriptIssue).toMatch(/no retained transcript/i);
+  expect(transcriptIssue?.source).toBe("skill transcript loading");
 });
 
 test("the evidence uses the role supplied by Timeline selection", async () => {
   const noTree: StoreReader = async function* (sql, _params, decode) {
     if (sql === skillHistoryCallsQuery) {
-      yield decode({ ...emptyEvidence, present: 1 });
+      yield decode({ ...emptyEvidence, transcript: "present" });
       yield decode({
         ...emptyEvidence,
         callsObserved: 1,
@@ -221,7 +202,7 @@ test("ClickHouse timeout leaves a specific recoverable error for the tab", async
 
 test("a tool result after the window end cannot prove a load inside it", async () => {
   const late: StoreReader = async function* (_sql, _params, decode) {
-    yield decode({ ...emptyEvidence, present: 1 });
+    yield decode({ ...emptyEvidence, transcript: "present" });
     yield decode({
       ...emptyEvidence,
       callsObserved: 1,
@@ -249,61 +230,40 @@ test("a tool result after the window end cannot prove a load inside it", async (
   });
 });
 
-const transcriptBatches = [
-  { host: target.host, session: "silent", batch: 1 },
-  { host: target.host, session: "pending", batch: 2 },
-  { host: target.host, session: "loading", batch: 3 },
-  { host: "other-host", session: "missing", batch: 1 },
-  { host: target.host, session: "invalidated", batch: 1 },
-  { host: target.host, session: "reset", batch: 1 },
-  { host: target.host, session: "worker", batch: 1 },
-  { host: target.host, session: "visit-only", batch: 1 },
-  { host: target.host, session: "experiment-child", batch: 1 },
-  { host: target.host, session: "experiment-parent", batch: 1 },
-];
-const loads = new Map([
-  [1, start + 80_000],
-  [2, target.observedAt],
-]);
-const mapped = [
-  "silent",
-  "missing",
-  "pending",
-  "loading",
-  "invalidated",
-  "reset",
-  "worker",
-  "mapped-child",
-];
+const transcriptStates: Record<string, string> = {
+  silent: "present",
+  loading: "loading",
+  invalidated: "changed",
+  reset: "changed",
+  worker: "present",
+  "visit-only": "present",
+  "experiment-child": "present",
+  "experiment-parent": "present",
+  "only-loading-parent": "present",
+};
+const mapped = ["silent", "missing", "loading", "invalidated", "reset", "worker", "mapped-child"];
 const issueChildren = [
-  { parent: "missing", sessionId: "mapped-child", role: "tester" },
-  { parent: "missing", sessionId: "unmapped-child", role: "reviewer" },
+  { sessionId: "mapped-child", role: "tester" },
+  { sessionId: "unmapped-child", role: "reviewer" },
 ];
-
-function storeChanged(session: string, observedAt: number) {
-  return (
-    (session === "invalidated" && observedAt <= target.observedAt) ||
-    (session === "reset" && !loads.has(3))
-  );
-}
-
-function storeHasTranscript(host: string, session: string, observedAt: number) {
-  return transcriptBatches.some(
-    (row) =>
-      row.host === host &&
-      row.session === session &&
-      (loads.get(row.batch) ?? Infinity) < observedAt
-  );
-}
+const transcriptPages: Record<
+  string,
+  { rows: { sessionId: string; role: string }[]; loading?: true }
+> = {
+  "experiment-parent": { rows: [{ sessionId: "experiment-child", role: "runner" }], loading: true },
+  loading: { rows: [{ sessionId: "retained-child", role: "runner" }] },
+  "only-loading-parent": { rows: [], loading: true },
+};
 
 const routeStore: StoreReader = async function* (sql, params, decode, signal) {
   const host = String(params.host);
   const session = String(params.session);
   const observedAt = Number(params.observedAt);
+  const transcript = transcriptStates[session] ?? "absent";
   expect(host).toBe(target.host);
   expect(observedAt).toBe(target.observedAt);
   if (sql === workflowSkillSessionsQuery) {
-    if (session === "visit-only" && storeHasTranscript(host, session, observedAt)) {
+    if (session === "visit-only") {
       yield decode({ host, sessionId: session, role: "reviewer" });
     }
   } else if (
@@ -314,30 +274,36 @@ const routeStore: StoreReader = async function* (sql, params, decode, signal) {
     if (session === "worker") {
       yield* retainedCalls(sql, params, decode, signal);
     }
-    if (storeChanged(session, observedAt)) {
+    if (transcript === "changed") {
       yield decode({ ...emptyEvidence, sessionId: session, changed: 1 });
     }
-    if (
-      sql.includes("FROM transcripts.sessions") &&
-      storeHasTranscript(host, session, observedAt)
-    ) {
-      yield decode({ ...emptyEvidence, sessionId: session, present: 1 });
-    }
-  } else if (sql.includes("events.session_invalidations")) {
     yield decode({
-      present: Number(storeHasTranscript(host, session, observedAt)),
-      changed: Number(storeChanged(session, observedAt)),
+      ...emptyEvidence,
+      sessionId: session,
+      transcript: transcript === "changed" ? "present" : transcript,
     });
   } else if (sql.includes("parent_session")) {
-    const children = params.issue
-      ? issueChildren
-      : [{ parent: "experiment-parent", sessionId: "experiment-child", role: "runner" }];
-    const rows = children.filter(
-      (row) => row.parent === session && (!params.child || params.child === row.sessionId)
-    );
+    const experimentPage = transcriptPages[session];
+    const candidates = params.issue
+      ? session === "missing"
+        ? issueChildren
+        : []
+      : (experimentPage?.rows ?? []);
+    const rows = params.child
+      ? candidates.filter((row) => params.child === row.sessionId)
+      : candidates;
     const offset = Number(params.offset);
+    if (!params.issue) {
+      yield decode({
+        sessionId: "",
+        role: null,
+        total: rows.length,
+        transcript,
+        loading: Number(!params.child && experimentPage?.loading === true),
+      });
+    }
     for (const { sessionId, role } of rows.slice(offset, offset + Number(params.limit))) {
-      yield decode({ sessionId, role, total: rows.length });
+      yield decode({ sessionId, role, total: rows.length, transcript: null, loading: 0 });
     }
   } else {
     throw new Error("Unrecognized Skills store read");
@@ -371,7 +337,13 @@ async function withSkillRoutes(run: (get: GetSkillRoute) => Promise<void>) {
     },
     experimentHosts: { modern: target.host, legacy: null },
     async *experiments() {
-      for (const sessionId of ["experiment-parent", "missing", "invalidated"]) {
+      for (const sessionId of [
+        "experiment-parent",
+        "missing",
+        "invalidated",
+        "loading",
+        "only-loading-parent",
+      ]) {
         yield {
           experimentId: "trial",
           host: target.host,
@@ -386,7 +358,7 @@ async function withSkillRoutes(run: (get: GetSkillRoute) => Promise<void>) {
     },
     async *activity() {},
     async *transcriptSpans() {
-      for (const sessionId of [...mapped, "experiment-parent"]) {
+      for (const sessionId of [...mapped, "experiment-parent", "only-loading-parent"]) {
         yield { host: target.host, sessionId, from: start + 1, to: target.to };
       }
     },
@@ -442,28 +414,27 @@ test("Skills distinguishes a committed transcript with no calls from an unavaila
     expect(await silent.json()).toMatchObject({
       sessions: [{ callsObserved: 0, reads: [], earlierReads: [], offered: null }],
     });
-    for (const session of ["missing", "pending", "loading"]) {
-      for (const period of [undefined, "window", "before"]) {
-        const response = await get("skills", session, period ? { period } : undefined);
-        expect(response.status).toBe(200);
-        const body = await response.json();
-        expect(body.sessions).toMatchObject([
-          { callsObserved: null, reads: [], earlierReads: null, offered: null },
-        ]);
-        expect(body).toMatchObject({
-          receipt: {
-            coverage: expect.arrayContaining([
-              expect.objectContaining({ source: "transcripts", state: "complete" }),
-              expect.objectContaining({
-                source: "skill transcript",
-                host: target.host,
-                state: "unknown",
-                detail: expect.stringMatching(/\S/),
-              }),
-            ]),
-          },
-        });
-      }
+    for (const [session, source, period] of [
+      ["missing", "skill transcript absent", undefined],
+      ["loading", "skill transcript loading", "window"],
+    ] as const) {
+      const response = await get("skills", session, period ? { period } : undefined);
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      expect(body.sessions).toMatchObject([
+        { callsObserved: null, reads: [], earlierReads: null, offered: null },
+      ]);
+      expect(body.receipt.coverage).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ source: "transcripts", state: "complete" }),
+          expect.objectContaining({
+            source,
+            host: target.host,
+            state: "unknown",
+            detail: expect.stringMatching(/\S/),
+          }),
+        ])
+      );
     }
   });
 });
@@ -477,14 +448,42 @@ test("Skills gives reset and invalidation evidence a reason distinct from a miss
         receipt: {
           coverage: expect.arrayContaining([
             expect.objectContaining({
-              source: "skill transcript",
+              source: "skill transcript changed",
               state: "unknown",
-              detail: expect.stringMatching(/\b(?:reset|invalidat\w*)\b/i),
+              detail: expect.stringMatching(/\S/),
             }),
           ]),
         },
         sessions: [{ callsObserved: null, reads: [], offered: null }],
       });
+    }
+  });
+});
+
+test("the Skills response requires exactly one typed reason for an unknown count", async () => {
+  await withSkillRoutes(async (get) => {
+    const response = await get("skills", "missing");
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(sessionSkillsSchema.safeParse(body).success).toBe(true);
+    const coverage = body.receipt.coverage.filter(
+      (row: { source: string }) => !row.source.startsWith("skill transcript")
+    );
+    const reason = {
+      source: "skill transcript absent",
+      host: target.host,
+      through: null,
+      state: "unknown",
+      detail: "Fixture transcript evidence is unavailable.",
+    };
+    for (const reasons of [
+      [],
+      [{ ...reason, host: null }],
+      [{ ...reason, detail: " " }],
+      [reason, reason],
+    ]) {
+      const receipt = { ...body.receipt, coverage: [...coverage, ...reasons] };
+      expect(sessionSkillsSchema.safeParse({ ...body, receipt }).success).toBe(false);
     }
   });
 });
@@ -536,6 +535,11 @@ test("Skill subagent pagination distinguishes issue links, a known empty transcr
       subagents: [{ sessionId: "experiment-child", role: "runner" }],
       total: 1,
       next: null,
+      receipt: {
+        coverage: expect.arrayContaining([
+          expect.objectContaining({ source: "skill subagents loading", state: "partial" }),
+        ]),
+      },
     });
     const child = await get("skill-subagents", "experiment-child", {
       ...experiment,
@@ -543,15 +547,28 @@ test("Skill subagent pagination distinguishes issue links, a known empty transcr
     });
     expect(child.status).toBe(200);
     expect(await child.json()).toMatchObject({ subagents: [], total: 0, next: null });
-    for (const [session, reason] of [
-      ["missing", /transcript/i],
-      ["invalidated", /\b(?:reset|invalidat\w*)\b/i],
-    ] as const) {
+    const loadingParent = await get("skill-subagents", "loading", experiment);
+    expect(loadingParent.status).toBe(200);
+    expect(await loadingParent.json()).toMatchObject({
+      subagents: [{ sessionId: "retained-child", role: "runner" }],
+      receipt: {
+        coverage: expect.arrayContaining([
+          expect.objectContaining({ source: "skill transcript loading", state: "partial" }),
+        ]),
+      },
+      total: 1,
+    });
+    const reasons = new Set<string>();
+    for (const session of ["missing", "invalidated", "only-loading-parent"]) {
       const response = await get("skill-subagents", session, experiment);
       expect(response.status).toBe(409);
-      expect(await response.json()).toMatchObject({
-        error: { code: "skill_subagents_unknown", message: expect.stringMatching(reason) },
+      const { error } = await response.json();
+      expect(error).toMatchObject({
+        code: "skill_subagents_unknown",
+        message: expect.stringMatching(/\S/),
       });
+      reasons.add(error.message);
     }
+    expect(reasons.size).toBe(3);
   });
 });

@@ -1,22 +1,30 @@
 # Skill evidence in the Timeline
 
 The Skills tab reads evidence for the selected session and host at the Timeline generation's observation cutoff.
-For `GET /api/timeline/skills`, a retained transcript committed before that cutoff can have `callsObserved: 0` and no skill reads.
-When the store has no retained transcript at the cutoff, including when its replacement batch is still loading, `callsObserved` is `null`.
-The `skill transcript` entry in `receipt.coverage` gives the reason and names the host.
-The Timeline's issue links and host coverage can remain available while the session's own transcript is absent.
-A file reset whose batch has yet to commit at the cutoff makes the transcript unknown and clears its skill evidence.
-A transcript invalidation at or after the cutoff has the same effect.
+For `GET /api/timeline/skills`, a transcript committed before the cutoff can have `callsObserved: 0` and no skill reads.
+When the count is `null`, exactly one `receipt.coverage` entry names the requested host and gives the reason in `detail`.
+
+- `skill transcript absent` means the store has no session row for that host and session.
+
+- `skill transcript loading` means a batch for the session did not commit before the cutoff, even if the store still holds an older session row.
+
+- `skill transcript changed` means a reset batch has yet to commit at the cutoff or the transcript was invalidated at or after the cutoff.
+
+Issue links and host coverage can remain available while the requested transcript is unavailable.
 An append preserves confirmed reads from committed batches and leaves unmatched offers unknown.
-Committed reads that still survive can remain visible when the session row is unavailable.
-The call count and offer inventory remain unknown in that case.
+If a session row is absent or loading, committed reads can still be visible, and the count, offer inventory and completeness of the earlier reads are unknown.
+A reset or invalidation clears the affected transcript's skill evidence.
 The Timeline's selected session supplies its worker role when available.
 An absent role stays unknown.
 
 `GET /api/timeline/skill-subagents` lists direct children by role and session ID, up to 20 per page.
 An issue-backed list uses the issue session map and remains readable when the selected transcript is unavailable.
-An experiment list uses retained transcript metadata.
-If the selected transcript is unavailable for that list, the route returns HTTP 409 with `skill_subagents_unknown` and a reason.
+An experiment list uses retained transcript metadata and counts visible children in `total`.
+The list keeps those children when another child's transcript metadata is still loading and adds a `skill subagents loading` coverage entry with state `partial`.
+A child's earlier committed row can still establish its link and role while a replacement batch is loading.
+If that earlier row is gone and its replacement is still loading, the child is omitted and the receipt marks the list incomplete.
+If the parent transcript is unavailable, the list can still show visible children with the appropriate `skill transcript` reason and state `partial`.
+If the list has no visible children and either the parent transcript is unavailable or a child batch is still loading, the route returns HTTP 409 with `skill_subagents_unknown` and a reason.
 Opening a child checks that child's own transcript evidence.
 
 The issue inspector's **Workflow skills** tab finds sessions named in the issue's workflow visits.
@@ -35,12 +43,17 @@ An omitted completion field in a fixture takes the value shown in `server/skill-
 
 A native reader's path can be `skill://name`, `skill://pi-envoy/name`, `skill://agent-infra/name`, or a direct path ending in `/name/SKILL.md`.
 A name begins with a letter, digit, underscore or hyphen and can also contain a dot after its first character.
-A line selection, such as `:1-20`, is stripped from the reported file path. A successful selection is marked Unknown with a partial-read reason because it does not establish a full guide read.
+A line selection, such as `:1-20`, is stripped from the reported file path.
+A successful selection is marked Unknown with a partial-read reason because it does not establish a full guide read.
 The skill URI is available when the reader used a URI.
 The filesystem path is unknown in that case.
 
-`read` accepts semicolon lists and recorded comma or whitespace lists of local paths. The path-list notice must match the requested operands before a member can be Loaded or Failed. A comma between line ranges stays part of the selector.
-The detector uses the full local file header or an explicit error for the requested operand. Skill URLs use the captured order. Reference files take their own result slots, and a partial sequence of headers needs a named result to anchor it.
+`read` accepts semicolon lists and recorded comma or whitespace lists of local paths.
+The path-list notice must match the requested operands before a member can be Loaded or Failed.
+A comma between line ranges stays part of the selector.
+The detector uses the full local file header or an explicit error for the requested operand.
+Skill URLs use the captured order.
+Reference files take their own result slots, and a partial sequence of headers needs a named result to anchor it.
 Missing or conflicting member evidence stays Unknown, even when the overall call succeeded.
 
 The shell grammar accepts a single invocation such as `cat -- a/{x,y}/SKILL.md a/README.md`.
@@ -86,7 +99,8 @@ A digest, a prose tag mention, malformed JSON or a missing, nested or malformed 
 
 The tab lists the union of observed offers in committed captures before the end of the selected window.
 The tab lists earlier reads separately and uses them with the in-window reads to check offers from the start of the session through the end of the window.
-Both checks exclude calls started at or after the end of the window and apply transcript resets and the selected generation's commit cutoff. An earlier attempt whose result arrived at or after the window end stays Unknown.
+Both checks exclude calls started at or after the end of the window and apply transcript resets and the selected generation's commit cutoff.
+An earlier attempt whose result arrived at or after the window end stays Unknown.
 The evidence request reads both periods together.
 If the store cannot complete that read, the tab requests the in-window reads and leaves unmatched offers unknown.
 The captured inventory shows which guides were listed, including when the list was empty.

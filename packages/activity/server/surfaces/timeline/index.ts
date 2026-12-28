@@ -2,9 +2,9 @@ import { z } from "zod";
 import { experimentIdSchema, issueKeySchema, pageSize } from "../../../shared/contract";
 import {
   sessionSkillsSchema,
+  skillSubagentsLoadingSource,
   skillSubagentsSchema,
   skillSubagentsUnknown,
-  skillTranscriptSource,
   workflowSkillSessionsSchema,
 } from "../../../shared/skills";
 import {
@@ -24,13 +24,7 @@ import { iso, type SelectionRead, staleGeneration, withSelection } from "../../s
 import { TranscriptObservationError } from "../../sources";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { TimelineRead } from "./read";
-import {
-  readSessionSkills,
-  readSkillSubagents,
-  readSkillTranscript,
-  readWorkflowSkillSessions,
-  skillTranscriptIssue,
-} from "./skills";
+import { readSessionSkills, readSkillSubagents, readWorkflowSkillSessions } from "./skills";
 import { timelineSurface } from "./storage";
 
 export { migrations, refresh } from "./storage";
@@ -172,14 +166,16 @@ function skillsRoute(
         session: target.session,
         issue: isIssue ? target.issue : "",
       };
-      const [child] =
+      const child =
         !mapped && parent && parent !== target.session
-          ? await readSkillSubagents(
-              store,
-              { ...cut, session: parent, child: target.session, limit: 1, offset: 0 },
-              context.signal
-            )
-          : [];
+          ? (
+              await readSkillSubagents(
+                store,
+                { ...cut, session: parent, child: target.session, limit: 1, offset: 0 },
+                context.signal
+              )
+            ).rows[0]
+          : undefined;
       const [visit] =
         !mapped && !child && isIssue && !parent
           ? await readWorkflowSkillSessions(store, cut, 1, context.signal)
@@ -195,17 +191,33 @@ function skillsRoute(
           param(context.url, "offset", z.string().regex(/^[0-9]{1,6}$/), false) ?? 0
         );
         const limit = 20;
-        const rows = await readSkillSubagents(
+        const { rows, total, transcriptIssue, loading } = await readSkillSubagents(
           store,
           { ...cut, child: "", offset, limit },
           context.signal
         );
-        const transcriptIssue = isIssue
-          ? null
-          : skillTranscriptIssue(await readSkillTranscript(store, cut, context.signal));
         if (model.current()?.id !== receipt.generation) throw staleGeneration();
-        if (transcriptIssue) throw new HttpError(409, skillSubagentsUnknown, transcriptIssue);
-        const total = rows[0]?.total ?? offset;
+        const loadingChildren =
+          "Some child transcript batches were not committed before this generation.";
+        const unknown = loading ? loadingChildren : transcriptIssue?.detail;
+        if (total === 0 && unknown) throw new HttpError(409, skillSubagentsUnknown, unknown);
+        if (loading) {
+          receipt.coverage.push({
+            source: skillSubagentsLoadingSource,
+            host: target.host,
+            through: null,
+            state: "partial",
+            detail: loadingChildren,
+          });
+        }
+        if (transcriptIssue) {
+          receipt.coverage.push({
+            ...transcriptIssue,
+            host: target.host,
+            through: null,
+            state: "partial",
+          });
+        }
         return {
           receipt,
           subagents: rows.map(({ sessionId, role }) => ({ sessionId, role })),
@@ -222,11 +234,10 @@ function skillsRoute(
       if (model.current()?.id !== receipt.generation) throw staleGeneration();
       if (transcriptIssue) {
         receipt.coverage.push({
-          source: skillTranscriptSource,
+          ...transcriptIssue,
           host: target.host,
           through: null,
           state: "unknown",
-          detail: transcriptIssue,
         });
       }
       return { receipt, sessions };
