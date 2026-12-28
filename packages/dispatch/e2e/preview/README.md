@@ -28,7 +28,7 @@ This example uses an invented project and issue.
 }
 ```
 
-For each issue in scope the loader copies its spec and Verification document at their newest text, asks with answers and resolutions, comments with replies and resolutions, messages, and results recorded on its checks.
+For each issue in scope the loader copies its spec and Verification document at their newest text, asks with answers and resolutions, comments with replies and resolutions, and results recorded on its checks.
 It links the parent if the scope also names that parent.
 Other documents, their comments and asks, files, images and children stay in the source.
 If a comment's quote is absent from the newest text, the copy keeps the comment without its anchor.
