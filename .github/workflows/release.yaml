@@ -886,7 +886,8 @@ jobs:
         with:
           restore-repository-cache: 'false'
       # The image's server announces the release the Go modules replace nats-server with, and the
-      # image runs as the stock image runs (bazel/images/nats-hub/nats_hub_image_test.py).
+      # image runs as the stock image runs (bazel/images/nats-hub/nats_hub_image_test.py). This also
+      # refuses to publish an index that testnats.HubImage does not name.
       - name: Test the image
         run: bazel test --config=ci //bazel/images/nats-hub:nats_hub_image_test
       - name: Archive the image index
