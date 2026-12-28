@@ -495,9 +495,10 @@ func (s *server) recordPendingMessageDelivery(
 			var untried bool
 			if err := tx.QueryRow(ctx, `
 				select first_tried_at is null from delivery_intents
-				where post_kind = $1 and post_id = $2 and target = $3 and attempt = $4
+				where post_kind in ('`+model.IntentPostMessage+`', '`+model.IntentPostBroadcast+`')
+				  and post_id = $1 and target = $2 and attempt = $3
 				for update
-			`, messageIntentPostKind(message), message.ID, target, stranded.Attempt).Scan(&untried); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			`, message.ID, target, stranded.Attempt).Scan(&untried); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
 			stranded.MessageID, stranded.State = message.ID, "failed"
