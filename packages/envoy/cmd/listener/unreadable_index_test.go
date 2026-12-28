@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -179,25 +180,19 @@ func TestADrainWhoseIndexCannotBeReadGivesUpNoReadableCopyTheIndexNamesBelowTheF
 // TestADrainWhoseIndexCannotBeReadGivesUpNoReadableCopyAboveTheStreamsFirst keeps a copy on a role's
 // lane, which has no cursor, has passes index it, and then removes every message below a filler
 // stored just before the copy, as age removes them, so the stream's first sequence lies past the
-// lane's cursor and below the copy. With the read floor past every message and both reads that
-// validate the index unreadable, a drain may give up only the stretch below the stream's first
-// sequence: the copy the index named is still in the stream, so it must lie in no given-up notice,
-// and once the index reads again a walk forwards it.
+// lane's cursor and below the copy. With both reads that validate the index unreadable, the drain's
+// next read from the cursor gives up the stretch below the stream's first sequence: it must end
+// below the copy the index named whatever the read floor, here one past every message, since the
+// copy is still in the stream. The control heals the reads, and the next read past that stretch
+// answers the copy.
 func TestADrainWhoseIndexCannotBeReadGivesUpNoReadableCopyAboveTheStreamsFirst(t *testing.T) {
 	t.Parallel()
 	reads := bustest.StartUnreadableReads(t, testnats.URL(t))
 	harness, _ := heldSessionHarness(t, setupPublishTestClientOn(t, reads.URL()))
-	forwards := make(chan string, 8)
 	cfg := harness.config
-	cfg.forwardRole = inlineForward(func(_ string, item contracts.Envelope, _ string, _ time.Duration) error {
-		forwards <- item.EventID
-		return nil
-	})
-	cfg = wireTestRoleForwarder(t, cfg)
 	ctx := testwait.Context(t)
 	role := "unread-index-base-" + id.New()
 	lane := keptLane{role: role}
-	const holder = "ses_unread_index_base_holder"
 	for range 2 {
 		if _, err := harness.client.JS().Publish(sweepBlockFiller, []byte("{}"), natsgo.Context(ctx)); err != nil {
 			t.Fatalf("store a filler message: %v", err)
@@ -222,7 +217,7 @@ func TestADrainWhoseIndexCannotBeReadGivesUpNoReadableCopyAboveTheStreamsFirst(t
 	if err := harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: filler.Sequence}, natsgo.Context(ctx)); err != nil {
 		t.Fatalf("remove the messages below %d from the stream, as age removes them: %v", filler.Sequence, err)
 	}
-	_, first, _, err := cfg.client.StreamPosition(ctx)
+	_, first, last, err := cfg.client.StreamPosition(ctx)
 	if err != nil || first != filler.Sequence || first <= 1 || first >= kept.sequence {
 		t.Fatalf("UNKNOWN: the stream's first sequence is %d (%v), want %d, past the lane's cursor at 0 and below the copy at %d", first, err, filler.Sequence, kept.sequence)
 	}
@@ -234,48 +229,28 @@ func TestADrainWhoseIndexCannotBeReadGivesUpNoReadableCopyAboveTheStreamsFirst(t
 	if err != nil || record == 0 {
 		t.Fatalf("read the sweep's record: %d, %v", record, err)
 	}
-	cfg.keptFloorBytes = 1
-	claimRoleWith(t, harness, holder, role, liveRoleActEntry)
-	walk := func() (roleKeepDrainResult, error) {
-		t.Helper()
-		head, err := readKeptLaneHead(ctx, harness.client, lane)
-		if err != nil {
-			t.Fatalf("read role %s's lane head: %v", role, err)
-		}
-		return walkKeptRole(ctx, cfg, lane, holder, liveRoleActEntry, head, time.Now, reportsInline)
-	}
-	requireNoNoticeOfTheCopy := func(when string) {
-		t.Helper()
-		for _, notice := range givenUpNoticesOf(t, harness.client, role) {
-			if notice.From <= kept.sequence && kept.sequence <= notice.Through {
-				t.Fatalf("%s role %s's lane holds the given-up notice %+v; want none that covers the copy at %d, which the stream still holds above its first sequence %d", when, role, notice, kept.sequence, first)
-			}
-		}
-	}
 
 	reads.FailSequence(index.through, -1)
 	reads.FailSequence(record, -1)
-	result, err := walk()
-	t.Logf("the walk while the index end at %d and the record at %d could not be read ended %v, forwarded %d (%v)", index.through, record, result.end, result.forwarded, err)
+	_, err = nextKeptCopy(ctx, cfg, lane, 0)
 	if !unreadAt(reads, index.through) || !unreadAt(reads, record) {
-		t.Fatalf("the walk did not read both the index end at %d and the record at %d, so it did not meet the fault:\n%s", index.through, record, harness.logs.String())
+		t.Fatalf("UNKNOWN: the read did not meet both faults, the index end at %d and the record at %d (%v):\n%s", index.through, record, err, harness.logs.String())
 	}
-	requireNoNoticeOfTheCopy("after the walk that could not read the index,")
-	delivered := len(forwards)
-	if cursor, err := harness.client.ReadKeptRoleCursor(ctx, role); err != nil || delivered == 0 && cursor.Cursor.Kept >= kept.sequence {
-		t.Fatalf("role %s's cursor after the walk = %+v, %v, with %d forwards; want the copy at %d forwarded or left for a later walk", role, cursor, err, delivered, kept.sequence)
+	var gap *keptGap
+	if !errors.As(err, &gap) || gap.reason != bus.KeptGivenUpBelowBase || gap.start != 1 {
+		t.Fatalf("UNKNOWN: the read of role %s's lane from its cursor at 0 answered %v, want the stretch from 1 below the stream's first sequence %d given up", role, err, first)
+	}
+	floor := last + 1
+	if end := gap.end(floor); end >= kept.sequence {
+		t.Fatalf("with the index unreadable the drain gives up role %s's lane from 1 through %d at the read floor %d, past the copy at %d, which the stream still holds above its first sequence %d: want the stretch to end below the copy",
+			role, end, floor, kept.sequence, first)
 	}
 
 	reads.Heal()
-	if delivered == 0 {
-		if result, err := walk(); err != nil || result.forwarded != 1 {
-			t.Fatalf("the walk once the index reads again forwarded %d (%v), want the copy at %d", result.forwarded, err, kept.sequence)
-		}
+	next, err := nextKeptCopy(ctx, cfg, lane, first-1)
+	if err != nil || next.stored.Sequence != kept.sequence {
+		t.Fatalf("control: once the index reads, the read of role %s's lane past %d answered %+v, %v, want the copy at %d", role, first-1, next.stored, err, kept.sequence)
 	}
-	if forwarded := testwait.Receive(t, "the copy's forward", forwards); forwarded != item.EventID {
-		t.Fatalf("the walks forwarded event %s, want %s", forwarded, item.EventID)
-	}
-	requireNoNoticeOfTheCopy("after the walks,")
 }
 
 // TestADuplicateKeepOfAnOlderCopyItCannotReadStoresASecondCopyAndOneListenerForwardsOne repeats one
