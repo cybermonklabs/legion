@@ -354,11 +354,13 @@ const INBOX_CODE = "**/assets/inbox-surface-*.js";
 
 async function holdInboxCode(page: Page) {
   const code = Promise.withResolvers<void>();
+  const calls: Promise<void>[] = [];
   let request: Request | undefined;
-  const hold = async (route: Route) => {
+  const hold = (route: Route) => {
     request ??= route.request();
-    await code.promise;
-    await route.continue();
+    const call = code.promise.then(() => route.continue());
+    calls.push(call);
+    return call;
   };
   await page.route(INBOX_CODE, hold);
   return {
@@ -373,6 +375,7 @@ async function holdInboxCode(page: Page) {
     },
     async release() {
       code.resolve();
+      await Promise.all(calls);
       await page.unroute(INBOX_CODE, hold);
     },
     async expectLoaded() {
