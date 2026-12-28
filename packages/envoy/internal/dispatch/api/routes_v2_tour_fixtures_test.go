@@ -39,7 +39,7 @@ const tourSession = "session-tour-0123456789"
 
 const tourRecipient = "session-tour-recipient"
 
-func tourDeliveryListener(t *testing.T, upstream string) string {
+func tourDeliveryListener(t *testing.T, upstream string, moveRegistrations *sync.Map) string {
 	t.Helper()
 	target, err := url.Parse(upstream)
 	if err != nil {
@@ -50,6 +50,13 @@ func tourDeliveryListener(t *testing.T, upstream string) string {
 		`"roles":[],"capabilities":["aside","btw","steer"]}]`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.Method == http.MethodGet && r.URL.Query().Get("view") == "live-move-registration":
+			registration, live := moveRegistrations.Load(strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
+			if !live {
+				http.NotFound(w, r)
+				return
+			}
+			WriteJSON(w, http.StatusOK, registration)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 			writeSessionRecord(t, w, recipients, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":

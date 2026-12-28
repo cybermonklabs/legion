@@ -177,8 +177,11 @@ func withUndeclaredMember(t *testing.T, body any) any {
 	return members
 }
 
-func declaredQueryKeys(query any) []string {
-	keys := []string{"session"}
+func declaredQueryKeys(route apiRoute) []string {
+	keys := []string{}
+	if !route.NoSession {
+		keys = append(keys, "session")
+	}
 	var collect func(typ reflect.Type)
 	collect = func(typ reflect.Type) {
 		for index := range typ.NumField() {
@@ -193,8 +196,8 @@ func declaredQueryKeys(query any) []string {
 			}
 		}
 	}
-	if query != nil {
-		collect(reflect.TypeOf(query))
+	if route.Query != nil {
+		collect(reflect.TypeOf(route.Query))
 	}
 	slices.Sort(keys)
 	return keys

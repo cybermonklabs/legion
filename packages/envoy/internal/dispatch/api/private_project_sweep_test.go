@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,7 +21,8 @@ import (
 var sweepKinds = []string{"issues", "projects", "artifacts", "asks", "comments", "messages", "results"}
 
 func sweepKind(pattern string) string {
-	kind, _, _ := strings.Cut(strings.TrimPrefix(pattern, "/api/v1/"), "/")
+	_, versioned, _ := strings.Cut(strings.TrimPrefix(pattern, "/api/"), "/")
+	kind, _, _ := strings.Cut(versioned, "/")
 	if !slices.Contains(sweepKinds, kind) {
 		return ""
 	}
@@ -163,15 +163,25 @@ func (rig *privateProjectRig) sweepSend(t *testing.T, token, method, path string
 	return sweepAnswer{response.Code, code}
 }
 
-func projectWriteRoutes() []string {
-	var routes []string
-	for _, route := range packageRegistries().declarations() {
-		if route.WriteClass == scopeProject {
-			routes = append(routes, route.Method+" "+route.Pattern)
+func projectWriteRoutes() []apiRoute {
+	var routes []apiRoute
+	for _, route := range composedTable(false) {
+		if route.Method != http.MethodGet && route.Scope == scopeProject {
+			routes = append(routes, route)
 		}
 	}
-	sort.Strings(routes)
+	slices.SortFunc(routes, func(a, b apiRoute) int { return strings.Compare(composedName(a), composedName(b)) })
 	return routes
+}
+
+func sweptProjectWrite(route apiRoute) bool {
+	return route.Method != http.MethodGet && route.Scope == scopeProject && sweepKind(route.Pattern) != ""
+}
+
+// servesItsOwnProjectAlone is a route that refuses a credential of another project even where the
+// project is public: its policy says so, or it admits the project's own daemon alone.
+func servesItsOwnProjectAlone(route apiRoute) bool {
+	return route.OwnProjectOnly || route.Caller.Kind == callerProjectDaemon
 }
 
 // If this test fails because it is brittle, delete it.
@@ -181,26 +191,29 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PUB", "name": "PUB"}); created.Code != http.StatusCreated {
 		t.Fatalf("create project PUB: status=%d body=%s", created.Code, created.Body.String())
 	}
+	visits := visitsOf(t, false, sweptProjectWrite)
 	var reached, routes atomic.Int64
 	t.Run("each route", func(t *testing.T) {
-		for _, route := range projectWriteRoutes() {
+		for _, served := range projectWriteRoutes() {
+			route, method, pattern := composedName(served), served.Method, served.Pattern
 			t.Run(route, func(t *testing.T) {
 				t.Parallel()
-				method, pattern, _ := strings.Cut(route, " ")
 				kind := sweepKind(pattern)
 				if kind == "" {
 					return
 				}
 				absent := rig.sweepSend(t, scopedToken, method, sweepMissing(pattern, kind))
-				if absent.code == "OAUTH_SCOPE_REQUIRED" || absent.code == "NOT_JSON" {
+				visits.add(served)
+				if answersCode(absent.code, apicode.OAuthScopeRequired) || absent.code == "NOT_JSON" {
 					return
 				}
-				if absent.code != apicode.ProjectScope.V1Name() {
+				if !answersCode(absent.code, apicode.ProjectScope) {
 					t.Errorf("%s at an object that does not exist: %d %s, want 403 %s", route, absent.status, absent.code, apicode.ProjectScope.V1Name())
 				}
 				for _, path := range sweepHeld(pattern, rig.sweepMake(t, "PUB", kind)) {
-					if got := rig.sweepSend(t, scopedToken, method, path); got.code == apicode.ProjectScope.V1Name() {
-						t.Errorf("%s at %s: %d %s, want the handler's answer, as a credential that names no project gets", route, path, got.status, got.code)
+					if got := rig.sweepSend(t, scopedToken, method, path); answersCode(got.code, apicode.ProjectScope) != servesItsOwnProjectAlone(served) {
+						t.Errorf("%s at %s: %d %s; refused %s = %v, want %v", route, path, got.status, got.code,
+							apicode.ProjectScope.Name(), !servesItsOwnProjectAlone(served), servesItsOwnProjectAlone(served))
 					}
 					reached.Add(1)
 				}
@@ -219,12 +232,11 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 	t.Parallel()
 	byKind := map[string][]string{}
 	for _, route := range projectWriteRoutes() {
-		_, pattern, _ := strings.Cut(route, " ")
-		kind := sweepKind(pattern)
+		kind := sweepKind(route.Pattern)
 		if kind == "" {
 			continue
 		}
-		byKind[kind] = append(byKind[kind], route)
+		byKind[kind] = append(byKind[kind], composedName(route))
 	}
 	storetest.SkipWithoutDatabase(t)
 	var refused, routes atomic.Int64
@@ -257,7 +269,7 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 						if got != absent {
 							t.Errorf("%s at %s: %d %s, and at an object that does not exist %d %s, want one answer", set.route, path, got.status, got.code, absent.status, absent.code)
 						}
-						if got.code == apicode.ProjectScope.V1Name() {
+						if answersCode(got.code, apicode.ProjectScope) {
 							refused.Add(1)
 							reached = true
 						}
@@ -272,7 +284,7 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 				for _, route := range byKind[kind] {
 					method, pattern, _ := strings.Cut(route, " ")
 					for _, path := range sweepHeld(pattern, rig.sweepMake(t, privateTestProject, kind)) {
-						if got := rig.sweepSend(t, namingToken, method, path); got.code == apicode.ProjectScope.V1Name() {
+						if got := rig.sweepSend(t, namingToken, method, path); answersCode(got.code, apicode.ProjectScope) {
 							t.Errorf("%s at %s by the token that names the private project: %d %s, want the handler's answer", route, path, got.status, got.code)
 						}
 					}

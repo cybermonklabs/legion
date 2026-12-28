@@ -26,6 +26,7 @@ type routeTour struct {
 	served                      *server
 	routes                      map[string]apiRoute
 	listener                    *fakeListener
+	moveRegistrations           *sync.Map
 	agentStream                 *agentstream.Memory
 	github                      *tourGitHub
 	secrets                     *tourSecretsBroker
@@ -69,7 +70,8 @@ const tourContentWriteInstructions = "Shorten the route probe question."
 func newRouteTour(t *testing.T) *routeTour {
 	t.Helper()
 	fakeURL, listener := newFakeListener(t, nil, nil)
-	listenerURL := tourDeliveryListener(t, fakeURL)
+	moveRegistrations := &sync.Map{}
+	listenerURL := tourDeliveryListener(t, fakeURL, moveRegistrations)
 	github := &tourGitHub{answers: map[string]http.HandlerFunc{}}
 	githubURL := githubtest.Server(t, githubtest.Spec{Handle: github.serve})
 	secrets := newTourSecretsBroker(t)
@@ -101,6 +103,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		oidc:                     serviceTokens.verifier(t),
 		projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
 		accessAccounts:           []ServiceSubject{{Subject: tourAccessAccount}},
+		sessionMoveConsumers:     []ServiceSubject{{Subject: sessionMoveWatch}},
 		privacyStores:            privacyTestStores(),
 		exclusionRosterReaders:   map[string]string{tourExclusionProject: tourExclusionService, "NOROSTER": tourExclusionService},
 		agentStream:              agentStream,
@@ -116,7 +119,7 @@ func newRouteTour(t *testing.T) *routeTour {
 	principals.header = headerIdentity(database)
 	tour := &routeTour{
 		handler: handler, database: database, served: served, routes: tourRouteIndex(served),
-		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
+		listener: listener, moveRegistrations: moveRegistrations, github: github, secrets: secrets, brokerTokens: brokerTokens,
 		serviceTokens:  serviceTokens,
 		agentStream:    agentStream,
 		personToken:    personalTokenOwnedBy(t, database, "alice", model.ScopePerson),
@@ -132,7 +135,7 @@ func newRouteTour(t *testing.T) *routeTour {
 
 func tourRouteIndex(served *server) map[string]apiRoute {
 	routes := map[string]apiRoute{}
-	for _, route := range served.routes() {
+	for _, route := range composedOf(served) {
 		if route.v2Bound() {
 			routes[route.Method+" "+route.Pattern] = route
 		}

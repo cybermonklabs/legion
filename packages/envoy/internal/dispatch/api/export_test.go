@@ -1,10 +1,17 @@
 package api
 
 import (
+	"context"
 	"maps"
 	"slices"
 	"testing"
 )
+
+// SetComposition gives this package's tests the composition their servers mount and the routes it
+// composes (composedByApp).
+func SetComposition(mount func(RouteMux, context.Context, Deps) Background, routes func(Deps) []Route) {
+	composedByApp = composition{Mount: mount, Routes: routes}
+}
 
 // GoingExempt is why the going catalogue leaves the route's write out, as its declaration states
 // it, empty where it states none.

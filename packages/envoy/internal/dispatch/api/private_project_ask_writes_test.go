@@ -274,7 +274,7 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 	rig := newPrivateAskRig(t)
 	writes := askWrites()
 	routes := map[string]apiRoute{}
-	for _, route := range (&server{}).routes() {
+	for _, route := range composedTable(false) {
 		name := route.Method + " " + route.Pattern
 		routes[name] = route
 	}
