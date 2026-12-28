@@ -13,8 +13,10 @@
 //!   there;
 //! - `pause`: where `pause.txt` is there, its run removes it, writes `state/paused`, and waits until `go` is there, which
 //!   it removes: so a test can edit while a run goes on;
+//! - `via`: its param rests on the load only through another answer, about its base (`{"own": ["base", <unit>]}`);
+//! - each run of it adds a line to `state/ran.log`;
 //! - each source of its param, read at the load (`e:`) or when the question comes (`q:`), as a load reads what a question
-//!   needs: `lazy` (`params/<unit>.txt`), `q:out:<unit>` (the output of a unit that this one needs), `opt:<name>`
+//!   needs: `lazy` (`params/<unit>.txt`), `out:<unit>` (the output of another unit, needed or not), `opt:<name>`
 //!   (`opt/<name>.txt`, which may be missing), `dir:<name>` (the names in `dirs/<name>`), `q:gen` (the names in `gen`, of
 //!   those that the units that this one needs write there), `var` (the variable `V`), `varfile` (`vars/v-<V>.txt`), `hid`
 //!   (`state/hidden.txt`, which the load leaves out: the client hands it), `hidfile` (the file
@@ -264,15 +266,23 @@ impl Loaded {
             return full("answer", json!("yes"));
         }
         let own = question.get("own").and_then(Value::as_array);
-        if let Some([kind, unit]) = own.map(Vec::as_slice)
-            && kind == "param"
-        {
+        if let Some([kind, unit]) = own.map(Vec::as_slice) {
             let unit = unit.as_str().unwrap_or_default();
-            if note {
-                let log = fs::OpenOptions::new().create(true).append(true).open("state/asked.log");
-                writeln!(log.expect("its log"), "{unit}").expect("its log");
+            let param = self.param(unit).map_or(json!(false), |param| json!(param));
+            if kind == "base" {
+                return full("answer", param);
             }
-            return full("answer", self.param(unit).map_or(json!(false), |param| json!(param)));
+            if kind == "param" {
+                if note {
+                    let log = fs::OpenOptions::new().create(true).append(true).open("state/asked.log");
+                    writeln!(log.expect("its log"), "{unit}").expect("its log");
+                }
+                // With `via`, the param rests on the load only through the answer about its base.
+                if self.unit(unit).is_some_and(|one| one.has("via")) {
+                    return json!({"answer": param, "rests_on": [{"own": ["base", unit]}], "complete": true});
+                }
+                return full("answer", param);
+            }
         }
         json!(null)
     }
@@ -317,6 +327,8 @@ fn run(loaded: &Loaded, name: &str) -> Value {
     if fs::remove_file(format!("crash/{name}")).is_ok() {
         std::process::exit(1);
     }
+    let log = fs::OpenOptions::new().create(true).append(true).open("state/ran.log");
+    writeln!(log.expect("its log"), "{name}").expect("its log");
     if loaded.unit(name).is_some_and(|unit| unit.has("pause")) && fs::remove_file("pause.txt").is_ok() {
         fs::write("state/paused", "").expect("its state");
         let began = std::time::Instant::now();
