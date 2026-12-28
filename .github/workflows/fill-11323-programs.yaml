@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: legion-fill-11323-programs-bb3cfbc81e53a6e1968a2be65d9dddef14af9007
+  group: legion-fill-11323-programs-2e684247c88dda925e91b182f6ed55ea7ee5dec1
   cancel-in-progress: false
 
 jobs:
@@ -33,7 +33,7 @@ jobs:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: bb3cfbc81e53a6e1968a2be65d9dddef14af9007
+          ref: 2e684247c88dda925e91b182f6ed55ea7ee5dec1
           # The full worktree needs the head's blobs before it can run CI.
           fetch-depth: 1
           persist-credentials: false
@@ -42,10 +42,10 @@ jobs:
         run: |
           set -euo pipefail
           head=$(git rev-parse HEAD)
-          [[ "$head" == bb3cfbc81e53a6e1968a2be65d9dddef14af9007 ]]
+          [[ "$head" == 2e684247c88dda925e91b182f6ed55ea7ee5dec1 ]]
           git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$head"
-          base=566585952bd44e52c4c9e903580dc2a346405b1e
-          [[ "$(git show -s --format=%P "$head")" == "566585952bd44e52c4c9e903580dc2a346405b1e 881f18103e66428aa7ebf6679cb02beccd22a2b2" ]]
+          base=b6ea707eaad8e110b362538d81869a036bc5b011
+          git merge-base --is-ancestor b6ea707eaad8e110b362538d81869a036bc5b011 "$head"
           git update-ref refs/remotes/origin/main "$base"
           {
             printf 'LEGION_BASE_SHA=%s\n' "$base"
@@ -341,7 +341,7 @@ jobs:
           # processors that the test's time limit counts on, so what the small tests need is built before
           # them. The other runs build first, because the merge bot reads the failed targets of a staging
           # run from one of the two event files. The merge train runs this step with no event name.
-          phases=(test-build test)
+          phases=(test-build test build)
           keep_going=1
           result=0
           for phase in "${phases[@]}"; do
@@ -594,7 +594,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 2
         env:
-          CI_TEST_HEAD: 881f18103e66428aa7ebf6679cb02beccd22a2b2
+          CI_TEST_HEAD: 2e684247c88dda925e91b182f6ed55ea7ee5dec1
         run: |
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
             bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
