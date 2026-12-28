@@ -90,8 +90,9 @@ Modules that end together share one look (`checking_ms` in the counts).
 Where threads work side by side, that is the sum of their times.
 
 Lean never changes a value in place once another thread can reach it.
-A table that the server holds is therefore copied whole at each insertion: add to it once for a whole batch, not once for each question.
-Where many threads add to one table, give each a part of its own (`LeanPlug/Index.lean`, and `Numbers` in `LeanPlug/Serve.lean`).
+A `HashMap` or an array that the server holds is therefore copied whole at each insertion: add to it once for a whole batch, not once for each question.
+Where many threads add to one table, give each a part of its own (`LeanPlug/Index.lean`), or take a `PersistentHashMap`, of which only a few small nodes are copied (`Numbers` in `LeanPlug/Serve.lean`).
+Keep what one thread alone uses out of `Server`, so that no other thread can reach it.
 
 The engine asks a module in the order of its record, and no further than an answer that differs.
 So a record begins with the lists of modules, which a changed import nearly always changes.

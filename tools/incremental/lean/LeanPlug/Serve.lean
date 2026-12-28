@@ -64,17 +64,18 @@ structure Said where
   facts : Array (Digest × Nat) := #[]
 
 /-- The numbers of this plug-in's questions and facts, each said once since it started. Every compile looks up tens of
-thousands, so they are in many tables, and threads seldom need the same one. -/
+thousands, so they are in many tables, and threads seldom need the same one. Lean copies what threads share when it changes: of
+a map of this kind a few small nodes, and of a `HashMap` all of it. -/
 structure Numbers where
-  tables : Array (Std.Mutex (Std.HashMap Question Said))
+  tables : Array (Std.Mutex (PersistentHashMap Question Said))
   /-- How many questions and facts were said. Held while more are said: a number is in the tables only after its line. -/
   count : Std.Mutex (Nat × Nat)
 
 def Numbers.new : BaseIO Numbers :=
   return {tables := ← (Array.range 256).mapM fun _ => Std.Mutex.new {}, count := ← Std.Mutex.new (0, 0)}
 
-/-- The table that has `q`. -/
-def Numbers.place (n : Numbers) (q : Question) : Nat := (hash q).toNat % n.tables.size
+/-- The table that has `q`. A map finds `q` by the last bits of its hash, so these are others. -/
+def Numbers.place (n : Numbers) (q : Question) : Nat := (hash q >>> 40).toNat % n.tables.size
 
 /-- What the engine asked, for a person who wants to know what a build cost (`LEANPLUG_COUNTS`). -/
 structure Counts where
@@ -149,8 +150,6 @@ structure Server where
   lock : Std.Mutex Unit
   numbers : Numbers
   counts : IO.Ref Counts
-  /-- The questions that the engine gave numbers. -/
-  asked : IO.Ref (Array Ask)
   /-- How many requests to run are not done. -/
   running : IO.Ref Nat
   /-- Held while a request is answered, and while a module ends: the engine takes an answer to be of the state after the
@@ -320,7 +319,7 @@ def Server.facts (s : Server) (questions : Array (Question × Digest)) : IO (Arr
     let found ← n.tables[p].atomically (m := BaseIO) do
       let table ← get
       return mine.map fun i => questions[i]?.bind fun (q, d) =>
-        table[q]?.bind fun said => said.facts.find? (·.1 == d) |>.map (·.2)
+        (table.find? q).bind fun said => said.facts.find? (·.1 == d) |>.map (·.2)
     for i in mine, number? in found do
       if number?.isSome then out := out.set! i number? else new := new.push i
   unless new.isEmpty do
@@ -335,7 +334,7 @@ def Server.facts (s : Server) (questions : Array (Question × Digest)) : IO (Arr
         let some (q, d) := questions[i]? | continue
         let said? ← match mine[q]? with
           | some one => pure (some one)
-          | none => if h : n.place q < n.tables.size then n.tables[n.place q].atomically (m := BaseIO) (return (← get)[q]?) else pure none
+          | none => if h : n.place q < n.tables.size then n.tables[n.place q].atomically (m := BaseIO) (return (← get).find? q) else pure none
         let said := said?.getD {name := names + saidNames.size}
         if said?.isNone then saidNames := saidNames.push (own q.kind.label (keyText q))
         match said.facts.find? (·.1 == d) with
@@ -444,15 +443,18 @@ def serve (backend : Backend) (view : Sight → Digest := standpoint)
     (digest : BaseIO Digest := backend.records.digest backend.githash) : IO UInt32 := do
   let s : Server := {
     backend, view, forAll, digest, out := ← IO.getStdout, lock := ← Std.Mutex.new (), numbers := ← Numbers.new
-    counts := ← IO.mkRef {}, asked := ← IO.mkRef #[], running := ← IO.mkRef 0, still := ← Std.Mutex.new ()
+    counts := ← IO.mkRef {}, running := ← IO.mkRef 0, still := ← Std.Mutex.new ()
     ended := ← Std.Mutex.new #[]
     decided := ← IO.mkRef (#[], #[]) }
   s.say <| Json.mkObj [("plugin", Json.mkObj [("speaks", 3), ("name", .str "lean"),
     ("version", .str s!"13, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true),
     ("askers", .bool true), ("places", Json.mkObj (backend.places.toList.map fun (name, at_) => (name, .str at_)))])]
+  -- the questions that the engine gave numbers. There can be millions, and they grow in place only while no other thread can
+  -- reach them, so they are not in `s`
+  let asked : IO.Ref (Array Ask) ← IO.mkRef #[]
   -- the questions in `a`, for the asker in it or for all
   let asksOf (a : Json) : IO (Option Name × Array Ask) := do
-    let numbered ← s.asked.get
+    let numbered ← asked.get
     let questions ← ofExcept "a request" (a.getObjValAs? (Array Json) "questions")
     let asks ← questions.mapM fun
       | .num n => match numbered[n.mantissa.toNat]? with
@@ -479,7 +481,7 @@ def serve (backend : Backend) (view : Sight → Digest := standpoint)
         ofExcept "a request" (← IO.lazyPure fun _ => Json.parse line)
       if let .ok (.arr names) := request.getObjVal? "names" then
         let names ← names.mapM fun q => ofExcept "a request" (Ask.ofJson q)
-        s.asked.modify (· ++ names)
+        asked.modify (· ++ names)
       else if let .ok a := request.getObjVal? "answer" then
         answer #[← asksOf a]
       else if let .ok (.arr all) := request.getObjVal? "answer_many" then
