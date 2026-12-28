@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `ENVOY_CATCHUP_REPLY_TOKEN`, and `CatchupReplyToken` in the generated Go: the word below a session's
+  reply prefix under which it hears the read service.
+time: 2026-12-28T02:45:00Z
+custom:
+  Issue: INFRA-8535

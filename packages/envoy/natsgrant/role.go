@@ -17,7 +17,10 @@ const RoleServiceInbox = ReplyRoot + ".role-service"
 // release that first admits it.
 const MailLoginLife = 600 * time.Second
 
-const roleHoldersVerb = "holders"
+const (
+	roleHoldersVerb = "holders"
+	heartbeatVerb   = "heartbeat"
+)
 
 var roleHolderVerbs = []string{
 	native.RoleCallVerbClaim, native.RoleCallVerbRead, native.RoleCallVerbCatchup,
@@ -55,9 +58,10 @@ func RoleService() Permissions {
 }
 
 // RoleSession is what a session's verified token adds to Session: the publish of its own role send
-// subject and of its own six calls as a role's holder, and the subscribe of its own reply prefix and
-// of its own live subject, on which the role service says that mail waits. Each is under contextID, the
-// context id of the token's authority (native.ContextID).
+// subject, of its own six calls as a role's holder and of its own heartbeat to the read service, and
+// the subscribe of its own live subject, on which the role service says that mail waits, and of the
+// replies of the two services, each below a word of its own in the session's reply prefix. Each is
+// under contextID, the context id of the token's authority (native.ContextID).
 func RoleSession(sessionID, contextID string) (Permissions, error) {
 	grant, err := roleCaller(native.RoleCallerSession, sessionID, contextID)
 	if err != nil {
@@ -70,11 +74,20 @@ func RoleSession(sessionID, contextID string) (Permissions, error) {
 		}
 		grant.Publish = append(grant.Publish, subject)
 	}
+	heartbeat, err := native.SessionServiceSubject(heartbeatVerb, sessionID, contextID)
+	if err != nil {
+		return Permissions{}, err
+	}
+	grant.Publish = append(grant.Publish, heartbeat)
 	live, err := native.SessionLiveSubject(sessionID, contextID)
 	if err != nil {
 		return Permissions{}, err
 	}
-	grant.Subscribe = append(grant.Subscribe, live)
+	replies, err := native.SessionReplyPrefix(sessionID, contextID)
+	if err != nil {
+		return Permissions{}, err
+	}
+	grant.Subscribe = append(grant.Subscribe, live, replies+"."+native.CatchupReplyToken+".>")
 	return grant, nil
 }
 
