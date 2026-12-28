@@ -171,6 +171,7 @@ go_test(
         "@com_authelia_provider_oauth2//:oauth2",
         "@com_authelia_provider_oauth2//compose",
         "@com_authelia_provider_oauth2//handler/rfc8693",
+        "@com_authelia_provider_oauth2//token/jwt",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",

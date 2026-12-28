@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
 type acquireDeadlines struct {
@@ -33,7 +34,7 @@ func (*acquireDeadlines) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQuer
 
 func TestEachHoldReadAsksItsPoolWithinHalfASecond(t *testing.T) {
 	t.Parallel()
-	config, err := pgxpool.ParseConfig("postgres://nobody@127.0.0.1:1/none?sslmode=disable")
+	config, err := pgxpool.ParseConfig("postgres://nobody@" + testport.Refused(t) + "/none?sslmode=disable")
 	if err != nil {
 		t.Fatal(err)
 	}

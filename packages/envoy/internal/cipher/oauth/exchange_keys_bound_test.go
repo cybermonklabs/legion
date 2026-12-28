@@ -8,6 +8,10 @@ import (
 	"testing/synctest"
 	"time"
 
+	"authelia.com/provider/oauth2/handler/rfc8693"
+	"authelia.com/provider/oauth2/token/jwt"
+
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -19,11 +23,24 @@ func (unansweredKeys) RoundTrip(r *http.Request) (*http.Response, error) {
 	return nil, r.Context().Err()
 }
 
+type keyedSignIn struct {
+	secondSignIn
+	keys identity.KeySource
+}
+
+func (p keyedSignIn) TokenTypes() []identity.TokenType {
+	return []identity.TokenType{{Name: secondSignInType, Issuer: "https://issuer.example", Audience: "broker", Keys: p.keys}}
+}
+
 func TestATradeWithNoWaitArmGivesAnUnreadKeySetThreeSecondsOfItsRoutesEight(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		keys := oidc.NewKeysAt("https://issuer.example/keys")
 		keys.HTTPClient = &http.Client{Transport: unansweredKeys{}}
+		registry, err := identity.NewRegistry([]identity.Provider{keyedSignIn{keys: keys}}, nil)
+		if err != nil {
+			t.Fatalf("identity.NewRegistry: %v", err)
+		}
 		route, cancel := context.WithTimeout(t.Context(), wire.OAuthDeadline)
 		defer cancel()
 		defer func() {
@@ -31,7 +48,8 @@ func TestATradeWithNoWaitArmGivesAnUnreadKeySetThreeSecondsOfItsRoutesEight(t *t
 			synctest.Wait()
 		}()
 		start := time.Now()
-		_, err := keys.Key(exchangeKeysContext(route, nil, readLimit(0)), "key-1", "RS256")
+		types := exchangeTypes{exchange: ExchangeConfig{Registry: registry}}.GetRFC8693TokenTypes(route)
+		_, err = types[secondSignInType].(*rfc8693.JWTType).ValidateFunc(&jwt.Token{KeyID: "key-1", SignatureAlgorithm: "RS256"})
 		if waited := time.Since(start); !errors.Is(err, oidc.ErrKeySet) || waited != 3*time.Second {
 			t.Fatalf("a trade waited %s for a key set that never answers and ended with %v; want 3s and an unread key set", waited, err)
 		}
