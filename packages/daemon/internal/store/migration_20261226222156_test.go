@@ -15,7 +15,7 @@ const roundAndCloseReadNothingVersion = 20261226222156
 func seedSandboxCheckCutover(t *testing.T) *Store {
 	t.Helper()
 	st := emptyStore(t)
-	migrateThrough(t, st, unownedReleaseRemovedVersion)
+	migrateThrough(t, st, roundAndCloseReadNothingVersion-1)
 	execAll(t, st, `insert into issues (key, tree, project, parent, title, phase, generation, tree_generation, status, rank, last_dispatch_seq) values
 		('LEGION-100', 'LEGION-100', 'LEGION', null, 'Running tree', 'implementing', 2, 17, 'in_progress', 'A', 1),
 		('LEGION-101', 'LEGION-100', 'LEGION', 'LEGION-100', 'Left child without live roles', 'done', 3, 1, 'backlog', 'B', 2),
@@ -450,7 +450,8 @@ func TestTheSandboxCheckCutoverLeavesOtherProjectsUntilTheirOwnBoot(t *testing.T
 		values ('foreign', 'FOREIGN-900', 'unpushed_work', now(), now())`,
 		`insert into pod_replacements (project, operation, issue, pod_uid, takes, target_uid, record)
 		values ('foreign', 'replace-1', 'FOREIGN-900', 'pod-old', 'pod', 'pod-old', '{"round":"round-1","head":"abc123","changed":true}')`)
-	const foreignRows = `select to_jsonb(o)::text from outbox o where o.project = 'FOREIGN'
+	// 20261227120818_refusal_keys, which the shared migration below runs, adds outbox.refusals to every row.
+	const foreignRows = `select (to_jsonb(o) - 'refusals')::text from outbox o where o.project = 'FOREIGN'
 		union all select to_jsonb(h)::text from pod_holds h where h.project = 'foreign'
 		union all select to_jsonb(r)::text from pod_replacements r where r.project = 'foreign'
 		order by 1`
@@ -475,7 +476,7 @@ func TestTheSandboxCheckCutoverLeavesOtherProjectsUntilTheirOwnBoot(t *testing.T
 	}
 	pending := 0
 	for _, migration := range all {
-		if migration.Version > unownedReleaseRemovedVersion {
+		if migration.Version >= roundAndCloseReadNothingVersion {
 			pending++
 		}
 	}
@@ -502,6 +503,9 @@ func TestTheSandboxCheckCutoverLeavesOtherProjectsUntilTheirOwnBoot(t *testing.T
 	}
 	if got := rowsAsText(t, st, foreignRows); !slices.Equal(got, before) {
 		t.Errorf("another project's outbox, hold and replacement after LEGION's boot = %q, want unchanged %q", got, before)
+	}
+	if got := rowsAsText(t, st, `select distinct refusals::text from outbox where project = 'FOREIGN'`); !slices.Equal(got, []string{"0"}) {
+		t.Errorf("another project's outbox refusals after LEGION's boot = %q, want only the default 0 that 20261227120818 wrote", got)
 	}
 	assertSandboxCutoverPayloads(t, st, "LEGION-101", "issue_suspend",
 		`{"tree":"LEGION-100","generation":3,"treeGeneration":17,"turnStart":"2000-01-01T01:00:00Z","podUid":"pod-launcher"}`)
