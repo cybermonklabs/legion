@@ -1538,8 +1538,7 @@ the `503` with `Retry-After: 1` of a holder that could not be read, also where t
 holder that the listener's own read missed: nothing was handed to the daemon,
 and no wake was reported. Where the stream may hold an earlier forward of the send, that `503`
 carries `code: "maybe_stored"` (`roleSend.refuse`). A sender that may not see the holder the leaders name gets the `404` of an
-unclaimed role all the same, and so do a send with `"handoff": false`, for which no leader is asked,
-and one whose keep failed. A keep
+unclaimed role all the same, and so does a send with `"handoff": false`, for which no leader is asked. A keep
 the bus refused before it sent anything, as a read of its subjects made for the request confirms
 (`bus.ErrSubjectNotDeployed`), is the not-sent `503` recorded `subject_not_deployed` ("Send and
 publish answers"), with no wake reported when the listener found the refusal before the wake
