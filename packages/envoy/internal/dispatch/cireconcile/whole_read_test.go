@@ -1,6 +1,7 @@
 package cireconcile
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -701,5 +702,40 @@ func TestAFailedWorkflowListingAdvancesTheRecordsExpiry(t *testing.T) {
 	}
 	if record := h.recordOf(pull, pull.number); record == nil || !record.SuiteFacts["900"].Known() {
 		t.Fatalf("the successful retry did not record workflow facts: %+v", record)
+	}
+}
+
+// A listing of a head's workflow runs writes the completion of each completed attempt it lists,
+// the run's updated_at, into the record, as a workflow_run delivery does, so the listener reads a
+// check still open in it 2 minutes after the run ended; a running attempt writes none.
+func TestAListingWritesACompletedAttemptsCompletion(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	pull := head(66)
+	h.listHeads(pull)
+	h.github.setCheckRuns(gitHubRepository, pull.sha, actionsRun(pull, 1, "ci-ok"))
+	ended := ciRun()
+	ended["updated_at"] = "2026-11-05T03:09:00Z"
+	running := workflowRun(5002, 901, "pull_request", ".github/workflows/lint.yaml", 1, "2026-11-05T03:00:00Z")
+	running["status"], running["conclusion"], running["updated_at"] = "in_progress", nil, "2026-11-05T03:01:00Z"
+	h.github.setWorkflowRuns(gitHubRepository, pull.sha, ended, running)
+
+	h.pass()
+
+	record := h.recordOf(pull, pull.number)
+	if record == nil {
+		t.Fatal("the read left the head no record")
+	}
+	for suite, want := range map[string]string{
+		"900": `[{"number":1,"started_at":"2026-11-05T03:00:00Z","completed_at":"2026-11-05T03:09:00Z"}]`,
+		"901": `[{"number":1,"started_at":"2026-11-05T03:00:00Z"}]`,
+	} {
+		got, err := json.Marshal(record.SuiteFacts[suite].Attempts)
+		if err != nil {
+			t.Fatalf("encode the attempts of suite %s: %v", suite, err)
+		}
+		if string(got) != want {
+			t.Errorf("the record holds the attempts of suite %s as %s, want %s", suite, got, want)
+		}
 	}
 }
