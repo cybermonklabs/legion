@@ -631,6 +631,15 @@ func parsePriorityFilter(values []string) (priorities []int16, unset bool, err e
 	return priorities, unset, nil
 }
 
+func namesEveryPriorityLevel(priorities []int16) bool {
+	for level := int16(0); level <= 3; level++ {
+		if !slices.Contains(priorities, level) {
+			return false
+		}
+	}
+	return true
+}
+
 func parseAdvancesFilter(values []string) (ids []string, none, some bool, err error) {
 	ids = []string{}
 	for _, raw := range values {
