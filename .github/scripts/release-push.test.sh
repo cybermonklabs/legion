@@ -1851,8 +1851,6 @@ YAML
 fi
 echo
 echo "Case: fold-orphans refuses a fragment of a package it was not given"
-# No workflow or Bazel target runs fold-orphans over the checkout; this case runs it on a fixture
-# repository and checks that a fragment no release renders is refused.
 # packages/envoy is released under envoy-v; packages/daemon, which has no .changie.yaml, is not.
 ot="$work/fold-orphan"
 git init -q -b main "$ot"
