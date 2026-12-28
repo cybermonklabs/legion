@@ -59,8 +59,9 @@ func TestAChildsArchitectsSessionEndsAtTheOwnersBacklogAndItsRerunResumesIt(t *t
 	rig.written("rerun", childAt("todo", 4))
 	rig.drain()
 	child := readIssue(t, rig.pool, doorChild)
-	if child.Phase != phase.Planning || child.Generation <= started.Generation {
-		t.Fatalf("the rerun child = %s at generation %d, want planning at a generation past %d", child.Phase, child.Generation, started.Generation)
+	// The rerun admits the child: the task workflow, not admission, starts its first phase (R69, spec.md:479).
+	if child.Phase != phase.Admitted || child.Generation <= started.Generation {
+		t.Fatalf("the rerun child = %s at generation %d, want admitted at a generation past %d", child.Phase, child.Generation, started.Generation)
 	}
 	if again := rig.machine(doorChild, claim.RoleArchitect); again != machine {
 		t.Fatal("the rerun made the child's architect a new claim, want the claim whose session the backlog ended")

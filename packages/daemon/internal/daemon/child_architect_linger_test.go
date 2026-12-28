@@ -12,8 +12,9 @@ func TestAChildsArchitectFirstStartHeldByALingerIsQueuedWhenTheTreeReopens(t *te
 	t.Parallel()
 	rig := newChildArchitectRig(t)
 	rig.written("release", childAt("todo", 2))
-	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Planning {
-		t.Fatalf("the released child stands at %s, want planning", got.Phase)
+	// The release admits the child: the task workflow, not admission, starts its first phase (R69, spec.md:479).
+	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Admitted || got.Status != "in_progress" {
+		t.Fatalf("the released child stands %s at %s, want admitted in progress", got.Status, got.Phase)
 	}
 	if starts := rig.architectStarts(doorChild); starts != 1 {
 		t.Fatalf("the child's first phase start queued %d architect starts, want one", starts)
@@ -28,18 +29,10 @@ func TestAChildsArchitectFirstStartHeldByALingerIsQueuedWhenTheTreeReopens(t *te
 
 	rig.apply("root-todo", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", HandedOver: true,
 		Title: "root", Rank: "U"})
-	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Planning || got.Tree != doorRoot {
-		t.Fatalf("the child after the root's reopen = %s in the tree of %s, want planning in the tree of %s", got.Phase, got.Tree, doorRoot)
-	}
-	var plannerStarts int
-	if err := rig.pool.QueryRow(rig.ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise'
-		and payload->>'op' = 'start' and payload->>'role' = 'planner'`, doorChild).Scan(&plannerStarts); err != nil {
-		t.Fatalf("count the planner starts of %s: %v", doorChild, err)
-	}
-	if plannerStarts == 0 {
-		t.Fatal("the reopened tree queued no start of the child's planner; the scenario did not reach the reopen's restart of its mid-phase members")
+	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Admitted || got.Tree != doorRoot {
+		t.Fatalf("the child after the root's reopen = %s in the tree of %s, want admitted in the tree of %s", got.Phase, got.Tree, doorRoot)
 	}
 	if starts := rig.architectStarts(doorChild); starts == 0 {
-		t.Fatalf("the reopened tree queued %d start of the child's planner and left no start of the child's own architect queued: its first phase start owed it one, and the lingering tree's outbox created no claim for it", plannerStarts)
+		t.Fatal("the reopened tree left no start of the child's own architect queued: its admission owed it one, and the lingering tree's outbox created no claim for it")
 	}
 }

@@ -195,8 +195,8 @@ func startTheRequestedChange(rig *childArchitectRig) {
 	rig.apply("child-requested", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
 		Title: doorChild, Parent: doorRoot, Rank: "V"})
 	child := readIssue(rig.t, rig.pool, doorChild)
-	if !record.OnNextChange(*child) || child.Phase != phase.Planning || child.Tree != doorRoot {
-		rig.t.Fatalf("the requested child = %s in the tree of %s at generation %d with change %d open, want its next change open in planning in the tree of %s",
+	if !record.OnNextChange(*child) || child.Phase != phase.Admitted || child.Tree != doorRoot {
+		rig.t.Fatalf("the requested child = %s in the tree of %s at generation %d with change %d open, want its next change open and admitted in the tree of %s",
 			child.Phase, child.Tree, child.Generation, child.NextChange, doorRoot)
 	}
 	var architect []record.SuperviseRequest
