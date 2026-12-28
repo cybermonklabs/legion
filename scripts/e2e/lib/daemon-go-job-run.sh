@@ -632,7 +632,9 @@ daemon_go_main() {
         continue
       fi
       module=$(go -C "$dir" mod edit -json | jq -er '.Module.Path')
-      go_test=(go -C "$dir" test)
+      local -a module_tags=()
+      [ "$dir" != packages/envoy ] || module_tags=(-tags testhooks)
+      go_test=(go -C "$dir" test "${module_tags[@]}")
       : >"$logged"
       names=$(jq -c '.tests' <<<"$step")
       database_kind=$(jq -r '.database // "postgres"' <<<"$step")
