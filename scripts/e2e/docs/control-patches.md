@@ -25,6 +25,14 @@ A failure names the control: `control <driver>-<control>: ... does not apply`, o
 A `go_control_run_test` of [`bazel/controls.bzl`](../../../bazel/controls.bzl) goes further: it links the patched library, or the patched sources of a `go_test` it names as its library (one that sets `control_sources = True`), into a test and that test's data binaries, runs the test, and passes only when the run fails and prints each of the control's message lines.
 Analysis refuses one whose tags, services or env differ from the test it runs; the end-to-end run tests also take their test's size and deadline (`E2E_SIZE`, `E2E_DEADLINE`).
 `//scripts:e2e_control_runs` holds every patch under `packages/daemon/internal/agentsession/e2e/controls/` to such a test: it fails for a patch with only an apply or compile test, and it fails unless it refuses a planted patch that no test runs.
+`//scripts:entry16_judge_control_runs` and `//scripts:entry16_serving_control_runs` hold the broker judge's control patches under `packages/envoy/cmd/cipherd/controls/` to such tests the same way.
+Those controls and both checks are manual, so CI runs none of them; the tests they run also run unmutated in `//packages/envoy/cmd/cipherd`'s standing test targets.
+The startup-aggregate controls' message matches a failure whatever caused it, so read the run's output to tell the mutant's aggregate end from the end of the test's parent.
+
+A control builds again only this repository's own packages.
+Third-party packages, the standard library and the build's own Go tools are the ones that a build without the control makes.
+`_MAIN_IMPORTPATHS` in [`rules_go-control-patch-config.patch`](../../../bazel/patches/rules_go-control-patch-config.patch) tells the two apart by import path, so a new Go module with another prefix needs a line there.
+Without it, a control that reaches its library through that module fails: with `the test passed against the mutant`, with `package conflict error` at the link, or in rules_go's analysis.
 
 ## The controls with a test
 
@@ -51,4 +59,3 @@ Only their drivers apply these patches when they run:
 | `issue-create-scope.sh` | The receiver's `other-project` and `v1-only`, and `no-refusal`, `skip-v1` |
 | `live-conversation.ts` | `send-order-case1`, `send-order-case3` |
 | `hook-prompt-two-builds.sh` | `hook-prompt-two-builds-legacy.patch`, which applies only to the archived base tree |
-| `daemon-go-job.sh` | `daemon-go-job-planted.patch`, which adds two test files: only a new file of one of those names stops it applying, and `go_control_test` refuses a patch that adds files |

@@ -1,5 +1,5 @@
 import type { Artifact, Ask, Comment } from "@legion/contracts";
-import type { DispatchClient } from "../dispatch-http";
+import type { AsOfRead, DispatchClient } from "../dispatch-http";
 import { documentLabel, documentTopicOf, issueTopic, type OwnerTopic } from "../dispatch-owner";
 import { ownerSubscribeLine } from "../dispatch-subscribe";
 import { type WriteRecipientRow, writeRecipientsRow } from "../dispatch-write-rows";
@@ -65,22 +65,41 @@ export async function askOwnerDetails(
   return { ...documentResultDetails(owner), ask: ask.id };
 }
 
+export type CommentOwner =
+  | { readonly kind: "issue"; readonly issue: string }
+  | { readonly kind: "document"; readonly artifact: Artifact }
+  | { readonly kind: "direct" };
+
+export async function ownerOfComment(
+  client: DispatchClient,
+  comment: Pick<Comment, "issue_key" | "artifact_id">,
+  read?: AsOfRead
+): Promise<CommentOwner> {
+  if (comment.issue_key !== null) return { kind: "issue", issue: comment.issue_key };
+  if (comment.artifact_id == null) return { kind: "direct" };
+  return { kind: "document", artifact: await client.getArtifact(comment.artifact_id, read) };
+}
+
 export async function commentOwnerResult(
   client: DispatchClient,
   comment: Pick<Comment, "id" | "issue_key" | "artifact_id">,
   artifact?: Artifact
 ): Promise<{ readonly label: string; readonly details: Record<string, unknown> }> {
-  if (comment.issue_key !== null) {
-    return { label: comment.issue_key, details: { issue: comment.issue_key, comment: comment.id } };
+  const owner: CommentOwner =
+    artifact !== undefined && comment.issue_key === null
+      ? { kind: "document", artifact }
+      : await ownerOfComment(client, comment);
+  switch (owner.kind) {
+    case "issue":
+      return { label: owner.issue, details: { issue: owner.issue, comment: comment.id } };
+    case "document":
+      return {
+        label: documentLabel(owner.artifact.project, owner.artifact.slug),
+        details: { ...documentResultDetails(owner.artifact), comment: comment.id },
+      };
+    case "direct":
+      throw new Error(`comment ${comment.id} names no issue and no document`);
   }
-  if (comment.artifact_id === undefined || comment.artifact_id === null) {
-    throw new Error("document comment is missing its artifact ID");
-  }
-  const owner = artifact ?? (await client.getArtifact(comment.artifact_id));
-  return {
-    label: documentLabel(owner.project, owner.slug),
-    details: { ...documentResultDetails(owner), comment: comment.id },
-  };
 }
 
 export async function followedAskDetails(
