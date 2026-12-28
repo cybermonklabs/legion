@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -57,6 +58,30 @@ func EnqueueRoleHolders(ctx context.Context, tx pgx.Tx, project, issue string, n
 		return false, fmt.Errorf("enqueue %s for %s: %w", roleHoldersPublishKind, issue, err)
 	}
 	return true, nil
+}
+
+// QueuedRoleFailures reads the failures the issue's role-holders publication still carries: the
+// ones no publication has sent to Dispatch yet.
+func QueuedRoleFailures(ctx context.Context, pool TxPool, issue string) ([]supervise.RoleFailure, error) {
+	return ReadOnly(ctx, pool, "read the queued role failures", func(ctx context.Context, tx pgx.Tx) ([]supervise.RoleFailure, error) {
+		var queued []byte
+		err := tx.QueryRow(ctx, `select payload->'failures' from outbox where kind = $1 and issue = $2`,
+			roleHoldersPublishKind, issue).Scan(&queued)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read the role failures queued for %s: %w", issue, err)
+		}
+		if len(queued) == 0 {
+			return nil, nil
+		}
+		var failures []supervise.RoleFailure
+		if err := json.Unmarshal(queued, &failures); err != nil {
+			return nil, fmt.Errorf("decode the role failures queued for %s: %w", issue, err)
+		}
+		return failures, nil
+	})
 }
 
 func (s *Store) PublishRoleHolders(woken func(issue string)) {

@@ -2075,6 +2075,11 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			append([]any{"row", row.ID, "kind", payload.Kind, "issue", row.Issue}, read.fields()...)...)
 		return nil
 	}
+	if payload.CatchUp != nil && row.FirstPublish == nil {
+		if payload, err = r.withCatchUpFailures(ctx, row.Issue, payload); err != nil {
+			return err
+		}
+	}
 	notice, key := payload.Published(row.ID)
 	held, err := r.heldClaim(ctx, nil, architect)
 	if err != nil {

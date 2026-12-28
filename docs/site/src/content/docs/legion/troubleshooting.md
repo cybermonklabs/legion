@@ -1478,6 +1478,12 @@ token `legion-<project>-<issue, lowercased>-<role>`.
   legion claims retry --config legion.yaml --operator-token-file operator-token --claim legion-widgets-widgets-14-architect
   ```
 
+  The catch-up also lists the failed or unproductive exits of the issue's roles, newest first: the
+  `issue.role_failed` events Dispatch records and the failures the daemon has not sent yet, at most
+  the newest 20 in `failures`, with `failures_total` counting them all. Its reason says where to
+  read the rest; when the daemon could not read Dispatch's records, it says so and lists only the
+  unsent ones (`outbox catch-up names no failure Dispatch records: the read of them failed`).
+
   When a tree's architect and its workers fail together, retry the architect first so it can
   receive notices about the workers.
 

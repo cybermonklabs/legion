@@ -317,6 +317,20 @@ type CatchUp struct {
 	CatchUpTree
 	Decided string         `json:"decided,omitempty"`
 	Kept    *KeptDecisions `json:"kept,omitempty"`
+	// Failures holds at most the newest 20 failures of the issue's roles, because an architect,
+	// which never runs out of tries, records a failed start for each try; FailuresTotal counts them all.
+	Failures      []CatchUpFailure `json:"failures,omitempty"`
+	FailuresTotal int              `json:"failures_total,omitempty"`
+}
+
+// CatchUpFailure is one failed or unproductive exit of a role of the issue: an issue.role_failed
+// record Dispatch keeps, or one the daemon has queued for Dispatch and not yet sent.
+type CatchUpFailure struct {
+	ID      string     `json:"id"`
+	Role    claim.Role `json:"role"`
+	Session string     `json:"session,omitempty"`
+	Cause   string     `json:"cause"`
+	At      time.Time  `json:"at"`
 }
 
 type CatchUpTree struct {
