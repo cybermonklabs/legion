@@ -22,7 +22,6 @@ import {
 } from "./source";
 
 const at = (time: string) => Date.parse(`2026-12-23T${time}Z`);
-const minute = 60_000;
 
 type Snapshot = {
   key: string;
@@ -132,11 +131,11 @@ function storeOf(world: World, reads: Read[]): StoreReader {
               ? (world.lives ?? []).filter(
                   ({ key }) => !(params.snapshotKeys as string[]).includes(key)
                 )
-            : sql === workCommentsSql
-              ? (world.comments ?? [])
-              : sql === workCommentChangesSql
-                ? (world.commentChanges ?? [])
-                : null;
+              : sql === workCommentsSql
+                ? (world.comments ?? [])
+                : sql === workCommentChangesSql
+                  ? (world.commentChanges ?? [])
+                  : null;
     if (rows === null) throw new Error("Unrecognized work source query.");
     for (const row of rows) yield decode(row);
   };
@@ -158,6 +157,7 @@ async function refresh(
   for (const step of workRefresh(storeOf(world, reads))) {
     const result = await step.prepare(readCut, AbortSignal.timeout(1_000), {
       db,
+      generation: { experimentHosts: () => [], hasExperimentMembers: () => false },
       last: preparation,
       budgetEndsAt: Date.now() + 1_000,
     });
@@ -450,7 +450,8 @@ test("the comment change read names the kept estimate comments in parts under th
     world.refusedCommentChange = undefined;
     const reads = named(await refresh(db, world, second, first.observedAt), workCommentChangesSql);
     expect(reads.length).toBeGreaterThan(1);
-    const field = (value: unknown) => `[${(value as string[]).map((item) => `'${item}'`).join(",")}]`;
+    const field = (value: unknown) =>
+      `[${(value as string[]).map((item) => `'${item}'`).join(",")}]`;
     for (const { params } of reads)
       for (const name of ["keptKeys", "keptIds"])
         expect(Buffer.byteLength(field(params[name]))).toBeLessThanOrEqual(formFieldLimitBytes);
@@ -468,7 +469,10 @@ test("an issue-life read whose snapshot keys pass the form-field limit scans the
   const many = Array.from({ length: 12_000 }, (_, index) =>
     snapshot(`TEST-${100_000 + index}`, 101, at("10:00:00"), "todo")
   );
-  const lives = [life("TEST-99", [[at("09:00:00"), "todo"]]), life("TEST-100000", [[at("09:00:00"), "todo"]])];
+  const lives = [
+    life("TEST-99", [[at("09:00:00"), "todo"]]),
+    life("TEST-100000", [[at("09:00:00"), "todo"]]),
+  ];
   for (const [snapshots, read] of [
     [many.slice(0, 100), workLivesKeyedSql],
     [many, workLivesSql],
@@ -482,7 +486,9 @@ test("an issue-life read whose snapshot keys pass the form-field limit scans the
           .map(({ sql }) => sql)
       ).toEqual([read]);
       expect(
-        db.query("SELECT DISTINCT issue_key FROM overview_work_snapshot WHERE source = 'life'").values()
+        db
+          .query("SELECT DISTINCT issue_key FROM overview_work_snapshot WHERE source = 'life'")
+          .values()
       ).toEqual([["TEST-99"]]);
     } finally {
       close();

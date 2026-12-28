@@ -239,7 +239,12 @@ test("one history part reaches back exactly one UTC day", async () => {
     };
     // The step reads its own checkpoint from its tables, so set both to the same hour.
     model.db.run("UPDATE timeline_work_generation SET complete_from = ?", [last.completeFrom]);
-    const context = { db: model.db, last, budgetEndsAt: Date.now() + 60_000 };
+    const context = {
+      db: model.db,
+      generation: { experimentHosts: () => [], hasExperimentMembers: () => false },
+      last,
+      budgetEndsAt: Date.now() + 60_000,
+    };
     const historyCut = { ...cut, previous: null };
     const ready = await step?.prepareHistory?.(historyCut, signal, context);
     expect(ready).toMatchObject({ completeFrom: cut.to - day });

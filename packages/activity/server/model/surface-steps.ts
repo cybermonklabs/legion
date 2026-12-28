@@ -34,10 +34,30 @@ export interface SurfacePreparation {
 export interface SurfaceStepContext {
   /** The read model. The core sets `PRAGMA query_only` while steps prepare: read your own tables. */
   db: Database;
+  /** Reads the generation of the cut, staged in prepare and published in prepareHistory. */
+  generation: {
+    experimentHosts(): readonly string[];
+    hasExperimentMembers(): boolean;
+  };
   /** The surface's last good preparation, or null if it has none. */
   last: SurfacePreparation | null;
   /** When the budget ends (`Date.now()` milliseconds). A partial step stops early enough to write. */
   budgetEndsAt: number;
+}
+
+/** Keeps the core table names out of surface steps. */
+export function surfaceGenerationRead(
+  db: Database,
+  memberships: "stage_experiment_memberships" | "experiment_memberships"
+): SurfaceStepContext["generation"] {
+  return {
+    experimentHosts: () =>
+      db
+        .query<{ host: string }, []>(`SELECT DISTINCT host FROM ${memberships} ORDER BY host`)
+        .all()
+        .map(({ host }) => host),
+    hasExperimentMembers: () => db.query(`SELECT 1 FROM ${memberships} LIMIT 1`).get() !== null,
+  };
 }
 
 /**
@@ -137,6 +157,7 @@ type Prepared =
  */
 export async function prepareSurfaces(
   db: Database,
+  generation: SurfaceStepContext["generation"],
   steps: readonly RefreshStep[],
   cut: ReadCut,
   signal: AbortSignal,
@@ -164,7 +185,7 @@ export async function prepareSurfaces(
   try {
     return await Promise.all(
       [...bySurface].map(async ([surface, list]): Promise<Prepared> => {
-        const context = { db, last: lasts.get(surface) ?? null, budgetEndsAt };
+        const context = { db, generation, last: lasts.get(surface) ?? null, budgetEndsAt };
         // The steps of one surface are kept or dropped together, so one that fails stops the rest.
         const local = new AbortController();
         const surfaceSignal = AbortSignal.any([stepSignal, local.signal]);

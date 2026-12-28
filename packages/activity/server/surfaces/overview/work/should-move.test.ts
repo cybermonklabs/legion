@@ -104,7 +104,12 @@ async function overview(snapshots: Snapshot[]) {
     const result = await step.prepare(
       { from, to, observedAt, previous: null },
       AbortSignal.timeout(1_000),
-      { db: model.db, last: null, budgetEndsAt: Date.now() + 1_000 }
+      {
+        db: model.db,
+        generation: { experimentHosts: () => [], hasExperimentMembers: () => false },
+        last: null,
+        budgetEndsAt: Date.now() + 1_000,
+      }
     );
     const write = typeof result === "function" ? result : result.write;
     model.db.transaction(() => write(model.db, "sample"))();

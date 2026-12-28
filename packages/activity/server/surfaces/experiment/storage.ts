@@ -334,11 +334,20 @@ function writePart(db: Database, part: Part) {
   insertRows(db, part.tools, part.costs);
 }
 
-function readHosts(db: Database, table: "experiment_memberships" | "experiment_read_hosts") {
+function readKeptHosts(db: Database) {
   return db
-    .query<{ host: string }, []>(`SELECT DISTINCT host FROM ${table} ORDER BY host`)
+    .query<{ host: string }, []>("SELECT host FROM experiment_read_hosts ORDER BY host")
     .all()
     .map(({ host }) => host);
+}
+
+function checkExperimentHosts(
+  generation: SurfaceStepContext["generation"],
+  hosts: readonly string[]
+) {
+  if (hosts.length === 0 && generation.hasExperimentMembers())
+    throw new Error("Experiment members have no host to read.");
+  return hosts;
 }
 
 const floorHour = (ms: number) => Math.floor(ms / hourMs) * hourMs;
@@ -401,11 +410,13 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
   return [
     {
       surface: experimentSurface,
-      async prepare(cut, signal, { db, last }): Promise<WriteGeneration | PartialWrite> {
-        // The memberships of the last published generation: the hosts change rarely, and a new
-        // host is read from the newest days again.
-        const hosts = readHosts(db, "experiment_memberships");
-        const kept = readHosts(db, "experiment_read_hosts");
+      async prepare(
+        cut,
+        signal,
+        { db, generation, last }
+      ): Promise<WriteGeneration | PartialWrite> {
+        const hosts = checkExperimentHosts(generation, generation.experimentHosts());
+        const kept = readKeptHosts(db);
         const windowStart = floorHour(cut.from);
         const observed = cut.observedAt ?? cut.to;
         const keptTo =
@@ -414,7 +425,10 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
               "SELECT read_to AS readTo FROM experiment_read_window WHERE id = 1"
             )
             .get()?.readTo ?? null;
-        const plan = planRead(cut, last, hosts.join("\n") === kept.join("\n"), keptTo);
+        const plan =
+          hosts.length === 0
+            ? { fresh: true as const, from: cut.from }
+            : planRead(cut, last, hosts.join("\n") === kept.join("\n"), keptTo);
         const dropOld = (writer: Database) => {
           writer.run("DELETE FROM experiment_tool_hours WHERE hour < ?", [windowStart]);
           writer.run("DELETE FROM experiment_cost_hours WHERE hour < ?", [windowStart]);
@@ -437,27 +451,24 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
           `SELECT DISTINCT hour / ${dayMs} * ${dayMs} AS day FROM experiment_tool_hours
            WHERE host = ? AND session_id = ? AND hour >= ? ORDER BY day`
         );
-        const changes =
-          hosts.length === 0
-            ? []
-            : changedDays(
-                await collect(
-                  store(
-                    changesSql,
-                    { hosts, since: plan.since, observed },
-                    decoder("change", changeRow),
-                    signal,
-                    executionSeconds
-                  )
-                ),
-                windowStart,
-                cut.to,
-                (host, sessionId, since) =>
-                  keptDays
-                    .all(host, sessionId, since)
-                    .map(({ day }) => day)
-                    .filter((day) => day < cut.to)
-              );
+        const changes = changedDays(
+          await collect(
+            store(
+              changesSql,
+              { hosts, since: plan.since, observed },
+              decoder("change", changeRow),
+              signal,
+              executionSeconds
+            )
+          ),
+          windowStart,
+          cut.to,
+          (host, sessionId, since) =>
+            keptDays
+              .all(host, sessionId, since)
+              .map(({ day }) => day)
+              .filter((day) => day < cut.to)
+        );
         const read = await readChanges(
           store,
           hosts,
@@ -485,14 +496,14 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
         };
       },
       // One UTC day before the checkpoint, for the hosts the kept rows were read for.
-      async prepareHistory(cut, signal, { db, last }) {
+      async prepareHistory(cut, signal, { db, generation, last }) {
         const to = last?.completeFrom ?? null;
         if (to === null) return null;
         const from = Math.max(floorHour(cut.from), floorDay(to - 1));
         if (from >= to) return null;
         const part = await readPart(
           store,
-          readHosts(db, "experiment_read_hosts"),
+          checkExperimentHosts(generation, readKeptHosts(db)),
           from,
           to,
           cut.observedAt ?? cut.to,

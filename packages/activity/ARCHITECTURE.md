@@ -42,7 +42,7 @@ A deadline kill rolls back the worker's open write transaction.
 A surface's `mainRoutes` handlers run in the main process and may keep state between requests, such as a job.
 They get no read model, sources or store, because a read on the main event loop delays every request.
 A main route starts its surface's child process with `spawnSurface` to read or to work longer than a request, and the service kills its children when it stops.
-One writer publishes a generation only after its core and surface updates succeed.
+One writer publishes the core generation and the surface writes it keeps in one transaction.
 The writer runs in a child process because a synchronous SQLite publish can block the HTTP event loop.
 The service starts the writer, its read workers and surface children by running its own entry again with a mode (`--refresh`, `--read <lane>`, `--surface <name>`), through `selfCommand` in `server/self-command.ts`: in an executable from `bun build --compile` the entry is inside Bun's embedded file system and Bun passes it to the child itself, so the command leaves it out.
 Each read worker holds a read-only connection and reads the last committed generation while the writer publishes.
@@ -74,7 +74,8 @@ The writer gives the coverage read the window's rejected-link counts and link ho
 The change read takes the store's writes from `storeVisibilityMarginMs` (15 minutes) before the last window's end, not from its observation, and has no upper bound: it names a session that started after that end and loaded before that observation (a session loads after it starts), a write the store's replica showed late, and a batch that committed after this refresh's observation and before the change read ran.
 It also names a session whose newest batch is loading, so such a member is read, missed and held as above.
 A surface's refresh step never stops the generation: when its preparation or its write fails, or both together take longer than the budget (`surfaceStepBudgetMs`, 60 s, counted from the start of the surface phase), the generation publishes without that surface's write, the surface's tables keep their last good preparation, and the next refresh tries again.
-Surfaces prepare at the same time, and each write runs in a savepoint of its own, so a write that fails half way leaves its tables as they were.
+Foreground steps prepare at the same time and read staged core data through `context.generation`.
+Each write runs in a savepoint of its own, so a write that fails half way leaves its tables as they were.
 The steps of one surface are kept or dropped together: when one fails, the others are stopped.
 `surface_preparations` keeps, for each surface, the generation of its last kept write, the exact time from which its data is complete, and its last failure.
 A first fill larger than the budget goes in parts, newest first.
@@ -82,7 +83,7 @@ So does a write whose own cost no longer fits the budget, such as the Timeline's
 Surfaces with a history step fill older data during the writer's wait, leaving 20 seconds before the next refresh.
 The partial surface whose last full turn was oldest fills first and keeps the wait until it completes or stops making progress.
 A completion can leave time for the next surface.
-History reads in short statements against the committed cut.
+History reads in short statements against the committed cut and reads published core data through `context.generation`.
 Its short write and the earlier checkpoint commit together while the generation and previous checkpoint still match.
 History failure keeps current data and its age.
 Coverage shows the last history error after three full turns without a part.
@@ -257,10 +258,11 @@ A session's inspector starts reading the first transcript page when it opens, an
    Use the injected store reader in the asynchronous `prepare(cut, signal, context)` phase.
    Pass the supplied abort signal to each read, and let its abort throw: it also aborts when the step passes the budget.
    An incremental step reads changes since its own last kept read, not since the core's previous generation: the read recorded in `context.last` (the surface's last good preparation), or a cutoff the step keeps in its own tables with its kept write, so a failed refresh loses nothing.
-   `context.db` is the read model, read only while steps prepare.
+   Use `context.db` to read the surface's own tables during preparation.
+   Read the core's data for the cut through `context.generation`, which uses the staged generation for `prepare` and the published generation for `prepareHistory`.
    Return a synchronous function to write the prepared records to SQLite, or `{ write, completeFrom }` for one part of a fill.
    The writer runs that function in the transaction that publishes the core generation, in a savepoint of its own; write only the surface's own tables.
-   The new core data and its generation stamps are visible to the surface steps inside that transaction.
+   The new core data and its generation stamps are visible to the synchronous writes inside that transaction.
    Do not call a source or retain the writer connection in that function; change state outside the database only in the step's `published(generation)`, which runs after the commit when the write was kept.
    A surface with `prepareHistory` uses its foreground step to refresh current and already recorded data.
    A foreground write keeps the earlier known checkpoint while history is incomplete.

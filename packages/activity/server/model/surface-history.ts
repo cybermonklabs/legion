@@ -7,6 +7,7 @@ import {
   type RefreshStep,
   readFailureCause,
   type SurfacePreparation,
+  surfaceGenerationRead,
   surfacePreparation,
   type WriteGeneration,
 } from "./surface-steps";
@@ -112,6 +113,7 @@ export async function fillSurfaceHistory(
   if (!eligible.length) return;
   eligible.sort((a, b) => (a.previousAttempt ?? -1) - (b.previousAttempt ?? -1));
   const reader = openReadModel(path, { preload: false });
+  const generationRead = surfaceGenerationRead(reader.db, "experiment_memberships");
   const deadline = AbortSignal.timeout(Math.max(1, budgetEndsAt - Date.now()));
   const stop = AbortSignal.any([signal, deadline]);
   const { promise: stopped, reject } = Promise.withResolvers<never>();
@@ -137,7 +139,7 @@ export async function fillSurfaceHistory(
         let ready: WriteGeneration | PartialWrite | null;
         try {
           ready = await Promise.race([
-            prepare(cut, stop, { db: reader.db, last, budgetEndsAt }),
+            prepare(cut, stop, { db: reader.db, generation: generationRead, last, budgetEndsAt }),
             stopped,
           ]);
         } catch (error) {

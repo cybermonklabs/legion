@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import type { PartialWrite, SurfacePreparation, WriteGeneration } from "../../model";
 import { experimentMembershipMigrationSql } from "../../model/experiments";
+import { surfaceGenerationRead } from "../../model/surface-steps";
 import {
   type BoundParameters,
   type Recording,
@@ -279,6 +280,7 @@ async function prepare(
   if (step === undefined) throw new Error("The Experiment surface has no refresh step.");
   const result = await step.prepare(cut, AbortSignal.timeout(timeoutMs), {
     db,
+    generation: surfaceGenerationRead(db, "experiment_memberships"),
     last,
     budgetEndsAt: Date.now() + 60_000,
   });
@@ -590,6 +592,7 @@ describe("an Experiment refresh whose last read ended its window before it obser
     const run = async (cutAt: typeof first, lastRead: SurfacePreparation | null) => {
       const result = await step.prepare(cutAt, AbortSignal.timeout(5_000), {
         db,
+        generation: surfaceGenerationRead(db, "experiment_memberships"),
         last: lastRead,
         budgetEndsAt: Date.now() + 60_000,
       });

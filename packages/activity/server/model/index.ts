@@ -47,6 +47,7 @@ import {
   prepareSurfaces,
   type RefreshStep,
   readFailureCause,
+  surfaceGenerationRead,
   surfaceStepBudgetMs,
   type WriteGeneration,
   writeSurfaces,
@@ -2279,7 +2280,14 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           });
         // A surface's step never stops the generation (see surface-steps.ts); only an abort does.
         operation = stage("preparing surface data");
-        const surfaces = await prepareSurfaces(db, surfaceSteps, cut, signal, surfaceBudgetMs);
+        const surfaces = await prepareSurfaces(
+          db,
+          surfaceGenerationRead(db, "stage_experiment_memberships"),
+          surfaceSteps,
+          cut,
+          signal,
+          surfaceBudgetMs
+        );
         signal.throwIfAborted();
         operation = stage("publishing the generation");
         const started = performance.now();

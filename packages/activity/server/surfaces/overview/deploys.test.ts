@@ -182,6 +182,7 @@ async function refresh(
         };
   const write = await step.prepare(options.at ?? cut, signal, {
     db,
+    generation: { experimentHosts: () => [], hasExperimentMembers: () => false },
     last,
     budgetEndsAt: Date.now() + 60_000,
   });

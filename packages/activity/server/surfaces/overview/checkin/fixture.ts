@@ -31,6 +31,7 @@ export async function prepared(
 ) {
   const result = await step.prepare(cut, AbortSignal.timeout(timeoutMs), {
     db,
+    generation: { experimentHosts: () => [], hasExperimentMembers: () => false },
     last,
     budgetEndsAt: Date.now() + timeoutMs,
   });

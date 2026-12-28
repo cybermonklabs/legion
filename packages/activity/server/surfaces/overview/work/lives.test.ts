@@ -85,6 +85,7 @@ async function modelWith(
     for (const step of workRefresh(store)) {
       const result = await step.prepare(cut, AbortSignal.timeout(1_000), {
         db: model.db,
+        generation: { experimentHosts: () => [], hasExperimentMembers: () => false },
         last: null,
         budgetEndsAt: Date.now() + 1_000,
       });
