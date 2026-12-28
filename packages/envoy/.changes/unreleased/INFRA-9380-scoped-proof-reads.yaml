@@ -1,0 +1,5 @@
+kind: Fixed
+body: '`scripts/scoped-daemon-proof.py` no longer fails for a connection lost during one refusal check, or for a last read cut off at its deadline: it tries the check again, and exits 3 for a read it cannot finish.'
+time: 2026-12-28T08:30:00Z
+custom:
+  Issue: INFRA-9380

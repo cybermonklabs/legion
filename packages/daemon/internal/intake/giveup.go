@@ -172,18 +172,16 @@ func (r consumerRun) position(metadata *jetstream.MsgMetadata, mayHaveFailed boo
 		time: metadata.Timestamp, openFailure: mayHaveFailed}
 }
 
-func (r consumerRun) cleared(ctx context.Context, metadata *jetstream.MsgMetadata) {
-	ctx = pg.Worker(ctx, pg.ClassSupervise)
-	consumer := logicalConsumer(metadata)
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().ClearIntakeFailure(ctx, tx, r.spec.Project, consumer, metadata.Sequence.Stream, metadata.Timestamp)
-		return err
-	}); err != nil {
-		r.spec.Logger.Warn("intake: the open failure of a message acknowledged with no transaction was not deleted; the sweep may give it up",
-			"consumer", consumer, "stream_seq", metadata.Sequence.Stream, "error", err)
-		return
+func (r consumerRun) acknowledgeUnapplied(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, eventID string) bool {
+	mayHaveFailed := r.mayHaveFailed(metadata)
+	work, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), r.spec.AckWait)
+	defer cancel()
+	if err := r.position(metadata, mayHaveFailed).clearFailure(work, r.pool); err != nil {
+		nakResolve(r.spec, message, deliveredCount(metadata), eventID,
+			nakOutcome("delete the open failure of a message acknowledged unapplied", "nak a message to acknowledge unapplied", err))
+		return false
 	}
-	r.remade.forget(consumer, metadata.Sequence.Stream)
+	return acknowledged(message, metadata, r, mayHaveFailed)
 }
 
 func (r consumerRun) undecodable(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decodeErr error) bool {
