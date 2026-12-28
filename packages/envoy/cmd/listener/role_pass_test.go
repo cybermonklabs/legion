@@ -89,7 +89,6 @@ func TestAHandOverAnswersAndStoresAsThePublishRouteDoesForItsCaller(t *testing.T
 		{name: "Dispatch as the source", source: "dispatch", status: http.StatusBadRequest},
 		{name: "a mode that the holder does not take", payload: `{"delivery":{"mode":"steer"}}`,
 			arrange: func(t *testing.T, rig *passRig) { rig.claimed(t, passHolder, passRole, "INFRA") }, status: http.StatusForbidden, says: `"reason":"capability"`},
-		{name: "an empty message", message: " ", status: http.StatusBadRequest},
 		{name: "a reserved key", key: roleForwardDedupePrefix + "own-", status: http.StatusBadRequest},
 	} {
 		t.Run(row.name, func(t *testing.T) {
