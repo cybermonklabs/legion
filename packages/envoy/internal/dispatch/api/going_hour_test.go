@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -20,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const laterRunSource = "going_runs"
@@ -266,43 +267,31 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 func TestTheSweepReadsOfTheRunsPastTheHourAreBounded(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
-	ctx := context.Background()
-	// In a table of a few rows the primary key costs as much as the index of the live nodes, and either plan can win.
-	if err := pgx.BeginFunc(ctx, rig.database.Pool, func(tx pgx.Tx) error {
-		for _, statement := range []string{
-			`set local session_replication_role = replica`,
-			`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-				select 'interaction', gen_random_uuid()::text, 'interaction', 'author', case when n <= 20 then 'live' else 'gone' end,
-					'{"source": "going_requests"}', now() - n * interval '30 seconds', '{"kind": "user", "id": "alice"}', 0
-				from generate_series(1, 5000) n`,
-			`analyze graph_nodes`,
-		} {
-			if _, err := tx.Exec(ctx, statement); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("fill graph_nodes with the runs of a while: %v", err)
+	ctx := testwait.Context(t)
+	if _, err := rig.database.Pool.Exec(ctx, `
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		select $1, '00000000-0000-4000-8000-' || lpad(n::text, 12, '0'), $1, $2,
+		       case when n <= 2048 then $3 else $4 end,
+		       jsonb_build_object('source', $5::text),
+		       now() - case
+		         when n <= 2048 then interval '1 day'
+		         when n <= 2056 then interval '2 hours'
+		         else interval '30 minutes'
+		       end,
+		       '{"kind":"user","id":"alice"}'::jsonb, 0
+		from generate_series(1, 2064) as history(n)`,
+		graphstore.KindInteraction, graphstore.VisibilityAuthor, graphstore.StateGone, graphstore.StateLive, graphstore.SourceGoingRequests); err != nil {
+		t.Fatalf("seed gone, expired live, and recent live run nodes: %v", err)
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, rig.database.Pool, `analyze graph_nodes`); err != nil {
+		t.Fatalf("analyze the graph catalogue before planning the sweep: %v", err)
 	}
 	const index = "graph_nodes_interaction_live"
-	// On a table of a few rows the primary key costs as little as the partial index. The runs that
-	// ended are what the partial index leaves out.
-	seedExec(t, rig.database, "runs that ended", `
-		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-		select 'interaction', gen_random_uuid()::text, 'interaction', 'project', 'gone', '{"source": "going_requests"}',
-		       now() - interval '2 hours', '{"kind": "user", "id": "alice"}', 0
-		from generate_series(1, 2000)`)
-	seedExec(t, rig.database, "refresh the statistics", `analyze graph_nodes`)
 	connection, err := rig.database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
 	defer connection.Release()
-	// Without statistics the primary key of a table this small costs almost the same as the index.
-	if _, err := connection.Exec(ctx, `analyze graph_nodes`); err != nil {
-		t.Fatalf("analyze graph_nodes: %v", err)
-	}
 	keys := explaintest.NewIndexKeys(rig.database.Pool)
 	hour := contracts.GoingRequestTTL.Seconds()
 	literals := []string{fmt.Sprint(hour), fmt.Sprint(goingGoneBatch), "null"}

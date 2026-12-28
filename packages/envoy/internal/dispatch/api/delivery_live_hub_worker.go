@@ -187,7 +187,7 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 				continue
 			}
 			sub.conn.Send(liveRefusal(sub.id, code, message))
-			sub.told = true
+			sub.told, sub.needsSnapshot = true, true
 			sent++
 		}
 	case err != nil:

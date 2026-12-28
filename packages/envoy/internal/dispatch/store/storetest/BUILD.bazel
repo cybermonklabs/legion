@@ -59,6 +59,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pgmigrate",
@@ -112,6 +113,7 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testcleanup",

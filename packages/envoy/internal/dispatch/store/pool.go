@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -2234,7 +2235,9 @@ func (p *Pool) beginAttempt(ctx context.Context, settings *viewerSettings, optio
 			err = viewerContext.Err()
 		}
 		if err == nil && (settings.PreparedViewer == closedViewer || viewer != settings.PreparedViewer) {
+			started := time.Now()
 			err = installViewer(ctx, tx, &viewerSettings{PreparedViewer: viewer, form: settings.form})
+			accesslog.TimingOf(ctx).AddAccessCheck(time.Since(started))
 		}
 		if err != nil {
 			rollbackBounded(ctx, tx)

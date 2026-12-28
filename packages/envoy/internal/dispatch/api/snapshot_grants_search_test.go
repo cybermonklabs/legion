@@ -58,11 +58,11 @@ func TestASearchWhoseGrantsNeverSettleLeavesOneRecord(t *testing.T) {
 	}
 }
 
-// A search holds the rows it reads to the grants of the transaction it reads them in
-// (snapshotViewerOf in runKeywordSearch and runMeaningSearch): the reader loses PRIV between the
-// sight gate's read of what it sees and the search's transaction, and PRIV's issue, filed and
-// indexed while PRIV was public, is not in the answer, while BRK's, which the reader still sees,
-// is, so the search ran its statements. The owner's same search answers PRIV's issue, the control
+// A search holds the rows it reads to the grants of the transaction it reads them in, since a
+// request starts again where those differ from what its gate read (readAgainWhereGrantsChanged):
+// the reader loses PRIV between the sight gate's read of what it sees and the search's
+// transaction, and PRIV's issue, filed and indexed while PRIV was public, is not in the answer,
+// while BRK's, which the reader still sees, is, so the search ran its statements. The owner's same search answers PRIV's issue, the control
 // that it is a row the search would show, and reads what its caller sees twice: the gate's read
 // and its transaction's. Each version's search runs by keywords on a server with no embedder and by
 // meaning on one with an embedder, so both transactions beginSearchScan opens for a search are read.

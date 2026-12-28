@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,11 +18,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -559,7 +563,12 @@ type heldLegionIssue struct {
 
 func newHeldLegionIssue(t *testing.T) heldLegionIssue {
 	t.Helper()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	return newHeldLegionIssueOn(t, testServerOptions{})
+}
+
+func newHeldLegionIssueOn(t *testing.T, options testServerOptions) heldLegionIssue {
+	t.Helper()
+	handler, database, deps := newTestServer(t, options)
 	world := heldLegionIssue{rig: hubOn(t, handler, database, deps, newStillHubClock(), nil)}
 	seedLegionProjects(t, handler, "SEEN", "HIDE")
 	nameLegionDaemon(t, handler, "SEEN", "http://legion-seen.internal:13370")
@@ -662,6 +671,11 @@ func TestALegionIssueViewSharedWhileEverythingWasPublicSplitsOnceAProjectIsPriva
 
 func (world heldLegionIssue) subscribe(t *testing.T, caller model.Actor, view DeliveryLiveView) *fakeLiveConn {
 	t.Helper()
+	return world.resume(t, caller, view, nil)
+}
+
+func (world heldLegionIssue) resume(t *testing.T, caller model.Actor, view DeliveryLiveView, held *DeliveryLiveResume) *fakeLiveConn {
+	t.Helper()
 	viewer, err := world.rig.hub.server.viewerOf(t.Context(), caller)
 	if err != nil {
 		t.Fatalf("read the projects %v sees: %v", caller, err)
@@ -669,6 +683,7 @@ func (world heldLegionIssue) subscribe(t *testing.T, caller model.Actor, view De
 	caller.Viewer = &viewer
 	frame := subscribeFrame(legionIssueSub, view)
 	frame.Caller, frame.readerEpoch, frame.Visible = caller, world.rig.hub.server.socketAccess.Epoch(), viewer.Sees
+	frame.Resume = held
 	conn := newFakeLiveConn()
 	world.rig.hub.Subscribe(conn, frame)
 	passLegionDue(t, world.rig)
@@ -680,9 +695,76 @@ func (world heldLegionIssue) touch(t *testing.T, minute int) {
 	at := time.Date(2026, 12, 20, 9, minute, 0, 0, time.UTC)
 	for project, issue := range map[string]string{"SEEN": world.held, "HIDE": world.blocker} {
 		seedLegionObservation(t, world.rig.database, project, issue, legion.ClaimFieldPrefix+"architect", fmt.Sprintf(`"working %d"`, minute), at)
+		seedLegionObservation(t, world.rig.database, project, issue, legion.InTurnFieldPrefix+"architect", strconv.FormatBool(minute == 7), at)
 		from := world.rig.mark()
 		announce(t, world.rig, project)
 		passLegionQuietWindow(t, world.rig, "the hub", from, legion.StateChannel, project)
+	}
+}
+
+func TestAPageRefusedALegionViewIsAnsweredWhenItResumesOnceItsReaderIsLetInAgain(t *testing.T) {
+	t.Parallel()
+	const person = "full@example.com"
+	for name, row := range map[string]struct {
+		view    func(heldLegionIssue) DeliveryLiveView
+		refused string
+	}{
+		"an issue": {func(w heldLegionIssue) DeliveryLiveView { return legionIssueSubscription(w.blocker) }, "NOT_FOUND"},
+		"a board":  {func(heldLegionIssue) DeliveryLiveView { return legionView("HIDE") }, "PROJECT_NOT_FOUND"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			world := newHeldLegionIssue(t)
+			rig, caller := world.rig, model.BrowserActor(person)
+			makeProjectPrivateTo(t, rig.database, rig.deps.Events, "HIDE", "alice")
+			seedMember(t, rig.database, rig.deps, person, "full", "HIDE")
+			world.subscribe(t, model.BrowserActor("alice"), row.view(world))
+			page := world.subscribe(t, caller, row.view(world))
+			held := page.snapshot(t, legionIssueSub)
+			rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
+			settleLegionHub(t, rig)
+			accessWrite(t, rig.database, "take the grant away", func(tx pgx.Tx) error {
+				_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, "HIDE", access.PrincipalPerson, person, model.Actor{Kind: "user", ID: "alice"})
+				return err
+			})
+			rig.hub.server.socketAccess.Invalidate()
+			from := rig.mark()
+			announce(t, rig, "HIDE")
+			passLegionQuietWindow(t, rig, "the hub", from, legion.StateChannel, "HIDE")
+			page.refusal(t, legionIssueSub, row.refused)
+			rig.hub.Close(page)
+
+			seedMember(t, rig.database, rig.deps, person, "full", "HIDE")
+			rig.hub.server.socketAccess.Invalidate()
+			page = world.resume(t, caller, row.view(world), &DeliveryLiveResume{Seq: held.Seq, Revs: held.Revs})
+			if sent := sentTo(page); !strings.Contains(sent, `"type":"snapshot"`) {
+				t.Errorf("the page that was refused and let in again is sent %q, want the whole answer", sent)
+			}
+		})
+	}
+}
+
+func TestALegionBoardIsAnsweredWholeOnceItsProjectNamesItsDaemonAgain(t *testing.T) {
+	t.Parallel()
+	world := newHeldLegionIssue(t)
+	rig := world.rig
+	page := world.subscribe(t, model.BrowserActor("alice"), legionView("SEEN"))
+	page.snapshot(t, legionIssueSub)
+	rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
+	settleLegionHub(t, rig)
+
+	from := rig.mark()
+	if removed := dispatchRequest(t, rig.handler, http.MethodDelete, "/api/v1/projects/SEEN/legion/daemon", nil, "alice"); removed.Code != http.StatusNoContent {
+		t.Fatalf("remove SEEN's daemon: status=%d body=%s, want 204", removed.Code, removed.Body.String())
+	}
+	passLegionQuietWindow(t, rig, "the hub", from, legion.StateChannel, "SEEN")
+	page.refusal(t, legionIssueSub, "LEGION_NOT_CONFIGURED")
+
+	from = rig.mark()
+	nameLegionDaemon(t, rig.handler, "SEEN", "http://legion-seen.internal:13370")
+	passLegionQuietWindow(t, rig, "the hub", from, legion.StateChannel, "SEEN")
+	if sent := sentTo(page); !strings.Contains(sent, `"type":"snapshot"`) {
+		t.Errorf("the page of a board whose project names its daemon again is sent %q, want the whole answer", sent)
 	}
 }
 
@@ -697,6 +779,34 @@ func sentTo(conn *fakeLiveConn) string {
 			return string(frames)
 		}
 	}
+}
+
+func TestALiveLegionAnswerReadUnderAGrantTakenAwaySinceIsNotSent(t *testing.T) {
+	t.Parallel()
+	const person = "full@example.com"
+	gate := storetest.NewStatementGate()
+	world := newHeldLegionIssueOn(t, testServerOptions{tracer: gate})
+	rig := world.rig
+	makeProjectPrivateTo(t, rig.database, rig.deps.Events, "HIDE", "alice")
+	position := pauseNotes(rig.hub).at(noteIs("recompute position"))
+	page := world.open(t, person, world.held)
+	position.wait(t, "recompute position")
+	seedMember(t, rig.database, rig.deps, person, "full", "HIDE")
+	reading, resume := make(chan struct{}, 1), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	testcleanup.Add(t, release)
+	gate.Arm(func(data pgx.TraceQueryStartData) bool { return strings.Contains(data.SQL, "from legion_observations") },
+		func(context.Context, *pgx.Conn) { reading <- struct{}{}; <-resume })
+	position.proceed()
+	testwait.Receive(t, "the issue's Legion state to be read under the grant", reading)
+	accessWrite(t, rig.database, "take the grant away", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, "HIDE", access.PrincipalPerson, person, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	release()
+	passLegionDue(t, rig)
+	world.requireBlocker(t, "the answer after the grant is gone", page.snapshot(t, legionIssueSub).Body, false)
+	world.requireBlocker(t, "the answer kept for a page opened later", world.open(t, person, world.held).snapshot(t, legionIssueSub).Body, false)
 }
 
 func TestAReaderWhoJoinsAHiddenIssuesViewDuringItsReadIsNotRefusedUnchecked(t *testing.T) {
@@ -734,18 +844,22 @@ func TestALiveLegionViewIsReadForOneCredentialAlone(t *testing.T) {
 	for name, row := range map[string]struct {
 		view   func(heldLegionIssue) DeliveryLiveView
 		secret func(heldLegionIssue) string
+		change string
 	}{
 		"a visible issue": {
 			func(w heldLegionIssue) DeliveryLiveView { return legionIssueSubscription(w.held) },
 			func(w heldLegionIssue) string { return w.ask },
+			`"working 7"`,
 		},
 		"a hidden issue": {
 			func(w heldLegionIssue) DeliveryLiveView { return legionIssueSubscription(w.blocker) },
 			func(w heldLegionIssue) string { return `"planning"` },
+			"",
 		},
 		"the board": {
 			func(heldLegionIssue) DeliveryLiveView { return legionView("SEEN") },
 			func(w heldLegionIssue) string { return `"priority_from":"` + w.blocker + `"` },
+			`"roles":["architect"]`,
 		},
 	} {
 		for _, first := range []string{"browser", "token"} {
@@ -780,8 +894,12 @@ func TestALiveLegionViewIsReadForOneCredentialAlone(t *testing.T) {
 					for minute := range 3 {
 						world.touch(t, 5+minute)
 					}
-					if sent := sentTo(conns["token"]); strings.Contains(sent, row.secret(world)) {
+					sent := sentTo(conns["token"])
+					if strings.Contains(sent, row.secret(world)) {
 						t.Errorf("the token, which does not see HIDE, is sent %s", sent)
+					}
+					if !strings.Contains(sent, row.change) {
+						t.Errorf("the token is sent %s, which lacks %s, a change of an issue it sees", sent, row.change)
 					}
 					if sent := sentTo(conns["browser"]); !strings.Contains(sent, row.secret(world)) {
 						t.Errorf("the browser, which sees HIDE since the grant, is sent %s, want it to hold %s", sent, row.secret(world))
