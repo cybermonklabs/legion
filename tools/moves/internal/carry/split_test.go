@@ -292,7 +292,7 @@ func splitTreeOf(t testing.TB, r *gitx.Repo, rev string, m manifest.Manifest, wh
 	if err != nil {
 		t.Fatal(err)
 	}
-	loaded.Patches, loaded.BazelFormat = nil, false
+	loaded.Patches, loaded.BazelFormat, loaded.BiomeFormat = nil, false, false
 	split, err := transform.Apply(ctx, r, tree, loaded.Manifest)
 	if err != nil {
 		t.Fatal(err)

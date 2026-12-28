@@ -168,7 +168,6 @@ git diff --exit-code --no-ext-diff main HEAD -- . ':!entries/edited' ':!renamed.
 printf 'legion-carry-check: every other path matches main byte for byte, including shared.md skeleton; worktree clean\n'
 printf 'legion-carry-check: PASS (file_split and file_rename)\n'
 
-# biome_format check
 biome_found=$(command -v biome) || fail 'biome is not on PATH'
 printf 'legion-carry-check: command -v biome: %s\n' "$biome_found"
 
@@ -217,9 +216,45 @@ git commit -qm 'record biome rename map'
 legion-carry apply "$biome_id" || fail 'biome file_rename apply exited non-zero'
 [ -f lib/hello.ts ] || fail 'biome file_rename apply did not create lib/hello.ts'
 [ ! -e src/hello.ts ] || fail 'src/hello.ts remains after its rename'
+cat > "$scratch/expected-biome-apply" <<'EXPECT'
+export function hello(name: string): string {
+  return "hello, " + name;
+}
+EXPECT
+cmp -s "$scratch/expected-biome-apply" lib/hello.ts || fail 'biome_format apply: lib/hello.ts bytes differ from expected formatted output'
+printf 'legion-carry-check: biome_format apply: lib/hello.ts matches expected formatted bytes\n'
 git add .
 git commit -qm 'apply biome rename map'
 biome_main=$(git rev-parse HEAD)
+
+git checkout -q "$biome_base"
+git checkout -qb biome-bypass
+bypass_id=20261208000003-biome-bypass
+bypass_dir="tools/moves/registry/$bypass_id"
+mkdir -p "$bypass_dir"
+cat > "$bypass_dir/manifest.json" <<EOF
+{
+  "id": "$bypass_id",
+  "kind": "file_rename",
+  "sources": ["src"],
+  "destinations": ["out"],
+  "reads": ["src/**"],
+  "writes": ["src/**", "out/**"]
+}
+EOF
+git add "$bypass_dir"
+git commit -qm 'record bypass map (no biome_format)'
+legion-carry apply "$bypass_id" || fail 'bypass file_rename apply exited non-zero'
+cat > "$scratch/expected-bypass" <<'EXPECT'
+export function hello(name: string): string {
+    return "hello, " + name;
+}
+EXPECT
+cmp -s "$scratch/expected-bypass" out/hello.ts || fail 'bypass: out/hello.ts was reformatted without biome_format'
+printf 'legion-carry-check: bypass: out/hello.ts stays unformatted without biome_format\n'
+git add .
+git commit -qm 'apply bypass map'
+git checkout -q biome-main
 
 git checkout -qb biome-branch "$biome_base"
 cat > src/hello.ts <<'EOF'
@@ -235,5 +270,11 @@ legion-carry biome-main || fail 'biome legion-carry exited non-zero'
 printf 'legion-carry-check: biome legion-carry exited 0\n'
 [ -f lib/hello.ts ] || fail 'lib/hello.ts is missing after biome carry'
 [ ! -e src/hello.ts ] || fail 'src/hello.ts remains after biome carry'
-printf 'legion-carry-check: biome carry moved src/hello.ts to lib/hello.ts\n'
-printf 'legion-carry-check: PASS (biome_format)\n'
+cat > "$scratch/expected-biome-carry" <<'EXPECT'
+export function hello(name: string): string {
+  return "hello, " + name + "!";
+}
+EXPECT
+cmp -s "$scratch/expected-biome-carry" lib/hello.ts || fail 'biome_format carry: lib/hello.ts bytes differ from expected formatted output'
+printf 'legion-carry-check: biome_format carry: lib/hello.ts matches expected formatted bytes\n'
+printf 'legion-carry-check: PASS (biome_format with cmp, bypass proven)\n'

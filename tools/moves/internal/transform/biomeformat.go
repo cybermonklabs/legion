@@ -26,7 +26,7 @@ var biomeExts = map[string]bool{
 
 func biomeFile(p string) bool { return biomeExts[path.Ext(p)] }
 
-func formatBiome(ctx context.Context, r *gitx.Repo, before, after string, m manifest.Manifest) (string, error) {
+func formatBiome(ctx context.Context, r *gitx.Repo, before, after string, m manifest.Manifest) (out string, err error) {
 	changed, err := r.DiffPaths(ctx, before, after)
 	if err != nil || len(changed) == 0 {
 		return after, err

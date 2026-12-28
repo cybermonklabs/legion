@@ -35,6 +35,7 @@ go_test(
     size = "small",
     srcs = [
         "bazelformat_test.go",
+        "biomeformat_test.go",
         "jj_immutable_test.go",
         "main_test.go",
         "modulemerge_test.go",

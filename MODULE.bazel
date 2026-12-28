@@ -297,7 +297,10 @@ bun_install = use_repo_rule("//bazel/bun:repositories.bzl", "bun_install")
 bun_install(
     name = "bun_deps",
     bun = "@bun//:bun",
-    export_files = ["node_modules/typescript/lib/typescript.js"],
+    export_files = [
+        "node_modules/typescript/lib/typescript.js",
+        "node_modules/@biomejs/cli-linux-x64/biome",
+    ],
     package_json = "//:package.json",
 )
 
@@ -364,7 +367,6 @@ bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
 bun_checkout(
     name = "bun_checkout",
-    # Extracting the pinned archive is cheaper than checking every output blob in the remote cache.
     remote_cache_store = False,
 )
 

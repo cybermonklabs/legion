@@ -42,6 +42,7 @@ go_test(
         "//tools/moves/internal/registryinputs:testdata/fold/patches-base/go.sum",
         "//tools/moves/internal/registryinputs:testdata/fold/patches-base/go.work.sum",
         "//tools/moves/internal/registryinputs:testdata/fold/workspace/go.work.sum",
+        "@registry_inputs//:biome",
         "@registry_inputs//:bun",
         "@registry_inputs//:comparison.json",
         "@registry_inputs//:modules",
@@ -50,6 +51,7 @@ go_test(
     ],  # keep
     deadline = 30,  # keep
     env = {
+        "LEGION_REGISTRY_BIOME": "$(rlocationpath @registry_inputs//:biome)",
         "LEGION_REGISTRY_BUN": "$(rlocationpath @registry_inputs//:bun)",
         "LEGION_REGISTRY_COMPARISON": "$(rlocationpath @registry_inputs//:comparison.json)",
         "LEGION_REGISTRY_FIXTURE_MODULES": "$(rlocationpath //tools/moves/internal/registryinputs:fixture_modules)",

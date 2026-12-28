@@ -21,13 +21,19 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# The compiler's JavaScript module from the pinned install. A syntax-tree reader takes this
-# file, not the install archive, so it need not package the workspace to parse a source.
 genrule(
     name = "typescript",
     srcs = ["@bun_deps//:node_modules/typescript/lib/typescript.js"],
     outs = ["typescript.cjs"],
     cmd = "cp -L $< $@",
+    visibility = ["//visibility:public"],
+)
+
+genrule(
+    name = "biome",
+    srcs = ["@bun_deps//:node_modules/@biomejs/cli-linux-x64/biome"],
+    outs = ["biome_bin"],
+    cmd = "cp -L $< $@ && chmod +x $@",
     visibility = ["//visibility:public"],
 )
 

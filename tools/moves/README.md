@@ -700,7 +700,7 @@ For a `file_rename` that moves TypeScript or JSON files onto a different Biome s
 If a patch conflicts on the carried head, the carry skips formatting on that head and reports `FORMATTING PENDING`, the same as for `bazel_format`.
 Once the conflict is resolved, run `biome format --write` on the files the map changed, then commit.
 
-The Bazel target declares no `biome` and runs without network, so a map that sets `biome_format` fails it; only the native Go run can check such a map.
+The Bazel target supplies `biome` from the pinned `@biomejs/cli-linux-x64` binary through `//bazel/bun:biome`, so a map that sets `biome_format` runs in both Bazel and native Go.
 ## Make a move
 
 1. Write the map, with a split's splitter and the joiner it names beside it, and commit them alone.
@@ -717,7 +717,8 @@ Its synthetic comparison and projection fixtures run as `//tools/moves/registry:
 On a pull request, a local run or a manual run outside `main`, the test checks the whole branch head.
 For each added map, it applies that map to the head's merge-base tree with the base: `origin/main` in a native Go run, and in Bazel the commit named by `LEGION_BASE_SHA`, which CI sets to the commit the tested tree lands onto.
 It compares the generated tree with the head, excluding the map's own registry directory.
-The Bazel target declares no `bazel`, buildozer, buildifier or `biome` and runs without network, so a map that sets `bazel_format` or `biome_format` fails it; only the native Go run below can check such a map.
+The Bazel target declares no `bazel`, buildozer or buildifier and runs without network, so a map that sets `bazel_format` fails it; only the native Go run below can check such a map.
+The target supplies `biome` from the pinned `@biomejs/cli-linux-x64` binary through `//bazel/bun:biome`, so a map that sets `biome_format` runs in both Bazel and native Go.
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
 CI names its mode in `REGISTRY_MODE` and the head it checks in `REGISTRY_HEAD_SHA`; in head mode the test fails where the checkout stands on another head.

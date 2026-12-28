@@ -1,0 +1,247 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os/exec"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/tools/moves/internal/gitx"
+	"github.com/sjawhar/legion/tools/moves/internal/manifest"
+	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
+)
+
+func requireBiome(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("biome"); err != nil {
+		t.Skipf("biome is not on PATH: %v", err)
+	}
+}
+
+func biomeConfig() string {
+	return `{
+  "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "double",
+      "semicolons": "always"
+    }
+  }
+}
+`
+}
+
+func unformattedFile() string {
+	return "const greeting = 'hello'\nexport { greeting }\n"
+}
+
+func formattedFile() string {
+	return "const greeting = \"hello\";\nexport { greeting };\n"
+}
+
+func showContent(file string) string {
+	return strings.TrimRight(file, "\n")
+}
+
+func TestBiomeFormat(t *testing.T) {
+	requireBiome(t)
+	t.Parallel()
+
+	t.Run("apply reformats moved TypeScript", func(t *testing.T) {
+		t.Parallel()
+		dir := testrepo.Init(t, map[string]string{
+			"biome.json":    biomeConfig(),
+			"src/hello.ts":  unformattedFile(),
+			"src/readme.md": "# hello\n",
+		})
+		ctx := testrepo.Context(context.Background())
+		r, err := gitx.Open(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		m := manifest.Manifest{
+			ID:           "20261228000001-biome-test",
+			Kind:         manifest.FileRename,
+			Sources:      []string{"src"},
+			Destinations: []string{"lib"},
+			BiomeFormat:  true,
+			Reads:        []string{"src/**"},
+			Writes:       []string{"src", "lib"},
+		}
+		tree := testrepo.MoveTree(t, r, base+"^{tree}", m)
+		got := testrepo.Show(t, dir, tree, "lib/hello.ts")
+		if want := showContent(formattedFile()); got != want {
+			t.Errorf("biome_format did not format lib/hello.ts:\ngot:  %q\nwant: %q", got, want)
+		}
+		md := testrepo.Show(t, dir, tree, "lib/readme.md")
+		if md != "# hello" {
+			t.Errorf("biome_format changed a markdown file: %q", md)
+		}
+	})
+
+	t.Run("bypass mutation: without biome_format the file stays unformatted", func(t *testing.T) {
+		t.Parallel()
+		dir := testrepo.Init(t, map[string]string{
+			"biome.json":   biomeConfig(),
+			"src/hello.ts": unformattedFile(),
+		})
+		ctx := testrepo.Context(context.Background())
+		r, err := gitx.Open(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		m := manifest.Manifest{
+			ID:           "20261228000002-biome-bypass",
+			Kind:         manifest.FileRename,
+			Sources:      []string{"src"},
+			Destinations: []string{"lib"},
+			BiomeFormat:  false,
+			Reads:        []string{"src/**"},
+			Writes:       []string{"src", "lib"},
+		}
+		tree := testrepo.MoveTree(t, r, base+"^{tree}", m)
+		got := testrepo.Show(t, dir, tree, "lib/hello.ts")
+		if want := showContent(unformattedFile()); got != want {
+			t.Errorf("without biome_format the file should stay unformatted:\ngot:  %q\nwant: %q", got, want)
+		}
+	})
+
+	t.Run("uses repo biome config", func(t *testing.T) {
+		t.Parallel()
+		singleQuoteConfig := `{
+  "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
+  "formatter": { "enabled": true, "indentStyle": "space", "indentWidth": 2 },
+  "javascript": { "formatter": { "quoteStyle": "single", "semicolons": "always" } }
+}
+`
+		src := "const greeting = 'hello'\nexport { greeting }\n"
+		want := "const greeting = 'hello';\nexport { greeting };"
+
+		dir := testrepo.Init(t, map[string]string{
+			"biome.json":   singleQuoteConfig,
+			"src/hello.ts": src,
+		})
+		ctx := testrepo.Context(context.Background())
+		r, err := gitx.Open(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		m := manifest.Manifest{
+			ID:           "20261228000003-biome-config",
+			Kind:         manifest.FileRename,
+			Sources:      []string{"src"},
+			Destinations: []string{"lib"},
+			BiomeFormat:  true,
+			Reads:        []string{"src/**"},
+			Writes:       []string{"src", "lib"},
+		}
+		tree := testrepo.MoveTree(t, r, base+"^{tree}", m)
+		got := testrepo.Show(t, dir, tree, "lib/hello.ts")
+		if got != want {
+			t.Errorf("biome_format did not respect repo biome config:\ngot:  %q\nwant: %q", got, want)
+		}
+	})
+
+	t.Run("formats JSON files", func(t *testing.T) {
+		t.Parallel()
+		badJSON := "{\n\t\"name\": \"test\",\n\t\"version\":    \"1.0.0\"\n}\n"
+		dir := testrepo.Init(t, map[string]string{
+			"biome.json":       biomeConfig(),
+			"src/package.json": badJSON,
+		})
+		ctx := testrepo.Context(context.Background())
+		r, err := gitx.Open(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		m := manifest.Manifest{
+			ID:           "20261228000004-biome-json",
+			Kind:         manifest.FileRename,
+			Sources:      []string{"src"},
+			Destinations: []string{"lib"},
+			BiomeFormat:  true,
+			Reads:        []string{"src/**"},
+			Writes:       []string{"src", "lib"},
+		}
+		tree := testrepo.MoveTree(t, r, base+"^{tree}", m)
+		got := testrepo.Show(t, dir, tree, "lib/package.json")
+		if got == showContent(badJSON) {
+			t.Error("biome_format did not change the badly formatted JSON")
+		}
+		if !strings.Contains(got, "  \"name\"") {
+			t.Errorf("formatted JSON does not use 2-space indent: %q", got)
+		}
+	})
+
+	t.Run("carry apply with biome_format", func(t *testing.T) {
+		t.Parallel()
+		dir := testrepo.Init(t, map[string]string{
+			"biome.json":   biomeConfig(),
+			"src/hello.ts": unformattedFile(),
+		})
+		bin := testrepo.LegionCarry(t, ".")
+		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		m := manifest.Manifest{
+			ID:           "20261228000005-biome-carry",
+			Kind:         manifest.FileRename,
+			Sources:      []string{"src"},
+			Destinations: []string{"lib"},
+			BiomeFormat:  true,
+			Reads:        []string{"src/**"},
+			Writes:       []string{"src", "lib"},
+		}
+		testrepo.Commit(t, dir, map[string]string{
+			manifest.RegistryDir + "/" + m.ID + "/manifest.json": mustMarshal(t, m),
+		}, nil, "record map")
+
+		out, err := testrepo.Try(dir, bin, "apply", m.ID)
+		if err != nil {
+			t.Fatalf("legion-carry apply: %v\n%s", err, out)
+		}
+		testrepo.Git(t, dir, "add", "-A")
+		testrepo.Git(t, dir, "commit", "-q", "--no-verify", "-m", "applied")
+		got := testrepo.Read(t, dir, "lib/hello.ts")
+		if got != formattedFile() {
+			t.Errorf("carry apply with biome_format did not format:\ngot:  %q\nwant: %q", got, formattedFile())
+		}
+
+		paths := testrepo.Paths(t, dir, "HEAD")
+		for _, p := range paths {
+			if strings.HasPrefix(p, "src/") && p != "src/" {
+				t.Errorf("source file %s still exists after rename", p)
+			}
+		}
+
+		ctx := testrepo.Context(context.Background())
+		r, err := gitx.Open(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		head := testrepo.Git(t, dir, "rev-parse", "HEAD")
+		applied := testrepo.MoveTree(t, r, base+"^{tree}", m)
+		differ := testrepo.Git(t, dir, "diff-tree", "--name-only", "-r", applied, head+"^{tree}",
+			"--", ".", ":(exclude,literal)"+manifest.RegistryDir+"/"+m.ID)
+		if differ != "" {
+			t.Errorf("the applied tree differs from a fresh apply:\n%s", differ)
+		}
+	})
+}
+
+func mustMarshal(t *testing.T, m manifest.Manifest) string {
+	t.Helper()
+	data, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(append(data, '\n'))
+}
