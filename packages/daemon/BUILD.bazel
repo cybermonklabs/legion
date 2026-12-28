@@ -103,8 +103,8 @@ go_vet(
     tag_set_test_tags = ["cpu:2"],
     tag_sources = vet_tag_sources(PACKAGES),
     variants = {"darwin_arm64": [
-        "codex_child_sandbox,e2e,harnesslive,leancopy,legion_move_fixture,legion_prepush_fixture,legion_stagefault,notice_delivery_daemon_replay,simparts",
-        "codex_child_sandbox,e2e,harnesslive,legion_move_fixture,legion_prepush_fixture,notice_delivery_daemon_replay",
+        "codex_child_sandbox,e2e,harnesslive,leancopy,legion_move_fixture,legion_prepush_fixture,legion_stagefault,notice_delivery_daemon_replay,sandbox_retained_role_init,simparts",
+        "codex_child_sandbox,e2e,harnesslive,legion_move_fixture,legion_prepush_fixture,notice_delivery_daemon_replay,sandbox_retained_role_init",
     ]},
 )
 
