@@ -313,8 +313,8 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 	storedBlockerObjects)
 
 var definerOnlyObjects = []string{"dispatch_record_publications", "dispatch_records_public_eligible", "dispatch_records_for",
-	"issue_events_of", "stage_visits_of", "issue_intervals_of", "issue_timeline_of", "stage_visit_versions_of",
-	"issue_segment_figures_of", "issue_stage_figures_of", "stage_stats_of", "issue_type_summaries_of", "stored_visit_segments_of"}
+	"issue_events_by_audience", "stage_visits_by_audience", "issue_intervals_by_audience", "issue_timeline_by_audience", "stage_visit_versions_by_audience",
+	"issue_segment_figures_by_audience", "issue_stage_figures_by_audience", "stage_stats_by_audience", "issue_type_summaries_by_audience", "stored_visit_segments_by_audience"}
 
 var storedCIObjects = []string{"issue_ci_rows", "pull_request_heads_of", "issue_ci_run_attempts_of", "issue_ci_jobs_of", "issue_ci_runs_of",
 	"issue_ci_summary_of", "issue_design_gate_holds_of", "stored_visit_segments", "visit_segment_rows"}

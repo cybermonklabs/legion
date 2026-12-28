@@ -74,6 +74,8 @@ A pass never captures a proved record again, so a mark that only followed the pr
 Neither insert time nor a maximum event ID proves that a new private record is public.
 `events.bus_freshness` counts what the views keep: a Dispatch row of a project marked public (a private record only once its proof is stored), a daemon's or the listener's row that names a project marked public or names none, and a GitHub or CI row of a repository no project not marked public names (a GitHub row that names no repository is not counted). It carries no subject and no body, only counts and times for each stream, lane and minute, so a lane's rows of no project count: such a count says nothing of who may read them.
 
+**Since migration `20261227173000_public_views_prewhere`, the public views of the raw lanes apply the private rule in `PREWHERE`**: `events.dispatch_events_public`, `events.dispatch_records_public`, `events.legion_state_events_public`, `events.legion_worker_events_public`, `events.envoy_delivery_ends_public`, `events.github_deliveries_public`, `events.ci_jobs_public`, `events.ci_runs_public` and `events.ci_markers_public`. With the rule in `WHERE`, ClickHouse 26.8, which keeps column statistics by default, moved the reader's condition into one `PREWHERE` with the view's own and ran it on every row first when it seemed the more selective. So a reader's condition that fails on a value, such as a cast, printed a hidden row's value in its error, and a `throwIf` on a hidden key threw. ClickHouse moves nothing into an explicit `PREWHERE`, so the rule now runs on every row before any condition of the reader's. The columns, the rule and the rows of each view are as before. `TestAReadersConditionsSeeNoHiddenRowOfARepositoryPublicView` (GitHub's and the CI lane's views) and `TestAReadersConditionsSeeNoHiddenRowOfAProjectPublicView` (the views that keep rows by project, on seeds of one Compact and one Wide part) probe each view as `legion_reader`, with a visible control, and check that each view leaks again with its rule back in `WHERE`.
+
 ## What a deployment must provide
 
 - The database `events`, made before the first migration, with the `Replicated` engine: the migrations' access statements run `ON CLUSTER events`, the cluster of that database.
@@ -661,6 +663,7 @@ A validated private physical row also needs its exact `(project, project_key, is
 A stale public project listing alone therefore cannot release a newly written private record.
 A later fresh public source observation can release a previously captured private record, including a same-Hp SQL-only reopening; unchanged passes also certify new captures.
 The current `public_projects` condition still hides previously released records when the project is marked private.
+Both rules stand in one `PREWHERE` on the table, so no condition of a reader's runs on a record that either of them hides.
 The same physical-record eligibility is applied before issue-event record projection and before each stage run's latest payload is chosen; current project visibility remains a separate read-time gate.
 
 | Column | Type | Meaning |
@@ -1692,13 +1695,35 @@ On the volume test's store (ClickHouse 26.8 capped at 1.6 GiB, on a shared 8-CPU
 **Since migration `20261224105000_timeline_claims_linear`, `events.issue_intervals` and `events.stage_visits` no longer multiply an issue's claim states by its claims or its moments, nor its ordinary visits by its claim states.** For a fixed number of claims and visits, `issue_intervals` grows linearly with the moments its claim states make; it still reads each claim and each visit at each bound (a claim's or a visit's start or end), so it keeps a claims × bounds and a visits × bounds term, both small at production's sizes, at most 72 asks and 114 visits an issue (one issue of 1,600 asks took 177 MB, one of 3,200 took 671 MB). `stage_visits` still sums over each state for a state that ends before it starts (an open state whose start is after now) and for a visit that does not start before it ends. Before it, `issue_intervals` read every claim at each moment of the issue (about two moments per claim state), and `stage_visits` read every claim state at each visit; ClickHouse copies the array a lambda reads once for each element it runs on. One issue of 10,000 claim changes and 150 asks took 485 MB of `issue_intervals`, and one of 5,000 claim changes and 93 visits took 340 MB of `stage_visits`. In production on 2026-12-24, nearly every refresh computed again several issues of 5,000 to 10,600 claim spans, and runs of about 100 issues took 0.96 to 1.24 GiB of the 1.86 GiB limit. Now `issue_intervals` works out the label of each claim's and each visit's start and end, and of the start of the issue's open time, once, and each moment takes the label of the last of those at or before it. `stage_visits` takes each visit's claimed minutes from one sort of its role's claim states with the visits' starts and ends. The rows are the same. On a store of six such issues (10,000 claim changes, 300 asks and 2 visits each), the refresh's SELECT took 244 to 274 MB at its peak and the refresh 226 to 275 MB; with the former views the SELECT fails at 512 MiB. Most of that was ClickHouse planning the query, about 168 MB before it read a row, so two such issues (the test's) took about the same: the refresh took 209 MB with its definer held to 256 MiB, where with the former `issue_intervals` its SELECT fails at 256 MiB.
 
 **Since migration `20261227012600_timeline_views_layered`, ClickHouse has less text to plan for both views.** ClickHouse writes an alias's expression again at each place its own `SELECT` reads it, so along a chain of aliases that each read the one before several times, that text multiplies. The chain of `issue_intervals` that labels each moment, and the one of `stage_visits` that sums each visit's claimed minutes, now compute each alias that several later ones read a subquery level below them. The columns, types and rows are the same; the figures above are from before it. Measured on one build worker with the views of either side in turn, the median of nine reads of one issue (the test fixture's `TL-1`) fell from 2,353 to 661 ms and from 201 to 39 MB in `issue_intervals`, and from 1,182 to 1,052 ms and from 51 to 30 MB in `stage_visits`. Making `issue_intervals` again fell from about 0.82 s to 0.09 s, and the peak of the refresh of the test's two issues from 209 MB to 128 MB.
-Migration `20261228110200_private_record_derived_views` puts the same levels in `events.issue_intervals_of` and `events.stage_visits_of`, which compute both record audiences at once (see "Record-derived public projections" below): the two views select their `authorized` rows, and the refresh reads the two directly. The figures above are of the two views before they shared that calculation; none here measures it.
+Migration `20261228110200_private_record_derived_views` puts the same levels in `events.issue_intervals_by_audience` and `events.stage_visits_by_audience`, which compute both record audiences at once (see "Record-derived public projections" below): the two views select their `authorized` rows, and the refresh reads the two directly. The figures above are of the two views before they shared that calculation; none here measures it.
 
 **Since migration `20261227063100_stage_visits_check_steps_bounded`, `events.stage_visits` and `events.stage_visits_public` hold no array of an issue's check results for each of its visits.** `stage_visits` sorts the results once to give each visit the results that joined it, once to make the check runs, and once, with the visits' ends, for each of `next_check` and `public_next_check`; `stage_visits_public` sorts them once for its `next_check`. One product is left: to find the visit a result joins, `stage_visits` reads four fields of every visit (start, end, stage, session) at each result. `TestACheckHeavyIssuesVisitsReadInMemoryThatFollowsTheirSum` reads an issue of 300 visits and 3,000 results as the refresh does under 384 MiB: the refresh's `SELECT` peaked at 228 MiB for both record audiences at once, at 140 MiB for one audience on the same machine, and at 4.6 GiB before that migration.
 
+**Since migration `20261227063200_stage_visits_recovered_launch`, a launch whose `Stage started` comment the farm runner posted late starts its visit at the launch** (`events.stage_visits`, "A late post of a launch"). In production, 874 VLX launches from 2026-12-18 05:45Z to 2026-12-21 09:40Z were posted that way between 09:46:53Z and 09:48:39Z on 2026-12-21, up to 76 hours late, on 221 issues; 850 of those visits stayed open, because the hand-offs that should have ended them came before the late post. The stored rows of those issues hold the old visits until the refresh computes them again, so after Dispatch applies the migration an agent runs this once (221 issues, one refresh):
+
+```sql
+INSERT INTO events.timeline_changes (project, issue_key)
+SELECT DISTINCT project, issue_key FROM events.issue_facts FINAL
+WHERE type = 'comment.created' AND startsWith(body, 'Stage started: ')
+    AND position(body, '\nPosted by tools/vm/farm-runner.py: the launcher started this stage and its own post of this comment failed.') > 0;
+```
+
+It is done when none of those issues has a stored row older than the insert: `SELECT count() FROM events.issue_timeline_rows FINAL WHERE computed_at < '<the insert's time>' AND (project, issue_key) IN (<the same SELECT>)` reads 0.
+
+**Since migration `20261227063300_stage_visits_phase_session_end`, a phase visit is the earlier visit of each session whose hand-off joined it** (`events.stage_visits`, "A session's earlier visit"). Before it, a session's hand-off after such a phase visit started a visit at the session's first record, inside the phase visit (VLX-5145 and VLX-5153, row 63's class G2). After Dispatch applies the migration, an agent runs this once; it marks the issues whose stored visits hold a visit with no session of its own that holds a session, which takes in every issue the rule changes:
+
+```sql
+INSERT INTO events.timeline_changes (project, issue_key)
+SELECT DISTINCT project, issue_key FROM events.issue_timeline_rows FINAL
+ARRAY JOIN visits AS v
+WHERE v.session = '' AND notEmpty(v.sessions);
+```
+
+It is done when none of those issues has a stored row older than the insert, read as above.
+
 `legion_dispatch_reader` reads each view and table except the helpers that "Record-derived public projections" lists; `legion_reader` reads each view through its `_public` view, which keeps the rows of projects marked public.
 
-**`legion_reader`'s per-issue views read the stored rows** (migration `20261223050000_stored_timeline_readers`). `events.issue_intervals_public`, `events.issue_state_spans_public`, `events.stage_visits_public` and `events.issue_pull_requests_public` are plain filtered reads of `events.issue_timeline_rows` with `FINAL` (one row per issue, read by its key), as `events.issue_timeline_public` is. Each keeps its columns, types and order, and its privacy rules, which it applies at the read. The refresh stores each issue's `events.issue_state_spans` and `events.issue_pull_requests` rows in the columns `spans` and `pull_requests`, beside its visits and segments, so all four are as of one refresh. Since migration `20261228110200_private_record_derived_views`, `events.issue_intervals_public` and `events.stage_visits_public` read the row's `public_segments` and `public_visits`, which that refresh computes from the publicly eligible records alone (see "Record-derived public projections" below). `legion_dispatch_reader` may still read the live views. The refresh reads `events.issue_state_spans` and `events.issue_pull_requests` themselves, and for visits and segments `events.stage_visits_of` and `events.issue_intervals_of`, whose `authorized` rows are `events.stage_visits` and `events.issue_intervals`.
+**`legion_reader`'s per-issue views read the stored rows** (migration `20261223050000_stored_timeline_readers`). `events.issue_intervals_public`, `events.issue_state_spans_public`, `events.stage_visits_public` and `events.issue_pull_requests_public` are plain filtered reads of `events.issue_timeline_rows` with `FINAL` (one row per issue, read by its key), as `events.issue_timeline_public` is. Each keeps its columns, types and order, and its privacy rules, which it applies at the read. The refresh stores each issue's `events.issue_state_spans` and `events.issue_pull_requests` rows in the columns `spans` and `pull_requests`, beside its visits and segments, so all four are as of one refresh. Since migration `20261228110200_private_record_derived_views`, `events.issue_intervals_public` and `events.stage_visits_public` read the row's `public_segments` and `public_visits`, which that refresh computes from the publicly eligible records alone (see "Record-derived public projections" below). `legion_dispatch_reader` may still read the live views. The refresh reads `events.issue_state_spans` and `events.issue_pull_requests` themselves, and for visits and segments `events.stage_visits_by_audience` and `events.issue_intervals_by_audience`, whose `authorized` rows are `events.stage_visits` and `events.issue_intervals`.
 The reason is the speed bar of 2026-12-23 04:07Z: one issue reads in under 100 ms, and one project, or any panel over all projects, in under 1 s, as `ts_team` reads them. Measured on production as `ts_team` at 04:43-04:46Z, the live forms missed it: `issue_intervals_public` took 909 to 1,085 ms for one issue (LINUX-3996, 102,585 rows read) and 1,742 to 1,804 ms for project INFRA (5.49 million rows read); `stage_visits_public` 685 to 949 ms for one issue and 1,329 to 1,517 ms for INFRA; `issue_pull_requests_public` 239 to 255 ms for one issue. `issue_timeline_public`, which reads the stored rows, took 29 to 39 ms for one issue and 50 to 121 ms for one project. Most of a live read's time is ClickHouse's analysis and planning of the rules, which no filter reduces.
 **So each of the four is as far behind the issue's newest change as `events.issue_timeline` is** (see above: up to 30 seconds and a refresh, longer during a burst). An open segment and an open visit's `age_minutes` run to the read. An open visit's `working_minutes`, `idle_minutes` and `starting_minutes` stop at the refresh's `computed_at` until the issue's next change. An issue that no refresh has stored has no rows.
 The two new parts of the refresh read the batch's issues alone. On a local store sized from production's counts (2,922 issues; INFRA's live reads read about 0.8 times the rows they read in production), a refresh of 2,000 issues took about 10% longer and used about 22% more memory than before (46 to 48 s and 1.39 to 1.44 GB, against 40 to 44 s and 1.10 to 1.20 GB, on a shared 8-CPU box at `max_threads = 2`).
@@ -1730,8 +1755,8 @@ After Dispatch applies migration `20261222030200_tree_facts`, an agent fills the
 `TestTheTimelineReadsOneIssueInUnderASecond` holds one issue's timeline (`events.issue_timeline`) to INFRA-979 R6's bound, 1 s for one issue, each live per-issue view to `legion_dispatch_reader`'s limits, and each window view over a whole project to those limits and R6's 10 s, on the store the test fills and names.
 **R6's one issue's timeline is `events.issue_timeline`**: a reader of R6 reads no live per-issue view, and R6 does not bound them.
 `legion_dispatch_reader`'s 5 s are elapsed time, so other work on the machine stretches a read towards them.
-Where Bazel runs the tests on its own machine, such as a CI leg or a developer's machine, it therefore runs the targets of `_RUNS_ALONE` (this package's `BUILD.bazel`) with no other test beside them: a live read of theirs as that login takes about 1 s or more on a calm machine.
-`telemetry_containers_10_test` is in that list because its cases run two or three live reads at once.
+Where Bazel runs the tests on its own machine, such as a CI leg or a developer's machine, it therefore runs the targets of `_RUNS_ALONE` (this package's `BUILD.bazel`) with no other test beside them.
+In each of them but `telemetry_containers_10_test`, a live read as that login takes about 1 s or more on a calm machine; the cases of `telemetry_containers_10_test` run two or three live reads at once.
 On a remote executor the tags of that list hold nothing back (`bazel/remote/README.md`).
 
 The migration fills none of the timeline's tables from rows already stored: one-time data work is an agent's task. (It copies `events.project_visibility`'s stored rows into `events.project_visibility_ranked`, so that which projects are public does not change at the migration.)
@@ -2421,7 +2446,7 @@ One row per stage visit with a start and per segment: the visit's seconds in tha
 
 ### events.stage_visit_segments_public
 
-Publicly eligible stage visits cut against the issue's stored claims, from `events.visit_segment_rows.public_segments` through `events.stored_visit_segments_of(audience = 'public')`. The project must be marked public, Dispatch's first visibility snapshot must exist, and the issue must have no credited pull request in a private repository. It takes no parameters: name the issue in the `WHERE`.
+Publicly eligible stage visits cut against the issue's stored claims, from `events.visit_segment_rows.public_segments` through `events.stored_visit_segments_by_audience(audience = 'public')`. The project must be marked public, Dispatch's first visibility snapshot must exist, and the issue must have no credited pull request in a private repository. It takes no parameters: name the issue in the `WHERE`.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -2452,7 +2477,7 @@ Each issue of `issues` (as `events.pull_request_heads_of` takes it) with a desig
 
 ### events.stored_visit_segments
 
-Each authorized stage visit's segments, as `events.stage_visit_segments` gives them, for every issue: the issue's stored cut (`events.visit_segment_rows.segments`), read by key, as the segment refresh last cut it from the issue's timeline row (its visits and `segment_claims`) and its CI row (`ci_claims`). An open visit's spans are cut at now at the read and its last span runs to now; `private_repo_count` is read at the read. `events.stage_visit_segments` reads this authorized wrapper. The public view selects the separate public cut through `events.stored_visit_segments_of`.
+Each authorized stage visit's segments, as `events.stage_visit_segments` gives them, for every issue: the issue's stored cut (`events.visit_segment_rows.segments`), read by key, as the segment refresh last cut it from the issue's timeline row (its visits and `segment_claims`) and its CI row (`ci_claims`). An open visit's spans are cut at now at the read and its last span runs to now; `private_repo_count` is read at the read. `events.stage_visit_segments` reads this authorized wrapper. The public view selects the separate public cut through `events.stored_visit_segments_by_audience`.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -2888,6 +2913,10 @@ Each stretch an open ask of an issue waited on one person, a question or an appr
 
 Each stage visit of each issue, whoever launched it (LINUX-2194 R16, check `c-stage-visits`; R32's open visits): one visit of one stage, from the issue's records, never a transcript. A visit starts at a `Stage started: <stage> <launch>` comment (ended by the first `Stage ended: <launch>, exit <code>` of that launch, where the code may be empty, as the launcher writes it for an empty exit file), a Legion step run (`step.recorded`, newest write of each record; a merge run is the merger's, a retro run no visit), or a Legion phase a role works (from the moment it first holds a slot in it) where no step record of the issue defines its steps; an issue with step records takes only its `admitted` phase from the phases. A step run and a `Stage started` launch of the same stage and session whose times overlap are one visit, as agent-infra's `issue-stages-fill.py` merges them: each step run, in start order, takes the first such launch that no earlier step run took, and the visit has the step run's start, the later of the two ends, the launch's name, exit code and model (the step run's model where the launch names none), the launch's `-r<n>` as its attempt where it has one, else the step run's, and the step run's result and return. A launch's later `Stage ended` comments, before its next start, are records of its visit, which a return's `Record:` line can name. A hand-off joins the newest visit of its stage that has started and has not ended by a record of its own, of the hand-off's session where both name one, and the visit ends at the last of its own end and its hand-offs that name no wait. A hand-off that names what it waits for (`events.issue_facts`' `waits_for`, from the hand-off body's `waits_for`) is a wait inside the visit it joins, never its end, as `issue-stages-fill.py` reads it (INFRA-979 plan row 45): the visit stays open with its waits (`wait_at`, `waits_for`) until its own end or a hand-off that names no wait. A hand-off that joins no visit and names no wait is a visit of its own, which it ends; one that names a wait makes a visit of its session and stage that stays open, which the session's next hand-offs of that stage that join no visit join, each one that names a wait as another wait, until the first that names none ends it. Such a visit starts at the session's launch on the worker lane, else the session's first record on the issue, for the session's first visit, and at the session's first prompt that was not refused after its previous visit for a later one; with none, its start is missing (`start_record` `missing`) and its length NULL, never 0, and it takes its place among the issue's visits at its end, else at its first wait. A hand-off whose event Dispatch wrote before it carried `waits_for` names no wait, so it ends its visit. A `Return <n>: <row>` comment ends no visit: it marks the visit whose record its `Record:` line names, else the newest visit ended before it. A visit spans an unknown interval of the issue's project (`events.state_unknown_intervals`) as its records give it, and its `minutes` and working minutes count the interval's time too: `events.issue_intervals` is where an issue's time is counted, and a stage visit's hours inside an unknown interval read `unknown` there.
 
+**A late post of a launch** (migration `20261227063200_stage_visits_recovered_launch`). When the launcher's own post of a `Stage started` comment fails, `tools/vm/farm-runner.py` posts it later with the launch's time on a `Launched at:` line and the last line `Posted by tools/vm/farm-runner.py: the launcher started this stage and its own post of this comment failed.` Such a recovery post starts its launch at the earlier of its `Launched at:` time and its post, where that line is one RFC 3339 UTC time (`2026-12-20T22:47:33Z`, with optional fractional seconds); any other comment, and a recovery post whose line is absent or holds anything else, starts at its post. The comment stays as Dispatch wrote it. Two `Stage started` comments of one launch and one session are one launch posted twice: the first of them, by that start, makes the launch, and the other is neither a launch nor any launch's next start, so it cuts no other session's records of the launch. `TestARecoveredLaunchStartsAtItsLaunch` holds each case, and `TestADuplicateLaunchPostCannotBeAnotherSessionsNextStart` the other session's records.
+
+**A session's earlier visit** (migration `20261227063300_stage_visits_phase_session_end`). The visit before a session's hand-off that joined no visit is the latest visit that holds the session and ended before that hand-off: one whose own session it is, or whose `sessions` hold it because a hand-off of the session joined it, as a phase visit's do. A visit that names a session is joined only by that session's hand-offs, so this differs from the visit's own session only for a visit with none, a phase visit. `TestAPhaseVisitIsTheEarlierVisitOfTheSessionsInIt` holds it.
+
 Every check run has its stage record (INFRA-979 plan row 73, migration `20261222150341_check_attempts`). A result a session records against a check (`dispatch result`: Dispatch's `result.recorded`, read from `events.check_results` on the issue it was recorded on) is a record of the visit it was recorded in, and ends none: it joins the newest visit that has started and has not ended when it is recorded, of its role and of its session or of none, where it names a role (Dispatch stores the role the recording session holds on the issue), and of its own session where it names none (a person's, or a session's that holds no role or whose credential does not prove it). The results that join no visit are check runs: those of one session, role, revision (`commit_sha`) and check project (the check's issue key's prefix before the `-`) are a visit of their own, `vid` `check/<the first result's id>`, `stage` the role (`check` where they name none), start missing (a result says when a check ended, not when it started), ended at the last of them (`end_record` `check`), and numbered among the check runs of its stage and check project. A check run holds no time: it has no length in `stage_stats`, and `issue_intervals` does not read it, so no segment, its gaps' labels included, depends on one. No return marks it, and it is no visit's next visit, so it moves no return. So a merger's checks after its step, a farm or devbox session's, and a person's appear as visits, where before this migration no record of them did. Each visit lists its results in `checks` and every hand-off that joined it in `handoff_ids`.
 
 | Column | Type | Meaning |
@@ -3252,7 +3281,7 @@ Its record arm reads the physical eligibility helper before discarding subject a
 
 ### events.stage_stats_public
 
-`events.stage_stats_of` (`issues`, `since`, `until`, public audience) for a project marked public. Visits and intervals are read from the separate public arrays before aggregation removes the issue key; only the counted array subcolumns are read.
+`events.stage_stats_by_audience` (`issues`, `since`, `until`, public audience) for a project marked public. Visits and intervals are read from the separate public arrays before aggregation removes the issue key; only the counted array subcolumns are read.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -3268,7 +3297,7 @@ Its record arm reads the physical eligibility helper before discarding subject a
 
 ### events.issue_type_summaries_public
 
-`events.issue_type_summaries_of` (`issues`, `since`, `until`, public audience) for a project marked public. Open and waiting visits use the public visit subcolumns, and largest-segment figures use `stage_stats_of` with the same public audience.
+`events.issue_type_summaries_by_audience` (`issues`, `since`, `until`, public audience) for a project marked public. Open and waiting visits use the public visit subcolumns, and largest-segment figures use `stage_stats_by_audience` with the same public audience.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -4568,7 +4597,7 @@ ORDER BY period, period_start
 
 ## Record-derived public projections
 
-One physical eligibility rule supplies direct public records and both record-content entry points: issue events and step-derived stage visits.
+The same physical eligibility rule stands in `dispatch_records_public`, for direct public records and issue events, and in `dispatch_records_public_eligible`, for step-derived stage visits.
 `dispatch_records_public_eligible` admits canonical public subjects and validated private subjects with the exact six-field publication proof.
 It does not consult current project visibility.
 Current `public_projects`, private-repository and cross-project check-result restrictions remain public read-time gates.
@@ -4584,8 +4613,9 @@ The timeline refresh still computes at most 250 stale issues per pass; the visit
 The cut calculation processes both audiences together and shares their issue/CI claims.
 Window aggregates select individual public or authorized array subcolumns before aggregation, including the summaries' call to stage statistics.
 
-`stage_visits_of` and `issue_intervals_of` compute each alias that several later ones read a subquery level below them, and every level carries `audience`.
-`stage_visits_of` also sorts an issue's check results as `20261227063100_stage_visits_check_steps_bounded` does, so it holds no array of them for each visit.
+`stage_visits_by_audience` and `issue_intervals_by_audience` compute each alias that several later ones read a subquery level below them, and every level carries `audience`.
+`stage_visits_by_audience` also sorts an issue's check results as `20261227063100_stage_visits_check_steps_bounded` does, so it holds no array of them for each visit.
+It takes a late launch post's start and a session's earlier visit as `20261227063200_stage_visits_recovered_launch` and `20261227063300_stage_visits_phase_session_end` do.
 Migration `20261228110200_private_record_derived_views` makes both, and the authorized views `stage_visits` and `issue_intervals` over them.
 Its number is above that of every other migration that writes one of the four or `stage_visits_public`, so each store makes these definitions last.
 
@@ -4601,7 +4631,7 @@ No new refresh deadline or readiness prerequisite is imposed.
 
 Physical records eligible for public derivation before the read-time project gate.
 Columns retain their typed-table values and physical subject.
-As with `dispatch_records`, copies can coexist until a merge; record-event derivation deduplicates the fields it reads, and stage derivation selects each run's payload by event ID.
+As with `dispatch_records`, copies can coexist until a merge; stage derivation deduplicates the fields it reads and selects each run's payload by event ID.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -4622,7 +4652,7 @@ As with `dispatch_records`, copies can coexist until a merge; record-event deriv
 ### events.dispatch_records_for
 
 A plain view of both record audiences: all validated typed records tagged `authorized`, and eligible physical records tagged `public`.
-The public branch deduplicates the columns consumed by issue-event and stage derivation without reading insertion time; the discriminator is part of that distinct row.
+The public branch deduplicates the columns consumed by stage derivation without reading insertion time; the discriminator is part of that distinct row.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -4636,9 +4666,10 @@ The public branch deduplicates the columns consumed by issue-event and stage der
 | `issued_at` | `DateTime64(3, 'UTC')` | As `events.dispatch_records`. |
 | `payload` | `String` | As `events.dispatch_records`. |
 
-### events.issue_events_of
+### events.issue_events_by_audience
 
-The issue-event union filters the plain record helper to `authorized` for that `audience` parameter value and `public` for every other value; other source arms and output columns are shared, and the discriminator is not exposed.
+The record arm reads `events.dispatch_records` for the `audience` parameter value `authorized` and `events.dispatch_records_public` for every other value; the other source arms and the output columns are shared.
+The value is a constant of the query, so ClickHouse drops the arm it does not name before any condition of a reader's runs there, and `events.issue_events_public` runs such a condition only on records that `events.dispatch_records_public` keeps.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -4655,7 +4686,7 @@ The issue-event union filters the plain record helper to `authorized` for that `
 | `ref` | `String` | As `events.issue_events`. |
 | `detail` | `String` | As `events.issue_events`. |
 
-### events.stage_visits_of
+### events.stage_visits_by_audience
 
 The plain relational stage algorithm computes independent `authorized` and `public` audience groups.
 Physical eligibility precedes each run's newest payload; both the per-run and per-issue grouping keys include `audience`, and every subsequent projection retains it.
@@ -4706,7 +4737,7 @@ Shared non-record inputs are expanded once into both groups, including issues wi
 | `next_check` | `Tuple(state String, id String, at Nullable(DateTime64(3, 'UTC')))` | As `events.stage_visits`. |
 | `public_next_check` | `Tuple(state String, id String, at Nullable(DateTime64(3, 'UTC')))` | As `events.stage_visits`. |
 
-### events.issue_intervals_of
+### events.issue_intervals_by_audience
 
 The plain interval algorithm retains `audience` from stage visits and includes it in each grouping key and projection that combines audience-dependent rows.
 Shared life, state, ask and pull-request inputs are expanded once into both groups; already-tagged visits are not expanded again.
@@ -4730,7 +4761,7 @@ The timeline refresh reads visits once and intervals once for both audiences, st
 | `ref` | `String` | As `events.issue_intervals`. |
 | `open` | `UInt8` | As `events.issue_intervals`. |
 
-### events.issue_timeline_of
+### events.issue_timeline_by_audience
 
 The stored timeline read, selecting authorized `segments` or eligible-input `public_segments` by `audience`.
 
@@ -4752,7 +4783,7 @@ The stored timeline read, selecting authorized `segments` or eligible-input `pub
 | `open` | `UInt8` | As `events.issue_timeline`. |
 | `computed_at` | `DateTime64(3, 'UTC')` | As `events.issue_timeline`. |
 
-### events.stage_visit_versions_of
+### events.stage_visit_versions_by_audience
 
 The shared workflow-version calculation, selecting stored visits by `audience`.
 
@@ -4770,9 +4801,9 @@ The shared workflow-version calculation, selecting stored visits by `audience`.
 | `version_source` | `LowCardinality(String)` | As `events.stage_visit_versions`. |
 | `missing_reason` | `String` | As `events.stage_visit_versions`. |
 
-### events.issue_segment_figures_of
+### events.issue_segment_figures_by_audience
 
-The shared per-issue segment aggregation over `issue_timeline_of` with the same `audience`.
+The shared per-issue segment aggregation over `issue_timeline_by_audience` with the same `audience`.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -4786,7 +4817,7 @@ The shared per-issue segment aggregation over `issue_timeline_of` with the same 
 | `open` | `UInt8` | As `events.issue_segment_figures`. |
 | `computed_at` | `DateTime64(3, 'UTC')` | As `events.issue_segment_figures`. |
 
-### events.issue_stage_figures_of
+### events.issue_stage_figures_by_audience
 
 The shared per-issue stage aggregation, selecting stored visits before aggregation by `audience`.
 
@@ -4805,7 +4836,7 @@ The shared per-issue stage aggregation, selecting stored visits before aggregati
 | `open_since` | `Nullable(DateTime64(3, 'UTC'))` | As `events.issue_stage_figures`. |
 | `computed_at` | `DateTime64(3, 'UTC')` | As `events.issue_stage_figures`. |
 
-### events.stage_stats_of
+### events.stage_stats_by_audience
 
 The shared window stage/interval aggregate (`issues`, `since`, `until`, `audience`), reading only counted subcolumns of the selected audience's arrays.
 
@@ -4821,7 +4852,7 @@ The shared window stage/interval aggregate (`issues`, `since`, `until`, `audienc
 | `hours` | `Nullable(Float64)` | As `events.stage_stats`. |
 | `share` | `Nullable(Float64)` | As `events.stage_stats`. |
 
-### events.issue_type_summaries_of
+### events.issue_type_summaries_by_audience
 
 The shared window type summary (`issues`, `since`, `until`, `audience`), using the same audience's visit subcolumns and stage statistics.
 
@@ -4840,7 +4871,7 @@ The shared window type summary (`issues`, `since`, `until`, `audience`), using t
 | `largest_share` | `Nullable(Float64)` | As `events.issue_type_summaries`. |
 | `waiting_visits` | `UInt64` | As `events.issue_type_summaries`. |
 
-### events.stored_visit_segments_of
+### events.stored_visit_segments_by_audience
 
 The shared stored-cut read, selecting authorized or public segments by `audience` and retaining current repository-privacy evaluation.
 

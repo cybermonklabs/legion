@@ -231,7 +231,7 @@ func viewInPlace(t *testing.T, store *telemetrytest.Store, view, file string) (r
 	var statement string
 	if view == "issue_intervals" || view == "stage_visits" {
 		former := viewBeside(t, store, view, file, "_in_place")
-		start = "CREATE OR REPLACE VIEW events." + view + "_of\n"
+		start = "CREATE OR REPLACE VIEW events." + view + "_by_audience\n"
 		statement = start + "DEFINER = CURRENT_USER SQL SECURITY DEFINER AS\n" +
 			"SELECT audience, former.* FROM " + former + " AS former ARRAY JOIN ['authorized', 'public'] AS audience"
 	} else {

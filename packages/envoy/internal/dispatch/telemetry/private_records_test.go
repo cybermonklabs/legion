@@ -812,6 +812,21 @@ func assertPrivateDerivativeStored(t *testing.T, store *telemetrytest.Store, c p
 	if got := store.Query(t, telemetrytest.DispatchReader, query); got != want {
 		t.Errorf("authorized stored visits lost the private record's effects:\n got %s\nwant %s", got, want)
 	}
+	plannerMinutes, handoverMinutes := 40, 5
+	if plannerEnd == "08:54" {
+		plannerMinutes, handoverMinutes = 44, 1
+	}
+	for _, figures := range []struct{ view, columns, order, want string }{
+		{"issue_stage_figures", "stage, visits, open_visits, minutes, repeat_visits, repeat_minutes", "stage",
+			fmt.Sprintf("planner\t1\t0\t%d\t0\t0\ntester\t1\t0\t30\t0\t0", plannerMinutes)},
+		{"issue_segment_figures", "kind, segment, segments, minutes, open", "kind, segment",
+			fmt.Sprintf("stage\tplanner\t1\t%d\t0\nstage\ttester\t1\t30\t0\nwait\tbefore first stage\t1\t10\t0\nwait\thandover\t1\t%d\t0\nwait\tto done\t1\t35\t0", plannerMinutes, handoverMinutes)},
+	} {
+		query := "SELECT " + figures.columns + " FROM events." + figures.view + " WHERE project = 'TL' AND issue_key = '" + c.issue + "' ORDER BY " + figures.order
+		if got := store.Query(t, telemetrytest.DispatchReader, query); got != figures.want {
+			t.Errorf("%s must count the issue's public and private records together:\n got %s\nwant %s", figures.view, got, figures.want)
+		}
+	}
 }
 
 func assertPrivateDerivativeAuthorized(t *testing.T, store *telemetrytest.Store, c privateRecordDerivativeCase, plannerEnd string, plannerMinutes int) {

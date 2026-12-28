@@ -6,7 +6,7 @@ UNION ALL
 SELECT DISTINCT 'public' AS audience, event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload
 FROM events.dispatch_records_public_eligible;
 
-CREATE OR REPLACE VIEW events.issue_events_of
+CREATE OR REPLACE VIEW events.issue_events_by_audience
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT project, issue_key, issued_at AS at, 'dispatch' AS source, toString(type) AS kind, toString(actor_kind) AS actor_kind, actor_id,
     if(actor_kind = 'session', actor_id, '') AS session, '' AS role, '' AS repository, toString(event_id) AS ref,
@@ -18,8 +18,16 @@ UNION ALL
 SELECT project, issue_key, issued_at, 'record', toString(type), toString(actor_kind), actor_id,
     if(actor_kind = 'session', actor_id, ''), JSONExtractString(payload, 'role'), '', toString(event_id),
     trimBoth(concat(JSONExtractString(payload, 'kind'), ' ', JSONExtractString(payload, 'role'), ' ', JSONExtractString(payload, 'result')))
-FROM events.dispatch_records_for
-WHERE issue_key != '' AND audience = if({audience:String} = 'authorized', 'authorized', 'public')
+FROM (
+    SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload
+    FROM events.dispatch_records FINAL
+    WHERE {audience:String} = 'authorized'
+    UNION ALL
+    SELECT DISTINCT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload
+    FROM events.dispatch_records_public
+    WHERE {audience:String} != 'authorized'
+)
+WHERE issue_key != ''
 UNION ALL
 SELECT project, issue_key, at, 'state', toString(kind), 'daemon', toString(deployment), '', '', '',
     concat(state_id, ':', run, ':', toString(seq)),
@@ -54,11 +62,11 @@ GROUP BY project, issue_key, repo, number, x.fact_key;
 
 CREATE OR REPLACE VIEW events.issue_events
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT * FROM events.issue_events_of(audience = 'authorized');
+SELECT * FROM events.issue_events_by_audience(audience = 'authorized');
 
 CREATE OR REPLACE VIEW events.issue_events_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT * FROM events.issue_events_of(audience = 'public')
+SELECT * FROM events.issue_events_by_audience(audience = 'public')
 WHERE project IN (SELECT project_key FROM events.public_projects)
     AND (source != 'github' OR ((SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
         AND repository NOT IN (SELECT repository FROM events.private_repositories)))
@@ -67,7 +75,7 @@ WHERE project IN (SELECT project_key FROM events.public_projects)
             WHERE type IN ('result.recorded', 'result.retracted')
                 AND splitByChar('-', result_issue)[1] NOT IN (SELECT project_key FROM events.public_projects)));
 
-CREATE OR REPLACE VIEW events.stage_visits_of
+CREATE OR REPLACE VIEW events.stage_visits_by_audience
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
     now64(3, 'UTC') AS as_of,
@@ -276,7 +284,8 @@ FROM (
                                 arrayMap(c -> arrayMax(arrayConcat([no_time], arrayMap(e -> e.at, arrayFilter(e -> e.session = c[1].session AND e.at < c[1].at, session_ends)))),
                                     chains))),
                         [arrayConcat(
-                            arrayMap(x -> CAST((x.session, assumeNotNull(x.ended_at)), session_at_row), arrayFilter(x -> x.session != '' AND x.ended_at IS NOT NULL, record_rows)),
+                            arrayFlatten(arrayMap(x -> arrayMap(s -> CAST((s, assumeNotNull(x.ended_at)), session_at_row), x.sessions),
+                                arrayFilter(x -> notEmpty(x.sessions) AND x.ended_at IS NOT NULL, record_rows))),
                             arrayMap(x -> CAST((x.session, x.at), session_at_row), arrayFilter(x -> x.session != '' AND empty(x.waits), loose)))])[1],
                         [arraySplit((x, p, n) -> n = 1 OR x.session != p.session OR x.stage != p.stage OR empty(p.waits),
                             arraySort(x -> (x.session, x.stage, x.at, x.id), loose),
@@ -334,8 +343,9 @@ FROM (
                             '', '', NULL),
                         start_row),
                         [arrayFirst(x -> x.kind = 'end' AND x.launch = s.launch AND x.at >= s.at, comment_list)],
-                        [arrayFirst(y -> y.kind = 'start' AND y.launch = s.launch AND y.at > s.at, comment_list)])[1],
-                        arrayFilter(c -> c.kind = 'start', comment_list)) AS launch_rows,
+                        [arrayFirst(y -> y.launch = s.launch AND y.at > s.at AND (s.session = '' OR y.session != s.session), launch_starts)])[1],
+                        arrayFilter((c, k) -> c.kind = 'start' AND (c.session = '' OR k = 1), comment_list,
+                            arrayEnumerateUniq(arrayMap(c -> (c.kind, c.launch, c.session), comment_list))) AS launch_starts) AS launch_rows,
                     arraySort(x -> (x.started_at, x.vid), arrayMap(s -> CAST((concat('step/', s.id), s.stage, 'step', s.started_at, s.ended_at,
                             if(s.ended_at IS NULL, '', 'step'), s.session, s.model, s.attempt, '', NULL, [], s.id, s.result, s.returned_to),
                         start_row),
@@ -359,7 +369,11 @@ FROM (
                             issue_type, issue_done, checks
                         FROM (
                         SELECT project, issue_key,
-                            groupArrayIf(CAST((issued_at, id,
+                            groupArrayIf(CAST((if(startsWith(head, 'Stage started: ')
+                                        AND position(body, '\nPosted by tools/vm/farm-runner.py: the launcher started this stage and its own post of this comment failed.') > 0,
+                                    least(issued_at, ifNull(parseDateTime64BestEffortOrNull(
+                                        extract(body, '(?m)^Launched at: ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?Z)$'), 3, 'UTC'), issued_at)),
+                                    issued_at), id,
                                     multiIf(startsWith(head, 'Stage started: '), 'start', startsWith(head, 'Stage ended: '), 'end', 'return'),
                                     extract(head, '^Stage started: (\\S+)'),
                                     if(startsWith(head, 'Stage ended: '), extract(head, '^Stage ended: (\\S+), exit ?\\S*$'),
@@ -497,9 +511,9 @@ ARRAY JOIN visits AS v, arrayEnumerate(visits) AS i, visit_work AS work, visit_r
 
 CREATE OR REPLACE VIEW events.stage_visits
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT * EXCEPT (audience) FROM events.stage_visits_of WHERE audience = 'authorized';
+SELECT * EXCEPT (audience) FROM events.stage_visits_by_audience WHERE audience = 'authorized';
 
-CREATE OR REPLACE VIEW events.issue_intervals_of
+CREATE OR REPLACE VIEW events.issue_intervals_by_audience
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
     now64(3, 'UTC') AS as_of,
@@ -663,7 +677,7 @@ FROM (
                     groupArrayIf(CAST((ifNull(started_at, assumeNotNull(ended_at)), ifNull(ended_at, no_end)), span_row),
                         started_at IS NOT NULL OR ended_at IS NOT NULL),
                     [], []
-                FROM events.stage_visits_of
+                FROM events.stage_visits_by_audience
                 WHERE NOT startsWith(vid, 'check/')
                 GROUP BY audience, project, issue_key
             )
@@ -684,7 +698,7 @@ ARRAY JOIN labels AS piece_label, pieces_from AS piece_from, pieces_to AS piece_
 
 CREATE OR REPLACE VIEW events.issue_intervals
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT * EXCEPT (audience) FROM events.issue_intervals_of WHERE audience = 'authorized';
+SELECT * EXCEPT (audience) FROM events.issue_intervals_by_audience WHERE audience = 'authorized';
 
 ALTER TABLE events.issue_timeline_rows
     ADD COLUMN IF NOT EXISTS public_visits Array(Tuple(issue_type String, issue_done Bool, stage String, visit UInt16, vid String,
@@ -818,13 +832,13 @@ FROM (
     SELECT project, issue_key, groupArrayIf(tuple(* EXCEPT (audience, project, issue_key)), audience = 'authorized') AS visit_rows,
         [] AS segment_rows, groupArrayIf(tuple(* EXCEPT (audience, project, issue_key)), audience = 'public') AS public_visit_rows,
         [] AS public_segment_rows, [] AS lives, [] AS span_rows, [] AS pull_request_rows, [] AS claim_rows
-    FROM events.stage_visits_of
+    FROM events.stage_visits_by_audience
     WHERE (project, issue_key) IN (SELECT tupleElement(x, 1), tupleElement(x, 2) FROM (SELECT arrayJoin(batch) AS x))
     GROUP BY project, issue_key
     UNION ALL
     SELECT project, issue_key, [], groupArrayIf(tuple(* EXCEPT (audience, project, issue_key)), audience = 'authorized'),
         [], groupArrayIf(tuple(* EXCEPT (audience, project, issue_key)), audience = 'public'), [], [], [], []
-    FROM events.issue_intervals_of
+    FROM events.issue_intervals_by_audience
     WHERE (project, issue_key) IN (SELECT tupleElement(x, 1), tupleElement(x, 2) FROM (SELECT arrayJoin(batch) AS x))
     GROUP BY project, issue_key
     UNION ALL
@@ -852,7 +866,7 @@ FROM (
 GROUP BY project, issue_key
 SETTINGS join_use_nulls = 0, max_threads = 2, query_plan_join_swap_table = 0;
 
-CREATE OR REPLACE VIEW events.issue_timeline_of
+CREATE OR REPLACE VIEW events.issue_timeline_by_audience
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH now64(3, 'UTC') AS as_of
 SELECT project, issue_key, s.issue_type AS issue_type, s.position AS position, s.from_at AS from_at,
@@ -865,13 +879,13 @@ ARRAY JOIN if({audience:String} = 'authorized', segments, public_segments) AS s;
 
 CREATE OR REPLACE VIEW events.issue_timeline
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT * FROM events.issue_timeline_of(audience = 'authorized');
+SELECT * FROM events.issue_timeline_by_audience(audience = 'authorized');
 
 CREATE OR REPLACE VIEW events.issue_timeline_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT * REPLACE (if(startsWith(ref, 'pr/') AND ((SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) = 0
         OR extract(ref, '^pr/(.+)#[0-9]+$') IN (SELECT repository FROM events.private_repositories)), '', ref) AS ref)
-FROM events.issue_timeline_of(audience = 'public')
+FROM events.issue_timeline_by_audience(audience = 'public')
 WHERE project IN (SELECT project_key FROM events.public_projects);
 
 CREATE OR REPLACE VIEW events.issue_intervals_public
@@ -928,7 +942,7 @@ FROM (
 ARRAY JOIN visits AS v, visit_keys AS keys, visit_successors AS successors
 WHERE NOT startsWith(v.vid, 'check/') OR has(public_keys, splitByChar('-', v.checks[1].check_issue)[1]);
 
-CREATE OR REPLACE VIEW events.stage_visit_versions_of
+CREATE OR REPLACE VIEW events.stage_visit_versions_by_audience
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
     'Tuple(stage String, visit UInt16, vid String, started_at Nullable(DateTime64(3, \'UTC\')), start_record String)' AS visit_row,
@@ -969,33 +983,33 @@ SELECT * EXCEPT (s, role_gap, base_gap) FROM (
 
 CREATE OR REPLACE VIEW events.stage_visit_versions
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT * FROM events.stage_visit_versions_of(audience = 'authorized');
+SELECT * FROM events.stage_visit_versions_by_audience(audience = 'authorized');
 
 CREATE OR REPLACE VIEW events.stage_visit_versions_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT * FROM events.stage_visit_versions_of(audience = 'public')
+SELECT * FROM events.stage_visit_versions_by_audience(audience = 'public')
 WHERE project IN (SELECT project_key FROM events.public_projects);
 
-CREATE OR REPLACE VIEW events.issue_segment_figures_of
+CREATE OR REPLACE VIEW events.issue_segment_figures_by_audience
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT project, issue_key, issue_type, kind, segment,
     count() AS segments,
     sum(minutes) AS minutes,
     max(open) AS open,
     max(computed_at) AS computed_at
-FROM events.issue_timeline_of(audience = {audience:String})
+FROM events.issue_timeline_by_audience(audience = {audience:String})
 GROUP BY project, issue_key, issue_type, kind, segment;
 
 CREATE OR REPLACE VIEW events.issue_segment_figures
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT * FROM events.issue_segment_figures_of(audience = 'authorized');
+SELECT * FROM events.issue_segment_figures_by_audience(audience = 'authorized');
 
 CREATE OR REPLACE VIEW events.issue_segment_figures_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT * FROM events.issue_segment_figures_of(audience = 'public')
+SELECT * FROM events.issue_segment_figures_by_audience(audience = 'public')
 WHERE project IN (SELECT project_key FROM events.public_projects);
 
-CREATE OR REPLACE VIEW events.issue_stage_figures_of
+CREATE OR REPLACE VIEW events.issue_stage_figures_by_audience
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT project, issue_key, v.issue_type AS issue_type, v.stage AS stage,
     count() AS visits,
@@ -1012,14 +1026,14 @@ GROUP BY project, issue_key, issue_type, stage;
 
 CREATE OR REPLACE VIEW events.issue_stage_figures
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT * FROM events.issue_stage_figures_of(audience = 'authorized');
+SELECT * FROM events.issue_stage_figures_by_audience(audience = 'authorized');
 
 CREATE OR REPLACE VIEW events.issue_stage_figures_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT * FROM events.issue_stage_figures_of(audience = 'public')
+SELECT * FROM events.issue_stage_figures_by_audience(audience = 'public')
 WHERE project IN (SELECT project_key FROM events.public_projects);
 
-CREATE OR REPLACE VIEW events.stage_stats_of
+CREATE OR REPLACE VIEW events.stage_stats_by_audience
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
     {since:DateTime64(3, 'UTC')} AS since,
@@ -1062,14 +1076,14 @@ HAVING ended > 0 OR hours > 0;
 
 CREATE OR REPLACE VIEW events.stage_stats
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT * FROM events.stage_stats_of(issues = {issues:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')}, audience = 'authorized');
+SELECT * FROM events.stage_stats_by_audience(issues = {issues:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')}, audience = 'authorized');
 
 CREATE OR REPLACE VIEW events.stage_stats_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT * FROM events.stage_stats_of(issues = {issues:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')}, audience = 'public')
+SELECT * FROM events.stage_stats_by_audience(issues = {issues:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')}, audience = 'public')
 WHERE project IN (SELECT project_key FROM events.public_projects);
 
-CREATE OR REPLACE VIEW events.issue_type_summaries_of
+CREATE OR REPLACE VIEW events.issue_type_summaries_by_audience
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
     {since:DateTime64(3, 'UTC')} AS since,
@@ -1114,20 +1128,20 @@ FROM (
         AND open AND NOT issue_done AND notEmpty(wait_at)
     UNION ALL
     SELECT project, issue_type, 'share', until, share, concat(kind, ' ', segment)
-    FROM events.stage_stats_of(issues = {issues:String}, since = since, until = until, audience = {audience:String})
+    FROM events.stage_stats_by_audience(issues = {issues:String}, since = since, until = until, audience = {audience:String})
 )
 GROUP BY project, issue_type;
 
 CREATE OR REPLACE VIEW events.issue_type_summaries
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT * FROM events.issue_type_summaries_of(issues = {issues:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')}, audience = 'authorized');
+SELECT * FROM events.issue_type_summaries_by_audience(issues = {issues:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')}, audience = 'authorized');
 
 CREATE OR REPLACE VIEW events.issue_type_summaries_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT * FROM events.issue_type_summaries_of(issues = {issues:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')}, audience = 'public')
+SELECT * FROM events.issue_type_summaries_by_audience(issues = {issues:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')}, audience = 'public')
 WHERE project IN (SELECT project_key FROM events.public_projects);
 
-CREATE OR REPLACE VIEW events.stored_visit_segments_of
+CREATE OR REPLACE VIEW events.stored_visit_segments_by_audience
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH now64(3, 'UTC') AS as_of,
     (SELECT groupArray(repository) FROM events.private_repositories) AS private_repos,
@@ -1147,12 +1161,12 @@ ARRAY JOIN if({audience:String} = 'authorized', segments, public_segments) AS s;
 
 CREATE OR REPLACE VIEW events.stored_visit_segments
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT * FROM events.stored_visit_segments_of(audience = 'authorized');
+SELECT * FROM events.stored_visit_segments_by_audience(audience = 'authorized');
 
 CREATE OR REPLACE VIEW events.stage_visit_segments_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT * EXCEPT (private_repo_count)
-FROM events.stored_visit_segments_of(audience = 'public')
+FROM events.stored_visit_segments_by_audience(audience = 'public')
 WHERE private_repo_count = 0 AND project IN (SELECT project_key FROM events.public_projects)
     AND (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0;
 
