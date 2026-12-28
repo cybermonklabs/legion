@@ -197,7 +197,7 @@ index c563581..6a1bc2d 100644
  }
  
 diff --git a/server/jetstream_api.go b/server/jetstream_api.go
-index e62fc05..b38c5ef 100644
+index e62fc05..f94482f 100644
 --- a/server/jetstream_api.go
 +++ b/server/jetstream_api.go
 @@ -849,6 +849,8 @@ type JSApiMsgGetRequest struct {
@@ -217,15 +217,7 @@ index e62fc05..b38c5ef 100644
  			start := time.Now()
  			r.jsub.icb(r.sub, client, r.acc, r.subject, r.reply, r.msg)
  			if dur := time.Since(start); dur >= readLoopReportThreshold {
-@@ -4048,6 +4051,7 @@ func (s *Server) jsMsgGetRequest(sub *subscription, c *client, _ *Account, subje
- 	var seq uint64
- 	if req.StartTime != nil {
- 		seq = mset.store.GetSeqFromTime(*req.StartTime)
-+		measure(&MeasureEvent{Point: "msgget.timeSelected", Server: s.Name(), Store: s.getOpts().StoreDir, Stream: stream, Seq: seq, Path: req.NextFor})
- 	} else {
- 		seq = req.Seq
- 	}
-@@ -4057,7 +4061,7 @@ func (s *Server) jsMsgGetRequest(sub *subscription, c *client, _ *Account, subje
+@@ -4057,7 +4060,7 @@ func (s *Server) jsMsgGetRequest(sub *subscription, c *client, _ *Account, subje
  	} else if req.NextFor != _EMPTY_ {
  		sm, _, err = mset.store.LoadNextMsg(req.NextFor, subjectHasWildcard(req.NextFor), seq, &svp)
  	} else {
