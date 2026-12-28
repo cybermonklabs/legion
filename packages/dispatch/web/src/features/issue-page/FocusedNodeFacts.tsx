@@ -168,7 +168,9 @@ function AskerHandles({ asker }: { asker: Actor }): ReactNode {
       )}
       {tmux === undefined || tmux === "" ? null : (
         <CopyButton value={tmux} what="tmux target">
-          <code className="font-mono" {...authorText}>{tmux}</code>
+          <code className="font-mono" {...authorText}>
+            {tmux}
+          </code>
         </CopyButton>
       )}
     </span>

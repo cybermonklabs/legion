@@ -751,9 +751,11 @@ async function checkAsk(
                     ":not(:has(li .proof-typed-block-ask)) { max-inline-size: calc(20ch + 0.75rem); }",
                 })
               : undefined;
-          const gated = await readWithLeftOnlyGate(page, editor).finally(() =>
-            holder?.evaluate((node) => node.remove())
-          );
+          const gated = await readWithLeftOnlyGate(page, editor).finally(async () => {
+            await holder?.evaluate((node) => {
+              node.parentNode?.removeChild(node);
+            });
+          });
           return { gated, restored: await readLevels(editor) };
         }
       );

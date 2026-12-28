@@ -998,7 +998,10 @@ describe("the colour tokens of the web app's classes", () => {
   test("no unmapped, duplicate, or extra non-page --color-* token exists in styles.css", () => {
     const expected = new Map<string, { block: LightBlock; dark: boolean }>();
     for (const [token, pair] of THEME_COLOR_NAMES) {
-      expected.set(`--color-${token}`, { block: themeBlockOf(token), dark: pair.light !== pair.dark });
+      expected.set(`--color-${token}`, {
+        block: themeBlockOf(token),
+        dark: pair.light !== pair.dark,
+      });
     }
     for (const [token, , dark] of SCRIPT_READ_TOKENS) {
       expected.set(`--color-${token}`, { block: "@theme static", dark: dark !== undefined });
