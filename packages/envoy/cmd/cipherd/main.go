@@ -522,7 +522,7 @@ func main() {
 				slog.Warn("broker: the other pods were not told to reread a secret", "secret", name, "error", err)
 			}
 		},
-		NATSHold: holdRoutes(cfg, st, holdSchema, cfg.NATS.Services, natsTokens, holdFloor),
+		NATSHold: holdRoutes(cfg, st, holdSchema, cfg.NATS.Services, natsTokens, identities.Registry.Callers(identity.UseAPI), holdFloor),
 	}
 	if airlockCA != nil {
 		deps.ProxyReady = airlockCA.Ready
@@ -601,7 +601,8 @@ func main() {
 			"listener_machine_ids", cfg.NATS.Protected.ListenerMachineIDs())
 		deps := natscallout.Deps{
 			Introspect: natsIntrospect(provider), ServiceToken: natsTokens.Verify,
-			Log: slog.Default(), Metrics: natscallout.NewMetrics(registry),
+			DaemonProjects: identities.Registry.ProjectsForAccount,
+			Log:            slog.Default(), Metrics: natscallout.NewMetrics(registry),
 			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
 		}
 		if cfg.NATS.HoldRead {
