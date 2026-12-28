@@ -56,7 +56,7 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 			if row.name == withheld {
 				edge = testEdgeGrant(t, metrics.New())
 			}
-			rig, fake := newRelayRigUnownedOnFakeClockAs(t, edge)
+			rig, fake := newRelayRigUnownedOnFakeClockAs(t, edge, answeredPublishes(t))
 			var publishes atomic.Int32
 			rig.relays.cfg.publishDeadLetter = countingPublish(&publishes, 0)(rig.relays.cfg.publishDeadLetter)
 			rig.relays.setOwned(true)
@@ -158,7 +158,7 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 func TestATakenOverProbeIsForgottenAndItsLateDoneCountsOnce(t *testing.T) {
 	t.Parallel()
 	const holder, role, key = "ses_probe_forgotten", "probe-forgotten", "legion-outbox:31"
-	base := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	base := newRelayRigUnownedWith(t, relayPauseFirst, relayPauseMax, answeredPublishes(t))
 	holdRouteBounds(base.deps)
 	rig := outcomeRigOver(base)
 	_, lines := withRelayLog(t, rig)
