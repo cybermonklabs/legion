@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto"
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import type { SessionAnswer } from "@legion/contracts"
+import type { PersonRowAttribution } from "@legion/envoy-client/host/records"
 import { renderSessionAnswers } from "@legion/envoy-client/session-answers"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
@@ -15,7 +16,7 @@ import {
 } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import { resolveModSocketPath } from "../hooks/mod-protocol"
-import { claudeHostRecordsFile } from "../src/claude-host-records"
+import { awaitsRow, claudeHostRecordsFile } from "../src/claude-host-records"
 import { MOD_POLL_HOLD_VARIABLE } from "../src/mod-link"
 import { readRecordedTakes } from "../src/recorded-takes"
 import { COMMAND_WAITING_VARIABLE } from "../src/user-turn-router"
@@ -735,13 +736,13 @@ describe("over NATS", () => {
           (line) =>
             JSON.parse(line) as {
               readonly kind: string
-              readonly payload: {
-                readonly attribution?: { readonly id: string; readonly uuid: string }
-              }
+              readonly payload: { readonly attribution?: PersonRowAttribution }
             },
         )
-        .find(({ kind, payload }) => kind === "person-row" && payload.attribution?.id === messageId)
-        ?.payload.attribution?.uuid
+        .find(
+          ({ kind, payload: { attribution } }) =>
+            kind === "person-row" && attribution?.id === messageId && !awaitsRow(attribution),
+        )?.payload.attribution?.uuid
     })
   }
 

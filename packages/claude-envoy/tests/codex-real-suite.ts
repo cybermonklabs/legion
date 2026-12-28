@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto"
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
+import { SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers"
 import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
@@ -11,7 +12,13 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import type { Server } from "bun"
 import { askSideQuestion } from "../src/codex/codex-cli"
-import { codexInboxDirectory, putInbox, takenBy } from "../src/codex/codex-inbox"
+import {
+  type CodexInboxItem,
+  codexInboxDirectory,
+  inboxContext,
+  putInbox,
+  takenBy,
+} from "../src/codex/codex-inbox"
 import {
   type CodexSessionRecord,
   codexSessionRecordFile,
@@ -595,6 +602,26 @@ function codexTests(group: "exec" | "terminal"): void {
       })
     }
 
+    async function completedMessages(session: string): Promise<string[]> {
+      return (await readFile(codexHostRecordsFile(pluginData, session), "utf8"))
+        .trimEnd()
+        .split("\n")
+        .map(
+          (line) =>
+            JSON.parse(line) as {
+              readonly kind: string
+              readonly payload: {
+                readonly identity?: { readonly person?: { readonly id: string } }
+              }
+            },
+        )
+        .flatMap(({ kind, payload }) =>
+          kind === "completion" && payload.identity?.person !== undefined
+            ? [payload.identity.person.id]
+            : [],
+        )
+    }
+
     function tool(command: string, id: string): Record<string, unknown>[] {
       return [
         {
@@ -700,37 +727,36 @@ function codexTests(group: "exec" | "terminal"): void {
         await sendFrame.release()
         await cardFrame.release()
         const sendName = await waitingItem(setup.session, send.id)
-        firstReply.resolve(tool("echo first-real-tool", "reference-first"))
-        const sendRequest = await until("PostToolUse Send in the next real provider payload", () =>
-          requests
-            .slice(resumed.from + 1)
-            .find((request) =>
-              providerTexts(request).some(
-                (text) =>
-                  text.includes(send.body) &&
-                  text.includes("Messages delivered to this session while it worked"),
-              ),
-            ),
-        )
         const cardName = await waitingItem(setup.session, card.id)
-        secondReply.resolve(tool("echo second-real-tool", "reference-second"))
-        const cardRequest = await until(
-          "PostToolUse issue card in the next real provider payload",
-          () =>
-            requests
-              .slice(resumed.from + 2)
-              .find((request) =>
-                providerTexts(request).some(
-                  (text) =>
-                    text.includes(card.body) &&
-                    text.includes("Messages delivered to this session while it worked"),
-                ),
-              ),
+        firstReply.resolve(tool("echo first-real-tool", "reference-first"))
+        const firstStep = await until(
+          "the provider payload after the first tool call",
+          () => requests[resumed.from + 1],
         )
+        const inbox = codexInboxDirectory(pluginData, setup.session)
+        const taken = await Promise.all(
+          [sendName, cardName].map(
+            async (name) =>
+              JSON.parse(await readFile(join(inbox, "taken", name), "utf8")) as CodexInboxItem,
+          ),
+        )
+        const context = inboxContext(taken)
+        const shown = (request: ModelRequest): string[] =>
+          providerTexts(request).filter(
+            (text) =>
+              !text.includes(SESSION_ANSWERS_MARKER) &&
+              (text.includes(send.body) || text.includes(card.body)),
+          )
+        expect(shown(firstStep)).toEqual([context])
         await takesRecorded(setup.session, send, card)
+        secondReply.resolve(tool("echo second-real-tool", "reference-second"))
+        const secondStep = await until(
+          "the provider payload after the second tool call",
+          () => requests[resumed.from + 2],
+        )
+        expect(shown(secondStep)).toEqual([context])
         lastReply.resolve(answer({ input: [] }))
         await resumed.end()
-        const inbox = codexInboxDirectory(pluginData, setup.session)
         expect(await takenBy(inbox, sendName)).toBe("hook")
         expect(await takenBy(inbox, cardName)).toBe("hook")
         await fileContaining(record.transcript_path as string, send.body)
@@ -742,6 +768,8 @@ function codexTests(group: "exec" | "terminal"): void {
         const after = requests[later.from]
         if (after === undefined)
           throw new Error("the later SessionStart produced no provider request")
+        expect(shown(after)).toEqual([context])
+        expect((await completedMessages(setup.session)).sort()).toEqual([send.id, card.id].sort())
         expectReference(
           after,
           items,
@@ -750,7 +778,7 @@ function codexTests(group: "exec" | "terminal"): void {
           { total: setup.routes.total ?? items.length },
         )
         console.log(
-          `Codex same-id ${setup.session}: first SessionStart request ${resumed.from + 1}; Send PostToolUse request ${requests.indexOf(sendRequest) + 1}, taken/${sendName}; issue PostToolUse request ${requests.indexOf(cardRequest) + 1}, taken/${cardName}; later SessionStart ${later.from + 1}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
+          `Codex same-id ${setup.session}: first SessionStart request ${resumed.from + 1}; Send and issue PostToolUse request ${resumed.from + 2}, taken/${sendName} and taken/${cardName}; later SessionStart ${later.from + 1}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
         )
         expectReference(
           reference,
