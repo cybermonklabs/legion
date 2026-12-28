@@ -745,9 +745,12 @@ func TestMergeBotLandsDirectStoppingWhenMainMovesBetweenMerges(t *testing.T) {
 	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || landed(t, r) || !strings.Contains(landingFailure(t, r), "main") {
 		t.Fatalf("merges=%v staging=%+v failure=%q", got, r.first(t), landingFailure(t, r))
 	}
+	if got := g.check(r.group.Members[0].Head); got != "success" {
+		t.Errorf("merged head %s has check %q, want success", r.group.Members[0].Head, got)
+	}
 	for _, m := range r.group.Members[1:] {
-		if g.check(m.Head) == "success" {
-			t.Fatalf("unmerged head %s holds merge-bot success", m.Head)
+		if got := g.check(m.Head); got != "failure" {
+			t.Errorf("unattempted head %s has check %q, want failure", m.Head, got)
 		}
 	}
 }

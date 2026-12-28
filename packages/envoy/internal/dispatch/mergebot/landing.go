@@ -827,6 +827,23 @@ func (l *landing) rollback(ctx context.Context, waiting bool, reason string) err
 	if _, err := l.b.settleMerges(ctx, l.store, l.reads, l.writes, l.s.Repo, merges, false); err != nil {
 		return err
 	}
+	// Settlement handles the members covered by a merge action. A later unit
+	// can still have no action when an earlier unit stops the landing.
+	attempted := make(map[int]bool, len(l.s.Members))
+	for _, a := range merges {
+		for _, layer := range a.Layers {
+			attempted[layer.Number] = true
+		}
+	}
+	for _, m := range l.s.Members {
+		if attempted[m.Number] {
+			continue
+		}
+		externalID := "merge-bot-staging-" + l.s.ID.String() + "-" + strconv.Itoa(m.Number)
+		if _, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, notMergedPost(m.Head, externalID, reason)); err != nil {
+			return err
+		}
+	}
 	_, err = l.store.DiscardStaging(ctx, l.s.Repo, l.s.ID, reason)
 	return err
 }
