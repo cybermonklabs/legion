@@ -1176,7 +1176,7 @@ test("a write with a line end before its ( in an eval cell that names a subscrip
     expect([text, callFromRow(call("eval", text))]).toEqual([text, null]);
 });
 
-test("an eval cell that names an Envoy call is read only when it holds printable ASCII, LF and tab alone and no line that starts with % or !; any other such cell is unparsed", () => {
+test("an eval cell that names an Envoy call is read only when it holds printable ASCII, LF and tab alone and no % or !; any other such cell is unparsed", () => {
   const subscribe = { envoy: { at: 1000, op: "subscribe" as const, topics: ["a.b"] } };
   const py = "await tool.envoy_subscribe({'topics': ['a.b']})";
   const refused = {
@@ -1189,6 +1189,19 @@ test("an eval cell that names an Envoy call is read only when it holds printable
     ],
     carriageReturn: [cell(`s = 'abc\\\r\ndef'\n${py}`), cell(`s = 'a\\\rb'\n${py}`)],
     magicLine: [cell(`!echo ${py}`), cell(`%%bash\necho ${py}`), cell(`x = 1\n  %time ${py}`)],
+    magicAssignment: [
+      cell(`out = !echo ${py}`),
+      cell(`x = !echo '''\n${py}\nz = 1  # '''`),
+      cell("out = !echo envoy_unsubscribe({})"),
+      cell("t = %env envoy_unsubscribe({})"),
+      cell("if True:\n    r = !echo envoy_unsubscribe({})\nprint(r)"),
+      cell("a, b = !echo envoy_unsubscribe({})"),
+    ],
+    percentOrBang: [
+      cell(`x = 1 != 2\n${py}`),
+      cell(`s = '%s' % x\n${py}`),
+      cell(`x = 1 != 2  # ${py}`),
+    ],
   };
   for (const [gate, texts] of Object.entries(refused))
     for (const text of texts)
@@ -1197,10 +1210,9 @@ test("an eval cell that names an Envoy call is read only when it holds printable
         text,
         { unparsed: expect.any(String) },
       ]);
-  for (const text of [cell(py), cell(`s = 'a\\nb'\nx = 1 != 2 and 5 % 2\nif x:\n\t${py}`)])
+  for (const text of [cell(py), cell(`s = 'a\\nb'\nx = 1 > 2 and 5 - 2\nif x:\n\t${py}`)])
     expect([text, callFromRow(call("eval", text))]).toEqual([text, subscribe]);
-  for (const text of [cell(`# ${py}`), cell(`x = 1 != 2  # ${py}`)])
-    expect([text, callFromRow(call("eval", text))]).toEqual([text, null]);
+  expect(callFromRow(call("eval", cell(`# ${py}`)))).toBeNull();
   expect(callFromRow(call("eval", cell("s = 'é'\nprint(s)")))).toBeNull();
 });
 

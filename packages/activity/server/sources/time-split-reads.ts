@@ -571,7 +571,7 @@ function literalTopics(argument: string): string[] | null | undefined {
 
 function outsideGate(code: string): string | undefined {
   if (/[^\x20-\x7e\n\t]/.test(code)) return "a character other than printable ASCII, LF or tab";
-  if (/^[ \t]*[%!]/m.test(code)) return "a line whose first non-blank character is % or !";
+  if (/[%!]/.test(code)) return "% or !, which omp may rewrite";
   return undefined;
 }
 
