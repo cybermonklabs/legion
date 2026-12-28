@@ -88,7 +88,7 @@ test("an address with a first read gets one script first in the head, before the
   const root = await directory();
   await Bun.write(join(root, "site/index.html"), page);
   const get = serveAssets(join(root, "site"));
-  const url = new URL("/timeline?experiment=linux-exp-vlx-x86-02&hours=24", "http://activity.test");
+  const url = new URL("/timeline?experiment=demo-experiment&hours=24", "http://activity.test");
   const response = await get(url.pathname, new Request(url));
   expect(response.status).toBe(200);
   expect(response.headers.get("content-type")).toMatch(/^text\/html/);

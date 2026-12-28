@@ -125,34 +125,69 @@ test("closing the drawer returns focus to the header Ask button", async () => {
   expect(document.activeElement).toBe(button);
 });
 
+/** Opens the navigation drawer from Menu, and waits for focus on one of the drawer's buttons. */
 async function openNavigation() {
   const page = renderShell();
   const menu = page.getByRole("button", { name: "Open navigation" });
   fireEvent.click(menu);
   const element = await page.findByRole("dialog", { name: "Navigation" });
-  return { page, menu, element, drawer: within(element) };
+  const drawer = within(element);
+  const buttons: (Element | null)[] = drawer.getAllByRole("button");
+  await waitFor(() => expect(buttons).toContain(document.activeElement));
+  return { page, menu, element, drawer };
 }
 
-// Fails if the narrow shell has no Menu, or its drawer lacks the pages, Ask, or focus on Close.
+/**
+ * Presses Tab as a browser does: the key goes to the focused element, and unless a handler stops
+ * it, focus moves to the next element in the page's tab order (the previous one with Shift). Then
+ * it waits a frame, in which a focus guard that took focus moves it on.
+ */
+async function pressTab(shiftKey = false) {
+  const from = document.activeElement;
+  if (!(from instanceof HTMLElement)) throw new Error("No element has focus.");
+  if (fireEvent.keyDown(from, { key: "Tab", shiftKey })) {
+    const order = [
+      ...document.querySelectorAll<HTMLElement>("a[href], button:not([disabled]), [tabindex]"),
+    ].filter((element) => element.tabIndex >= 0 && !element.closest("[inert]"));
+    order[order.indexOf(from) + (shiftKey ? -1 : 1)]?.focus();
+  }
+  const frame = Promise.withResolvers<number>();
+  requestAnimationFrame(frame.resolve);
+  await frame.promise;
+}
+
+// Fails if the narrow shell has no Menu, or its drawer lacks the pages or Ask, or focus does not
+// start on one of the drawer's buttons (`openNavigation` waits for it).
 test("Menu opens the navigation drawer with the pages and Ask", async () => {
   const { menu, drawer } = await openNavigation();
   expect(menu.getAttribute("aria-expanded")).toBe("true");
   expect(drawer.getByRole("link", { name: "Probe" }).getAttribute("aria-current")).toBe("page");
   expect(drawer.getByRole("button", { name: /^Ask a question/ })).toBeTruthy();
-  expect(document.activeElement).toBe(drawer.getByRole("button", { name: "Close navigation" }));
 });
 
-// Fails if Escape or Close leaves the drawer open, or focus does not go back to Menu.
-test.each(["Escape", "Close"])("%s closes the navigation drawer and focuses Menu", async (how) => {
-  const { page, menu, element, drawer } = await openNavigation();
-  if (how === "Escape") fireEvent.keyDown(element, { key: "Escape" });
-  else fireEvent.click(drawer.getByRole("button", { name: "Close navigation" }));
-  await waitFor(() => expect(page.queryByRole("dialog", { name: "Navigation" })).toBeNull());
-  expect(menu.getAttribute("aria-expanded")).toBe("false");
-  expect(document.activeElement).toBe(menu);
-});
+// Fails if Escape, a press outside the drawer, or the button that has focus when the drawer opens
+// leaves the drawer open, opens Ask or another page, or does not give focus back to Menu.
+test.each(["Escape", "a press outside the drawer", "the focused button"])(
+  "%s closes the navigation drawer and focuses Menu",
+  async (how) => {
+    const { page, menu } = await openNavigation();
+    const address = `${location.pathname}${location.search}`;
+    const focused = document.activeElement ?? document.body;
+    if (how === "Escape") fireEvent.keyDown(focused, { key: "Escape" });
+    else if (how === "the focused button") fireEvent.click(focused);
+    else {
+      fireEvent.pointerDown(document.body);
+      fireEvent.mouseDown(document.body);
+      fireEvent.click(document.body);
+    }
+    await waitFor(() => expect(page.queryByRole("dialog")).toBeNull());
+    expect(menu.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(menu);
+    expect(`${location.pathname}${location.search}`).toBe(address);
+  }
+);
 
-// Fails if Tab moves focus out of the open drawer to the page behind it.
+// Fails if Tab or Shift+Tab moves focus out of the open drawer to the page behind it.
 test("Tab stays inside the navigation drawer", async () => {
   const { element } = await openNavigation();
   const controls = [...element.querySelectorAll<HTMLElement>("a[href], button")];
@@ -160,9 +195,9 @@ test("Tab stays inside the navigation drawer", async () => {
   const last = controls.at(-1);
   if (!first || !last || first === last) throw new Error("The drawer has fewer than two controls.");
   last.focus();
-  fireEvent.keyDown(last, { key: "Tab" });
+  await pressTab();
   expect(document.activeElement).toBe(first);
-  fireEvent.keyDown(first, { key: "Tab", shiftKey: true });
+  await pressTab(true);
   expect(document.activeElement).toBe(last);
 });
 
@@ -173,13 +208,60 @@ test("a page link in the navigation drawer closes it", async () => {
   await waitFor(() => expect(page.queryByRole("dialog", { name: "Navigation" })).toBeNull());
 });
 
-// Fails if Ask in the drawer does not close it and open Ask on the page selection.
-test("Ask in the navigation drawer opens Ask on the page selection", async () => {
-  const { page, drawer } = await openNavigation();
-  fireEvent.click(drawer.getByRole("button", { name: /^Ask a question/ }));
-  await page.findByRole("dialog", { name: "Ask Activity" });
-  expect(page.queryByRole("dialog", { name: "Navigation" })).toBeNull();
+// Fails if Ask in the drawer, or Ctrl+K or Cmd+K while the drawer is open, leaves the drawer open
+// under Ask, opens Ask on another selection, or lets the browser act on the key; or if focus does
+// not go back to Menu, which opened the drawer, when Ask closes.
+test.each([
+  { how: "Ask in the drawer", key: undefined },
+  { how: "Ctrl+K", key: { ctrlKey: true } },
+  { how: "Cmd+K", key: { metaKey: true } },
+])("$how hands the navigation drawer over to Ask on the page selection", async ({ key }) => {
+  const { page, menu, drawer } = await openNavigation();
+  if (key) {
+    const focused = document.activeElement ?? document.body;
+    expect(fireEvent.keyDown(focused, { key: "k", ...key })).toBe(false);
+  } else fireEvent.click(drawer.getByRole("button", { name: /^Ask a question/ }));
+  const ask = await page.findByRole("dialog", { name: "Ask Activity" });
+  // Ask hides the page behind it from the accessibility tree, so the query includes hidden elements.
+  expect(page.queryByRole("dialog", { name: "Navigation", hidden: true })).toBeNull();
+  expect(menu.getAttribute("aria-expanded")).toBe("false");
   expect(drawerSelection()).toBe("DEMO-3 + DEMO-11");
+  await waitFor(() => expect(ask.contains(document.activeElement)).toBe(true));
+  fireEvent.keyDown(document.activeElement ?? ask, { key: "Escape" });
+  await waitFor(() => expect(page.queryByRole("dialog")).toBeNull());
+  expect(document.activeElement).toBe(menu);
+});
+
+// Fails if Menu can open the navigation drawer over an open Ask: Ask is modal, so the page behind
+// it, Menu included, takes no press or focus until Ask closes.
+test("Menu is out of reach while Ask is open", async () => {
+  const page = renderShell();
+  const menu = page.getByRole("button", { name: "Open navigation" });
+  fireEvent.click(page.getByRole("button", { name: "Ask" }));
+  await page.findByRole("dialog", { name: "Ask Activity" });
+  expect(page.queryByRole("button", { name: "Open navigation" })).toBeNull();
+  expect(menu.closest("[inert], [aria-hidden='true']")).not.toBeNull();
+});
+
+// Fails if the navigation drawer stays open, its modal holding the page, once the window is as wide
+// as the rail (1280 px), which shows the navigation in place of Menu.
+test("a window as wide as the rail closes the navigation drawer", async () => {
+  // happy-dom's control of its window, which the DOM registration adds to the window.
+  const happyDOM: { setViewport(size: { width: number; height: number }): void } = Reflect.get(
+    window,
+    "happyDOM"
+  );
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  const { page, menu } = await openNavigation();
+  try {
+    act(() => happyDOM.setViewport({ width: 1280, height: 800 }));
+    await waitFor(() =>
+      expect(page.queryByRole("dialog", { name: "Navigation", hidden: true })).toBeNull()
+    );
+    expect(menu.getAttribute("aria-expanded")).toBe("false");
+  } finally {
+    act(() => happyDOM.setViewport(viewport));
+  }
 });
 
 // Fails if the header Ask button refuses the experiment selection.

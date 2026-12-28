@@ -226,6 +226,9 @@ A session's inspector starts reading the first transcript page when it opens, an
    Call the `ask(selection, question?)` prop to open Ask for a row.
    The shell owns the drawer, the header button and Cmd/Ctrl+K.
    Ask's drawer lives in `web/src/surfaces/ask/drawer.tsx`, outside page discovery.
+   A page whose first read the server can start in the HTML answer keeps it in `web/src/surfaces/<name>/first-read.ts`, a module with no React that exports a `FirstRead` as `firstRead`.
+   The page builds its own first query from it, and the server starts the same read in the page's HTML answer (`server/preload.ts`), so a started read is the read the page sends.
+   Source runs discover these files by path, and the production bundle imports them at build time, as it does the server entries.
 
 3. Export `migrations` from the server surface entry for the tables it owns.
    Give each migration a stable ID that includes the surface name.

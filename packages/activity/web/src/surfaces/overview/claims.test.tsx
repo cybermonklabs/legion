@@ -7,8 +7,9 @@ import {
   overviewFixture,
 } from "../../../../server/surfaces/overview/claims-fixture";
 import { type Overview, overviewSchema } from "../../../../server/surfaces/overview/contract";
-import { type Coverage, type Selection, selectionParams } from "../../../../shared/contract";
+import type { Coverage, Selection } from "../../../../shared/contract";
 import { registerDom } from "../../../test/dom";
+import { readAddress } from "../../address";
 import { formatUtc } from "./present";
 
 const hour = 3_600_000;
@@ -72,6 +73,7 @@ const { render, fireEvent, waitFor, within } = await registerDom("http://activit
 // React DOM checks for a document when it loads, so the components load after the registration.
 const { OverviewPage } = await import("./page");
 const { PagedRows } = await import("./pages");
+const experimentPage = (await import("../experiment/index")).default;
 
 function show({ overview, checkin, selection, since }: Page) {
   const { container } = render(
@@ -685,13 +687,16 @@ test("pulls missing: the Done figure puts no comma after the unknown part's reas
 });
 
 // Fails if the experiment page of Overview, whose issue figures are all unknown, does not send the
-// reader to Experiment on the same selection.
+// reader to the Experiment page, by that page's own path and label, on the same selection.
 test("an experiment selection links to Experiment on the same selection", () => {
   const container = show(pages.experiments);
-  const link = [...container.querySelectorAll("a")].find((a) => a.textContent === "Experiment");
-  expect(link?.getAttribute("href")).toBe(
-    `/experiment?${selectionParams(pages.experiments.selection)}`
+  const link = [...container.querySelectorAll("a")].find(
+    (a) => a.textContent === experimentPage.label
   );
+  const href = new URL(link?.getAttribute("href") ?? expect.unreachable(), "http://activity.test");
+  expect(href.pathname).toBe(experimentPage.path);
+  const { selection } = readAddress(href.pathname, href.search, experimentPage.queryParameters);
+  expect(selection).toEqual(pages.experiments.selection);
   expect(pages.experiments.selection.scope.kind).toBe("experiments");
 });
 

@@ -24,3 +24,6 @@ export const overviewFirstRead = {
     };
   },
 } satisfies FirstRead;
+
+// The name the server's discovery reads (server/first-reads.ts).
+export { overviewFirstRead as firstRead };

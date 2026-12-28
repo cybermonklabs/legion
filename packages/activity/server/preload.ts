@@ -1,15 +1,8 @@
 import { activityAddress, readAddress } from "../web/src/address";
-import type { FirstRead } from "../web/src/surface";
-import { experimentFirstRead } from "../web/src/surfaces/experiment/first-read";
-import { overviewFirstRead } from "../web/src/surfaces/overview/first-read";
-import { timelineFirstRead } from "../web/src/surfaces/timeline/first-read";
+import { loadFirstReads } from "./first-reads";
 
-/** The pages whose first read the HTML answer starts. Each page builds its own read. */
-const firstReads: readonly FirstRead[] = [
-  overviewFirstRead,
-  timelineFirstRead,
-  experimentFirstRead,
-];
+/** The pages whose first read the HTML answer starts: each page's own `first-read.ts`. */
+const firstReads = await loadFirstReads();
 
 /**
  * The read that the page at `url` sends first, as the page's own `FirstRead` builds it from the

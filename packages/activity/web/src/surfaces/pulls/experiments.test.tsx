@@ -1,11 +1,13 @@
 import { afterAll, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { type Selection, selectionParams } from "../../../../shared/contract";
+import type { Selection } from "../../../../shared/contract";
 import { registerDom } from "../../../test/dom";
+import { readAddress } from "../../address";
 
 const { render } = await registerDom("http://activity.test/pulls?experiment=exp-alpha&hours=168");
-// React DOM checks for a document when it loads, so the surface loads after the registration.
+// React DOM checks for a document when it loads, so the surfaces load after the registration.
 const surface = (await import("./index")).default;
+const experimentPage = (await import("../experiment/index")).default;
 // The DOM registration installs its own globals, so the stub goes in after it.
 const reads: string[] = [];
 const realFetch = globalThis.fetch;
@@ -24,7 +26,7 @@ const selection: Selection = {
 
 // Fails if the page says that no record links a pull request to an experiment, which Experiment
 // contradicts by listing the merges of the experiment's repositories, or if it does not send the
-// reader to that list on the same selection.
+// reader to the Experiment page, by that page's own path and label, on the same selection.
 test("an experiment selection sends the reader to Experiment's merged pull requests", () => {
   const { container } = render(
     <QueryClientProvider client={new QueryClient()}>
@@ -41,7 +43,12 @@ test("an experiment selection sends the reader to Experiment's merged pull reque
   const text = container.textContent ?? "";
   expect(container.querySelector('[data-empty="experiments"]')).not.toBeNull();
   expect(text).not.toMatch(/no record links a pull request to an experiment/i);
-  const link = [...container.querySelectorAll("a")].find((a) => a.textContent === "Experiment");
-  expect(link?.getAttribute("href")).toBe(`/experiment?${selectionParams(selection)}`);
+  const link = [...container.querySelectorAll("a")].find(
+    (a) => a.textContent === experimentPage.label
+  );
+  const href = new URL(link?.getAttribute("href") ?? expect.unreachable(), "http://activity.test");
+  expect(href.pathname).toBe(experimentPage.path);
+  const address = readAddress(href.pathname, href.search, experimentPage.queryParameters);
+  expect(address.selection).toEqual(selection);
   expect(reads.filter((url) => url.includes("/api/pulls"))).toEqual([]);
 });

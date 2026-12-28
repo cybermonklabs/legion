@@ -2,7 +2,10 @@ import { expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import type { Selection } from "../shared/contract";
+import type { FirstRead } from "../web/src/surface";
 import { surfaceIndexPlugin } from "./build";
+import { loadFirstReads } from "./first-reads";
 import { createHandler } from "./http";
 import { surfacePreparation } from "./model";
 import { createReader } from "./sources/store";
@@ -59,7 +62,7 @@ test("a conventional surface appears in the built app without editing a list", a
   const built = await Bun.build({
     entrypoints: [resolve(root, "app.ts")],
     target: "bun",
-    plugins: [surfaceIndexPlugin(entries)],
+    plugins: [surfaceIndexPlugin({ surfaces: entries })],
   });
   expect(built.success).toBe(true);
   const output = built.outputs[0];
@@ -163,5 +166,53 @@ test("a conventional surface appears in the built app without editing a list", a
   } finally {
     writer.close();
     await upstream.stop(true);
+  }
+});
+
+// Fails if a page's first-read.ts is missed by a source run or by the built server, whose HTML
+// answer would then start no read for that page, or if a file that is not one is taken.
+test("a page's first read appears in the built server without editing a list", async () => {
+  const root = await directory();
+  const pages = resolve(root, "pages");
+  await Bun.write(
+    resolve(root, "app.ts"),
+    `import { loadFirstReads } from ${JSON.stringify(resolve(import.meta.dir, "first-reads.ts"))}; export const firstReads = await loadFirstReads();`
+  );
+  await Bun.write(resolve(pages, "first-read.ts"), 'throw Error("Not a page");');
+  await Bun.write(resolve(pages, "plain/index.tsx"), 'throw Error("Not a first read");');
+  await Bun.write(resolve(pages, "probe/nested/first-read.ts"), 'throw Error("Not a page");');
+  await Bun.write(
+    resolve(pages, "probe/first-read.ts"),
+    `export const probeFirstRead = {
+      path: "/probe",
+      read: (selection, parameters) => ({ path: "/api/probe", selection, query: { at: parameters.get("at") } }),
+    };
+    export { probeFirstRead as firstRead };`
+  );
+  const selection: Selection = { scope: { kind: "all" }, window: { hours: 24 } };
+  const source = await loadFirstReads(pages);
+  const built = await Bun.build({
+    entrypoints: [resolve(root, "app.ts")],
+    target: "bun",
+    plugins: [surfaceIndexPlugin({ pages })],
+  });
+  expect(built.success).toBe(true);
+  const output = built.outputs[0];
+  if (!output) throw new Error("No built test app");
+  const bundled = resolve(root, "bundle.js");
+  await Bun.write(bundled, output);
+  const { firstReads }: { firstReads: FirstRead[] } = await import(bundled);
+  for (const [run, found] of [
+    ["source", source],
+    ["built", firstReads],
+  ] as const) {
+    const reads = found.map((page) => [
+      page.path,
+      page.read(selection, new URLSearchParams("at=7")),
+    ]);
+    expect([run, reads]).toEqual([
+      run,
+      [["/probe", { path: "/api/probe", selection, query: { at: "7" } }]],
+    ]);
   }
 });

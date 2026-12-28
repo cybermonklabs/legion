@@ -10,3 +10,6 @@ export const timelineFirstRead = {
     return { path: "/api/timeline", selection, query: {} };
   },
 } satisfies FirstRead;
+
+// The name the server's discovery reads (server/first-reads.ts).
+export { timelineFirstRead as firstRead };

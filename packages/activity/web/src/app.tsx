@@ -1,10 +1,16 @@
 import { EmptyState } from "@legion/design/compositions";
-import { Button, Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
+import {
+  Button,
+  Dialog,
+  DialogClose,
+  DialogPopup,
+  Popover,
+  PopoverPopup,
+  PopoverTrigger,
+} from "@legion/design/ui";
 import {
   type FormEvent,
   type MouseEvent,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type ReactNode,
   type RefObject,
   useCallback,
   useEffect,
@@ -12,7 +18,6 @@ import {
   useState,
 } from "react";
 import {
-  backdrop50,
   borderDefault,
   canvasText,
   kbdHint,
@@ -293,37 +298,31 @@ function Navigation({
   views,
   follow,
   ask,
-  close,
   closeRef,
 }: {
   home: string;
   views: readonly View[];
   follow: (event: MouseEvent<HTMLAnchorElement>) => void;
   ask?: () => void;
-  close?: () => void;
+  /** The drawer's Close button, which takes focus when the drawer opens; the rail has none. */
   closeRef?: RefObject<HTMLButtonElement | null>;
 }) {
   const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl K";
-  function go(event: MouseEvent<HTMLAnchorElement>) {
-    follow(event);
-    close?.();
-  }
   return (
     <>
       <div className="flex items-center justify-between">
-        <a className="text-lg font-semibold" href={home} onClick={go}>
+        <a className="text-lg font-semibold" href={home} onClick={follow}>
           Activity
         </a>
-        {close && (
-          <button
+        {closeRef && (
+          <DialogClose
             ref={closeRef}
-            type="button"
+            render={<button type="button" />}
             aria-label="Close navigation"
             className={`rounded-lg px-3 py-2 text-sm font-medium ${railHoverBg}`}
-            onClick={close}
           >
             Close
-          </button>
+          </DialogClose>
         )}
       </div>
       <p className={`mt-1 text-sm ${railMutedText}`}>What the agents did, and what holds work</p>
@@ -331,10 +330,7 @@ function Navigation({
         <button
           type="button"
           aria-keyshortcuts="Control+K Meta+K"
-          onClick={() => {
-            close?.();
-            ask();
-          }}
+          onClick={ask}
           className={`mt-4 flex min-h-11 w-full items-center justify-between rounded-lg px-3 text-left text-sm font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
         >
           <span>Ask a question</span>
@@ -346,7 +342,7 @@ function Navigation({
           <a
             key={view.path}
             href={view.href}
-            onClick={go}
+            onClick={follow}
             aria-current={view.current ? "page" : undefined}
             className={`mt-1 flex min-w-0 items-baseline gap-2 rounded px-2 py-1.5 text-sm font-medium ${
               view.current
@@ -362,63 +358,13 @@ function Navigation({
   );
 }
 
-/** Dispatch's navigation drawer: modal, Escape and the backdrop close it, Tab stays inside. */
-function NavigationDrawer({
-  onClose,
-  closeRef,
-  children,
-}: {
-  onClose: () => void;
-  closeRef: RefObject<HTMLButtonElement | null>;
-  children: ReactNode;
-}) {
-  const panel = useRef<HTMLElement>(null);
-  useEffect(() => {
-    closeRef.current?.focus();
-  }, [closeRef]);
-  function keep(event: ReactKeyboardEvent<HTMLElement>) {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      onClose();
-      return;
-    }
-    if (event.key !== "Tab" || !panel.current) return;
-    const focusable = [
-      ...panel.current.querySelectorAll<HTMLElement>("a[href], button:not([disabled])"),
-    ];
-    const first = focusable[0];
-    const last = focusable.at(-1);
-    if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
-      event.preventDefault();
-      (event.shiftKey ? last : first)?.focus();
-    }
-  }
-  return (
-    <>
-      <div
-        aria-hidden="true"
-        className={`fixed inset-0 z-50 xl:hidden ${backdrop50}`}
-        onClick={onClose}
-      />
-      <aside
-        ref={panel}
-        role="dialog"
-        aria-modal="true"
-        aria-label="Navigation"
-        onKeyDown={keep}
-        className={`fixed inset-y-0 left-0 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto p-5 shadow-2xl xl:hidden ${railBorder} ${railBg} ${railText}`}
-      >
-        {children}
-      </aside>
-    </>
-  );
-}
-
 export function App() {
   const [address, setAddress] = useState(currentAddress);
   const [windowRead, setWindowRead] = useState<Parameters<SurfaceProps["onWindowRead"]>[0]>();
   const [updated, setUpdated] = useState(false);
   const [navigationOpen, setNavigationOpen] = useState(false);
+  // The selection that Ask opens on once the navigation drawer has closed (`handOverToAsk`).
+  const askAfterNavigation = useRef<Selection>(undefined);
   const menuRef = useRef<HTMLButtonElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   useEffect(() => watchActivityRevision(() => setUpdated(true)), []);
@@ -432,10 +378,27 @@ export function App() {
   useEffect(() => {
     document.title = surface ? `${surface.label} · Activity · Legion` : "Activity · Legion";
   }, [surface]);
+  // The drawer is the rail of a narrower window: a window as wide as the rail (Tailwind's `xl`, as
+  // in Dispatch) closes it, as its modal would otherwise hold the page behind a hidden Menu.
+  useEffect(() => {
+    const wide = matchMedia("(width >= 80rem)");
+    const close = () => {
+      if (wide.matches) setNavigationOpen(false);
+    };
+    wide.addEventListener("change", close);
+    return () => wide.removeEventListener("change", close);
+  }, []);
 
   const [asking, setAsking] = useState<{ request: AskRequest; open: boolean }>();
   const ask = useCallback((selection: Selection, question?: string) => {
     setAsking({ request: { selection, question }, open: true });
+  }, []);
+  // Ask from the navigation drawer closes the drawer first, as Dispatch's drawer does for Search,
+  // and opens once the drawer has closed (`onOpenChangeComplete`), with focus on Menu: Ask then
+  // gives focus back to Menu when it closes.
+  const handOverToAsk = useCallback((selection: Selection) => {
+    askAfterNavigation.current = selection;
+    setNavigationOpen(false);
   }, []);
 
   function navigate(href: string) {
@@ -464,12 +427,14 @@ export function App() {
       if (event.key.toLowerCase() !== "k" || event.altKey || event.shiftKey) return;
       if (!event.metaKey && !event.ctrlKey) return;
       event.preventDefault();
-      // The open drawer is modal, so the shortcut, like the header button, cannot replace its request.
-      if (!askOpen) ask(selection);
+      // Ask is modal, so the shortcut, like the header button, cannot replace its request. The
+      // navigation drawer hands over to Ask, as its own Ask button does.
+      if (navigationOpen) handOverToAsk(selection);
+      else if (!askOpen) ask(selection);
     };
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [ask, askOpen, selection]);
+  }, [ask, askOpen, handOverToAsk, navigationOpen, selection]);
 
   function scopeReset(scope: Scope) {
     return selection && JSON.stringify(scope) !== JSON.stringify(selection.scope)
@@ -488,10 +453,6 @@ export function App() {
     current: surface === item,
   }));
   const askHere = selection ? () => ask(selection) : undefined;
-  function closeNavigation() {
-    setNavigationOpen(false);
-    menuRef.current?.focus();
-  }
   return (
     <div className={`min-h-dvh xl:flex ${canvasText}`}>
       <aside
@@ -518,18 +479,42 @@ export function App() {
             Menu
           </button>
         </header>
-        {navigationOpen && (
-          <NavigationDrawer onClose={closeNavigation} closeRef={closeRef}>
+        <Dialog
+          open={navigationOpen}
+          onOpenChange={setNavigationOpen}
+          onOpenChangeComplete={(open) => {
+            const handedOver = askAfterNavigation.current;
+            askAfterNavigation.current = undefined;
+            if (open || !handedOver) return;
+            // The Dialog gives focus back to Menu only after this call, so Ask would take the page
+            // body as the control to return to.
+            menuRef.current?.focus();
+            ask(handedOver);
+          }}
+          restoreFocusTo={() => menuRef.current}
+        >
+          {/* Dispatch's drawer look on the design Dialog: the rail's colours, width and shadow
+              take `!` because the popup's own surface, width and shadow classes come later in
+              the stylesheet. Dispatch restyles a design component the same way, as `px-0!` on
+              its Pill in packages/dispatch/web/src/features/settings/agent-token-scopes.tsx. */}
+          <DialogPopup
+            placement="left"
+            initialFocus={closeRef}
+            aria-label="Navigation"
+            className={`flex w-80! max-w-[calc(100vw-2rem)]! flex-col p-5 bg-rail! text-rail-ink! shadow-2xl! ${railBorder}`}
+          >
             <Navigation
               home={hrefFor("/")}
               views={views}
-              follow={follow}
-              ask={askHere}
-              close={closeNavigation}
+              follow={(event) => {
+                follow(event);
+                setNavigationOpen(false);
+              }}
+              ask={selection ? () => handOverToAsk(selection) : undefined}
               closeRef={closeRef}
             />
-          </NavigationDrawer>
-        )}
+          </DialogPopup>
+        </Dialog>
         <div className="px-3.5 pt-3 pb-10 md:px-7 xl:pt-6">
           {selection && surface && (
             <header className={`mb-5 border-b pb-4 ${borderDefault}`}>

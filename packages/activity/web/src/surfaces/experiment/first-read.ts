@@ -17,3 +17,6 @@ export const experimentFirstRead = {
         };
   },
 } satisfies FirstRead;
+
+// The name the server's discovery reads (server/first-reads.ts).
+export { experimentFirstRead as firstRead };
