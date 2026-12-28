@@ -245,9 +245,9 @@ func nextKeptCopyOn(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane
 	}
 	copies := walk.lanes[lane.role][lane.keepFor]
 	next := slices.IndexFunc(copies, func(c walkedKeptCopy) bool { return c.Sequence > after })
+	owned := bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, lane.role)
 	switch {
 	case next >= 0:
-		owned := bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, lane.role)
 		stored, stands, err := cfg.client.KeptMessageAt(owned, copies[next].KeptPosition)
 		if err != nil {
 			return bus.StoredMessage{}, searched, err
@@ -255,7 +255,7 @@ func nextKeptCopyOn(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane
 		if stands && (stored.Sequence == walk.end.Sequence || walk.endStands(owned, cfg.client)) && walk.leads(ctx, cfg.client) {
 			return stored, searched, nil
 		}
-	case walk.end.Sequence > searched.Through && (!searched.Covers(after) || searched.Leader.Is(walk.leader) && walk.endStands(ctx, cfg.client)):
+	case walk.end.Sequence > searched.Through && (!searched.Covers(after) || searched.Leader.Is(walk.leader) && walk.endStands(owned, cfg.client)):
 		searched = bus.KeptSearch{After: after, Through: walk.end.Sequence, Witness: walk.end, Leader: walk.leader}
 	}
 	stored, crossed, err := cfg.client.NextKeptMessage(ctx, lane.subject(), after, searched)

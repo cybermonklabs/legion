@@ -413,6 +413,9 @@ func laneCopyAt(ctx context.Context, reader KeptLaneReader, role string, seq uin
 	if owner, _, kept := bus.ParseKeptRoleSubject(stored.Subject); !kept || owner != role {
 		return laneCopy{state: laneCopyElsewhere, subject: stored.Subject}, nil
 	}
+	if owner, _, kept := bus.ParseKeptRoleSubject(stored.Subject); stored.Sequence != seq || !kept || owner != role {
+		return laneCopy{state: laneCopyNone}, nil
+	}
 	var item contracts.Envelope
 	if err := json.Unmarshal(stored.Data, &item); err != nil {
 		return laneCopy{state: laneCopyUndecodable, decodeErr: err}, nil

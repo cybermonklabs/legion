@@ -231,6 +231,83 @@ func TestAHandoverStillWalkingAtItsBoundIsLeftToTheSweep(t *testing.T) {
 	})
 }
 
+type stuckWalk struct {
+	endlessWalk
+	stuck int
+	from  []uint64
+}
+
+func (w *stuckWalk) NextKeptMessage(ctx context.Context, subject string, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
+	w.from = append(w.from, searched.Through)
+	stored, crossed, err := w.endlessWalk.NextKeptMessage(ctx, subject, after, searched)
+	if len(w.from) == w.stuck {
+		crossed = searched
+	}
+	return stored, crossed, err
+}
+
+func TestTheKeepsOfARoleInOneBatchShareOneWalkAndItsBound(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const role = "kept-shared-bound"
+		ctx, cancel := context.WithTimeout(t.Context(), 5*keptHandoverBound)
+		defer cancel()
+		holder := &movingHolder{heldRoles: heldRoles{Windows: roles.Windows{Now: time.Now}}, session: "ses_kept_shared_bound"}
+		sender := &sentForwards{}
+		walk := &stuckWalk{stuck: 2}
+		deps := Deps{KeptLanes: walk, RoleClaims: holder, Sessions: holder}
+		handed := newKeptHandovers()
+		began := time.Now()
+		keep := func(event string) error {
+			return handOverKeptCopy(ctx, deps, sender, role, keptItem(role, event), time.Now(), handed)
+		}
+
+		if err := keep("1"); !errors.Is(err, context.DeadlineExceeded) || len(walk.from) != walk.stuck {
+			t.Fatalf("the first keep's handover ended after %d slices (%v), want context.DeadlineExceeded after slice %d, which got no further", len(walk.from), err, walk.stuck)
+		}
+		if err := keep("2"); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("the second keep's handover ended with %v, want context.DeadlineExceeded: the copy is never reached", err)
+		}
+		if got, want := walk.from[walk.stuck], uint64(walk.stuck-1); got != want {
+			t.Errorf("the second keep's walk went on from %d, want %d, where the first one stopped", got, want)
+		}
+		if took := time.Since(began); took != keptHandoverBound {
+			t.Errorf("both keeps' handovers took %s, want %s together", took, keptHandoverBound)
+		}
+		walked := len(walk.from)
+		if err := keep("3"); err != nil || len(walk.from) != walked {
+			t.Errorf("with no time left the third keep's handover read %d slices and ended with %v, want none and nil", len(walk.from)-walked, err)
+		}
+		if len(sender.sent) != 0 {
+			t.Errorf("the handovers that reached no copy sent %v, want nothing", sender.sent)
+		}
+	})
+}
+
+func TestTheReadOfANamedCopyThatLeftSearchesForNoRole(t *testing.T) {
+	t.Parallel()
+	const role = "kept-named-copy"
+	lanes := startKeptLanes(t)
+	named := lanes.keep(t, role, "1")
+	lanes.keep(t, "another", "2")
+	lanes.keep(t, role, "3")
+	if err := lanes.client.JS().DeleteMsg(bus.Stream, named); err != nil {
+		t.Fatalf("delete the named copy at %d: %v", named, err)
+	}
+	before := len(lanes.reads.Reads())
+
+	held, err := laneCopyAt(testwait.Context(t), lanes.client, role, named, bus.KeptCopyOutbox, "", "dispatch-1")
+
+	if err != nil || held.state != laneCopyNone {
+		t.Errorf("the read of the copy that left answered state %d (%v), want none", held.state, err)
+	}
+	for _, read := range lanes.reads.Reads()[before:] {
+		if read.Kind == bustest.NextRead && read.Subject != bus.KeptTopicPrefix+">" {
+			t.Errorf("the read searched %s from %d, want no search by a role's name", read.Subject, read.Seq)
+		}
+	}
+}
+
 func TestAnExpiryReadThatRanOutOfTimeGoesOnFromWhereItStopped(t *testing.T) {
 	ctx := context.Background()
 	lanes := startKeptLanes(t)
@@ -266,8 +343,9 @@ func TestAnExpiryReadThatRanOutOfTimeGoesOnFromWhereItStopped(t *testing.T) {
 	if full, failed := outbox.readKeptExpiries(ctx, unfenced{}); full || failed {
 		t.Fatalf("the next read answered full %t, failed %t; want it to reach the notices' end", full, failed)
 	}
+	named := []uint64{copies[0].Sequence, laterCopies[0].Sequence}
 	for _, read := range lanes.reads.Reads()[before:] {
-		if read.Kind == bustest.NextRead && read.Subject == bus.KeptTopicPrefix+">" && read.Seq < notice.Sequence {
+		if read.Kind == bustest.NextRead && read.Subject == bus.KeptTopicPrefix+">" && read.Seq < notice.Sequence && !slices.Contains(named, read.Seq) {
 			t.Errorf("the next read asked for a kept message from %d, want nothing before the notice at %d, where the first one stopped", read.Seq, notice.Sequence)
 		}
 	}

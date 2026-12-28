@@ -116,7 +116,9 @@ func (s KeptSearch) Covers(after uint64) bool {
 // its successor. So the search rests on the newest message of subject, read before anything is
 // crossed: it answers a message only while the stream holds that one, and else starts again past
 // after. Where the server cannot read that message, the newest kept message of any subject stands in
-// for it, so that one damaged message does not hide the whole ones before it.
+// for it, so that one damaged message does not hide the whole ones before it. A newest message at or
+// before after can be a former leader's answer, so the search ends there only once the end, read
+// again behind the leader's own answer, lies there too.
 //
 // Two leaders can each pass over a message that the other one reads. So an answer that lies past a
 // crossed message counts only while the leader that the search began under still leads. A search
@@ -126,18 +128,26 @@ func (c *Client) NextKeptMessage(ctx context.Context, subject string, after uint
 		ctx = WithStoredReadOwner(ctx, KeptRoleReadOwner, role)
 	}
 	var unread error
-	newest, err := c.LastStoredMessage(ctx, subject)
+	endOf := subject
+	newest, err := c.LastStoredMessage(ctx, endOf)
 	if errors.Is(err, ErrUnreadableSubject) {
-		unread = err
-		newest, err = c.LastStoredMessage(ctx, KeptTopicPrefix+">")
+		unread, endOf = err, KeptTopicPrefix+">"
+		newest, err = c.LastStoredMessage(ctx, endOf)
 	}
 	if err != nil {
 		return StoredMessage{}, searched, err
 	}
-	if newest.Sequence <= after {
-		return StoredMessage{}, searched, nats.ErrMsgNotFound
-	}
 	witness := KeptPosition{Sequence: newest.Sequence, Stored: newest.Time}
+	if witness.Sequence <= after {
+		end, err := c.storedEnd(ctx, storedRead{subject: endOf, read: "end"})
+		if err != nil {
+			return StoredMessage{}, searched, err
+		}
+		if end.seq <= after {
+			return StoredMessage{}, searched, nats.ErrMsgNotFound
+		}
+		witness = KeptPosition{Sequence: end.seq, Stored: end.time}
+	}
 	var leader StreamLeader
 	var messages uint64
 	asked, cancel := clock.WithShownTimeout(c.ownClock(), ctx, leaderAskBound)
