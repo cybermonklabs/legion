@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptrace"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
@@ -40,12 +43,27 @@ type CredentialProbeReport struct {
 }
 
 // ProbeCredentials checks the daemon's credentials without starting its workflow or renewing its token.
-// Its error and its retry warnings print no words a service chose in an answer (withoutAnswers), and
+// Its error and its retry warnings print no words a service chose in an answer (answerFree), and
 // no value an answer gave that has no id's form or holds a credential the probe presented
 // (presentedCredentials): they go to a candidate Job's log, and a service may echo a credential.
 func ProbeCredentials(ctx context.Context, cfg config.Config, getenv func(string) string, release string, log *slog.Logger) (CredentialProbeReport, error) {
-	report, err := probeCredentials(context.WithValue(ctx, answerFreeDetails{}, &presentedCredentials{}), cfg, getenv, release, log)
-	return report, withoutAnswers(err)
+	ctx = context.WithValue(ctx, answerFreeDetails{}, &presentedCredentials{})
+	report, err := probeCredentials(ctx, cfg, getenv, release, log)
+	return report, answerFree(ctx, err)
+}
+
+// answerFree is err as the probe prints it: withoutAnswers, with each credential the probe presented
+// withheld from what remains, whatever way an answer brought it into the text.
+func answerFree(ctx context.Context, err error) error {
+	err = withoutAnswers(err)
+	if err == nil {
+		return nil
+	}
+	text := presentedIn(ctx).withheld(err.Error())
+	if text == err.Error() {
+		return err
+	}
+	return &answerFreeError{text: text, err: err}
 }
 
 func probeCredentials(ctx context.Context, cfg config.Config, getenv func(string) string, release string, log *slog.Logger) (CredentialProbeReport, error) {
@@ -505,12 +523,54 @@ type presentingTransport struct {
 	sent *presentedCredentials
 }
 
+// errRedirectElsewhere, errLocationUnparsed and unreadAnswer say a failure net/http would say with
+// words of the answer: a redirect's Location, or a status line or header it could not read.
+var (
+	errRedirectElsewhere = errors.New("its answer redirects to another origin, which the probe does not follow (the Location is not printed)")
+	errLocationUnparsed  = errors.New("its answer redirects to a Location that does not parse as a URL (the Location is not printed)")
+)
+
+type unreadAnswer struct{ err error }
+
+func (e *unreadAnswer) Error() string {
+	return "its answer could not be read as HTTP (the reader's error quotes the answer, and is not printed)"
+}
+func (e *unreadAnswer) Unwrap() error { return e.err }
+
+// RoundTrip records what r presents, and fails with no words of the answer where net/http would
+// quote them: it sends no redirect to another origin, refuses a redirect whose Location does not
+// parse, and replaces an error that came after the answer's first byte.
 func (t presentingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Response != nil && (r.Response.Request == nil || !sameOrigin(r.URL, r.Response.Request.URL)) {
+		return nil, errRedirectElsewhere
+	}
 	if _, credential, ok := strings.Cut(r.Header.Get("Authorization"), " "); ok {
 		t.sent.add(credential)
 	}
 	t.sent.add(r.Header.Get("DPoP"))
-	return t.base.RoundTrip(r)
+	var answered atomic.Bool
+	traced := r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{GotFirstResponseByte: func() { answered.Store(true) }}))
+	response, err := t.base.RoundTrip(traced)
+	if err != nil {
+		if answered.Load() {
+			return nil, &unreadAnswer{err: err}
+		}
+		return nil, err
+	}
+	switch response.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		if location := response.Header.Get("Location"); location != "" {
+			if _, err := r.URL.Parse(location); err != nil {
+				_ = response.Body.Close()
+				return nil, errLocationUnparsed
+			}
+		}
+	}
+	return response, nil
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	return b != nil && strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
 }
 
 // source is identity recording each subject token it gives a trade; identity itself outside the probe.
@@ -530,6 +590,25 @@ func (s presentingSource) Token(ctx context.Context) (string, string, error) {
 	token, kind, err := s.Source.Token(ctx)
 	s.sent.add(token)
 	return token, kind, err
+}
+
+// presentedWithheld stands for a credential the probe presented in the text it prints.
+const presentedWithheld = "(a credential the probe presented, not printed)"
+
+// withheld is text with each credential the probe presented replaced by presentedWithheld; text
+// itself outside the probe.
+func (p *presentedCredentials) withheld(text string) string {
+	if p == nil {
+		return text
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	words := make([]redact.Word, 0, len(p.values))
+	for _, credential := range p.values {
+		words = append(words, redact.Word{Text: credential, Shown: presentedWithheld, Exact: true})
+	}
+	shown, _ := redact.Withheld(text, words)
+	return shown
 }
 
 // idForm is the form of the ids an answer names: a session, a project, a person.

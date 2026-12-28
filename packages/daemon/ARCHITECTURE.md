@@ -341,6 +341,8 @@ A fact passes through one pipeline:
   Its refusal and retry warnings print each service error's `Unquoted` text (`withoutAnswers`), with no words from the answer: a service can echo the credential it refuses, and a Job's log keeps the probe's output.
   `Unquoted` prints Dispatch's code only when Dispatch's API declares it (`dispatchcode.Known`, over `apicode`), and the listener's status number with a decode failure's reason but none of its bytes.
   The probe records each credential it presents (`presentedCredentials`: the trade's subject token, each request's bearer and DPoP proof) and prints a session, project, owner or holder an answer gave only when it has an id's form and holds none of them; the listener line then prints `session=withheld`.
+  Its requests follow no redirect to another origin, refuse a redirect whose `Location` does not parse, and replace a transport error that came after the answer's first byte, since net/http's text for these quotes the answer (`presentingTransport`).
+  Each text the probe prints then withholds every credential it presented (`answerFree`), so an echo that reaches it by another way still prints none.
   Startup's own logs still print the whole error.
 
 - The daemon serves a repository once the reads of its installations find both role Apps installed there.

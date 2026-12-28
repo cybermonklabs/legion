@@ -75,6 +75,7 @@ probe-credentials: Envoy listener credential=broker session="controller-session"
 Dispatch's answer names the daemon session it authenticated, and the listener's authenticated role lookup shows that it accepted that credential for the read.
 The listener line gives the controller session from that lookup, or `session=""` if there is no holder.
 It prints `session=withheld` when the listener names a holder that is not printed: one that has no id's form, or that holds a credential the probe presented.
+Its stderr prints no `Location` header, status line or header line from an answer, and no credential the probe presented; it does not follow a redirect to another origin.
 If the role lookup returns HTTP 500, the probe reports a lookup fault on stderr and exits 1 without printing credential results.
 Startup can continue after a listener fault behind the credential check; the probe cannot verify a role read from a 500, which can also come from a proxy.
 A credential refusal names the service on stderr and exits 1.

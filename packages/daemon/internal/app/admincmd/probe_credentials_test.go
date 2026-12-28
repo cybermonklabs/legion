@@ -67,6 +67,9 @@ func TestProbeCredentialsCommand(t *testing.T) {
 		// Content-Length, under a status line whose reason phrase is the credential it presented.
 		issued, listener string
 		cut              int
+		// raw answers request N with these bytes as written, with the credential that request
+		// presented in place of echoed.
+		raw map[int]string
 	}{
 		{name: "broker", requests: []string{trade, whoami, project, listener}},
 		{name: "shared listener bearer", service: "Envoy listener", diagnostic: "envoy_token_file", listenerBearer: true},
@@ -85,6 +88,7 @@ func TestProbeCredentialsCommand(t *testing.T) {
 		{name: "Dispatch echoes the broker token", service: "Dispatch", diagnostic: "ORIGIN_REFUSED", echo: true, refusals: map[int]refusal{2: {403, `{"error":"refused credential ` + echoed + `","code":"ORIGIN_REFUSED"}`}}, requests: []string{trade, whoami}},
 		{name: "listener echoes the broker token", service: "Envoy listener", diagnostic: "status 403", echo: true, refusals: map[int]refusal{4: {403, `{"error":"refused credential ` + echoed + `"}`}}, requests: []string{trade, whoami, project, listener}},
 		{name: "Dispatch echoes the token it asks to replace", diagnostic: "BROKER_TOKEN_NOT_ACTIVE", echo: true, refusals: map[int]refusal{2: {401, `{"error":"refused credential ` + echoed + `","code":"BROKER_TOKEN_NOT_ACTIVE"}`}}, requests: []string{trade, whoami, trade, whoami, project, listener}},
+		{name: "Dispatch's code is the token, which is a code Dispatch declares", service: "Dispatch", diagnostic: "HTTP 403", echo: true, issued: "ORIGIN_REFUSED", refusals: map[int]refusal{2: {403, `{"error":"refused","code":"` + echoed + `"}`}}, requests: []string{trade, whoami}},
 		{name: "Dispatch's code is the code-shaped token", service: "Dispatch", diagnostic: "HTTP 403", echo: true, issued: codeShaped, refusals: map[int]refusal{2: {403, `{"error":"refused","code":"` + echoed + `"}`}}, requests: []string{trade, whoami}},
 		{name: "whoami names the token as the session", service: "Dispatch", diagnostic: "403 ACTOR_SESSION_MISMATCH", echo: true, refusals: map[int]refusal{2: {200, whoamiNaming("session")}}, requests: []string{trade, whoami}},
 		{name: "whoami names the token as the project", service: "Dispatch", diagnostic: "answers the project", echo: true, refusals: map[int]refusal{2: {200, whoamiNaming("project")}}, requests: []string{trade, whoami}},
@@ -92,6 +96,11 @@ func TestProbeCredentialsCommand(t *testing.T) {
 		{name: "listener names the token as the holder", echo: true, listener: "withheld", refusals: map[int]refusal{4: {200, `{"holder":"` + echoed + `","holder_state":"live"}`}}, requests: []string{trade, whoami, project, listener}},
 		{name: "listener's answer is not JSON", service: "Envoy listener", diagnostic: "status 200): its answer is not JSON", echo: true, refusals: map[int]refusal{4: {200, `{"holder":"` + echoed}}, requests: []string{trade, whoami, project, listener}},
 		{name: "listener's answer ends early under a status line with the token", diagnostic: "answered status 200, and its answer could not be read to its end", echo: true, cut: 4, refusals: map[int]refusal{4: {200, `{"holder":"` + echoed}}, requests: []string{trade, whoami, project, listener, listener}},
+		{name: "Dispatch redirects to a Location that holds the token and does not parse", echo: true, raw: map[int]string{2: "HTTP/1.1 302 Found\r\nLocation: http://[" + echoed + "/\r\nContent-Length: 0\r\n\r\n"}, requests: []string{trade, whoami, whoami, project, listener}},
+		{name: "listener redirects to a Location that holds the token and does not parse", echo: true, raw: map[int]string{4: "HTTP/1.1 302 Found\r\nLocation: http://[" + echoed + "/\r\nContent-Length: 0\r\n\r\n"}, requests: []string{trade, whoami, project, listener, listener}},
+		{name: "Dispatch redirects to a host the token names", echo: true, raw: map[int]string{2: "HTTP/1.1 302 Found\r\nLocation: http://" + echoed + ".example.test/api/v1/whoami\r\nContent-Length: 0\r\n\r\n"}, requests: []string{trade, whoami, whoami, project, listener}},
+		{name: "Dispatch's status code is the token", echo: true, raw: map[int]string{2: "HTTP/1.1 2" + echoed + " OK\r\nContent-Length: 0\r\n\r\n"}, requests: []string{trade, whoami, whoami, project, listener}},
+		{name: "listener's header line holds the token", echo: true, raw: map[int]string{4: "HTTP/1.1 200 OK\r\n" + echoed + "\r\nContent-Length: 0\r\n\r\n"}, requests: []string{trade, whoami, project, listener, listener}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
@@ -109,6 +118,14 @@ func TestProbeCredentialsCommand(t *testing.T) {
 				presented := token
 				mu.Unlock()
 				w.Header().Set("Content-Type", "application/json")
+				if answer, ok := tc.raw[request]; ok {
+					credential := strings.TrimPrefix(r.Header.Get("Authorization"), "DPoP ")
+					mu.Lock()
+					echoes = append(echoes, credential)
+					mu.Unlock()
+					rawAnswer(t, w, strings.ReplaceAll(answer, echoed, credential))
+					return
+				}
 				if key != trade {
 					if r.Header.Get("Authorization") != "DPoP "+presented || r.Header.Get("DPoP") == "" {
 						t.Errorf("%s did not present the broker token with a proof", key)
@@ -293,13 +310,19 @@ runtime:
 // its Content-Length.
 func cutShort(t *testing.T, w http.ResponseWriter, status int, reason, body string) {
 	t.Helper()
+	rawAnswer(t, w, fmt.Sprintf("HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", status, reason, len(body)+30, body))
+}
+
+// rawAnswer writes answer on the request's connection as it is, and closes the connection.
+func rawAnswer(t *testing.T, w http.ResponseWriter, answer string) {
+	t.Helper()
 	conn, _, err := http.NewResponseController(w).Hijack()
 	if err != nil {
-		t.Errorf("take the connection to cut the answer short: %v", err)
+		t.Errorf("take the connection to write the answer: %v", err)
 		return
 	}
 	defer conn.Close()
-	if _, err := fmt.Fprintf(conn, "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", status, reason, len(body)+30, body); err != nil {
-		t.Errorf("write the answer cut short: %v", err)
+	if _, err := io.WriteString(conn, answer); err != nil {
+		t.Errorf("write the answer: %v", err)
 	}
 }
