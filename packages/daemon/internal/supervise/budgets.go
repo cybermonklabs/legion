@@ -330,6 +330,35 @@ func (m *Machine) TakeReadmission(ctx context.Context, r Readmission) error {
 	return m.persist(ctx)
 }
 
+// TakeTaskReadmission takes a person's re-admission of a task claim's issue (a move of it, or of its tree's
+// root, back to todo) at a task launch that reaches the claim, once, as the outbox's start of a re-admitted
+// issue does with RequestRetry and TakeReadmission: it starts the hour of the claim's failed launches over,
+// and a claim that failed is queued again with its budgets whole, so that the task launch starts it. A
+// re-admission the claim took already, or none, changes nothing, so that no later launch of the same run
+// starts the hour over.
+func (m *Machine) TakeTaskReadmission(ctx context.Context, r Readmission) error {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "TakeTaskReadmission"
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if !m.readmissionNew(r) || ClaimOver(&m.claim) {
+		return nil
+	}
+	m.takeReadmission(r)
+	if m.claim.State == StateFailed {
+		m.log.Info("supervise: a re-admission queues the failed task claim again with its budgets whole",
+			"readmittedIssue", r.Issue, "readmittedSeq", r.Seq, "cause", string(m.claim.FailureCause), "budgets", m.claim.Budgets)
+		m.claim.State = StateQueued
+		m.claim.Budgets, m.claim.PendingCause = Budgets{}, ""
+		m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt = "", "", time.Time{}
+		m.claim.LeakCheckCause = ""
+	}
+	m.endLaunchFailureHold()
+	return m.persist(ctx)
+}
+
 func (m *Machine) endLaunchFailureHold() {
 	if !m.waitsOutLaunchFailures() {
 		return
