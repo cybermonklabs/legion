@@ -183,7 +183,7 @@ _DISPATCH_SNAPSHOT_INPUTS = [
 
 sh_test(
     name = "dispatch_snapshot_bytes_test",
-    size = "medium",
+    size = "small",
     srcs = ["dispatch_snapshot_bytes.test.sh"],
     args = ["$(rootpath %s)" % file for file in [":dispatch_snapshot"] + _DISPATCH_SNAPSHOT_INPUTS],
     data = _DISPATCH_SNAPSHOT_INPUTS + [
@@ -197,10 +197,10 @@ sh_test(
 harness_test(
     name = "dispatch_server_clock_test",
     size = "small",
+    src = "dispatch_server_clock.test.sh",
     data = [":bin_postgres"],
     env = {"POSTGRES": "$(rlocationpath :bin_postgres)"},
     services = ["postgres_dispatch"],
-    src = "dispatch_server_clock.test.sh",
 )
 
 postgres_server(
