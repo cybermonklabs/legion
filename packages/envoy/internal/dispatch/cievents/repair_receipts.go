@@ -99,7 +99,7 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 		return applied, err
 	}
 	_, err = tx.Exec(ctx, `update ci_receipt_debts n set (claimed_through, claimed_at, lease_through) = (
-			select coalesce(max(c.claimed_through), 0), max(c.claimed_at), max(c.lease_through) from (
+			select coalesce(max(c.claimed_through), 0), (select max(x.claimed_at) from ci_receipt_debts x where x.repo = n.repo and x.kind = n.kind and x.object_id = n.object_id), max(c.lease_through) from (
 				select o.claimed_through, o.claimed_at, o.lease_through
 				from ci_receipt_debts o where o.repo = n.repo and o.head_sha = n.head_sha and o.kind = n.kind
 					and o.object_id = n.object_id and o.context = n.context and o.attempt = n.attempt
