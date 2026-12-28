@@ -477,18 +477,44 @@ jobs:
           # Affected labels can include native Arm tests not runnable on this x86 runner.
           # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
           # Preserve the invocation syntax read by the deadline inventory.
-          bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual \
-            --config=test-env "${sandbox_line#test }" --config=ci-test-env \
-            --build_event_json_file="$BEP_DIR/build.json" \
-            --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst"
-          status=0
-          bazel test "${bazel_flags[@]}" "$patterns" --build_tests_only \
-            --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200 \
-            --build_event_json_file="$BEP_DIR/bep.json" \
-            --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
-          # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
-          # the complete selection above.
-          if [[ $status != 0 && $status != 4 ]]; then exit "$status"; fi
+          # A pull request's small tests run first, so a run that ends during the rest of the build keeps
+          # their results, and its build stops at the first failure. The other runs build first, because
+          # the merge bot reads the failed targets of a staging run from one of the two event files. The
+          # merge train runs this step with no event name.
+          phases=(build test)
+          keep_going=1
+          if [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
+            phases=(test build)
+            keep_going=0
+          fi
+          result=0
+          for phase in "${phases[@]}"; do
+            status=0
+            if [[ $phase == build ]]; then
+              bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual "--keep_going=$keep_going" \
+                --config=test-env "${sandbox_line#test }" --config=ci-test-env \
+                --build_event_json_file="$BEP_DIR/build.json" \
+                --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" || status=$?
+            else
+              bazel test "${bazel_flags[@]}" "$patterns" --build_tests_only \
+                --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200 \
+                --build_event_json_file="$BEP_DIR/bep.json" \
+                --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
+              # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
+              # the complete selection above.
+              if [[ $status == 4 ]]; then status=0; fi
+              # Saved now, because a build that fills the disk leaves a later step no room to write it.
+              recorder="$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
+              if [[ ${phases[1]} == build && -f "$recorder" ]]; then
+                bash "$recorder" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB" ||
+                  echo '::warning::The record of the tests could not be saved before the build.'
+              fi
+            fi
+            if [[ $result == 0 ]]; then result=$status; fi
+            # The tests need what the build made. The build does not need the tests.
+            if [[ $phase == build && $status != 0 ]]; then break; fi
+          done
+          exit "$result"
 
       - name: Release report disk reserve
         if: always()
