@@ -453,7 +453,7 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 		out.summary = append(out.summary, labelsNote)
 		return out
 	}
-	r.checkLabelWrites(day, end, pulls, &out)
+	r.checkLabelWrites(day, end, pulls, pushes, &out)
 	return out
 }
 
@@ -534,11 +534,7 @@ func (r *verdictTimeRecord) githubEvents(day, end time.Time, pushes map[int][]re
 			if !slices.Contains(journalIssueEvents, e.Event) || !inDay(e.CreatedAt) {
 				continue
 			}
-			event := sourceEvent{source: "github", kind: e.Event, head: p.headAt(branch, e.CreatedAt), number: p.Number, at: e.CreatedAt}
-			if e.DismissedReview != nil {
-				event.sourceID = strconv.FormatInt(e.DismissedReview.ReviewID, 10)
-			}
-			events = append(events, event)
+			events = append(events, p.issueSource(branch, e))
 		}
 		for _, review := range p.Reviews {
 			kind, ok := reviewKinds[strings.ToUpper(review.State)]
@@ -555,6 +551,14 @@ func (r *verdictTimeRecord) githubEvents(day, end time.Time, pushes map[int][]re
 		}
 	}
 	return events
+}
+
+func (p dayPull) issueSource(branch []repoActivity, e issueEvent) sourceEvent {
+	event := sourceEvent{source: "github", kind: e.Event, head: p.headAt(branch, e.CreatedAt), number: p.Number, at: e.CreatedAt}
+	if e.DismissedReview != nil {
+		event.sourceID = strconv.FormatInt(e.DismissedReview.ReviewID, 10)
+	}
+	return event
 }
 
 func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*dayPull, pushes map[int][]repoActivity) ([]sourceEvent, error) {
@@ -631,20 +635,27 @@ func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*da
 func joinRow(event sourceEvent, rows []journalRow, used []bool) int {
 	best, gap := -1, time.Duration(0)
 	for i, row := range rows {
-		if used[i] || row.Source != event.source || row.Kind != event.kind || row.Number != event.number {
-			continue
-		}
-		if event.sourceID != "" && row.SourceID != "" {
-			if row.SourceID == event.sourceID {
-				return i
-			}
-			continue
-		}
-		if d := row.EventAt.Sub(event.at).Abs(); row.Head == event.head && d <= verdictJoinSlack && (best < 0 || d < gap) {
+		d, ok := joinGap(event, row)
+		switch {
+		case used[i] || !ok:
+		case event.sourceID != "" && row.SourceID != "":
+			return i
+		case best < 0 || d < gap:
 			best, gap = i, d
 		}
 	}
 	return best
+}
+
+func joinGap(event sourceEvent, row journalRow) (time.Duration, bool) {
+	if row.Source != event.source || row.Kind != event.kind || row.Number != event.number {
+		return 0, false
+	}
+	if event.sourceID != "" && row.SourceID != "" {
+		return 0, row.SourceID == event.sourceID
+	}
+	d := row.EventAt.Sub(event.at).Abs()
+	return d, row.Head == event.head && d <= verdictJoinSlack
 }
 
 func clockFault(event sourceEvent, row journalRow, events []sourceEvent) string {
@@ -662,7 +673,7 @@ func nearestRank(sorted []time.Duration, q float64) time.Duration {
 	return sorted[max(int(math.Ceil(q*float64(len(sorted))))-1, 0)]
 }
 
-func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*dayPull, out *result) {
+func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*dayPull, pushes map[int][]repoActivity, out *result) {
 	type pass struct {
 		number int
 		at     time.Time
@@ -700,7 +711,7 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 	labels := map[int][]placedLabel{}
 	placed := func(number int) []placedLabel {
 		if _, ok := labels[number]; !ok {
-			labels[number] = r.placedLabels(pulls[number], own[number])
+			labels[number] = r.placedLabels(pulls[number], pushes[number], own[number], day, end)
 		}
 		return labels[number]
 	}
@@ -719,8 +730,13 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 		}
 		held := row.Verdict == "held"
 		at := placeAt(placed(row.Number), decided.at)
-		labeled, known := at.labeled()
+		labeled, known, unnamed := at.labeled()
 		switch {
+		case !known && unnamed >= 0:
+			l := at.labels[unnamed]
+			out.unread("#%d's %s decision at %s cannot read %s: GitHub lists its %s event at %s with no label name",
+				row.Number, row.Verdict, decided.at.Format(time.RFC3339Nano), heldLabel, l.event(), l.second.Format(time.RFC3339))
+			continue
 		case !known:
 			out.unread("#%d's %s decision at %s cannot be ordered against the %s events GitHub lists in its second",
 				row.Number, row.Verdict, decided.at.Format(time.RFC3339Nano), heldLabel)
@@ -740,7 +756,7 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 		answered[number] = map[int]bool{}
 		writes := placed(number)
 		for w, l := range writes {
-			for k := len(open) - 1; l.app && k >= 0; k-- {
+			for k := len(open) - 1; l.app && !l.unnamed && k >= 0; k-- {
 				if !met[k] && open[k].write == l.event() && open[k].at.side(w) > 0 {
 					met[k], answered[number][w] = true, true
 					break
@@ -748,15 +764,17 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 			}
 		}
 		for k, n := range open {
-			unplaced := false
+			unplaced := -1
 			for w, l := range writes {
-				unplaced = unplaced || l.app && !answered[number][w] && l.event() == n.write && n.at.side(w) == 0
+				if side := n.at.side(w); unplaced < 0 && l.app && !answered[number][w] && l.event() == n.write && (side == 0 || l.unnamed && side > 0) {
+					unplaced = w
+				}
 			}
 			switch {
 			case met[k]:
-			case unplaced:
-				out.unread("#%d's %s decision at %s cannot be ordered against App %d's %s %s in its second",
-					number, n.row.Verdict, n.row.DecidedAt.Format(time.RFC3339Nano), labelWriterAppID, heldLabel, n.write)
+			case unplaced >= 0:
+				out.unread("#%d's %s decision at %s cannot be ordered against App %d's %s",
+					number, n.row.Verdict, n.row.DecidedAt.Format(time.RFC3339Nano), labelWriterAppID, writes[unplaced].what())
 			case n.row.Changed:
 				out.fail("#%d changed to %s at %s, and no %s %s by App %d follows it in its timeline",
 					number, n.row.Verdict, n.row.DecidedAt.Format(time.RFC3339Nano), heldLabel, n.write, labelWriterAppID)
@@ -790,7 +808,7 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 			if !l.app || answered[row.Number][w] || from < 0 || to > 0 {
 				continue
 			}
-			if from == 0 || to == 0 {
+			if from == 0 || to == 0 || l.unnamed {
 				if unsure < 0 {
 					unsure = w
 				}
@@ -802,17 +820,17 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 			break
 		}
 		if !failed && unsure >= 0 {
-			out.unread("#%d's unread decision at %s in a gap in another pull request's facts cannot be ordered against App %d's %s %s in its second",
-				row.Number, decided.at.Format(time.RFC3339Nano), labelWriterAppID, heldLabel, events[unsure].event())
+			out.unread("#%d's unread decision at %s in a gap in another pull request's facts cannot be ordered against App %d's %s",
+				row.Number, decided.at.Format(time.RFC3339Nano), labelWriterAppID, events[unsure].what())
 		}
 	}
 	out.summary = append(out.summary, fmt.Sprintf("the CI gate wrote %d labels that day; %d changed decisions were held to its label", len(r.LabelWrites), len(checked)))
 }
 
 type placedLabel struct {
-	labeled, app, exact bool
-	second, at          time.Time
-	decidedAfter        time.Time
+	labeled, app, exact, unnamed bool
+	second, at                   time.Time
+	decidedAfter                 time.Time
 }
 
 func (l placedLabel) event() string {
@@ -827,6 +845,13 @@ func (l placedLabel) when() string {
 		return l.at.Format(time.RFC3339Nano)
 	}
 	return l.second.Format(time.RFC3339)
+}
+
+func (l placedLabel) what() string {
+	if l.unnamed {
+		return fmt.Sprintf("%s event at %s with no label name", l.event(), l.when())
+	}
+	return fmt.Sprintf("%s %s at %s", heldLabel, l.event(), l.when())
 }
 
 func (l placedLabel) side(t time.Time) int {
@@ -846,30 +871,30 @@ func (l placedLabel) side(t time.Time) int {
 }
 
 type anyLabel struct {
-	event   string
-	created time.Time
-	held    bool
-	upto    int
+	source        sourceEvent
+	timed, placed bool
+	upto          int
 }
 
-func (r *verdictTimeRecord) placedLabels(p *dayPull, own []journalRow) []placedLabel {
+func (r *verdictTimeRecord) placedLabels(p *dayPull, branch []repoActivity, own []journalRow, day, end time.Time) []placedLabel {
 	var labels []placedLabel
 	var events []anyLabel
 	for _, e := range p.IssueEvents {
-		if e.Label == nil || e.Event != "labeled" && e.Event != "unlabeled" {
+		if e.Event != "labeled" && e.Event != "unlabeled" {
 			continue
 		}
-		held := e.Label.Name == heldLabel
-		events = append(events, anyLabel{event: e.Event, created: e.CreatedAt, held: held})
-		if held {
-			labels = append(labels, placedLabel{labeled: e.Event == "labeled", app: e.App != nil && e.App.ID == labelWriterAppID, second: e.CreatedAt})
+		unnamed := e.Label == nil || e.Label.Name == ""
+		placed := unnamed || e.Label.Name == heldLabel
+		events = append(events, anyLabel{source: p.issueSource(branch, e), timed: within(e.CreatedAt, day, end), placed: placed})
+		if placed {
+			labels = append(labels, placedLabel{labeled: e.Event == "labeled", app: e.App != nil && e.App.ID == labelWriterAppID, unnamed: unnamed, second: e.CreatedAt})
 		}
 	}
 	slices.SortStableFunc(labels, func(a, b placedLabel) int { return a.second.Compare(b.second) })
-	slices.SortStableFunc(events, func(a, b anyLabel) int { return a.created.Compare(b.created) })
+	slices.SortStableFunc(events, func(a, b anyLabel) int { return a.source.at.Compare(b.source.at) })
 	upto := 0
 	for i := range events {
-		if events[i].held {
+		if events[i].placed {
 			upto++
 		}
 		events[i].upto = upto
@@ -881,7 +906,7 @@ func (r *verdictTimeRecord) placedLabels(p *dayPull, own []journalRow) []placedL
 			action = "add"
 		}
 		for j, w := range r.LabelWrites {
-			if !l.app || used[j] || w.Number != p.Number || w.Action != action || w.Outcome != "written" ||
+			if !l.app || l.unnamed || used[j] || w.Number != p.Number || w.Action != action || w.Outcome != "written" ||
 				!w.WrittenAt.Truncate(time.Second).Equal(l.second.Truncate(time.Second)) {
 				continue
 			}
@@ -921,22 +946,55 @@ func (r *verdictTimeRecord) placedLabels(p *dayPull, own []journalRow) []placedL
 }
 
 func followedBy(events []anyLabel, rows []journalRow) int {
-	type key struct {
-		event  string
-		second int64
-	}
-	left := map[key]int{}
+	var sets [][]int
 	for _, row := range rows {
-		left[key{row.Kind, row.EventAt.Unix()}]++
-	}
-	n := 0
-	for _, e := range events {
-		if k := (key{e.event, e.created.Unix()}); left[k] > 0 {
-			left[k]--
-			n = max(n, e.upto)
+		var set []int
+		for i, e := range events {
+			if _, ok := joinGap(e.source, row); ok && e.timed {
+				set = append(set, i)
+			}
+		}
+		if len(set) > 0 {
+			sets = append(sets, set)
 		}
 	}
+	if len(sets) == 0 {
+		return 0
+	}
+	for below := 1; below <= len(events); below++ {
+		if distinct(sets, below) {
+			return events[below-1].upto
+		}
+	}
+	n := 0
+	for _, set := range sets {
+		n = max(n, events[set[0]].upto)
+	}
 	return n
+}
+
+func distinct(sets [][]int, below int) bool {
+	owner := map[int]int{}
+	var take func(row int, tried map[int]bool) bool
+	take = func(row int, tried map[int]bool) bool {
+		for _, i := range sets[row] {
+			if i >= below || tried[i] {
+				continue
+			}
+			tried[i] = true
+			if other, ok := owner[i]; !ok || take(other, tried) {
+				owner[i] = row
+				return true
+			}
+		}
+		return false
+	}
+	for row := range sets {
+		if !take(row, map[int]bool{}) {
+			return false
+		}
+	}
+	return true
 }
 
 type heldAt struct {
@@ -965,12 +1023,28 @@ func (h heldAt) side(w int) int {
 	return h.labels[w].side(h.t)
 }
 
-func (h heldAt) labeled() (labeled, known bool) {
-	state := func(c int) bool { return c > 0 && h.labels[c-1].labeled }
-	for c := h.lo + 1; c <= h.hi; c++ {
-		if state(c) != state(h.lo) {
-			return false, false
+func (h heldAt) labeled() (labeled, known bool, unnamed int) {
+	state, seen, cause := 1, 0, -1
+	unnamed = -1
+	for c := 0; c <= h.hi; c++ {
+		if c > 0 {
+			bit, l := 1, h.labels[c-1]
+			if l.labeled {
+				bit = 2
+			}
+			switch {
+			case !l.unnamed:
+				state, cause = bit, -1
+			case state|bit != state:
+				state, cause = state|bit, c-1
+			}
+		}
+		if c >= h.lo {
+			seen |= state
+			if state == 3 {
+				unnamed = cause
+			}
 		}
 	}
-	return state(h.lo), true
+	return seen == 2, seen != 3, unnamed
 }

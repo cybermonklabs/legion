@@ -11,16 +11,20 @@ body: |-
   order. A write listed before another writer's change in the same second no longer repairs that
   change, and a decision that the places cannot order against the label events of its second reads
   UNKNOWN. A decision comes after its own label event, but the journal names only that event's verb
-  and second, so the decision now comes after only as many events of that verb and second, of any
-  label, as it has rows for, the first that GitHub lists; before, another label's event in that
-  second could stand for a `merge-window:held` event and hide a missing write. Dispatch journals a
-  write after GitHub answers it, so a journalled time that GitHub's order contradicts no longer
-  places the write, and a write that GitHub lists before a decision's own label event no longer
-  repairs that decision. A day on which the labels route answers with no write is checked too;
-  before, it passed with no look at the timeline. An `unread` decision before its `peer_read_until`,
-  in a gap in another pull request's facts, needs no write and keeps the label: before, the check
-  demanded its removal; now a write of App 5341240 inside the gap that no other decision needs
-  fails, even where another write in the gap cannot be ordered.
+  and a webhook time, so the event can be any label event, of any label, that the timing join accepts
+  for the row: same verb and head, within 2 seconds, on the day. The decision now comes after only
+  the events GitHub lists no later than its rows' events in every distinct assignment of them;
+  before, it came after the first events of the row's verb and exact second, so another label's
+  event, or a second's skew, could stand for a `merge-window:held` event and hide a missing write. A
+  label event with no label name can be the held label's and now leaves the decision it can affect
+  UNKNOWN; before, it was left out. Dispatch journals a write after GitHub answers it, so a
+  journalled time that GitHub's order contradicts no longer places the write, and a write that
+  GitHub lists before a decision's own label event no longer repairs that decision. A day on which
+  the labels route answers with no write is checked too; before, it passed with no look at the
+  timeline. An `unread` decision before its `peer_read_until`, in a gap in another pull request's
+  facts, needs no write and keeps the label: before, the check demanded its removal; now a write of
+  App 5341240 inside the gap that no other decision needs fails, even where another write in the gap
+  cannot be ordered.
 time: 2026-12-25T13:21:54Z
 custom:
     Issue: INFRA-7964

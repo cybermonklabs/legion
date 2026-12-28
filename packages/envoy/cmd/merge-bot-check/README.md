@@ -484,18 +484,21 @@ Both help forms accept `-h` and exit successfully without reading an API.
   check places a write of App 5341240 at the time of the successful label write Dispatch journalled
   for it in that second, on the clock of Dispatch's decisions. Any other label event keeps its
   GitHub second and its place in GitHub's order of the timeline. A decision comes after its own
-  label event. The journal names that event's verb and second, not its label, so of the events of
-  any label that GitHub lists with that verb in that second, the decision comes after only as many
-  as it has journal rows for, the first ones listed. Dispatch journals a write after GitHub answers
-  it, so a journalled time does not place its write where GitHub's order contradicts it: where the
-  time is at or after a decision that GitHub's order puts after the write, or later than the
-  journalled time of a write that GitHub lists after it. Where the places still cannot tell a
-  decision's label, or whether a write came after it, the day is UNKNOWN. One write answers at most
-  one decision: the latest one before it that has none, so a failure names the decision left
-  without a write. An `unread` decision before its `peer_read_until`, in a gap in another pull
-  request's facts, needs no write and keeps the label: a write by App 5341240 after it and before
-  the pull request's next decision, that no other decision needs, fails, even where another write
-  in that gap cannot be ordered against the decision.
+  label event. The journal names that event's verb and a time from the webhook, not its label, so
+  the event can be any label event that the timing join accepts for the row: the same verb and head,
+  within 2 seconds, on the day. Where several can be, the decision comes after only the events that
+  GitHub lists no later than its rows' events in every way of giving each row a distinct one of
+  them. A label event with no label name can be `merge-window:held`'s: where it can change the label
+  a decision reads, or is App 5341240's after a decision that needs a write, the day is UNKNOWN.
+  Dispatch journals a write after GitHub answers it, so a journalled time does not place its write
+  where GitHub's order contradicts it: where the time is at or after a decision that GitHub's order
+  puts after the write, or later than the journalled time of a write that GitHub lists after it.
+  Where the places still cannot tell a decision's label, or whether a write came after it, the day
+  is UNKNOWN. One write answers at most one decision: the latest one before it that has none, so a
+  failure names the decision left without a write. An `unread` decision before its
+  `peer_read_until`, in a gap in another pull request's facts, needs no write and keeps the label: a
+  write by App 5341240 after it and before the pull request's next decision, that no other decision
+  needs, fails, even where another write in that gap cannot be ordered against the decision.
 
 ## Measure how the bot lands a stack
 

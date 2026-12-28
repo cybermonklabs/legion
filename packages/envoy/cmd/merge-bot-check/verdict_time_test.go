@@ -756,11 +756,11 @@ func TestVerdictTimeBounds(t *testing.T) {
 		labelEvent("unlabeled", day.Add(12*time.Hour+4*time.Second), labelWriterAppID+1),
 	}}
 	decided := day.Add(10*time.Hour + 4*time.Second + 600*time.Millisecond)
-	unjournalled := (&verdictTimeRecord{}).placedLabels(&pull, nil)
+	unjournalled := (&verdictTimeRecord{}).placedLabels(&pull, nil, nil, day, end)
 	journalled := (&verdictTimeRecord{LabelWrites: []labelWrite{
 		{Action: "add", Outcome: "written", WrittenAt: decided.Add(-100 * time.Millisecond)},
 		{Action: "remove", Outcome: "written", WrittenAt: day.Add(12*time.Hour + 4*time.Second)},
-	}}).placedLabels(&pull, nil)
+	}}).placedLabels(&pull, nil, nil, day, end)
 	rank := sourceEvent{source: "dispatch", at: day.Add(14 * time.Hour)}
 	write := sourceEvent{source: "dispatch", at: day.Add(16 * time.Hour), lag: workflowWriteLag}
 	second := day.Add(18 * time.Hour)
@@ -773,18 +773,50 @@ func TestVerdictTimeBounds(t *testing.T) {
 	}
 	tamper := dayPull{IssueEvents: []issueEvent{labelEvent("labeled", second, labelWriterAppID), labelEvent("unlabeled", second, 0)}}
 	tamperDecided := []journalRow{own("labeled", ms(700)), own("unlabeled", ms(700))}
-	contradicted := (&verdictTimeRecord{LabelWrites: []labelWrite{written("add", ms(800))}}).placedLabels(&tamper, tamperDecided)
-	consistent := (&verdictTimeRecord{LabelWrites: []labelWrite{written("add", ms(600))}}).placedLabels(&tamper, tamperDecided)
+	contradicted := (&verdictTimeRecord{LabelWrites: []labelWrite{written("add", ms(800))}}).placedLabels(&tamper, nil, tamperDecided, day, end)
+	consistent := (&verdictTimeRecord{LabelWrites: []labelWrite{written("add", ms(600))}}).placedLabels(&tamper, nil, tamperDecided, day, end)
 	other := labelEvent("unlabeled", second, 0)
 	other.Label.Name = "review-needed"
 	held := labelEvent("unlabeled", second, labelWriterAppID)
-	unrelatedFirst := (&verdictTimeRecord{}).placedLabels(&dayPull{IssueEvents: []issueEvent{other, held}}, []journalRow{own("unlabeled", ms(200))})
-	heldFirst := (&verdictTimeRecord{}).placedLabels(&dayPull{IssueEvents: []issueEvent{held, other}}, []journalRow{own("unlabeled", ms(200))})
+	unrelatedFirst := (&verdictTimeRecord{}).placedLabels(&dayPull{IssueEvents: []issueEvent{other, held}}, nil, []journalRow{own("unlabeled", ms(200))}, day, end)
+	heldFirst := (&verdictTimeRecord{}).placedLabels(&dayPull{IssueEvents: []issueEvent{held, other}}, nil, []journalRow{own("unlabeled", ms(200))}, day, end)
 	reversed := (&verdictTimeRecord{LabelWrites: []labelWrite{written("add", ms(800)), written("remove", ms(400))}}).placedLabels(
-		&dayPull{IssueEvents: []issueEvent{labelEvent("labeled", second, labelWriterAppID), labelEvent("unlabeled", second, labelWriterAppID)}}, nil)
-	reversedLabeled, reversedKnown := placeAt(reversed, ms(600)).labeled()
+		&dayPull{IssueEvents: []issueEvent{labelEvent("labeled", second, labelWriterAppID), labelEvent("unlabeled", second, labelWriterAppID)}}, nil, nil, day, end)
+	reversedLabeled, reversedKnown, _ := placeAt(reversed, ms(600)).labeled()
 	beforePlaced := placeAt((&verdictTimeRecord{LabelWrites: []labelWrite{written("remove", ms(400))}}).placedLabels(
-		&dayPull{IssueEvents: []issueEvent{labelEvent("labeled", second, labelWriterAppID), labelEvent("unlabeled", second, labelWriterAppID)}}, nil), ms(600))
+		&dayPull{IssueEvents: []issueEvent{labelEvent("labeled", second, labelWriterAppID), labelEvent("unlabeled", second, labelWriterAppID)}}, nil, nil, day, end), ms(600))
+	skewed := func(skew time.Duration) placedLabel {
+		row := own("unlabeled", ms(900))
+		row.EventAt = second.Add(skew)
+		return (&verdictTimeRecord{}).placedLabels(&dayPull{IssueEvents: []issueEvent{held}}, nil, []journalRow{row}, day, end)[0]
+	}
+	nameless := labelEvent("unlabeled", second, 0)
+	nameless.Label = nil
+	afterRemoval := func(removal issueEvent) heldAt {
+		return placeAt((&verdictTimeRecord{}).placedLabels(&dayPull{IssueEvents: []issueEvent{labelEvent("labeled", second, labelWriterAppID), removal}}, nil, nil, day, end), ms(1000))
+	}
+	_, namelessKnown, namelessAt := afterRemoval(nameless).labeled()
+	otherLabeled, otherKnown, _ := afterRemoval(other).labeled()
+	bothRemovals := (&verdictTimeRecord{}).placedLabels(&dayPull{IssueEvents: []issueEvent{other, held}}, nil,
+		[]journalRow{own("unlabeled", ms(200)), own("unlabeled", ms(200))}, day, end)
+	overnight := labelEvent("unlabeled", day.Add(-500*time.Millisecond), labelWriterAppID)
+	midnightDecided := day.Add(300 * time.Millisecond)
+	midnightRow := journalRow{Source: "github", Kind: "unlabeled", EventAt: day, DecidedAt: &midnightDecided}
+	previousDay := (&verdictTimeRecord{}).placedLabels(&dayPull{IssueEvents: []issueEvent{overnight}}, nil, []journalRow{midnightRow}, day, end)
+	tampered := day.Add(20 * time.Hour)
+	tamperRead := tampered.Add(500 * time.Millisecond)
+	repairWith := func(add issueEvent) result {
+		var out result
+		r := &verdictTimeRecord{Decisions: []journalRow{{Source: "github", Kind: "unlabeled", Number: 12, EventAt: tampered, DecidedAt: &tamperRead, Verdict: "held"}}}
+		r.checkLabelWrites(day, end, map[int]*dayPull{12: {Number: 12, IssueEvents: []issueEvent{
+			labelEvent("labeled", tampered.Add(-10*time.Second), labelWriterAppID), labelEvent("unlabeled", tampered, 0), add,
+		}}}, nil, &out)
+		return out
+	}
+	namedRepair := repairWith(labelEvent("labeled", tampered.Add(2*time.Second), labelWriterAppID))
+	unnamedAdd := labelEvent("labeled", tampered.Add(2*time.Second), labelWriterAppID)
+	unnamedAdd.Label = nil
+	unnamedRepair := repairWith(unnamedAdd)
 	for _, tc := range []struct {
 		name      string
 		got, want bool
@@ -816,6 +848,14 @@ func TestVerdictTimeBounds(t *testing.T) {
 		{"a journal time later than that of an App write GitHub lists after it places nothing", !reversed[0].exact && reversed[1].exact, true},
 		{"the later write's journal time still puts both before a decision after it", reversedKnown && !reversedLabeled, true},
 		{"an unjournalled App write that GitHub lists before a write journalled before a decision is before the decision", beforePlaced.side(0) < 0, true},
+		{"a decision's own label row timed 2s before GitHub's event, the timing join's slack, still follows that event", skewed(-2*time.Second).side(ms(900)) < 0, true},
+		{"a row a nanosecond past that slack cannot be the event's, so it orders nothing in the event's second", skewed(-2*time.Second-time.Nanosecond).side(ms(900)) == 0, true},
+		{"a removal GitHub lists with no label name after the held label's addition leaves the label unknown", !namelessKnown && namelessAt == 1, true},
+		{"a removal of another named label leaves the held label on", otherKnown && otherLabeled, true},
+		{"two removals in one decision take two of GitHub's events, so the held label's removal listed second is before it", bothRemovals[0].side(ms(200)) < 0, true},
+		{"an event of the day before is not a timing candidate, so a row at midnight orders nothing against it", previousDay[0].side(midnightDecided) == 0, true},
+		{"an App label event with no label name after a decision answers no needed write, so the decision reads UNKNOWN", len(unnamedRepair.unknown) == 1 && len(unnamedRepair.failures) == 0, true},
+		{"the same App add of the held label answers it", len(namedRepair.unknown)+len(namedRepair.failures) == 0, true},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("%s: got %t, want %t", tc.name, tc.got, tc.want)
