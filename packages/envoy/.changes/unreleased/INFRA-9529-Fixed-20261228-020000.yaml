@@ -1,17 +1,19 @@
 kind: Fixed
 body: |-
-  The listener no longer tells a sender that Envoy dropped a message which a session may have
-  received. Where a message's copy fits the server's max payload only without its
-  `Envoy-Origin-Subject` header, the listener makes no copy and sends the sender a dead letter. For a
-  takeover, for a successor's hand-over and for a role message that the relay finds for a session that
-  no longer holds the role, the letter now names the session that held the role, or the replaced
-  session, says that it may have received the message, and says to look there before sending it again.
+  Where a message's copy fits the server's max payload only without its `Envoy-Origin-Subject`
+  header, and a reader needs that header to tell who may see the message, the listener makes no copy
+  and sends a dead letter to the session that sent the message, where a session did. The publish and
+  send routes answer `413` instead. For a takeover, for a successor's hand-over and for a role message
+  that the relay finds for a session that no longer holds the role, the letter no longer says that
+  Envoy dropped the message. It names the session that held the role, or the replaced session, says
+  that it may have received the message, and says to look there before sending it again.
   The letter keeps its key, so no sender gets a second one. The role lane's letter is unchanged.
   Where the stream answers that the relay's copy is a duplicate, the relay's INFO line now starts
   `listener session relay stored no copy of a role message`, and its WARN for a role message that it
   could not acknowledge says `copied: false`. Both still say that the message was copied where an
   earlier send of the same delivery may have stored that copy. The dead letter of a kept role message
-  that is too large says in its summary too that a holder may have an earlier forward.
+  that is too large says in its summary too that a holder may have an earlier forward, where Envoy
+  may have made one from that kept copy.
   The help text of `envoy_origin_copies_too_large_total` says that one message can count more than once,
   at one listener too.
 time: 2026-12-28T02:00:00Z
