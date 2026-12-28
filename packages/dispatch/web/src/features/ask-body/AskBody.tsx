@@ -85,12 +85,14 @@ import {
   ASK_LINE_WORDS,
 } from "./ask-body-words";
 import { type AskPalette, type AskTextRenderer, ownPart, type TextMarks } from "./ask-text";
+import { BlockQuestionSlot } from "./block-question";
 import { EarlierApproval } from "./EarlierApproval";
 import { BlockInstructionsSlot, RewriteInstructionsBox } from "./RewriteInstructionsBox";
 import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
 import { useAskCardMenu } from "./useAskCardMenu";
 import { useAskCardScope } from "./useAskCardScope";
 import { useAskRewrite } from "./useAskRewrite";
+import { useBlockQuestionBox, useGrowingBox } from "./useGrowingBox";
 
 const ON_PAGE = {
   action: `${pageLineBorder} ${pageMutedText}`,
@@ -290,10 +292,13 @@ export function AskBody({
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const [askerOpen, setAskerOpen] = useState(false);
+  const blockQuestionSlot = useContext(BlockQuestionSlot);
+  const questionSlot = inBlock && completed === null ? blockQuestionSlot : null;
   const rewriting = useAskRewrite({
     ask: displayedAsk,
     inBlock,
     isApproval,
+    questionSlot,
     questionLabel,
     rewrite,
     root,
@@ -327,7 +332,20 @@ export function AskBody({
         {shownRewrite.reason}
       </p>
     );
-  const ownWording = draft ?? original?.body;
+  const ownWording = original?.body ?? draft;
+  const drafting = rewriting.running || rewriting.revealing;
+  const questionBox = useGrowingBox(!inBlock && drafting, !inBlock && ownWording !== undefined);
+  const blockQuestionBox = useBlockQuestionBox({
+    editor: rewriting.blockText,
+    growing: rewriting.running,
+    handBack: rewriting.handBack,
+    ready: rewriting.blockReady,
+    root,
+    run: rewriting.run,
+    showing: draft !== undefined,
+  });
+  const sizingOptions = inBlock ? rewriting.running : drafting;
+  const optionsBox = useGrowingBox(sizingOptions, sizingOptions, inBlock);
   const blockQuestion = useBlockQuestion(inBlock ? {} : displayedAsk);
   const menu = useAskCardMenu({
     askBackRefused: () => askBackRefusedRef.current?.(),
@@ -602,7 +620,7 @@ export function AskBody({
   const options = (displayedAsk.options ?? []).length === 0 ? null : (
     <fieldset
       aria-disabled={refusing || undefined}
-      className="mt-3 min-w-0 space-y-2"
+      className="min-w-0 space-y-2"
       ref={optionsRef}
       {...(inInbox ? ARM_ON_PRESS : undefined)}
       {...marks?.authorText}
@@ -765,7 +783,7 @@ export function AskBody({
         {ruleLine}
         {boxSlot === null ? instructionsBox : null}
         {inBlock ? (
-          ownWording === undefined ? null : (
+          questionSlot !== null || ownWording === undefined ? null : (
             <div className={`min-w-0 basis-full ${questionClass}`} data-ask-question="">
               {renderText({
                 markdown: ownWording,
@@ -777,22 +795,52 @@ export function AskBody({
           )
         ) : (
           <div
+            aria-busy={drafting || undefined}
+            aria-live="polite"
             className={`min-w-0 basis-full ${questionClass}`}
             data-ask-card-words=""
             data-ask-question=""
+            data-ask-wording={ownWording === undefined ? "saved" : "shown"}
+            ref={questionBox}
           >
-            {renderText({
-              markdown: ownWording ?? blockQuestion ?? displayedAsk.question,
-              source,
-              surface: "ask-card-question",
-              tree:
-                ownWording === undefined && blockQuestion === undefined
-                  ? displayedAsk.question_tree
-                  : undefined,
-            })}
+            <div className="flow-root">
+              {renderText({
+                markdown: ownWording ?? blockQuestion ?? displayedAsk.question,
+                source,
+                surface: "ask-card-question",
+                tree:
+                  ownWording === undefined && blockQuestion === undefined
+                    ? displayedAsk.question_tree
+                    : undefined,
+              })}
+            </div>
           </div>
         )}
       </AskHeader>
+      {questionSlot === null
+        ? null
+        : createPortal(
+            <div
+              aria-busy={drafting || undefined}
+              aria-live="polite"
+              data-ask-question=""
+              data-ask-document-question=""
+              data-ask-wording={ownWording === undefined ? "saved" : "shown"}
+              ref={blockQuestionBox}
+            >
+              <div className="flow-root">
+                {ownWording === undefined
+                  ? null
+                  : renderText({
+                      markdown: ownWording,
+                      source,
+                      surface: "ask-card-question",
+                      tree: undefined,
+                    })}
+              </div>
+            </div>,
+            questionSlot
+          )}
       {boxSlot === null || instructionsBox === null ? null : createPortal(instructionsBox, boxSlot)}
       {isApproval && documentLink ? (
         <p className={`mt-1 text-sm ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}>
@@ -808,7 +856,7 @@ export function AskBody({
           palette={palette}
         />
       )}
-      {options}
+      {options === null ? null : <div className="mt-3" ref={optionsBox}>{options}</div>}
       {}
       <div className="contents" data-ask-turn-region="">
         <AskTurnLine
