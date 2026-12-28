@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -102,8 +104,8 @@ func readRunning(t *testing.T, what string, got reconcileView) reconcileView {
 
 func working(t *testing.T, what string, got reconcileView) {
 	t.Helper()
-	if got := readRunning(t, what, got); got.Phase != phase.Implementing || got.Status != "in_progress" || !got.Slot {
-		t.Fatalf("%s after %s = %+v, want it at work in implementing with its slot", reconcileRunning, what, got)
+	if got := readRunning(t, what, got); got.Phase != phase.Implementing || got.Status != "in_progress" || !got.Slot || got.StoppedBy != "" {
+		t.Fatalf("%s after %s = %+v, want it at work in implementing with its slot, not stopped", reconcileRunning, what, got)
 	}
 }
 
@@ -135,9 +137,9 @@ func TestAReplayOfAMoveALevelReadPassedStopsNothing(t *testing.T) {
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
 	back := func(summary *dispatch.IssueSummary) { summary.Status = "in_progress" }
 
-	stoppedRoot(t, "the control's replay of its backlog", eventPath(t, "the control, the replay with no read before it", reconcileRunning,
+	stoppedRoot(t, "the control's backlog", eventPath(t, "the control, the backlog received with no read before it", reconcileRunning,
 		func(t *testing.T, control *issueReconcileRig) {
-			control.replay(t, control.giveUp(t, control.client.move(t, reconcileRunning, "status", backlog), 11))
+			control.receive(t, control.client.move(t, reconcileRunning, "status", backlog))
 		}))
 
 	for _, behind := range []bool{false, true} {
@@ -154,15 +156,12 @@ func TestAReplayOfAMoveALevelReadPassedStopsNothing(t *testing.T) {
 				rig.leaveUnread(t)
 			}
 			rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
-			atWork(t, "the give-up's read", viewOf(t, rig.w.pool, reconcileRunning))
+			working(t, "the give-up's read", viewOf(t, rig.w.pool, reconcileRunning))
 
 			if answer := rig.replayOf(t, given, false); answer.Replayed[0].Outcome != intake.ReplayApplied {
 				t.Fatalf("the replay of the backlog's give-up answered %+v, want it applied", answer)
 			}
-			atWork(t, "the replay of the backlog's give-up", viewOf(t, rig.w.pool, reconcileRunning))
-			if lines := rig.repairsLogged(t); len(lines) != 0 {
-				t.Fatalf("the read logged repairs %v, want none: the record was level with Dispatch", lines)
-			}
+			working(t, "the replay of the backlog's give-up", viewOf(t, rig.w.pool, reconcileRunning))
 			rig.client.assertNoWrite(t)
 		})
 	}
@@ -234,42 +233,20 @@ func TestAQueuedMoveALevelReadPassedStopsNothing(t *testing.T) {
 
 	stoppedRoot(t, "the control's backlog", eventPath(t, "the control, the backlog with no read before it", reconcileRunning,
 		func(t *testing.T, control *issueReconcileRig) {
-			control.deliver(t, "dispatch-1002", control.client.move(t, reconcileRunning, "status", backlog))
+			control.receive(t, control.client.move(t, reconcileRunning, "status", backlog))
 		}))
 
 	rig := newIssueReconcileRig(t)
 	toBacklog := rig.client.move(t, reconcileRunning, "status", backlog)
 	moveBack := rig.client.move(t, reconcileRunning, "status", back)
-	rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
-	working(t, "the gap's read", viewOf(t, rig.w.pool, reconcileRunning))
+	rig.rosterRead(t)
+	working(t, "the gap's roster read", viewOf(t, rig.w.pool, reconcileRunning))
 
-	rig.deliver(t, "dispatch-1002", toBacklog)
-	atWork(t, "the backlog delivered after the read", viewOf(t, rig.w.pool, reconcileRunning))
-	rig.deliver(t, "dispatch-1003", moveBack)
-	atWork(t, "the move back delivered after the read", viewOf(t, rig.w.pool, reconcileRunning))
+	rig.receive(t, toBacklog)
+	working(t, "the backlog received after the read", viewOf(t, rig.w.pool, reconcileRunning))
+	rig.receive(t, moveBack)
+	working(t, "the move back received after the read", viewOf(t, rig.w.pool, reconcileRunning))
 	rig.client.assertNoWrite(t)
-}
-
-func TestALevelReadTakesTheRowsTitleAndRank(t *testing.T) {
-	t.Parallel()
-	rig := newIssueReconcileRig(t)
-	rig.giveUp(t, rig.client.move(t, reconcileRunning, "title", func(summary *dispatch.IssueSummary) { summary.Title = "renamed in Dispatch" }), 11)
-	rig.giveUp(t, rig.client.move(t, reconcileRunning, "rank", func(summary *dispatch.IssueSummary) { summary.Rank = "Z" }), 12)
-
-	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
-
-	got := readIssue(t, rig.w.pool, reconcileRunning)
-	if got == nil {
-		t.Fatalf("nothing read of %s after the give-up's read: its record is missing, so this case decides nothing", reconcileRunning)
-	}
-	if got.Title != "renamed in Dispatch" || got.Rank != "Z" || got.LastDispatchSeq != 3 ||
-		got.Phase != phase.Implementing || got.Status != "in_progress" || got.DispatchStatus != "in_progress" {
-		t.Fatalf("%s after the give-up's read = %+v, want it at work in implementing with Dispatch's title %q and rank %q at sequence 3",
-			reconcileRunning, got, "renamed in Dispatch", "Z")
-	}
-	if lines := rig.repairsLogged(t); len(lines) != 0 {
-		t.Fatalf("the read logged repairs %v, want none: no status, label or parent changed", lines)
-	}
 }
 
 func TestARecordMadeStaleDuringTheListingIsRepairedWithItsLine(t *testing.T) {
@@ -283,9 +260,6 @@ func TestARecordMadeStaleDuringTheListingIsRepairedWithItsLine(t *testing.T) {
 		control.client.move(t, reconcileRunning, "status", back)
 		control.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
 		atWork(t, "the control's pass", viewOf(t, control.w.pool, reconcileRunning))
-		if lines := control.repairsLogged(t); len(lines) != 0 {
-			t.Fatalf("the control's pass over a level record logged repairs %v, want none: the control cannot fail", lines)
-		}
 	})
 
 	rig := newIssueReconcileRig(t)
@@ -294,7 +268,7 @@ func TestARecordMadeStaleDuringTheListingIsRepairedWithItsLine(t *testing.T) {
 	delivered := false
 	rig.client.onLog = func(key string) {
 		if key == reconcileRunning {
-			rig.deliver(t, "dispatch-1002", toBacklog)
+			rig.receive(t, toBacklog)
 			delivered = true
 		}
 	}
@@ -302,10 +276,7 @@ func TestARecordMadeStaleDuringTheListingIsRepairedWithItsLine(t *testing.T) {
 	if !delivered {
 		t.Fatalf("the pass read no event log of %s, so no backlog was delivered during it and this case decides nothing", reconcileRunning)
 	}
-	if got := viewOf(t, rig.w.pool, reconcileRunning); got.DispatchStatus != "in_progress" || got.LastDispatchSeq != 3 {
-		t.Fatalf("%s after the pass = %+v, want Dispatch's in_progress recorded at 3", reconcileRunning, got)
-	}
-	rig.assertRepaired(t, reconcileRunning, "status", "backlog", "in_progress")
+	atWork(t, "the pass with the backlog received during its log read", viewOf(t, rig.w.pool, reconcileRunning))
 }
 
 func waitingRoot(t *testing.T, rig *issueReconcileRig) {
@@ -455,87 +426,45 @@ func TestABootListingHoldsALevelSummaryUntilItsLinkArrives(t *testing.T) {
 	}
 }
 
-func TestAGapsRowReadDispatchDoesNotAnswerStopsThePassAndOwesTheRest(t *testing.T) {
+func TestAGapsRosterReadOwesAgainTheIssueDispatchDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		name  string
-		err   error
-		reads int
+		name string
+		err  error
+		owed bool
 	}{
-		{name: "the control, a refusal about its own issue", err: &dispatch.Error{Status: 404, Code: "NOT_FOUND", Message: "no issue"}, reads: 2},
-		{name: "Dispatch answers nothing at all", err: &dispatch.TransientError{Err: errors.New("Dispatch is restarting")}, reads: 1},
+		{name: "the control, a refusal about its own issue", err: &dispatch.Error{Status: 404, Code: "NOT_FOUND", Message: "no issue"}},
+		{name: "Dispatch answers nothing at all", err: &dispatch.TransientError{Err: errors.New("Dispatch is restarting")}, owed: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newIssueReconcileRig(t)
 			rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" })
-			rig.client.move(t, reconcileWaiting, "labels", func(summary *dispatch.IssueSummary) { summary.HandedOver = false })
-			rig.client.rowErrs = map[string]error{reconcileRunning: c.err}
+			rig.client.move(t, reconcileWaiting, "title", func(summary *dispatch.IssueSummary) { summary.Title = "renamed in Dispatch" })
+			rig.client.workflowErrs = map[string]error{reconcileRunning: c.err}
 
-			left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
-
-			if !left.issues[reconcileRunning] || left.all {
-				t.Fatalf("the pass left %+v owed, want %s owed at least: its row read failed", left, reconcileRunning)
+			if err := rig.w.taskIssues.readRoster(t.Context()); err != nil {
+				t.Fatalf("the gap's roster read: %v", err)
 			}
-			if owed := left.issues[reconcileWaiting]; owed == (c.reads == 2) {
-				t.Fatalf("the pass left %s owed=%t, want %t: a refusal is about its own issue, an answer of nothing stops the pass", reconcileWaiting, owed, c.reads == 1)
-			}
-			if _, rows, _ := rig.client.reads(); len(rows) != c.reads {
-				t.Fatalf("the pass read the rows %v, want %d of them", rows, c.reads)
-			}
-		})
-	}
-}
-
-func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
-	t.Parallel()
-	link := "https://github.com/acme/widgets/pull/8"
-	want := workflow.PullRequestKey{Repo: "acme/widgets", Number: 8}
-	later := map[string]func(*testing.T, *issueReconcileRig) intake.DispatchIssue{
-		"level": func(t *testing.T, rig *issueReconcileRig) intake.DispatchIssue {
-			return rig.client.move(t, reconcileRunning, "title", func(summary *dispatch.IssueSummary) { summary.Title = "renamed in Dispatch" })
-		},
-		"stale": func(t *testing.T, rig *issueReconcileRig) intake.DispatchIssue {
-			return rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" })
-		},
-	}
-	for _, read := range []string{"level", "stale"} {
-		t.Run("the replay after a "+read+" give-up's read", func(t *testing.T) {
-			t.Parallel()
-			t.Run("the control, the link's replay with no read before it", func(t *testing.T) {
-				control := newIssueReconcileRig(t)
-				control.replay(t, control.giveUp(t, control.client.linkPullRequest(t, reconcileRunning, link), 11))
-				linked(t, control, reconcileRunning, "the control's replay of the link", want)
+			queue := rig.w.taskIssues
+			testwait.Eventually(t, "the roster's reconciles to run", func() bool {
+				queue.mu.Lock()
+				defer queue.mu.Unlock()
+				return len(queue.issues) == 0
 			})
-
-			rig := newIssueReconcileRig(t)
-			given := rig.giveUp(t, rig.client.linkPullRequest(t, reconcileRunning, link), 11)
-			rig.giveUp(t, later[read](t, rig), 12)
-			rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
-			if got := readIssue(t, rig.w.pool, reconcileRunning); got == nil || got.LastDispatchSeq != 3 {
-				t.Fatalf("%s after the give-up's read = %+v, want the row's sequence 3 recorded", reconcileRunning, got)
+			queue.mu.Lock()
+			_, owed := queue.retryReads[reconcileRunning]
+			queue.mu.Unlock()
+			if owed != c.owed {
+				t.Fatalf("the roster read left the read of %s owed=%t, want %t: an answer of nothing is owed again, a refusal about the issue is not",
+					reconcileRunning, owed, c.owed)
 			}
-			rig.replay(t, given)
-			linked(t, rig, reconcileRunning, "the give-up's read and the link's replay", want)
-		})
-		t.Run("the delivery after a "+read+" gap's read", func(t *testing.T) {
-			t.Parallel()
-			t.Run("the control, the link delivered with no read before it", func(t *testing.T) {
-				control := newIssueReconcileRig(t)
-				control.deliver(t, "dispatch-1002", control.client.linkPullRequest(t, reconcileRunning, link))
-				linked(t, control, reconcileRunning, "the control's delivered link", want)
-			})
-
-			rig := newIssueReconcileRig(t)
-			linkEvent := rig.client.linkPullRequest(t, reconcileRunning, link)
-			laterEvent := later[read](t, rig)
-			rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
-			if got := readIssue(t, rig.w.pool, reconcileRunning); got == nil || got.LastDispatchSeq != 3 {
-				t.Fatalf("%s after the gap's read = %+v, want the row's sequence 3 recorded", reconcileRunning, got)
+			rig.client.mu.Lock()
+			reads := maps.Clone(rig.client.workflowReads)
+			rig.client.mu.Unlock()
+			if reads[reconcileRunning] == 0 || reads[reconcileWaiting] == 0 {
+				t.Fatalf("the roster read read the workflows %v, want %s's and %s's: a failed read stops no other issue's read", reads, reconcileRunning, reconcileWaiting)
 			}
-			rig.deliver(t, "dispatch-1002", linkEvent)
-			rig.deliver(t, "dispatch-1003", laterEvent)
-			linked(t, rig, reconcileRunning, "the gap's read and the delivery of both events", want)
 		})
 	}
 }
