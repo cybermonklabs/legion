@@ -120,7 +120,7 @@ func TestReducingTheLargestRegistrationInProductionWeighsEachPairOnce(t *testing
 	for index, filter := range reduced {
 		filters[index] = filter.subject
 	}
-	if want := SessionConsumerFilters(topics); !slices.Equal(filters, want) {
+	if want := SessionConsumerFilters(nil, topics); !slices.Equal(filters, want) {
 		t.Fatalf("the pass reduced here gives %d filters and SessionConsumerFilters %d: this case is not weighing the list SessionConsumerFilters reduces", len(filters), len(want))
 	}
 	if subjects == len(filters) {
@@ -383,7 +383,15 @@ func TestEnsureCreatesTheConsumerWithTheSessionSettings(t *testing.T) {
 	if config.Replicas != 0 {
 		t.Errorf("replicas = %d, want 0 (the stream's)", config.Replicas)
 	}
-	if want := []string{"notifications.agent.*.ses_settings", contracts.LegacyAgentSubject("ses_settings"), "notifications.github.o.r.>"}; !slices.Equal(config.FilterSubjects, want) {
+	if want := []string{
+		"notifications.agent.*.ses_settings",
+		contracts.LegacyAgentSubject("ses_settings"),
+		"notifications.dispatch.agent.*.ses_settings",
+		"notifications.envoy.brokerwake.ses_settings",
+		"notifications.envoy.notice.*.ses_settings",
+		"notifications.github._._.merge_state.ses_settings.>",
+		"notifications.github.o.r.>",
+	}; !slices.Equal(config.FilterSubjects, want) {
 		t.Errorf("filters = %q, want %q", config.FilterSubjects, want)
 	}
 
@@ -405,7 +413,7 @@ func TestRestartAtFloorNeverDeliversWhatTheStreamHeldBeforeTheConsumer(t *testin
 	const session = "ses_fresh"
 	agent := contracts.LegacyAgentSubject(session)
 	filters := []string{agent, "notifications.dispatch.issue.K-1.>"}
-	publishStored(t, owner, "notifications.dispatch.issue.K-1.comment", "before 1")
+	oldest := publishStored(t, owner, "notifications.dispatch.issue.K-1.comment", "before 1")
 	publishStored(t, owner, "notifications.github.o.r.push", "unfiltered")
 	last := publishStored(t, owner, "notifications.dispatch.issue.K-1.comment", "before 2")
 
@@ -435,7 +443,7 @@ func TestRestartAtFloorNeverDeliversWhatTheStreamHeldBeforeTheConsumer(t *testin
 	}); err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	want := SessionConsumerStart{Name: fixedName(t, session), StartSeq: last + 1, StreamID: streamIDOf(t, consumers), AckFloor: last, LastSeq: last,
+	want := SessionConsumerStart{Name: fixedName(t, session), StartSeq: last + 1, StreamID: streamIDOf(t, consumers), AckFloor: last, FirstSeq: oldest, LastSeq: last,
 		PriorDelivered: info.Delivered.Stream, PriorCreated: info.Created, PriorSent: info.Delivered.Consumer, CreatedAt: info.Created}
 	if start != want {
 		t.Fatalf("RestartAtFloor of a consumer that delivered nothing = %+v, want %+v, it kept at %d with no gap", start, want, last+1)
@@ -602,7 +610,7 @@ func TestRestartAtFloorWithNothingAwaitingAnAckKeepsTheConsumer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	kept := SessionConsumerStart{Name: fixedName(t, session), StartSeq: written + 1, StreamID: streamIDOf(t, consumers), AckFloor: written, LastSeq: written,
+	kept := SessionConsumerStart{Name: fixedName(t, session), StartSeq: written + 1, StreamID: streamIDOf(t, consumers), AckFloor: written, FirstSeq: written, LastSeq: written,
 		PriorDelivered: before.Delivered.Stream, PriorCreated: before.Created, PriorSent: before.Delivered.Consumer, CreatedAt: before.Created}
 	if start != kept {
 		t.Fatalf("RestartAtFloor with nothing awaiting an ack = %+v, want %+v, the consumer kept at %d", start, kept, written+1)
@@ -678,7 +686,7 @@ func TestRestartAtFloorWithAMessageAwaitingAnAckCreatesTheConsumerAgain(t *testi
 	}); err != nil {
 		t.Fatalf("info after the restart: %v", err)
 	}
-	recreated := SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: held, StreamID: streamIDOf(t, consumers), AckFloor: held - 1, Redeliver: true, LastSeq: held,
+	recreated := SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: held, StreamID: streamIDOf(t, consumers), AckFloor: held - 1, Redeliver: true, FirstSeq: held, LastSeq: held,
 		PriorDelivered: before.Delivered.Stream, PriorCreated: before.Created, PriorSent: before.Delivered.Consumer, CreatedAt: after.Created}
 	if start != recreated {
 		t.Fatalf("RestartAtFloor with a message awaiting an ack = %+v, want %+v, the consumer created again at %d, reported as a recreation for the message awaiting an ack", start, recreated, held)
@@ -768,7 +776,7 @@ func TestAStartBelowTheStreamsFirstSequenceIsAGap(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	kept := SessionConsumerStart{Name: fixedName(t, session), StartSeq: gone[0], Gap: true, StreamID: streamIDOf(t, consumers), AckFloor: gone[0] - 1, LastSeq: last,
+	kept := SessionConsumerStart{Name: fixedName(t, session), StartSeq: gone[0], Gap: true, StreamID: streamIDOf(t, consumers), AckFloor: gone[0] - 1, FirstSeq: last, LastSeq: last,
 		PriorDelivered: before.Delivered.Stream, PriorCreated: before.Created, PriorSent: before.Delivered.Consumer, CreatedAt: before.Created}
 	if start != kept {
 		t.Fatalf("RestartAtFloor below the stream's first sequence = %+v, want %+v, it kept at %d with a gap", start, kept, gone[0])
@@ -781,7 +789,7 @@ func TestAStartBelowTheStreamsFirstSequenceIsAGap(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ensure seeded: %v", err)
 	}
-	if want := (SessionConsumerStart{Name: fixedName(t, "ses_seeded"), Created: true, StartSeq: gone[0], Gap: true, StreamID: streamIDOf(t, consumers), AckFloor: gone[0] - 1, LastSeq: last,
+	if want := (SessionConsumerStart{Name: fixedName(t, "ses_seeded"), Created: true, StartSeq: gone[0], Gap: true, StreamID: streamIDOf(t, consumers), AckFloor: gone[0] - 1, FirstSeq: last, LastSeq: last,
 		CreatedAt: consumerInfo(t, consumers, "ses_seeded").Created}); seeded != want {
 		t.Fatalf("Ensure seeded below the stream's first sequence = %+v, want %+v, created at %d with a gap", seeded, want, gone[0])
 	}
@@ -837,7 +845,7 @@ func TestRestartsAtOnceReportEachGap(t *testing.T) {
 	}
 	wg.Wait()
 	for i := range ids {
-		want := SessionConsumerStart{Name: fixedName(t, ids[i]), StartSeq: seqs[i], Gap: i < gone, StreamID: streamID, AckFloor: seqs[i] - 1, LastSeq: seqs[sessions-1],
+		want := SessionConsumerStart{Name: fixedName(t, ids[i]), StartSeq: seqs[i], Gap: i < gone, StreamID: streamID, AckFloor: seqs[i] - 1, FirstSeq: seqs[gone], LastSeq: seqs[sessions-1],
 			PriorDelivered: before[i].Delivered.Stream, PriorCreated: before[i].Created, PriorSent: before[i].Delivered.Consumer, CreatedAt: before[i].Created}
 		if errs[i] != nil || starts[i] != want {
 			t.Errorf("RestartAtFloor of %s = %+v, %v; want %+v", ids[i], starts[i], errs[i], want)
@@ -1024,11 +1032,95 @@ func TestEnsureAddsAFilterAtTheConsumersPosition(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("info: %v", err)
 	}
-	if want := []string{"notifications.agent.*." + session, agent}; !slices.Equal(info.Config.FilterSubjects, want) {
-		t.Fatalf("filters after UpdateFilter = %q, want only %s in both forms", info.Config.FilterSubjects, agent)
+	want := []string{
+		"notifications.agent.*." + session,
+		agent,
+		"notifications.dispatch.agent.*." + session,
+		"notifications.envoy.brokerwake." + session,
+		"notifications.envoy.notice.*." + session,
+		"notifications.github._._.merge_state." + session + ".>",
+	}
+	if !slices.Equal(info.Config.FilterSubjects, want) {
+		t.Fatalf("filters after UpdateFilter = %q, want only %s in both forms and the session's other own subjects, %q", info.Config.FilterSubjects, agent, want)
 	}
 	if err := madeAgainOnceBack(ctx, func() error { return consumers.UpdateFilter(ctx, "ses_missing", []string{agent}) }); !errors.Is(err, ErrSessionConsumerNotFound) {
 		t.Fatalf("UpdateFilter of a missing consumer = %v, want ErrSessionConsumerNotFound", err)
+	}
+}
+
+// TestAFilterChangeCountsAMessageTwoKeptFiltersMatchOnce holds the passed-over count of a filter
+// change whose kept filters overlap in part, where a message a follow and an own form both match is
+// kept once: it is taken off the count once, and an overlap that another contains is left out of
+// the counting consumer, whose create the server would refuse. A change that drops no filter
+// reports nothing.
+func TestAFilterChangeCountsAMessageTwoKeptFiltersMatchOnce(t *testing.T) {
+	t.Parallel()
+	const session = "ses_passed_over_once"
+	const everyDispatch, infraForms, infra = "notifications.dispatch.>", "notifications.dispatch.agent.INFRA.>", "notifications.dispatch.*.INFRA.>"
+	const ownForm, otherIssue = "notifications.dispatch.agent.INFRA." + session, "notifications.dispatch.issue.OTHER.OTHER-1.comment.created"
+	for _, row := range []struct {
+		name            string
+		before, follows []string
+		stored          []string
+		want            map[string]uint64
+	}{
+		{"one message passed over, one matched by both kept filters", []string{everyDispatch}, []string{infra}, []string{ownForm, otherIssue}, map[string]uint64{everyDispatch: 1}},
+		{"two messages passed over, one matched by both kept filters", []string{everyDispatch}, []string{infra}, []string{ownForm, otherIssue, otherIssue}, map[string]uint64{everyDispatch: 2}},
+		{"two overlaps with the dropped filter that are one subject", []string{infraForms}, []string{"notifications.dispatch.*.INFRA." + session}, []string{ownForm, "notifications.dispatch.agent.INFRA.ses_b"}, map[string]uint64{infraForms: 1}},
+		{"the same follow, from its own filters to the session's", followFilters(session, []string{infra}), []string{infra}, []string{ownForm, "notifications.dispatch.issue.INFRA.INFRA-1.comment.created"}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			owner, consumers := sessionConsumersOnStream(t)
+			addSessionConsumer(t, owner.JS(), session, row.before, 1)
+			for _, subject := range row.stored {
+				publishStored(t, owner, subject, "pending at the change")
+			}
+			var reports []map[string]uint64
+			consumers.SetNarrowed(func(_ string, passedOver map[string]uint64, _ bool) {
+				reports = append(reports, maps.Clone(passedOver))
+			})
+			if err := consumers.UpdateFilter(testwait.Context(t), session, row.follows); err != nil {
+				t.Fatalf("change the filters: %v", err)
+			}
+			switch {
+			case row.want == nil && len(reports) != 0:
+				t.Fatalf("the change reported %v passed over, want nothing", reports)
+			case row.want != nil && (len(reports) != 1 || !maps.Equal(reports[0], row.want)):
+				t.Fatalf("the change reported %v passed over, want %v once", reports, row.want)
+			}
+		})
+	}
+}
+
+// TestAFilterChangeWhoseOverlapGoesUncountedReportsNoNumber holds a dropped filter whose own messages
+// are counted and whose overlap with a kept filter is not, since the second counting consumer is
+// refused: the count is unknown, and the change reports nothing rather than the whole of it.
+func TestAFilterChangeWhoseOverlapGoesUncountedReportsNoNumber(t *testing.T) {
+	t.Parallel()
+	const session, everyDispatch, infra = "ses_passed_over_unknown", "notifications.dispatch.>", "notifications.dispatch.*.INFRA.>"
+	owner, consumers := sessionConsumersOnStream(t)
+	addSessionConsumer(t, owner.JS(), session, []string{everyDispatch}, 1)
+	publishStored(t, owner, "notifications.dispatch.issue.INFRA.INFRA-1.comment.created", "kept by the change")
+	var reports []map[string]uint64
+	consumers.SetNarrowed(func(_ string, passedOver map[string]uint64, _ bool) {
+		reports = append(reports, maps.Clone(passedOver))
+	})
+	counts := 0
+	consumers.SetCreateFault(func(consumer string) error {
+		if !strings.HasPrefix(consumer, passedOverConsumerPrefix) {
+			return nil
+		}
+		if counts++; counts == 2 {
+			return errors.New("the overlap's counting consumer is refused")
+		}
+		return nil
+	})
+	if err := consumers.UpdateFilter(testwait.Context(t), session, []string{infra}); err != nil {
+		t.Fatalf("change the filters: %v", err)
+	}
+	if counts != 2 || len(reports) != 0 {
+		t.Fatalf("%d counting consumers were asked for and the change reported %v; want 2 and nothing, since the count is unknown", counts, reports)
 	}
 }
 
@@ -1675,7 +1767,7 @@ func TestListedConsumersAreKeptWhenARestartWouldChangeNothing(t *testing.T) {
 		start, ok, err = consumers.KeepListed(ctx, kept, []string{contracts.LegacyAgentSubject(kept)}, listed[kept])
 		return err
 	})
-	want := SessionConsumerStart{Name: fixedName(t, kept), StartSeq: written + 1, StreamID: streamIDOf(t, consumers), AckFloor: written, LastSeq: unacked,
+	want := SessionConsumerStart{Name: fixedName(t, kept), StartSeq: written + 1, StreamID: streamIDOf(t, consumers), AckFloor: written, FirstSeq: written, LastSeq: unacked,
 		PriorDelivered: listed[kept].Delivered.Stream, PriorCreated: listed[kept].Created, PriorSent: listed[kept].Delivered.Consumer, CreatedAt: listed[kept].Created}
 	if err != nil || !ok || start != want {
 		t.Fatalf("KeepListed of an acked consumer = %+v, %t, %v; want %+v kept, its AckFloor StartSeq-1", start, ok, err, want)
@@ -3004,7 +3096,7 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 				waitForAckPending(t, consumers, session, 2)
 			}
 			info := consumerInfo(t, consumers, session)
-			filters := SessionConsumerFilters([]string{agent})
+			filters := SessionConsumerFilters(SessionOwnSubjects(session), []string{agent})
 			call := func() error {
 				if row.fresh {
 					_, err := consumers.freshRestartAtFloor(ctx, session, []string{agent}, false)
