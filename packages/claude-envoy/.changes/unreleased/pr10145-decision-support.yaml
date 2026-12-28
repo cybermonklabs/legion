@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  Ship `dispatch-decision-support`, which finds linked earlier answers and repository
-  principles for an ask without choosing for the person.
-custom:
-  Issue: pr10145
