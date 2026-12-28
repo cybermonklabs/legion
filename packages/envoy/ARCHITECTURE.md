@@ -414,7 +414,7 @@ The four share one module, which pins their dependency versions, and one image; 
   What only describes the session never costs it its presence: a title is repaired and a tmux place that does not fit is left out, and the host is told of any other field that does not fit.
 
 - `internal/rolemailruns` plays the shared fault runs for role mail (`packages/contracts/fixtures/envoy-native/role-mail-runs.json`) on any client that implements its `Client`, against a model of the role service and of the host, on a virtual clock.
-  Its own tests play them on a sample client.
+  Its own tests play a third of them on a sample client, and all of them with the test argument `-every`.
   They also give the sample one defect at a time, and each defect has to fail the statement that it breaks, so a judge that sees nothing fails too.
 
 - `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.
