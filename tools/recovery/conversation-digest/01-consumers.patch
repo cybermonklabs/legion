@@ -1,0 +1,121 @@
+diff --git a/packages/dispatch/web/src/__tests__/event-feed.test.ts b/packages/dispatch/web/src/__tests__/event-feed.test.ts
+index 6e6a7eafdd7eb84cdfbd263f4c8d05b32fb94603..9024f569b065d6adcd08cf40e1fd66d1e30197d3 100644
+--- a/packages/dispatch/web/src/__tests__/event-feed.test.ts
++++ b/packages/dispatch/web/src/__tests__/event-feed.test.ts
+@@ -29,6 +29,7 @@ import {
+   issueQuery,
+   issueResultsQuery,
+   issueStepsQuery,
++  issueTreeQueryKey,
+   listingFirstPageQuery,
+   myRepliesCountQuery,
+   prioritiesQuery,
+@@ -1985,6 +1986,25 @@ test("a document version refreshes the issue's coverage and its recorded results
+   expect(keys).toContain(JSON.stringify(["issue", "CORE-1", "results"]));
+ });
+ 
++test("a changed settled spec refreshes its approval and outline without touching another issue", () => {
++  const client = new QueryClient();
++  const spec = ["artifact", "artifact-3"];
++  const otherArtifact = ["artifact", "artifact-4"];
++  const outline = [...issueTreeQueryKey("CORE-1"), "spec", "alice"];
++  const otherOutline = [...issueTreeQueryKey("CORE-9"), "spec", "alice"];
++  for (const key of [spec, otherArtifact, outline, otherOutline]) {
++    client.setQueryData(key, { loaded: true });
++  }
++
++  refreshQueries(client, eventRefreshTargets(eventsByType["artifact.digest"], "alice"));
++
++  expect(client.getQueryState(spec)?.isInvalidated).toBe(true);
++  expect(client.getQueryState(outline)?.isInvalidated).toBe(true);
++  expect(client.getQueryState(otherArtifact)?.isInvalidated).toBe(false);
++  expect(client.getQueryState(otherOutline)?.isInvalidated).toBe(false);
++  client.clear();
++});
++
+ test("an event that makes a collaborator refreshes the issue's collaborators", () => {
+   const refreshesCollaborators = (incoming: DispatchEvent): boolean =>
+     eventRefreshTargets(incoming, "alice").some(
+@@ -2211,6 +2231,15 @@ const eventsByType: Record<EventType, DispatchEvent> = {
+     ask_id: "ask-1",
+   }),
+   "artifact.created": event("artifact.created", { artifact: { id: "artifact-3" } }),
++  "artifact.digest": event("artifact.digest", {
++    artifact_id: "artifact-3",
++    name: "Spec",
++    version: 4,
++    content_sha256: "a".repeat(64),
++    approval_current: false,
++    approved_version: 4,
++    approved_sha256: "b".repeat(64),
++  } satisfies Extract<DispatchEvent, { type: "artifact.digest" }>["payload"]),
+   "artifact.renamed": event("artifact.renamed", {
+     artifact: { id: "artifact-3", name: "Launch notes" },
+     previous_name: "Lanuch notes",
+diff --git a/packages/dispatch/web/src/api/event-refresh.ts b/packages/dispatch/web/src/api/event-refresh.ts
+index fc2525223184fd7ca27466d4b677bfec8301076c..19c6c7a0baaa29a7c0ccc18b9cef6e6ff4b0807e 100644
+--- a/packages/dispatch/web/src/api/event-refresh.ts
++++ b/packages/dispatch/web/src/api/event-refresh.ts
+@@ -944,6 +944,7 @@ export const QUESTION_MAP_RULES: Record<
+   "artifact.approved": "none",
+   "artifact.changes_requested": "none",
+   "artifact.created": "none",
++  "artifact.digest": "none",
+   "artifact.human_edited": "none",
+   "artifact.removed": "delete",
+   "artifact.renamed": "none",
+@@ -1370,7 +1371,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
+   const approvalGateMoved = movesApprovalGate(event);
+   if (movesInboxThreads(event, viewer)) {
+     targets.push({ queryKey: myRepliesKey });
+-  } else if (event.type === "artifact.version") {
++  } else if (event.type === "artifact.version" || event.type === "artifact.digest") {
+     targets.push(inboxThreadRowsOf(key, gateMayUse(event.payload.artifact_id)));
+   } else if (approvalGateMoved) {
+     targets.push(inboxThreadRowsOf(key));
+@@ -1420,6 +1421,19 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
+   if (event.type === "role.undelivered") {
+     return targets;
+   }
++  if (event.type === "artifact.digest") {
++    const artifactId = event.payload.artifact_id;
++    targets.push(
++      { queryKey: ["artifact", artifactId] },
++      { queryKey: ["artifacts", key] },
++      { queryKey: issueTreeQueryKey(key) },
++      { queryKey: ["decisions", key] },
++      { queryKey: ["issue", key, "coverage"] },
++      { queryKey: ["issue", key, "results"] },
++      inboxRowsOf(key, gateMayUse(artifactId))
++    );
++    return targets;
++  }
+   if (event.type === "artifact.created" || event.type === "artifact.version") {
+     targets.push(
+       { queryKey: ["artifacts", key] },
+diff --git a/packages/dispatch/web/src/features/activity/activity-model.ts b/packages/dispatch/web/src/features/activity/activity-model.ts
+index bcf3600970b85b93e6577e1201b3a83526ecb83e..6fa620e1566b26559d03d74753115b43d7061d9c 100644
+--- a/packages/dispatch/web/src/features/activity/activity-model.ts
++++ b/packages/dispatch/web/src/features/activity/activity-model.ts
+@@ -146,6 +146,8 @@ function describe(
+       return `restored ${event.payload.artifact.name}`;
+     case "document.retired":
+       return `retired ${event.payload.name}`;
++    case "artifact.digest":
++      return `changed the settled parts of ${event.payload.name}`;
+     case "artifact.version":
+       return `saved ${event.payload.name} v${event.payload.version.number}`;
+     case "artifact.human_edited":
+diff --git a/packages/dispatch/web/src/features/issue/event-description.ts b/packages/dispatch/web/src/features/issue/event-description.ts
+index 411592662a13c3968f5dc174ad7074bff2e62973..d00c622b7ac2aed5b87b7c2a70186ca3fa296599 100644
+--- a/packages/dispatch/web/src/features/issue/event-description.ts
++++ b/packages/dispatch/web/src/features/issue/event-description.ts
+@@ -319,6 +319,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
+       return `Approved ${event.payload.name} v${event.payload.version}`;
+     case "artifact.changes_requested":
+       return `Changes requested on ${event.payload.name} v${event.payload.version}`;
++    case "artifact.digest":
++      return `Changed the settled parts of ${event.payload.name}`;
+     case "artifact.version":
+       return `Saved ${event.payload.name} v${event.payload.version.number}`;
+     case "artifact.human_edited":

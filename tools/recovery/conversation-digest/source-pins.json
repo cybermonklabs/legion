@@ -1,0 +1,14 @@
+{
+  "before": "3f2bb4c899cd591913ae3d6f34b2430e00413b7b",
+  "tree": "038ba2fc64c8cdb277db6027fc9492f0d2c5e059",
+  "test_path": "packages/dispatch/web/src/__tests__/event-feed.test.ts",
+  "reader_patch": "884b06cf91ece1b73fe02f98b99de67fa17e54654338744c327f1cbd55c0b20c",
+  "production_delta_empty": true,
+  "public_parent": "ab526f8eca943c68e2548958e30eaea273ffe7bc",
+  "consumers_patch_sha256": "68e72dcc06c76c38fe2015dec49add25dbed9bb012e4c9f0da484821252bd7b9",
+  "original_preimage": "368971f26f176cef5ddb871d030b3e34de688328",
+  "load_in_order": [
+    "01-consumers.patch",
+    "02-reader-tests.patch"
+  ]
+}
