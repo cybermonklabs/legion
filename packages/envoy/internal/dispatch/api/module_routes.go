@@ -111,7 +111,7 @@ func operationRoute(binding routing.Binding, version apiVersion) (apiRoute, bool
 }
 
 // composedOperations is the operations of composed as their bindings state them, for a server to
-// stamp with the rest of its routes.
+// stamp with the rest of its routes. One has a handler of its own only where TestRow gave it one.
 func composedOperations(composed []Route) []apiRoute {
 	var operations []apiRoute
 	for _, route := range composed {
@@ -119,6 +119,7 @@ func composedOperations(composed []Route) []apiRoute {
 			continue
 		}
 		operation, _ := operationRoute(*route.binding, route.route.Version)
+		operation.Handler = route.route.Handler
 		operations = append(operations, operation)
 	}
 	return operations
