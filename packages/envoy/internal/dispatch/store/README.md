@@ -1087,8 +1087,9 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 4. To turn it off, run `envoy-dispatch row-security off`.
    It refuses, changes nothing and exits 1 while a project is private or is being made private, or a person is limited, and names each.
 
-Turning it on or off and a write that hides something wait for each other (`store.LockRestriction`), so none of them passes another that has not committed.
-That lock is the first one of its transaction, before the lock of any project.
+Turning it on or off and a write that hides something wait for each other at the switch's row, so none of them passes another that has not committed.
+The write shares the row until it commits (`store.RequireRowSecurity`), and turning it on or off changes the row before it asks whether it may; where it may not, it rolls that back.
+Before the row, such a write takes `store.LockRestriction`, the first lock of its transaction, before the lock of any project; turning it on or off does not take that one.
 
 ## Meaning vectors
 
