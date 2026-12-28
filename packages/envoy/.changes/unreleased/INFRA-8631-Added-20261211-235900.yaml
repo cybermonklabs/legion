@@ -18,8 +18,7 @@ body: |-
   87,197 bytes, the service-frame builder and decoder, which reads a registration
   marker's registration record (`MarkerSource`) and gives a session catch-up frame's retention
   gap, `Envoy-Gap-Kind: retention` with `Envoy-Gap-First-Seq` at the copy's own sequence, before
-  its copy (`Frame.GapBefore`, which `ServiceFrame.RetentionGap` writes), the role-receipt
-  answer, the keys of a context's
+  its copy (`Frame.GapBefore`, which `ServiceFrame.RetentionGap` writes), the keys of a context's
   records in `envoy_context_records` and their subjects (`ContextHeadKey`, `ContextSyncKey`,
   `ContextTopicKey`, `ContextAuthorityKey`, `ContextStagedKey`, `ContextCkey`, `TopicDigest`),
   `RetirementRequestSubject` and `ContextSyncSubject`, and the codecs of the context operation
