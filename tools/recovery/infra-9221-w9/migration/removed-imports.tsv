@@ -1,0 +1,17 @@
+area	module	importer	line	specifier	old blob	replacement blob
+inbox	EmptyState	packages/dispatch/web/src/features/inbox/Inbox.tsx	30	../../components/EmptyState	7f2aa9a71bf7b2ec100cac6c3c99f28b82a4b0d4	70f92ab84c21100447f9dd73fbe2296b398e65c9
+issue	EmptyState	packages/dispatch/web/src/features/issue/ChildrenTab.tsx	6	../../components/EmptyState	aefa2e1c86d2ecc86ddd1370d1c03111817a6033	2087f9251f435f83325ea9eadd7eebb3b94f86f8
+issue	EmptyState	packages/dispatch/web/src/features/issue/CollaboratorsTab.tsx	14	../../components/EmptyState	3877ade28ff0192a2d82d0c70e8b62c68067085e	cda4e8a4ab9447a759f8d4eb3bae9e726def8a17
+issue	EmptyState	packages/dispatch/web/src/features/margin/CommentsTab.tsx	4	../../components/EmptyState	d72281a8326090687332e5010dfff6803c0d9fb9	6092db52b24c4fb0343fb87420e34fe9d08cb318
+project	EmptyState	packages/dispatch/web/src/features/project/DocumentList.tsx	7	../../components/EmptyState	446745f8148249d6f7aa40a83e25f12333039f82	ca2080d6f85ca3ef4c05c14d28e82feca599dc70
+project	EmptyState	packages/dispatch/web/src/features/project/IssueBoard.tsx	24	../../components/EmptyState	be18e137b6e07f6b2fa403b6189ed594d9a67be4	c32e40cbeae1a3778af1d603b8cb95b285023c58
+tools	EmptyState	packages/dispatch/web/src/features/agents/AgentsPage.tsx	29	../../components/EmptyState	2844b474129bc1dd2c05e8afea728226075fc7e0	5067ffb0d94885920b84455b9ae4478f233ed493
+tools	EmptyState	packages/dispatch/web/src/features/agents/BroadcastPage.tsx	14	../../components/EmptyState	583f90101721c49a1a196566c1647bf6801071cd	7893d94d9a9f30a6be5e48b13875db7442f73419
+tools	EmptyState	packages/dispatch/web/src/features/agents/BroadcastsPage.tsx	5	../../components/EmptyState	83e4fc3c3195323f50510aaa5d3f259499215bce	4b43b8374772fb40e190fb7aed7eee2033429b8e
+tools	EmptyState	packages/dispatch/web/src/features/machines/MachinesPage.tsx	4	../../components/EmptyState	93bc456b0a20cf257f9776b7050c10fad2bbd672	7879e3acd7e7075a2eb1c5ab0d34f0414a9dedca
+tools	EmptyState	packages/dispatch/web/src/features/people/PersonPage.tsx	6	../../components/EmptyState	3e50d956f68fba50324f526ffa5a01fec9976ede	15195bff7b42bed78ea232d0413349034bec2e7a
+tools	EmptyState	packages/dispatch/web/src/features/steps/StepsTab.tsx	7	../../components/EmptyState	e730b828bdbd06fbb499041d227bfcbb38bc3e6f	3a5d364a6d9ad7867ec7de481beea966cddabba7
+cards	RefusableButton	packages/dispatch/web/src/features/conversation/PendingSendTurn.tsx	3	../../components/RefusableButton	9952d8d3cdc74cfb92bf925b0dbec6713f5d3142	d0a81a5c02bbacf0fa7494846f6859271322801f
+project	StepButton	packages/dispatch/web/src/components/Pager.tsx	7	./StepButton	c70525c87132d652df2db9db17eb9d7a25c0d749	7fad641d4cb73b6bc74e0b8f4028eb04dcaff8fe
+project	StepButton	packages/dispatch/web/src/features/project/issues-table-page.tsx	21	../../components/StepButton	3cd2e6780cf784baabc38c0d3a085be5588cc024	1f79d5b9fb8b2c7d97c35945686b134cfed2b986
+settings	StepButton	packages/dispatch/web/src/features/settings/MembersSection.tsx	8	../../components/StepButton	272dcd1e6ddfd465a271bd7d86bfb72e647120e3	c4704d434d73ac1efa15998e310b770048d9b863
