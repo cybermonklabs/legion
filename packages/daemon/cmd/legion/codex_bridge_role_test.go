@@ -6,13 +6,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
 
 const lifecycleFixtureEvent = `{"event":"turn-started"}` + "\n"
 
-func codexLifecycleFixture(t *testing.T, script string) (io.WriteCloser, string, error) {
+func codexLifecycleFixture(t *testing.T, script string, stderr io.Writer) (io.WriteCloser, string, error) {
 	t.Helper()
 	dir := t.TempDir()
 	entry := filepath.Join(dir, "lifecycle.sh")
@@ -30,7 +31,13 @@ exec /bin/sh "$@"
 	seen := filepath.Join(dir, "consumed")
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	t.Cleanup(cancel)
-	input, err := startCodexLifecycle(ctx, nil, dir, bun, entry, seen)
+	cfg, err := codexBridgeConfig([]string{seen, "app-server"}, []string{
+		"LEGION_CODEX_ROLE_ENTRY=" + entry, "LEGION_CODEX_BUN=" + bun,
+	}, stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, err := cfg.Lifecycle(ctx, nil)
 	if input != nil {
 		t.Cleanup(func() { _ = input.Close() })
 	}
@@ -38,7 +45,7 @@ exec /bin/sh "$@"
 }
 
 func TestCodexLifecycleRefusesStartupWithoutReadiness(t *testing.T) {
-	input, _, err := codexLifecycleFixture(t, "exit 0\n")
+	input, _, err := codexLifecycleFixture(t, "exit 0\n", io.Discard)
 	if input != nil || !errors.Is(err, io.EOF) {
 		t.Fatalf("lifecycle startup = %v, %v, want EOF after a clean exit before readiness", input, err)
 	}
@@ -49,7 +56,7 @@ func TestCodexLifecycleRequiresAckForOneConsumedEvent(t *testing.T) {
 IFS= read -r event || exit 1
 printf '%s\n' "$event" > "$2"
 while IFS= read -r event; do :; done
-`)
+`, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +73,7 @@ func TestCodexLifecycleAcceptsAckAndObservesExit(t *testing.T) {
 IFS= read -r event || exit 1
 printf '%s\n' "$event" > "$2"
 printf 'handled\n'
-`)
+`, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,5 +91,27 @@ printf 'handled\n'
 	case <-process.Done():
 	case <-time.After(3 * time.Second):
 		t.Fatal("the recording lifecycle fixture failed to exit")
+	}
+}
+
+func TestCodexLifecycleErrorOutputReachesTheBridges(t *testing.T) {
+	const cause = "legion: the role program stopped: a fixture cause\n"
+	var stderr syncBuffer
+	input, _, err := codexLifecycleFixture(t, `printf 'ready\n'
+IFS= read -r event || exit 1
+printf '`+strings.TrimSuffix(cause, "\n")+`\n' >&2
+exit 1
+`, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(input, lifecycleFixtureEvent); !errors.Is(err, io.EOF) {
+		t.Fatalf("the event that ended the role program returned %v, want EOF", err)
+	}
+	if err := input.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+		t.Fatal(err)
+	}
+	if got := stderr.String(); got != cause {
+		t.Fatalf("the bridge's error output holds %q, want %q", got, cause)
 	}
 }

@@ -121,6 +121,24 @@ describe("sessionAnswersAfterTakes", () => {
     expect(sessionAnswersAfterTakes(read, both)).toBe(read);
   });
 
+  // If this test fails because it is brittle, delete it.
+  test("a printed targeted comment the session has not taken leaves the list as a targeted message does; an untargeted item under its id stays", () => {
+    const post = targeted({
+      ...message("c-direct", hoursAgo(1), "Ship the fix."),
+      kind: "comment",
+    });
+    const underItsId = message(post.id, hoursAgo(3), "An untargeted message under the post's id.");
+    const read = readOf([post, taken, underItsId]);
+
+    const untaken = sessionAnswersAfterTakes(read, new Set([taken.id]));
+    expect(untaken.text).toBe(renderSessionAnswers([taken, underItsId], { now: NOW }).text);
+    expect(untaken.snapshot?.shown).toEqual([
+      { kind: "message", id: taken.id },
+      { kind: "message", id: underItsId.id },
+    ]);
+    expect(sessionAnswersAfterTakes(read, new Set([post.id, taken.id]))).toBe(read);
+  });
+
   test("a command whose outcome is `ran`, `refused` or `not_sent` is taken with no record; `not_known` needs the session's take", () => {
     const command = (id: string, outcome: NonNullable<SessionAnswer["command_outcome"]>) => ({
       ...targeted(message(id, hoursAgo(1), `/model ${id}`)),

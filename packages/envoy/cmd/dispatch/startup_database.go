@@ -13,10 +13,12 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -37,7 +39,7 @@ func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.Op
 }
 
 func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers) (*store.Store, error) {
-	database, err := openConfiguredStore(ctx, boot, store.WithLeaseCallers(leaseCallers))
+	database, err := openConfiguredStore(ctx, boot, store.WithLeaseCallers(leaseCallers), store.WithDecorator(asof.Decorate))
 	if err != nil {
 		return nil, err
 	}
@@ -154,7 +156,6 @@ func (startup *startupState) openDatabase() {
 		}{
 			{issueLastEventReleasePass, "dispatch: fill issue_last_event for the events stored before this release"},
 			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},
-			{taskRunStartsReleasePass, "dispatch: fill task run starts for stored document versions"},
 			{decisionsReleasePass, "dispatch: the decisions step's backfill"},
 		} {
 			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {
@@ -172,6 +173,16 @@ func (startup *startupState) openDatabase() {
 			slog.Error("dispatch: publish dashboard assets", "error", err)
 			os.Exit(1)
 		}
+	}
+
+	if startup.runner.allows(jobRecipientsCatchUp) {
+		pass, err := database.CatchUpRecipients(poolguard.WithTransactionTracking(ctx), model.PersonWordsEventTypesSQL)
+		if err != nil {
+			slog.Error("dispatch: catch up the recipients of the events an older build published", "error", err)
+			startup.exitBoot()
+		}
+		slog.Info("dispatch: caught up the recipients of the events an older build published",
+			"events", pass.Read, "rows", pass.Written, "bound", pass.Bound, "cursor_waits", pass.Hidden)
 	}
 
 	fileStore, err := openFileStore(ctx, boot)
@@ -216,6 +227,30 @@ func ensureTextTreePartitionAtBoot(ctx context.Context, pool *store.Pool, versio
 			pause.Stop()
 			return err
 		case <-pause.C:
+		}
+	}
+}
+
+const recipientsCatchUpInterval = 5 * time.Second
+
+func runRecipientsCatchUp(ctx context.Context, db *store.Store) {
+	ticks := time.NewTicker(recipientsCatchUpInterval)
+	defer ticks.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticks.C:
+		}
+		pass, err := db.CatchUpRecipients(ctx, model.PersonWordsEventTypesSQL)
+		switch {
+		case err != nil:
+			if ctx.Err() == nil {
+				slog.Warn("dispatch: a tick of the recipients' catch-up pass failed", "error", err)
+			}
+		case pass.Written > 0 || pass.Hidden:
+			slog.Info("dispatch: a tick of the recipients' catch-up pass wrote rows or waits on a hidden start",
+				"events", pass.Read, "rows", pass.Written, "cursor_waits", pass.Hidden)
 		}
 	}
 }

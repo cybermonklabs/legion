@@ -86,13 +86,14 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 // late uses a bus client, as the listener does. The store that is counted uses a raw NATS
 // connection, so its denied request times out instead of returning a permission refusal at once.
 //
-// That the open returns within one attempt's wait is two facts, both read on a store of the row's
+// That the open costs one attempt's wait is two facts, both read on a store of the row's
 // own whose retry waits on a clock that the test moves only once the grant has arrived. That the
 // open made one attempt and sent nothing else is read from the publishes the server refused that
-// store's connection, in order, up to a mark published once the open and the cache gate returned,
-// so a request that the gate sends is counted too: the grant carries no subject the open asks on.
-// The store below retries every 100 ms, and its retry's lookups would race the count; its one log
-// line is no count, since a start writes it once however many attempts it makes. That the attempt
+// store's connection, in order, up to a mark published once the open and the cache gate
+// (WaitForCacheReady) returned, so a request that the gate sends is counted too: the grant carries
+// no subject the store asks on. The store below retries every 100 ms, and its retry's lookups would
+// race the count; its one log line is no count, since a start writes it once however many attempts
+// it makes. That the attempt
 // waits knownBucketOpenWait, and not nats.go's five seconds or the serve wait, is read from the
 // store's open wait and from the wait of the attempt's own JetStream context (knownJetStream), so
 // an attempt without that wait fails the row. The store hands the row that context before the
@@ -122,11 +123,12 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	unanswered := &lockedWriter{}
 	const retryAfter = time.Hour + time.Second
 	retry := clocktest.New(time.Now())
+	serveWait := untilGiveUp(t)
 	go func() {
 		known, err := OpenKnownSessions(t.Context(), counting,
 			WithKnownSessionReplicas(1),
 			WithKnownSessionLogger(slog.New(slog.NewTextHandler(unanswered, nil))),
-			WithKnownSessionServeWait(untilGiveUp(t)),
+			WithKnownSessionServeWait(serveWait),
 			WithKnownSessionTimers(retry),
 			withKnownSessionRetry(retryAfter, retryAfter),
 			withKnownSessionOpenings(func(opening nats.JetStreamContext) nats.JetStreamContext {
