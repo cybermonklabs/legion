@@ -45,7 +45,8 @@ func (d decorator) Query(ctx context.Context, sql string, args ...any) (pgx.Rows
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(ctx, bound, boundArgs(sql, bound, args)...)
+	args = zzArgs(sql, &bound, cut, args)
+	rows, err := tx.Query(ctx, bound, args...)
 	if err != nil {
 		endRead(ctx, tx)
 		return nil, err
@@ -66,7 +67,8 @@ func (d decorator) QueryRow(ctx context.Context, sql string, args ...any) pgx.Ro
 	if err != nil {
 		return errRow{err: err}
 	}
-	return cutRow{ctx: ctx, row: tx.QueryRow(ctx, bound, boundArgs(sql, bound, args)...), tx: tx}
+	args = zzArgs(sql, &bound, cut, args)
+	return cutRow{ctx: ctx, row: tx.QueryRow(ctx, bound, args...), tx: tx}
 }
 
 func (d decorator) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
@@ -83,7 +85,8 @@ func (d decorator) Exec(ctx context.Context, sql string, args ...any) (pgconn.Co
 		return pgconn.CommandTag{}, err
 	}
 	defer endRead(ctx, tx)
-	return tx.Exec(ctx, bound, boundArgs(sql, bound, args)...)
+	args = zzArgs(sql, &bound, cut, args)
+	return tx.Exec(ctx, bound, args...)
 }
 
 func (d decorator) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
@@ -201,7 +204,8 @@ func (t *cutTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, e
 	if err != nil {
 		return nil, err
 	}
-	return t.Tx.Query(ctx, bound, boundArgs(sql, bound, args)...)
+	args = zzArgs(sql, &bound, t.cut, args)
+	return t.Tx.Query(ctx, bound, args...)
 }
 
 func (t *cutTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
@@ -209,7 +213,8 @@ func (t *cutTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if err != nil {
 		return errRow{err: err}
 	}
-	return t.Tx.QueryRow(ctx, bound, boundArgs(sql, bound, args)...)
+	args = zzArgs(sql, &bound, t.cut, args)
+	return t.Tx.QueryRow(ctx, bound, args...)
 }
 
 func (t *cutTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
@@ -217,7 +222,8 @@ func (t *cutTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comma
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	return t.Tx.Exec(ctx, bound, boundArgs(sql, bound, args)...)
+	args = zzArgs(sql, &bound, t.cut, args)
+	return t.Tx.Exec(ctx, bound, args...)
 }
 
 func (t *cutTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
@@ -257,7 +263,8 @@ func bindBatch(batch *pgx.Batch, cut Cut) ([]cutStatement, error) {
 		if err != nil {
 			return nil, err
 		}
-		statements[index] = cutStatement{sql: bound, args: boundArgs(queued.SQL, bound, queued.Arguments), fn: queued.Fn}
+		args := zzArgs(queued.SQL, &bound, cut, queued.Arguments)
+		statements[index] = cutStatement{sql: bound, args: args, fn: queued.Fn}
 	}
 	return statements, nil
 }

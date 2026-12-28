@@ -310,6 +310,17 @@ func messagesShadow(cut string) string {
 // session_id, envelope_id, error, resolve_error, reply_id and requested_by null; duplicate false).
 // claimed_at is a sender's lease, which no record dates; it is null.
 func commentDeliveriesShadow(cut string) string {
+	receipts := `join public.comments c on c.id = d.comment_id
+	left join lateral (
+		select e.id, e.payload from public.events e
+		where e.type = 'comment.delivery' and e.payload->>'comment_id' = d.comment_id::text
+			and e.payload->>'target' = d.target and e.payload->>'attempt' = d.attempt::text
+			and e.created_at <= ` + cut + ` and ` + ownedBy("e", "c") + `
+		order by e.id desc limit 1
+	) r on true`
+	if ZZOn(ZZReceipts) {
+		receipts = zzReceipts("comment_id", "d.comment_id", "comment.delivery", `e.payload->>'target' = d.target and e.payload->>'attempt' = d.attempt::text`, cut)
+	}
 	return `select d.comment_id as comment_id,
 		d.target as target,
 		d.attempt as attempt,
@@ -329,14 +340,7 @@ func commentDeliveriesShadow(cut string) string {
 		case when r.id is not null then coalesce((r.payload->>'duplicate')::boolean, false) else false end as duplicate,
 		case when r.id is not null or y.id is not null then d.requested_by end as requested_by
 	from public.comment_deliveries d
-	join public.comments c on c.id = d.comment_id
-	left join lateral (
-		select e.id, e.payload from public.events e
-		where e.type = 'comment.delivery' and e.payload->>'comment_id' = d.comment_id::text
-			and e.payload->>'target' = d.target and e.payload->>'attempt' = d.attempt::text
-			and e.created_at <= ` + cut + ` and ` + ownedBy("e", "c") + `
-		order by e.id desc limit 1
-	) r on true
+	` + receipts + `
 	left join lateral (
 		select reply.id from (` + postEvents("d.reply_id", commentCreatedList) + `) reply
 		where d.reply_id is not null and reply.created_at <= ` + cut + `
@@ -364,6 +368,19 @@ func commentDeliveriesShadow(cut string) string {
 //     duplicate false.
 //   - claimed_at: a sender's lease, null.
 func messageDeliveriesShadow(cut string) string {
+	receipts := `join public.messages m on m.id = d.message_id
+	left join lateral (
+		select e.id, e.payload from public.events e
+		where e.type = 'message.delivery' and e.payload->>'message_id' = d.message_id::text
+			and e.payload->>'attempt' = d.attempt::text and e.created_at <= ` + cut + `
+			and (e.issue_key = m.issue_key
+				or (m.issue_key is null and e.issue_key is null and e.seq = 0
+					and e.artifact_id is null and e.project_key is null))
+		order by e.id desc limit 1
+	) r on true`
+	if ZZOn(ZZMessages) {
+		receipts = zzReceipts("message_id", "d.message_id", "message.delivery", `e.payload->>'attempt' = d.attempt::text`, cut)
+	}
 	return `select d.message_id as message_id,
 		d.attempt as attempt,
 		case when r.id is not null then coalesce(r.payload->>'delivery', d.delivery)
@@ -387,16 +404,7 @@ func messageDeliveriesShadow(cut string) string {
 		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome end as command_outcome,
 		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome_at end as command_outcome_at
 	from public.message_deliveries d
-	join public.messages m on m.id = d.message_id
-	left join lateral (
-		select e.id, e.payload from public.events e
-		where e.type = 'message.delivery' and e.payload->>'message_id' = d.message_id::text
-			and e.payload->>'attempt' = d.attempt::text and e.created_at <= ` + cut + `
-			and (e.issue_key = m.issue_key
-				or (m.issue_key is null and e.issue_key is null and e.seq = 0
-					and e.artifact_id is null and e.project_key is null))
-		order by e.id desc limit 1
-	) r on true
+	` + receipts + `
 	cross join lateral (
 		select exists (
 			select from public.messages reply where reply.id = d.reply_id and reply.created_at <= ` + cut + `

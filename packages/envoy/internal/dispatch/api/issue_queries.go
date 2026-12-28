@@ -939,7 +939,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	case atCut && inSQL:
 		listQuery = listIssuesPageQueryAtCut
 	case atCut:
-		listQuery = listIssuesQueryAtCut
+		listQuery = zzList()
 	default:
 		source := listingSource(len(advances) > 0 || noAdvances || anyAdvances)
 		listQuery = listingTextsV1.selectText(pinned, inSQL, source)
