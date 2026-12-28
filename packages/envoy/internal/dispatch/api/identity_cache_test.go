@@ -166,7 +166,8 @@ func standingDatabaseClock(t *testing.T, database *store.Store, at time.Time) *s
 	if _, err := database.Pool.Exec(t.Context(), fmt.Sprintf(`
 		create schema %[1]s;
 		create function %[1]s.now() returns timestamptz language sql stable as $$ select '%[2]s'::timestamptz $$;
-	`, schema, at.Format(time.RFC3339Nano))); err != nil {
+		grant usage on schema %[1]s to %[3]s;
+	`, schema, at.Format(time.RFC3339Nano), store.RequestRole)); err != nil {
 		t.Fatalf("stand the database's clock still: %v", err)
 	}
 	standing := storetest.Reopened(t, database, func(config *pgxpool.Config) {

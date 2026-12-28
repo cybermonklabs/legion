@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -106,6 +107,9 @@ func databaseClockAt(t *testing.T, database *store.Store, at time.Time, configur
 		schema, at.Format(time.RFC3339Nano))); err != nil {
 		t.Fatalf("create the clock's now(): %v", err)
 	}
+	if _, err := database.Pool.Exec(ctx, "grant usage on schema "+schema+" to "+store.RequestRole); err != nil {
+		t.Fatalf("let a request read the clock: %v", err)
+	}
 	pinned := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["search_path"] = schema + ", public, pg_catalog"
 		for _, change := range configure {
@@ -114,6 +118,17 @@ func databaseClockAt(t *testing.T, database *store.Store, at time.Time, configur
 	})
 	if now := databaseNow(t, pinned.Pool); !now.Equal(at) {
 		t.Fatalf("the pinned clock reads %s, want %s", timestampValue(now), timestampValue(at))
+	}
+	if err := pgx.BeginFunc(ctx, pinned.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "set local role "+store.RequestRole); err != nil {
+			return err
+		}
+		if now := databaseNow(t, tx); !now.Equal(at) {
+			t.Fatalf("the clock a request reads is %s, want the pinned %s", timestampValue(now), timestampValue(at))
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("read the clock as a request: %v", err)
 	}
 	return pinned
 }
