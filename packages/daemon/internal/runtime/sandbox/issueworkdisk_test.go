@@ -23,6 +23,7 @@ func TestIssueBlockWorkRender(t *testing.T) {
 	vm := testMicroVM()
 	vm.BlockWork = &BlockWork{Image: testWorkDiskImage, WorkerImage: testWorkDiskWorkerImage, Issues: []string{rootSpec(t).Issue}}
 	r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: vm})
+	r.sandboxes = cache.NewSharedIndexInformer(nil, nil, 0, nil)
 	l := launchOf(t, r, rootSpec(t))
 	l.workDiskNonce = "d5c26e72-8e0d-4401-8ad9-62c980d5d94b"
 	got := r.sandboxManifest(l)

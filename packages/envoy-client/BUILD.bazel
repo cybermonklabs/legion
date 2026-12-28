@@ -606,15 +606,6 @@ exports_files(
     visibility = ["//visibility:private"],
 )
 
-filegroup(
-    name = "changelog",
-    srcs = [".changie.yaml"] + glob(
-        [".changes/unreleased/**"],
-        allow_empty = True,
-    ),
-    visibility = ["//:__pkg__"],
-)
-
 all_files()
 
 workspace_sources(name = "tree")
