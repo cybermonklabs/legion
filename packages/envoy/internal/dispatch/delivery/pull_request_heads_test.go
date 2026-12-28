@@ -1248,7 +1248,7 @@ func TestAFailedReadOfTheCandidatesIssuesIsTheDatabases(t *testing.T) {
 			"base":{"ref":"main","repo":{"full_name":"acme/widgets"}}}]`)
 	})
 	read := func(attributor *Attributor) (CommitPulls, error) {
-		return attributor.readCommitPulls(ctx, pool, fake.newTestClient(), nil, true, HeadAnswers{}, "acme/widgets", sha("6"), time.Now())
+		return attributor.readCommitPulls(ctx, pool, fake.newTestClient(), nil, true, "acme/widgets", sha("6"), time.Now())
 	}
 	if pulls, err := read(NewAttributor()); err != nil || len(pulls.Heads) != 1 {
 		t.Fatalf("the control read answered %+v and %v, want #3", pulls.Heads, err)

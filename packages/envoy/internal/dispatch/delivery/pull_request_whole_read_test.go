@@ -690,7 +690,7 @@ func TestAStoredForkHistoryDoesNotProveAnInstalledParent(t *testing.T) {
 		parentReads.Add(1)
 		mustEncode(t, w, commitsJSON([]githubapp.Commit{{SHA: sha, Message: "fix: the popup\n\nDispatch: " + parentIssue}}))
 	})
-	read, err := NewAttributor().ReadCommitPulls(ctx, pool, fake.newTestClient(), &CommitMessageReads{}, HeadAnswers{}, forkRepo, sha, time.Now())
+	read, err := NewAttributor().ReadCommitPulls(ctx, pool, fake.newTestClient(), &CommitMessageReads{}, forkRepo, sha, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -971,7 +971,7 @@ func TestAWriterRefreshStoresTheProofFromTheStoredKeys(t *testing.T) {
 	client := fake.newTestClient()
 	attributor := NewAttributor().WithMergeWindow([]string{deliveryRepo})
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	read, err := attributor.ReadPullRequestHead(ctx, pool, client, &CommitMessageReads{}, deliveryRepo, 988, now, HeadAnswers{})
+	read, err := attributor.ReadPullRequestHead(ctx, pool, client, &CommitMessageReads{}, deliveryRepo, 988, now)
 	if err != nil || len(read.Heads) != 1 {
 		t.Fatalf("the read-only refresh of #988 = %+v, %v; want its one head", read, err)
 	}
@@ -1612,7 +1612,7 @@ func TestAnOpenParentsTransientHistoryMarkerSurvivesFailureNotesAndClearsOnAnswe
 				}
 			}
 			readCtx := WithReadID(ctx, "the transient history read")
-			pulls, err := attributor.ReadPullRequestHead(readCtx, pool, client, nil, parentRepo, number, now, HeadAnswers{})
+			pulls, err := attributor.ReadPullRequestHead(readCtx, pool, client, nil, parentRepo, number, now)
 			if err != nil || len(pulls.Heads) != 1 {
 				t.Fatalf("read the parent's transient history: %+v, %v", pulls, err)
 			}
@@ -1645,7 +1645,7 @@ func TestAnOpenParentsTransientHistoryMarkerSurvivesFailureNotesAndClearsOnAnswe
 			stage.Store(1)
 			next := now.Add(2 * time.Minute)
 			readCtx = WithReadID(ctx, "the later answer")
-			pulls, err = attributor.ReadPullRequestHead(readCtx, pool, client, nil, parentRepo, number, next, HeadAnswers{})
+			pulls, err = attributor.ReadPullRequestHead(readCtx, pool, client, nil, parentRepo, number, next)
 			if outcome == "pull request refused" {
 				if !errors.Is(err, ErrPullRequestNotFound) {
 					t.Fatalf("the read-only refusal: %v", err)

@@ -65,17 +65,19 @@ func notKnownErr(reason string, err error) error {
 	return &factNotKnown{reason: reason, err: err}
 }
 
-var notKnownOrder = []string{model.ReasonReadFailed, model.ReasonRepositoryUnreadable, model.ReasonPullRequestOrBranchNotFound,
-	model.ReasonCommitNotFound, model.ReasonComparisonBudgetSpent, model.ReasonNotRecorded}
+var notKnownOrder = slices.Concat([]string{model.ReasonReadFailed}, refusalReasons(),
+	[]string{model.ReasonComparisonBudgetSpent, model.ReasonNotRecorded})
 
-// refusedReason is whether reason names a refusal GitHub gave a read: of the repository, or of a
-// pull request, branch or commit it does not have. Each reads as repository_unreadable always has.
-func refusedReason(reason string) bool {
-	switch reason {
-	case model.ReasonRepositoryUnreadable, model.ReasonPullRequestOrBranchNotFound, model.ReasonCommitNotFound:
-		return true
+func refusalReasons() []string {
+	reasons := make([]string, len(delivery.RefusalKinds))
+	for i, kind := range delivery.RefusalKinds {
+		reasons[i] = string(kind)
 	}
-	return false
+	return reasons
+}
+
+func refusedReason(reason string) bool {
+	return slices.Contains(delivery.RefusalKinds, delivery.RefusalKind(reason))
 }
 
 func reasonOf(causes []readCause) string {
@@ -99,11 +101,13 @@ func notKnownReason(reason string) bool {
 }
 
 func passReason(reason string) string {
-	switch reason {
-	case model.ReasonNotRecorded:
+	switch {
+	case reason == model.ReasonNotRecorded:
 		return model.PassStandsReasonNotRecorded
-	case model.ReasonComparisonBudgetSpent:
+	case reason == model.ReasonComparisonBudgetSpent:
 		return model.PassStandsReasonComparisonBudgetSpent
+	case refusedReason(reason):
+		return ""
 	}
 	return model.PassStandsReasonReadFailed
 }
@@ -132,7 +136,7 @@ func notRecordedCause(key causeKey, err error) *readCause {
 func unreadCause(key causeKey, unread delivery.EarlierRead) *readCause {
 	if unread.Reason == delivery.ReadRefused {
 		refusal := fmt.Errorf("%w: %s", delivery.ErrFactRefused, unread.Cause)
-		return &readCause{key: key, err: notKnownErr(unread.Refusal, earlierReadErr(refusal, unread))}
+		return &readCause{key: key, err: notKnownErr(string(unread.Refusal), earlierReadErr(refusal, unread))}
 	}
 	if unread.Reason == delivery.UnreadReadBound {
 		return &readCause{key: key, err: notKnownErr(model.ReasonNotRecorded, &delivery.EarlierReadError{Err: errReadBound, Read: unread})}

@@ -3,18 +3,13 @@ package api
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"slices"
-	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // ResultsFacts is the results read in its store-only form, as the writers of the facts a results
@@ -213,64 +208,4 @@ func savedChecksForResultWrite(ctx context.Context, q queryer, artifact model.Ar
 	}
 	addressChecks(checks, artifact)
 	return checks, nil
-}
-
-// storedHoldsUnread is the unread row a writer left for whether commit holds merge in repo
-// (commit_holds_unread), and whether it is a stale refusal: one stored before the repository's
-// default branch's stored tip was observed, so the repository has moved and GitHub may answer now.
-func storedHoldsUnread(ctx context.Context, q store.Queryer, repo, commit, merge string) (unread delivery.EarlierRead, stale, found bool, err error) {
-	var reason string
-	var refusal, failure, by *string
-	var at time.Time
-	err = q.QueryRow(ctx, `
-		select unread.unread_reason, unread.refusal, unread.failure, unread.failed_by, unread.failed_at,
-			unread.unread_reason = 'read_refused' and exists (
-				select from repository_default_branches d
-				join branch_tips t on t.repo = d.repo and t.branch = d.branch
-				where d.repo = unread.repo and t.observed_at > unread.failed_at
-			)
-		from commit_holds_unread unread
-		where unread.repo = lower($1) and unread.commit_sha = $2 and unread.merge_sha = $3
-	`, repo, commit, merge).Scan(&reason, &refusal, &failure, &by, &at, &stale)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return delivery.EarlierRead{}, false, false, nil
-	}
-	if err != nil {
-		return delivery.EarlierRead{}, false, false, fmt.Errorf("read whether a writer left %s@%s holding %s unread: %w", repo, commit, merge, err)
-	}
-	return storedUnreadRow(reason, refusal, failure, by, at), stale, true, nil
-}
-
-// storedUnreadRow is the EarlierRead of a fact's unread row: why it is unread, what a refusal
-// proves (read only beside delivery.ReadRefused, since an earlier build may leave a refusal on a
-// row it later stored unread), the failure, its writer and when.
-func storedUnreadRow(reason string, refusal, failure, by *string, at time.Time) delivery.EarlierRead {
-	unread := delivery.EarlierRead{At: at, Reason: delivery.UnreadReason(reason)}
-	if refusal != nil && unread.Reason == delivery.ReadRefused {
-		unread.Refusal = *refusal
-	}
-	if by != nil {
-		unread.By = *by
-	}
-	if failure != nil {
-		unread.Cause = *failure
-	}
-	return unread
-}
-
-func storedPullRequestMergeUnread(ctx context.Context, q store.Queryer, repo string, number int) (delivery.EarlierRead, bool, error) {
-	var reason string
-	var refusal, failure, by *string
-	var at time.Time
-	err := q.QueryRow(ctx, `
-		select unread_reason, refusal, failure, failed_by, failed_at from pull_request_merge_unread
-		where repo = lower($1) and number = $2
-	`, repo, number).Scan(&reason, &refusal, &failure, &by, &at)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return delivery.EarlierRead{}, false, nil
-	}
-	if err != nil {
-		return delivery.EarlierRead{}, false, fmt.Errorf("read whether a writer left the merge state of %s#%d unread: %w", repo, number, err)
-	}
-	return storedUnreadRow(reason, refusal, failure, by, at), true, nil
 }

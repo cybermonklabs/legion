@@ -143,7 +143,7 @@ func recordListedOnDefaultBranch(ctx context.Context, pool *store.Pool, repo, br
 		insert into branch_commit_reads (repo, branch, sha, on_branch, compared_tip, read_at)
 		select distinct lower($1::text), $2::text, listed.sha, true, $3::text, $4::timestamptz from unnest($5::text[]) as listed(sha)
 		on conflict (repo, branch, sha) do update set on_branch = true, compared_tip = excluded.compared_tip,
-			unread_reason = null, failure = null, failed_by = null, read_at = excluded.read_at
+			unread_reason = null, refusal = null, failure = null, failed_by = null, read_at = excluded.read_at
 		where branch_commit_reads.on_branch is distinct from true
 	`, repo, branch, after, now, append(slices.Clip(listed), after)); err != nil {
 		return fmt.Errorf("record that %s of %s holds the %d commits its push listed: %w", branch, repo, len(listed)+1, err)

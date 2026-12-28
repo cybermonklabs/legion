@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -77,9 +78,13 @@ type CommitHoldMisses struct {
 // (accesslog.WithComparisonCalls). It runs on past its own caller's end, to that deadline, so the
 // requests that wait on it still get its answer. An answer is inserted into commit_holds, and the
 // hold released. A refused permit answers ErrComparisonShareSpent, sends nothing and releases
-// the hold. Any other failure stores nothing in commit_holds or commit_holds_unread: the attempt
-// writes its failure into commit_hold_attempts, deleting there each outcome older than ten minutes
-// in the same statement, records failed:<id>:<kind> as the hold's token, and lapses the hold.
+// the hold. GitHub's refusal of the pair (a 403, no installation, or the compare's 404 or 422 "No
+// commit found") is stored in commit_holds_unread as a writer's refusal of the pair is
+// (FactReads.Resolve), under ctx's read id or else its access-log line, so a later read names it
+// and sends nothing until it is stale (StoredHoldsUnread). Every failure, a refusal included,
+// stores nothing in commit_holds: the attempt writes its failure into commit_hold_attempts,
+// deleting there each outcome older than ten minutes in the same statement, records
+// failed:<id>:<kind> as the hold's token, and lapses the hold.
 func (m *CommitHoldMisses) Answer(ctx context.Context, repo, commit, merge string) (HoldAnswer, error) {
 	call, done := GitHubCall(ctx)
 	answer, err := m.answer(ctx, call, repo, commit, merge)
@@ -154,6 +159,11 @@ func (m *CommitHoldMisses) read(ctx context.Context, hold *duty.Hold, attempt uu
 		err = fmt.Errorf("%w: %w", ErrComparisonShareSpent, err)
 	default:
 		kind := attemptKind(err)
+		if _, refused := RefusalOf(err); refused {
+			refused := WithReadID(ctx, cmp.Or(ReadIDOf(ctx), accesslog.LogID(ctx)))
+			fact := MissingFact{Kind: FactHolds, Repo: repo, Commit: commit, Merge: merge}
+			m.ended(ctx, attempt, repo, commit, merge, errors.Join(storeRefusedFact(refused, m.Pool, fact, err), recordRepositoryRefusal(refused, m.Pool, repo, err)))
+		}
 		_, recorded := m.Pool.Exec(ctx, recordAttemptFailure, attempt, repo, commit, merge, kind, err.Error(), commitHoldAttemptKeep.Seconds())
 		m.ended(ctx, attempt, repo, commit, merge, recorded)
 		m.ended(ctx, attempt, repo, commit, merge, hold.SetToken(ctx, "failed:"+attempt.String()+":"+kind))

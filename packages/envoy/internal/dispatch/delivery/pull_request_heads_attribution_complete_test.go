@@ -116,7 +116,7 @@ func TestAReadOnlyStampKeepsTheCompletenessOfTheRowItStamps(t *testing.T) {
 	}
 
 	now := eventAt.Add(time.Hour)
-	pulls, err := NewAttributor().ReadPullRequestHead(ctx, pool, fake.newTestClient(), nil, "acme/widgets", 182, now, HeadAnswers{})
+	pulls, err := NewAttributor().ReadPullRequestHead(ctx, pool, fake.newTestClient(), nil, "acme/widgets", 182, now)
 	if !errors.Is(err, ErrPullRequestNotFound) {
 		t.Fatalf("read #182, which GitHub answers 404 for: %v, want GitHub's refusal", err)
 	}
@@ -351,7 +351,7 @@ func TestARefusedReadNamesItselfOnTheIncompleteRowItStamps(t *testing.T) {
 
 	var answers HeadAnswers
 	for _, number := range []int{190, 191} {
-		pulls, err := NewAttributor().ReadPullRequestHead(WithReadID(ctx, "the read-only read"), pool, client, nil, "acme/widgets", number, now, HeadAnswers{})
+		pulls, err := NewAttributor().ReadPullRequestHead(WithReadID(ctx, "the read-only read"), pool, client, nil, "acme/widgets", number, now)
 		if !errors.Is(err, ErrPullRequestNotFound) || len(pulls.Heads) != 1 {
 			t.Fatalf("the read-only read of #%d answered %+v and %v, want the stored row's stamp and GitHub's refusal", number, pulls.Heads, err)
 		}
@@ -466,7 +466,7 @@ func TestEachStampThatNamesAReadWritesItsLine(t *testing.T) {
 			}
 			var err error
 			if row.readOnly {
-				_, err = attributor.ReadPullRequestHead(read, pool, fake.newTestClient(), messages, "acme/widgets", 192, now, HeadAnswers{})
+				_, err = attributor.ReadPullRequestHead(read, pool, fake.newTestClient(), messages, "acme/widgets", 192, now)
 			} else {
 				_, err = attributor.RefreshPullRequestHead(read, pool, fake.newTestClient(), nil, messages, "acme/widgets", 192, now)
 			}
@@ -635,7 +635,7 @@ func TestAFailedHistoryReadNamesItselfOnTheRowItLeavesIncomplete(t *testing.T) {
 		logged := &logtest.Buffer{}
 		messages := &CommitMessageReads{Logger: slog.New(slog.NewJSONHandler(logged, nil))}
 		now := time.Now().UTC().Truncate(time.Microsecond)
-		pulls, err := NewAttributor().ReadCommitPulls(WithReadID(ctx, "the read-only read"), pool, fake.newTestClient(), messages, HeadAnswers{}, deliveryRepo, sha("e"), now)
+		pulls, err := NewAttributor().ReadCommitPulls(WithReadID(ctx, "the read-only read"), pool, fake.newTestClient(), messages, deliveryRepo, sha("e"), now)
 		if err != nil || len(pulls.Heads) != 1 || pulls.Heads[0].AttributionComplete {
 			t.Fatalf("the read answered %+v and %v, want #852 alone, its attribution incomplete", pulls.Heads, err)
 		}

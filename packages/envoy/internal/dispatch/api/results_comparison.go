@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -967,17 +966,12 @@ func (c *comparisonReader) storedOnBranch(ctx context.Context, repo, branch, sha
 	return comparedBranchCommit{answer: delivery.BranchUnknown, stored: proof, cause: c.notRecorded(key, fact, errNotRecorded)}
 }
 
-// holdsMissCause is the cause of a merge-hold read the results read made and GitHub did not answer:
-// a compare's 404 (githubapp.ErrCompareNotFound, which also carries ErrRepositoryUnreadable) names
-// a commit GitHub does not have, as the writer's refusal of the same pair does (delivery refusalOf).
 func (c *comparisonReader) holdsMissCause(key causeKey, err error) *readCause {
-	switch {
-	case errors.Is(err, delivery.ErrComparisonShareSpent):
+	if errors.Is(err, delivery.ErrComparisonShareSpent) {
 		return &readCause{key: key, err: notKnownErr(model.ReasonComparisonBudgetSpent, err)}
-	case errors.Is(err, githubapp.ErrCompareNotFound):
-		return &readCause{key: key, err: notKnownErr(model.ReasonCommitNotFound, err)}
-	case delivery.RepositoryUnreadable(err):
-		return &readCause{key: key, err: notKnownErr(model.ReasonRepositoryUnreadable, err)}
+	}
+	if refusal, refused := delivery.RefusalOf(err); refused {
+		return &readCause{key: key, err: notKnownErr(string(refusal), err)}
 	}
 	return &readCause{key: key, err: err}
 }

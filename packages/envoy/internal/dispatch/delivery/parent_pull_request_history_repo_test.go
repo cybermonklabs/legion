@@ -178,7 +178,7 @@ func TestAnInstalledParentsFailedHistoryReadNamesTheParentInCommitMessageReads(t
 	attributor := NewAttributor().WithPageWaits(noPageWaits{})
 
 	var readThrough CommitMessageReads
-	pulls, err := attributor.ReadCommitPulls(ctx, pool, client, &readThrough, HeadAnswers{}, forkRepo, sha, time.Now())
+	pulls, err := attributor.ReadCommitPulls(ctx, pool, client, &readThrough, forkRepo, sha, time.Now())
 	if err != nil || len(pulls.Heads) != 1 || pulls.Heads[0].Repo != forkRepo || pulls.Heads[0].HistoryRepository() != parentRepo || pulls.Heads[0].AttributionComplete {
 		t.Fatalf("read-through pulls=%+v err=%v; want one incomplete fork-keyed head", pulls, err)
 	}

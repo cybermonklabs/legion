@@ -892,8 +892,8 @@ func TestAnAnswerClearsTheRefusalItReplaces(t *testing.T) {
 	now := time.Now()
 	refuse := func(fact MissingFact) {
 		t.Helper()
-		cause, refusal := "GitHub refused the read", "commit_not_found"
-		if err := storeUnansweredFact(ctx, pool, fact, ReadRefused, "settle-99", &cause, &refusal); err != nil {
+		cause := "GitHub refused the read"
+		if err := storeUnansweredFact(ctx, pool, fact, ReadRefused, "settle-99", &cause, RefusedCommitNotFound); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -948,8 +948,8 @@ func TestAStaleHoldRefusalGivesWayToAFailedRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	fact := MissingFact{Kind: FactHolds, Repo: repo, Commit: commit, Merge: merge}
-	cause, refusal := "GitHub refused the read", "commit_not_found"
-	if err := storeUnansweredFact(ctx, pool, fact, ReadRefused, "settle-1", &cause, &refusal); err != nil {
+	cause := "GitHub refused the read"
+	if err := storeUnansweredFact(ctx, pool, fact, ReadRefused, "settle-1", &cause, RefusedCommitNotFound); err != nil {
 		t.Fatal(err)
 	}
 	if listed := slices.Contains(listUnread(t, ctx, pool), fact); listed {

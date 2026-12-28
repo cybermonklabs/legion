@@ -441,11 +441,20 @@ const (
 	CommitPullRequestsResponseLimit = PollResponseLimit
 )
 
+// ErrCommitNotFound is GitHub's 404 that is no rate limit for a commit's pull requests
+// (ListCommitPullRequests), always wrapped together with ErrRepositoryUnreadable, so every test of
+// ErrRepositoryUnreadable still holds for it. GitHub answers that 404 for a repository the
+// installation cannot see and for a commit path it does not have in a repository it can read, as
+// it answers a compare (ErrCompareNotFound), so a 404 proves no more than that GitHub does not
+// have the commit there; only a 403 says the installation may not read the repository.
+var ErrCommitNotFound = errors.New("GitHub has no commit of that name")
+
 // ListCommitPullRequests visits each page of the pull requests GitHub associates with commit sha,
 // each read within CommitPullRequestsResponseLimit, following GitHub's next-page links, and reads
 // at most maxPages pages. Each page asks for its own installation token. GitHub's 422 for a commit
 // the repository lacks ends the listing with no page visited; a page past the bound ends it with a
-// *ResponseTooLargeError, and any other refusal with CheckRepositoryResponse's error.
+// *ResponseTooLargeError, a 404 with ErrCommitNotFound, and any other refusal with
+// CheckRepositoryResponse's error.
 func (c *Client) ListCommitPullRequests(ctx context.Context, owner, repo, sha string, maxPages int, retry PageRetry, visit func([]byte) error) error {
 	if c == nil {
 		return ErrNoAppKey
@@ -459,6 +468,9 @@ func (c *Client) ListCommitPullRequests(ctx context.Context, owner, repo, sha st
 		body, status, header, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: CommitPullRequestsResponseLimit}, retry)
 		if err == nil {
 			err = CheckRepositoryResponse(status, header, body, owner+"/"+repo, target, http.StatusUnprocessableEntity)
+		}
+		if status == http.StatusNotFound && errors.Is(err, ErrRepositoryUnreadable) {
+			err = fmt.Errorf("%w: %w", ErrCommitNotFound, err)
 		}
 		if err != nil {
 			return nil, false, fmt.Errorf("list the pull requests of %s/%s@%s (page %d): %w", owner, repo, sha, page, err)

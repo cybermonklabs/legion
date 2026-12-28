@@ -54,7 +54,7 @@ func (c *comparisonReader) pullUnread(ctx context.Context, repo string, number i
 	if unread, memoized := c.pullUnreads[key]; memoized {
 		return unread
 	}
-	unread, found, err := storedPullRequestMergeUnread(
+	unread, found, err := delivery.StoredPullRequestMergeUnread(
 		c.server.resultsReadOn(ctx, dependencyMergedPull), c.server.deps.Store.Pool, repo, number)
 	if err != nil {
 		c.log.Warn("dispatch: read whether a writer left a pull request's merge state unread",
@@ -546,7 +546,7 @@ func (c *comparisonReader) storedHolds(ctx context.Context, repo, commit, merge 
 		unknown.cause = &readCause{key: key, err: errRepositoryUnseen}
 		return unknown
 	}
-	unread, stale, held, err := storedHoldsUnread(c.server.resultsReadOn(ctx, dependencyHolds), pool, repo, commit, merge)
+	unread, stale, held, err := delivery.StoredHoldsUnread(c.server.resultsReadOn(ctx, dependencyHolds), pool, repo, commit, merge)
 	switch {
 	case err != nil:
 		unknown.cause = &readCause{key: key, err: err}
