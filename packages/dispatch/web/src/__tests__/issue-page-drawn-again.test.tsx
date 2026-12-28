@@ -88,11 +88,16 @@ function Steer(): null {
 }
 
 let stubs: { mockRestore(): void }[] = [];
+const originalMatchMedia = window.matchMedia;
 
 afterEach(() => {
-  cleanup();
-  for (const stub of stubs) stub.mockRestore();
-  stubs = [];
+  try {
+    cleanup();
+  } finally {
+    window.matchMedia = originalMatchMedia;
+    for (const stub of stubs) stub.mockRestore();
+    stubs = [];
+  }
 });
 
 function focusedRow(): string | null {
@@ -113,18 +118,23 @@ function drawnAgainStubs(
       removeEventListener: () => {},
       removeListener: () => {},
     }) as MediaQueryList) as typeof window.matchMedia;
-  api.whoAmI = async () => ({ event_head: "0", kind: "user", login: "alice" });
-  api.listMyReplies = async () => ({ as_of: "", limit: 0, offset: 0, rows: [], total: 0 });
-  api.getCredentialPending = async () => null;
-  api.getAsksWaitingCount = async () => ({ count: 0 });
-  api.getMyState = async () => ({});
-  api.getMyAgentState = async () => ({});
-  api.listAgents = async () => [];
-  api.listProjects = async () => [];
-  api.listIssues = async () => [];
   const code = Promise.withResolvers<void>();
   stubs = [
     ...stubReads(),
+    spyOn(api, "listMyReplies").mockResolvedValue({
+      as_of: "",
+      limit: 0,
+      offset: 0,
+      rows: [],
+      total: 0,
+    }),
+    spyOn(api, "getCredentialPending").mockResolvedValue(null),
+    spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 0 }),
+    spyOn(api, "getMyState").mockResolvedValue({}),
+    spyOn(api, "getMyAgentState").mockResolvedValue({}),
+    spyOn(api, "listAgents").mockResolvedValue([]),
+    spyOn(api, "listProjects").mockResolvedValue([]),
+    spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(ROUTE_LOADERS, holds).mockImplementation(async () => {
       await code.promise;
       return () => null;

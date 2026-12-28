@@ -204,8 +204,15 @@ function setViewport(width: number): void {
 }
 
 const originalMatchMedia = window.matchMedia;
+const boundsName = "getBoundingClientRect";
+const originalBounds = Object.getOwnPropertyDescriptor(HTMLElement.prototype, boundsName);
 afterEach(() => {
   window.matchMedia = originalMatchMedia;
+  if (originalBounds === undefined) {
+    Reflect.deleteProperty(HTMLElement.prototype, boundsName);
+  } else {
+    Object.defineProperty(HTMLElement.prototype, boundsName, originalBounds);
+  }
 });
 
 beforeAll(async () => {
