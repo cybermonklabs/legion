@@ -94,6 +94,10 @@ go vet ./...
 bazel test //packages/envoy/checks/subject-order:subject_order_test
 ```
 
+The tests that run the query files of `docs/queries`, those of `internal/linequery` among them, use the DuckDB command-line program that `bazel/tools/pins.yaml` pins in its `duckdb` row (`duckdb-aarch64` on arm64).
+Set `DUCKDB` to that program's absolute path, or `go test ./...` fails there: such a test never skips.
+Take the program from the row's `primary` tarball and check its sha256 against the row's `digest`; under Bazel, `//bazel/tools:duckdb` declares the same file and the test's env sets `DUCKDB`.
+
 `checks/subject-order/depguard.yml` holds the order of Dispatch's subjects, the wire families' imports, lib's, and the independent evaluation's, which golangci-lint's depguard checks over every tree of Dispatch's code, generated files included.
 CI runs it as `//packages/envoy/checks/subject-order:subject_order_test`, with golangci-lint at the version `.github/ci-tools.yaml` pins.
 
