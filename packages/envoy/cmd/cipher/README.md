@@ -378,21 +378,28 @@ refused `ALREADY_ENROLLED` — and records what the broker said in `<out>/enroll
 every later `agent-secrets` call in that directory reads out to the caller. A run that succeeds
 removes it.
 
-One refusal is waited out instead: `ALREADY_ENROLLED` to a run that made the key itself, because
-the directory held no `key.pem` when it took `<out>/enroll.lock`. That is a pod whose key directory
-was emptied while its enrollment stayed live, as when the pod's microVM restarts and the in-memory
-volume that held `key.pem` starts empty under the same pod UID. The broker keeps that slot for the
-lost key until its lease ends (`BROKER_LEASE_SECONDS`, 900 s by default, held longer while no
-broker serves) and gives a token copied out of a pod no way to push a live key aside. So the run
-asks again every minute, and starts no ask that a minute's wait would put past an hour from its
-start; it logs in again only when its login has two minutes left. Its first such refusal writes
-one line to stderr and `<out>/enrollment.error` naming the pod and the wait, and a run whose slot
-frees enrols its key and removes the file. A run whose last ask is still refused exits 1 with a
-line saying the slot stayed live through every ask: something still renews it, or a broker outage
-holds its lease. An `enrollment` left from the lost key changes nothing and is replaced. A run that
-found `key.pem` in the directory exits 1 at the refusal, as before, whatever else it found there:
-so a later run on the same directory, such as the next of a start script's tries, does not wait
-again.
+One refusal is waited out instead: `ALREADY_ENROLLED` to a key `enroll --pod` made itself and the
+broker has not enrolled. That is a pod whose key directory was emptied while its enrollment stayed
+live, as when the pod's microVM restarts and the in-memory volume that held `key.pem` starts empty
+under the same pod UID. The broker keeps that slot for the lost key until its lease ends
+(`BROKER_LEASE_SECONDS`, 900 s by default, held longer while no broker serves) and gives a token
+copied out of a pod no way to push a live key aside. A run that finds no `key.pem` removes any
+`enrollment` left from the lost key, so no command pairs the new key with it, and writes
+`<out>/enrollment.wait`, naming the new key's thumbprint and when it was made, before the key. The
+run asks again every minute, and starts no ask that a minute's wait would put past an hour from
+when it made the key; every call it makes while it waits, the renewal of an enrollment its key
+already holds included, ends by then. Its first such refusal writes one line to stderr and
+`<out>/enrollment.error` naming the pod, when it made the key and when the wait ends, and a run
+whose slot frees enrols its key and removes both files. A run whose last ask is still refused
+exits 1 with a line saying the slot stayed live through every ask: something still renews it, or
+a broker outage holds its lease. A later run on the same directory, such as the next of a start
+script's tries after a run stopped, finds `enrollment.wait` naming its `key.pem` and waits only
+for what is left of that hour. A run that finds a `key.pem` that `enrollment.wait` does not name,
+an enrolled key or one an older client made, exits 1 at the refusal, as before. Before each ask,
+and before each ask again after an outage's wait, the run reads the token file again, since the
+kubelet rotates it in place, and logs in again when its login has two minutes left. A broker that
+refuses its login `LAUNCHER_INVALID`, as when another login of the pod replaced it, gets one new
+login and the same ask again.
 
 A broker that cannot check the pod's token, because the discovery document or the key set of the
 token's issuer cannot be read, refuses nothing: it answers 503 with `Retry-After`. A broker that

@@ -140,7 +140,7 @@ func TestEnrollPodWhoseKeyDirectoryWasEmptiedWaitsOutTheLostKeysLease(t *testing
 		t.Fatalf("enroll --pod armed a wait of %s, want a minute before it asks again", wait)
 	}
 	waiting := strings.TrimSpace(run.stderr.String())
-	for _, words := range []string{"pod uid " + podUID, "made a new key", "HTTP 409 ALREADY_ENROLLED", "asks again every 1m0s until that enrollment's lease ends, for at most 1h0m0s"} {
+	for _, words := range []string{"pod uid " + podUID, "that enroll --pod made at", "HTTP 409 ALREADY_ENROLLED", "asks again every 1m0s until that enrollment's lease ends", "1h0m0s after it made the key"} {
 		if !strings.Contains(waiting, words) {
 			t.Errorf("stderr while the run waits, %q, does not say %q", waiting, words)
 		}
@@ -188,7 +188,9 @@ func TestEnrollPodWhoseKeyDirectoryWasEmptiedWaitsOutTheLostKeysLease(t *testing
 	if got, err := readTrimmed(filepath.Join(out, enrollmentFile)); err != nil || got != id {
 		t.Fatalf("the enrollment file = %q (%v), want %s", got, err, id)
 	}
-	if _, err := os.Stat(filepath.Join(out, enrollmentErrorFile)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("%s is left in the key directory (%v); want it gone once the command enrolled", enrollmentErrorFile, err)
+	for _, left := range []string{enrollmentErrorFile, lostKeyMarker} {
+		if _, err := os.Stat(filepath.Join(out, left)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s is left in the key directory (%v); want it gone once the command enrolled", left, err)
+		}
 	}
 }

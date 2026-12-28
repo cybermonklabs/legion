@@ -572,9 +572,10 @@ func TestEnrollPodWaitsOutA503sRetryAfter(t *testing.T) {
 	})
 }
 
-func TestEnrollPodWaitsForALostKeysLeaseOnlyWhenItMadeTheKeyAndForAnHourAtMost(t *testing.T) {
+func TestEnrollPodWaitsForALostKeysLeaseOnlyForAKeyItMadeAndForAnHourAtMost(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv in its rows).
 	const login, enrolment, newID = "/v1/launcher-credentials/token", "/v1/enrollments", "enrollment-of-the-new-key"
+	const madeAt, endsAt = "made at 2026-12-28T05:08:38Z", "up to 2026-12-28T06:08:38Z"
 	start := time.Date(2026, time.December, 28, 5, 8, 38, 0, time.UTC)
 	token := fakePodToken(t, testPodAccount, testPodUID)
 	type answer struct {
@@ -583,23 +584,43 @@ func TestEnrollPodWaitsForALostKeysLeaseOnlyWhenItMadeTheKeyAndForAnHourAtMost(t
 		retryAfter string
 	}
 	held := answer{http.StatusConflict, "ALREADY_ENROLLED", ""}
-	serveSlot := func(t *testing.T, now func() time.Time, answers func(n int) answer) func() (logins, enrolments []time.Time) {
+	type sent struct {
+		at         time.Time
+		token      string
+		thumbprint string
+	}
+	type slot struct {
+		now     func() time.Time
+		answers func(n int) answer
+		renew   func(*http.Request)
+	}
+	serveSlot := func(t *testing.T, s slot) func() (logins, enrolments []sent) {
 		var mu sync.Mutex
-		var logged, enrolled []time.Time
+		var logged, enrolled []sent
 		broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_, _ = io.ReadAll(r.Body)
+			var body struct {
+				Token      string `json:"token"`
+				PodToken   string `json:"pod_token"`
+				Thumbprint string `json:"thumbprint"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if r.URL.Path == enrolment+"/"+newID+"/renew" && s.renew != nil {
+				s.renew(r)
+				_ = json.NewEncoder(w).Encode(map[string]any{"lease_expires_at": s.now().Add(15 * time.Minute)})
+				return
+			}
 			mu.Lock()
 			defer mu.Unlock()
 			switch r.URL.Path {
 			case login:
-				logged = append(logged, now())
-				_ = json.NewEncoder(w).Encode(map[string]any{"credential_id": "credential-for-the-pod", "expires_at": now().Add(time.Hour)})
+				logged = append(logged, sent{at: s.now(), token: body.Token})
+				_ = json.NewEncoder(w).Encode(map[string]any{"credential_id": "credential-for-the-pod", "expires_at": s.now().Add(time.Hour)})
 			case enrolment:
-				enrolled = append(enrolled, now())
-				a := answers(len(enrolled))
-				if a.status == http.StatusCreated {
-					w.WriteHeader(http.StatusCreated)
-					_ = json.NewEncoder(w).Encode(map[string]any{"enrollment_id": newID, "lease_expires_at": now().Add(15 * time.Minute)})
+				enrolled = append(enrolled, sent{at: s.now(), token: body.PodToken, thumbprint: body.Thumbprint})
+				a := s.answers(len(enrolled))
+				if a.status == http.StatusCreated || a.status == http.StatusOK {
+					w.WriteHeader(a.status)
+					_ = json.NewEncoder(w).Encode(map[string]any{"enrollment_id": newID, "lease_expires_at": s.now().Add(15 * time.Minute)})
 					return
 				}
 				if a.retryAfter != "" {
@@ -613,17 +634,42 @@ func TestEnrollPodWaitsForALostKeysLeaseOnlyWhenItMadeTheKeyAndForAnHourAtMost(t
 		}))
 		t.Cleanup(broker.Close)
 		t.Setenv("AGENT_SECRETS_URL", broker.URL)
-		return func() ([]time.Time, []time.Time) {
+		return func() ([]sent, []sent) {
 			mu.Lock()
 			defer mu.Unlock()
 			return slices.Clone(logged), slices.Clone(enrolled)
 		}
 	}
+	always := func(a answer) func(int) answer { return func(int) answer { return a } }
+	heldThenEnrolled := func(heldFor int) func(int) answer {
+		return func(n int) answer {
+			if n <= heldFor {
+				return held
+			}
+			return answer{status: http.StatusCreated}
+		}
+	}
 	minutes := func(n int) []time.Duration { return slices.Repeat([]time.Duration{time.Minute}, n) }
+	saysAll := func(t *testing.T, what, text string, words ...string) {
+		t.Helper()
+		for _, w := range words {
+			if !strings.Contains(text, w) {
+				t.Errorf("%s %q does not say %q", what, text, w)
+			}
+		}
+	}
+	twoLines := func(t *testing.T, stderr string) []string {
+		t.Helper()
+		lines := strings.Split(strings.TrimSpace(stderr), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("stderr %q, want two lines: one when the run starts to wait and one when it stops", stderr)
+		}
+		return lines
+	}
 
 	t.Run("an emptied directory waits an hour at most", func(t *testing.T) {
 		fake := clocktest.New(start)
-		asked := serveSlot(t, fake.Now, func(int) answer { return held })
+		asked := serveSlot(t, slot{now: fake.Now, answers: always(held)})
 		out := t.TempDir()
 		code, stdout, stderr, waits := enrolPodOnFakeClock(t, fake, writePodToken(t, token), out)
 		if code != 1 || stdout != "" {
@@ -636,31 +682,71 @@ func TestEnrollPodWaitsForALostKeysLeaseOnlyWhenItMadeTheKeyAndForAnHourAtMost(t
 		if len(enrolments) != 60 {
 			t.Fatalf("the run asked to enrol %d times, want 60: at its start and after each wait", len(enrolments))
 		}
-		if len(logins) != 2 || logins[1].Sub(logins[0]) != 58*time.Minute {
-			t.Fatalf("the run logged in at %v, want twice: at its start, and 58 minutes on, when its credential of an hour had two minutes left", logins)
+		if len(logins) != 2 || logins[1].at.Sub(logins[0].at) != 58*time.Minute {
+			t.Fatalf("the run logged in %d times, want twice: at its start, and 58 minutes on, when its credential of an hour had two minutes left", len(logins))
 		}
-		lines := strings.Split(strings.TrimSpace(stderr), "\n")
-		if len(lines) != 2 {
-			t.Fatalf("stderr %q, want two lines: one when the run starts to wait and one when it stops", stderr)
-		}
-		for _, words := range []string{"pod uid " + testPodUID, "made a new key", "HTTP 409 ALREADY_ENROLLED", "asks again every 1m0s", "for at most 1h0m0s from its start"} {
-			if !strings.Contains(lines[0], words) {
-				t.Errorf("the first line %q does not say %q", lines[0], words)
-			}
-		}
-		for _, words := range []string{"could not enrol", "stayed live through every ask of the 1h0m0s", "HTTP 409 ALREADY_ENROLLED"} {
-			if !strings.Contains(lines[1], words) {
-				t.Errorf("the last line %q does not say %q", lines[1], words)
-			}
-		}
+		lines := twoLines(t, stderr)
+		saysAll(t, "the first line", lines[0], "pod uid "+testPodUID, madeAt, "HTTP 409 ALREADY_ENROLLED", "asks again every 1m0s until that enrollment's lease ends, "+endsAt+", 1h0m0s after it made the key")
+		saysAll(t, "the last line", lines[1], "could not enrol", "stayed live through every ask "+endsAt+", 1h0m0s after enroll --pod made the key", "HTTP 409 ALREADY_ENROLLED")
 		if recorded, err := readTrimmed(filepath.Join(out, enrollmentErrorFile)); err != nil || recorded != lines[1] {
 			t.Fatalf("%s holds %q (%v), want the last line", enrollmentErrorFile, recorded, err)
 		}
 	})
 
+	t.Run("a run stopped mid-wait leaves the rest of its hour to the next run", func(t *testing.T) {
+		fake := clocktest.New(start)
+		asked := serveSlot(t, slot{now: fake.Now, answers: always(held)})
+		tokenFile := writePodToken(t, token)
+		out := t.TempDir()
+		first := startEnrolPod(t, fake, testPodService, tokenFile, out)
+		until, exited := first.next(t)
+		if exited || !until.Equal(start.Add(time.Minute)) {
+			t.Fatalf("the first run = exited %t, next wake %s; want it waiting a minute", exited, until)
+		}
+		if err := os.Remove(tokenFile); err != nil {
+			t.Fatal(err)
+		}
+		fake.Set(until)
+		if _, exited := first.next(t); !exited || first.code != 1 || !strings.Contains(first.stderr.String(), "--pod-token-file") {
+			t.Fatalf("the first run once its token file was gone = exited %t, exit %d, stderr %q; want exit 1 naming --pod-token-file", exited, first.code, first.stderr.String())
+		}
+		if err := os.WriteFile(tokenFile, []byte(token+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fake.Set(start.Add(30 * time.Minute))
+		code, _, stderr, waits := enrolPodOnFakeClock(t, fake, tokenFile, out)
+		if code != 1 || !slices.Equal(waits, minutes(29)) || !fake.Now().Equal(start.Add(59*time.Minute)) {
+			t.Fatalf("the next run on the directory = exit %d after waits %v, ending at %s, stderr %q; want it to wait out the rest of the first run's hour: 29 waits of a minute, ending at %s",
+				code, waits, fake.Now(), stderr, start.Add(59*time.Minute))
+		}
+		lines := twoLines(t, stderr)
+		saysAll(t, "the next run's first line", lines[0], madeAt, endsAt)
+		saysAll(t, "the next run's last line", lines[1], "stayed live through every ask "+endsAt)
+		if _, enrolments := asked(); len(enrolments) != 31 || enrolments[0].thumbprint != enrolments[30].thumbprint {
+			t.Fatalf("the two runs asked to enrol %d times, want 31 with one key: one ask before the first stopped, then 30", len(enrolments))
+		}
+	})
+
+	t.Run("a key whose hour has passed does not wait", func(t *testing.T) {
+		fake := clocktest.New(start)
+		asked := serveSlot(t, slot{now: fake.Now, answers: always(held)})
+		out := t.TempDir()
+		if _, _, _, err := podSessionKey(out, start.Add(-2*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		code, _, stderr, waits := enrolPodOnFakeClock(t, fake, writePodToken(t, token), out)
+		if code != 1 || len(waits) != 0 {
+			t.Fatalf("enroll --pod with a key made two hours ago = exit %d after waits %v, stderr %q; want exit 1 at once", code, waits, stderr)
+		}
+		saysAll(t, "stderr", stderr, "stayed live through every ask up to 2026-12-28T04:08:38Z")
+		if _, enrolments := asked(); len(enrolments) != 1 {
+			t.Fatalf("the run asked to enrol %d times, want once", len(enrolments))
+		}
+	})
+
 	t.Run("a rate limit while it waits is waited out", func(t *testing.T) {
 		fake := clocktest.New(start)
-		asked := serveSlot(t, fake.Now, func(n int) answer {
+		asked := serveSlot(t, slot{now: fake.Now, answers: func(n int) answer {
 			switch {
 			case n <= 3:
 				return held
@@ -668,7 +754,7 @@ func TestEnrollPodWaitsForALostKeysLeaseOnlyWhenItMadeTheKeyAndForAnHourAtMost(t
 				return answer{http.StatusTooManyRequests, "RATE_LIMITED", "30"}
 			}
 			return answer{status: http.StatusCreated}
-		})
+		}})
 		out := t.TempDir()
 		code, stdout, stderr, waits := enrolPodOnFakeClock(t, fake, writePodToken(t, token), out)
 		if code != 0 || strings.TrimSpace(stdout) != newID {
@@ -683,29 +769,117 @@ func TestEnrollPodWaitsForALostKeysLeaseOnlyWhenItMadeTheKeyAndForAnHourAtMost(t
 		if id, err := readTrimmed(filepath.Join(out, enrollmentFile)); err != nil || id != newID {
 			t.Fatalf("the enrollment file = %q (%v), want %s", id, err, newID)
 		}
-		if exists(filepath.Join(out, enrollmentErrorFile)) {
-			t.Fatalf("%s is left in the key directory; want it gone once the run enrolled", enrollmentErrorFile)
+		for _, left := range []string{enrollmentErrorFile, lostKeyMarker} {
+			if exists(filepath.Join(out, left)) {
+				t.Fatalf("%s is left in the key directory; want it gone once the run enrolled", left)
+			}
 		}
 	})
 
-	t.Run("a stale enrollment beside no key waits", func(t *testing.T) {
+	t.Run("a token the kubelet rotates during an outage goes on the retry", func(t *testing.T) {
 		fake := clocktest.New(start)
-		serveSlot(t, fake.Now, func(n int) answer {
+		asked := serveSlot(t, slot{now: fake.Now, answers: func(n int) answer {
 			if n == 1 {
-				return held
+				return answer{http.StatusServiceUnavailable, issuerUnavailable, "5"}
 			}
 			return answer{status: http.StatusCreated}
+		}})
+		tokenFile := writePodToken(t, token)
+		run := startEnrolPod(t, fake, testPodService, tokenFile, t.TempDir())
+		until, exited := run.next(t)
+		if exited || until.Sub(fake.Now()) != 5*time.Second {
+			t.Fatalf("enroll --pod after a 503 asking 5 s = exited %t, next wake %s; want a wait of 5 s", exited, until)
+		}
+		rotated := strings.TrimSuffix(token, ".c2ln") + ".cm90YXRlZA"
+		if err := os.WriteFile(tokenFile, []byte(rotated+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fake.Set(until)
+		if _, exited := run.next(t); !exited || run.code != 0 {
+			t.Fatalf("enroll --pod once the outage passed = exited %t, exit %d, stderr %q; want it enrolled", exited, run.code, run.stderr.String())
+		}
+		logins, enrolments := asked()
+		if len(logins) != 1 || len(enrolments) != 2 || enrolments[0].token != token || enrolments[1].token != rotated {
+			t.Fatalf("the run logged in %d times and asked to enrol %d times; want 1 and 2, the retry carrying the token the kubelet wrote during the wait", len(logins), len(enrolments))
+		}
+	})
+
+	for _, row := range []struct {
+		name    string
+		answers func(int) answer
+		code    int
+	}{
+		{"a login another process replaced is made again", func(n int) answer {
+			if n == 1 {
+				return answer{http.StatusUnauthorized, "LAUNCHER_INVALID", ""}
+			}
+			return answer{status: http.StatusCreated}
+		}, 0},
+		{"a login refused again once made again ends the run", always(answer{http.StatusUnauthorized, "LAUNCHER_INVALID", ""}), 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fake := clocktest.New(start)
+			asked := serveSlot(t, slot{now: fake.Now, answers: row.answers})
+			code, _, stderr, waits := enrolPodOnFakeClock(t, fake, writePodToken(t, token), t.TempDir())
+			if code != row.code || len(waits) != 0 {
+				t.Fatalf("enroll --pod = exit %d after waits %v, stderr %q; want exit %d and no wait", code, waits, stderr, row.code)
+			}
+			logins, enrolments := asked()
+			if len(logins) != 2 || len(enrolments) != 2 || enrolments[0].thumbprint != enrolments[1].thumbprint {
+				t.Fatalf("the run logged in %d times and asked to enrol %d times, want twice each with one key", len(logins), len(enrolments))
+			}
+			if row.code == 1 {
+				saysAll(t, "stderr", stderr, "could not enrol: HTTP 401 LAUNCHER_INVALID")
+			}
 		})
+	}
+
+	t.Run("a renewal still unanswered when the hour ends is given up", func(t *testing.T) {
+		fake := clocktest.New(start)
+		serveSlot(t, slot{now: fake.Now, answers: func(n int) answer {
+			if n < 3 {
+				return held
+			}
+			fake.Set(start.Add(time.Hour - 200*time.Millisecond))
+			return answer{status: http.StatusOK}
+		}, renew: func(r *http.Request) {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(10 * time.Second):
+			}
+		}})
+		began := time.Now()
+		code, stdout, stderr, _ := enrolPodOnFakeClock(t, fake, writePodToken(t, token), t.TempDir())
+		if took := time.Since(began); code != 1 || stdout != "" || took > 5*time.Second {
+			t.Fatalf("enroll --pod whose renewal hangs at the end of the hour = exit %d after %s, stdout %q, stderr %q; want exit 1 once the hour ended, before the renewal's answer 10 s on", code, took, stdout, stderr)
+		}
+		saysAll(t, "stderr", stderr, "could not renew the lease of the enrollment it already holds")
+	})
+
+	t.Run("a stale enrollment beside no key is removed before the new key is written", func(t *testing.T) {
+		fake := clocktest.New(start)
+		serveSlot(t, slot{now: fake.Now, answers: heldThenEnrolled(1)})
 		out := t.TempDir()
 		if err := writeFileAtomic(filepath.Join(out, enrollmentFile), []byte("enrollment-of-the-lost-key\n")); err != nil {
 			t.Fatal(err)
 		}
-		code, stdout, stderr, waits := enrolPodOnFakeClock(t, fake, writePodToken(t, token), out)
-		if code != 0 || !slices.Equal(waits, minutes(1)) {
-			t.Fatalf("enroll --pod over a directory holding an enrollment and no key = exit %d after waits %v, stdout %q, stderr %q; want one wait, then the new enrollment", code, waits, stdout, stderr)
+		run := startEnrolPod(t, fake, testPodService, writePodToken(t, token), out)
+		until, exited := run.next(t)
+		if exited {
+			t.Fatalf("enroll --pod over a directory holding an enrollment and no key = exit %d, stderr %q; want it to wait", run.code, run.stderr.String())
+		}
+		if exists(filepath.Join(out, enrollmentFile)) {
+			t.Fatal("the lost key's enrollment is still in the directory while the run waits; want it removed before the new key was written, so no command pairs the new key with it")
+		}
+		if _, err := keyDirSource(out).held(); err == nil || !strings.Contains(err.Error(), madeAt) {
+			t.Fatalf("a command reading the key directory while the run waits gets %v, want a refusal quoting the wait line", err)
+		}
+		fake.Set(until)
+		if _, exited := run.next(t); !exited || run.code != 0 {
+			t.Fatalf("enroll --pod once its slot was free = exited %t, exit %d, stderr %q; want it enrolled", exited, run.code, run.stderr.String())
 		}
 		if id, err := readTrimmed(filepath.Join(out, enrollmentFile)); err != nil || id != newID {
-			t.Fatalf("the enrollment file = %q (%v), want %s in place of the lost key's", id, err, newID)
+			t.Fatalf("the enrollment file = %q (%v), want %s", id, err, newID)
 		}
 	})
 
@@ -714,13 +888,16 @@ func TestEnrollPodWaitsForALostKeysLeaseOnlyWhenItMadeTheKeyAndForAnHourAtMost(t
 		enrollment bool
 	}{
 		{"a directory that held its key and its enrollment does not wait", true},
-		{"a directory that held its key alone does not wait", false},
+		{"a directory that held a key enroll --pod did not make does not wait", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := clocktest.New(start)
-			asked := serveSlot(t, fake.Now, func(int) answer { return held })
+			asked := serveSlot(t, slot{now: fake.Now, answers: always(held)})
 			out := t.TempDir()
-			if _, err := enrollSessionKey(out); err != nil {
+			if _, _, _, err := podSessionKey(out, start); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(out, lostKeyMarker)); err != nil {
 				t.Fatal(err)
 			}
 			if row.enrollment {
@@ -735,7 +912,7 @@ func TestEnrollPodWaitsForALostKeysLeaseOnlyWhenItMadeTheKeyAndForAnHourAtMost(t
 			if _, enrolments := asked(); len(enrolments) != 1 {
 				t.Fatalf("the run asked to enrol %d times, want once", len(enrolments))
 			}
-			if !strings.Contains(stderr, "could not enrol: HTTP 409 ALREADY_ENROLLED") || strings.Contains(stderr, "made a new key") {
+			if !strings.Contains(stderr, "could not enrol: HTTP 409 ALREADY_ENROLLED") || strings.Contains(stderr, "made at") {
 				t.Fatalf("stderr %q, want the broker's refusal and no wait", stderr)
 			}
 		})
