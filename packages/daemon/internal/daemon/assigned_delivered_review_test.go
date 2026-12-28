@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -114,7 +113,7 @@ func TestAssignedDeliveredReviewStartsAtItsRecordedHead(t *testing.T) {
 		t.Fatalf("reviewer spawns = %+v, want one for %s..%s", calls, assignedBase, assignedHead)
 	}
 	c := m.Claim()
-	if d := c.Pending; d == nil || d.Entry != row.ID || d.ID != fmt.Sprintf("outbox:%d", row.ID) || d.Phase != phase.Reviewing || !strings.Contains(d.Task, "delivered implementation") {
+	if d := c.Pending; d == nil || d.Entry != row.ID || d.ID != record.OutboxDeliveryID(row.ID) || d.Phase != phase.Reviewing || !strings.Contains(d.Task, "delivered implementation") {
 		t.Fatalf("assigned start %d left pending %+v", row.ID, d)
 	}
 	if got := readIssue(t, r.pool, r.issue.Key); got.Phase != phase.Verifying {

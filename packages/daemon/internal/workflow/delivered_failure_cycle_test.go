@@ -55,14 +55,15 @@ func TestADeliveredFailureLeavesNoCycleBeforeItsCorrection(t *testing.T) {
 	if got := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]; got.State != record.TaskPassed {
 		t.Fatalf("after c's merge, a is %s, want passed with its corrective work still owed", got.State)
 	}
-	var open int
-	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		defects, err := record.NewStore().OpenDefects(context.Background(), tx, f.issue.Key)
-		open = len(defects)
+	records := record.NewStore()
+	var reported []record.Defect
+	seedRecord(t, f.pool, func(tx pgx.Tx) (err error) {
+		reported, err = records.OpenDefects(t.Context(), tx, f.issue.Key)
 		return err
 	})
-	if open != 1 {
-		t.Fatalf("open defects after c's merge = %d, want one", open)
+	if len(reported) != 1 || reported[0].Kind != record.DefectKindDefect ||
+		reported[0].Role != claim.RoleReviewer || reported[0].Head != mergedFailureHead {
+		t.Fatalf("open defects after c's merge = %+v, want one from c's review of %s", reported, mergedFailureHead)
 	}
 	var started bool
 	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) (err error) {
@@ -88,13 +89,16 @@ func TestADeliveredFailureLeavesNoCycleBeforeItsCorrection(t *testing.T) {
 		t.Fatalf("the issue stands at generation %d with next change %d once its runs ended and its checks were read; want the corrective change, generation 2, started although a stays passed: a stuck input must not hold the change that owes its pass",
 			issue2.Generation, issue2.NextChange)
 	}
-	var carried int
-	if err := f.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'notice'
-		and payload->>'kind' = 'next-change' and payload->>'reason' like '%failed task a, whose work is already on main%'`, f.issue.Key).Scan(&carried); err != nil {
-		t.Fatal(err)
+	var carried []record.Defect
+	seedRecord(t, f.pool, func(tx pgx.Tx) (err error) {
+		carried, err = records.OpenDefects(t.Context(), tx, f.issue.Key)
+		return err
+	})
+	if len(carried) != 1 || carried[0].ID != reported[0].ID || carried[0].CarriedBy != 2 {
+		t.Errorf("open defects in the next change = %+v, want original defect %d carried by generation 2", carried, reported[0].ID)
 	}
-	if carried != 1 {
-		t.Errorf("%d next-change notices carry a's defect; want the one: the corrective change is the one that owes a's independent pass", carried)
+	if notices := noticesOf(t, f.pool, f.issue.Key, "next-change"); len(notices) != 1 || notices[0].Role != claim.RoleArchitect {
+		t.Errorf("next-change notices = %+v, want one for the architect", notices)
 	}
 
 	corrective := plan.Task{ID: "a", Text: "Correct the defect a's reviewer found.", Steps: []plan.Step{{Role: "implementer"}, {Role: "tester"}}}
@@ -107,7 +111,6 @@ func TestADeliveredFailureLeavesNoCycleBeforeItsCorrection(t *testing.T) {
 	}
 
 	// Both the generation and the head identify the work covered by a pass.
-	records := record.NewStore()
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		if err := records.PutAttestation(t.Context(), tx, record.Attestation{Issue: f.issue.Key, Generation: 1, Task: "a", Attester: "a",
 			Position: 2, Entry: 1, SourceHead: "head-a", ReadHead: "head-a", Verdict: "pass", Report: "old-review"}); err != nil {

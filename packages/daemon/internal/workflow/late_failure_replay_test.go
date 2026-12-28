@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -12,17 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// TestALateFailureOfDeliveredWorkRecordsOneDefectOnReplay reads what the failed independent check
-// of delivered work leaves, and what replaying it leaves. The owner ruled on 2026-12-27: record the
-// failure and let the reporter proceed; do not count it as a pass; it must not undo the delivery,
-// strand the reporter, or verify a close. Replaying the report — the same fact again, then again —
-// must leave exactly the one defect, still no pass of a, a still not done, and the issue not done.
-//
-// What this proves, measured: the defect count is read in full (a planted second PutDefect in
-// Engine.RecordDefect turns it red). The open-defect fence in RecordDefect is NOT what keeps the
-// count at one on these replays: with the fence removed the test stays green, because none of
-// these replays — the same fact again, a new key, two settles — reaches RecordDefect a second
-// time. They are stopped before it.
+// TestALateFailureOfDeliveredWorkRecordsOneDefectOnReplay checks that a late failed review and its replays retain one defect and record no pass.
 func TestALateFailureOfDeliveredWorkRecordsOneDefectOnReplay(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -40,9 +31,6 @@ func TestALateFailureOfDeliveredWorkRecordsOneDefectOnReplay(t *testing.T) {
 	report.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleReviewer).Entry.Entry
 	mustTake(t, "C's report", completeRaw(t, f.pool, f.engine, report.HandoffRecord, report))
 
-	one := mergedDefect{kind: record.DefectKindDefect, role: claim.RoleReviewer, head: mergedFailureHead,
-		text: "Step 1 (reviewer) of task c of LEGION-208 failed task a, whose work is already on main, so no return can take it back. " +
-			"Its report (record review-report): done"}
 	settles := 0
 	settle := func() {
 		t.Helper()
@@ -62,7 +50,21 @@ func TestALateFailureOfDeliveredWorkRecordsOneDefectOnReplay(t *testing.T) {
 		default:
 			completeRaw(t, f.pool, f.engine, report.HandoffRecord, report)
 		}
-		wantDefects(t, f.pool, f.issue.Key, one)
+		var defects []record.Defect
+		seedRecord(t, f.pool, func(tx pgx.Tx) (err error) {
+			defects, err = record.NewStore().Defects(t.Context(), tx, f.issue.Key)
+			return err
+		})
+		if len(defects) != 1 || defects[0].Kind != record.DefectKindDefect || defects[0].Role != claim.RoleReviewer ||
+			defects[0].Head != mergedFailureHead || defects[0].Generation != 1 || !defects[0].Open() ||
+			!strings.Contains(defects[0].Text, report.HandoffRecord) || !strings.Contains(defects[0].Text, report.Summary) {
+			t.Errorf("%s: defects = %+v, want one open reviewer defect of generation 1 for %s from %s",
+				replay, defects, mergedFailureHead, report.HandoffRecord)
+		}
+		notices := noticesOf(t, f.pool, f.issue.Key, "defect-reported")
+		if len(notices) != 1 || notices[0].Role != claim.RoleArchitect || !strings.Contains(notices[0].Reason, report.HandoffRecord) {
+			t.Errorf("%s: defect-reported notices = %+v, want one to the architect identifying %s", replay, notices, report.HandoffRecord)
+		}
 		tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
 		var passes int
 		seedRecord(t, f.pool, func(tx pgx.Tx) error {
