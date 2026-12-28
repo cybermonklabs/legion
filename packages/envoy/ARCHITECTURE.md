@@ -190,6 +190,10 @@ The three share one module, which pins their dependency versions, and one image;
 - A role is hidden from a reader where the project in its name is, or where every session that holds it is.
   Row security hides those rows from a request, and a rule that hides only what it finds would then show the role.
   So `dispatch_project_hidden_private` and `dispatch_role_held_hidden` answer both questions as the tables' owner.
+- A read by an agent's id takes only the entries that show the reader that agent as their writer, so that no filter, count or time tells who wrote an entry that shows Dispatch.
+  A function that finds keys by an agent's id holds the condition inside (`ownerNamesAgentSQL`), a request's own statement holds it beside its filter (`NamesAgentSQL`), and a read that has the rows at hand asks `hiddenActorsOf`.
+  A field that holds an agent's id alone asks `shownSessionsTo`, in an answer and in an event.
+  The answers for an agent leave out an item that only a hidden entry of that agent explains (`answerTies`).
 
 - Dispatch records each use of a session, and ties the session to its person, before the request writes content.
   Each of the two first waits at most 200 ms for a lock.
