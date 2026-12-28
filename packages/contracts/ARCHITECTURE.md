@@ -10,7 +10,7 @@ It has no release of its own and depends at run time on `zod` and `uuid` alone.
 The side that defines a shape holds its source; the other side is generated from it or held to it by a fixture, apart from the delivery modes' hand-written checks (Invariants).
 
 - Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, the shared limits, the words and bounds of native delivery (`src/envoy-native-*.ts`), the Dispatch specs the `dispatch` command is built from, the typed-block schema, and the launcher's local connection with the requests that the `dispatch` command saves (`schemas/launcher.schema.json`).
-  `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`: the native words and bounds, with the envelope's raw-field reading that `StatedSender` uses, go into `listenerwire/native`, `LegionProjectToken` into `listenerwire`, and the launcher's contract into `launcherwire`.
+  `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`: the native words and bounds, with the one Go reader of a stored envelope, go into `listenerwire/native`, `LegionProjectToken` into `listenerwire`, and the launcher's contract into `launcherwire`.
   The rules of the launcher's contract are the descriptions in its schema, which both languages get as comments.
   Its ACP content blocks are a copy of the ones in `github.com/coder/acp-go-sdk`, for TypeScript alone: Go uses the SDK's types, and a Go test holds the copy's fields to them.
 
@@ -54,6 +54,9 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
   The shared schemas derive from it; the `dispatch_send_to_agent` spec, the listener's `isDeliveryMode`, the Dispatch server's `validDelivery` and the delivery checks of the server's tables spell the set by hand, so a new mode changes each of them too.
 
 - Dispatch, its clients and the plugins ship separately, so extend the envelope with backward-compatible additions.
+  A viewer counts a frame of a kind it does not know as an unreadable record when a replay holds it, and drops it when it arrives live.
+  So a replay never holds a `plan` or `subagents` frame: a session must send both live, an empty list too, after each replay it answers and each time a watch starts again.
+  A subagent is `incomplete` when it was stopped or when no end was recorded for it.
 
 - A role's claim token comes only from `roleToken` (`src/legion-roles.ts`), which matches the daemon's `claim.NewToken` byte for byte.
 
@@ -63,7 +66,7 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 - Import `@legion/contracts/legion-api`, never the barrel, so a bundle that does not speak to the daemon does not carry it.
 
-- Import `@legion/contracts/envoy-native`, never the barrel, so a bundle that does not speak native delivery carries none of its codecs; the barrel reaches native delivery through the subject constants, parsers, session validation and `legionTokenProject` that `src/subject-project.ts` reads.
+- Import `@legion/contracts/envoy-native`, never the barrel, so a bundle that does not speak native delivery carries none of its codecs; the barrel reaches native delivery through the subject constants, parsers, session validation and `legionTokenProject` that `src/subject-project.ts` reads, and the JSON depth check that the envelope decoder reads.
 
 - A Dispatch shape goes in its area's `src/dispatch-api-*.ts`, which `src/dispatch-api.ts` re-exports.
   A page takes a plain value from a subpath that builds no schema (`dispatch-api-constants`, `dispatch-api-graph`, `dispatch-api-limits`, `dispatch-tools-constants`, `going`), since a bundler keeps a module's schemas with any value it uses.
