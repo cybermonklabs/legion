@@ -4,7 +4,7 @@ body: |-
   role service and ask it who holds a role. For each project of the daemon's account, its grant now has
   the publish of `envoy.roles.v1.send.daemon.<project token>` and of
   `envoy.roles.v1.read.daemon.<project token>`, and the subscribe of
-  `_INBOX_envoy.daemon.<project token>.roles.>` (`natsgrant.RoleDaemon`). An entry `daemon/-/*` keeps
+  `_INBOX_envoy.daemon.<project token>.roles.>` (`natsgrant.WithinProjects`). An entry `daemon/-/*` keeps
   the grant that it had. `native.RoleReadSubject` builds the subject of the question.
 time: 2026-12-28T00:15:00Z
 custom:
