@@ -980,7 +980,7 @@ func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) 
 
 		deps := Deps{Store: database, Publisher: &recordingPublisher{}}
 		holder := holding(t, deps).instance
-		pending, _, _, err := readBatch(context.Background(), deps)
+		pending, _, _, err := readBatch(context.Background(), deps, holder)
 		if err != nil {
 			t.Fatalf("scan the batch: %v", err)
 		}
@@ -1008,7 +1008,7 @@ func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) 
 
 		deps := Deps{Store: database, Publisher: &recordingPublisher{}}
 		holder := holding(t, deps).instance
-		pending, _, _, err := readBatch(context.Background(), deps)
+		pending, _, _, err := readBatch(context.Background(), deps, holder)
 		if err != nil {
 			t.Fatalf("scan the batch: %v", err)
 		}
@@ -1033,9 +1033,10 @@ func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) 
 		breakDocumentCredits(t, database, spec)
 
 		publisher := &heldPublisher{}
-		stop := run(t, database, publisher, broker)
-		publisher.waitFor(t, "the comment sent", func() bool {
-			return slices.Contains(publisher.sent(), "notifications.dispatch.issue.T-1.comment.created")
+		stop := scanOn(t, database, outboxOn(database, publisher, broker))
+		publisher.waitFor(t, "the comment sent in the topic family's batch", func() bool {
+			batches := publisher.batched()
+			return len(batches) == 1 && slices.Contains(batches[0], "notifications.dispatch.issue.T-1.comment.created")
 		})
 		stop()
 		assertReleased(t, database, commented, message)
