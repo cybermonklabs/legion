@@ -23,6 +23,11 @@ dispatch_release_build: builds the pinned source archive and frozen Bun install 
 bazel/dispatch_release_sources.bzl. The build uses only those files and the repository's
 verified Go proxy (GOPROXY=file://); it does not fetch or install anything from the network.
 
+dispatch_release_fetch: downloads the three as one published archive and checks its SHA-256. It is
+an action of its own, and the only one with the network. Its output stays packed, and an action that
+reads it unpacks it in its own work directory (UNPACK_RELEASE). So where the remote cache holds both
+actions, Bazel reads the archive's digest from it and writes neither the archive nor its files.
+
 dispatch_tree_build: this tree's own build, laid out as build-dispatch-build.sh lays out an earlier
 one, from Bazel outputs of this tree (the server, the web app, the `dispatch` command bundle) and its
 source files (pmdoc's corpus and block manifest, text's reference-form fixtures), its server and
@@ -203,8 +208,31 @@ def _is_commit(text):
 
 DispatchReleaseSourceInfo = provider(
     doc = "The pinned release inputs for an offline build.",
-    fields = {"archive": "The commit's source.tar.", "commit": "The full sha.", "files": "The archive, frozen install and Go proxy files.", "install": "The commit's node_modules.tar."},
+    fields = {
+        "archive": "The published .tar.zst of source.tar, node_modules.tar and goproxy/, or the commit's source.tar with the other two beside it.",
+        "commit": "The full sha.",
+        "files": "The archive, and the two beside a source.tar.",
+    },
 )
+
+# With archive, bun and work set, sets release to the directory of source.tar, node_modules.tar and
+# goproxy/, or of member alone where that is set. Bun reads the zstd: @zstd's runtime inputs name the
+# machine's own libraries, which would give each machine image its own key for every release build.
+UNPACK_RELEASE = """
+release=${archive%/*}
+if [[ $archive == *.tar.zst ]]; then
+  release=$work/release
+  mkdir -p "$release"
+  "$bun" -e '
+    const { createReadStream } = require("node:fs");
+    const { pipeline } = require("node:stream");
+    const { createZstdDecompress } = require("node:zlib");
+    pipeline(createReadStream(process.argv[1]), createZstdDecompress(), process.stdout, (error) => {
+      if (error) throw error;
+    });
+  ' "$archive" | tar -xf - -C "$release" ${member:-}
+fi
+"""
 
 def _release_build_resources(_os, _inputs_size):
     return {"cpu": 1, "memory": 7200}
@@ -213,7 +241,7 @@ def _dispatch_release_inputs_impl(ctx):
     files = depset([ctx.file.archive, ctx.file.install] + ctx.files.proxy)
     return [
         DefaultInfo(files = files),
-        DispatchReleaseSourceInfo(archive = ctx.file.archive, commit = ctx.attr.commit, files = files, install = ctx.file.install),
+        DispatchReleaseSourceInfo(archive = ctx.file.archive, commit = ctx.attr.commit, files = files),
     ]
 
 dispatch_release_inputs = rule(
@@ -227,16 +255,78 @@ dispatch_release_inputs = rule(
     doc = "The files fetched by a Dispatch release source repository.",
 )
 
-def _dispatch_release_archive_impl(ctx):
-    return [DefaultInfo(files = depset([ctx.file.archive]))]
+_FETCH_COMMAND = """
+set -euo pipefail
+curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --speed-limit 1024 --speed-time 60 -o "$1" "$2"
+sha256sum --check --quiet - <<<"$3  $1"
+"""
 
-dispatch_release_archive = rule(
-    implementation = _dispatch_release_archive_impl,
+def _dispatch_release_fetch_impl(ctx):
+    archive = ctx.actions.declare_file(ctx.label.name + ".tar.zst")
+    ctx.actions.run_shell(
+        command = _FETCH_COMMAND,
+        arguments = [archive.path, ctx.attr.url, ctx.attr.sha256],
+        outputs = [archive],
+        env = {"PATH": "/usr/bin:/bin"},
+        execution_requirements = {"no-remote-exec": "1", "requires-network": "1"},
+        mnemonic = "DispatchReleaseFetch",
+        progress_message = "Fetching Dispatch at %s for %%{label}" % ctx.attr.commit,
+    )
+    files = depset([archive])
+    return [
+        DefaultInfo(files = files),
+        DispatchReleaseSourceInfo(archive = archive, commit = ctx.attr.commit, files = files),
+    ]
+
+dispatch_release_fetch = rule(
+    implementation = _dispatch_release_fetch_impl,
     attrs = {
-        "archive": attr.label(allow_single_file = True, mandatory = True),
-        "recipe": attr.label(),
+        "commit": attr.string(mandatory = True),
+        "sha256": attr.string(mandatory = True),
+        "url": attr.string(mandatory = True),
     },
-    doc = "One prepared archive, with its source preparation input visible to target selection.",
+    doc = "A published archive of a Dispatch release's inputs, held to its SHA-256.",
+)
+
+_MEMBER_COMMAND = """
+set -euo pipefail
+bun=$(readlink -f "$1")
+archive=$2
+output=$3
+member=${output##*/}
+work=$output.work
+trap 'rm -rf -- "$work"' EXIT
+mkdir -p "$work"
+""" + UNPACK_RELEASE + """
+mv -- "$release/$member" "$output"
+"""
+
+def _dispatch_release_member_impl(ctx):
+    source = ctx.attr.source[DispatchReleaseSourceInfo]
+    if not source.archive.path.endswith(".tar.zst"):
+        path = source.archive.dirname + "/" + ctx.attr.member
+        return [DefaultInfo(files = depset([file for file in source.files.to_list() if file.path == path]))]
+    output = ctx.actions.declare_file(ctx.label.name + "/" + ctx.attr.member)
+    ctx.actions.run_shell(
+        command = _MEMBER_COMMAND,
+        arguments = [ctx.file._bun.path, source.archive.path, output.path],
+        inputs = [ctx.file._bun, source.archive],
+        outputs = [output],
+        env = {"PATH": "/usr/bin:/bin"},
+        mnemonic = "DispatchReleaseMember",
+        progress_message = "Unpacking %s for %%{label}" % ctx.attr.member,
+    )
+    return [DefaultInfo(files = depset([output]))]
+
+dispatch_release_member = rule(
+    implementation = _dispatch_release_member_impl,
+    attrs = {
+        "member": attr.string(mandatory = True, values = ["source.tar", "node_modules.tar"]),
+        "recipe": attr.label(),
+        "source": attr.label(mandatory = True, providers = [DispatchReleaseSourceInfo]),
+        "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
+    },
+    doc = "One tar of a release's inputs, with its source preparation input visible to target selection.",
 )
 
 _RELEASE_COMMAND = """
@@ -247,8 +337,6 @@ build=$PWD/$3
 archive=$PWD/$4
 commit=$5
 output=$PWD/$6
-install=$PWD/$7
-proxy=${archive%/*}/goproxy
 # A fixed path, the output's with .work added, never mktemp's: Bun writes each bundled module's path,
 # relative to the directory it runs in (this action's), into dispatch.js as a comment, and with a
 # random name two builds of one commit differed in those comments alone, so a rebuild changed the
@@ -263,20 +351,21 @@ trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 mkdir -p "$work/bin" "$work/home" "$work/tmp"
 for name in bun bunx node; do ln -s "$bun" "$work/bin/$name"; done
 ln -s "$go" "$work/bin/go"
+""" + UNPACK_RELEASE + """
 export CGO_ENABLED=0
 gotags=()
-if [ $# -gt 7 ]; then
-  gotags=(--gotags "$8")
-  cc=$PWD/$9
-  zig=$PWD/${10}
-  zig_cache=$PWD/${11}
+if [ $# -gt 6 ]; then
+  gotags=(--gotags "$7")
+  cc=$PWD/$8
+  zig=$PWD/$9
+  zig_cache=$PWD/${10}
 """ + ZIG_ENVIRONMENT + """
 fi
 PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work/tmp" GOPATH="$work/gopath" GOCACHE="$work/gocache" \\
   GOMODCACHE="$work/modcache" GOFLAGS="-trimpath -modcacherw" GOTOOLCHAIN=local \\
-  GOPROXY="file://$proxy" GOSUMDB=off GONOSUMDB= GONOPROXY= GOPRIVATE= GOINSECURE= GOENV=off \\
+  GOPROXY="file://$release/goproxy" GOSUMDB=off GONOSUMDB= GONOPROXY= GOPRIVATE= GOINSECURE= GOENV=off \\
   DO_NOT_TRACK=1 NO_COLOR=1 \\
-  "$build" --commit "$commit" --archive "$archive" --node-modules "$install" "${gotags[@]}" --out "$work/out" >&2
+  "$build" --commit "$commit" --archive "$release/source.tar" --node-modules "$release/node_modules.tar" "${gotags[@]}" --out "$work/out" >&2
 mkdir -p "$output"
 cp -R "$work/out/." "$output/"
 """
@@ -290,7 +379,7 @@ def _dispatch_release_build_impl(ctx):
     zig = [ctx.file._cc, ctx.file._zig, ctx.file._zig_cache] if ctx.attr.cgo_gotags else []
     ctx.actions.run_shell(
         command = _RELEASE_COMMAND,
-        arguments = [ctx.file._bun.path, sdk.go.path, ctx.file._build_script.path, source.archive.path, source.commit, output.path, source.install.path] +
+        arguments = [ctx.file._bun.path, sdk.go.path, ctx.file._build_script.path, source.archive.path, source.commit, output.path] +
                     ([",".join(ctx.attr.cgo_gotags)] + [file.path for file in zig] if zig else []),
         inputs = depset(
             [ctx.file._bun, ctx.file._build_script, sdk.go, sdk.root_file, sdk.package_list] + zig + (ctx.files._zig_lib if zig else []),

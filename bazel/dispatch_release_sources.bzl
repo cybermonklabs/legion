@@ -52,8 +52,6 @@ bash "$downloader" "$go" "$pinned" "$work/src" "$out/goproxy" dispatch_release_s
 
 _BUILD = """load("@@//packages/envoy/scripts:defs.bzl", "dispatch_release_inputs")
 
-exports_files(["source.tar", "node_modules.tar"])
-
 dispatch_release_inputs(
     name = "release",
     archive = "source.tar",
@@ -63,6 +61,20 @@ dispatch_release_inputs(
     visibility = ["//visibility:public"],
 )
 """
+
+_ARCHIVE_BUILD = """load("@@//packages/envoy/scripts:defs.bzl", "dispatch_release_fetch")
+
+dispatch_release_fetch(
+    name = "release",
+    commit = {commit},
+    sha256 = {sha256},
+    url = {url},
+    visibility = ["//visibility:public"],
+)
+"""
+
+# The two releases that ci's small tests run.
+_UNPACKED = ["dispatch_base_release_source", "dispatch_previous_release_source"]
 
 def _is_commit(value):
     return len(value) == 40 and all([char in "0123456789abcdef" for char in value.elems()])
@@ -127,6 +139,27 @@ _dispatch_release_source = repository_rule(
     },
 )
 
+def _dispatch_release_archive_impl(rctx):
+    rctx.file("BUILD.bazel", _ARCHIVE_BUILD.format(
+        commit = repr(rctx.attr.commit),
+        sha256 = repr(rctx.attr.sha256),
+        url = repr(rctx.attr.url),
+    ), executable = False)
+    return rctx.repo_metadata(reproducible = True)
+
+_dispatch_release_archive = repository_rule(
+    implementation = _dispatch_release_archive_impl,
+    attrs = {
+        "commit": attr.string(mandatory = True),
+        "sha256": attr.string(mandatory = True),
+        "url": attr.string(mandatory = True),
+    },
+    doc = """A published archive, which a build action downloads.
+
+Bazel hashes every file of an external repository that an action reads, so an archive fetched here
+is on the disk even where the remote cache holds all that is built from it.""",
+)
+
 def _release_inputs(ctx):
     pins = read_dispatch_pins(ctx, Label("//packages/envoy/scripts:dispatch-build-pins.txt"))
     platform = None
@@ -187,13 +220,16 @@ def _dispatch_release_sources_impl(mctx):
                 sha256 = archive.sha256.get(platform, "")
                 if len(sha256) != 64 or any([char not in "0123456789abcdef" for char in sha256.elems()]):
                     fail("%s: archive requires a full SHA-256 for %s" % (release.name, platform))
-                filename = "%s-%s-%s-%s.tar.zst" % (release.name, commit, platform, archive.variant)
+                url = DISPATCH_CI_ARCHIVE_ROOT + "%s-%s-%s-%s.tar.zst" % (release.name, commit, platform, archive.variant)
+                if release.name not in _UNPACKED:
+                    _dispatch_release_archive(name = release.name, commit = commit, sha256 = sha256, url = url)
+                    continue
                 http_archive(
                     name = release.name,
                     build_file_content = _BUILD.format(commit = repr(commit)),
                     sha256 = sha256,
                     type = "tar.zst",
-                    urls = [DISPATCH_CI_ARCHIVE_ROOT + filename],
+                    urls = [url],
                 )
                 continue
             _dispatch_release_source(

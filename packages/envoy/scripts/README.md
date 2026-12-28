@@ -2403,16 +2403,21 @@ rank-first commits, and the floor release's (`FLOOR_COMMIT`), which every fetche
 from.
 `dispatch-build-prepare.sh` and the `@dispatch_build_pins` repository read the same file.
 
-The Go two-build tests read their builds as Bazel outputs. Each `dispatch_release_sources`
-repository fetches one pinned commit, archives its tree, installs its locked Bun dependencies
-without lifecycle scripts, adds the cyclic bin links, and downloads the Go modules the commit
-pins. `dispatch_release_build` takes the two archives and the files in the Go proxy as declared
-inputs, then runs `build-dispatch-build.sh` with no registry or Git access. The action cache holds
-the compiled results. Its `cgo_gotags` compiles the server with cgo and those Go build tags, through
+The Go two-build tests read their builds as Bazel outputs. On Linux,
+[`dispatch_release_archives.bzl`](../../../bazel/dispatch_release_archives.bzl) pins a published
+archive for each release: the commit's tree, its locked Bun dependencies and the Go modules it pins.
+`dispatch_release_fetch` downloads that archive in a build action and checks its SHA-256.
+`dispatch_release_build` unpacks it in its own work directory, then runs `build-dispatch-build.sh`
+with no registry or Git access. The action cache holds both results, so a runner that finds them
+there stores neither the archive nor the unpacked files. The base and the previous release are
+still unpacked as external repositories.
+Its `cgo_gotags` compiles the server with cgo and those Go build tags, through
 `bazel/tools/zig-cc.sh`; without it the server is compiled without cgo. The base release takes
 `pgquery_cgo`: its migration loader parses SQL with `go-pgquery`, which otherwise compiles the parser
-from WebAssembly at each start. Within a CI runner, Bazel's `--repo_contents_cache` reuses the fetched
-files in another output base when the pin, floor, tools and fetch rule match. The release targets
+from WebAssembly at each start.
+For a commit with no published archive, the `dispatch_release_sources` repository fetches the
+commit, archives its tree, installs its locked Bun dependencies without lifecycle scripts, adds the
+cyclic bin links, and downloads its Go modules. The release targets
 include `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
 `:dispatch_include_parent_release`, `:dispatch_retry_rollback_release`, `:dispatch_rank_first_release`,
 `:dispatch_rollback_floor_release` and `:dispatch_base_release`.

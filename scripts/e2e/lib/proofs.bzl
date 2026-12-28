@@ -30,7 +30,7 @@ and tmux, so it too builds nothing and reaches no network.
 
 load("//bazel:dispatch_release_recipe.bzl", "dispatch_release_recipe")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
-load("//packages/envoy/scripts:defs.bzl", "dispatch_release_archive")
+load("//packages/envoy/scripts:defs.bzl", "dispatch_release_member")
 load(":composed-readers.bzl", "composed_readers")
 
 _DRIVER = "//packages/daemon/internal/daemon:rig_binary"
@@ -241,15 +241,17 @@ def live_proofs():
         tools = ["jq", "postgresql", "tmux"],
     )
     owner_recipe = dispatch_release_recipe("dispatch_owner_source")
-    dispatch_release_archive(
+    dispatch_release_member(
         name = "owner_source_archive",
-        archive = "@dispatch_owner_source//:source.tar",
+        member = "source.tar",
         recipe = owner_recipe,
+        source = "@dispatch_owner_source//:release",
     )
-    dispatch_release_archive(
+    dispatch_release_member(
         name = "owner_node_modules_archive",
-        archive = "@dispatch_owner_source//:node_modules.tar",
+        member = "node_modules.tar",
         recipe = owner_recipe,
+        source = "@dispatch_owner_source//:release",
     )
     owner_archive = ":owner_source_archive"
     owner_install = ":owner_node_modules_archive"
