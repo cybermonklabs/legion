@@ -60,6 +60,14 @@ const locatorOfClaim = `coalesce(c.locator, nullif(cap.row_image->'locator', 'nu
 
 const incarnationOfClaim = `coalesce(` + locatorOfClaim + `->>'incarnation', '')`
 
+const currentRunKeyOfClaim = `(select jsonb_build_object('issue', r.issue, 'generation', r.generation, 'task', r.task,
+		'kind', r.kind, 'place', r.place, 'starts', r.starts)
+	from retained_runs r
+	where r.issue = c.issue and r.claim = c.token
+		and r.generation = (select i.generation from issues i where i.key = c.issue)
+	order by r.run = 'open' desc, r.started_at desc nulls last, r.starts desc, r.task, r.kind, r.place
+	limit 1)`
+
 type conversionRepairStep struct {
 	name string
 	run  func(ctx context.Context, tx *pg.MigrationTx, c *upgradeConversion) error
@@ -393,7 +401,7 @@ func restoreClaimHolds(ctx context.Context, tx *pg.MigrationTx, c *upgradeConver
 		select $1, c.token, cap.row_image->>'suspended_by', $2::text, c.tree, c.issue, c.role, c.tree_epoch,
 			c.generation, coalesce((select i.generation from issues i where i.key = c.issue), 0), c.session,
 			coalesce(cap.row_image->'locator'->>'incarnation', ''),
-			coalesce(cap.row_image->'session_run', '{}'::jsonb), c.served_entry,
+			`+currentRunKeyOfClaim+`, c.served_entry,
 			(select d.delivery_id from pending_task_deliveries d where d.claim_token = c.token),
 			(select min(o.id) from outbox o where `+startOfClaim+`),
 			'', coalesce((cap.row_image->>'stopped_at')::timestamptz, now())

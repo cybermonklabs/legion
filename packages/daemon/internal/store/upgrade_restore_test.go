@@ -194,6 +194,57 @@ func TestAResumeConsumesEachConvertedHoldOnceAtTheGenerationOfItsIssue(t *testin
 	}
 }
 
+func TestAConversionHoldsTheRunKeyOfTheRunEachHeldClaimRuns(t *testing.T) {
+	t.Parallel()
+	const (
+		architect = "legion-legion-legion-208-architect"
+		reviewer  = "legion-legion-legion-208-reviewer"
+		tester    = "legion-legion-legion-208-tester"
+	)
+	st, conversion := convertedStore(t, conversionRun{seed: seedRows(
+		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+			values ('LEGION-208', 'LEGION-208', 'legion', 'a tree under test', 'testing', 2, 'in_progress', 'A', 1)`,
+		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+			values ('LEGION-208', 2, 1, 'owner', 'plan-legion-208', '`+architect+`', '2026-12-19T06:00:00Z')`,
+		`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position)
+			values ('LEGION-208', 2, 'a', 1, 'Check it.', 'running', 'step', 2)`,
+		`insert into plan_steps (issue, generation, task, position, role, type, agent)
+			values ('LEGION-208', 2, 'a', 1, 'implementer', 'implementation', 'implementer'),
+			('LEGION-208', 2, 'a', 2, 'tester', 'testing', 'tester'),
+			('LEGION-208', 2, 'a', 3, 'reviewer', 'review', 'reviewer')`,
+		`insert into step_starts (issue, generation, task, kind, place, starts, claim, run, entry, branch, role, entry_task, started_at)
+			values ('LEGION-208', 1, 'a', 'step', 2, 1, '`+tester+`', 'ended', 1, 'legion/LEGION-208', 'tester', 'Test it.',
+				'2026-12-20T09:00:00Z'),
+			('LEGION-208', 1, 'a', 'step', 3, 1, '`+reviewer+`', 'ended', 1, 'legion/LEGION-208', 'reviewer', 'Review it.',
+				'2026-12-20T09:30:00Z'),
+			('LEGION-208', 2, 'a', 'step', 1, 1, 'legion-legion-legion-208-implementer', 'ended', 2, 'legion/LEGION-208',
+				'implementer', 'Make it.', '2026-12-20T05:00:00Z'),
+			('LEGION-208', 2, 'a', 'step', 2, 2, '`+tester+`', 'ended', 2, 'legion/LEGION-208', 'tester', 'Test it.',
+				'2026-12-20T08:00:00Z'),
+			('LEGION-208', 2, 'a', 'step', 2, 3, '`+tester+`', 'open', 3, 'legion/LEGION-208', 'tester', 'Test it again.',
+				'2026-12-20T07:00:00Z')`,
+		`insert into claims (token, project, tree, issue, role, generation, tree_epoch, session, session_file, state,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry,
+			suspended_by, stopped_at, session_run) values
+			('`+tester+`', 'legion', 'LEGION-208', 'LEGION-208', 'tester', 1, 7, 'ses-t', '',
+				'suspended', 0, 0, 0, 0, 2, 3, 'operator', '2026-12-20T10:00:00Z', '{"ends": 1, "turnFinished": true}'),
+			('`+reviewer+`', 'legion', 'LEGION-208', 'LEGION-208', 'reviewer', 1, 7, 'ses-r', '',
+				'suspended', 0, 0, 0, 0, 1, 1, 'controller', '2026-12-20T10:00:00Z', '{"turnFinished": true}'),
+			('`+architect+`', 'legion', 'LEGION-208', 'LEGION-208', 'architect', 1, 7, 'ses-a', '',
+				'suspended', 0, 0, 0, 0, 2, 0, 'operator', '2026-12-20T10:00:00Z', '{}')`,
+	)})
+
+	held := rowsOf(t, st, `select token || ' ' || coalesce(run_key::text, 'null') from claim_holds
+		where conversion_id = $1 order by token`, conversion)
+	open := oneRow(t, st, `select $1::jsonb::text`,
+		`{"issue": "LEGION-208", "generation": 2, "task": "a", "kind": "step", "place": 2, "starts": 3}`)
+	want := []string{architect + " null", reviewer + " null", tester + " " + open}
+	if strings.Join(held, "|") != strings.Join(want, "|") {
+		t.Fatalf("the run keys the holds keep = %q, want %q: the tester's open run at its issue's generation, and none "+
+			"for a claim with no run at that generation", held, want)
+	}
+}
+
 func TestAConversionArchivesAStopWhoseClaimMovedOn(t *testing.T) {
 	t.Parallel()
 	st, conversion := convertedStore(t, conversionRun{
