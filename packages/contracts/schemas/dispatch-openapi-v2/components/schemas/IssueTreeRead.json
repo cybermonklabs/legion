@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "agent_threads": {
+      "type": "integer"
+    },
     "comments_before": {
       "type": [
         "null",
@@ -35,6 +38,12 @@
     "issue": {
       "type": "string"
     },
+    "may_settle": {
+      "type": "boolean"
+    },
+    "may_write": {
+      "type": "boolean"
+    },
     "nodes": {
       "items": {
         "$ref": "#/components/schemas/IssueTreeNode"
@@ -55,7 +64,8 @@
     },
     "view": {
       "enum": [
-        "plan"
+        "plan",
+        "conversation"
       ],
       "type": "string"
     }

@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "issuetree",
     srcs = [
+        "conversation.go",
         "page.go",
         "plan.go",
         "source.go",
@@ -10,7 +11,9 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/issuetree",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
@@ -26,6 +29,7 @@ go_test(
     size = "small",
     srcs = [
         "block_text_reads_test.go",
+        "conversation_test.go",
         "fixtures_test.go",
         "page_test.go",
         "source_plan_test.go",
@@ -47,5 +51,6 @@ go_test(
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/explaintest",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

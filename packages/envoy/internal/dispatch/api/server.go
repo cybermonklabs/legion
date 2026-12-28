@@ -2831,6 +2831,26 @@ func missingScopeError(scope, message string) *apiError {
 }
 
 func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	limitedTokenRefusal := s.limitedTokenRefusal(route)
+	return func(w http.ResponseWriter, r *http.Request) {
+		timed := authTimeOf(r.Context())
+		timed.start()
+		r = s.resolvePersonalToken(r)
+		// Before any answer, so a refusal here or by any layer behind carries it too.
+		w = nameTokenExpiry(w, r)
+		code, message, refused := limitedTokenRefusal(r)
+		timed.stop()
+		if refused {
+			writeError(w, r, code, message)
+			return
+		}
+		next(w, r)
+	}
+}
+
+// limitedTokenRefusal is the decision refuseLimitedToken makes for route: the refusal of a
+// request's limited credential that the route does not take, and false for a credential it takes.
+func (s *server) limitedTokenRefusal(route apiRoute) func(r *http.Request) (apicode.Code, string, bool) {
 	read := route.Read.Writes == readWritesNothing
 	name := route.Method + " " + route.Pattern
 	// A cut holds no answer on a route that refuses it, either socket's, nor on a read that holds no
@@ -2843,7 +2863,7 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 	createsCredential, refuseReadOnly := route.CreatesCredential, route.Read.RefuseReadOnly
 	judge, publisherReads := route.Judge, route.PublisherReads
 	delegationAdmitted := route.policy().admitsDelegation(route.Method)
-	limitedTokenRefusal := func(r *http.Request) (code apicode.Code, message string, refused bool) {
+	return func(r *http.Request) (code apicode.Code, message string, refused bool) {
 		if !deploysScope && deploysOnlyRequest(r) {
 			return apicode.DeploysOnlyToken, s.deploysRefusal, true
 		}
@@ -2879,20 +2899,6 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 			return apicode.ReadOnlyToken, readOnlyRefusal, true
 		}
 		return
-	}
-	return func(w http.ResponseWriter, r *http.Request) {
-		timed := authTimeOf(r.Context())
-		timed.start()
-		r = s.resolvePersonalToken(r)
-		// Before any answer, so a refusal here or by any layer behind carries it too.
-		w = nameTokenExpiry(w, r)
-		code, message, refused := limitedTokenRefusal(r)
-		timed.stop()
-		if refused {
-			writeError(w, r, code, message)
-			return
-		}
-		next(w, r)
 	}
 }
 
