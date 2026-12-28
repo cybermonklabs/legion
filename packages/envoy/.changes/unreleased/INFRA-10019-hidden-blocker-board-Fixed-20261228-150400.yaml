@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A card of the Legion board that waits for an issue its reader may not see now says so: it stays in the Queue column and its `waiting.reason` is `blocked`, with that issue left out of `blocked_by`. Before, it stood in Design and said nothing.
+time: 2026-12-28T15:04:00Z
+custom:
+  Issue: INFRA-10019
