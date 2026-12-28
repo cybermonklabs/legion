@@ -37,8 +37,8 @@ go_test(
     size = "small",
     srcs = [
         "answers_test.go",
-        "answers_test.go",
         "db_test.go",
+        "main_test.go",
         "report_test.go",
         "routes_test.go",
         "rows_test.go",
