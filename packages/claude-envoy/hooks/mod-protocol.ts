@@ -398,6 +398,12 @@ export interface ModCallArguments {
     readonly eventId?: string
     readonly content: readonly ModContentBlock[]
     readonly message: ModUnreadMessage | ModStatusMessage
+    /**
+     * When true, the channel server has already checked the JSONL transcript
+     * and confirmed this event ID is absent.  writeOnce must clear any stale
+     * store cache for this event rather than trusting it.
+     */
+    readonly serverVerifiedAbsent?: true
   }
   "session.state": undefined
   "session.withdraw": {

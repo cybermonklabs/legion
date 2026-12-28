@@ -68,21 +68,6 @@ export interface MessageWriterOptions {
   readonly send: (event: ModEvent) => void
   readonly sleep: (ms: number) => Promise<void>
   readonly sessionId: () => string | undefined
-  /**
-   * Checks whether a transcript row with the given UUID exists on disk.
-   * writeOnce calls this to detect a stale cache entry whose row was never
-   * durably written (kill between in-memory accept and JSONL flush).
-   */
-  readonly reconcileDurableRow?: (uuid: string) => Promise<boolean>
-  /**
-   * Searches the transcript for a durable row whose rendered content carries
-   * the given Envoy event ID in its `id:` YAML field.  writeOnce calls this
-   * when the store has no cached result (absent cache: eviction, store failure,
-   * crash before remember) and when the cache says {as: "prompt"} (stale prompt
-   * cache), to reconcile against the transcript and avoid both lost messages and
-   * duplicate insertions.
-   */
-  readonly findDurableWrite?: (eventId: string) => Promise<RecordedWrite | undefined>
 }
 
 export interface MessageWriter {
@@ -320,33 +305,12 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
           let recorded = recordedWrite(
             await engine.storeGet(recordKey(eventId)).catch(() => undefined),
           )
-          if (
-            recorded !== undefined &&
-            recorded.as === "row" &&
-            recorded.uuid !== undefined &&
-            options.reconcileDurableRow !== undefined
-          ) {
-            const durable = await options.reconcileDurableRow(recorded.uuid)
-            if (!durable) {
-              await engine.storeDelete(recordKey(eventId)).catch(() => undefined)
-              recorded = undefined
-            }
-          }
-          if (
-            recorded !== undefined &&
-            recorded.as === "prompt" &&
-            options.findDurableWrite !== undefined
-          ) {
-            const found = await options.findDurableWrite(eventId)
-            if (found === undefined) {
-              await engine.storeDelete(recordKey(eventId)).catch(() => undefined)
-              recorded = undefined
-            } else {
-              recorded = found
-            }
-          }
-          if (recorded === undefined && options.findDurableWrite !== undefined) {
-            recorded = (await options.findDurableWrite(eventId)) ?? undefined
+          // When the server has checked the JSONL and confirmed this event is
+          // absent, any store entry is stale (kill between in-memory accept
+          // and JSONL flush).  Clear it so writeMessage actually appends.
+          if (recorded !== undefined && args.serverVerifiedAbsent === true) {
+            await engine.storeDelete(recordKey(eventId)).catch(() => undefined)
+            recorded = undefined
           }
           written = recorded ?? (await writeMessage(engine, args))
           if (recorded === undefined && written.deny === undefined) {

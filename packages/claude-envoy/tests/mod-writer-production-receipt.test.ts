@@ -28,6 +28,7 @@ import {
   terminalNotifier,
   type TakenWithReceipt,
 } from "../src/envoy-channel-server"
+import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
 
 const SESSION = "ses-production"
 const EVENT_A = "evt-prod-a"
@@ -295,10 +296,13 @@ test("terminalNotifier skips show when findDurable finds existing row", async ()
   expect(outcome).toBe("taken")
 })
 
-test("terminalNotifier calls show when findDurable returns undefined", async () => {
-  let showCalled = false
+test("terminalNotifier passes serverVerifiedAbsent when findDurable returns undefined", async () => {
+  let receivedAbsent: true | undefined
   const claude: Pick<ModSession, "show" | "showStatus"> = {
-    show: async () => { showCalled = true; return { as: "row" as const, uuid: "new" } },
+    show: async (card) => {
+      receivedAbsent = card.serverVerifiedAbsent
+      return { as: "row" as const, uuid: "new" }
+    },
     showStatus: async () => {},
   }
   const findDurable: FindDurableEvent = async () => undefined
@@ -308,9 +312,23 @@ test("terminalNotifier calls show when findDurable returns undefined", async () 
     content: "text",
     eventId: EVENT_A,
   })
-  expect(showCalled).toBe(true)
+  expect(receivedAbsent).toBe(true)
   expect(typeof outcome).toBe("object")
   expect((outcome as TakenWithReceipt).taken).toBe("taken")
+})
+
+test("terminalNotifier does not set serverVerifiedAbsent when no findDurable provided", async () => {
+  let receivedAbsent: true | undefined
+  const claude: Pick<ModSession, "show" | "showStatus"> = {
+    show: async (card) => {
+      receivedAbsent = card.serverVerifiedAbsent
+      return { as: "row" as const, uuid: "new" }
+    },
+    showStatus: async () => {},
+  }
+  const notifier = terminalNotifier(claude, async () => {})
+  await notifier.notification({ content: "text", eventId: EVENT_A })
+  expect(receivedAbsent).toBeUndefined()
 })
 
 test("terminalNotifier calls show when no eventId", async () => {
@@ -326,19 +344,6 @@ test("terminalNotifier calls show when no eventId", async () => {
   expect(outcome).not.toBe("taken")
 })
 
-test("terminalNotifier calls show when no findDurable provided", async () => {
-  let showCalled = false
-  const claude: Pick<ModSession, "show" | "showStatus"> = {
-    show: async () => { showCalled = true; return { as: "row" as const, uuid: "new" } },
-    showStatus: async () => {},
-  }
-  const notifier = terminalNotifier(claude, async () => {})
-  await notifier.notification({
-    content: "text",
-    eventId: EVENT_A,
-  })
-  expect(showCalled).toBe(true)
-})
 
 // ---------------------------------------------------------------------------
 // MUTATION: without findDurable, replay after kill writes a duplicate
@@ -356,4 +361,94 @@ test("MUTATION: without findDurable, terminalNotifier always calls show (the rep
   await notifier.notification({ content: "text", eventId: EVENT_A })
   // BUG: show called twice for the same event, creating a duplicate row
   expect(showCount).toBe(2)
+})
+
+// ---------------------------------------------------------------------------
+// writeOnce: serverVerifiedAbsent clears stale store cache
+// ---------------------------------------------------------------------------
+
+test("writeOnce clears stale store entry when serverVerifiedAbsent is true", async () => {
+
+  const SESSION = "ses-stale"
+  const EVENT_ID = "evt-stale-kill"
+  const STALE_UUID = "stale-uuid-0000"
+  const FRESH_UUID = "fresh-uuid-0001"
+
+  const store = new Map<string, unknown>()
+  store.set(`message:${SESSION}:${EVENT_ID}`, { as: "row", uuid: STALE_UUID })
+
+  const appendCalls: { uuid: string }[] = []
+  const engine: WriterHost = {
+    async append(args) {
+      const uuid = FRESH_UUID
+      appendCalls.push({ uuid })
+      return { uuid, message: args.message }
+    },
+    async submit() { return { text: "" } },
+    async storeGet(key) { return store.get(key) },
+    async storeSet(key, value) { store.set(key, value) },
+    async storeDelete(key) { store.delete(key) },
+    async storeKeys() { return [...store.keys()] },
+  }
+
+  const writer = createMessageWriter({
+    engine: () => engine,
+    send: () => {},
+    sleep: async () => {},
+    sessionId: () => SESSION,
+  })
+
+  writer.turnStarted("turn-1")
+  const result = await writer.writeOnce(engine, EVENT_ID, {
+    content: [{ type: "text", text: "hello" }],
+    message: { kind: "card", text: "hello" },
+    serverVerifiedAbsent: true,
+  })
+
+  // Stale store entry must be cleared; a fresh row must be appended
+  expect(result.uuid).toBe(FRESH_UUID)
+  expect(appendCalls).toHaveLength(1)
+  // Store should now have the fresh entry
+  expect(store.get(`message:${SESSION}:${EVENT_ID}`)).toEqual({ as: "row", uuid: FRESH_UUID })
+})
+
+test("writeOnce trusts store when serverVerifiedAbsent is not set (in-flight dedup)", async () => {
+
+  const SESSION = "ses-inflight"
+  const EVENT_ID = "evt-inflight"
+  const CACHED_UUID = "cached-uuid-0000"
+
+  const store = new Map<string, unknown>()
+  store.set(`message:${SESSION}:${EVENT_ID}`, { as: "row", uuid: CACHED_UUID })
+
+  const appendCalls: unknown[] = []
+  const engine: WriterHost = {
+    async append(args) {
+      appendCalls.push(args)
+      return { uuid: "should-not-reach", message: args.message }
+    },
+    async submit() { return { text: "" } },
+    async storeGet(key) { return store.get(key) },
+    async storeSet(key, value) { store.set(key, value) },
+    async storeDelete(key) { store.delete(key) },
+    async storeKeys() { return [...store.keys()] },
+  }
+
+  const writer = createMessageWriter({
+    engine: () => engine,
+    send: () => {},
+    sleep: async () => {},
+    sessionId: () => SESSION,
+  })
+
+  writer.turnStarted("turn-1")
+  const result = await writer.writeOnce(engine, EVENT_ID, {
+    content: [{ type: "text", text: "hello" }],
+    message: { kind: "card", text: "hello" },
+    // No serverVerifiedAbsent — in-flight dedup should trust the store
+  })
+
+  // Store entry trusted: no append, cached UUID returned
+  expect(result.uuid).toBe(CACHED_UUID)
+  expect(appendCalls).toHaveLength(0)
 })

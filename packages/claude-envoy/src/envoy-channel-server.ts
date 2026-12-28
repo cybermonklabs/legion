@@ -319,15 +319,18 @@ export function terminalNotifier(
         await claude.showStatus(content)
         return "taken"
       }
+      let verified = false
       if (eventId !== undefined && findDurable !== undefined) {
         const existing = await findDurable(eventId)
         if (existing !== undefined) return "taken"
+        verified = true
       }
       const answer = await claude.show({
         content: blocks ?? [{ type: "text", text: content }],
         text: content,
         ...(eventId === undefined ? {} : { eventId }),
         ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
+        ...(verified ? { serverVerifiedAbsent: true as const } : {}),
       })
       if (receipt === undefined) return "taken"
       return { taken: "taken", receipt: receipt(answer, content) }
@@ -500,10 +503,6 @@ export function claudeDeliveryReceipt(
   }
 }
 
-/** Rendered Envoy YAML id line exactly as renderInbound writes it. */
-function renderedEventIdLine(eventId: string): string {
-  return `\n  id: ${eventId}\n`
-}
 
 /**
  * One-shot scan: does the transcript already hold a main-timeline row whose
@@ -518,7 +517,7 @@ async function findDurableEventInTranscript(
   sessionId: string,
   eventId: string,
 ): Promise<DeliveryReceiptAnswer | undefined> {
-  const needle = renderedEventIdLine(eventId)
+  const needle = `\n  id: ${eventId}\n`
   const handle = await open(path, "r")
   try {
     const { size } = await handle.stat()
