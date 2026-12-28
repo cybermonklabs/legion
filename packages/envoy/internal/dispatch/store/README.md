@@ -1101,15 +1101,18 @@ Dispatch's own login may run it, since it owns the table.
 One background job of the server (`api.RunKeyFill`) fills the keys of rows stored before their table had key columns.
 The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md#filling-the-keys-of-stored-rows) describes its batches and the progress that `key_fills` holds.
 
-`key_fill_control` holds one row: `paused` says whether that job may run, and `duty` and `wal_bytes_per_second` give its pace.
+`key_fill_control` holds one row: `paused` says whether that job may run, `duty` and `wal_bytes_per_second` give its pace, and `watched_until` says how long somebody watches it.
 Its migration makes the row: paused on a database where `projects`, `issues`, `events` or `agent_sessions` holds a row, and not paused on a new one.
 No server writes the row afterwards, so a restart or a later release keeps what the operator chose.
 The job reads the row before each batch, so a pause or a new pace takes effect at the next batch, with no restart.
 While the fill is paused, the job fills no row and reads the row again every five minutes, plus up to 10%; each process that runs it logs `dispatch: the key fill is paused` once for each pause.
+A program that watches the fill sets `watched_until` and moves it on; once that time has passed, the job is paused as with `paused`, and the log says that its watch has ended.
+An empty `watched_until`, the default, asks for no watch.
+`first_started_at` and `size_at_first_start` (bytes) are for that program alone: the server neither reads nor writes them.
 A full member who sees every project reads and writes a row without keys as before, so a paused fill hides nothing while every project is public.
-`store.KeyFillsDone` answers false while the fill is paused, even where every table has its `done_at`.
+`store.KeyFillsDone` answers false while `paused` is true, even where every table has its `done_at`; it does not look at `watched_until`, because the watch ends with the fill.
 If the row is missing, the job logs an error and stops until the process restarts, and `store.KeyFillsDone` answers false.
-The pause and the pace also hold the worker of the session tuple marks, below, while everything is public; a direct call of `Store.FillKeys` reads neither.
+The pause, the watch and the pace also hold the worker of the session tuple marks, below, while everything is public; a direct call of `Store.FillKeys` reads none of them.
 A batch may take half of the server's `deadlock_timeout`, 500 ms by default, and one row of `search_items` that needs longer may take 5 seconds (`FillRowLimit` in `row_security_classes.go`, which says when a table may have one).
 
 An agent session from before `agent_sessions` gets its project from its earliest entry in `events` that notes one (`Store.PlaceSessions`).
@@ -1123,6 +1126,7 @@ A mark keeps `made_at`, the start of the transaction that first made it, across 
 With no private project, no latest privacy preparation in `preparing` or `committed`, and no limited member, the worker takes turns with the key fill.
 It begins once the fill has reached `graph_tuples`, its last table, and goes on after the fill has ended.
 It reads `key_fill_control` before each step, so a pause stops it after the step that runs, and it keeps to the `duty` and the `wal_bytes_per_second` there.
+A `watched_until` that has passed stops it too while a fill is left to do; once every fill is done, it works off marks whatever `watched_until` says.
 The fill writes no batch of `graph_tuples` while a mark is left, also one that is made in the middle of the table, so one pace holds both.
 A step writes every tuple of its session again, and the fill then passes over a tuple that has its key, so together they write each tuple once.
 While it waits, the fill logs `dispatch: the key fill waits until no session tuple mark is left` each minute, with the number of marks and the session of the oldest.
@@ -1166,6 +1170,7 @@ To run the fill on an existing database, as the tables' owner:
    It holds from the next batch; a sleep that has begun keeps its length.
    To pause the fill, run `update key_fill_control set paused = true;`.
    Set `paused = false` to go on from the last committed batch.
+   If the log says that the watch has ended, run `update key_fill_control set watched_until = null;` to go on without one.
 
 5. Once every table has its `done_at`, set `paused = false` on `meaning_vectors_fill` if step 2 paused it.
 

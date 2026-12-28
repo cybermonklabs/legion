@@ -224,14 +224,14 @@ func RowSecurityOwedTables() []string {
 }
 
 // KeyFillsDone says whether every key fill has its done_at, the fill is not paused,
-// and no class-declared stored-key repair mark remains.
+// and no class-declared stored-key repair mark remains. A watch that has ended does not count as a pause here, because
+// whoever watches the fill leaves once it is done.
 func (s *Store) KeyFillsDone(ctx context.Context) (bool, error) {
 	left, err := keyFillsLeft(ctx, s.Pool)
 	return err == nil && len(left) == 0, err
 }
 
-// keyFillsLeft answers why the key fills are not done, in words for the operator, and nothing where they are.
-func keyFillsLeft(ctx context.Context, q Queryer) ([]string, error) {
+func keyFillSteps() []string {
 	keyFills := rowSecurityKeyFills()
 	steps := make([]string, len(keyFills))
 	for index, fill := range keyFills {
@@ -240,15 +240,23 @@ func keyFillsLeft(ctx context.Context, q Queryer) ([]string, error) {
 			steps[index] = fill.progress
 		}
 	}
+	return steps
+}
+
+// fromKeyFillStepsLeft finds which of the steps in $1 have no done_at.
+const fromKeyFillStepsLeft = `from unnest($1::text[]) with ordinality as named(step, place)
+	where not exists (select from public.key_fills where table_name = step and done_at is not null)`
+
+// keyFillsLeft answers why the key fills are not done, in words for the operator, and nothing where they are.
+func keyFillsLeft(ctx context.Context, q Queryer) ([]string, error) {
 	statement := `select array(select 'the key fill is paused'::text where not exists (select from key_fill_control where not paused))
-		|| array(select 'the key fill of ' || step || ' has not ended' from unnest($1::text[]) with ordinality as named(step, place)
-			where not exists (select from key_fills where table_name = step and done_at is not null) order by place)`
+		|| array(select 'the key fill of ' || step || ' has not ended' ` + fromKeyFillStepsLeft + ` order by place)`
 	for _, table := range RowSecurityOwedTables() {
 		statement += ` || array(select ` + QuoteLiteral(table+" holds a row whose keys are still to be repaired") +
 			`::text where exists (select from ` + pgx.Identifier{"public", table}.Sanitize() + `))`
 	}
 	var left []string
-	if err := q.QueryRow(ctx, statement, steps).Scan(&left); err != nil {
+	if err := q.QueryRow(ctx, statement, keyFillSteps()).Scan(&left); err != nil {
 		return nil, fmt.Errorf("read whether the key fills are done: %w", progressRowGone(ErrKeyFillsGone, err))
 	}
 	return left, nil

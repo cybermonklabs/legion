@@ -48,14 +48,15 @@ func TestTheMigrationPausesTheKeyFillWhereADatabaseHoldsRows(t *testing.T) {
 func TestANewDatabaseHoldsOnlyRowsThatLeaveTheKeyFillRunning(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	var held bool
+	var held, watched bool
 	var nodes int
 	if err := database.Pool.QueryRow(t.Context(), `select exists (select from projects) or exists (select from issues)
-		or exists (select from events) or exists (select from agent_sessions), (select count(*) from graph_nodes)`).Scan(&held, &nodes); err != nil {
+		or exists (select from events) or exists (select from agent_sessions), (select count(*) from graph_nodes),
+		(select num_nonnulls(watched_until, first_started_at, size_at_first_start) <> 0 from key_fill_control)`).Scan(&held, &nodes, &watched); err != nil {
 		t.Fatal(err)
 	}
-	if held || nodes == 0 {
-		t.Errorf("a new database holds a row of projects, issues, events or agent_sessions: %t, and %d rows of graph_nodes; want none and the migrations' own", held, nodes)
+	if held || nodes == 0 || watched {
+		t.Errorf("a new database holds a row of projects, issues, events or agent_sessions: %t, %d rows of graph_nodes, and a watch of the key fill: %t; want none, the migrations' own and none", held, nodes, watched)
 	}
 	requireKeyFillPaused(t, database, "on a new database", false)
 }
@@ -88,6 +89,7 @@ func TestKeyFillsAreNotDoneWhilePausedOrWithoutTheirControl(t *testing.T) {
 	}{
 		{change: `update key_fill_control set paused = true`},
 		{change: `update key_fill_control set paused = false`, want: true},
+		{change: `update key_fill_control set watched_until = now() - interval '1 second'`, want: true},
 		{change: `delete from key_fill_control`},
 		{change: `drop table key_fill_control`, gone: true},
 	} {

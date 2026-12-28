@@ -19,9 +19,10 @@ const everythingIsPublic = `not public.dispatch_privacy_active() and not exists 
 
 // DrainSessionTuplesInBackground drains marked sessions. While everything is public it takes turns with the key fill: it
 // begins once the fill has reached its last table, graph_tuples, or ended, it stops while the fill is paused, and it calls
-// wait after each step. The fill writes no batch of that table while a mark is left, so one pace holds both. A step
-// writes each tuple of its session, and the fill passes over one that has its key, so together they write a tuple once.
-// A privacy preparation, a private project or a restricted member ends both the waiting and the pace.
+// wait after each step. A watch of the fill that has ended stops it too, but only while a fill is left to do, since a
+// session can be marked long after that. The fill writes no batch of that table while a mark is left, so one pace holds
+// both. A step writes each tuple of its session, and the fill passes over one that has its key, so together they write a
+// tuple once. A privacy preparation, a private project or a restricted member ends both the waiting and the pace.
 // The caller runs another pass at SessionTuplesPollInterval.
 func (s *Store) DrainSessionTuplesInBackground(ctx context.Context, log *slog.Logger, c clock.Clock, wait KeyFillWait) error {
 	ctx = WithSystemWork(ctx)
@@ -35,15 +36,17 @@ func (s *Store) DrainSessionTuplesInBackground(ctx context.Context, log *slog.Lo
 		if err != nil {
 			return fmt.Errorf("read a session tuple mark: %w", err)
 		}
+		steps := keyFillSteps()
 		for {
 			var public, fills bool
 			var duty float64
 			var walBytesPerSecond int64
 			var start string
 			if err := s.Pool.QueryRow(ctx, `select `+everythingIsPublic+`,
-				coalesce(not control.paused, false) and exists (select from public.key_fills where table_name = $1 and started_at is not null),
+				coalesce(not control.paused, false) and exists (select from public.key_fills where table_name = $2 and started_at is not null)
+					and (not `+keyFillUnwatched+` or not exists (select `+fromKeyFillStepsLeft+`)),
 				coalesce(control.duty, 1), coalesce(control.wal_bytes_per_second, 1), pg_current_wal_insert_lsn()::text
-				from (select) one left join public.key_fill_control control on true`, filledLast).
+				from (select) one left join public.key_fill_control control on true`, steps, filledLast).
 				Scan(&public, &fills, &duty, &walBytesPerSecond, &start); err != nil {
 				return fmt.Errorf("read whether the key fill lets a session tuple step begin: %w", err)
 			}
