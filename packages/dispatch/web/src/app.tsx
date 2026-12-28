@@ -1146,7 +1146,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           >
             <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
             <ErrorBoundary region="this page" resetKey={location.pathname}>
-              <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
+              <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />} key={location.key}>
                 <ShellRoutes />
               </Suspense>
             </ErrorBoundary>
