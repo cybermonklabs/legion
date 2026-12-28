@@ -494,6 +494,13 @@ function RepositoryBox({
                           }
                         }
                   }
+                  onClick={(event) => {
+                    box.current?.focus();
+                    armAcceptedPress(box.current ?? event.currentTarget);
+                    restore();
+                    write.submit(null);
+                    setOpened(false);
+                  }}
                   onFocus={
                     page === null
                       ? undefined
@@ -503,13 +510,6 @@ function RepositoryBox({
                   }
                   onMouseDown={(event) => event.preventDefault()}
                   title={tooltips ? CLEAR_EXPLAINS : undefined}
-                  onClick={(event) => {
-                    box.current?.focus();
-                    armAcceptedPress(box.current ?? event.currentTarget);
-                    restore();
-                    write.submit(null);
-                    setOpened(false);
-                  }}
                   type="button"
                 >
                   <span aria-hidden="true">×</span>

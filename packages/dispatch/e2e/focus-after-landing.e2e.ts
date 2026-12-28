@@ -365,9 +365,10 @@ for (const [goes, keys, control] of [
       await expect
         .poll(() => Math.min(joined.count(), left.count()), { message: "both lanes are read" })
         .toBeGreaterThan(0);
-      await expect(board.picked, "the pick keeps the focus on the card").toBeFocused();
+      await expect(board.priority, "the pick draws the card in its new lane").toBeFocused();
       for (const key of keys) await page.keyboard.press(key);
       await left.release();
+      await expect(board.priority, "the old lane's answer takes the card away").toHaveCount(0);
       await expect(board.picked, "no lane draws the card").toHaveCount(0);
     } finally {
       await left.release();
@@ -401,7 +402,7 @@ test("a Priority pick that Dispatch refuses gives the focus back to the card's P
       : route.fallback()
   );
   await board.pick();
-  await expect(page.getByRole("alert").filter({ hasText: "not your project" })).toBeVisible();
+  await expect(pendingWrites(page), "the refusal is said").toContainText("not your project");
   await afterPress(page);
   await expectHandoff(board.picked, "the card's Priority button in its old lane");
 });

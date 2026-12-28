@@ -228,14 +228,6 @@ export function DueDateControl({
                         }
                       }
                 }
-                onFocus={
-                  page === null
-                    ? undefined
-                    : () => {
-                        focusHeld.current = true;
-                      }
-                }
-                onMouseDown={(event) => event.preventDefault()}
                 onClick={(event) => {
                   const stays = page === null ? null : box.current;
                   stays?.focus();
@@ -244,6 +236,14 @@ export function DueDateControl({
                   write.submit(null);
                   setOpened(false);
                 }}
+                onFocus={
+                  page === null
+                    ? undefined
+                    : () => {
+                        focusHeld.current = true;
+                      }
+                }
+                onMouseDown={(event) => event.preventDefault()}
                 type="button"
               >
                 <span aria-hidden="true">×</span>
