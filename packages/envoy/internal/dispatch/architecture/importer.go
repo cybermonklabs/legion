@@ -59,7 +59,7 @@ type loadedSource struct {
 // answered_at, and clears the owed read unless an event marked the source again during the read.
 func answerColumns(claimedMarks string) string {
 	return `read_claim = null, read_claim_until = null, read_failures = 0, read_retry_at = null, answered_at = now(),
-		read_owed_at = case when read_marks = ` + claimedMarks + ` then null else read_owed_at end`
+		read_owed_at = case when ` + claimedMarks + `::bigint is not null then null else read_owed_at end`
 }
 
 // unansweredColumns ends a read GitHub did not answer: it gives back the claim and keeps the source
