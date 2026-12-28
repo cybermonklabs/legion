@@ -9,20 +9,8 @@
 -- rather than a statement in the prune, so the record is kept whichever build deletes the row,
 -- the release before this one included while it still prunes during the roll.
 --
--- ci_event_gaps.unapplied_from (20261228151437) holds, for a gap of a copy left unworked past the stream's maximum
--- age, the first sequence the copy durable had not acknowledged: a lost prefix measured later that
--- holds that sequence gives the gap its extent. A build before this one recorded such a gap
--- measured at a guessed sequence, which a loss range that holds that one sequence clears without
--- holding the copy, so every open gap of one sequence that no operator purge recorded is marked
--- unmeasured here, and with no anchor: the guessed sequence is not the first unacknowledged copy,
--- so no later prefix locates the row from it. The intake writes the anchor it reads from the copy
--- durable when it finds the same gap again, which is what locates the row, and marks a measured
--- one-sequence gap at that anchor unmeasured, so the rows that build writes during the roll are
--- covered too. A row no prefix locates clears by an operator purge (ci-purge).
---
 -- Rollback: 20261228152813_ci_receipt_settlements.down.sql, which restores the view of
--- 20261224000932 and drops what this adds. It does not measure those gaps again: a gap of unknown
--- extent reads unmeasured under both builds.
+-- 20261224000932 and drops what this adds.
 create table ci_receipt_settlements (
     delivery_guid text not null,
     repo text not null,
@@ -90,9 +78,6 @@ where d.raw_seq > d.answered_through
             and o.stream_epoch <> d.stream_epoch and o.raw_seq <= o.answered_through
             and (d.status_created_at is null or (o.status_created_at is not null
                 and (o.status_created_at, coalesce(o.status_id, 0)) >= (d.status_created_at, coalesce(d.status_id, 0)))));
-
-update ci_event_gaps set unmeasured = true
-where not unmeasured and not operator_purge and closed_at is null and first_seq = last_seq;
 
 -- The read role dispatch_reader reads the settlement record and the columns ci_receipt_uncovered
 -- now shows from ci_receipt_debts, as it reads the rest of the CI lane (20261224052013); no column

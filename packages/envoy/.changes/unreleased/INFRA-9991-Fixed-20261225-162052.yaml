@@ -8,8 +8,7 @@ body: |-
   takes no answer from it. A gap the intake records for a copy left unworked past the copy stream's
   maximum age sits at a guessed sequence and is recorded of unknown extent, so no covered loss range
   clears it, until a lost prefix measured after it, starting at or before the first copy the
-  durable had not acknowledged then, holds it; a gap of one sequence a build before this one
-  recorded measured, whose extent is a guess, is recorded of unknown extent too. `ci-backfill
+  durable had not acknowledged then, holds it. `ci-backfill
   --statuses-only` also reads an open head whose only evidence is an unanswered receipt of a commit
   status, and a full run no longer reads a head held behind any unanswered receipt as one GitHub
   holds no CI for. `ci-lane serve` now reaches NATS and refuses, with exit 2 and the reason, until a
