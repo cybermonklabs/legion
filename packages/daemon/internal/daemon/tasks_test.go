@@ -1014,18 +1014,25 @@ func (r *tasksRig) reportChangedRetainedInput(c *stepClaimant, step taskStep, in
 func TestASavedReviewerUsesItsRetainedInput(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, ahead, path, result string
-		checkStale, retry, stray  bool
+		name, ahead, path, result           string
+		checkStale, retry, stray, premature bool
 	}{
 		{name: "one-ahead-empty", ahead: "1", result: "equal", checkStale: true},
 		{name: "zero-ahead-exact-base", ahead: "0", result: "equal"},
 		{name: "one-file-change", ahead: "1", path: "a.txt", result: "changed"},
 		{name: "unreadable-then-retry", ahead: "1", result: "equal", retry: true},
 		{name: "equal-after-stray-push", ahead: "1", result: "equal", stray: true},
+		{name: "premature-open-then-changed", ahead: "1", path: "a.txt", result: "changed", premature: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r, input, attempt := seedMigratedReviewerJoin(t, false, func(r *tasksRig, branch string) string {
+			seed := seedCurrentRetainedReview
+			if !tc.premature {
+				seed = func(t *testing.T, seedInput func(*tasksRig, string) string) (*tasksRig, string, int) {
+					return seedMigratedReviewerJoin(t, false, seedInput)
+				}
+			}
+			r, input, attempt := seed(t, func(r *tasksRig, branch string) string {
 				switch {
 				case tc.path != "":
 					return r.repo.Commit(t, branch, map[string]string{"a.txt": "the input to the saved review\n"}, "one changed file")
@@ -1311,6 +1318,70 @@ func TestASavedReviewerUsesItsRetainedInput(t *testing.T) {
 				requireRun("open", "", "", 0)
 				requireNoDelivery()
 			}
+			if tc.premature {
+				r.startChange(c, step)
+				if head := r.pushTaskBranch(c, step); head != input {
+					t.Fatalf("premature pull branch head = %q, want %q", head, input)
+				}
+				number, opened := r.openTaskPullIfMissing(c, step)
+				if !opened || number == 0 {
+					t.Fatal("GitHub did not create the premature pull request")
+				}
+				r.waitProcessed(fmt.Sprintf("%s-pr-%d-opened", r.cfg.Project, number))
+				t.Logf("GitHub opened pull #%d at %s and the daemon processed its event before the comparison", number, input)
+				if got := readRun(); got != initial {
+					t.Errorf("premature GitHub open bound the saved reviewer run: got %+v, want %+v", got, initial)
+				}
+				if view := taskState(); view.PullRequest != nil {
+					t.Errorf("premature GitHub open recorded a task pull: %+v", view.PullRequest)
+				}
+				if rows := textRows(t, r.st.Pool(), `select number::text from pull_requests where issue = $1`, r.key); len(rows) != 0 {
+					t.Errorf("premature GitHub open recorded pull %v before the receipt", rows)
+				}
+				requireNoPullReview()
+				status, body := r.complete(c, handoff)
+				var refusal struct{ Code string }
+				if err := json.Unmarshal([]byte(body), &refusal); err != nil || status != http.StatusConflict || refusal.Code != "RETAINED_REVIEW_PENDING" {
+					t.Errorf("completion after premature GitHub open returned %d %s, want 409 RETAINED_REVIEW_PENDING", status, body)
+				}
+				if after := readRun(); after.mark != "open" || after.end != "" {
+					t.Errorf("completion after premature GitHub open changed the run: %+v", after)
+				}
+				if starts := textRows(t, r.st.Pool(), `select kind from step_starts where issue = $1 and kind = 'merge'`, r.key); len(starts) != 0 || launchesOfToken(r.rt, merger) != 0 {
+					t.Errorf("premature GitHub open and completion started a merger: %v", starts)
+				}
+				if t.Failed() {
+					return
+				}
+				requirePost(id, input, base, result, http.StatusOK)
+				testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the same GitHub pull to bind after the changed comparison", func() bool {
+					return readRun().pull == number
+				})
+				requireRun("open", "", liveRepo, number)
+				t.Logf("the changed receipt bound the same pull #%d without another opened event", number)
+				answer := r.d.submitReview(api.ReviewSubmitRequest{
+					GrantID: c.grant(), Head: input, Event: record.ReviewApprove, Body: "The retained input is present.",
+				})
+				if answer.Head != input {
+					t.Fatalf("approval of pull #%d recorded head %s, want %s", number, answer.Head, input)
+				}
+				testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the approved review to finish and its attestation read to settle", func() bool {
+					return readRun().mark == "ended" && r.taskRows()["join"].wait == record.StepWaitNone
+				})
+				if status, body := r.complete(c, handoff); status != http.StatusOK {
+					t.Fatalf("complete the saved review of pull #%d: HTTP %d %s", number, status, body)
+				}
+				requireRun("ended", input, liveRepo, number)
+				c.endTurn()
+				testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the merger of the reviewed pull to start", func() bool {
+					return launchesOfToken(r.rt, merger) > 0
+				})
+				if pulls := r.repo.PullRequests(); len(pulls) != 1 || pulls[0].Number != number {
+					t.Fatalf("GitHub holds %+v, want only pull #%d", pulls, number)
+				}
+				t.Logf("approval and handoff completed the saved review on pull #%d and the merger started", number)
+				return
+			}
 			requirePost(id, input, base, result, http.StatusOK)
 			requireWait("")
 			requireRun("open", "", "", 0)
@@ -1355,4 +1426,91 @@ func TestASavedReviewerUsesItsRetainedInput(t *testing.T) {
 			}
 		})
 	}
+}
+
+func seedCurrentRetainedReview(t *testing.T, seedInput func(*tasksRig, string) string) (*tasksRig, string, int) {
+	t.Helper()
+	ctx := t.Context()
+	proof := newLiveProofOn(t, workflowNATS(t))
+	r := newTasksPodRig(t, &proof, false)
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 0, config.Project{}, nil)
+	const title = "Resume its saved review"
+	status := workflow.PhaseStatus(phase.Reviewing)
+	created, spec := r.approvedIssue(title)
+	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
+	r.issues = append(r.issues, walkIssue{key: created.Key, title: title})
+	r.on(created.Key)
+	r.specs[r.key] = spec
+	artifact := r.document("plan.md", r.planText(tasksPlan{
+		order: []string{"a", "join"},
+		needs: map[string][]string{"join": {"a"}},
+		steps: map[string]string{"a": "implementer", "join": "planner reviewer"},
+	}))
+	inputBranch, joinBranch := claim.IssueBranch(r.key), claim.TaskBranch(r.key, stepplan.TaskSlug("join"))
+	input := seedInput(r, inputBranch)
+	now := time.Now().UTC()
+	var attempt int
+	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		exec := func(query string, args ...any) error {
+			_, err := tx.Exec(ctx, query, args...)
+			return err
+		}
+		if err := exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
+			handed_over, dispatch_status, repo, default_branch, github_repo)
+			values ($1, $1, $2, $3, 'reviewing', 1, 'in_progress', $4, $5, true, $6, $7, 'main', $7)`,
+			r.key, r.cfg.Project, title, created.Rank, created.LastSeq, status, liveRepo); err != nil {
+			return err
+		}
+		if err := exec(`insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, 'workflow')`, r.project, r.key); err != nil {
+			return err
+		}
+		if err := exec(`insert into design_gates (issue, artifact_id, latest_version, approved_version, ever_opened, step)
+			values ($1, $2, 1, 1, true, 'spec')`, r.key, spec); err != nil {
+			return err
+		}
+		if err := exec(`insert into slots (issue, index, admitted_at) values ($1, 1, $2)`, r.key, now); err != nil {
+			return err
+		}
+		if err := exec(`insert into run_retros (issue, generation, tree, started_at, retro_beside_merge, task_attestations)
+			values ($1, 1, $1, $2, true, true)`, r.key, now); err != nil {
+			return err
+		}
+		if err := exec(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+			values ($1, 1, 1, 'owner', $2, $3, $4)`, r.key, artifact, r.token(claim.RoleArchitect), now); err != nil {
+			return err
+		}
+		if err := exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges, state, running_kind, position, branch, passed_head, joined_head)
+			values ($1, 1, 'a', 1, '', '{}', false, 'passed', 'step', 1, $2, $4, $4),
+			       ($1, 1, 'join', 1, '', '{a}', true, 'running', 'step', 2, $3, '', '')`,
+			r.key, inputBranch, joinBranch, input); err != nil {
+			return err
+		}
+		if err := exec(`insert into plan_steps (issue, generation, task, position, role, type, agent)
+			values ($1, 1, 'a', 1, 'implementer', 'implementation', 'implementer'),
+			       ($1, 1, 'join', 1, 'planner', 'planning', 'planner'),
+			       ($1, 1, 'join', 2, 'reviewer', 'review', 'reviewer')`, r.key); err != nil {
+			return err
+		}
+		if err := exec(`insert into plan_branches (issue, generation, branch, one_task) values ($1, 1, $2, false), ($1, 1, $3, false)`,
+			r.key, inputBranch, joinBranch); err != nil {
+			return err
+		}
+		if err := exec(`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, entry, branch, role)
+			values ($1, 1, 'a', 'step', 1, 1, $2, $3, 'ended', 1, $4, 'implementer'),
+			       ($1, 1, 'join', 'step', 1, 1, $5, $3, 'ended', 1, $6, 'planner')`,
+			r.key, r.token(claim.RoleImplementer), now, inputBranch, r.token(claim.RolePlanner), joinBranch); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `update plan_tasks set step_wait = 'join', step_wait_since = $2,
+			join_attempt = join_attempt + 1 where issue = $1 and generation = 1 and task = 'join'
+			and state = 'running' returning join_attempt`, r.key, now).Scan(&attempt); err != nil {
+			return err
+		}
+		saved := fmt.Sprintf("Working copy: branch %s, directory %s.\nContinue %s. Issue: %s. Phase: reviewing. Task: join. Step 2 of 2: reviewer. Keep the saved review instructions.",
+			joinBranch, r.taskDir(joinBranch), title, r.key)
+		return r.records.KeepWaitedStart(ctx, tx, r.key, 1, "join", record.WaitedStart{StartTask: saved, StepWaitFrom: phase.Reviewing})
+	}); err != nil {
+		t.Fatalf("seed the current reviewer: %v", err)
+	}
+	return r, input, attempt
 }

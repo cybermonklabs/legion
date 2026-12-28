@@ -652,13 +652,13 @@ func compareTaskReads(a, b taskRead) int {
 	return cmp.Or(cmp.Compare(a.issue, b.issue), cmp.Compare(a.task, b.task))
 }
 
-func (w *workflowRuntime) handoffCompleted(issue, task string) {
-	w.handedOff.add(taskRead{issue: issue, task: task})
+func (w *workflowRuntime) queueTaskPullRequest(issue, task string) {
+	w.taskPullReads.add(taskRead{issue: issue, task: task})
 }
 
-func (w *workflowRuntime) readHandedOff(ctx context.Context) {
+func (w *workflowRuntime) readQueuedTaskPullRequests(ctx context.Context) {
 	for {
-		reads, ok := w.handedOff.take(ctx)
+		reads, ok := w.taskPullReads.take(ctx)
 		if !ok {
 			return
 		}
@@ -667,7 +667,7 @@ func (w *workflowRuntime) readHandedOff(ctx context.Context) {
 				return
 			}
 			if _, err := w.readIssuePullRequest(ctx, read.issue, read.task); err != nil {
-				w.log.Warn("read the pull request of an issue whose agent handed off; the record stands as it was until the next read",
+				w.log.Warn("read the pull request of the queued task; the record stands as it was until the next read",
 					"issue", read.issue, "task", read.task, "error", err)
 			}
 		}

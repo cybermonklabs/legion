@@ -3,6 +3,7 @@ package workflow
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -23,6 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
+
+var errRetainedReviewPending = errors.New("the saved review has no changed retained-input receipt")
 
 func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRequest) error {
 	to, err := e.issueSpelling(ctx, tx, pr)
@@ -52,6 +55,11 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 		issue, err := e.store.Issue(ctx, tx, pr.Issue)
 		if err != nil {
 			return err
+		}
+		if recording && issue != nil {
+			if err := e.checkRetainedPull(ctx, tx, *issue, pr); err != nil {
+				return err
+			}
 		}
 		if issue != nil && issue.SlotBinding != nil {
 			ends, err := e.endsSlotBinding(ctx, tx, *issue, pr)
@@ -90,6 +98,36 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 		return nil
 	}
 	return e.store.MarkIssueMoved(ctx, tx, pr.Issue, e.now())
+}
+
+func (e *Engine) checkRetainedPull(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) error {
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || stored == nil || !stored.TaskAttestations {
+		return err
+	}
+	id, held := stored.TaskOfBranch(issue, pr.Repo, pr.Branch)
+	task, found := stored.TaskOf(id)
+	if !held || !found || !stored.PreparationBarred(id, task.Place) {
+		return nil
+	}
+	run, found, err := e.ownRun(ctx, tx, issue, task)
+	if err != nil || !found {
+		return err
+	}
+	target, retained := record.RetainedReviewOf(issue, stored, run)
+	if !retained {
+		return nil
+	}
+	receipt, err := e.store.RetainedReview(ctx, tx, run.Ref)
+	if err != nil {
+		return err
+	}
+	if target.ResultOf(receipt) != record.RetainedReviewChanged {
+		e.logOnCommit(ctx, "workflow: the pull request waits for the saved review's changed retained-input receipt",
+			"issue", issue.Key, "task", task.Task, "pullRequest", prName(pr.Repo, pr.Number), "comparison", target.ComparisonID)
+		return errRetainedReviewPending
+	}
+	return nil
 }
 
 func (e *Engine) noteRecorded(ctx context.Context, tx pgx.Tx, pr record.PullRequest) error {
@@ -272,6 +310,9 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		return intake.Result{}, err
 	}
 	if err := e.putPullRequest(ctx, tx, pr); err != nil {
+		if err == errRetainedReviewPending {
+			return intake.Result{}, nil
+		}
 		return intake.Result{}, err
 	}
 	if fact.Draft != nil {

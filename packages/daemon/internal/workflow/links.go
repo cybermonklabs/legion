@@ -341,6 +341,9 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 		pr.State = record.PullRequestOpen
 	}
 	if err := e.putPullRequest(ctx, tx, pr); err != nil {
+		if err == errRetainedReviewPending {
+			return intake.Result{}, nil
+		}
 		return intake.Result{}, err
 	}
 	if fact.State == record.PullRequestOpen {

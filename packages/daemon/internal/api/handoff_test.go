@@ -157,7 +157,7 @@ func newHandoffHarnessWith(t *testing.T, github *handoffGitHub, grants *credenti
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: grants, Pool: h.store.Pool(), Record: record.NewStore(),
 		Handlers: []intake.Handler{facts}, Dispatch: h.handoffs, PluginRelaunchable: true,
-		Tokens: handoffTokens{}, GitHubAPI: github.url, HandoffCompleted: facts.completed,
+		Tokens: handoffTokens{}, GitHubAPI: github.url, QueueTaskPullRequest: facts.completed,
 	}
 	if adjust != nil {
 		adjust(&opts)

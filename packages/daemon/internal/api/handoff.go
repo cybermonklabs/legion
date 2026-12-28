@@ -452,8 +452,8 @@ func (s *server) answerApplied(w http.ResponseWriter, r *http.Request, c applied
 		s.writeFailure(w, r, result.Refusal.Status, result.Refusal.Code, message)
 		return nil
 	}
-	if s.handoffCompleted != nil && !c.reportedMerge {
-		s.handoffCompleted(c.issue, c.task)
+	if s.queueTaskPullRequest != nil && !c.reportedMerge {
+		s.queueTaskPullRequest(c.issue, c.task)
 	}
 	s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
 	return result.Started

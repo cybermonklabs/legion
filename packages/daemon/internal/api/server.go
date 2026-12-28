@@ -95,7 +95,7 @@ type Options struct {
 	Record                  record.Store
 	Dispatch                dispatch.Client
 	ClaimReady              func(c supervise.Claim)
-	HandoffCompleted        func(issue, task string)
+	QueueTaskPullRequest    func(issue, task string)
 	ConfirmReportedMerge    func(ctx context.Context, pr record.PullRequest, head, mergeCommit string) (bool, error)
 	WorkingCopyArg          func(issue record.Issue, branch string) string
 	PromptAgents            []string
@@ -184,7 +184,7 @@ type server struct {
 	records                  record.Store
 	dispatch                 dispatch.Client
 	claimReady               func(c supervise.Claim)
-	handoffCompleted         func(issue, task string)
+	queueTaskPullRequest     func(issue, task string)
 	confirmReportedMerge     func(context.Context, record.PullRequest, string, string) (bool, error)
 	workingCopyArg           func(issue record.Issue, branch string) string
 	promptAgents             []string
@@ -277,7 +277,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		records:                  opts.Record,
 		dispatch:                 opts.Dispatch,
 		claimReady:               opts.ClaimReady,
-		handoffCompleted:         opts.HandoffCompleted,
+		queueTaskPullRequest:     opts.QueueTaskPullRequest,
 		confirmReportedMerge:     opts.ConfirmReportedMerge,
 		workingCopyArg:           workingCopyArg,
 		promptAgents:             opts.PromptAgents,

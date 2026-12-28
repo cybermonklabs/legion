@@ -101,11 +101,11 @@ func TestAHandoffCompletionReadsThatIssuesPullRequestAlone(t *testing.T) {
 	seedSecondIssue(t, pool)
 	github := newIssueReadStandIn(t, read)
 	w := readRuntime(pool, github.URL, quietLogger())
-	w.handedOff = newWakeSetBy(compareTaskReads)
+	w.taskPullReads = newWakeSetBy(compareTaskReads)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
-		w.readHandedOff(ctx)
+		w.readQueuedTaskPullRequests(ctx)
 		close(stopped)
 	}()
 	defer func() {
@@ -113,7 +113,7 @@ func TestAHandoffCompletionReadsThatIssuesPullRequestAlone(t *testing.T) {
 		testwait.Receive(t, "the handed-off reader to stop", stopped)
 	}()
 
-	w.handoffCompleted("CAPTURE-1", "")
+	w.queueTaskPullRequest("CAPTURE-1", "")
 	testwait.Until(t, "the completion's read to follow CAPTURE-1's head; the reading is what GitHub was asked for", func() (map[string]int, bool) {
 		_, pr := capturePhase(t, pool)
 		return github.counts(), pr.HeadSHA == "pushed"

@@ -140,6 +140,9 @@ func (e *Engine) joinedPull(ctx, read context.Context, tx pgx.Tx, s TaskScope, t
 	}
 	found.Issue, found.Task, found.Generation, found.State = s.issue.Key, task.Task, int64(s.issue.Generation), record.PullRequestOpen
 	if err := e.putPullRequest(ctx, tx, *found); err != nil {
+		if err == errRetainedReviewPending {
+			return nil, nil
+		}
 		return nil, err
 	}
 	row, err := e.replacedPullRequest(ctx, tx, found.Repo, found.Number)

@@ -51,6 +51,7 @@ func (s *server) reportRetainedReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var refusal *intake.Refusal
+	var task string
 	err := store.TransactScoped(r.Context(), s.pool, "keep a retained input review", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := s.records.Issue(ctx, tx, grant.Issue)
 		if err != nil {
@@ -75,6 +76,7 @@ func (s *server) reportRetainedReview(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		refusal, err = s.keepRetainedReview(ctx, tx, *issue, run, req.RetainedReviewReceipt)
+		task = run.Ref.Task().String()
 		return err
 	})
 	if err != nil {
@@ -85,6 +87,9 @@ func (s *server) reportRetainedReview(w http.ResponseWriter, r *http.Request) {
 	if refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
+	}
+	if req.Result == record.RetainedReviewChanged && s.queueTaskPullRequest != nil {
+		s.queueTaskPullRequest(grant.Issue, task)
 	}
 	s.writeAnswer(w, r, AnswerRetainedReview, http.StatusOK, EmptyResponse{})
 }
