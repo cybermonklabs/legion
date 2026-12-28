@@ -8,6 +8,7 @@
    layers are plain custom properties. */
 :root {
   --layer-rail-overlap: 1;
+  --layer-notice-under-list: 290;
   --layer-popup: 400;
   --layer-modal: 500;
   --layer-popup-in-modal: 600;
@@ -578,11 +579,9 @@ label:has(input[type="checkbox"]) button[role="checkbox"] {
   }
 
   [data-control="control-row"] [data-control="segmented-control"] {
-    /* design-allow spacing: keep fractional-pixel hit targets from overlapping at the segment seam. */
     column-gap: 2px;
   }
   [data-control="control-row"] [data-control="segmented-control"] button:not([hidden]) {
-    /* design-allow size: hold the hit target plus the shared seam clearance. */
     min-width: calc(var(--bar-control-target) + 2px);
   }
 }
