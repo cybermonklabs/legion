@@ -7,7 +7,7 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -51,6 +51,7 @@ import { DismissControl, RowDismissContext } from "./DismissControl";
 import { AS_OF, renderInbox, seedInbox, threadsRead } from "./dismiss-fixture";
 import { answerEntry, answersPage, dismissedAskThread } from "./done-fixture";
 import { issueAsk } from "./inbox-fixture";
+import { inPhoneLayoutByDefault, selectionActions } from "./inbox-page-fixture";
 import { type InboxListRow, rowId } from "./list-row";
 import {
   dismissesThread,
@@ -65,6 +66,8 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
+inPhoneLayoutByDefault();
+
 const SEEN = { version: replyRow("c1").version };
 
 const restores: { mockRestore: () => void }[] = [];
@@ -73,6 +76,10 @@ afterEach(() => {
   cleanup();
   for (const mock of restores.splice(0)) mock.mockRestore();
 });
+
+async function pressBar(user: UserEvent, name: string): Promise<void> {
+  await user.click((await selectionActions(user, name)).getByRole("button", { name }));
+}
 
 function seeded(
   rows: readonly MyReplyRow[],
@@ -406,7 +413,7 @@ test("a refused dismiss puts the row back where it stood and says so", async () 
   expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
 });
 
-test("below 1280 px a dismiss refused from the reading view's head is said where the reader is", async () => {
+test("below the split width a dismiss refused from the reading view's head is said where the reader is", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
   dismissed.mockRejectedValue(new ApiError(404, { error: "not found" }));
@@ -423,7 +430,7 @@ test("below 1280 px a dismiss refused from the reading view's head is said where
   expect(screen.getByTestId("inbox-reading-view")).toBeTruthy();
 });
 
-test("below 1280 px a keyboard Dismiss in the reading view gives the focus to the Dismiss of the thread the view moves to", async () => {
+test("below the split width a keyboard Dismiss in the reading view gives the focus to the Dismiss of the thread the view moves to", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<{ dismissed: number }>();
   const dismissed = answerInboxDismisses().mockReturnValue(answer.promise);
@@ -455,7 +462,7 @@ test("below 1280 px a keyboard Dismiss in the reading view gives the focus to th
   }
 });
 
-test("below 1280 px a plain click on a thread row's title opens the row in place; a modified click follows the link", async () => {
+test("below the split width a plain click on a thread row's title opens the row in place; a modified click follows the link", async () => {
   const user = userEvent.setup();
   renderInbox(seeded([replyRow("c1"), replyRow("c9")]));
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
@@ -484,7 +491,7 @@ test("below 1280 px a plain click on a thread row's title opens the row in place
   }
 });
 
-test("below 1280 px `o` on a focused thread row goes to the thread's own page, not the row's view", async () => {
+test("below the split width `o` on a focused thread row goes to the thread's own page, not the row's view", async () => {
   const user = userEvent.setup();
   const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);
   renderInbox(seeded([replyRow("c1"), replyRow("c9")]));
@@ -692,7 +699,9 @@ test.each(["replayed", "expired"] as const)("keeps an unconfirmed Mute (%s)", as
         expect(mute.mock.calls[2]?.[0]).toEqual(mute.mock.calls[0]?.[0]);
         expect(screen.queryByRole("region", { name: "Pending changes" })).toBeNull();
       }
-      await user.click(screen.getByRole("button", { name: "Done" }));
+      await user.click(screen.getByRole("button", { name: "Inbox options" }));
+      const options = screen.getByRole("dialog", { name: "Inbox options" });
+      await user.click(within(options).getByRole("button", { name: "Done" }));
       await tick(0);
       const original = document.querySelector<HTMLElement>('[data-inbox-row="reply:c1"]');
       if (original === null) throw new Error("Done did not draw the original mute");
@@ -1125,12 +1134,12 @@ test.each([
 test.each([
   {
     hasNext: true,
-    title: "below 1280 px `e` in the reading view keeps the focus in the view it moves to",
+    title: "below the split width `e` in the reading view keeps the focus in the view it moves to",
   },
   {
     hasNext: false,
     title:
-      "below 1280 px `e` in the reading view of the last thread keeps the focus off the page body",
+      "below the split width `e` in the reading view of the last thread keeps the focus off the page body",
   },
 ])("$title", async ({ hasNext }) => {
   const user = userEvent.setup();
@@ -1231,7 +1240,7 @@ test("Select all over the Inbox's own read names every row of the group by id an
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
   await screen.findByText("1 selected");
-  await user.click(screen.getByRole("button", { name: "Select all" }));
+  await pressBar(user, "Select all");
   await screen.findByText("Every row selected");
 
   await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
@@ -1261,10 +1270,10 @@ test("Select all in Done's paged list sends the narrowing with its Dismissed rea
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
   await screen.findByText("1 selected");
-  await user.click(screen.getByRole("button", { name: "Select all" }));
+  await pressBar(user, "Select all");
   await screen.findByText("Every row selected");
 
-  await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
+  await pressBar(user, "Move to Inbox selected threads");
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
   expect(dismissed.mock.calls[0]?.[0]).toEqual({
     dismiss_through: AS_OF,
@@ -1306,9 +1315,9 @@ async function moveAllToInbox(
   const first = document.querySelector<HTMLElement>(`[data-inbox-row="${listed[0]}"]`);
   await user.click(within(first as HTMLElement).getAllByRole("checkbox")[0] as HTMLElement);
   await screen.findByText("1 selected");
-  await user.click(screen.getByRole("button", { name: "Select all" }));
+  await pressBar(user, "Select all");
   await screen.findByText("Every row selected");
-  await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
+  await pressBar(user, "Move to Inbox selected threads");
   await waitFor(() => expect(byKind.mock.calls.length + byType.mock.calls.length).toBe(1));
   const typed = byType.mock.calls[0];
   return typed === undefined
@@ -1393,9 +1402,9 @@ test("Select all in Done under Threads sends all three server types", async () =
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
   await screen.findByText("1 selected");
-  await user.click(screen.getByRole("button", { name: "Select all" }));
+  await pressBar(user, "Select all");
   await screen.findByText("Every row selected");
-  await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
+  await pressBar(user, "Move to Inbox selected threads");
   await waitFor(() => expect(byType).toHaveBeenCalledTimes(1));
   expect(byType.mock.calls[0]?.[0]).toEqual({
     dismiss_through: AS_OF,
@@ -1429,9 +1438,9 @@ test("an old server's 404 refuses the Move to Inbox by type and puts the rows ba
 
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
-  await user.click(screen.getByRole("button", { name: "Select all" }));
+  await pressBar(user, "Select all");
   await screen.findByText("Every row selected");
-  await user.click(screen.getByRole("button", { name: "Move to Inbox selected threads" }));
+  await pressBar(user, "Move to Inbox selected threads");
   await waitFor(() => expect(byType).toHaveBeenCalledTimes(1));
   await waitFor(() =>
     expect(document.querySelector("[data-inbox-dismiss-refused]")?.textContent).toContain(
@@ -1447,7 +1456,7 @@ const testWindow = window as unknown as {
 };
 
 test.each([
-  ["a card, below the reading column's width", undefined],
+  ["a short row, in the phone layout", undefined],
   ["a short row, beside the reading column", 1440],
 ] as const)(
   "a thread row drawn as %s reads a deleted root as deleted and marks an edited one",
@@ -1491,6 +1500,7 @@ test.each([
       expect(standing.textContent).not.toContain("edited");
       expect(standing.querySelector("[data-post-deleted]")).toBeNull();
     } finally {
+      cleanup();
       testWindow.happyDOM.setViewport({ width: was });
     }
   }
