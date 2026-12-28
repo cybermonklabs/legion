@@ -2271,11 +2271,7 @@ export class DispatchClient {
    *  Dispatch answers the session that already took the attempt with what it stored. Optional
    *  timing is only for logs. `firstHandling`, the proof of the listener's first-handling record,
    *  goes as `first_handling` with its key as the request's Idempotency-Key, so Dispatch takes an
-   *  attempt older than a minute that the listener saw this session receive in time. Each try of
-   *  such a take says in `Prefer: wait` how many whole seconds are left before this client gives
-   *  up, so Dispatch waits that long for the record, and takes nothing after it. After a lost
-   *  answer it asks again at the latest halfway to that end, so an answer of Dispatch's last
-   *  second still reaches it. The take goes
+   *  attempt older than a minute that the listener saw this session receive in time. The take goes
    *  to /api/v2 because Dispatch keys a PUT only there: at /api/v1 the key is dropped and such a
    *  late take is refused. `beforeSend` runs before each send while none can have reached
    *  Dispatch, and nothing more is sent once it throws. A take that may be stored is sent to its
