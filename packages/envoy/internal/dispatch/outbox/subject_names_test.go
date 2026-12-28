@@ -91,6 +91,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 		})
 		for _, form := range legionForms {
 			var published, fallback int64
+			comment := uuid.NewString()
 			if err := database.Pool.QueryRow(ctx, `
 				insert into events (type, actor, payload, notify, published_destinations, seq)
 				values ('comment.created', '{"kind":"user","id":"alice"}', '{}', true, array[$1::text], 0) returning id
@@ -99,13 +100,13 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 			}
 			if err := database.Pool.QueryRow(ctx, `
 				insert into events (type, actor, payload, notify, published_destinations, seq)
-				values ('comment.created', '{"kind":"user","id":"alice"}', '{}', true, '{}', 0) returning id
-			`).Scan(&fallback); err != nil {
+				values ('comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $1::text), true, '{}', 0) returning id
+			`, comment).Scan(&fallback); err != nil {
 				t.Fatalf("plant the event of the fallback row of %s: %v", form, err)
 			}
 			if _, err := database.Pool.Exec(ctx, `
 				insert into comment_fallback_copies (comment_id, destination, event_id, session_id) values ($1, $2, $3, $4)
-			`, uuid.NewString(), form, fallback, namedSession); err != nil {
+			`, comment, form, fallback, namedSession); err != nil {
 				t.Fatalf("plant the fallback row of %s: %v", form, err)
 			}
 			for _, id := range []int64{published, fallback} {

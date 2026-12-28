@@ -48,6 +48,7 @@ func Names() []Name {
 
 		role("notifications.role.legion-test-x-planner", "legion-test-x-planner", "notifications.role.legion-test-x-planner"),
 		role("notifications.role.TEST.legion-test-x-planner", "legion-test-x-planner", "notifications.role.legion-test-x-planner"),
+		role("notifications.role._.legion-test-x-planner", "legion-test-x-planner", "notifications.role.legion-test-x-planner"),
 		role("notifications.role.OTHER.legion-test-x-planner", "legion-test-x-planner", "notifications.role.legion-test-x-planner"),
 		role("notifications.role.INFRA.legion-infra-x-planner", "legion-infra-x-planner", "notifications.role.legion-infra-x-planner"),
 		role("notifications.role.lead-reviewer", "lead-reviewer", "notifications.role.lead-reviewer"),
@@ -82,6 +83,7 @@ func Names() []Name {
 		"notifications.role.*",
 		"notifications.role.TEST.>",
 		"notifications.dispatch.issue.LINUX-1.comment.created",
+		"notifications.dispatch.issue.LINUX.LINUX-1.comment.created",
 		"intent:6b0c7a8e-0f4e-4d3c-9b2a-7d1e5f3a2c10",
 	} {
 		names = append(names, Name{Subject: nobody, OldForm: nobody})
