@@ -2,13 +2,9 @@ package api
 
 import (
 	"bufio"
-	"context"
-	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -43,29 +39,11 @@ func TestHTTPAnswerRealArtifactVersionUsesSelectedBudget(t *testing.T) {
 		{"/api/v2/artifacts/" + document.ID + "/versions/1?download=true", true},
 	} {
 		logStart := len(logged.String())
-		closed := make(chan struct{})
-		server := httptest.NewUnstartedServer(httpanswer.Wrap(handler, httpanswer.Options{Bounds: httpanswer.Bounds{Whole: whole, Download: download}, Logger: logger}))
-		server.Config.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
-			if tcp, ok := conn.(*net.TCPConn); ok {
-				_ = tcp.SetWriteBuffer(4096)
-			}
-			return ctx
-		}
-		server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
-			if state == http.StateClosed {
-				close(closed)
-			}
-		}
-		server.Start()
-		conn, err := net.DialTCP("tcp", nil, server.Listener.Addr().(*net.TCPAddr))
-		if err != nil {
-			t.Fatal(err)
-		}
+		server, closed := answerSocketServer(t, handler, httpanswer.Options{Bounds: httpanswer.Bounds{Whole: whole, Download: download}, Logger: logger})
+		conn := sendAnswerRequest(t, server, row.path)
 		if err := conn.SetReadBuffer(64 << 10); err != nil {
 			t.Fatal(err)
 		}
-		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-		_, _ = fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: localhost\r\nX-Dispatch-User: alice\r\n\r\n", row.path)
 		response, err := http.ReadResponse(bufio.NewReader(conn), nil)
 		if err != nil || response.StatusCode != 200 {
 			t.Fatalf("%s = %v %v", row.path, response, err)

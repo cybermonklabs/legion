@@ -10,53 +10,112 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// openAnswerStream serves handler behind the answer boundary with bounds, on a listener whose
-// socket buffers are small enough that a frame larger than them blocks once its reader stops,
-// and opens path as alice. closed is closed once the server closes a connection.
-func openAnswerStream(t *testing.T, handler http.Handler, bounds httpanswer.Bounds, logger *slog.Logger, path string) (*bufio.Reader, *http.Response, <-chan struct{}) {
+func answerSocketServer(t *testing.T, handler http.Handler, options httpanswer.Options) (*httptest.Server, <-chan time.Time) {
 	t.Helper()
-	server := httptest.NewUnstartedServer(httpanswer.Wrap(handler, httpanswer.Options{Bounds: bounds, Logger: logger}))
+	server := httptest.NewUnstartedServer(httpanswer.Wrap(handler, options))
 	server.Config.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
 		if tcp, ok := conn.(*net.TCPConn); ok {
 			_ = tcp.SetWriteBuffer(4096)
 		}
 		return ctx
 	}
-	closed := make(chan struct{})
+	closed := make(chan time.Time, 8)
 	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
 		if state == http.StateClosed {
 			select {
-			case <-closed:
+			case closed <- time.Now():
 			default:
-				close(closed)
 			}
 		}
 	}
 	server.Start()
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
+	return server, closed
+}
+
+func sendAnswerRequest(t *testing.T, server *httptest.Server, path string) *net.TCPConn {
+	t.Helper()
 	conn, err := net.DialTCP("tcp", nil, server.Listener.Addr().(*net.TCPAddr))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = conn.Close() })
-	_ = conn.SetReadBuffer(4096)
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-	_, _ = fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: localhost\r\nX-Dispatch-User: alice\r\n\r\n", path)
-	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	testcleanup.Add(t, func() { _ = conn.Close() })
+	if err := conn.SetReadBuffer(4096); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: localhost\r\nX-Dispatch-User: alice\r\n\r\n", path); err != nil {
+		t.Fatal(err)
+	}
+	return conn
+}
+
+func openAnswerStream(t *testing.T, handler http.Handler, bounds httpanswer.Bounds, logger *slog.Logger, path string) (*bufio.Reader, *http.Response, <-chan time.Time) {
+	t.Helper()
+	server, closed := answerSocketServer(t, handler, httpanswer.Options{Bounds: bounds, Logger: logger})
+	response, err := http.ReadResponse(bufio.NewReader(sendAnswerRequest(t, server, path)), nil)
 	if err != nil || response.StatusCode != 200 {
 		t.Fatalf("stream %s = %v %v", path, response, err)
 	}
 	return bufio.NewReader(response.Body), response, closed
+}
+
+type frameFlushRecorder struct {
+	*httptest.ResponseRecorder
+	flushedAfter []int
+}
+
+func (w *frameFlushRecorder) Flush() {
+	w.flushedAfter = append(w.flushedAfter, strings.Count(w.Body.String(), "\n\n"))
+	w.ResponseRecorder.Flush()
+}
+
+// TestHTTPAnswerGoingRunStreamFlushesEachFrame proves that the going-run stream flushes each
+// frame before it writes the next, so each frame's write budget ends with its own flush and the
+// client gets each frame without waiting for the rest of its batch.
+func TestHTTPAnswerGoingRunStreamFlushesEachFrame(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	run := startCommandBarRun(t, handler, "alice")
+	lease, err := goingrun.Claim(t.Context(), database.Pool, "worker", 1)
+	if err != nil || lease == nil || lease.ID != run {
+		t.Fatalf("claim run: %+v, %v", lease, err)
+	}
+	if _, err := goingrun.Append(t.Context(), database.Pool, run, lease.LeaseToken, []goingrun.Frame{
+		{Name: "text", Data: []byte(`{"text":"first"}`)},
+		{Name: "text", Data: []byte(`{"text":"second"}`)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if res := dispatchRequest(t, handler, http.MethodPut, commandBarRuns+"/"+run+"/state", map[string]string{"state": "stopped"}, "alice"); res.Code != http.StatusOK {
+		t.Fatalf("stop run: status=%d body=%s", res.Code, res.Body)
+	}
+	recorder := &frameFlushRecorder{ResponseRecorder: httptest.NewRecorder()}
+	handler.ServeHTTP(recorder, newDispatchRequest(t, http.MethodGet, commandBarRuns+"/"+run+"/events", nil, "alice"))
+	frames := strings.Count(recorder.Body.String(), "\n\n")
+	if recorder.Code != http.StatusOK || frames != 3 {
+		t.Fatalf("the stopped run's stream = %d with %d frames, want 200 with its two text frames and its end: %s", recorder.Code, frames, recorder.Body)
+	}
+	for frame := 1; frame <= frames; frame++ {
+		if !slices.Contains(recorder.flushedAfter, frame) {
+			t.Fatalf("the going-run stream flushed after %v frames, never right after frame %d of %d", recorder.flushedAfter, frame, frames)
+		}
+	}
 }
 
 func TestHTTPAnswerBothGoingStreamsOutliveWholeAndCutBlockedFrames(t *testing.T) {

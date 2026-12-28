@@ -4,11 +4,10 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -19,34 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const listingAnswerWhole = 500 * time.Millisecond
-
-// listingAnswerServer serves handler through the answer boundary with a short whole-answer bound
-// and a 4 KiB socket write buffer, so a reader that stops reading blocks the listing's writes.
-// It answers when each connection closed.
-func listingAnswerServer(t *testing.T, handler http.Handler) (*httptest.Server, <-chan time.Time) {
-	t.Helper()
-	closed := make(chan time.Time, 8)
-	server := httptest.NewUnstartedServer(httpanswer.Wrap(handler, httpanswer.Options{Bounds: httpanswer.Bounds{Whole: listingAnswerWhole}}))
-	server.Config.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
-		if tcp, ok := conn.(*net.TCPConn); ok {
-			_ = tcp.SetWriteBuffer(4096)
-		}
-		return ctx
-	}
-	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
-		if state == http.StateClosed {
-			closed <- time.Now()
-		}
-	}
-	server.Start()
-	testcleanup.Add(t, server.Close)
-	return server, closed
-}
 
 func lastListingLine(t *testing.T, logged *logBuffer, count int) string {
 	t.Helper()
@@ -63,7 +38,8 @@ func lastListingLine(t *testing.T, logged *logBuffer, count int) string {
 // counted from its start (Deps.IssueStreamBound, which DISPATCH_ISSUE_STREAM_BOUND sets, 130 s
 // unset), and not at the whole-answer bound. A reader that keeps reading gets the whole listing
 // long after the whole-answer bound has passed, and a reader that stops reading is cut no earlier
-// than the listing's bound and within a second after it.
+// than the listing's bound and within a second after it, though its first write came two thirds
+// of the bound after its start.
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAStreamedListingKeepsItsOwnEndPastTheWholeAnswerBound(t *testing.T) {
@@ -73,6 +49,7 @@ func TestAStreamedListingKeepsItsOwnEndPastTheWholeAnswerBound(t *testing.T) {
 	setIssueStreamBlockSize(served, 20)
 	logged := captureLog(t)
 	const path = "/api/v1/issues?project=OWN"
+	options := httpanswer.Options{Bounds: httpanswer.Bounds{Whole: listingAnswerWhole}}
 
 	t.Run("a slow reader finishes past the whole-answer bound", func(t *testing.T) {
 		setIssueStreamBound(served, 10*time.Second)
@@ -86,7 +63,7 @@ func TestAStreamedListingKeepsItsOwnEndPastTheWholeAnswerBound(t *testing.T) {
 			return nil
 		})
 		defer setIssueStreamBeforeFetch(served, nil)
-		server, _ := listingAnswerServer(t, handler)
+		server, _ := answerSocketServer(t, handler, options)
 		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+path, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -115,23 +92,23 @@ func TestAStreamedListingKeepsItsOwnEndPastTheWholeAnswerBound(t *testing.T) {
 		requireStreamPoolClean(t, database, 0)
 	})
 
-	t.Run("a stalled reader is cut at the listing's bound", func(t *testing.T) {
-		const bound = 2 * time.Second
+	t.Run("a stalled reader is cut at the listing's bound from its start", func(t *testing.T) {
+		const bound = 3 * time.Second
+		const firstRead = 2 * time.Second
 		setIssueStreamBound(served, bound)
-		server, closed := listingAnswerServer(t, handler)
-		conn, err := net.DialTCP("tcp", nil, server.Listener.Addr().(*net.TCPAddr))
-		if err != nil {
-			t.Fatalf("dial the server: %v", err)
-		}
-		defer func() { _ = conn.Close() }()
-		if err := conn.SetReadBuffer(4096); err != nil {
-			t.Fatal(err)
-		}
+		setIssueStreamBeforeFetch(served, func(ctx context.Context, fetch int, _ pgx.Tx) error {
+			if fetch == 1 {
+				select {
+				case <-ctx.Done():
+				case <-time.After(firstRead):
+				}
+			}
+			return nil
+		})
+		defer setIssueStreamBeforeFetch(served, nil)
+		server, closed := answerSocketServer(t, handler, options)
 		sent := time.Now()
-		if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\nX-Dispatch-User: alice\r\n\r\n", path, server.Listener.Addr()); err != nil {
-			t.Fatalf("send the request: %v", err)
-		}
-		reader := bufio.NewReaderSize(conn, 256)
+		reader := bufio.NewReaderSize(sendAnswerRequest(t, server, path), 256)
 		if status, err := reader.ReadString('\n'); err != nil || !strings.Contains(status, "200") {
 			t.Fatalf("status line = %q (%v), want 200", status, err)
 		}
@@ -152,7 +129,7 @@ func TestAStreamedListingKeepsItsOwnEndPastTheWholeAnswerBound(t *testing.T) {
 			t.Fatalf("the stalled listing was cut %s after its request, before its own %s bound", cut, bound)
 		}
 		if cut > bound+time.Second {
-			t.Fatalf("the stalled listing was cut %s after its request, more than a second past its %s bound", cut, bound)
+			t.Fatalf("the stalled listing was cut %s after its request, more than a second past its %s bound: its end was counted from its first write, %s after its start", cut, bound, firstRead)
 		}
 		line := lastListingLine(t, logged, 2)
 		if aborted, _ := horizontest.Field(line, "aborted"); aborted != "true" {
@@ -163,4 +140,51 @@ func TestAStreamedListingKeepsItsOwnEndPastTheWholeAnswerBound(t *testing.T) {
 		}
 		requireStreamPoolClean(t, database, 0)
 	})
+}
+
+// TestAStreamedListingAnswersAnErrorBeforeItsFirstWriteAsAWholeAnswer proves that the unpaged
+// listing takes its own kind only at its first write: an error it answers before then is a whole
+// answer, so a listing whose first read failed once the listing's own bound had passed still
+// answers that error, and the error's line names write_ms and no cut.
+func TestAStreamedListingAnswersAnErrorBeforeItsFirstWriteAsAWholeAnswer(t *testing.T) {
+	t.Parallel()
+	logged, logger := serverLog()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{logger: logger})
+	seedSmallStreamIssues(t, database, "PRE", 4)
+	setIssueStreamBound(served, time.Second)
+	setIssueStreamBeforeFetch(served, func(ctx context.Context, _ int, _ pgx.Tx) error {
+		<-ctx.Done()
+		return errors.New("the listing's first read failed at its bound")
+	})
+	server, _ := answerSocketServer(t, handler, httpanswer.Options{Bounds: httpanswer.Bounds{Whole: listingAnswerWhole}, Logger: logger})
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/api/v1/issues?project=PRE", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("X-Dispatch-User", "alice")
+	response, err := server.Client().Do(request)
+	if err != nil {
+		t.Fatalf("the listing whose first read failed at its bound answered nothing: %v", err)
+	}
+	body, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil || response.StatusCode != http.StatusInternalServerError || !json.Valid(body) {
+		t.Fatalf("the listing whose first read failed answered %d %q (%v), want its 500 error whole", response.StatusCode, body, err)
+	}
+	line := testwait.Until(t, "the failed listing's access-log line", func() (string, bool) {
+		for _, line := range accesslogtest.Lines(logged.String()) {
+			if path, _ := horizontest.Field(line, "path"); path == "/api/v1/issues" {
+				return line, true
+			}
+		}
+		return "", false
+	})
+	if _, ok := horizontest.Field(line, "write_ms"); !ok {
+		t.Errorf("the failed listing's line names no write_ms, so its error was not a whole answer: %s", line)
+	}
+	for _, field := range []string{"cut", "aborted"} {
+		if value, ok := horizontest.Field(line, field); ok {
+			t.Errorf("the failed listing's line names %s=%s: %s", field, value, line)
+		}
+	}
 }

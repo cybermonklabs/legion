@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -41,11 +42,16 @@ func (state *startupState) listenWhileStarting() {
 	state.listener = listener
 	state.gate = newReadinessGate(state.met.Handler())
 	state.observer = accesslog.NewObserver(state.met, nil)
-	state.server = newHTTPServer(state.gate, time.Now, state.observer, httpanswer.Options{Bounds: httpanswer.Bounds{Whole: state.boot.HTTPWholeAnswerBound}, Metrics: state.met})
-	if state.boot.TestHooksEnabled {
-		state.server.Handler = accesslog.RecordRequestStart(state.server.Handler)
-	}
+	state.server = state.httpServer(state.gate, state.observer)
 	state.serveErr = startServing(state.cancel, state.server, listener)
+}
+
+func (state *startupState) httpServer(handler http.Handler, observer *accesslog.Observer) *http.Server {
+	server := newHTTPServer(handler, observer, httpanswer.Options{Bounds: httpanswer.Bounds{Whole: state.boot.HTTPWholeAnswerBound}, Metrics: state.met})
+	if state.boot.TestHooksEnabled {
+		server.Handler = accesslog.RecordRequestStart(server.Handler)
+	}
+	return server
 }
 
 func (state *startupState) stopEarlyHTTP() {
@@ -226,10 +232,7 @@ func (state *startupState) serve() {
 		decisionStep,
 		issuerHealth, reads)
 	if !boot.MigrateStep {
-		state.server = newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()), httpanswer.Options{Bounds: httpanswer.Bounds{Whole: boot.HTTPWholeAnswerBound}, Metrics: met})
-		if boot.TestHooksEnabled {
-			state.server.Handler = accesslog.RecordRequestStart(state.server.Handler)
-		}
+		state.server = state.httpServer(handler, accesslog.NewObserver(met, mountedMethods()))
 		var err error
 		if state.listener, err = listenDispatch(boot); err != nil {
 			slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)

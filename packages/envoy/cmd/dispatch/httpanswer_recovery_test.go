@@ -40,42 +40,51 @@ func TestHTTPServerRecoversEveryMount(t *testing.T) {
 				}), nil, logger, nil))
 				mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) })
 				server := httptest.NewUnstartedServer(nil)
-				server.Config = newHTTPServer(mux, time.Now, nil, httpanswer.Options{Metrics: registry, Logger: logger})
+				server.Config = newHTTPServer(mux, nil, httpanswer.Options{Metrics: registry, Logger: logger})
 				server.Start()
 				defer server.Close()
-				request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+path, nil)
-				if err != nil {
-					t.Fatal(err)
+				if text := requireRecoveredPanic(t, server, path, encoding, logged, registry); !strings.Contains(text, "method=GET") || !strings.Contains(text, "route="+path) {
+					t.Fatalf("panic diagnostic = %s", text)
 				}
-				request.Header.Set("Accept-Encoding", encoding)
-				response, err := server.Client().Do(request)
-				if err != nil {
-					t.Fatal(err)
-				}
-				body, err := io.ReadAll(response.Body)
-				_ = response.Body.Close()
-				if err != nil || response.StatusCode != 500 || string(body) != "{\"code\":\"INTERNAL\",\"error\":\"internal server error\"}\n" {
-					t.Fatalf("panic answer = %d %q %v", response.StatusCode, body, err)
-				}
-				for _, name := range []string{"Content-Encoding", "ETag", "X-Stale"} {
-					if response.Header.Get(name) != "" {
-						t.Errorf("stale %s = %q", name, response.Header.Get(name))
-					}
-				}
-				rows := waitAnswerRows(t, logged)
-				if len(rows) != 1 || !strings.Contains(rows[0], "status=500") || !strings.Contains(rows[0], "aborted=true") {
-					t.Fatalf("access rows = %v", rows)
-				}
-				if strings.Count(logged.String(), `msg="dispatch: a handler panicked"`) != 1 || !strings.Contains(logged.String(), "stack=") || !strings.Contains(logged.String(), "method=GET") || !strings.Contains(logged.String(), "route="+path) || strings.Contains(string(body), "secret-panic") {
-					t.Fatalf("panic diagnostic = %s", logged.String())
-				}
-				if !strings.Contains(string(registry.Text(httpanswer.HandlerPanicsMetric)), `answer="500"} 1`) {
-					t.Fatalf("panic counter = %s", registry.Text(httpanswer.HandlerPanicsMetric))
-				}
-				assertHTTPAnswerHealth(t, server)
 			})
 		}
 	}
+}
+
+func requireRecoveredPanic(t *testing.T, server *httptest.Server, path, encoding string, logged *logtest.Buffer, registry *metrics.Registry) string {
+	t.Helper()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Accept-Encoding", encoding)
+	response, err := server.Client().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil || response.StatusCode != 500 || string(body) != "{\"code\":\"INTERNAL\",\"error\":\"internal server error\"}\n" {
+		t.Fatalf("panic answer = %d %q %v", response.StatusCode, body, err)
+	}
+	for _, name := range []string{"Content-Encoding", "ETag", "X-Stale"} {
+		if response.Header.Get(name) != "" {
+			t.Errorf("stale %s = %q", name, response.Header.Get(name))
+		}
+	}
+	rows := waitAnswerRows(t, logged)
+	if len(rows) != 1 || !strings.Contains(rows[0], "status=500") || !strings.Contains(rows[0], "aborted=true") {
+		t.Fatalf("access rows = %v", rows)
+	}
+	text := logged.String()
+	if strings.Count(text, `msg="dispatch: a handler panicked"`) != 1 || !strings.Contains(text, "stack=") {
+		t.Fatalf("panic diagnostic = %s", text)
+	}
+	if !strings.Contains(string(registry.Text(httpanswer.HandlerPanicsMetric)), `answer="500"} 1`) {
+		t.Fatalf("panic counter = %s", registry.Text(httpanswer.HandlerPanicsMetric))
+	}
+	assertHTTPAnswerHealth(t, server)
+	return text
 }
 
 func assertHTTPAnswerHealth(t *testing.T, server *httptest.Server) {
@@ -107,7 +116,7 @@ func TestHTTPServerAbortsCommittedPanic(t *testing.T) {
 	}), nil, logger, nil))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) })
 	server := httptest.NewUnstartedServer(nil)
-	server.Config = newHTTPServer(mux, time.Now, nil, httpanswer.Options{Metrics: registry, Logger: logger})
+	server.Config = newHTTPServer(mux, nil, httpanswer.Options{Metrics: registry, Logger: logger})
 	server.Start()
 	defer server.Close()
 	response, err := server.Client().Get(server.URL + "/panic")
@@ -147,7 +156,7 @@ func TestHTTPServerClosesHijackedPanic(t *testing.T) {
 	}), nil, logger, nil))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) })
 	server := httptest.NewUnstartedServer(nil)
-	server.Config = newHTTPServer(mux, time.Now, nil, httpanswer.Options{Metrics: registry, Logger: logger})
+	server.Config = newHTTPServer(mux, nil, httpanswer.Options{Metrics: registry, Logger: logger})
 	server.Start()
 	defer server.Close()
 	conn, err := net.Dial("tcp", strings.TrimPrefix(server.URL, "http://"))
@@ -184,7 +193,7 @@ func TestHTTPServerPreservesAbortHandler(t *testing.T) {
 	mux.Handle("/abort", accesslog.HandlerOn("/abort", http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }), nil, logger, nil))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) })
 	server := httptest.NewUnstartedServer(nil)
-	server.Config = newHTTPServer(mux, time.Now, nil, httpanswer.Options{Metrics: registry, Logger: logger})
+	server.Config = newHTTPServer(mux, nil, httpanswer.Options{Metrics: registry, Logger: logger})
 	server.Start()
 	defer server.Close()
 	response, err := server.Client().Get(server.URL + "/abort")
