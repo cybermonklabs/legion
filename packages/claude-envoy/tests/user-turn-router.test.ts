@@ -1887,7 +1887,7 @@ test.each(["read", "withdrawn"] as const)(
       disk.resolve()
       await session.close()
       const as = end === "read" ? "taken" : "withdrawn"
-      expect(ends).toHaveLength(2)
+      await until("both ends", () => ends.length === 2)
       expect(ends).toContainEqual([1, as])
       expect(ends).toContainEqual([2, as])
     } finally {

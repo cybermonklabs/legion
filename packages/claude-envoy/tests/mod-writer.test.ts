@@ -659,8 +659,9 @@ test("messages held since an Escape are written in the order they came, whicheve
   ])
 })
 
-test("a held card whose row is being written as the next turn starts is written once", async () => {
-  const { appends, card, holdAppends, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+test("a held card whose row is being written as the next turn starts is written once, and that turn's second request reads it", async () => {
+  const { appends, card, events, holdAppends, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  const ends = () => events.flatMap((event) => (event.kind === "rows-read" ? event.uuids : []))
   writer.turnStarted("turn")
   await card("a peer's")
   await writer.turnEnded("turn", "aborted")
@@ -673,8 +674,11 @@ test("a held card whose row is being written as the next turn starts is written 
   await entering
   writer.stepRequested()
   await settled()
+  expect(ends()).toEqual([])
+  writer.stepRequested()
 
   expect(appends.slice(1)).toEqual(["a peer's"])
+  expect(ends()).toEqual(["row-1"])
 })
 
 test("a card that a stopped session refuses while the session changes is not written in the next one", async () => {

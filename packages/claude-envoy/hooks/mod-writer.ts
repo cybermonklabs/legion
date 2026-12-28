@@ -451,6 +451,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         id: row.id ?? written.uuid,
         isHeld: during !== undefined && turn !== during,
         isStored: during === undefined,
+        missesRequest: turn !== undefined && !requested,
         ...(turn === undefined ? {} : { turnId: turn }),
       })
     }

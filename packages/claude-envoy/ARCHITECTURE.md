@@ -25,7 +25,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Claude Code holds a message that waits for the running turn in memory, a person's prompt and a row of the mod alike, so its frame stays open until a request of the model carried it or Claude Code says that the conversation kept it, and the transcript holds it, or until a Stop withdraws it.
   Of the cards of other agents, the newest eight wait so, and an older one closes at once.
   For a person's message `turns/<session>.json` keeps the text that `acceptUserTurn` returned until then.
-  `src/mod-session.ts` decides from the mod's events when a request carried it, the transcript then has to hold its row, for a person's message within 30 seconds, and the frame of a session that ended or was switched away from goes back to Envoy.
+  `src/mod-session.ts` decides from the mod's events when a request carried it, the frame then waits until the transcript holds its row, for a person's message at most 30 seconds, and the frame of a session that ended or was switched away from goes back to Envoy.
   A repeat of that open frame takes its turn from the kept text, since Dispatch accepts an attempt once.
   A message that comes again is written only where the conversation in the transcript does not hold it: Claude Code can save a waiting row as it exits, and a row of a turn that it took back can stand in the file outside the conversation.
 

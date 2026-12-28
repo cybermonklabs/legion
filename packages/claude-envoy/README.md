@@ -1111,8 +1111,8 @@ the transcript about 0.1 seconds after that request, up to 2.1.325 as soon as it
 turn's first request is composed as the turn starts, so a row stored after that waits for the turn's
 second request, or for the prompt that points at it at the turn's end. An Escape or a Stop takes the
 turn back where the model has produced nothing in it yet, and the row with it; after any work of the
-model the row stays. From 2.1.326 on, a `/clear` or the end of the process drops a row that waits;
-before, the row stands in the transcript already. The mod keeps each row until a request carried it.
+model the row stays. From 2.1.326 on, a `/clear` or the end of the process can drop a row that
+waits; before, the row stands in the transcript already. The mod keeps each row until a request carried it.
 After an aborted turn it asks Claude Code which rows stand (`$.session.messages` with `after`; one
 that does not take `after`, such as 2.1.311, keeps the rows of a turn with a response). A row that
 stands is delivered. The mod holds each other one, and a card that a stopped session refuses, and
