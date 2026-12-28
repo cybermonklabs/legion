@@ -233,7 +233,7 @@ func (r *seedRun) writeReaderConversations(ctx context.Context, tx pgx.Tx) error
 	var newest time.Time
 	for k := range inboxReaderConversations {
 		session := inboxReaderReadSession
-		if k < inboxReaderUnreadConversations {
+		if k < inboxReaderUnreadConversations-1 {
 			session = inboxReaderUnreadSession
 		}
 		at := timeAt(k, inboxReaderConversations)
