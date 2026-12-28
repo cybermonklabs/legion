@@ -1,9 +1,13 @@
 package api
 
 import (
+	"context"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -91,7 +95,7 @@ func TestTheMaintenancePassDeletesTheExpiredContinuationAndKeepsTheLiveOne(t *te
 	expired := seedIssueContinuations(t, database, 1, "-1 second")
 	live := seedIssueContinuations(t, database, 1, "15 minutes")
 	requireIssueContinuationsLeft(t, database, "before the pass", slices.Concat(expired, live), nil)
-	maintenancePass(t.Context(), database.Pool, nil)
+	maintenancePass(t.Context(), database.Pool)
 	requireIssueContinuationsLeft(t, database, "after one pass", live, expired)
 }
 
@@ -106,9 +110,9 @@ func TestOnePassOfTheContinuationSweepDeletesAtMostOneThousandOldestFirst(t *tes
 	expired := seedIssueContinuations(t, database, issueContinuationSweepLimit+1, "-1 second")
 	live := seedIssueContinuations(t, database, 1, "15 minutes")
 	last := expired[issueContinuationSweepLimit:]
-	maintenancePass(t.Context(), database.Pool, nil)
+	maintenancePass(t.Context(), database.Pool)
 	requireIssueContinuationsLeft(t, database, "after the first pass", slices.Concat(last, live), expired[:issueContinuationSweepLimit])
-	maintenancePass(t.Context(), database.Pool, nil)
+	maintenancePass(t.Context(), database.Pool)
 	requireIssueContinuationsLeft(t, database, "after the second pass", live, expired)
 }
 
@@ -126,8 +130,70 @@ func TestAFailedContinuationSweepStillLetsTheNextSweepRun(t *testing.T) {
 	if err := sweepIssueContinuations(t.Context(), database.Pool); err == nil {
 		t.Fatal("the continuation sweep answered no error with issue_continuations renamed away, so no pass here runs past its failure")
 	}
-	maintenancePass(t.Context(), database.Pool, nil)
+	maintenancePass(t.Context(), database.Pool)
 	if left := searchRecordsLeft(t, database); !slices.Equal(left, records[1:]) {
 		t.Fatalf("after a pass whose continuation sweep failed the records %v are left, want the one inside its 90 days alone, %s", left, records[1])
+	}
+}
+
+// TestTheContinuationSweepStopsWithItsPassAndLogsOnlyAFailure holds the continuation sweep to its
+// pass's cutoff over one expired continuation: a pass at its cutoff before the sweep starts no
+// delete, a pass that reaches it while the delete runs ends the delete, and neither logs a failure
+// of the sweep, since the next pass deletes the row. A delete that fails in a running pass, here
+// because the table is renamed away, is logged once.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+func TestTheContinuationSweepStopsWithItsPassAndLogsOnlyAFailure(t *testing.T) {
+	const failure = "dispatch: issue continuation sweep failed"
+	for _, c := range []struct {
+		name              string
+		before            bool
+		during, away      bool
+		deletes, failures int
+	}{
+		{name: "the cutoff before the sweep", before: true},
+		{name: "the cutoff while the delete runs", during: true, deletes: 1},
+		{name: "a delete that fails", away: true, deletes: 1, failures: 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			expired := seedIssueContinuations(t, database, 1, "-1 second")
+			if c.away {
+				seedExec(t, database, "issue_continuations renamed away", `alter table issue_continuations rename to issue_continuations_away`)
+			}
+			ticks := clocktest.New(time.Now())
+			deletes := 0
+			trace := &sweepQueryTrace{
+				match: func(_ context.Context, sql string) bool {
+					return strings.HasPrefix(sql, "delete from issue_continuations ")
+				},
+				start: func(string) {
+					deletes++
+					if c.during {
+						ticks.Advance(MaintenanceSweepInterval)
+					}
+				},
+			}
+			pool := storetest.Traced(t, database.Pool, trace, nil)
+			pass, stop := withSweepCutoff(t.Context(), ticks, MaintenanceSweepInterval)
+			defer stop()
+			if c.before {
+				ticks.Advance(MaintenanceSweepInterval)
+			}
+			logged := captureLog(t)
+			maintenancePass(pass, pool)
+			if deletes != c.deletes {
+				t.Errorf("the pass started %d deletes of the continuations, want %d", deletes, c.deletes)
+			}
+			if failures := strings.Count(logged.String(), failure); failures != c.failures {
+				t.Errorf("the pass logged %d failures of the sweep, want %d:\n%s", failures, c.failures, logged)
+			}
+			if c.away {
+				return
+			}
+			requireIssueContinuationsLeft(t, database, "after the stopped pass", expired, nil)
+			maintenancePass(t.Context(), database.Pool)
+			requireIssueContinuationsLeft(t, database, "after the next pass", nil, expired)
+		})
 	}
 }

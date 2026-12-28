@@ -2413,7 +2413,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 			target := withToken(t, list.target, list.token, forged)
 			refused(t, 7, "a past expiry re-encoded against its live row on "+route.name, member, target, http.StatusGone, apicode.PageTokenExpired)
 			expireContinuation(t, database, list.token.ID)
-			maintenancePass(ctx, database.Pool, nil)
+			maintenancePass(ctx, database.Pool)
 			var rows, keyRows int
 			if err := database.Pool.QueryRow(ctx, `
 				select (select count(*) from issue_continuations where id = $1::uuid),

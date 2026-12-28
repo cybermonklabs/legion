@@ -42,7 +42,7 @@ func TestALostLateForwardCheckLetsTheKeptRoleGuardGo(t *testing.T) {
 			if err != nil || !duplicate.Duplicate || duplicate.Sequence != ack.Sequence {
 				t.Fatalf("the kept copy's forward = %+v, %v; want a duplicate of frame %d", duplicate, err, ack.Sequence)
 			}
-			if _, err := keepTakenRoleFrame(ctx, rig.cfg, rig.role, frame, ack.Sequence, bus.Keep{}); err != nil {
+			if _, err := keepTakenRoleFrame(ctx, rig.cfg, originCopyTakeover, rig.role, frame, ack.Sequence, bus.Keep{}); err != nil {
 				t.Fatal(err)
 			}
 			var cut sync.Once
@@ -63,7 +63,7 @@ func TestALostLateForwardCheckLetsTheKeptRoleGuardGo(t *testing.T) {
 			handover := keptLaneHandover{cfg: &rig.cfg, guard: guard, lane: keptLane{role: rig.role}}
 			checked := make(chan error, 1)
 			go func() {
-				err := forwardPastLateFrame(bus.WithLockHeld(ctx), rig.cfg, rig.role, subject, frame, msgID, duplicate.Sequence)
+				err := forwardPastLateFrame(bus.WithLockHeld(ctx), rig.cfg, rig.role, subject, bus.ForwardKeep(frame.Topic, bus.Keep{}), frame, msgID, duplicate.Sequence)
 				handover.outlasts(ctx, err)
 				checked <- err
 			}()
