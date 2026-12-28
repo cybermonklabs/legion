@@ -121,7 +121,7 @@ func linkOf(session string) string {
 
 func signInsOfEachKind(t testing.TB) (map[string]*session, []labelledRight) {
 	t.Helper()
-	const person = "Some.Person@example.com"
+	const person = "some.person@example.com"
 	sessions := map[string]*session{}
 	var rights []labelledRight
 	for _, row := range []struct {
@@ -130,10 +130,10 @@ func signInsOfEachKind(t testing.TB) (map[string]*session, []labelledRight) {
 		records [][2]string
 	}{
 		{"a machine login", func(answer *oauthwire.Introspection) {
-			answer.Person, answer.Records.Credential = person, "Machine-Login-1"
+			answer.Person, answer.Records.Credential = "Some.Person@example.com", "Machine-Login-1"
 		}, [][2]string{{"credential", "Machine-Login-1"}, {"person", person}}},
 		{"a Dispatch sign-in", func(answer *oauthwire.Introspection) {
-			answer.Person, answer.Records.Credential = person, "dispatch-sign-in-1"
+			answer.Person, answer.Records.Credential = "some.person@Example.com", "dispatch-sign-in-1"
 		}, [][2]string{{"credential", "dispatch-sign-in-1"}, {"person", person}}},
 		{"a Google machine", func(answer *oauthwire.Introspection) {
 			answer.Person, answer.Service = "", "Example-Fleet"
@@ -266,8 +266,9 @@ func TestEachConnectionIsFoundByTheRecordsBehindItsRight(t *testing.T) {
 		require.ElementsMatch(t, want, []string(connection.Tags), "the labels of %s", connection.AuthorizedUser)
 	}
 	require.Equal(t, len(rights), listed, "the hub does not list each connection")
-	require.Len(t, holders[label("person", "Some.Person@example.com")], 2, "one person's two connections do not share the person's label")
-	require.Empty(t, labelled(list, label("person", "some.person@example.com")), "the label was made from the id in lower case")
+	require.Len(t, holders[label("person", "some.person@example.com")], 2, "one person's two connections do not share the person's label")
+	require.Empty(t, labelled(list, label("person", "Some.Person@example.com")), "the label was made from the address as a sign-in spells it")
+	require.Empty(t, labelled(list, label("credential", "machine-login-1")), "the label was made from the id in lower case")
 }
 
 func TestAPersonHasAnotherLabelInAnotherDatabase(t *testing.T) {

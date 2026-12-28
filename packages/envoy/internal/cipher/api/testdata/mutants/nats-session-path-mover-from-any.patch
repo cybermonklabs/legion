@@ -1,16 +1,14 @@
-# nats-session-path-mover-from-any: the move tool's request from any path reaches the store, as the operator's does after a restore.
+# nats-session-path-mover-from-any: the move tool's request from any path is judged as the operator's, and not refused as another caller's.
 # package: ./internal/cipher/api/
 # must fail: TestTheMoveToolMovesNoSessionFromAnyPath
---- a/packages/envoy/internal/cipher/api/handlers_session_path.go
-+++ b/packages/envoy/internal/cipher/api/handlers_session_path.go
-@@ -308,10 +308,6 @@
- 		refusePathRequest(w, fault)
- 		return
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -198,7 +198,7 @@
+ // refusedAlone is the refusal of r that needs no look at the store, nil without one.
+ func (r ChangeRequest) refusedAlone(rules Rules) *ChangeRefused {
+ 	restoring := rules.Offer == Restoring
+-	if r.By == "" || r.From == FromAny && !r.Operator && !restoring {
++	if r.By == "" {
+ 		return &ChangeRefused{Code: RefusedNotOperator}
  	}
--	if body.From == sessionpath.FromAny && !who.operator && paths.Rules.Offer != sessionpath.Restoring {
--		writeChangeRefused(w, sessionpath.ChangeRefused{Code: sessionpath.RefusedInvalid})
--		return
--	}
- 	changed, refused, err := paths.Store.Change(r.Context(), paths.Rules, body.request(session, who))
- 	switch {
- 	case err != nil:
+ 	if why := r.fault(); why != "" {

@@ -3,13 +3,13 @@
 # must fail: TestARestoreAdmitsNobodyAndStillLearnsOfEachSession
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -255,9 +255,6 @@
+@@ -257,9 +257,6 @@
  // It reads the path in one statement of its own, with a shared lock: the read waits for each change
  // that has its time and is not committed, and no login keeps a lock that the next change waits for.
  func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Refused, error) {
 -	if rules.Offer == Restoring {
 -		return Admission{}, &Refused{Code: RefusedTryAgain}, nil
 -	}
- 	if l.Told.Path == "" && l.Told.Problem != "" || l.Told.Path != "" && !l.Told.Path.Known() {
- 		return Admission{}, &Refused{Code: RefusedGetNewToken}, nil
- 	}
+ 	programs := l.programs()
+ 	for {
+ 		stored, found, err := s.storedPath(ctx, s.Pool, l.Session, " for share")

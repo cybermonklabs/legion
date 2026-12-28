@@ -2,13 +2,13 @@
 # package: ./internal/cipher/natscallout/
 # must fail: TestAnActorIsRefusedUntilItIsMovedAndThenAdmittedWithTheSameToken
 # must fail: TestASessionsPathIsAskedByWhatItsTokenSays/the_token_of_an_actor
---- a/packages/envoy/internal/cipher/natscallout/stored_path.go
-+++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -37,7 +37,6 @@
+--- a/packages/envoy/internal/cipher/sessionpath/sessionpath.go
++++ b/packages/envoy/internal/cipher/sessionpath/sessionpath.go
+@@ -112,7 +112,6 @@
  		Session: answer.Session,
- 		Holder:  sessionpath.HolderOf(answer.Person, answer.Service),
- 		Told:    sessionpath.Told{Path: sessionpath.Path(answer.Path.Path), Problem: sessionpath.Problem(answer.Path.Problem)},
+ 		Holder:  HolderOf(answer.Person, answer.Service),
+ 		Told:    Told{Path: Path(answer.Path.Path), Problem: Problem(answer.Path.Problem)},
 -		Actor:   answer.ActorUID != "",
  	}
  	for _, program := range answer.Path.Programs {
- 		login.Programs = append(login.Programs, sessionpath.Path(program))
+ 		login.Programs = append(login.Programs, Path(program))

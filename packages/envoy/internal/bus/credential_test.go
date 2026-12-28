@@ -137,6 +137,7 @@ func (e *recordedEnvironment) names() []string {
 type keptConnections chan *nats.Conn
 
 func (k keptConnections) Keep(_ context.Context, nc *nats.Conn) { k <- nc }
+func (k keptConnections) Failed(error)                          {}
 
 // A connection Dial is given its credential for (WithCredential) presents that credential to a
 // server that admits only its nkey user, and reads none of the four credential variables: its

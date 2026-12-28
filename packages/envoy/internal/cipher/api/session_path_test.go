@@ -283,9 +283,9 @@ func TestEachRefusalOfASessionsPathHasItsStatusAndError(t *testing.T) {
 		status     int
 		want       string
 	}{
-		{"invalid", "invalid", sessionpath.Changed{}, http.StatusBadRequest, pathInvalidAny},
+		{"invalid", "invalid", sessionpath.Changed{}, http.StatusBadRequest, `{"error":"invalid","message":"an example reason"}`},
 		{"not_operator", "not_operator", sessionpath.Changed{}, http.StatusForbidden,
-			`{"error":"not_operator","message":"the caller is none that may change a session's path"}`},
+			`{"error":"not_operator","message":"\"from\": \"any\" is the operator's alone"}`},
 		{"no_path", "no_path", sessionpath.Changed{Path: "none"}, http.StatusNotFound,
 			`{"error":"no_path","message":"no path is stored for the session, and its newest change is not to native","path":"none"}`},
 		{"no_path_after_a_change", "no_path", sessionpath.Changed{Path: "none", Change: &change, FromPathEnded: true}, http.StatusNotFound,
@@ -305,7 +305,7 @@ func TestEachRefusalOfASessionsPathHasItsStatusAndError(t *testing.T) {
 			t.Parallel()
 			store := servingPaths()
 			store.change = func(sessionpath.ChangeRequest) (sessionpath.Changed, *sessionpath.ChangeRefused, error) {
-				return sessionpath.Changed{}, &sessionpath.ChangeRefused{Code: tc.code, Changed: tc.state}, nil
+				return sessionpath.Changed{}, &sessionpath.ChangeRefused{Code: tc.code, Why: "an example reason", Changed: tc.state}, nil
 			}
 			rig := newPathRig(t, store, nil)
 			answeredExactly(t, "PUT "+pathRoute+"\n"+pathMove, rig.call(t, http.MethodPut, pathRoute, rig.token(t, pathMoverAccount), pathMove), tc.status, "", tc.want)
@@ -324,7 +324,9 @@ func TestARefusalThatTheRouteDoesNotKnowIsNoAnswer(t *testing.T) {
 		http.StatusInternalServerError, "", `{"code":"INTERNAL","error":"change the session's path failed"}`)
 }
 
-func TestAnInvalidChangeReachesNoStore(t *testing.T) {
+// TestAnInvalidChangeIsRefusedWithoutTheDatabase asks the shipped store with no database behind it: a
+// look at one is a panic, and no answer.
+func TestAnInvalidChangeIsRefusedWithoutTheDatabase(t *testing.T) {
 	t.Parallel()
 	const (
 		transfer = `"transfer":"` + pathTransfer + `"`
@@ -334,7 +336,8 @@ func TestAnInvalidChangeReachesNoStore(t *testing.T) {
 		hex      = `\"transfer\" is 32 lower-case hex characters`
 		move     = `\"from\": \"legacy\" or \"native\" takes a \"transfer\" and the other path in \"to\", and no \"place\"`
 		step     = `\"from\": \"none\" takes \"to\": \"legacy\", and no \"transfer\" and no \"place\"`
-		restore  = `\"from\": \"any\" takes a \"transfer\" with a \"place\" of at least 1, or neither`
+		restore  = `\"from\": \"any\" takes a \"transfer\" with a \"place\" from 1 to 9007199254740991, or neither`
+		empty    = `\"transfer\" and \"place\" are left out where they have no value`
 	)
 	for _, tc := range []struct{ name, body, message string }{
 		{"no body", ``, object + "the body ends before its JSON value does"},
@@ -343,6 +346,9 @@ func TestAnInvalidChangeReachesNoStore(t *testing.T) {
 		{"null", `null`, to},
 		{"an empty object", `{}`, to},
 		{"two objects", pathMove + pathMove, object + "the body holds more than one JSON value, or does not decode"},
+		{"a bracket after the object", pathMove + `]`, object + "a JSON syntax error at byte 80"},
+		{"a brace after the object", pathMove + `}`, object + "a JSON syntax error at byte 80"},
+		{"spaces over the limit", pathMove + strings.Repeat(" ", 1<<20), "the body exceeds 1048576 bytes"},
 		{"an unknown field", `{` + transfer + `,"from":"legacy","to":"native","force":true}`, object + "it holds a field the route does not take"},
 		{"a body over the limit", `{"from":"` + strings.Repeat("a", 1<<20) + `"}`, "the body exceeds 1048576 bytes"},
 		{"no from", `{` + transfer + `,"to":"native"}`, from},
@@ -352,7 +358,7 @@ func TestAnInvalidChangeReachesNoStore(t *testing.T) {
 		{"no transfer", `{"from":"legacy","to":"native"}`, move},
 		{"from and to alike", `{` + transfer + `,"from":"native","to":"native"}`, move},
 		{"a place beside a path", `{` + transfer + `,"from":"legacy","to":"native","place":1}`, move},
-		{"an empty transfer", `{"transfer":"","from":"legacy","to":"native"}`, hex},
+		{"an empty transfer", `{"transfer":"","from":"legacy","to":"native"}`, empty},
 		{"a short transfer", `{"transfer":"` + pathTransfer[1:] + `","from":"legacy","to":"native"}`, hex},
 		{"a transfer in capitals", `{"transfer":"` + strings.ToUpper(pathTransfer) + `","from":"legacy","to":"native"}`, hex},
 		{"a number as transfer", `{"transfer":1,"from":"legacy","to":"native"}`, object + `the field \"transfer\" does not decode to Go string`},
@@ -361,18 +367,20 @@ func TestAnInvalidChangeReachesNoStore(t *testing.T) {
 		{"none with a place", `{"from":"none","to":"legacy","place":1}`, step},
 		{"any with a transfer alone", `{` + transfer + `,"from":"any","to":"native"}`, restore},
 		{"any with a place alone", `{"from":"any","to":"native","place":7}`, restore},
-		{"any at the place 0", `{` + transfer + `,"from":"any","to":"native","place":0}`, restore},
+		{"any at the place 0", `{` + transfer + `,"from":"any","to":"native","place":0}`, empty},
+		{"any below the place 1", `{` + transfer + `,"from":"any","to":"native","place":-1}`, restore},
+		{"any above the highest place", `{` + transfer + `,"from":"any","to":"native","place":9007199254740992}`, restore},
 		{"any at half a place", `{` + transfer + `,"from":"any","to":"native","place":1.5}`, object + `the field \"place\" does not decode to Go int64`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			store := servingPaths()
-			rig := newPathRig(t, store, func(d *api.Deps) { d.SessionPaths.Rules.Offer = sessionpath.Restoring })
+			rig := newPathRig(t, nil, func(d *api.Deps) {
+				d.SessionPaths.Store, d.SessionPaths.Rules.Offer = sessionpath.Store{}, sessionpath.Restoring
+			})
 			for _, caller := range []string{holdOperatorAccount, pathMoverAccount} {
 				answeredExactly(t, "PUT "+pathRoute+" by "+caller, rig.call(t, http.MethodPut, pathRoute, rig.token(t, caller), tc.body),
 					http.StatusBadRequest, "", `{"error":"invalid","message":"`+tc.message+`"}`)
 			}
-			store.requireUntouched(t)
 		})
 	}
 }
@@ -398,11 +406,9 @@ func TestAKeptRefusalSaysThatANewTryIsANewMove(t *testing.T) {
 
 func TestTheMoveToolMovesNoSessionFromAnyPath(t *testing.T) {
 	t.Parallel()
-	store := servingPaths()
-	rig := newPathRig(t, store, nil)
+	rig := newPathRig(t, nil, func(d *api.Deps) { d.SessionPaths.Store = sessionpath.Store{} })
 	answeredExactly(t, "the move tool's request", rig.call(t, http.MethodPut, pathRoute, rig.token(t, pathMoverAccount), pathRestore),
-		http.StatusBadRequest, "", pathInvalidAny)
-	store.requireUntouched(t)
+		http.StatusForbidden, "", `{"error":"not_operator","message":"\"from\": \"any\" is the operator's alone"}`)
 }
 
 func TestDuringARestoreTheMoveToolTriesAgain(t *testing.T) {
@@ -450,8 +456,6 @@ func TestTheStoredPathSaysWhetherNativeIsOffered(t *testing.T) {
 	}
 }
 
-const pathInvalidAny = `{"error":"invalid","message":"\"from\": \"any\" is taken only while the stack's setting says that a restore is not finished, and to \"legacy\" without a \"transfer\" only where the session's newest change is not to native"}`
-
 // The operator who had no answer sends the request of a restore again, also after the setting has
 // gone back, and gets the change that it made. Only the store can tell that repeat from a new request.
 func TestTheOperatorsRepeatAfterARestoreReachesTheStore(t *testing.T) {
@@ -465,12 +469,6 @@ func TestTheOperatorsRepeatAfterARestoreReachesTheStore(t *testing.T) {
 	rig := newPathRig(t, store, nil)
 	answeredExactly(t, "a repeat after the setting went back", rig.call(t, http.MethodPut, pathRoute, rig.token(t, holdOperatorAccount), pathRestore), http.StatusOK, "",
 		`{"path":"native","change":`+strings.Replace(pathChangeJSON, `"place":1`, `"place":7`, 1)+`,"from_path_ends":"2026-01-02T03:16:05.123456Z","from_path_ended":true}`)
-
-	store.change = func(sessionpath.ChangeRequest) (sessionpath.Changed, *sessionpath.ChangeRefused, error) {
-		return sessionpath.Changed{}, &sessionpath.ChangeRefused{Code: "invalid"}, nil
-	}
-	answeredExactly(t, "no repeat, after the setting went back", rig.call(t, http.MethodPut, pathRoute, rig.token(t, holdOperatorAccount), pathRestore),
-		http.StatusBadRequest, "", pathInvalidAny)
 }
 
 func TestTheSessionInThePathIsKeptAsItIsWritten(t *testing.T) {

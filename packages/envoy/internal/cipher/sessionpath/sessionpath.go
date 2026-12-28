@@ -8,6 +8,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
 // Path is the way a session takes its mail.
@@ -64,11 +67,12 @@ type Told struct {
 }
 
 // HolderOf is the one value for the person or the service behind a session, from the token's own
-// claims, "" for neither.
+// claims, "" for neither. A person is one person whatever the capitals of the address that a sign-in
+// gives.
 func HolderOf(person, service string) string {
 	switch {
 	case person != "":
-		return "person:" + person
+		return "person:" + record.CanonicalLogin(person)
 	case service != "":
 		return "service:" + service
 	}
@@ -100,6 +104,60 @@ type Login struct {
 	Told            Told
 	Programs        []Path
 	Actor           bool
+}
+
+// LoginOf is the login by a token that is introspected as answer.
+func LoginOf(answer oauthwire.Introspection) Login {
+	login := Login{
+		Session: answer.Session,
+		Holder:  HolderOf(answer.Person, answer.Service),
+		Told:    Told{Path: Path(answer.Path.Path), Problem: Problem(answer.Path.Problem)},
+		Actor:   answer.ActorUID != "",
+	}
+	for _, program := range answer.Path.Programs {
+		login.Programs = append(login.Programs, Path(program))
+	}
+	return login
+}
+
+// programs is what l's program can run. A token that says nothing of it, or that was told no path, is
+// one of a program that knows Legacy alone.
+func (l Login) programs() []Path {
+	if known := knownOf(l.Programs); l.Actor || l.Told.Path != "" && known != nil {
+		return known
+	}
+	return []Path{Legacy}
+}
+
+// judgement is what the hub does with a login: it refuses it with the code refused, or lets it in.
+// problem is why the session's program then gets no mail with this token, "" where it gets its mail
+// and where a new token alone cures the refusal. A login that is let in with ProgramTooOld has the two
+// subscribes alone.
+type judgement struct {
+	refused string
+	problem Problem
+}
+
+// judge is the one judgement of a login on the stored path of its session, "" for none, while no
+// restore stands: Admit does what it says, and Stored tells it.
+func (r Rules) judge(l Login, stored Path) judgement {
+	told, offers := l.Told.Path, r.Offers(l.Session)
+	able := l.Actor || slices.Contains(l.programs(), Native)
+	switch {
+	case told == "" && l.Told.Problem != "":
+		return judgement{refused: RefusedGetNewToken, problem: l.Told.Problem}
+	case l.Actor && offers && stored == Legacy && told == Native:
+		return judgement{refused: RefusedNotMoved, problem: NotMoved}
+	case told != "" && !told.Known(),
+		l.Actor && told == "" && (offers || stored == Native),
+		l.Actor && offers && told == Legacy && stored != Native,
+		told != "" && stored != "" && told != stored,
+		told == Native && stored == "" && !able:
+		return judgement{refused: RefusedGetNewToken}
+	case stored == Native && !able:
+		return judgement{problem: ProgramTooOld}
+	}
+	return judgement{}
 }
 
 // Admission is an admitted login's stored path and the id of that path, 64 lower-case hex
@@ -135,7 +193,12 @@ type ChangeRequest struct {
 	Operator                    bool
 }
 
-// The linker sets fromPathLastsBuild in a test build, so that a test need not wait 12 minutes. It
+// LoginLasts is the longest life of a session's login at the hub, from the hub's request on.
+const LoginLasts = 10 * time.Minute
+
+const reserveAfterALogin = 2 * time.Minute
+
+// The linker sets fromPathLastsBuild in a test build, so that a test need not wait that long. It
 // is the whole span, a login's life included, and so not shorter than the login's life of that build.
 var fromPathLastsBuild string
 
@@ -143,7 +206,7 @@ var fromPathLasts = spanAfterAChange(fromPathLastsBuild)
 
 func spanAfterAChange(build string) time.Duration {
 	if build == "" {
-		return 12 * time.Minute
+		return LoginLasts + reserveAfterALogin
 	}
 	span, err := time.ParseDuration(build)
 	if err != nil || span <= 0 {
@@ -153,8 +216,8 @@ func spanAfterAChange(build string) time.Duration {
 }
 
 // Change is one recorded change of a session's path. Place counts the session's changes, and Link is
-// the id of the path that it stored. FromPathEnds is 12 minutes after At, the 10 of a login's life
-// and 2 in reserve: no login that was judged by From still lives then.
+// the id of the path that it stored. FromPathEnds is LoginLasts and a reserve after At: no login that
+// was judged by From still lives then.
 type Change struct {
 	Place          int64
 	Link, Transfer string
@@ -173,19 +236,20 @@ type Changed struct {
 }
 
 // ChangeRefused is a refused ChangeRequest with the session's state as it stands: its newest change
-// and its path now. RefusedInvalid, RefusedNotOperator and RefusedTryAgain tell no state. Before is
-// a request whose Transfer was refused before, by this Code: only another Transfer can succeed.
+// and its path now. RefusedInvalid, RefusedNotOperator and RefusedTryAgain tell no state, and Why says
+// what makes a request invalid. Before is a request whose Transfer was refused before, by this Code:
+// only another Transfer can succeed.
 type ChangeRefused struct {
-	Code   string
-	Before bool
+	Code, Why string
+	Before    bool
 	Changed
 }
 
 // The codes of ChangeRefused, in the order in which they are judged. While a restore is not finished,
-// RefusedTryAgain comes before them all (Change).
+// RefusedTryAgain comes before each one after RefusedInvalid.
 const (
-	RefusedInvalid       = "invalid"
 	RefusedNotOperator   = "not_operator"
+	RefusedInvalid       = "invalid"
 	RefusedNoPath        = "no_path"
 	RefusedOtherPath     = "other_path"
 	RefusedChangeOpen    = "change_open"
@@ -212,6 +276,22 @@ type RecordedChange struct {
 type SessionChange struct {
 	Session string
 	Changed
+}
+
+func (s State) now() Changed {
+	if len(s.Changes) == 0 {
+		return Changed{Path: s.Path}
+	}
+	newest := s.Changes[len(s.Changes)-1]
+	return Changed{Path: s.Path, Change: &newest.Change, FromPathEnded: newest.FromPathEnded}
+}
+
+// Standing is a session's stored path, a Path's word, StoredNone or StoredUnknown, and why the hub
+// gives the session's program no mail with its token now: "" where it does, and where a new token alone
+// cures it.
+type Standing struct {
+	Path    string
+	Problem Problem
 }
 
 // The answers for a session's stored path besides a Path: none, and one that cannot be told.

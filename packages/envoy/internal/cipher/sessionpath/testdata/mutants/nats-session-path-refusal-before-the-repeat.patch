@@ -6,7 +6,7 @@
 # must fail: TestTheSameRequestAgainGetsTheFirstChange/after-the-row-lapsed
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -74,6 +74,11 @@
+@@ -80,6 +80,11 @@
  	}
  	if made != nil {
  		path, err := s.pathNow(ctx, tx, r.Session)
@@ -17,4 +17,4 @@
 +		}
  		return verdict{changed: answer(path, made)}, err
  	}
- 	if code := refusedAlone(rules, r); code != "" {
+ 	if r.From == FromAny && rules.Offer != Restoring {

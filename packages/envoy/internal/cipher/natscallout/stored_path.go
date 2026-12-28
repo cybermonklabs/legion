@@ -33,18 +33,9 @@ func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision
 }
 
 func admitPath(ctx context.Context, deps Deps, answer oauthwire.Introspection) (sessionpath.Admission, error) {
-	login := sessionpath.Login{
-		Session: answer.Session,
-		Holder:  sessionpath.HolderOf(answer.Person, answer.Service),
-		Told:    sessionpath.Told{Path: sessionpath.Path(answer.Path.Path), Problem: sessionpath.Problem(answer.Path.Problem)},
-		Actor:   answer.ActorUID != "",
-	}
-	for _, program := range answer.Path.Programs {
-		login.Programs = append(login.Programs, sessionpath.Path(program))
-	}
 	ctx, cancel := deps.clock().WithTimeout(ctx, pathLimit)
 	defer cancel()
-	admission, refused, err := deps.Paths(ctx, login)
+	admission, refused, err := deps.Paths(ctx, sessionpath.LoginOf(answer))
 	switch {
 	case err != nil:
 		return sessionpath.Admission{}, pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)

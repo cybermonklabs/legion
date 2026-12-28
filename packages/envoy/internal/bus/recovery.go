@@ -22,6 +22,7 @@ func (c *Client) callbacks() connectCallbacks {
 		closed:       c.onClosed,
 		asyncErr:     c.onAsyncError,
 		state:        c.noteConnection,
+		notConnected: c.notConnected,
 	}
 }
 

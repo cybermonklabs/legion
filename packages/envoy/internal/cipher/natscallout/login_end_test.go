@@ -4,11 +4,16 @@ package natscallout
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/nats-io/jwt/v2"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -130,6 +135,84 @@ func TestALoginNeedsTimeLeftAfterTheHubsRequest(t *testing.T) {
 			require.Equal(t, row.want.Unix(), user.Expires)
 		})
 	}
+}
+
+func TestTheServiceTakesAHubRequestThatNamesNoTime(t *testing.T) {
+	t.Parallel()
+	now := time.Now().Truncate(time.Second)
+	keys := testnats.NewCalloutKeys(t)
+	seed, key := testnats.User(t)
+	url := testnats.StartWithCallout(t, keys, testnats.StaticUser{NKey: key, Publish: []string{authSubject}, Subscribe: []string{"_INBOX.>"}})
+	grant, err := natsgrant.Session("ses_a")
+	require.NoError(t, err)
+	startService(t, url, keys, Deps{Now: func() time.Time { return now }}, func(context.Context, Deps, []config.NATSService, Request) (Decision, error) {
+		return Decision{Name: "session/ses_a", Grant: grant, Expires: now.Add(10 * time.Minute)}, nil
+	})
+	hub, err := testnats.ConnectSeed(t, url, seed)
+	require.NoError(t, err)
+	defer hub.Close()
+
+	user, err := nkeys.CreateUser()
+	require.NoError(t, err)
+	server, err := nkeys.CreateServer()
+	require.NoError(t, err)
+	curve, err := nkeys.CreateCurveKeys()
+	require.NoError(t, err)
+	public := func(key nkeys.KeyPair) string {
+		name, err := key.PublicKey()
+		require.NoError(t, err)
+		return name
+	}
+	for name, timed := range map[string]bool{"with its time": true, "without its time": false} {
+		t.Run(name, func(t *testing.T) {
+			claims := jwt.NewAuthorizationRequestClaims(public(user))
+			claims.UserNkey = public(user)
+			claims.Server.ID = public(server)
+			claims.Audience = "nats-authorization-request"
+			claims.Expires = now.Add(time.Hour).Unix()
+			encoded, err := claims.Encode(server)
+			require.NoError(t, err)
+			if !timed {
+				encoded = withoutItsTime(t, encoded, server)
+			}
+			decoded, err := jwt.DecodeAuthorizationRequestClaims(encoded)
+			require.NoError(t, err)
+			require.Equal(t, timed, decoded.IssuedAt > 0, "the control: the request names a time")
+			sealed, err := curve.Seal([]byte(encoded), keys.XKeyPublic)
+			require.NoError(t, err)
+			reply, err := hub.RequestMsgWithContext(testwait.Context(t), &nats.Msg{Subject: authSubject, Data: sealed, Header: nats.Header{serverXKeyHeader: {public(curve)}}})
+			require.NoError(t, err)
+			opened, err := curve.Open(reply.Data, keys.XKeyPublic)
+			require.NoError(t, err)
+			answer, err := jwt.DecodeAuthorizationResponseClaims(string(opened))
+			require.NoError(t, err)
+			require.Empty(t, answer.Error)
+			admitted, err := jwt.DecodeUserClaims(answer.Jwt)
+			require.NoError(t, err)
+			ends := time.Unix(decoded.IssuedAt, 0).Add(10 * time.Minute)
+			if !timed {
+				ends = now.Add(8 * time.Minute)
+			}
+			require.Equal(t, ends.Unix(), admitted.Expires)
+		})
+	}
+}
+
+func withoutItsTime(t *testing.T, encoded string, issuer nkeys.KeyPair) string {
+	t.Helper()
+	header, rest, _ := strings.Cut(encoded, ".")
+	body, _, _ := strings.Cut(rest, ".")
+	raw, err := base64.RawURLEncoding.DecodeString(body)
+	require.NoError(t, err)
+	var claims map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw, &claims))
+	delete(claims, "iat")
+	raw, err = json.Marshal(claims)
+	require.NoError(t, err)
+	signed := header + "." + base64.RawURLEncoding.EncodeToString(raw)
+	signature, err := issuer.Sign([]byte(signed))
+	require.NoError(t, err)
+	return signed + "." + base64.RawURLEncoding.EncodeToString(signature)
 }
 
 // The reserve is zero here: the old path's logins end one login's life after the change.
