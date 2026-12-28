@@ -25,9 +25,12 @@ mkdir -p "$work/bin" "$work/home" "$work/project" "$work/tmp"
 cp --parents -- "$@" "$work/project"
 ln -s "$bun" "$work/bin/bun"
 cd "$work/project"
+printf 'Offline SDK cache: starting fetch at %ss\\n' "$SECONDS" >&2
 PATH="$work/bin:$PATH" HOME="$work/home" XDG_CONFIG_HOME="$work/home" XDG_CACHE_HOME="$work/home" \\
   TMPDIR="$work/tmp" DO_NOT_TRACK=1 CI_FAULT_PROXY="$proxy" bash "$script" fetch "$work/result"
+printf 'Offline SDK cache: starting archive at %ss\\n' "$SECONDS" >&2
 "$tar" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$work/result" -cf - . | "$zstd" -q -1 --single-thread -c > "$out"
+printf 'Offline SDK cache: finished archive at %ss (%s bytes)\\n' "$SECONDS" "$(stat -c %s "$out")" >&2
 """
 
 def _proof_sdk_offline_archive_impl(ctx):
