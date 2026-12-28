@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"flag"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,9 +15,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
+// withScratchModule adds the scratch module to each server and list that the tests compose. A walk
+// that misses an operation of its class then fails, so a run with it shows that a route which moves
+// into a module stays under each walk.
+var withScratchModule = flag.Bool("with-scratch-module", false, "compose the scratch module beside the module list")
+
+func testModules() []app.Module {
+	modules := app.Modules()
+	if *withScratchModule {
+		modules = append(modules, scratchModule())
+	}
+	return modules
+}
+
 func init() {
-	api.SetComposition(app.MountAPI, func(deps api.Deps) []api.Route {
-		composition := app.Build(app.Modules(), deps)
+	mount := func(mux api.RouteMux, lifetime context.Context, deps api.Deps) api.Background {
+		return app.MountModules(testModules())(mux, lifetime, deps)
+	}
+	api.SetComposition(mount, func(deps api.Deps) []api.Route {
+		composition := app.Build(testModules(), deps)
 		if len(composition.Faults) > 0 {
 			panic("the composition refused the module list: " + strings.Join(composition.Faults, "; "))
 		}

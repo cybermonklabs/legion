@@ -9,6 +9,9 @@ import (
 
 func composed(t *testing.T, options ...apptest.Option) []api.Route {
 	t.Helper()
+	if *withScratchModule {
+		options = append(options, apptest.WithModule(scratchModule()))
+	}
 	server := apptest.New(t, options...)
 	routes := make([]api.Route, len(server.Composed))
 	for index, route := range server.Composed {
