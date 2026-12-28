@@ -468,6 +468,7 @@ image_web_dist(
 filegroup(
     name = "docs_screenshot_inputs",
     srcs = [
+        "e2e/issue-page-option.ts",
         "e2e/agents.ts",
         "e2e/api.ts",
         "e2e/build-retirement.ts",
