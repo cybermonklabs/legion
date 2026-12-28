@@ -110,7 +110,7 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
-	sessions := slices.DeleteFunc(slices.Clone(listed), func(session envoy.Session) bool { return !visibility.seen[session.SessionID] })
+	sessions := slices.DeleteFunc(slices.Clone(listed), func(session envoy.Session) bool { return visibility.seen == nil })
 	if len(sessions) == 0 {
 		return []agentResponse{}, true
 	}

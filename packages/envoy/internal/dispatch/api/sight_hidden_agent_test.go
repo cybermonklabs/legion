@@ -311,7 +311,7 @@ func seedHiddenItemsInSeen(t *testing.T, tour *routeTour, f *sightFixture) {
 	file("HIDDEN's second step of SEEN's work", map[string]any{"parent": f.seenWaiting, "blocked_by": []string{first}})
 	tour.legionState(t, tourIssue{Key: f.seen.issue})
 	seedLegionObservation(t, tour.database, sightSeen, legion.AdmissionKey, legion.FieldAdmission, `{"cap": 2, "active": [], "waiting": ["`+
-		before+`", "`+f.seen.issue+`"], "blocked": [{"issue": "`+f.seen.issue+`", "blockedBy": ["`+before+`"]}]}`,
+		before+` waits for the vault", "`+f.seen.issue+`"], "blocked": [{"issue": "`+f.seen.issue+`", "blockedBy": ["`+before+`"]}]}`,
 		time.Now().UTC().Add(-10*time.Minute))
 	seedLegionObservation(t, tour.database, sightSeen, f.seenWaiting, legion.FieldTree, `"`+f.hidden.issue+`"`, time.Now().UTC().Add(-10*time.Minute))
 	seedLegionObservation(t, tour.database, sightSeen, f.seenWaiting, legion.FieldWaitingOn, `{"kind": "ask", "ask": "`+f.hidden.ask+`"}`,
