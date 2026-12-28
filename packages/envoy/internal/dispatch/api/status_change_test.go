@@ -520,9 +520,10 @@ func TestAScopedStatusChangeWritesADescendantOfAnotherProject(t *testing.T) {
 }
 
 type statusChangeCaller struct {
-	name   string
-	person bool
-	send   func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder
+	name           string
+	person         bool
+	serviceAccount bool
+	send           func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder
 }
 
 type statusChangeServer struct {
@@ -601,7 +602,7 @@ func tokenCallersServer(t *testing.T, on bool) statusChangeServer {
 		{name: "the shared token", send: bearer("agent-token")},
 		{name: "a personal token", send: bearer(personalTokenOwnedBy(t, rig.database, brokerTestPerson))},
 		{name: "a person-scoped personal token", send: bearer(personalTokenOwnedBy(t, rig.database, brokerTestPerson, model.ScopePerson))},
-		{name: "a service-account token", send: bearer(issuer.mint(t, serviceTokenAudience))},
+		{name: "a service-account token", serviceAccount: true, send: bearer(issuer.mint(t, serviceTokenAudience))},
 		{name: "a session broker token", send: broker(sessionToken)},
 		{name: "a person-scoped broker token", send: broker(personToken)},
 		server.personCaller("a trusted identity header"),
@@ -641,29 +642,6 @@ func cookieServer(t *testing.T, on bool) statusChangeServer {
 	return server
 }
 
-func iapServer(t *testing.T, on bool) statusChangeServer {
-	t.Helper()
-	database := storetest.Open(t)
-	judged := clocktest.New(time.Now())
-	iap := newIAPSocketKeys(t, database, judged)
-	handler, _, _ := newTestServer(t, testServerOptions{store: database, parentStatusRuleProjects: listedForTest(on, ruleProject), identity: iap.identity})
-	server := statusChangeServer{
-		name: "the IAP server", project: ruleProject, database: database,
-		beside: func(t *testing.T, method, path string, body map[string]any, authorization string) *httptest.ResponseRecorder {
-			request := brokerRequest(t, method, path, body, authorization, "")
-			for name, values := range iap.assertion(t, judged.Now().Add(9*time.Minute)) {
-				request.Header[name] = values
-			}
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			return response
-		},
-	}
-	server.createProject(t)
-	server.callers = []statusChangeCaller{server.personCaller("an identity-aware proxy's signed assertion with no cookie")}
-	return server
-}
-
 // TestATokenClosesChildrenWithTheirParent: include_children with done closes the open issues
 // under the issue with it from every caller that may write the issue: a sign-in cookie, a trusted
 // identity header, an identity-aware proxy's signed assertion with no Dispatch cookie, and every
@@ -676,13 +654,20 @@ func TestATokenClosesChildrenWithTheirParent(t *testing.T) {
 	t.Parallel()
 	for _, on := range []bool{true, false} {
 		t.Run(fmt.Sprintf("with the rule on %t", on), func(t *testing.T) {
-			for _, server := range []statusChangeServer{tokenCallersServer(t, on), cookieServer(t, on), iapServer(t, on)} {
+			for _, server := range []statusChangeServer{tokenCallersServer(t, on), cookieServer(t, on)} {
 				for c, caller := range server.callers {
 					t.Run(caller.name, func(t *testing.T) {
 						parent := server.seed(t, fmt.Sprintf("Parent %d of %s", c+1, server.name), "in_progress", "")
 						child := server.seed(t, fmt.Sprintf("Child %d of %s", c+1, server.name), "todo", parent)
 						path := "/api/v1/issues/" + parent + "/status-change"
 						response := caller.send(t, http.MethodPost, path, map[string]any{"status": "done", "include_children": true})
+						if caller.serviceAccount {
+							requireServiceTokenRefused(t, response)
+							rig := ruleRig{database: server.database}
+							rig.requireIssue(t, parent, "in_progress", "")
+							rig.requireIssue(t, child, "todo", parent)
+							return
+						}
 						if response.Code != http.StatusOK {
 							t.Fatalf("POST %s from %s: status=%d body=%s, want 200", path, caller.name, response.Code, response.Body.String())
 						}

@@ -1,9 +1,6 @@
 package oidctest
 
 import (
-	"crypto"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
@@ -35,8 +32,7 @@ type TB interface {
 
 type Key struct {
 	kid  string
-	alg  jose.SignatureAlgorithm
-	priv crypto.Signer
+	priv *rsa.PrivateKey
 }
 
 func (k *Key) KeyID() string { return k.kid }
@@ -47,16 +43,7 @@ func NewKey(t TB, kid string) *Key {
 	if err != nil {
 		t.Fatalf("generate key %s: %v", kid, err)
 	}
-	return &Key{kid: kid, alg: jose.RS256, priv: priv}
-}
-
-func NewES256Key(t TB, kid string) *Key {
-	t.Helper()
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("generate key %s: %v", kid, err)
-	}
-	return &Key{kid: kid, alg: jose.ES256, priv: priv}
+	return &Key{kid: kid, priv: priv}
 }
 
 type Issuer struct {
@@ -104,6 +91,8 @@ type codeFlow struct {
 	revocation      revocation
 	omitRefresh     bool
 	spoil           func(claims map[string]any)
+	refreshDelays   map[string]time.Duration
+	refreshFailures map[string]int
 }
 
 type tokenFailure struct {
@@ -142,6 +131,7 @@ type codeGrant struct {
 type refreshGrant struct {
 	clientID string
 	claims   map[string]any
+	email    string
 	revoked  bool
 }
 
@@ -203,7 +193,7 @@ func (i *Issuer) Publish(key *Key) {
 	i.served = append(i.served, jose.JSONWebKey{
 		Key:       key.priv.Public(),
 		KeyID:     key.kid,
-		Algorithm: string(key.alg),
+		Algorithm: string(jose.RS256),
 		Use:       "sig",
 	})
 }
@@ -298,10 +288,12 @@ func (i *Issuer) EnableDeviceFlow(key *Key, clientID, clientSecret string) {
 func (i *Issuer) enableClient(client *codeFlowClient, clientID string) {
 	if i.codeFlow == nil {
 		i.codeFlow = &codeFlow{
-			clients:     map[string]*codeFlowClient{},
-			codes:       map[string]codeGrant{},
-			grants:      map[string]*refreshGrant{},
-			deviceCodes: map[string]*deviceGrant{},
+			clients:         map[string]*codeFlowClient{},
+			codes:           map[string]codeGrant{},
+			grants:          map[string]*refreshGrant{},
+			deviceCodes:     map[string]*deviceGrant{},
+			refreshDelays:   map[string]time.Duration{},
+			refreshFailures: map[string]int{},
 		}
 	}
 	i.codeFlow.clients[clientID] = client
@@ -487,6 +479,46 @@ func (i *Issuer) RevokeGrants() {
 	}
 }
 
+func (i *Issuer) RefuseRefreshOf(email string) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	for _, grant := range i.codeFlow.grants {
+		if email != "" && personKey(grant.email) == personKey(email) {
+			grant.revoked = true
+		}
+	}
+}
+
+func (i *Issuer) DelayRefreshOf(email string, d time.Duration) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	setForPerson(i.codeFlow.refreshDelays, email, d)
+}
+
+func (i *Issuer) FailRefreshOf(email string, status int) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	setForPerson(i.codeFlow.refreshFailures, email, status)
+}
+
+func setForPerson[V comparable](byPerson map[string]V, email string, value V) {
+	if email == "" {
+		return
+	}
+	var zero V
+	if value == zero {
+		delete(byPerson, personKey(email))
+		return
+	}
+	byPerson[personKey(email)] = value
+}
+
+func personKey(email string) string {
+	return strings.ToLower(email)
+}
+
+// Refreshes counts the refresh-token grants the token endpoint has answered,
+// successful or not.
 func (i *Issuer) Refreshes() int {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -578,7 +610,7 @@ func sign(key *Key, claims map[string]any) (string, error) {
 		return "", fmt.Errorf("marshal claims: %w", err)
 	}
 	signer, err := jose.NewSigner(
-		jose.SigningKey{Algorithm: key.alg, Key: jose.JSONWebKey{Key: key.priv, KeyID: key.kid}},
+		jose.SigningKey{Algorithm: jose.RS256, Key: jose.JSONWebKey{Key: key.priv, KeyID: key.kid}},
 		(&jose.SignerOptions{}).WithType("JWT"),
 	)
 	if err != nil {

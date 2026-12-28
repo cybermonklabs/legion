@@ -13,18 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func driveHeartbeats(t *testing.T, fake *clocktest.Fake, first time.Time, n int, every time.Duration, sockets int) time.Time {
-	t.Helper()
-	at := first
-	for range n {
-		awaitArmedCountAt(t, fake, "the sockets' check", at, sockets)
-		fake.Set(at)
-		at = at.Add(every)
-	}
-	awaitArmedCountAt(t, fake, "the sockets' check after the ones the row moved through", at, sockets)
-	return at
-}
-
 func checkedThrough(t *testing.T, served *server, fake *clocktest.Fake, first time.Time, n int, every time.Duration, sockets int) time.Time {
 	t.Helper()
 	at := first

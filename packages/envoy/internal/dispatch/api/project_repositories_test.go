@@ -150,7 +150,7 @@ func TestTheProjectRepositoriesRefuseEveryCallerButAListedReader(t *testing.T) {
 			call: func() *httptest.ResponseRecorder {
 				return agentRequest(t, rig.handler, http.MethodGet, target, nil, issuer.mint(t, serviceTokenAudience))
 			},
-			status: http.StatusUnauthorized, code: apicode.Unauthorized,
+			status: http.StatusForbidden, code: apicode.ProjectRepositoryReaderRequired,
 		},
 		{
 			name: "the reader's subject at a server whose setting lists nobody",
@@ -221,7 +221,7 @@ func TestAListedSubjectIsHeldToItsIssuerAndItsLineNamesTheIssuer(t *testing.T) {
 			readers: []ServiceSubject{{Issuer: "cipher", Subject: projectRepositoryReader}},
 			tokens: []tokenOf{
 				{cipher, http.StatusOK, "cipher/" + projectRepositoryReader},
-				{dispatch, http.StatusUnauthorized, "dispatch/" + projectRepositoryReader},
+				{dispatch, http.StatusForbidden, "dispatch/" + projectRepositoryReader},
 			},
 		},
 		{
@@ -240,6 +240,9 @@ func TestAListedSubjectIsHeldToItsIssuerAndItsLineNamesTheIssuer(t *testing.T) {
 				response := agentRequest(t, handler, http.MethodGet, target, nil, token.issuer.mintAs(t, projectRepositoryReader))
 				if response.Code != token.status {
 					t.Errorf("GET %s with %s's token answered %d %s, want %d", target, token.caller, response.Code, response.Body.String(), token.status)
+				}
+				if token.status == http.StatusForbidden && refusalCode(response.Body.Bytes()) != apicode.ProjectRepositoryReaderRequired.Name() {
+					t.Errorf("GET %s with %s's token answered %s, want PROJECT_REPOSITORY_READER_REQUIRED", target, token.caller, response.Body.String())
 				}
 				fields := strings.Fields(oneAccessLogLine(t, logged, before))
 				if !slices.Contains(fields, "caller_kind=service") || !slices.Contains(fields, "caller="+token.caller) {

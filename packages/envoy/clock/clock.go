@@ -26,6 +26,15 @@ type Timer interface {
 	ResetAt(at time.Time) bool
 }
 
+type DurationScale uint16
+
+func (s DurationScale) Duration(d time.Duration) time.Duration {
+	if s > 1 {
+		return d / time.Duration(s)
+	}
+	return d
+}
+
 func Real() Clock { return realClock{} }
 
 type realClock struct{}

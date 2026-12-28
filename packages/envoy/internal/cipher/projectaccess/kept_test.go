@@ -3,6 +3,7 @@ package projectaccess_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -260,7 +261,7 @@ func TestADemotionDispatchAnswersIsKeptAndRefusedOnceItIsDown(t *testing.T) {
 
 func personDispatch(t *testing.T, kind string, asOf time.Time) string {
 	t.Helper()
-	body := `{"person":"` + keptAda + `","member_kind":"` + kind + `","held":false,"as_of":"` + asOf.Format(time.RFC3339Nano) + `"}`
+	body := fmt.Sprintf(`{"person":%q,"member_kind":%q,"member_kind_as_of":%[3]q,"held":false,"as_of":%[3]q}`, keptAda, kind, asOf.Format(time.RFC3339Nano))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(body))
@@ -337,55 +338,27 @@ func TestADemotionNoWriteKeptStandsOverTheKeptFull(t *testing.T) {
 	r.kindOf(t, keptAda, projectaccess.MemberFull, "while Dispatch is down after the kept promotion")
 }
 
-func TestADemotionAnsweredWithHeldLeftOutIsKeptAndRefusedOnceItIsDown(t *testing.T) {
-	url := storetest.URL(t)
-	st := openStore(t, url)
-	t1 := time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC)
-	t2 := t1.Add(time.Minute)
-	var phase atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch phase.Load() {
-		case 0:
-			_, _ = w.Write([]byte(`{"person":"` + keptAda + `","member_kind":"full","held":false,"as_of":"` + t1.Format(time.RFC3339Nano) + `"}`))
-		case 1:
-			_, _ = w.Write([]byte(`{"person":"` + keptAda + `","member_kind":"restricted","as_of":"` + t2.Format(time.RFC3339Nano) + `"}`))
-		default:
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(`{"error":"down"}`))
-		}
-	}))
-	t.Cleanup(server.Close)
-	r := newKeptRig(server.URL, "token", st)
-	r.kindOf(t, keptAda, projectaccess.MemberFull, "before the demotion")
-	keptKind(t, st, keptAda, projectaccess.MemberFull, "the full answer")
-	phase.Store(1)
-	r.clock.advance(projectaccess.CacheTTL)
-	r.kindOf(t, keptAda, projectaccess.MemberRestricted, "once Dispatch answers the demotion with held left out")
-	phase.Store(2)
-	r.clock.advance(projectaccess.CacheTTL)
-	r.refused(t, keptAda, "while Dispatch is down after a demotion it answered with held left out")
-	newKeptRig(server.URL, "token", openStore(t, url)).refused(t, keptAda,
-		"at a second process while Dispatch is down after a demotion the first answered with held left out")
-}
-
 func TestOneAnswerIsKeptInBothRowsOrNeither(t *testing.T) {
 	st := storetest.Open(t)
 	dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
 	r := keepingClientOf(dispatch, st)
+	asOf := r.clock.read().Add(-time.Minute)
+	kindAsOf := asOf.Add(-time.Second)
+	dispatch.SetAnswer(http.StatusOK, fmt.Sprintf(`{"person":%q,"member_kind":"full","member_kind_as_of":%q,"held":false,"as_of":%q}`, keptAda, kindAsOf.Format(time.RFC3339Nano), asOf.Format(time.RFC3339Nano)))
 	r.kindOf(t, keptAda, projectaccess.MemberFull, "while Dispatch answers")
-	asOf := keptKind(t, st, keptAda, projectaccess.MemberFull, "the first read")
+	if got := keptKind(t, st, keptAda, projectaccess.MemberFull, "the first read"); !got.Equal(kindAsOf) {
+		t.Fatalf("person_member_kind after the first member-kind read = %s, want %s", got, kindAsOf)
+	}
 	if standing, found, err := st.PersonStanding(t.Context(), keptAda); err != nil || !found || standing.Held || !standing.AsOf.Equal(asOf) {
-		t.Fatalf("person_standing for %s after a member-kind read = %+v (found %t, %v); want not held as of the kind's as_of %v", keptAda, standing, found, err, asOf)
+		t.Fatalf("person_standing for %s after a member-kind read = %+v (found %t, %v); want not held as of %v", keptAda, standing, found, err, asOf)
 	}
 
 	refuseStandingKeeps(t, st)
-	dispatch.SetMemberKind(keptAda, projectaccess.MemberRestricted)
-	dispatch.SetHeld(keptAda, true)
+	dispatch.SetAnswer(http.StatusOK, fmt.Sprintf(`{"person":%q,"member_kind":"restricted","member_kind_as_of":%q,"held":true,"as_of":%q}`, keptAda, asOf.Format(time.RFC3339Nano), asOf.Add(time.Second).Format(time.RFC3339Nano)))
 	r.clock.advance(projectaccess.CacheTTL)
 	r.kindOf(t, keptAda, projectaccess.MemberRestricted, "once Dispatch answers her restricted and held")
-	if again := keptKind(t, st, keptAda, projectaccess.MemberFull, "the demotion whose hold the database refused"); !again.Equal(asOf) {
-		t.Fatalf("the kind kept for %s after the demotion whose hold the database refused rests on %v; want the earlier answer's %v", keptAda, again, asOf)
+	if again := keptKind(t, st, keptAda, projectaccess.MemberFull, "the demotion whose hold the database refused"); !again.Equal(kindAsOf) {
+		t.Fatalf("the kind kept for %s after the demotion whose hold the database refused rests on %v; want the earlier answer's %v", keptAda, again, kindAsOf)
 	}
 
 	dispatch.SetDown(true)

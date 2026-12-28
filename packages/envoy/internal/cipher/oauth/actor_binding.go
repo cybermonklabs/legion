@@ -110,6 +110,16 @@ func (p *Provider) pilotHolds(b oauthstore.ActorBinding, jkt string) bool {
 		b.Thumbprint == jkt
 }
 
+// CountLiveActorBindings reports the person's persisted exchange access for the sign-out check.
+func (p *Provider) CountLiveActorBindings(ctx context.Context, person string) (int, error) {
+	var pilot oauthstore.ActorBinding
+	if configured := p.exchange.ActorPilot; configured != nil {
+		pilot = oauthstore.ActorBinding{Session: configured.Session, ActorUID: configured.ActorUID,
+			Registrar: configured.Registrar, Owner: configured.Owner}
+	}
+	return p.store.CountLiveActorBindings(ctx, person, pilot)
+}
+
 // lockActorBinding locks the binding the mint read, in the mint transaction, and refuses the mint
 // when an end took the binding since.
 func (p *Provider) lockActorBinding(ctx context.Context, id string) (oauthstore.ActorBinding, error) {

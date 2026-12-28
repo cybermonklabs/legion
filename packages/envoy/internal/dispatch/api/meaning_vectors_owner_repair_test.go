@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -62,9 +63,14 @@ func TestMaintenancePassContinuesAfterMeaningVectorRepairFailure(t *testing.T) {
 	records := seedSearchRecords(t, database, seededSearchRecord{callerID: "alice"})
 	ageSearchRecord(t, database, records[0], "90 days 1 second")
 	seedExec(t, database, "make repair queue unavailable", `alter table meaning_vectors_owner_repairs rename to meaning_vectors_owner_repairs_unavailable`)
-	maintenancePass(context.Background(), database.Pool)
+	checkedMembership := false
+	runMaintenancePass(t.Context(), clock.Real(), database.Pool, MaintenanceSweepInterval,
+		func(context.Context) { checkedMembership = true })
 	if left := searchRecordsLeft(t, database); len(left) != 0 {
 		t.Fatalf("search sweep did not run after repair failed: %v", left)
+	}
+	if !checkedMembership {
+		t.Fatal("membership checks did not run after repair failed")
 	}
 }
 

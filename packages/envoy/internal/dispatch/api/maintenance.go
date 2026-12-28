@@ -110,19 +110,26 @@ const DeliveryResumeLease = "delivery-resume"
 // finds it served. The lease pool is required, as it is for every leased loop. The period is
 // the interval the caller supplied, not necessarily MaintenanceSweepInterval. The ticks are
 // duty.RunLeasedOn's, a ticker's: the first one interval after the call, then one each
-// interval; the first tick a pass overran comes at once with the moment it was due, and only the
-// ones after it are dropped. Each pass is maintenancePass. The sweeps fail apart: one's failure is
-// logged and the others still run.
-func RunMaintenanceSweep(ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases) {
-	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases)
+// interval. The first tick a pass overran comes at once with the moment it was due, and only the
+// ones after it are dropped. Each sweep logs its own failure and lets the others run. After the
+// database sweeps, the optional membership check runs under the same lease with its own deadline.
+func RunMaintenanceSweep(ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases, checkMembership func(context.Context)) {
+	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases, checkMembership)
 }
 
-func runMaintenanceSweepOn(ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, leases duty.Leases) {
+func runMaintenanceSweepOn(ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, leases duty.Leases, checkMembership func(context.Context)) {
 	duty.RunLeasedOn(ctx, c, nil, leases, maintenanceLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
-		pass, stop := withSweepCutoff(ctx, c, interval)
-		defer stop()
-		maintenancePass(pass, pool)
+		runMaintenancePass(ctx, c, pool, interval, checkMembership)
 	})
+}
+
+func runMaintenancePass(ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, checkMembership func(context.Context)) {
+	pass, stop := withSweepCutoff(ctx, c, interval)
+	defer stop()
+	maintenancePass(pass, pool)
+	if checkMembership != nil && ctx.Err() == nil {
+		checkMembership(ctx)
+	}
 }
 
 func maintenancePass(ctx context.Context, pool *store.Pool) {

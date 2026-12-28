@@ -136,6 +136,7 @@ func New(c Config) (*Provider, error) {
 		}
 	}
 	takenBy := map[resultKey]string{}
+	listingOf := map[resultKey]int{}
 	for i, entry := range c.Results {
 		where := fmt.Sprintf("result entry %d, %q on %q", i+1, resultJob(entry), entry.RefPattern)
 		if !validRepository(entry.Repository) {
@@ -172,11 +173,15 @@ func New(c Config) (*Provider, error) {
 			if !exchange.ValidSession(session) {
 				return nil, fmt.Errorf("exchange: %s: the entry writes under the session %s of its workflow, and %s", where, session, exchange.SessionRule)
 			}
+			listingOf[key] = len(p.listings)
 			p.listings = append(p.listings, exchange.Listing{
 				Where: where, Principal: key.principal(), Person: entry.Person,
 				Project: entry.Project, Session: session,
 			})
 			p.resultRefs[key], takenBy[key] = entry.WorkflowRef, where
+		} else {
+			listing := &p.listings[listingOf[key]]
+			listing.OtherPersons = append(listing.OtherPersons, entry.Person)
 		}
 		p.results[job] = append(listed, entry)
 	}

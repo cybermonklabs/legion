@@ -31,7 +31,7 @@ func TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners(t *testing.T) {
 		pool := storetest.Traced(t, process.Pool, &recorders[i], nil)
 		leases := sweepLeases(t, process)
 		runSweep(t, func(ctx context.Context) {
-			runMaintenanceSweepOn(ctx, timing, pool, MaintenanceSweepInterval, leases)
+			runMaintenanceSweepOn(ctx, timing, pool, MaintenanceSweepInterval, leases, nil)
 		})
 	}
 
@@ -106,7 +106,7 @@ func oneTickOfMaintenance(t *testing.T, ticks *clocktest.Fake, pool *store.Pool,
 	first := ticks.Now().Add(MaintenanceSweepInterval)
 	go func() {
 		defer close(done)
-		runMaintenanceSweepOn(ctx, ticks, pool, MaintenanceSweepInterval, &stopAfterSweep{Leases: leases, stop: stop})
+		runMaintenanceSweepOn(ctx, ticks, pool, MaintenanceSweepInterval, &stopAfterSweep{Leases: leases, stop: stop}, nil)
 	}()
 	ticks.AwaitArmedAt(t, "the maintenance loop's first tick", first)
 	ticks.Set(first)

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -213,21 +212,6 @@ func refuseDispatchSeed(value pulumi.StringInput, dispatch, input string) pulumi
 	return value.ToStringOutput().ApplyT(func(v string) (string, error) {
 		if bus.HoldsSeed(v) {
 			return "", fmt.Errorf("%s: %w", dispatch, core.InputErrorf(input, "%w", core.SeedRefusal(input)))
-		}
-		return v, nil
-	}).(pulumi.StringOutput)
-}
-
-var iapAudienceRule = regexp.MustCompile(`^/projects/[0-9]+/global/backendServices/[0-9]+$`)
-
-func dispatchIAPAudience(value pulumi.StringInput, dispatch string) pulumi.StringOutput {
-	return value.ToStringOutput().ApplyT(func(v string) (string, error) {
-		if bus.HoldsSeed(v) {
-			return "", fmt.Errorf("%s: %w", dispatch, core.InputErrorf("iapAudience", "%w", core.SeedRefusal("iapAudience")))
-		}
-		if !iapAudienceRule.MatchString(v) {
-			return "", fmt.Errorf("%s: %w", dispatch, core.InputErrorf("iapAudience",
-				"iapAudience %q must be the audience IAP signs for a load balancer's backend service, /projects/<project number>/global/backendServices/<backend service id>", v))
 		}
 		return v, nil
 	}).(pulumi.StringOutput)
@@ -730,11 +714,6 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if len(s.signInWorkspaceDomains) > 0 {
 			appEnv = append(appEnv, valueEnv("DISPATCH_SIGNIN_WORKSPACE_DOMAINS", strings.Join(s.signInWorkspaceDomains, ",")))
 		}
-	}
-	if s.iap {
-		appEnv = append(appEnv, valueEnv("DISPATCH_IDENTITY", "iap"),
-			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_IAP_AUDIENCE"), Value: dispatchIAPAudience(args.IapAudience, dispatch)},
-			valueEnv("DISPATCH_SIGNIN_DOMAIN", s.signIn.domain))
 	}
 	appEnv = append(appEnv, valueEnv("DISPATCH_SERVER_URL", s.serverURL()))
 	if len(s.servedOrigins) > 0 {

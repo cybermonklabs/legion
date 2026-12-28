@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 type documentSocketTokenRig struct {
@@ -130,6 +131,9 @@ func newDocumentSocketTokenRig(t *testing.T, check time.Duration, fake *clocktes
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
+	if config.serviceAccounts {
+		deps.AccessAccounts = []ServiceSubject{{Subject: serviceTokenSubject}}
+	}
 	deps.LiveSocketClock = clocktest.Held()
 	deps.LiveSocketPingClock = clocktest.Held()
 	mux := http.NewServeMux()
@@ -203,13 +207,13 @@ func (c *countedLogins) end() { c.ended.Store(true) }
 
 func (c *countedLogins) returned() int64 { return c.resolved.Load() + c.refused.Load() }
 
-func resolvedThrough(t *testing.T, fake *clocktest.Fake, first time.Time, n int, every time.Duration, logins *countedLogins) time.Time {
+func resolvedThrough(t *testing.T, served *server, fake *clocktest.Fake, first time.Time, n int, every time.Duration, logins *countedLogins) time.Time {
 	t.Helper()
 	looked, refused := logins.looked.Load(), logins.refused.Load()
-	next := driveHeartbeats(t, fake, first, n, every, 1)
-	waitUntil(t, fmt.Sprintf("the lookups of the socket's caller by the %d checks the row moved through to return", n), func() bool {
-		return logins.returned() >= looked+int64(n)
-	})
+	next := driveHeartbeats(t, served, fake, first, n, every, 1)
+	if calls := logins.returned() - looked; calls != int64(n) {
+		t.Fatalf("%d caller lookups returned for %d heartbeats, want one per heartbeat", calls, n)
+	}
 	if refusals := logins.refused.Load() - refused; refusals != 0 {
 		t.Fatalf("%d of the lookups by the %d checks the row moved through refused the socket's caller, want none: the caller has not ended", refusals, n)
 	}
@@ -297,6 +301,70 @@ func presentedHeaders(presented *http.Request) http.Header {
 	return headers
 }
 
+func driveHeartbeats(t testing.TB, served *server, fake *clocktest.Fake, first time.Time, n int, every time.Duration, sockets int) time.Time {
+	t.Helper()
+	at := first
+	for range n {
+		checkHeartbeatsAt(t, served, fake, at, sockets)
+		at = at.Add(every)
+	}
+	awaitArmedCountAt(t, fake, "the sockets' next check", at, sockets)
+	return at
+}
+
+func checkHeartbeatsAt(t testing.TB, served *server, fake *clocktest.Fake, at time.Time, sockets int) {
+	t.Helper()
+	awaitArmedCountAt(t, fake, "the sockets' check", at, sockets)
+	checked := served.heartbeatChecks.Load() + int64(sockets)
+	fake.Set(at)
+	awaitHeartbeatChecks(t, served, checked, at)
+}
+
+func awaitHeartbeatChecks(t testing.TB, served *server, checked int64, at time.Time) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("heartbeat %s to finish %d total checks", at.Format(time.RFC3339Nano), checked), func() (int64, bool) {
+		completed := served.heartbeatChecks.Load()
+		return completed, completed >= checked
+	})
+}
+
+func TestDrivingAHeartbeatWaitsForItsDelayedResolution(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		fake := clocktest.New(time.Now())
+		const heartbeat = time.Second
+		served := &server{deps: Deps{Clock: fake, CredentialCheck: heartbeat}}
+		entered, reply := make(chan struct{}), make(chan struct{})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		handler := served.whileCallerResolves(func(*http.Request) error {
+			close(entered)
+			<-reply
+			return nil
+		}, nil, func(_ http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+		})
+		go handler(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/ws/live", nil))
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			driveHeartbeats(t, served, fake, fake.Now().Add(heartbeat), 1, heartbeat, 1)
+		}()
+		<-entered
+		testwait.Idle(t, time.Second, "outlast testwait's 10 ms arm check on the bubble clock while the reply is blocked")
+		select {
+		case <-done:
+			t.Error("heartbeat driver returned while the caller's resolution was still waiting for its reply")
+		default:
+		}
+		close(reply)
+		<-done
+		if got := served.heartbeatChecks.Load(); got != 1 {
+			t.Errorf("completed heartbeat checks = %d, want 1", got)
+		}
+	})
+}
+
 // The shared bearer is refused even beside a live cookie. A personal bearer gets its own
 // socket, keeps it after the cookie ends, and loses it at the first check after local revocation.
 // Control: reusing the admission instead of re-reading the bearer leaves the socket open.
@@ -371,7 +439,7 @@ func TestADocumentSocketOpenedByItsCookieClosesOnceTheCookieEnds(t *testing.T) {
 	rig := newDocumentSocketTokenRig(t, check, fake)
 	rig.createSpec(t)
 	peer := rig.openDocument(t, rig.artifactID, true, nil)
-	next := resolvedThrough(t, fake, fake.Now().Add(check), 4, check, rig.logins)
+	next := resolvedThrough(t, rig.served, fake, fake.Now().Add(check), 4, check, rig.logins)
 	peer.barrier(t)
 	if err := rig.sessions.RevokeSessions(t.Context(), documentSocketPerson); err != nil {
 		t.Fatal(err)
@@ -563,7 +631,7 @@ func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T)
 	peer.mu.Unlock()
 	peer.barrier(t)
 
-	driveHeartbeats(t, fake, at.Add(heartbeat), 2, heartbeat, 1)
+	driveHeartbeats(t, rig.served, fake, at.Add(heartbeat), 2, heartbeat, 1)
 	select {
 	case <-conn.Ended:
 		t.Fatalf("the socket whose admission outlasted a heartbeat ended after its first heartbeat, want it open")
@@ -703,7 +771,7 @@ func TestATokenSocketOutlivesAnEmptiedAddressBucket(t *testing.T) {
 	}
 	asked := rig.broker.Count()
 
-	driveHeartbeats(t, fake, opened.Add(heartbeat), 3, heartbeat, 2)
+	driveHeartbeats(t, rig.served, fake, opened.Add(heartbeat), 3, heartbeat, 2)
 	if again := rig.broker.Count() - asked; again < 3 {
 		t.Fatalf("over three checks the sockets asked the broker %d times, want at least once a check: the row does not hold the bucket against the check's own introspections", again)
 	}
@@ -741,5 +809,67 @@ func TestADocumentSocketClosesOnASchemaSwitchWhateverAdmittedIt(t *testing.T) {
 		if code := socket.peer.connection().CloseCode(); code != contracts.DocumentSchemaCloseCode {
 			t.Errorf("%s closed with %d on the schema switch, want %d", socket.name, code, contracts.DocumentSchemaCloseCode)
 		}
+	}
+}
+
+const poolMarkSocketPath = "/ws/doc/1d1d1d1d-0000-4000-8000-000000000001"
+
+func TestASocketHeartbeatTakesAPoolMarkOfItsOwn(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	_, _, deps := newTestServer(t, testServerOptions{clock: fake})
+	served := directServer(deps)
+	held, release := poolguard.HoldsConnection(t.Context())
+	defer release()
+	requestContext, cancel := context.WithCancel(held)
+	testcleanup.Add(t, cancel)
+	checked := make(chan error, 1)
+	handler := served.whileCallerResolves(func(check *http.Request) error {
+		select {
+		case checked <- poolguard.Check(check.Context()):
+		default:
+		}
+		return nil
+	}, nil, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	go handler(httptest.NewRecorder(), httptest.NewRequestWithContext(requestContext, http.MethodGet, poolMarkSocketPath, nil))
+	first := opened.Add(deps.CredentialCheck)
+	fake.AwaitArmedAt(t, "the socket's first heartbeat", first)
+	fake.Set(first)
+	if err := testwait.Receive(t, "the heartbeat's check to read its own pool mark", checked); err != nil {
+		t.Fatalf("the heartbeat's check found its pool mark holding a connection (%v) while the request's mark held one: it shares the request's mark", err)
+	}
+}
+
+func TestOnlyAnExpiredCredentialRotatesASocket(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+		want error
+	}{
+		{"an expired credential", identity.ErrCredentialExpired, errCredentialExpired},
+		{"no identity", identity.ErrNoIdentity, context.Canceled},
+		{"the sign-in issuer down", identity.ErrSignInUnavailable, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			opened := fake.Now()
+			_, _, deps := newTestServer(t, testServerOptions{clock: fake})
+			served := directServer(deps)
+			cause := make(chan error, 1)
+			handler := served.whileCallerResolves(func(*http.Request) error { return tc.err }, nil, func(_ http.ResponseWriter, r *http.Request) {
+				<-r.Context().Done()
+				cause <- context.Cause(r.Context())
+			})
+			go handler(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/ws/live", nil))
+			first := opened.Add(deps.CredentialCheck)
+			fake.AwaitArmedAt(t, "the socket's first check", first)
+			fake.Set(first)
+			if got := testwait.Receive(t, "the check's refusal to end the socket's request, with its cause", cause); !errors.Is(got, tc.want) {
+				t.Fatalf("the check's refusal %v cancelled the socket with %v, want %v", tc.err, got, tc.want)
+			}
+		})
 	}
 }
