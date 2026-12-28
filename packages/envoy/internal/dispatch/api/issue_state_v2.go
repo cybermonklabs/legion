@@ -334,7 +334,7 @@ func (run *issueStateRun) plan(
 	}
 	joined := &issueWriteTransaction{
 		tx: tx, ledger: ledger, documentCtx: documentCtx, plan: writes, chains: chains,
-		projected: make(map[string][]model.Ask), named: run.key, reason: run.reason, reopening: make(map[string]bool),
+		projected: make(map[string][]model.Ask), named: run.key, reason: run.reason,
 		dependencies: dependencies, provenSessions: provenSessions,
 	}
 	planned := &issueStatePlan{

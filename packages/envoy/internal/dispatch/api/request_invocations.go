@@ -146,7 +146,7 @@ func (s *server) claimInvocationStep(ctx context.Context, owner string, input *i
 	} else if err != nil {
 		return claim, false, fmt.Errorf("bind an invocation: %w", err)
 	}
-	claim = requestKeyClaim{login: owner, key: "/" + generation + "/" + logicalKey, logical: logicalKey}
+	claim = requestKeyClaim{login: owner, key: "/" + generation + "/" + logicalKey, logical: logicalKey, generation: generation}
 	err = tx.QueryRow(ctx, `
 		insert into request_keys (login, idempotency_key, request_digest, method, path, created_at, leased_at)
 		values ($1, $2, $3, $4, $5, statement_timestamp(), statement_timestamp())

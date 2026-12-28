@@ -163,10 +163,11 @@ func keyedMethod(route apiRoute) bool {
 }
 
 type requestKeyClaim struct {
-	login   string
-	key     string
-	logical string
-	attempt int
+	login      string
+	key        string
+	logical    string
+	generation string
+	attempt    int
 }
 
 type requestKeyClaimKey struct{}
@@ -319,7 +320,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		}
 		stopRenewing()
 		running.Store(false)
-		s.enrichInvocationRefusal(r, answer)
+		s.enrichInvocationRefusal(r, answer, claim.generation)
 		s.settleRequestKey(detached, r, claim, answer, keepsAnswer, keepsFailure.Load())
 		settled = true
 		answer.deliver()
@@ -944,7 +945,7 @@ func (s *server) claimRequestKey(
 				s.refuseKeyed(w, r, route, err, nil)
 				return claim, true
 			}
-			claim.key, claim.attempt = step.key, step.attempt
+			claim.key, claim.generation, claim.attempt = step.key, step.generation, step.attempt
 			if inserted {
 				return claim, false
 			}

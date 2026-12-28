@@ -9,18 +9,35 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func invocationWrites(t *testing.T, rig *keyedRig) func(ctx context.Context, run int32) error {
+	t.Helper()
+	if _, err := rig.database.Pool.Exec(t.Context(), `create table invocation_late_writes (run integer not null)`); err != nil {
+		t.Fatal(err)
+	}
+	return func(ctx context.Context, run int32) error {
+		tx, err := rig.database.Pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, `insert into invocation_late_writes values ($1)`, run); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+}
+
 func TestInvocationExpiryKeepsALateHolderAndItsPhysicalKey(t *testing.T) {
 	t.Parallel()
 	rig := newKeyedRig(t, answerRun)
 	rig.server.requestKeyRenewal = pastTheRun
-	if _, err := rig.database.Pool.Exec(t.Context(), `create table invocation_late_writes (run integer not null)`); err != nil {
-		t.Fatal(err)
-	}
+	commit := invocationWrites(t, rig)
 	release, releaseOnce := heldUntilReleased(t)
 	holding := make(chan struct{}, 1)
 	mux := rig.v2Writes(func(w http.ResponseWriter, r *http.Request) {
@@ -29,19 +46,7 @@ func TestInvocationExpiryKeepsALateHolderAndItsPhysicalKey(t *testing.T) {
 			holding <- struct{}{}
 			<-release
 		}
-		tx, err := rig.database.Pool.Begin(r.Context())
-		if err != nil {
-			t.Error(err)
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		defer tx.Rollback(r.Context())
-		if _, err := tx.Exec(r.Context(), `insert into invocation_late_writes values ($1)`, run); err != nil {
-			t.Error(err)
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		if err := tx.Commit(r.Context()); err != nil {
+		if err := commit(r.Context(), run); err != nil {
 			t.Error(err)
 			w.WriteHeader(http.StatusInternalServerError)
 			return
@@ -87,6 +92,48 @@ func TestInvocationExpiryKeepsALateHolderAndItsPhysicalKey(t *testing.T) {
 	if countRows(t, rig.database, `select count(*) from request_keys where idempotency_key = $1 and status = 201 and committed_at is not null`, oldPhysical) != 1 {
 		t.Fatal("old holder did not settle its own physical key")
 	}
+}
+
+func TestALateStepsRefusalListsNoStepOfALaterInvocation(t *testing.T) {
+	t.Parallel()
+	rig := newKeyedRig(t, answerRun)
+	rig.server.requestKeyRenewal = pastTheRun
+	commit := invocationWrites(t, rig)
+	release, releaseOnce := heldUntilReleased(t)
+	holding := make(chan struct{}, 2)
+	mux := rig.v2Writes(func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("thing") != "refused" {
+			run := rig.runs.Add(1)
+			if err := commit(r.Context(), run); err != nil {
+				t.Error(err)
+			}
+			answerRun(run, w, r)
+			return
+		}
+		holding <- struct{}{}
+		<-release
+		writeError(w, r, apicode.InvalidQuery, "the step is refused")
+	})
+	send := func(thing, step string) *httptest.ResponseRecorder {
+		return invocationRequest(t, mux, http.MethodPost, "/api/v2/test/"+thing+"/writes", nil, "alice", "reused-call", strings.Repeat("a", 64), step)
+	}
+	requireSteps := func(what string, response *httptest.ResponseRecorder, want string) {
+		t.Helper()
+		if steps := string(decodeBody[map[string]json.RawMessage](t, response)["steps"]); response.Code != http.StatusBadRequest || steps != want {
+			t.Errorf("%s: %d %s, want 400 with the steps %s", what, response.Code, response.Body, want)
+		}
+	}
+	requireTaken(t, "the first invocation's step", send("taken", "first"), http.StatusCreated)
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answer <- send("refused", "late") }()
+	testwait.Receive(t, "the first invocation's late step", holding)
+	if _, err := rig.database.Pool.Exec(t.Context(), `update request_invocations set created_at = now() - interval '25 hours' where invocation_id = 'reused-call'`); err != nil {
+		t.Fatal(err)
+	}
+	requireTaken(t, "the later invocation's step", send("taken", "second"), http.StatusCreated)
+	releaseOnce()
+	requireSteps("the late step", awaitResponse(t, answer), `[]`)
+	requireSteps("a step of the later invocation", send("refused", "third"), `[{"key":"second","state":"answered","status":201}]`)
 }
 
 func TestInvocationExpiryLeavesItsOwedDeliveryRecoverable(t *testing.T) {

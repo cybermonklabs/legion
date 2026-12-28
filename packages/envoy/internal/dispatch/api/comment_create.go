@@ -927,7 +927,7 @@ type preparedIssueComment struct {
 func (s *server) queueIssueComment(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, owner owner, author model.Actor, body string,
 ) (*model.Event, string, error) {
-	prepared, err := s.prepareIssueComment(ctx, tx, owner, author, body)
+	prepared, err := s.prepareIssueComment(ledger.ReadContext(ctx), tx, owner, author, body)
 	if err != nil {
 		return nil, "", err
 	}

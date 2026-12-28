@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -495,7 +496,11 @@ func TestCommittedIssueReplyOmitsUnverifiedRelationships(t *testing.T) {
 			}
 			issue := decodeBody[model.Issue](t, answer)
 			if tc.method == http.MethodPost {
-				issue = decodeBody[statusChangeAnswer](t, answer).Issue
+				change := decodeBody[statusChangeAnswer](t, answer)
+				issue = change.Issue
+				if keys := changedKeys(change.Changed); !slices.Equal(keys, []string{tc.issue}) {
+					t.Errorf("the reply says that %v changed, want the issue that the caller named", keys)
+				}
 			}
 			if issue.Key != tc.issue || issue.Title != tc.wantTitle || issue.Status != tc.wantStatus ||
 				issue.ResolvedPriority == nil || *issue.ResolvedPriority != 1 || issue.Parent != nil || issue.PriorityFrom != nil {
@@ -570,6 +575,69 @@ func TestKeptIssueWriteAnswersMaskAParentMadePrivate(t *testing.T) {
 			if issue.Key != child || issue.ResolvedPriority == nil || *issue.ResolvedPriority != 1 ||
 				issue.Parent != nil || issue.PriorityFrom != nil {
 				t.Errorf("the scoped replay changed the visible issue or exposed its priority source: %s", replayedScoped.Body)
+			}
+		})
+	}
+}
+
+func TestARepeatedStatusWriteLeavesOutWhatItsCallerMayNotSee(t *testing.T) {
+	t.Parallel()
+	patch := func(key string) string { return "/api/v2/issues/" + key }
+	change := func(key string) string { return "/api/v1/issues/" + key + "/status-change" }
+	for _, route := range []struct {
+		name, method string
+		path         func(string) string
+		body         map[string]any
+		lost         bool
+	}{
+		{"PUT state", http.MethodPut, issueStatePath, map[string]any{"state": "done", "include_children": true, "reason": "Both are finished."}, false},
+		{"PUT state, its answer lost", http.MethodPut, issueStatePath, map[string]any{"state": "done", "include_children": true, "reason": "Both are finished."}, true},
+		{"PUT state, dry run", http.MethodPut, issueStatePath, map[string]any{"state": "done", "unlink_children": true, "dry_run": true}, false},
+		{"PATCH", http.MethodPatch, patch, map[string]any{"status": "done", "include_children": true}, false},
+		{"PATCH, dry run", http.MethodPatch, patch, map[string]any{"status": "done", "include_children": true, "dry_run": true}, false},
+		{"status-change", http.MethodPost, change, map[string]any{"status": "done", "include_children": true}, false},
+		{"status-change, dry run", http.MethodPost, change, map[string]any{"status": "done", "include_children": true, "dry_run": true}, false},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateProjectRig(t, testServerOptions{})
+			parent := rig.issue(t, brokerTestProject, "Public parent", nil)
+			const title = "Private child of a public parent"
+			hidden := rig.issue(t, privateTestProject, title, map[string]any{"parent": parent})
+			rig.issue(t, brokerTestProject, "Public child", map[string]any{"parent": parent})
+			rig.makePrivate(t)
+			key := uuid.NewString()
+			whole := func() *httptest.ResponseRecorder {
+				return keyedRequest(t, rig.handler, route.method, route.path(parent), route.body, brokerTestPerson, key)
+			}
+			first := whole()
+			requireTaken(t, "the person's own write", first, http.StatusOK)
+			want := decodeBody[statusChangeAnswer](t, first)
+			visible := slices.DeleteFunc(slices.Clone(want.Changed), func(entry statusChangeEntry) bool { return entry.Key == hidden })
+			if len(want.Changed) != 3 || len(visible) != 2 {
+				t.Fatalf("the person's own answer names %v, want the parent and both children", changedKeys(want.Changed))
+			}
+			want.Changed = visible
+			if route.lost {
+				loseAnswer(t, rig.database, key)
+				lapseRequestKeyLease(t, &keyedRig{database: rig.database}, key)
+			}
+
+			request := rig.caller.presenting(t, route.method, route.path(parent), scopedToken, route.body)
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+			scoped := rig.serve(request)
+			requireTaken(t, "the repeat with a token for the public project", scoped, http.StatusOK)
+			if scoped.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+				t.Fatalf("the request did not replay its kept answer: %s", scoped.Body)
+			}
+			if text := scoped.Body.String(); strings.Contains(text, hidden) || strings.Contains(text, title) {
+				t.Errorf("the repeat names the private child: %s", text)
+			}
+			if got := decodeBody[statusChangeAnswer](t, scoped); !reflect.DeepEqual(got, want) {
+				t.Errorf("the repeat = %+v, want the first answer without the private child, %+v", got, want)
+			}
+			if again := whole(); !route.lost && (again.Code != first.Code || again.Body.String() != first.Body.String()) {
+				t.Errorf("the person's own repeat = %d %s, want the first answer whole", again.Code, again.Body)
 			}
 		})
 	}

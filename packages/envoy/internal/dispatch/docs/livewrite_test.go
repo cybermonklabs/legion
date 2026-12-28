@@ -333,9 +333,6 @@ func TestJoinedClosePreparationIndexesAnUnchangedPendingAskWithoutAVersion(t *te
 	if rows := askRowsOn(t, service, artifactID); len(rows) != 1 || rows[0].ID != projected[0].ID {
 		t.Fatalf("committed asks = %+v, want projected ask %s", rows, projected[0].ID)
 	}
-	if projected[0].OpenedEventID == nil || *projected[0].OpenedEventID <= 0 {
-		t.Fatalf("the projected ask lost its attributed opening identity after commit: %+v", projected[0])
-	}
 }
 
 func transactionHasWriteID(t *testing.T, tx pgx.Tx) bool {

@@ -349,6 +349,30 @@ func TestIssueStateOptionsAndPendingEditsAreAtomic(t *testing.T) {
 		}
 	})
 
+	t.Run("one request reopens the named issue alone, and each closed ancestor once", func(t *testing.T) {
+		rig := newStatusChangeRig(t, true)
+		top := rig.file(t, "Closed top", "in_progress", "")
+		parent := rig.file(t, "Closed parent", "in_progress", top)
+		named := rig.file(t, "Reopened issue", "todo", parent)
+		child := rig.file(t, "Closed child", "todo", named)
+		requireTaken(t, "close the tree", rig.send(t, statusChangeOf(top, map[string]any{"status": "done", "include_children": true})), http.StatusOK)
+		before := issueLastSeqs(t, rig.database, top, parent, named, child)
+		requireIssueStateAnswer(t, dispatchRequest(t, rig.handler, http.MethodPut, issueStatePath(named), map[string]any{
+			"state": "todo", "reason": "There is more work.", "include_children": true, "include_parent": true,
+		}, "alice"), named, "todo")
+		for _, row := range []struct {
+			key, status, parent string
+			moves               int64
+		}{{top, "in_progress", "", 1}, {parent, "in_progress", top, 1}, {named, "todo", parent, 1}, {child, "done", named, 0}} {
+			rig.requireIssue(t, row.key, row.status, row.parent)
+			if moves := countRows(t, rig.database, `
+				select count(*) from events where issue_key = $1 and seq > $2 and type = 'issue.updated' and payload->'changed' ? 'status'
+			`, row.key, before[row.key]); moves != row.moves {
+				t.Errorf("%s moved %d times, want %d", row.key, moves, row.moves)
+			}
+		}
+	})
+
 	t.Run("pending block opening and withdrawal keep the original author", func(t *testing.T) {
 		var documents *docs.Service
 		handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
@@ -1216,6 +1240,45 @@ func TestIssueStateCloseKeepsAnUnchangedLatestEditorsCredit(t *testing.T) {
 	}
 	if _, recorded := recordedAskAuthor(t, database, issue.PrimaryArtifactID, "unchanged-credit"); recorded {
 		t.Error("committed close left the consumed original ask author pending")
+	}
+}
+
+func TestIssueStateCloseCarriesTheApprovalRequestThatItsSettlementMoves(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, text, state, last string }{
+		{"the approved text comes back", "behind a flag.", "answered", "ask.answered 3"},
+		{"another text", "behind a flag and a switch.", "resolved", "ask.resolved 3"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database, documents := closedSettlementHandlerSettlingAfter(t, time.Hour)
+			issue := createInteractionIssue(t, handler, "TEST", "Close over an approval request", restoreSpec)
+			settleIssue(t, documents, issue.Key)
+			reviewDocument(t, handler, issue.PrimaryArtifactID, "alice", "approved", "")
+			replaceTextAsABrowserDoes(t, documents, issue.PrimaryArtifactID, "behind a flag.", "behind a flag and a canary.")
+			settleIssue(t, documents, issue.Key)
+			request := requestApproval(t, handler, issue.PrimaryArtifactID)
+			replaceTextAsABrowserDoes(t, documents, issue.PrimaryArtifactID, "behind a flag and a canary.", row.text)
+			if open := readBlockAsk(t, handler, request.ID); open.State != "open" || open.Approval.Version != 2 {
+				t.Fatalf("the request before the close = %+v, want it open at version 2", open)
+			}
+			requireIssueStateAnswer(t, dispatchRequest(t, handler, http.MethodPut, issueStatePath(issue.Key),
+				map[string]any{"state": "done", "reason": "Closed over an unsettled edit."}, "bob"), issue.Key, "done")
+			ask := readBlockAsk(t, handler, request.ID)
+			if ask.State != row.state || ask.Approval.Version != 3 || (ask.Answer != nil) == (ask.Resolution != nil) {
+				t.Errorf("the request after the close = %+v, want it %s at version 3", ask, row.state)
+			}
+			var last string
+			if err := database.Pool.QueryRow(t.Context(), `
+				select type || ' ' || (payload #>> '{approval,version}') from events
+				where payload->>'id' = $1 and type like 'ask.%' order by seq desc limit 1
+			`, request.ID).Scan(&last); err != nil {
+				t.Fatal(err)
+			}
+			if last != row.last {
+				t.Errorf("the request's last event is %q, want %q", last, row.last)
+			}
+		})
 	}
 }
 

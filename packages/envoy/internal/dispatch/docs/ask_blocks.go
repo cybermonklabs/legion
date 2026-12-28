@@ -1197,10 +1197,9 @@ func createAskBlock(
 	ask.Kind = "question"
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		if ledger.newAsks == nil {
-			ledger.newAsks = make(map[string]newAsk)
+			ledger.newAsks = make(map[string]bool)
 		}
-		ask.OpenedEventID = new(int64)
-		ledger.newAsks[id] = newAsk{marked: marked, opened: ask.OpenedEventID}
+		ledger.newAsks[id] = marked
 	}
 	recordAskBlock(ctx, tx, artifactID, ask)
 	return ask, opening, nil

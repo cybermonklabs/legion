@@ -30,9 +30,16 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 		key         string
 		replacement []byte
 	}
+	type member struct {
+		start, end int
+		key        string
+	}
 	var edits []edit
+	var changed []member
+	var changedStart, changedEnd int
+	var answered string
 	var keys []string
-	member := func(object []byte, offset int, field string) {
+	nullable := func(object []byte, offset int, field string) {
 		start, end, found := topLevelMember(object, field)
 		if !found || object[start] != '"' {
 			return
@@ -44,8 +51,8 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 		}
 	}
 	issue := func(object []byte, offset int) {
-		member(object, offset, "parent")
-		member(object, offset, "priority_from")
+		nullable(object, offset, "parent")
+		nullable(object, offset, "priority_from")
 	}
 	issueMember := func(object []byte, offset int) {
 		if start, end, found := topLevelMember(object, "issue"); found {
@@ -57,7 +64,15 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 	}
 	if statusChange {
 		issueMember(body, 0)
+		if start, end, found := topLevelMember(body, "issue"); found {
+			var named struct{ Key string }
+			if err := json.Unmarshal(body[start:end], &named); err != nil {
+				return nil, false, err
+			}
+			answered = named.Key
+		}
 		if start, end, found := topLevelMember(body, "changed"); found {
+			changedStart, changedEnd = start, end
 			decoder := json.NewDecoder(bytes.NewReader(body[start:end]))
 			if open, err := decoder.Token(); err == nil && open == json.Delim('[') {
 				for decoder.More() {
@@ -66,7 +81,13 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 						return nil, false, err
 					}
 					offset := start + int(decoder.InputOffset()) - len(entry)
-					member(entry, offset, "parent")
+					var named struct{ Key string }
+					if err := json.Unmarshal(entry, &named); err != nil {
+						return nil, false, err
+					}
+					changed = append(changed, member{start: offset, end: offset + len(entry), key: named.Key})
+					keys = append(keys, named.Key)
+					nullable(entry, offset, "parent")
 					issueMember(entry, offset)
 				}
 			}
@@ -108,22 +129,36 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 			edits = append(edits, edit{start: start, end: end, replacement: reason})
 		}
 	}
-	slices.SortFunc(edits, func(a, b edit) int { return cmp.Compare(a.start, b.start) })
-	projected := make([]byte, 0, len(body))
-	offset := 0
-	for _, edit := range edits {
-		if edit.replacement == nil && !hides(edit.key) {
-			continue
+	splice := func(start, end int) []byte {
+		slices.SortFunc(edits, func(a, b edit) int { return cmp.Compare(a.start, b.start) })
+		projected := make([]byte, 0, end-start)
+		offset := start
+		for _, edit := range edits {
+			if edit.start < start || edit.end > end || edit.replacement == nil && !hides(edit.key) {
+				continue
+			}
+			projected = append(projected, body[offset:edit.start]...)
+			if edit.replacement == nil {
+				projected = append(projected, "null"...)
+			} else {
+				projected = append(projected, edit.replacement...)
+			}
+			offset = edit.end
 		}
-		projected = append(projected, body[offset:edit.start]...)
-		if edit.replacement == nil {
-			projected = append(projected, "null"...)
-		} else {
-			projected = append(projected, edit.replacement...)
-		}
-		offset = edit.end
+		return append(projected, body[offset:end]...)
 	}
-	return append(projected, body[offset:]...), true, nil
+	leavesOut := func(entry member) bool { return entry.key != answered && hides(entry.key) }
+	if slices.ContainsFunc(changed, leavesOut) {
+		var seen [][]byte
+		for _, entry := range changed {
+			if !leavesOut(entry) {
+				seen = append(seen, splice(entry.start, entry.end))
+			}
+		}
+		edits = slices.DeleteFunc(edits, func(edit edit) bool { return edit.start >= changedStart && edit.end <= changedEnd })
+		edits = append(edits, edit{start: changedStart, end: changedEnd, replacement: slices.Concat([]byte("["), bytes.Join(seen, []byte(",")), []byte("]"))})
+	}
+	return splice(0, len(body)), true, nil
 }
 
 func keptIssueAnswerShapes(shape routeShape, status int) (root, statusChange, conflict bool) {

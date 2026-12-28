@@ -46,7 +46,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/Response"
+              "$ref": "#/components/schemas/InvocationRead"
             }
           }
         }

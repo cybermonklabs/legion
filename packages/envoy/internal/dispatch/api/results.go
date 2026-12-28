@@ -650,7 +650,7 @@ type resultsView struct {
 }
 
 func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
-	body, reader, err := s.discoverIssueChecks(ctx, s.deps.Store.Pool, issueKey, at, readOnly, gate, trees, view, nil)
+	body, reader, err := s.discoverIssueChecks(ctx, issueKey, at, readOnly, gate, trees, view, nil)
 	if reader != nil {
 		if flushErr := delivery.RequestCIWholeReads(ctx, s.deps.Store.Pool, reader.wholeReads); flushErr != nil {
 			return issueCheckResults{}, nil, flushErr
@@ -663,7 +663,7 @@ func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, r
 }
 
 func (s *server) discoverIssueChecks(
-	ctx context.Context, q queryer, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader,
+	ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader,
 	view resultsView, projection *issueStateVerification,
 ) (issueCheckResults, *comparisonReader, error) {
 	if gate == nil && githubrate.CallerOf(ctx) == GitHubCaller {
@@ -675,15 +675,9 @@ func (s *server) discoverIssueChecks(
 	var repo repositoryAnswer
 	var err error
 	if atCut {
-		artifact, held, err = s.verificationDocument(ctx, q, issueKey, "")
+		artifact, held, err = s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
 	} else {
-		var own repoScan
-		artifact, err = docs.ScanArtifact(q.QueryRow(ctx, verificationDocumentOfReadQuery, issueKey), own.targets()...)
-		if errors.Is(err, pgx.ErrNoRows) {
-			err = nil
-		} else if err == nil {
-			held, repo = true, own.answer(issueKey)
-		}
+		artifact, held, repo, err = s.verificationDocumentOfRead(ctx, issueKey)
 	}
 	if err != nil {
 		return issueCheckResults{}, nil, err
@@ -696,16 +690,16 @@ func (s *server) discoverIssueChecks(
 	if atCut {
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
 	} else {
-		checks, err = preparedCheckBlocks(ctx, q, s.deps.Docs, artifact, trees, projection)
+		checks, err = preparedCheckBlocks(ctx, s.deps.Store.Pool, s.deps.Docs, artifact, trees, projection)
 	}
 	if err != nil {
 		return issueCheckResults{}, nil, err
 	}
-	recorded, err := loadCheckResults(ctx, q, artifact.ID)
+	recorded, err := loadCheckResults(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {
 		return issueCheckResults{}, nil, err
 	}
-	retracted, err := loadCheckResultRetractions(ctx, q, artifact.ID)
+	retracted, err := loadCheckResultRetractions(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {
 		return issueCheckResults{}, nil, err
 	}

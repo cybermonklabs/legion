@@ -47,7 +47,7 @@ func (s *server) getInvocationV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	digest, steps, err := s.readInvocationSteps(r.Context(), requestKeyLogin(actor, human), id, nil, false)
+	digest, steps, err := s.readInvocationSteps(r.Context(), requestKeyLogin(actor, human), id, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -70,9 +70,11 @@ func invocationStepState(status *int, liveLease, hasRecovery, committed bool) st
 	}
 }
 
-func (s *server) readInvocationSteps(ctx context.Context, owner, id string, matchingDigest *string, durableOnly bool) (*string, []invocations.Step, error) {
+type invocationBinding struct{ digest, generation string }
+
+func (s *server) readInvocationSteps(ctx context.Context, owner, id string, refused *invocationBinding) (*string, []invocations.Step, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select i.digest, step.step_key, step.status, coalesce(step.live_lease, false),
+		select i.digest, i.generation::text, step.step_key, step.status, coalesce(step.live_lease, false),
 		       coalesce(step.has_recovery, false), coalesce(step.committed, false)
 		from request_invocations i
 		left join lateral (
@@ -87,27 +89,25 @@ func (s *server) readInvocationSteps(ctx context.Context, owner, id string, matc
 		) step on true
 		where i.login = $1 and i.invocation_id = $2
 		  and i.created_at >= statement_timestamp() - make_interval(secs => $4)
-	`, owner, id, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds(), durableOnly)
+	`, owner, id, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds(), refused != nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read an invocation and its steps: %w", err)
 	}
 	defer rows.Close()
-	var digest *string
+	var bound *string
 	steps := []invocations.Step{}
 	for rows.Next() {
-		var bound string
+		var digest, generation string
 		var key *string
 		var status *int
 		var liveLease, hasRecovery, committed bool
-		if err := rows.Scan(&bound, &key, &status, &liveLease, &hasRecovery, &committed); err != nil {
+		if err := rows.Scan(&digest, &generation, &key, &status, &liveLease, &hasRecovery, &committed); err != nil {
 			return nil, nil, fmt.Errorf("scan an invocation step: %w", err)
 		}
-		if matchingDigest != nil && bound != *matchingDigest {
+		if refused != nil && (digest != refused.digest || refused.generation != "" && generation != refused.generation) {
 			return nil, []invocations.Step{}, nil
 		}
-		if digest == nil {
-			digest = &bound
-		}
+		bound = &digest
 		if key != nil {
 			steps = append(steps, invocations.Step{Key: *key, State: invocationStepState(status, liveLease, hasRecovery, committed), Status: status})
 		}
@@ -116,7 +116,7 @@ func (s *server) readInvocationSteps(ctx context.Context, owner, id string, matc
 		return nil, nil, fmt.Errorf("read an invocation's steps: %w", err)
 	}
 	slices.SortFunc(steps, func(left, right invocations.Step) int { return strings.Compare(left.Key, right.Key) })
-	return digest, steps, nil
+	return bound, steps, nil
 }
 
 func unionInvocationSteps(stored []invocations.Step, requested []string) []invocations.Step {
@@ -143,10 +143,10 @@ func unionInvocationSteps(stored []invocations.Step, requested []string) []invoc
 	return append(steps, stored[at:]...)
 }
 
-func (s *server) durableInvocationSteps(ctx context.Context, owner string, input *invocationInput) ([]invocations.Step, error) {
-	if input == nil {
-		return []invocations.Step{}, nil
-	}
-	_, steps, err := s.readInvocationSteps(ctx, owner, input.id, &input.digest, true)
+// durableInvocationSteps is the steps of input's invocation that a refusal lists: those that wrote.
+// A step that outlived its invocation is refused under the generation it was claimed in, and a later
+// invocation of the same id is none of its own, so a generation that is no longer bound lists none.
+func (s *server) durableInvocationSteps(ctx context.Context, owner string, input *invocationInput, generation string) ([]invocations.Step, error) {
+	_, steps, err := s.readInvocationSteps(ctx, owner, input.id, &invocationBinding{digest: input.digest, generation: generation})
 	return steps, err
 }

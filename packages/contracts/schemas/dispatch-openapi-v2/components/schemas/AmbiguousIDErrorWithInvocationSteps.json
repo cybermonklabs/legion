@@ -18,7 +18,7 @@
     },
     "steps": {
       "items": {
-        "$ref": "#/components/schemas/Step"
+        "$ref": "#/components/schemas/InvocationStep"
       },
       "type": "array"
     }

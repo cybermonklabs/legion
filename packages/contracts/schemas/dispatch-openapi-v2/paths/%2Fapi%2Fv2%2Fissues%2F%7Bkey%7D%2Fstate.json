@@ -56,15 +56,15 @@
           "schema": {
             "discriminator": {
               "mapping": {
-                "backlog": "#/components/schemas/StateInput",
-                "done": "#/components/schemas/StateInput",
-                "icebox": "#/components/schemas/StateInput",
-                "in_progress": "#/components/schemas/StateInput",
-                "needs_review": "#/components/schemas/StateInput",
-                "retro": "#/components/schemas/StateInput",
-                "testing": "#/components/schemas/StateInput",
-                "todo": "#/components/schemas/StateInput",
-                "triage": "#/components/schemas/StateInput"
+                "backlog": "#/components/schemas/IssueStateInput",
+                "done": "#/components/schemas/IssueStateInput",
+                "icebox": "#/components/schemas/IssueStateInput",
+                "in_progress": "#/components/schemas/IssueStateInput",
+                "needs_review": "#/components/schemas/IssueStateInput",
+                "retro": "#/components/schemas/IssueStateInput",
+                "testing": "#/components/schemas/IssueStateInput",
+                "todo": "#/components/schemas/IssueStateInput",
+                "triage": "#/components/schemas/IssueStateInput"
               },
               "propertyName": "state"
             },
@@ -72,7 +72,7 @@
               {
                 "allOf": [
                   {
-                    "$ref": "#/components/schemas/StateInput"
+                    "$ref": "#/components/schemas/IssueStateInput"
                   },
                   {
                     "properties": {

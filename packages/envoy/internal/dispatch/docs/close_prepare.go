@@ -70,9 +70,11 @@ func (l *Ledger) PreparedDocumentMarkdown(artifactID string) (markdown string, v
 	return "", 0, false
 }
 
-// PrepareIssueClose queues pending document settlement in the caller's joined ledger.
+// PrepareIssueClose queues pending document settlement in the caller's joined ledger, and returns
+// each ask that the settlement moved: the document's blocks and its approval request.
 // The caller must already hold every issue and event-owner lock and must discard the
 // complete ledger on failure. It neither withdraws the projected asks nor commits them.
+// Like every settlement, it is made for no run, whatever run the close is made for.
 func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferred []CloseSnapshot) ([]model.Ask, error) {
 	ledger := ledgerFrom(ctx)
 	if ledger == nil || ledger.service != s || ledger.tx == nil || ledger.writer != ledger.tx {
@@ -81,7 +83,8 @@ func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferr
 	if ledger.sealed {
 		return nil, ErrQueueSealed
 	}
-	ctx = withOwnerVerified(ctx)
+	ctx = store.WithRun(withOwnerVerified(ctx), "")
+	queued, afterWrites := len(ledger.queue), len(ledger.afterWrites)
 	tx := ledger.tx
 	rows, err := tx.Query(ctx, issueDocumentIDs, issueKey)
 	if err != nil {
@@ -149,10 +152,14 @@ func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferr
 			return nil, closePreparationFailure(candidate.snapshot, err)
 		}
 	}
+	ledger.nameNoRunSince(queued, afterWrites)
 	projected := map[string]model.Ask{}
 	for _, document := range documents {
 		for _, ask := range ledger.askBlocks[document] {
 			projected[ask.ID] = ask
+		}
+		if request := ledger.approvals[document]; request != nil && request.IssueKey != nil && *request.IssueKey == issueKey {
+			projected[request.ID] = *request
 		}
 	}
 	asks := slices.Collect(maps.Values(projected))

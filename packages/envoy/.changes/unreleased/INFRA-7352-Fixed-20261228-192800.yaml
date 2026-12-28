@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A repeat of a keyed status change leaves out of `changed` each issue that its present caller may not see: `PATCH /api/v2/issues/{key}` with a status option and `POST /api/v1/issues/{key}/status-change` answered a token for fewer projects with the whole first answer.
+time: 2026-12-28T19:28:00Z
+custom:
+  Issue: INFRA-7352

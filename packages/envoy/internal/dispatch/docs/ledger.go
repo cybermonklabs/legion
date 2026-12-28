@@ -65,7 +65,7 @@ type Ledger struct {
 	askAuthors   map[string]map[string]model.Actor
 	restored     []string
 	settledAsks  map[string]asks.Settled
-	newAsks      map[string]newAsk
+	newAsks      map[string]bool
 	closing      []preparedClose
 	settleReads  map[string]*asks.HeldAnswerRead
 	partReads    map[string]*refs.ItemIndexRead
@@ -75,11 +75,6 @@ type Ledger struct {
 	// kept for one release: stored-ask-state
 	liveAhead    *[]processes.Process
 	membersAhead map[string]roomMembersRead
-}
-
-type newAsk struct {
-	marked bool
-	opened *int64
 }
 
 func (l *Ledger) logger() *slog.Logger {
@@ -113,6 +108,14 @@ func (l *Ledger) AfterWrites(step WriteStep) error {
 	}
 	l.afterWrites = append(l.afterWrites, step)
 	return nil
+}
+
+func (l *Ledger) nameNoRunSince(queued, afterWrites int) {
+	for _, steps := range [][]WriteStep{l.queue[queued:], l.afterWrites[afterWrites:]} {
+		for index, step := range steps {
+			steps[index] = func(b *store.WriteBatch) error { return b.WithoutRun(step) }
+		}
+	}
 }
 
 func queueFor(ctx context.Context, tx pgx.Tx) *Ledger {
@@ -188,11 +191,6 @@ func eventSink(ctx context.Context) func(model.Event) {
 	ledger := ledgerFrom(ctx)
 	return func(event model.Event) {
 		if ledger != nil {
-			if payload, opened := event.Payload.(model.AskEventPayload); opened && event.Type == "ask.opened" {
-				if created, pending := ledger.newAsks[payload.ID]; pending {
-					*created.opened = event.ID
-				}
-			}
 			ledger.events = append(ledger.events, event)
 		}
 	}
@@ -602,8 +600,8 @@ func (l *Ledger) PlanSettle(ctx context.Context, askID string, change asks.Chang
 	var err error
 	if earlier, planned := l.settledAsks[askID]; planned {
 		settled, err = asks.PlanSettleAfter(earlier, change)
-	} else if created, pending := l.newAsks[askID]; pending {
-		settled, err = asks.PlanSettleNew(askID, created.marked, change)
+	} else if marked, pending := l.newAsks[askID]; pending {
+		settled, err = asks.PlanSettleNew(askID, marked, change)
 	} else if read, ahead := l.settleReads[askID]; ahead {
 		delete(l.settleReads, askID)
 		settled, err = read.PlanSettle(change)

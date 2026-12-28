@@ -252,7 +252,7 @@ func (s *server) readProjectedCloseChecks(
 		return read, nil
 	}
 	ctx = store.WithoutBeforeCommit(ctx)
-	results, reader, err := s.discoverIssueChecks(ctx, pool, key, noCommitNamed, readOnly, nil, nil, resultsView{}, projection)
+	results, reader, err := s.discoverIssueChecks(ctx, key, noCommitNamed, readOnly, nil, nil, resultsView{}, projection)
 	if reader != nil && len(reader.wholeReads) > 0 {
 		flushErr := func() error {
 			tx, beginErr := pool.Begin(ctx)

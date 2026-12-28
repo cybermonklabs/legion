@@ -181,7 +181,6 @@ type issueWriteTransaction struct {
 	named          string
 	reason         *string
 	chains         map[string][]string
-	reopening      map[string]bool
 	dependencies   []string
 	provenSessions map[string]bool
 }
@@ -846,12 +845,6 @@ func (s *server) prepareIssueWrite(
 	}
 	var above reopenAbove
 	if reopening && s.deps.ParentStatusRule.On() {
-		if joined != nil {
-			chain = slices.DeleteFunc(slices.Clone(chain), func(key string) bool { return joined.reopening[key] })
-			for _, key := range chain {
-				joined.reopening[key] = true
-			}
-		}
 		if above, err = s.planReopenAbove(documentCtx, tx, ledger, s.deps.ParentStatusRule, key, chain); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -881,7 +874,7 @@ func (s *server) prepareIssueWrite(
 	}
 	var preparedComment *preparedIssueComment
 	if call.comment != nil {
-		preparedComment, err = s.prepareIssueComment(ctx, tx, issueOwner(key), call.comment.author, commentBody)
+		preparedComment, err = s.prepareIssueComment(documentCtx, tx, issueOwner(key), call.comment.author, commentBody)
 		if err != nil {
 			return issueWriteResult{}, err
 		}

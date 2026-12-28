@@ -5,5 +5,5 @@ FROM events.dispatch_events
 PREWHERE project_key IN (SELECT project_key FROM events.public_projects)
     AND (type NOT IN ('result.recorded', 'result.retracted') OR JSONExtractString(payload, 'issue') = ''
         OR splitByChar('-', JSONExtractString(payload, 'issue'))[1] IN (SELECT project_key FROM events.public_projects))
-    AND (type NOT IN ('issue.updated', 'issue.closed') OR JSONExtractString(payload, 'reason') = '' OR JSONExtractString(payload, 'cause', 'issue') = ''
+    AND (type NOT IN ('issue.updated', 'issue.closed') OR JSONExtractString(payload, 'cause', 'kind') != 'status'
         OR splitByChar('-', JSONExtractString(payload, 'cause', 'issue'))[1] IN (SELECT project_key FROM events.public_projects));

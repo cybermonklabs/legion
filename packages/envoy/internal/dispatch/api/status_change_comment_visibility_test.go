@@ -299,6 +299,34 @@ func storeLegacyStatusComment(t *testing.T, rig *privateProjectRig, parent, body
 	return payload.ID
 }
 
+func TestAQueuedCommentNamesAnIssueThatItsTransactionCreates(t *testing.T) {
+	t.Parallel()
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "TEST", "The issue of the comment", "Context\n")
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	_, ledger := deps.Docs.Join(t.Context(), tx)
+	defer ledger.Discard()
+	if err := lockPatchOwners(t.Context(), tx, issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	ledger.RegisterPendingIssue("TEST-99")
+	event, _, err := served.queueIssueComment(t.Context(), tx, ledger, issueOwner(issue.Key), parentStatusRuleActor, "It follows dispatch://TEST-99.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	changed := event.Payload.(model.CommentEventPayload).ReferencesChanged
+	if !slices.ContainsFunc(changed, func(target model.ChangedReference) bool { return target.Kind == "issue" && target.ID == "TEST-99" }) {
+		t.Errorf("the comment's event names the changed references %+v, want the issue that the same transaction creates", changed)
+	}
+}
+
 func TestCommentEventsProjectTheGeneratedSourceNotTheEventActor(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
