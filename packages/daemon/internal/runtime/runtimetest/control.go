@@ -31,6 +31,20 @@ const staleReportDelay = 20 * time.Millisecond
 
 var suiteFault = flag.String("runtimetest.fault", "", "runtime suite control fault: unfenced, stale-stop, stale-report or wrong-harness")
 
+// controlMargin puts a control child's deadline this long before the deadline of the test that
+// starts it, so the child gives up, and says why, before that test's wait on it ends. The child
+// cannot take testwait.Remaining as its timeout: under a 60-second test deadline that leaves it
+// less than testwait.Margin, and its first wait gives up at once.
+const controlMargin = 5 * time.Second
+
+func controlTimeout(t *testing.T) string {
+	deadline, bounded := t.Deadline()
+	if !bounded {
+		return "-test.timeout=0"
+	}
+	return "-test.timeout=" + max(time.Until(deadline)-controlMargin, time.Second).Truncate(time.Second).String()
+}
+
 func checkSuiteControl(t *testing.T, fault string, backend runtime.Backend, want string) {
 	t.Helper()
 	bin, err := os.Executable()
@@ -41,7 +55,7 @@ func checkSuiteControl(t *testing.T, fault string, backend runtime.Backend, want
 	for i, part := range name {
 		name[i] = "^" + regexp.QuoteMeta(part) + "$"
 	}
-	cmd := exec.CommandContext(testwait.Context(t), bin, "-test.run="+strings.Join(name, "/")+"/^"+regexp.QuoteMeta(string(backend))+"$", "-test.timeout="+testwait.Remaining(t).String(), "-runtimetest.fault="+fault)
+	cmd := exec.CommandContext(testwait.Context(t), bin, "-test.run="+strings.Join(name, "/")+"/^"+regexp.QuoteMeta(string(backend))+"$", controlTimeout(t), "-runtimetest.fault="+fault)
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), want) {
