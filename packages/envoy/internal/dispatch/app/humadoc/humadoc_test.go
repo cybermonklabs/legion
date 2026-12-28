@@ -327,3 +327,29 @@ func TestTheDocumentsOwnSchemasKeepTodaysRules(t *testing.T) {
 		}
 	}
 }
+
+// TestTheHumaPartStatesAnAnswersHeaders states an answer's headers as today's document does, with
+// the style that the old emitter's library writes on each.
+func TestTheHumaPartStatesAnAnswersHeaders(t *testing.T) {
+	set := routing.NewSet("lines", routing.Policy{NoSession: true})
+	routing.Declare(set, routing.Operation[routing.In[struct{}, struct{}], noteOutput]{
+		Huma: huma.Operation{Method: http.MethodGet, Path: "/lines", Description: "Read lines."},
+	})
+	inputs := testInputs()
+	inputs.Operations = []Operation{{Facts: set.Operations()[0], Responses: []routing.ResponseEntry{
+		{Status: http.StatusOK, Bodies: []routing.StatusBody{{Body: note{}}}, Headers: map[string]string{"X-Validity-Ms": "Remaining authority."}},
+	}}}
+	part, err := Build(2, inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read struct {
+		Responses map[string]json.RawMessage `json:"responses"`
+	}
+	if err := json.Unmarshal(part.Paths["/api/v2/lines"]["get"], &read); err != nil {
+		t.Fatal(err)
+	}
+	requireJSON(t, "the answer", read.Responses["200"], `{"description":"OK",
+		"headers":{"X-Validity-Ms":{"description":"Remaining authority.","style":"simple","schema":{"type":"string"}}},
+		"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Note"}}}}`)
+}
