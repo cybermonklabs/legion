@@ -261,15 +261,17 @@ func Check(in Input) []Refusal {
 // judge is one Check's state: its input, the walk of what arrives in each account, and the
 // refusals found so far.
 type judge struct {
-	in       Input
-	l        natslayout.Layout
-	rows     *reviewedRows
-	arrivals []arrival
-	refusals []Refusal
+	in           Input
+	l            natslayout.Layout
+	rows         *reviewedRows
+	arrivals     []arrival
+	refusals     []Refusal
+	allOccupants []occupant
+	captured     map[string][]reviewed.Family
 }
 
 func newJudge(in Input) *judge {
-	j := &judge{in: in, l: in.Layout, rows: in.rows}
+	j := &judge{in: in, l: in.Layout, rows: in.rows, captured: map[string][]reviewed.Family{}}
 	j.arrivals = j.incoming()
 	return j
 }
@@ -419,6 +421,9 @@ type occupant struct {
 // occupants are every occupant the layout places and every one the judged grants name, in that
 // order, each once.
 func (j *judge) occupants() []occupant {
+	if j.allOccupants != nil {
+		return j.allOccupants
+	}
 	judged := j.judged()
 	var out []occupant
 	seen := map[natslayout.Occupant]bool{}
@@ -441,6 +446,7 @@ func (j *judge) occupants() []occupant {
 	for _, o := range keys {
 		add(o)
 	}
+	j.allOccupants = out
 	return out
 }
 

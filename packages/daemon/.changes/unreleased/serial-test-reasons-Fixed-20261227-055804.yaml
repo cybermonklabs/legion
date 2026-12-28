@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-    Thirteen daemon tests run beside the others, and 32 that must run alone say which
-    process-wide state they change.
-time: 2026-12-27T05:58:04Z
-custom:
-    Issue: INFRA-7828

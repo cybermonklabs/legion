@@ -1842,8 +1842,13 @@ account as a VM service. The remaining fleet settings are optional, subject to t
   and then logs one `google machine identity` line naming the issuer, the audience and the machine
   services. Unset, the broker reads and logs nothing about Google and takes no such token. Set, it
   needs a Google caller, or the broker refuses to start: a `google:` entry in
-  `BROKER_API_ACCOUNTS`, a VM service in `BROKER_VM_SERVICES` or a `google:` edge-listener entry
-  in `BROKER_NATS_SERVICES`.
+  `BROKER_API_ACCOUNTS` or `BROKER_NATS_HOLD_READERS`, a VM service in `BROKER_VM_SERVICES` or a
+  `google:` edge-listener entry in `BROKER_NATS_SERVICES`.
+- `BROKER_NATS_HOLD_READERS`: comma-separated `google:<service account email>` entries. Each one
+  may read the NATS writer hold's row with its Google identity token for
+  `BROKER_GOOGLE_OIDC_AUDIENCE` on `GET /v1/nats-hold` alone, and is answered only a row the
+  hold's signing keys verify. It gets no other broker route, no write and no NATS grant. The broker
+  refuses to start with the `BROKER_ACTOR_PILOT` account in this list.
 - `BROKER_VM_SERVICES`: whitespace-separated `<service>=<service account email>` entries. Use a
   dedicated user-managed account for each fleet: the broker refuses a project's default Compute
   Engine or App Engine account, which every workload in the project runs as by default. Without a
@@ -2072,7 +2077,7 @@ The value `subject` is the account ID in Google's signed `sub` claim.
 Give the registrar a service login.
 The setting names what the registrar may grant the dedicated account: the person and one project, for one fixed session.
 Do not list the pilot account in `BROKER_VM_SERVICES` or `BROKER_VM_EXCHANGE_ACCOUNTS`. A broker that does not understand actor bindings must not exchange its token.
-Do not list it in `BROKER_API_ACCOUNTS`, `BROKER_NATS_SERVICES` or `BROKER_PANE_REGISTRARS`. The pilot audience enables the exchange only.
+Do not list it in `BROKER_API_ACCOUNTS`, `BROKER_NATS_SERVICES`, `BROKER_NATS_HOLD_READERS` or `BROKER_PANE_REGISTRARS`. The pilot audience enables the exchange only.
 The broker refuses a pane session registration or a pane's trade for the pilot account, also when a registration row already exists.
 If `BROKER_GOOGLE_OIDC_AUDIENCE` is set, the two audiences must match.
 
@@ -3876,7 +3881,7 @@ thing to quote to whoever runs the broker:
 
 ```console
 $ agent-secrets NO_SUCH_SECRET -- true
-agent-secrets: no agent secret has this name (UNKNOWN_SECRET) (answer ed22ee417e5933b629d7182fc52ce9e6); asked the broker AGENT_SECRETS_URL names (AWS Secrets Manager)
+agent-secrets: NO_SUCH_SECRET: no agent secret has this name (UNKNOWN_SECRET) (answer ed22ee417e5933b629d7182fc52ce9e6); asked the broker AGENT_SECRETS_URL names (AWS Secrets Manager)
 ```
 
 For a refusal, the broker writes its line, `broker: answer refused`, before it sends the answer,
@@ -4048,6 +4053,22 @@ line.
 A GitHub request bound to an App installation slot also logs `account`, the account of that slot,
 and `account_source`, where the account came from: `header`, `path`, `graphql`, `search`,
 `node-id`, `resource_url`, `subscription` or `only-installation`.
+
+A request to a GitHub host that carries no placeholder of its grant is still decided under the
+grant's first name that binds the host, and the proxy forwards it with nothing swapped into it.
+Its call line names no `slot` and no `installation`, and `broker_airlock_github_calls_total`
+counts it under no installation. The line names `credential`: `none` when the proxy saw no
+`Authorization` value, or `command` when the request carried an `Authorization` value of its own,
+which the proxy left as the command wrote it (each value of a repeated header counts). `none`
+means only that no `Authorization` value was observed. It is not proof that GitHub read the call
+as unauthenticated. The line also names `user_agent_family`, a hint at the client that sent the
+request, because the grant does not name it: any process of the session reaches the host under a
+live grant that binds it. The hint is read from the `User-Agent` header, which the caller writes:
+any caller can send another client's header, `gh`'s included, and a `)` escaped inside a comment
+can make the parenthesis count misread it. So it never identifies a process, and no decision
+reads it. The family is one of a fixed list, never the request's own `User-Agent` text: `gh`, `git`, `curl`, `mise`, `go-http-client`, `python-requests`, `python-urllib`,
+`aiohttp`, `node`, `node-fetch`, `undici`, `axios`, `bun`, `octokit`, `github-actions-toolkit`,
+`omp`, or `unknown` for any other.
 
 When the proxy credential’s user has the form
 `agent-secrets+<session>+<machine>+<invocation>` (`cipheraddr.AirlockProxyUserFor`), the call log
