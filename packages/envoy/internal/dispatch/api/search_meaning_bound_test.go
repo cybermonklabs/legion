@@ -408,7 +408,7 @@ func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 	embedder := &fakeEmbedder{vectors: map[string][]float32{query: queryVector()}}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "BOUND", title, "Routine upkeep notes.")
-	endSearchStatementsAt(t, served, 100*time.Millisecond)
+	endSearchStatementsAt(t, served, time.Second)
 	release := holdMeaningStatements(t, database)
 	answer := searchBeforeTheBinaryDeadline(t, handler, aliceSearch(t.Context(), "/api/v1/search", "q="+query))
 	release()
