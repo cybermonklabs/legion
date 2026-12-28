@@ -59,13 +59,17 @@ function boot(
   standIn: DirectReplyStandIn,
   {
     output = "",
-    entries = [],
-  }: { readonly output?: string; readonly entries?: readonly unknown[] } = {}
+    ...options
+  }: {
+    readonly output?: string;
+    readonly entries?: readonly unknown[];
+    readonly turn?: "streaming";
+  } = {}
 ): Promise<Session> {
   return bootConsumer(query, {
     dispatch: (url, init) =>
       url.pathname.startsWith("/api/") ? standIn.fetchImpl(url, init) : undefined,
-    entries,
+    ...options,
     runEphemeralTurn: async () => ({ replyText: ANSWER }),
     sendUserInput: async () => ({ handled: "command", output }),
   });
@@ -90,6 +94,16 @@ async function throughRouteWaits(
       100
     );
   }
+}
+
+async function lostInTurn(
+  clock: PassClock,
+  standIn: DirectReplyStandIn,
+  session: Session
+): Promise<void> {
+  session.relay(9, SIDE_QUESTION);
+  await throughRouteWaits(clock, standIn, 1);
+  await clock.wait("the held notice", () => session.heldNotices("did not store").length > 0);
 }
 
 describe("an answer that Dispatch did not store, in Oh My Pi", () => {
@@ -223,6 +237,47 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
         expect(notice?.content).toContain(outcome);
         expect(notice?.content).toEndWith(`: ${cardCommand(frame, SESSION)}`);
       });
+    })
+  );
+
+  test(
+    "an answer lost during a turn is told when that turn ends, once, before a heartbeat or a next turn",
+    inRow(async () => {
+      const standIn = directReplyStandIn(() => "older build");
+      const session = await boot("lost-answer-turn", standIn, { turn: "streaming" });
+
+      await onPassClock(async (clock) => {
+        await lostInTurn(clock, standIn, session);
+        await clock.run("a prompt queued behind the turn", session.input("And then?"));
+        await clock.run("an end the host goes on from", session.endTurn({ willContinue: true }));
+        expect(notices(session)).toEqual([]);
+
+        await clock.run("the turn's end", session.endTurn());
+        expect(notices(session)).toEqual([
+          expect.objectContaining({ options: { deliverAs: "steer", triggerTurn: false } }),
+        ]);
+
+        await clock.run("the next prompt", session.input("Go on."));
+        await session.tick(clock);
+        expect(notices(session)).toHaveLength(1);
+      });
+    })
+  );
+
+  test(
+    "a notice held when the process stopped is told before the first turn of the next one",
+    inRow(async () => {
+      const standIn = directReplyStandIn(() => "older build");
+      const stopped = await boot("lost-answer-stopped", standIn, { turn: "streaming" });
+      await onPassClock((clock) => lostInTurn(clock, standIn, stopped));
+      await stopped.stop();
+      expect(notices(stopped)).toEqual([]);
+
+      const session = await boot("lost-answer-resumed", standIn, { entries: stopped.entries() });
+      expect(notices(session)).toEqual([]);
+      await session.input("Go on.");
+
+      expect(notices(session)).toHaveLength(1);
     })
   );
 
