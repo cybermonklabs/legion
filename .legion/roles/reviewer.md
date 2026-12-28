@@ -22,4 +22,4 @@
 
 - **Daemon API changes** add one contract entry and edit no contract number. See `CONTRIBUTING.md` for the entry and its fixture.
 
-- **Changelog fragments.** Each changed package that `.github/changelog-packages` lists needs a fragment in its `.changes/unreleased/` directory. The change edits no `CHANGELOG.md`.
+- **Changelog fragments.** A change adds the fragments that `CONTRIBUTING.md` asks for.
