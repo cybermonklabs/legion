@@ -163,6 +163,10 @@ const SCOPED_BODY = [
     ),
   },
   {
+    match: routes([["POST", "/api/v2/issues/{key}/close"]]),
+    fields: exclusions(["request_id", "the close request's idempotency key"]),
+  },
+  {
     match: routes([
       ["PUT", "/api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
       ["PUT", "/api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
@@ -206,6 +210,14 @@ const SCOPED_BODY = [
       [
         "archives.[].commit archives.[].repository archives.[].tag archives.[].task",
         "the remote tag that keeps a cancelled task's revision: commit id, repository, tag and task id, references to code and records",
+      ],
+      [
+        "cancellations.[].task",
+        "the id of the plan task a cancellation removes, a task identifier",
+      ],
+      [
+        "tasks.[].fixes_defect",
+        "the UUID of the defect report a task fixes, a reference to a record",
       ]
     ),
   },
