@@ -18,9 +18,9 @@ import (
 
 	"golang.org/x/tools/go/gcexportdata"
 
-	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
-	"github.com/sjawhar/legion/tools/testkeys/internal/store"
-	"github.com/sjawhar/legion/tools/testkeys/internal/summary"
+	"github.com/cybermonklabs/legion/tools/testkeys/internal/golist"
+	"github.com/cybermonklabs/legion/tools/testkeys/internal/store"
+	"github.com/cybermonklabs/legion/tools/testkeys/internal/summary"
 )
 
 type check int

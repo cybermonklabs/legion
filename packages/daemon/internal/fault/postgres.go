@@ -10,9 +10,9 @@ import (
 	"net"
 	"slices"
 
+	"github.com/cybermonklabs/legion/packages/envoy/tlsalert"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/sjawhar/envoy/tlsalert"
 )
 
 const PostgresBoundary Boundary = "postgres"

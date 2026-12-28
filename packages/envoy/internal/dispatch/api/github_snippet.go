@@ -13,15 +13,15 @@ import (
 
 	"strconv"
 
-	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
-	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/accesslog"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/architecture/notes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/bytelru"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubauthority"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 type gitHubSnippetQuery struct {

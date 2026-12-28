@@ -3,9 +3,9 @@ package workflowcore_test
 import (
 	"testing"
 
-	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
-	"github.com/sjawhar/legion/daemon/internal/core/workflow"
-	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	composed "github.com/cybermonklabs/legion/packages/daemon/internal/core/daemon"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core/workflow"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/corerun/workflowcore"
 )
 
 func TestApplyReturnsTheActualComposedEffects(t *testing.T) {

@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
 const goalBotMerger = "legion-implementer[bot]"

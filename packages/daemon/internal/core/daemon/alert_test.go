@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/core/daemon"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core/daemon"
 )
 
 type stepFn func(daemon.Limits, daemon.Table, daemon.TableEvent) (daemon.Table, []daemon.TableEffect)

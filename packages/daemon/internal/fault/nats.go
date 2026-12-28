@@ -5,10 +5,10 @@ import (
 	"errors"
 	"net"
 
+	"github.com/cybermonklabs/legion/packages/envoy/natsversion"
+	"github.com/cybermonklabs/legion/packages/envoy/tlsalert"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/sjawhar/envoy/natsversion"
-	"github.com/sjawhar/envoy/tlsalert"
 )
 
 const NATSBoundary Boundary = "nats"

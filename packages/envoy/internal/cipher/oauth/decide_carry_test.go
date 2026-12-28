@@ -3,8 +3,8 @@ package oauth
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 )
 
 func TestDecideDropsTheAccountAndTimeASessionCarries(t *testing.T) {

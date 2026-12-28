@@ -4,7 +4,7 @@ package graphstore
 import (
 	"regexp"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/schema"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore/schema"
 )
 
 // plantedRemoval is the plant: a removal of the nodes the analyzer reports where it is written.

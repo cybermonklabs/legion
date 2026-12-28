@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow"
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 func cancelledStagingJobs() []mergebot.RunJob {

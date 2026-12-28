@@ -3,9 +3,9 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/going/eval"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed/sub"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed/types" // allowed: a package that declares no function holds no write
+	"github.com/cybermonklabs/legion/packages/envoy/going/eval"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery/deliveryseed/sub"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery/deliveryseed/types" // allowed: a package that declares no function holds no write
 )
 
 // Serve serves.

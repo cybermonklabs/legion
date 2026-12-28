@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "statelock",
     srcs = ["statelock.go"],
-    importpath = "github.com/sjawhar/legion/daemon/internal/statelock",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/statelock",
     visibility = ["//packages/daemon:__subpackages__"],
 )
 

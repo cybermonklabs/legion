@@ -52,9 +52,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
-	"github.com/sjawhar/legion/tools/testkeys/internal/store"
-	"github.com/sjawhar/legion/tools/testkeys/internal/summary"
+	"github.com/cybermonklabs/legion/tools/testkeys/internal/golist"
+	"github.com/cybermonklabs/legion/tools/testkeys/internal/store"
+	"github.com/cybermonklabs/legion/tools/testkeys/internal/summary"
 )
 
 // Engine computes test keys. Analyser names the analysis, so summaries and keys another analyser

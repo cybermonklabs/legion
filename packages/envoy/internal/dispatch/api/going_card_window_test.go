@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/going"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 type heldCardModelCall struct {

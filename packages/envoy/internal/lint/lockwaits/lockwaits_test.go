@@ -6,8 +6,8 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
-	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
-	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/linttest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/report"
 )
 
 var testHelperSites = map[string][]string{

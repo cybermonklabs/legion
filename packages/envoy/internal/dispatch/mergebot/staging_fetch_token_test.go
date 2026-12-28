@@ -11,12 +11,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/shellword"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
-	"github.com/sjawhar/envoy/internal/shellword"
-	"github.com/sjawhar/envoy/testexec"
 )
 
 func TestMergeBotStagingInitialBuildAuthenticatesItsFetch(t *testing.T) {

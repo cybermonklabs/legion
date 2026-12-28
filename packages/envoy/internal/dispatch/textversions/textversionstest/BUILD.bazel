@@ -9,7 +9,7 @@ go_library(
         "shape.go",
         "textversionstest.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/textversions/textversionstest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/events",

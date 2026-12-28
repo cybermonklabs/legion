@@ -3,8 +3,8 @@ package main
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/cmd/envoy-probe/probe"
 )
 
 var observation = func(lookup func(string) (string, bool)) (clock.Clock, func(*probe.Probe) error, error) {

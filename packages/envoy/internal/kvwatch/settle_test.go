@@ -5,10 +5,10 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus/bustest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // A store captures its handle and epoch before it writes (Watcher.Handle; the session registry's

@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 func TestTheUpgradeFinishesACommittedIdleReleaseAndWakesEachClaimOfAnUncommittedOne(t *testing.T) {

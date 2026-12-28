@@ -5,7 +5,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
-	"github.com/sjawhar/envoy/internal/lint/changekindarms"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/changekindarms"
 )
 
 var packages = []string{

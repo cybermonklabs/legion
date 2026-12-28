@@ -16,16 +16,16 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/agentloop"
-	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/driver"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
-	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
-	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/agentdef"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/driver"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/event"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/executor"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/sessionlog"
+	core "github.com/cybermonklabs/legion/packages/daemon/internal/core/agentsession"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 const (

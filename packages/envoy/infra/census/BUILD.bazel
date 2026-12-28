@@ -15,7 +15,7 @@ go_library(
         "strictjson.go",
         "types.go",
     ],
-    importpath = "github.com/sjawhar/envoy/infra/census",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/census",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/clock",

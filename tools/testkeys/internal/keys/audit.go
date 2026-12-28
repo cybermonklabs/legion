@@ -18,7 +18,7 @@ import (
 	"text/scanner"
 	"unicode"
 
-	"github.com/sjawhar/legion/tools/testkeys/internal/store"
+	"github.com/cybermonklabs/legion/tools/testkeys/internal/store"
 )
 
 // auditedC is the module versions whose C, C++, assembly and header files a person has read.

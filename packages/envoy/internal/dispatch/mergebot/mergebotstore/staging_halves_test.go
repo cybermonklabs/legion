@@ -6,8 +6,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot"
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 func TestStagingHalfConsumptionIsAtomicAndNeverReadAgain(t *testing.T) {

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/cievidence"
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
 )
 
 // GithubCIKind is the kind token, after a repository, under which every CI subject of GitHub's lane

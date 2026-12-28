@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/migrationid"
+	"github.com/cybermonklabs/legion/packages/envoy/migrationid"
 )
 
 type Migration struct {

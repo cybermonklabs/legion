@@ -4,7 +4,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/weborigin"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/weborigin"
 )
 
 // Origins is the web origins of one Dispatch whose dashboard URLs text reads as references: the

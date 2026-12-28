@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
 )
 
 func TestWithVerifyOnAQueuedSuiteHoldsAHeadOnlyIfItIsActionsOrOfNoApp(t *testing.T) {

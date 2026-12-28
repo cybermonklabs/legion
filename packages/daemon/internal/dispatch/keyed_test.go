@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch/dispatchtest"
 )
 
 func TestTheKeyedVerdictReadsEachAnswerAsTheAgentsClientDoes(t *testing.T) {

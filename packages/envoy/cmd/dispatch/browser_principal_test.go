@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/routes"
 )
 
 func requireMachineRefused(t *testing.T, what string, handler http.Handler, b browser, headers map[string]string) {

@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testtmp"
 )
 
 func TestCodexBridgePinnedNative(t *testing.T) {

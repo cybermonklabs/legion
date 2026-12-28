@@ -2,7 +2,7 @@
 // reported in the pass of the test that holds it.
 package helper
 
-import "github.com/sjawhar/envoy/internal/dispatch/docs"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 
 // Settle takes a pending row, then the copy lock.
 func Settle() {

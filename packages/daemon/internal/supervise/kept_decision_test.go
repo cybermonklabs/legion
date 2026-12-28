@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 )
 
 const keptDecision = `{"decisions":[{"ref":"dispatch://LEGION-208/ask/ask-1","at":"2026-11-01T09:00:00Z",` +

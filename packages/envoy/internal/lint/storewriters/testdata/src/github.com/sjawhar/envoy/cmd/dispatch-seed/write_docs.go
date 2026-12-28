@@ -1,7 +1,7 @@
 // Command dispatch-seed seeds a database, each write of the store through its writers.
 package main
 
-import "github.com/sjawhar/envoy/internal/dispatch/graphstore"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 
 func main() {}
 

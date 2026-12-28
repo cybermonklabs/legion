@@ -7,7 +7,7 @@ go_test(
     size = "small",
     srcs = ["fallback_test.go"],
     data = ["fallback.sh"],
-    importpath = "github.com/sjawhar/legion/daemon/docker/kubectl",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/docker/kubectl",
     tags = ["x86_64"],
     deps = ["//packages/daemon/internal/testwait"],
 )

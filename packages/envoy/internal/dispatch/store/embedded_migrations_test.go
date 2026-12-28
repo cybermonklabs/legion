@@ -3,7 +3,7 @@ package store
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
 )
 
 // The migrations this binary embeds pass every check pgmigrate.Load makes: a start reads them with

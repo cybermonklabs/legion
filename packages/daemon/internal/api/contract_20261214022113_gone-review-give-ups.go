@@ -3,7 +3,7 @@ package api
 import (
 	"slices"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 // 20261214022113 gone-review-give-ups: the intake gives up a review it kept for a pull request the

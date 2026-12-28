@@ -3,7 +3,7 @@ package main
 import (
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 func edgeFormVerdict(repositories *edgeRepositories, projects []string, scope copyScope) frameVerdict {

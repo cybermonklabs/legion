@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/sjawhar/envoy/poolguard"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestAMergeReadHasOneDatabaseWideSlot(t *testing.T) {

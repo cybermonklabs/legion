@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/legion/daemon/internal/supervise"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 
 type UpdateState string
 

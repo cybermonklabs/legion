@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
+	"github.com/cybermonklabs/legion/tools/testkeys/internal/golist"
 )
 
 // sourceReaders are the packages that read Go source as text for the package that imports them.

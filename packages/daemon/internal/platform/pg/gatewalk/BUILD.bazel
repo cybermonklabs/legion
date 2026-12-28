@@ -4,7 +4,7 @@ load("//bazel/go:nogo_receipt.bzl", "nogo_receipt")
 go_library(
     name = "gatewalk",
     srcs = ["gatewalk.go"],
-    importpath = "github.com/sjawhar/legion/daemon/internal/platform/pg/gatewalk",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/platform/pg/gatewalk",
     visibility = [
         "//bazel/go:__pkg__",
         "//packages/daemon/internal/platform/pg:__pkg__",

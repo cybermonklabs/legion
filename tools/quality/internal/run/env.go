@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/legion/tools/quality/internal/census"
-	"github.com/sjawhar/legion/tools/quality/internal/gitx"
+	"github.com/cybermonklabs/legion/tools/quality/internal/census"
+	"github.com/cybermonklabs/legion/tools/quality/internal/gitx"
 )
 
 const DefaultDeadline = 6 * time.Minute

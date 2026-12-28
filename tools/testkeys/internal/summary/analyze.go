@@ -15,7 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/sjawhar/legion/tools/testkeys/internal/store"
+	"github.com/cybermonklabs/legion/tools/testkeys/internal/store"
 )
 
 // Package is one package as a test binary compiles it, parsed with comments and type-checked with

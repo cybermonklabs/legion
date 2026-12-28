@@ -38,7 +38,7 @@ import (
 	"sync"
 	"time"
 
-	envoyclock "github.com/sjawhar/envoy/clock"
+	envoyclock "github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 // ErrPastDeadline is a call the pacer cannot serve inside the time its context has left, or

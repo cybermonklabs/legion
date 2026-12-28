@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/dispatchread"
 )
 
 func TestVerdictReadsEachCheckInTheOneOrder(t *testing.T) {

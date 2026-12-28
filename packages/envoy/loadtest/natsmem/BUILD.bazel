@@ -9,7 +9,7 @@ go_library(
         "rig.go",
         "write.go",
     ],
-    importpath = "github.com/sjawhar/envoy/loadtest/natsmem",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/loadtest/natsmem",
     visibility = ["//visibility:private"],
     deps = [
         "@com_github_google_pprof//profile",

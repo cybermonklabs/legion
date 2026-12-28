@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
+	"github.com/cybermonklabs/legion/tools/testkeys/internal/golist"
 )
 
 // Rules of the capture of oidc_test: its binary, the library that embeds, one that library links, and

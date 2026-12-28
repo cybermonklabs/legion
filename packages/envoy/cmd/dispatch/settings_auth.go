@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
 )
 
 var _ = declareSettingGroup(settingGroup{

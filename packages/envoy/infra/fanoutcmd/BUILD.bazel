@@ -8,7 +8,7 @@ go_library(
         "command.go",
         "kubeapi.go",
     ],
-    importpath = "github.com/sjawhar/envoy/infra/fanoutcmd",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/fanoutcmd",
     visibility = ["//visibility:public"],
     deps = [
         "@org_golang_google_api//container/v1:container",

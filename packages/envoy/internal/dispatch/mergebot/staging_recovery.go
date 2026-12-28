@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/cievidence"
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
 )
 
 // Recovery names cancelled work that needs a new push of the same staging commit.

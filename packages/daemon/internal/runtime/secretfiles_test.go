@@ -8,8 +8,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/paneuser"
 )
 
 func TestNoFileAClaimOwnsBearsTheNameOfAnotherClaimsToken(t *testing.T) {

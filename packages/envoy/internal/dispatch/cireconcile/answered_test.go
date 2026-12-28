@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const stampedLine = "ci reconcile stamped a head from its read"

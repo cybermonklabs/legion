@@ -10,7 +10,7 @@ go_library(
         "tokens.go",
         "writes.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/testkeys/internal/summary",
+    importpath = "github.com/cybermonklabs/legion/tools/testkeys/internal/summary",
     visibility = ["//tools/testkeys:__subpackages__"],
     deps = ["//tools/testkeys/internal/store"],
 )

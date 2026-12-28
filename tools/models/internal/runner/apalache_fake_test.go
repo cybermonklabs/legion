@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/cybermonklabs/legion/tools/models/internal/checker"
 )
 
 type fakeServer struct {

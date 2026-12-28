@@ -1,6 +1,6 @@
 package rendering
 
-import "github.com/sjawhar/envoy/infra/core"
+import "github.com/cybermonklabs/legion/packages/envoy/infra/core"
 
 type Owner struct {
 	Name    string

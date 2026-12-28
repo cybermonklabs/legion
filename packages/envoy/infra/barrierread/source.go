@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/infra/routes"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/routes"
 )
 
 // OpenKubectl is the Source the commands read a stack through: kubectl's get, as the caller's

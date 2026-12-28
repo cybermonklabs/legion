@@ -48,7 +48,7 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/cybermonklabs/legion/packages/envoy/httpoutage"
 )
 
 // EnvelopeSources is every source an envelope may carry, as the envelope's schema lists them.

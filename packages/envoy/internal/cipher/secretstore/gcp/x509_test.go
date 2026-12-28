@@ -29,9 +29,9 @@ import (
 	"cloud.google.com/go/auth/credentials"
 	secretmanager "cloud.google.com/go/secretmanager/apiv1"
 
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
-	"github.com/sjawhar/envoy/internal/cipherclient/repeatprobe"
-	"github.com/sjawhar/envoy/testexec"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/gcp"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient/repeatprobe"
+	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
 type storeX509 struct {

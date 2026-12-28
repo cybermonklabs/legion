@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testnats/cmd/natsimage/helper"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats/cmd/natsimage/helper"
 )
 
 func serverOf(release string) (string, error) {

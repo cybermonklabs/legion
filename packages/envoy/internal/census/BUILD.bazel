@@ -10,7 +10,7 @@ go_library(
         "source.go",
         "store.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/census",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/census",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",

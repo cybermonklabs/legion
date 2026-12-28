@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 	"github.com/reearth/ygo/crdt"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type walker func(doc *Node, visit func(n *Node, path []int, pos, end int) bool)

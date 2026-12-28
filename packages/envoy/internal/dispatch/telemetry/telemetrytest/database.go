@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testpg/testdb"
 )
 
 const dispatchDatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"

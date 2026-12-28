@@ -5,8 +5,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	envoyaws "github.com/sjawhar/envoy/infra/aws"
-	"github.com/sjawhar/envoy/infra/core"
+	envoyaws "github.com/cybermonklabs/legion/packages/envoy/infra/aws"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
 )
 
 const exampleEventStoreKey = "UD466L6EBCM3YY5HEGHJANNTN4LSKTSUXTH7RILHCKEQMQHTBNLHJJXT"

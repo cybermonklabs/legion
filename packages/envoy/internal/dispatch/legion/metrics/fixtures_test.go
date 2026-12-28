@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery/measures"
 )
 
 // base is the moment every fixture's hour is counted from, and `hour` is a whole number of hours

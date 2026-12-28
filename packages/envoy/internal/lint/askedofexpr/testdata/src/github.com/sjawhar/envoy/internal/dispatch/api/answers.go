@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/inbox/inboxsql"
 
 // readMyAnswers names the constant.
 func readMyAnswers(query func(string, ...any)) {

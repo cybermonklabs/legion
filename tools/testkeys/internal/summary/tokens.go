@@ -9,7 +9,7 @@ import (
 	"hash"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/testkeys/internal/store"
+	"github.com/cybermonklabs/legion/tools/testkeys/internal/store"
 )
 
 // File is one Go file of a package, parsed with its comments.

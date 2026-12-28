@@ -3,8 +3,8 @@ package main
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/natsconn"
-	"github.com/sjawhar/envoy/natscred"
+	"github.com/cybermonklabs/legion/packages/envoy/natsconn"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
 )
 
 var _ = declareSettingGroup(settingGroup{

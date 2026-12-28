@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/lint/internal/astread"
-	"github.com/sjawhar/envoy/internal/lint/internal/routes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/astread"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/routes"
 )
 
 const bodyMember = "body"

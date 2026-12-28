@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/cybermonklabs/legion/packages/envoy/dispatchbody"
 )
 
 func TestCloseWaitDocumentKeepsEachCheckIdInOneCodeSpan(t *testing.T) {

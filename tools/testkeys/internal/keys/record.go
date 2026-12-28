@@ -9,8 +9,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/sjawhar/legion/tools/testkeys/internal/store"
-	"github.com/sjawhar/legion/tools/testkeys/internal/summary"
+	"github.com/cybermonklabs/legion/tools/testkeys/internal/store"
+	"github.com/cybermonklabs/legion/tools/testkeys/internal/summary"
 )
 
 var packageFormat = fmt.Sprint("package/v", summary.Format)

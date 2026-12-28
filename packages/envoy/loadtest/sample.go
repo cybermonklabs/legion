@@ -21,7 +21,7 @@ import (
 	"github.com/google/pprof/profile"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 const clkTck = 100.0

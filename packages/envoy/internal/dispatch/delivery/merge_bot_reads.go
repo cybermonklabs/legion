@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
 )
 
 // ListMergeGroupRuns lists the latest attempt of the required ci.yaml workflow's

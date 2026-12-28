@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 func (rig *roleRouteReplies) replyMessageV2(t *testing.T, message model.Message, session string, reply map[string]any) *httptest.ResponseRecorder {

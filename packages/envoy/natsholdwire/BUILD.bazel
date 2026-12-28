@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "natsholdwire",
     srcs = ["read.go"],
-    importpath = "github.com/sjawhar/envoy/natsholdwire",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/natsholdwire",
     visibility = ["//visibility:public"],
     deps = ["//packages/envoy/internal/strictjson"],
 )

@@ -22,9 +22,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
-	"github.com/sjawhar/legion/tools/testkeys/internal/keys"
-	"github.com/sjawhar/legion/tools/testkeys/internal/store"
+	"github.com/cybermonklabs/legion/tools/testkeys/internal/golist"
+	"github.com/cybermonklabs/legion/tools/testkeys/internal/keys"
+	"github.com/cybermonklabs/legion/tools/testkeys/internal/store"
 )
 
 const passFormat = 2

@@ -27,7 +27,7 @@ go_library(
         "filestore.go",
         "topology.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/topology",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/topology",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",

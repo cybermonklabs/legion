@@ -6,7 +6,7 @@ go_library(
         "drafts.go",
         "record.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/modelrun",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/modelrun",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/clock"],
 )

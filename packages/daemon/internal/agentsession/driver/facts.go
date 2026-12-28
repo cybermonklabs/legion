@@ -4,8 +4,8 @@ import (
 	"crypto/sha256"
 	"slices"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
-	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/agentsession/event"
+	core "github.com/cybermonklabs/legion/packages/daemon/internal/core/agentsession"
 )
 
 type facts struct {

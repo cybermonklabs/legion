@@ -25,7 +25,7 @@ go_library(
         "roles/pod.md",
         "roles/common.md",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/prompts",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/prompts",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",

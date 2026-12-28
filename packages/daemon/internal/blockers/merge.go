@@ -1,6 +1,6 @@
 package blockers
 
-import "github.com/sjawhar/legion/daemon/internal/record"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/record"
 
 func finished(rows map[string]Row, key string) bool {
 	row, ok := rows[key]

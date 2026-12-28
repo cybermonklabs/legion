@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/legion/daemon/internal/record"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/record"
 
 // 20261203053525 defect-calls: dispatch://INFRA-5580 (Task 9 of its plan) -- a role reports a
 // defect of the change once the task's last step passed, the owning architect withdraws one, a

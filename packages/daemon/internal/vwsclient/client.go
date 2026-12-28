@@ -10,7 +10,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/vwsclient/vwsv1"
 )
 
 const RunDir = "/vws/run"

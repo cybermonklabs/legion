@@ -15,7 +15,7 @@ go_library(
         "pgkeys.go",
         "record.go",
     ],
-    importpath = "github.com/sjawhar/envoy/consumernames",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/consumernames",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/listenerwire",

@@ -10,7 +10,7 @@ go_library(
         "runfiles.go",
         "source.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/testkeys",
+    importpath = "github.com/cybermonklabs/legion/tools/testkeys",
     visibility = ["//visibility:private"],
     deps = [
         "//tools/testkeys/internal/golist",

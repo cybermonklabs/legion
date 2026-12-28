@@ -13,7 +13,7 @@ go_library(
         "reach.go",
         "record.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/testkeys/internal/keys",
+    importpath = "github.com/cybermonklabs/legion/tools/testkeys/internal/keys",
     visibility = ["//tools/testkeys:__subpackages__"],
     deps = [
         "//tools/testkeys/internal/golist",

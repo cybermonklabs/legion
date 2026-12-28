@@ -8,7 +8,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/sjawhar/envoy/internal/lint/internal/program"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/program"
 )
 
 var Analyzer = &analysis.Analyzer{

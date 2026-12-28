@@ -20,9 +20,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
-	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/loadtest/listenerclient"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/listseed"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/loadtest/listenerclient"
 )
 
 //go:embed testdata/rosterfront/sessions.json

@@ -5,8 +5,8 @@ import (
 	"crypto/ecdsa"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
-	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/enroll"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store"
 )
 
 // enrollments is the enrollment service over st, as the broker wires it: each end of an

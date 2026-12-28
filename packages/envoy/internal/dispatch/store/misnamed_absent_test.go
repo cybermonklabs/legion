@@ -1,5 +1,5 @@
 package store_test
 
-import "github.com/sjawhar/envoy/internal/dispatch/api"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 
 func init() { api.PanicOnMisnamedAbsentForTest() }

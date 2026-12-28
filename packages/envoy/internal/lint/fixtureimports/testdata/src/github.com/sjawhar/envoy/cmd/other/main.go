@@ -2,6 +2,6 @@
 // judged in the pass of cmd/dispatch alone.
 package main
 
-import "github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed" // allowed: another main package is no server
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery/deliveryseed" // allowed: another main package is no server
 
 func main() { deliveryseed.Seed() }
