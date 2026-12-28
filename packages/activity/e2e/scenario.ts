@@ -2,6 +2,9 @@ import type { Sources } from "../server/sources/types";
 import type { Selection } from "../shared/contract";
 import { workTimeClassification } from "../shared/timeline";
 
+/** Prefix of the fixture's readiness line consumed by Playwright. */
+export const browserOriginPrefix = "Activity browser origin: ";
+
 const experimentId = "demo-experiment";
 
 /** Selection with a summary link to Experiment on the Overview. */

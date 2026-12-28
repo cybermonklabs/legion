@@ -1,4 +1,5 @@
 import { type ElementHandle, expect, type Page, test } from "@playwright/test";
+import { healthPath } from "../server/http";
 import { type Selection, selectionFrom, selectionParams } from "../shared/contract";
 import { minimapPlotClass, pendingAttribute, pressTargets } from "../shared/page-markers";
 import { activityAddress } from "../web/src/address";
@@ -94,16 +95,28 @@ for (const { name, firstRead, scope } of cases) {
         const open = await oldControl.evaluate((element) => element.closest("details")?.open);
         expect.soft(open, "the held Overview disclosure stays closed").toBe(false);
       }
-      const addressAfterInput = await page.evaluate(async () => {
-        const { promise, resolve } = Promise.withResolvers<number>();
-        requestAnimationFrame(resolve);
-        await promise;
-        return location.href;
-      });
+      const sentinel = new URL(healthPath, pendingAddress);
+      sentinel.searchParams.set("input-check", "");
+      const [, addressAfterInput] = await Promise.all([
+        page.waitForRequest(sentinel.href),
+        page.evaluate(async (url) => {
+          const { promise, resolve } = Promise.withResolvers<number>();
+          requestAnimationFrame(resolve);
+          await promise;
+          await fetch(url, { cache: "no-store" });
+          return location.href;
+        }, sentinel.href),
+      ]);
+      const sentinelIndex = sent.indexOf(sentinel.href);
+      expect(sentinelIndex, "Playwright observed the input check request").toBeGreaterThanOrEqual(
+        0
+      );
       expect
         .soft(addressAfterInput, "input on the old content leaves the address unchanged")
         .toBe(pendingAddress);
-      expect.soft(sent, "input on the old content sends no requests").toEqual([]);
+      expect
+        .soft(sent.slice(0, sentinelIndex), "input on the old content sends no requests")
+        .toEqual([]);
       expect(await pending.isVisible(), "the same read stays pending during input").toBe(true);
     } finally {
       release.resolve();

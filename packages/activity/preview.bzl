@@ -61,12 +61,27 @@ def activity_preview_targets():
         tags = ["exclusive"],
     )
 
-    bun_script_test(
+    browser_shard_count = 3
+    browser_shards = range(1, browser_shard_count + 1)
+    for shard in browser_shards:
+        bun_script_test(
+            name = "preview_browser_shard_%d" % shard,
+            command = [
+                "node",
+                "node_modules/@playwright/test/cli.js",
+                "test",
+                "--config",
+                "playwright.config.ts",
+                "--shard=%d/%d" % (shard, browser_shard_count),
+            ],
+            data = app + native.glob(["e2e/**", "perf/*.ts"]) + ["playwright.config.ts", ":preview"],
+            env = _PREVIEW_RUNFILE,
+            size = "small",
+            tags = ["browser", "exclusive-if-local", "x86_64"],
+            tools = ["node", "playwright_chromium"],
+        )
+
+    native.test_suite(
         name = "preview_browser",
-        command = ["bun", "x", "playwright", "test", "--config", "playwright.config.ts"],
-        data = app + native.glob(["e2e/**", "perf/*.ts"]) + ["playwright.config.ts", ":preview"],
-        env = _PREVIEW_RUNFILE,
-        size = "small",
-        tags = ["browser", "exclusive-if-local", "x86_64"],
-        tools = ["node", "playwright_chromium"],
+        tests = [":preview_browser_shard_%d" % shard for shard in browser_shards],
     )
