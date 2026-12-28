@@ -164,6 +164,20 @@ def run(args):
         f"--build_event_json_file={output / 'bep.json'}", f"--execution_log_compact_file={output / 'test-exec.binpb.zst'}",
         f"--profile={output / 'test-profile.gz'}"]
     steps = (("build", build), ("test", test))
+    if selection == "builds":
+        web, bundle, dist = "//packages/dispatch:measured_%s_%s_%d", "//scripts:measured_bundle_%s_%d", "//packages/contracts:measured_dist_%s_%d"
+        fresh = ["bazel", "build", *common, "--noremote_accept_cached", "--noremote_upload_local_results"]
+        first = int(request["request_id"].split("-r")[1].split("-")[0]) % 2
+        sides = ("own", "whole") if first else ("whole", "own")
+        steps = [("warm", ["bazel", "build", *common, "--jobs=64", "//packages/dispatch:web_dist", "//scripts:verification_results_bundle", "//packages/contracts:dist"])]
+        for n in (1, 2, 3):
+            for side in sides if n % 2 else sides[::-1]:
+                for name, label in (("web_dist", web % ("web_dist", side, n)), ("bundle", bundle % (side, n)), ("dist", dist % (side, n))):
+                    steps.append((f"alone-{name}-{side}-{n}", [*fresh, "--jobs=1", f"--profile={output / f'alone-{name}-{side}-{n}.gz'}", label]))
+        for side in sides:
+            steps.append((f"beside-{side}", [*fresh, "--jobs=64", f"--platform_suffix={side}", f"--profile={output / f'beside-{side}.gz'}",
+                *(web % (name, side, 4) for name in ("web_dist", "route_budget", "declarations")), bundle % (side, 4), dist % (side, 4),
+                "//packages/envoy:dispatch_e2e_binaries"]))
     if selection == "single":
         steps = (("test", ["bazel", "test", *common, f"--jobs={jobs}", f"--target_pattern_file={patterns}", "--keep_going",
             "--nobuild_tests_only", "--build_tag_filters=-manual", *test[test.index("--test_tag_filters=-manual"):]]),)
@@ -186,6 +200,7 @@ def run(args):
     sampler.start()
     status = 0
     for name, command in steps:
+        os.sync()
         began = time.time()
         with (output / "bazel.log").open("ab") as log:
             process = subprocess.Popen(command, cwd=checkout, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
@@ -198,10 +213,19 @@ def run(args):
             status = process.wait()
         phases["steps"].append({"name": name, "began": began, "ended": time.time(), "exit": status})
         write_json(output / "phases.json", phases)
-        if status and name == "build" and selection != "stored":
+        if status and name in ("build", "warm") and selection != "stored":
             break
     ended.set()
     sampler.join()
+    if selection == "builds":
+        built = Path(subprocess.check_output(["bazel", "info", "--config=ci", "bazel-bin"], cwd=checkout, text=True, env=env).strip())
+        same = {}
+        for path in ("packages/dispatch/measured_web_dist", "scripts/measured_bundle", "packages/contracts/measured_dist"):
+            pair = [built / f"{path}_{side}_1" for side in ("own", "whole")]
+            compared = subprocess.run(["diff", "-rq", *map(str, pair)], capture_output=True, text=True)
+            same[path] = {"exit": compared.returncode, "files": sum(1 for p in pair[0].rglob("*") if p.is_file()), "said": (compared.stdout + compared.stderr)[-2000:]}
+        write_json(output / "same.json", same)
+        status = max(step["exit"] for step in phases["steps"])
     for log in Path(logs).rglob("test.*"):
         if "layout_shard" in str(log) and log.is_file():
             kept = output / "layout" / log.relative_to(logs)
