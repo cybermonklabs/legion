@@ -7,7 +7,6 @@ import {
   parseCachePath,
   requireOmpCacheTime,
   runOmpCacheCommand,
-  writeOrdinaryCacheSize,
 } from "@legion/pi-shared/test/omp-natives";
 import { keepParseCache, preparePrewarmParseCache } from "@legion/pi-shared/test/omp-parse-cache";
 
@@ -62,8 +61,6 @@ try {
   await preparePrewarmParseCache(home);
   requireOmpCacheTime("Oh My Pi cache parse retention");
   await keepParseCache(parseCachePath(cache), home);
-  requireOmpCacheTime("Oh My Pi cache size metadata");
-  await writeOrdinaryCacheSize(cache, binary);
 } catch (error) {
   failures.push(error);
 }

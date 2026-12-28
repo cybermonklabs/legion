@@ -56,15 +56,6 @@ export async function keepParseCache(kept: string, home: string): Promise<void> 
   );
 }
 
-export async function snapshotPrivateBuildParseCache(kept: string, home: string): Promise<void> {
-  await snapshotParseCache(
-    kept,
-    home,
-    async () => 0,
-    (staging) => rename(staging, kept)
-  );
-}
-
 async function snapshotParseCache(
   kept: string,
   home: string,
