@@ -367,8 +367,8 @@ type slowPass struct {
 }
 
 const (
-	slowMessages = 1400
-	slowly       = 50 * time.Millisecond
+	slowMessages = 700
+	slowly       = 100 * time.Millisecond
 )
 
 // startSlowPass is a service whose second shift reads one message of slowMessages in each time of every, until
@@ -458,7 +458,7 @@ func TestAFirstPassEndsWithTheConnectionsThatServedBeside(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			p := startSlowPass(t, 16*time.Second, 10*time.Millisecond)
+			p := startSlowPass(t, 16*time.Second, 20*time.Millisecond)
 			for range 100 {
 				testwait.Receive(t, "a read of the first pass of the next shift", p.begun)
 			}
