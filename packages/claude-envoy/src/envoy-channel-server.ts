@@ -55,6 +55,7 @@ import {
   UNREACHED_RETRY_TEXT,
 } from "@legion/envoy-client/inbound-outage"
 import type { RelayOutage } from "@legion/envoy-client/listener-relay"
+import { lostAnswerNotice } from "@legion/envoy-client/lost-answer"
 import { machineID } from "@legion/envoy-client/machine"
 import {
   type RegistrationLane,
@@ -229,6 +230,7 @@ import {
   type PreparedUserTurn,
   pendingWrites,
   replyWarning,
+  type TellSession,
   type UserTurnRouter,
   type UserTurnRouterOptions,
 } from "./user-turn-router"
@@ -691,6 +693,18 @@ export function claudeFindDurableEvent(
   }
 }
 
+export function claudeNotifier(
+  claude: Pick<ModSession, "connected" | "show" | "showStatus">,
+  receipt?: DeliveryReceipt,
+  findDurable?: FindDurableEvent,
+  pane?: ChannelNotifier,
+): ChannelNotifier {
+  return {
+    ...(pane ?? terminalNotifier(claude, receipt, findDurable)),
+    note: (content) => (claude.connected() ? claude.showStatus(content) : undefined),
+  }
+}
+
 export interface ChannelWithdrawal {
   readonly outcome: "withdrawn"
   readonly reason: string
@@ -709,6 +723,7 @@ interface ChannelNotifierOf<Notification> {
     relayDeliveryKey?: string,
   ): Promise<ChannelNotificationOutcome> | Promise<void>
   card?(notification: Notification): Promise<ChannelNotificationOutcome | undefined>
+  note?(content: string): Promise<void> | undefined
 }
 
 export type ChannelNotifier = ChannelNotifierOf<ChannelNotification>
@@ -891,6 +906,7 @@ type DispatchSessionOptions = ChannelSessionOptionsOf<
     state: UserTurnState,
     reply: UserTurnRouterOptions["reply"],
     taken: UserTurnRouterOptions["taken"],
+    tell: TellSession,
   ) => UserTurnRouter,
   SessionTitle
 >
@@ -1020,6 +1036,7 @@ interface ChannelDeliveryInputOf<Notification, Routing, Take> {
   readonly identity: SessionIdentity
   readonly notifier: ChannelNotifierOf<Notification>
   readonly reply: ChannelReply
+  readonly tell?: TellSession
   readonly routing?: () => Routing | undefined
   readonly deliveryWritten?: ((deliveryKey: string | undefined) => void) | undefined
   readonly taken?: (take: Take) => void
@@ -1261,7 +1278,10 @@ function installPersonReplies(input: ChannelDeliveryInput, scope: PersonQueuePar
       return true
     } catch (error) {
       input.stderr(`envoy-channel: ${replyWarning(target.id, error)}\n`)
-      return error instanceof DispatchWriteLandedError
+      if (!(error instanceof DispatchWriteLandedError)) return false
+      const notice = lostAnswerNotice(target, result, error)
+      if (notice !== undefined) input.tell?.(notice, recipient)
+      return true
     }
   }
 
@@ -1774,6 +1794,7 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
 }
 
 const REDIAL_FLUSH_RETRY_MS = 250
+const UNREAD_TRANSCRIPT_RETRY_MS = 1_000
 
 const START_CLOSED = "the NATS connection closed before its subscriptions reached the server"
 
@@ -2067,6 +2088,7 @@ function installChannelSetup<Host extends object, Mod>(
     notifier: options.notifier,
     taken,
     reply: deliveryReply,
+    tell: (notice, addressed) => tell(notice, addressed),
     routing: () => vars.routing,
     deliveryWritten: options.deliveryWritten,
     dispatch: options.dispatch,
@@ -2084,6 +2106,25 @@ function installChannelSetup<Host extends object, Mod>(
   }) ?? { turnStopLifetime: undefined, turnStop: undefined }
   const showNotice = (content: string, addressed?: string): Promise<void> =>
     vars.shuttingDown ? Promise.resolve() : delivery.notice(content, addressed)
+  const noticeOnceRead = async (notice: string, addressed: string): Promise<void> => {
+    for (;;) {
+      try {
+        return await delivery.notice(notice, addressed)
+      } catch (error) {
+        if (!(error instanceof StartupDeferral)) throw error
+      }
+      await new Promise((resolve) => setTimeout(resolve, UNREAD_TRANSCRIPT_RETRY_MS))
+    }
+  }
+  const tell: TellSession = (notice, addressed) => {
+    if (vars.shuttingDown || addressed !== identity.id) return
+    const telling = options.notifier.note?.(notice) ?? noticeOnceRead(notice, addressed)
+    telling.catch((error: unknown) => {
+      sessionStderr(
+        `envoy-channel: the session was not told of an answer that Dispatch did not store — ${messageFor(error)}\n`,
+      )
+    })
+  }
   const showStatus = (content: string): Promise<void> =>
     vars.shuttingDown ? Promise.resolve() : delivery.status(content)
   const handoffFile = handoffFileOf({ options })
@@ -2177,6 +2218,7 @@ function installChannelSetup<Host extends object, Mod>(
     turnStopLifetime,
     turnStop,
     showNotice,
+    tell,
     showStatus,
     handoffFile,
     serialized,
@@ -2194,6 +2236,7 @@ type ChannelSetupPart = ReturnType<typeof installChannelSetup>
 type TurnRestoreScope = Pick<PersonTurnSetup, "routers" | "taken"> & {
   readonly identity: Pick<SessionIdentity, "id">
   readonly reply: UserTurnRouterOptions["reply"]
+  readonly tell: TellSession
   readonly sessionStderr: (line: string) => void
 }
 
@@ -2203,13 +2246,13 @@ function installTurnRestore(
   vars: ChannelSessionState,
   later: ChannelSessionLater,
 ) {
-  const { identity, reply, sessionStderr, routers, taken } = scope
+  const { identity, reply, tell, sessionStderr, routers, taken } = scope
   const restoreTurns = async (): Promise<void> => {
     vars.routing = undefined
     const build = options.router
     if (build === undefined) return
     const route = (state: UserTurnState): UserTurnRouting => {
-      const router = build(state, reply, taken)
+      const router = build(state, reply, taken, tell)
       routers.add(router)
       return { router, state }
     }
@@ -3922,13 +3965,12 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const booting = new AbortController()
   const receiptConfigDir =
     configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude")
-  const notifier: ChannelNotifier =
-    paneCards ??
-    terminalNotifier(
-      claude,
-      claudeDeliveryReceipt(receiptConfigDir, claudeRuntimeId, booting.signal),
-      claudeFindDurableEvent(receiptConfigDir, claudeRuntimeId),
-    )
+  const notifier = claudeNotifier(
+    claude,
+    claudeDeliveryReceipt(receiptConfigDir, claudeRuntimeId, booting.signal),
+    claudeFindDurableEvent(receiptConfigDir, claudeRuntimeId),
+    paneCards,
+  )
   const capabilities = (): readonly DeliveryCapability[] =>
     sessionCapabilities({ pane: inboxSocket !== undefined, mod: modLink?.connected() === true })
 
@@ -3983,6 +4025,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     state: UserTurnState,
     reply: UserTurnRouterOptions["reply"],
     taken: UserTurnRouterOptions["taken"],
+    tell: TellSession,
   ): UserTurnRouter => {
     const options: ClaudeUserTurnRouterOptions = {
       commandWaitingMs,
@@ -3994,6 +4037,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
       sessionId: () => identity.id,
       state,
       taken,
+      tell,
       warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
       ...(inbox === undefined
         ? {}

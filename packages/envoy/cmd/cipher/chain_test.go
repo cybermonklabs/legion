@@ -961,6 +961,14 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 					check: unfinished("an enrollment with no key.pem"),
 				},
 				{
+					name: "a key directory with an enrollment.wait and no key.pem",
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
+						launcherFiles(t, r, true, "enrollment.wait")
+						return r.withMetadata()
+					},
+					check: unfinished("an enrollment.wait with no key.pem"),
+				},
+				{
 					name: "a key directory whose enrollment.pending is a link to nothing",
 					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
 						launcherLinks(t, r, "enrollment.pending")

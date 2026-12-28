@@ -1,3 +1,0 @@
-kind: Changed
-body: |-
-  The `dispatch` command ends through `exitProcess`: it ends stdout and stderr and exits once `end()`'s callback says each has handed on every byte it wrote, where it awaited each write's callback before. The one wait covers both streams and closes them.

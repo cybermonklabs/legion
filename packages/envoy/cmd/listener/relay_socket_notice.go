@@ -146,7 +146,7 @@ func (socket *relaySocket) canonicalNotice(msg *nats.Msg, subject string, origin
 	case frameSize <= limit:
 		return fmt.Errorf("the message at stream sequence %d reaches the session in a frame of %d bytes, which the max payload of %d takes: it is relayed as itself, never as a notice", original.Sequence, frameSize, limit)
 	}
-	raw, named, err := exactJSONField(roleframe.TrimBOM(msg.Data), "issued_at")
+	raw, named, err := roleframe.JSONField(roleframe.TrimBOM(msg.Data), "issued_at")
 	if err != nil || !named {
 		return fmt.Errorf("the notice names no single issued_at: %v", err)
 	}
