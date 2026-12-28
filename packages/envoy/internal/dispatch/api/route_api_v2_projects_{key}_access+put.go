@@ -18,12 +18,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"private. owner gives the project to a full member who has signed in (400 OWNER_NOT_ALLOWED otherwise). " +
 			"A body that names neither is 400 PROJECT_ACCESS_INPUT. Each change appends project.access_changed naming the caller. " +
 			"Answers the project's access as the write left it.",
-		Handler:   s.putProjectAccess,
-		Body:      requestBody{Kind: bodyJSON, Type: projectAccessInput{}},
-		Shape:     routeShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
-		Scope:     scopeProject,
-		ProjectOf: projectPathProject,
-		Resource:  "access", Kind: kindSingleton,
+		Handler:     s.putProjectAccess,
+		GoingExempt: goingWriteProjectAccess,
+		Body:        requestBody{Kind: bodyJSON, Type: projectAccessInput{}},
+		Shape:       routeShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
+		Scope:       scopeProject,
+		ProjectOf:   projectPathProject,
+		Resource:    "access", Kind: kindSingleton,
 		Refusals: projectAccessWriteRefusals(accessOwnerRefusal, privateSwitchRefusal),
 	}
 })

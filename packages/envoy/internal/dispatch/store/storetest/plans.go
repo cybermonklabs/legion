@@ -1,7 +1,6 @@
 package storetest
 
 import (
-	"context"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -33,16 +32,11 @@ func Planned(t testing.TB, pool *store.Pool, plan Plan) *store.Pool {
 	default:
 		t.Fatalf("storetest.Planned: unknown plan %q", plan)
 	}
-	config := pool.Config()
-	for name, value := range settings {
-		config.ConnConfig.RuntimeParams[name] = value
-	}
-	config.ConnConfig.RuntimeParams["application_name"] = PlannedApplication(plan)
-	opened, err := pgxpool.NewWithConfig(context.Background(), config)
-	if err != nil {
-		t.Fatalf("open a pool reading with a %s: %v", plan, err)
-	}
-	planned := store.NewPool(opened, defaultDecorators...)
-	closeThroughTheSharedWait(t, "the pool reading with a "+string(plan), planned)
+	planned, _ := reopenedPool(t, pool, func(config *pgxpool.Config) {
+		for name, value := range settings {
+			config.ConnConfig.RuntimeParams[name] = value
+		}
+		config.ConnConfig.RuntimeParams["application_name"] = PlannedApplication(plan)
+	})
 	return planned
 }
