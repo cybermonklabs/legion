@@ -107,6 +107,9 @@ func (startup *startupState) startStoreLoops() {
 	if !boot.MigrateStep && !boot.HoldDecisionsStep {
 		runner.startJob(jobDecisionStep, func() { decisionStep.Run(ctx, decisionsStepInterval(boot)) })
 	}
+	runner.startJob(jobRecipientsCatchUp, func() {
+		runRecipientsCatchUp(poolguard.WithTransactionTracking(ctx), database)
+	})
 }
 
 func (startup *startupState) startTextTreeFill() {
