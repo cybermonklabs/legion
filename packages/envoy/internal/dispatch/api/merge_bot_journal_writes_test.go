@@ -149,10 +149,6 @@ func TestMergeBotJournalAnswersWhenARowsFailureWentOut(t *testing.T) {
 	}
 }
 
-// A rollback of the cutover reads the drained row of its own drain alone. The journal answers a
-// drained row's drain id only to a caller that asks for it (drain_ids=true), so the answer of a
-// caller that does not ask keeps its earlier shape. A drain writes its row unless the journal's
-// newest row is already that drain's drained row.
 func TestMergeBotJournalAnswersEachDrainedRowsDrainID(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)
@@ -161,10 +157,13 @@ func TestMergeBotJournalAnswersEachDrainedRowsDrainID(t *testing.T) {
 	staging := landingStaging(t, db)
 	before := databaseClock(t, db)
 	intendMerge(t, bot, staging, 5)
-	for _, drain := range []string{"rollback-1", "rollback-1", "rollback-2", "rollback-1"} {
+	for _, drain := range []string{"rollback-1", "rollback-1", "rollback-2"} {
 		if err := bot.JournalDrained(t.Context(), journalRepo, drain); err != nil {
 			t.Fatalf("journal the drained row of %s: %v", drain, err)
 		}
+	}
+	if err := bot.JournalDrained(t.Context(), journalRepo, "rollback-1"); err == nil {
+		t.Error("the journal accepted a completed drain's id after a different drain")
 	}
 	after := databaseClock(t, db)
 	days := []string{before.UTC().Format(time.DateOnly)}
@@ -189,7 +188,7 @@ func TestMergeBotJournalAnswersEachDrainedRowsDrainID(t *testing.T) {
 			drains = append(drains, id)
 		}
 	}
-	if len(drains) != 3 || drains[0] != "rollback-1" || drains[1] != "rollback-2" || drains[2] != "rollback-1" {
-		t.Fatalf("the journal answers the drained rows' drain ids %v, want [rollback-1 rollback-2 rollback-1]: a row for each drain whose row was not the newest", drains)
+	if len(drains) != 2 || drains[0] != "rollback-1" || drains[1] != "rollback-2" {
+		t.Fatalf("the journal answers the drained rows' drain ids %v, want [rollback-1 rollback-2]", drains)
 	}
 }

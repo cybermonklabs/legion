@@ -1,10 +1,8 @@
 kind: Added
 body: |-
-  `GET /api/v2/merge-bot/journal` in `schemas/dispatch-openapi-v2.json` takes the optional query
-  parameter `drain_ids` (a boolean). Where it is `true`, each `drained` entry carries the optional
-  member `drain_id` of `MergeBotJournalEntryV2`: the id that its drain named in its mode,
-  `drain:<id>`. A read without the parameter answers as before, with no `drain_id`. A rollback of
-  the merge bot's cutover reads the journal's newest row and its `drain_id`.
+  `GET /api/v2/merge-bot/journal` takes the optional boolean query parameter `drain_ids`.
+  With `drain_ids=true`, each named `drained` entry carries its `drain_id`. During rollback,
+  check the newest row's ID and write time against the current drain.
 time: 2026-12-25T11:59:26Z
 custom:
   Issue: INFRA-7964

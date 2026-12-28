@@ -708,8 +708,8 @@ func topMoved(ctx context.Context, store LandStore, reads LandReads, repo string
 	if pull.Head == "" || pull.Head == top.Head || a.PostedAt.IsZero() {
 		return false, nil
 	}
-	latestSend := a.PostedAt.Add(landUnitBudget)
-	return store.FormerHeadAfter(ctx, repo, top.Number, top.Head, latestSend.Add(mergewindow.GitHubClockSkew))
+	cutoff := a.PostedAt.Add(landUnitBudget + mergewindow.GitHubClockSkew)
+	return store.TopHeadMovedAfter(ctx, repo, top.Number, pull.Head, cutoff)
 }
 
 func layerMerges(ctx context.Context, store LandStore, reads LandReads, repo string, a MergeAction) ([]MergeLayer, []*MergeLayer, error) {
@@ -778,7 +778,10 @@ func (b *Bot) postPlannedFailure(ctx context.Context, store LandStore, reads Lan
 			if err != nil {
 				return false, err
 			}
-			if runID == 0 && b.now().Before(at.Add(mergewindow.CheckCreateSettledAfter)) {
+			retryAt := at.Add(mergewindow.CheckCreateSettledAfter)
+			if runID == 0 && b.now().Before(retryAt) {
+				b.log().InfoContext(ctx, "dispatch: merge bot: waiting for the failure check to appear on GitHub",
+					"repo", repo, "merge", a.ID, "head", post.HeadSHA, "retry_at", retryAt)
 				return false, nil
 			}
 		}

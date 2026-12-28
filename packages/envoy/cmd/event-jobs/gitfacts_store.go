@@ -142,12 +142,3 @@ func (s *clickhouseGitStore) approvals(ctx context.Context, repository string) (
 FROM events.git_approvals FINAL
 WHERE repo = `+quote(repository)+jsonRows)
 }
-
-func (s *clickhouseGitStore) pullRoots(ctx context.Context, project, at string) ([]pullRoot, bool, error) {
-	rows, err := rowsOf[pullRoot](ctx, s.client, `SELECT repository, number, root
-FROM events.git_pull_roots(issues = `+quote(project+"-%")+`, at = `+quote(at)+`)`+jsonRows)
-	if telemetry.IsCode(err, unknownTable) || telemetry.IsCode(err, unknownFunction) {
-		return nil, false, nil
-	}
-	return rows, err == nil, err
-}

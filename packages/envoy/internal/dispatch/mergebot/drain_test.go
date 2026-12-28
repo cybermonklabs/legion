@@ -666,6 +666,28 @@ func TestMergeBotDrain(t *testing.T) {
 			t.Fatalf("a stale top head caused failure posts %v or a drained row %v while the request remained pending", failed, drainedIDs(t, r))
 		}
 	})
+	t.Run("later_top_push_settles_a_cancellation_inside_the_send_window", func(t *testing.T) {
+		r, g := lostStackRequest(t)
+		g.pulls[3].head = "first-push"
+		g.requests["request-1"].status = mergebot.StackMergeFailed
+		recordStackTopPush(t, r, "head-3", "first-push", 5*time.Second)
+		r.b.Modes[stagingRepo] = mergebot.Drain("rollback-later-push")
+		r.step(t)
+		if drainedBy(t, r, "rollback-later-push") || len(failurePosts(g, "head-2", "head-3")) != 0 {
+			t.Fatal("a push within the possible send window must leave the call in doubt")
+		}
+
+		recordStackTopPush(t, r, "first-push", "second-push", 5*time.Minute)
+		r.step(t)
+		if drainedBy(t, r, "rollback-later-push") || len(failurePosts(g, "head-2", "head-3")) != 0 {
+			t.Fatal("a stale GitHub read must not settle on a recorded push to a different head")
+		}
+		g.pulls[3].head = "second-push"
+		stepUntilDrained(t, r, "rollback-later-push")
+		if lower, top := g.check("head-2"), g.check("head-3"); lower != "failure" || top != "failure" {
+			t.Fatalf("the later recorded push settles the call and clears both successes, got %q and %q", lower, top)
+		}
+	})
 	t.Run("immediate_recovery_keeps_a_merge_seen_before_a_read_error", func(t *testing.T) {
 		r, g := newLandingRig(t, 2, 3)
 		g.pending = 1 << 20
@@ -756,6 +778,8 @@ func TestMergeBotDrain(t *testing.T) {
 		w := &landingLostCheckReply{landingGitHub: g, accepted: map[githubapp.CheckRunPost]int64{}}
 		r.b.StagingGitHub, r.b.Writes = w, w
 		r.b.Modes[stagingRepo] = mergebot.Drain("rollback-lost-post-reply")
+		attemptedAt := time.Now().UTC().Truncate(time.Second)
+		r.b.Now = func() time.Time { return attemptedAt }
 		r.step(t)
 		if w.lostID == 0 || g.check("head-2") != "failure" || g.check("head-3") != "success" || drainedBy(t, r, "rollback-lost-post-reply") {
 			t.Fatalf("control: only the lower failure must take effect with its reply lost, posts %v", g.posts())
@@ -769,9 +793,19 @@ func TestMergeBotDrain(t *testing.T) {
 
 		mergebot.RestartForTest(r.b)
 		w.hideAccepted = true
+		logStart := r.logs.Len()
 		r.step(t)
 		if failed := failurePosts(g, "head-2", "head-3"); len(failed) != 1 || drainedBy(t, r, "rollback-lost-post-reply") {
 			t.Fatalf("a temporarily empty check listing must leave the attempt unresolved: %v", failed)
+		}
+		wantRetry := attemptedAt.Add(2 * time.Minute)
+		if !slices.ContainsFunc(strings.Split(r.logs.String()[logStart:], "\n"), func(line string) bool {
+			_, fields, _ := strings.Cut(line, " retry_at=")
+			value, _, _ := strings.Cut(fields, " ")
+			retryAt, err := time.Parse(time.RFC3339Nano, value)
+			return err == nil && retryAt.Equal(wantRetry) && strings.Contains(line, " head=head-2 ")
+		}) {
+			t.Fatalf("an unresolved failure post must explain the hold on its head: %s", r.logs.String())
 		}
 		w.hideAccepted = false
 		stepUntilDrained(t, r, "rollback-lost-post-reply")
@@ -789,8 +823,9 @@ func TestMergeBotDrain(t *testing.T) {
 		wireLandingGitHub(r)
 		r.b.Modes[stagingRepo] = mergebot.Drain("reused")
 		r.step(t)
-		if !drainedBy(t, r, "reused") {
-			t.Fatalf("control: the first drain under the id reused wrote no drained row: %v", drainedIDs(t, r))
+		r.step(t)
+		if got := drainedIDs(t, r); !slices.Equal(got, []string{"reused"}) || !drainedBy(t, r, "reused") {
+			t.Fatalf("control: continuing a completed drain must keep one row for its id, got %v", got)
 		}
 		r, g := landingRigOn(t, r, 2, 3)
 		g.pending = 1 << 20
@@ -808,12 +843,18 @@ func TestMergeBotDrain(t *testing.T) {
 		g.mu.Lock()
 		g.pending = 0
 		g.mu.Unlock()
-		stepUntilDrained(t, r, "reused")
-		if requestStatus(g, "request-1") != mergebot.StackMergeMerged {
-			t.Fatalf("the second drain under the id reused counted as drained before its stack merge call settled: %s", requestStatus(g, "request-1"))
+		for range 3 {
+			r.step(t)
 		}
-		if got := drainedIDs(t, r); !slices.Equal(got, []string{"reused", "reused"}) {
-			t.Fatalf("the journal's drained rows carry the drain ids %v, want a row of its own for the second drain: [reused reused]", got)
+		if got := drainedIDs(t, r); !slices.Equal(got, []string{"reused"}) || drainedBy(t, r, "reused") {
+			t.Fatalf("a reused id authorized rollback after later landing work: drained ids %v", got)
+		}
+		r.b.Modes[stagingRepo] = mergebot.Drain("fresh")
+		stepUntilDrained(t, r, "fresh")
+		if got := drainedIDs(t, r); !slices.Equal(got, []string{"reused", "fresh"}) ||
+			requestStatus(g, "request-1") != mergebot.StackMergeMerged {
+			t.Fatalf("the fresh drain must record its own proof after the stack merged: ids %v, stack %s",
+				got, requestStatus(g, "request-1"))
 		}
 	})
 }
@@ -881,15 +922,20 @@ func moveStackTop(t *testing.T, r *stagingRig, g *landingGitHub) {
 
 func recordFormerStackHead(t *testing.T, r *stagingRig, newHead string, fromPost time.Duration) {
 	t.Helper()
+	recordStackTopPush(t, r, "head-3", newHead, fromPost)
+}
+
+func recordStackTopPush(t *testing.T, r *stagingRig, former, newHead string, fromPost time.Duration) {
+	t.Helper()
 	tag, err := r.p.Exec(t.Context(), `with pull as (
 		insert into pull_request_heads(repo,number,head_sha,state) values($1,3,$3,'open')
 		on conflict(repo,number) do update set head_sha=excluded.head_sha returning repo,number
 	)
 	insert into pull_request_former_heads(repo,number,head_sha,event_at)
-	select p.repo,p.number,'head-3',m.posted_at+make_interval(secs=>$4::double precision)
+	select p.repo,p.number,$5,m.posted_at+make_interval(secs=>$4::double precision)
 	from pull p join merge_bot_merges m on m.repo=p.repo
 	where m.staging=$2 and m.stack_call and m.posted_at is not null`,
-		stagingRepo, r.first(t).ID, newHead, fromPost.Seconds())
+		stagingRepo, r.first(t).ID, newHead, fromPost.Seconds(), former)
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("record top layer's former head: %d rows, err=%v", tag.RowsAffected(), err)
 	}

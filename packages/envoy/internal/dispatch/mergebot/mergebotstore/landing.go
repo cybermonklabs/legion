@@ -220,9 +220,7 @@ func commitsOf(layers []mergebot.MergeLayer) []string {
 	return out
 }
 
-// Drained answers whether repo's newest journal row is the drained row of drainID's drain. A
-// drained row of another drain does not count, and neither does an earlier row of a reused drain
-// id once a row of a unit follows it.
+// Drained reports whether the repository's newest journal row certifies drainID.
 func (s *Store) Drained(ctx context.Context, repo, drainID string) (bool, error) {
 	if drainID == "" {
 		return false, errors.New("a drained row is read by its drain id")
@@ -233,15 +231,20 @@ func (s *Store) Drained(ctx context.Context, repo, drainID string) (bool, error)
 	return drained, err
 }
 
-// JournalDrained writes the drained row of drainID's drain in repo, unless repo's newest journal
-// row is already that row.
+// JournalDrained records a fresh drain ID. An existing ID is idempotent only while its row remains newest.
 func (s *Store) JournalDrained(ctx context.Context, repo, drainID string) error {
 	if repo == "" || drainID == "" {
 		return errors.New("a drained row needs its repository and its drain id")
 	}
-	_, err := s.pool.Exec(ctx, `insert into merge_bot_merges(repo,action,drain_id) select $1,'drained',$2
-		where coalesce((select not (action='drained' and drain_id=$2) from merge_bot_merges where repo=$1 order by id desc limit 1),true)`, repo, drainID)
-	return err
+	tag, err := s.pool.Exec(ctx, `insert into merge_bot_merges(repo,action,drain_id) values ($1,'drained',$2)
+		on conflict (repo,drain_id) where action='drained' and drain_id<>'' do nothing`, repo, drainID)
+	if err != nil || tag.RowsAffected() == 1 {
+		return err
+	}
+	if done, err := s.Drained(ctx, repo, drainID); err != nil || done {
+		return err
+	}
+	return fmt.Errorf("drain id %q has already been used for %s", drainID, repo)
 }
 
 func oneRow(tag pgconn.CommandTag, err error, absent string) error {
@@ -319,12 +322,14 @@ func (s *Store) MergedHeads(ctx context.Context, repo string, heads []string) ([
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func (s *Store) FormerHeadAfter(ctx context.Context, repo string, number int, head string, cutoff time.Time) (bool, error) {
+func (s *Store) TopHeadMovedAfter(ctx context.Context, repo string, number int, currentHead string, cutoff time.Time) (bool, error) {
 	var found bool
 	err := s.pool.QueryRow(ctx, `select exists (
-		select from pull_request_former_heads
-		where lower(repo)=lower($1) and number=$2 and head_sha=$3 and event_at>$4)`,
-		repo, number, head, cutoff).Scan(&found)
+		select from pull_request_former_heads f
+		join pull_request_heads h on h.repo=f.repo and h.number=f.number
+		where lower(f.repo)=any(check_states_repo_spellings($1)) and f.number=$2
+		  and h.state='open' and h.head_sha=$3 and f.head_sha<>h.head_sha and f.event_at>$4)`,
+		repo, number, currentHead, cutoff).Scan(&found)
 	return found, err
 }
 

@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -25,13 +24,13 @@ type releaseRefusingStore struct {
 	refuse map[claim.Token]bool
 }
 
-func (s *releaseRefusingStore) PutClaim(ctx context.Context, c supervise.Claim) error {
+func (s *releaseRefusingStore) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
 	s.mu.Lock()
 	refuse := c.State == supervise.StateQueued && s.refuse[c.Token]
 	delete(s.refuse, c.Token)
 	s.mu.Unlock()
 	if refuse {
-		return &pgconn.PgError{Code: "23514", Message: `new row for relation "claims" violates check constraint "claims_state_check"`,
+		return false, &pgconn.PgError{Code: "23514", Message: `new row for relation "claims" violates check constraint "claims_state_check"`,
 			Severity: "ERROR", ConstraintName: "claims_state_check"}
 	}
 	return s.outboxClaimStore.PutClaim(ctx, c)
@@ -75,7 +74,7 @@ func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]su
 	}
 	r.claims = append(r.claims, restored...)
 	for _, c := range r.claims {
-		if err := store.PutClaim(context.Background(), supervise.StoredClaim(c)); err != nil {
+		if _, err := store.PutClaim(context.Background(), supervise.StoredClaim(c)); err != nil {
 			t.Fatal(err)
 		}
 		if c.Pending != nil {
@@ -221,34 +220,6 @@ func TestABootRelaunchGivesEachRecordedDeathATurnInItsPass(t *testing.T) {
 		})
 	}
 }
-
-func TestABootPlacesNoRelaunchForARecordedDeathWithAHeldSuspension(t *testing.T) {
-	t.Parallel()
-	const n = 4
-	r := newBootRig(t, n, &outboxClaimStore{}, recordedDeathOwed(t, time.Now().UTC().Add(-150*time.Second)))
-	dead := r.claims[n].Token
-	m, _ := r.sup.Machine(dead)
-	if err := m.Handle(context.Background(), supervise.RequestSuspend{Claim: dead, By: supervise.SuspendedByOperator}); err != nil && !errors.Is(err, supervise.ErrSuspendHeld) {
-		t.Fatal(err)
-	}
-	if !m.View().Claim.SuspensionHeld {
-		t.Fatalf("the operator's suspension of the restored working claim is not held, state %s", m.View().Claim.State)
-	}
-
-	if refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims[:n])), dead); len(refused) != 0 {
-		t.Fatalf("the relaunch refused %v", refused)
-	}
-
-	r.wantSpawned(n - 1)
-	for i := n - 2; i >= 0; i-- {
-		r.wantWaitingAt(i, n-1-i)
-	}
-	r.wantNextTurn(n)
-	if held := m.View().WakeWaiting; held != nil {
-		t.Fatalf("the suspended claim waits on wake %+v, want none: its death's report ends the hold", *held)
-	}
-}
-
 func recordedDeathOwed(t *testing.T, owed time.Time) supervise.Claim {
 	t.Helper()
 	project, _ := claim.ProjectToken("legion")

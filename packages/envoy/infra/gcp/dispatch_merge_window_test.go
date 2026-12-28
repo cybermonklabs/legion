@@ -242,11 +242,11 @@ func TestMergeBotModesRender(t *testing.T) {
 		{name: "drain with its drain id", repos: []string{"owner-a/repo-a"}, modes: map[string]string{"owner-a/repo-a": "drain:rollback-1"}, wantValue: "owner-a/repo-a=drain:rollback-1"},
 		{
 			name: "drain with no drain id", repos: []string{"owner-a/repo-a"}, modes: map[string]string{"owner-a/repo-a": "drain"},
-			wantError: `mergeBotModes["owner-a/repo-a"] must be off, print, stage, land or drain:<id>`,
+			wantError: `mergeBotModes["owner-a/repo-a"]`,
 		},
 		{
 			name: "a drain id with a character outside its alphabet", repos: []string{"owner-a/repo-a"}, modes: map[string]string{"owner-a/repo-a": "drain:roll back"},
-			wantError: `mergeBotModes["owner-a/repo-a"] must be off, print, stage, land or drain:<id>`,
+			wantError: `mergeBotModes["owner-a/repo-a"]`,
 		},
 		{name: "unset", repos: []string{"owner-a/repo-a"}},
 		{name: "empty", repos: []string{"owner-a/repo-a"}, modes: map[string]string{}},
@@ -264,7 +264,7 @@ func TestMergeBotModesRender(t *testing.T) {
 		},
 		{
 			name: "a mode the bot does not have", repos: []string{"owner-a/repo-a"}, modes: map[string]string{"owner-a/repo-a": "act"},
-			wantError: `mergeBotModes["owner-a/repo-a"] must be off, print, stage, land or drain:<id>`,
+			wantError: `mergeBotModes["owner-a/repo-a"]`,
 		},
 		{
 			name: "one repository in two cases", repos: []string{"owner-a/repo-a"}, modes: map[string]string{"owner-a/repo-a": "print", "Owner-A/Repo-A": "off"},

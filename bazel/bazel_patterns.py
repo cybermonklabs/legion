@@ -1,15 +1,17 @@
 """Native Bazel graph queries and the readers of their answers.
 
 query_lines and query run `bazel query`, QueryFailed says why one gave no answer, expression writes
-ordered target patterns as one query, path_of reads a source label as a file's path, flag_value
-reads a scalar flag of a test's args, Graph reads target patterns against labels already queried,
-values reads a rule's attribute as RuleGraph's query prints it, and RuleGraph reads what reaches
+ordered target patterns as one query, path_of reads a source label as a file's path, bazel_args
+tokenizes a rule's args with Bazel's Bourne-shell quoting, flag_value reads a scalar flag of a
+test's args, Graph reads target patterns against labels already queried, values reads a rule's
+attribute as RuleGraph's query prints it, and RuleGraph reads what reaches
 what in the main repository from one query of every rule.
 """
 
 import json
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 from collections import defaultdict, namedtuple
@@ -84,6 +86,99 @@ def path_of(label):
         return None
     package, _, name = label[2:].partition(":")
     return f"{package}/{name}" if package else name
+
+
+MANIFEST_FIELDS = ("dependencies", "devDependencies", "optionalDependencies", "scripts")
+MANIFEST_NAMES = ("name", "version", "main", "module")
+
+
+def manifest_shape(path, data) -> str | None:
+    """Why the JSON `data` of the package manifest at `path` is not a shape the checks read, or
+    None.
+
+    The rule is strict only in what a reader reads and joins or prints, and silent about the rest.
+    So it names: an object; its "workspaces", where it has one, a list of strings or an object
+    whose "packages" is one, as Bun writes them; each of its dependencies, devDependencies,
+    optionalDependencies and scripts, where it has one, an object of string to string; and its
+    name, version, main and module, where it has one, a string. A null, like any other value, is
+    no object and no string where one is named, so it is refused there.
+
+    It says nothing of exports: the reader of entry points (casecap.bun_timeouts.workspace_exports)
+    walks exports for the string targets it uses and skips every other value, so no shape of
+    exports refuses the manifest or ends the run, and the grammar needs no rule here. JSON of
+    another shape at a field this rule does name is as unread as a file of broken bytes. The same
+    rule judges a manifest of the change base, which no one can fix, so a base that was once wrong
+    is a reason naming it rather than the end of the run."""
+    if not isinstance(data, dict):
+        return f"{path}: its JSON is {naming(data)}, where a manifest is an object"
+    if "workspaces" in data:
+        workspaces = data["workspaces"]
+        if isinstance(workspaces, dict):
+            if "packages" not in workspaces:
+                return f"{path}: its workspaces object names no packages"
+            workspaces = workspaces["packages"]
+        if not (isinstance(workspaces, list) and all(isinstance(name, str) for name in workspaces)):
+            return f"{path}: its workspaces are {naming(workspaces)}, where a manifest names a list of strings"
+    for field in MANIFEST_FIELDS:
+        if field not in data:
+            continue
+        held = data[field]
+        if not isinstance(held, dict) or not all(isinstance(name, str) and isinstance(spec, str)
+                                                 for name, spec in held.items()):
+            return f"{path}: its {field} are {naming(held)}, where a manifest names an object of names to strings"
+    for field in MANIFEST_NAMES:
+        if field in data and not isinstance(data[field], str):
+            return f"{path}: its {field} is {naming(data[field])}, where a manifest names a string"
+    return None
+
+
+def naming(value) -> str:
+    """What a value is, for a reason a person reads: a null is named as one, not as NoneType."""
+    return "null" if value is None else type(value).__name__
+
+
+def manifest_of(path, text) -> tuple:
+    """(the manifest the text at `path` holds, why it is no manifest or None): the JSON it parses
+    to, of the shape manifest_shape requires, with its workspaces a list of strings whichever of
+    Bun's two forms it writes."""
+    try:
+        data = json.loads(text)
+    except ValueError as error:
+        return (None, f"{path}: it is no JSON this check can read ({error})")
+    wrong = manifest_shape(path, data)
+    if wrong is not None:
+        return (None, wrong)
+    workspaces = data.get("workspaces")
+    if isinstance(workspaces, dict):
+        data = {**data, "workspaces": workspaces["packages"]}
+    return (data, None)
+
+
+LABEL_VARIABLE = re.compile(r"\$\((?:rootpaths?|locations?|execpaths?|rlocationpaths?) ([^)\s]+)\)")
+
+
+def bazel_args(args) -> list:
+    """Tokenize a rule's `args` with Bazel's Bourne-shell quoting, preserving label expansions.
+    Raises ValueError on unreadable quoting."""
+    words = []
+    for argument in args:
+        if argument and not any(character in argument for character in "'\"\\ \t"):
+            words.append(argument)
+            continue
+        variables = [match[0] for match in LABEL_VARIABLE.finditer(argument)]
+        protected = argument
+        for index, variable in enumerate(variables):
+            protected = protected.replace(variable, f"\x00{index}\x00", 1)
+        lexer = shlex.shlex(protected, posix=True)
+        lexer.whitespace = " \t"
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        tokens = list(lexer)
+        for token in tokens:
+            for index, variable in enumerate(variables):
+                token = token.replace(f"\x00{index}\x00", variable)
+            words.append(token)
+    return words
 
 
 def flag_value(args, flag):
@@ -190,9 +285,9 @@ class RuleGraph:
     timed_service_test are plain labels (bazel/go/defs.bzl, bazel/sh/defs.bzl).
 
     The query asks for ATTRIBUTES, every attribute the graph checks and program readers use,
-    so that one answer serves them all. ci-graph.sh writes that answer for graph-reading tests;
-    graph-checks.sh hands each check the same new file through --rules. A check run by itself
-    asks Bazel unless it names a saved answer explicitly.
+    so that one answer serves them all: bazel/test-inventory.sh reads it once for its checks and
+    names the same file to go_name_lists.py through --rules. A check run by itself asks Bazel
+    unless it names a saved answer explicitly.
 
     Reading an attribute that is not in ATTRIBUTES raises ValueError, since the answer leaves it
     out of every rule and it would read as empty. `rules` is each rule by label; `dependencies` is

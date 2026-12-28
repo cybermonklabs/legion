@@ -83,7 +83,19 @@ const (
 	RefusedMergedOutside    = "merged_outside_landing"
 )
 
-var RefusalKinds = []string{RefusedByGitHub, RefusedStackMergeFailed, RefusedMergedOutside}
+var Refusals = []struct{ Kind, Meaning string }{
+	{RefusedByGitHub, "GitHub refused the bot's merge call"},
+	{RefusedStackMergeFailed, "GitHub failed the merge of the unit's stack"},
+	{RefusedMergedOutside, "every layer merged, but not as the bot's merge lands it, so the merge is none of the bot's"},
+}
+
+var RefusalKinds = func() []string {
+	kinds := make([]string, len(Refusals))
+	for i, refusal := range Refusals {
+		kinds[i] = refusal.Kind
+	}
+	return kinds
+}()
 
 type MergeLayer struct {
 	Number         int       `json:"number"`
@@ -134,7 +146,7 @@ type LandStore interface {
 	UnsettledMerges(ctx context.Context, repo string) ([]MergeAction, error)
 	JournalHeads(ctx context.Context, repo string) ([]MergeLayer, error)
 	MergedHeads(ctx context.Context, repo string, heads []string) ([]string, error)
-	FormerHeadAfter(ctx context.Context, repo string, number int, head string, cutoff time.Time) (bool, error)
+	TopHeadMovedAfter(ctx context.Context, repo string, number int, currentHead string, cutoff time.Time) (bool, error)
 	IntendMerge(ctx context.Context, repo string, staging uuid.UUID, unit []Member, main string) (int64, error)
 	PostedSuccess(ctx context.Context, id int64) error
 	MarkStackCall(ctx context.Context, id int64, call bool) error
