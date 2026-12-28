@@ -193,8 +193,10 @@ type present struct {
 	readFor       int
 	mayHear       uint64
 	goesBy        string
+	goesAt        time.Time
+	modeAt        time.Time
 	handsBack     bool
-	gone          bool
+	gone          uint64
 	noLease       bool
 	unsure        bool
 	barred        bool
@@ -473,15 +475,12 @@ func (w *world) givesUp(l string, handBack bool) {
 		w.of[l].asks++
 		w.of[l].barred = false
 	}
-	wanted := w.of[l].wanted
-	if wanted {
+	if w.of[l].wanted {
 		w.of[l].wanted, w.of[l].gaveUp = false, time.Now()
 	}
-	w.of[l].handsBack, w.of[l].gone = handBack, false
+	w.of[l].handsBack, w.of[l].modeAt = handBack, time.Now()
 	w.of[l].told, w.of[l].askMode, w.of[l].lost, w.of[l].askUnclear = "", "", false, false
-	if wanted {
-		w.judgeGoes(l)
-	}
+	w.judgeGoes(l)
 }
 
 func (w *world) breakConnection() {
