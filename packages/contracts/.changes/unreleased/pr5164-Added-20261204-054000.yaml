@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  `STEP_ROLE_PATTERN` is the role grammar of Dispatch's step record, the pattern `isStepRole`
-  reads: one of Legion's six roles or a role a deployment defines.
-time: 2026-12-04T05:40:00Z
-custom:
-    Issue: pr5164
