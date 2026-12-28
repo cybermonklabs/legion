@@ -37,6 +37,8 @@ import (
 //
 // The members beside the plan's list include /pull_request for an issue read.
 // pull_request_heads keeps only the present state of each pull request (ReasonPullRequest).
+//
+//go:fix inline
 type AbsentField = absent.Field
 
 // Reasons a past-time answer can leave out a field.
