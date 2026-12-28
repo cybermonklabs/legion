@@ -29,7 +29,7 @@ func GitTransportRefusalIn(line []byte) (named string, refused bool) {
 	if found := gitRefusedURL.FindSubmatch(line); found != nil {
 		return string(found[1]), true
 	}
-	return "", gitOwnRefusal.Match(line)
+	return "", true
 }
 
 func hasAnyPrefix(line []byte, prefixes [][]byte) bool {
