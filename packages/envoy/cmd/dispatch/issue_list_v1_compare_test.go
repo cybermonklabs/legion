@@ -750,6 +750,11 @@ func TestTheV1RawByteComparisonRejectsAOneNanosecondClockChange(t *testing.T) {
 // becomes unavailable for the roster-down cases. Gone-holder takeable_at values must equal the
 // fixed input v1CompareNow, without replacing any output.
 //
+// A base that still runs the priority_members and issue_resolved fills reads the record of each
+// again only a second after its last read, and its clock stands still, so the test records the four
+// as done before the base starts. The corpus is seeded after the migrations, whose triggers wrote
+// every row the fills cover.
+//
 // Then it writes in the database each stored state the listing refuses while it resolves a row,
 // a parent chain past refs.IssueDepthCap and a claim that does not decode as an actor, once with
 // the row in the first block of the unpaged listing and once after it (v1RefusedRows): in the
@@ -801,6 +806,7 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 	}
 	f := readV1Fixture(t, database, corpus)
 	roster := startV1Roster(t, f.sessionRoutes)
+	recordV1BaseFills(t, database)
 	pair := startV1ListPair(t, database.Pool.Config().ConnString(), baseServer, roster, corpus.PinnedBy)
 	var tally v1Tally
 	requireV1ReasonTrees(t, pair, database, corpus.LargestProject, finalKey, finalReason, &tally)
@@ -849,26 +855,45 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 	tally.report(t, "c-v1-same over "+profile.String())
 }
 
+func recordV1BaseFills(t *testing.T, database *store.Store) {
+	t.Helper()
+	for _, record := range []string{
+		`update priority_members_fill set done = true, completed_at = now()`,
+		`update priority_members_fields_fill set done = true, completed_at = now()`,
+		`update priority_members_order_fill set done = true, completed_at = now()`,
+		`update issue_resolved_fill set done = true, completed_at = now()`,
+	} {
+		written, err := database.Pool.Exec(t.Context(), record)
+		if err != nil {
+			t.Fatalf("record a fill of the base as done: %s: %v", record, err)
+		}
+		if written.RowsAffected() != 1 {
+			t.Fatalf("record a fill of the base as done: %s: %d rows, want 1", record, written.RowsAffected())
+		}
+	}
+}
+
 func v1PriorityCursor(t *testing.T, reader *v1Reader, process *dispatchProcess, priority string) string {
 	t.Helper()
 	read := v1CompareRead{name: "the first stored priority page", path: "/api/v1/issues?" + v1Query("advances", priority, "limit", "2")}
-	return testwait.Until(t, "the priority page to answer its continuation cursor after the fills finish", func() (string, bool) {
-		answer := reader.read(t, process, read)
-		if answer.cut != nil || answer.status != http.StatusOK {
-			t.Fatalf("the first priority page: status=%d cut=%v body=%.300s", answer.status, answer.cut, answer.body)
-		}
-		var page struct {
-			Issues    []json.RawMessage `json:"issues"`
-			NextAfter string            `json:"next_after"`
-		}
-		if err := json.Unmarshal(answer.body, &page); err != nil {
-			t.Fatalf("decode the first priority page: %v", err)
-		}
-		if len(page.Issues) != 2 {
-			t.Fatalf("the first priority page holds %d issues, want 2", len(page.Issues))
-		}
-		return page.NextAfter, page.NextAfter != ""
-	})
+	answer := reader.read(t, process, read)
+	if answer.cut != nil || answer.status != http.StatusOK {
+		t.Fatalf("the first priority page: status=%d cut=%v body=%.300s", answer.status, answer.cut, answer.body)
+	}
+	var page struct {
+		Issues    []json.RawMessage `json:"issues"`
+		NextAfter string            `json:"next_after"`
+	}
+	if err := json.Unmarshal(answer.body, &page); err != nil {
+		t.Fatalf("decode the first priority page: %v", err)
+	}
+	if len(page.Issues) != 2 {
+		t.Fatalf("the first priority page holds %d issues, want 2", len(page.Issues))
+	}
+	if page.NextAfter == "" {
+		t.Fatalf("the first priority page answers no continuation cursor: a build that still runs the fills gives none until its record of each reads done")
+	}
+	return page.NextAfter
 }
 
 func v1StreamedAnswers(p *dispatchProcess) int {
