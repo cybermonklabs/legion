@@ -1395,3 +1395,49 @@ func TestAFailedHeadWriteKeepsTheHistoryItRead(t *testing.T) {
 		t.Errorf("#%d's delivery row holds the sessions %v; want commit 20's", r.h.number, delivery.sessions)
 	}
 }
+
+// TestAMergeClaimCommitsOnlyWithItsDeliveryRow: the first handling of #N's merge, a history of 30
+// commits, fails to store its delivery row after the point where it claims the delivery's
+// pull_request effect, so the claim rolls back with the row and the handling is owed. The same
+// envelope delivered again, whose head write the first handling stored, fetches the pull request,
+// reads its commit list and stores the row once, with its claim.
+func TestAMergeClaimCommitsOnlyWithItsDeliveryRow(t *testing.T) {
+	t.Parallel()
+	r := newWholeHistoryRig(t, 8614, false)
+	r.h.history = historyOfLength(r.h.number, 30, func(i int) string { return fmt.Sprintf("step %d", i+1) })
+	var pulls atomic.Int32
+	r.h.fail = func(_ http.ResponseWriter, _ *http.Request, what string, _ int) bool {
+		if what == "pull" && pulls.Add(1) == 1 {
+			if _, err := r.pool.Exec(r.ctx, `alter table delivery_pull_requests rename to delivery_pull_requests_away`); err != nil {
+				t.Errorf("take the delivery rows' table away: %v", err)
+			}
+		}
+		return false
+	}
+	claims := func() int {
+		return count(t, r.ctx, r.pool, `select count(*) from applied_deliveries where delivery_id = $1 and effect = $2`, "merge", effectPullRequest)
+	}
+	ctx := withDeliveryID(r.ctx, "merge")
+	if wrote, err := r.intake.handlePullRequestEnvelope(ctx, &r.settings, r.h.envelope(t, "closed")); wrote || !errors.Is(err, errTimelineNotStored) {
+		t.Fatalf("the first handling of #%d's merge stored a delivery row %t and answered %v; want none, owed", r.h.number, wrote, err)
+	}
+	if _, err := r.pool.Exec(r.ctx, `alter table delivery_pull_requests_away rename to delivery_pull_requests`); err != nil {
+		t.Fatalf("give the delivery rows' table back: %v", err)
+	}
+	if n := claims(); n != 0 {
+		t.Errorf("the first handling left %d claims of the merge's pull_request effect and no delivery row, want none: a claim commits only with its row", n)
+	}
+	before := r.calls.counts()
+	if wrote, err := r.intake.handlePullRequestEnvelope(ctx, &r.settings, r.h.envelope(t, "closed")); err != nil || !wrote {
+		t.Fatalf("the merge delivered again stored a delivery row %t, %v; want true, nil", wrote, err)
+	}
+	if got := r.calls.counts(); got.pull-before.pull != 1 || got.list-before.list != 1 {
+		t.Errorf("the merge delivered again made %s, from %+v; want one read of the pull request and the list's one page", r.calls, before)
+	}
+	if n := count(t, r.ctx, r.pool, `select count(*) from delivery_pull_requests where repo = $1 and number = $2`, gadgetsRepo, r.h.number); n != 1 {
+		t.Errorf("#%d has %d delivery rows, want 1", r.h.number, n)
+	}
+	if n := claims(); n != 1 {
+		t.Errorf("the merge's pull_request effect is claimed %d times, want once, with the row", n)
+	}
+}
