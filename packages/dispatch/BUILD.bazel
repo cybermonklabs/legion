@@ -1375,6 +1375,45 @@ _MULTIPROCESS_PHASES = [
     for phase, args, inputs, tools in _MULTIPROCESS_PHASES
 ]
 
+[
+    bun_script_test(
+        name = "pair_%d_%s_%d" % (shard, side, turn),
+        size = "small",
+        command = _BUILT + [
+            "e2e/multiprocess-run.sh",
+            "dashboard",
+            "--shard=%d/%d" % (shard, _MULTIPROCESS_DASHBOARD_SHARDS),
+        ],
+        data = _MULTIPROCESS_DATA + [
+            "e2e/multiprocess-run.sh",
+            "e2e/multiprocess-shard-weights.json",
+            ":cross-build-chromium-netlink.so",
+            ":layout_postgres_template",
+        ] + _MULTIPROCESS_DASHBOARD_SPECS,
+        directory = "packages/dispatch",
+        env = _BUILT_RUNFILES | {
+            "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
+        } | _PG_TEMPLATE_RUNFILE | ({"PAIR_COLD": "1"} if side == "cold" else {}),
+        env_inherit = _SEALED_BROWSER_ENV,
+        overlay = API_GENERATED,
+        tags = [
+            "cpu:2",
+            "exclusive",
+            "x86_64",
+        ],
+        tools = _HOST_BROWSER_TOOLS + ["tar"],
+    )
+    for shard in [
+        5,
+        17,
+    ]
+    for side in [
+        "cold",
+        "built",
+    ]
+    for turn in range(3)
+]
+
 test_suite(
     name = "e2e_multiprocess",
     tests = [":e2e_multiprocess_" + phase for phase, _, _, _ in _MULTIPROCESS_PHASES],
