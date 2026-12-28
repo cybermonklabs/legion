@@ -1710,10 +1710,12 @@ func (d *destinations) addRoleRoutes(item *batchEvent, targeted bool) {
 		return
 	}
 	stored := item.routing.route
-	if !item.event.Notify || targeted || stored == nil || suppressesCurrentRoute(item.event.Payload, stored, d) {
+	if !item.event.Notify || targeted || stored == nil {
 		return
 	}
-	if route, err := model.ParseRoute(*stored); err == nil && route.Kind == model.RecipientKindRole {
+	// suppressesCurrentRoute can plan a step for the mention it reads, so it is asked of a role route alone.
+	if route, err := model.ParseRoute(*stored); err == nil && route.Kind == model.RecipientKindRole &&
+		!suppressesCurrentRoute(item.event.Payload, stored, d) {
 		d.addRole(route.ID, "publish route", *stored, model.RecipientReasonRoute)
 	}
 }

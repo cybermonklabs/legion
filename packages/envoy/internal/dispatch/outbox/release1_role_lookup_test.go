@@ -198,6 +198,7 @@ func TestALaterReleasesRoleLookupAndOwnershipBoundaries(t *testing.T) {
 		}
 	}
 	laterRecordedRoleRouteRow(t)
+	laterSuppressedSessionRouteRow(t)
 	laterAbandonedMentionRow(t)
 	laterPartialHolderRows(t)
 	laterBaseMessageIntentRow(t)
@@ -225,6 +226,39 @@ func laterRecordedRoleRouteRow(t *testing.T) {
 		}
 		if count := publisher.copies(contracts.LegacyDispatchIssueSubject(relayIssue, "comment.created"), event); count != 1 {
 			t.Errorf("the owner's topic took %d copies, want one", count)
+		}
+		if publishedAt(t, db, event) != nil {
+			t.Error("the event is published although its mention's holder could not be read")
+		}
+	})
+}
+
+func laterSuppressedSessionRouteRow(t *testing.T) {
+	t.Run("a failed role lookup leaves the lapsed mention of a suppressed session route as it was", func(t *testing.T) {
+		t.Parallel()
+		route := "session:" + laterHeld
+		rig := newRelayRig(t, newStandInListener(t, nil, map[string]string{laterHeldRole: laterPaired}))
+		db := rig.database
+		laterExec(t, db, "the session route", `update issues set route = $2 where key = $1`, relayIssue, route)
+		thread := seedLaterCarriedRows(t, db, "a carried thread", laterCarried)
+		post, event := seedLaterRolePair(t, db, rig, thread, laterHeldRole)
+		unmark(t, db, event)
+		laterExec(t, db, "the route's suppression by the session's mention, in the event of an older build", `
+			update events set payload = payload || jsonb_build_object('suppress_route', true, 'suppressed_route', $2::text,
+			                                                          'suppressed_route_session_id', $3::text)
+			where id = $1
+		`, event, route, laterHeld)
+		seedDelivery(t, db, post, route, laterHeld, "resumed")
+		deps := rig.deps(t)
+		deps.RoleClaims = &laterRoleLookup{standInRoles: deps.RoleClaims.(standInRoles), failing: true}
+		holding(t, deps).scan(context.Background(), unfenced{})
+		if held := laterString(t, db, "the copies held for the comment", `
+			select count(*)::text from comment_fallback_copies where comment_id = $1
+		`, post); held != "0" {
+			t.Errorf("the batch held %s copies of the comment, want none: it cannot tell yet whom the role's mention reaches", held)
+		}
+		if attempt := commentAttempt(t, db, post, route, 1); attempt.state != model.DeliveryStatePending {
+			t.Errorf("the session's attempt reads %+v, want it pending as it was", attempt)
 		}
 		if publishedAt(t, db, event) != nil {
 			t.Error("the event is published although its mention's holder could not be read")
