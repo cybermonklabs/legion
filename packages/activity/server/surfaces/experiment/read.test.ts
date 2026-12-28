@@ -9,7 +9,14 @@ import type { Experiment } from "./contract";
 import { gradesSurface } from "./grades";
 import { migrations, routes } from "./index";
 import { mergeFactsSurface } from "./merges";
-import { costedHours, type ExperimentConfiguration, perProofOf, readExperiment } from "./read";
+import {
+  costedHours,
+  type ExperimentConfiguration,
+  perProofOf,
+  readExperiment,
+  readExperimentList,
+} from "./read";
+import { withSettings } from "./settings.fixture";
 import { experimentSurface } from "./storage";
 
 const hour = 3_600_000;
@@ -489,21 +496,15 @@ describe("hosts whose calls were not read", () => {
 });
 
 describe("the Experiment route's window", () => {
-  const handle = (model: Model, window: Selection["window"], ids = ["linux-exp-a"]) => {
-    const saved = process.env.ACTIVITY_EXPERIMENT_REPOSITORY_OWNER;
-    process.env.ACTIVITY_EXPERIMENT_REPOSITORY_OWNER = "acme";
-    try {
+  const handle = (model: Model, window: Selection["window"], ids = ["linux-exp-a"]) =>
+    withSettings({ ACTIVITY_EXPERIMENT_REPOSITORY_OWNER: "acme" }, () => {
       const dependencies: Pick<SurfaceDependencies, "model"> = { model };
       const [route] = routes(dependencies as SurfaceDependencies);
       if (!route) throw new Error("the Experiment surface has no route");
       return route.handle({
         selection: { scope: { kind: "experiments", ids }, window },
       } as Parameters<typeof route.handle>[0]) as Experiment;
-    } finally {
-      if (saved === undefined) delete process.env.ACTIVITY_EXPERIMENT_REPOSITORY_OWNER;
-      else process.env.ACTIVITY_EXPERIMENT_REPOSITORY_OWNER = saved;
-    }
-  };
+    });
   const refusal = (run: () => unknown) => {
     try {
       run();
@@ -711,4 +712,31 @@ describe("the count, the cost and both figures for each proof over a window's wh
     const experiment = read(model, window);
     expect([experiment.cost?.uncosted, experiment.cost?.usd]).toEqual([0, 0]);
   });
+
+  test("a session whose only model call is two hours before the window, beside its tool calls in the window, is a session with no model call", () => {
+    using model = edges([
+      costRow(window.from - 2 * hour, 5),
+      toolRow("measured", window.from, 1000),
+    ]);
+    const experiment = read(model, window);
+    expect([experiment.cost?.uncosted, experiment.cost?.usd]).toEqual([1, null]);
+  });
+});
+
+test("the experiment list says, for each experiment, whether its ID names a repository of its own for the grades", () => {
+  using model = experimentModel();
+  model.db.run(
+    `INSERT INTO experiment_memberships VALUES ('wren-launch', 'box-3', 'launched', NULL, 'prover', ?, NULL, '["experiment_path"]')`,
+    [day.from]
+  );
+  const list = withSelection(
+    model,
+    { scope: { kind: "all" }, window: { from: iso(day.from), to: iso(day.to) } },
+    (selected) => readExperimentList(model.db, selected)
+  );
+  expect(list.experiments.map(({ id, repository }) => [id, repository])).toEqual([
+    ["linux-exp-a", true],
+    ["linux-exp-b", true],
+    ["wren-launch", false],
+  ]);
 });

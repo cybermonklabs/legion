@@ -1,16 +1,11 @@
 import type { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import {
-  migrate,
-  openModel,
-  type RefreshStep,
-  type SurfaceStepContext,
-  surfaceStepBudgetMs,
-} from "../../model";
+import { migrate, openModel, type SurfaceStepContext, surfaceStepBudgetMs } from "../../model";
 import type { Params, StoreReader } from "../../sources/store";
 import { readGraded } from "./graded";
 import { gradesSurface } from "./grades";
 import { migrations, refresh } from "./index";
+import { withSettings } from "./settings.fixture";
 
 const at = (iso: string) => Date.parse(iso);
 const from = at("2026-12-26T12:00:00Z");
@@ -338,23 +333,10 @@ test("no Experiment refresh step reads graded_runs as it prepares or fills histo
     [from]
   );
   db.run("INSERT INTO experiment_read_hosts VALUES ('box-1')");
-  const saved = {
-    owner: process.env.ACTIVITY_EXPERIMENT_REPOSITORY_OWNER,
-    project: process.env.ACTIVITY_EXPERIMENT_PROJECT,
-  };
-  process.env.ACTIVITY_EXPERIMENT_REPOSITORY_OWNER = "acme";
-  process.env.ACTIVITY_EXPERIMENT_PROJECT = "LINUX";
-  let steps: readonly RefreshStep[];
-  try {
-    steps = refresh(store);
-  } finally {
-    for (const [name, value] of [
-      ["ACTIVITY_EXPERIMENT_REPOSITORY_OWNER", saved.owner],
-      ["ACTIVITY_EXPERIMENT_PROJECT", saved.project],
-    ] as const)
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-  }
+  const steps = withSettings(
+    { ACTIVITY_EXPERIMENT_REPOSITORY_OWNER: "acme", ACTIVITY_EXPERIMENT_PROJECT: "LINUX" },
+    () => refresh(store)
+  );
   const cut = { from, to, previous: null };
   const signal = new AbortController().signal;
   const context: SurfaceStepContext = {

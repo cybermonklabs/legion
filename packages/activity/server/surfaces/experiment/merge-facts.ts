@@ -27,7 +27,8 @@ import { hourMs } from "./storage";
  * `experiment_merge_facts` holds each merge (`kind` `merge`) and each commit pushed outside a
  * known pull request (`kind` `commit`) of a consistent answer, keyed by its answer, segment, exact
  * `sha` and kind: the segment's `repository_id` and `repo`, the pull request `number` and
- * `merged_at` of a merge as `attribution` settles them, a commit's `pr_state` and `committed_at`,
+ * `merged_at` of a merge as `attribution` settles them, a commit's `pr_state` (`direct` only when
+ * every row of the commit says so) and `committed_at` (null where its rows give no single time),
  * and the evidence of the file list (`complete`, `incomplete`, `no_proof_path` for a complete diff
  * that changes no proof file, or `disagree` when the rows of one commit give different evidence or
  * files). `attribution` is `matched` when the merge has one positive pull request number and one
@@ -36,6 +37,11 @@ import { hourMs } from "./storage";
  * `shas`, which the column still admits: the read finds a pull request that two merge commits
  * name. `number` is null for `unattributed`, and `merged_at` is null where the rows give no single
  * time.
+ *
+ * Every row of `experiment_merge_coverage` and `experiment_merge_facts` names a positive
+ * `repository_id`, and the `run_key` of its answer is not empty, though the columns admit null:
+ * the step keeps the rows of a consistent answer only, and `answerOf` is the one place that
+ * checks both. The read (`readMerges`) relies on this and checks neither again.
  *
  * `experiment_merge_files` holds the read's entries of each merge's or commit's files: `old_path`
  * and `new_path` (null for a side that does not exist), `status`, the placeholder counts
@@ -122,7 +128,6 @@ export const mergeFactsSql = `/* experiment:merge-facts */
     until = {until:DateTime64(3, 'UTC')})`;
 
 const executionSeconds = 30;
-// The read answers at most seven days.
 const pieceMs = 168 * hourMs;
 const readsAtOnce = 4;
 
@@ -235,8 +240,6 @@ const byCommit = (rows: readonly FactRow[]) => {
   return [...commits.values()] as [FactRow, ...FactRow[]][];
 };
 
-// The evidence and files of one commit's rows: theirs when every row gives the same, else
-// `disagree` with no file, whatever the order of the rows.
 function evidenceOf(group: readonly [FactRow, ...FactRow[]]) {
   const sorted = (row: FactRow) =>
     JSON.stringify(
@@ -250,12 +253,6 @@ function evidenceOf(group: readonly [FactRow, ...FactRow[]]) {
     : { evidence: "disagree", files: [] };
 }
 
-// One merge for each merge commit of one segment's rows, by the contract's attribution rules: an
-// attributed merge has one positive pull request number and one exact merge time; rows of the
-// commit that name two pull requests, or one and none, or give two non-null merge times leave it
-// unknown; and a missing time is filled only from a row of the same pull request and commit. A
-// pull request that two merge commits name is left to the read (`readMerges`), which finds it
-// across every segment, piece and experiment.
 function attribute(segment: string, rows: readonly FactRow[]): Fact[] {
   return byCommit(rows).map((group): Fact => {
     const [row] = group;
@@ -278,8 +275,6 @@ function attribute(segment: string, rows: readonly FactRow[]): Fact[] {
   });
 }
 
-// One fact for each commit of one segment pushed outside a known pull request: direct only when
-// every row of the commit says so, with the commit time its rows agree on.
 function commitsOf(segment: string, rows: readonly FactRow[]): Fact[] {
   return byCommit(rows).map((group) => {
     const [row] = group;
@@ -300,11 +295,6 @@ function commitsOf(segment: string, rows: readonly FactRow[]): Fact[] {
   });
 }
 
-// The model's answer for one experiment ID and piece from the read's rows: consistent when every
-// row names the requested project and experiment ID and a positive repository ID, the rows name
-// one nonempty run key, one nonempty publication and one publication time, and each segment has
-// at most one coverage row. An inconsistent answer keeps no fact. A merge or commit of a segment
-// with no coverage row is kept; the read finds that no coverage was recorded for it.
 function answerOf(
   project: string,
   experimentId: string,

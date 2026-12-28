@@ -8,284 +8,23 @@ import {
 } from "../../../../server/surfaces/experiment/contract";
 import type { Selection } from "../../../../shared/contract";
 import { registerDom } from "../../../test/dom";
+import {
+  coverageDetail,
+  fixture,
+  hour,
+  mergesNotRead,
+  reasons,
+  repo,
+  repositoryId,
+  runKey,
+  type SourceName,
+  sha,
+  sourceNames,
+} from "./page.fixture";
 
 const { render, waitFor } = await registerDom("http://activity.test/experiment");
 // React DOM checks for a document when it loads, so the page loads after the DOM.
 const { default: surface, ExperimentPage } = await import("./index");
-
-const reasons = {
-  sessions: "the sessions read did not finish",
-  calls: "the calls read did not finish",
-  merges: "the merges read did not finish",
-  grades: "the grades read did not finish",
-} as const;
-type SourceName = keyof typeof reasons;
-const sourceNames = Object.keys(reasons) as SourceName[];
-const hour = 3_600_000;
-const mergesNotRead = "the merge facts were never read";
-const coverageDetail = "the classifier has not read some sessions of box-1";
-const repo = "acme/linux-exp-wren-one";
-const repositoryId = 731104;
-const runKey = "wren-one";
-
-const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
-const sha = (digit: string) => digit.repeat(40);
-const window = { from: "2026-12-20T00:00:00.000Z", to: "2026-12-27T00:00:00.000Z" };
-
-function fixture({
-  old = null,
-  neverRead = null,
-  kindsUnknown = false,
-  mergesUnknown = false,
-  noRepository = false,
-  noProofs = false,
-  unmeasured = 0,
-  perProof = null,
-  toolsState = "costed",
-  unreadHosts = [],
-  unregisteredGrade = null,
-  commits = [],
-}: {
-  old?: SourceName | null;
-  neverRead?: SourceName | null;
-  kindsUnknown?: boolean;
-  mergesUnknown?: boolean;
-  noRepository?: boolean;
-  noProofs?: boolean;
-  unmeasured?: number | null;
-  perProof?: Partial<Experiment["perProof"]> | null;
-  toolsState?: Experiment["tools"]["state"];
-  unreadHosts?: string[];
-  unregisteredGrade?: string | null;
-  commits?: Experiment["delivered"]["commits"];
-} = {}) {
-  const proofs = noProofs ? 0 : 9;
-  const countsKnown = !kindsUnknown && !mergesUnknown;
-  const costed = toolsState === "costed";
-  const kindsReason = "the store holds no changed files of these merges";
-  const experiment: Experiment = {
-    receipt: {
-      scope: { kind: "experiments", ids: ["wren-one"] },
-      window,
-      label: "wren-one experiment",
-      generation: "7",
-      publishedAt: ago(2),
-      dataThrough: ago(2),
-      ageLimitSeconds: 600,
-      coverage: [
-        { source: "transcripts", host: "box-1", through: null, state: "complete", detail: null },
-        {
-          source: "intervals",
-          host: "box-1",
-          through: null,
-          state: "partial",
-          detail: coverageDetail,
-        },
-      ],
-      refreshError: null,
-    },
-    graded: {
-      repositories: [
-        {
-          repo,
-          before: null,
-          grades: [
-            {
-              commit: "a1b2c3d4e5",
-              pushedAt: "2026-12-22T10:00:00.000Z",
-              gradedAt: "2026-12-22T11:00:00.000Z",
-              ...(unregisteredGrade === null
-                ? { functions: 117, proofs: 120, links: 118, points: 9, reason: null }
-                : {
-                    functions: null,
-                    proofs: null,
-                    links: null,
-                    points: null,
-                    reason: unregisteredGrade,
-                  }),
-            },
-          ],
-          added: {
-            functions: unregisteredGrade === null ? 4 : null,
-            points: unregisteredGrade === null ? 1 : null,
-            from: "2026-12-20T00:00:00.000Z",
-            through: "2026-12-22T10:00:00.000Z",
-            coversWindow: true,
-          },
-        },
-      ],
-      functionsAdded: unregisteredGrade === null ? 4 : null,
-      pointsAdded: unregisteredGrade === null ? 1 : null,
-      coversWindow: true,
-      reason:
-        unregisteredGrade === null ? null : `the registry does not vouch: ${unregisteredGrade}`,
-    },
-    delivered: mergesUnknown
-      ? {
-          rule: "A merge adds a proof when it raises the number of proved functions.",
-          repositories: noRepository ? [] : [{ repo, repositoryId, runKey }],
-          merges: null,
-          proofs: null,
-          proofChanges: null,
-          unknown: null,
-          reason: mergesNotRead,
-          days: [],
-          pulls: [],
-          commits: [],
-        }
-      : {
-          rule: "A merge adds a proof when it raises the number of proved functions.",
-          repositories: [{ repo, repositoryId, runKey }],
-          merges: 53,
-          proofs: kindsUnknown ? null : proofs,
-          proofChanges: kindsUnknown ? null : 4,
-          unknown: kindsUnknown ? 53 : 0,
-          reason: kindsUnknown ? kindsReason : null,
-          days: [
-            {
-              day: "2026-12-21T00:00:00.000Z",
-              merges: 5,
-              proofs: kindsUnknown ? null : noProofs ? 0 : 2,
-              proofChanges: kindsUnknown ? null : 1,
-            },
-          ],
-          pulls: [
-            {
-              repo,
-              repositoryId,
-              runKey,
-              number: 41,
-              sha: sha("a"),
-              mergedAt: "2026-12-21T09:00:00.000Z",
-              kind: kindsUnknown ? "unknown" : noProofs ? "other" : "proof",
-              changedPaths: kindsUnknown ? null : ["Wren/Read/Proof.lean"],
-            },
-            {
-              repo,
-              repositoryId,
-              runKey,
-              number: 42,
-              sha: sha("b"),
-              mergedAt: "2026-12-21T12:00:00.000Z",
-              kind: kindsUnknown ? "unknown" : "proofChange",
-              changedPaths: kindsUnknown ? null : ["Wren/Write/Proof.lean"],
-            },
-            {
-              repo,
-              repositoryId,
-              runKey,
-              number: 43,
-              sha: sha("d"),
-              mergedAt: "2026-12-21T15:00:00.000Z",
-              kind: kindsUnknown ? "unknown" : "other",
-              changedPaths: kindsUnknown ? null : ["flake.lock"],
-            },
-          ],
-          commits,
-        },
-    roles: [
-      {
-        role: "prover",
-        sessions: 4,
-        parts: {
-          work: 22.5 * hour,
-          waiting: 1_800_000,
-          stalled: 0,
-          interrupted: 0,
-          outsideClassifier: 0,
-          residualGap: 0,
-          unknown: 0,
-        },
-        states: { model: 3_600_000, tool_work: 3_600_000 },
-        top: [
-          {
-            host: "box-1",
-            sessionId: "s-1",
-            role: "prover",
-            issueKey: "LINUX-1",
-            title: "Prove wren_read",
-            workMs: 3_600_000,
-            parts: null,
-            usd: 12.5,
-            tools: [{ class: "bash", ms: 600_000 }],
-          },
-        ],
-        usd: 48,
-        unmeasured,
-      },
-    ],
-    total: {
-      sessions: 4,
-      parts: {
-        work: 22.5 * hour,
-        waiting: 1_800_000,
-        stalled: 0,
-        interrupted: 0,
-        outsideClassifier: 0,
-        residualGap: 0,
-        unknown: 0,
-      },
-      unmeasured,
-    },
-    perProof: {
-      ...(countsKnown
-        ? noProofs
-          ? {
-              workMs: null,
-              workMsReason: "no delivered proof in the window",
-              usd: null,
-              usdReason: "no delivered proof in the window",
-              proofs: 0,
-            }
-          : {
-              workMs: 2.5 * hour,
-              workMsReason: null,
-              usd: costed ? 6 : null,
-              usdReason: costed
-                ? null
-                : toolsState === "partial"
-                  ? "tool time and model cost are read only in part, from 23 Dec, 03:00 UTC to 25 Dec, 18:00 UTC"
-                  : "tool time and model cost are not read yet for this window",
-              proofs: 9,
-            }
-        : {
-            workMs: null,
-            workMsReason: mergesUnknown ? mergesNotRead : kindsReason,
-            usd: null,
-            usdReason: mergesUnknown ? mergesNotRead : kindsReason,
-            proofs: null,
-          }),
-      ...perProof,
-    },
-    tools:
-      toolsState === "costed"
-        ? {
-            state: "costed",
-            classes: [{ class: "bash", ms: 600_000, calls: 120, byRole: { prover: 600_000 } }],
-          }
-        : toolsState === "partial"
-          ? {
-              state: "partial",
-              from: "2026-12-23T03:00:00.000Z",
-              through: "2026-12-25T18:00:00.000Z",
-            }
-          : { state: "notRead", hosts: unreadHosts },
-    cost: costed ? { usd: 54, unpriced: 0, uncosted: 0 } : null,
-    others: costed
-      ? { hosts: ["box-1"], sessions: 2, usd: 6, tools: [{ class: "bash", ms: 60_000 }] }
-      : null,
-    sources: {
-      sessions: { observedAt: ago(2), reason: reasons.sessions },
-      calls: { observedAt: ago(2), reason: reasons.calls },
-      merges: { observedAt: ago(2), reason: reasons.merges },
-      grades: { observedAt: ago(2), reason: reasons.grades },
-    },
-    notes: ["The grades of this experiment are unknown: its grader did not run."],
-  };
-  if (old) experiment.sources[old].observedAt = ago(190);
-  if (neverRead) experiment.sources[neverRead].observedAt = null;
-  return experimentSchema.parse(experiment);
-}
 
 function page(experiment: Experiment) {
   const view = render(createElement(ExperimentPage, { experiment }));
@@ -450,12 +189,30 @@ test("an unknown figure for each proof says it is unknown, with its reason", () 
   ).toEqual([true, true]);
 });
 
-test("while the merges are unknown and none is listed, the sources they were read from show with their repository ID and run key", () => {
-  const { mergesText } = page(fixture({ mergesUnknown: true }));
-  expect([repo, String(repositoryId), runKey].map((part) => mergesText?.includes(part))).toEqual([
-    true,
-    true,
-    true,
+test("the sources the merges were read from show with their repository ID and run key, whether the merges are unknown, known or zero", () => {
+  const source = { repo: "acme/linux-proofs", repositoryId: 902216, runKey: "pt-launch-4" };
+  const zero = fixture();
+  zero.delivered = {
+    ...zero.delivered,
+    merges: 0,
+    proofs: 0,
+    proofChanges: 0,
+    unknown: 0,
+    days: [],
+    pulls: [],
+    commits: [],
+  };
+  const shown = [fixture({ mergesUnknown: true }), fixture(), zero].map((experiment) => {
+    experiment.delivered.repositories = [source];
+    const text = page(experiment).mergesText ?? "";
+    return [source.repo, String(source.repositoryId), source.runKey].map((part) =>
+      text.includes(part)
+    );
+  });
+  expect(shown).toEqual([
+    [true, true, true],
+    [true, true, true],
+    [true, true, true],
   ]);
 });
 
@@ -1164,4 +921,32 @@ test("each per-proof figure shows the reason its own field gives, beside that fi
     costOwn: cost.includes(costReason),
     costOther: cost.includes(workReason),
   }).toEqual({ workOwn: true, workOther: false, costOwn: true, costOther: false });
+});
+
+test("the chooser says of each experiment whose ID names no repository of its own that it has no grade repository, and of no other", async () => {
+  const answer = fixture();
+  const list = {
+    receipt: { ...answer.receipt, scope: { kind: "all" } },
+    experiments: [
+      { id: "linux-exp-wren-one", sessions: 9, repository: true },
+      { id: "wren-launch", sessions: 4, repository: false },
+    ],
+  };
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(async () => Response.json(list), { preconnect: globalThis.fetch.preconnect })
+  );
+  try {
+    const view = showSurface({ scope: { kind: "all" }, window: { hours: 24 } });
+    await waitFor(() => expect(view.container.querySelectorAll("li")).toHaveLength(2));
+    const items = [...view.container.querySelectorAll("li")].map((item) => item.textContent ?? "");
+    view.unmount();
+    expect(
+      items.map((text) => [text.includes("wren-launch"), /\brepository\b/i.test(text)])
+    ).toEqual([
+      [false, false],
+      [true, true],
+    ]);
+  } finally {
+    fetchSpy.mockRestore();
+  }
 });

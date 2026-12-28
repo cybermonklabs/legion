@@ -9,18 +9,10 @@ const repositoryExperiment = /^linux-exp-[a-z0-9-]+$/;
 /** Whether an experiment names a repository of its own for the grades: `linux-exp-<id>`. */
 export const namesRepository = (experiment: string) => repositoryExperiment.test(experiment);
 
-/**
- * The repositories of the experiments for the grades, the one place that chooses them: a Linux
- * experiment `linux-exp-<id>` names the repository `<owner>/linux-exp-<id>`, with the owner from
- * `ACTIVITY_EXPERIMENT_REPOSITORY_OWNER`. `named` lists the experiments that name a repository,
- * `repositories` their full names (none while no owner is given), and `unnamed` says why the
- * experiments' grades are unknown, where they are: no owner is configured, or an experiment names
- * no repository. The merges do not use it.
- */
-export function experimentRepositories(
+function experimentRepositories(
   experiments: readonly string[],
   owner: string | undefined
-): { named: string[]; repositories: string[]; unnamed: string | null } {
+): { repositories: string[]; unnamed: string | null } {
   const named = experiments.filter(namesRepository);
   const without = experiments.filter((id) => !namesRepository(id));
   const one = without.length === 1;
@@ -32,7 +24,6 @@ export function experimentRepositories(
     unnamed = `${without.join(", ")} name${one ? "s" : ""} no repository of ${one ? "its" : "their"} own`;
   else if (named.length === 0) unnamed = "no experiment names a repository";
   return {
-    named,
     repositories: owner === undefined ? [] : named.map((id) => `${owner}/${id}`),
     unnamed,
   };
@@ -84,8 +75,10 @@ const difference = (newest: number | null, start: number | null) =>
 /**
  * The grades of each repository experiment over the window [from, to), by push time: the last
  * grade pushed before it, each grade pushed in it, and the change from the last grade before the
- * window (or else the first in it) to the newest in it. The repositories are the experiments'
- * full names as `experimentRepositories` gives them with `owner`. A grade whose run the grade
+ * window (or else the first in it) to the newest in it. The repositories are chosen here alone: a
+ * Linux experiment `linux-exp-<id>` names the repository `<owner>/linux-exp-<id>`, with `owner`
+ * from `ACTIVITY_EXPERIMENT_REPOSITORY_OWNER`, and no repository while no owner is given; the
+ * merges do not use them. A grade whose run the grade
  * registry does not admit, or whose admission is not known, shows no count and says why, and
  * leaves unknown each change and total it would be in. The totals are unknown while no owner is
  * configured, an experiment of the scope names no repository, or the registry names no grade of

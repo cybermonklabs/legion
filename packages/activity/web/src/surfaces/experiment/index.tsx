@@ -486,12 +486,12 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
         {delivered.repositories.length > 0 && (
           <p className={`mb-3 text-xs ${textMutedOnSurface}`}>
             Read from{" "}
-            {delivered.repositories
-              .map(
-                (source) =>
-                  `${source.repo} (repository ${source.repositoryId ?? "not named"} · run ${source.runKey})`
-              )
-              .join("; ")}
+            {delivered.repositories.map((source, index) => (
+              <span key={`${source.repo}\u0000${source.repositoryId}\u0000${source.runKey}`}>
+                {index === 0 ? "" : "; "}
+                {source.repo} (<Audit repositoryId={source.repositoryId} runKey={source.runKey} />)
+              </span>
+            ))}
           </p>
         )}
         {delivered.merges !== null &&

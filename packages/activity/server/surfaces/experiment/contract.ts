@@ -130,14 +130,15 @@ export const experimentSchema = z.strictObject({
     /** The framework's rule for a delivered proof, in words. */
     rule: z.string().min(1),
     /**
-     * The sources the read names for the experiments over the window, for audit only: each
-     * repository's full name and GitHub ID, and the run key the read resolved for the
+     * The sources the read names for the experiments over the window, and the source of each
+     * listed direct push, for audit only: each repository's full name and positive GitHub ID (the
+     * step keeps no answer whose rows lack one), and the run key the read resolved for the
      * experiment, as the read gives them. Nothing is chosen by them.
      */
     repositories: z.array(
       z.strictObject({
         repo: z.string().min(1),
-        repositoryId: z.int().positive().nullable(),
+        repositoryId: z.int().positive(),
         runKey: z.string().min(1),
       })
     ),

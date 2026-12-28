@@ -79,10 +79,13 @@ interface ReadRow {
   version: string | null;
 }
 
-interface SegmentRow {
+interface SourceRow {
   since: number;
+  segment: string;
   repositoryId: number;
   repo: string;
+  registration: string | null;
+  recorded: number;
   state: string | null;
   coveredFrom: number | null;
   coveredUntil: number | null;
@@ -130,7 +133,6 @@ const factKey = (row: {
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const mergeCount = (n: number) => plural(n, "merge", "merges");
 
-// The words of each way a merge's evidence is not complete or does not agree with itself.
 const gapWords = {
   attribution: (n: number) =>
     `the facts give ${mergeCount(n)} no single pull request and merge time, or one pull request two merge commits`,
@@ -143,7 +145,6 @@ const gapWords = {
 };
 type Gap = keyof typeof gapWords;
 
-// Whether a file's status agrees with its paths and counts.
 function fits({ status, oldPath, newPath, before, after }: FileRow) {
   switch (status) {
     case "added":
@@ -168,13 +169,9 @@ function fits({ status, oldPath, newPath, before, after }: FileRow) {
   }
 }
 
-// Whether a file has a proof side; a copy has one side, its new path.
 const touchesProof = (file: FileRow) =>
   (file.status !== "copied" && proofPath(file.oldPath)) || proofPath(file.newPath);
 
-// A merge's or commit's kind by the framework's rule from its files and the facts' evidence of the
-// file list, or the gap that leaves it unknown. Each side of a file is judged by its own path; a
-// copy has one side, its new path.
 function kindOf(evidence: string, files: readonly FileRow[]): { kind: MergeKind; gap: Gap | null } {
   if (evidence === "disagree" || !files.every(fits)) return { kind: "unknown", gap: "fit" };
   let adds = false;
@@ -199,7 +196,6 @@ function kindOf(evidence: string, files: readonly FileRow[]): { kind: MergeKind;
   return { kind: adds ? "proof" : "proofChange", gap: null };
 }
 
-// The one kind of a merge or commit that several sources name: theirs when they agree.
 function agreedKind(
   facts: readonly FactRow[],
   files: Map<string, FileRow[]>
@@ -224,9 +220,6 @@ export interface MergesRead {
   source: ExperimentSource;
 }
 
-// Why the merges are unknown before any fact is read: the configuration names no project, or
-// the merge facts were never kept, with the failure and its time when the step failed. Null when
-// a read was kept.
 function readGap(db: Database, project: string | undefined): string | null {
   if (project === undefined)
     return "ACTIVITY_EXPERIMENT_PROJECT names no project for the scoped merge facts read";
@@ -238,32 +231,39 @@ function readGap(db: Database, project: string | undefined): string | null {
     : `the merge facts could not be read since ${time(preparation.failedAt)}: ${preparation.reason}`;
 }
 
-// The coverage of the window [from, to) by the read's answers for each experiment ID: why the
-// merges are unknown, where they are, and the sources the answers name over the window. An
-// experiment's merges are unknown when it was not read, its answers do not hold the window, an
-// answer over the window does not agree with itself or names no source, its answers name two
-// publications or two run keys, an answer over the window holds a merge or commit of a source it
-// recorded no coverage for, or a source of an answer over the window is not complete over that
-// answer's part of the window.
+type Source = Delivered["repositories"][number];
+
+function sourcesOf(sources: Iterable<Source>): Source[] {
+  const unique = new Map<string, Source>();
+  for (const { repo, repositoryId, runKey } of sources)
+    unique.set(JSON.stringify([repo, repositoryId, runKey]), { repo, repositoryId, runKey });
+  return [...unique.values()].sort(
+    (a, b) =>
+      a.repo.localeCompare(b.repo) ||
+      a.repositoryId - b.repositoryId ||
+      a.runKey.localeCompare(b.runKey)
+  );
+}
+
 function coverageOf(db: Database, ids: readonly string[], from: number, to: number) {
   const reasons: string[] = [];
-  const sources = new Map<string, Delivered["repositories"][number]>();
+  const sources: Source[] = [];
   const readsOf = db.query<ReadRow, [string]>(
     `SELECT requested_since AS since, requested_until AS until, consistent, run_key AS runKey, version
      FROM experiment_merge_reads WHERE experiment_id = ? ORDER BY requested_since`
   );
-  const segmentsOf = db.query<SegmentRow, [string]>(
-    `SELECT requested_since AS since, repository_id AS repositoryId, repo, state,
-       covered_from AS coveredFrom, covered_until AS coveredUntil, reason
-     FROM experiment_merge_coverage WHERE experiment_id = ? ORDER BY requested_since, segment`
-  );
-  const uncoveredOf = db.query<{ since: number; repositoryId: number; repo: string }, [string]>(
-    `SELECT DISTINCT f.requested_since AS since, f.repository_id AS repositoryId, f.repo
-     FROM experiment_merge_facts f
-     WHERE f.experiment_id = ?1 AND NOT EXISTS (
-       SELECT 1 FROM experiment_merge_coverage c WHERE c.experiment_id = f.experiment_id
-         AND c.requested_since = f.requested_since AND c.segment = f.segment)
-     ORDER BY f.requested_since, f.repo, f.repository_id`
+  const sourcesOfAnswers = db.query<SourceRow, [string]>(
+    `SELECT * FROM (
+       SELECT s.requested_since AS since, s.segment,
+         json_extract(s.segment, '$[0]') AS repositoryId, json_extract(s.segment, '$[1]') AS repo,
+         json_extract(s.segment, '$[2]') AS registration, c.segment IS NOT NULL AS recorded,
+         c.state, c.covered_from AS coveredFrom, c.covered_until AS coveredUntil, c.reason
+       FROM (SELECT requested_since, segment FROM experiment_merge_coverage WHERE experiment_id = ?1
+         UNION SELECT requested_since, segment FROM experiment_merge_facts WHERE experiment_id = ?1) s
+       LEFT JOIN experiment_merge_coverage c ON c.experiment_id = ?1
+         AND c.requested_since = s.requested_since AND c.segment = s.segment)
+     ORDER BY since, recorded, iif(recorded, NULL, repo), iif(recorded, NULL, repositoryId),
+       iif(recorded, NULL, registration), segment`
   );
   for (const id of ids) {
     const reads = readsOf.all(id);
@@ -294,46 +294,40 @@ function coverageOf(db: Database, ids: readonly string[], from: number, to: numb
       );
       continue;
     }
-    const segments = segmentsOf.all(id);
-    const uncovered = uncoveredOf.all(id);
+    const answers = sourcesOfAnswers.all(id);
     for (const read of over) {
-      const own = segments.filter((segment) => segment.since === read.since);
-      const unrecorded = uncovered.filter((source) => source.since === read.since);
+      const own = answers.filter((source) => source.since === read.since);
       const { runKey } = read;
-      if ((own.length === 0 && unrecorded.length === 0) || runKey === null) {
-        reasons.push(`the merge facts read names no source for ${id}`);
+      const answer = `the merge facts read for ${id} over ${time(read.since)} to ${time(read.until)}`;
+      if (own.length === 0 || runKey === null) {
+        reasons.push(`${answer} names no source`);
         continue;
       }
-      const listed = (source: { repo: string; repositoryId: number }) =>
-        sources.set(JSON.stringify([source.repo, source.repositoryId, runKey]), {
-          repo: source.repo,
-          repositoryId: source.repositoryId,
-          runKey,
-        });
-      for (const source of unrecorded) {
-        listed(source);
-        reasons.push(`the merge facts read for ${id} recorded no coverage for ${source.repo}`);
-      }
-      for (const segment of own) {
-        listed(segment);
+      for (const source of own) {
+        sources.push({ repo: source.repo, repositoryId: source.repositoryId, runKey });
+        if (source.recorded === 0) {
+          const registration =
+            source.registration === null
+              ? "no registration version"
+              : `registration version ${source.registration}`;
+          reasons.push(
+            `${answer} recorded no coverage for ${source.repo} (repository ${source.repositoryId}, ${registration})`
+          );
+          continue;
+        }
         const covered =
-          segment.state === "complete" &&
-          segment.coveredFrom !== null &&
-          segment.coveredFrom <= Math.max(from, read.since) &&
-          segment.coveredUntil !== null &&
-          segment.coveredUntil >= Math.min(to, read.until);
-        if (!covered) reasons.push(segment.reason || coverageNotVerified);
+          source.state === "complete" &&
+          source.coveredFrom !== null &&
+          source.coveredFrom <= Math.max(from, read.since) &&
+          source.coveredUntil !== null &&
+          source.coveredUntil >= Math.min(to, read.until);
+        if (!covered) reasons.push(source.reason || coverageNotVerified);
       }
     }
   }
   return {
     reason: reasons.length === 0 ? null : [...new Set(reasons)].join("; "),
-    repositories: [...sources.values()].sort(
-      (a, b) =>
-        a.repo.localeCompare(b.repo) ||
-        (a.repositoryId ?? 0) - (b.repositoryId ?? 0) ||
-        a.runKey.localeCompare(b.runKey)
-    ),
+    repositories: sourcesOf(sources),
   };
 }
 
@@ -357,7 +351,6 @@ function filesOf(db: Database, ids: string) {
 const changedPaths = (files: readonly FileRow[]) =>
   files.length === 0 ? null : files.flatMap((file) => file.newPath ?? file.oldPath ?? []);
 
-// The facts of each merge revision, (`repository_id`, `sha`), whatever source or experiment names it.
 function byRevision(facts: readonly FactRow[], kind: FactRow["kind"]) {
   const revisions = new Map<string, FactRow[]>();
   for (const fact of facts) {
@@ -374,14 +367,23 @@ function byRevision(facts: readonly FactRow[], kind: FactRow["kind"]) {
  * asked for each experiment's ID as `experimentIdOf` gives it, in `project`. A merge is one merge
  * revision, (`repository_id`, `sha`), counted once whatever sources or experiments name it. The
  * merges are unknown, with the reason, when an experiment has no ID the read takes, the
- * configuration names no project, the facts were never kept, the read's answers do not cover the
- * window (`coverageOf`), or a merge has no merge time, or two. A merge whose attribution the facts
- * do not settle (one revision with two pull requests or two times, or one pull request with two
- * revisions), or whose files are not complete or do not agree, is unknown and leaves every count
- * it would be in unknown. A commit of the window pushed outside a pull request is never counted:
- * a confirmed direct push that touches a proof file is listed in `commits`, with its time where
- * the facts give one, and a commit whose pull request is not resolved and that touches a proof
- * file, or may, leaves the proof counts of its day and of the window unknown.
+ * configuration names no project, the facts were never kept, or the read's answers do not cover
+ * the window: an experiment was not read, its answers do not hold the window, an answer over the
+ * window does not agree with itself or names no source, its answers name two publications or two
+ * run keys, an answer over the window holds a merge or commit of a segment (repository ID,
+ * repository and registration version) it recorded no coverage for, or a source of an answer over
+ * the window is not complete over that answer's part of the window. A merge with no merge time,
+ * or two, leaves them unknown too. A merge whose attribution the facts do not settle (one revision
+ * with two pull requests or two times, or one pull request with two revisions, across every
+ * segment, piece and experiment), or whose files are not complete or do not agree, is unknown and
+ * leaves every count it would be in unknown. A commit of the window pushed outside a pull request
+ * is never counted: a confirmed direct push that touches a proof file is listed in `commits`, with
+ * its time where the facts give one, and a commit whose pull request is not resolved and that
+ * touches a proof file, or may, leaves the proof counts of its day and of the window unknown.
+ * `repositories` lists each source of an answer over the window and the source of each listed
+ * direct push. Each kept row's repository ID and run key are taken as given: the merge facts
+ * model (`mergeFactsMigrations`) keeps only rows that name a positive repository ID under an
+ * answer whose run key is not empty.
  */
 export function readMerges(
   db: Database,
@@ -535,7 +537,7 @@ export function readMerges(
   return {
     delivered: {
       rule: deliveredRule,
-      repositories: coverage.repositories,
+      repositories: sourcesOf([...coverage.repositories, ...direct]),
       ...countsOf(
         pulls.map((pull) => pull.kind),
         unresolvedDays.size > 0
