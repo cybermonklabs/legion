@@ -384,6 +384,28 @@ func (w *TaskWorkflow) ReviewChecksPending(ctx context.Context, q store.Queryer,
 	return reviewChecksHold(reads), err
 }
 
+// reviewPassAtALeftHead reports whether a is a review whose reported pass waits for CI at a head
+// that each pull request it reads has left (readReviewChecks' pull_not_current): the evidence it
+// waits for can never arrive at that head.
+func (w *TaskWorkflow) reviewPassAtALeftHead(a *TaskAttempt) bool {
+	launch := a.LatestLaunch()
+	if a.Report == nil || a.Report.Verdict != "pass" || !PlanTask(a.Definition).ReviewsWork() ||
+		launch == nil || launch.Placement == nil || a.Report.Commit == "" || a.Report.Commit != launch.Placement.Revision {
+		return false
+	}
+	head := a.Report.Commit
+	for _, pull := range w.reviewPulls(a, launch.Placement, head) {
+		at := head
+		if joined := w.joiningPull(a, pull); joined != nil {
+			pull, at = joined, joined.Head
+		}
+		if pull.Head == at && pull.State != "closed" {
+			return false
+		}
+	}
+	return true
+}
+
 func (w *TaskWorkflow) ProjectReviewChecks(ctx context.Context, q store.Queryer, evidence ReviewCIEvidenceReader) error {
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
