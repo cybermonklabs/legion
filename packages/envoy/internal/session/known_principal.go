@@ -209,11 +209,24 @@ func (s *KnownSessions) JudgeRegistration(ctx context.Context, sessionID, princi
 	return err
 }
 
+// JudgeClaim reports whether a role claim of sessionID by principal may record the projects its
+// token names: where JudgeRegistration would admit it, by a record that names a registration. A
+// record names none before the session's first registration is recorded, nor from the admission of
+// one under another principal until that one is recorded. It reports false where no store is open.
+func (s *KnownSessions) JudgeClaim(ctx context.Context, sessionID, principal string, beforeClear func(Admission) error) (bool, error) {
+	judged, err := s.judgeRegistration(ctx, sessionID, principal, beforeClear)
+	if errors.Is(err, ErrKnownSessionsUnavailable) {
+		return false, nil
+	}
+	return judged.recorded, err
+}
+
 type judgedRegistration struct {
 	watcher   *kvwatch.Watcher
 	kv        bus.KeyValue
 	stored    bus.LeaderEntry
 	admission Admission
+	recorded  bool
 	clears    bool
 }
 
@@ -235,7 +248,7 @@ func (s *KnownSessions) judgeRegistration(ctx context.Context, sessionID, princi
 	}
 	held := leaderRegistration(stored)
 	holder := held.keyHolder()
-	judged := judgedRegistration{watcher: watcher, kv: kv, stored: stored, admission: Admission{
+	judged := judgedRegistration{watcher: watcher, kv: kv, stored: stored, recorded: held.PrincipalRecorded, admission: Admission{
 		revision: stored.Revision, streamCreated: streamCreated,
 		keyPrincipal: holder, keyThumbprint: held.KeyThumbprint, proofHash: held.ProofHash,
 	}}

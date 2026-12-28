@@ -44,7 +44,7 @@ func (s stopScopeRig) claimsLive(t *testing.T, projects ...string) ClaimRegistra
 	if err != nil {
 		t.Fatalf("refresh the session for the claim: %v", err)
 	}
-	if err := s.r.ClaimCredentialWithin(testwait.Context(t), stopScopeSession, registration, projects, true); err != nil {
+	if _, err := s.r.ClaimCredentialWithin(testwait.Context(t), stopScopeSession, registration, projects, true); err != nil {
 		t.Fatalf("write the claim's credential: %v", err)
 	}
 	return registration
@@ -86,6 +86,46 @@ func TestAClaimsScopeSurvivesACleanStopBetweenItsTwoWrites(t *testing.T) {
 	s.claimsKnown(t, claim, "PRIV")
 	touch()
 	s.requireScope(t, "PRIV")
+}
+
+// TestAStopRecordsNoScopeWhereABrokerTokensEntryHasNone: a registration refused for its topics has
+// narrowed the projects of the session's entry, and none is left on it after that or after a claim
+// of no project. The stopped session's record then names none either, though it named more before.
+func TestAStopRecordsNoScopeWhereABrokerTokensEntryHasNone(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		kept   []string
+		claims bool
+	}{
+		{"the narrowing left one project and a claim of none followed", []string{"PRIV"}, true},
+		{"the narrowing left none", nil, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := newStopScopeRig(t)
+			s.registers(t, "admission-a", "INFRA", "PRIV")
+			if _, narrowed, err := s.r.NarrowCredentialWithin(testwait.Context(t), stopScopeSession, row.kept); err != nil || !narrowed {
+				t.Fatalf("narrow the entry's projects to %v: narrowed %t, %v", row.kept, narrowed, err)
+			}
+			var claim ClaimRegistration
+			if row.claims {
+				claim = s.claimsLive(t)
+			}
+			touch := s.stops(t)
+			if row.claims {
+				s.claimsKnown(t, claim)
+			}
+			touch()
+			record, found, err := s.known.Read(testwait.Context(t), stopScopeSession)
+			if err != nil || !found {
+				t.Fatalf("read the known-session record: found %t, %v", found, err)
+			}
+			if record.ScopeRecorded() || len(record.ScopeProjects()) != 0 {
+				t.Errorf("the stopped session's record is scoped to %v (recorded %t), want none", record.ScopeProjects(), record.ScopeRecorded())
+			}
+		})
+	}
 }
 
 func TestAStopAndAClaimOfAnOlderRegistrationLeaveANewerRegistrationsScope(t *testing.T) {

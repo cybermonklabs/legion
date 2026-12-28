@@ -2052,13 +2052,16 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			return
 		}
 		claimantInstanceID := body.ClientInstanceID
-		var unproven error
-		if _, held := heldProjects(r); held {
-			if unproven = d.judgeClaimant(ctx, r, body.SessionID); unproven == nil {
-				d.consumers.admitHeld(r, body.SessionID)
-			}
+		_, brokerToken := brokerCaller(r)
+		mayRecord := true
+		var unjudged error
+		if brokerToken {
+			mayRecord, unjudged = d.judgeClaimant(ctx, r, body.SessionID)
 		}
-		_, before := d.sessions.Lookup(body.SessionID)
+		standing, before := d.sessions.Lookup(body.SessionID)
+		if mayRecord && sameProjects(standing.Projects, registeringProjects(r)) {
+			d.consumers.admitHeld(r, body.SessionID)
+		}
 		// The registration is rewritten as self-subscribed through this listener from one read of
 		// the stream leader's record, written at that read's revision
 		// (session.SessionRegistry.PutClearingGap), so a write the server or another writer lands
@@ -2088,8 +2091,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// admission token and registration time: the claim below is stamped at that time
 		// (store.RoleClaimRequest.RegisteredAt says why), and its interest write names that machine,
 		// so the session's entry and its interest row name the same listener.
-		_, brokerToken := brokerCaller(r)
-		prior, own, registration, err := d.refreshClaimant(ctx, body.SessionID, machineID)
+		prior, own, registration, err := d.refreshClaimant(ctx, body.SessionID, machineID, !mayRecord)
 		if err != nil {
 			writeStoreError(ctx, w, fmt.Errorf("refresh role claimant registration: %w", err), http.StatusServiceUnavailable)
 			return
@@ -2296,14 +2298,21 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				return
 			}
 			landed = true
-			if brokerToken || !own {
-				if unproven == nil {
-					unproven = d.recordClaimant(ctx, r, body.SessionID, registration)
+			if mayRecord && (brokerToken || !own) {
+				mayRecord, unjudged = d.judgeClaimant(ctx, r, body.SessionID)
+				if mayRecord {
+					if err := d.recordClaimant(ctx, r, body.SessionID, registration); err != nil {
+						writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
+						return
+					}
 				}
-				if unproven != nil && !errors.Is(unproven, errRegistrationContinuity) && !errors.Is(unproven, session.ErrKnownSessionsUnavailable) {
-					writeStoreError(ctx, w, unproven, http.StatusServiceUnavailable)
-					return
-				}
+			}
+			if unjudged != nil {
+				logger.Warn("listener role claim landed, but its token was not judged by the session's known-session record; the session's projects stay as they were and the claim is answered 503 so its client claims again",
+					slog.String("role", body.Role), slog.String("session_id", body.SessionID), slog.String("error", unjudged.Error()))
+				w.Header().Set("Retry-After", "1")
+				writeJSONError(w, http.StatusServiceUnavailable, unjudged.Error())
+				return
 			}
 			handoverWarning, handoverErr := claimHandover(ctx, r, d, logger, body.Role, replaced, body.SessionID, tries.replaced == replaced)
 			startHandover(*d.delivery, body.Role, runTakenRoleDrain)
@@ -2334,33 +2343,42 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 }
 
 // refreshClaimant is a role claim's refresh of sessionID's registration through this listener, of
-// machine machineID (session.SessionRegistry.PutClearingGap). A listener whose NATS user holds no
-// session-consumer grant relays no session (sessionRelays.wanted), so its refresh keeps the machine
-// the record names (PutClearingGapKeepingMachine): moved here, the session's relay would stop where
-// it runs and start nowhere until its next registration.
-func (d *listenerDeps) refreshClaimant(ctx context.Context, sessionID, machineID string) (session.SessionEntry, bool, session.ClaimRegistration, error) {
-	if d.consumers.configuredNoGrant() {
+// machine machineID (session.SessionRegistry.PutClearingGap). The refresh of a claim that may not
+// change the session's projects, keepMachine, leaves the session's relay where the session
+// registered (PutClearingGapKeepingMachine). So does each refresh of a listener whose NATS user
+// holds no session-consumer grant, which relays no session (sessionRelays.wanted): moved here, the
+// relay would stop where it runs and start nowhere until the session's next registration.
+func (d *listenerDeps) refreshClaimant(ctx context.Context, sessionID, machineID string, keepMachine bool) (session.SessionEntry, bool, session.ClaimRegistration, error) {
+	if keepMachine || d.consumers.configuredNoGrant() {
 		return d.sessions.PutClearingGapKeepingMachine(ctx, sessionID, machineID, true)
 	}
 	return d.sessions.PutClearingGap(ctx, sessionID, machineID, true)
 }
 
-func (d *listenerDeps) judgeClaimant(ctx context.Context, r *http.Request, sessionID string) error {
+func (d *listenerDeps) judgeClaimant(ctx context.Context, r *http.Request, sessionID string) (mayRecord bool, err error) {
+	readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(handoverReadBound))
+	defer cancel()
 	caller, _ := brokerCaller(r)
-	if err := d.known.JudgeRegistration(ctx, sessionID, requestPrincipal(r), registrationContinues(caller, "")); err != nil {
-		return fmt.Errorf("judge the role claimant's token by the session's known-session record: %w", err)
+	mayRecord, err = d.known.JudgeClaim(readCtx, sessionID, requestPrincipal(r), registrationContinues(caller, ""))
+	switch {
+	case errors.Is(err, errRegistrationContinuity):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("judge the role claimant's token by the session's known-session record: %w", err)
 	}
-	return nil
+	return mayRecord, nil
 }
 
 func (d *listenerDeps) recordClaimant(ctx context.Context, r *http.Request, sessionID string, registration session.ClaimRegistration) error {
-	if err := d.judgeClaimant(ctx, r, sessionID); err != nil {
-		return err
-	}
 	projects := registeringProjects(r)
 	_, brokerToken := brokerCaller(r)
-	if err := d.sessions.ClaimCredentialWithin(ctx, sessionID, registration, projects, brokerToken); err != nil {
+	recorded, err := d.sessions.ClaimCredentialWithin(ctx, sessionID, registration, projects, brokerToken)
+	if err != nil {
 		return fmt.Errorf("record the role claimant's credential: %w", err)
+	}
+	if recorded {
+		d.consumers.admitHeld(r, sessionID)
+		d.consumers.resumeHeld(r, sessionID)
 	}
 	if !brokerToken {
 		return nil

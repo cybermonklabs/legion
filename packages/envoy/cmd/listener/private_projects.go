@@ -163,6 +163,11 @@ func sameProjects(a, b []string) bool {
 	return slices.Equal(a, b) || slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
 }
 
+func entryNames(sessions *session.SessionRegistry, sessionID string, projects []string) bool {
+	entry, err := sessions.Get(sessionID)
+	return err == nil && len(projects) > 0 && sameProjects(projects, entry.Projects)
+}
+
 const registrationRepairFailed = "registration_repair_failed"
 
 // registrationRepairRefusal is that 503, with Retry-After: 1: the client's next registration

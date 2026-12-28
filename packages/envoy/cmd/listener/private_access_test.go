@@ -334,6 +334,7 @@ func TestAnEdgeRelaysAPrivateRecordByTheSessionsAccess(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			c := &accessCase{rig: newEdgeRigServing(t, both, func(relays *sessionRelays) { relays.nakDelay = 20 * time.Millisecond })}
+			c.rig.deps.known = openKnownSessionsOn(t, c.rig.harness.client.Conn, time.Now)
 			c.rig.deps.consumers.consumers.SetMaxAckPending(relayEdgeInFlight)
 			c.standIn = startSessionStandIn(t, c.rig.url, accessSession, answerDone)
 			c.register(t, http.StatusOK, c.token(row.start...), c.topics(row.start...)...)

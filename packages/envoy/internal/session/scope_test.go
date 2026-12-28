@@ -142,7 +142,7 @@ func TestAClaimsRefreshKeepsTheCredentialAndALandedClaimRecordsItsOwn(t *testing
 			}
 			if row.landed {
 				now.Advance(time.Second)
-				if err := r.ClaimCredentialWithin(ctx, sessionID, registration, []string{"INFRA"}, true); err != nil {
+				if _, err := r.ClaimCredentialWithin(ctx, sessionID, registration, []string{"INFRA"}, true); err != nil {
 					t.Fatalf("record the landed claim's credential: %v", err)
 				}
 			}
@@ -217,8 +217,8 @@ func TestAClaimsCredentialIsWrittenOnlyOverTheRegistrationItsRefreshLeft(t *test
 				case row.between != nil:
 					row.between(t, other, now, sessionID, frozen)
 				}
-				if err := r.ClaimCredentialWithin(ctx, sessionID, registration, row.claims, row.claimBroker); err != nil {
-					t.Fatalf("record the claim's credential: %v", err)
+				if recorded, err := r.ClaimCredentialWithin(ctx, sessionID, registration, row.claims, row.claimBroker); err != nil || recorded != (row.between == nil) {
+					t.Fatalf("record the claim's credential: recorded %t, %v; want %t", recorded, err, row.between == nil)
 				}
 				stored, found, err := other.StoredByWriter(ctx, sessionID)
 				if err != nil || !found {
@@ -262,7 +262,7 @@ func TestAClaimThatNamesNoProjectIsRecordedOnlyForAService(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: refresh: %v", row.name, err)
 		}
-		if err := r.ClaimCredentialWithin(ctx, row.sessionID, registration, []string{}, row.broker); err != nil {
+		if _, err := r.ClaimCredentialWithin(ctx, row.sessionID, registration, []string{}, row.broker); err != nil {
 			t.Fatalf("%s: record the claim's credential: %v", row.name, err)
 		}
 		stored, found, err := r.StoredByWriter(ctx, row.sessionID)
@@ -333,7 +333,7 @@ func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 			if projects == nil {
 				return
 			}
-			if err := r.ClaimCredentialWithin(testwait.Context(t), sessionID, registration, projects, broker); err != nil {
+			if _, err := r.ClaimCredentialWithin(testwait.Context(t), sessionID, registration, projects, broker); err != nil {
 				t.Fatalf("record the claim's credential on %s: %v", sessionID, err)
 			}
 		}

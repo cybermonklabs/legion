@@ -63,7 +63,8 @@ func TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken(t *
 			return err
 		}},
 		{"claim credential", false, func() error {
-			return reg.ClaimCredentialWithin(t.Context(), key, ClaimRegistration{UpdatedAt: 9}, []string{"PRIV"}, true)
+			_, err := reg.ClaimCredentialWithin(t.Context(), key, ClaimRegistration{UpdatedAt: 9}, []string{"PRIV"}, true)
+			return err
 		}},
 		{"edge renewal", true, func() error {
 			return reg.RenewWithin(t.Context(), key, func(SessionEntry) bool { return true }, nil)

@@ -725,7 +725,7 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						if err := rig.deps.sessions.ClaimCredentialWithin(testwait.Context(t), sessionID, registration, []string{"INFRA", "PRIV"}, true); err != nil {
+						if _, err := rig.deps.sessions.ClaimCredentialWithin(testwait.Context(t), sessionID, registration, []string{"INFRA", "PRIV"}, true); err != nil {
 							t.Fatal(err)
 						}
 					}

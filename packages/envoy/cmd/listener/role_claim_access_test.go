@@ -56,6 +56,32 @@ func (c *accessCase) tokenOf(caller *ciphertokentest.Caller, person string, proj
 	return token
 }
 
+func registrationProof(t *testing.T, registered *httptest.ResponseRecorder) string {
+	t.Helper()
+	var proof string
+	if err := json.Unmarshal(registrationKeyFields(t, registered.Body.Bytes())["registration_proof"], &proof); err != nil || proof == "" {
+		t.Fatalf("the registration answers the proof %q, %v", proof, err)
+	}
+	return proof
+}
+
+func (c *accessCase) registerProving(t *testing.T, caller *ciphertokentest.Caller, token, proof string, topics ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	c.rig.harness.sessionClock.Advance(time.Millisecond)
+	body := strings.TrimSuffix(consumerRegistration(accessSession, "epoch-1", topics...), "}") + fmt.Sprintf(`,"registration_proof":%q}`, proof)
+	recorder := httptest.NewRecorder()
+	c.rig.handler.ServeHTTP(recorder, brokerTokenRequest(t, caller, http.MethodPost, "/v1/interests/subscribe", token, body))
+	return recorder
+}
+
+func (c *accessCase) giveRoleToAPeer(t *testing.T) {
+	t.Helper()
+	const peer = "ses_access_peer"
+	token := c.rig.personToken(peer, "PRIV")
+	requireStatus(t, c.rig.subscribe(t, token, peer), http.StatusOK, "the peer's registration")
+	requireStatus(t, c.claimWith(t, c.rig.caller, token, peer), http.StatusOK, "the peer's claim")
+}
+
 type recordedProjects struct {
 	entry, admitted, record []string
 	entryKnown, recordKnown bool
@@ -90,7 +116,6 @@ func (r recordedProjects) same(other recordedProjects) bool {
 // INFRA as before, so INFRA's record arrives and PRIV's does not.
 func TestARoleClaimThatTheSessionsKeyDoesNotProveKeepsItsProjects(t *testing.T) {
 	t.Parallel()
-	const peer = "ses_access_peer"
 	for _, listener := range []struct {
 		name string
 		edge bool
@@ -108,10 +133,12 @@ func TestARoleClaimThatTheSessionsKeyDoesNotProveKeepsItsProjects(t *testing.T) 
 				}
 				return func() {}
 			}},
+			{name: "accepted, no known-session store built", want: http.StatusOK, gone: true, prepare: func(_ *testing.T, c *accessCase, _ *knownLeaderReads) func() {
+				c.rig.deps.known = nil
+				return func() {}
+			}},
 			{name: "refused", want: http.StatusConflict, prepare: func(t *testing.T, c *accessCase, _ *knownLeaderReads) func() {
-				token := c.rig.personToken(peer, "PRIV")
-				requireStatus(t, c.rig.subscribe(t, token, peer), http.StatusOK, "the peer's registration")
-				requireStatus(t, c.claimWith(t, c.rig.caller, token, peer), http.StatusOK, "the peer's claim")
+				c.giveRoleToAPeer(t)
 				return func() {}
 			}},
 			{name: "failed", want: http.StatusRequestEntityTooLarge, prepare: func(t *testing.T, c *accessCase, _ *knownLeaderReads) func() {
@@ -121,6 +148,10 @@ func TestARoleClaimThatTheSessionsKeyDoesNotProveKeepsItsProjects(t *testing.T) 
 				reads.arm(accessSession, func(context.Context, int) error {
 					return errors.New("the leader of the known sessions does not answer")
 				}, nil)
+				return reads.disarm
+			}},
+			{name: "the read of the session's record is denied", want: http.StatusServiceUnavailable, prepare: func(_ *testing.T, _ *accessCase, reads *knownLeaderReads) func() {
+				reads.arm(accessSession, func(context.Context, int) error { return bus.ErrPublishDenied }, nil)
 				return reads.disarm
 			}},
 		} {
@@ -185,32 +216,239 @@ func TestAProvenRoleClaimRecordsItsTokensProjects(t *testing.T) {
 	}
 }
 
-// TestAnEdgeRoleClaimIsJudgedByTheRegistrationThatItsRefreshFound: between the first read of the
-// session's record that a claim makes and its refresh, the session registers again by its proof
-// under another key. The projects recorded are those of that registration, not the claim's.
-func TestAnEdgeRoleClaimIsJudgedByTheRegistrationThatItsRefreshFound(t *testing.T) {
+// TestARoleClaimDuringARegistrationKeepsTheRegistrationsProjects: a claim arrives once a
+// registration of the session under another key has written the session's entry and before it has
+// written its known-session record. The claim is accepted, the registration is stored, and the
+// entry, the record and an edge listener's admission name the registration's projects.
+func TestARoleClaimDuringARegistrationKeepsTheRegistrationsProjects(t *testing.T) {
 	t.Parallel()
-	c, reads := newClaimCase(t, true)
-	registered := c.rig.subscribe(t, c.token("INFRA"), accessSession, c.topics("INFRA")...)
-	requireStatus(t, registered, http.StatusOK, "the session's registration")
-	var proof string
-	if err := json.Unmarshal(registrationKeyFields(t, registered.Body.Bytes())["registration_proof"], &proof); err != nil || proof == "" {
-		t.Fatalf("the registration answers the proof %q, %v", proof, err)
-	}
-	next := ciphertokentest.NewCaller(t)
-	token := c.tokenOf(next, "eve@example.com", "INFRA")
-	body := strings.TrimSuffix(consumerRegistration(accessSession, "epoch-1", c.topics("INFRA")...), "}") + fmt.Sprintf(`,"registration_proof":%q}`, proof)
-	taken := httptest.NewRecorder()
-	reads.arm(accessSession, func(context.Context, int) error { return nil }, func(int, error) {
-		reads.disarm()
-		c.rig.harness.sessionClock.Advance(time.Millisecond)
-		c.rig.handler.ServeHTTP(taken, brokerTokenRequest(t, next, http.MethodPost, "/v1/interests/subscribe", token, body))
-	})
-	requireStatus(t, c.claimWith(t, c.rig.caller, c.token("PRIV"), accessSession), http.StatusOK, "the claim")
-	requireStatus(t, taken, http.StatusOK, "the registration by the session's proof")
+	for _, edge := range []bool{false, true} {
+		for _, first := range []bool{false, true} {
+			t.Run(fmt.Sprintf("edge %t, the session's first registration %t", edge, first), func(t *testing.T) {
+				t.Parallel()
+				c, _ := newClaimCase(t, edge)
+				var proof string
+				if !first {
+					registered := c.rig.subscribe(t, c.token("PRIV"), accessSession, c.topics("PRIV")...)
+					requireStatus(t, registered, http.StatusOK, "the session's first registration")
+					proof = registrationProof(t, registered)
+				}
+				var claims []*httptest.ResponseRecorder
+				c.rig.deps.afterRegistrationUnlock = func(string) {
+					claims = append(claims, c.claimWith(t, c.rig.caller, c.token("PRIV"), accessSession))
+				}
+				next := ciphertokentest.NewCaller(t)
+				registered := c.registerProving(t, next, c.tokenOf(next, "eve@example.com", "INFRA"), proof, c.topics("INFRA")...)
+				if len(claims) != 1 {
+					t.Fatalf("precondition: %d claims were made during the registration, want 1", len(claims))
+				}
+				requireStatus(t, claims[0], http.StatusOK, "the claim during the registration")
+				requireStatus(t, registered, http.StatusOK, "the registration under another key")
 
-	if after := c.recorded(t, true); !slices.Equal(after.entry, []string{"INFRA"}) || !slices.Equal(after.record, []string{"INFRA"}) {
-		t.Fatalf("after the claim the session's projects read %+v, want INFRA on its entry and its record", after)
+				want := recordedProjects{entry: []string{"INFRA"}, record: []string{"INFRA"}, entryKnown: true, recordKnown: true}
+				if edge {
+					want.admitted = []string{"INFRA"}
+				}
+				if after := c.recorded(t, true); !after.same(want) {
+					t.Fatalf("after the registration the session's projects read %+v, want %+v", after, want)
+				}
+			})
+		}
+	}
+}
+
+// TestARoleClaimMovesTheRelayOnlyWhereItsKeyIsProven: a claim through a listener on another machine
+// than the one the session registered on moves the session's relay there where the claim's token
+// proves the session's key. Any other claim leaves it where it is, and the session goes on
+// receiving its messages.
+func TestARoleClaimMovesTheRelayOnlyWhereItsKeyIsProven(t *testing.T) {
+	t.Parallel()
+	for _, edge := range []bool{false, true} {
+		for _, row := range []struct {
+			name, machine string
+			proven        bool
+		}{{"proven", "another-machine", true}, {"not proven", "test-machine", false}} {
+			t.Run(fmt.Sprintf("edge %t, %s", edge, row.name), func(t *testing.T) {
+				t.Parallel()
+				c, _ := newClaimCase(t, edge)
+				c.standIn = startSessionStandIn(t, c.rig.url, accessSession, answerDone)
+				c.register(t, http.StatusOK, c.token("INFRA"), c.topics("INFRA")...)
+				c.requireNone(t)
+				caller, token := c.rig.caller, c.token("PRIV")
+				if !row.proven {
+					caller = ciphertokentest.NewCaller(t)
+					token = c.tokenOf(caller, "eve@example.com", "PRIV")
+				}
+
+				logger := c.rig.harness.config.logger
+				c.rig.handler = apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, c.rig.broker), edgeProjects: c.rig.projects, logger: logger},
+					roleSetHandler(c.rig.deps, "another-machine", logger))
+				requireStatus(t, c.claimWith(t, caller, token, accessSession), http.StatusOK, "the claim through the other machine's listener")
+
+				entry, found, err := c.rig.deps.sessions.StoredByWriter(testwait.Context(t), accessSession)
+				if err != nil || !found || entry.MachineID != row.machine {
+					t.Fatalf("after the claim the session's entry names the machine %q, found %t, %v; want %q", entry.MachineID, found, err, row.machine)
+				}
+				if row.proven {
+					return
+				}
+				stored := c.record(t, "INFRA", true)
+				requireFrames(t, c.standIn.receive(t, 1), stored)
+				c.requireNone(t)
+			})
+		}
+	}
+}
+
+// TestARoleClaimLandsWhereTheReadOfTheSessionsRecordDoesNotAnswer: the read ends within the claim's
+// budget, so the session holds the role, and the claim is answered 503 for its client to claim
+// again.
+func TestARoleClaimLandsWhereTheReadOfTheSessionsRecordDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	for _, edge := range []bool{false, true} {
+		t.Run(fmt.Sprintf("edge %t", edge), func(t *testing.T) {
+			t.Parallel()
+			c, reads := newClaimCase(t, edge)
+			c.register(t, http.StatusOK, c.token("PRIV"), c.topics("PRIV")...)
+			clock := c.rig.harness.sessionClock
+			onStillClock(c.rig.deps, clock)
+			reads.arm(accessSession, func(ctx context.Context, _ int) error {
+				for ctx.Err() == nil {
+					clock.Advance(sendRequestBound(handoverReadBound))
+				}
+				return ctx.Err()
+			}, nil)
+			claim := c.claimWith(t, c.rig.caller, c.token("PRIV"), accessSession)
+			reads.disarm()
+			requireStatus(t, claim, http.StatusServiceUnavailable, "the claim whose read of the session's record does not answer")
+			held, err := c.rig.deps.registry.RoleClaimFromLeader(testwait.Context(t), accessRole)
+			if err != nil || held.HolderSessionID != accessSession {
+				t.Fatalf("after the claim %q holds the role, %v; want %q", held.HolderSessionID, err, accessSession)
+			}
+		})
+	}
+}
+
+// TestAnEdgeAdmitsARoleClaimsProjectsOnceTheEntryNamesThem: a claim with the session's own key and a
+// token of other projects changes an edge listener's admission only once it has landed, and one
+// whose token names the entry's projects admits the session whatever the claim comes to. The
+// session's messages arrive by the projects that then stand.
+func TestAnEdgeAdmitsARoleClaimsProjectsOnceTheEntryNamesThem(t *testing.T) {
+	t.Parallel()
+	both := []string{"INFRA", "PRIV"}
+	for _, row := range []struct {
+		name             string
+		claims, admitted []string
+		refused, unheld  bool
+		arrives          string
+	}{
+		{name: "refused, fewer projects", claims: []string{"PRIV"}, refused: true, admitted: both, arrives: "INFRA"},
+		{name: "refused, the same projects, on a listener that admitted nothing", claims: both, refused: true, unheld: true, admitted: both, arrives: "INFRA"},
+		{name: "accepted, fewer projects, on a listener that admitted nothing", claims: []string{"PRIV"}, unheld: true, admitted: []string{"PRIV"}, arrives: "PRIV"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c, _ := newClaimCase(t, true)
+			c.standIn = startSessionStandIn(t, c.rig.url, accessSession, answerDone)
+			c.register(t, http.StatusOK, c.token(both...), c.topics(both...)...)
+			c.requireNone(t)
+			want := http.StatusOK
+			if row.refused {
+				want = http.StatusConflict
+				c.giveRoleToAPeer(t)
+			}
+			if row.unheld {
+				c.rig.endRelayForWantOfAnAdmission(t, accessSession)
+			}
+			requireStatus(t, c.claimWith(t, c.rig.caller, c.token(row.claims...), accessSession), want, "the session's claim")
+
+			if after := c.recorded(t, true); !slices.Equal(after.admitted, row.admitted) || !slices.Equal(after.entry, row.admitted) {
+				t.Fatalf("after the claim the session's projects read %+v, want %v on its admission and its entry", after, row.admitted)
+			}
+			stored := c.record(t, row.arrives, true)
+			requireFrames(t, c.standIn.receive(t, 1), stored)
+			c.requireNone(t)
+		})
+	}
+}
+
+// TestAnEdgeKeepsATopicWhileItsAdmissionAndTheEntryDiffer: the pass that removes the topics of a
+// repository no project of the session works in leaves a session's topics alone while the listener's
+// admission and the session's entry name different projects.
+func TestAnEdgeKeepsATopicWhileItsAdmissionAndTheEntryDiffer(t *testing.T) {
+	t.Parallel()
+	const event = "notifications.github.acme.priv.>"
+	c, _ := newClaimCase(t, true)
+	c.rig.repositories.serve("INFRA", "PRIV")
+	c.register(t, http.StatusOK, c.token("INFRA"), append(c.topics("INFRA"), event)...)
+	c.rig.tick(t)
+	c.rig.relays.delivery.admissions.admit(accessSession, []string{"PRIV"})
+	c.requireFollows(t, event)
+}
+
+// TestAnEdgeKeepsTheProjectsOfARegistrationThatOvertakesARoleClaim: right after a claim's read of the
+// session's record the session registers again, by its proof under another key or by its own key. The
+// projects recorded and admitted are those of that registration, not the claim's, and the session goes
+// on following a repository of theirs.
+func TestAnEdgeKeepsTheProjectsOfARegistrationThatOvertakesARoleClaim(t *testing.T) {
+	t.Parallel()
+	const event = "notifications.github.acme.priv.>"
+	for _, row := range []struct {
+		name     string
+		read     int
+		projects []string
+		by       func(*testing.T, *accessCase, []string) (*ciphertokentest.Caller, string)
+	}{
+		{"after the first read, by the proof under another key", 1, []string{"INFRA"}, func(t *testing.T, c *accessCase, projects []string) (*ciphertokentest.Caller, string) {
+			key := ciphertokentest.NewCaller(t)
+			return key, c.tokenOf(key, "eve@example.com", projects...)
+		}},
+		{"after the second read, by the session's own key", 2, []string{"INFRA", "PRIV"}, func(_ *testing.T, c *accessCase, projects []string) (*ciphertokentest.Caller, string) {
+			return c.rig.caller, c.token(projects...)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c, reads := newClaimCase(t, true)
+			c.rig.repositories.serve("INFRA", "PRIV")
+			topics := append(c.topics("INFRA"), event)
+			registered := c.rig.subscribe(t, c.token("INFRA"), accessSession, topics...)
+			requireStatus(t, registered, http.StatusOK, "the session's registration")
+			proof, claim := registrationProof(t, registered), c.token("PRIV")
+			key, token := row.by(t, c, row.projects)
+			var overtaking *httptest.ResponseRecorder
+			reads.arm(accessSession, func(context.Context, int) error { return nil }, func(n int, _ error) {
+				if n != row.read {
+					return
+				}
+				reads.disarm()
+				overtaking = c.registerProving(t, key, token, proof, topics...)
+			})
+			requireStatus(t, c.claimWith(t, c.rig.caller, claim, accessSession), http.StatusOK, "the claim")
+			if overtaking == nil {
+				t.Fatalf("UNKNOWN: the claim made no read %d of the session's record, so nothing overtook it", row.read)
+			}
+			requireStatus(t, overtaking, http.StatusOK, "the registration that overtakes the claim")
+
+			want := recordedProjects{entry: row.projects, admitted: row.projects, record: row.projects, entryKnown: true, recordKnown: true}
+			if after := c.recorded(t, true); !after.same(want) {
+				t.Fatalf("after the claim the session's projects read %+v, want %+v", after, want)
+			}
+			c.rig.tick(t)
+			c.requireFollows(t, event)
+		})
+	}
+}
+
+func (c *accessCase) requireFollows(t *testing.T, topic string) {
+	t.Helper()
+	pruneEdgeInterests(testwait.Context(t), c.rig.deps, "test-machine")
+	row, _, err := c.rig.deps.registry.FromLeader(testwait.Context(t), accessSession)
+	if err != nil {
+		t.Fatalf("read the session's interests: %v", err)
+	}
+	if !slices.Contains(row.Topics, topic) {
+		t.Fatalf("after the pass that removes the topics of other repositories the session follows %v, want %s among them", row.Topics, topic)
 	}
 }
 
@@ -252,9 +490,6 @@ type projectSwap struct {
 	release  func()
 }
 
-// swapAProject registers a session of INFRA and OSS that follows acme/pub, a repository of INFRA and
-// of PRIV, and then again with a token of OSS and PRIV. That second registration has narrowed the
-// session's projects to OSS and waits for its answer about the repositories until release.
 func swapAProject(t *testing.T) *projectSwap {
 	t.Helper()
 	const event = "notifications.github.acme.pub.>"
@@ -279,7 +514,6 @@ func swapAProject(t *testing.T) *projectSwap {
 	return swap
 }
 
-// storeWaiting stores an event of acme/pub and returns once the relay has given it back.
 func (s *projectSwap) storeWaiting(t *testing.T) contracts.Envelope {
 	t.Helper()
 	consumers := s.c.rig.deps.consumers.consumers

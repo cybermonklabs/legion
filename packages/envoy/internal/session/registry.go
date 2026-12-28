@@ -1199,22 +1199,27 @@ func (c ClaimRegistration) Holds(entry SessionEntry) bool {
 // projects, those its token names, and whether that is a broker token. A broker token that names no
 // project leaves the entry's credential as one nothing recorded, as NarrowCredentialWithin does, so
 // only a service's claim records a session as one of no project, which every token is shown. It
-// writes only while the entry carries registration, the one the claim's refresh left.
-func (r *SessionRegistry) ClaimCredentialWithin(ctx context.Context, sessionID string, registration ClaimRegistration, projects []string, brokerToken bool) error {
-	return r.rewriteStoredEntry(ctx, sessionID, "record the claim's credential", nil, func(entry *SessionEntry) bool {
-		if !registration.Holds(*entry) {
-			return false
-		}
+// writes only while the entry carries registration, the one the claim's refresh left, and reports
+// whether the entry then holds the claim's credential: a newer registration keeps its own.
+func (r *SessionRegistry) ClaimCredentialWithin(ctx context.Context, sessionID string, registration ClaimRegistration, projects []string, brokerToken bool) (bool, error) {
+	missing := errors.New("the bucket holds no entry of the session")
+	holds := false
+	err := r.rewriteStoredEntry(ctx, sessionID, "record the claim's credential", missing, func(entry *SessionEntry) bool {
+		holds = registration.Holds(*entry)
 		credentialAt := entry.UpdatedAt
 		if brokerToken && len(projects) == 0 {
 			credentialAt = 0
 		}
-		if entry.CredentialAt == credentialAt && entry.BrokerToken == brokerToken && slices.Equal(entry.Projects, projects) {
+		if !holds || entry.CredentialAt == credentialAt && entry.BrokerToken == brokerToken && slices.Equal(entry.Projects, projects) {
 			return false
 		}
 		entry.Projects, entry.BrokerToken, entry.CredentialAt = projects, brokerToken, credentialAt
 		return true
 	}, nil)
+	if err == missing {
+		return false, nil
+	}
+	return holds && err == nil, err
 }
 
 // KeptProjects answers what stays of the projects recorded for a session once it registers with a

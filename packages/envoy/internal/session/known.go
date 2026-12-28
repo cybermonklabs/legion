@@ -715,6 +715,9 @@ func (s *KnownSessions) RecordClaimScopeWithin(ctx context.Context, sessionID st
 	}, sent)
 }
 
+// RecordStopScopeWithin copies the scope of the entry that a clean stop is about to delete onto
+// sessionID's known-session record. A broker token's entry that has no scope recorded leaves the
+// record with none, whatever it named before; any other such entry leaves the record as it is.
 func (s *KnownSessions) RecordStopScopeWithin(ctx context.Context, sessionID string, stopping Stopping, sent kvchunk.Sent) error {
 	live := func(ctx context.Context) (SessionEntry, bool, error) {
 		stands, err := stopping.Stands(ctx)
@@ -727,8 +730,11 @@ func (s *KnownSessions) RecordStopScopeWithin(ctx context.Context, sessionID str
 		return stopping.Entry, stopping.Record, nil
 	}
 	return s.rewriteScopeWithin(ctx, sessionID, "the stopping registration's scope", false, live, func(held KnownSession, entry SessionEntry, found bool) (*KnownScope, bool) {
-		if !found || (len(entry.Projects) == 0 && !entry.CredentialRecorded()) {
+		switch {
+		case !found:
 			return nil, false
+		case len(entry.Projects) == 0 && !entry.CredentialRecorded():
+			return nil, entry.BrokerToken
 		}
 		return &KnownScope{projects: slices.Clone(entry.Projects), principal: held.Principal, registration: entry.AdmissionToken}, true
 	}, sent)

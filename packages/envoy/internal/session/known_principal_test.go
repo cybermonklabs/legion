@@ -1061,3 +1061,44 @@ func TestAdmissionTrustsNoKeyHolderAChunkedHeadDoesNotName(t *testing.T) {
 		})
 	}
 }
+
+// TestARoleClaimIsProvenOnlyByARecordedRegistration: a session's record names no registration before
+// the session's first is recorded, nor from the admission of one under another principal until that
+// one is recorded. No role claim is proven by it then, whether it holds a key or none, while a
+// registration is admitted as ever.
+func TestARoleClaimIsProvenOnlyByARecordedRegistration(t *testing.T) {
+	t.Parallel()
+	const ada, eve = "person:ada@example.com", "person:eve@example.com"
+	known := openKnown(t, time.Now)
+	ctx := testwait.Context(t)
+	requireJudged := func(sessionID, when string, proven bool) {
+		t.Helper()
+		for _, principal := range []string{ada, eve} {
+			if got, err := known.JudgeClaim(ctx, sessionID, principal, nil); err != nil || got != proven {
+				t.Errorf("%s: %s: a claim by %s is judged %t, %v; want %t", sessionID, when, principal, got, err, proven)
+			}
+			if err := known.JudgeRegistration(ctx, sessionID, principal, nil); err != nil {
+				t.Errorf("%s: %s: a registration by %s is judged %v, want it admitted", sessionID, when, principal, err)
+			}
+		}
+	}
+	for _, row := range []struct{ sessionID, key string }{{"ses_claim_keyed", "ada-key-thumbprint"}, {"ses_claim_keyless", ""}} {
+		requireJudged(row.sessionID, "before its first registration is recorded", false)
+		if err := register(t, known, KnownSession{SessionID: row.sessionID, Principal: ada, KeyThumbprint: row.key}); err != nil {
+			t.Fatalf("%s: record ada's registration: %v", row.sessionID, err)
+		}
+		requireJudged(row.sessionID, "once ada's registration is recorded", true)
+		admission, err := known.AdmitRegistration(ctx, row.sessionID, eve, nil, nil)
+		if err != nil {
+			t.Fatalf("%s: admit eve's registration: %v", row.sessionID, err)
+		}
+		requireJudged(row.sessionID, "before eve's registration is recorded", false)
+		if err := known.RecordRegistrationWithin(ctx, admission, KnownSession{SessionID: row.sessionID, Principal: eve, KeyThumbprint: "eve-key-thumbprint"}, nil); err != nil {
+			t.Fatalf("%s: record eve's registration: %v", row.sessionID, err)
+		}
+		requireJudged(row.sessionID, "once eve's registration is recorded", true)
+	}
+	if proven, err := (*KnownSessions)(nil).JudgeClaim(ctx, "ses_claim_keyed", ada, nil); proven || err != nil {
+		t.Errorf("a claim where no store was built is judged %t, %v; want false", proven, err)
+	}
+}

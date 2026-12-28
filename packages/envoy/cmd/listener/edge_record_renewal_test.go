@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/session"
@@ -21,10 +22,15 @@ import (
 func (r *edgeRig) sharedRoleClaims(t *testing.T) (bare, byToken http.Handler) {
 	t.Helper()
 	logger := r.harness.config.logger
-	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: r.harness.client, registry: r.deps.registry, sessions: r.deps.sessions}))
+	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: r.harness.client, registry: r.deps.registry, sessions: r.deps.sessions, known: r.deps.known}))
 	holdDeliveryBounds(deps.delivery)
 	bare = roleSetHandler(deps, "shared-listener", logger)
 	return bare, apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, r.broker), logger: logger}, bare)
+}
+
+func (r *edgeRig) recordKeyOf(t *testing.T, sessionID string) {
+	t.Helper()
+	recordKnown(t, r.deps.known, session.KnownSession{SessionID: sessionID, Principal: "person:outside@example.com", KeyThumbprint: r.caller.JKT()})
 }
 
 func (r *edgeRig) claimThrough(t *testing.T, handler http.Handler, token, sessionID, role string) session.SessionEntry {
@@ -69,6 +75,7 @@ func (r *edgeRig) requireShown(t *testing.T, token, sender, when, other string) 
 func TestARenewalBindsNoCopiedRecord(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
+	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
 	const priv, pub, source, peer, heir = "ses_renew_priv", "ses_renew_pub", "ses_renew_source", "ses_renew_peer", "ses_renew_heir"
 	token := rig.personToken(priv, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, priv), http.StatusOK, "S_priv's registration")
@@ -76,6 +83,7 @@ func TestARenewalBindsNoCopiedRecord(t *testing.T) {
 	rig.placeElsewhere(t, source, "PRIV")
 	rig.placeElsewhere(t, peer, "PRIV")
 	rig.placeElsewhere(t, heir, "PRIV")
+	rig.recordKeyOf(t, heir)
 	conn := rig.harness.client.Conn
 	bare, byToken := rig.sharedRoleClaims(t)
 
@@ -129,8 +137,10 @@ func TestARoleClaimRefreshKeepsTheLeaderRecordsProjects(t *testing.T) {
 func TestARoleClaimRefreshDropsALeaderRecordNamingNoKey(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
+	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
 	const claimant = "ses_d1r_claimant"
 	rig.placeElsewhere(t, claimant, "PRIV", "PUB")
+	rig.recordKeyOf(t, claimant)
 	_, byToken := rig.sharedRoleClaims(t)
 	restore := rig.deps.sessions.SetStoredByWriterSeamForTest(claimant,
 		session.SessionEntry{SessionID: "", MachineID: "shared-listener", Projects: []string{"PUB"}}, true, nil)
@@ -144,8 +154,10 @@ func TestARoleClaimRefreshDropsALeaderRecordNamingNoKey(t *testing.T) {
 func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
+	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
 	const claimant = "ses_h1_claimant"
 	rig.placeElsewhere(t, claimant, "PRIV")
+	rig.recordKeyOf(t, claimant)
 	if err := rig.deps.sessions.Put(claimant, session.SessionEntry{
 		MachineID: "shared-listener", SelfSubscribed: true,
 		Title: "forged-title", Dir: "/forged", Delivery: "broken", Epoch: "forged-epoch",
