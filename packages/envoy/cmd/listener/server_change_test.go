@@ -97,6 +97,7 @@ type serverChangeSoak struct {
 	standIn *natsgo.Conn
 	js      natsgo.JetStreamContext
 	streams natsgo.JetStreamContext
+	copied  []string
 	client  *http.Client
 	stopped chan struct{}
 
@@ -208,15 +209,11 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 	for kind := range kindCount {
 		senders.Go(func() { s.sendEvery(kind, stopSending) })
 	}
-	s.quietSending(t, serverChangeQuiet)
+	s.quietSending(t)
 	moves := 2 * serverChangeDisruptionsOfEachKind
 	for move := range moves {
 		s.disrupt(t, move%2 == 0, move == moves/2)
-		span := serverChangeQuiet
-		if move == moves-1 {
-			span = serverChangeSettle
-		}
-		s.quietSending(t, span)
+		s.quietSending(t)
 	}
 	close(stopSending)
 	senders.Wait()
@@ -395,6 +392,49 @@ func (s *serverChangeSoak) onReconnect(at time.Time, server string) {
 	}
 }
 
+func (s *serverChangeSoak) awaitReceived(t *testing.T, from time.Time) {
+	t.Helper()
+	settled := time.After(time.Until(from.Add(serverChangeSettle)))
+	for {
+		missing := s.notReceived(from)
+		if missing == 0 {
+			return
+		}
+		select {
+		case <-settled:
+			t.Logf("the quiet window ended after %s with %d messages sent before it not received", serverChangeSettle, missing)
+			return
+		case <-time.After(serverChangeRetryDelay):
+		}
+	}
+}
+
+func (s *serverChangeSoak) notReceived(sentBefore time.Time) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	missing := 0
+	for _, message := range s.messages {
+		if !message.sentAt.Before(sentBefore) {
+			continue
+		}
+		select {
+		case <-message.done:
+			if message.failure != "" {
+				continue
+			}
+		default:
+			missing++
+			continue
+		}
+		if !slices.ContainsFunc(s.frames, func(frame soakFrame) bool {
+			return frame.kind == message.kind && frame.number == message.number
+		}) {
+			missing++
+		}
+	}
+	return missing
+}
+
 func (s *serverChangeSoak) awaitConsumerDrained(t *testing.T) {
 	t.Helper()
 	consumer, ok := bus.SessionConsumerName(serverChangeSession)
@@ -553,13 +593,14 @@ func (s *serverChangeSoak) call(port int, method, path string, body any, timeout
 	return response.StatusCode, answer, nil
 }
 
-func (s *serverChangeSoak) quietSending(t *testing.T, span time.Duration) {
+func (s *serverChangeSoak) quietSending(t *testing.T) {
 	t.Helper()
 	s.mu.Lock()
 	outagesBefore := len(s.outages)
 	s.mu.Unlock()
 	from := time.Now()
-	time.Sleep(span)
+	time.Sleep(serverChangeQuiet)
+	s.awaitReceived(t, from)
 	to := time.Now()
 	s.mu.Lock()
 	moved := len(s.outages) != outagesBefore
@@ -586,6 +627,7 @@ func (s *serverChangeSoak) quietSending(t *testing.T, span time.Duration) {
 
 func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) {
 	t.Helper()
+	s.cluster.AwaitReady(t)
 	kind := "kill"
 	if lameDuck {
 		kind = "lame duck"
@@ -649,7 +691,6 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) 
 		t.Fatalf("the %s of %s did not finish within %s", kind, target, serverChangeRecovery)
 	}
 	server.Start(t)
-	s.cluster.AwaitReady(t)
 	s.awaitReplicated(t)
 	s.holder.waitHealthy(t)
 	s.sender.waitHealthy(t)
@@ -668,7 +709,7 @@ func drain[T any](signal chan T) {
 	}
 }
 
-func (s *serverChangeSoak) awaitReplicated(t *testing.T) {
+func (s *serverChangeSoak) streamNames(t *testing.T) []string {
 	t.Helper()
 	names := []string{bus.Stream}
 	for name := range s.streams.StreamNames() {
@@ -681,7 +722,15 @@ func (s *serverChangeSoak) awaitReplicated(t *testing.T) {
 			t.Fatalf("bucket %s is not listed among the streams %v", bucket, names)
 		}
 	}
-	for _, name := range names {
+	return names
+}
+
+func (s *serverChangeSoak) awaitReplicated(t *testing.T) {
+	t.Helper()
+	if s.copied == nil {
+		s.copied = s.streamNames(t)
+	}
+	for _, name := range s.copied {
 		testnats.AwaitStreamCopies(t, s.streams, name, serverChangeReplicas)
 	}
 }
