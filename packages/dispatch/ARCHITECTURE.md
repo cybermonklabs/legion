@@ -55,7 +55,7 @@ Each concern goes through one module (paths under `web/src/`):
   With a refused issue, document or agent file go its name in the browser tab, and with an issue or document everything of it in the margin, but not the reader's unsent words (`useMarginItems`).
   Where the app reads one item under two keys, as an issue in its short and its whole form, a refusal of either read stands for both; `api/other-reads.ts` names each such pair.
   The error that takes a page's place is `components/PageError.tsx`, or the issue page's `IssueLoadError.tsx`: its Retry or way back takes the focus that went with the page while the reader's press lasts, and only then (`takeFocusOfReplaced` in `components/focus-place.ts`).
-  Two orders of events bring a page back for a moment: a refused read that is cancelled or paused before it ends counts only when a later read ends, and a read that began before the refusal and answers after it counts as an answer.
+  A refused attempt counts once its own read has ended with no answer, so one that a retry answers, or whose read is cancelled, takes no page away; a read that began before the refusal and answers after it counts as an answer.
   `api/access-rule.test.ts` holds the states over random sequences of reads, and `components/PageError.test.tsx` the focus.
   Outside the rule are the delivery settings form, which gives way to its error at any failed read, and a read that only adds to a page, which keeps its data silently (`standsFailed` in `features/refs/reference-target.ts`).
 
