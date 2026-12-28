@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -73,6 +74,7 @@ type threadScaleTree struct {
 
 func TestAThreadReadStaysFlatAsItsOwnersOtherThreadsGrowTenfold(t *testing.T) {
 	t.Parallel()
+	began := time.Now()
 	shape := seedThreadScaleShape(t)
 	issueThread := seedThreadScaleTree(t, shape, shape.commentOnIssue(t))
 	documentThread := seedThreadScaleTree(t, shape, shape.commentOnDocument(t))
@@ -99,8 +101,12 @@ func TestAThreadReadStaysFlatAsItsOwnersOtherThreadsGrowTenfold(t *testing.T) {
 	}
 	measured := append(slices.Clone(reads), control)
 	counted := map[string][][]threadScaleCounted{}
+	t.Logf("TIMING seed %.3fs", time.Since(began).Seconds())
 	for _, size := range sizes {
+		lap := time.Now()
 		shape.grow(t, size)
+		t.Logf("TIMING grow to %s %.3fs", size.name, time.Since(lap).Seconds())
+		lap = time.Now()
 		sent := make([][]dismissedScaleSent, len(measured))
 		for index, read := range measured {
 			sent[index] = sendThreadScaleRead(t, shape, read, size)
@@ -108,22 +114,28 @@ func TestAThreadReadStaysFlatAsItsOwnersOtherThreadsGrowTenfold(t *testing.T) {
 				checkThreadScaleTrees(t, shape.handler, read, size)
 			}
 		}
+		t.Logf("TIMING send and trees at %s %.3fs", size.name, time.Since(lap).Seconds())
+		lap = time.Now()
 		// The reads write nothing, so each read's statements count the same once every read is sent.
 		works := make([][]threadScaleCounted, len(measured))
 		if !t.Run("count at "+size.name, func(t *testing.T) {
 			for index, read := range measured {
 				t.Run(read.name, func(t *testing.T) {
 					t.Parallel()
+					began := time.Now()
 					works[index] = countThreadScaleRead(t, shape, read, size, sent[index])
+					t.Logf("TIMING count %s at %s %.3fs", read.name, size.name, time.Since(began).Seconds())
 				})
 			}
 		}) {
 			t.FailNow()
 		}
+		t.Logf("TIMING count at %s %.3fs", size.name, time.Since(lap).Seconds())
 		for index, read := range measured {
 			counted[read.name] = append(counted[read.name], works[index])
 		}
 	}
+	t.Logf("TIMING before holds %.3fs", time.Since(began).Seconds())
 
 	for _, read := range reads {
 		t.Run(read.name, func(t *testing.T) {
@@ -236,6 +248,7 @@ type threadScaleWrite struct {
 	from, to        int
 	written         int64
 	err             error
+	took            time.Duration
 }
 
 func (shape *threadScaleShape) grow(t *testing.T, size threadScaleSize) {
@@ -254,17 +267,7 @@ func (shape *threadScaleShape) grow(t *testing.T, size threadScaleSize) {
 				from: first, to: min(first+threadScaleThreadsPerWrite-1, size.issueThreads)})
 		}
 	}
-	var next atomic.Int64
-	var writers sync.WaitGroup
-	for range threadScaleWriters {
-		writers.Go(func() {
-			for at := next.Add(1) - 1; at < int64(len(writes)); at = next.Add(1) - 1 {
-				write := writes[at]
-				write.err = shape.database.Pool.QueryRow(ctx, write.statement, shape.issue, write.from, write.to).Scan(&write.written)
-			}
-		})
-	}
-	writers.Wait()
+	threadScaleTimeWrites(t, shape, writes, threadScaleWriters, "all")
 	for _, write := range writes {
 		if write.err != nil {
 			t.Fatalf("write the issue's other %s %d to %d: %v", write.what, write.from, write.to, write.err)
@@ -276,6 +279,7 @@ func (shape *threadScaleShape) grow(t *testing.T, size threadScaleSize) {
 	// Each post moves the document's and the project's last_seq. Beside an open transaction the
 	// versions it leaves could not be pruned, and the artifacts table the issue's reads scan would
 	// grow pages the base did not have.
+	lap := time.Now()
 	post := shape.commentOnDocument(t)
 	authors := []string{"bob", "carol", "dana", "erin"}
 	for g := shape.documentThreads + 1; g <= size.documentThreads; g++ {
@@ -283,10 +287,80 @@ func (shape *threadScaleShape) grow(t *testing.T, size threadScaleSize) {
 		answer := post(fmt.Sprintf("An answer to remark %d.", g), root.ID, authors[(g+1)%len(authors)])
 		post(fmt.Sprintf("An answer to that answer on remark %d.", g), answer.ID, authors[(g+2)%len(authors)])
 	}
+	t.Logf("TIMING grow document posts %.3fs", time.Since(lap).Seconds())
 	shape.issueThreads, shape.documentThreads = size.issueThreads, size.documentThreads
+	lap = time.Now()
 	if _, err := shape.database.Pool.Exec(ctx, "vacuum analyze"); err != nil {
 		t.Fatalf("analyze at %s: %v", size.name, err)
 	}
+	t.Logf("TIMING vacuum analyze %.3fs", time.Since(lap).Seconds())
+	threadScaleLogPages(t, shape, size)
+}
+
+func threadScaleTimeWrites(t *testing.T, shape *threadScaleShape, writes []*threadScaleWrite, writers int, phase string) {
+	t.Helper()
+	ctx := context.Background()
+	began := time.Now()
+	var next atomic.Int64
+	var group sync.WaitGroup
+	for range writers {
+		group.Go(func() {
+			for at := next.Add(1) - 1; at < int64(len(writes)); at = next.Add(1) - 1 {
+				write := writes[at]
+				lap := time.Now()
+				write.err = shape.database.Pool.QueryRow(ctx, write.statement, shape.issue, write.from, write.to).Scan(&write.written)
+				write.took = time.Since(lap)
+			}
+		})
+	}
+	group.Wait()
+	t.Logf("TIMING grow sql phase %s: %d writes on %d writers %.3fs", phase, len(writes), writers, time.Since(began).Seconds())
+	for _, what := range []string{"comment threads", "message threads"} {
+		took := []float64{}
+		rows := 0
+		for _, write := range writes {
+			if write.what == what {
+				took = append(took, write.took.Seconds()*1000)
+				rows += threadScaleRowsPerThread * (write.to - write.from + 1)
+			}
+		}
+		if len(took) == 0 {
+			continue
+		}
+		total := 0.0
+		for _, ms := range took {
+			total += ms
+		}
+		first, last := took[:min(5, len(took))], took[max(0, len(took)-5):]
+		sorted := slices.Clone(took)
+		slices.Sort(sorted)
+		t.Logf("TIMING   %s %s: %d writes %d rows, sum %.0fms (%.3fms a row), min %.1f p50 %.1f max %.1f, first %.1f, last %.1f",
+			phase, what, len(took), rows, total, total/float64(rows), sorted[0], sorted[len(sorted)/2], sorted[len(sorted)-1], first, last)
+	}
+}
+
+func threadScaleLogPages(t *testing.T, shape *threadScaleShape, size threadScaleSize) {
+	t.Helper()
+	rows, err := shape.database.Pool.Query(context.Background(), `
+		select relname, pg_relation_size(oid) / 8192, coalesce(n_dead_tup, 0)
+		from pg_class left join pg_stat_user_tables using (relname)
+		where relname in ('artifacts', 'projects', 'issues', 'comment_watermarks', 'user_threads', 'graph_nodes', 'asks', 'comments', 'messages')
+		  and relkind = 'r' and relnamespace = 'public'::regnamespace
+		order by relname`)
+	if err != nil {
+		t.Fatalf("pages: %v", err)
+	}
+	defer rows.Close()
+	pages := []string{}
+	for rows.Next() {
+		var name string
+		var count, dead int64
+		if err := rows.Scan(&name, &count, &dead); err != nil {
+			t.Fatalf("pages: %v", err)
+		}
+		pages = append(pages, fmt.Sprintf("%s=%d(dead %d)", name, count, dead))
+	}
+	t.Logf("TIMING pages at %s: %s", size.name, strings.Join(pages, " "))
 }
 
 const threadScaleIssueComments = `
