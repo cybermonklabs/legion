@@ -3,7 +3,7 @@
 On a GitHub pull request, `ci` runs affected small tests as their prerequisites finish, then builds the full affected selection until the first build failure.
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
 The `bazel-bep` artifact contains Bazel's Build Event Protocol (BEP) records: `bep.json` for the tests and `build.json` for the build.
-When a build-first job stops before tests start, `bep.json` holds the build's records.
+If a build-first job produces build events and never starts tests, `bep.json` holds the build events.
 If the artifact includes `test-build.json`, it holds the separate build of the small tests' prerequisites.
 Each `testSummary` event names the target and its overall status.
 Each `testResult` event names the target, run, shard and attempt.
@@ -29,7 +29,7 @@ For a pull request, the step returns the first failing command's exit code, incl
 Exit code 4 from `bazel test` means no eligible tests and the full build still runs.
 If the artifact includes `ci-failed-targets-test-build.json`, the test record also includes the failures from that preliminary build.
 After an interruption or a passed deadline, no later command starts.
-When a build-first job stops before tests start, `ci-failed-targets.json` describes the build and is the only record.
+If a build-first job starts the build and never starts tests, `ci-failed-targets.json` describes the build.
 The `ci` job publishes it for pull requests and merge-bot staging pushes.
 For a push to `main`, each `main-cache` job publishes the record of its part of the targets as `bazel-bep-<part>`, and `run.env` and `parts/` in the `selection` artifact name the comparison base and each part's targets.
 The record is diagnostic evidence, not a queue verdict or a replacement for the exact query's target list.

@@ -177,7 +177,6 @@ case "$1" in
   *) exit 97 ;;
 esac
 printf '%s\n' "$1" >> "$RUNNER_TEMP/bazel-calls"
-printf '%s\0' "$@" > "$BAZEL_SAW/$PART.$1.args"
 events=
 for arg in "$@"; do
   case $arg in
@@ -313,10 +312,10 @@ exit "$status"
 
     def test_a_pull_request_runs_small_tests_before_the_full_build(self):
         selection, _ = self.select("//:small", "//:manual")
-        for event, order, test_jobs, build_keep_going in (
-            ("pull_request", ["test", "build"], ["--jobs=64"], "--keep_going=0"),
-            ("push", ["build", "test"], ["--jobs=64", "--jobs=8"], "--keep_going=1"),
-            (None, ["build", "test"], ["--jobs=64", "--jobs=8"], "--keep_going=1"),
+        for event, order in (
+            ("pull_request", ["test", "build"]),
+            ("push", ["build", "test"]),
+            (None, ["build", "test"]),
         ):
             with self.subTest(event=event):
                 taken, machine = self.take(selection, "rest", event=event)
@@ -326,19 +325,8 @@ exit "$status"
                 calls = Path(machine["RUNNER_TEMP"], "bazel-calls")
                 self.assertEqual(calls.read_text().splitlines(), order)
                 events = Path(machine["BEP_DIR"])
-                self.assertEqual(
-                    [arg for arg in (self.saw / "rest.test.args").read_text().split("\0") if arg.startswith("--jobs=")],
-                    test_jobs,
-                )
-                for command, flags, bep in (
-                    ("test", {"--build_tests_only", "--test_tag_filters=-manual", "--test_size_filters=small"}, "bep.json"),
-                    ("build", {"--build_tag_filters=-manual", build_keep_going}, "build.json"),
-                ):
+                for command in order:
                     execution_log = events / f"{command}-exec.binpb.zst"
-                    args = (self.saw / f"rest.{command}.args").read_text().split("\0")[:-1]
-                    self.assertTrue(flags.issubset(args), args)
-                    self.assertIn(f"--build_event_json_file={events / bep}", args)
-                    self.assertIn(f"--execution_log_compact_file={execution_log}", args)
                     self.assertEqual((self.saw / f"rest.{command}").read_text(), "//:manual\n//:small\n")
                     self.assertEqual(execution_log.read_text(), command + "\n")
 

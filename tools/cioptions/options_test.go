@@ -124,7 +124,6 @@ func ciOptions(files map[string]string, command string) (options [][2]string, un
 					configs[config] = append(configs[config], option{at, file, "config " + value})
 				}
 			case source == "the job" && (text == "$patterns" || text == "${bazel_flags[@]}"):
-			case source == "the job" && text == "${test_jobs:+--jobs=$test_jobs}":
 			case i > 0 && strings.HasPrefix(before, "-") && !strings.Contains(before, "=") && !strings.HasPrefix(text, "-"):
 			default:
 				unread = append(unread, fmt.Sprintf("%s: %s", file, text))
