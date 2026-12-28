@@ -32,7 +32,8 @@ func TestASecondDeliveryOfACommitTakesItsPendingJobsWhileTheFirstWaitsForAHeldHa
 		inMutex <- struct{}{}
 		return opened()
 	}
-	ctx := testwait.Context(t)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	t.Cleanup(cancel)
 	note := func(id uint64) <-chan error {
 		noted := make(chan error, 1)
 		go func() {
