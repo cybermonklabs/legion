@@ -25,7 +25,12 @@ const PARAGRAPHS = Array.from(
 const PANE_JUST_FITS_PX = 1_403;
 const LINE_PX = 20;
 
-function middleParagraph(thread: Locator): Promise<{ text: string; top: number }> {
+interface Reading {
+  readonly text: string;
+  readonly top: number;
+}
+
+function middleParagraph(thread: Locator): Promise<Reading> {
   return thread.evaluate((box) => {
     const edge = box.getBoundingClientRect().top;
     const middle = edge + box.clientHeight / 2;
@@ -35,7 +40,7 @@ function middleParagraph(thread: Locator): Promise<{ text: string; top: number }
     if (paragraph === undefined) throw new Error("no paragraph is across the thread's middle");
     return {
       text: (paragraph.textContent ?? "").slice(0, 14),
-      top: Math.round(paragraph.getBoundingClientRect().top - edge),
+      top: paragraph.getBoundingClientRect().top - edge,
     };
   });
 }
@@ -48,6 +53,10 @@ function topOf(thread: Locator, text: string): Promise<number> {
     if (paragraph === undefined) throw new Error(`no paragraph starts with ${start}`);
     return paragraph.getBoundingClientRect().top - box.getBoundingClientRect().top;
   }, text);
+}
+
+async function expectInPlace(thread: Locator, { text, top }: Reading, within = 1): Promise<void> {
+  await expect.poll(async () => Math.abs((await topOf(thread, text)) - top)).toBeLessThan(within);
 }
 
 function aboveEnd(thread: Locator, distance: number): Promise<number> {
@@ -89,11 +98,16 @@ async function publishPlan(sessionId: string): Promise<void> {
   });
 }
 
+async function expectLongTurn(view: Locator): Promise<void> {
+  await expect(view.getByText("Paragraph 59.")).toBeVisible();
+}
+
 async function readFromTheMiddle(page: Page, view: Locator): Promise<void> {
+  await expectLongTurn(view);
   const last = view.getByText("Paragraph 59.");
-  await expect(last).toBeVisible();
-  await view.getByTestId("agent-thread").hover();
-  await page.mouse.wheel(0, -4_000);
+  const thread = view.getByTestId("agent-thread");
+  await thread.hover();
+  await page.mouse.wheel(0, await thread.evaluate((box) => -box.scrollTop / 2));
   await expect(last).not.toBeInViewport();
   await page.waitForTimeout(500);
 }
@@ -139,12 +153,12 @@ test("the pane opens with the session's first to-do list, closes to a pill and o
       /^Write the parser/,
       /^Read the notes/,
     ]);
-    await expect.poll(() => middleParagraph(thread)).toEqual(reading);
+    await expectInPlace(thread, reading);
 
     const toggle = view.getByRole("button", { name: "Activity" });
     await toggle.click();
     await expect(pane).toHaveCount(0);
-    await expect.poll(() => middleParagraph(thread)).toEqual(reading);
+    await expectInPlace(thread, reading);
     await view.getByRole("button", { name: "1/2 done · Write the parser" }).click();
     const list = page.getByRole("dialog", { name: "To-do" });
     await expect(list.getByTestId("agent-todo")).toHaveCount(2);
@@ -153,7 +167,7 @@ test("the pane opens with the session's first to-do list, closes to a pill and o
 
     await toggle.click();
     await expect(pane).toBeVisible();
-    await expect.poll(() => middleParagraph(thread)).toEqual(reading);
+    await expectInPlace(thread, reading);
 
     await thread.hover();
     await page.mouse.wheel(0, await aboveEnd(thread, 900));
@@ -161,10 +175,10 @@ test("the pane opens with the session's first to-do list, closes to a pill and o
     const nearEnd = await middleParagraph(thread);
     await toggle.click();
     await expect(pane).toHaveCount(0);
-    await expect.poll(() => middleParagraph(thread)).toEqual(nearEnd);
+    await expectInPlace(thread, nearEnd);
     await toggle.click();
     await expect(pane).toBeVisible();
-    await expect.poll(() => middleParagraph(thread)).toEqual(nearEnd);
+    await expectInPlace(thread, nearEnd);
 
     await page.setViewportSize({ height: 900, width: PANE_JUST_FITS_PX });
     await page.waitForTimeout(500);
@@ -172,9 +186,7 @@ test("the pane opens with the session's first to-do list, closes to a pill and o
     const beforeLeaving = await middleParagraph(thread);
     await page.setViewportSize({ height: 900, width: PANE_JUST_FITS_PX - 4 });
     await expect(pane).toHaveCount(0);
-    await expect
-      .poll(async () => Math.abs((await topOf(thread, beforeLeaving.text)) - beforeLeaving.top))
-      .toBeLessThan(LINE_PX);
+    await expectInPlace(thread, beforeLeaving, LINE_PX);
   } finally {
     await context.close();
   }
@@ -193,20 +205,18 @@ test("Activity pressed in one of two views closes the pane in both, and each kee
     await page.setViewportSize({ height: 900, width: 2_600 });
     await page.goto(liveAddress(left, right));
     const views = (["left", "right"] as const).map((side) => sidePane(page, side));
-    const readings: Awaited<ReturnType<typeof middleParagraph>>[] = [];
+    const readings: { reading: Reading; view: Locator }[] = [];
     for (const [index, view] of views.entries()) {
       await readFromTheMiddle(page, view);
       await publishPlan(index === 0 ? left.id : right.id);
       await expect(view.getByRole("complementary", { name: "Activity" })).toBeVisible();
       await readAcrossAGap(page, view);
-      readings.push(await middleParagraph(view.getByTestId("agent-thread")));
+      readings.push({ reading: await middleParagraph(view.getByTestId("agent-thread")), view });
     }
     await views[0]?.getByRole("button", { name: "Activity" }).click();
-    for (const [index, view] of views.entries()) {
+    for (const { reading, view } of readings) {
       await expect(view.getByRole("complementary", { name: "Activity" })).toHaveCount(0);
-      await expect
-        .poll(() => middleParagraph(view.getByTestId("agent-thread")))
-        .toEqual(readings[index]);
+      await expectInPlace(view.getByTestId("agent-thread"), reading);
     }
   } finally {
     await context.close();
@@ -229,6 +239,7 @@ test("a view that was in the background when the pane closed comes back with the
     await page.goto(liveAddress(first));
     const view = frontLiveView(page);
     const pane = view.getByRole("complementary", { name: "Activity" });
+    await expectLongTurn(view);
     await publishPlan(first.id);
     await expect(pane).toBeVisible();
     await readAcrossAGap(page, view);
@@ -237,6 +248,7 @@ test("a view that was in the background when the pane closed comes back with the
     await visitAgents(page);
     await openFromAgents(page, second);
     await expectPane(view, second);
+    await expectLongTurn(view);
     await publishPlan(second.id);
     await expect(pane).toBeVisible();
     await view.getByRole("button", { name: "Activity" }).click();
@@ -245,7 +257,7 @@ test("a view that was in the background when the pane closed comes back with the
     await agentLink(openColumn(page), first).click();
     await expectPane(view, first);
     await expect(pane).toHaveCount(0);
-    await expect.poll(() => middleParagraph(view.getByTestId("agent-thread"))).toEqual(reading);
+    await expectInPlace(view.getByTestId("agent-thread"), reading);
   } finally {
     await context.close();
   }
