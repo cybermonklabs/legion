@@ -52,7 +52,7 @@ If none gets in before the end, the hub cuts the old login and it signs in again
 
 1. The session and the context come from the subject, `envoy.catchup.v1.heartbeat.session.<session>.<context>`, to which the caller's own right to publish binds it.
 2. The answer goes to `_INBOX_envoy.session.<session>.<context>.catchup.<request_id>`. A request names no reply address. The service never uses one that it is given, since between two accounts nobody can see where that leads.
-3. A request of the wrong form is refused with `bad_request`. Without a valid `request_id`, or with a context that is none, it gets no answer and is only counted.
+3. A request of the wrong form is refused with `bad_request`. Without a valid `request_id`, or with a context that is none, it gets no answer. It is counted and logged all the same.
 4. The write has 3 seconds. Only a confirmed one is answered `stands` or `ended`. Every other one is `unavailable`, since it may be stored all the same.
 
 At most 256 writes are under way at one time.
@@ -86,6 +86,7 @@ A NATS server that restarts is one, so with every replica on it the record grows
 
 A connection that hangs is lost after 10 to 15 seconds: the replica sends a ping every 5 seconds and gives up at the third without an answer.
 A write that the connection does not take ends after 5 seconds, so that it holds back no ping for longer.
+Where the connection takes no more bytes at all, two pings can each wait those 5 seconds, and it is lost after about 25.
 A server that stands still for up to 10 seconds keeps the connection, and the heartbeats that it held are answered afterwards. That is no break.
 
 So the record also stops under load: a heartbeat that finds no place, or that the NATS client drops, reaches the store as little as one whose write fails.
@@ -98,7 +99,8 @@ It finds no break itself. It writes when the last record was stored, and the rea
 ## Observations
 
 - `GET /healthz`: 200 while the process runs; its body is `listenerwire.Health`.
-- `GET /readyz`: 200 once the heartbeats are subscribed and the replica has read the service's own record, or that there is none yet. 503 before that, so also while the store does not answer that first read or refuses it. 503 too while a login has no connection, while the bucket is missing or allows no direct get, and during a stop. Its body says why, and names the bucket, or the login and the last error of its connection.
+- `GET /readyz`: 200 once the heartbeats are subscribed and the replica has read the service's own record, or that there is none yet. 503 before that, so also while the store does not answer that first read or refuses it. 503 too while a login has no connection, while the bucket is missing or allows no direct get and until it has been read again, and during a stop. Its body says why, and names the bucket, or the login and the last error of its connection.
+  While a login tries a server that hangs, both can take 5 seconds to answer, since the NATS client holds the connection during each try. A liveness probe has to wait longer than that.
 - `GET /metrics`: Prometheus text.
 
 | Metric | What it counts |
@@ -132,7 +134,8 @@ Where the server refuses the answering login its subscription, or does not confi
 `/readyz` answers 200 before the 41 seconds after which a replica may write the service's own record.
 So a rollout has to keep an old replica until the new one is 45 seconds old (`minReadySeconds: 45`), or the record can grow older than the alert `envoy_catchup_away` allows.
 
-At SIGINT or SIGTERM the replica first writes its own record no more and leaves the queue, so that the server gives every later heartbeat to another replica.
-Then it answers what it has taken, within 10 seconds, and closes both connections.
+A stop, at SIGINT or SIGTERM, lasts at most 10 seconds from the signal, whatever the servers do, and `/readyz` answers 503 at once.
+The replica first writes its own record no more, leaves behind a sign-in that is under way, and leaves the queue, so that the server gives every later heartbeat to another replica.
+Then it answers what it has taken and closes both connections.
 It exits 0 when it has sent an answer to each heartbeat that it took, and 1 otherwise. An answer that the server refused counts as sent.
-Where the answering connection is lost at that moment, it waits the 10 seconds too and exits 1, since nobody can say what the server had still sent it.
+Where the answering connection is lost at that moment, it waits the 10 seconds and exits 1, since nobody can say what the server had still sent it.

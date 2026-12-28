@@ -38,6 +38,7 @@ func (s *Service) keepRecord(ctx context.Context) {
 		s.series.recordTries.Set(float64(s.clock.Now().Unix()), outcome)
 		switch {
 		case errors.Is(err, presence.ErrNoBucket) || errors.Is(err, presence.ErrNoDirectGet):
+			s.recordRead = false
 			s.report(listenerwire.HealthDegraded, err.Error())
 		case !s.recordRead:
 			s.report(listenerwire.HealthStarting, err.Error())

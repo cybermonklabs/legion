@@ -312,6 +312,10 @@ func TestAReplicaSaysWhatItsBucketLacks(t *testing.T) {
 	for _, lacks := range []string{"it does not exist, or has no leader", "its allow_direct is off"} {
 		require.Equal(t, 2, strings.Count(r.logs.String(), lacks), "the log says it once for each time that it begins:\n%s", r.logs)
 	}
+
+	_, err = admin.Subscribe(natsgrant.CatchupStore().Publish[1], func(*natsgo.Msg) {})
+	require.NoError(t, err)
+	r.awaitReadyz(t, http.StatusServiceUnavailable, "context deadline exceeded", recordAgain)
 }
 
 func TestAnAnswerThatTheServerRefusesIsCounted(t *testing.T) {

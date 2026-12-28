@@ -140,6 +140,7 @@ TypeScript accepts wire ids as `Uint8Array` as well as strings, and refuses lone
 
 `decodeHeartbeatRequest` and `decodeHeartbeatAnswer` read a session's heartbeat to the read service, on the subject that `sessionServiceSubject` builds with `ENVOY_HEARTBEAT_VERB`, and its answer.
 Their Go twins are in `listenerwire/native/heartbeat.go`, and `scripts/gen-go.ts` writes the words into `heartbeat_generated.go` beside it.
+The answer arrives at `sessionServiceReplyPrefix` of the calling session and context, with `.` and the `request_id` behind it.
 A request carries a `request_id`, new for each try, and exactly one of `presence` and `end`, the `client_instance_id` of a process that ends.
 A process without that id sends no `end`: its presence has the key of every other process without one, so an `end` could remove the presence of the next.
 An answer says that the presence `stands` as it was sent or is `ended`, or it carries a `refusal`; no answer counts as `unavailable`.

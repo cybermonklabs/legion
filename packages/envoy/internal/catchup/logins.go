@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -66,15 +67,38 @@ func (p *logins) subscribed(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, confirmTimeout)
 	defer cancel()
 	if err := p.answer.FlushWithContext(ctx); err != nil {
-		return fmt.Errorf("the answering connection does not answer: %w", err)
+		return fmt.Errorf("the answering connection does not answer: %w", natsconn.ConnectionError(err))
 	}
 	if err := p.answer.LastError(); refusesSubscription(err) {
-		return fmt.Errorf("the NATS server refuses the heartbeats: %w", err)
+		return fmt.Errorf("the NATS server refuses the heartbeats: %w", natsconn.ConnectionError(err))
 	}
 	if !p.heartbeats.IsValid() {
 		return errors.New("the subscription to the heartbeats has ended")
 	}
 	return nil
+}
+
+func unlessEnded(ctx context.Context, signIn func() (*logins, error)) (*logins, error) {
+	type signedIn struct {
+		p   *logins
+		err error
+	}
+	result := make(chan signedIn, 1)
+	go func() {
+		p, err := signIn()
+		result <- signedIn{p, err}
+	}()
+	select {
+	case r := <-result:
+		return r.p, r.err
+	case <-ctx.Done():
+		go func() {
+			if r := <-result; r.err == nil {
+				r.p.close()
+			}
+		}()
+		return nil, ctx.Err()
+	}
 }
 
 func renewBefore() time.Duration { return renewLatest + rand.N(renewEarliest-renewLatest+1) }
@@ -99,7 +123,7 @@ func (s *Service) newLogins(ctx context.Context) (_ *logins, err error) {
 	s.mu.Unlock()
 	for _, l := range p.both() {
 		if err := connected(ctx, l.Conn); err != nil {
-			return nil, fmt.Errorf("sign %s in to NATS: %w", l.user, errors.Join(err, l.LastError()))
+			return nil, fmt.Errorf("sign %s in to NATS: %w", l.user, errors.Join(err, natsconn.ConnectionError(l.LastError())))
 		}
 	}
 	p.changed = p.answer.StatusChanged()
@@ -136,7 +160,7 @@ func (s *Service) dial(user string, options ...bus.DialOption) (*login, error) {
 	l.SetErrorHandler(func(conn *nats.Conn, sub *nats.Subscription, err error) {
 		if p := s.standing(); refusesSubscription(err) && p != nil && p.answer == l {
 			select {
-			case s.refused <- fmt.Errorf("the NATS server refuses %s its subscription: %w", user, err):
+			case s.refused <- fmt.Errorf("the NATS server refuses %s its subscription: %w", user, natsconn.ConnectionError(err)):
 			default:
 			}
 		}
@@ -248,7 +272,7 @@ func (s *Service) tokenOutlasts(p *logins) bool {
 func (s *Service) renew(ctx context.Context, old *logins) error {
 	limited, cancel := clock.WithShownTimeout(s.clock, ctx, renewLimit)
 	defer cancel()
-	next, err := s.newLogins(limited)
+	next, err := unlessEnded(ctx, func() (*logins, error) { return s.newLogins(limited) })
 	if err != nil {
 		return err
 	}

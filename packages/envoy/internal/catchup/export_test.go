@@ -28,6 +28,8 @@ func (s *Service) LimitPending(heartbeats int) error {
 	return s.standing().heartbeats.SetPendingLimits(heartbeats, -1)
 }
 
+func (s *Service) Stopping() bool { return s.stopping.Load() }
+
 func (s *Service) Attending() bool {
 	s.attendance.mu.Lock()
 	defer s.attendance.mu.Unlock()

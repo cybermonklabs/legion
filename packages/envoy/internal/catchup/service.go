@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -20,10 +21,11 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 )
 
-// StopLimit is how long a stop waits for the heartbeats that the service has taken.
+// StopLimit is how long a stop lasts at most. It is for the heartbeats that the service has taken.
 const StopLimit = 10 * time.Second
 
 const (
@@ -44,6 +46,7 @@ type Service struct {
 
 	refused       chan error
 	refusedAnswer sync.Once
+	stopping      atomic.Bool
 	attendance    attendance
 	beside        sync.WaitGroup
 
@@ -89,7 +92,29 @@ func New(settings Values, logger *slog.Logger, c clock.Clock) *Service {
 // returns an error where the server refuses a login its subscription, since the replica can then take no
 // heartbeat, and where the stop did not end in time.
 func (s *Service) Run(ctx context.Context) error {
-	p, err := s.newLogins(ctx)
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	ended := make(chan error, 1)
+	go func() { ended <- s.work(ctx) }()
+	var refused error
+	select {
+	case err := <-ended:
+		return err
+	case refused = <-s.refused:
+	case <-ctx.Done():
+	}
+	s.stopping.Store(true)
+	stop()
+	select {
+	case err := <-ended:
+		return errors.Join(refused, err)
+	case <-time.After(StopLimit):
+		return errors.Join(refused, fmt.Errorf("the stop did not end within %s, so a heartbeat may be without an answer", StopLimit))
+	}
+}
+
+func (s *Service) work(ctx context.Context) error {
+	p, err := unlessEnded(ctx, func() (*logins, error) { return s.newLogins(ctx) })
 	if err == nil {
 		err = s.goOnWith(ctx, p)
 	}
@@ -99,23 +124,14 @@ func (s *Service) Run(ctx context.Context) error {
 		}
 		return err
 	}
-	working, end := context.WithCancel(ctx)
-	defer end()
-	var work sync.WaitGroup
-	work.Go(func() { s.keepRecord(working) })
-	work.Go(func() { s.keepNoting(working) })
-	work.Go(func() { s.renewLogins(working) })
-	var refused error
-	select {
-	case <-ctx.Done():
-	case refused = <-s.refused:
-	}
-	end()
-	work.Wait()
-	s.report(listenerwire.HealthDegraded, "stopping")
+	var kept sync.WaitGroup
+	kept.Go(func() { s.keepRecord(ctx) })
+	kept.Go(func() { s.keepNoting(ctx) })
+	kept.Go(func() { s.renewLogins(ctx) })
+	kept.Wait()
 	err = s.leave(ctx, s.standing())
 	s.beside.Wait()
-	return errors.Join(refused, err)
+	return err
 }
 
 func (s *Service) answerRefused(err error) {
@@ -127,7 +143,7 @@ func (s *Service) answerRefused(err error) {
 
 func (l *login) noConnection() string {
 	if err := l.LastError(); err != nil {
-		return fmt.Sprintf("%s has no connection to NATS: %s", l.user, err)
+		return fmt.Sprintf("%s has no connection to NATS: %s", l.user, natsconn.ConnectionClass(err))
 	}
 	return l.user + " has no connection to NATS"
 }
@@ -143,6 +159,9 @@ func (s *Service) report(status, why string) {
 }
 
 func (s *Service) health() listenerwire.Health {
+	if s.stopping.Load() {
+		return listenerwire.Health{Status: listenerwire.HealthDegraded, Error: "stopping"}
+	}
 	s.mu.Lock()
 	health, p := listenerwire.Health{Status: s.status, Error: s.why}, s.logins
 	if p == nil {

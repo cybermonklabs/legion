@@ -22,6 +22,7 @@ go_library(
         "//packages/envoy/internal/serviceboot",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsurl",
@@ -47,6 +48,7 @@ go_test(
         "rig_test.go",
         "rights_live_test.go",
         "settings_test.go",
+        "silence_live_test.go",
     ],
     embed = [":catchup"],
     deps = [
@@ -57,6 +59,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsconn",
         "//packages/envoy/natsgrant",
         "//packages/envoy/presence",
         "@com_github_nats_io_jwt_v2//:jwt",
@@ -71,6 +74,7 @@ go_test(
 go_tagged_test(
     name = "catchup_natslive_test",
     size = "small",
+    args = ["-test.parallel=8"],
     of = "catchup_test",
     deadline = 60,
     tag = "natslive",
