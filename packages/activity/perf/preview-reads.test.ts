@@ -1,0 +1,98 @@
+import { Database } from "bun:sqlite";
+import { expect, test } from "bun:test";
+import type { Sources } from "../server/sources/types";
+import { workSnapshotsSql } from "../server/surfaces/overview/work/source";
+import { fixtureSources, fixtureStore } from "./fixture";
+import { judgeReads, type PreviewRead, verifyPreviewReceipt } from "./preview";
+import { withFixture } from "./support";
+
+function smallSources(from: number, to: number): Sources {
+  return {
+    ...fixtureSources(from, to),
+    async *issues() {
+      yield {
+        key: "PERF-1000",
+        project: "PERF",
+        title: "Fixture issue",
+        status: "in_progress",
+        ancestors: [],
+      };
+    },
+    async *memberships() {},
+    async *intervalRevisions() {},
+    async *activity() {},
+    async *intervals() {},
+  };
+}
+
+test("the preview fixture rejects when the Overview step fails", async () => {
+  await expect(
+    withFixture(async () => true, {
+      sources: smallSources,
+      store(from, to) {
+        const store = fixtureStore(from, to);
+        return (sql, ...args) => {
+          if (sql === workSnapshotsSql) throw new Error("Fixture read refused");
+          return store(sql, ...args);
+        };
+      },
+    })
+  ).rejects.toThrow(/the overview surface/);
+});
+
+test("the preview fixture publishes each prepared surface with the generation", async () => {
+  await withFixture(
+    async ({ dbPath, generation }) => {
+      using db = new Database(dbPath, { readonly: true });
+      const surfaces = db
+        .query<{ surface: string }, [string]>(
+          "SELECT surface FROM surface_preparations WHERE generation_id = ? ORDER BY surface"
+        )
+        .all(generation);
+      expect(surfaces.map(({ surface }) => surface)).toEqual([
+        "change-effect",
+        "experiment",
+        "experiment-grades",
+        "overview",
+        "overview-deploys",
+        "pulls",
+        "timeline",
+      ]);
+    },
+    { sources: smallSources }
+  );
+});
+
+const indexed = {
+  url: "https://example.test/fixture",
+  scenario: "indexed",
+  headersMs: 15,
+} as const;
+
+test("an indexed read at 300.0 ms fits the preview budget", () => {
+  expect(judgeReads([{ ...indexed, bodyMs: 300.0 }])).toEqual([]);
+});
+
+test("an indexed read at 300.1 ms names the URL and scenario", () => {
+  const [reason] = judgeReads([{ ...indexed, bodyMs: 300.1 }]);
+  expect(reason).toContain(indexed.url);
+  expect(reason).toContain(indexed.scenario);
+});
+
+test("a scan control at 1000 ms does not count toward the indexed budget", () => {
+  expect(judgeReads([{ ...indexed, scenario: "scan control", bodyMs: 1_000 }])).toEqual([]);
+});
+
+test("a read with a missing scenario fails even below budget", () => {
+  const read = { url: indexed.url, headersMs: indexed.headersMs, bodyMs: 200 };
+  const malformed = read as PreviewRead;
+  const [reason] = judgeReads([malformed]);
+  expect(reason).toContain(indexed.url);
+  expect(reason).toContain("scenario");
+});
+
+test("the preview receipt check refuses an answer without one-minute load", () => {
+  const receipt = { revision: "build", caller: "reader", started: "start" };
+  expect(() => verifyPreviewReceipt({ ...receipt, load1: 0.25 }, "build", "reader")).not.toThrow();
+  expect(() => verifyPreviewReceipt(receipt, "build", "reader")).toThrow(/load1/);
+});

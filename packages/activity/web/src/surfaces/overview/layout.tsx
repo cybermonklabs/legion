@@ -127,7 +127,7 @@ export function Kpi({
     <div className="overview-kpi">
       <dt className="overview-muted">
         {href ? (
-          <a className="text-link" href={href}>
+          <a className="text-link dispatch-inline-link" href={href}>
             {label}
           </a>
         ) : (

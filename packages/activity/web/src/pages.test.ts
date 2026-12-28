@@ -4,6 +4,7 @@ import { settled, until } from "@legion/test-fixtures/wait";
 import { InfiniteQueryObserver, QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { pageSchema, type Receipt, receiptSchema, type Selection } from "../../shared/contract";
+import { type ReadTag, windowKey } from "../../shared/page-markers";
 import { isStaleGeneration, readActivity } from "./api";
 import { activityPageOptions } from "./pages";
 
@@ -12,6 +13,8 @@ const selection = {
   scope: { kind: "project", project: "TEST" },
   window: { from: "2025-01-01T00:00:00Z", to: "2025-01-02T00:00:00Z" },
 } satisfies Selection;
+const readFor = windowKey(selection.window);
+const tag: ReadTag = { role: "first", attempt: 1, window: readFor };
 const schema = z.strictObject({ receipt: receiptSchema, records: pageSchema(z.string()) });
 const receipt: Receipt = {
   ...selection,
@@ -33,7 +36,14 @@ function fixture() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const observer = new InfiniteQueryObserver(
     client,
-    activityPageOptions(path, schema, selection, { kind: "sample" }, (value) => value.records)
+    activityPageOptions(
+      path,
+      schema,
+      selection,
+      { kind: "sample" },
+      (value) => value.records,
+      "first"
+    )
   );
   return { client, observer };
 }
@@ -85,7 +95,7 @@ test.each([
     const result = await observer.fetchNextPage();
     expect(result.error?.message).toBe(error);
     expect(isStaleGeneration(result.error)).toBe(stale);
-    expect(result.data?.pages).toEqual([first]);
+    expect(result.data?.pages).toEqual([{ ...first, readFor }]);
   } finally {
     client.clear();
     fetch.mockRestore();
@@ -113,7 +123,7 @@ test("leaving a non-Timeline view aborts its in-flight continuation", async () =
     expect(signal?.aborted).toBe(false);
     unsubscribe();
     expect(signal?.aborted).toBe(true);
-    expect((await continuation).data?.pages).toEqual([first]);
+    expect((await continuation).data?.pages).toEqual([{ ...first, readFor }]);
   } finally {
     unsubscribe();
     client.clear();
@@ -138,7 +148,7 @@ test("a read waits while the service warms, then returns the data, and other err
   try {
     const started = performance.now();
     const result = await observer.refetch();
-    expect(result.data?.pages).toEqual([first]);
+    expect(result.data?.pages).toEqual([{ ...first, readFor }]);
     expect(performance.now() - started).toBeGreaterThanOrEqual(1_900);
     expect(responses).toHaveLength(0);
   } finally {
@@ -174,7 +184,7 @@ test.each([
     const { client, observer } = fixture();
     try {
       const result = await observer.refetch();
-      expect(result.data?.pages).toEqual([first]);
+      expect(result.data?.pages).toEqual([{ ...first, readFor }]);
       expect(once).toHaveLength(0);
     } finally {
       client.clear();
@@ -208,7 +218,7 @@ test("a read that waits while the service warms ends at once when it is cancelle
   const controller = new AbortController();
   const fetch = replaceFetch(async () => warmingFor("30"));
   try {
-    const read = readActivity(path, schema, selection, controller.signal);
+    const read = readActivity(path, schema, selection, controller.signal, {}, tag);
     await until(
       "the read to wait for the service",
       () => getEventListeners(controller.signal, "abort").length > 0
@@ -229,7 +239,10 @@ test("a read cancelled after the service answered and before its wait starts doe
   });
   try {
     await expect(
-      settled("the cancelled read to end", readActivity(path, schema, selection, controller.signal))
+      settled(
+        "the cancelled read to end",
+        readActivity(path, schema, selection, controller.signal, {}, tag)
+      )
     ).rejects.toThrow("The page closed.");
     expect(fetch).toHaveBeenCalledTimes(1);
   } finally {
@@ -242,7 +255,10 @@ test("a wait that ends on its timer leaves no abort listener on the read's signa
   const fetch = replaceFetch(async () => responses.shift() ?? Response.json(first));
   const { signal } = new AbortController();
   try {
-    expect(await readActivity(path, schema, selection, signal)).toEqual(first);
+    expect(await readActivity(path, schema, selection, signal, {}, tag)).toEqual({
+      ...first,
+      readFor,
+    });
     expect(responses).toHaveLength(0);
     expect(getEventListeners(signal, "abort")).toHaveLength(0);
   } finally {

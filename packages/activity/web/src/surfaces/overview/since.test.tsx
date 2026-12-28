@@ -3,9 +3,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fixtureQuery } from "../../../../server/surfaces/overview/claims-fixture";
 import type { Selection } from "../../../../shared/contract";
 import { registerDom } from "../../../test/dom";
+import { activityAddress } from "../../address";
+import { overviewFirstRead } from "./first-read";
 
 const reads: URL[] = [];
-const { render, waitFor } = await registerDom("http://activity.test/");
+const { render, until } = await registerDom("http://activity.test/");
 // React DOM checks for a document when it loads, so the surface loads after the registration.
 const surface = (await import("./index")).default;
 // The DOM registration installs its own globals, so the stub goes in after it. It lists each read
@@ -46,19 +48,19 @@ function page(since: string | null) {
   );
 }
 
-test("moving the checkpoint makes the page read /api/overview again, with that checkpoint", async () => {
-  const overviewReads = () => reads.filter(({ pathname }) => pathname === "/api/overview");
-  const view = render(page(null));
-  await waitFor(() => expect(overviewReads().length).toBeGreaterThan(0));
-  // Without a checkpoint the page sends none, and the card reads the server's default.
-  expect(overviewReads().at(-1)?.searchParams.get("since")).toBeNull();
+test("moving the checkpoint makes the Overview read again with that checkpoint", async () => {
+  const initial = activityAddress(overviewFirstRead.read(selection, new URLSearchParams()));
   const checkpoint = "2026-12-23T09:00:00.000Z";
-  const before = overviewReads().length;
+  const changed = activityAddress(
+    overviewFirstRead.read(selection, new URLSearchParams({ since: checkpoint }))
+  );
+  const sent = () => reads.map(({ pathname, search }) => pathname + search);
+  const view = render(page(null));
+  await until("the default checkpoint read to start", () => sent().includes(initial));
+  expect(sent()).toEqual([initial]);
   // The shell draws the same page again when the address moves the checkpoint.
   view.rerender(page(checkpoint));
-  // The checkpoint is part of the query key, so this is a new read: under the old key the page
-  // would wait for the read already on its way and send none.
-  await waitFor(() => expect(overviewReads().length).toBeGreaterThan(before));
-  expect(overviewReads().at(-1)?.searchParams.get("since")).toBe(checkpoint);
+  await until("the checkpoint read to start", () => sent().includes(changed));
+  expect(sent()).toEqual([initial, changed]);
   view.unmount();
 });

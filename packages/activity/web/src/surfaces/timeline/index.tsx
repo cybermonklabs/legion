@@ -23,6 +23,19 @@ import {
 } from "react";
 import { type Selection, sessionsBeingAddedSource, type Window } from "../../../../shared/contract";
 import {
+  answerWindowAttribute,
+  answerWindowKey,
+  contentWindowAttribute,
+  loadingClass,
+  minimapPlotClass,
+  type ReadRole,
+  rowGroupAttribute,
+  rowLevelAttribute,
+  rowRoleAttribute,
+  timelineEmptyTestId,
+  timelineResultTestId,
+} from "../../../../shared/page-markers";
+import {
   activityResolutionMs,
   type IssueHours,
   rolesSchema,
@@ -32,6 +45,7 @@ import {
 } from "../../../../shared/timeline";
 import { isStaleGeneration, readActivity } from "../../api";
 import { activityPageOptions, useActivityPages } from "../../pages";
+import { readTag, usePageReadRole } from "../../query-client";
 import { CoverageNotice, LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
 import { previousWindow, useReadAhead, WindowPending } from "../../window-change";
@@ -40,6 +54,7 @@ import {
   type Group,
   groupParam,
   Inspector,
+  inspectorKey,
   sessionName,
   type Target,
   targetData,
@@ -71,7 +86,7 @@ type MinimapModule = typeof import("./minimap");
 function ChartUnavailable({ density, drawn }: ComponentProps<MinimapModule["default"]>) {
   useEffect(() => drawn?.(density), [drawn, density]);
   return (
-    <p className="minimap-plot chart-unavailable" role="note">
+    <p className={`${minimapPlotClass} chart-unavailable`} role="note">
       The activity chart could not load. Reload the page to try again.
     </p>
   );
@@ -204,14 +219,22 @@ function TimelineRows({
       expandedGroup?.kind,
       expandedGroup?.key,
     ],
+    meta: { readRole: "press" },
     queryFn:
       expandedGroup === undefined
         ? skipToken
-        : ({ signal }) =>
-            readActivity(`${timelinePath}/roles`, rolesSchema, selection, signal, {
-              [groupParam(expandedGroup)]: expandedGroup.key,
-              generation,
-            }),
+        : (context) =>
+            readActivity(
+              `${timelinePath}/roles`,
+              rolesSchema,
+              selection,
+              context.signal,
+              {
+                [groupParam(expandedGroup)]: expandedGroup.key,
+                generation,
+              },
+              readTag(context, selection)
+            ),
   });
   const sessions = useActivityPages(
     `${timelinePath}/sessions`,
@@ -223,6 +246,7 @@ function TimelineRows({
       generation,
     },
     (page) => page.sessions,
+    "press",
     role !== undefined
   );
 
@@ -326,7 +350,14 @@ function TimelineRows({
           // when it does not fit; the button's title and the inspector keep the whole ID.
           const level = target.kind === "group" ? group.kind : target.kind;
           return (
-            <div className="row-label" data-level={level}>
+            <div
+              className="row-label"
+              {...{
+                [rowLevelAttribute]: level,
+                [rowGroupAttribute]: group.key,
+                [rowRoleAttribute]: target.kind !== "group" ? target.role.role : undefined,
+              }}
+            >
               {target.kind !== "session" && (
                 <button
                   className="fold"
@@ -354,6 +385,7 @@ function TimelineRows({
               <button
                 className="row-title"
                 type="button"
+                value={inspectorKey(target)}
                 aria-label={`Inspect ${label}`}
                 title={issue?.title ?? label}
                 onClick={(event) => open(target, "summary", event.currentTarget)}
@@ -666,19 +698,21 @@ function TimelineRows({
 }
 
 /** The Timeline's first read: the page's query and its read ahead both take these options. */
-function timelinePages(selection: Selection) {
+function timelinePages(selection: Selection, role: ReadRole) {
   const read = timelineFirstRead.read(selection);
   return activityPageOptions(
     read.path,
     timelinePageSchema,
     read.selection,
     read.query,
-    (page) => page.experiments ?? page.issues
+    (page) => page.experiments ?? page.issues,
+    role
   );
 }
 
 function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfaceProps) {
-  const pages = timelinePages(selection);
+  const [role, markDrawn] = usePageReadRole(selection);
+  const pages = timelinePages(selection, role);
   const query = useInfiniteQuery({ ...pages, placeholderData: previousWindow(pages.queryKey) });
   const pending = query.isPlaceholderData;
   // The chart's chunk loads while the data is on its way, not after it: on a cold page the two
@@ -689,6 +723,7 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
   // The first page has the totals and the density; later pages have only rows.
   const head = query.data?.pages[0];
   const first = head && "totals" in head ? head : undefined;
+  markDrawn(first !== undefined && !pending);
   const coverageRef = useRef<HTMLDetailsElement>(null);
   const coverage = first && timelineCoverage(first.receipt, first.totals);
   const openCoverage = () => {
@@ -741,7 +776,7 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
     pages.queryKey,
     first !== undefined && !pending && (!chartShown || drawnDensity === first.density),
     (client, other) =>
-      new InfiniteQueryObserver(client, timelinePages(other)).subscribe(() => undefined)
+      new InfiniteQueryObserver(client, timelinePages(other, "ahead")).subscribe(() => undefined)
   );
   const legacyNotConfigured =
     experimentScope &&
@@ -768,7 +803,14 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
       ));
 
   return (
-    <main className="timeline" aria-busy={pending || undefined}>
+    <main
+      className="timeline"
+      aria-busy={pending || undefined}
+      {...{
+        [contentWindowAttribute]: first?.readFor,
+        [answerWindowAttribute]: first && answerWindowKey(first.receipt.window),
+      }}
+    >
       {pending && <WindowPending window={selection.window} />}
       {coverage && (
         <header className="timeline-head">
@@ -782,7 +824,7 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
         </header>
       )}
       {query.isPending && (
-        <p className="loading" role="status">
+        <p className={loadingClass} role="status">
           Loading timeline…
         </p>
       )}
@@ -824,10 +866,10 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
           <section
             className="timeline-card"
             aria-label="Activity timeline"
-            data-testid={groups.length === 0 ? undefined : "timeline-result"}
+            data-testid={groups.length === 0 ? undefined : timelineResultTestId}
           >
             {groups.length === 0 ? (
-              <div className="empty-timeline" data-testid="timeline-empty">
+              <div className="empty-timeline" data-testid={timelineEmptyTestId}>
                 <h2>No {groupNoun}s in this scope</h2>
                 <EmptyState
                   label="Empty timeline"
@@ -840,7 +882,7 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
               </div>
             ) : (
               <>
-                <div className="minimap">
+                <div className="minimap" inert={pending}>
                   <div className="map-heading">
                     <div>
                       <h2>Activity density</h2>
@@ -860,21 +902,25 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                     )}
                   </div>
                   {densityAvailable && (
-                    <Suspense fallback={<div className="minimap-plot" aria-hidden="true" />}>
+                    <Suspense fallback={<div className={minimapPlotClass} aria-hidden="true" />}>
                       <Minimap
                         window={first.receipt.window}
                         bucketMs={first.bucketMs}
                         density={first.density}
                         activityThrough={first.totals.activityThrough}
                         drawn={setDrawnDensity}
-                        zoom={(window) => {
-                          setZoomState({
-                            scope: zoomScope,
-                            full: fitted ?? selection.window,
-                            zoomed: window,
-                          });
-                          setSelection({ ...selection, window });
-                        }}
+                        zoom={
+                          pending
+                            ? undefined
+                            : (window) => {
+                                setZoomState({
+                                  scope: zoomScope,
+                                  full: fitted ?? selection.window,
+                                  zoomed: window,
+                                });
+                                setSelection({ ...selection, window });
+                              }
+                        }
                       />
                     </Suspense>
                   )}

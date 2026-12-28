@@ -1,5 +1,5 @@
 import { QueryObserver, queryOptions, useQuery } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import {
   card,
   linkText,
@@ -13,8 +13,16 @@ import {
   experimentSchema,
 } from "../../../../server/surfaces/experiment/contract";
 import { type Selection, selectionParams } from "../../../../shared/contract";
+import {
+  answerWindowAttribute,
+  answerWindowKey,
+  contentWindowAttribute,
+  loadingClass,
+  type ReadRole,
+} from "../../../../shared/page-markers";
 import { hours, type TimeParts } from "../../../../shared/timeline";
-import { readActivity } from "../../api";
+import { type ActivityAnswer, readActivity } from "../../api";
+import { readTag, usePageReadRole } from "../../query-client";
 import { LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
 import { previousWindow, useReadAhead, WindowPending } from "../../window-change";
@@ -151,15 +159,14 @@ function ExperimentPage({
   experiment,
   pendingWindow,
 }: {
-  experiment: Experiment;
+  experiment: ActivityAnswer<Experiment>;
   pendingWindow?: Selection["window"];
 }) {
   const { delivered, graded, total, roles, receipt } = experiment;
   const waiting = timeOf(total.parts, "waiting");
   const work = timeOf(total.parts, "work");
-  return (
-    <main className="@container grid min-w-0 gap-4" aria-busy={pendingWindow ? true : undefined}>
-      {pendingWindow && <WindowPending window={pendingWindow} />}
+  const content = (
+    <div className="grid min-w-0 gap-4" inert={pendingWindow !== undefined}>
       <section className={panel} aria-label="Summary">
         <dl className="grid grid-cols-2 gap-4 @min-[40rem]:grid-cols-4">
           <Stat
@@ -460,6 +467,19 @@ function ExperimentPage({
           ))}
         </ul>
       </section>
+    </div>
+  );
+  return (
+    <main
+      className="@container grid min-w-0 gap-4"
+      aria-busy={pendingWindow ? true : undefined}
+      {...{
+        [contentWindowAttribute]: experiment.readFor,
+        [answerWindowAttribute]: answerWindowKey(receipt.window),
+      }}
+    >
+      {pendingWindow && <WindowPending window={pendingWindow} />}
+      {content}
     </main>
   );
 }
@@ -468,23 +488,39 @@ function ExperimentPage({
  * The experiments with sessions in the window, the page's first read when no experiment is chosen:
  * the chooser's query and its read ahead both take these options.
  */
-function experimentListQuery(selection: Selection) {
+function experimentListQuery(selection: Selection, readRole: ReadRole) {
   const read = experimentFirstRead.read(selection);
   return queryOptions({
     queryKey: ["experiment-list", read.selection],
-    queryFn: ({ signal }) =>
-      readActivity(read.path, experimentListSchema, read.selection, signal, read.query),
+    meta: { readRole },
+    queryFn: (context) =>
+      readActivity(
+        read.path,
+        experimentListSchema,
+        read.selection,
+        context.signal,
+        read.query,
+        readTag(context, read.selection)
+      ),
     retry: false,
   });
 }
 
 /** The chosen experiments: the page's query and its read ahead both take these options. */
-function experimentQuery(selection: Selection) {
+function experimentQuery(selection: Selection, readRole: ReadRole) {
   return queryOptions({
     queryKey: ["experiment", selection],
-    queryFn: ({ signal }) => {
+    meta: { readRole },
+    queryFn: (context) => {
       const read = experimentFirstRead.read(selection);
-      return readActivity(read.path, experimentSchema, read.selection, signal, read.query);
+      return readActivity(
+        read.path,
+        experimentSchema,
+        read.selection,
+        context.signal,
+        read.query,
+        readTag(context, read.selection)
+      );
     },
     retry: false,
   });
@@ -496,11 +532,13 @@ function ExperimentChooser({
 }: Pick<SurfaceProps, "selection" | "setSelection">) {
   // The page offers the list only when no experiment is chosen, which is when the first read is
   // the list.
-  const list = experimentListQuery(selection);
+  const [role, markDrawn] = usePageReadRole(selection);
+  const list = experimentListQuery(selection, role);
   const query = useQuery({ ...list, placeholderData: previousWindow(list.queryKey) });
   const pending = query.isPlaceholderData;
+  markDrawn(query.isSuccess && !pending);
   useReadAhead(selection, list.queryKey, query.isSuccess && !pending, (client, other) =>
-    new QueryObserver(client, experimentListQuery(other)).subscribe(() => undefined)
+    new QueryObserver(client, experimentListQuery(other, "ahead")).subscribe(() => undefined)
   );
   if (!query.data)
     return (
@@ -508,16 +546,26 @@ function ExperimentChooser({
         {query.error ? (
           <LoadError error={query.error} reload={() => query.refetch()} />
         ) : (
-          <p role="status" className="loading">
+          <p role="status" className={loadingClass}>
             Loading experiments…
           </p>
         )}
       </main>
     );
   return (
-    <main aria-busy={pending || undefined}>
+    <main
+      aria-busy={pending || undefined}
+      {...{
+        [contentWindowAttribute]: query.data.readFor,
+        [answerWindowAttribute]: answerWindowKey(query.data.receipt.window),
+      }}
+    >
       {pending && <WindowPending window={selection.window} />}
-      <section className={`@container ${panel}`} aria-labelledby="experiment-choose">
+      <section
+        className={`@container ${panel}`}
+        aria-labelledby="experiment-choose"
+        inert={pending}
+      >
         <h3 id="experiment-choose" className={heading}>
           Choose an experiment
         </h3>
@@ -554,15 +602,21 @@ function ExperimentChooser({
 
 function ExperimentSurface({ selection, setSelection, onWindowRead }: SurfaceProps) {
   const chosen = selection.scope.kind === "experiments";
-  const options = experimentQuery(selection);
+  const [choice, setChoice] = useState<string>();
+  const [role, markDrawn] = usePageReadRole(selection);
+  const fromChooser =
+    selection.scope.kind === "experiments" && choice === JSON.stringify(selection.scope.ids);
+  const options = experimentQuery(selection, fromChooser ? "press" : role);
   const query = useQuery({
     ...options,
     enabled: chosen,
     placeholderData: previousWindow(options.queryKey),
   });
   const pending = query.isPlaceholderData;
+  markDrawn(chosen && query.isSuccess && !pending);
   // While the old window's answer stands in, the window read is not this selection's.
   const windowRead = pending ? undefined : query.data?.receipt.window;
+  if (fromChooser && windowRead) setChoice(undefined);
   useEffect(() => {
     if (windowRead) onWindowRead({ selection, window: windowRead });
   }, [windowRead, onWindowRead, selection]);
@@ -570,16 +624,27 @@ function ExperimentSurface({ selection, setSelection, onWindowRead }: SurfacePro
     selection,
     options.queryKey,
     chosen && query.isSuccess && !pending,
-    (client, other) => new QueryObserver(client, experimentQuery(other)).subscribe(() => undefined)
+    (client, other) =>
+      new QueryObserver(client, experimentQuery(other, "ahead")).subscribe(() => undefined)
   );
-  if (!chosen) return <ExperimentChooser selection={selection} setSelection={setSelection} />;
+  if (!chosen) {
+    return (
+      <ExperimentChooser
+        selection={selection}
+        setSelection={(next) => {
+          if (next.scope.kind === "experiments") setChoice(JSON.stringify(next.scope.ids));
+          setSelection(next);
+        }}
+      />
+    );
+  }
   if (!query.data)
     return (
       <main>
         {query.error ? (
           <LoadError error={query.error} reload={() => query.refetch()} />
         ) : (
-          <p role="status" className="loading">
+          <p role="status" className={loadingClass}>
             Loading the experiment…
           </p>
         )}

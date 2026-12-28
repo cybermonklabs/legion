@@ -1,6 +1,11 @@
 import type { Checkin } from "../../../../server/surfaces/overview/checkin/contract";
 import type { Overview } from "../../../../server/surfaces/overview/contract";
 import { type Coverage, type Selection, selectionParams } from "../../../../shared/contract";
+import {
+  answerWindowAttribute,
+  answerWindowKey,
+  contentWindowAttribute,
+} from "../../../../shared/page-markers";
 import { CoverageNotice, LoadError } from "../../receipt";
 import { WindowPending } from "../../window-change";
 import {
@@ -55,6 +60,7 @@ function unknownPulls(checkin: Checkin | undefined) {
  */
 export function OverviewPage({
   overview,
+  readFor,
   checkin,
   checkinError,
   checkinPending = false,
@@ -67,6 +73,7 @@ export function OverviewPage({
   pendingWindow,
 }: {
   overview: Overview;
+  readFor: string;
   checkin: Checkin | undefined;
   checkinError: Error | null;
   checkinPending?: boolean;
@@ -84,15 +91,8 @@ export function OverviewPage({
   // The one line of gaps, and with it the sentences the production card must not repeat.
   const shown = shownClaims(overview, checkin);
   const said = pageGaps(shown);
-  return (
-    <main
-      className="overview"
-      aria-busy={pendingWindow ? true : undefined}
-      data-overview-ready=""
-      data-issue-count={activity.issues}
-      data-session-count={activity.linkedSessions ?? "unknown"}
-    >
-      {pendingWindow && <WindowPending window={pendingWindow} />}
+  const content = (
+    <div className="overview-content" inert={pendingWindow !== undefined}>
       <div className="overview-intro">
         <div>
           <p className="overview-muted">
@@ -107,7 +107,10 @@ export function OverviewPage({
                   )}
                 </Claimed>{" "}
                 Experiments have no issue records, so the issue figures below are unknown.{" "}
-                <a className="text-link" href={`/experiment?${selectionParams(selection)}`}>
+                <a
+                  className="text-link dispatch-inline-link"
+                  href={`/experiment?${selectionParams(selection)}`}
+                >
                   Experiment
                 </a>{" "}
                 shows the agent work, merges and grades of the selected experiments.
@@ -133,7 +136,6 @@ export function OverviewPage({
         </div>
       </div>
       {error && <LoadError error={error} reload={reload} />}
-      {/* Section 1, the state cards: what needs the reader, in one screen. */}
       <dl className="overview-kpis">
         <DoneFigure checkin={checkin} pending={checkinPending} />
         <ProductionFigure checkin={checkin} pending={checkinPending} said={said} />
@@ -142,7 +144,6 @@ export function OverviewPage({
         <ShouldMoveFigure work={work} />
       </dl>
       <Gaps claims={shown} />
-      {/* Section 2, the issue rows: where the time went, one row for each tree that moved. */}
       <IssueRows {...lists} />
       <CheckinColumns {...lists} error={checkinError} apply={apply} />
       <WorkCards
@@ -153,6 +154,22 @@ export function OverviewPage({
         reload={reload}
       />
       <RecordsCard {...lists} />
+    </div>
+  );
+  return (
+    <main
+      className="overview"
+      aria-busy={pendingWindow ? true : undefined}
+      data-overview-ready=""
+      data-issue-count={activity.issues}
+      data-session-count={activity.linkedSessions ?? "unknown"}
+      {...{
+        [contentWindowAttribute]: readFor,
+        [answerWindowAttribute]: answerWindowKey(receipt.window),
+      }}
+    >
+      {pendingWindow && <WindowPending window={pendingWindow} />}
+      {content}
     </main>
   );
 }

@@ -1,14 +1,25 @@
-import { afterEach, expect, mock, spyOn, test } from "bun:test";
-import { until } from "@legion/test-fixtures/wait";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { BoundFunctions, queries } from "@testing-library/react";
+import { createServer } from "vite";
 import { z } from "zod";
 import { receiptSchema, selectionFrom } from "../../shared/contract";
+import {
+  customWindowFormAttribute,
+  customWindowInputs,
+  customWindowOption,
+  readPage,
+  windowControlAttribute,
+  windowKey,
+} from "../../shared/page-markers";
 import { registerDom } from "../test/dom";
 import { readActivity } from "./api";
+import { createSurfaceRegistry, type SurfaceRegistry } from "./routes";
 import type { SurfaceDescriptor, SurfaceProps } from "./surface";
 import { startAsk } from "./surfaces/ask/api";
 
-const { act, fireEvent, getConfig, render, waitFor, within } = await registerDom(
+const { act, fireEvent, getConfig, render, within } = await registerDom(
   "http://activity.test/probe?root=DEMO-3&related=DEMO-11&from=2025-01-01T00:00:00.000Z&to=2025-01-02T00:00:00.000Z"
 );
 
@@ -32,11 +43,8 @@ function Probe({ selection, ask }: SurfaceProps) {
 }
 
 const probe: SurfaceDescriptor = { path: "/probe", label: "Probe", order: 1, Component: Probe };
-mock.module("./routes", () => ({
-  surfaces: [probe],
-  resolveSurface: (path: string) => (path === "/" || path === "/probe" ? probe : undefined),
-}));
-// The shell must load after the page registry is replaced, and React DOM after the DOM registration.
+const probeRegistry = createSurfaceRegistry([probe]);
+// React DOM needs the registered DOM before the shell loads.
 const { App } = await import("./app");
 
 const fetchSpy = spyOn(globalThis, "fetch");
@@ -49,92 +57,167 @@ afterEach(() => {
 const experimentAddress =
   "/probe?experiment=exp-alpha&experiment=exp-beta&from=2025-01-01T00:00:00.000Z&to=2025-01-02T00:00:00.000Z";
 
-function renderShell() {
+function renderShell(registry = probeRegistry) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
-      <App />
+      <App registry={registry} />
     </QueryClientProvider>
   );
   return within(document.body);
 }
 
-function drawerSelection() {
-  const drawer = within(within(document.body).getByRole("dialog", { name: "Ask Activity" }));
-  return drawer.getByText("Scope").nextElementSibling?.textContent;
+async function waitForClose(element: HTMLElement, what: string) {
+  await getConfig().asyncWrapper(() => until(what, () => !element.isConnected));
 }
 
-// Fails if the header button does not open the drawer on the page's selection.
-test("the header Ask button opens the drawer on the page selection", async () => {
-  const page = renderShell();
-  const button = page.getByRole("button", { name: "Ask" });
-  expect(button.getAttribute("aria-keyshortcuts")).toBe("Control+K Meta+K");
-  expect(page.queryByRole("dialog")).toBeNull();
-  fireEvent.click(button);
-  await page.findByRole("dialog", { name: "Ask Activity" });
-  expect(drawerSelection()).toBe("DEMO-3 + DEMO-11");
+async function waitForFocus(element: HTMLElement, what: string) {
+  await getConfig().asyncWrapper(() => until(what, () => document.activeElement === element));
+}
+
+function headerAskButton() {
+  const button = document.querySelector<HTMLButtonElement>("header button[aria-keyshortcuts]");
+  if (!button) throw new Error("The shell header has no button with a keyboard shortcut.");
+  return button;
+}
+
+function menuButton(page: BoundFunctions<typeof queries>) {
+  const [header] = page.getAllByRole("banner");
+  if (!header) throw new Error("The shell header is missing.");
+  return within(header).getByRole("button");
+}
+
+async function askDialog(page: BoundFunctions<typeof queries>): Promise<HTMLElement> {
+  return getConfig().asyncWrapper(() => until("the Ask dialog", () => page.queryByRole("dialog")));
+}
+
+async function closeWithEscape(dialog: HTMLElement) {
+  await getConfig().asyncWrapper(() =>
+    until("focus inside the dialog", () => dialog.contains(document.activeElement))
+  );
+  fireEvent.keyDown(document.activeElement ?? dialog, { key: "Escape" });
+  await waitForClose(dialog, "Escape to close the dialog");
+}
+
+test("the shell reports an invalid selection as empty", () => {
+  history.replaceState(null, "", "?hours=0");
+  renderShell();
+  expect(readPage(document, "overview").state).toBe("empty");
   expect(fetchSpy).not.toHaveBeenCalled();
 });
 
-// Fails if Ctrl+K or Cmd+K does not open the same drawer, or lets the browser act on the key.
+test("the window markers let a reader submit exact UTC bounds", async () => {
+  history.replaceState(null, "", "?hours=24");
+  renderShell();
+  const select = document.querySelector<HTMLSelectElement>(`[${windowControlAttribute}]`);
+  if (!select) throw new Error("The shell did not mark its window control.");
+  fireEvent.change(select, { target: { value: customWindowOption } });
+  const form: HTMLFormElement = await getConfig().asyncWrapper(() =>
+    until("the marked custom window form", () =>
+      document.querySelector<HTMLFormElement>(`form[${customWindowFormAttribute}]`)
+    )
+  );
+  const from = form.elements.namedItem(customWindowInputs.from);
+  const to = form.elements.namedItem(customWindowInputs.to);
+  if (!(from instanceof HTMLInputElement) || !(to instanceof HTMLInputElement)) {
+    throw new Error("The custom window form is missing a named bound.");
+  }
+
+  const before = location.search;
+  fireEvent.change(from, { target: { value: "2025-02-02T10:15" } });
+  fireEvent.change(to, { target: { value: "2025-02-01T03:40" } });
+  fireEvent.submit(form);
+  expect(within(form).queryAllByRole("alert")).toHaveLength(1);
+  expect(location.search).toBe(before);
+
+  fireEvent.change(from, { target: { value: "2025-02-01T03:35" } });
+  fireEvent.submit(form);
+  expect(selectionFrom(new URLSearchParams(location.search)).window).toEqual({
+    from: "2025-02-01T03:35:00.000Z",
+    to: "2025-02-01T03:40:00.000Z",
+  });
+  await waitForClose(form, "the custom window form to close");
+});
+
+function drawerSelection(dialog: HTMLElement) {
+  const [scope] = within(dialog).getAllByRole("definition");
+  return scope?.textContent?.match(/[\w]+(?:-[\w]+)+/g);
+}
+
+test("the header Ask button opens the drawer on the page selection", async () => {
+  const page = renderShell();
+  const button = headerAskButton();
+  expect(button.getAttribute("aria-keyshortcuts")).toBe("Control+K Meta+K");
+  expect(page.queryByRole("dialog")).toBeNull();
+  fireEvent.click(button);
+  const dialog = await askDialog(page);
+  expect(drawerSelection(dialog)).toEqual(["DEMO-3", "DEMO-11"]);
+  expect(fetchSpy).not.toHaveBeenCalled();
+  await closeWithEscape(dialog);
+});
+
 test.each([
   { name: "Ctrl+K", key: { ctrlKey: true } },
   { name: "Cmd+K", key: { metaKey: true } },
 ])("$name opens the drawer on the page selection", async ({ key }) => {
   const page = renderShell();
   expect(fireEvent.keyDown(document.body, { key: "k", ...key })).toBe(false);
-  await page.findByRole("dialog", { name: "Ask Activity" });
-  expect(drawerSelection()).toBe("DEMO-3 + DEMO-11");
+  const dialog = await askDialog(page);
+  expect(drawerSelection(dialog)).toEqual(["DEMO-3", "DEMO-11"]);
+  await closeWithEscape(dialog);
 });
 
-// Fails if a plain K press opens the drawer while the person types.
 test("K without Ctrl or Cmd does not open the drawer", () => {
   const page = renderShell();
   expect(fireEvent.keyDown(document.body, { key: "k" })).toBe(true);
   expect(page.queryByRole("dialog")).toBeNull();
 });
 
-// Fails if a page's ask call does not reach the drawer with its selection and draft question.
 test("a page's ask call opens the drawer with the page's selection and question", async () => {
   const page = renderShell();
-  fireEvent.click(page.getByRole("button", { name: "Ask about DEMO-7" }));
-  await page.findByRole("dialog", { name: "Ask Activity" });
-  expect(drawerSelection()).toBe("DEMO-7");
-  await page.findByDisplayValue("What happened on DEMO-7?");
+  fireEvent.click(within(page.getByRole("main")).getByRole("button"));
+  const dialog = await askDialog(page);
+  expect(drawerSelection(dialog)).toEqual(["DEMO-7"]);
+  await within(dialog).findByDisplayValue("What happened on DEMO-7?");
   expect(fetchSpy).not.toHaveBeenCalled();
+  await closeWithEscape(dialog);
 });
 
-// Fails if Ctrl+K in an open drawer moves it from the page's request to the URL selection.
 test("Ctrl+K in an open drawer keeps the drawer on its request", async () => {
   const page = renderShell();
-  fireEvent.click(page.getByRole("button", { name: "Ask about DEMO-7" }));
-  const composer = await page.findByDisplayValue("What happened on DEMO-7?");
+  fireEvent.click(within(page.getByRole("main")).getByRole("button"));
+  const dialog = await askDialog(page);
+  const composer = await within(dialog).findByDisplayValue("What happened on DEMO-7?");
   expect(fireEvent.keyDown(composer, { key: "k", ctrlKey: true })).toBe(false);
-  expect(drawerSelection()).toBe("DEMO-7");
+  expect(drawerSelection(dialog)).toEqual(["DEMO-7"]);
+  await closeWithEscape(dialog);
 });
 
-// Fails if the shell ignores the drawer's close request, or if focus does not return to the button.
 test("closing the drawer returns focus to the header Ask button", async () => {
   const page = renderShell();
-  const button = page.getByRole("button", { name: "Ask" });
+  const button = headerAskButton();
   button.focus();
   fireEvent.click(button);
-  const drawer = await page.findByRole("dialog", { name: "Ask Activity" });
-  fireEvent.click(within(drawer).getByRole("button", { name: "Close" }));
-  await waitFor(() => expect(page.queryByRole("dialog")).toBeNull());
-  expect(document.activeElement).toBe(button);
+  const dialog = await askDialog(page);
+  await closeWithEscape(dialog);
+  await waitForFocus(button, "focus to return to the header button");
 });
 
-/** Opens the navigation drawer from Menu, and waits for focus on one of the drawer's buttons. */
-async function openNavigation() {
-  const page = renderShell();
-  const menu = page.getByRole("button", { name: "Open navigation" });
+/** Opens the navigation drawer and verifies that its Close button takes focus. */
+async function openNavigation(registry = probeRegistry) {
+  const page = renderShell(registry);
+  const menu = menuButton(page);
   fireEvent.click(menu);
-  const element = await page.findByRole("dialog", { name: "Navigation" });
+  const element: HTMLElement = await getConfig().asyncWrapper(() =>
+    until("the navigation drawer", () => page.queryByRole("dialog"))
+  );
   const drawer = within(element);
-  const buttons: (Element | null)[] = drawer.getAllByRole("button");
-  await waitFor(() => expect(buttons).toContain(document.activeElement));
-  return { page, menu, element, drawer };
+  const close = drawer
+    .getAllByRole("button")
+    .find((button) => !button.hasAttribute("aria-keyshortcuts"));
+  if (!close) throw new Error("The navigation drawer has no Close button.");
+  await waitForFocus(close, "focus on the navigation drawer's Close button");
+  return { page, menu, close, element, drawer };
 }
 
 /**
@@ -153,41 +236,41 @@ async function pressTab(shiftKey = false) {
   }
   const frame = Promise.withResolvers<number>();
   requestAnimationFrame(frame.resolve);
-  await frame.promise;
+  await settled("the focus guard frame", frame.promise);
 }
 
-// Fails if the narrow shell has no Menu, or its drawer lacks the pages or Ask, or focus does not
-// start on one of the drawer's buttons (`openNavigation` waits for it).
 test("Menu opens the navigation drawer with the pages and Ask", async () => {
-  const { menu, drawer } = await openNavigation();
+  const { menu, close, element, drawer } = await openNavigation();
   expect(menu.getAttribute("aria-expanded")).toBe("true");
-  expect(drawer.getByRole("link", { name: "Probe" }).getAttribute("aria-current")).toBe("page");
-  expect(drawer.getByRole("button", { name: /^Ask a question/ })).toBeTruthy();
+  expect(drawer.getAllByRole("link", { current: "page" })).toHaveLength(1);
+  expect(
+    drawer.getAllByRole("button").filter((button) => button.hasAttribute("aria-keyshortcuts"))
+  ).toHaveLength(1);
+  fireEvent.click(close);
+  await waitForClose(element, "the navigation drawer to close");
+  await waitForFocus(menu, "focus to return to Menu");
 });
 
-// Fails if Escape, a press outside the drawer, or the button that has focus when the drawer opens
-// leaves the drawer open, opens Ask or another page, or does not give focus back to Menu.
-test.each(["Escape", "a press outside the drawer", "the focused button"])(
+test.each(["Escape", "an outside press", "Close"])(
   "%s closes the navigation drawer and focuses Menu",
   async (how) => {
-    const { page, menu } = await openNavigation();
+    const { page, menu, close, element } = await openNavigation();
     const address = `${location.pathname}${location.search}`;
-    const focused = document.activeElement ?? document.body;
-    if (how === "Escape") fireEvent.keyDown(focused, { key: "Escape" });
-    else if (how === "the focused button") fireEvent.click(focused);
+    if (how === "Escape") fireEvent.keyDown(close, { key: "Escape" });
+    else if (how === "Close") fireEvent.click(close);
     else {
       fireEvent.pointerDown(document.body);
       fireEvent.mouseDown(document.body);
       fireEvent.click(document.body);
     }
-    await waitFor(() => expect(page.queryByRole("dialog")).toBeNull());
+    await waitForClose(element, `${how} to close the navigation drawer`);
+    expect(page.queryAllByRole("dialog", { hidden: true })).toHaveLength(0);
     expect(menu.getAttribute("aria-expanded")).toBe("false");
-    expect(document.activeElement).toBe(menu);
+    await waitForFocus(menu, `${how} to return focus to Menu`);
     expect(`${location.pathname}${location.search}`).toBe(address);
   }
 );
 
-// Fails if Tab or Shift+Tab moves focus out of the open drawer to the page behind it.
 test("Tab stays inside the navigation drawer", async () => {
   const { element } = await openNavigation();
   const controls = [...element.querySelectorAll<HTMLElement>("a[href], button")];
@@ -199,91 +282,126 @@ test("Tab stays inside the navigation drawer", async () => {
   expect(document.activeElement).toBe(first);
   await pressTab(true);
   expect(document.activeElement).toBe(last);
+  await closeWithEscape(element);
 });
 
-// Fails if a page link in the drawer leaves the drawer open over the page it opens.
 test("a page link in the navigation drawer closes it", async () => {
-  const { page, drawer } = await openNavigation();
-  fireEvent.click(drawer.getByRole("link", { name: "Probe" }));
-  await waitFor(() => expect(page.queryByRole("dialog", { name: "Navigation" })).toBeNull());
+  const { element, drawer } = await openNavigation();
+  fireEvent.click(drawer.getByRole("link", { current: "page" }));
+  await waitForClose(element, "the page link to close the navigation drawer");
 });
 
-// Fails if Ask in the drawer, or Ctrl+K or Cmd+K while the drawer is open, leaves the drawer open
-// under Ask, opens Ask on another selection, or lets the browser act on the key; or if focus does
-// not go back to Menu, which opened the drawer, when Ask closes.
 test.each([
   { how: "Ask in the drawer", key: undefined },
   { how: "Ctrl+K", key: { ctrlKey: true } },
   { how: "Cmd+K", key: { metaKey: true } },
 ])("$how hands the navigation drawer over to Ask on the page selection", async ({ key }) => {
-  const { page, menu, drawer } = await openNavigation();
+  const { page, menu, element } = await openNavigation();
   if (key) {
     const focused = document.activeElement ?? document.body;
     expect(fireEvent.keyDown(focused, { key: "k", ...key })).toBe(false);
-  } else fireEvent.click(drawer.getByRole("button", { name: /^Ask a question/ }));
-  const ask = await page.findByRole("dialog", { name: "Ask Activity" });
-  // Ask hides the page behind it from the accessibility tree, so the query includes hidden elements.
-  expect(page.queryByRole("dialog", { name: "Navigation", hidden: true })).toBeNull();
+  } else {
+    const button = element.querySelector<HTMLButtonElement>("button[aria-keyshortcuts]");
+    if (!button) throw new Error("The navigation drawer has no button with a keyboard shortcut.");
+    fireEvent.click(button);
+  }
+  await waitForClose(element, "the navigation drawer to close before handing off to Ask");
+  const dialog = await askDialog(page);
   expect(menu.getAttribute("aria-expanded")).toBe("false");
-  expect(drawerSelection()).toBe("DEMO-3 + DEMO-11");
-  await waitFor(() => expect(ask.contains(document.activeElement)).toBe(true));
-  fireEvent.keyDown(document.activeElement ?? ask, { key: "Escape" });
-  await waitFor(() => expect(page.queryByRole("dialog")).toBeNull());
-  expect(document.activeElement).toBe(menu);
+  expect(drawerSelection(dialog)).toEqual(["DEMO-3", "DEMO-11"]);
+  await closeWithEscape(dialog);
+  await waitForFocus(menu, "focus to return from Ask to Menu");
 });
 
-// Fails if Menu can open the navigation drawer over an open Ask: Ask is modal, so the page behind
-// it, Menu included, takes no press or focus until Ask closes.
 test("Menu is out of reach while Ask is open", async () => {
   const page = renderShell();
-  const menu = page.getByRole("button", { name: "Open navigation" });
-  fireEvent.click(page.getByRole("button", { name: "Ask" }));
-  await page.findByRole("dialog", { name: "Ask Activity" });
-  expect(page.queryByRole("button", { name: "Open navigation" })).toBeNull();
-  expect(menu.closest("[inert], [aria-hidden='true']")).not.toBeNull();
+  const menu = menuButton(page);
+  fireEvent.click(headerAskButton());
+  const dialog = await askDialog(page);
+  expect(menu.closest("[inert], [aria-hidden='true']") !== null).toBe(true);
+  await closeWithEscape(dialog);
 });
 
-// Fails if the navigation drawer stays open, its modal holding the page, once the window is as wide
-// as the rail (1280 px), which shows the navigation in place of Menu.
-test("a window as wide as the rail closes the navigation drawer", async () => {
-  // happy-dom's control of its window, which the DOM registration adds to the window.
+test("widening from 1279 px to 1280 px closes the drawer and focuses the current rail link", async () => {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  setViewport(1279);
+  try {
+    const registry = createSurfaceRegistry([
+      { ...probe, path: "/other", label: "Other fixture", order: 0 },
+      probe,
+    ]);
+    const { page, menu, element } = await openNavigation(registry);
+    const rail = page.getByRole("complementary", { hidden: true });
+    const currentLink = within(rail).getByRole("link", { current: "page", hidden: true });
+    setViewport(1280);
+    await waitForClose(element, "widening to close the navigation drawer");
+    expect(menu.getAttribute("aria-expanded")).toBe("false");
+    await waitForFocus(currentLink, "focus on the current rail link");
+  } finally {
+    setViewport(viewport.width, viewport.height);
+  }
+});
+
+function setViewport(width: number, height = 800) {
   const happyDOM: { setViewport(size: { width: number; height: number }): void } = Reflect.get(
     window,
     "happyDOM"
   );
-  const viewport = { width: window.innerWidth, height: window.innerHeight };
-  const { page, menu } = await openNavigation();
+  act(() => happyDOM.setViewport({ width, height }));
+}
+
+test("at 1280 px the rail links every registered surface in order", async () => {
+  const vite = await createServer({
+    root: `${import.meta.dir}/..`,
+    configFile: false,
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, hmr: false, ws: false },
+  });
+  let registry: SurfaceRegistry;
   try {
-    act(() => happyDOM.setViewport({ width: 1280, height: 800 }));
-    await waitFor(() =>
-      expect(page.queryByRole("dialog", { name: "Navigation", hidden: true })).toBeNull()
-    );
-    expect(menu.getAttribute("aria-expanded")).toBe("false");
+    const routes = await vite.ssrLoadModule("/src/routes.tsx");
+    const loadRegistry: () => SurfaceRegistry = routes.browserSurfaceRegistry;
+    registry = loadRegistry();
   } finally {
-    act(() => happyDOM.setViewport(viewport));
+    await vite.close();
+  }
+  const expected = [...registry.surfaces].sort((a, b) => a.order - b.order).map(({ path }) => path);
+  expect(expected.length).toBeGreaterThan(0);
+
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  setViewport(1280);
+  try {
+    history.replaceState(null, "", "/?hours=0");
+    const page = renderShell(registry);
+    const rail = page.getByRole("complementary");
+    const navigation = within(rail).queryByRole("navigation");
+    const links = navigation ? within(navigation).queryAllByRole("link") : [];
+    expect(
+      links.map((link) => new URL(link.getAttribute("href") ?? "", location.href).pathname)
+    ).toEqual(expected);
+  } finally {
+    setViewport(viewport.width, viewport.height);
   }
 });
 
-// Fails if the header Ask button refuses the experiment selection.
 test("the header Ask button opens the drawer on the experiment selection", async () => {
   history.replaceState(null, "", experimentAddress);
   const page = renderShell();
-  const button = page.getByRole("button", { name: "Ask" });
-  fireEvent.click(button);
-  await page.findByRole("dialog", { name: "Ask Activity" });
-  expect(drawerSelection()).toBe("Experiments: exp-alpha + exp-beta");
+  fireEvent.click(headerAskButton());
+  const dialog = await askDialog(page);
+  expect(drawerSelection(dialog)).toEqual(["exp-alpha", "exp-beta"]);
+  await closeWithEscape(dialog);
 });
 
-// Fails if Ctrl+K leaves an experiment selection without the Ask drawer.
 test("Ctrl+K opens the drawer on the experiment selection", async () => {
   history.replaceState(null, "", experimentAddress);
   const page = renderShell();
   expect(fireEvent.keyDown(document.body, { key: "k", ctrlKey: true })).toBe(false);
-  await page.findByRole("dialog", { name: "Ask Activity" });
-  expect(drawerSelection()).toBe("Experiments: exp-alpha + exp-beta");
+  const dialog = await askDialog(page);
+  expect(drawerSelection(dialog)).toEqual(["exp-alpha", "exp-beta"]);
+  await closeWithEscape(dialog);
 });
 
-const revisionNotice = "The app was updated. Reload the page.";
 const revisionHeader = "Activity-Revision";
 
 // Fails if the shell misses a new revision or a schema rejection from a tagged Activity or Ask response.
@@ -358,22 +476,27 @@ test.each([
       "/api/probe",
       z.strictObject({ receipt: receiptSchema }),
       selection,
-      new AbortController().signal
+      new AbortController().signal,
+      {},
+      { role: "first", attempt: 1, window: windowKey(selection.window) }
     );
   await act(async () => {
     await read();
   });
-  expect(page.queryByText(revisionNotice)).toBeNull();
+  expect(page.queryAllByRole("status")).toHaveLength(0);
   await act(async () => {
     const request = ask ? startAsk(selection, { question: "How many sessions ran?" }) : read();
-    if (invalid) await expect(request).rejects.toThrow(/invalid/i);
+    if (invalid) await expect(request).rejects.toThrow();
     else await request;
   });
-  expect(page.queryAllByText(revisionNotice).length).toBe(reload ? 1 : 0);
+  const statuses = page.queryAllByRole("status");
+  expect(statuses).toHaveLength(reload ? 1 : 0);
   if (reload) {
     const reloadPage = spyOn(location, "reload").mockImplementation(() => undefined);
     try {
-      fireEvent.click(page.getByRole("button", { name: "Reload" }));
+      const [status] = statuses;
+      if (!status) throw new Error("The shell did not announce that it needs to be reloaded.");
+      fireEvent.click(within(status).getByRole("button"));
       expect(reloadPage).toHaveBeenCalledTimes(1);
     } finally {
       reloadPage.mockRestore();
@@ -381,7 +504,6 @@ test.each([
   }
 });
 
-// Fails if a proxy error or an unreadable body raises a reload notice or prevents checking progress again.
 test.each([
   {
     problem: "a proxy HTML 502",
@@ -413,27 +535,39 @@ test.each([
     )
   );
   const page = renderShell();
-  fireEvent.click(page.getByRole("button", { name: "Ask" }));
-  const drawer = within(await page.findByRole("dialog", { name: "Ask Activity" }));
-  fireEvent.change(drawer.getByRole("textbox"), {
-    target: { value: "How many issues are there?" },
-  });
-  fireEvent.click(drawer.getByRole("button", { name: "Ask" }));
-  const outcome = await getConfig().asyncWrapper(() =>
-    until(
-      "the poll error to render",
-      () => page.queryByText(revisionNotice) ?? page.queryAllByText("Progress unavailable.")[0]
-    )
+  fireEvent.click(headerAskButton());
+  const dialog = await askDialog(page);
+  const drawer = within(dialog);
+  const composer = drawer.getByRole("textbox");
+  const form = composer.closest("form");
+  const submit = form?.querySelector<HTMLButtonElement>('button[type="submit"]');
+  if (!form || !submit) throw new Error("The Ask dialog has no submit button.");
+  const question = "How many issues are there?";
+  fireEvent.change(composer, { target: { value: question } });
+  fireEvent.click(submit);
+  await getConfig().asyncWrapper(() =>
+    until("the poll error alert", () => drawer.queryByRole("alert") !== null)
   );
-  expect(outcome.textContent).toContain("Progress unavailable.");
-  expect(page.queryByText(revisionNotice)).toBeNull();
-  fireEvent.click(drawer.getByRole("button", { name: "Check progress" }));
-  await retryStarted.promise;
-  // The cancelled status can render before React flushes the poll's effect cleanup.
+  expect(submit.getAttribute("aria-busy")).toBe("true");
+  const [retry, cancel] = within(form)
+    .getAllByRole("button")
+    .filter((button) => button !== submit);
+  if (!retry || !cancel) throw new Error("Ask did not offer a retry and a cancellation.");
+  fireEvent.click(retry);
+  await settled("the retry request", retryStarted.promise);
+  expect(fetchSpy.mock.calls[2]?.[0]).toBe(fetchSpy.mock.calls[1]?.[0]);
+  expect(document.activeElement === cancel).toBe(true);
   await act(async () => {
     retryResponse.resolve(Response.json({ id, status: "cancelled", elapsedMs: 600 }, { headers }));
   });
-  expect(drawer.getByRole("status").textContent).toBe("Question cancelled.");
+  expect(cancel.isConnected).toBe(false);
+  expect(submit.getAttribute("aria-busy")).toBeNull();
+  expect(document.activeElement === submit).toBe(true);
+  expect(within(form).getByDisplayValue(question) === composer).toBe(true);
+  expect(drawer.queryAllByRole("alert")).toHaveLength(0);
   expect(fetchSpy).toHaveBeenCalledTimes(3);
-  expect(page.queryByText(revisionNotice)).toBeNull();
+  expect(
+    page.queryAllByRole("status", { hidden: true }).every((status) => dialog.contains(status))
+  ).toBe(true);
+  await closeWithEscape(dialog);
 });

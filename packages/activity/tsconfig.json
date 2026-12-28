@@ -13,5 +13,13 @@
     "noEmit": true,
     "types": ["bun", "vite/client"]
   },
-  "include": ["perf", "server", "shared", "web/src", "vite.config.ts"]
+  "include": [
+    "e2e",
+    "perf",
+    "server",
+    "shared",
+    "web/src",
+    "playwright.config.ts",
+    "vite.config.ts"
+  ]
 }

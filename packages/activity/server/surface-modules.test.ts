@@ -216,3 +216,32 @@ test("a page's first read appears in the built server without editing a list", a
     ]);
   }
 });
+
+test("source and bundle both refuse a first read whose read export is not callable", async () => {
+  const root = await directory();
+  const pages = resolve(root, "pages");
+  const file = resolve(pages, "probe/first-read.ts");
+  await Bun.write(file, 'export const firstRead = { path: "/probe", read: 42 };');
+  const entry = resolve(root, "app.ts");
+  await Bun.write(
+    entry,
+    `export { loadFirstReads } from ${JSON.stringify(resolve(import.meta.dir, "first-reads.ts"))};`
+  );
+  const source = await loadFirstReads(pages).catch((error: unknown) => error);
+  expect(source).toBeInstanceOf(Error);
+  if (!(source instanceof Error)) throw new Error("Source accepted a non-callable first read");
+  expect(source.message).toContain(file);
+  const built = await Bun.build({
+    entrypoints: [entry],
+    target: "bun",
+    plugins: [surfaceIndexPlugin({ pages })],
+  });
+  const output = built.outputs[0];
+  if (!output) throw new Error("No built test app");
+  const bundled = resolve(root, "bundle.js");
+  await Bun.write(bundled, output);
+  const { loadFirstReads: loadBundle }: { loadFirstReads: typeof loadFirstReads } = await import(
+    bundled
+  );
+  await expect(loadBundle()).rejects.toThrow(source.message);
+});

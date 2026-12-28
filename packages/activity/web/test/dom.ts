@@ -1,5 +1,6 @@
 import { afterAll, afterEach } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import { until } from "@legion/test-fixtures/wait";
 
 // Server tests run in the same `bun test` process and need Bun's own fetch, Request and Response,
 // so each browser test file registers the DOM for its own tests and removes it afterwards.
@@ -23,6 +24,15 @@ export async function registerDom(url: string) {
   Object.assign(globalThis, bunTimers);
   const library = await import("@testing-library/react");
   Object.assign(globalThis, domTimers);
-  afterEach(library.cleanup);
-  return library;
+  afterEach(async () => {
+    await library.act(async () => {
+      library.cleanup();
+    });
+  });
+  return {
+    ...library,
+    until<T>(what: string, probe: () => T | PromiseLike<T>) {
+      return library.getConfig().asyncWrapper(() => until(what, probe));
+    },
+  };
 }

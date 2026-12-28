@@ -4,8 +4,8 @@ import { dirname, join } from "node:path";
 import { createHandler } from "../server/http";
 import type { ReadModel } from "../server/model";
 import { timelineSchema } from "../shared/timeline";
-import { verifyLarge } from "./expectations";
-import { fixtureSources, issueCount, outsiderCount } from "./fixture";
+import { timelineRead, verifyLarge } from "./expectations";
+import { fixtureSources, fixtureStore, issueCount, outsiderCount } from "./fixture";
 import { caller, callerHeader, type Fixture, fixtureRegistry } from "./support";
 
 function observePlans(db: Database, plans: string[]): Database {
@@ -57,7 +57,7 @@ export async function verifyProjectPlan(
   red: boolean,
   runArtifact: (mutant: Fixture) => Promise<void>
 ) {
-  const registry = await fixtureRegistry(fixture.dbPath);
+  const registry = await fixtureRegistry(fixtureStore(fixture.from, fixture.to));
   async function readPlan(model: ReadModel) {
     const plans: string[] = [];
     const handler = createHandler(
@@ -72,7 +72,7 @@ export async function verifyProjectPlan(
       to: new Date(fixture.to).toISOString(),
     });
     const response = await handler(
-      new Request(`http://127.0.0.1/api/timeline?${query}`, {
+      new Request(new URL(timelineRead(query), "http://127.0.0.1"), {
         headers: { [callerHeader]: caller },
       })
     );

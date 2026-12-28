@@ -1,7 +1,19 @@
 import { expect, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
-import { Menu, MenuItem, MenuPopup, MenuTrigger, Tab, TabList, TabPanel, Tabs } from "./index";
+import {
+  Dialog,
+  DialogClose,
+  DialogPopup,
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuTrigger,
+  Tab,
+  TabList,
+  TabPanel,
+  Tabs,
+} from "./index";
 
 function HeldMenu() {
   const [held, setHeld] = useState(true);
@@ -49,4 +61,61 @@ test("a tab controls the panel id its caller supplies", () => {
   expect(panel.id).toBe("project-notes");
   expect(tab.getAttribute("aria-controls")).toBe(panel.id);
   expect(panel.getAttribute("aria-labelledby")).toBe(tab.id);
+});
+
+function backdropClasses() {
+  const backdrop = screen
+    .getAllByRole("presentation", { hidden: true })
+    .find((element) => element.hasAttribute("data-open"));
+  if (!backdrop) throw new Error("The open Dialog has no backdrop.");
+  return [...backdrop.classList];
+}
+
+test("a custom Dialog backdrop replaces the default background classes", () => {
+  const { rerender } = render(
+    <Dialog defaultOpen>
+      <DialogPopup>
+        <DialogClose>Dismiss fixture</DialogClose>
+      </DialogPopup>
+    </Dialog>
+  );
+  const defaults = backdropClasses();
+  const structural = defaults.filter((token) => !token.includes("bg-"));
+  expect(structural.length).toBeLessThan(defaults.length);
+
+  const backdropClassName = "custom-backdrop";
+  rerender(
+    <Dialog defaultOpen>
+      <DialogPopup backdropClassName={backdropClassName}>
+        <DialogClose>Dismiss fixture</DialogClose>
+      </DialogPopup>
+    </Dialog>
+  );
+  const custom = backdropClasses();
+  expect(custom.sort()).toEqual([...structural, backdropClassName].sort());
+});
+
+test("a Dialog without a surface keeps its position and drops panel styling", () => {
+  const { rerender } = render(
+    <Dialog defaultOpen>
+      <DialogPopup placement="left">
+        <DialogClose>Dismiss fixture</DialogClose>
+      </DialogPopup>
+    </Dialog>
+  );
+  const defaults = [...screen.getByRole("dialog").classList];
+  const panelStyle = /^(?:rounded|border|bg-|p-|text-|shadow-|w-|max-w-)/;
+  const structural = defaults.filter((token) => !panelStyle.test(token));
+  expect(structural.length).toBeLessThan(defaults.length);
+
+  const className = "custom-panel";
+  rerender(
+    <Dialog defaultOpen>
+      <DialogPopup placement="left" surface="none" className={className}>
+        <DialogClose>Dismiss fixture</DialogClose>
+      </DialogPopup>
+    </Dialog>
+  );
+  const custom = [...screen.getByRole("dialog").classList];
+  expect(custom.sort()).toEqual([...structural, className].sort());
 });

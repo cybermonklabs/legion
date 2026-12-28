@@ -7,9 +7,14 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { checkinSchema } from "../../../../server/surfaces/overview/checkin/contract";
-import { overviewSchema } from "../../../../server/surfaces/overview/contract";
-import type { Receipt, Selection } from "../../../../shared/contract";
-import { readActivity } from "../../api";
+import {
+  type Overview as OverviewAnswer,
+  overviewSchema,
+} from "../../../../server/surfaces/overview/contract";
+import type { Selection } from "../../../../shared/contract";
+import { loadingClass, type ReadRole, windowKey } from "../../../../shared/page-markers";
+import { type ActivityAnswer, readActivity } from "../../api";
+import { readTag, usePageReadRole } from "../../query-client";
 import { LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
 import { previousWindow, useReadAhead } from "../../window-change";
@@ -19,7 +24,7 @@ import { readOverviewPage } from "./pages";
 import "./overview.css";
 
 /** The Overview of a selection: the page's query and its read ahead both take these options. */
-function overviewQuery(selection: Selection, queryParameters: URLSearchParams) {
+function overviewQuery(selection: Selection, queryParameters: URLSearchParams, readRole: ReadRole) {
   return queryOptions({
     // The should-move card reads staleness from the checkpoint, so the read sends it, and the
     // key holds it: without it a moved checkpoint would be answered from the cache.
@@ -29,9 +34,17 @@ function overviewQuery(selection: Selection, queryParameters: URLSearchParams) {
       queryParameters.get("observedAt"),
       queryParameters.get("since"),
     ],
-    queryFn: ({ signal }) => {
+    meta: { readRole },
+    queryFn: (context) => {
       const read = overviewFirstRead.read(selection, queryParameters);
-      return readActivity(read.path, overviewSchema, read.selection, signal, read.query);
+      return readActivity(
+        read.path,
+        overviewSchema,
+        read.selection,
+        context.signal,
+        read.query,
+        readTag(context, read.selection)
+      );
     },
     retry: false,
   });
@@ -41,7 +54,12 @@ function overviewQuery(selection: Selection, queryParameters: URLSearchParams) {
  * The check-in of an Overview answer, read for the answer's own scope, window and generation:
  * the page's query and its read ahead both take these options.
  */
-function checkinQuery(receipt: Receipt | undefined, queryParameters: URLSearchParams) {
+function checkinQuery(
+  answer: ActivityAnswer<OverviewAnswer> | undefined,
+  queryParameters: URLSearchParams,
+  readRole: ReadRole
+) {
+  const receipt = answer?.receipt;
   const since = queryParameters.get("since");
   const observedAt = queryParameters.get("observedAt");
   return queryOptions({
@@ -52,18 +70,20 @@ function checkinQuery(receipt: Receipt | undefined, queryParameters: URLSearchPa
       since,
       observedAt,
     ],
-    queryFn: ({ signal }) => {
-      if (!receipt) throw new Error("The Overview has not loaded.");
+    meta: { readRole },
+    queryFn: (context) => {
+      if (!answer) throw new Error("The Overview has not loaded.");
       return readOverviewPage(
         "/api/overview/checkin",
         checkinSchema,
-        receipt,
+        answer.receipt,
         {
-          generation: receipt.generation,
+          generation: answer.receipt.generation,
           ...(since === null ? {} : { since }),
           ...(observedAt === null ? {} : { observedAt }),
         },
-        signal
+        context.signal,
+        { ...readTag(context, answer.receipt), window: answer.readFor }
       );
     },
     enabled: receipt !== undefined,
@@ -75,7 +95,8 @@ function Overview({ selection, queryParameters, setQueryParameters, onWindowRead
   const since = queryParameters.get("since");
   const observedAt = queryParameters.get("observedAt");
   const client = useQueryClient();
-  const overview = overviewQuery(selection, queryParameters);
+  const [role, markDrawn] = usePageReadRole(selection);
+  const overview = overviewQuery(selection, queryParameters, role);
   const query = useQuery({ ...overview, placeholderData: previousWindow(overview.queryKey) });
   const receipt = query.data?.receipt;
   // While the old window's answer stands in, the window read is not this selection's.
@@ -83,23 +104,22 @@ function Overview({ selection, queryParameters, setQueryParameters, onWindowRead
   useEffect(() => {
     if (windowRead) onWindowRead({ selection, window: windowRead });
   }, [windowRead, onWindowRead, selection]);
-  const first = checkinQuery(receipt, queryParameters);
+  const first = checkinQuery(query.data, queryParameters, role);
   const checkin = useQuery({ ...first, placeholderData: previousWindow(first.queryKey) });
-  // The selection whose Overview and check-in were last both on the page, neither of them old.
-  const [settled, setSettled] = useState<Selection>();
-  const complete =
-    query.isSuccess && !query.isPlaceholderData && !checkin.isPlaceholderData && !checkin.isPending;
-  // Set while drawing, so React draws again before it commits, not in a second draw.
-  if (complete && settled !== selection) setSettled(selection);
+  const scope = hashKey([selection.scope]);
+  const [lastDrawn, setLastDrawn] = useState<{ scope: string; readFor: string }>();
   const windowChanged =
-    settled !== undefined &&
-    hashKey([settled.scope]) === hashKey([selection.scope]) &&
-    hashKey([settled.window]) !== hashKey([selection.window]);
-  // The window's data are the Overview and its check-in: the change ends when both are here. A
-  // new window's Overview of another generation than the old one's has a check-in with no
-  // placeholder, so the change waits for that check-in while it loads.
+    lastDrawn?.scope === scope && lastDrawn.readFor !== windowKey(selection.window);
   const pending =
     query.isPlaceholderData || checkin.isPlaceholderData || (windowChanged && checkin.isPending);
+  if (
+    !pending &&
+    query.data &&
+    (lastDrawn?.scope !== scope || lastDrawn.readFor !== query.data.readFor)
+  ) {
+    setLastDrawn({ scope, readFor: query.data.readFor });
+  }
+  markDrawn(query.isSuccess && !pending && !checkin.isPending);
   // Each window read ahead is its Overview, then the check-in of that answer, which the page shows
   // with it: the check-in's observer takes the answer's receipt when it comes. The Overview's
   // observer goes first, so a check-in of a scope the page left never starts.
@@ -108,15 +128,21 @@ function Overview({ selection, queryParameters, setQueryParameters, onWindowRead
     overview.queryKey,
     query.isSuccess && !pending && !checkin.isPending,
     (client, other) => {
-      const checkinAhead = new QueryObserver(client, checkinQuery(undefined, queryParameters));
-      const overviewAhead = new QueryObserver(client, overviewQuery(other, queryParameters));
-      function follow(answered: Receipt | undefined) {
-        if (answered) checkinAhead.setOptions(checkinQuery(answered, queryParameters));
+      const checkinAhead = new QueryObserver(
+        client,
+        checkinQuery(undefined, queryParameters, "ahead")
+      );
+      const overviewAhead = new QueryObserver(
+        client,
+        overviewQuery(other, queryParameters, "ahead")
+      );
+      function follow(answered: ActivityAnswer<OverviewAnswer> | undefined) {
+        if (answered) checkinAhead.setOptions(checkinQuery(answered, queryParameters, "ahead"));
       }
       const stopCheckin = checkinAhead.subscribe(() => undefined);
-      const stopOverview = overviewAhead.subscribe(({ data }) => follow(data?.receipt));
+      const stopOverview = overviewAhead.subscribe(({ data }) => follow(data));
       // An answer already in the cache calls no listener.
-      follow(overviewAhead.getCurrentResult().data?.receipt);
+      follow(overviewAhead.getCurrentResult().data);
       return () => {
         stopOverview();
         stopCheckin();
@@ -142,7 +168,7 @@ function Overview({ selection, queryParameters, setQueryParameters, onWindowRead
         {query.error ? (
           <LoadError error={query.error} reload={reload} />
         ) : (
-          <p role="status" className="loading">
+          <p role="status" className={loadingClass}>
             Loading Overview…
           </p>
         )}
@@ -152,6 +178,7 @@ function Overview({ selection, queryParameters, setQueryParameters, onWindowRead
   return (
     <OverviewPage
       overview={query.data}
+      readFor={query.data.readFor}
       checkin={checkin.data}
       checkinError={checkin.error}
       checkinPending={checkin.isPending}

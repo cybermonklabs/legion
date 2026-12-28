@@ -27,6 +27,8 @@ A worker that stops before it loads the read model starts again after 1 s, and t
 The service serves once one model-lane worker has loaded the read model (a store-lane worker alone cannot read it), but `/healthz` answers 503 `warming` until every model-lane worker and one store-lane worker have loaded, so a pod first takes traffic only with its spare ready.
 After that, `/healthz` says `degraded` with the count of loaded workers while some have not loaded, and answers 503 `unavailable` while none has.
 When model-lane workers stop before any has loaded, the start answers `/healthz` and data requests with 503 `unavailable` and the count of tries, so nothing waits for a load that keeps failing.
+Every health answer carries the UUID of the current service start, so a readiness probe can distinguish a restart from a change in worker availability.
+The authenticated preview probe reports the same identity and the host's one-minute load average alongside the revision and caller.
 At start the service listens at once and reads the read model file in order before it starts read workers, because a read of the all-projects day from a cold disk takes longer than the request deadline.
 While it does, `/healthz` answers 503 `warming` with its progress, and data requests answer 503 `warming` with `Retry-After`; assets and `/api/preview` are served.
 On an empty read model, such as after a reboot of a host that keeps it in memory, the writer then builds the first generation, which takes minutes.
@@ -229,6 +231,7 @@ A session's inspector starts reading the first transcript page when it opens, an
    A page whose first read the server can start in the HTML answer keeps it in `web/src/surfaces/<name>/first-read.ts`, a module with no React that exports a `FirstRead` as `firstRead`.
    The page builds its own first query from it, and the server starts the same read in the page's HTML answer (`server/preload.ts`), so a started read is the read the page sends.
    Source runs discover these files by path, and the production bundle imports them at build time, as it does the server entries.
+   Both loaders validate the same first-read export before the server uses it to start a request.
 
 3. Export `migrations` from the server surface entry for the tables it owns.
    Give each migration a stable ID that includes the surface name.

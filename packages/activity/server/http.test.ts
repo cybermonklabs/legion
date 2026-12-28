@@ -1,11 +1,16 @@
 import { expect, test } from "bun:test";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { issueKeySchema, selectionFrom, selectionParams } from "../shared/contract";
-import { createHandler, defineRoute, warmingHandler } from "./http";
+import { firstGenerationGate, firstGenerationWatch } from "./first-generation";
+import { createHandler, defineRoute, healthPath, previewPath, warmingHandler } from "./http";
+import { processRow } from "./process-row";
+import { startService } from "./service.fixture";
 import { createReader } from "./sources/store";
 
 const caller = new Headers({ "Tailscale-User-Login": "operator@example.com" });
 const path = "http://localhost/api/probe";
+const directory = temporaryDirectories("activity-health");
 
 test("round-trips both roots and the rolling selector without narrowing or widening either", () => {
   const selected = selectionFrom(new URLSearchParams("root=DEMO-1&related=OTHER-7&hours=168"));
@@ -96,10 +101,11 @@ test("denies an unauthenticated request before invoking the route", async () => 
 test("reports the packaged revision and opaque edge login only to authenticated callers", async () => {
   const handle = createHandler([], {
     revision: "frozen-build",
+    started: "this-start",
     guide: "# Activity",
     asset: () => new Response("<main>Activity</main>"),
   });
-  const url = "http://localhost/api/preview";
+  const url = new URL(previewPath, path);
   const unauthenticated = await handle(new Request(url));
   expect(unauthenticated.status).toBe(401);
   expect(unauthenticated.headers.get("Activity-Revision")).toBeNull();
@@ -111,7 +117,21 @@ test("reports the packaged revision and opaque edge login only to authenticated 
   const reply = await handle(new Request(url, { headers }));
   expect(reply.headers.get("Cache-Control")).toBe("no-store");
   expect(reply.headers.get("Activity-Revision")).toBe("frozen-build");
-  expect(await reply.json()).toEqual({ revision: "frozen-build", caller: "operator" });
+  const receipt = await reply.json();
+  expect(receipt).toEqual({
+    revision: "frozen-build",
+    caller: "operator",
+    started: "this-start",
+    load1: expect.any(Number),
+  });
+  expect(Number.isFinite(receipt.load1)).toBe(true);
+  const openApi = await handle(new Request(new URL("/api/openapi.json", url), { headers }));
+  const document = await openApi.json();
+  const previewSchema =
+    document.paths[previewPath].get.responses["200"].content["application/json"].schema;
+  expect(new Set(previewSchema.required)).toEqual(
+    new Set(["revision", "caller", "started", "load1"])
+  );
   for (const [pathname, status] of [
     ["/api", 200],
     ["/api/openapi.json", 200],
@@ -123,7 +143,7 @@ test("reports the packaged revision and opaque edge login only to authenticated 
     expect(response.headers.get("Activity-Revision")).toBe("frozen-build");
   }
   for (const healthHeaders of [undefined, headers]) {
-    const health = await handle(new Request(new URL("/healthz", url), { headers: healthHeaders }));
+    const health = await handle(new Request(new URL(healthPath, url), { headers: healthHeaders }));
     expect(health.status).toBe(200);
     expect(health.headers.get("Activity-Revision")).toBeNull();
   }
@@ -322,15 +342,17 @@ test("a disconnected HTTP caller cancels the source before the service deadline"
 test("while the read model loads, data requests wait with a reason and readiness says warming", async () => {
   const handle = warmingHandler({
     revision: "frozen-build",
+    started: "this-start",
     progress: () => 0.426,
     asset: () => new Response("<!doctype html>", { headers: { "Content-Type": "text/html" } }),
   });
-  const health = await handle(new Request("http://localhost/healthz"));
+  const healthRequest = new Request(new URL(healthPath, path));
+  const health = await handle(healthRequest);
   expect(health.headers.get("Activity-Revision")).toBeNull();
   expect([health.status, health.headers.get("Retry-After"), await health.json()]).toEqual([
     503,
     "5",
-    { state: "warming", progress: 0.42 },
+    { state: "warming", progress: 0.42, started: "this-start" },
   ]);
   const data = await handle(new Request(path, { headers: caller }));
   expect(data.headers.get("Activity-Revision")).toBe("frozen-build");
@@ -347,17 +369,86 @@ test("while the read model loads, data requests wait with a reason and readiness
   const rejected = await handle(new Request(path));
   expect(rejected.status).toBe(401);
   expect(rejected.headers.get("Activity-Revision")).toBeNull();
-  const preview = await handle(new Request("http://localhost/api/preview", { headers: caller }));
+  const preview = await handle(new Request(new URL(previewPath, path), { headers: caller }));
   expect(preview.headers.get("Activity-Revision")).toBe("frozen-build");
   expect(await preview.json()).toEqual({
     revision: "frozen-build",
     caller: "operator@example.com",
+    started: "this-start",
+    load1: expect.any(Number),
   });
   const page = await handle(new Request("http://localhost/timeline", { headers: caller }));
   expect(page.headers.get("Activity-Revision")).toBe("frozen-build");
   expect([page.status, await page.text()]).toEqual([200, "<!doctype html>"]);
-  // Once ready, readiness answers without a caller and data requests reach their routes.
-  const ready = createHandler([]);
-  const answer = await ready(new Request("http://localhost/healthz"));
-  expect([answer.status, await answer.json()]).toEqual([200, { state: "ready" }]);
+  const ready = createHandler([], { started: "this-start" });
+  const answer = await ready(healthRequest);
+  expect([answer.status, await answer.json()]).toEqual([
+    200,
+    { state: "ready", started: "this-start" },
+  ]);
+});
+
+test.each(["warming", "unavailable", "degraded"] as const)(
+  "worker health keeps the process identity while %s",
+  async (state) => {
+    const handle = createHandler([], {
+      started: "worker-health-start",
+      health: () => ({ state, detail: "Read pool", readWorkers: { loaded: 1, expected: 3 } }),
+    });
+    const reply = await handle(new Request(new URL(healthPath, path)));
+    expect(reply.status).toBe(state === "degraded" ? 200 : 503);
+    expect(await reply.json()).toMatchObject({ state, started: "worker-health-start" });
+  }
+);
+
+test("startup health keeps the process identity when no read worker could load", async () => {
+  const handle = warmingHandler({
+    started: "failed-start",
+    progress: () => 1,
+    unavailable: () => "No read worker",
+  });
+  const reply = await handle(new Request(new URL(healthPath, path)));
+  expect(reply.status).toBe(503);
+  expect(await reply.json()).toMatchObject({ state: "unavailable", started: "failed-start" });
+});
+
+test("first-generation health keeps the same start through warming, failure and ready", async () => {
+  const handle = createHandler([], { started: "first-generation-start" });
+  const state: { published: boolean; failure: string | null } = {
+    published: false,
+    failure: null,
+  };
+  const gate = firstGenerationGate(handle, firstGenerationWatch(), () => state);
+  const request = new Request(new URL(healthPath, path));
+  const warming = await gate(request);
+  state.failure = "The fixture store refused the read.";
+  const unavailable = await gate(request);
+  state.published = true;
+  const ready = await gate(request);
+  expect(await warming.json()).toMatchObject({
+    state: "warming",
+    started: "first-generation-start",
+  });
+  expect(await unavailable.json()).toMatchObject({
+    state: "unavailable",
+    started: "first-generation-start",
+  });
+  expect(await ready.json()).toMatchObject({ state: "ready", started: "first-generation-start" });
+});
+
+processRow("two service starts report distinct start identities", async () => {
+  const starts: string[] = [];
+  for (let n = 0; n < 2; n++) {
+    const service = await startService(await directory());
+    try {
+      const response = await service.get(healthPath);
+      const { started } = z.object({ started: z.string().min(1) }).parse(await response.json());
+      const preview = await service.get(previewPath);
+      expect(await preview.json()).toMatchObject({ started });
+      starts.push(started);
+    } finally {
+      await service.stop();
+    }
+  }
+  expect(starts[0]).not.toBe(starts[1]);
 });

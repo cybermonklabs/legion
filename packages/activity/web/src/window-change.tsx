@@ -2,6 +2,7 @@ import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanst
 import { useEffect, useEffectEvent, useRef } from "react";
 import { textMutedOnSurface } from "../../../dispatch/web/src/theme/shell-classes";
 import type { Selection } from "../../shared/contract";
+import { pendingAttribute, windowKey } from "../../shared/page-markers";
 import { offeredWindows } from "./offered-windows";
 
 /**
@@ -30,7 +31,7 @@ export function useReadAhead(
   observe: (client: QueryClient, other: Selection) => () => void
 ) {
   const client = useQueryClient();
-  const scope = hashKey([withoutWindow(queryKey)]);
+  const scope = hashKey(scopeOf(queryKey));
   // Called from the timer below: it takes the page's latest options and scope.
   const observeOffered = useEffectEvent((window: Selection["window"]) =>
     observe(client, { scope: selection.scope, window })
@@ -69,15 +70,13 @@ export function useReadAhead(
   );
 }
 
-/** A query key without its windows: the parts that must not change for old content to stay. */
-function withoutWindow(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(withoutWindow);
-  if (value === null || typeof value !== "object") return value;
-  return Object.fromEntries(
-    Object.entries(value).flatMap(([name, item]) =>
-      name === "window" ? [] : [[name, withoutWindow(item)]]
-    )
-  );
+/** The query key with only the selection's window omitted. */
+function scopeOf([page, selection, ...rest]: QueryKey): QueryKey {
+  if (!selection || typeof selection !== "object" || !("window" in selection)) {
+    return [page, selection, ...rest];
+  }
+  const { window: _, ...scope } = selection;
+  return [page, scope, ...rest];
 }
 
 /**
@@ -87,17 +86,16 @@ function withoutWindow(value: unknown): unknown {
  * as a change of scope, has no placeholder, so the page shows its loading state.
  */
 export function previousWindow(queryKey: QueryKey) {
-  const kept = hashKey([withoutWindow(queryKey)]);
+  const kept = hashKey(scopeOf(queryKey));
   return <T,>(previous: T | undefined, query: { queryKey: QueryKey } | undefined) =>
-    query && hashKey([withoutWindow(query.queryKey)]) === kept ? previous : undefined;
+    query && hashKey(scopeOf(query.queryKey)) === kept ? previous : undefined;
 }
 
 /**
  * The pending status of a window change whose answer is not in the cache. The page shows it at
  * once above the old window's content, which stays until the answer comes (dimmed by
  * `main[aria-busy]` in styles.css), and sets `aria-busy` on its `main` while it shows. Its
- * `data-window-pending` names the window it reads: its hours, the window control's value for an
- * offered window, or its start and end.
+ * marker names the target with the same window key as the request.
  */
 export function WindowPending({ window }: { window: Selection["window"] }) {
   const offered =
@@ -105,7 +103,7 @@ export function WindowPending({ window }: { window: Selection["window"] }) {
   return (
     <p
       role="status"
-      data-window-pending={"hours" in window ? window.hours : `${window.from}/${window.to}`}
+      {...{ [pendingAttribute]: windowKey(window) }}
       className={`mb-3 text-sm ${textMutedOnSurface}`}
     >
       Reading the {offered?.name ?? "chosen window"}…

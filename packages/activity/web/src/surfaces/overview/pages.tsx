@@ -9,6 +9,8 @@ import {
   type Receipt,
   selectionParams,
 } from "../../../../shared/contract";
+import type { ReadTag } from "../../../../shared/page-markers";
+import { untilWarm } from "../../api";
 import { LoadError } from "../../receipt";
 import { NoRows } from "./layout";
 
@@ -20,11 +22,12 @@ export async function readOverviewPage<T>(
   schema: ZodType<T>,
   receipt: Receipt,
   query: Record<string, string>,
-  signal: AbortSignal
+  signal: AbortSignal,
+  tag: ReadTag
 ): Promise<T> {
   const params = selectionParams(receipt);
   for (const [key, value] of Object.entries(query)) params.set(key, value);
-  const response = await fetch(`${path}?${params}`, { signal });
+  const response = await untilWarm(`${path}?${params}`, { signal }, tag);
   const json: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     const error = errorSchema.safeParse(json);

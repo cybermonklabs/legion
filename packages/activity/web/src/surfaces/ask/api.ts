@@ -7,7 +7,12 @@ import {
   askTranscriptSchema,
 } from "../../../../shared/ask";
 import { type Selection, selectionParams } from "../../../../shared/contract";
-import { ActivityReadError, fetchActivity, readActivityResponse, untilWarm } from "../../api";
+import {
+  ActivityReadError,
+  fetchActivity,
+  readActivityResponse,
+  untilWarmWithoutWindow,
+} from "../../api";
 
 // The request may have reached the server, so the caller cannot tell whether it took effect.
 export class AskNoResponseError extends Error {}
@@ -34,7 +39,10 @@ async function request<T>(
     // A read or a cancel is safe to send again, so it waits out a warming, busy or unavailable
     // service as other Activity reads do. A new question is not: the first send may have started it.
     response = repeatable
-      ? await untilWarm(url, { ...init, signal: init.signal ?? new AbortController().signal })
+      ? await untilWarmWithoutWindow(url, {
+          ...init,
+          signal: init.signal ?? new AbortController().signal,
+        })
       : await fetchActivity(url, init);
   } catch (error) {
     if (init.signal?.aborted) throw error;

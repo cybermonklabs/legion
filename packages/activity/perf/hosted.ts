@@ -15,6 +15,14 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { previewPath } from "../server/http";
+import {
+  minimapPlotClass,
+  timelineEmptyTestId,
+  timelineResultTestId,
+} from "../shared/page-markers";
+import { timelineFirstRead } from "../web/src/surfaces/timeline/first-read";
+import { timelineRead } from "./expectations";
 
 const [origin, revision, query, budgetText, expected = "result"] = Bun.argv.slice(2);
 assert.ok(
@@ -31,22 +39,25 @@ const headers: Record<string, string> = loopback
   ? { "Tailscale-User-Login": "activity-preview-probe@localhost" }
   : {};
 
-const preview = await fetch(new URL("/api/preview", base), {
+const preview = await fetch(new URL(previewPath, base), {
   headers,
   signal: AbortSignal.timeout(5_000),
 });
-assert.equal(preview.status, 200, "The preview did not answer /api/preview.");
+assert.equal(preview.status, 200, `The preview did not answer ${previewPath}.`);
 const served = (await preview.json()) as { revision?: string; caller?: string };
 assert.equal(served.revision, revision, "The preview serves another revision.");
 
 // The controls run before the page's own scripts.
+const readPath = new URL(timelineRead(query), base).pathname;
 const controls = `(() => {
   const rowsMs = ${delayRowsMs}, chartMs = ${delayChartMs};
   if (rowsMs > 0) {
     const fetch = window.fetch.bind(window);
     window.fetch = async (input, init) => {
       const url = String(input instanceof Request ? input.url : input);
-      if (/\\/api\\/timeline\\?/.test(url)) await new Promise((done) => setTimeout(done, rowsMs));
+      if (new URL(url, location.href).pathname === ${JSON.stringify(readPath)}) {
+        await new Promise((done) => setTimeout(done, rowsMs));
+      }
       return fetch(input, init);
     };
   }
@@ -85,9 +96,9 @@ const recorder = `(() => {
   };
   const check = () => {
     if (window.__activityPaint) return;
-    if (document.querySelector('[data-testid="timeline-empty"]')) return record("empty", false);
-    const result = document.querySelector('[data-testid="timeline-result"]');
-    const canvas = result?.querySelector(".minimap-plot canvas");
+    if (document.querySelector('[data-testid="${timelineEmptyTestId}"]')) return record("empty", false);
+    const result = document.querySelector('[data-testid="${timelineResultTestId}"]');
+    const canvas = result?.querySelector(".${minimapPlotClass} canvas");
     if (result && canvas && result.querySelector("button")) {
       if (inked(canvas)) return record("result", true);
       if (${JSON.stringify(expected)} === "rows" && canvas.width && canvas.height) {
@@ -116,7 +127,7 @@ async function browser(...args: string[]) {
   return out.trim();
 }
 
-const address = new URL(`/timeline?${query}`, base).href;
+const address = new URL(`${timelineFirstRead.path}?${query}`, base).href;
 const results: { size: string; phase: string; ms: number; kind: string }[] = [];
 try {
   const script = join(directory, "recorder.js");

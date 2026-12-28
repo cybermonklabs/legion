@@ -4,6 +4,7 @@ import { init, use } from "echarts/core";
 import { CanvasRenderer } from "echarts/renderers";
 import { useEffect, useRef } from "react";
 import type { Window } from "../../../../shared/contract";
+import { minimapPlotClass } from "../../../../shared/page-markers";
 import { ActivityCoverageTail, coverageOffset, incompleteActivity } from "./plot";
 import { stamp } from "./present";
 
@@ -20,7 +21,7 @@ export default function Minimap({
   window: Window;
   bucketMs: number;
   density: number[];
-  zoom: (window: Window) => void;
+  zoom?: (window: Window) => void;
   activityThrough?: string | null;
   /** Called with `density` once the chart has drawn it, or at once when there is nothing to draw. */
   drawn?: (density: number[]) => void;
@@ -128,7 +129,7 @@ export default function Minimap({
         const start = from + low * bucketMs;
         const end = Math.min(to, from + (high + 1) * bucketMs);
         if (start < end && (start !== from || end !== to)) {
-          applyZoom.current({
+          applyZoom.current?.({
             from: new Date(start).toISOString(),
             to: new Date(end).toISOString(),
           });
@@ -145,12 +146,13 @@ export default function Minimap({
   return (
     <div
       role="img"
-      aria-label={`Activity density. Drag across the chart to narrow the window.${
+      aria-label={`Activity density.${zoom ? " Drag across the chart to narrow the window." : ""}${
         start === null ? "" : ` ${incompleteActivity}`
       }`}
+      aria-disabled={zoom === undefined || undefined}
       className="minimap-frame"
     >
-      <div className="minimap-plot" ref={element} />
+      <div className={minimapPlotClass} ref={element} />
       {start !== null && <ActivityCoverageTail start={start} />}
     </div>
   );

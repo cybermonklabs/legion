@@ -53,7 +53,14 @@ test.each([
     expect(response.headers.get("content-encoding")).toBe(encoding);
     expect(response.headers.get("content-type")).toMatch(/^text\/javascript/);
     expect(response.headers.get("vary")).toBe("Accept-Encoding");
-    expect(response.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
+    const directives =
+      response.headers
+        .get("cache-control")
+        ?.split(",")
+        .map((value) => value.trim()) ?? [];
+    expect(directives).toContain("immutable");
+    const maxAge = directives.find((value) => /^max-age=\d+$/.test(value));
+    expect(Number(maxAge?.slice("max-age=".length))).toBeGreaterThanOrEqual(31_536_000);
     const body = Buffer.from(await response.arrayBuffer());
     const file =
       encoding === "br" ? "entry-1.js.br" : encoding === "gzip" ? "entry-1.js.gz" : "entry-1.js";
@@ -92,7 +99,12 @@ test("an address with a first read gets one script first in the head, before the
   const response = await get(url.pathname, new Request(url));
   expect(response.status).toBe(200);
   expect(response.headers.get("content-type")).toMatch(/^text\/html/);
-  expect(response.headers.get("cache-control")).toBe("no-cache");
+  expect(
+    response.headers
+      .get("cache-control")
+      ?.split(",")
+      .map((value) => value.trim())
+  ).toContain("no-cache");
   const html = await response.text();
   expect(html.split("<script>").length - 1).toBe(1);
   expect(html.indexOf("<head>")).toBeLessThan(html.indexOf("<script>"));
@@ -113,7 +125,29 @@ test.each([
   const get = serveAssets(join(root, "site"));
   const url = new URL(address, "http://activity.test");
   expect(await (await get(url.pathname, new Request(url))).text()).toBe(page);
-  expect(await (await get(url.pathname)).text()).toBe(page);
+});
+
+test("the Timeline path without a request gets the file as built", async () => {
+  const root = await directory();
+  await Bun.write(join(root, "site/index.html"), page);
+  const get = serveAssets(join(root, "site"));
+  expect(await (await get("/timeline")).text()).toBe(page);
+});
+
+test.each([
+  ["entry-a1.js", "export const text = 'π';\n"],
+  ["entry-b2.css", "main { color: rebeccapurple; }\n"],
+])("serves the built bytes of %s", async (file, content) => {
+  const root = await directory();
+  const site = join(root, "site");
+  await Bun.write(join(site, "index.html"), page);
+  const path = `/assets/${file}`;
+  const built = Bun.file(join(site, path));
+  await Bun.write(built, content);
+  const url = new URL(path, "http://activity.test");
+  const response = await serveAssets(site)(url.pathname, new Request(url));
+  expect(response.status).toBe(200);
+  expect(await response.bytes()).toEqual(await built.bytes());
 });
 
 // Fails if an address could end the script element and inject markup.

@@ -18,6 +18,7 @@ import {
   useState,
 } from "react";
 import {
+  backdrop50,
   borderDefault,
   canvasText,
   kbdHint,
@@ -42,15 +43,23 @@ import {
   selectionParams,
   type Window,
 } from "../../shared/contract";
+import {
+  customWindowFormAttribute,
+  customWindowInputs,
+  customWindowOption,
+  emptyShellClass,
+  loadErrorClass,
+  windowControlAttribute,
+} from "../../shared/page-markers";
 import { pageHref, readAddress, replaceParameters } from "./address";
 import { watchActivityRevision } from "./api";
 import { offeredWindows } from "./offered-windows";
-import { resolveSurface, surfaces } from "./routes";
+import { browserSurfaceRegistry, type SurfaceRegistry } from "./routes";
 import type { SurfaceProps } from "./surface";
 import { AskDrawer, type AskRequest } from "./surfaces/ask/drawer";
 import { WarmingNotice } from "./warming-notice";
 
-function currentAddress() {
+function currentAddress(resolveSurface: SurfaceRegistry["resolveSurface"]) {
   const { pathname, search } = location;
   return readAddress(pathname, search, resolveSurface(pathname)?.queryParameters);
 }
@@ -190,12 +199,12 @@ function WindowPicker({
   const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
   const exact = "from" in window ? window : availableWindow;
-  const value = "hours" in window ? String(window.hours) : "custom";
+  const value = "hours" in window ? String(window.hours) : customWindowOption;
   function custom(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    const from = Date.parse(`${data.get("from")}Z`);
-    const to = Date.parse(`${data.get("to")}Z`);
+    const from = Date.parse(`${data.get(customWindowInputs.from)}Z`);
+    const to = Date.parse(`${data.get(customWindowInputs.to)}Z`);
     if (!(from < to)) {
       setError("Use a start time before the end time.");
       return;
@@ -216,10 +225,11 @@ function WindowPicker({
         </span>
         <select
           aria-label="Window"
+          {...{ [windowControlAttribute]: "" }}
           className="min-w-0 border-0 bg-transparent"
           value={value}
           onChange={(event) => {
-            if (event.target.value === "custom") setOpen(true);
+            if (event.target.value === customWindowOption) setOpen(true);
             else commit(new URLSearchParams({ hours: event.target.value }));
           }}
         >
@@ -228,10 +238,10 @@ function WindowPicker({
               {label}
             </option>
           ))}
-          <option value="custom">Custom dates</option>
+          <option value={customWindowOption}>Custom dates</option>
         </select>
       </label>
-      {(value === "custom" || open) && (
+      {(value === customWindowOption || open) && (
         <Popover
           open={open}
           onOpenChange={(next) => {
@@ -243,12 +253,12 @@ function WindowPicker({
             Edit
           </PopoverTrigger>
           <PopoverPopup align="end" className="picker-popup">
-            <form onSubmit={custom}>
+            <form {...{ [customWindowFormAttribute]: "" }} onSubmit={custom}>
               <label>
                 Start (UTC)
                 <input
                   type="datetime-local"
-                  name="from"
+                  name={customWindowInputs.from}
                   step="0.001"
                   defaultValue={exact?.from.slice(0, -1)}
                   required
@@ -258,7 +268,7 @@ function WindowPicker({
                 End (UTC)
                 <input
                   type="datetime-local"
-                  name="to"
+                  name={customWindowInputs.to}
                   step="0.001"
                   defaultValue={exact?.to.slice(0, -1)}
                   required
@@ -290,9 +300,6 @@ interface View {
   current: boolean;
 }
 
-// Dispatch's navigation (packages/dispatch/web/src/app.tsx and features/sidebar/Sidebar.tsx):
-// the brand, a rail button with its shortcut, and the links. On a wide screen it is the rail; on a
-// narrower one the same contents open as a drawer from the top bar's Menu, as in Dispatch.
 function Navigation({
   home,
   views,
@@ -358,8 +365,12 @@ function Navigation({
   );
 }
 
-export function App() {
-  const [address, setAddress] = useState(currentAddress);
+/** Viewport width at which Activity shows the rail in place of the navigation drawer. */
+export const desktopQuery = "(min-width: 80rem)";
+
+export function App({ registry = browserSurfaceRegistry() }: { registry?: SurfaceRegistry }) {
+  const { resolveSurface, surfaces } = registry;
+  const [address, setAddress] = useState(() => currentAddress(resolveSurface));
   const [windowRead, setWindowRead] = useState<Parameters<SurfaceProps["onWindowRead"]>[0]>();
   const [updated, setUpdated] = useState(false);
   const [navigationOpen, setNavigationOpen] = useState(false);
@@ -367,21 +378,20 @@ export function App() {
   const askAfterNavigation = useRef<Selection>(undefined);
   const menuRef = useRef<HTMLButtonElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const railRef = useRef<HTMLElement>(null);
   useEffect(() => watchActivityRevision(() => setUpdated(true)), []);
   const surface = resolveSurface(address.pathname);
   const View = surface?.Component;
   useEffect(() => {
-    const restore = () => setAddress(currentAddress());
+    const restore = () => setAddress(currentAddress(resolveSurface));
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
-  }, []);
+  }, [resolveSurface]);
   useEffect(() => {
     document.title = surface ? `${surface.label} · Activity · Legion` : "Activity · Legion";
   }, [surface]);
-  // The drawer is the rail of a narrower window: a window as wide as the rail (Tailwind's `xl`, as
-  // in Dispatch) closes it, as its modal would otherwise hold the page behind a hidden Menu.
   useEffect(() => {
-    const wide = matchMedia("(width >= 80rem)");
+    const wide = matchMedia(desktopQuery);
     const close = () => {
       if (wide.matches) setNavigationOpen(false);
     };
@@ -404,7 +414,7 @@ export function App() {
   function navigate(href: string) {
     if (href === `${location.pathname}${location.search}`) return;
     history.pushState(null, "", href);
-    setAddress(currentAddress());
+    setAddress(currentAddress(resolveSurface));
   }
 
   function follow(event: MouseEvent<HTMLAnchorElement>) {
@@ -456,6 +466,7 @@ export function App() {
   return (
     <div className={`min-h-dvh xl:flex ${canvasText}`}>
       <aside
+        ref={railRef}
         aria-label="Activity"
         className={`hidden xl:sticky xl:top-0 xl:flex xl:h-dvh xl:w-80 xl:shrink-0 xl:flex-col xl:overflow-y-auto xl:border-r xl:p-5 ${railBorder} ${railBg} ${railText}`}
       >
@@ -491,17 +502,19 @@ export function App() {
             menuRef.current?.focus();
             ask(handedOver);
           }}
-          restoreFocusTo={() => menuRef.current}
+          restoreFocusTo={() =>
+            matchMedia(desktopQuery).matches
+              ? railRef.current?.querySelector<HTMLAnchorElement>('a[aria-current="page"]')
+              : menuRef.current
+          }
         >
-          {/* Dispatch's drawer look on the design Dialog: the rail's colours, width and shadow
-              take `!` because the popup's own surface, width and shadow classes come later in
-              the stylesheet. Dispatch restyles a design component the same way, as `px-0!` on
-              its Pill in packages/dispatch/web/src/features/settings/agent-token-scopes.tsx. */}
           <DialogPopup
             placement="left"
+            backdropClassName={backdrop50}
+            surface="none"
             initialFocus={closeRef}
             aria-label="Navigation"
-            className={`flex w-80! max-w-[calc(100vw-2rem)]! flex-col p-5 bg-rail! text-rail-ink! shadow-2xl! ${railBorder}`}
+            className={`flex w-80 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto border-b p-5 shadow-2xl ${railBorder} ${railBg} ${railText}`}
           >
             <Navigation
               home={hrefFor("/")}
@@ -559,7 +572,7 @@ export function App() {
           )}
           <WarmingNotice />
           {updated && (
-            <div className="load-error" role="status">
+            <div className={loadErrorClass} role="status">
               <span>The app was updated. Reload the page.</span>
               <Button variant="secondary-compact" onClick={() => location.reload()}>
                 Reload
@@ -580,7 +593,7 @@ export function App() {
               ask={ask}
             />
           ) : (
-            <main className="shell-empty">
+            <main className={emptyShellClass}>
               <h1 className={`text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
                 {address.error ? "Invalid selection" : "Page not found"}
               </h1>

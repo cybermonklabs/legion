@@ -1,17 +1,24 @@
 import type { ZodType } from "zod";
 import { errorSchema, type Receipt, type Selection } from "../../shared/contract";
+import {
+  formatReadTag,
+  preloadGlobal,
+  type ReadTag,
+  readHeader,
+  windowKey,
+} from "../../shared/page-markers";
 import { activityAddress } from "./address";
 
 declare global {
   interface Window {
     /** The reads the HTML answer started, by address (`preloadScript` in server/preload.ts). */
-    __activityPreload?: Record<string, Promise<Response>>;
+    [preloadGlobal]?: Record<string, Promise<Response>>;
   }
 }
 
 /** The answer to the read the HTML answer started for `url`, taken once, or undefined. */
 function takePreloaded(url: string): Promise<Response> | undefined {
-  const started = globalThis.window?.__activityPreload;
+  const started = globalThis.window?.[preloadGlobal];
   const answer = started?.[url];
   if (started && answer) delete started[url];
   return answer;
@@ -133,25 +140,48 @@ export function subscribeWarming(listener: () => void): () => void {
 
 const noAnswerWaitsMs = [250, 750];
 
-async function fetchAnswer(url: string, init: RequestInit & { signal: AbortSignal }) {
-  const repeatable = (init.method ?? "GET").toUpperCase() === "GET";
-  // A read the HTML answer started is taken in place of the first request; a later try sends it.
-  const preloaded = repeatable ? takePreloaded(url) : undefined;
-  for (let attempt = 0; ; attempt++) {
+async function fetchAnswer(
+  send: () => Promise<Response>,
+  signal: AbortSignal,
+  repeatable: boolean
+) {
+  for (let failure = 0; ; failure++) {
     let response: Response;
     try {
-      response = await (attempt === 0 && preloaded
-        ? preloadedAnswer(preloaded, init.signal)
-        : fetch(url, init));
+      response = await send();
     } catch (error) {
-      init.signal.throwIfAborted();
-      const ms = noAnswerWaitsMs[attempt];
+      signal.throwIfAborted();
+      const ms = noAnswerWaitsMs[failure];
       if (!repeatable || ms === undefined) throw error;
-      await wait(ms, init.signal);
+      await wait(ms, signal);
       continue;
     }
     return noteRevision(response);
   }
+}
+
+function sendRead(url: string, init: RequestInit, tag: ReadTag | null): Promise<Response> {
+  if (!tag) return fetch(url, init);
+  const headers = new Headers(init.headers);
+  headers.set(readHeader, formatReadTag(tag));
+  return fetch(url, { ...init, headers });
+}
+
+/** Sends or takes a tagged read, keeping the tag's role through retries. */
+export function untilWarm(
+  url: string,
+  init: RequestInit & { signal: AbortSignal },
+  tag: ReadTag
+): Promise<Response> {
+  return requestUntilWarm(url, init, tag);
+}
+
+/** Waits for an endpoint without a selected window, such as an Ask job or change-effect lookup. */
+export function untilWarmWithoutWindow(
+  url: string,
+  init: RequestInit & { signal: AbortSignal }
+): Promise<Response> {
+  return requestUntilWarm(url, init, null);
 }
 
 /**
@@ -160,16 +190,30 @@ async function fetchAnswer(url: string, init: RequestInit & { signal: AbortSigna
  * 750 ms before its error goes to the page; an HTTP error, and a request other than GET, is not sent
  * again this way. A cancelled request ends with its cancel reason.
  */
-export async function untilWarm(
+async function requestUntilWarm(
   url: string,
-  init: RequestInit & { signal: AbortSignal }
+  init: RequestInit & { signal: AbortSignal },
+  tag: ReadTag | null
 ): Promise<Response> {
   const { signal } = init;
+  const repeatable = (init.method ?? "GET").toUpperCase() === "GET";
+  const preloaded = repeatable && tag !== null ? takePreloaded(url) : undefined;
+  let attempt = tag?.attempt ?? 1;
+  let useStarted = preloaded !== undefined;
+  function send() {
+    signal.throwIfAborted();
+    const current = attempt++;
+    if (useStarted && preloaded) {
+      useStarted = false;
+      return preloadedAnswer(preloaded, signal);
+    }
+    return sendRead(url, init, tag && { ...tag, attempt: current });
+  }
   let unavailable = 0;
   const read = Symbol(url);
   try {
     while (true) {
-      const response = await fetchAnswer(url, init);
+      const response = await fetchAnswer(send, signal, repeatable);
       if (response.status !== 503) return response;
       const body: unknown = await response
         .clone()
@@ -212,16 +256,21 @@ export async function readActivityResponse<T>(
   throw new Error(response.ok ? invalid : `The server returned HTTP ${response.status}.`);
 }
 
+/** A decoded answer stamped with the requested window, which can exceed the receipt's bounds. */
+export type ActivityAnswer<T> = T & { readFor: string };
+
+/** Reads a selection, preserving the requested window on the answer kept in the query cache. */
 export async function readActivity<T extends { receipt: Receipt }>(
   path: string,
   schema: ZodType<T>,
   selection: Selection,
   signal: AbortSignal,
-  query: Record<string, string> = {}
-): Promise<T> {
+  query: Record<string, string>,
+  tag: ReadTag
+): Promise<ActivityAnswer<T>> {
   // The same address the server starts for a page's first read (`activityAddress`), so a started
   // read is taken by its address.
-  const response = await untilWarm(activityAddress({ path, selection, query }), { signal });
+  const response = await untilWarm(activityAddress({ path, selection, query }), { signal }, tag);
   const result = await readActivityResponse(
     response,
     schema,
@@ -231,5 +280,5 @@ export async function readActivity<T extends { receipt: Receipt }>(
   if (query.generation && query.generation !== result.receipt.generation) {
     throw new ActivityReadError("The data changed. Reload this view.", "stale_generation");
   }
-  return result;
+  return { ...result, readFor: windowKey(selection.window) };
 }

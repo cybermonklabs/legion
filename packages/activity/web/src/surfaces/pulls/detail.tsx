@@ -13,6 +13,7 @@ import {
   pullsDetailSchema,
 } from "../../../../server/surfaces/pulls/contract";
 import type { Selection } from "../../../../shared/contract";
+import { loadingClass } from "../../../../shared/page-markers";
 import { isStaleGeneration } from "../../api";
 import { activityPageOptions } from "../../pages";
 import { LoadError } from "../../receipt";
@@ -215,6 +216,7 @@ export function PullDetail({
         view,
       },
       (value) => ({ rows: value.events, next: value.next }),
+      "press",
       first !== undefined
     )
   );
@@ -290,7 +292,7 @@ export function PullDetail({
         </p>
       </header>
       {query.isPending && (
-        <p className="loading" role="status">
+        <p className={loadingClass} role="status">
           Loading pull request events…
         </p>
       )}

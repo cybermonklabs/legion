@@ -1,7 +1,9 @@
 import { infiniteQueryOptions, useInfiniteQuery } from "@tanstack/react-query";
 import type { ZodType } from "zod";
 import type { Page, Receipt, Selection } from "../../shared/contract";
+import type { ReadRole } from "../../shared/page-markers";
 import { readActivity } from "./api";
+import { readTag } from "./query-client";
 
 interface Cursor {
   cursor: string;
@@ -14,14 +16,23 @@ export function activityPageOptions<T extends { receipt: Receipt }>(
   selection: Selection,
   query: Record<string, string>,
   page: (value: T) => Page<unknown>,
+  readRole: ReadRole,
   enabled = true
 ) {
   return infiniteQueryOptions({
     queryKey: [path, selection, query],
     enabled,
+    meta: { readRole },
     initialPageParam: null as Cursor | null,
-    queryFn: ({ pageParam, signal }) =>
-      readActivity(path, schema, selection, signal, { ...query, ...pageParam }),
+    queryFn: (context) =>
+      readActivity(
+        path,
+        schema,
+        selection,
+        context.signal,
+        { ...query, ...context.pageParam },
+        readTag(context, selection, context.pageParam === null ? undefined : "press")
+      ),
     getNextPageParam: (value): Cursor | null => {
       const cursor = page(value).next;
       return cursor === null ? null : { cursor, generation: value.receipt.generation };

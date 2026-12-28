@@ -60,3 +60,13 @@ def activity_preview_targets():
         size = "small",
         tags = ["exclusive"],
     )
+
+    bun_script_test(
+        name = "preview_browser",
+        command = ["bun", "x", "playwright", "test", "--config", "playwright.config.ts"],
+        data = app + native.glob(["e2e/**", "perf/*.ts"]) + ["playwright.config.ts", ":preview"],
+        env = _PREVIEW_RUNFILE,
+        size = "small",
+        tags = ["browser", "exclusive-if-local", "x86_64"],
+        tools = ["node", "playwright_chromium"],
+    )

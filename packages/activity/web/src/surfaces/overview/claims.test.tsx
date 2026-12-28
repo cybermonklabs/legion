@@ -8,6 +8,7 @@ import {
 } from "../../../../server/surfaces/overview/claims-fixture";
 import { type Overview, overviewSchema } from "../../../../server/surfaces/overview/contract";
 import type { Coverage, Selection } from "../../../../shared/contract";
+import { windowKey } from "../../../../shared/page-markers";
 import { registerDom } from "../../../test/dom";
 import { readAddress } from "../../address";
 import { formatUtc } from "./present";
@@ -69,23 +70,27 @@ const pages = await (async () => {
   }
 })();
 
-const { render, fireEvent, waitFor, within } = await registerDom("http://activity.test/");
+const { render, fireEvent, waitFor, within, until } = await registerDom("http://activity.test/");
 // React DOM checks for a document when it loads, so the components load after the registration.
 const { OverviewPage } = await import("./page");
 const { PagedRows } = await import("./pages");
 const experimentPage = (await import("../experiment/index")).default;
 
-function show({ overview, checkin, selection, since }: Page) {
+function show(
+  { overview, checkin, selection, since }: Page,
+  apply: (value: string | null) => void = () => undefined
+) {
   const { container } = render(
     <QueryClientProvider client={new QueryClient()}>
       <OverviewPage
         overview={overview}
+        readFor={windowKey(selection.window)}
         checkin={checkin}
         checkinError={null}
         selection={selection}
         since={since}
         observedAt={null}
-        apply={() => undefined}
+        apply={apply}
         reload={() => undefined}
       />
     </QueryClientProvider>
@@ -664,26 +669,67 @@ test("an experiment selection: open work, the check-in and the forecast say that
   expect(container.querySelectorAll("[data-empty]")).toHaveLength(0);
 });
 
-const doneValue = (container: HTMLElement) =>
-  kpi(container, "Done since the checkpoint").querySelector("dd > strong")?.textContent ?? "";
+function doneClaims(container: HTMLElement) {
+  return [
+    ...container.querySelectorAll(
+      ".overview-kpis :is([data-figure=merged], [data-figure=finished])"
+    ),
+  ];
+}
 
-// Fails if the Done figure says its one reason twice, or puts a comma after "Unknown" and its reason.
-test("an experiment selection: the Done figure says Unknown and its reason once, with no stray comma", () => {
-  const value = doneValue(show(pages.experiments));
+test("the Done figure displays one shared unknown reason", () => {
+  const nodes = doneClaims(show(pages.experiments));
   const reason = pages.experiments.checkin.claims.merged.detail ?? expect.unreachable();
   expect(pages.experiments.checkin.claims.finished.detail).toBe(reason);
-  expect(value.split("Unknown").length - 1).toBe(1);
-  expect(value.split(reason).length - 1).toBe(1);
-  expect(value.replace(reason, "")).not.toMatch(/,\s/);
+  expect(nodes.map((node) => node.getAttribute("data-claim"))).toEqual(["unknown"]);
+  expect(nodes[0]?.textContent?.split(reason)).toHaveLength(2);
 });
 
-// Fails if a comma joins an unknown part of the Done figure, with its reason, to the known part.
-test("pulls missing: the Done figure puts no comma after the unknown part's reason", () => {
-  const { claims } = pages.pullsMissing.checkin;
-  expect([claims.merged.state, claims.finished.state === "unknown"]).toEqual(["unknown", false]);
-  const value = doneValue(show(pages.pullsMissing));
-  expect(value).toContain("issues done");
-  expect(value.replace(claims.merged.detail ?? expect.unreachable(), "")).not.toMatch(/,\s/);
+test("the Done figure displays each distinct unknown reason", () => {
+  const { checkin } = pages.experiments;
+  const reasons = [
+    "No pull request data from the example host",
+    "Issue history missing at the fixture cut",
+  ];
+  const page = {
+    ...pages.experiments,
+    checkin: {
+      ...checkin,
+      claims: {
+        ...checkin.claims,
+        merged: { ...checkin.claims.merged, detail: reasons[0] ?? expect.unreachable() },
+        finished: { ...checkin.claims.finished, detail: reasons[1] ?? expect.unreachable() },
+      },
+    },
+  };
+  const nodes = doneClaims(show(page));
+  expect(nodes.map((node) => node.getAttribute("data-claim"))).toEqual(["unknown", "unknown"]);
+  expect(
+    nodes.map((node, index) => node.textContent?.includes(reasons[index] ?? expect.unreachable()))
+  ).toEqual([true, true]);
+});
+
+test("a missing pull count leaves the claim for finished issues visible", () => {
+  const nodes = doneClaims(show(pages.pullsMissing));
+  expect(nodes.map((node) => node.getAttribute("data-claim"))).toEqual([
+    "unknown",
+    pages.pullsMissing.checkin.claims.finished.state,
+  ]);
+  const reason = pages.pullsMissing.checkin.claims.merged.detail ?? expect.unreachable();
+  expect(nodes[0]?.textContent?.split(reason)).toHaveLength(2);
+});
+
+test("submitting the checkpoint form passes its UTC value", async () => {
+  const submitted: (string | null)[] = [];
+  const container = show(pages.ready, (value) => submitted.push(value));
+  const trigger = container.querySelector('button[aria-haspopup="dialog"]') ?? expect.unreachable();
+  fireEvent.click(trigger);
+  const input = await until("the checkpoint time input to open", () =>
+    document.querySelector<HTMLInputElement>('input[type="datetime-local"]')
+  );
+  fireEvent.change(input, { target: { value: "2026-12-23T08:12:00" } });
+  fireEvent.submit(input.form ?? expect.unreachable());
+  expect(submitted).toEqual(["2026-12-23T08:12:00.000Z"]);
 });
 
 // Fails if the experiment page of Overview, whose issue figures are all unknown, does not send the

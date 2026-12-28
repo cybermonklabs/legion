@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { selectionFrom } from "../shared/contract";
 import { type Timeline, workTimeClassification } from "../shared/timeline";
+import { activityAddress } from "../web/src/address";
+import { timelineFirstRead } from "../web/src/surfaces/timeline/first-read";
 import { intervalMs, issueCount, sessionCount } from "./fixture";
 import type { Fixture } from "./support";
 
@@ -7,6 +10,12 @@ export const largeQuery = "project=PERF&hours=168";
 export const missingQuery = "root=DEMO-999999&hours=24";
 const hosts = ["fixture-east", "fixture-west"];
 const hour = 3_600_000;
+
+/** The Timeline API address for a fixture selection. */
+export function timelineRead(query: string | URLSearchParams): string {
+  const selection = selectionFrom(new URLSearchParams(query));
+  return activityAddress(timelineFirstRead.read(selection));
+}
 
 /** Every issue of the fixture's large project, by the fixture's rule (perf/fixture.ts). */
 export const fixtureIssues = Array.from({ length: issueCount }, (_, n) => ({

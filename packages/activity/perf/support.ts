@@ -6,9 +6,10 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Generation } from "../server/model";
 import type { StoreReader } from "../server/sources/store";
+import type { Sources } from "../server/sources/types";
 import { loadSurfaceModules } from "../server/surface-modules";
 import { registerSurfaces } from "../server/surface-registry";
-import { fixtureSources } from "./fixture";
+import { fixtureSources, fixtureStore } from "./fixture";
 
 export const callerHeader = "Tailscale-User-Login";
 export const caller = "fixture-caller:opaque_17";
@@ -85,36 +86,53 @@ export function artifactDirectory(): string {
   return resolve(directory);
 }
 
-// The fixture is the only source. A surface that reads the activity store while publishing fails the run.
-const noStore: StoreReader = () => {
-  throw new Error("The perf fixture must not read the activity store");
-};
-
-/** The surfaces' registry for a fixture database. A surface may read `ACTIVITY_DB_PATH` when it
- * registers its refresh steps, as the service sets it, so the fixture sets it too. */
-export async function fixtureRegistry(dbPath: string) {
-  process.env.ACTIVITY_DB_PATH = dbPath;
-  return registerSurfaces(await loadSurfaceModules(), noStore);
+/** Builds the route registry with the same synthetic store for fixture writes and reads. */
+export async function fixtureRegistry(store: StoreReader) {
+  return registerSurfaces(await loadSurfaceModules(), store);
 }
 
-export async function withFixture<T>(use: (fixture: Fixture) => Promise<T>): Promise<T> {
+interface FixtureOptions {
+  sources?: (from: number, to: number) => Sources;
+  store?: (from: number, to: number) => StoreReader;
+}
+
+/** Publishes a model from synthetic sources and refuses to use a partial surface publication. */
+export async function withFixture<T>(
+  use: (fixture: Fixture) => Promise<T>,
+  { sources = fixtureSources, store = fixtureStore }: FixtureOptions = {}
+): Promise<T> {
+  const originalDatabase = process.env.ACTIVITY_DB_PATH;
   const directory = await mkdtemp(join(tmpdir(), "activity-preview-"));
   try {
     // A rolling hours window ends at the generation's cut. Pin the cut to one UTC minute per run.
     const to = Math.floor(Date.now() / 60_000) * 60_000;
     const from = to - 168 * 3_600_000;
     const dbPath = join(directory, "activity.sqlite");
-    const model = (await fixtureRegistry(dbPath)).openWriter(dbPath);
+    const model = (await fixtureRegistry(store(from, to))).openWriter(dbPath);
     let generation: Generation;
+    const failurePrefix = "Activity could not prepare";
+    const failures: string[] = [];
+    const logError = console.error;
     try {
+      process.env.ACTIVITY_DB_PATH = dbPath;
+      console.error = (...args) => {
+        const [message] = args;
+        if (typeof message === "string" && message.startsWith(failurePrefix))
+          failures.push(message);
+        logError(...args);
+      };
       generation = await model.refresh(
-        fixtureSources(from, to),
+        sources(from, to),
         { from, to, observedAt: to },
         AbortSignal.timeout(30_000)
       );
     } finally {
+      console.error = logError;
+      if (originalDatabase === undefined) delete process.env.ACTIVITY_DB_PATH;
+      else process.env.ACTIVITY_DB_PATH = originalDatabase;
       model.close();
     }
+    if (failures.length > 0) throw new Error(failures.join("\n"));
     return await use({
       dbPath,
       from,
@@ -143,25 +161,29 @@ async function* lines(stream: ReadableStream<Uint8Array>) {
 export async function withServer<T>(
   artifact: string,
   fixture: Fixture,
-  use: (base: URL) => Promise<T>
+  use: (base: URL, elapsed: () => number) => Promise<T>
 ): Promise<T> {
   // The store never answers, so while the server runs the writer can neither replace the fixture
   // generation nor record a refresh failure. Only the writer reads the store, so a request shows the
   // writer runs in refresh mode.
-  const storeRequests: string[] = [];
-  const firstStoreRequest = Promise.withResolvers<void>();
+  const firstStoreRequest = Promise.withResolvers<{ request: string; at: number }>();
   const store = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     idleTimeout: 0,
     fetch(request) {
-      storeRequests.push(`${request.method} ${new URL(request.url).pathname}`);
-      firstStoreRequest.resolve();
-      return new Promise<Response>(() => {});
+      firstStoreRequest.resolve({
+        request: `${request.method} ${new URL(request.url).pathname}`,
+        at: elapsed(),
+      });
+      return Promise.withResolvers<Response>().promise;
     },
   });
+  const started = performance.now();
+  function elapsed() {
+    return performance.now() - started;
+  }
   try {
-    const started = performance.now();
     const server = Bun.spawn([join(artifact, "activity-server")], {
       cwd: dirname(fixture.dbPath),
       env: {
@@ -176,13 +198,13 @@ export async function withServer<T>(
       },
       stdin: "ignore",
       stdout: "pipe",
-      stderr: "inherit",
+      stderr: "pipe",
     });
     const listeners: URL[] = [];
     const listening = Promise.withResolvers<URL>();
     const output = (async () => {
       for await (const line of lines(server.stdout)) {
-        console.log(line);
+        console.log(`[${elapsed().toFixed(1)} ms] ${line}`);
         if (line.startsWith(listeningPrefix)) {
           const url = new URL(line.slice(listeningPrefix.length).trim());
           listeners.push(url);
@@ -194,6 +216,10 @@ export async function withServer<T>(
           `activity-server stopped (exit ${await server.exited}) before reporting its listener`
         )
       );
+    })();
+    const errors = (async () => {
+      for await (const line of lines(server.stderr))
+        console.error(`[${elapsed().toFixed(1)} ms] ${line}`);
     })();
     let result: T;
     try {
@@ -207,15 +233,15 @@ export async function withServer<T>(
       assert.equal(base.hostname, "127.0.0.1");
       assert.ok(base.port, "activity-server did not report its assigned port");
       const writing = await Promise.race([
-        firstStoreRequest.promise.then(() => true),
-        delay(Math.max(0, started + writerStartMs - performance.now()), false, { ref: false }),
+        firstStoreRequest.promise,
+        delay(Math.max(0, writerStartMs - elapsed()), null, { ref: false }),
       ]);
       assert.ok(
         writing,
         `The writer sent no store request within ${writerStartMs} ms of the server start, and ${listeners.length} servers reported a listener. The writer child did not start in refresh mode.`
       );
       console.log(
-        `Writer in refresh mode: first store request ${storeRequests[0]} ${(performance.now() - started).toFixed(0)} ms after the server start`
+        `[${writing.at.toFixed(1)} ms] Writer in refresh mode: first store request ${writing.request}`
       );
       // A child that starts another server listens without printing anything first, so count the
       // sockets, not only the lines.
@@ -225,7 +251,7 @@ export async function withServer<T>(
         1,
         `Expected one listening socket in the service's processes, got ${sockets}`
       );
-      result = await use(base);
+      result = await use(base, elapsed);
     } finally {
       server.kill();
       const exited = await Promise.race([server.exited, delay(2_000, null, { ref: false })]);
@@ -233,7 +259,7 @@ export async function withServer<T>(
         server.kill("SIGKILL");
         await server.exited;
       }
-      await output;
+      await Promise.all([output, errors]);
     }
     // Read after the process exits: a second server prints its line after the first one starts.
     assert.equal(

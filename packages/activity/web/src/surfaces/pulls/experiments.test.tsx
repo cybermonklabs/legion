@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Selection } from "../../../../shared/contract";
+import { pullsExperimentEmpty } from "../../../../shared/page-markers";
 import { registerDom } from "../../../test/dom";
 import { readAddress } from "../../address";
 
@@ -40,15 +41,17 @@ test("an experiment selection sends the reader to Experiment's merged pull reque
       />
     </QueryClientProvider>
   );
-  const text = container.textContent ?? "";
-  expect(container.querySelector('[data-empty="experiments"]')).not.toBeNull();
-  expect(text).not.toMatch(/no record links a pull request to an experiment/i);
+  const [name, value] = Object.entries(pullsExperimentEmpty)[0] ?? expect.unreachable();
+  expect(Boolean(container.querySelector(`[${name}="${value}"]`))).toBe(true);
   const link = [...container.querySelectorAll("a")].find(
-    (a) => a.textContent === experimentPage.label
+    (anchor) => new URL(anchor.href, location.origin).pathname === experimentPage.path
+  );
+  expect(link?.parentElement?.textContent?.trim()).toBe(
+    "Experiment lists the pull requests merged in the repositories of the selected experiments."
   );
   const href = new URL(link?.getAttribute("href") ?? expect.unreachable(), "http://activity.test");
   expect(href.pathname).toBe(experimentPage.path);
   const address = readAddress(href.pathname, href.search, experimentPage.queryParameters);
   expect(address.selection).toEqual(selection);
-  expect(reads.filter((url) => url.includes("/api/pulls"))).toEqual([]);
+  expect(reads).toEqual([]);
 });

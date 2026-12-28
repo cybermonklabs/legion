@@ -11,6 +11,7 @@ import {
   type NotMergedReason,
 } from "../../../../server/surfaces/overview/checkin/contract";
 import type { Coverage, Page, Receipt, Selection } from "../../../../shared/contract";
+import { loadingAttribute, windowKey } from "../../../../shared/page-markers";
 import { LoadError } from "../../receipt";
 import { changeEffectHref } from "../change-effect/link";
 import {
@@ -51,7 +52,7 @@ function ChangeRow({ change, selection }: { change: CheckinChange; selection: Se
         {change.issueKey} · {changeLabel(change.kind)}
       </p>
       <p className="overview-meta">
-        <a className="text-link" href={change.href} data-source-link>
+        <a className="text-link dispatch-inline-link" href={change.href} data-source-link>
           <Timestamp at={change.at} />
         </a>
         {change.actor &&
@@ -85,7 +86,7 @@ function ChangeRow({ change, selection }: { change: CheckinChange; selection: Se
 function PullTitle({ row }: { row: CheckinMerged | CheckinOpenPull }) {
   return (
     <p className="overview-item-title">
-      <a className="text-link" href={row.href}>
+      <a className="text-link dispatch-inline-link" href={row.href}>
         {row.title ?? `${row.repository} #${row.number}`}
       </a>
     </p>
@@ -123,7 +124,7 @@ function DoneIssueRow({ issue, claims }: { issue: CheckinDoneIssue; claims: Chec
   return (
     <li className="overview-item overview-issue-row" data-done-issue={issue.key}>
       <p className="overview-item-title">
-        <a className="text-link" href={issue.href}>
+        <a className="text-link dispatch-inline-link" href={issue.href}>
           {issue.key}
         </a>
         {issue.title && ` · ${issue.title}`}
@@ -229,7 +230,7 @@ function OpenPullRow({ row, cutoff }: { row: CheckinOpenPull; cutoff: string }) 
             <span data-hold-source>{view.source}</span>
             {" · "}
             {view.timeKind === "received" && "received "}
-            <a className="text-link" href={view.href} data-hold-link>
+            <a className="text-link dispatch-inline-link" href={view.href} data-hold-link>
               <Timestamp at={view.at} />
             </a>{" "}
             · <span data-hold-age>{view.age}</span>
@@ -315,7 +316,8 @@ function listReader(
         checkinPageSchema,
         receipt,
         { ...query, section, cursor, ...(reason ? { reason } : {}) },
-        signal
+        signal,
+        { role: "press", attempt: 1, window: windowKey(receipt.window) }
       );
       if (result.section !== section)
         throw new Error("The server returned another check-in section.");
@@ -440,7 +442,7 @@ export function NotMergedFigure({
                     <li key={reason}>
                       {label}{" "}
                       <a
-                        className="text-link"
+                        className="text-link dispatch-inline-link"
                         href={`#not-merged-${reason}`}
                         data-reason-count={reason}
                       >
@@ -561,7 +563,7 @@ function CheckpointLine({ checkin }: { checkin: Checkin }) {
           point.kind === "comment" && point.comment ? (
             <>
               Since{" "}
-              <a className="text-link" href={point.comment.href}>
+              <a className="text-link dispatch-inline-link" href={point.comment.href}>
                 <Timestamp at={point.at} />
               </a>
               , your last comment in this scope.
@@ -602,7 +604,11 @@ export function CheckinColumns({
         {error ? (
           <LoadError error={error} reload={reload} action="Reload check-in" />
         ) : (
-          <p role="status" className="overview-section-note overview-muted">
+          <p
+            role="status"
+            className="overview-section-note overview-muted"
+            {...{ [loadingAttribute]: "" }}
+          >
             Loading changes…
           </p>
         )}
@@ -785,7 +791,11 @@ export function RecordsCard({
                   <li className="overview-item" key={row.id} data-comment-decision={row.id}>
                     <p className="overview-item-title">
                       {row.issueKey} ·{" "}
-                      <a className="text-link" href={row.href} data-source-link>
+                      <a
+                        className="text-link dispatch-inline-link"
+                        href={row.href}
+                        data-source-link
+                      >
                         <Timestamp at={row.at} />
                       </a>
                     </p>
@@ -808,7 +818,11 @@ export function RecordsCard({
                     <details>
                       <summary>
                         {row.issueKey} ·{" "}
-                        <a className="text-link" href={row.href} data-source-link>
+                        <a
+                          className="text-link dispatch-inline-link"
+                          href={row.href}
+                          data-source-link
+                        >
                           <Timestamp at={row.at} />
                         </a>
                       </summary>

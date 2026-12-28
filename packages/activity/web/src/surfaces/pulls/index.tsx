@@ -34,10 +34,13 @@ import {
   unstartedStatuses,
 } from "../../../../server/surfaces/pulls/contract";
 import { type Selection, selectionParams, type Window } from "../../../../shared/contract";
+import { loadingClass, pullsExperimentEmpty } from "../../../../shared/page-markers";
 import { isStaleGeneration } from "../../api";
 import { activityPageOptions } from "../../pages";
+import { usePageReadRole } from "../../query-client";
 import { CoverageNotice, LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
+import { experimentFirstRead } from "../experiment/first-read";
 import { absentSentence, absentSources, dashRows, dashSentence, unitSource } from "./coverage";
 import { PullDetail } from "./detail";
 import {
@@ -293,6 +296,7 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
   const opened = useRef<string | null>(null);
   const [lastKey, setLastKey] = useState<string>();
   const client = useQueryClient();
+  const [role, markDrawn] = usePageReadRole(selection);
   const options = activityPageOptions(
     "/api/pulls",
     pullsListSchema,
@@ -305,10 +309,12 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
       ...(observedAt ? { observedAt } : {}),
     },
     (value) => value,
+    role,
     !experiments
   );
   const query = useInfiniteQuery(options);
   const first = query.data?.pages[0];
+  markDrawn(first !== undefined);
   const availableWindow = first?.receipt.window;
   useEffect(() => {
     if (availableWindow) onWindowRead({ selection, window: availableWindow });
@@ -379,11 +385,14 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
       <main className={main}>
         <EmptyState
           label="Pull requests for experiments"
-          marks={{ "data-empty": "experiments" }}
+          marks={pullsExperimentEmpty}
           message="This page lists pull requests by the issues that credit them, and experiments have no issue records. To see pull requests here, select an issue tree or a project."
         />
         <p className="mt-3 text-sm">
-          <a className="text-primary underline" href={`/experiment?${selectionParams(selection)}`}>
+          <a
+            className="text-primary underline"
+            href={`${experimentFirstRead.path}?${selectionParams(selection)}`}
+          >
             Experiment
           </a>{" "}
           lists the pull requests merged in the repositories of the selected experiments.
@@ -411,7 +420,7 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
         </div>
       </PageHeader>
       {query.isPending && (
-        <p className="loading" role="status">
+        <p className={loadingClass} role="status">
           Loading pull requests…
         </p>
       )}

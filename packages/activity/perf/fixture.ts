@@ -1,4 +1,17 @@
+import type { StoreReader } from "../server/sources/store";
 import type { SessionKey, Sources } from "../server/sources/types";
+import { gradesSql } from "../server/surfaces/experiment/grades";
+import { costHoursSql, toolHoursSql } from "../server/surfaces/experiment/storage";
+import { dispatch, epoch, sourceReader } from "../server/surfaces/overview/checkin/fixture";
+import { checkinHistorySql, checkinWindowSql } from "../server/surfaces/overview/checkin/storage";
+import { currentDeploysSql, mergeCommitsSql } from "../server/surfaces/overview/deploys";
+import {
+  workCommentsSql,
+  workLivesSql,
+  workSnapshotsSql,
+} from "../server/surfaces/overview/work/source";
+import { queries as pullQueries } from "../server/surfaces/pulls/source";
+import { credit } from "../server/surfaces/pulls/sql-fixture-store";
 import { workTimeClassification } from "../shared/timeline";
 
 const hour = 3_600_000;
@@ -127,4 +140,76 @@ export function fixtureSources(from: number, to: number): Sources {
       throw new Error("A Timeline summary must not fetch live transcripts");
     },
   };
+}
+
+/** The bounded store answers used to publish the preview fixture's surface tables. */
+export function fixtureStore(from: number, to: number): StoreReader {
+  const key = issueKey(0);
+  const at = from + hour;
+  const checkin = sourceReader([
+    dispatch(
+      "1",
+      "issue.created",
+      at - epoch,
+      { title: "Fixture issue 1", status: "in_progress" },
+      { issueKey: key }
+    ),
+  ]);
+  const pull = credit(1, { issue: key });
+  const emptyQueries = [
+    workCommentsSql,
+    workLivesSql,
+    mergeCommitsSql,
+    pullQueries.changed,
+    ...Object.values(pullQueries.partition),
+    ...Object.values(pullQueries.listed),
+    toolHoursSql,
+    costHoursSql,
+    gradesSql,
+  ];
+  const store: StoreReader = async function* (sql, params, decode, signal) {
+    signal.throwIfAborted();
+    if (sql === checkinHistorySql || sql === checkinWindowSql) {
+      yield* checkin(sql, params, decode, signal);
+    } else if (sql === workSnapshotsSql) {
+      yield decode({
+        key,
+        event: "1",
+        at,
+        observedAt: at + 1,
+        project: "PERF",
+        type: "issue.created",
+        title: "Fixture issue 1",
+        status: "in_progress",
+        owner: null,
+        priority: null,
+        resolvedPriority: null,
+        claimed: false,
+        ancestors: [],
+        blockers: [],
+        labels: [],
+      });
+    } else if (sql === pullQueries.credits) {
+      yield decode({
+        repo: pull.repo,
+        number: pull.number,
+        issueKey: pull.issue,
+        project: "PERF",
+        terminal: null,
+        terminalAt: null,
+      });
+    } else if (sql === pullQueries.newest || sql === pullQueries.newestListed) {
+      yield decode({ repo: pull.repo, number: pull.number, newest: null });
+    } else if (sql === currentDeploysSql) {
+      yield decode({
+        repo: pull.repo,
+        program: "preview",
+        commit: "a".repeat(40),
+        deployedAt: to - hour,
+      });
+    } else if (!emptyQueries.includes(sql)) {
+      throw new Error(`Unexpected preview fixture store query: ${sql}`);
+    }
+  };
+  return store;
 }

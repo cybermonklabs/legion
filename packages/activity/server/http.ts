@@ -1,3 +1,4 @@
+import { loadavg } from "node:os";
 import { z } from "zod";
 import type { Selection } from "../shared/contract";
 import {
@@ -6,6 +7,20 @@ import {
   selectionFrom,
   selectionParameters,
 } from "../shared/contract";
+import type { FirstRead } from "../web/src/surface";
+
+/** Checks the first-read export that the server uses to preload a page's data. */
+export function checkFirstRead(module: unknown, file: string): FirstRead {
+  const firstRead = (module as { firstRead?: Partial<FirstRead> } | null)?.firstRead;
+  if (
+    typeof firstRead?.path !== "string" ||
+    !firstRead.path.startsWith("/") ||
+    typeof firstRead.read !== "function"
+  ) {
+    throw new Error(`A page's first-read.ts must export firstRead: ${file}`);
+  }
+  return firstRead as FirstRead;
+}
 
 export const callerHeader = "Tailscale-User-Login";
 const jsonHeaders = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
@@ -142,8 +157,8 @@ function withActivityRevision(response: Response, revision: string): Response {
   return response;
 }
 
-/** The service's state for `/healthz`: degraded while some read workers are not loaded. */
-export type Health =
+/** The read pool's readiness, before the service attaches its start identity. */
+export type WorkerHealth =
   | { state: "ready" }
   | {
       state: "warming" | "degraded" | "unavailable";
@@ -151,8 +166,25 @@ export type Health =
       detail: string;
     };
 
+/** Read worker readiness and the identity of the service start reporting it. */
+export type Health = WorkerHealth & { started: string };
+
 /** The readiness path. A probe sends no caller, so it answers before the caller check. */
 export const healthPath = "/healthz";
+
+/** The authenticated endpoint for build and process identity. */
+export const previewPath = "/api/preview";
+const previewSchema = z.strictObject({
+  revision: z.string().min(1),
+  caller: z.string().min(1),
+  started: z.string().min(1),
+  load1: z.number(),
+});
+
+function previewReceipt(revision: string, caller: string, started: string) {
+  const [load1] = loadavg();
+  return { revision, caller, started, load1 };
+}
 const warmingRetrySeconds = 5;
 
 /** The answer to a data request while the read model is read into memory. */
@@ -193,6 +225,7 @@ export function warmingHandler(
   }
 ) {
   const revision = options.revision ?? "unversioned";
+  const started = options.started ?? crypto.randomUUID();
   return async (request: Request): Promise<Response> => {
     const path = new URL(request.url).pathname;
     const progress = Math.min(1, Math.max(0, options.progress()));
@@ -200,8 +233,8 @@ export function warmingHandler(
     if (path === healthPath)
       return Response.json(
         failing
-          ? { state: "unavailable", detail: failing }
-          : { state: "warming", progress: Math.floor(progress * 100) / 100 },
+          ? { state: "unavailable", detail: failing, started }
+          : { state: "warming", progress: Math.floor(progress * 100) / 100, started },
         {
           status: 503,
           headers: { ...jsonHeaders, "Retry-After": String(failing ? 1 : warmingRetrySeconds) },
@@ -222,8 +255,8 @@ export function warmingHandler(
     progress: number,
     failing: string | undefined
   ): Promise<Response> {
-    if (request.method === "GET" && path === "/api/preview")
-      return Response.json({ revision, caller }, { headers: jsonHeaders });
+    if (request.method === "GET" && path === previewPath)
+      return Response.json(previewReceipt(revision, caller, started), { headers: jsonHeaders });
     if (request.method === "GET" && path === "/api" && options.guide)
       return new Response(options.guide, {
         headers: { ...jsonHeaders, "Content-Type": "text/markdown; charset=utf-8" },
@@ -268,7 +301,7 @@ function routeOperation(route: Route): RouteOperation {
     operation: {
       ...(route.summary ? { summary: route.summary } : {}),
       parameters: [
-        ...(route.path === "/api/preview" || route.usesSelection === false
+        ...(route.path === previewPath || route.usesSelection === false
           ? []
           : selectionParameters.filter(({ name }) => name !== "experiment" || route.experiments)),
         ...(route.parameters ?? []),
@@ -402,8 +435,10 @@ export type HandlerOptions = {
   deadlineMs?: number;
   asset?: (request: Request, path: string) => Response | Promise<Response>;
   revision?: string;
+  /** One identity shared by all handlers of the same service start. */
+  started?: string;
   /** The service's state; a service with no read pool is always ready. */
-  health?: () => Health;
+  health?: () => WorkerHealth;
   guide?: string;
 };
 
@@ -412,12 +447,14 @@ export function createHandler(
   options: HandlerOptions = {}
 ) {
   const revision = options.revision ?? "unversioned";
+  const started = options.started ?? crypto.randomUUID();
   const preview = routeRunner([
     defineRoute({
-      path: "/api/preview",
-      summary: "Read the packaged revision and authenticated caller.",
-      schema: z.strictObject({ revision: z.string().min(1), caller: z.string().min(1) }),
-      handle: ({ caller }) => ({ revision, caller }),
+      path: previewPath,
+      summary:
+        "Read the packaged revision, authenticated caller, start identity, and one-minute load.",
+      schema: previewSchema,
+      handle: ({ caller }) => previewReceipt(revision, caller, started),
     }),
   ]);
   const surfaces: readonly RouteRunner[] =
@@ -441,7 +478,7 @@ export function createHandler(
   return async (request: Request): Promise<Response> => {
     const path = new URL(request.url).pathname;
     if (path === healthPath) {
-      const health = options.health?.() ?? { state: "ready" };
+      const health: Health = { ...(options.health?.() ?? { state: "ready" }), started };
       // A degraded service still serves, so the probe keeps it in rotation; a warming or
       // unavailable one does not.
       return health.state === "unavailable" || health.state === "warming"

@@ -1,6 +1,7 @@
 import { Button } from "@legion/design/ui";
 import { type Ref, useEffect, useState } from "react";
 import type { Coverage, Receipt } from "../../shared/contract";
+import { loadErrorClass } from "../../shared/page-markers";
 import { dataAge } from "./data-age";
 
 const receiptTime = new Intl.DateTimeFormat("en-GB", {
@@ -56,7 +57,7 @@ export function LoadError({
   action?: string;
 }) {
   return (
-    <div className="load-error" role="alert">
+    <div className={loadErrorClass} role="alert">
       <span>{error.message}</span>
       <Button variant="secondary-compact" onClick={reload}>
         {action}

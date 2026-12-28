@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { setTimeout as turn } from "node:timers/promises";
 import { activityAddress, readAddress } from "../web/src/address";
 import type { FirstRead } from "../web/src/surface";
 
@@ -10,12 +11,12 @@ import type { FirstRead } from "../web/src/surface";
  * script runs here with a stand-in `fetch`, so the check reads what it starts, not how it is
  * written. Returns that read.
  */
-export function verifyPageAnswer(
+export async function verifyPageAnswer(
   answer: string,
   built: string,
   page: FirstRead,
   address: URL
-): string {
+): Promise<string> {
   const asked = `${address.pathname}${address.search}`;
   const head = /<head[^>]*>/i.exec(built);
   assert.ok(head, "The built index.html has no head");
@@ -41,6 +42,7 @@ export function verifyPageAnswer(
     started.push(read);
     return Promise.resolve();
   });
+  await turn(0);
   const { selection, queryParameters } = readAddress(
     address.pathname,
     address.search,

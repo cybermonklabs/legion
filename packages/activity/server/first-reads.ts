@@ -1,4 +1,5 @@
 import type { FirstRead } from "../web/src/surface";
+import { checkFirstRead } from "./http";
 import { surfacePaths, webSurfaceDirectory } from "./surface-paths";
 
 /**
@@ -10,10 +11,8 @@ export async function loadFirstReads(directory = webSurfaceDirectory): Promise<F
   return Promise.all(
     surfacePaths(directory, "first-read.ts").map(async (path) => {
       // A source run loads the pages' files it finds on disk, so no static import can name them.
-      const module: { firstRead?: FirstRead } = await import(path);
-      if (typeof module.firstRead?.read !== "function")
-        throw new Error(`A page's first-read.ts must export firstRead: ${path}`);
-      return module.firstRead;
+      const module: unknown = await import(path);
+      return checkFirstRead(module, path);
     })
   );
 }

@@ -1,10 +1,15 @@
 import { expect, test } from "bun:test";
+import { previewPath } from "../server/http";
 import { preloadReads, preloadScript } from "../server/preload";
+import { activityAddress, readAddress } from "../web/src/address";
+import { experimentFirstRead } from "../web/src/surfaces/experiment/first-read";
 import { timelineFirstRead } from "../web/src/surfaces/timeline/first-read";
 import { verifyPageAnswer } from "./page-answer";
 
-// A built index.html as Vite writes it, and the script the server's preload code writes for the
-// reads it starts for /timeline, which the server puts first in the head.
+const address = new URL(timelineFirstRead.path, "http://activity.test");
+const { selection } = readAddress(address.pathname, address.search);
+if (!selection) throw new Error("The fixture page has no selection");
+const expectedRead = activityAddress(timelineFirstRead.read(selection));
 const built = `<!doctype html>
 <html lang="en">
   <head>
@@ -18,12 +23,11 @@ const built = `<!doctype html>
   </body>
 </html>
 `;
-const address = new URL("http://activity.test/timeline");
 const served = preloadScript(preloadReads(address));
 
-test("the server's answer is the built page with the page's first read started first in the head", () => {
+test("the server's answer is the built page with the page's first read started first in the head", async () => {
   const answer = built.replace("<head>", `<head>${served}`);
-  expect(verifyPageAnswer(answer, built, timelineFirstRead, address)).toStartWith("/api/timeline?");
+  expect(await verifyPageAnswer(answer, built, timelineFirstRead, address)).toBe(expectedRead);
 });
 
 test.each([
@@ -31,16 +35,16 @@ test.each([
   { name: "a second script element after the first", inserted: `${served}<script></script>` },
   {
     name: "a script that reads another path",
-    inserted: preloadScript(["/api/experiment/list?hours=24&scope=all"]),
+    inserted: preloadScript([activityAddress(experimentFirstRead.read(selection))]),
   },
   {
     name: "a script that starts another read beside the page's",
-    inserted: preloadScript([...preloadReads(address), "/api/preview"]),
+    inserted: preloadScript([...preloadReads(address), previewPath]),
   },
   { name: "no script", inserted: "" },
-])("the check refuses an answer with $name", ({ inserted }) => {
+])("the check refuses an answer with $name", async ({ inserted }) => {
   const answer = built.replace("<head>", `<head>${inserted}`);
-  expect(() => verifyPageAnswer(answer, built, timelineFirstRead, address)).toThrow();
+  await expect(verifyPageAnswer(answer, built, timelineFirstRead, address)).rejects.toThrow();
 });
 
 test.each([
@@ -51,6 +55,17 @@ test.each([
       .replace("<title>Activity", "<title>Activitx"),
   },
   { name: "the script after the title", answer: built.replace("</title>", `</title>${served}`) },
-])("the check refuses an answer with $name", ({ answer }) => {
-  expect(() => verifyPageAnswer(answer, built, timelineFirstRead, address)).toThrow();
+])("the check refuses an answer with $name", async ({ answer }) => {
+  await expect(verifyPageAnswer(answer, built, timelineFirstRead, address)).rejects.toThrow();
+});
+
+test("the check catches a second fetch scheduled by the inserted script", async () => {
+  const inserted = served.replace(
+    "</script>",
+    `;setTimeout(() => fetch(${JSON.stringify(expectedRead)}), 0)</script>`
+  );
+  const answer = built.replace("<head>", `<head>${inserted}`);
+  await expect(verifyPageAnswer(answer, built, timelineFirstRead, address)).rejects.toThrow(
+    "must start the page's first read and no other"
+  );
 });

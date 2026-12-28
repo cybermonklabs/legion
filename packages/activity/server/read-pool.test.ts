@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { createHandler, routeRunner } from "./http";
+import { createHandler, healthPath, previewPath, routeRunner } from "./http";
 import { runService, start } from "./index";
 import { openModel } from "./model";
 import { processRow } from "./process-row";
@@ -461,6 +461,7 @@ processRow(
         "5",
         {
           state: "warming",
+          started: expect.any(String),
           readWorkers: { loaded: 2, expected: 3 },
           detail:
             "2 of 3 read workers have loaded the read model. The service is starting the others.",
@@ -469,7 +470,10 @@ processRow(
       await Bun.write(release, "");
       await until("the restarted worker to load", () => pool.health().state === "ready");
       const ready = await handle(new Request("http://localhost/healthz"));
-      expect([ready.status, await ready.json()]).toEqual([200, { state: "ready" }]);
+      expect([ready.status, await ready.json()]).toEqual([
+        200,
+        { state: "ready", started: expect.any(String) },
+      ]);
       expect(errors.mock.calls).toEqual([
         [
           "An Activity read worker stopped before it loaded the read model.",
@@ -531,6 +535,7 @@ processRow(
         "1",
         {
           state: "unavailable",
+          started: expect.any(String),
           readWorkers: { loaded: 0, expected: 3 },
           detail: "No read worker has loaded the read model. The service is starting them again.",
         },
@@ -834,14 +839,18 @@ processRow(
       ACTIVITY_READ_WORKERS: "1",
     });
     try {
+      const url = new URL(healthPath, service.server.url);
+      const first = await fetch(url);
+      const { started } = await first.json();
+      expect(started).toEqual(expect.any(String));
       await service.ready;
       // The service serves once one worker has loaded; health says ready once all have.
       const health = await until("every read worker to load", async () => {
-        const answer = await fetch(new URL("/healthz", service.server.url));
+        const answer = await fetch(url);
         const body = await answer.json();
         return body.state === "ready" && { status: answer.status, body };
       });
-      expect(health).toEqual({ status: 200, body: { state: "ready" } });
+      expect(health).toEqual({ status: 200, body: { state: "ready", started } });
       const summary = await fetch(
         new URL("/api/timeline/summary?scope=all&hours=24", service.server.url),
         { headers }
@@ -850,10 +859,12 @@ processRow(
       const body = await summary.json();
       expect(typeof body.receipt.generation).toBe("string");
       expect([saved.id, body.receipt.generation]).toContain(body.receipt.generation);
-      const preview = await fetch(new URL("/api/preview", service.server.url), { headers });
+      const preview = await fetch(new URL(previewPath, service.server.url), { headers });
       expect(await preview.json()).toEqual({
         revision: "unversioned",
         caller: headers["Tailscale-User-Login"],
+        started,
+        load1: expect.any(Number),
       });
     } finally {
       await service.stop();

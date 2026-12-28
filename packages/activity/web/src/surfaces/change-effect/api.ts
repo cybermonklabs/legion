@@ -7,7 +7,7 @@ import {
   effectResponseSchema,
 } from "../../../../server/surfaces/change-effect/contract";
 import { errorSchema } from "../../../../shared/contract";
-import { ActivityReadError, untilWarm } from "../../api";
+import { ActivityReadError, untilWarmWithoutWindow } from "../../api";
 
 const endpoint = "/api/change-effect";
 export type EffectRequest = z.infer<typeof effectRequestSchema>;
@@ -19,7 +19,7 @@ async function read<T>(
   schema: ZodType<T>,
   init: RequestInit & { signal: AbortSignal }
 ): Promise<T> {
-  const response = await untilWarm(path, init);
+  const response = await untilWarmWithoutWindow(path, init);
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     const error = errorSchema.safeParse(body);

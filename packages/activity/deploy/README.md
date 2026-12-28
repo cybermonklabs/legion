@@ -57,11 +57,15 @@ release="$state/releases/$revision"
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8790/api/preview   # 401
 curl -s -H 'Tailscale-User-Login: activity-preview-probe@localhost' http://127.0.0.1:8790/api/preview
-curl -s http://127.0.0.1:8790/healthz   # ready, warming or unavailable
+curl -s http://127.0.0.1:8790/healthz
 systemctl --user restart legion-activity-preview.service
 bash "$state/activity-preview.sh" rollback
 bash "$state/activity-preview.sh" activate "$revision"
 ```
+
+`/healthz` reports `ready`, `warming`, `degraded` or `unavailable` with a `started` UUID.
+After a restart, the response has a new `started` value, which stays the same as readiness changes.
+The authenticated `/api/preview` response carries the same `started` and reports the host's one-minute load average in `load1`.
 
 If `$state/current` is damaged, `serve`, `activate` and `rollback` refuse to guess. Stop the service, write the active and previous commits into `$state/current` (two lines, the second may be empty), and activate again.
 

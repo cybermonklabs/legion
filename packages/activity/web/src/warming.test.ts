@@ -2,12 +2,15 @@ import { expect, spyOn, test } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { type Receipt, receiptSchema, type Selection } from "../../shared/contract";
+import { type ReadTag, windowKey } from "../../shared/page-markers";
 import { readActivity, subscribeWarming, warmingNotice } from "./api";
 
 const selection = {
   scope: { kind: "project", project: "TEST" },
   window: { from: "2025-01-01T00:00:00Z", to: "2025-01-02T00:00:00Z" },
 } satisfies Selection;
+const readFor = windowKey(selection.window);
+const tag: ReadTag = { role: "first", attempt: 1, window: readFor };
 const receipt: Receipt = {
   ...selection,
   label: "TEST",
@@ -37,9 +40,16 @@ test("while the service builds its first data set, the page shows the server's w
   const stop = subscribeWarming(() => seen.push(warmingNotice()));
   try {
     expect(warmingNotice()).toBeNull();
-    const read = readActivity("/api/example", schema, selection, new AbortController().signal);
+    const read = readActivity(
+      "/api/example",
+      schema,
+      selection,
+      new AbortController().signal,
+      {},
+      tag
+    );
     await until("the notice to show", () => warmingNotice() === words);
-    expect(await read).toEqual({ receipt });
+    expect(await read).toEqual({ receipt, readFor });
     expect(warmingNotice()).toBeNull();
     expect(seen).toEqual([words, null]);
   } finally {
@@ -66,8 +76,15 @@ test("a read that the service answered just before its first data set was publis
   const seen: (string | null)[] = [];
   const stop = subscribeWarming(() => seen.push(warmingNotice()));
   try {
-    const read = readActivity("/api/example", schema, selection, new AbortController().signal);
-    expect(await read).toEqual({ receipt });
+    const read = readActivity(
+      "/api/example",
+      schema,
+      selection,
+      new AbortController().signal,
+      {},
+      tag
+    );
+    expect(await read).toEqual({ receipt, readFor });
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(seen).toEqual([building, null]);
   } finally {
@@ -89,7 +106,7 @@ test("a cancelled wait clears the notice", async () => {
   );
   const controller = new AbortController();
   try {
-    const read = readActivity("/api/example", schema, selection, controller.signal);
+    const read = readActivity("/api/example", schema, selection, controller.signal, {}, tag);
     await until("the notice to show", () => warmingNotice() === words);
     controller.abort();
     await read.catch(() => undefined);
@@ -143,15 +160,22 @@ test("the notice shows the words most recently received among the waiting reads"
   });
   const second = new AbortController();
   try {
-    const first = readActivity("/api/first", schema, selection, new AbortController().signal);
+    const first = readActivity(
+      "/api/first",
+      schema,
+      selection,
+      new AbortController().signal,
+      {},
+      tag
+    );
     await until("the first read's words", () => warmingNotice()?.endsWith("Step 4.") === true);
-    const waiting = readActivity("/api/second", schema, selection, second.signal);
+    const waiting = readActivity("/api/second", schema, selection, second.signal, {}, tag);
     await until("the second read's words", () => warmingNotice()?.endsWith("Step 5.") === true);
     // The first read's next answer is the newest words, though that read began first.
     await until("the first read to ask a third time", () => calls("/api/first") === 3);
     expect(warmingNotice()).toEndWith("Step 9.");
     third.resolve(Response.json({ receipt }));
-    expect(await first).toEqual({ receipt });
+    expect(await first).toEqual({ receipt, readFor });
     // The second read still waits, so its words show again.
     expect(warmingNotice()).toEndWith("Step 5.");
     second.abort();
@@ -172,13 +196,20 @@ test("a read clears its words when its answer stops saying warming", async () =>
   const later = Promise.withResolvers<Response>();
   const { fetch, calls } = answers({ "/api/example": [warmingAt("Step 4."), busy, later.promise] });
   try {
-    const read = readActivity("/api/example", schema, selection, new AbortController().signal);
+    const read = readActivity(
+      "/api/example",
+      schema,
+      selection,
+      new AbortController().signal,
+      {},
+      tag
+    );
     await until("the read's words", () => warmingNotice()?.endsWith("Step 4.") === true);
     // The read waits on "busy" now: it no longer says warming.
     await until("the read to ask a third time", () => calls("/api/example") === 3);
     expect(warmingNotice()).toBeNull();
     later.resolve(Response.json({ receipt }));
-    expect(await read).toEqual({ receipt });
+    expect(await read).toEqual({ receipt, readFor });
   } finally {
     later.resolve(Response.json({ receipt }));
     fetch.mockRestore();

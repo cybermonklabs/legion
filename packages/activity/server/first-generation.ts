@@ -157,16 +157,17 @@ export function firstGenerationGate(
       served = true;
       return response;
     }
+    const { started } = (body ?? {}) as { started?: string };
     if (state.failure !== null) {
       const detail = watch.failed(state.failure);
       const failed = health
-        ? { state: "unavailable", detail }
+        ? { state: "unavailable", detail, started }
         : errorSchema.parse({ error: { code: "model_unavailable", message: detail } });
       return new Response(JSON.stringify(failed), { status: 503, headers });
     }
     const building = watch.building();
     const warming = health
-      ? { state: "warming", ...building }
+      ? { state: "warming", ...building, started }
       : errorSchema.parse({ error: { code: "warming", message: building.detail } });
     return new Response(JSON.stringify(warming), { status: 503, headers });
   };

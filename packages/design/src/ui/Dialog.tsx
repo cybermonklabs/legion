@@ -127,12 +127,14 @@ export function AlertDialogTrigger<Payload = unknown>({
 }
 
 export type DialogPlacement = "center" | "left" | "right" | "bottom";
-const PLACEMENTS: Record<DialogPlacement, string> = {
-  center:
-    "left-1/2 top-1/2 w-[calc(100%_-_var(--spacing)*8)] max-w-md -translate-x-1/2 -translate-y-1/2",
-  left: "inset-y-0 left-0 w-full max-w-md rounded-none",
-  right: "inset-y-0 right-0 w-full max-w-md rounded-none",
-  bottom: "inset-x-0 bottom-0 rounded-b-none",
+const PLACEMENTS: Record<DialogPlacement, { position: string; panel: string }> = {
+  center: {
+    position: "left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2",
+    panel: "w-[calc(100%_-_var(--spacing)*8)] max-w-md",
+  },
+  left: { position: "inset-y-0 left-0", panel: "w-full max-w-md rounded-none" },
+  right: { position: "inset-y-0 right-0", panel: "w-full max-w-md rounded-none" },
+  bottom: { position: "inset-x-0 bottom-0", panel: "rounded-b-none" },
 };
 
 export type DialogPopupProps = Omit<BaseDialog.Popup.Props, "className" | "finalFocus"> & {
@@ -140,6 +142,10 @@ export type DialogPopupProps = Omit<BaseDialog.Popup.Props, "className" | "final
   container?: PortalContainer;
   keepMounted?: boolean;
   placement?: DialogPlacement;
+  /** Replaces the default backdrop colors. */
+  backdropClassName?: string;
+  /** Use "none" when the caller supplies the popup's surface and width. */
+  surface?: "panel" | "none";
 };
 
 export function DialogPopup({
@@ -147,15 +153,22 @@ export function DialogPopup({
   container,
   keepMounted,
   placement = "center",
+  backdropClassName = "bg-text/25 dark:bg-bg/50",
+  surface = "panel",
   children,
   onKeyDown,
   ...props
 }: DialogPopupProps) {
   const { modal, finalFocus } = useContext(DialogContext);
+  const { position, panel } = PLACEMENTS[placement];
+  const surfaceClasses =
+    surface === "panel"
+      ? `${panel} rounded-lg border border-border bg-surface p-4 text-text shadow-lg`
+      : "";
   return (
     <BaseDialog.Portal container={container} keepMounted={keepMounted}>
       {modal && (
-        <BaseDialog.Backdrop className={`fixed inset-0 ${MODAL_LAYER} bg-text/25 dark:bg-bg/50`} />
+        <BaseDialog.Backdrop className={`fixed inset-0 ${MODAL_LAYER} ${backdropClassName}`} />
       )}
       <BaseDialog.Popup
         {...props}
@@ -166,7 +179,7 @@ export function DialogPopup({
           onKeyDown?.(event);
           stopPopupKey(event);
         }}
-        className={`fixed ${MODAL_LAYER} ${PLACEMENTS[placement]} max-h-dvh overflow-y-auto rounded-lg border border-border bg-surface p-4 text-text shadow-lg ${className ?? ""}`}
+        className={`fixed ${MODAL_LAYER} ${position} max-h-dvh overflow-y-auto ${surfaceClasses} ${className ?? ""}`}
       >
         <ModalPortal.Provider value={{ container }}>{children}</ModalPortal.Provider>
       </BaseDialog.Popup>

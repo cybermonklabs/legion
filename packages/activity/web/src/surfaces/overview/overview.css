@@ -86,7 +86,7 @@
 }
 .overview-columns,
 .overview-stack,
-.overview > .overview-card {
+.overview-content > .overview-card {
   margin-block-end: 14px;
 }
 .overview-card-head {

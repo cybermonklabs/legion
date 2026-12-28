@@ -6,6 +6,7 @@ import {
   workPageSchema,
 } from "../../../../server/surfaces/overview/work/contract";
 import type { Receipt } from "../../../../shared/contract";
+import { windowKey } from "../../../../shared/page-markers";
 import type { CompletionPoint } from "./completions";
 import { Card, Claimed, formatCount, Kpi, NoRows, ReadThrough, Timestamp } from "./layout";
 import { PagedRows, readOverviewPage } from "./pages";
@@ -191,7 +192,11 @@ function WorkIssue({
       <div className="overview-blockers overview-muted">
         {[issue.status?.replaceAll("_", " "), owner].filter(Boolean).join(" · ")}
         {estimate && (
-          <a className="text-link" href={estimate.href} title={formatUtcDate(estimate.at)}>
+          <a
+            className="text-link dispatch-inline-link"
+            href={estimate.href}
+            title={formatUtcDate(estimate.at)}
+          >
             {isReader(estimate.owner, reader) ? "Your estimate" : `Estimate from ${estimate.owner}`}
             : {estimate.text}
           </a>
@@ -212,7 +217,11 @@ function WorkIssue({
         >
           {issue.prerequisites.map((blocker) => (
             <li key={blocker.key}>
-              <a className="text-link" href={blocker.href} title={blocker.title ?? undefined}>
+              <a
+                className="text-link dispatch-inline-link"
+                href={blocker.href}
+                title={blocker.title ?? undefined}
+              >
                 {blocker.key}
               </a>
               {blocker.state === "unknown"
@@ -223,7 +232,7 @@ function WorkIssue({
               {blocker.outsideScope && " (outside scope)"}
               {" · since "}
               <a
-                className="text-link"
+                className="text-link dispatch-inline-link"
                 href={blocker.evidenceHref}
                 aria-label={`The record of ${issue.key} waiting on ${blocker.key}`}
               >
@@ -350,7 +359,8 @@ export function WorkCards({
                       generation: receipt.generation,
                       ...(observedAt ? { observedAt } : {}),
                     },
-                    signal
+                    signal,
+                    { role: "press", attempt: 1, window: windowKey(receipt.window) }
                   );
                   return { page: page.issues, claim: page.claims.counts };
                 }}
@@ -412,7 +422,8 @@ export function WorkCards({
                         since: work.shouldMove.checkpoint,
                         ...(observedAt ? { observedAt } : {}),
                       },
-                      signal
+                      signal,
+                      { role: "press", attempt: 1, window: windowKey(receipt.window) }
                     );
                     return { page: page.issues, claim: page.claims.shouldMove };
                   }}

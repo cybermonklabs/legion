@@ -3,16 +3,22 @@ import type { BunPlugin } from "bun";
 import { surfaceDirectory, surfacePaths, webSurfaceDirectory } from "./surface-paths";
 
 /**
- * The source of a module whose `loader` returns `entries` in order, imported at build time: each
- * entry's whole module, or its export named `binding`.
+ * The source of a loader that returns the statically imported modules, in discovery order.
+ * A page's module goes through the validation that the source loader uses.
  */
-function staticIndex(loader: string, entries: readonly string[], binding?: string) {
+function staticIndex(loader: string, entries: readonly string[], checkFirstReads = false) {
   const imports = entries.map(
-    (entry, index) =>
-      `import ${binding ? `{ ${binding} as entry${index} }` : `* as entry${index}`} from ${JSON.stringify(entry)};`
+    (entry, index) => `import * as entry${index} from ${JSON.stringify(entry)};`
   );
-  const names = entries.map((_, index) => `entry${index}`);
-  return `${imports.join("\n")}\nexport async function ${loader}() { return [${names.join(", ")}]; }`;
+  if (checkFirstReads) {
+    imports.unshift(
+      `import { checkFirstRead } from ${JSON.stringify(resolve(import.meta.dir, "http.ts"))};`
+    );
+  }
+  const values = entries.map((file, index) =>
+    checkFirstReads ? `checkFirstRead(entry${index}, ${JSON.stringify(file)})` : `entry${index}`
+  );
+  return `${imports.join("\n")}\nexport async function ${loader}() { return [${values.join(", ")}]; }`;
 }
 
 /**
@@ -34,7 +40,7 @@ export function surfaceIndexPlugin({
     ],
     [
       resolve(import.meta.dir, "first-reads.ts"),
-      staticIndex("loadFirstReads", surfacePaths(pages, "first-read.ts"), "firstRead"),
+      staticIndex("loadFirstReads", surfacePaths(pages, "first-read.ts"), true),
     ],
   ]);
   return {

@@ -44,6 +44,7 @@ const config = z.object({
 export type ServiceEntry = { path: string; surfaces: readonly SurfaceModule[] };
 
 export async function start(env: NodeJS.ProcessEnv = process.env, entry?: ServiceEntry) {
+  const started = crypto.randomUUID();
   const settings = config.parse(env);
   const web = resolve(settings.ACTIVITY_WEB_DIST);
   if (!(await Bun.file(resolve(web, "index.html")).exists()))
@@ -89,6 +90,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
   const assets = serveAssets(web);
   const handlerOptions = {
     revision: settings.ACTIVITY_REVISION,
+    started,
     guide,
     asset: (request: Request, path: string) => assets(path, request),
   };
@@ -111,7 +113,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
   // starts read workers. A deployment keeps the read model on a memory-backed path, so its pages
   // stay in memory after that.
   const ready = (async () => {
-    const started = performance.now();
+    const warmingStarted = performance.now();
     // A stop during warm-up ends the read: the service is stopping, not failing to load.
     await warmFile(
       dbPath,
@@ -124,7 +126,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
     });
     if (lifetime.signal.aborted) return;
     console.log(
-      `Activity read model loaded into memory in ${Math.round(performance.now() - started)} ms`
+      `Activity read model loaded into memory in ${Math.round(performance.now() - warmingStarted)} ms`
     );
     // A synchronous SQLite read in a worker process cannot block the HTTP event loop.
     reads = await startReadPool({

@@ -123,9 +123,9 @@ _APP = glob(
     exclude = ["web/dist/**"],
 ) + _CONFIG
 
-# The perf scripts (c-speed, c-prototype and their parts) run by hand on a preview, so the app's
-# build leaves them out. tsconfig.json includes perf/, so the typecheck reads all of it. Their
-# tests are in the main lane, whose data alone holds the scripts they import and run.
+# The preview API check runs against the built artifact. The app build leaves its scripts out.
+# The typecheck includes perf/ and the browser tests in e2e/, and the main Bun lane holds the
+# scripts that its tests import.
 _PERF_SCRIPTS = glob(
     ["perf/**"],
     allow_empty = True,
@@ -184,7 +184,11 @@ bun_script_test(
     name = "typecheck",
     size = "small",
     data = _APP + glob(
-        ["perf/**"],
+        [
+            "e2e/**",
+            "perf/**",
+            "playwright.config.ts",
+        ],
         allow_empty = True,
     ),
     tools = ["node"],

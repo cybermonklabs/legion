@@ -1,4 +1,5 @@
-import { afterAll } from "bun:test";
+import { afterAll, afterEach, setSystemTime } from "bun:test";
+import { until } from "@legion/test-fixtures/wait";
 import {
   environmentManager,
   type QueryClient,
@@ -7,17 +8,16 @@ import {
   timeoutManager,
 } from "@tanstack/react-query";
 import type { render as renderPage } from "@testing-library/react";
-import type { Selection } from "../../shared/contract";
+import { type Selection, selectionFrom } from "../../shared/contract";
+import {
+  parseReadTag,
+  pendingAttribute,
+  type ReadTag,
+  readHeader,
+} from "../../shared/page-markers";
+import { offeredWindows } from "../src/offered-windows";
 import { activityQueryClient } from "../src/query-client";
 import type { SurfaceDescriptor } from "../src/surface";
-
-/**
- * The `waitFor` options of a wait for a read: under load a read through a fixture can take
- * seconds, longer than `waitFor`'s default second.
- */
-export const readWait = { timeout: 5_000 };
-/** The time a test with reads may take under load: room for several `readWait` waits. */
-export const readTestMs = 20_000;
 
 /** A page drawn by `windowPage`, and the app's query client it reads through. */
 export interface WindowView {
@@ -43,12 +43,14 @@ export function windowPage(
   const sent: URL[] = [];
   const answered: URL[] = [];
   const signals = new Map<URL, AbortSignal>();
+  const tags = new Map<URL, ReadTag | null>();
   let holding: ((url: URL) => boolean) | undefined;
   const held: (() => void)[] = [];
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://activity.test");
     sent.push(url);
+    tags.set(url, parseReadTag(new Headers(init?.headers).get(readHeader)));
     const signal = init?.signal ?? undefined;
     if (signal) signals.set(url, signal);
     if (holding?.(url)) {
@@ -65,6 +67,10 @@ export function windowPage(
   afterAll(() => {
     globalThis.fetch = realFetch;
   });
+  afterEach(() => {
+    holding = undefined;
+    for (const done of held.splice(0)) done();
+  });
 
   return {
     /** The reads the page sent, and those answered, in order. */
@@ -72,6 +78,8 @@ export function windowPage(
     answered,
     /** The signal each read of `sent` was sent with. */
     signals,
+    /** The tag each read of `sent` was sent with. */
+    tags,
     /** Holds the answer of each read that `test` matches until `release`. */
     hold(test: (url: URL) => boolean) {
       holding = test;
@@ -118,21 +126,30 @@ export function readsOf(urls: readonly URL[], path: string, name: string, value:
  * which stalls a `waitFor` far past its timeout.
  */
 export function pendingWindow(container: HTMLElement) {
-  return container.querySelector("[data-window-pending]")?.getAttribute("data-window-pending");
+  return container.querySelector(`[${pendingAttribute}]`)?.getAttribute(pendingAttribute);
 }
 
-/**
- * Waits `ms`: long enough for a read the page should not send to show up. Only a wait for
- * something that must not happen uses it; a wait for something that must happen waits for it.
- */
-export function pause(ms: number) {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, ms);
-  return promise;
+/** Parses the real control's offered windows through the address parser. */
+export function offeredSelections(scope: Selection["scope"]) {
+  return offeredWindows.map(({ hours }) => ({
+    scope,
+    window: selectionFrom(new URLSearchParams({ hours: String(hours) })).window,
+  }));
 }
 
-/** A TanStack Query timer of a minute or more, kept until `passFiveMinutes`. */
+/** Runs the frame and following task in which a page can start its reads ahead. */
+export async function flushReadAhead() {
+  let advanced = false;
+  requestAnimationFrame(() =>
+    setTimeout(() => {
+      advanced = true;
+    }, 0)
+  );
+  await until("the read-ahead frame and task to run", () => advanced);
+}
+
 interface LongTimer {
+  due: number;
   run: () => void;
   [Symbol.toPrimitive]: () => number;
 }
@@ -145,7 +162,7 @@ let providerSet = false;
 const provider: TimeoutProvider = {
   setTimeout: (run, ms) => {
     if (!keepLongTimers || ms < 60_000) return setTimeout(run, ms);
-    const timer = { run, [Symbol.toPrimitive]: () => -1 };
+    const timer = { due: Date.now() + ms, run, [Symbol.toPrimitive]: () => -1 };
     longTimers.add(timer);
     return timer;
   },
@@ -159,9 +176,7 @@ const provider: TimeoutProvider = {
 /**
  * TanStack Query as in a browser, where it removes an answer that no page observes 5 minutes after
  * its last observer goes (`gcTime`); under Bun it takes itself for a server and keeps every answer.
- * Its timers of a minute or more wait until `passFiveMinutes`, which runs them as if that time had
- * passed; shorter ones, such as `staleTime`'s 30 s, run as they are set. Call it before the page
- * makes its query client; the file's `afterAll` undoes it.
+ * The fixture advances queued long timers with the wall clock, including cache eviction.
  */
 export function browserQueryTimers() {
   const wasServer = environmentManager.isServer();
@@ -169,16 +184,18 @@ export function browserQueryTimers() {
   keepLongTimers = true;
   if (!providerSet) timeoutManager.setTimeoutProvider(provider);
   providerSet = true;
+  afterEach(() => setSystemTime());
   afterAll(() => {
     keepLongTimers = false;
     longTimers.clear();
     environmentManager.setIsServer(() => wasServer);
   });
   return {
-    /** Runs the long timers set so far, as five minutes later. */
-    passFiveMinutes() {
+    /** Moves the clock and runs the long timers due by the new time. */
+    moveClock(ms: number) {
+      setSystemTime(new Date(Date.now() + ms));
       for (const timer of [...longTimers]) {
-        longTimers.delete(timer);
+        if (timer.due > Date.now()) continue;
         timer.run();
       }
     },

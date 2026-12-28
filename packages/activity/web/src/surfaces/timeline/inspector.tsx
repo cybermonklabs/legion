@@ -8,6 +8,11 @@ import {
 import { type Ref, useState } from "react";
 import type { Receipt, Selection, Window } from "../../../../shared/contract";
 import {
+  inspectorAttribute,
+  loadingAttribute,
+  tabAttribute,
+} from "../../../../shared/page-markers";
+import {
   type ExperimentRow,
   type IssueRow,
   markersSchema,
@@ -140,7 +145,8 @@ function Events({
     markersSchema,
     window ? { scope: selection.scope, window } : selection,
     params,
-    (page) => page.markers
+    (page) => page.markers,
+    "press"
   );
   const stale = isStaleGeneration(query.error);
   const rows = query.data?.pages.flatMap((page) => page.markers.rows) ?? [];
@@ -235,6 +241,7 @@ export function transcriptPages(target: Target, selection: Selection, receipt: R
         }
       : {},
     (page) => page.entries,
+    "press",
     target.kind === "session"
   );
 }
@@ -250,7 +257,11 @@ function TranscriptPanel({
   const entries = query.data?.pages.flatMap((page) => page.entries.rows) ?? [];
   return (
     <>
-      {query.isPending && <p role="status">Loading transcript…</p>}
+      {query.isPending && (
+        <p role="status" {...{ [loadingAttribute]: "" }}>
+          Loading transcript…
+        </p>
+      )}
       {query.error && (
         <LoadError
           error={query.error}
@@ -286,6 +297,14 @@ function TranscriptPanel({
       )}
     </>
   );
+}
+
+/** Identifies the inspected group, role or host-qualified session. */
+export function inspectorKey(target: Target): string {
+  if (target.kind === "session") {
+    return JSON.stringify([target.session.host, target.session.sessionId]);
+  }
+  return target.kind === "role" ? target.role.role : target.group.key;
 }
 
 export function Inspector({
@@ -336,7 +355,11 @@ export function Inspector({
     target.kind === "session" ? null : workCoverageLabel(data.partialWorkSessions, sessions);
   const unknown = unknownTimeLabel(data.timeByPart);
   return (
-    <aside className="inspector" aria-labelledby="inspector-title">
+    <aside
+      className="inspector"
+      aria-labelledby="inspector-title"
+      {...{ [inspectorAttribute]: inspectorKey(target) }}
+    >
       <header className="ins-heading">
         <div className="ins-top">
           {phone ? (
@@ -379,12 +402,32 @@ export function Inspector({
       </header>
       <Tabs defaultValue={initialTab}>
         <TabList aria-label="Inspector view" activateOnFocus={false} className="ins-tabs">
-          <Tab value="summary">Summary</Tab>
-          <Tab value="time">Time split</Tab>
-          {group.kind === "issue" && <Tab value="events">Events</Tab>}
-          {target.kind === "session" && <Tab value="transcript">Transcript</Tab>}
-          {target.kind === "session" && <Tab value="skills">Skills</Tab>}
-          {target.kind === "group" && issue && <Tab value="workflow-skills">Workflow skills</Tab>}
+          <Tab value="summary" {...{ [tabAttribute]: "summary" }}>
+            Summary
+          </Tab>
+          <Tab value="time" {...{ [tabAttribute]: "time" }}>
+            Time split
+          </Tab>
+          {group.kind === "issue" && (
+            <Tab value="events" {...{ [tabAttribute]: "events" }}>
+              Events
+            </Tab>
+          )}
+          {target.kind === "session" && (
+            <Tab value="transcript" {...{ [tabAttribute]: "transcript" }}>
+              Transcript
+            </Tab>
+          )}
+          {target.kind === "session" && (
+            <Tab value="skills" {...{ [tabAttribute]: "skills" }}>
+              Skills
+            </Tab>
+          )}
+          {target.kind === "group" && issue && (
+            <Tab value="workflow-skills" {...{ [tabAttribute]: "workflow-skills" }}>
+              Workflow skills
+            </Tab>
+          )}
         </TabList>
         <TabPanel value="summary" className="ins-body">
           <dl className="ins-facts">

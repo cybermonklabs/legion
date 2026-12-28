@@ -1,13 +1,13 @@
 import {
   abortedResult,
   errorResult,
-  type Health,
   type Route,
   type RouteOperation,
   type RouteResult,
   type RouteRunner,
   requestDeadline,
   routeRunner,
+  type WorkerHealth,
   withRequestDeadline,
   workerStoppedResult,
 } from "./http";
@@ -59,7 +59,7 @@ export interface ReadPool extends RouteRunner {
    * and one store-lane worker have loaded; then ready while every worker has, and degraded while
    * some have not.
    */
-  health(): Health;
+  health(): WorkerHealth;
   close(): Promise<void>;
 }
 
@@ -247,7 +247,7 @@ export async function startReadPool({
     dispatch();
   }
 
-  function health(): Health {
+  function health(): WorkerHealth {
     const expected = lanes.model + lanes.store;
     const loaded = loadedIn("model") + loadedIn("store");
     if (loaded >= expected) return { state: "ready" };

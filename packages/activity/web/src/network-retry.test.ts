@@ -3,12 +3,15 @@ import { getEventListeners } from "node:events";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { type Receipt, receiptSchema, type Selection } from "../../shared/contract";
-import { readActivity, untilWarm, watchActivityRevision } from "./api";
+import { type ReadTag, windowKey } from "../../shared/page-markers";
+import { readActivity, untilWarmWithoutWindow, watchActivityRevision } from "./api";
 
 const selection = {
   scope: { kind: "project", project: "TEST" },
   window: { from: "2025-01-01T00:00:00Z", to: "2025-01-02T00:00:00Z" },
 } satisfies Selection;
+const readFor = windowKey(selection.window);
+const tag: ReadTag = { role: "first", attempt: 1, window: readFor };
 const receipt: Receipt = {
   ...selection,
   label: "TEST",
@@ -35,8 +38,15 @@ function answers(...results: (Response | Error)[]) {
 test("a read that got no answer is sent again, two times, before the page shows an error", async () => {
   const fetch = answers(new TypeError("Failed to fetch"), new TypeError("Failed to fetch"));
   try {
-    const read = readActivity("/api/example", schema, selection, new AbortController().signal);
-    expect(await read).toEqual({ receipt });
+    const read = readActivity(
+      "/api/example",
+      schema,
+      selection,
+      new AbortController().signal,
+      {},
+      tag
+    );
+    expect(await read).toEqual({ receipt, readFor });
     expect(fetch).toHaveBeenCalledTimes(3);
   } finally {
     fetch.mockRestore();
@@ -50,7 +60,14 @@ test("a read that gets no answer three times shows the error", async () => {
     new TypeError("Failed to fetch")
   );
   try {
-    const read = readActivity("/api/example", schema, selection, new AbortController().signal);
+    const read = readActivity(
+      "/api/example",
+      schema,
+      selection,
+      new AbortController().signal,
+      {},
+      tag
+    );
     await expect(read).rejects.toThrow("Failed to fetch");
     expect(fetch).toHaveBeenCalledTimes(3);
   } finally {
@@ -61,7 +78,14 @@ test("a read that gets no answer three times shows the error", async () => {
 test("an HTTP error is not sent again", async () => {
   const fetch = answers(new Response("broken", { status: 500 }));
   try {
-    const read = readActivity("/api/example", schema, selection, new AbortController().signal);
+    const read = readActivity(
+      "/api/example",
+      schema,
+      selection,
+      new AbortController().signal,
+      {},
+      tag
+    );
     await expect(read).rejects.toThrow("The server returned HTTP 500.");
     expect(fetch).toHaveBeenCalledTimes(1);
   } finally {
@@ -72,7 +96,7 @@ test("an HTTP error is not sent again", async () => {
 test("a request other than GET that got no answer is not sent again", async () => {
   const fetch = answers(new TypeError("Failed to fetch"));
   try {
-    const sent = untilWarm("/api/example", {
+    const sent = untilWarmWithoutWindow("/api/example", {
       method: "POST",
       signal: new AbortController().signal,
     });
@@ -93,7 +117,7 @@ test.each([
     const controller = new AbortController();
     const reason = new Error("The page closed.");
     try {
-      const read = readActivity("/api/example", schema, selection, controller.signal);
+      const read = readActivity("/api/example", schema, selection, controller.signal, {}, tag);
       await until(
         "the read to wait before it sends again",
         () =>
@@ -132,12 +156,19 @@ test("the reload notice waits for the answer that a read sent again gets", async
     )
   );
   try {
-    await readActivity("/api/example", schema, selection, new AbortController().signal);
-    const read = readActivity("/api/example", schema, selection, new AbortController().signal);
+    await readActivity("/api/example", schema, selection, new AbortController().signal, {}, tag);
+    const read = readActivity(
+      "/api/example",
+      schema,
+      selection,
+      new AbortController().signal,
+      {},
+      tag
+    );
     await until("the read to be sent again", () => fetch.mock.calls.length === 3);
     expect(updates).toBe(0);
     held.resolve(tagged("build-b"));
-    expect(await read).toEqual({ receipt });
+    expect(await read).toEqual({ receipt, readFor });
     expect(updates).toBe(1);
   } finally {
     stop();
@@ -153,9 +184,9 @@ test("a read is not sent again after an answer, also when its revision check fai
     Response.json({ receipt }, { headers: { "Activity-Revision": revision } });
   const fetch = answers(tagged("build-a"), tagged("build-b"));
   try {
-    await readActivity("/api/example", schema, selection, new AbortController().signal);
+    await readActivity("/api/example", schema, selection, new AbortController().signal, {}, tag);
     await expect(
-      readActivity("/api/example", schema, selection, new AbortController().signal)
+      readActivity("/api/example", schema, selection, new AbortController().signal, {}, tag)
     ).rejects.toThrow("The revision check failed.");
     expect(fetch).toHaveBeenCalledTimes(2);
   } finally {

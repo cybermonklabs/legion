@@ -2,6 +2,7 @@ import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import type { Receipt, Selection } from "../../../../shared/contract";
+import { loadingAttribute } from "../../../../shared/page-markers";
 import {
   type SkillRead,
   sessionSkillsSchema,
@@ -10,6 +11,7 @@ import {
   workflowSkillSessionsSchema,
 } from "../../../../shared/skills";
 import { ActivityReadError, isStaleGeneration, readActivity } from "../../api";
+import { readTag } from "../../query-client";
 import { LoadError } from "../../receipt";
 import { stamp } from "./present";
 
@@ -55,11 +57,23 @@ export function WorkflowSkillsPanel({
   const params = { issue, generation: receipt.generation };
   const query = useQuery({
     queryKey: [path, selection, params],
-    queryFn: ({ signal }) =>
-      readActivity(path, workflowSkillSessionsSchema, selection, signal, params),
+    meta: { readRole: "press" },
+    queryFn: (context) =>
+      readActivity(
+        path,
+        workflowSkillSessionsSchema,
+        selection,
+        context.signal,
+        params,
+        readTag(context, selection)
+      ),
   });
   if (query.isPending)
-    return <p role="status">Looking for sessions recorded by workflow visits…</p>;
+    return (
+      <p role="status" {...{ [loadingAttribute]: "" }}>
+        Looking for sessions recorded by workflow visits…
+      </p>
+    );
   if (query.error) {
     const stale = isStaleGeneration(query.error);
     return (
@@ -169,23 +183,44 @@ function SkillEvidence({
   const query = useQuery({
     queryKey: [path, selection, params],
     retry: false,
-    async queryFn({ signal }) {
+    meta: { readRole: "press" },
+    async queryFn(context) {
+      const tag = readTag(context, selection);
       try {
-        return await readActivity(path, sessionSkillsSchema, selection, signal, params);
+        return await readActivity(
+          path,
+          sessionSkillsSchema,
+          selection,
+          context.signal,
+          params,
+          tag
+        );
       } catch (error) {
         if (
           !(error instanceof ActivityReadError) ||
           !["skills_timeout", "skills_unavailable", "busy"].includes(error.code)
         )
           throw error;
-        return readActivity(path, sessionSkillsSchema, selection, signal, {
-          ...params,
-          period: "window",
-        });
+        return readActivity(
+          path,
+          sessionSkillsSchema,
+          selection,
+          context.signal,
+          {
+            ...params,
+            period: "window",
+          },
+          tag
+        );
       }
     },
   });
-  if (query.isPending) return <p role="status">Loading skill reads…</p>;
+  if (query.isPending)
+    return (
+      <p role="status" {...{ [loadingAttribute]: "" }}>
+        Loading skill reads…
+      </p>
+    );
   if (query.error) {
     const stale = isStaleGeneration(query.error);
     return (
@@ -310,13 +345,21 @@ function SkillSubagents({
   const pageParams = { ...params, offset: String(offset) };
   const query = useQuery({
     queryKey: [path, selection, pageParams],
-    queryFn: ({ signal }) =>
-      readActivity(path, skillSubagentsSchema, selection, signal, pageParams),
+    meta: { readRole: "press" },
+    queryFn: (context) =>
+      readActivity(
+        path,
+        skillSubagentsSchema,
+        selection,
+        context.signal,
+        pageParams,
+        readTag(context, selection)
+      ),
     retry: false,
   });
   if (query.isPending)
     return (
-      <p className="ins-note" role="status">
+      <p className="ins-note" role="status" {...{ [loadingAttribute]: "" }}>
         Loading subagents…
       </p>
     );
