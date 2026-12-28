@@ -438,6 +438,78 @@ func pilotHasFixedHold(t *testing.T, f *signInFixture, when string) {
 	}
 }
 
+// lapsePilotHold puts the pilot's hold in the past, so only the next registration can make it
+// permanent again before pilotHasFixedHold reads it.
+func lapsePilotHold(t *testing.T, f *signInFixture, when string) {
+	t.Helper()
+	aged, err := f.pool.Exec(t.Context(), `update oauth_session_bindings set expires_at = now() - interval '1 second' where session = $1`, pilotSession)
+	if err != nil || aged.RowsAffected() != 1 {
+		t.Fatalf("%s: lapse the pilot's hold: %d rows, %v; want 1", when, aged.RowsAffected(), err)
+	}
+}
+
+// withoutPilot is a second broker on f's database with no BROKER_ACTOR_PILOT, and so no pilot
+// entry, as a replica runs that a rollout of the pilot settings has not reached yet.
+func (f *signInFixture) withoutPilot(t *testing.T, adjust func(*oauth.Config)) *fixture {
+	t.Helper()
+	config, id := f.config, f.identities
+	id.machines = nil
+	config.Registry, config.ActorPilot = id.registry(t), nil
+	config.MachineCredentials, config.PersonSignIns = recordCredential, f.record
+	return newFixtureOn(t, f.dsn, func(c *oauth.Config) {
+		c.Exchange = config
+		adjust(c)
+	})
+}
+
+// TestAReplicaWithoutThePilotSettingsKeepsThePilotsHold runs the reservation pass of a replica
+// whose settings do not fix the pilot's session. The pass gives back a name only an earlier
+// configuration fixed, but not the pilot's, which a live actor binding holds.
+func TestAReplicaWithoutThePilotSettingsKeepsThePilotsHold(t *testing.T) {
+	t.Parallel()
+	f := pilotFixture(t)
+	const unfixed = "a-session-no-setting-fixes-now"
+	if _, err := f.pool.Exec(t.Context(), `insert into oauth_session_bindings (session, principal, expires_at) values ($1, $2, 'infinity'::timestamptz)`,
+		unfixed, kubernetes.Principal(account)); err != nil {
+		t.Fatalf("hold %s as an earlier configuration did: %v", unfixed, err)
+	}
+	registerPilot(t, f, newKey(t), 1)
+	replica := f.withoutPilot(t, func(*oauth.Config) {})
+	status, _, body := replica.post(t, "/token", exchangeForm("unregistered", oauthwire.SubjectTokenTypePaneSession, "unregistered-pane"), newKey(t))
+	if status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["access_token"] != nil {
+		t.Fatalf("the replica's unregistered pane trade, to run its reservation pass = %d %v, want 400 invalid_grant", status, body)
+	}
+	var released bool
+	if err := f.pool.QueryRow(t.Context(), `select expires_at <> 'infinity'::timestamptz and expires_at > now() from oauth_session_bindings where session = $1`,
+		unfixed).Scan(&released); err != nil || !released {
+		t.Fatalf("after the replica's reservation pass %s has a finite, live expiry = %t (%v), want true: the pass did not run", unfixed, released, err)
+	}
+	pilotHasFixedHold(t, f, "after the reservation pass of a replica without the pilot settings")
+}
+
+// TestAReplicaWithoutThePilotSettingsRefusesAPaneUnderThePilotsName: a replica whose settings do
+// not name the pilot reads the pilot's hold but cannot tell whom the pilot acts for. It refuses
+// another person's pane registration under the pilot's session name as held, and writes no row.
+func TestAReplicaWithoutThePilotSettingsRefusesAPaneUnderThePilotsName(t *testing.T) {
+	t.Parallel()
+	f := pilotFixtureWith(t, func(*oauth.Config) {}, []kubernetes.AccountEntry{{Account: otherAccount, Project: otherProject, Person: otherPerson}})
+	registerPilot(t, f, newKey(t), 1)
+	replica := f.withoutPilot(t, func(c *oauth.Config) { listsPaneRegistrars(c, otherAccount) })
+	other := kubernetes.Principal(otherAccount)
+	var held *oauthstore.PaneSessionHeldError
+	stored, err := replica.provider.RegisterPaneSession(t.Context(), other, pilotSession, thumbprint(t, newKey(t)), 1)
+	if !errors.As(err, &held) || !held.Bound || held.Holder != google.Principal(signInMachine) {
+		t.Fatalf("%s's pane registration of the pilot's session on the replica = %+v, %v; want *oauthstore.PaneSessionHeldError, Bound, naming %s",
+			other, stored, err, google.Principal(signInMachine))
+	}
+	var rows int
+	if err := f.pool.QueryRow(t.Context(), `select (select count(*) from oauth_pane_sessions where session = $1) + (select count(*) from pane_session_registrars where session_name = $1)`,
+		pilotSession).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("the refused registration left %d pane rows of %s (%v), want none", rows, pilotSession, err)
+	}
+	pilotHasFixedHold(t, f, "after the replica refused the pane")
+}
+
 // TestTheSweepKeepsAHoldRegisteredWhileItWaits waits until the sweep tries to delete a claim
 // while the transaction that makes it permanent still holds its lock.
 func TestTheSweepKeepsAHoldRegisteredWhileItWaits(t *testing.T) {
@@ -560,7 +632,9 @@ func TestPilotEndBeforeRegistrationCannotBeUndone(t *testing.T) {
 	if status != http.StatusBadRequest || body["access_token"] != nil {
 		t.Fatalf("ended generation: status=%d, access token issued=%t; want refusal", status, body["access_token"] != nil)
 	}
+	lapsePilotHold(t, f, "before the generation 2 registration")
 	registerPilot(t, f, key, 2)
+	pilotHasFixedHold(t, f, "after the generation 2 registration, before its first exchange")
 	status, body = f.exchange(t, form, key)
 	accessTokenOf(t, status, body)
 }
@@ -612,7 +686,9 @@ func TestPilotRenewsThreeTimesWithOnlyTheBoundKey(t *testing.T) {
 	if status, _, _ := f.post(t, path, nil, key); status != http.StatusBadRequest {
 		t.Fatalf("renew after end = %d, want 400", status)
 	}
+	lapsePilotHold(t, f, "before the generation 2 registration")
 	next := registerPilot(t, f, key, 2)
+	pilotHasFixedHold(t, f, "after the generation 2 registration, before its first exchange")
 	if next.ID == b.ID {
 		t.Fatal("a new generation reused the old binding ID")
 	}
