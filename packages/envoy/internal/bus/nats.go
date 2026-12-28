@@ -53,7 +53,9 @@ type connectOpts struct {
 	keepInterval                time.Duration
 	keepClock                   clock.Clock
 	pullClock                   clock.Clock
+	pullExpires                 time.Duration
 	subjectsRereadClock         clock.Clock
+	streamReadOverlapClock      clock.Clock
 	keptBuckets                 []string
 	copiedBucketNoGrantBackoff  time.Duration
 	publishAcknowledgementClock AcknowledgementClock
@@ -105,6 +107,7 @@ type connectOpts struct {
 	reconnectWait               time.Duration
 	requestWait                 time.Duration
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
+	unreadable                  unreadableSeries
 }
 
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
@@ -436,6 +439,7 @@ type Client struct {
 	subjectsRereadStarted   time.Time
 	subjectsRereadAt        time.Time
 	subjectsRereadClock     clock.Clock
+	streamReadOverlapClock  clock.Clock
 	slowConsumers           atomic.Uint64
 	marker                  atomic.Pointer[markerGate]
 	coreQueues              []string
@@ -448,10 +452,12 @@ type Client struct {
 	jetStreamDefaultTimeout time.Duration
 	keepClock               clock.Clock
 	pullClock               clock.Clock
+	pullExpires             time.Duration
 	clock                   clock.Clock
 	dialClock               clock.Clock
 	requestWait             time.Duration
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
+	unreadable              unreadableSeries
 	finishedTakeovers       finishedTakeovers
 
 	recovering int32
@@ -627,11 +633,14 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		keptBuckets:                 slices.Clone(opts.keptBuckets),
 		copiedBucketNoGrantBackoff:  opts.copiedBucketNoGrantBackoff,
 		pullClock:                   opts.pullClock,
+		pullExpires:                 opts.pullExpires,
 		subjectsRereadClock:         opts.subjectsRereadClock,
+		streamReadOverlapClock:      opts.streamReadOverlapClock,
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
 		requestWait:                 opts.requestWait,
 		connectedVersion:            opts.connectedVersion,
+		unreadable:                  opts.unreadable,
 		requestExpiry:               opts.requestExpiry,
 		closedHook:                  opts.closedHook,
 		closeSettleBound:            opts.closeSettleBound,
@@ -1036,6 +1045,13 @@ func (c *Client) rereadClock() clock.Clock {
 		return clock.Real()
 	}
 	return cmp.Or(c.subjectsRereadClock, clock.Real())
+}
+
+func (c *Client) overlapClock() clock.Clock {
+	if c == nil {
+		return clock.Real()
+	}
+	return cmp.Or(c.streamReadOverlapClock, clock.Real())
 }
 
 func (c *Client) jetStreamWait() time.Duration {
@@ -1971,6 +1987,14 @@ func WithSubjectsRereadClock(c clock.Clock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.subjectsRereadClock = c })
 }
 
+// WithStreamReadOverlapClock sets the clock of the delay after which another shared
+// stream read can start while the preceding read remains unanswered.
+// A nil clock keeps the real clock and the 250 ms overlap.
+// Read timeouts remain on the clock set by WithClock.
+func WithStreamReadOverlapClock(c clock.Clock) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.streamReadOverlapClock = c })
+}
+
 func (c *Client) ReachesNoSession(topic string) bool {
 	return c.UsesCoreTransport(topic) && !strings.HasPrefix(topic, contracts.RoleTopicPrefix)
 }
@@ -2037,10 +2061,19 @@ func validSubject(subject string) bool {
 		!strings.Contains(subject, "..") && !strings.ContainsAny(subject, " \t\r\n")
 }
 
-const publishBound = 5 * time.Second
+// ConcreteSubject reports whether subject is well formed and holds no wildcard. KeepOf takes no other
+// subject as an origin. nats-server lets a client publish on a literal * or >, so the subject that a
+// message arrived on can fail it.
+func ConcreteSubject(subject string) bool {
+	return validSubject(subject) && !strings.ContainsAny(subject, "*>")
+}
+
+// PublishBound is how long a publish waits for the server's acknowledgement before it answers that
+// none came.
+const PublishBound = 5 * time.Second
 
 func (c *Client) Publish(item contracts.Envelope) error {
-	ctx, cancel := clock.WithShownTimeout(c.ownClock(), context.Background(), publishBound)
+	ctx, cancel := clock.WithShownTimeout(c.ownClock(), context.Background(), PublishBound)
 	defer cancel()
 	return c.PublishWithin(ctx, item)
 }
@@ -2051,7 +2084,7 @@ func (c *Client) PublishWithin(ctx context.Context, item contracts.Envelope) err
 }
 
 func (c *Client) PublishReportingDuplicate(item contracts.Envelope) (bool, error) {
-	ctx, cancel := clock.WithShownTimeout(c.ownClock(), context.Background(), publishBound)
+	ctx, cancel := clock.WithShownTimeout(c.ownClock(), context.Background(), PublishBound)
 	defer cancel()
 	return c.PublishReportingDuplicateWithin(ctx, item)
 }
@@ -2069,11 +2102,11 @@ type StoredAck struct {
 }
 
 func (c *Client) PublishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string) (StoredAck, error) {
-	return c.publishStoredAck(ctx, subject, item, msgID, nil)
+	return c.publishStoredAck(ctx, subject, item, msgID, nil, nil)
 }
 
 func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (StoredAck, error) {
-	return c.publishStoredAck(ctx, subject, item, msgID, keep.header())
+	return c.publishStoredAck(ctx, subject, item, msgID, keep.header(), keep.OriginDropped)
 }
 
 func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error) {
@@ -2088,23 +2121,23 @@ func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Env
 	return ack.Sequence, nil
 }
 
-func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
+func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, originDropped func(contracts.Envelope)) (StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)
 	}
-	return c.publishStoredEnvelope(ctx, subject, item, msgID, header)
+	return c.publishStoredEnvelope(ctx, subject, item, msgID, header, originDropped)
 }
 
-func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
+func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, originDropped func(contracts.Envelope)) (StoredAck, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
 		return StoredAck{}, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: withMsgID(header, msgID)}
-	if err := c.checkSend(msg); err != nil {
+	if err := c.fitForward(msg, item, originDropped); err != nil {
 		return StoredAck{}, err
 	}
 	return c.sendStoredWithin(ctx, msg)
@@ -2305,7 +2338,7 @@ func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []by
 	if err := c.checkSend(msg); err != nil {
 		return StoredAck{}, err
 	}
-	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, publishBound)
+	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, PublishBound)
 	defer cancel()
 	if err := c.connForRequest(ctx); err != nil {
 		return StoredAck{}, err
@@ -2315,7 +2348,7 @@ func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []by
 }
 
 func (c *Client) sendStoredWithin(ctx context.Context, msg *nats.Msg) (StoredAck, error) {
-	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, publishBound)
+	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, PublishBound)
 	defer cancel()
 	if err := c.connForRequest(ctx); err != nil {
 		return StoredAck{}, err
@@ -2346,7 +2379,7 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 	if err := c.checkSend(msg); err != nil {
 		return err
 	}
-	ctx, cancel := clock.WithShownTimeout(c.ownClock(), ctx, publishBound)
+	ctx, cancel := clock.WithShownTimeout(c.ownClock(), ctx, PublishBound)
 	defer cancel()
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return err
@@ -2368,16 +2401,28 @@ type MsgKey struct{ key string }
 
 func (k MsgKey) String() string { return k.key }
 
+// MsgIDKey is the base of an envelope's key-derived Nats-Msg-Ids and of the listener's delivery
+// records: the dedupe key itself for a publisher-owned key and for the Legion daemon's legion-
+// family, followed by '#' and a digest of the summary and payload for a daemon outbox key, and
+// CallerKeyPrefix followed by the dedupe key for every other key.
 func MsgIDKey(item contracts.Envelope) MsgKey {
-	if !contracts.IsLegionOutboxKey(item.DedupeKey) {
+	if contracts.IsLegionOutboxKey(item.DedupeKey) {
+		content := strconv.AppendInt(make([]byte, 0, 21+len(item.PayloadSummary)+len(item.Payload)), int64(len(item.PayloadSummary)), 10)
+		content = append(content, ':')
+		content = append(content, item.PayloadSummary...)
+		content = append(content, item.Payload...)
+		sum := sha256.Sum256(content)
+		return MsgKey{key: item.DedupeKey + "#" + hex.EncodeToString(sum[:])}
+	}
+	if contracts.IsLegionDaemonKey(item.DedupeKey) || contracts.PublisherOwnsKey(item) {
 		return MsgKey{key: item.DedupeKey}
 	}
-	content := strconv.AppendInt(make([]byte, 0, 21+len(item.PayloadSummary)+len(item.Payload)), int64(len(item.PayloadSummary)), 10)
-	content = append(content, ':')
-	content = append(content, item.PayloadSummary...)
-	content = append(content, item.Payload...)
-	sum := sha256.Sum256(content)
-	return MsgKey{key: item.DedupeKey + "#" + hex.EncodeToString(sum[:])}
+	return MsgKey{key: contracts.CallerKeyPrefix + item.DedupeKey}
+}
+
+// KeyedMsgID is the Nats-Msg-Id of item on subject that is made from item's key.
+func KeyedMsgID(item contracts.Envelope, subject string) string {
+	return ForwardMsgID(MsgIDKey(item).String(), subject)
 }
 
 func KeyNamesTheMessage(item contracts.Envelope) bool {
@@ -2393,7 +2438,7 @@ func StoredMsgID(item contracts.Envelope) string {
 		return ""
 	}
 	if KeyNamesTheMessage(item) {
-		return ForwardMsgID(MsgIDKey(item).String(), item.Topic)
+		return KeyedMsgID(item, item.Topic)
 	}
 	if strings.TrimSpace(item.EventID) == "" {
 		return ""
@@ -2437,7 +2482,7 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		return nil, err
 	}
 	forward := &nats.Msg{Subject: subject, Data: data, Header: forwardHeader(msgID, keep)}
-	if err := c.checkSend(forward); err != nil {
+	if err := c.fitForward(forward, item, keep.OriginDropped); err != nil {
 		return nil, err
 	}
 	if err := c.connForRequest(ctx); err != nil {

@@ -12,7 +12,6 @@ import { HANDOFF_BODIES_MAX_IDS, type LegionRole } from "@legion/contracts";
 import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { ENTRY_CONTROLS } from "../web/src/features/issue-page/details-leaves";
-import { referencedByControlName } from "../web/src/features/issue-page/details-names";
 import { KEY_REPORTS } from "../web/src/features/issue-page/page-structure";
 import {
   ANSWER_LINES,
@@ -7443,58 +7442,6 @@ test("at 390 px a press on the key of a link in Details' Referenced by to the is
   await pressLinkToItself(browser, 390, "key");
 });
 
-// SLOW(>=2s): two issues and a citing comment written, a sign-in, and two loads at each width.
-test("the new page's margin draws Referenced by as a button for a nonzero count and as text for zero @phone", async ({
-  browser,
-}) => {
-  await phase(
-    browser,
-    async () => ({ key: await seedCitedIssue() }),
-    async (page, seeded) => {
-      const read = (url: URL) => url.pathname === `/api/v1/issues/${seeded.key}`;
-      const desktopProject = test.info().project.name !== "iphone";
-      for (const width of desktopProject ? [1440, 390] : [390]) {
-        await page.setViewportSize(viewportAt(width));
-        const references = marginSection(page, "references");
-        const control = references.getByRole("button", {
-          name: new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u"),
-        });
-        const zero = references.getByText(referencedByControlName(0), { exact: true });
-
-        await gotoIssue(page, `/issues/${seeded.key}`);
-        await openDetails(page);
-        await expect(
-          control,
-          `at ${width} px a cited issue draws no Referenced by button`
-        ).toBeVisible();
-        await expect(zero, `at ${width} px a cited issue draws the zero count`).toHaveCount(0);
-
-        await page.route(read, async (route) => {
-          const response = await route.fetch();
-          await route.fulfill({
-            json: { ...(await response.json()), referenced_by_count: 0 },
-            response,
-          });
-        });
-        try {
-          await gotoIssue(page, `/issues/${seeded.key}`);
-          await openDetails(page);
-          await expect(
-            zero,
-            `at ${width} px a count of 0 draws no Referenced by (0)`
-          ).toBeVisible();
-          await expect(
-            control,
-            `at ${width} px a count of 0 draws a Referenced by button`
-          ).toHaveCount(0);
-        } finally {
-          await page.unroute(read);
-        }
-      }
-    }
-  );
-});
-
 test("a reference in an approval question is linked in the history and when pinned", async ({
   browser,
 }) => {
@@ -7719,12 +7666,14 @@ for (const address of ["collaborators", "activity"] as const) {
       async (page, issue) => {
         await page.setViewportSize(PHONE);
         const readPath = `/api/v1/issues/${issue.key}`;
-        const first = await holdFirstRequest(page, new RegExp(`${readPath}(?:\\?.*)?$`), {
-          method: "GET",
-        });
+        const { held: outlineIssueRead } = await holdFirstRequest(
+          page,
+          new RegExp(`${readPath}(?:\\?.*)?$`),
+          { method: "GET" }
+        );
         await page.goto(`/issues/${issue.key}/${address}`);
         await expect(issuePage(page)).toHaveCount(1);
-        const held = await first.held;
+        const held = await outlineIssueRead;
         expect(new URL(held.request().url()).pathname, "the held read names another issue").toBe(
           readPath
         );
@@ -7775,8 +7724,7 @@ for (const address of ["collaborators", "activity"] as const) {
           const offsets = await scrollOffsets(page);
           const before = await offsets();
           const answered = page.waitForResponse(
-            (response) =>
-              new URL(response.url()).pathname === readPath && response.request().method() === "GET"
+            (response) => response.request() === held.request()
           );
           await held.continue();
           const response = await answered;

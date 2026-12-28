@@ -80,6 +80,20 @@ func (c *Fake) Advance(d time.Duration) {
 func (c *Fake) Set(at time.Time) { c.moveTo(at) }
 
 func (c *Fake) SetWhen(to func(now time.Time, armed []time.Time) (time.Time, bool)) ([]time.Time, bool) {
+	return c.moveWhen(to, true)
+}
+
+// AdvanceWhen asks the same question as SetWhen, under the hold of the fake's lock that the
+// move begins with, but never moves the fake back. It fires every timer due by the target, even
+// when the target is no later than the fake's present. If the fake passes the target while a
+// timer's function runs, the move leaves it there.
+func (c *Fake) AdvanceWhen(to func(now time.Time, armed []time.Time) (time.Time, bool)) ([]time.Time, bool) {
+	return c.moveWhen(to, false)
+}
+
+// moveWhen asks to and begins the move under one hold of the lock. back is whether the move may
+// end before the fake's present.
+func (c *Fake) moveWhen(to func(now time.Time, armed []time.Time) (time.Time, bool), back bool) ([]time.Time, bool) {
 	c.mu.Lock()
 	armed := c.armedLocked()
 	target, move := to(c.nowLocked(), armed)
@@ -87,7 +101,7 @@ func (c *Fake) SetWhen(to func(now time.Time, armed []time.Time) (time.Time, boo
 		c.mu.Unlock()
 		return armed, false
 	}
-	c.moveLocked(target, true, sharedWait)
+	c.moveLocked(target, back, sharedWait)
 	return armed, true
 }
 
@@ -500,17 +514,7 @@ func (c *Fake) withDeadline(parent context.Context, due func(now time.Time) time
 	if ctx.settle(); ctx.relay.Err() != nil {
 		return ctx, cancel
 	}
-	shared := valueAncestor != nil && valueAncestor.timer.fake == c && parentDone == valueAncestor.relay.Done()
-	c.mu.Lock()
-	ctx.due = due(c.nowLocked())
-	fire := func() {}
-	if shared && !valueAncestor.due.After(ctx.due) {
-		ctx.due = valueAncestor.due
-	} else {
-		fire = c.placeLocked(&ctx.timer, ctx.due)
-	}
-	c.mu.Unlock()
-	fire()
+	c.arm(&ctx.timer, due)
 	context.AfterFunc(watch, ctx.settle)
 	return ctx, cancel
 }
@@ -560,7 +564,6 @@ type deadlineContext struct {
 	valueAncestor *deadlineContext
 	signal        deadlineSignal
 	timer         timer
-	due           time.Time
 	finish        sync.Once
 }
 

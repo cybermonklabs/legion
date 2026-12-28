@@ -1,0 +1,14 @@
+# nats-census-drops-mappings: the account graph drops the account's mappings.
+# package: ./natscensus/
+# must fail: TestTheCensusReturnsLiveExportsAndMappings
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -537,7 +537,7 @@
+ 	if err != nil {
+ 		return AccountGraph{}, fmt.Errorf("natscensus: the mappings of %q on %q: %w", detail.Name, server, err)
+ 	}
+-	return AccountGraph{Server: server, Account: detail.Name, Imports: detail.Imports, Exports: detail.Exports, Mappings: mappings}, nil
++	return AccountGraph{Server: server, Account: detail.Name, Imports: detail.Imports, Exports: detail.Exports, Mappings: mappings[:0]}, nil
+ }
+ 
+ // decodeMappings reads an ACCOUNTZ answer's mappings (nats-server's ExtMap) strictly, so a

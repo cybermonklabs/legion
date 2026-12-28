@@ -10,9 +10,10 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { http } from "msw";
 import type { ReactNode } from "react";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
 import { testBoardMoveView } from "../../__tests__/board-move-view";
 import {
@@ -24,9 +25,14 @@ import { controlBar } from "../../__tests__/chips-line";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { pressHeld } from "../../__tests__/held-press";
+import {
+  type IntersectionControl,
+  installIntersectionObserver,
+} from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pick, pickNamed } from "../../__tests__/list-picks";
+import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -42,6 +48,7 @@ import type {
   StatusChangeAnswer,
   UserState,
 } from "../../api/types";
+import { pressLive, pressOfWrite } from "../../components/focus-place";
 import { runningAgent } from "../credentials/agent-fixture";
 import { issuePriority } from "../issue/issue-priority";
 import {
@@ -65,15 +72,20 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-let restoreViewport: () => void;
+let viewport: IntersectionControl;
 beforeEach(() => {
-  restoreViewport = installBoardViewport();
+  viewport = installBoardViewport();
 });
-afterEach(() => restoreViewport());
+afterEach(() => viewport.restore());
 
 function CurrentRoute(): ReactNode {
   const location = useLocation();
   return <output data-testid="current-route">{location.pathname}</output>;
+}
+
+function Navigation({ into }: { into: { go?: NavigateFunction } }): null {
+  into.go = useNavigate();
+  return null;
 }
 
 function issue(overrides: Partial<BoardFixtureIssue> = {}): BoardFixtureIssue {
@@ -124,23 +136,34 @@ function renderBoard(
   showEdges?: boolean,
   list: BoardFixtureIssue[] = issues,
   initialEntry = "/projects/CORE",
-  lanes?: boolean
+  lanes?: boolean,
+  container?: HTMLElement
 ) {
   const { list: listIssues, requests } = answerBoardReads(list, state);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue(state);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const tree = (edges: boolean | undefined) => (
+  const navigation: { go?: NavigateFunction } = {};
+  const tree = (edges: boolean | undefined, board = true) => (
     <MemoryRouter initialEntries={[initialEntry]}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
           <CurrentRoute />
-          <IssueBoard lanes={lanes} project="CORE" showEdges={edges} />
+          <Navigation into={navigation} />
+          {board && <IssueBoard lanes={lanes} project="CORE" showEdges={edges} />}
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
-  const view = render(tree(showEdges));
+  const view = render(tree(showEdges), container === undefined ? undefined : { container });
   return {
+    navigate(to: string) {
+      act(() => {
+        void navigation.go?.(to);
+      });
+    },
+    leave() {
+      view.rerender(tree(showEdges, false));
+    },
     listIssues,
     requests,
     queryClient,
@@ -942,7 +965,7 @@ test("Shift+L moves before the first card of an offscreen column, not after the 
       requests
         .filter((params) => params.get("status") === "in_progress")
         .map((params) => params.get("limit"))
-    ).toEqual(["1"]);
+    ).toEqual(["50"]);
     act(() => card.focus());
     await user.keyboard("{Shift>}L{/Shift}");
     await waitFor(() =>
@@ -992,6 +1015,205 @@ test("Shift+J uses the next page to move the last loaded card down one position"
     patchIssue.mockRestore();
   }
 });
+
+function pagedTodoColumn(container?: HTMLElement) {
+  const rows = Array.from({ length: 52 }, (_, index) =>
+    issue({
+      key: `CORE-${index + 1}`,
+      status: "todo",
+      rank: String(index).padStart(4, "0"),
+      title: `Row ${index + 1}`,
+    })
+  );
+  const nextPage = Promise.withResolvers<void>();
+  let nextReads = 0;
+  let refresh: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+  let refreshReads = 0;
+  const board = renderBoard({}, undefined, rows, undefined, undefined, container);
+  answerRequests(
+    http.get("/api/v2/projects/:key/issues", async ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      if (params.get("status") !== "todo") return;
+      if (params.get("offset") === "50") {
+        nextReads += 1;
+        await nextPage.promise;
+        return Response.json({ items: rows.slice(50), total: rows.length, limit: 50, offset: 50 });
+      }
+      if (refresh === undefined) return;
+      refreshReads += 1;
+      await refresh.promise;
+    })
+  );
+  return {
+    ...board,
+    rows,
+    nextPage,
+    nextReads: () => nextReads,
+    refreshReads: () => refreshReads,
+    holdRefresh() {
+      refresh = Promise.withResolvers<void>();
+      return refresh;
+    },
+    end() {
+      nextPage.resolve();
+      refresh?.resolve();
+      board.cleanup();
+    },
+  };
+}
+
+async function loadMoreAfterLastCard(user: UserEvent) {
+  const board = await screen.findByRole("region", { name: "Project board" });
+  const todo = within(board).getByRole("region", { name: "Todo" });
+  const more = await within(todo).findByRole("button", { name: "Load more Todo cards" });
+  const last = within(todo).getAllByRole("article").at(-1);
+  if (last === undefined) throw new Error("the column drew no card");
+  act(() => within(last).getAllByRole("link")[0]?.focus());
+  await user.tab();
+  expect(within(last).getByRole("button", { name: /^Priority of CORE-50\b/ })).toHaveFocus();
+  return { more, todo };
+}
+
+function expectFocusOnACardOf(todo: HTMLElement) {
+  const focused = document.activeElement;
+  expect(
+    within(todo)
+      .getAllByRole("article")
+      .some((card) => focused !== card && card.contains(focused)),
+    `the focus Load more had goes to a card's control in its column, not ${focused?.tagName}`
+  ).toBe(true);
+}
+
+test("Load more pressed from the keyboard keeps the focus, says it is busy and sends no second read while the next page is read", async () => {
+  const user = userEvent.setup();
+  const column = pagedTodoColumn();
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    const todo = within(board).getByRole("region", { name: "Todo" });
+    const more = await within(todo).findByRole("button", { name: "Load more Todo cards" });
+    await pressHeld(user, more, { name: "Load more", sent: column.nextReads });
+    expect(more).toHaveAccessibleName("Loading more Todo cards…");
+  } finally {
+    column.end();
+  }
+});
+
+async function inMainWithPagedColumn(
+  run: (column: ReturnType<typeof pagedTodoColumn>, user: UserEvent) => Promise<void>
+) {
+  const user = userEvent.setup();
+  const main = document.body.appendChild(document.createElement("main"));
+  const column = pagedTodoColumn(main);
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    await run(column, user);
+  } finally {
+    stopFixup();
+    column.end();
+    main.remove();
+  }
+}
+
+function loadMoreThenLastPageLands(start: "read before the Tab" | "read after the Tab" | "Enter") {
+  return inMainWithPagedColumn(async (column, user) => {
+    const { more, todo } = await loadMoreAfterLastCard(user);
+    if (start === "read before the Tab") {
+      act(() => viewport.show(more));
+      await waitFor(() => expect(column.nextReads()).toBe(1));
+      expect(more).toHaveAccessibleName("Loading more Todo cards…");
+      await user.tab();
+    } else {
+      await user.tab();
+      expect(more).toHaveFocus();
+      if (start === "Enter") await user.keyboard("{Enter}");
+      else act(() => viewport.show(more));
+      await waitFor(() => expect(column.nextReads()).toBe(1));
+    }
+    expect(more).toHaveFocus();
+    expect(more).toHaveAccessibleName("Loading more Todo cards…");
+    await act(async () => column.nextPage.resolve());
+    await waitFor(() => expect(within(todo).getAllByRole("article")).toHaveLength(52));
+    await afterFrameAndTasks();
+    expect(within(todo).queryByRole("button", { name: /Load(?:ing)? more Todo cards/ })).toBeNull();
+    expectFocusOnACardOf(todo);
+  });
+}
+
+test("Load more reached from the keyboard hands the focus on once its last page lands", () =>
+  loadMoreThenLastPageLands("read before the Tab"));
+
+test("guard: Load more that holds the focus when its read starts hands the focus on once its last page lands", () =>
+  loadMoreThenLastPageLands("read after the Tab"));
+
+test("Load more pressed with Enter hands the focus on once its last page lands", () =>
+  loadMoreThenLastPageLands("Enter"));
+
+test("Load more held by a refresh of its column says the column is refreshing, reads no next page and keeps the focus; it says it loads more only while the next page is read", async () => {
+  const user = userEvent.setup();
+  const column = pagedTodoColumn();
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const { more } = await loadMoreAfterLastCard(user);
+    await user.tab();
+    expect(more).toHaveFocus();
+    const refresh = column.holdRefresh();
+    await act(async () => {
+      refreshQueries(
+        column.queryClient,
+        eventRefreshTargets(issueChange(column.rows[0] as IssueSummary, 2, "title"), "alice")
+      );
+    });
+    await waitFor(() => expect(column.refreshReads()).toBe(1));
+    expect(more).toHaveAttribute("aria-disabled", "true");
+    expect(more, "a refresh of the column reads no next page").toHaveAccessibleName(
+      "Refreshing Todo cards…"
+    );
+    await user.keyboard("{Enter}");
+    expect(column.nextReads()).toBe(0);
+    expect(more).toHaveFocus();
+    await act(async () => refresh.resolve());
+    await waitFor(() => expect(more).toHaveAccessibleName("Load more Todo cards"));
+    expect(more).not.toHaveAttribute("aria-disabled");
+    expect(more).toHaveFocus();
+    expect(column.nextReads()).toBe(0);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(column.nextReads()).toBe(1));
+    expect(more).toHaveAccessibleName("Loading more Todo cards…");
+    expect(more).toHaveFocus();
+  } finally {
+    stopFixup();
+    column.end();
+  }
+});
+
+test.each([
+  {
+    away: "a filter change takes its column's next-page read away",
+    leave: (column: ReturnType<typeof pagedTodoColumn>) => column.navigate("/projects/CORE?q=Row"),
+  },
+  {
+    away: "the reader leaves the Board",
+    leave: (column: ReturnType<typeof pagedTodoColumn>) => column.leave(),
+  },
+])(
+  "Load more's press ends when $away, and the read that lands later holds no press",
+  ({ away, leave }) =>
+    inMainWithPagedColumn(async (column, user) => {
+      const { more } = await loadMoreAfterLastCard(user);
+      await user.tab();
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(column.nextReads()).toBe(1));
+      const press = pressOfWrite();
+      expect(pressLive(press), "Load more's press is live while its next page is read").toBe(true);
+      expect(more).toHaveFocus();
+      leave(column);
+      await afterFrameAndTasks();
+      expect(pressLive(press), `the press ends when ${away}`).toBe(false);
+      await act(async () => column.nextPage.resolve());
+      await afterFrameAndTasks();
+      expect(pressLive(press)).toBe(false);
+    })
+);
 
 test("a refused Shift+L puts the card back in its column with the focus on it", async () => {
   const user = userEvent.setup();

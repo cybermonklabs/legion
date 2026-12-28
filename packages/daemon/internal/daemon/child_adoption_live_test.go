@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -256,7 +257,7 @@ func (r *childAdoptionLive) stopped(issue string) []string {
 	var got []string
 	for _, call := range r.rt.Calls() {
 		switch {
-		case call.Method == "Suspend" && tokens[call.Locator.Claim],
+		case call.Method == "Stop" && tokens[call.Locator.Claim],
 			call.Method == "Release" && tokens[call.Released.Claim],
 			call.Method == "CleanupTree" && call.Tree == issue:
 			got = append(got, fmt.Sprintf("%s %s%s%s", call.Method, call.Locator.Claim, call.Released.Claim, call.Tree))
@@ -453,12 +454,12 @@ func (r *childAdoptionLive) queuedRootLeavesTheLine() {
 	if got.Generation != recorded.Generation {
 		t.Fatalf("the state shows %s at generation %d and the record at %d", c, got.Generation, recorded.Generation)
 	}
-	deadline := time.Now().Add(liveSettle)
-	for time.Now().Before(deadline) {
-		if got := r.issue(c); got.Slot == nil || got.Architect == nil || r.waiting(c) {
-			t.Fatalf("within %s of starting, %s lost its slot or its own architect's claim, or went back to the line: %+v", liveSettle, c, got)
-		}
-		time.Sleep(100 * time.Millisecond)
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+		r.inTree(c, r.tree)
+		got = r.issue(c)
+		return got.Slot == nil || got.Architect == nil || r.waiting(c)
+	}) {
+		t.Fatalf("within %s of starting, %s lost its slot or its own architect's claim, or went back to the line: %+v", liveSettle, c, got)
 	}
 	r.inTree(c, r.tree)
 	r.note("read back over %s: %s kept its slot and its own architect's claim, stayed out of the line, and is still recorded in the tree of %s", liveSettle, c, r.tree)
@@ -575,6 +576,9 @@ func (r *childAdoptionLive) releaseAdoptsInfra214State() {
 	if !released.Before(deadline) {
 		t.Fatalf("the release came at %s, past %s's linger deadline %s: raise childAdoptionLinger", released.Format(time.RFC3339Nano), e, deadline.Format(time.RFC3339Nano))
 	}
+	if r.outboxRows(e, 0, "kind = 'linger_close'") == 0 {
+		t.Fatalf("no linger_close row of %s stands after the release, so its going would not show that the old linger's close ran", e)
+	}
 	r.note("drove POST /legion/v1/waves/release {%s} by %s's architect inside its linger: %d", e, r.tree, status)
 	recorded := r.inTree(e, r.tree)
 	r.note("read back as the release answered: the daemon records %s in the tree of %s at generation %d", e, recorded.Tree, recorded.Generation)
@@ -582,27 +586,42 @@ func (r *childAdoptionLive) releaseAdoptsInfra214State() {
 	r.backlogAndFree(r.key(5))
 	adopted := r.runsInTree(e)
 
-	time.Sleep(time.Until(deadline.Add(childAdoptionOutboxPoll)))
 	testwait.Eventually(t, "the old linger's close of "+e+" run", func() bool { return r.outboxRows(e, 0, "kind = 'linger_close'") == 0 })
+	var closed time.Time
+	if err := r.st.Pool().QueryRow(context.Background(), `select processed_at from processed_events where source = 'outbox' and event_id = $1`,
+		workflow.LingerEventID(e, generation)).Scan(&closed); err != nil {
+		t.Fatalf("read when the old linger's close of %s ran, whose linger_close row is gone: %v", e, err)
+	}
+	if closed.Before(deadline) {
+		t.Fatalf("the old linger's close of %s ran at %s, before its deadline %s", e, closed.Format(time.RFC3339Nano), deadline.Format(time.RFC3339Nano))
+	}
+	var got api.Issue
+	var broken string
+	if testwait.Holds(childAdoptionOutboxPoll, 100*time.Millisecond, func() bool {
+		got = r.issue(e)
+		again := r.inTree(e, r.tree)
+		closes := r.outboxRows(e, mark, "kind = 'supervise' and payload->>'op' = 'tree_close'")
+		removals := r.outboxRows(e, mark, "kind = 'workspace_remove'")
+		stops := r.stopped(e)
+		switch {
+		case !planning(got) || got.Generation != adopted.Generation:
+			broken = fmt.Sprintf("after its old linger's deadline %s is in %s at generation %d with workers %v, want planning at %d with its planner", e, got.Phase, got.Generation, got.Workers, adopted.Generation)
+		case again.Generation != recorded.Generation || again.LingerUntil != nil:
+			broken = fmt.Sprintf("after its old linger's deadline the daemon records %s at generation %d, lingering %v; want generation %d, no linger", e, again.Generation, again.LingerUntil, recorded.Generation)
+		case closes != 0:
+			broken = fmt.Sprintf("the outbox holds %d tree_close rows of %s queued after the release, want none", closes, e)
+		case removals != 0:
+			broken = fmt.Sprintf("the outbox holds %d workspace_remove rows of %s queued after the release, want none", removals, e)
+		case len(stops) != 0:
+			broken = fmt.Sprintf("the fake runtime was asked %v of %s, want nothing stopped", stops, e)
+		}
+		return broken != ""
+	}) {
+		t.Fatal(broken)
+	}
 	r.note("read back past the old deadline plus %s: no linger_close row of %s is left in the outbox — the old linger's close ran", childAdoptionOutboxPoll, e)
-	got := r.issue(e)
-	if !planning(got) || got.Generation != adopted.Generation {
-		t.Fatalf("after its old linger's deadline %s is in %s at generation %d with workers %v, want planning at %d with its planner", e, got.Phase, got.Generation, got.Workers, adopted.Generation)
-	}
-	if again := r.inTree(e, r.tree); again.Generation != recorded.Generation || again.LingerUntil != nil {
-		t.Fatalf("after its old linger's deadline the daemon records %s at generation %d, lingering %v; want generation %d, no linger", e, again.Generation, again.LingerUntil, recorded.Generation)
-	}
 	r.note("read back: %s is still in planning at generation %d with its planner's claim %s, in the tree of %s", e, got.Generation, got.Workers[claim.RolePlanner].Claim.State, r.tree)
-	if closes := r.outboxRows(e, mark, "kind = 'supervise' and payload->>'op' = 'tree_close'"); closes != 0 {
-		t.Fatalf("the outbox holds %d tree_close rows of %s queued after the release, want none", closes, e)
-	}
-	if removals := r.outboxRows(e, mark, "kind = 'workspace_remove'"); removals != 0 {
-		t.Fatalf("the outbox holds %d workspace_remove rows of %s queued after the release, want none", removals, e)
-	}
 	r.note("read back: the outbox holds no tree_close supervise row and no workspace_remove row of %s queued after the release (rows past id %d)", e, mark)
-	if stops := r.stopped(e); len(stops) != 0 {
-		t.Fatalf("the fake runtime was asked %v of %s, want nothing stopped", stops, e)
-	}
 	r.note("read back: the fake runtime was asked to suspend, release or clean up nothing of %s", e)
 	r.backlogAndFree(e)
 	r.backlogAndFree(r.key(3))
@@ -623,23 +642,31 @@ func (r *childAdoptionLive) heldUnderAnUnreleasedChild() {
 	if recorded := r.recorded(h); recorded.Tree != h {
 		t.Fatalf("the daemon records %s in the tree of %s, want a root of its own until a release", h, recorded.Tree)
 	}
-	held := func(when string) {
-		t.Helper()
+	held := func(when string) string {
 		got := r.issue(h)
 		if r.waiting(h) || got.Slot != nil || got.Architect != nil || r.launched(r.token(h, claim.RoleArchitect)) {
-			t.Fatalf("%s, %s is waiting %v, slot %v, architect %v: want out of the line with no slot and no architect", when, h, r.waiting(h), got.Slot, got.Architect)
+			return fmt.Sprintf("%s, %s is waiting %v, slot %v, architect %v: want out of the line with no slot and no architect", when, h, r.waiting(h), got.Slot, got.Architect)
 		}
+		return ""
 	}
-	held("recorded")
+	if broken := held("recorded"); broken != "" {
+		t.Fatal(broken)
+	}
 	r.note("read back: the daemon records %s as a root of its own, and it is not in admission.waiting %v, with no slot and no architect", h, r.state().Admission.Waiting)
 
 	r.publishIssue(r.filler, "backlog", "", true, false)
 	r.note("drove %s, the second slotted tree, to backlog: an issue.updated envelope", r.filler)
 	r.waitFor(r.filler+"'s slot freed", r.filler, func(got api.Issue) bool { return got.Slot == nil })
-	deadline := time.Now().Add(liveSettle)
-	for time.Now().Before(deadline) {
-		held("with a slot free")
-		time.Sleep(100 * time.Millisecond)
+	var broken string
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
+		broken = held("with a slot free")
+		active := r.state().Admission.Active
+		if broken == "" && slices.ContainsFunc(active, func(key string) bool { return key != r.tree }) {
+			broken = fmt.Sprintf("admission.active is %v, want %s's slot alone", active, r.tree)
+		}
+		return broken != ""
+	}) {
+		t.Fatal(broken)
 	}
 	state := r.state()
 	if !slices.Equal(state.Admission.Active, []string{r.tree}) {
@@ -805,15 +832,22 @@ func (r *childAdoptionLive) recordedAsAncestryHeld(key string) {
 func (r *childAdoptionLive) ancestryHeldWithASlotFree(keys ...string) {
 	t := r.t
 	t.Helper()
-	deadline := time.Now().Add(liveSettle)
-	for time.Now().Before(deadline) {
+	var broken string
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
 		for _, key := range keys {
 			got := r.issue(key)
 			if r.waiting(key) || got.Slot != nil || got.Architect != nil || r.launched(r.token(key, claim.RoleArchitect)) {
-				t.Fatalf("held under %s, %s is waiting %v, slot %v, architect %v: want out of the line with no slot and no architect", r.tree, key, r.waiting(key), got.Slot, got.Architect)
+				broken = fmt.Sprintf("held under %s, %s is waiting %v, slot %v, architect %v: want out of the line with no slot and no architect", r.tree, key, r.waiting(key), got.Slot, got.Architect)
+				return true
 			}
 		}
-		time.Sleep(100 * time.Millisecond)
+		admission := r.state().Admission
+		if slices.ContainsFunc(admission.Active, func(key string) bool { return key != r.tree }) {
+			broken = fmt.Sprintf("admission.active is %v of cap %d, want %s's slot alone of %d, so a slot stands free", admission.Active, admission.Cap, r.tree, childAdoptionCap)
+		}
+		return broken != ""
+	}) {
+		t.Fatal(broken)
 	}
 	state := r.state()
 	if !slices.Equal(state.Admission.Active, []string{r.tree}) || state.Admission.Cap != childAdoptionCap {
