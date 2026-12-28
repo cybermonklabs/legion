@@ -395,7 +395,11 @@ func watchCIPositionHolding(ctx context.Context, pool *store.Pool, positionKey s
 		finding.gaps = append(carried, finding.gaps...)
 	}
 	if watchLoss && stored.stored && positionKey == bus.DispatchCICopiesPosition {
-		lost, err := judgeCopyFetches(ctx, tx, reading.epoch, reading.ackFloor)
+		inHand := make([]uint64, len(reading.deliveries))
+		for i, d := range reading.deliveries {
+			inHand[i] = d.seq
+		}
+		lost, err := judgeCopyFetches(ctx, tx, reading.epoch, reading.ackFloor, inHand)
 		if err != nil {
 			return finding, nil, err
 		}

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -332,16 +333,58 @@ func TestAHandedBackCopyThatExpiresIsOneProvedGapRow(t *testing.T) {
 	}
 }
 
+// TestACopyTheStreamDropsWhileTheLaneHoldsItIsAppliedNotLost pins the batch in hand: the lane
+// fetches a copy, and the stream drops it before the watch reads the durable's floor, so the floor
+// has passed the copy's fetch row when the watch judges it. The lane still applies the copy it
+// holds, so no gap row or loss range names the copy, and the commit clears its row. Mutant: the
+// watch judges the batch it holds (a proved gap row over the copy; fails).
+func TestACopyTheStreamDropsWhileTheLaneHoldsItIsAppliedNotLost(t *testing.T) {
+	t.Parallel()
+	r := newDurableGapRig(t, time.Minute)
+	r.run()
+	floor := r.copy(91261)
+	r.awaitFloor(floor)
+	held := floor + 1
+	var dropped, passed atomic.Bool
+	r.onceBeforeRead(true, func() {
+		if err := r.js.DeleteMsg(cievidence.CopiesStream, held); err != nil {
+			return
+		}
+		dropped.Store(true)
+		passed.Store(testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+			info, err := r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+			return err == nil && info.AckFloor.Stream >= held
+		}))
+	})
+	if seq := r.copy(91262); seq != held {
+		t.Fatalf("the copy took sequence %d, want %d", seq, held)
+	}
+	r.requireRecorded(91262)
+	if !dropped.Load() || !passed.Load() {
+		t.Fatalf("control: the stream dropped copy %d %t, the floor passed it before the watch read it %t; want both", held, dropped.Load(), passed.Load())
+	}
+	testwait.Until(t, "the commit to clear the held copy's fetch row", func() (string, bool) {
+		var rows int
+		err := r.pool.QueryRow(t.Context(), `select count(*) from ci_copy_fetches`).Scan(&rows)
+		return fmt.Sprintf("%d fetch rows (%v)", rows, err), err == nil && rows == 0
+	})
+	if gaps, loss := r.ranges("ci_event_gaps"), r.ranges("ci_loss_recovery"); len(gaps) != 0 || len(loss) != 0 {
+		t.Fatalf("the lane recorded gap rows %v and loss ranges %v for a copy it applied, want none", gaps, loss)
+	}
+}
+
 // TestTheJudgeReportsEachFetchedCopyTheFloorPassedUnappliedOnce pins judgeCopyFetches on one
 // stream epoch's rows at the floor 8. Two consecutive copies with no claim of their own kind are
 // one loss of two messages, though the first one's delivery has a claim of another effect. A copy
 // whose claim stands with no hold pending is applied, and a parked copy is not lost. A copy whose
 // claim still waits on a hold is lost, so the repair reads its object once though the hold may yet
 // finish. The floor passed the copy at the floor itself. A copy above the floor keeps its row
-// unjudged, and a row of an older epoch is deleted unjudged. A second judgement at the same floor
-// reports nothing. Mutants: a merged run counted as one message; a claim of any effect read as the
-// copy's apply; a pending hold read as applied; a parked copy reported lost; the copy at the floor
-// left unjudged (each fails).
+// unjudged, and a row of an older epoch is deleted unjudged. A copy in the batch the watch judges
+// keeps its row, since the lane may still apply it, and is reported once a later judgement no
+// longer holds it. A third judgement at the same floor reports nothing. Mutants: a merged run
+// counted as one message; a claim of any effect read as the copy's apply; a pending hold read as
+// applied; a parked copy reported lost; the copy at the floor left unjudged; the batch in hand
+// judged (each fails).
 func TestTheJudgeReportsEachFetchedCopyTheFloorPassedUnappliedOnce(t *testing.T) {
 	t.Parallel()
 	pool, ctx := storetest.Open(t).Pool, t.Context()
@@ -351,6 +394,7 @@ func TestTheJudgeReportsEachFetchedCopyTheFloorPassedUnappliedOnce(t *testing.T)
 		epoch, seq int64
 		guid, kind string
 	}{
+		{epoch, 1, "in-hand", "check_run"},
 		{older, 2, "older-epoch", "check_run"},
 		{epoch, 3, "lost-first", "check_run"},
 		{epoch, 4, "lost-second", "check_run"},
@@ -375,13 +419,13 @@ func TestTheJudgeReportsEachFetchedCopyTheFloorPassedUnappliedOnce(t *testing.T)
 			t.Fatalf("seed the claims: %v", err)
 		}
 	}
-	judge := func() string {
+	judge := func(inHand ...uint64) string {
 		tx, err := pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		gaps, err := judgeCopyFetches(ctx, tx, epoch, 8)
+		gaps, err := judgeCopyFetches(ctx, tx, epoch, 8, inHand)
 		if err != nil {
 			t.Fatalf("judge the fetched copies: %v", err)
 		}
@@ -397,11 +441,14 @@ func TestTheJudgeReportsEachFetchedCopyTheFloorPassedUnappliedOnce(t *testing.T)
 	}
 	want := fmt.Sprintf("%d 3..4 count=2 20:03..20:04 fetched_not_applied; %d 6..6 count=1 20:06..20:06 fetched_not_applied; "+
 		"%d 8..8 count=1 20:08..20:08 fetched_not_applied", epoch, epoch, epoch)
-	if got := judge(); got != want {
-		t.Fatalf("the judgement at floor 8 reported %q, want %q", got, want)
+	if got := judge(1); got != want {
+		t.Fatalf("the judgement at floor 8 with copy 1 in hand reported %q, want %q", got, want)
+	}
+	if got, want := judge(), fmt.Sprintf("%d 1..1 count=1 20:01..20:01 fetched_not_applied", epoch); got != want {
+		t.Fatalf("the second judgement at floor 8, with copy 1 no longer in hand, reported %q, want %q", got, want)
 	}
 	if got := judge(); got != "" {
-		t.Fatalf("the second judgement at floor 8 reported %q, want nothing", got)
+		t.Fatalf("the third judgement at floor 8 reported %q, want nothing", got)
 	}
 	var kept string
 	if err := pool.QueryRow(ctx, `select coalesce(string_agg(stream_epoch || ':' || stream_seq, ','), '') from ci_copy_fetches`).Scan(&kept); err != nil ||

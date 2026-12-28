@@ -65,9 +65,17 @@ func clearCopyFetches(ctx context.Context, tx pgx.Tx, epoch int64, raws []cieven
 // hold pending) nor parked, as runs of consecutive sequences. The floor passes a copy only once it
 // is acknowledged, its delivery limit is spent, or the stream removed it, so each such copy is
 // lost. A row of another epoch is deleted unjudged: the stream's recreation reports its loss.
-func judgeCopyFetches(ctx context.Context, tx pgx.Tx, epoch int64, floor uint64) ([]ciGap, error) {
+// inHand is the batch the watch judges before the lane applies it: the lane may still apply a copy
+// it holds though the stream removed it, so such a row stays, and a later watch judges it if the
+// lane hands the copy back.
+func judgeCopyFetches(ctx context.Context, tx pgx.Tx, epoch int64, floor uint64, inHand []uint64) ([]ciGap, error) {
+	held := make([]int64, len(inHand))
+	for i, seq := range inHand {
+		held[i] = int64(seq)
+	}
 	rows, err := tx.Query(ctx, `with passed as (
-			delete from ci_copy_fetches f where f.stream_epoch <> $1 or f.stream_seq <= $2
+			delete from ci_copy_fetches f where (f.stream_epoch <> $1 or f.stream_seq <= $2)
+				and not (f.stream_epoch = $1 and f.stream_seq = any($3::bigint[]))
 			returning f.stream_epoch, f.stream_seq, f.delivery_guid, f.kind, f.published_at
 		)
 		select p.stream_seq, p.published_at from passed p
@@ -75,7 +83,7 @@ func judgeCopyFetches(ctx context.Context, tx pgx.Tx, epoch int64, floor uint64)
 			and not exists (select 1 from applied_deliveries a where a.delivery_id = p.delivery_guid and a.effect = 'ci_' || p.kind
 				and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect))
 			and not exists (select 1 from ci_event_parked x where x.stream_epoch = p.stream_epoch and x.stream_seq = p.stream_seq)
-		order by p.stream_seq`, epoch, int64(floor))
+		order by p.stream_seq`, epoch, int64(floor), held)
 	if err != nil {
 		return nil, err
 	}

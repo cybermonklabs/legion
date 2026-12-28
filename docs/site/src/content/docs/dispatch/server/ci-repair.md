@@ -44,6 +44,7 @@ Once the durable's acknowledgement floor passes a row, the durable will not deli
 The durable reports its floor past a copy whose delivery limit is spent only at its next acknowledgement, so that copy is judged once a later copy is acknowledged.
 At each watch the intake deletes the rows the floor passed, and records each of their copies as lost, a `fetched_not_applied` gap row the durable proved, unless the copy's delivery has a claim of its kind with no hold pending, or the copy was parked.
 A copy whose claim still waits on a hold counts as lost, so the repair reads its object once though the hold may still finish.
+A copy in the batch that the watch judges keeps its row, though the floor passed it: the lane may still apply the copy it holds after the stream removed it, and a later watch judges the row if the lane hands the copy back.
 As for `retention_prefix`, a run that a `ci-purge` operator row covers writes no gap row: the purge recorded that loss.
 A row of an older stream incarnation is deleted unjudged: the recreation's own gap covers it.
 The legacy copy durable keeps no such rows.
@@ -181,4 +182,4 @@ Only a matching answer applied by the CI intake covers it.
   `retention_tail_unproved` is a tail past the last copy the lane holds that no delivery has proved lost yet, and `unattributed_delivery_jump` and `consumer_filter_not_the_whole_stream` are spans a jump passed over that the durable never delivered.
   `fetched_not_applied` is a run of consecutive copies the lane fetched and never applied, which the copy durable's floor then passed.
   The stream may still hold them, as after a spent delivery limit.
-  Each such run is one line, `messages` counts its copies, and `envoy_dispatch_ci_intake_gap_messages_total` adds them.
+  Each such run is one gap row and one line, and, as for every gap row, `envoy_dispatch_ci_intake_gap_messages_total` adds 1 for it (see ci-intake.md).
