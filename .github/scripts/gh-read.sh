@@ -688,9 +688,9 @@ _gh_read_permanent() {
 # 429, or a 200 from GraphQL (the path /graphql, or GitHub Enterprise Server's /api/graphql; a REST
 # route such as repos/o/graphql only ends in it), with a retry-after; `budget` for one with
 # x-ratelimit-remaining: 0; nothing for any other answer (a REST 200 that spent the last unit
-# before gh failed on its own, say), or where no gh ran by name (an empty answer). A 403 or 429
-# whose words are a documented answer other than a rate limit (_GH_READ_PERMISSION) asks for no
-# wait, whatever its headers say. An unread answer is decided by GitHub's rate_limit route:
+# before gh failed on its own, say), or where no gh ran by name (an empty answer). A 403 whose own
+# message is a documented answer other than a rate limit (_gh_read_own_permission) asks for no
+# wait, whatever its headers say; a 429 is a refusal whatever its message. An unread answer is decided by GitHub's rate_limit route:
 # `budget <reset>` when it shows a budget the command spends at 0, nothing when it shows none or
 # does not answer. It is asked only when the command exited 1, which is how gh exits on an answer
 # it refuses: a command its caller's timeout ended (124) or a signal killed was answered nothing,
@@ -714,18 +714,20 @@ _gh_read_refusal() {
       fi
       return 0
       ;;
-    403 | 429) ! grep -qE "$_GH_READ_PERMISSION" "$2/err" 2> /dev/null || return 0 ;;
+    403) ! _gh_read_own_permission "$2" || return 0 ;;
+    429) ;;
     200) [ "$path" = /graphql ] || [ "$path" = /api/graphql ] || return 0 ;;
     *) return 0 ;;
   esac
   _gh_read_limit "$2/answer"
 }
 
-# The words of a refused answer, as Dispatch's job-log reader reads them (table.go): a documented
-# answer other than a rate limit, a secondary limit's words, the limit's sentence ("API rate limit
-# exceeded", or GraphQL's "API rate limit already exceeded"; "API rate limit" alone names none),
-# and GraphQL's error type RATE_LIMITED as its JSON and gh print it.
-_GH_READ_PERMISSION='Resource not accessible by (integration|personal access token)|Must have admin rights'
+# The words of a refused answer, as Dispatch's job-log reader reads them (table.go): GitHub's six
+# documented answers other than a rate limit (githubrate's permissionMessages), a secondary limit's
+# words, the limit's sentence ("API rate limit exceeded", or GraphQL's "API rate limit already
+# exceeded"; "API rate limit" alone names none), and GraphQL's error type RATE_LIMITED as its JSON
+# and gh print it.
+_GH_READ_PERMISSION='Resource not accessible by (integration|personal access token)|Must have admin rights|Resource protected by organization SAML enforcement|Although you appear to have the correct authorization credentials|This installation has been suspended'
 _GH_READ_SECONDARY='exceeded a secondary rate limit|triggered an abuse detection mechanism|SecondaryRateLimit'
 _GH_READ_PRIMARY='API rate limit (already )?exceeded'
 _GH_READ_RATE_LIMITED='"type":[[:space:]]*"RATE_LIMITED"|\(RATE_LIMITED\)'
@@ -735,9 +737,10 @@ _GH_READ_RATE_LIMITED='"type":[[:space:]]*"RATE_LIMITED"|\(RATE_LIMITED\)'
 # its testdata/refusal-cases.tsv is this function's table, column producer_class), from the
 # answer's status and headers and gh's words for it (<dir>/err; for GraphQL also its answer,
 # <dir>/out, for the error's type), in this order:
-#   1. a documented answer other than a rate limit is no refusal, whatever else it shows: gh's words
-#      for a 403 or a 429, which are the answer's own message; a GraphQL answer has none of its own,
-#      and gh's words for it are its errors' messages, of which a permission entry decides nothing;
+#   1. a documented answer other than a rate limit as a 403's own message is no refusal, whatever
+#      else it shows (_gh_read_own_permission); a 429 is a refusal whatever its message, and a
+#      GraphQL answer has no message of its own: gh's words for it are its errors' messages, of
+#      which a permission entry decides nothing;
 #   2. a status other than 403 or 429 with no RATE_LIMITED error is no refusal;
 #   3. x-ratelimit-remaining: 0 is primary;
 #   4. a retry-after is secondary;
@@ -767,7 +770,7 @@ _gh_read_class() {
       ;;
     *) return 0 ;;
   esac
-  if [ -z "$refusal" ] || { [ "$code" != 200 ] && grep -qE "$_GH_READ_PERMISSION" "$2/err" 2> /dev/null; }; then
+  if [ -z "$refusal" ] || { [ "$code" = 403 ] && _gh_read_own_permission "$2"; }; then
     return 0
   elif [ "$(_gh_read_header x-ratelimit-remaining "$2/answer")" = 0 ]; then
     echo primary
@@ -780,6 +783,20 @@ _gh_read_class() {
   else
     echo unclassified
   fi
+}
+
+# _gh_read_own_permission <dir>: whether gh's words for a failed run's answer (<dir>/err) are the
+# answer's own message and one of the six documented answers other than a rate limit. gh prints an
+# answer's own message as "gh: <message> (HTTP nnn)" (gh api) or "HTTP nnn: <message> (<url>)" (its
+# other commands), and a GraphQL answer's errors, which are no message of the answer's, as "gh: "
+# and the first error's message with no status, one message a line after it (gh api; cli/cli
+# pkg/cmd/api, parseErrorResponse), or as "GraphQL: " and the messages (its other commands). The
+# reader reads a log the same way (joblogrefusals/scan.go, ghEntries).
+_gh_read_own_permission() {
+  awk '{ sub(/\r$/, "") }
+    /^GraphQL: / || /^gh: / && !/ \(HTTP [0-9][0-9][0-9]\)$/ && !/^gh: HTTP [0-9][0-9][0-9]$/ { entries = 1 }
+    END { exit entries }' "$1/err" 2> /dev/null || return 1
+  grep -qE "$_GH_READ_PERMISSION" "$1/err" 2> /dev/null
 }
 
 # Header-only calculation shared by rate recovery and permanent classification. No network.
