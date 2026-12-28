@@ -15,16 +15,18 @@
 #                mutation built beside the head's binary and run on one side of that limit alone: a
 #                gate that leaves out the issues the worker has not taken, and a create held 300 ms
 #                after its gate's step
-# Both read the commit stamps of migration 20261224201702, so a head without it is refused before
+#   creates      the picker's timing alone: the counts' fill with no load beside it
+#                (TestSearchWordCountsFillOnTheSeededDatabase), which that timing needs, then the timing
+# All read the commit stamps of migration 20261224201702, so a head without it is refused before
 # anything is built or restored. Both embed after production's query embedding times, which the Job's
 # command carries as INFRA7302_SPEED_DELAYS and INFRA7302_SPEED_DELAYS_SHA256
 # (../cb-word-index/speed_delays.py); without them only a smoke runs. Both judge commit and lag times,
 # so both stop after the restore unless the server flushes each commit to its disk. Exit: the first failing step's status, else 0.
 set -uo pipefail
 here=$(dirname "$(realpath "${BASH_SOURCE[0]}")")
-part=${1:?walk-timing or backlog}
+part=${1:?walk-timing, backlog or creates}
 case $part in
-walk-timing | backlog) ;;
+walk-timing | backlog | creates) ;;
 *) printf 'unknown part %q\n' "$part" >&2; exit 64 ;;
 esac
 out=/work/out/cb-create-steps-$part
@@ -102,8 +104,15 @@ export DISPATCH_BENCH_DATABASE_URL DISPATCH_BENCH_TIMING=1
 step settings flushes_commits || exit "$first"
 # The swap goes first: the walk's own first step builds the head's indexes with no write beside them.
 [[ $part != walk-timing ]] || step index-swap run_test TestSearchIndexSwapUnderWritesOnTheSeededDatabase 3h
-step walk run_test TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase 3h || { collect_default_logs; exit "$first"; }
+if [[ $part == creates ]]; then
+	step fill run_test TestSearchWordCountsFillOnTheSeededDatabase 3h || { collect_default_logs; exit "$first"; }
+else
+	step walk run_test TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase 3h || { collect_default_logs; exit "$first"; }
+fi
 case $part in
+creates)
+	step pick-timing run_test TestRelatedTermsPickTimingOnTheSeededDatabase 4h
+	;;
 walk-timing)
 	step stamp-cost run_test TestSearchWriteStampsCostOnTheSeededDatabase 2h
 	step pick-timing run_test TestRelatedTermsPickTimingOnTheSeededDatabase 4h

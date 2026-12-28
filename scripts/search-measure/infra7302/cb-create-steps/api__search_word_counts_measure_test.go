@@ -691,6 +691,55 @@ func relistKeptCountsSmoke(t *testing.T, ctx context.Context, database *store.St
 	return logKeptCountsCensus(t, ctx, database.Pool, "after the smoke put every project back on the counts' list")
 }
 
+// TestSearchWordCountsFillOnTheSeededDatabase brings the restored database to the state that the
+// picker's timing (TestRelatedTermsPickTimingOnTheSeededDatabase) needs, with no load beside it: this
+// head's schema and search indexes, and the walk (store.FillSearchWordCounts) run to its end. It
+// analyzes the counts' tables, as autovacuum does within a minute of the walk's end, and judges no
+// time. It fails where a project is still listed after the walk.
+func TestSearchWordCountsFillOnTheSeededDatabase(t *testing.T) {
+	// Not parallel: it migrates and fills the one measurement database.
+	benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))
+	ctx := context.Background()
+	database := benchtime.OpenStore(t, os.Getenv(benchtime.DatabaseURLEnv))
+	logKeptCountsPhase(t, "the migration and the counts' list")
+	migrateKeptCountsDatabase(t, ctx, database)
+	logKeptCountsCensus(t, ctx, database.Pool, "after the migration")
+	walkClock := &keptCountsLockClock{locked: map[*pgx.Conn]*keptCountsHold{}}
+	walkStore := keptCountsStore(t, database, keptCountsWalkName, walkClock, nil)
+
+	logKeptCountsPhase(t, "the walk with no load")
+	started := time.Now()
+	walking, noted := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(noted)
+		var progress keptCountsProgress
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-walking:
+				return
+			case <-ticker.C:
+				progress.note(t, "the walk has run %d batches", len(walkClock.taken()))
+			}
+		}
+	}()
+	counted, err := walkStore.FillSearchWordCounts(ctx, map[string]int{})
+	close(walking)
+	<-noted
+	if err != nil {
+		t.Fatalf("the walk failed after %v and %d rows: %v", time.Since(started).Round(time.Millisecond), counted, err)
+	}
+	t.Logf("the walk counted %d rows holding a word in %v and %d batches, with no load beside it",
+		counted, time.Since(started).Round(time.Millisecond), len(walkClock.taken()))
+	if _, err := database.Pool.Exec(ctx, `analyze search_word_counts, search_word_projects`); err != nil {
+		t.Fatalf("analyze the counts' tables: %v", err)
+	}
+	if listed := logKeptCountsCensus(t, ctx, database.Pool, "after the walk"); listed > 0 {
+		t.Errorf("%d projects are still on the search word counts' list after the walk ended", listed)
+	}
+}
+
 // migrateKeptCountsDatabase brings the restored database to this head's schema as a database
 // subcommand does (store.Migrate), and builds the search indexes a boot builds after it
 // (store.BuildSearchIndexes), and says how long each took.
