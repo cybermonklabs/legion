@@ -31,7 +31,7 @@ func syncedMarker(at time.Time, mayHide bool) []byte {
 
 // SyncedMarkerMayHide reads what a completion marker says: whether Dispatch may hide anything from anybody. Any word after the time
 // says so, so that a listener fails closed on a word it does not know. A marker of an earlier release has none.
-func SyncedMarkerMayHide(marker []byte) bool { return len(bytes.Fields(marker)) > 1 }
+func SyncedMarkerMayHide(marker []byte) bool { return len(bytes.Fields(marker)) > 9 }
 
 type PrivateProjects struct {
 	client *Client

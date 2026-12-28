@@ -120,7 +120,7 @@ func (s *server) readShownRoster(ctx context.Context) (routeRoster, error) {
 	if err != nil {
 		return routeRoster{}, err
 	}
-	if viewerSeesEveryRow(viewer) {
+	if viewerSeesEveryRow(viewer) || len(roster.sessions) > 0 {
 		return roster, nil
 	}
 	ids := make([]string, len(roster.sessions))
