@@ -58,6 +58,13 @@ test("the first draw of 20 highlighted code blocks of 40 lines is at most 10% la
     });
     watch.observe(document, { childList: true, subtree: true });
   }, DRAWN_BLOCKS);
+  let late = 0;
+  await page.route("**/assets/IssuePage-*.js", async (route) => {
+    late += 1;
+    console.log(`LATE ${late}`);
+    await new Promise((done) => setTimeout(done, 150));
+    await route.fallback();
+  });
   const draws: Record<"highlighted" | "plain", number[]> = { highlighted: [], plain: [] };
   for (let load = 0; load < 7; load += 1) {
     draws.plain.push(
