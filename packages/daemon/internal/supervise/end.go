@@ -73,8 +73,8 @@ func (m *Machine) oweLaunchOfPauseEnd(ctx context.Context, request RequestEnd) e
 
 func (m *Machine) pauseEndOwesLaunch() bool {
 	p := m.claim.Pending
-	return m.launchMet() || slices.Contains(unready, m.claim.State) || m.claim.DeathCharged || m.deadTurn() ||
-		p != nil && p.ConfirmedAt.IsZero()
+	return m.launchMet() || slices.Contains(booting, m.claim.State) || m.claim.DeathCharged ||
+		m.deadTurn() && p != nil || p != nil && p.ConfirmedAt.IsZero()
 }
 
 func (m *Machine) pauseEnded(request RequestEnd) bool {

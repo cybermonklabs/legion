@@ -36,8 +36,26 @@ func TestAPausesEndOfAWorkerOwesItsLaunchOnlyForAHeldLaunchAChargedDeathOrAnUnco
 				h.t.Fatalf("the restored claim records %+v, want a charged death with a locator and no task: the case's own premise", c)
 			}
 		}},
+		{name: "a dead turn over a confirmed task", owed: true, reach: func(h *harness) {
+			h.workingOnATask("implement the plan")
+			deadTurn(h)
+			if c := h.claim(); c.Pending == nil || c.Pending.ConfirmedAt.IsZero() || c.DeathCharged {
+				h.t.Fatalf("the dead turn's claim records %+v, want a confirmed task and no charged death: the case's own premise", c)
+			}
+		}},
 		{name: "control: ready with no task", reach: func(h *harness) {
 			h.reach(StateReady)
+		}},
+		{name: "control: registered with no task", reach: func(h *harness) {
+			h.reach(StateRegistered)
+			noDebtPremise(h)
+		}},
+		{name: "control: a dead turn with no task", reach: func(h *harness) {
+			h.reach(StateReady)
+			h.must(StreamTurnStart{Claim: h.token})
+			h.wantState(StateWorking)
+			deadTurn(h)
+			noDebtPremise(h)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -55,5 +73,27 @@ func TestAPausesEndOfAWorkerOwesItsLaunchOnlyForAHeldLaunchAChargedDeathOrAnUnco
 			h.wantState(StateQueued)
 			owed.want(t, pause, tc.owed)
 		})
+	}
+}
+
+func deadTurn(h *harness) {
+	h.t.Helper()
+	h.m.mu.Lock()
+	h.m.processGone = true
+	dead := h.m.deadTurn()
+	h.m.mu.Unlock()
+	if !dead {
+		h.t.Fatalf("the claim is %s after its process went, want a dead turn: the case's own premise", h.state())
+	}
+}
+
+func noDebtPremise(h *harness) {
+	h.t.Helper()
+	h.m.mu.Lock()
+	met := h.m.launchMet()
+	h.m.mu.Unlock()
+	if c := h.claim(); c.Pending != nil || c.DeathCharged || met {
+		h.t.Fatalf("the %s claim records task %+v, charged death %t and a held launch %t, want none: the case's own premise",
+			c.State, c.Pending, c.DeathCharged, met)
 	}
 }
