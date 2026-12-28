@@ -471,7 +471,8 @@ func TestAConversationFilesNewVersionMovesTheRowsMadeFromItsText(t *testing.T) {
 		comment = "22222222-2222-4222-8222-222222222222"
 		citing  = "33333333-3333-4333-8333-333333333333"
 	)
-	changeRow(t, database, `alter table comment_watermarks disable trigger comment_watermarks_guard`)
+	changeRow(t, database, `alter table comment_watermarks disable trigger comment_watermarks_guard,
+		drop constraint comment_watermarks_row_security_key_check`)
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "artifacts", map[string]any{"id": file, "session_id": "ses", "slug": "note", "kind": "doc", "ref_key": "agent/ses/note"})
 	for _, number := range []int{1, 2} {

@@ -220,6 +220,7 @@ func (lookup keyLookupCase) read(t *testing.T, tx pgx.Tx, statement, owner strin
 func TestAKeyLookupFunctionGivesTheKeysItsPolicyAdmits(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	seedContentProjects(t, database)
 	written := map[string]map[string]string{}
 	for _, lookup := range keyLookupCases {
