@@ -381,6 +381,7 @@ func (r *dispatchBrokerRig) roleMessage(issue string) (string, int) {
 	r.call(http.MethodPost, "/api/v1/issues/"+issue+"/messages", true, map[string]any{
 		"body": "Which commit does this run stand on?", "target": "role:" + rigDaemonRole, "delivery": "steer",
 	}, http.StatusCreated, &message)
+	r.t.Logf("WAIT the answer to the post holds %+v", message.Deliveries)
 	if message.ID == "" || len(message.Deliveries) != 1 || message.Deliveries[0].SessionID != daemon {
 		r.t.Fatalf("Dispatch answered the message to role:%s on %s with %+v, want an id and one attempt recorded for %s", rigDaemonRole, issue, message, daemon)
 	}
@@ -1666,7 +1667,9 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	var writes []rigWrite
 	call := func(name string, read bool, do func() error) {
 		r.t.Helper()
+		called := time.Now()
 		writes = append(writes, r.daemonCall(name, read, do))
+		r.t.Logf("CALL %s %s %d us", run, name, time.Since(called).Microseconds())
 	}
 	var issue dispatch.Issue
 	readIssue := func() error {
@@ -1890,7 +1893,15 @@ func holdsReply(replies []dispatch.Comment, session, text string) error {
 
 func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	t.Parallel()
+	began := time.Now()
+	last := began
+	step := func(name string) {
+		now := time.Now()
+		t.Logf("STEP %s %d ms, %d ms since the start", name, now.Sub(last).Milliseconds(), now.Sub(began).Milliseconds())
+		last = now
+	}
 	r := newDispatchBrokerRig(t, 15*time.Minute)
+	step("rig")
 	r.call(http.MethodPatch, "/api/v2/projects/"+rigP, false, map[string]any{
 		"gated_steps": []string{"spec"}, "actor": rigSetupActor,
 	}, http.StatusOK, nil)
@@ -1916,7 +1927,9 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		t.Fatal("the privileged foreign issue create left no event to read back")
 	}
 	message, messageAttempt := r.roleMessage(r.pDaemon)
+	step("roleMessage")
 	comment, mention, mentionAttempt := r.roleMention(r.pDaemon)
+	step("roleMention")
 	since := time.Now()
 	role := r.registeredRole("k4")
 	env := r.environment(role, "")
@@ -1925,15 +1938,19 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	subject, _ := r.daemonSubject()
 	var daemonClient *dispatch.HTTPClient
 	r.during(func() { daemonClient, _ = r.daemonClient(subject) })
+	step("role-and-clients")
 
 	var withP []rigWrite
 	withP = append(withP, r.commandScript(role, env, "P", refs, r.directMessage(role.session))...)
+	step("commands-P")
 	withP = append(withP, r.pluginScript(clients, role, "P", refs, role.session)...)
+	step("plugin-P")
 	daemon := &daemonRefs{edited: refs.documents["plugin"], ask: refs.asks["plugin"], session: role.session,
 		projectEvent: projectEvent, foreignEvent: foreignEvents[0].ID,
 		replier: dispatch.DaemonSession(rigP), message: message, messageAttempt: messageAttempt,
 		comment: comment, mention: mention, mentionAttempt: mentionAttempt}
 	withP = append(withP, r.daemonScript(daemonClient, "P", daemon, since)...)
+	step("daemon-P")
 	onQ := []rigWrite{
 		r.commandWrite(role, env, "comment on "+r.qIssue, "comment", "--issue", r.qIssue,
 			"--body", "The P run's comment through the dispatch command, on an issue of "+rigQ+"."),
@@ -1942,6 +1959,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 			"--title", "An issue of the other project, retitled by a role of "+rigP),
 	}
 	withP = append(withP, onQ...)
+	step("onQ")
 	daemonRows := map[string]bool{}
 	for _, write := range withP {
 		if write.client == "the daemon's client" {
@@ -1967,9 +1985,12 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	otherClients := r.startClients(other, otherEnv)
 	var withQ []rigWrite
 	withQ = append(withQ, r.commandScript(other, otherEnv, "Q", refs, r.directMessage(other.session))...)
+	step("commands-Q")
 	withQ = append(withQ, r.pluginScript(otherClients, other, "Q", refs, other.session)...)
+	step("plugin-Q")
 	daemon.session = other.session
 	withQ = append(withQ, r.daemonScript(r.otherProjectDaemonClient(), "Q", daemon, since)...)
+	step("daemon-Q")
 	var intoP clientAnswer
 	scoped := rigWrite{write: "the conversation file, uploaded to the session " + role.session + " of P's role", client: "the plugin's client"}
 	scoped.records = r.during(func() {
@@ -1981,6 +2002,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	scoped.ok, scoped.outcome = intoP.OK, intoP.outcome()
 
 	report := r.report("K4: a role writes every kind with its own token")
+	step("last-writes")
 	report.say("Every write on %s, the issue of %s the role %s's session addresses, on %s, the daemon's issue of %s, and the role's three writes on %s, an issue of %s. The role is a registered session of an ExchangeRolesAccount pod of %s; the daemon's identity is the rig's DaemonExchangeAccount; the control's is OtherProjectAccount, whose entry fixes the session %s of %s, which writes the objects of %s as a credential that names no project does, but for the seven records only a Legion daemon's session writes, the clear of %s's controller, which only %s's daemon or a person makes, and the four replies the daemon's script makes as %s, a session its token does not prove. The daemon's direct reply meets the router's 404 NO_ROUTE under both tokens, since this Dispatch serves no direct-reply route. A row whose names column says no issue is one this control cannot tell apart.", r.pIssue, rigP, role.session, r.pDaemon, rigP, r.qIssue, rigQ, rigP, other.session, rigQ, rigP, rigP, rigP, daemon.replier)
 	report.say("The rank-cue reads use the daemon's broker credential: ProjectEvent reads %s's real project.updated, event %d; IssueEvent on %s reads the foreign issue's event %d. Both fixtures were written by the privileged setup.", rigP, projectEvent, r.qIssue, foreignEvents[0].ID)
 	report.say("The daemon's script replies as %s, the session its broker token proves: to attempt %d of the person's message %s to the role %s on %s and to attempt %d of the mention of that role in the person's comment %s there, each of which Dispatch recorded for that session, since the rig's listener names it the role's holder; in that comment's thread; on the thread of the plugin's ask %s; and to that comment at the direct-reply route, which this Dispatch does not serve.", daemon.replier, daemon.messageAttempt, daemon.message, rigDaemonRole, r.pDaemon, daemon.mentionAttempt, daemon.comment, daemon.ask)
