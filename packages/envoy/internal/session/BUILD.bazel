@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 
 # gazelle:build_tags odatrace
 # gazelle:exclude known_memory_test.go
@@ -135,6 +135,10 @@ go_test(
     name = "session_memory_test",
     size = "small",
     srcs = ["known_memory_test.go"],
+    args = [
+        "-test.run",
+        anchored(["TestKnownSessionsMemoryForAHundredThousandRecords"]),
+    ],
     embed = [":session"],
     tags = ["cpu:2"],
     deps = ["//packages/envoy/internal/kvwatch"],
