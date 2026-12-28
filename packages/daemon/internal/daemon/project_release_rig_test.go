@@ -449,6 +449,7 @@ func TestProjectReleaseLeavesAPodWhoseStopTheStoreDidNotTake(t *testing.T) {
 	bound, timing := releaseStopTiming()
 	rig := newIdleWakeRigWith(t, idleRigOptions{
 		releaseTiming: timing,
+		holdOutbox:    dropReleaseCompletion,
 		configure: func(cfg *config.Config) {
 			cfg.WorkerStopTimeout = releaseTestStopGrace
 		},
