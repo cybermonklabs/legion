@@ -1,6 +1,7 @@
 // Package apptest composes Dispatch's router over the module list of package app for a test: with
-// no database, an in-memory people store, header identity and the test hooks on, mounted on a
-// recording mux, so a test reads every route the server registers from the mounting itself.
+// no database and an in-memory people store unless an option gives a database, header identity and
+// the test hooks on, mounted on a recording mux, so a test reads every route the server registers
+// from the mounting itself. Its Call is how a test calls an operation of that router.
 package apptest
 
 import (

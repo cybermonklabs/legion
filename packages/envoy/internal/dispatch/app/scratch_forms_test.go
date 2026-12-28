@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchhandlers"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -48,7 +49,7 @@ func TestTheScratchFormsProveThemselves(t *testing.T) {
 			t.Errorf("the row answered its own tag %q with %q, want no body", tag, matching.Body)
 		}
 
-		answer, err := scratchops.ReadPalette.Call(t.Context(), client, address, []string{"dusk"}, scratchops.PaletteQuery{Download: true}, nil)
+		answer, err := apptest.Call(t.Context(), scratchops.ReadPalette, client, address, []string{"dusk"}, scratchops.PaletteQuery{Download: true}, nil)
 		if err != nil || string(answer.Output.Body) != file || answer.Output.ContentType != "text/plain; charset=utf-8" {
 			t.Errorf("the called operation answered %+v, %v, want the file", answer.Output, err)
 		}
@@ -88,7 +89,7 @@ func TestTheScratchFormsProveThemselves(t *testing.T) {
 			forms.answers(t, prefix+", no caller", scratchRead(path, ""), http.StatusUnauthorized, `{"code":"NO_IDENTITY",`)
 		}
 
-		answer, err := scratchops.WatchCoats.Call(t.Context(), client, address, []string{"red"}, nil, nil)
+		answer, err := apptest.Call(t.Context(), scratchops.WatchCoats, client, address, []string{"red"}, nil, nil)
 		var frames []string
 		for _, frame := range answer.Frames {
 			frames = append(frames, string(frame))
@@ -138,7 +139,7 @@ func TestTheScratchFormsProveThemselves(t *testing.T) {
 			forms.answers(t, "the project "+project, scratchRead("/api/v2/projects/"+project+"/scratch-paints", "alice"), http.StatusNotFound, `{"code":"PROJECT_NOT_FOUND",`)
 		}
 
-		answer, err := scratchops.ListPaints.Call(t.Context(), client, address, []string{"ACME"}, scratchops.ListPaintsQuery{
+		answer, err := apptest.Call(t.Context(), scratchops.ListPaints, client, address, []string{"ACME"}, scratchops.ListPaintsQuery{
 			Limit: 5, Issue: new(""), Shade: routing.QueryFilter[string]{Set: true, Value: "dark"}, Sort: routing.QuerySort{Field: "name"},
 		}, nil)
 		want := scratchops.PaintPage{Items: []scratchops.ListedPaint{{Name: "ACME green", Shade: "dark"}}, Total: 1, Limit: 5}
@@ -183,7 +184,7 @@ func TestTheScratchFormsProveThemselves(t *testing.T) {
 			}
 		}
 
-		answer, err := scratchops.AddSwatch.Call(t.Context(), client, address, []string{"ACME"}, nil, scratchops.NewSwatch{Name: "dusk", Content: new("red")})
+		answer, err := apptest.Call(t.Context(), scratchops.AddSwatch, client, address, []string{"ACME"}, nil, scratchops.NewSwatch{Name: "dusk", Content: new("red")})
 		if want := (scratchops.Swatch{Name: "dusk", Content: []byte("red"), By: "alice"}); err != nil || !reflect.DeepEqual(answer.Output.Body, want) || answer.WriteRecipients == nil {
 			t.Errorf("the called operation answered %+v with the recipients %s, %v, want %+v with its recipients", answer.Output, answer.WriteRecipients, err, want)
 		}
@@ -215,7 +216,7 @@ func TestTheScratchFormsProveThemselves(t *testing.T) {
 				http.StatusNotFound, `{"code":"PROJECT_NOT_FOUND",`)
 		}
 
-		answer, err := scratchops.ReadDrying.Call(t.Context(), client, address, []string{"ACME"}, scratchops.DryingQuery{Hours: "1.5"}, nil)
+		answer, err := apptest.Call(t.Context(), scratchops.ReadDrying, client, address, []string{"ACME"}, scratchops.DryingQuery{Hours: "1.5"}, nil)
 		if err != nil || answer.Output.Body.Hours != 1.5 || answer.Output.Body.Issue != nil {
 			t.Errorf("the called operation answered %+v, %v, want 1.5 hours and no issue", answer.Output, err)
 		}

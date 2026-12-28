@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 const (
@@ -65,7 +66,7 @@ func TestTheScratchWriteProvesTheForm(t *testing.T) {
 	}
 
 	client, address := forms.called(t)
-	answer, err := scratchops.ApplyCoat.Call(t.Context(), client, address, []string{"ACME"}, scratchops.CoatQuery{Tags: []string{"a", "b"}},
+	answer, err := apptest.Call(t.Context(), scratchops.ApplyCoat, client, address, []string{"ACME"}, scratchops.CoatQuery{Tags: []string{"a", "b"}},
 		scratchops.WetCoat{State: "wet", Name: "red", Finish: scratchops.Finish{Gloss: true}})
 	want := scratchops.Coat{State: "wet", Name: "red", Finish: scratchops.Finish{Gloss: true}, Tags: []string{"a", "b"}, Version: 2, By: "alice"}
 	if err != nil || answer.Status != http.StatusCreated || !reflect.DeepEqual(answer.Output.Body, want) || answer.WriteRecipients == nil {

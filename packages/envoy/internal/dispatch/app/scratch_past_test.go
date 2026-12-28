@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 // TestTheScratchReadAnswersAPastTime sends the scratch module's reads an as_of, as operations and as
@@ -49,7 +50,7 @@ func TestTheScratchReadAnswersAPastTime(t *testing.T) {
 	}
 
 	client, address := forms.called(t)
-	answer, err := scratchops.RecallPaint.Call(t.Context(), client, address, []string{"ACME"}, scratchops.RecallQuery{AsOf: cut}, nil)
+	answer, err := apptest.Call(t.Context(), scratchops.RecallPaint, client, address, []string{"ACME"}, scratchops.RecallQuery{AsOf: cut}, nil)
 	if err != nil || answer.Output.Body != (scratchops.Recall{Name: "ACME red", At: cut}) || answer.Header.Get(contracts.DispatchAsOfAbsentHeader) != "/viewers" {
 		t.Errorf("the called operation answered %+v with the headers %v, %v, want the paint at %s without its viewers", answer.Output, answer.Header, err, cut)
 	}

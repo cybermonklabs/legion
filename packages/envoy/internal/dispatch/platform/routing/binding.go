@@ -402,6 +402,10 @@ type Answer[O any] struct {
 // write; a raw answer's bytes into a Body of []byte with its content type; a Body of either by its
 // content type; a stream into its frames, each ending at a blank line.
 func (op Operation[I, O]) Decode(status int, header http.Header, body []byte) (Answer[O], error) {
+	return op.decode(status, header, body, true)
+}
+
+func (op Operation[I, O]) decode(status int, header http.Header, body []byte, strict bool) (Answer[O], error) {
 	answer := Answer[O]{Status: status, Header: header}
 	if status >= http.StatusBadRequest {
 		var refusal ErrorBody
@@ -419,13 +423,15 @@ func (op Operation[I, O]) Decode(status int, header http.Header, body []byte) (A
 		field.SetString(header.Get("Content-Type"))
 	}
 	bodyField := value.FieldByName("Body")
-	strict := func(into any) error {
+	decodeInto := func(into any) error {
 		stated := body
 		if op.Huma.Method != http.MethodGet {
 			stated, answer.WriteRecipients = splitRecipients(body)
 		}
 		decoder := json.NewDecoder(bytes.NewReader(stated))
-		decoder.DisallowUnknownFields()
+		if strict {
+			decoder.DisallowUnknownFields()
+		}
 		if err := decoder.Decode(into); err != nil {
 			return fmt.Errorf("%s %s: decode its %d answer into %T: %w", op.Huma.Method, op.Huma.Path, status, into, err)
 		}
@@ -444,12 +450,12 @@ func (op Operation[I, O]) Decode(status int, header http.Header, body []byte) (A
 			break
 		}
 		decoded := reflect.New(reflect.TypeOf(op.Answers.Response))
-		if err := strict(decoded.Interface()); err != nil {
+		if err := decodeInto(decoded.Interface()); err != nil {
 			return answer, err
 		}
 		bodyField.Set(decoded.Elem())
 	default:
-		if err := strict(bodyField.Addr().Interface()); err != nil {
+		if err := decodeInto(bodyField.Addr().Interface()); err != nil {
 			return answer, err
 		}
 	}
@@ -475,7 +481,9 @@ func splitRecipients(body []byte) (stated, recipients []byte) {
 }
 
 // Call sends op to the server at base, at its /api/v2 path (servedPath): the path values in the pattern's
-// order, query (a value of op's query type) and a JSON body, and decodes the answer (Decode).
+// order, query (a value of op's query type) and a JSON body. It decodes the answer as Decode does, but
+// passes over a member that the output type lacks, at any depth, since a server newer than the client
+// can add one. A test calls through apptest.Call, which refuses such a member.
 func (op Operation[I, O]) Call(ctx context.Context, client *http.Client, base string, path []string, query any, body any) (Answer[O], error) {
 	refuse := func(format string, args ...any) (Answer[O], error) {
 		return Answer[O]{}, fmt.Errorf("%s %s: %s", op.Huma.Method, op.Huma.Path, fmt.Sprintf(format, args...))
@@ -531,7 +539,7 @@ func (op Operation[I, O]) Call(ctx context.Context, client *http.Client, base st
 			return refuse("read its answer: %v", err)
 		}
 	}
-	answer, err := op.Decode(response.StatusCode, response.Header, read)
+	answer, err := op.decode(response.StatusCode, response.Header, read, false)
 	if answer.Frames != nil {
 		answer.Flushes = flushes
 	}
