@@ -26,4 +26,4 @@ body: |-
   until its first synced listing, then fails closed on a missing, unsynced or refused bucket.
 time: 2026-12-20T22:22:07Z
 custom:
-    Issue: INFRA-9386
+    Issue: INFRA-9380
