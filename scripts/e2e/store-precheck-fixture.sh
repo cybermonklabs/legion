@@ -7,19 +7,20 @@ script_sha256=$(sha256sum "$0" | cut -d' ' -f1)
 invocation=$(printf '%q ' "$0" "$@")
 invocation=${invocation% }
 fixture_usage() {
-  echo 'usage: store-precheck-fixture.sh <case> --out <dir> [--work <dir>] [--pg-bin <dir>]' >&2
+  echo 'usage: store-precheck-fixture.sh <case> --out <dir> [--work <dir>] [--readback <file>] [--pg-bin <dir>]' >&2
   echo "cases: $(cd "$drivers" && find . -maxdepth 1 -name '*.go.in' -printf '%f\n' | sed 's/\.go\.in$//' | sort | paste -sd' ')" >&2
   exit 2
 }
 [ "$#" -ge 1 ] || fixture_usage
 case_name=$1
 shift
-out='' work_parent='' pg_bin=''
+out='' work_parent='' previous_readback='' pg_bin=''
 while [ "$#" -gt 0 ]; do
   [ "$#" -ge 2 ] || fixture_usage
   case "$1" in
     --out) out=$2 ;;
     --work) work_parent=$2 ;;
+    --readback) previous_readback=$2 ;;
     --pg-bin) pg_bin=$2 ;;
     *) fixture_usage ;;
   esac
@@ -75,6 +76,14 @@ if [ -n "$release" ]; then
 fi
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
+if [ -z "$previous_readback" ] && [ -f "$out/$case_name.readback.json" ]; then
+  previous_readback=$out/$case_name.readback.json
+fi
+if [ -n "$previous_readback" ]; then
+  previous_readback=$(cd "$(dirname "$previous_readback")" 2>/dev/null && pwd)/$(basename "$previous_readback")
+  jq -e '.readback | type == "object"' "$previous_readback" >/dev/null 2>&1 ||
+    { echo "store-precheck-fixture.sh: $previous_readback holds no readback to compare with" >&2; exit 2; }
+fi
 work_parent=$(cd "${work_parent:-$out}" 2>/dev/null && pwd) ||
   { echo "store-precheck-fixture.sh: --work names no directory: $work_parent" >&2; exit 2; }
 
@@ -270,7 +279,8 @@ case $case_name in
         (with sinks as (select t.task from plan_tasks t where t.issue = p.issue and t.generation = p.generation
           and not exists (select 1 from plan_tasks o where o.issue = t.issue and o.generation = t.generation and t.task = any(o.needs)))
           select case when (select count(*) from sinks) = 1 then exists (select 1 from sinks where task = p.task) else true end) as merges,
-        coalesce((select true from run_retros r where r.issue = p.issue and r.generation = p.generation and false), false) as beside
+        coalesce((select (to_jsonb(r) ->> 'retro_beside_merge')::boolean from run_retros r
+          where r.issue = p.issue and r.generation = p.generation), false) as beside
       from plan_tasks p join issues i on i.key = p.issue and i.generation = p.generation
       where p.state = 'running' and p.step_wait = 'agent'
       order by p.issue, p.task"
@@ -285,6 +295,19 @@ done
 versions=$(psql_as "$superuser" "$readback_db" -c 'select coalesce(json_agg(version order by version), $$[]$$::json) from schema_version')
 boot_projects=$(psql_as "$superuser" "$readback_db" -c 'select coalesce(string_agg(distinct project, $$,$$), $$$$) from daemon_boot')
 [ "$boot_projects" = "$project" ] || fixture_fail "the restored store's boots name '$boot_projects', want the one project $project"
+compared=null
+if [ -n "$previous_readback" ]; then
+  if ! jq -e --argjson now "$readback" '.readback == $now' "$previous_readback" >/dev/null; then
+    jq -n --argjson now "$readback" '$now' >"$out/$case_name.readback-rejected.json"
+    diff <(jq -S .readback "$previous_readback") <(jq -S . "$out/$case_name.readback-rejected.json") >"$work/readback.diff" || true
+    fixture_fail "the restored store's readback differs from $previous_readback, so the case's dump, readback and manifest entry stay as they were; the new readback is $out/$case_name.readback-rejected.json:
+$(head -n 60 "$work/readback.diff")"
+  fi
+  compared=$(jq -c --arg file "$previous_readback" \
+    '{file: $file, dump_sha256: .dump_sha256, producer_commit: .producer_commit, equal: true}' "$previous_readback")
+  fixture_note "$case_name: the readback equals the one in $previous_readback"
+fi
+rm -f -- "$out/$case_name.readback-rejected.json"
 
 cp -- "$dump" "$out/$case_name.dump"
 dump_sha=$(fixture_sha256 "$out/$case_name.dump")
@@ -297,7 +320,8 @@ entry=$(jq -n --arg case "$case_name" --arg sha "$dump_sha" --argjson bytes "$du
   --arg shared_sha "$(fixture_sha256 "$shared")" --arg script_sha "$script_sha256" \
   --arg checkout "$(git -C "$root" rev-parse HEAD)" --argjson binaries "$binaries" --arg go "$go_version" \
   --arg command "$invocation" --arg driver_command "$driver_command" --arg server "PostgreSQL $server" \
-  --argjson versions "$versions" --argjson readback "$readback" --arg at "$(fixture_now)" --argjson seconds "$(($(date +%s) - started))" \
+  --argjson versions "$versions" --argjson readback "$readback" --argjson compared "$compared" \
+  --arg at "$(fixture_now)" --argjson seconds "$(($(date +%s) - started))" \
   '{case: $case, file: ($case + ".dump"), sha256: $sha, bytes: $bytes, readback_file: ($case + ".readback.json"), project: $project,
     producer: ({commit: $commit, tree: $tree, package: $package, test: $test, driver: $driver, driver_sha256: $driver_sha,
       shared: "scripts/e2e/store-precheck-fixtures/shared/fixture_dump.go.in", shared_sha256: $shared_sha,
@@ -306,7 +330,7 @@ entry=$(jq -n --arg case "$case_name" --arg sha "$dump_sha" --argjson bytes "$du
     binaries: $binaries, command: $command, driver_command: $driver_command, server: $server,
     dump_command: "pg_dump --format=custom --no-owner --no-privileges (run by the driver before its test drops the database)",
     applied_versions: {count: ($versions | length), newest: ($versions | max), versions: $versions},
-    readback: $readback, written_at: $at, seconds: $seconds}')
+    readback: $readback, readback_compared: $compared, written_at: $at, seconds: $seconds}')
 manifest=$out/manifest.json
 [ -f "$manifest" ] || printf '{"cases": []}\n' >"$manifest"
 jq --argjson entry "$entry" '.cases = ([.cases[] | select(.case != $entry.case)] + [$entry] | sort_by(.case))' "$manifest" >"$work/manifest.json"

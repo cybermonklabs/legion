@@ -8,13 +8,14 @@
 bash scripts/e2e/store-precheck-fixture.sh <case> \
   --out <directory> \
   [--work <short directory>] \
+  [--readback <file>] \
   [--pg-bin /usr/lib/postgresql/18/bin]
 ```
 
 Tools: `go`, `git`, `tar`, `jq`, `sha256sum`, `od`, and PostgreSQL 18's `initdb`, `pg_ctl`, `postgres`, `psql`, `pg_dump` and `pg_restore`, with `vector` and `pg_textsearch` installed beside them.
 It runs no container: the PostgreSQL server and the driver are processes of the run.
 It writes nothing in the checkout.
-The run exits 0 only when the driver passed, the dump restored, and the restored store's boots name the case's project.
+The run exits 0 only when the driver passed, the dump restored, the restored store's boots name the case's project, and the readback equals the earlier one it compares with, if any.
 
 ## Inputs
 
@@ -32,6 +33,13 @@ The run exits 0 only when the driver passed, the dump restored, and the restored
   the directory in which the run makes its work directory, `--out` when not given.
   The cluster's socket lies in it, so its path must stay short: the run stops if the socket's directory is 90 characters or longer.
   The run reads no `TMPDIR` of its caller: every program it starts, the Go build and the driver included, gets `TMPDIR` in the work directory.
+
+- `--readback` — optional
+
+  a `<case>.readback.json` of an earlier run to compare with, `<out>/<case>.readback.json` when not given and that file exists.
+  The run stops, and leaves the case's dump, readback and manifest entry as they were, unless the new readback equals that file's `readback` value for value.
+  It then writes the new readback as `<out>/<case>.readback-rejected.json` and prints the difference.
+  To rebuild a case whose readback is meant to change, write it into a new `--out` directory.
 
 - `--pg-bin` — optional
 
@@ -76,7 +84,7 @@ The candidate's `20261225235258` deletes the first mark and the session it kept;
 
 6. It restores the dump into a fresh database the way the rig does: without the dump's `EXTENSION` entries, into a database made from `template1`, with `pg_restore --exit-on-error`.
 
-7. It reads the restored store back with the case's queries and writes the readback, then adds the case to `manifest.json`.
+7. It reads the restored store back with the case's queries and compares the readback with the earlier one, if any, then writes the readback and adds the case to `manifest.json`.
 
 8. It stops the cluster through `pg_ctl` and checks the postmaster's pid and start time, and removes the work directory, at every exit.
 
@@ -89,8 +97,9 @@ Each build takes about a gigabyte of tree and build cache, so run the cases one 
 - `<case>.readback.json` — the case, the producing commit, the dump's SHA-256 and size, and `readback`: one array of rows for each query, read from the restored dump.
   `obsolete-holds` runs the checkout's own `packages/daemon/internal/store/obsolete_holds_precheck.sql` as one of its queries.
   `idle-release-sessions` gives, for each release, its kind, role, `committed`, its suspended claims, its pod releases, the rows of `issue_release_worker_sessions`, and its queued rows with their attempts.
+  `legacy-wait`'s `guard` gives, for each agent wait, the precheck's guard columns; `beside` is the retro's `run_retros.retro_beside_merge`, false where the retro has no row or the store has no such column.
 
 - `<case>.driver.log` — the driver's `-test.v` output.
 
 - `manifest.json` — `{"cases": [...]}`, one entry for each case, in case order.
-  An entry names the dump and its SHA-256, the project, the producing commit, release and tree, the driver, the shared file and this script with their SHA-256, the checkout that ran it, the Go version, each binary with its SHA-256 and the command that built it, the exact command of the run and of the driver, the server's version, the applied `schema_version` set, the readback, the time it was written and the run's seconds.
+  An entry names the dump and its SHA-256, the project, the producing commit, release and tree, the driver, the shared file and this script with their SHA-256, the checkout that ran it, the Go version, each binary with its SHA-256 and the command that built it, the exact command of the run and of the driver, the server's version, the applied `schema_version` set, the readback, the earlier readback it equals (`readback_compared`: the file, its dump's SHA-256 and producing commit, or `null` when the run compared none), the time it was written and the run's seconds.
