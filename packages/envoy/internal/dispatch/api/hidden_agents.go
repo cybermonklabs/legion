@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -323,4 +324,24 @@ func (s *server) hiddenCommentAgents(ctx context.Context, owner owner) (string, 
 	slices.Sort(withheld)
 	sum := sha256.Sum256(fmt.Appendf(nil, "%q", withheld))
 	return hex.EncodeToString(sum[:]), nil
+}
+
+const hiddenSenderText = " A session that has a project which its credential does not see sends none, whoever it addresses: 403 SESSION_PROJECT_HIDDEN."
+
+func refuseSenderOfHiddenProject(ctx context.Context, q store.Queryer, sender model.Actor) error {
+	if sender.Act == nil || !sender.Act.SessionProven || !viewerHidesRows(ctx) {
+		return nil
+	}
+	// hiddenAgents hides no session from itself, so it cannot answer this.
+	var hidden bool
+	if err := q.QueryRow(ctx, `
+		select exists (select from public.dispatch_agent_standings(array[$1]::text[], array[null]::text[]) where standing = $2)
+	`, sender.Act.Session, store.AgentHidden).Scan(&hidden); err != nil {
+		return fmt.Errorf("read whether the session sees its own project: %w", err)
+	}
+	if hidden {
+		return errorf(apicode.SessionProjectHidden,
+			"this session belongs to a project that its credential no longer sees, so it sends no direct message and no broadcast; start a new session to send this")
+	}
+	return nil
 }
