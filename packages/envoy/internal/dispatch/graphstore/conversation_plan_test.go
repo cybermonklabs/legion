@@ -144,10 +144,10 @@ func TestTheConversationReadsRunThroughTheTupleIndexes(t *testing.T) {
 		}
 		control := explaintest.Statement{SQL: strings.Replace(read.statement.SQL, read.blind, "o.to_id || '' = $1", 1), Args: read.statement.Args}
 		for _, mode := range explaintest.PlanCacheModes {
-			plan := explaintest.OnePlan(t, explaintest.ExplainBuffered(t, ctx, database.Pool, read.statement, mode, "json"))
-			explaintest.LogPlan(t, read.name+" under "+mode, plan)
+			plan := json.RawMessage(explaintest.ExplainBuffered(t, ctx, database.Pool, read.statement, mode, "json"))
+			t.Logf("%s under %s:\n%s", read.name, mode, explaintest.ExplainBuffered(t, ctx, database.Pool, read.statement, mode, "text"))
 			check(t, read.name, mode, plan)
-			controlPlan := explaintest.OnePlan(t, explaintest.ExplainBuffered(t, ctx, database.Pool, control, mode, "json"))
+			controlPlan := json.RawMessage(explaintest.ExplainBuffered(t, ctx, database.Pool, control, mode, "json"))
 			explaintest.RequireControlFails(t, read.name+" finding the issue's nodes by an expression of to_id, under "+mode,
 				"the control", "a read of the issue's nodes through the tuple indexes from one that reads the whole log",
 				controlPlan, func(tb testing.TB) { check(tb, read.name+"'s control", mode, controlPlan) })
