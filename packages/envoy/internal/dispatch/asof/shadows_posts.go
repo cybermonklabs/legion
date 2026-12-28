@@ -152,10 +152,8 @@ func commentStateEvents(id string) string { return postEvents(id, commentStateLi
 // anchor at a cut compare, of the item whose row the alias item names (a comment or an ask, whose
 // events name it by its id in their payload), through the partial index of its state types:
 //   - s, the anchor of its newest state event at the cut $2 (timestamptz), which the shadow gives;
-//   - n, the type and the anchor of its first state event after the cut, null where none is, with
-//     what a refresh event of this release records of the write it made: the block id it took off
-//     the anchor (cleared) and the orphaned flag it read on the row (orphaned_before). Both are
-//     null on an event an earlier release wrote, which cleared no block id and recorded no flag.
+//   - n, the type, the anchor, cleared and orphaned_before of its first state event after the cut,
+//     null where none is.
 //
 // Each reads the item's state events through events, the read of its own index given the item's
 // id (commentStateEvents or askEvents), and tests the time, orders and limits outside it
@@ -177,11 +175,6 @@ func anchorsAroundTheCut(item string, events func(id string) string) string {
 	) n on true`
 }
 
-// clearRecordedAtTheCut is the lateral read that says whether a refresh had taken the item's block
-// id off its anchor by the cut $2 (timestamptz) and nothing had named a block since: the newest
-// state event at the cut that either records such a clear (cleared_block_id) or names a block,
-// read through the same index as s. Its cleared is the id that clear took, and null where that
-// event named a block or where the item has no such event.
 func clearRecordedAtTheCut(item string, events func(id string) string) string {
 	return `left join lateral (
 		select nullif(r.payload->>'cleared_block_id', '') as cleared from (` + events(item+".id") + `) r

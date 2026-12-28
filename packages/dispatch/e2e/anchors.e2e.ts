@@ -87,9 +87,6 @@ test("a block-anchored comment remains with its block through a reword and quote
   }
 });
 
-/** The live document's text once the room has settled what it holds: a settlement refreshes the
- *  anchors in the transaction that stores the version, and the live text can show an edit before
- *  that version is stored. */
 async function settledMarkdown(artifactId: string, holds: (markdown: string) => boolean) {
   let markdown = "";
   await expect
@@ -102,8 +99,6 @@ async function settledMarkdown(artifactId: string, holds: (markdown: string) => 
   return markdown;
 }
 
-/** A comment of `artifactId`'s document with `body`, once the server holds it anchored to a block
- *  and not orphaned. */
 async function anchoredComment(issueKey: string, artifactId: string, body: string) {
   let comment: Comment | undefined;
   await expect
@@ -119,7 +114,6 @@ async function anchoredComment(issueKey: string, artifactId: string, body: strin
   return { anchor: comment.anchor, id: comment.id };
 }
 
-/** Comments on `quote` through the selection bar and the margin's composer, as Alice does. */
 async function commentOn(page: Page, quote: string, body: string): Promise<void> {
   await selectEditorText(page, quote);
   await barAction(page, "Comment");
@@ -128,8 +122,7 @@ async function commentOn(page: Page, quote: string, body: string): Promise<void>
   await composer.getByRole("button", { exact: true, name: "Send" }).click();
 }
 
-// SLOW(>=2s): a comment, a copy and paste through the system clipboard and a split of the
-// commented paragraph, each a live write the server settles.
+// SLOW(>=2s): a comment, a clipboard copy and paste and a paragraph split, each a live write.
 test("a copy of commented text above the original leaves the comment on the original's later half after a split", async ({
   browser,
 }, testInfo) => {
@@ -159,7 +152,6 @@ test("a copy of commented text above the original leaves the comment on the orig
     await page.keyboard.press("Enter");
     await settledMarkdown(artifactId, (markdown) => /^gamma\.$/m.test(markdown));
 
-    // One read of the comment and the marks, recorded before any assertion.
     const read = (await getComment(id)).comment;
     const paragraphs = await documentEditor(page)
       .locator("p")
@@ -192,8 +184,7 @@ test("a copy of commented text above the original leaves the comment on the orig
   }
 });
 
-// SLOW(>=2s): a comment, a copy through the system clipboard, a delete of the paragraph by the
-// API and a paste, each a live write the server settles.
+// SLOW(>=2s): a comment, a clipboard copy, a paragraph delete by the API and a paste.
 test("a saved copy of commented words pasted after their paragraph is deleted leaves the comment orphaned", async ({
   browser,
 }, testInfo) => {
@@ -229,7 +220,6 @@ test("a saved copy of commented words pasted after their paragraph is deleted le
     await page.keyboard.press("ControlOrMeta+V");
     await settledMarkdown(artifactId, (markdown) => markdown.includes("Other text.beta gamma"));
 
-    // One read of the comment and the marks, recorded before any assertion.
     const read = (await getComment(id)).comment;
     const marks = await markTexts(markSpan(page, anchor.mark_id));
     testInfo.annotations.push(

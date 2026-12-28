@@ -138,11 +138,6 @@ export async function awaitAskReconciliation(
   expectFormReading(durable.tree, entry);
 }
 
-/** Each block's id in the reconciled version beside the one the seeded version's same block
- *  makes it expect, the two trees being equal without their ids: the ask keeps the id its
- *  markdown wrote; each block that holds it changed when the ask lost its state, so it takes a
- *  derived id other than its seeded one, read here as "derived anew" (spec R2 binds only a block
- *  unchanged between the versions); every other block is unchanged and keeps its seeded id. */
 function reconciledIds(
   seeded: Node,
   reconciled: Node,
