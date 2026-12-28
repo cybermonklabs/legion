@@ -239,6 +239,30 @@ func TestARefusedClearClearsNothing(t *testing.T) {
 		}
 	})
 
+	t.Run("a task that is retired while the clear waits leaves no number on the claim", func(t *testing.T) {
+		r := newClearRig(t, 7)
+		r.must(RequestDeliver{Claim: r.token, Task: "read the board"})
+		r.age()
+		r.store.fail("PutClaim", dialFailure(t))
+		if err := r.gone(); err == nil {
+			t.Fatal("UNKNOWN: the launch's write landed, so no clear waits")
+		}
+		r.store.fail("PutClaim", nil)
+		r.m.mu.Lock()
+		waits, err := r.m.leaving != nil && r.m.claim.Pending != nil, r.m.retirePending(r.ctx)
+		r.m.mu.Unlock()
+		if err != nil || !waits {
+			t.Fatalf("UNKNOWN: a clear and a task waited: %t, and the retirement = %v", waits, err)
+		}
+		if stored := r.store.load(r.token); stored.Session != "" || stored.Pending != nil {
+			t.Fatalf("UNKNOWN: the retirement left the claim on %q with %+v, want the clear made with it", stored.Session, stored.Pending)
+		}
+		r.store.seenEpoch(string(r.token), 8)
+		if err := r.m.TakeReadmission(r.ctx, Readmission{Issue: "LEGION-208", Seq: 1}); err != nil {
+			t.Fatalf("a later write of the claim, once a newer holder was seen, = %v; want it made", err)
+		}
+	})
+
 	t.Run("the replacement of an old session raises the epoch, and its number does not stay on the claim", func(t *testing.T) {
 		r := newClearRig(t, 7)
 		r.age()

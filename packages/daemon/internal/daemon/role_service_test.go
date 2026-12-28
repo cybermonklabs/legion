@@ -406,6 +406,70 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 		})
 	}
 
+	t.Run("a newer holder cannot be seen between the comparison and the commit of the write that it allows", func(t *testing.T) {
+		t.Parallel()
+		r := notice.served(t, serviceDelivers("ses_live", 6))
+		seenEpoch(t, r.runner, r.role, 5)
+		raised := make(chan error, 1)
+		r.runner.queueWorkerEvent = func(ctx context.Context, tx pgx.Tx, _ workerevent.Event) error {
+			var writing int32
+			if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&writing); err != nil {
+				return err
+			}
+			raising := make(chan int32, 1)
+			go func() {
+				raised <- store.Transact(t.Context(), r.runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+					var pid int32
+					if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+						return err
+					}
+					raising <- pid
+					return store.RaiseRoleEpoch(ctx, tx, r.role, 7)
+				})
+			}()
+			pid := testwait.Receive(t, "the newer holder's transaction to begin", raising)
+			testwait.Eventually(t, "the raise to epoch 7 to wait for the write that was compared with epoch 6", func() bool {
+				var waits bool
+				if err := r.runner.pool.QueryRow(ctx, `select $2 = any(pg_blocking_pids($1))`, pid, writing).Scan(&waits); err != nil {
+					t.Error(err)
+					return true
+				}
+				return waits
+			})
+			return nil
+		}
+		r.run(t, 0)
+		if err := testwait.Receive(t, "the raise to epoch 7 to commit", raised); err != nil {
+			t.Fatal(err)
+		}
+		if got := epochOf(t, r.runner, claim.Token(r.role)); got != 7 || r.waits(t) {
+			t.Fatalf("the highest epoch of the role is %d and the row waits: %t; want 7 and the row finished", got, r.waits(t))
+		}
+	})
+
+	t.Run("a later answer with a higher number, for a notice whose record is written already", func(t *testing.T) {
+		t.Parallel()
+		r := notice.served(t, serviceDelivers("ses_live", 6))
+		runner, role := r.runner, claim.Token(r.role)
+		var events []workerevent.Event
+		runner.queueWorkerEvent = func(_ context.Context, _ pgx.Tx, event workerevent.Event) error {
+			events = append(events, event)
+			return nil
+		}
+		runner.failFinish = func(record.OutboxRow) error { return fmt.Errorf("the daemon stopped before the finish") }
+		r.run(t, 0)
+		if got := epochOf(t, runner, role); got != 6 || len(events) != 1 {
+			t.Fatalf("UNKNOWN: after the first answer the epoch is %d with the events %+v, want 6 and one record, or this case tests nothing", got, events)
+		}
+		withoutItsRecords := newRoleService(t, serviceDelivers("ses_newer", 8))
+		r.runner = restarted(runner)
+		r.runner.queueWorkerEvent, r.runner.notices = runner.queueWorkerEvent, withoutItsRecords
+		r.run(t, outboxLease+time.Second)
+		if got := epochOf(t, runner, role); got != 8 || len(events) != 1 || len(withoutItsRecords.sends()) != 1 || r.waits(t) {
+			t.Fatalf("after the second answer the epoch is %d with the events %+v and the row waits: %t; want 8, the one record and the row finished", got, events, r.waits(t))
+		}
+	})
+
 	t.Run("an answer about an earlier holder that comes again after a restart", func(t *testing.T) {
 		t.Parallel()
 		r := notice.served(t, serviceDelivers("ses_live", 6))
@@ -444,6 +508,39 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 				t.Fatalf("%s got the message under %v and it waits: %t; want it once under a new key", r.target, reached, r.waits(t))
 			}
 		})
+	}
+
+	for _, row := range append(slices.DeleteFunc(slices.Clone(refusalRows), func(r refusalRow) bool { return !r.heldMessage }), rowNamed(t, "a controller's notice")) {
+		for _, tc := range []struct {
+			name     string
+			question uint64
+			wantTold bool
+		}{
+			{"on an answer below the one to the question who holds the role", 7, false},
+			{"control: on the answer that the question gave", 6, true},
+		} {
+			t.Run(row.name+", "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				r := row.served(t, serviceDelivers("ses_former", 6))
+				seenEpoch(t, r.runner, r.role, 5)
+				r.service.holds(r.role, r.target, tc.question)
+				seen := watched(r)
+				r.run(t, 0)
+				if keys := r.service.keys(); len(keys) != 1 {
+					t.Fatalf("UNKNOWN: the message went out under %v, want one send, or this case tests nothing", keys)
+				}
+				if told := len(seen.events) == 1; told != tc.wantTold {
+					t.Fatalf("the record of whom the message reached holds %+v, want a record: %t", seen.events, tc.wantTold)
+				}
+				if lines := loggedLines(t, seen.logs.String(), "superseded"); tc.wantTold != (len(lines) == 0) ||
+					len(lines) > 0 && (len(lines) != 1 || lines[0]["role"] != r.role || lines[0]["epoch"] != float64(6) || lines[0]["highestEpoch"] != float64(7)) {
+					t.Fatalf("the superseded lines are %v, want one with the role %s and the epochs 6 and 7 where the record is left out", lines, r.role)
+				}
+				if got := epochOf(t, r.runner, claim.Token(r.role)); got != tc.question {
+					t.Fatalf("the highest epoch of the role is %d, want %d", got, tc.question)
+				}
+			})
+		}
 	}
 
 	for _, tc := range []struct {
@@ -686,6 +783,19 @@ func (a *alertRig) wantClosed(when, fault string) {
 	a.alerts.Close(alert, "")
 }
 
+type faultsUnreadOnce struct {
+	record.Store
+	failed bool
+}
+
+func (s *faultsUnreadOnce) SendFaults(ctx context.Context, tx pgx.Tx, project string) ([]record.WaitingFault, error) {
+	if !s.failed {
+		s.failed = true
+		return nil, errors.New("the store did not answer")
+	}
+	return s.Store.SendFaults(ctx, tx, project)
+}
+
 func rowNamed(t *testing.T, name string) refusalRow {
 	t.Helper()
 	i := slices.IndexFunc(refusalRows, func(r refusalRow) bool { return r.name == name })
@@ -785,6 +895,42 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 		}
 	})
 
+	t.Run("a setup fault, and then a wait for the holder that the question alone says", func(t *testing.T) {
+		t.Parallel()
+		r := rowNamed(t, "the merger's message that its pull request left the merge queue").served(t, serviceCaller)
+		a := r.alerting(t)
+		a.at(5 * time.Minute)
+		a.at(50 * time.Minute)
+		sends := len(r.service.sends())
+		r.service.holds(r.role, "ses_other", 0)
+		a.at(60 * time.Minute)
+		a.at(3 * time.Hour)
+		if again := len(r.service.sends()); again != sends || sends == 0 || !r.waits(t) {
+			t.Fatalf("%d and then %d sends reached the service and the row waits: %t; want none while another session holds the role, and the row waiting", sends, again-sends, r.waits(t))
+		}
+		a.wantOpened("while the message waits for its holder", 0)
+	})
+
+	t.Run("a notice whose role changes while it waits for the setup", func(t *testing.T) {
+		t.Parallel()
+		r := rowNamed(t, "a controller's notice").served(t, serviceCaller)
+		row := claimedRow(t, r.runner, r.id)
+		since := time.Now().UTC().Truncate(time.Second)
+		for i, role := range []string{"legion-legion-legion-1-architect", "legion-legion-legion-2-architect"} {
+			if err := store.Transact(t.Context(), r.runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return r.runner.records.SettleSendFault(ctx, tx, row.ID, row.LeaseToken, &record.SendFault{Fault: notify.FaultCaller, Role: role, Since: since.Add(time.Duration(i) * time.Hour)})
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		waiting, err := store.ReadOnly(t.Context(), r.runner.pool, "read the setup faults", func(ctx context.Context, tx pgx.Tx) ([]record.WaitingFault, error) {
+			return r.runner.records.SendFaults(ctx, tx, r.runner.dispatchProject)
+		})
+		if err != nil || len(waiting) != 1 || waiting[0].Role != "legion-legion-legion-2-architect" || !waiting[0].Since.Equal(since) {
+			t.Fatalf("the faults are %+v, %v; want the second architect's, met since %s", waiting, err, since)
+		}
+	})
+
 	t.Run("the way back to the listener", func(t *testing.T) {
 		t.Parallel()
 		r := rowNamed(t, "a controller's notice").served(t, serviceCaller)
@@ -795,9 +941,10 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 		listener := newListenerStandIn(t, 0, "")
 		listener.answersAsRoleService(refusedUnclaimed)
 		listener.holds(r.role, r.target)
-		a.runner.notices = listener.publisher
+		a.runner.notices, a.runner.records = listener.publisher, &faultsUnreadOnce{Store: a.runner.records}
 		a.at(80 * time.Minute)
-		a.wantClosed("while the listener serves", notify.FaultCaller)
+		a.at(81 * time.Minute)
+		a.wantClosed("while the listener serves, though a first read of the faults may fail", notify.FaultCaller)
 	})
 }
 
