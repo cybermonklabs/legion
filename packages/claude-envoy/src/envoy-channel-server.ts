@@ -123,6 +123,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { connect } from "nats"
 import { z } from "zod"
 import {
+  MOD_PLUGIN_NAME,
   type ModContentBlock,
   type ModEvent,
   WITHDRAWABLE_MESSAGE_LIMIT,
@@ -382,7 +383,7 @@ function receiptEntryMatch(
   const timeline = claudeTimelineRow(data, sessionId)
   if (timeline === undefined) return false
   if (timeline.compaction !== undefined) return false
-  if (data["isMeta"] === true) return false
+  if (data["isMeta"] === true && !isPluginRow(data)) return false
   if (data["isCompactSummary"] === true) return false
   const type = data["type"]
   if (type !== "attachment" && type !== "user") return false
@@ -392,7 +393,33 @@ function receiptEntryMatch(
   return timeline.type === "user" && pluginDeliveryContainsText(data, content)
 }
 
+/**
+ * Whether Claude Code names this plugin as the row's writer. Before 2.1.326 that is all that tells
+ * such a row from a person's: it is a `user` row, marked `isMeta`, with its text in the message.
+ */
+function isPluginRow(data: Record<string, unknown>): boolean {
+  const origin = data["origin"]
+  return (
+    typeof origin === "object" &&
+    origin !== null &&
+    "kind" in origin &&
+    origin.kind === "plugin" &&
+    "name" in origin &&
+    origin.name === MOD_PLUGIN_NAME
+  )
+}
+
 function pluginDeliveryContainsText(data: Record<string, unknown>, text: string): boolean {
+  const message = data["message"]
+  if (
+    isPluginRow(data) &&
+    typeof message === "object" &&
+    message !== null &&
+    "content" in message &&
+    fieldContainsText(message.content, text)
+  ) {
+    return true
+  }
   const attachment = data["attachment"]
   if (typeof attachment === "object" && attachment !== null && "content" in attachment) {
     if (fieldContainsText(attachment.content, text)) return true
@@ -640,7 +667,7 @@ async function findDurableEventInTranscript(
                 from = nl + 1
                 continue
               }
-              if (data["isMeta"] === true) {
+              if (data["isMeta"] === true && !isPluginRow(data)) {
                 from = nl + 1
                 continue
               }
@@ -688,6 +715,28 @@ export function claudeFindDurableEvent(configDir: string, sessionId: string): Fi
     if (fresh === undefined || fresh === path) return result
     cachedPath = fresh
     return findDurableEventInTranscript(fresh, sessionId, eventId)
+  }
+}
+
+/**
+ * Gives each message the notifier of the session that this process serves as the message comes,
+ * since that session's transcript is where its row lands: `/clear` and `/resume` change the session
+ * under a running process. A message on its way keeps the notifier it began with.
+ */
+export function notifierPerSession(
+  sessionId: () => string,
+  notifierOf: (sessionId: string) => ChannelNotifier,
+): ChannelNotifier {
+  let served = { sessionId: sessionId(), notifier: notifierOf(sessionId()) }
+  return {
+    ...served.notifier,
+    notification(message, relayDeliveryKey) {
+      const current = sessionId()
+      if (served.sessionId !== current) {
+        served = { sessionId: current, notifier: notifierOf(current) }
+      }
+      return served.notifier.notification(message, relayDeliveryKey)
+    },
   }
 }
 
@@ -3972,11 +4021,15 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const booting = new AbortController()
   const receiptConfigDir =
     configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude")
-  const notifier = claudeNotifier(
-    claude,
-    claudeDeliveryReceipt(receiptConfigDir, claudeRuntimeId, booting.signal),
-    claudeFindDurableEvent(receiptConfigDir, claudeRuntimeId),
-    paneCards,
+  const notifier = notifierPerSession(
+    () => identity.id,
+    (sessionId) =>
+      claudeNotifier(
+        claude,
+        claudeDeliveryReceipt(receiptConfigDir, sessionId, booting.signal),
+        claudeFindDurableEvent(receiptConfigDir, sessionId),
+        paneCards,
+      ),
   )
   const capabilities = (): readonly DeliveryCapability[] =>
     sessionCapabilities({ pane: inboxSocket !== undefined, mod: modLink?.connected() === true })

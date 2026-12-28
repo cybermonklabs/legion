@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test"
 import { mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { tmpdir } from "node:os"
 import type { ModSession } from "../src/mod-session"
 import {
   claudeDeliveryReceipt,
   claudeFindDurableEvent,
   type FindDurableEvent,
+  notifierPerSession,
   ReceiptTimeoutError,
   terminalNotifier,
   type TakenWithReceipt,
@@ -712,5 +713,69 @@ test("multi-byte UTF-8 character split at 256 KiB chunk boundary", async () => {
     expect(result.definitive).toBe(true)
     expect(result.position).toBeDefined()
     expect(result.position!.scannedBytes).toBe(full.length)
+  })
+})
+
+/** A plugin's row as Claude Code 2.1.311 stores it. */
+function olderRow(uuid: string, plugin: string): string {
+  return row({
+    type: "user",
+    uuid,
+    isMeta: true,
+    origin: { kind: "plugin", name: plugin },
+    message: { role: "user", content: [{ type: "text", text: renderedEnvoy(EVENT_A, "hello") }] },
+  })
+}
+
+test.each([
+  { plugin: "claude-envoy", found: true },
+  { plugin: "another", found: false },
+])("an older Claude Code's row of the plugin $plugin is found on disk: $found", async ({ plugin, found }) => {
+  await withTranscript(async (configDir, transcript) => {
+    await writeFile(transcript, `${olderRow("older-uuid", plugin)}\n`)
+    const scan = await claudeFindDurableEvent(configDir, SESSION)(EVENT_A)
+    expect(scan.answer !== undefined).toBe(found)
+
+    const receipt = claudeDeliveryReceipt(configDir, SESSION, new AbortController().signal, 200)
+    const checked = receipt({ as: "row", uuid: "older-uuid" }, renderedEnvoy(EVENT_A, "hello"))
+    if (found) await checked
+    else await expect(checked).rejects.toThrow("timed out")
+  })
+})
+
+test("after a switch a card is looked for in the transcript of the session served by then, and one on its way in its own", async () => {
+  await withTranscript(async (configDir, transcript) => {
+    const next = "ses-after-clear"
+    let served = SESSION
+    let shown = 0
+    const claude: Pick<ModSession, "show" | "showStatus"> = {
+      show: async () => ({ as: "row", uuid: `row-${++shown}` }),
+      showStatus: async () => undefined,
+    }
+    const { signal } = new AbortController()
+    const notifier = notifierPerSession(
+      () => served,
+      (id) =>
+        terminalNotifier(
+          claude,
+          claudeDeliveryReceipt(configDir, id, signal, 2_000),
+          claudeFindDurableEvent(configDir, id),
+        ),
+    )
+    const send = (eventId: string) =>
+      notifier.notification({ content: renderedEnvoy(eventId, "hello"), eventId })
+    const onItsWay = (await send(EVENT_A)) as TakenWithReceipt
+    served = next
+    const after = (await send(EVENT_B)) as TakenWithReceipt
+
+    await writeFile(transcript, `${attachmentRow("row-1", EVENT_A, "hello")}\n`)
+    await writeFile(
+      join(dirname(transcript), `${next}.jsonl`),
+      `${attachmentRow("row-2", EVENT_B, "hello").replace(SESSION, next)}\n`,
+    )
+    await Promise.all([onItsWay.receipt, after.receipt])
+
+    expect(await send(EVENT_B)).toBe("taken")
+    expect(shown).toBe(2)
   })
 })
