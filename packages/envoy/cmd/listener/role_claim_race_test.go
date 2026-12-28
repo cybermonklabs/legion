@@ -88,6 +88,11 @@ func TestRoleSetConcurrentClaimsOfOneRoleAnswerOnlyWhatTheRouteDocuments(t *test
 			registry, sessions := setupSessionsTest(t, nil, nil)
 			d := claimRaceDeps(t, setupPublishTestClient(t), registry, sessions)
 			ids := registerClaimants(t, sessions, claimants)
+			for _, id := range ids {
+				if _, err := registry.Upsert(store.Interest{SessionID: id, MachineID: "test-machine"}, nil); err != nil {
+					t.Fatalf("register %s's interest row: %v", id, err)
+				}
+			}
 
 			codes, bodies := claimRace(t, roleSetHandler(d, "test-machine", logging.New("test")), ids, tc.role, tc.soft)
 
@@ -183,6 +188,11 @@ func TestConcurrentSoftClaimsOfOneUnheldRoleAreGrantedToExactlyOneProcess(t *tes
 			registry, sessions := setupSessionsTest(t, nil, nil)
 			d := claimRaceDeps(t, setupPublishTestClient(t), registry, sessions)
 			claimants := tc.racers(t, sessions)
+			for _, claimant := range claimants {
+				if _, err := registry.Upsert(store.Interest{SessionID: claimant.sessionID, MachineID: "test-machine"}, nil); err != nil {
+					t.Fatalf("register %s's interest row: %v", claimant.sessionID, err)
+				}
+			}
 			requests := make([]string, len(claimants))
 			for i, claimant := range claimants {
 				requests[i] = fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true,"client_instance_id":%q}`,

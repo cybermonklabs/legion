@@ -460,7 +460,7 @@ test("ProofDocument opens a hover card for a dispatch:// link in the live editor
     primary_artifact_id: "artifact-1",
     verification_artifact_id: "",
     project: "CORE",
-    referenced_by_count: 0,
+    referenced_by_count: null,
     route: null,
     repo: null,
     resolved_repo: null,
@@ -570,11 +570,11 @@ test("ProofDocument reports connection status and pending edits through the tool
 });
 
 test("the margin's wait for this browser's edits is answered by a report taken after it, and by its bound", async () => {
-  const { margin, pending, sync, view } = renderProofDocument();
+  const { margin, pending, placed, sync, view } = renderProofDocument();
 
   try {
     await sync();
-    await waitFor(() => expect(margin.current?.documentBridge).toBeDefined());
+    await placed();
     const bridge = margin.current?.documentBridge;
     if (bridge === undefined) throw new Error("expected a registered document");
 

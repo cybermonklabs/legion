@@ -90,18 +90,19 @@ func TestTheReplaySendsEachKindAtItsRateAndSignsEachDelivery(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(dir, "rates.json"), `{"concurrency": 32, "phases": [{"name": "test", "duration": "15s", "classes": [`+strings.Join(classes, ",")+`]}]}`)
 	listener := &fakeListener{secret: secret}
-	server := httptest.NewServer(listener)
-	defer server.Close()
 	sentPath := filepath.Join(dir, "sent.jsonl")
-	began := time.Now()
-	err := replay(context.Background(), []string{"-url", server.URL, "-secret-file", filepath.Join(dir, "secret"),
-		"-rates", filepath.Join(dir, "rates.json"), "-phase", "test", "-sent", sentPath})
-	if err != nil {
-		t.Fatalf("replay: %v", err)
-	}
-	if took := time.Since(began); took < 14*time.Second || took > 20*time.Second {
-		t.Errorf("the replay took %s, want about 15 s", took)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		began := time.Now()
+		err := replayThrough(t.Context(), []string{"-url", "http://listener.invalid", "-secret-file", filepath.Join(dir, "secret"),
+			"-rates", filepath.Join(dir, "rates.json"), "-phase", "test", "-sent", sentPath},
+			func(int) http.RoundTripper { return handlerTransport{listener} })
+		if err != nil {
+			t.Fatalf("replay: %v", err)
+		}
+		if took := time.Since(began); took != 15*time.Second {
+			t.Errorf("the replay took %s, want 15 s", took)
+		}
+	})
 	listener.mu.Lock()
 	defer listener.mu.Unlock()
 	if len(listener.got) != 600 {

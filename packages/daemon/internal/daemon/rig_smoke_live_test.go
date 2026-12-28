@@ -197,10 +197,10 @@ func (r *rig) smokeReady(token claim.Token) {
 	var held api.OperatorClaim
 	if !testwait.Holds(paneReady, time.Second, func() bool {
 		held = r.claim(token)
-		return held.Session != "" && (held.State == string(supervise.StateReady) || held.State == string(supervise.StateIdle))
+		return held.Session != "" && (claimHeldIn(held, supervise.StateReady, nil) || claimHeldIn(held, supervise.StateIdle, nil))
 	}) {
-		r.fails("ready", "%s is %s in session %q after %s, want ready or idle with its session; its workers' output is under %s",
-			token, held.State, held.Session, paneReady, r.rt.paneLogs)
+		r.fails("ready", "%s is %s (inTurn %t) in session %q after %s, want ready or idle with its session; its workers' output is under %s",
+			token, held.State, held.InTurn, held.Session, paneReady, r.rt.paneLogs)
 	}
 	launch := r.rt.current(token)
 	if launch == nil {
@@ -289,9 +289,12 @@ func (r *rig) smokeRoleMessage(token claim.Token) {
 	if len(cards) != 1 {
 		r.fails("delivery", "%d Envoy cards of %s's transcript hold %s, want one:\n%s", len(cards), token, marker, strings.Join(cards, "\n---\n"))
 	}
-	time.Sleep(60 * time.Second)
-	if cards = rigCards(r.claim(token).SessionFile, marker); len(cards) != 1 {
-		r.fails("delivery", "60s on, %d Envoy cards of %s's transcript hold %s, want one:\n%s", len(cards), token, marker, strings.Join(cards, "\n---\n"))
+	watched := time.Now()
+	if testwait.Holds(60*time.Second, time.Second, func() bool {
+		cards = rigCards(r.claim(token).SessionFile, marker)
+		return len(cards) > 1
+	}) || len(cards) != 1 {
+		r.fails("delivery", "%s on, %d Envoy cards of %s's transcript hold %s, want one:\n%s", time.Since(watched).Round(time.Second), len(cards), token, marker, strings.Join(cards, "\n---\n"))
 	}
 	r.note("the transcript holds the message once:\n%s", indentOutput(cards[0]))
 	var ours []rigNotice
@@ -341,12 +344,12 @@ func (r *rig) smokeDaemonRestart(token claim.Token) {
 		r.fails("rebind", "no connection of %s's launch (generation %d) opened after the stop at %s has a hello_ack within 2m",
 			token, launch.spec.Generation, clockAt(stopped))
 	}
-	var state string
+	var held api.OperatorClaim
 	if !testwait.Holds(2*time.Minute, time.Second, func() bool {
-		state = r.claim(token).State
-		return state == string(supervise.StateReady) || state == string(supervise.StateIdle)
+		held = r.claim(token)
+		return claimHeldIn(held, supervise.StateReady, nil) || claimHeldIn(held, supervise.StateIdle, nil)
 	}) {
-		r.fails("ready", "%s is %s 2m after the restart, want ready or idle", token, state)
+		r.fails("ready", "%s is %s (inTurn %t) 2m after the restart, want ready or idle", token, held.State, held.InTurn)
 	}
 	conn, ok := r.conn(token)
 	if !ok {
@@ -360,7 +363,7 @@ func (r *rig) smokeDaemonRestart(token claim.Token) {
 	}
 	r.note("the daemon stopped at %s and served again at %s on port %d; %s's shim (generation %d, pid %d) bound it again as %s, acknowledged at %s",
 		clockAt(stopped), clockAt(serving), r.cfg.Port, token, launch.spec.Generation, launch.pid, bound.label(), clockAt(bound.ackAt))
-	r.note("the claim is %s, and GetState answered streaming=%v", state, got.IsStreaming)
+	r.note("the claim is %s (inTurn %t), and GetState answered streaming=%v", held.State, held.InTurn, got.IsStreaming)
 }
 
 func (r *rig) smokeFront(token claim.Token) {
@@ -449,7 +452,7 @@ func (r *rig) smokeController(token claim.Token) {
 		r.fails("tick-notice", "the listener stored %d copies of the first tick, event %s, for %s", copies, first, session)
 	}
 	key := ticks[0].key
-	if _, createdAt, ok := record.ParseOutboxKey(key); !ok || createdAt.IsZero() {
+	if _, createdAt, _, ok := record.ParseOutboxKey(key); !ok || createdAt.IsZero() {
 		r.fails("tick-notice", "the first tick stored for %s, event %s, names the outbox key %q, want the daemon's key legion-outbox:<row>:<created_at>", session, first, key)
 	}
 	r.note("the first tick is event %s under %s, stored once for %s at sequence %d at %s, of %d ticks stored so far",

@@ -139,6 +139,10 @@ func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
+	if err := s.requireIssueExists(ctx, key); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

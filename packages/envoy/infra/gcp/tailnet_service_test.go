@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -84,8 +85,6 @@ exec "$@"
 `
 
 const tailnetRigStart = 1000
-
-const tailnetRigStuckSeconds = 5
 
 const (
 	tailnetRigService     = "example"
@@ -260,6 +259,24 @@ const (
 	tailnetOrderCall     = " cert --cert-file=- --key-file=- " + tailnetRigCertificate
 )
 
+var (
+	tailnetRefusedBackoff = regexp.MustCompile(`backoff=(\d+)\n\s*else\n`)
+	tailnetOrderBackoff   = regexp.MustCompile(`backoff=\$\(\((\d+) \* orders \+ \$\{RANDOM:-0\} % (\d+)\)\)`)
+)
+
+func tailnetCertBackoffs(t *testing.T) (refused, step, jitter int) {
+	t.Helper()
+	r := tailnetRefusedBackoff.FindStringSubmatch(tailnetAdvertiserBody)
+	o := tailnetOrderBackoff.FindStringSubmatch(tailnetAdvertiserBody)
+	if r == nil || o == nil {
+		t.Fatal("the advertiser's script holds no certificate backoff of the form these tests read")
+	}
+	refused, _ = strconv.Atoi(r[1])
+	step, _ = strconv.Atoi(o[1])
+	jitter, _ = strconv.Atoi(o[2])
+	return refused, step, jitter
+}
+
 func TestTailnetServiceAdvertiserExitsOnSIGTERM(t *testing.T) {
 	t.Parallel()
 	realSleep, err := exec.LookPath("sleep")
@@ -268,13 +285,22 @@ func TestTailnetServiceAdvertiserExitsOnSIGTERM(t *testing.T) {
 	sleep := "#!/bin/sh\nexec >/dev/null 2>&1\necho \"$(cat FAKE/clock) sleep $1\" >>FAKE/calls\necho $$ >FAKE/sleep-pid\nexec REALSLEEP 86400\n"
 	sleep = strings.NewReplacer("FAKE", core.ShellQuote(r.fake), "REALSLEEP", core.ShellQuote(realSleep)).Replace(sleep)
 	require.NoError(t, testexec.WriteFile(filepath.Join(filepath.Dir(r.fake), "bin", "sleep"), []byte(sleep), 0o755))
-	cmd := shellCommandUntilTheTestDeadline(t, "-c", tailnetAdvertiserScript(r.host))
+	cmd := shellCommandUntilTheTestEnds(t, "-c", tailnetAdvertiserScript(r.host))
 	cmd.Env = r.env()
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	require.NoError(t, cmd.Start())
-	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
+	exited := make(chan struct{})
+	var waitErr error
+	go func() {
+		waitErr = cmd.Wait()
+		close(exited)
+	}()
+	t.Cleanup(func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		<-exited
+	})
 	testwait.Until(t, fmt.Sprintf("the advertiser's first wait (with no logged-in node it retries every %d s)", tailnetAdvertiserPeriodSeconds), func() (string, bool) {
 		recorded, err := os.ReadFile(filepath.Join(r.fake, "sleep-pid"))
 		if errors.Is(err, os.ErrNotExist) {
@@ -285,8 +311,8 @@ func TestTailnetServiceAdvertiserExitsOnSIGTERM(t *testing.T) {
 		return string(recorded), err == nil && strings.HasSuffix(string(recorded), "\n")
 	})
 	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
-	err = cmd.Wait()
-	require.NoError(t, err, "the advertiser was killed by SIGTERM rather than exiting on it:\n%s", out.String())
+	testwait.Receive(t, "the advertiser to exit on the SIGTERM sent while it waited", exited)
+	require.NoError(t, waitErr, "the advertiser was killed by SIGTERM rather than exiting on it:\n%s", out.String())
 }
 
 func TestTailnetServiceIsReadyOnlyOnceApproved(t *testing.T) {
@@ -312,28 +338,25 @@ func TestTailnetServiceIsReadyOnlyOnceApproved(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTailnetServiceRecoversAStuckAdvertisement(t *testing.T) {
 	t.Parallel()
-	bound := func(h *tailnetServiceHost) { h.stuckSeconds = tailnetRigStuckSeconds }
-	r := newTailnetRig(t, tailnetRigNode, bound)
-	ev, out := r.run(t, tailnetRigStuckSeconds)
-	if tailnetIndexOf(ev, 0, tailnetAdvertiseCall) < 0 || tailnetIndexOf(ev, 0, "serve drain") >= 0 {
-		t.Errorf("within the bound: want an advertisement and no drain:\n%s\n%s", tailnetDump(ev), out)
-	}
-
-	r = newTailnetRig(t, tailnetRigNode, bound)
-	ev, out = r.run(t, 4*tailnetRigStuckSeconds+2*tailnetDrainPauseSeconds+60)
+	r := newTailnetRig(t, tailnetRigNode)
+	pollsOf40s := fmt.Sprintf(`if [ "$1" = %d ] && [ -e "$d/advertised" ]; then now=$((now + 35)); echo "$now" >"$d/clock"; fi`, tailnetAdvertiserPeriodSeconds)
+	r.hook(t, pollsOf40s)
+	ev, out := r.run(t, 4*tailnetAdvertiseStuckSeconds+2*tailnetDrainPauseSeconds+60)
 	advertise := tailnetIndexOf(ev, 0, tailnetAdvertiseCall)
-	drain := tailnetIndexOf(ev, advertise, tailnetDrainCall)
+	drain := tailnetIndexOf(ev, 0, tailnetDrainCall)
 	again := tailnetIndexOf(ev, drain, tailnetAdvertiseCall)
 	next := tailnetIndexOf(ev, again, tailnetDrainCall)
 	switch {
 	case advertise < 0 || drain < 0 || again < 0 || next < 0:
 		t.Fatalf("want advertise, drain, advertise, drain: %d %d %d %d:\n%s\n%s", advertise, drain, again, next, tailnetDump(ev), out)
-	case ev[drain].at-ev[advertise].at <= tailnetRigStuckSeconds:
-		t.Errorf("drained %ds after advertising, want more than %d", ev[drain].at-ev[advertise].at, tailnetRigStuckSeconds)
+	case ev[advertise].at != tailnetRigStart:
+		t.Errorf("first advertised at %d, want %d, at once", ev[advertise].at, tailnetRigStart)
+	case ev[drain].at-ev[advertise].at <= tailnetAdvertiseStuckSeconds:
+		t.Errorf("drained %ds after advertising, want more than %d", ev[drain].at-ev[advertise].at, tailnetAdvertiseStuckSeconds)
 	case ev[again].at-ev[drain].at < tailnetDrainPauseSeconds:
 		t.Errorf("advertised again %ds after the drain, want at least %d", ev[again].at-ev[drain].at, tailnetDrainPauseSeconds)
-	case ev[next].at-ev[again].at <= 2*tailnetRigStuckSeconds:
-		t.Errorf("the second recovery came %ds after the first, want more than %d", ev[next].at-ev[again].at, 2*tailnetRigStuckSeconds)
+	case ev[next].at-ev[again].at <= 2*tailnetAdvertiseStuckSeconds:
+		t.Errorf("the second recovery came %ds after the first, want more than %d", ev[next].at-ev[again].at, 2*tailnetAdvertiseStuckSeconds)
 	}
 	if logged := strings.Count(out, ": drained and advertised again;"); logged != tailnetCount(ev, 0, len(ev), "serve drain") || !strings.Contains(out, "| recovery 2: not approved") {
 		t.Errorf("want one log line per recovery:\n%s", out)
@@ -407,7 +430,7 @@ func TestTailnetServiceWithACertificateAdvertisesOnlyTheFlaggedNode(t *testing.T
 		if c.flag != "" {
 			r.flag(t, c.flag)
 		}
-		seconds := 120
+		seconds := tailnetAdvertiserPeriodSeconds
 		if c.draining != "" {
 			require.NoError(t, os.WriteFile(r.host.paths.draining(), []byte(c.draining+"\n"), 0o644))
 			seconds = tailnetRigGrace
@@ -425,7 +448,7 @@ func TestTailnetServiceWithACertificateAdvertisesOnlyTheFlaggedNode(t *testing.T
 	r.set(t, "cert-mode", "ok")
 	r.set(t, "approved", "")
 	r.flag(t, tailnetRigNode)
-	ev, out := r.run(t, 60)
+	ev, out := r.run(t, tailnetAdvertiserPeriodSeconds)
 	advertise := tailnetIndexOf(ev, 0, tailnetAdvertiseCall)
 	order := tailnetIndexOf(ev, 0, tailnetOrderCall)
 	if advertise < 0 || order < advertise {
@@ -446,8 +469,9 @@ func TestTailnetServiceWithACertificateIsReadyOnlyApprovedAndHoldingIt(t *testin
 	r := newTailnetRig(t, tailnetRigNode, tailnetWithCertificate)
 	r.set(t, "cert-mode", "ok")
 	r.flag(t, tailnetRigNode)
-	r.hook(t, `if [ "$now" -ge 1090 ] && [ ! -e "$d/approved" ]; then touch "$d/approved"; echo "$now approved" >>"$d/calls"; fi`)
-	ev, out := r.run(t, 200)
+	approveAt := tailnetRigStart + 90
+	r.hook(t, fmt.Sprintf(`if [ "$now" -ge %d ] && [ ! -e "$d/approved" ]; then touch "$d/approved"; echo "$now approved" >>"$d/calls"; fi`, approveAt))
+	ev, out := r.run(t, approveAt-tailnetRigStart+tailnetAdvertiserPeriodSeconds)
 	approved := tailnetIndexOf(ev, 0, "approved")
 	order := tailnetIndexOf(ev, 0, tailnetOrderCall)
 	switch {
@@ -466,7 +490,8 @@ func TestTailnetServiceWithACertificateIsReadyOnlyApprovedAndHoldingIt(t *testin
 	r = newTailnetRig(t, tailnetRigNode, tailnetWithCertificate)
 	r.set(t, "approved", "")
 	r.flag(t, tailnetRigNode)
-	ev, out = r.run(t, 600)
+	refused, _, _ := tailnetCertBackoffs(t)
+	ev, out = r.run(t, (tailnetCertOrderAttempts+1)*refused)
 	if n := tailnetCount(ev, 0, len(ev), tailnetOrderCall); n <= tailnetCertOrderAttempts {
 		t.Errorf("%d refused orders, want them retried past %d, uncounted:\n%s", n, tailnetCertOrderAttempts, tailnetDump(ev))
 	}
@@ -481,7 +506,12 @@ func TestTailnetServiceWithACertificateBoundsItsOrders(t *testing.T) {
 	r.set(t, "cert-mode", "fail")
 	r.set(t, "approved", "")
 	r.flag(t, tailnetRigNode)
-	ev, out := r.run(t, 4000)
+	_, step, jitter := tailnetCertBackoffs(t)
+	seconds := 0
+	for k := 1; k <= tailnetCertOrderAttempts; k++ {
+		seconds += step*k + jitter
+	}
+	ev, out := r.run(t, seconds)
 	orders, last := 0, -1
 	for i, e := range ev {
 		if strings.Contains(e.what, tailnetOrderCall) {

@@ -481,7 +481,7 @@ test("project list rows and board cards set an issue's priority in place", async
     ]);
 
     const unsetCard = page.getByRole("article", { name: `${unset.key} Unprioritized card` });
-    await expect(priorityBadge(unsetCard, "Priority")).toBeVisible();
+    await expect(priorityBadge(unsetCard, "No priority")).toBeVisible();
     const unsetPatch = page.waitForRequest(
       (request) =>
         request.method() === "PATCH" &&
@@ -691,7 +691,7 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
     await backAtTop();
 
     const priority = listTrigger(alphaCard, `Priority of ${alpha.key}`);
-    await touchHold(page, await centerOf(priority), 0);
+    await priority.tap();
     await expect(priority).toHaveAttribute("aria-expanded", "true");
     await expect(alphaCard).not.toHaveClass(/opacity-50/);
     await page.keyboard.press("Escape");
@@ -706,7 +706,7 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
       await expect(priority).toHaveAttribute("aria-expanded", "false");
     }
 
-    await touchHold(page, await centerOf(alphaCard.getByRole("link")), 0);
+    await alphaCard.getByRole("link").tap();
     await expect(page).toHaveURL(new RegExp(`/issues/${alpha.key}$`));
     await page.goBack();
     await expect(todo.getByRole("article")).toHaveCount(7);

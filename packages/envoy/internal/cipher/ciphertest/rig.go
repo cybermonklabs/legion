@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
@@ -149,6 +151,7 @@ type rigConfig struct {
 	rereadBudget         *ratelimit.Limit
 	storeCheck           func(ctx context.Context) error
 	observe              func(*http.Request)
+	renewalAnswer        time.Duration
 }
 
 const (
@@ -183,6 +186,7 @@ type providerConfig struct {
 	google         *oidctest.Issuer
 	secondCluster  *oidctest.Issuer
 	keysWaitArm    oidc.WaitArm
+	actorPilot     *exchange.ActorPilot
 }
 
 func WithKeysWaitArm(arm oidc.WaitArm) ProviderOption {
@@ -197,8 +201,21 @@ func WithGoogleIssuer(google *oidctest.Issuer) ProviderOption {
 	return func(c *providerConfig) { c.google = google }
 }
 
+// WithActorPilot sets the provider's BROKER_ACTOR_PILOT. Beside WithGoogleIssuer the Google
+// provider also boots the setting, so the pilot's Google token trades at GoogleMachineAudience.
+func WithActorPilot(pilot exchange.ActorPilot) ProviderOption {
+	return func(c *providerConfig) { c.actorPilot = &pilot }
+}
+
 func WithLease(lease time.Duration) Option {
 	return func(c *rigConfig) { c.lease = lease }
+}
+
+// WithRenewalAnswer has the broker answer each renewal of an enrollment with a lease that ends
+// after lease, while its store keeps the one WithLease gives. A client paces its renewals by the
+// answer, so it renews often, and a machine that stands still ends no enrollment.
+func WithRenewalAnswer(lease time.Duration) Option {
+	return func(c *rigConfig) { c.renewalAnswer = lease }
 }
 
 func WithPoolMaxConns(n int) Option {
@@ -334,6 +351,9 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 			config.observe(r)
 			mux.ServeHTTP(w, r)
 		})
+	}
+	if config.renewalAnswer > 0 {
+		handler = answerRenewals(t, handler, config.renewalAnswer)
 	}
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
@@ -630,7 +650,13 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	}
 	identities := config.identities
 	if identities == nil {
-		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm).Registry
+		var pilot map[string]string
+		if config.google != nil && config.actorPilot != nil {
+			p := config.actorPilot
+			pilot = map[string]string{"BROKER_ACTOR_PILOT": strings.Join([]string{p.Account, p.Subject, p.ActorUID, p.Registrar,
+				p.Owner, p.Project, p.Person, p.Session, GoogleMachineAudience}, "=")}
+		}
+		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm, pilot).Registry
 	}
 	enrollments, err := enroll.New(&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}, requests.PendingEnder{})
 	if err != nil {
@@ -651,6 +677,7 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		Projects:    config.projectAccess,
 		Hold:        config.hold,
 		KeysWaitArm: config.keysWaitArm,
+		ActorPilot:  config.actorPilot,
 		PaneRegistrars: []identity.Account{
 			{Kind: pods, Address: DaemonExchangeAccount}, {Kind: pods, Address: ExchangeAccount},
 		},
@@ -959,4 +986,31 @@ func (r *Rig) SetPodOperator(account, person string) {
 		return
 	}
 	r.podOperators[account] = person
+}
+
+func answerRenewals(t testing.TB, broker http.Handler, lease time.Duration) http.Handler {
+	routes := http.NewServeMux()
+	routes.Handle("/", broker)
+	routes.HandleFunc("POST /v1/enrollments/{id}/renew", func(w http.ResponseWriter, r *http.Request) {
+		answer := httptest.NewRecorder()
+		broker.ServeHTTP(answer, r)
+		body := answer.Body.Bytes()
+		if answer.Code == http.StatusOK {
+			var renewed struct {
+				LeaseExpiresAt time.Time `json:"lease_expires_at"`
+			}
+			err := json.Unmarshal(body, &renewed)
+			if err != nil || !renewed.LeaseExpiresAt.After(time.Now()) {
+				t.Errorf("ciphertest: the broker answered a renewal %q (%v); want a lease_expires_at still to come", body, err)
+			}
+			if body, err = json.Marshal(map[string]any{"lease_expires_at": time.Now().Add(lease)}); err != nil {
+				t.Errorf("ciphertest: encode a renewal's answer: %v", err)
+			}
+		}
+		maps.Copy(w.Header(), answer.Header())
+		w.Header().Del("Content-Length")
+		w.WriteHeader(answer.Code)
+		_, _ = w.Write(body)
+	})
+	return routes
 }

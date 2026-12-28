@@ -4,16 +4,23 @@ set -euo pipefail
 me=pack-plugin
 refuse() {
   echo "$me: $*" >&2
-  echo "usage: $0 <pi-envoy|pi-legion> <out dir>" >&2
+  echo "usage: $0 <pi-envoy|pi-legion> <out dir> [--daemon-contract <n>]" >&2
   exit 2
 }
 
-[ $# -eq 2 ] || refuse "expected two arguments, the package to pack (pi-envoy or pi-legion) and the directory the tarball is written to"
+[ $# -eq 2 ] || [ $# -eq 4 ] || refuse "expected two arguments, the package to pack (pi-envoy or pi-legion) and the directory the tarball is written to, and optionally --daemon-contract <n> after them"
 package=$1
 case "$package" in
 pi-envoy | pi-legion) ;;
 *) refuse "'$package' is not a plugin this checkout packs; the first argument is pi-envoy or pi-legion" ;;
 esac
+declared=
+if [ $# -eq 4 ]; then
+  [ "$3" = --daemon-contract ] || refuse "'$3' is no option of this script; the one it takes, after the two arguments, is --daemon-contract <n>"
+  [ "$package" = pi-legion ] || refuse "--daemon-contract is for pi-legion alone: $package speaks no daemon API contract"
+  [[ $4 =~ ^[1-9][0-9]*$ ]] || refuse "--daemon-contract takes a positive integer, and '$4' is not one"
+  declared=$4
+fi
 out=$(realpath -m -- "$2")
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)
 case "$out/" in
@@ -35,6 +42,7 @@ while [[ $base == *[?\\]* ]]; do base=$(dirname -- "$base"); done
 work=$(mktemp -d "$base/$me.XXXXXXXX")
 cleanup() {
   local st=$?
+  find -P "$work" -type d ! -perm -u=w -exec chmod u+w -- {} + || true
   rm -rf "$work" || true
   exit "$st"
 }
@@ -62,8 +70,7 @@ for path in "$root"/packages/*; do
 done
 for path in "$src"/*; do
   case "${path##*/}" in
-  dist) ;;
-  node_modules) ln -s "$path" "$staged/node_modules" ;;
+  dist | node_modules | package.json) ;;
   *) cp -a "$path" "$staged/" ;;
   esac
 done
@@ -78,10 +85,13 @@ esac
 filter='.omp.extensions = [$bundle]'
 contract=null
 if [ "$package" = pi-legion ]; then
-  contract=$(bash "$root/scripts/daemon-contract.sh")
+  contract=${declared:-$(bash "$root/scripts/daemon-contract.sh")}
   filter="$filter | .legion.daemonApiVersion = \$contract"
 fi
 jq --arg bundle "dist/$entry.js" --argjson contract "$contract" "$filter" "$manifest" >"$staged/package.json"
+trap list_stage ERR
+bun "$root/scripts/bundled-dependencies.ts" --stage "$src" "$staged"
+trap - ERR
 
 packed=$work/packed
 mkdir "$packed"

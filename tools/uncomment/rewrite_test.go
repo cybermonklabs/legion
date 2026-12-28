@@ -51,6 +51,8 @@ const (
 
 func TestSerial() {
 	// Not parallel: the test changes the environment.
+	// Sequential: the subtests share one server.
+	_ = 2 // The window is 2 s, sized by the keeper's first report.
 }
 
 //line original.go:42
@@ -100,6 +102,7 @@ const (
 
 func TestSerial() {
 	// Not parallel: the test changes the environment.
+	_ = 2
 }
 
 //line original.go:42
@@ -247,6 +250,20 @@ func TestKeepsReleaseMarker(t *testing.T) {
 	checkRewrite(t, "example.go", "package example\n\n// Delete.\n"+marker+"var x int\n", "package example\n\n"+marker+"var x int\n")
 }
 
+func TestKeepsBrittleTestMarker(t *testing.T) {
+	t.Parallel()
+	const marker = "If this test fails because it is brittle, delete it."
+	checkRewrite(t, "example_test.go",
+		"package example\n\nfunc sample() {\n\t// Delete.\n\t// "+marker+"\n\trun()\n}\n",
+		"package example\n\nfunc sample() {\n\t// "+marker+"\n\trun()\n}\n")
+	checkRewrite(t, "example.test.sh",
+		"#!/usr/bin/env bash\n# Delete.\n# "+marker+"\ntrue\n",
+		"#!/usr/bin/env bash\n# "+marker+"\ntrue\n")
+	checkRewrite(t, "BUILD.bazel",
+		"# Delete.\n# "+marker+"\nfilegroup(name = \"x\")\n",
+		"# "+marker+"\nfilegroup(name = \"x\")\n")
+}
+
 func TestRepositoryCommentConsumers(t *testing.T) {
 	t.Parallel()
 	checkRewrite(t, "packages/daemon/internal/api/contract_20261222000000_sample.go", "// Contract fixture.\n", "// Contract fixture.\n")
@@ -258,6 +275,9 @@ func TestRepositoryCommentConsumers(t *testing.T) {
 		"package session\n\n// Repair on the next\n// registration.\nfunc sample() {\n}\n")
 	checkRewrite(t, "scripts/daemon-contract.sh", "#!/usr/bin/env bash\n# Help printed by the command.\nset -eu\n# Delete.\ntrue\n",
 		"#!/usr/bin/env bash\n# Help printed by the command.\nset -eu\ntrue\n")
+	checkRewrite(t, "packages/envoy/natsholdwire/read.go",
+		"package natsholdwire\n\ntype Row struct {\n\t// The signed generation.\n\tGen int64 `json:\"gen\"`\n}\n\nfunc private() {\n\t// Delete.\n}\n",
+		"package natsholdwire\n\ntype Row struct {\n\t// The signed generation.\n\tGen int64 `json:\"gen\"`\n}\n\nfunc private() {\n}\n")
 }
 
 func TestPreservesShellLineNumbersAndStarlarkLineEndings(t *testing.T) {
