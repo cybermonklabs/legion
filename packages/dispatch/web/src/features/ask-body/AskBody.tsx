@@ -14,7 +14,7 @@ import { createPortal } from "react-dom";
 import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { AskRewriteAnswer } from "../../api/types";
-import { ARM_ON_PRESS, firstFocusableIn } from "../../components/focus-place";
+import { ARM_ON_PRESS, firstFocusableIn, focusLost } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { UrgencyWord } from "../../components/list/urgency";
 import { askUrgency } from "../../components/list/urgency-words";
@@ -56,7 +56,7 @@ import { originalOption } from "../inbox/ask-rewrite";
 import { askTurnHolder } from "../inbox/ask-turn";
 import { useBlockQuestion } from "../inbox/block-question";
 import { RewriteBadge } from "../inbox/RewriteBadge";
-import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
+import { handOffFrom, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, useAnswerWords } from "../inbox/useAskAnswerForm";
 import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import type { DocumentOwner } from "../refs/routes";
@@ -250,6 +250,14 @@ export function AskBody({
   }, [changing, formRef, takeChangeFocus]);
   const tooltips = useTooltips();
   const focusedChoice = useRef<HTMLButtonElement | null>(null);
+  const choiceLeft = useRef<{ byReader: boolean; button: HTMLButtonElement } | null>(null);
+  useLayoutEffect(() => {
+    const left = choiceLeft.current;
+    choiceLeft.current = null;
+    if (left !== null && formRef.current !== null && focusLost()) {
+      handOffFrom(formRef.current, left.button, left.byReader);
+    }
+  });
   const focusAskBackInstead = useCallback(
     (button: HTMLButtonElement | null) => {
       if (button === null) return undefined;
@@ -258,13 +266,12 @@ export function AskBody({
         button.focus();
       }
       return () => {
-        const form = formRef.current;
-        if (form !== null && document.activeElement === button) {
-          handOffFocus(form, askedBack.current);
+        if (document.activeElement === button) {
+          choiceLeft.current = { button, byReader: askedBack.current };
         }
       };
     },
-    [askedBack, formRef, takeChoiceFocus]
+    [askedBack, takeChoiceFocus]
   );
   const urgency = askUrgency(displayedAsk.urgency);
   const drawsUrgencyWord = kindWords && (urgency === "blocking" || urgency === "high");

@@ -233,7 +233,9 @@ export function SplitButton({
               if (item !== undefined && !event.metaKey && !event.ctrlKey && !event.altKey) {
                 event.preventDefault();
                 event.stopPropagation();
-                run(item);
+                const pressed = list.find((one) => one.dataset.askMenuItem === item.id);
+                pressed?.focus();
+                pressed?.click();
               }
             }}
           >

@@ -659,6 +659,81 @@ test("a question back that lands keeps its press through the read it starts, so 
   }
 });
 
+const ASKS_BACK: Record<string, (user: UserEvent, pane: HTMLElement) => Promise<void>> = {
+  "Ask back instead": async (user, pane) => {
+    await user.click(within(pane).getByRole("button", { name: "Answer" }));
+    const askBack = await within(pane).findByRole("button", { name: "Ask back instead" });
+    act(() => askBack.focus());
+    await user.keyboard("{Enter}");
+  },
+  "`b` on Ask back instead": async (user, pane) => {
+    await user.click(within(pane).getByRole("button", { name: "Answer" }));
+    const askBack = await within(pane).findByRole("button", { name: "Ask back instead" });
+    act(() => askBack.focus());
+    await user.keyboard("b");
+  },
+  "`b` in More actions": async (user, pane) => {
+    const more = within(pane).getByRole("button", { name: "More actions" });
+    act(() => more.focus());
+    await user.keyboard("{Enter}");
+    await screen.findByRole("menuitem", { name: /^Ask back/ });
+    await user.keyboard("b");
+  },
+};
+
+test.each([
+  ["Ask back instead", 1024],
+  ["Ask back instead", 1440],
+  ["`b` on Ask back instead", 1024],
+  ["`b` on Ask back instead", 1440],
+  ["`b` in More actions", 1024],
+  ["`b` in More actions", 1440],
+])(
+  "%s at %i px hands the focus to the next question once the read after it takes the question away",
+  async (way, width) => {
+    const user = userEvent.setup();
+    const restoreWidth = setInboxViewport({ width });
+    const x = inboxIssue("ask-a", "CORE-1", "Which approach?");
+    const y = inboxIssue("ask-b", "CORE-2", "Which format?");
+    const sent = Promise.withResolvers<Comment>();
+    const createComment = answerIssueComments().mockReturnValue(sent.promise);
+    const getAsk = mockAskReads([x, y]);
+    const reread = Promise.withResolvers<InboxRow[]>();
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([x, y]);
+    const getIssue = mockIssueReads();
+    const stopFixup = emulateChromiumFocusFixup();
+    const { unmount } = renderInbox("/?item=ask-a", { main: true });
+    try {
+      const pane = await screen.findByTestId("inbox-pane");
+      await writeAnswer(user, pane, "Ship what, exactly?");
+      await ASKS_BACK[way]?.(user, pane);
+      await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+      await afterFrameAndTasks();
+      getInbox.mockReturnValue(reread.promise);
+      await act(async () => {
+        sent.resolve(postedComment("CORE-1", "ask-a", "Ship what, exactly?"));
+        await sent.promise;
+      });
+      await afterFrameAndTasks();
+      expect(document.activeElement).not.toBe(document.body);
+
+      await act(async () => reread.resolve([y]));
+      await waitFor(() => expect(address()).toBe("/?item=ask-b"));
+      await afterFrameAndTasks();
+      expect(focusedTarget()).toBe("inbox-pane-scroller");
+    } finally {
+      await act(async () => reread.resolve([y]));
+      unmount();
+      stopFixup();
+      restoreWidth();
+      getIssue.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+      createComment.mockRestore();
+    }
+  }
+);
+
 test("a question back hands the focus on when an earlier read of the Inbox was paused at its landing", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
