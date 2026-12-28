@@ -115,6 +115,47 @@ func TestAnotherWorktreesFetchOnDiskHoldsNothingUp(t *testing.T) {
 	}
 }
 
+func TestHeldPacksReadsEachProcessOnce(t *testing.T) {
+	proc := t.TempDir()
+	pid := os.Getpid()
+	group, err := syscall.Getpgid(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fds := filepath.Join(proc, strconv.Itoa(pid), "fd")
+	if err := os.MkdirAll(fds, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pack := filepath.Join(t.TempDir(), "tmp_pack_test")
+	if err := os.WriteFile(pack, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(pack, filepath.Join(fds, "3")); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(pack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fdReads := 0
+	held, read := heldPacks(proc, []int{group}, map[string]os.FileInfo{"tmp_pack_test": info}, func(dir string) ([]os.DirEntry, error) {
+		entries, err := os.ReadDir(dir)
+		switch filepath.Clean(dir) {
+		case proc:
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("fixture process listing = %v, %v", entries, err)
+			}
+			return append(entries, entries[0]), nil
+		case fds:
+			fdReads++
+		}
+		return entries, err
+	})
+	if !read || !held["tmp_pack_test"] || fdReads != 1 {
+		t.Fatalf("held packs = %v, read = %t, fd listings = %d, want the pack found in one fd listing", held, read, fdReads)
+	}
+}
+
 func TestAPackGoneWhileAProcessCannotBeReadCountsOnlyWhileItCannot(t *testing.T) {
 	t.Parallel()
 	if os.Geteuid() == 0 {
