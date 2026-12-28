@@ -56,6 +56,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -107,6 +108,8 @@ type CIRecords = delivery.CIRecords
 
 // Deps are the API's application dependencies.
 type Deps struct {
+	ProcessRoles roles.Set
+
 	Store    *store.Store
 	Identity identity.Identity
 	// IdentityCache is the process's identity cache: the personal tokens this server resolves are
@@ -278,11 +281,12 @@ type Deps struct {
 	// deadline, and its transaction's idle_in_transaction_session_timeout. Zero keeps
 	// DefaultIssueStreamBound (130 s).
 	IssueStreamBound time.Duration
-	// SearchItemsWorkerRuns says this server's process runs the search items worker (cmd/dispatch,
-	// RunSearchItemsWorker, woken by each commit that queued a row), so a write reaches
-	// search_items within about a second of its commit. Where it is false, as for every server a
-	// test builds, a search of the present drains search_items_queue before it reads
-	// (drainSearchItemsBeforeSearch), so it reads every write committed before it.
+	// SearchItemsWorkerRuns says a worker process runs the search items worker (cmd/dispatch,
+	// RunSearchItemsWorker, woken by each commit that queued a row), this process or another of
+	// the same database, so a write reaches search_items within about a second of its commit.
+	// Where it is false, as for every server a test builds, a search of the present drains
+	// search_items_queue before it reads (drainSearchItemsBeforeSearch), so it reads every write
+	// committed before it.
 	SearchItemsWorkerRuns bool
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
@@ -706,7 +710,7 @@ type DepsInput struct {
 	SearchAddedIssues bool
 	// IssueStreamBound is DISPATCH_ISSUE_STREAM_BOUND. See Deps.IssueStreamBound.
 	IssueStreamBound time.Duration
-	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
+	// SearchItemsWorkerRuns says a worker process of the same database runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files files.Store
@@ -1077,7 +1081,7 @@ type RouteMux interface {
 	HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request))
 }
 
-// Register mounts every native-workspace route on mux, at /api/v1 and at /api/v2. Each route is
+// Register mounts the routes of Deps.ProcessRoles on mux. Each native-workspace route is
 // declared in a file of its own, route_<path>+<method>.go (routeDecl in routes_table.go for
 // /api/v1, and routeRow via declareRow for /api/v2, routes_versions.go); the same table answers
 // GET /api/v1 and GET /api/v2, each with the routes of its own version.
@@ -1175,7 +1179,7 @@ type Background struct {
 	ArmExit func(time.Time)
 	// SettleDeliveries is one pass of the delivery sweep (settleOwedDeliveries): it settles the
 	// owed attempts nothing can send any more and sends none, since the outbox's relay sends every
-	// delivery (dispatch://INFRA-7343). The maintenance loop runs it (RunMaintenanceSweep).
+	// delivery (dispatch://INFRA-7343). RunDeliveryResume runs it under a lease of its own.
 	SettleDeliveries func(context.Context) error
 	// EventHead is the event_head GET /auth/whoami answers (eventFeedHead): an id at or below which
 	// every event is already final, which a page resumes its first events subscription from.
@@ -1193,10 +1197,10 @@ type Background struct {
 	// registered with a Store has an event log to answer for.
 	EventHorizon func() *events.Horizon
 	// RunCheckStates is the check states settler's loop (runCheckStates, check_states.go), which
-	// every process runs on its own reservation of the lease pool and its listener hub's wake on
-	// CheckStatesOwedChannel, until ctx ends: it publishes one check.state_changed event for each
-	// change of the state of a `before_merge` check at an open head, or at a head an open pull
-	// request has left.
+	// each process whose roles include worker runs on its own reservation of the lease pool and its
+	// listener hub's wake on CheckStatesOwedChannel, until ctx ends: it publishes one
+	// check.state_changed event for each change of the state of a `before_merge` check at an open
+	// head, or at a head an open pull request has left.
 	RunCheckStates func(ctx context.Context, leases duty.Leases, wake <-chan struct{})
 	// PostSystemMessage posts message on its issue under its own id (model.SystemMessage), written
 	// by actor, a system actor of Dispatch's own, through the one writer every issue message goes
@@ -1435,6 +1439,10 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
 	}
+	set := deps.ProcessRoles
+	if set == 0 {
+		set = roles.All
+	}
 	memory := memorybudget.Limit()
 	s := &server{
 		deps: deps, lifetime: lifetime, telemetry: deps.Telemetry,
@@ -1466,7 +1474,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		liveAgentView:  {start: s.startAgentView},
 	}
 	s.eventRelay = newEventStreamRelay(s, lifetime)
-	s.takeBootMark()
+	if set.Has(roles.API) {
+		s.takeBootMark()
+	}
 	// The relay's settle notices the waiting requests of this process read (R5,
 	// delivery_intent_wait.go): one handler for the channel the relay's settle notifies and one
 	// callback for each new connection of the hub, registered here, before cmd/dispatch runs the
@@ -1504,6 +1514,25 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		s.testHooks = startTestHookFanout(s, lifetime)
 	}
 	routes := s.routes()
+	s.resultsRefusal = resultsOnlyRefusal(routes)
+	s.deploysRefusal = deploysOnlyRefusal(routes)
+	s.approveRefusal = approveOnlyRefusalFor(routes)
+	if refused := callerRuleRefusals(routes, socketMounts); len(refused) > 0 {
+		panic("api.Register: the route table holds a route whose caller rule cannot be mounted: " + strings.Join(refused, "; "))
+	}
+	if set.Has(roles.API) {
+		s.mountRouteTable(mux, routes)
+	}
+	if set.Has(roles.Rooms) {
+		s.mountDocumentSocket(mux)
+	}
+	if set.Has(roles.API) {
+		liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
+	}
+	return s
+}
+
+func (s *server) mountRouteTable(mux RouteMux, routes []apiRoute) {
 	if undecidable := s.undecidableWrites(routes); len(undecidable) > 0 {
 		// A mutating row the project check cannot decide would serve a project-scoped caller a
 		// write nothing judged, so the table is refused rather than mounted (project_scope.go).
@@ -1525,21 +1554,12 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// (routeDecl.Read, routeRow.Read, routeRow.CallerIntrospection).
 		panic("api.Register: the route table has invalid read classes or caller-introspection marks: " + strings.Join(refused, "; "))
 	}
-	if refused := callerRuleRefusals(routes, socketMounts); len(refused) > 0 {
-		panic("api.Register: the route table holds a route whose caller rule cannot be mounted: " + strings.Join(refused, "; "))
-	}
 	if refused := sightClassRefusals(routes); len(refused) > 0 {
 		// A route that states no sight class is one nobody has read for what it answers a caller
 		// that does not see its rows, so the table is refused rather than mounted with such a
 		// caller served by nothing anyone decided (routeDecl.Sight, sight.go).
 		panic("api.Register: the route table holds a route whose sight class the gate cannot hold: " + strings.Join(refused, "; "))
 	}
-	// The route table carries both lists and the introspection routes the server will mount.
-	// The approve list was compiled into the rows as routes built them (applyApprovePolicy), which
-	// refused a table it does not map onto; the refusal's wording is read from those rows.
-	s.resultsRefusal = resultsOnlyRefusal(routes)
-	s.deploysRefusal = deploysOnlyRefusal(routes)
-	s.approveRefusal = approveOnlyRefusalFor(routes)
 	for _, version := range []apiVersion{apiV1, apiV2} {
 		going, err := buildGoingCatalogue(routes, version)
 		if err != nil {
@@ -1596,11 +1616,12 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 			goingWrites.HandleFunc(route.Method+" "+route.Pattern, handler)
 		}
 	}
-	if websocket, ok := deps.Docs.(documentSocket); ok {
+}
+
+func (s *server) mountDocumentSocket(mux RouteMux) {
+	if websocket, ok := s.deps.Docs.(documentSocket); ok {
 		documentSocketPath.Handle(mux, s.documentSocketHandler(websocket))
 	}
-	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
-	return s
 }
 
 func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
@@ -2883,7 +2904,7 @@ func deploysOnlyRefusal(routes []apiRoute) string {
 // resultsOnlyRefusal is the message of every 403 RESULTS_ONLY_TOKEN refuseLimitedToken answers:
 // the routes that state ResultsScope, in words, in the order routes() mounts them (by pattern and
 // then method), followed by the mounted caller-introspection routes (callerIntrospectionRefusalSuffix).
-// It is built once from the rows the server mounts (register), so it names every such route a
+// It is built once from the rows of the route table (register), so it names every such route a
 // running Dispatch mounts, and no other. Only a route file states ResultsScope, so every route
 // of the results list is a /api/v1 route.
 func resultsOnlyRefusal(routes []apiRoute) string {
@@ -3426,7 +3447,11 @@ func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 			return nil, err
 		}
 	}
-	if decoder.More() {
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		var maxBytes *http.MaxBytesError
+		if errors.As(err, &maxBytes) {
+			return nil, tooLarge
+		}
 		return nil, errorf(apicode.InvalidJSON, "request body must contain one JSON value")
 	}
 	return read.Bytes(), nil

@@ -159,6 +159,11 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_VERDICT_APP_ID", "5341240")
 		},
 	}
+	for _, pool := range poolSizeFields {
+		cases[pool.setting] = func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(nil), pool.setting, "81")
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(cases)) {
 		if integerRows[name] == nil {
 			t.Errorf("a case for %s, whose row of the settings table has no integer kind", name)

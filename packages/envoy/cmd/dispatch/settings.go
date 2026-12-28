@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -41,6 +43,8 @@ type integerRule struct {
 }
 
 var positiveInteger = &integerRule{Min: 1, Max: math.MaxInt, Expected: "a positive integer"}
+
+var poolConnections = &integerRule{Min: 0, Max: math.MaxInt, Expected: "a whole number of connections", RefuseBlank: true}
 
 var tokensPerMinute = &integerRule{Min: 1, Max: math.MaxInt, Expected: "a positive integer, the deployment's tokens-per-minute quota"}
 
@@ -82,6 +86,32 @@ func orderedSettings(groups []settingGroup) []setting {
 		rows = append(rows, group.Settings...)
 	}
 	return rows
+}
+
+func collectPoolSizes(env settingValues, problems *settingProblems) store.PoolSizes {
+	var sizes store.PoolSizes
+	for _, pool := range sizes.Settings() {
+		size, set, err := integerSetting(env, pool.Setting)
+		problems.invalid(pool.Setting, err)
+		if set {
+			*pool.Size = new(int(size))
+		}
+	}
+	return sizes
+}
+
+func poolDemand(set roles.Set, sizes store.PoolSizes, problems *settingProblems) int {
+	for _, refused := range sizes.Refusals(set) {
+		problems.invalid(refused.Setting, refused)
+	}
+	var names []string
+	for _, pool := range sizes.Settings() {
+		names = append(names, pool.Setting)
+	}
+	if problems.has(names...) {
+		return 0
+	}
+	return store.ConnectionsFor(set, sizes)
 }
 
 var removedSettings = []removedSetting{
