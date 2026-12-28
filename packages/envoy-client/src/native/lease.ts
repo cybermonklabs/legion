@@ -41,6 +41,8 @@ export interface Lease {
   /** The service answered `claim_again` for the epoch, so its release waits for nothing. */
   readonly voided: boolean;
   readonly leaving: RoleReleaseMode | undefined;
+  /** How the host last let the role go, for an epoch that a late claim gives after that. */
+  readonly goesBy: RoleReleaseMode;
   readonly drop: bigint | undefined;
   readonly force: { readonly seen: bigint | undefined } | undefined;
   readonly previous: string | undefined;
@@ -73,6 +75,7 @@ export function newLease(me: Lease["me"]): Lease {
     stale: false,
     voided: false,
     leaving: undefined,
+    goesBy: "release",
     drop: undefined,
     force: undefined,
     previous: undefined,
@@ -95,6 +98,7 @@ export function want(lease: Lease, now: number, previous?: string): Lease {
     wanted: true,
     asked: "due",
     leaving: lease.epoch === undefined ? undefined : lease.leaving,
+    goesBy: "release",
     force: undefined,
     previous: previous ?? lease.previous,
     claim: renewal(lease, now),
@@ -109,6 +113,7 @@ export function take(lease: Lease, seen: bigint | undefined): Lease {
     wanted: true,
     asked: "due",
     leaving: lease.epoch === undefined ? undefined : lease.leaving,
+    goesBy: "release",
     force: { seen },
     denied: false,
     said: undefined,
@@ -122,6 +127,7 @@ export function giveUp(lease: Lease, mode: RoleReleaseMode): Lease {
     wanted: false,
     asked: "no",
     leaving: canBeHeld ? mode : undefined,
+    goesBy: mode,
     force: undefined,
     claim: undefined,
     holderBy: undefined,
@@ -139,7 +145,7 @@ export function nextCall(
   settled: boolean
 ): { readonly call?: LeaseCall; readonly at?: number } {
   if (lease.drop !== undefined) {
-    return { call: { verb: "release", epoch: lease.drop, mode: "release" } };
+    return { call: { verb: "release", epoch: lease.drop, mode: lease.goesBy } };
   }
   if (lease.leaving !== undefined && lease.epoch !== undefined) {
     return settled ? { call: { verb: "release", epoch: lease.epoch, mode: lease.leaving } } : {};
@@ -173,7 +179,7 @@ export function sent(lease: Lease, call: LeaseCall, now: number): Lease {
 
 /** What goes out in place of `open`, a call that got no answer. */
 export function again(open: LeaseCall, lease: Lease, now: number, settled: boolean): LeaseCall {
-  if (open.verb === "release") return { ...open, mode: lease.leaving ?? open.mode };
+  if (open.verb === "release") return { ...open, mode: lease.wanted ? open.mode : lease.goesBy };
   const { call } = nextCall(lease, now, settled);
   if (call?.verb === "release") return call;
   if (open.verb === "read") return open;

@@ -995,6 +995,57 @@ describe("claims", () => {
     expect(isKept(bench)).toBe(false);
   });
 
+  test("K9: a role that a late claim gives goes as the host last let it go", async () => {
+    const LATE = { request: { lateBy: 20_000 } } as const;
+    const LOST = { answer: "lost" } as const;
+    for (const [fault, after] of [
+      [LATE, 1],
+      [LATE, 6],
+      [LOST, 5],
+    ] as const) {
+      for (const mode of ["release", "hand_back"] as const) {
+        const bench = newBench();
+        bench.service.plan("claim", fault);
+        bench.start();
+        await bench.run(after);
+        void bench.program.mail.release(REVIEWER, mode);
+        await bench.run(3 * MINUTE);
+        const holder = bench.service.role("reviewer").holder;
+        expect([after, holder?.released, holder?.handedBack]).toEqual([
+          after,
+          mode === "release",
+          mode === "hand_back",
+        ]);
+      }
+    }
+  });
+
+  test("K9: a wish after the hand back counts, also under rights that lack the role", async () => {
+    const bench = newBench();
+    bench.service.plan("claim", { request: { lateBy: 20_000 } });
+    bench.start();
+    await bench.run(1);
+    void bench.program.mail.release(REVIEWER, "hand_back");
+    bench.program.mail.want(REVIEWER);
+    bench.program.signInAgain(rightsTo("OPS"));
+    await bench.run(3 * MINUTE);
+    expect(bench.asked("release")).toEqual([`release reviewer release ${String(epochOf(bench))}`]);
+  });
+
+  test("K9: a hand back after the rights lost the role counts for its release", async () => {
+    const bench = await held();
+    bench.service.plan("release", { request: "lost" });
+    bench.program.signInAgain(rightsTo("OPS"));
+    await bench.run(1);
+    void bench.program.mail.release(REVIEWER, "hand_back");
+    await bench.run(MINUTE);
+    const epoch = String(epochOf(bench));
+    expect(bench.asked("release")).toEqual([
+      `release reviewer release ${epoch}`,
+      `release reviewer hand_back ${epoch}`,
+    ]);
+  });
+
   test("K9: a claim that arrives in an outage which outlasts the 12 minutes", async () => {
     for (const isUnavailable of [false, true]) {
       const bench = newBench();
