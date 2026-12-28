@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -609,7 +610,7 @@ func (s *rulesServer) reconcileOnce(t *testing.T) string {
 	t.Helper()
 	passLine := logLine("ci reconcile pass")
 	before := len(s.process.logLines(passLine))
-	if _, err := s.leases.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, blockIndexLeaseNamespace, "ci-reconcile"); err != nil {
+	if _, err := s.leases.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, "ci-reconcile"); err != nil {
 		t.Fatalf("give back the lease ci-reconcile: %v", err)
 	}
 	testwait.Eventually(t, "the CI reconcile loop to take its lease", func() bool {
@@ -618,10 +619,10 @@ func (s *rulesServer) reconcileOnce(t *testing.T) string {
 		err := s.database.Pool.QueryRow(t.Context(), `select exists (select 1 from pg_locks
 			where locktype = 'advisory' and granted and objsubid = 2 and classid = $1::int4::oid and objid = hashtext($2)::oid
 			and database = (select oid from pg_database where datname = current_database()))`,
-			blockIndexLeaseNamespace, "ci-reconcile").Scan(&taken)
+			duty.LeaseNamespace, "ci-reconcile").Scan(&taken)
 		return err == nil && taken || len(s.process.logLines(passLine)) > before
 	})
-	if _, err := s.leases.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, blockIndexLeaseNamespace, "ci-reconcile"); err != nil {
+	if _, err := s.leases.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, "ci-reconcile"); err != nil {
 		t.Fatalf("take the lease ci-reconcile again: %v", err)
 	}
 	var lines []logtest.Line
@@ -931,7 +932,7 @@ func holdBackgroundLeases(t *testing.T, databaseURL string) *pgx.Conn {
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	for _, name := range rulesBackgroundLeases {
 		var taken bool
-		if err := conn.QueryRow(t.Context(), `select pg_try_advisory_lock($1, hashtext($2))`, blockIndexLeaseNamespace, name).Scan(&taken); err != nil || !taken {
+		if err := conn.QueryRow(t.Context(), `select pg_try_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, name).Scan(&taken); err != nil || !taken {
 			t.Fatalf("take the lease %s: taken %v, %v", name, taken, err)
 		}
 	}
