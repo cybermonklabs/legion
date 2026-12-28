@@ -23,8 +23,8 @@ LABEL = re.compile(r"//[A-Za-z0-9_@./+-]*:[A-Za-z0-9_@./+-]+")
 ROLES = ("reference", "under-test", "decision", "control")
 # A run's own command line is read by one rule: a word is known, or it is UNKNOWN and named. A
 # reader that keeps the options it knows and drops the rest is blind to every option nobody
-# thought of. `tools/testkeys/ci.go` reads the same command line by the same rule. A word can
-# carry a credential, so an UNKNOWN never shows a value, and no value that could hold one is kept.
+# thought of. A word can carry a credential, so an UNKNOWN never shows a value, and no value that
+# could hold one is kept.
 #
 # The options that say how often, how long and in how many shards a test runs. They are recorded,
 # since a reader of the run needs them, and none of them leaves a test out by name.
