@@ -70,6 +70,9 @@ func (c Caller) Sees(project string, public Public) Answer {
 	return sees(project, c.Projects, public)
 }
 
+// Names says whether the caller's token names project, or sees every one.
+func (c Caller) Names(project string) bool { return c.SeesAll || slices.Contains(c.Projects, project) }
+
 func (c Caller) sight() native.Visibility {
 	if c.SeesAll {
 		return native.Visibility{}

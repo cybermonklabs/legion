@@ -35,12 +35,14 @@ type Mentions struct {
 	Placed   bool
 }
 
-// Message is what a send brings about its message.
+// Message is what a send brings about its message. Outside is true for a session whose token does not name
+// the project of To: an edge listener holds back a notice that is stored for that session under this project.
 type Message struct {
-	To     Role
-	From   Sender
-	ID     string
-	Origin string
+	To      Role
+	From    Sender
+	Outside bool
+	ID      string
+	Origin  string
 	Mentions
 	NoticeID      string
 	NoticeEventID string
@@ -85,6 +87,8 @@ func NewCopy(m Message) (CopyRecord, error) {
 		c.NoticeTo = dispatchNotices + m.To.Key()
 	case m.From.Kind == CallerDaemon:
 		c.NoticeTo = m.DaemonLane
+	case m.From.Session != "" && m.Outside:
+		c.NoticeTo = sessionNotices + contracts.NoProject + "." + m.From.Session
 	case m.From.Session != "":
 		c.NoticeTo = sessionNotices + m.To.Project + "." + m.From.Session
 	}
