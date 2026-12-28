@@ -45,6 +45,7 @@ type neighbourCPUFile struct {
 	Minutes             int                    `json:"minutes"`
 	CPUSecondsPerSecond neighbourMinutes       `json:"cpu_s_per_s"`
 	VCPUs               int                    `json:"vcpus"`
+	SentShare           neighbourMinutes       `json:"sent_share"`
 	MeasuredCPU         neighbourMinutes       `json:"measured_cpu_s_per_s"`
 	ShareSource         string                 `json:"share_source"`
 	Groups              []neighbourCPUGroup    `json:"groups"`
@@ -287,9 +288,9 @@ shape-price prices the neighbours' own instance at tier.`)
 	return nil
 }
 
-// errNeighbourLate is a read of a window whose last minute Cloud Monitoring holds in part: its samples
-// end some seconds past the full minute, and Google holds each some minutes later.
-var errNeighbourLate = errors.New("Cloud Monitoring holds the window's last minute in part")
+// errNeighbourLate is a read of a window that Cloud Monitoring holds in part: a sample ends some seconds
+// past the full minute, and Google holds each some minutes later.
+var errNeighbourLate = errors.New("Cloud Monitoring holds the window in part")
 
 const (
 	neighbourLatePoll = 20 * time.Second
@@ -298,6 +299,19 @@ const (
 
 func neighbourLateError(end time.Time, metric string) error {
 	return fmt.Errorf("%w: the window ends at %s, and no sample of %s ends after it", errNeighbourLate, end.UTC().Format(time.RFC3339), metric)
+}
+
+func neighbourWholeWindow(metric string, first, n int, held func(m int) bool) error {
+	var missing []string
+	for m := first; m < first+n; m++ {
+		if !held(m) {
+			missing = append(missing, fmt.Sprintf("minute %d", m))
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: %s holds nothing of %s", errNeighbourLate, metric, strings.Join(missing, ", "))
 }
 
 func minuteIndex(start, end time.Time) (int, bool) {
@@ -328,10 +342,22 @@ func readNeighbourCPU(ctx context.Context, api string, tokens oauth2.TokenSource
 	if len(cpu) == 0 {
 		return f, errNoCloudSQLSample(neighbourCPUUsageMetric, databaseID, ws, we)
 	}
+	var held [60]bool
 	for _, p := range cpu {
 		if m, ok := index(p.At); ok {
+			held[m] = true
 			f.CPUSecondsPerSecond[m] += p.Value / cloudsqlAlignment.Seconds()
 		}
+	}
+	if err := neighbourWholeWindow(neighbourCPUUsageMetric, first, n, func(m int) bool { return held[m] }); err != nil {
+		return f, err
+	}
+	past, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, neighbourCPUUsageMetric, cloudsqlAlignSum, databaseID, we, we.Add(cloudsqlAlignment))
+	if err != nil {
+		return f, err
+	}
+	if len(past) == 0 {
+		return f, neighbourLateError(we, neighbourCPUUsageMetric)
 	}
 	cores, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, neighbourVCPUsMetric, cloudsqlAlignMean, databaseID, ws, we)
 	if err != nil {
@@ -346,13 +372,6 @@ func readNeighbourCPU(ctx context.Context, api string, tokens oauth2.TokenSource
 		}
 	}
 	if f.Idle {
-		past, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, neighbourCPUUsageMetric, cloudsqlAlignSum, databaseID, we, we.Add(cloudsqlAlignment))
-		if err != nil {
-			return f, err
-		}
-		if len(past) == 0 {
-			return f, neighbourLateError(we, neighbourCPUUsageMetric)
-		}
 		f.Misses = []string{"a minute with no load, which shows what the instance alone costs and is judged against no target"}
 		return f, nil
 	}
@@ -390,6 +409,9 @@ func readNeighbourCPU(ctx context.Context, api string, tokens oauth2.TokenSource
 		statement, total = neighbourServerExec(run)
 	} else {
 		metric := insightsMetricPrefix + "aggregate/execution_time"
+		if err := neighbourWholeWindow(metric, first, n, func(m int) bool { return total[m] > 0 }); err != nil {
+			return f, err
+		}
 		past, err := readGroupedSeries(ctx, shortClient, api, tokens, project, metric, insightsFilter(metric, project, instance),
 			"ALIGN_DELTA", []string{"resource.label.database"}, cloudsqlAlignment, we, we.Add(cloudsqlAlignment))
 		if err != nil {
@@ -483,6 +505,20 @@ func readNeighbourCPU(ctx context.Context, api string, tokens oauth2.TokenSource
 		}
 		f.Misses = append(f.Misses, judgeNeighbourCPUGroup(&g, ws, run.Hour, first, n)...)
 		f.Groups = append(f.Groups, g)
+	}
+	least := first
+	for _, row := range run.ScheduleMinutes {
+		if row.Minute >= first && row.Minute < first+n {
+			f.SentShare[row.Minute] = row.SentShare
+		}
+	}
+	for m := first; m < first+n; m++ {
+		if f.SentShare[m] < f.SentShare[least] {
+			least = m
+		}
+	}
+	if f.SentShare[least] < neighbourMinuteSentFloor {
+		f.Misses = append(f.Misses, fmt.Sprintf("the load sent %.3f of its calls in minute %d, under %g of them, so its CPU is not the load's", f.SentShare[least], least, neighbourMinuteSentFloor))
 	}
 	for _, d := range f.Databases {
 		if d.CallBlocks != nil && d.CallBlocks.outside() {

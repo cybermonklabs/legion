@@ -125,6 +125,7 @@ func neighbourCPUTestRun(t *testing.T, edit func(run *neighbourFile)) string {
 	if edit != nil {
 		edit(&run)
 	}
+	run.ScheduleMinutes, run.ScheduleLowestMinuteShare, run.ScheduleSentShare = scheduleMinutes(run.Databases, run.StartMinute, run.Minutes)
 	path := filepath.Join(t.TempDir(), neighbourFileName)
 	if err := writeCompactJSON(path, run); err != nil {
 		t.Fatal(err)
@@ -509,22 +510,78 @@ func TestNeighbourCPUPostsTheTierFromEveryTierRun(t *testing.T) {
 	}
 }
 
-// TestNeighbourCPUReadsNoWindowWhoseLastMinuteIsHeldInPart: Query Insights' samples end past the full
-// minute, so the last minute is whole only once a sample ends after the window; before that the read
-// is refused, naming the window's end.
-func TestNeighbourCPUReadsNoWindowWhoseLastMinuteIsHeldInPart(t *testing.T) {
+// TestNeighbourCPUReadsNoWindowThatMonitoringHoldsInPart: samples end past the full minute, so the
+// window's last minute is whole only once one of the CPU and one of Query Insights end after it, and a
+// minute that either lacks would count as a minute with no CPU. The read is refused, naming what lacks.
+func TestNeighbourCPUReadsNoWindowThatMonitoringHoldsInPart(t *testing.T) {
+	const work = insightsMetricPrefix + "aggregate/execution_time"
 	end := neighbourCPUTestWindow.Add(time.Hour)
-	fake := neighbourCPUTestFake(true, 32)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if from, _ := time.Parse(time.RFC3339, r.URL.Query().Get("interval.startTime")); !from.Before(end) {
-			fmt.Fprint(w, `{}`)
-			return
-		}
-		fake(w, r)
-	}))
+	for _, c := range []struct {
+		what, metric string
+		without      func(from, at time.Time) bool
+		want         string
+	}{
+		{"no work past its end", work, func(from, _ time.Time) bool { return !from.Before(end) }, end.Format(time.RFC3339)},
+		{"no CPU past its end", neighbourCPUUsageMetric, func(from, _ time.Time) bool { return !from.Before(end) }, end.Format(time.RFC3339)},
+		{"no CPU in minute 12", neighbourCPUUsageMetric, func(_, at time.Time) bool { return at.Equal(neighbourCPUTestWindow.Add(13 * time.Minute)) }, "minute 12"},
+		{"no work in minute 12", work, func(_, at time.Time) bool { return at.Equal(neighbourCPUTestWindow.Add(13 * time.Minute)) }, "minute 12"},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			fake := neighbourCPUTestFake(true, 32)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if cloudsqlMetricOf(r) != c.metric {
+					fake(w, r)
+					return
+				}
+				whole := httptest.NewRecorder()
+				fake(whole, r)
+				var answer struct {
+					TimeSeries []map[string]any `json:"timeSeries"`
+				}
+				if err := json.Unmarshal(whole.Body.Bytes(), &answer); err != nil {
+					t.Error(err)
+				}
+				from, _ := time.Parse(time.RFC3339, r.URL.Query().Get("interval.startTime"))
+				for _, s := range answer.TimeSeries {
+					s["points"] = slices.DeleteFunc(s["points"].([]any), func(p any) bool {
+						at, _ := time.Parse(time.RFC3339, p.(map[string]any)["interval"].(map[string]any)["endTime"].(string))
+						return c.without(from, at)
+					})
+				}
+				if err := json.NewEncoder(w).Encode(answer); err != nil {
+					t.Error(err)
+				}
+			}))
+			t.Cleanup(srv.Close)
+			if _, err := runNeighbourCPUAgainst(t, srv.URL); !errors.Is(err, errNeighbourLate) || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), c.metric) {
+				t.Errorf("a window with %s answered %v, want a refusal naming %s and %s", c.what, err, c.metric, c.want)
+			}
+		})
+	}
+}
+
+// TestALoadThatWasNotSentIsNoPass: the CPU of an hour whose load was not sent whole shows nothing of
+// the load, so a minute under the floor is a miss however near its target the CPU is.
+func TestALoadThatWasNotSentIsNoPass(t *testing.T) {
+	run := neighbourFile{Hour: storedTestHour, Multiple: 10, WindowStart: neighbourCPUTestWindow, WindowEnd: neighbourCPUTestWindow.Add(time.Hour)}
+	for m := range 60 {
+		run.ScheduleMinutes = append(run.ScheduleMinutes, neighbourScheduleMinute{Minute: m, SentShare: 1})
+	}
+	srv := httptest.NewServer(neighbourCPUTestFake(true, 32))
 	t.Cleanup(srv.Close)
-	if _, err := runNeighbourCPUAgainst(t, srv.URL); err == nil || !strings.Contains(err.Error(), end.Format(time.RFC3339)) {
-		t.Errorf("a window with no sample past its end answered %v, want a refusal naming %s", err, end.Format(time.RFC3339))
+	tokens, err := cloudsqlTestTokens(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for share, misses := range map[float64]int{1: 0, 0.96: 0, 0.94: 1} {
+		run.ScheduleMinutes[21].SentShare = share
+		f, err := readNeighbourCPU(context.Background(), srv.URL, tokens, cloudsqlTestProject, "example-scratch-calibration", run, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.Meets != (misses == 0) || len(f.Misses) != misses || misses > 0 && !strings.Contains(f.Misses[0], "minute 21") {
+			t.Errorf("an hour whose minute 21 sent %g of its calls meets %t with misses %q, want %d", share, f.Meets, f.Misses, misses)
+		}
 	}
 }
 

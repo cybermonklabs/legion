@@ -44,6 +44,9 @@ func neighbourTestTrial(t *testing.T, p neighbourProfile, edit func(f *neighbour
 		}
 		f.Databases = append(f.Databases, got)
 	}
+	for m := range 10 {
+		f.SentShare[m] = 1
+	}
 	if edit != nil {
 		edit(&f)
 	}
@@ -243,6 +246,7 @@ func TestATrialsOwnReadingsSetTheFactors(t *testing.T) {
 		}
 		run.Databases = append(run.Databases, r)
 	}
+	run.ScheduleMinutes, _, _ = scheduleMinutes(run.Databases, 0, run.Minutes)
 	neighbour, cpu := filepath.Join(t.TempDir(), "neighbour-trial.json"), filepath.Join(t.TempDir(), "trial-cpu.json")
 	if err := writeCompactJSON(neighbour, run); err != nil {
 		t.Fatal(err)
@@ -365,7 +369,8 @@ func TestATrialOfAnotherRunIsRefused(t *testing.T) {
 }
 
 // TestATrialStopsTheCalibrationBeforeItsHour: where fewer than five of the trial's last minutes had
-// their blocks in memory, or a database's blocks for each call were outside their band, no profile is
+// their blocks in memory, a database's blocks for each call were outside their band, or the load of the
+// factors' minutes was not sent, so that its work looks less than it is, no profile is
 // written: the file holds the reason and the trial's figures, and reads as no profile.
 func TestATrialStopsTheCalibrationBeforeItsHour(t *testing.T) {
 	dir := writeNeighbourTestSeries(t, nil)
@@ -387,6 +392,9 @@ func TestATrialStopsTheCalibrationBeforeItsHour(t *testing.T) {
 			trialReading(t, f, "legion_infra").CallBlocks = &neighbourCallBlocks{Calls: 400, Run: 100 * of, Production: 100, OfProduction: of, Within: math.Abs(of-1) <= neighbourBlockTolerance}
 		}
 	}
+	unsent := func(share float64, m int) func(f *neighbourCPUFile) {
+		return func(f *neighbourCPUFile) { f.SentShare[m] = share }
+	}
 	for _, c := range []struct {
 		what  string
 		edit  func(f *neighbourCPUFile)
@@ -399,6 +407,9 @@ func TestATrialStopsTheCalibrationBeforeItsHour(t *testing.T) {
 		{"blocks at the band's edge", blocks(1.25), nil, 3},
 		{"blocks just past it", blocks(1.26), []string{"legion_infra", "1.260"}, 3},
 		{"blocks under it", blocks(0.74), []string{"legion_infra", "0.740"}, 3},
+		{"a cold minute not sent whole", unsent(0.5, 2), nil, 3},
+		{"a minute of the factors' at half its calls", unsent(0.5, 6), []string{"0.929", "0.95"}, 3},
+		{"a minute of theirs at nine tenths", unsent(0.9, 6), nil, 3},
 		{"work of too little CPU", func(f *neighbourCPUFile) {
 			for i := range f.Databases {
 				f.Databases[i].CPU = f.Databases[i].CPU.scaled(0.95)

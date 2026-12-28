@@ -32,7 +32,7 @@ func fitTestDatabases() []fitTestDatabase {
 func fitTestTrial(t *testing.T, perWork float64, dbs []fitTestDatabase) (neighbourProfile, neighbourTrial) {
 	t.Helper()
 	p := neighbourProfile{TrialWindow: neighbourTrialWindow{Minutes: neighbourTrialMinutes, Distances: map[string]float64{}}}
-	trial := neighbourTrial{Aim: neighbourTrialAim, Minutes: 10, FactorMinutes: 10}
+	trial := neighbourTrial{Aim: neighbourTrialAim, Minutes: 10, FactorMinutes: 10, SentShare: 1}
 	for _, name := range neighbourGroups {
 		g := neighbourGroup{Name: name}
 		for _, d := range dbs {

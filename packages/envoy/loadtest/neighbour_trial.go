@@ -134,6 +134,7 @@ type neighbourTrial struct {
 	DiskShares        []float64                `json:"disk_shares"`
 	FactorStartMinute int                      `json:"factor_start_minute"`
 	FactorMinutes     int                      `json:"factor_minutes"`
+	SentShare         float64                  `json:"sent_share"`
 	Aim               float64                  `json:"aim"`
 	CPUPerWork        float64                  `json:"cpu_s_per_work_s"`
 	Forecast          []neighbourForecast      `json:"forecast"`
@@ -446,6 +447,9 @@ func readNeighbourTrial(path string, p neighbourProfile) (neighbourTrial, error)
 	if t.FactorMinutes < neighbourInMemoryMinutes {
 		return t, nil
 	}
+	for m := t.FactorStartMinute; m < t.FactorStartMinute+t.FactorMinutes; m++ {
+		t.SentShare += f.SentShare[m] / float64(t.FactorMinutes)
+	}
 	for _, d := range p.Databases {
 		if !d.schedulesReads() {
 			continue
@@ -642,6 +646,9 @@ func (t neighbourTrial) stop() string {
 			t.FactorMinutes, t.Minutes, neighbourInMemoryMinutes, 100*neighbourInMemoryDiskShare, strings.Join(shares, ", "))
 	}
 	var outside []string
+	if t.SentShare < neighbourMinuteSentFloor {
+		outside = append(outside, fmt.Sprintf("the load sent %.3f of its calls in the minutes that the factors come from, under %g of them, so its work looks less than it is", t.SentShare, neighbourMinuteSentFloor))
+	}
 	for _, d := range t.Databases {
 		if d.Blocks.outside() {
 			outside = append(outside, d.Name+": "+d.Blocks.String())

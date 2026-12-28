@@ -125,7 +125,8 @@ A table whose keys take fewer rows than production's keeps those it takes, and t
 Stored and live metric intervals are split over the clock minutes they cover, by the seconds in each, with slot 0 at the replayed hour's start.
 Cumulative counters contribute differences between adjacent sample ends; a reset contributes its new count over its new interval.
 Google gives CPU at the full minute and the statement counters some seconds past it, so a 60-second Query Insights increment ending 32 seconds past the minute gives 32/60 of itself to that minute and 28/60 to the one before.
-`neighbour-cpu` therefore reads a window only once a sample ends after it, and waits for one for at most 10 minutes past the window's end.
+`neighbour-cpu` therefore reads a window only once a sample of the CPU and one of Query Insights end after it and both hold each of its minutes, and waits for them for at most 10 minutes past the window's end.
+A load that sent under 95% of its calls in a minute of the hour misses, however near its target the CPU is, and one that sent under 95% over the minutes of the trial's factors stops the calibration.
 A minute with a part that no interval covers is no reading.
 When an operation has tuples but no statements in a minute, the tuple target is divided across the measured table shares and sent with one synthetic statement per table receiving tuples.
 The profile and run retain the zero production count beside `synthetic_statements`, the additional calls needed only in tuple-only minutes; the comparison names the affected minute without attributing a cause.
