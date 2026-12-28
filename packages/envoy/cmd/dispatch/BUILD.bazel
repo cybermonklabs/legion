@@ -1008,6 +1008,7 @@ dispatch_test_parts([
             env = {
                 "DISPATCH_TEST_LAZY_TEMPLATES": "1",
                 "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
+                "SERVED_ADDRESSES_E2E_DISPATCH_CLI": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)",
             },
             services = [
                 clickhouse,
