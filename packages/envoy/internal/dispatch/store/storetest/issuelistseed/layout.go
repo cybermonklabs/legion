@@ -866,6 +866,20 @@ func scaleGroups(n int, trees map[string]special) []group {
 	return groups
 }
 
+func productionAtSizes(n int) []int { return apportion(n, productionSizes) }
+
+func productionAtLayout(n int) *layout {
+	var trees map[string]special
+	if n >= tenfoldIssues {
+		trees = tenfoldTrees
+	}
+	l, roles, largest := groupedLayout("production", groupedProjects(productionAtSizes(n)), scaleGroups(n, trees), "priority-", productionSwapEvery)
+	l.corpus.Profile = ProductionAt(n).String()
+	l.board = n >= tenfoldIssues
+	l.nameTrees(roles, largest)
+	return l
+}
+
 func (l *layout) nameTrees(roles map[string][]int, largest []int) {
 	root := func(role string) string {
 		if nodes := roles[role]; len(nodes) > 0 {

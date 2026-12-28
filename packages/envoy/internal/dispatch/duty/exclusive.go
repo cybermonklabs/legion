@@ -61,7 +61,9 @@ const (
 			where duty_passes.period_ns = excluded.period_ns`
 )
 
-func passKey(name string, period time.Duration) string {
+// PassKey is the duty_passes row that records name's passes at period: <name>/<period_ns>. No
+// lease name holds a slash, so a period's key is never another lease's name.
+func PassKey(name string, period time.Duration) string {
 	return name + "/" + strconv.FormatInt(period.Nanoseconds(), 10)
 }
 
@@ -87,7 +89,12 @@ func LeaseCallOn(c clock.Clock) (context.Context, context.CancelFunc) {
 type ExclusiveFunc func(ctx context.Context, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context)) bool
 
 func Exclusive(ctx context.Context, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context)) bool {
-	return exclusiveOn(ctx, clock.Real(), logger, leases, name, due, period, false, pass)
+	return ExclusiveOn(ctx, clock.Real(), logger, leases, name, due, period, pass)
+}
+
+// ExclusiveOn is Exclusive with the limits of its lease calls on c.
+func ExclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context)) bool {
+	return exclusiveOn(ctx, c, logger, leases, name, due, period, false, pass)
 }
 
 // ExclusiveFenced is Exclusive for a loop whose write after its lease ends would do harm. Once it
@@ -211,7 +218,7 @@ func periodServed(ctx context.Context, conn *pgxpool.Conn, name string, due time
 		return time.Time{}, false, nil
 	}
 	boundary = periodBoundary(due, period)
-	err = conn.QueryRow(ctx, readPeriod, passKey(name, period), period.Nanoseconds(), boundary, name).Scan(&served)
+	err = conn.QueryRow(ctx, readPeriod, PassKey(name, period), period.Nanoseconds(), boundary, name).Scan(&served)
 	return boundary, served, err
 }
 
@@ -222,7 +229,7 @@ func PeriodServed(ctx context.Context, db LeaseReader, name string, due time.Tim
 	ctx, cancel := context.WithTimeout(ctx, leaseCallTimeout)
 	defer cancel()
 	var served bool
-	err := db.QueryRow(ctx, readPeriod, passKey(name, period), period.Nanoseconds(), periodBoundary(due, period), name).Scan(&served)
+	err := db.QueryRow(ctx, readPeriod, PassKey(name, period), period.Nanoseconds(), periodBoundary(due, period), name).Scan(&served)
 	return served, err
 }
 
@@ -232,7 +239,7 @@ func recordPassOn(c clock.Clock, logger *slog.Logger, conn *pgxpool.Conn, name s
 	}
 	ctx, cancel := LeaseCallOn(c)
 	defer cancel()
-	if _, err := conn.Exec(ctx, recordPass, passKey(name, period), boundary, period.Nanoseconds(), name); err != nil {
+	if _, err := conn.Exec(ctx, recordPass, PassKey(name, period), boundary, period.Nanoseconds(), name); err != nil {
 		logTo(logger).Error("dispatch duty: record the pass", "lease", name, "error", err)
 	}
 }
