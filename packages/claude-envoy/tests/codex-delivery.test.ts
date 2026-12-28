@@ -414,6 +414,65 @@ describe("createCodexDelivery", () => {
     delivery.stop()
   })
 
+  test("a status line is never queued as a turn: it waits for the hook, idle or not", async () => {
+    const directory = inbox()
+    const { delivery, queued } = harness(directory)
+    await delivery.deliver({ content: "idle status", status: true })
+    expect(waitingLines(directory)).toBe(1)
+    expect(queued).toEqual([])
+
+    delivery.turnStarted()
+    await delivery.deliver({ content: "turn status", status: true })
+    await delivery.turnEnded()
+    expect(queued).toEqual([])
+    expect(await takeInbox(directory, "server")).toEqual([])
+
+    expect((await takeInbox(directory, "hook")).map(({ item }) => item)).toEqual([
+      { content: "idle status", status: true },
+      { content: "turn status", status: true },
+    ])
+    delivery.stop()
+  })
+
+  test("a status line longer than one hook context is cut in its middle, and holds back neither the status line nor the message behind it", async () => {
+    const notice = (error: string): string =>
+      `envoy:\n  notice: Envoy inbound unavailable\n  error: ${error}\n  detail: The session registers again.`
+    for (const error of ["x".repeat(120), "x".repeat(9_000), "é→😀".repeat(1_000)]) {
+      const directory = inbox()
+      const { delivery, queued } = harness(directory, false, 3_600_000)
+      delivery.turnStarted()
+      await delivery.deliver({ content: notice(error), status: true })
+      await delivery.deliver({ content: "envoy:\n  notice: Envoy inbound restored", status: true })
+      const message = delivery.deliver({ content: "a teammate's message" })
+      await until("three lines waiting", () => waitingLines(directory) === 3)
+
+      const read: string[] = []
+      for (let call = 0; call < 3; call += 1) {
+        const items = (await takeInbox(directory, "hook", HOOK_CONTEXT_MAX_BYTES)).map(
+          ({ item }) => item,
+        )
+        expect(Buffer.byteLength(inboxContext(items))).toBeLessThanOrEqual(HOOK_CONTEXT_MAX_BYTES)
+        read.push(...items.map(({ content }) => content))
+      }
+      expect(read).toHaveLength(3)
+      const [long = "", ...behind] = read
+      expect(behind).toEqual(["envoy:\n  notice: Envoy inbound restored", "a teammate's message"])
+      const whole = Buffer.byteLength(notice(error))
+      if (error.length === 120) {
+        expect(long).toBe(notice(error))
+      } else {
+        expect(long.startsWith("envoy:\n  notice: Envoy inbound unavailable\n  error: ")).toBe(true)
+        expect(long).toContain(` [... cut here; ${whole} bytes in all ...] `)
+        expect(long.endsWith("\n  detail: The session registers again.")).toBe(true)
+        expect(long).not.toContain("\ufffd")
+      }
+      await delivery.turnEnded()
+      await message
+      expect(queued).toEqual([])
+      await delivery.stop()
+    }
+  })
+
   test("a line no tool call took goes to codex queue when the turn ends", async () => {
     const directory = inbox()
     const { delivery, queued } = harness(directory)

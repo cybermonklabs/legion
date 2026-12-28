@@ -89,9 +89,9 @@ async function start(
     "config.set": async ({ value }) => ({ value }),
     "command.run": async () => ({ text: await runCommand() }),
     "session.message": async ({ message }) => {
-      const quiet = message.kind === "card" && message.quiet === true
-      ;(quiet ? rows : turns).push(message.text)
-      return quiet ? { as: "row", uuid: "row-notice" } : { as: "prompt" }
+      const isRow = message.kind === "status"
+      ;(isRow ? rows : turns).push(message.text)
+      return isRow ? { as: "row", uuid: "row-notice" } : { as: "prompt" }
     },
   }
   const claude = modSession({

@@ -1,6 +1,7 @@
 import { messageFor } from "@legion/envoy-client/errors"
 import {
   type CodexInboxItem,
+  fitStatusLine,
   hookTakeState,
   inboxItemName,
   putInbox,
@@ -174,6 +175,10 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       }
       const sessionId = options.sessionId()
       const directory = options.inboxDirectory(sessionId)
+      if (item.status === true) {
+        await putInbox(directory, { ...item, content: fitStatusLine(item.content) })
+        return
+      }
       const dispatchMessageId = item.dispatchMessageId
       const take = item.take?.sessionId === sessionId ? item.take : undefined
       const plain = dispatchMessageId !== undefined && take?.messageId === dispatchMessageId
