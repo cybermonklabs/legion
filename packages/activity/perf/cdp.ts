@@ -183,30 +183,57 @@ export interface Tab {
   close(): Promise<void>;
 }
 
+/** The browser would not make a new context for a tab, as a browser someone attached may refuse. */
+export class ContextRefused extends Error {}
+
 /**
- * Opens a blank tab and attaches to it. With `fresh`, the tab gets a new browser context of its
- * own (no cache, no cookies, no open connection), which `close` disposes; otherwise it opens in
- * the browser's default context, which keeps an attached browser's sign-ins. A browser that
- * refuses a new context throws.
+ * Opens a blank tab, attaches to it, and runs `prepare` with a `send` in the tab's session, so
+ * that the caller gets the tab only once it is set up. With `fresh`, the tab gets a new browser
+ * context of its own (no cache, no cookies, no open connection), which `close` disposes; otherwise
+ * it opens in the browser's default context, which keeps an attached browser's sign-ins. A browser
+ * that refuses a new context throws `ContextRefused`. When a later step fails, the tab and its
+ * context are closed and that step's error is thrown.
  */
-export async function openTab(cdp: Cdp, fresh: boolean): Promise<Tab> {
-  const browserContextId = fresh
-    ? (await cdp.send<{ browserContextId: string }>("Target.createBrowserContext", {}))
-        .browserContextId
-    : undefined;
-  const { targetId } = await cdp.send<{ targetId: string }>("Target.createTarget", {
-    url: "about:blank",
-    ...(browserContextId ? { browserContextId } : {}),
-  });
-  const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", {
-    targetId,
-    flatten: true,
-  });
-  return {
-    sessionId,
-    close: async () => {
-      await cdp.send("Target.closeTarget", { targetId }).catch(() => {});
-      if (browserContextId) await cdp.send("Target.disposeBrowserContext", { browserContextId });
-    },
+export async function openTab(
+  cdp: Pick<Cdp, "send">,
+  fresh: boolean,
+  prepare?: (
+    send: (method: string, params?: Record<string, unknown>) => Promise<unknown>
+  ) => Promise<void>
+): Promise<Tab> {
+  let browserContextId: string | undefined;
+  if (fresh) {
+    try {
+      ({ browserContextId } = await cdp.send<{ browserContextId: string }>(
+        "Target.createBrowserContext",
+        {}
+      ));
+    } catch (error) {
+      throw new ContextRefused(
+        `The browser refused a new context: ${error instanceof Error ? error.message : error}`,
+        { cause: error }
+      );
+    }
+  }
+  let targetId: string | undefined;
+  const close = async () => {
+    if (targetId) await cdp.send("Target.closeTarget", { targetId }).catch(() => {});
+    if (browserContextId) await cdp.send("Target.disposeBrowserContext", { browserContextId });
   };
+  try {
+    ({ targetId } = await cdp.send<{ targetId: string }>("Target.createTarget", {
+      url: "about:blank",
+      ...(browserContextId ? { browserContextId } : {}),
+    }));
+    const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", {
+      targetId,
+      flatten: true,
+    });
+    await prepare?.((method, params = {}) => cdp.send(method, params, sessionId));
+    return { sessionId, close };
+  } catch (error) {
+    // The step that failed is the one to report: a failure while closing would hide it.
+    await close().catch(() => {});
+    throw error;
+  }
 }

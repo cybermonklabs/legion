@@ -110,11 +110,9 @@ _CONFIG = [
     "//packages/test-fixtures:srcs",
 ]
 
-# Each test lane holds only its own test files, so `bun test` runs those alone. The perf scripts'
-# pure parts (the c-prototype font check, the c-speed verdict) have tests in the main lane, so the
-# lanes' data hold perf/ too; the app's typecheck and build do not need it.
+# Each test lane holds only its own test files, so `bun test` runs those alone.
 _TEST_DATA = glob(
-    _SOURCES + ["perf/**"],
+    _SOURCES,
     allow_empty = True,
     exclude = ["web/dist/**"] + _TEST_PATTERNS,
 ) + _CONFIG
@@ -125,6 +123,15 @@ _APP = glob(
     exclude = ["web/dist/**"],
 ) + _CONFIG
 
+# The perf scripts (c-speed, c-prototype and their parts) run by hand on a preview, so the app's
+# build leaves them out. tsconfig.json includes perf/, so the typecheck reads all of it. Their
+# tests are in the main lane, whose data alone holds the scripts they import and run.
+_PERF_SCRIPTS = glob(
+    ["perf/**"],
+    allow_empty = True,
+    exclude = _TEST_PATTERNS,
+)
+
 bun_test(
     name = "bun_test",
     size = "small",
@@ -132,7 +139,7 @@ bun_test(
         "Surface tests need a matching server/surfaces/<name>/index.ts. Files without one include " +
         ", ".join(_UNASSIGNED_SURFACE_TESTS),
     ),
-    data = _TEST_DATA,
+    data = _TEST_DATA + _PERF_SCRIPTS,
 )
 
 bun_test(
@@ -176,7 +183,10 @@ bun_test(
 bun_script_test(
     name = "typecheck",
     size = "small",
-    data = _APP,
+    data = _APP + glob(
+        ["perf/**"],
+        allow_empty = True,
+    ),
     tools = ["node"],
 )
 

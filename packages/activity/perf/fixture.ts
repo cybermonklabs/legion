@@ -3,10 +3,12 @@ import { workTimeClassification } from "../shared/timeline";
 
 const hour = 3_600_000;
 const hosts = ["fixture-east", "fixture-west"] as const;
-const issueCount = 169;
-const sessionCount = 25_583;
-const outsiderCount = 8_192;
-const issueKey = (n: number) => `LINUX-${1000 + (n % issueCount)}`;
+// The large project: sessions spread over its issues by `n % issueCount`, so the first
+// `sessionCount % issueCount` issues hold one session more than the rest. Made-up sizes.
+export const issueCount = 171;
+export const sessionCount = 25_600;
+export const outsiderCount = 8_192;
+const issueKey = (n: number) => `PERF-${1000 + (n % issueCount)}`;
 const outsiderKey = (n: number) => (n === 0 ? "DEMO-999998" : `DEMO-${n}`);
 const revision = "1";
 // Each session has one certified interval of model work that the current classifier counts as work.
@@ -34,8 +36,8 @@ export function fixtureSources(from: number, to: number): Sources {
       for (let n = 0; n < issueCount; n++) {
         yield {
           key: issueKey(n),
-          project: "LINUX",
-          title: `Kernel experiment ${n + 1}`,
+          project: "PERF",
+          title: `Fixture issue ${n + 1}`,
           status: "in_progress",
           ancestors: [],
         };
@@ -56,7 +58,7 @@ export function fixtureSources(from: number, to: number): Sources {
         yield {
           ...session(n),
           issueKey: issueKey(n),
-          title: `Kernel run ${n + 1}`,
+          title: `Fixture run ${n + 1}`,
           role: "worker",
           startedAt: at,
           endedAt: at + intervalMs,
@@ -67,7 +69,7 @@ export function fixtureSources(from: number, to: number): Sources {
       yield {
         ...session(0),
         issueKey: issueKey(1),
-        title: "Kernel run 1",
+        title: "Fixture run 1",
         role: "worker",
         startedAt: activityAt(0),
         endedAt: activityAt(0) + intervalMs,

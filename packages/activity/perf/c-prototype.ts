@@ -4,8 +4,8 @@
 //
 //   bun perf/c-prototype.ts <origin>           the served stylesheet
 //   bun perf/c-prototype.ts --control          a build without Dispatch's stylesheet import
-//   bun perf/c-prototype.ts <origin> --pictures <dir> [--experiment <id>] [--dispatch <url>]
-//                                              [--cdp <ws url> | --chrome <path>]
+//   bun perf/c-prototype.ts <origin> --pictures <dir> --experiment <id> [--dispatch <url>]
+//                                              [--cdp <url> | --chrome <path>]
 //
 // The origin is the preview's HTTPS address on the private network, or http://127.0.0.1:<port>
 // on the preview host, where the script sends the probe caller header that the edge would set.
@@ -16,17 +16,21 @@
 // passes (or, with --control, when the control fails as it must).
 // --pictures writes a picture of the screen and of the whole page for each page (Overview,
 // Timeline, Experiment), each window (1 day, 7 days) and each size, and for the --dispatch page.
-// A page that answers an HTTP error, shows a load error or does not draw its data within 30 s
+// The pages show the experiment --experiment names, or else the one the environment variable
+// ACTIVITY_EXPERIMENT names; with neither, --pictures stops the script before it sends a request.
+// A page that answers an HTTP error, shows a load error, shows the shell's page for an address it
+// cannot show ("Invalid selection", "Page not found") or does not draw its data within 30 s
 // fails. Dispatch answers a browser that is not signed in with its sign-in page, which the script
 // reports as UNKNOWN; --cdp attaches to a signed-in browser and uses its own context. When the
 // browser has none of the page's fonts, the script says so: the pictures then show a fallback face.
+// The script runs only as the entry point; perf/c-prototype.test.ts imports its page state.
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { build } from "vite";
 import { openBrowser, openTab } from "./cdp";
-import { controlVerdict, fontFailures } from "./font-check";
+import { controlVerdict, type FontFailure, fontFailures } from "./font-check";
 
 function identityFor(base: URL): Record<string, string> {
   const loopback = base.protocol === "http:" && ["127.0.0.1", "localhost"].includes(base.hostname);
@@ -45,12 +49,11 @@ async function served(origin: string) {
   for (const sheet of sheets) {
     const url = new URL(sheet, base);
     const css = await (await fetch(url, { headers })).text();
-    failures.push(
-      ...(await fontFailures(css, async (path) => {
-        const answer = await fetch(new URL(path, url), { headers });
-        return answer.ok ? new Uint8Array(await answer.arrayBuffer()) : null;
-      }))
-    );
+    const found = await fontFailures(css, async (path) => {
+      const answer = await fetch(new URL(path, url), { headers });
+      return answer.ok ? new Uint8Array(await answer.arrayBuffer()) : null;
+    });
+    failures.push(...found.map(({ text }) => text));
   }
   return failures;
 }
@@ -86,7 +89,7 @@ async function builtFontFailures(dropImport: boolean) {
     const assets = join(out, "assets");
     const sheets = (await readdir(assets)).filter((name) => name.endsWith(".css"));
     if (sheets.length === 0) return null;
-    const failures: string[] = [];
+    const failures: FontFailure[] = [];
     for (const sheet of sheets) {
       failures.push(
         ...(await fontFailures(await Bun.file(join(assets, sheet)).text(), async (path) => {
@@ -107,11 +110,14 @@ const pictureSizes = [
 ] as const;
 
 // What the page shows: "error" when it shows a page's load error (LoadError in
-// web/src/receipt.tsx), "content" when it has drawn its data (no loading or warming notice, no
-// status in view that still says "Loading", text in its main region, and on the Timeline the bars
-// of its chart), and null while it loads. An error page is never drawn.
-const pageState = `(() => {
+// web/src/receipt.tsx), "empty" when it shows the shell's page for an address it cannot show
+// (`main.shell-empty` in web/src/app.tsx: a title, an empty state and a link, none of the page's
+// data), "content" when it has drawn its data (no loading or warming notice, no status in view
+// that still says "Loading", text in its main region, and on the Timeline the bars of its chart),
+// and null while it loads. An error page and the shell's page are never drawn, and are final.
+export const pageState = `(() => {
   if (document.querySelector(".load-error[role=alert]")) return "error";
+  if (document.querySelector("main.shell-empty")) return "empty";
   if (document.readyState !== "complete") return null;
   if (document.querySelector(".loading, .warming-notice")) return null;
   const visible = (element) => { const box = element.getBoundingClientRect();
@@ -198,7 +204,12 @@ async function pictures(
             ).result.value;
           const deadline = Date.now() + 30_000;
           let state = await read(pageState);
-          while (state !== "content" && state !== "error" && Date.now() < deadline) {
+          while (
+            state !== "content" &&
+            state !== "error" &&
+            state !== "empty" &&
+            Date.now() < deadline
+          ) {
             await Bun.sleep(250);
             state = await read(pageState);
           }
@@ -210,6 +221,13 @@ async function pictures(
               `document.querySelector(".load-error[role=alert]")?.textContent ?? ""`
             );
             failures.push(`${label}: the page shows a load error: ${String(message).trim()}`);
+          } else if (state === "empty") {
+            const title = await read(
+              `document.querySelector("main.shell-empty h1")?.textContent ?? ""`
+            );
+            failures.push(
+              `${label}: the page shows "${String(title).trim()}" in place of its data.`
+            );
           } else if (state !== "content") {
             failures.push(`${label}: the page did not draw its data within 30 s.`);
           }
@@ -246,47 +264,59 @@ async function pictures(
   return failures;
 }
 
-const { values, positionals } = parseArgs({
-  args: Bun.argv.slice(2),
-  allowPositionals: true,
-  options: {
-    control: { type: "boolean" },
-    pictures: { type: "string" },
-    experiment: { type: "string", default: "linux-exp-vlx-x86-02" },
-    dispatch: { type: "string" },
-    cdp: { type: "string" },
-    chrome: { type: "string" },
-  },
-});
-if (values.control) {
-  // The same build twice, so that a failure can come only from the import the control leaves out.
-  const verdict = controlVerdict(await builtFontFailures(false), await builtFontFailures(true));
-  console.log(verdict.text);
-  process.exit(verdict.ok ? 0 : 1);
-}
-const [origin] = positionals;
-if (!origin) {
-  console.error(
-    "Usage: bun perf/c-prototype.ts <origin> [--pictures <dir> [--experiment <id>] [--dispatch <url>] [--cdp <ws url> | --chrome <path>]] | --control"
+async function main() {
+  const { values, positionals } = parseArgs({
+    args: Bun.argv.slice(2),
+    allowPositionals: true,
+    options: {
+      control: { type: "boolean" },
+      pictures: { type: "string" },
+      experiment: { type: "string" },
+      dispatch: { type: "string" },
+      cdp: { type: "string" },
+      chrome: { type: "string" },
+    },
+  });
+  if (values.control) {
+    // The same build twice, so that a failure can come only from the import the control leaves out.
+    const verdict = controlVerdict(await builtFontFailures(false), await builtFontFailures(true));
+    console.log(verdict.text);
+    process.exit(verdict.ok ? 0 : 1);
+  }
+  const [origin] = positionals;
+  if (!origin) {
+    console.error(
+      "Usage: bun perf/c-prototype.ts <origin> [--pictures <dir> --experiment <id> [--dispatch <url>] [--cdp <url> | --chrome <path>]] | --control"
+    );
+    process.exit(2);
+  }
+  // The script names no experiment of its own: the reader gives the one the pictures show.
+  const experiment = values.experiment || process.env.ACTIVITY_EXPERIMENT;
+  if (values.pictures && !experiment) {
+    console.error(
+      "c-prototype: --pictures needs an experiment: give --experiment <id> or set ACTIVITY_EXPERIMENT"
+    );
+    process.exit(2);
+  }
+  const failures = await served(origin);
+  if (values.pictures && experiment) {
+    failures.push(
+      ...(await pictures(origin, values.pictures, experiment, {
+        dispatch: values.dispatch,
+        cdpUrl: values.cdp,
+        chrome: values.chrome,
+      }))
+    );
+  }
+  for (const failure of failures) console.log(failure);
+  console.log(
+    failures.length === 0
+      ? "PASS: the served stylesheet holds Dispatch's font."
+      : failures.every((failure) => failure.startsWith("UNKNOWN"))
+        ? "UNKNOWN"
+        : "FAIL"
   );
-  process.exit(2);
+  process.exit(failures.length === 0 ? 0 : 1);
 }
-const failures = await served(origin);
-if (values.pictures) {
-  failures.push(
-    ...(await pictures(origin, values.pictures, values.experiment, {
-      dispatch: values.dispatch,
-      cdpUrl: values.cdp,
-      chrome: values.chrome,
-    }))
-  );
-}
-for (const failure of failures) console.log(failure);
-console.log(
-  failures.length === 0
-    ? "PASS: the served stylesheet holds Dispatch's font."
-    : failures.every((failure) => failure.startsWith("UNKNOWN"))
-      ? "UNKNOWN"
-      : "FAIL"
-);
-process.exit(failures.length === 0 ? 0 : 1);
+
+if (import.meta.main) await main();

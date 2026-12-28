@@ -5,7 +5,15 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { timelineSchema } from "../shared/timeline";
-import { largeQuery, missingQuery, verifyLarge, verifyMissing } from "./expectations";
+import { timelineFirstRead } from "../web/src/surfaces/timeline/first-read";
+import {
+  fixtureIssues,
+  largeQuery,
+  missingQuery,
+  verifyLarge,
+  verifyMissing,
+} from "./expectations";
+import { verifyPageAnswer } from "./page-answer";
 import { verifyProjectPlan } from "./query-plan";
 import {
   artifactDirectory,
@@ -74,7 +82,15 @@ async function verifyAssets(base: URL, artifact: string) {
   const { response, body } = await request(new URL("/timeline", base), caller);
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
-  assert.equal(body.toString(), await Bun.file(join(web, "index.html")).text());
+  const firstRead = verifyPageAnswer(
+    body.toString(),
+    await Bun.file(join(web, "index.html")).text(),
+    timelineFirstRead,
+    new URL("/timeline", base)
+  );
+  console.log(
+    `The HTML answer for /timeline is the built index.html with one script first in its head, which starts the page's first read ${firstRead}`
+  );
   await assertDenied(base, "/timeline");
   // Every file the artifact ships, the lazily loaded chunks included, is served with its bytes
   // to a caller and refused without one. Bazel's runfiles are links, so the scan follows them.
@@ -180,10 +196,12 @@ await withFixture(async (fixture) => {
     assert.equal(nearby.totals.sessions, 1);
     assert.equal(nearby.issues.rows[0]?.key, "DEMO-999998");
     // One root takes `root`; each further root takes `related`.
-    const pair = await readTimeline(base, "root=LINUX-1000&related=LINUX-1001&hours=168");
-    assert.deepEqual(pair.receipt.scope, { kind: "roots", roots: ["LINUX-1000", "LINUX-1001"] });
+    const pair = await readTimeline(base, "root=PERF-1000&related=PERF-1001&hours=168");
+    assert.deepEqual(pair.receipt.scope, { kind: "roots", roots: ["PERF-1000", "PERF-1001"] });
     assert.equal(pair.totals.issues, 2);
-    assert.equal(pair.totals.sessions, 304);
+    // Session 0 belongs to both, and counts once.
+    const [first, second] = fixtureIssues;
+    assert.equal(pair.totals.sessions, (first?.sessions ?? 0) + (second?.sessions ?? 0) - 1);
     await assertDenied(base, `/api/timeline?${largeQuery}`);
     await verifyAssets(base, artifact);
   });

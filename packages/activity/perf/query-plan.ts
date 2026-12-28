@@ -5,7 +5,7 @@ import { createHandler } from "../server/http";
 import type { ReadModel } from "../server/model";
 import { timelineSchema } from "../shared/timeline";
 import { verifyLarge } from "./expectations";
-import { fixtureSources } from "./fixture";
+import { fixtureSources, issueCount, outsiderCount } from "./fixture";
 import { caller, callerHeader, type Fixture, fixtureRegistry } from "./support";
 
 function observePlans(db: Database, plans: string[]): Database {
@@ -67,7 +67,7 @@ export async function verifyProjectPlan(
       })
     );
     const query = new URLSearchParams({
-      project: "LINUX",
+      project: "PERF",
       from: new Date(fixture.from).toISOString(),
       to: new Date(fixture.to).toISOString(),
     });
@@ -87,8 +87,8 @@ export async function verifyProjectPlan(
     const row = model.db.query<{ rows: number }, []>("SELECT count(*) AS rows FROM issues").get();
     assert.equal(
       row?.rows,
-      8_361,
-      "Expected 169 Linux issues and 8,192 outsider issues in the scan control"
+      issueCount + outsiderCount,
+      `Expected ${issueCount} PERF issues and ${outsiderCount} outsider issues in the scan control`
     );
     // The artifact uses a separate SQLite connection, so the index removal must be committed.
     const mutant = {
@@ -112,7 +112,7 @@ export async function verifyProjectPlan(
       `Without the project index: ${plans.find((plan) => /^SCAN issues\b/.test(plan))} across ${row.rows} issues (same response totals)`
     );
     console.log(
-      `With the project index: ${requireProjectSearch(await readPlan(model))} for 169 Linux issues`
+      `With the project index: ${requireProjectSearch(await readPlan(model))} for ${issueCount} PERF issues`
     );
   } finally {
     model.close();
