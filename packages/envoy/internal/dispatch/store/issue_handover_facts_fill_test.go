@@ -291,8 +291,11 @@ func TestTheHandoverFactsAfterADowngradeAndAReupgradeAreRefilledNeverStale(t *te
 
 const handoverFactsFillScaleEnv = "DISPATCH_HANDOVER_FILL_SCALE"
 
-// handoverFactsFillScaleBound is what the migration and its fill may take of the migrate Job's
-// 1800 s deadline (store/README.md), less 600 s for its pod's start.
+// handoverFactsFillScaleBound is what this migration and its fill may take of the first new pod's
+// boot, which runs every pending migration and release pass before the pod serves: production
+// runs no migrate step, and the app container's startup probe gives that boot 1,800 s from the
+// container's start (envoy-infra's dispatch_kube.go, answersProbe(8766, 10, 180)). The rest of the
+// 1,800 s is left to the release's other migrations and passes.
 const handoverFactsFillScaleBound = 1200 * time.Second
 
 // handoverFactsFillScaleSeed writes 13,000 issues in 20 projects and about 3,000,000 of their

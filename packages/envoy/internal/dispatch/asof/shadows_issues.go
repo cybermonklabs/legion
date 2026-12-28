@@ -85,10 +85,7 @@ func issuesShadow(cut string) string {
 		s.payload->>'repo' as repo,
 		null::timestamptz as last_event_at,
 		null::bigint as last_event_at_seq,
-		(s.payload->>'due_date')::date as due_date,
-		null::bigint as status_seq,
-		null::bigint as legion_label_seq,
-		null::text as legion_label_by
+		(s.payload->>'due_date')::date as due_date
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s`
 }

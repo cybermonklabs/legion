@@ -57,8 +57,8 @@ const (
 	reasonCurrentDeploy = "This field compares the result with the program's current deploy now. A past-time answer reads no current deploy."
 	reasonThreadMarks   = "user_threads and the agent conversation marks keep only the present state, so no record gives a thread entry at the cut."
 	reasonPriorityRank  = "priority_members keeps only the present membership, so no record gives the priority an issue advanced at the cut."
-	reasonHandoverFacts = "A trigger on events writes this field on the issues row, which keeps only its present value. " +
-		"The issues row at the cut does not rebuild it from the events, so it gives no value for it."
+	reasonHandoverFacts = "A trigger on events keeps this field in issue_handover_facts, which holds only its present value. " +
+		"Nothing rebuilds it at the cut from the events, so the read gives no value for it."
 )
 
 // AbsentFields is, by route ("<method> <pattern>" as in api/routes_table.go), each member that a
