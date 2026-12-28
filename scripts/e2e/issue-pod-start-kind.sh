@@ -65,7 +65,7 @@ trap cleanup EXIT
 
 worker_image() {
   kind_sandbox_worker_image "$1" ||
-    fail "No worker image for $1. Dispatch worker-image-build.yaml on a ref at that commit."
+    fail "No worker image for $1. Run gh workflow run release.yaml --ref main -f source_commit=$1 and wait for its test image publisher."
 }
 
 github_tip() {

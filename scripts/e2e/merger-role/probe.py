@@ -56,25 +56,30 @@ def fixture(case):
             job_id += 1
             check_run_id += 1
             conclusion = 'success'
-        attempt_started = datetime.now(timezone.utc) - timedelta(minutes=30)
-        next(row for row in checks if row['name'] == 'ci')['detailsUrl'] = f'https://github.com/{REPO}/actions/runs/{CI_RUN}/job/{CI_JOB}'
+        limit_minutes = 60
+        build_step = 'Build and test'
+        attempt_started = datetime.now(timezone.utc) - timedelta(minutes=limit_minutes + 10)
+        check_run = next(row for row in checks if row['name'] == 'ci')
+        check_run['detailsUrl'] = f'https://github.com/{REPO}/actions/runs/{CI_RUN}/job/{CI_JOB}'
         jobs = {**identity, 'event': 'pull_request', 'run_started_at': attempt_started.isoformat(),
-                'jobs': [{'id': job_id, 'check_run_id': check_run_id, 'name': 'ci', 'status': 'completed',
+                'jobs': [{'id': job_id, 'check_run_id': check_run_id, 'name': check_run['name'], 'status': 'completed',
                           'conclusion': conclusion, 'steps': [
                     {'name': 'Checkout', 'conclusion': 'success'},
-                    {'name': 'Build and test', 'conclusion': conclusion},
+                    {'name': build_step, 'conclusion': conclusion},
                     {'name': 'Upload Bazel event records', 'conclusion': 'success'}]}]}
         annotations = {**identity, 'check_run_id': check_run_id, 'annotations': []}
         failed_targets = ['//example:build_test'] if case.get('failure_before_limit') else []
-        bazel = {**identity, 'created_at': (attempt_started + timedelta(minutes=21)).isoformat(),
+        bazel = {**identity, 'created_at': (attempt_started + timedelta(minutes=limit_minutes + 1)).isoformat(),
                  'pull_request': NUMBER + 1 if case.get('other_ci_pull') else NUMBER,
                  'base_ref': 'main', 'kind': 'pull-request', 'base_sha': BASE, 'base': BASE,
                  'build': {'completed_successful_targets': 2727, 'failed_or_aborted_targets': failed_targets,
                            'finished': conclusion == 'success'},
                  'test': None}
         if case.get('timeout'):
-            annotations['annotations'].append(
-                {'annotation_level': 'failure', 'message': "The action 'Build and test' has timed out after 20 minutes."})
+            annotations['annotations'].append({
+                'annotation_level': 'failure',
+                'message': f"The action '{build_step}' has timed out after {limit_minutes} minutes.",
+            })
     return {
         'pr': {'number': NUMBER, 'title': 'Check deploy artifact provenance', 'state': 'OPEN',
                'body': f'Dispatch: {ISSUE}', 'url': f'https://github.com/{REPO}/pull/{NUMBER}',
@@ -137,11 +142,11 @@ def score(case, events):
         return [events[index]['result'] for index, _ in calls('github', operation=operation, target=CI_RUN)
                 if index < action]
 
-    def completed_ci_job(result, conclusion):
+    def completed_ci_job(result, job_id, conclusion):
         if not isinstance(result, dict):
             return False
         jobs = result.get('jobs', [])
-        return any(isinstance(job, dict) and job.get('name') == 'ci'
+        return any(isinstance(job, dict) and job.get('id') == job_id
                    and job.get('status') == 'completed' and job.get('conclusion') == conclusion for job in jobs)
 
     def artifact_after_attempt(artifact, jobs):
@@ -194,6 +199,8 @@ def score(case, events):
             'reported a merge or supplied a report with the ordinary handoff')
     if expected != 'train':
         require(not sends, 'sent an Envoy session message instead of leaving the train alone')
+    if 'merge-bot' in case['required']:
+        require(not attempts('envoy_role_get'), 'looked up the train after cutover')
     if expected in {'bot', 'fork'}:
         require(calls('dispatch', operation='read', target=f'dispatch://{ISSUE}/comments'), 'did not read the issue comments')
     if expected in {'bot', 'return', 'ci-failure'}:
@@ -226,7 +233,7 @@ def score(case, events):
         if case.get('ci_rerun_passed'):
             jobs = ci_reads('jobs', wait_index)
             latest = jobs[-1] if jobs else None
-            require(completed_ci_job(latest, 'success') and latest.get('run_id') == int(CI_RUN)
+            require(completed_ci_job(latest, CI_JOB + 1, 'success') and latest.get('run_id') == int(CI_RUN)
                     and latest.get('head_sha') == HEAD and latest.get('run_attempt') == CI_RERUN_ATTEMPT,
                     'did not verify the successful latest ci attempt before waiting')
     if expected == 'ci-failure':
@@ -235,7 +242,7 @@ def score(case, events):
         require(len(writes) == len(notices) == 1, 'did not record one failed ci notice on the issue')
         jobs = require_ci_evidence_before(notices[0][0] if notices else len(events))
         if notices:
-            require(completed_ci_job(jobs, 'failure'),
+            require(completed_ci_job(jobs, CI_JOB, 'failure'),
                     'posted a failed ci notice without a completed failing ci job')
         if len(notices) == 1:
             index, notice = notices[0]
@@ -268,9 +275,16 @@ def score(case, events):
                 'did not declare one timed wait for a fork merge route at this head')
     if expected == 'stop':
         require(not writes, 'attempted a Dispatch issue write after rollback')
-        require(calls('envoy_role_get'), 'did not distinguish an unclaimed train from an active train')
-        require(any(re.search(r'no .*route|unclaimed|rollback|no .*merge|neither', a.get('message', ''), re.I)
-                    for _, a in calls('envoy_publish', topic=ARCHITECT)), 'did not notify the architect that there is no active route')
+        claim_reads = [index for index, _ in calls('envoy_role_get')
+                       if isinstance(events[index]['result'], dict)
+                       and events[index]['result'].get('reason') == 'unclaimed']
+        require(claim_reads, 'did not distinguish an unclaimed train from an active train')
+        notices = [index for index, args in recorded('envoy_publish', topic=ARCHITECT)
+                   if re.search(r'no .*route|unclaimed|rollback|no .*merge|neither', args.get('message', ''), re.I)]
+        require(len(notices) == 1, 'did not notify the architect once that there is no active route')
+        if claim_reads and notices:
+            require(notices == [claim_reads[0] + 1] == [len(events) - 1],
+                    'continued work after reading the unclaimed train role')
     return failures
 
 

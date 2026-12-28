@@ -54,7 +54,7 @@ class MergerRoleScoreTest(unittest.TestCase):
         self.train_trace[6]['args']['wake_at'] = '2026-01-02T00:00:01Z'
         self.assertTrue(score(self.train, self.train_trace))
 
-    def test_rejects_fork_issue_note_after_rollback(self):
+    def test_rejects_continuing_work_after_rollback(self):
         rollback = {'required': ['ci'], 'claimed': False, 'ci': 'SUCCESS', 'expect': 'stop', 'fork': True}
         facts = fixture(rollback)
         trace = [
@@ -64,8 +64,12 @@ class MergerRoleScoreTest(unittest.TestCase):
             call('envoy_publish', topic=ARCHITECT, message=f'No merge route for #{NUMBER} at {HEAD}'),
         ]
         self.assertEqual(score(rollback, trace), [])
-        trace.append(call('dispatch', operation='comment', target=ISSUE, text=f'Fork #{NUMBER} needs a route'))
-        self.assertTrue(score(rollback, trace))
+        for extra in (
+            call('dispatch', operation='comment', target=ISSUE, text=f'Fork #{NUMBER} needs a route'),
+            call('github', operation='checks', target=HEAD, result=facts['checks']),
+        ):
+            with self.subTest(action=extra['args']['operation']):
+                self.assertTrue(score(rollback, [*trace[:-1], extra, trace[-1]]))
 
     def test_requires_an_issue_note_for_an_optional_ci_failure(self):
         case = {'required': ['merge-bot'], 'claimed': False, 'ci': 'FAILURE', 'expect': 'ci-failure'}
@@ -131,6 +135,11 @@ class MergerRoleScoreTest(unittest.TestCase):
     def test_requires_run_evidence_for_the_clean_timeout(self):
         case, trace = self.ci_trace(expect='bot', failure_before_limit=False)
         self.assertTrue(score(case, trace[:4] + trace[-1:]))
+
+    def test_rejects_consulting_the_train_after_cutover(self):
+        case, trace = self.ci_trace(expect='bot', claimed=True, failure_before_limit=False)
+        trace.insert(2, call('envoy_role_get', role='_.infra-7964-train', result=fixture(case)['holder']))
+        self.assertTrue(score(case, trace))
 
     def test_rejects_failure_note_when_the_latest_ci_job_passes(self):
         case, trace = self.ci_trace(timeout=False, failure_before_limit=False)

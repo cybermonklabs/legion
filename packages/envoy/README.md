@@ -134,11 +134,13 @@ Build tags select suites that `go test ./...` does not build, including `natsliv
 The `natsgrant` live suite uses an in-process broker.
 The legacy consumer-cap test uses the NATS 2.10.29 executable that Bazel supplies.
 For a direct `go test -tags natslive ./internal/bus/legacycap` run, set `TESTNATS_SERVER_2_10_29` to its absolute path.
-The startgate and listener image smoke tests still need Docker to run their release images.
+A direct run of a test that starts a container through testcontainers-go, such as `go test -tags natslive ./internal/cipher/natscallout`, sets `TESTCONTAINERS_RYUK_DISABLED=true`, as every Bazel target that starts such a container does: without it the test fails before it reaches Docker (`internal/testbridge`, `RequireReaperOff`).
+The release workflow still runs its Docker smoke tests against the image it builds for publication.
 GitHub CI runs affected small Bazel tests. The merge bot runs the full Bazel suite, including the tests that need Docker.
 
 `bazel build //packages/envoy:smoke_image //packages/envoy:smoke_image_notices` builds the listener image and checks its notices without Docker.
-On a host with Docker, run `bazel test //packages/envoy/internal/smoke:smoke_test` to load that image and exercise it.
+`bazel test //packages/envoy/internal/smoke:smoke_test` runs the packaged listener and infrastructure tool against a declared JetStream service on loopback without Docker.
+An amd64 Linux host checks the intake receiver's image archives for amd64 and arm64. The amd64 test also starts the packaged receiver and checks help, readiness and a signed delivery.
 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in `pmdoc/gen`: they need `bun` and a `bun install` at the repository root.
 Without `bun` they skip, except where `CI` is set, where they fail.
@@ -303,6 +305,7 @@ An isolated test can set `GITHUB_API_URL` and `CODE_SURVIVAL_GIT_BASE` to its ow
 Run `event-jobs git-facts` from the Envoy image, hourly, with a work volume that the runs keep.
 For each repository in `events.code_repository_list`, the job keeps a bare clone under `git-facts/` in the work directory, and each run fetches the default branch and `refs/pull/<n>/head` of each pull request it reads.
 It stores counts, commit IDs, times and file names, not patches or the text of a line.
+It reads file names from git's NUL-separated output (`-z`), so it stores a name with a double quote, a backslash, a tab or a newline exactly as it is, not in git's quoted form.
 
 A repository's first run, one with no `ok` row in `events.git_runs`, is its backfill.
 It reads GitHub's list of pull requests: each one created on or after 2026-11-01, each one open now, and each one `EVENT_JOBS_GIT_BACKFILL_PRS` names.
@@ -336,12 +339,18 @@ Each run writes these tables:
   When the pull request did not conflict at its last row and conflicts now, `onset_sha` is the first default-branch commit since the last run's tip that conflicts with the head.
   The job checks the first-parent commits between the two tips in order, since a later commit can revert a conflict and another bring it back.
 
-- `events.git_pair_conflicts` records, for each tree root that `events.git_pull_roots` gives, each pair of the root's open pull requests in one repository.
-  A root with more than 60 open pull requests in a repository gets one row with `pr_a = pr_b = 0`.
-  A store without that view gets no rows, and the run still succeeds.
+- The scheduled run tests no pair of open pull requests against each other, and writes no `events.git_pair_conflicts` row.
+  Comparing two pull requests on demand, from their recorded heads with `git merge-tree`, is a separate change that is not in place yet.
 
 - `events.git_return_fixes` records, for each changes-requested review by a login that `events.review_app_list` names `legion-reviewer`, the lines added or removed from the review's commit to the commit of that login's next approving or changes-requested review, else to the head.
-  The job counts these lines with `git log --first-parent --no-merges -p -U0 -w`, in four classes: documents (`*.md`, `*.txt`, `*.rst`), comments (a line opening `//`, `/*`, `*`, `#`, `--`, `(*` or `"""`), tests (`tests/`, `test/`, `testdata/`, `_test.`, a file name starting `test_`, `.test.`, `.e2e.`), and production (the rest).
+  The lines fall in four classes: documents (`*.md`, `*.txt`, `*.rst`), comments (a line opening `//`, `/*`, `*`, `#`, `--`, `(*` or `"""`), tests (`tests/`, `test/`, `testdata/`, `_test.`, a file name starting `test_`, `.test.`, `.e2e.`), and production (the rest).
+  The row's `line_count_kind` says how the job counted them:
+  - `exact`: the later commit descends from the review's commit, and no merge commit lies between them. The counts are those of `git diff -U0 -w <reviewed> <later>`.
+  - `upper_bound`: any other pair, such as after a rebase, a force-push, a squash, a forward merge or a merged topic branch. The job takes every commit that one of the two commits holds and the other does not, leaves out merge commits, and sums each commit's own diff (`git log --no-merges -p -U0 -w <reviewed>...<later>`).
+    That count includes every fix commit and every reviewed commit the later one dropped, so it is not below the fix, except for a change made inside a merge commit, such as a forward merge's conflict resolution, which it does not count.
+    It also includes rebased copies of reviewed commits and the default-branch commits between the two, so it can be far above the fix.
+  INFRA-9943 is to count the fix exactly for these pairs, from a range-diff against each review's recorded base.
+  The store's `line_count_kind` column is `LowCardinality(String) DEFAULT 'upper_bound'`, so a row from a job version without it reads `upper_bound`.
 
 - `events.git_approvals` records each approving review, with the reviewer's login: from GitHub's reviews in the backfill, then from the stored `review` items in state `approved`.
   When a stored item dismisses an approval, the job writes its row again with `dismissed = 1`.
@@ -391,6 +400,71 @@ The deployment constraints and address-limit caveat below remain outside those c
 `roleSetHandler` (`cmd/listener/api.go`) implements the conditional role claim; a comment in its body says why the listener does not authenticate the caller-named predecessor.
 A third holder is refused with status 409 and, where the caller may see it, the holder's session ID, with the `holder_epoch` of that holder's claim where the claim carries one.
 `POST /v1/roles/set` refuses `if_holder_session_id`, so the separate route lets a client identify an older listener that cannot enforce the condition.
+
+## Recovering a session whose registration key is lost
+
+A registration that presents a key the known-session record does not hold is refused `403 changing the registration principal requires its current key, its current proof, or a token of the person it names`.
+A session restored on another machine of the person whose own principal recorded the key registers again with no proof, and needs none of this.
+
+A record whose key a `named:` principal recorded is the case that needs an operator.
+That principal is what a project entry's token writes, and a machine configured to act for a project and a person writes the same string, so the listener cannot tell the two apart and keeps the key against both.
+The person's own token is therefore refused, and a session restored from a build that stored no proof has none to present.
+
+Recovery is an operator action, not a step the refused caller takes: the refusal establishes that a caller presented no key and no proof, and nothing in it establishes who owns the session.
+So the owner asks an operator, and the operator decides.
+
+Before deleting anything, establish two things: that the person asking owns the name, and that you can keep every other eligible registration out for the whole window below.
+The broker holds the session name against a principal of its own, with an expiry, and this delete touches neither: read both with `select principal, expires_at from oauth_session_bindings where session = '<session-id>'` against the broker's database.
+Go on only where that row is still live, `expires_at` in the future, **and** its principal is the person asking (`person:<login>`, or a `named:` or `consented:` principal of that login).
+An expired row names its last holder and holds nothing: `bindSession` lets any principal take a row whose `expires_at` has passed (`internal/cipher/oauthstore/session_bindings.go`), so a matching principal on an expired row is no evidence of ownership.
+Then stop every process that registers that id except the one being restored, the old machine's session among them: a client that is still retrying is eligible to register, and the delete gives it the same opening it gives the owner.
+
+The recovery is one command, run by an operator whose NATS user reaches the hub's `envoy_known_sessions` bucket:
+
+```sh
+nats kv del envoy_known_sessions <session-id>
+```
+
+The session's next registration then records its new key and returns a fresh proof, and rebuilds the record's topics and scope from that registration.
+Delete the record; never write one by hand, since nothing verifies that a written copy is the session's last registration.
+
+The delete removes the listener's key binding alone.
+The broker's own hold on the name stays, and the listener does not read it, so from the delete until the readback below agrees **any** caller whose broker token names that session id may take the key: the owner's restored process, the old machine still retrying, and a pod or box of another principal whose token names the id.
+A member's promotion leaves the session's old token and its new one both live, so either can register.
+Nothing in the code fences that window, and the first registration to land does not close it: a later registration of the same person takes the key again with no proof, and a different eligible caller that lands first leaves the owner refused `403`.
+So this reset belongs to an operator who can establish exclusive registration of that session id and hold it from the delete until the readback agrees.
+An operator who cannot establish that deletes nothing: the session waits for a recovery that fences the window.
+
+Then check what the bucket's **leader** holds, which is the only authority on what landed.
+`nats req` answers with the JetStream envelope rather than the record, and the record is base64 in `.message.data`, so decode it:
+
+```sh
+nats req --raw '$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions' \
+  '{"last_by_subj":"$KV.envoy_known_sessions.<session-id>"}' |
+  jq 'if .error.err_code == 10037 then {state:"no_record"}
+      elif .error then error(.error.description // "leader read failed")
+      elif .message.data then .message.data | @base64d | fromjson | {principal, key_thumbprint}
+      elif ((.message.hdrs // "") | @base64d | contains("KV-Operation: DEL\r\n")) then {state:"deleted_wait_for_registration"}
+      else error("leader reply has no registration record") end'
+```
+
+Judge nothing by the exit status: the CLI exits 0 on a leader reply that carries an error, `no message found` (`err_code` 10037) among them, so a shell that tests `$?` reads "this session has no record" as success.
+The branches above are the check.
+
+Read the leader, not `nats kv get`: that sends a direct get, which a copy that is behind answers, so it can still show the key from before the recovery after the recovery has landed.
+`internal/bus/kv_leader_read_test.go` holds the two apart, `Get` to the direct get and `GetFromLeader` to this stream message get, and says why: "a copy that is behind answers one".
+Where `nats kv get` is used for anything here it needs `--raw`, since without it the CLI prints `Showing first 120 bytes of <size>, use --raw for full data` and stops before both fields; it is still a direct get, so it decides nothing.
+
+`{"principal": ..., "key_thumbprint": ...}` is the answer to judge: `principal` must be the owner's and `key_thumbprint` the key the restored process now holds, and that process has the `registration_proof` its registration answered.
+`no_record` and `deleted_wait_for_registration` are neither success nor a taken window: the delete landed and the restored process has not registered yet.
+Hold the isolation, let it register, and read again; send no further delete for either.
+A recovery writes no `listener re-keyed a session's registration` line: that line records a key **replaced** on a record that held one, and this path leaves no record to replace.
+
+A record that names another principal or another key ends the procedure: stop, and delete nothing more.
+Never answer such a reading with another delete.
+Exclusivity was established before the first one, so this means either that assumption broke or this read came before the restored registration, and a delete on the second case throws away the key the owner has just restored.
+Wait for the restored process's next registration and read the leader again.
+Only where the leader then still names another principal is the window taken: find that process, stop it, and start this procedure again from the holder check.
 
 ## Private projects on a shared listener
 
@@ -458,7 +532,10 @@ A token sees no private project unless it names it, whatever its project scope.
   New comment reply events name the projects required to read the embedded quote.
   A listener that cannot verify access to an older reply's source still delivers the reply body, but omits the embedded preview and quote.
   A frame of a listener lane is judged by the subject it is stored on: a failed-delivery report is the project's of the subject it reports on.
-  A Dispatch payload that is no event is a frame of no project only as Dispatch's announcement of its fleet's build: on `notifications.dispatch.server.started`, its topic that subject too, and its payload exactly `{commit, started_at}`, two strings; any other such payload is one no read can place.
+  A Dispatch payload that is no event is a frame of no project only as Dispatch's announcement of its fleet's build, stored on `notifications.dispatch.server.started` with that same envelope topic.
+  Its payload requires the strings `commit` and `started_at` and permits only two other keys, `emits` and `emits_fields`; each list may be absent, null or an array.
+  Each `emits` entry is a nonempty string, and each `emits_fields` entry matches the existing ECMAScript regex `/^[^:\s]+:[^:\s]+$/` in `DispatchServerStartedPayloadSchema`.
+  Any other such payload is one no read can place.
   A frame the readers cannot place in a project - a repeated, case-variant or `"__proto__"` key, a topic or role mark no read can tell, a Dispatch payload that is no event and no announcement, a project and issue key that disagree, or an event naming neither that is no person's message in the session's own conversation - is acknowledged undelivered under `reason="ambiguous_key"`, `"prototype_key"`, `"frame_unread"` or `"dispatch_project_unread"` while some private project is one the token does not name, and delivered once none is.
   While the list cannot be read, a frame of any project the token does not name, and one the readers cannot place, is given back to the consumer unacknowledged and uncounted, and judged again at its redelivery.
 

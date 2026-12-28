@@ -54,6 +54,7 @@ type listenerDeps struct {
 	legionAgents                 *legionAgentRegistry
 	handoff                      *legionHandoff
 	keepRoleWithoutSourceSession bool
+	legionKeyPolicy              legionKeyPolicy
 	ciStore                      *cistore.Store
 	roleLane                     *bus.Client
 	consumers                    *sessionDelivery
@@ -104,15 +105,17 @@ type kvCache interface {
 	NeedsRead() bool
 	Disconnected()
 	Ping() error
+	ReadErr() error
 	StopWatch()
 	EndWatch(context.Context)
 }
 
 type listenerCache struct {
-	name    string
-	cache   kvCache
-	buckets []string
-	missing *missingBuckets
+	name               string
+	cache              kvCache
+	buckets            []string
+	missing            *missingBuckets
+	readsReportedApart bool
 }
 
 func (c listenerCache) bucketMissing() bool {
@@ -126,7 +129,7 @@ func (c listenerCache) readsAnyOf(buckets []string) bool {
 func listenerCaches(registry *store.Registry, sessions *session.SessionRegistry, ciStore *cistore.Store, missing *missingBuckets) []listenerCache {
 	caches := []listenerCache{
 		{name: "interest", cache: registry.InterestCache(), buckets: []string{bus.InterestBucket}, missing: missing},
-		{name: "role claim", cache: registry.RoleClaimCache(), buckets: []string{bus.RoleClaimBucket}, missing: missing},
+		{name: "role claim", cache: registry.RoleClaimCache(), buckets: []string{bus.RoleClaimBucket}, missing: missing, readsReportedApart: true},
 		{name: "session", cache: sessions, buckets: []string{bus.SessionBucket}, missing: missing},
 	}
 	if ciStore != nil {
@@ -265,9 +268,13 @@ func knownSessionMoveHook(known *session.KnownSessions, logger *logging.Logger) 
 	}
 }
 
-func isUnrecoverableSelfHealthFailure(err error, client *bus.Client, caches []listenerCache) bool {
+func rebuildCannotRepair(err error) bool {
 	var missing *bucketsMissingError
-	if err == nil || errors.Is(err, errRoleLaneInactive) || !client.Connected() || errors.As(err, &missing) {
+	return errors.Is(err, errRoleLaneInactive) || errors.As(err, &missing)
+}
+
+func isUnrecoverableSelfHealthFailure(err error, client *bus.Client, caches []listenerCache) bool {
+	if err == nil || rebuildCannotRepair(err) || !client.Connected() {
 		return false
 	}
 	if errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, errDurableUnbound) ||
@@ -404,7 +411,7 @@ func runSelfHealthMonitor(
 						logger.Warn("self-health probe after rebuild failed", slog.Int("consecutive", terminalFailures), slog.String("error", err.Error()))
 						if readsDisconnected() {
 							disconnectedFailures = 1
-						} else if errors.Is(err, errRoleLaneInactive) {
+						} else if rebuildCannotRepair(err) {
 							terminalFailures = 0
 						}
 					}
@@ -451,13 +458,19 @@ func checkRoleLane(lane *bus.Client) error {
 	return errRoleLaneInactive
 }
 
-func checkSelfHealth(caches []listenerCache, roleLane *bus.Client, durable func() error) error {
+func checkSelfHealth(caches []listenerCache, roleLane *bus.Client, durable func() error, reread func()) error {
 	roleLaneErr := checkRoleLane(roleLane)
 	for _, c := range caches {
 		if c.bucketMissing() {
 			continue
 		}
 		if err := c.cache.Ping(); err != nil {
+			if reread != nil && errors.Is(err, nats.ErrStreamNotFound) {
+				reread()
+				if c.bucketMissing() {
+					continue
+				}
+			}
 			return fmt.Errorf("%s kv: %w", c.name, err)
 		}
 		if c.cache.NeedsRead() {
@@ -470,6 +483,16 @@ func checkSelfHealth(caches []listenerCache, roleLane *bus.Client, durable func(
 		}
 	}
 	return roleLaneErr
+}
+
+func probeSelfHealth(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, copied []string, known *session.KnownSessions, missing *missingBuckets, caches []listenerCache, roleLane *bus.Client, durable func() error) error {
+	checkMonitoredBuckets(ctx, logger, js, copied, known, missing)
+	if err := checkSelfHealth(caches, roleLane, durable, func() {
+		checkMonitoredBuckets(ctx, logger, js, copied, known, missing)
+	}); err != nil {
+		return err
+	}
+	return missing.err()
 }
 
 func sessionHealthFields(sessions *session.SessionRegistry) *listenerwire.SessionCache {
@@ -596,6 +619,17 @@ func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBucket
 	}
 	if d.ciStore == nil {
 		response.CICache = "not_applicable"
+	}
+	for _, c := range d.caches {
+		if c.readsReportedApart {
+			continue
+		}
+		if err := c.cache.ReadErr(); err != nil {
+			carryReport(&response, c.name+" KV read", err)
+		}
+	}
+	if err := d.known.ReadErr(); err != nil {
+		carryReport(&response, "known session KV read", err)
 	}
 	viewErr := d.registry.RoleViewErr()
 	repair := d.registry.RoleClaimRepair()
@@ -803,12 +837,14 @@ var (
 	sessionScanIdleBuild    string
 	sessionRereadDelayBuild string
 	listStaleBoundBuild     string
+	interestScanIdleBuild   string
 )
 
 var (
 	listenerSessionScanIdle    = listenerBuildDuration("sessionScanIdleBuild", sessionScanIdleBuild, 0)
 	listenerSessionRereadDelay = listenerBuildDuration("sessionRereadDelayBuild", sessionRereadDelayBuild, 0)
 	listenerListStaleBound     = listenerBuildDuration("listStaleBoundBuild", listStaleBoundBuild, 0)
+	listenerInterestScanIdle   = listenerBuildDuration("interestScanIdleBuild", interestScanIdleBuild, 0)
 )
 
 const ciSummaryTick = time.Second
@@ -915,6 +951,11 @@ func main() {
 	}
 	keepRoleWithoutSourceSession := os.Getenv("ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION") == "1"
 	logger.Info("listener role publish compatibility", slog.Bool("keep_role_without_source_session", keepRoleWithoutSourceSession))
+	legionKeys, err := legionKeyPolicyFrom(os.Getenv)
+	if err != nil {
+		log.Fatal(err)
+	}
+	logger.Info("listener legion key policy", slog.String("legion_key_policy", string(legionKeys)))
 	apiToken := os.Getenv("ENVOY_API_TOKEN")
 	oidcIssuer, oidcAudience, err := resolveListenerOIDCConfig(os.Getenv)
 	if err != nil {
@@ -1070,6 +1111,8 @@ func main() {
 
 	var startingClient atomic.Pointer[bus.Client]
 	start := newNATSStart(listenerCredentialWait)
+	unreadableSubjects := bus.RegisterUnreadableSubjects(met)
+	dialOptions = append(slices.Clip(dialOptions), bus.WithUnreadableSubjects(unreadableSubjects, "listener"))
 	start.extra = dialOptions
 	registerProbeRoutes(mux, &deps, missing, &startingClient, start, func(health *listenerwire.Health) { issuerHealthFields(apiAuthConfig, health) })
 
@@ -1216,7 +1259,7 @@ func main() {
 
 	registry, err := openExisting(awaitBuckets, func() (*store.Registry, error) {
 		return store.Open(starting, client.Conn, store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()),
-			store.WithReaperCounters(checkCounters.reaper()), store.WithInterestStaleBound(listenerListStaleBound))
+			store.WithReaperCounters(checkCounters.reaper()), store.WithInterestStaleBound(listenerListStaleBound), store.WithInterestScanIdleTimeout(listenerInterestScanIdle))
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -1343,9 +1386,11 @@ func main() {
 	unplaceableRetryWindow := envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_UNPLACEABLE_RETRY_WINDOW", defaultUnplaceableRetryWindow)
 
 	wakesCtx, stopWakeReports := context.WithCancel(context.Background())
+	wakeStorage := wakeStore{sharedOnly: cfg.HostListener}
 	var wakes *wakeReporter
 	if edge == nil {
 		wakes = newWakeReporter(wakesCtx, client)
+		wakes.store = wakeStorage
 	}
 
 	var handoff *legionHandoff
@@ -1386,6 +1431,7 @@ func main() {
 
 		fanoutUnresponsiveSkips: fanoutUnresponsiveSkips,
 		wakesWithoutProject:     wakesWithoutProject,
+		wakeStore:               wakeStorage,
 
 		unplaceableRetryWindow: unplaceableRetryWindow,
 		consumerHold:           consumerCopyHold,
@@ -1543,6 +1589,7 @@ func main() {
 		registrationBudget:   storeRequestWait(),
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
+		legionKeyPolicy:              legionKeys,
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
 
@@ -1671,7 +1718,16 @@ func main() {
 
 	monitorCtx, monitorCancel := context.WithCancel(context.Background())
 	probeDurable := func() error {
-		err := durableProbe(monitorCtx, client, consumer)
+		err := durableProbe(monitorCtx, client, consumer, func(info *nats.ConsumerInfo, at time.Time) {
+			if relays.owned.Load() {
+				return
+			}
+			subject := info.Config.DeliverSubject
+			acquisition := bindings.acquire()
+			acquisition.read(info, at, subject)
+			acquisition.bound(subject)
+			relays.setOwned(true)
+		})
 		if errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, errDurableUnbound) {
 			relays.setOwned(false)
 		}
@@ -1686,11 +1742,7 @@ func main() {
 			logger,
 			func() error {
 				observeBeforeHealthCheck(stopping)
-				checkMonitoredBuckets(monitorCtx, logger, client.JS(), copied, known, missing)
-				if err := checkSelfHealth(caches, lane.client, probeDurable); err != nil {
-					return err
-				}
-				return missing.err()
+				return probeSelfHealth(monitorCtx, logger, client.JS(), copied, known, missing, caches, lane.client, probeDurable)
 			},
 			func(err error) bool {
 				return isUnrecoverableSelfHealthFailure(err, client, caches)
