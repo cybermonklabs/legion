@@ -78,7 +78,7 @@ type failingWriter struct {
 	records int
 }
 
-func (w *failingWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, observations []contracts.CIObservation) (bool, error) {
+func (w *failingWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, listing cistore.HeadListing) (bool, error) {
 	w.mu.Lock()
 	failing := w.records > 0
 	if failing {
@@ -88,7 +88,7 @@ func (w *failingWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHea
 	if failing {
 		return false, errors.New("the CI record store refused the write")
 	}
-	return w.Writer.RecordHeadRuns(ctx, head, observations)
+	return w.Writer.RecordHeadRuns(ctx, head, listing)
 }
 
 // failWrites makes the pass and the verify loop bind a writer whose first records writes of check
@@ -149,9 +149,11 @@ func TestAPassReadsAnUnreadHeadNoWebhookReachedAndItSettles(t *testing.T) {
 	h := newHarness(t, verdictAppID)
 	h.besideAListenerThatMarksRecords()
 	h.listHead()
+	title := checkRun(2, "pr-title", "completed", "success", otherApp, "2026-11-05T03:01:10Z")
+	title["check_suite"] = object{"id": 901}
 	h.github.setCheckRuns(gitHubRepository, headSHA,
-		checkRun(1, "ci-ok", "completed", "failure", otherApp, "2026-11-05T03:01:00Z"),
-		checkRun(2, "pr-title", "completed", "success", otherApp, "2026-11-05T03:01:10Z"),
+		checkRun(1, "ci-ok", "completed", "failure", githubActionsApp, "2026-11-05T03:01:00Z"),
+		title,
 	)
 	h.github.setCheckSuites(gitHubRepository, headSHA,
 		checkSuite(900, "completed", "failure", githubActionsApp, "2026-11-05T03:01:20Z"),
@@ -173,8 +175,8 @@ func TestAPassReadsAnUnreadHeadNoWebhookReachedAndItSettles(t *testing.T) {
 		t.Fatalf("a head whose record no webhook writes is stamped read at %q", read)
 	}
 	line := h.passLine()
-	if number(t, line, "heads_unread") != 1 || number(t, line, "heads") != 1 || number(t, line, "records") != 1 || number(t, line, "requests") != 2 {
-		t.Fatalf("the pass line is %v, want one unread head taken up, read in two requests and its record changed", line)
+	if number(t, line, "heads_unread") != 1 || number(t, line, "heads") != 1 || number(t, line, "records") != 1 || number(t, line, "requests") != 3 {
+		t.Fatalf("the pass line is %v, want one unread head taken up, read in two requests and one for its workflow runs, and its record changed", line)
 	}
 
 	sent := h.github.count()
@@ -354,7 +356,7 @@ func TestARunWriteThatDidNotLandLeavesTheHeadUnread(t *testing.T) {
 	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(h.ciClock.Now())
 	h.listHead()
-	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"))
+	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "ci-ok", "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z"))
 	h.github.setCheckSuites(gitHubRepository, headSHA,
 		checkSuite(900, "completed", "success", githubActionsApp, "2026-11-05T03:01:05Z"),
 		checkSuite(901, "completed", "success", otherApp, "2026-11-05T03:01:10Z"),
@@ -363,8 +365,8 @@ func TestARunWriteThatDidNotLandLeavesTheHeadUnread(t *testing.T) {
 
 	h.pass()
 
-	if _, _, ok := h.record(); ok {
-		t.Fatal("a pass whose run write failed left the head a record: a suite was written without the runs")
+	if state, _, ok := h.record(); ok && (len(state.Checks) != 0 || len(state.Suites) != 0 || state.SettledEmitted) {
+		t.Fatalf("a pass whose run write failed left the head's record %+v, want no run, no suite and no settlement", state)
 	}
 	if read := h.ciReadSHA(gitHubRepository, 7); read != "" {
 		t.Fatalf("a head whose write failed is stamped read at %s", read)
@@ -537,7 +539,7 @@ func TestAForkHeadWhoseFirstReadFindsNoRunIsReadAgainAfterAWait(t *testing.T) {
 	approved := checkSuite(900, "completed", "success", githubActionsApp, "2026-11-05T04:01:00Z")
 	approved["latest_check_runs_count"] = 1
 	approved["pull_requests"] = []any{}
-	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T04:01:00Z"))
+	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "ci-ok", "completed", "success", githubActionsApp, "2026-11-05T04:01:00Z"))
 	h.github.setCheckSuites(gitHubRepository, headSHA, approved)
 	advance(UnrecordedRetry / 2)
 	h.pass()
@@ -761,7 +763,7 @@ func TestAWorkflowRunWaitingForApprovalHoldsTheHeadUntilItsRunIsRead(t *testing.
 	ran := checkSuite(901, "completed", "success", githubActionsApp, "2026-11-30T05:33:00Z")
 	ran["latest_check_runs_count"] = 1
 	ran["pull_requests"] = []any{}
-	lint := checkRun(1, "lint", "completed", "success", otherApp, "2026-11-30T05:33:00Z")
+	lint := inActionsSuite(901, checkRun(1, "lint", "completed", "success", githubActionsApp, "2026-11-30T05:33:00Z"))
 	h.github.setCheckRuns(gitHubRepository, headSHA, lint)
 	h.github.setCheckSuites(gitHubRepository, headSHA, waiting, ran)
 
@@ -777,7 +779,7 @@ func TestAWorkflowRunWaitingForApprovalHoldsTheHeadUntilItsRunIsRead(t *testing.
 	approved := checkSuite(900, "completed", "failure", githubActionsApp, "2026-11-30T06:10:00Z")
 	approved["latest_check_runs_count"] = 1
 	approved["pull_requests"] = []any{}
-	h.github.setCheckRuns(gitHubRepository, headSHA, lint, checkRun(2, "test", "completed", "failure", otherApp, "2026-11-30T06:09:00Z"))
+	h.github.setCheckRuns(gitHubRepository, headSHA, lint, checkRun(2, "test", "completed", "failure", githubActionsApp, "2026-11-30T06:09:00Z"))
 	h.github.setCheckSuites(gitHubRepository, headSHA, approved, ran)
 	advance(UnrecordedRetry)
 	h.pass()
@@ -807,10 +809,11 @@ func TestASameRepositoryHeadsBotReviewWaitDoesNotHoldItsSettlement(t *testing.T)
 	ran := checkSuite(901, "completed", "success", githubActionsApp, "2026-11-30T05:33:00Z")
 	ran["latest_check_runs_count"] = 1
 	ran["pull_requests"] = []any{object{"number": float64(7)}}
-	lint := checkRun(1, "lint", "completed", "success", otherApp, "2026-11-30T05:33:00Z")
+	lint := inActionsSuite(901, checkRun(1, "lint", "completed", "success", githubActionsApp, "2026-11-30T05:33:00Z"))
 	h.github.setCheckRuns(gitHubRepository, headSHA, lint)
 	h.github.setCheckSuites(gitHubRepository, headSHA, waiting, ran)
 	h.post("check_run", webhookBody("check_run", lint), "d1")
+	h.post("check_suite", webhookBody("check_suite", ran), "d2")
 
 	settled := h.settleThroughVerify(settlements)
 

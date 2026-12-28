@@ -703,7 +703,7 @@ func TestResultsRulesCostNoRequestAndOneStatementInEventMode(t *testing.T) {
 		}
 	})
 
-	t.Run("the head's first import reads the repository once for its default branch and the map file's blob once; its import of the moved head makes the base's requests there, with one listing of .dispatch in place of the listing of .dispatch/architecture, and no read of the repository and no blob read", func(t *testing.T) {
+	t.Run("the head's first import reads the repository once for its default branch and the map file's blob once; its import of the moved head makes the base's requests", func(t *testing.T) {
 		requireRanEvent(t, builds...)
 		first := head.steps.of(costStepImportEvent)
 		if read := costCountEvent(first, "/repos/"+rulesRepoEvent); read != 1 {
@@ -712,17 +712,9 @@ func TestResultsRulesCostNoRequestAndOneStatementInEventMode(t *testing.T) {
 		if read := costPrefixedEvent(first, "/repos/"+rulesRepoEvent+"/git/blobs/"); read != 1 {
 			t.Errorf("%s: the head read %d blobs, want the map file's once", costStepImportEvent, read)
 		}
-		baseListing, headListing := "GET "+costTreePathEvent(costCommitMovedEvent, ".dispatch/architecture"), "GET "+costTreePathEvent(costCommitMovedEvent, ".dispatch")
-		var want []string
-		for _, call := range costCallsEvent(base.steps.of(costStepMovedEvent)) {
-			if call == baseListing {
-				call = headListing
-			}
-			want = append(want, call)
-		}
-		slices.Sort(want)
-		if !slices.Contains(want, headListing) {
-			t.Errorf("%s: the base's loopback GitHub answered %q, which holds no %s", costStepMovedEvent, want, baseListing)
+		want := costCallsEvent(base.steps.of(costStepMovedEvent))
+		if listing := "GET " + costTreePathEvent(costCommitMovedEvent, ".dispatch"); !slices.Contains(want, listing) {
+			t.Errorf("%s: the base's loopback GitHub answered %q, which holds no %s", costStepMovedEvent, want, listing)
 		}
 		if got := costCallsEvent(head.steps.of(costStepMovedEvent)); !slices.Equal(got, want) {
 			t.Errorf("%s: the head's loopback GitHub answered %q, want %q", costStepMovedEvent, got, want)

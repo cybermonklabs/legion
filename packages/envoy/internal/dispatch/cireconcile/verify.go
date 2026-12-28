@@ -209,9 +209,10 @@ func (r *Reconciler) every(def time.Duration) time.Duration { return cmp.Or(r.Ve
 // the next pass. A successful answer marks no issue: the listener's settlement of the head does.
 //
 // A read request (cistore's read requests): the listener holds the head on a run or a suite that
-// has not finished, quiet long enough that the webhook of its end may be lost. Where Dispatch's own
-// row of the pull request says it closed, merged or moved on to another head commit, nothing waits
-// on the head, and the request is deleted with no GitHub read (openHead). Otherwise the answer
+// has not finished, or for what a suite of it lacks, quiet long enough that the webhook of its end
+// may be lost. Where Dispatch's own row of the pull request says it closed, merged or moved on to
+// another head commit, nothing waits on the head, and the request is deleted with no GitHub read
+// (openHead). Otherwise the answer
 // reads the head whole and writes what it read, as a verify answer does, and deletes the request
 // where the key still holds it at the revision listed (cistore.Writer.DoneReading). A run GitHub
 // has finished then reaches the record and the head settles; one GitHub still runs leaves the

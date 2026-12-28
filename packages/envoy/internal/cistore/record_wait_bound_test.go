@@ -290,12 +290,12 @@ func (r *boundRig) store() *Store { return r.writer.store }
 func (r *boundRig) put(h head, edit func(st *State)) (State, uint64) {
 	r.t.Helper()
 	st := State{
-		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
+		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, RunsWhole: true,
 		Checks: map[string]Check{
 			"build": {Name: "build", CheckRunID: 801, URL: "https://example-host/runs/801", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z"},
 		},
 		Suites: map[string]Suite{
-			"100": {ID: "100", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z"},
+			"100": {ID: "100", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z", LatestRuns: countedNoRuns},
 		},
 		Generation: 1,
 		Schema:     recordSchema,

@@ -363,6 +363,7 @@ type HeadWorkflowRun struct {
 	ID           int64  `json:"id"`
 	CheckSuiteID int64  `json:"check_suite_id"`
 	Event        string `json:"event"`
+	Name         string `json:"name"`
 	Path         string `json:"path"`
 	RunAttempt   int    `json:"run_attempt"`
 	RunStartedAt string `json:"run_started_at"`
