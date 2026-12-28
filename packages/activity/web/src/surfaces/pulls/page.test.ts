@@ -3,12 +3,12 @@ import { readAddress } from "../../address";
 import { defaultPage, pageFields, readPage, writePage } from "./page";
 
 const deep =
-  "pull=cybermonklabs%2Flegion%2311101&observedAt=2026-12-23T16%3A10%3A17.000Z&state=draft&sort=checks&order=asc&q=receipt";
+  "pull=cybermonklabs%2Flegion%2397031&observedAt=2026-12-23T16%3A10%3A37.000Z&state=draft&sort=checks&order=asc&q=receipt";
 
 test("reads every page field from the address", () => {
   expect(readPage(new URLSearchParams(deep))).toEqual({
-    pull: { repo: "cybermonklabs/legion", number: 11101 },
-    observedAt: "2026-12-23T16:10:17.000Z",
+    pull: { repo: "cybermonklabs/legion", number: 97031 },
+    observedAt: "2026-12-23T16:10:37.000Z",
     q: "receipt",
     state: "draft",
     sort: "checks",

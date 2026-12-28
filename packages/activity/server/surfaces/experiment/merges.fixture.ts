@@ -112,7 +112,7 @@ export const member = (db: Database, id: string, evidence = launched, session = 
 export function model({ read = true, cover = true }: { read?: boolean; cover?: boolean } = {}) {
   const { db } = openModel(":memory:", migrations);
   member(db, "linux-exp-one");
-  member(db, "linux-exp-two");
+  member(db, "spruce-two");
   if (read) prepared(db, generation, to);
   if (cover) covered(db);
   return db;
@@ -281,7 +281,7 @@ export function commit(
 export const read = (
   db: Database,
   names: readonly string[] = experiments,
-  project: string | null = "LINUX"
+  project: string | null = "FIREFLY"
 ) => readMerges(db, names, from, to, generation, project ?? undefined);
 
 export const counts = (db: Database, names?: readonly string[], project?: string | null) => {

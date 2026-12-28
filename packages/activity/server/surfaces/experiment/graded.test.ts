@@ -334,7 +334,7 @@ test("no Experiment refresh step reads graded_runs as it prepares or fills histo
   );
   db.run("INSERT INTO experiment_read_hosts VALUES ('box-1')");
   const steps = withSettings(
-    { ACTIVITY_EXPERIMENT_REPOSITORY_OWNER: "acme", ACTIVITY_EXPERIMENT_PROJECT: "LINUX" },
+    { ACTIVITY_EXPERIMENT_REPOSITORY_OWNER: "acme", ACTIVITY_EXPERIMENT_PROJECT: "FIREFLY" },
     () => refresh(store)
   );
   const cut = { from, to, previous: null };
@@ -373,7 +373,7 @@ test("no Experiment refresh step reads graded_runs as it prepares or fills histo
   ).toEqual([
     {
       objects: ["events.experiment_merge_facts_scoped"],
-      project: "LINUX",
+      project: "FIREFLY",
       experimentId: "linux-exp-one",
       names: ["experiment_id", "project", "since", "until"],
     },

@@ -865,8 +865,8 @@ test("each unit links to its GitHub page", () => {
   const site = `https://github.com/${repo}`;
   const base = { repo, number: 7, runId: "51372070887", attempt: 2 };
   const units: UnitLink[] = [
-    { ...base, id: "review:6482745324", kind: "review" },
-    { ...base, id: "dismissal:6482745324", kind: "decision" },
+    { ...base, id: "review:7301", kind: "review" },
+    { ...base, id: "dismissal:7301", kind: "decision" },
     { ...base, id: "attempt:51372070887:2", kind: "attempt" },
     { ...base, id: "attempt:51372070887:2", kind: "attempt_unknown" },
     { ...base, id: "job:9001", kind: "job_unknown" },
@@ -874,8 +874,8 @@ test("each unit links to its GitHub page", () => {
     { ...base, id: "pr-example/widgets-7-1797725100000-enqueued", kind: "queue" },
   ];
   expect(units.map(unitUrl)).toEqual([
-    `${site}/pull/7#pullrequestreview-6482745324`,
-    `${site}/pull/7#pullrequestreview-6482745324`,
+    `${site}/pull/7#pullrequestreview-7301`,
+    `${site}/pull/7#pullrequestreview-7301`,
     `${site}/actions/runs/51372070887/attempts/2`,
     `${site}/actions/runs/51372070887/attempts/2`,
     `${site}/actions/runs/51372070887/job/9001`,

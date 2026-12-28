@@ -92,7 +92,7 @@ describe("the open list", () => {
         number: 41,
         title: "Draft change",
         draft: true,
-        issueKeys: ["INFRA-8087"],
+        issueKeys: ["STARLING-7502"],
         updatedAt: iso(at("08:00:00")),
         url: pullUrl(41),
         behind: false,
@@ -142,8 +142,11 @@ describe("the open list", () => {
       const earlier = holds({ observedAt: at("12:00:00") });
       expect([earlier.open.total, earlier.open.unknown, earlier.merged.total]).toEqual([1, 3, 0]);
       expect(listed(earlier)).toEqual([120]);
-      const vlx: Selection = { scope: { kind: "project", project: "VLX" }, window: { hours: 24 } };
-      expect(holds({}, vlx).open.unknown).toBe(0);
+      const maple: Selection = {
+        scope: { kind: "project", project: "MAPLE" },
+        window: { hours: 24 },
+      };
+      expect(holds({}, maple).open.unknown).toBe(0);
     });
   });
 
@@ -152,7 +155,7 @@ describe("the open list", () => {
       credits: [
         ...credited(130, 131),
         { number: 132, terminal: "merged", terminalAt: at("11:00:00") },
-        { number: 133, issue: "VLX-2", project: "VLX" },
+        { number: 133, issue: "MAPLE-2", project: "MAPLE" },
       ],
       snapshots: [
         open(130, at("08:00:00")),
@@ -174,9 +177,12 @@ describe("the open list", () => {
         [130, true],
       ]);
       expect(now.merged.rows.map(({ number, behind }) => [number, behind])).toEqual([[132, true]]);
-      const vlx: Selection = { scope: { kind: "project", project: "VLX" }, window: { hours: 24 } };
-      expect(holds({}, vlx).behind).toEqual({ count: 1, since: iso(at("13:00:00")) });
-      expect(holds({}, vlx).open.rows.map(({ number, behind }) => [number, behind])).toEqual([
+      const maple: Selection = {
+        scope: { kind: "project", project: "MAPLE" },
+        window: { hours: 24 },
+      };
+      expect(holds({}, maple).behind).toEqual({ count: 1, since: iso(at("13:00:00")) });
+      expect(holds({}, maple).open.rows.map(({ number, behind }) => [number, behind])).toEqual([
         [133, true],
       ]);
       const earlier = holds({ observedAt: at("12:00:00") });
@@ -270,7 +276,7 @@ describe("the merged list", () => {
         repo,
         number: 61,
         title: "Merge me",
-        issueKeys: ["INFRA-8087"],
+        issueKeys: ["STARLING-7502"],
         mergedAt: iso(at("11:00:00")),
         url: pullUrl(61),
         behind: false,
@@ -404,7 +410,7 @@ describe("pages", () => {
         refusal(() =>
           holds(
             { openAfter: openNext },
-            { scope: { kind: "project", project: "INFRA" }, window: { hours: 24 } }
+            { scope: { kind: "project", project: "STARLING" }, window: { hours: 24 } }
           )
         )
       ).toEqual(invalid);
@@ -431,26 +437,26 @@ test("scope selects the credited pull requests and their credited issues in scop
   const rows: PullsRows = {
     credits: [
       { number: 70 },
-      { number: 70, issue: "VLX-1", project: "VLX" },
-      { number: 71, issue: "VLX-2", project: "VLX" },
+      { number: 70, issue: "MAPLE-1", project: "MAPLE" },
+      { number: 71, issue: "MAPLE-2", project: "MAPLE" },
     ],
     snapshots: [open(70, at("08:00:00")), open(71, at("09:00:00"))],
   };
   const keys = (result: PullHolds) =>
     result.open.rows.map(({ number, issueKeys }) => [number, issueKeys]);
   await publishRows(rows, ({ holds }) => {
-    expect(keys(holds())).toEqual([[70, ["INFRA-8087"]]]);
+    expect(keys(holds())).toEqual([[70, ["STARLING-7502"]]]);
     const project: Selection = {
-      scope: { kind: "project", project: "VLX" },
+      scope: { kind: "project", project: "MAPLE" },
       window: { hours: 24 },
     };
     expect(keys(holds({}, project))).toEqual([
-      [71, ["VLX-2"]],
-      [70, ["VLX-1"]],
+      [71, ["MAPLE-2"]],
+      [70, ["MAPLE-1"]],
     ]);
-    const ancestor: Selection = { ...root, scope: { kind: "roots", roots: ["INFRA-20"] } };
-    expect(keys(holds({}, ancestor))).toEqual([[70, ["INFRA-8087"]]]);
-    const other: Selection = { ...root, scope: { kind: "roots", roots: ["INFRA-6331"] } };
+    const ancestor: Selection = { ...root, scope: { kind: "roots", roots: ["STARLING-55"] } };
+    expect(keys(holds({}, ancestor))).toEqual([[70, ["STARLING-7502"]]]);
+    const other: Selection = { ...root, scope: { kind: "roots", roots: ["STARLING-7501"] } };
     expect(holds({}, other).open.total).toBe(0);
   });
 });

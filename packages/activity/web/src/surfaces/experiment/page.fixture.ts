@@ -189,7 +189,7 @@ export function fixture({
             host: "box-1",
             sessionId: "s-1",
             role: "prover",
-            issueKey: "LINUX-1",
+            issueKey: "FIREFLY-3",
             title: "Prove wren_read",
             workMs: 3_600_000,
             parts: null,

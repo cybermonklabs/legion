@@ -247,7 +247,7 @@ test("with a merge in the window's first hour, both per-proof figures name and u
 });
 
 test("each per-proof figure names its total and divisor when it is unknown, and the cost figure names its cost state: not read yet, read only in part, a host whose calls were not read, unpriced calls, or sessions with tool calls and no model call; or the merges' reason", () => {
-  const host = "legion-vlx";
+  const host = "legion-maple";
   const withCost = (cost: NonNullable<Experiment["cost"]>, usdReason: string) => {
     const experiment = fixture({ perProof: { usd: null, usdReason } });
     experiment.cost = cost;
@@ -724,8 +724,8 @@ test("while the calls are read only in part, the model cost figure says so, from
 
 test("when the calls of a host of the window's sessions were not read, the model cost figure and the tool section name each such host, and do not say not read yet", () => {
   const cases = [
-    { hosts: ["legion-vlx", "box-2"], words: "hosts whose calls were not read" },
-    { hosts: ["legion-vlx"], words: "a host whose calls were not read" },
+    { hosts: ["legion-maple", "box-2"], words: "hosts whose calls were not read" },
+    { hosts: ["legion-maple"], words: "a host whose calls were not read" },
   ];
   const check = (text: string, hosts: string[], words: string) => ({
     named: hosts.filter((host) => text.includes(host)),
@@ -903,7 +903,7 @@ test("an unresolved commit, with no merge of unknown kind, leaves the delivered 
 
 test("each per-proof figure shows the reason its own field gives, beside that figure only", () => {
   const workReason = "no work of the window's sessions is recorded";
-  const costReason = "the calls of host legion-vlx were not read";
+  const costReason = "the calls of host legion-maple were not read";
   const experiment = fixture();
   experiment.perProof = {
     workMs: null,

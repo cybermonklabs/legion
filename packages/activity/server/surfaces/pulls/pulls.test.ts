@@ -14,22 +14,22 @@ import {
 } from "./route-fixture";
 import { publishRows } from "./rows-fixture";
 
-test("the INFRA-8087 review control: native time selects, the observation cutoff admits", async () => {
-  const submitted = ms("2026-12-23T16:10:15Z");
-  const received = ms("2026-12-23T16:10:19.827Z");
-  const window = { from: "2026-12-23T16:10:14.000Z", to: "2026-12-23T16:10:17.000Z" };
+test("the STARLING-7502 review control: native time selects, the observation cutoff admits", async () => {
+  const submitted = ms("2026-12-23T16:10:35Z");
+  const received = ms("2026-12-23T16:10:39.827Z");
+  const window = { from: "2026-12-23T16:10:34.000Z", to: "2026-12-23T16:10:37.000Z" };
   await fixture(
     {
       events: [
         {
-          id: "review:6482745324",
+          id: "review:7301",
           kind: "review",
           outcome: "approved",
           native: submitted,
           received,
         },
         {
-          id: "decision:6482745324",
+          id: "decision:7301",
           kind: "decision",
           outcome: "approved",
           native: submitted,
@@ -43,24 +43,18 @@ test("the INFRA-8087 review control: native time selects, the observation cutoff
       expect(early.events).toEqual([]);
       expect(early.pull.counts.reviews).toBeNull();
       const boundary = await detailOf(
-        await get("pulls/detail", { ...params, observedAt: "2026-12-23T16:10:19.826Z" })
+        await get("pulls/detail", { ...params, observedAt: "2026-12-23T16:10:39.826Z" })
       );
       expect(boundary.events).toEqual([]);
       expect(boundary.pull.counts.reviews).toBeNull();
       const received = await detailOf(
-        await get("pulls/detail", { ...params, observedAt: "2026-12-23T16:10:19.827Z" })
+        await get("pulls/detail", { ...params, observedAt: "2026-12-23T16:10:39.827Z" })
       );
-      expect(received.events.map(({ id }) => id).sort()).toEqual([
-        "decision:6482745324",
-        "review:6482745324",
-      ]);
+      expect(received.events.map(({ id }) => id).sort()).toEqual(["decision:7301", "review:7301"]);
       const late = await detailOf(
-        await get("pulls/detail", { ...params, observedAt: "2026-12-23T21:03:41.187Z" })
+        await get("pulls/detail", { ...params, observedAt: "2026-12-23T21:03:51.187Z" })
       );
-      expect(late.events.map(({ id }) => id).sort()).toEqual([
-        "decision:6482745324",
-        "review:6482745324",
-      ]);
+      expect(late.events.map(({ id }) => id).sort()).toEqual(["decision:7301", "review:7301"]);
       expect(late.pull).toMatchObject({
         decision: "approved",
         counts: { reviews: 1, decisions: 1 },
@@ -68,7 +62,7 @@ test("the INFRA-8087 review control: native time selects, the observation cutoff
       const list = await listOf(await get("pulls", { ...window, observedAt: window.to }));
       expect(list.rows[0]?.counts.reviews).toBeNull();
       const outside = await listOf(
-        await get("pulls", { from: "2026-12-23T16:10:16.000Z", to: window.to })
+        await get("pulls", { from: "2026-12-23T16:10:36.000Z", to: window.to })
       );
       expect(outside.rows[0]?.counts.reviews).toBe(0);
     }
@@ -731,7 +725,7 @@ test("each source reads through its newest receipt at the cutoff, at every cutof
   const t = (clock: string) => ms(`2026-12-23T${clock}Z`);
   await fixture(
     {
-      credits: [{}, { number: 42, issue: "VLX-999", project: "VLX" }],
+      credits: [{}, { number: 42, issue: "MAPLE-399", project: "MAPLE" }],
       events: [
         { id: "review:1", kind: "review", native: t("10:00:00"), received: t("10:00:05") },
         { id: "review:2", kind: "review", native: t("15:00:00"), received: t("15:00:01") },
@@ -771,7 +765,7 @@ test("each source reads through its newest receipt at the cutoff, at every cutof
         string,
         string
       >[])
-        expect(await reviews({ project: "VLX", ...params })).toMatchObject({
+        expect(await reviews({ project: "MAPLE", ...params })).toMatchObject({
           state: "partial",
           through: "2026-12-23T11:00:00.000Z",
         });
@@ -891,7 +885,7 @@ test("search folds Unicode case and does not match the issue list's JSON text", 
       const folded = await listOf(await get("pulls", { q: "ÄUßERE" }));
       expect(folded.rows.map(({ number }) => number)).toEqual([2]);
       expect((await listOf(await get("pulls", { q: '"' }))).total).toBe(0);
-      expect((await listOf(await get("pulls", { q: "infra-8087" }))).total).toBe(2);
+      expect((await listOf(await get("pulls", { q: "starling-7502" }))).total).toBe(2);
     }
   );
 });
@@ -992,7 +986,7 @@ test("behind counts the selection's credited pull requests a refresh has not rea
   const t = (clock: string) => ms(`2026-12-23T${clock}Z`);
   await publishRows(
     {
-      credits: [{ number }, { number: 42 }, { number: 43, issue: "VLX-999", project: "VLX" }],
+      credits: [{ number }, { number: 42 }, { number: 43, issue: "MAPLE-399", project: "MAPLE" }],
     },
     async ({ db, generation, get }) => {
       const listed = async (params: Record<string, string> = {}) => {
@@ -1030,7 +1024,7 @@ test("behind counts the selection's credited pull requests a refresh has not rea
         ],
       });
       expect((await listed({ state: "merged", q: "nothing matches" })).behind).toEqual(root);
-      expect(await listed({ project: "VLX" })).toEqual({
+      expect(await listed({ project: "MAPLE" })).toEqual({
         behind: { count: 1, since: "2026-12-23T13:00:00.000Z" },
         rows: [[43, true]],
       });
@@ -1053,7 +1047,7 @@ test("credit coverage is partial while a credited pull request in the selection 
   const native = ms("2026-12-23T18:00:00Z");
   await fixture(
     {
-      credits: [{}, { number: 42 }, { number: 43, issue: "VLX-999", project: "VLX" }],
+      credits: [{}, { number: 42 }, { number: 43, issue: "MAPLE-399", project: "MAPLE" }],
       events: [{ id: "review:1", kind: "review", native, received: native + 1 }],
       unloaded: [42, 43],
     },
@@ -1072,9 +1066,9 @@ test("credit coverage is partial while a credited pull request in the selection 
       expect(root?.state).toBe("partial");
       expect(root?.detail).toContain("1 of 2");
       expect((await credit("pulls", { state: "open" }))?.state).toBe("partial");
-      const vlx = await credit("pulls", { project: "VLX" });
-      expect(vlx?.state).toBe("partial");
-      expect(vlx?.detail).toContain("1 of 1");
+      const maple = await credit("pulls", { project: "MAPLE" });
+      expect(maple?.state).toBe("partial");
+      expect(maple?.detail).toContain("1 of 1");
       expect((await credit("pulls/detail", pullParams(generation)))?.state).toBe("complete");
     }
   );
@@ -1088,20 +1082,20 @@ test("credit coverage is partial while a credited pull request in the selection 
 
 test("scope decides which pull requests a caller can list or open", async () => {
   await fixture(
-    { credits: [{}, { number: 42, issue: "VLX-999", project: "VLX" }] },
+    { credits: [{}, { number: 42, issue: "MAPLE-399", project: "MAPLE" }] },
     async ({ generation, get }) => {
-      const wrong = await listOf(await get("pulls", { root: "INFRA-6331" }));
+      const wrong = await listOf(await get("pulls", { root: "STARLING-7501" }));
       expect(wrong.total).toBe(0);
       expect(
-        (await get("pulls/detail", { root: "INFRA-6331", ...pullParams(generation) })).status
+        (await get("pulls/detail", { root: "STARLING-7501", ...pullParams(generation) })).status
       ).toBe(404);
       const outside = { ...pullParams(generation), number: "42" };
       expect(await refusal(await get("pulls/detail", outside))).toEqual([404, "pull_not_found"]);
-      const project = await listOf(await get("pulls", { project: "VLX" }));
+      const project = await listOf(await get("pulls", { project: "MAPLE" }));
       expect(project.rows.map(({ number }) => number)).toEqual([42]);
-      const ancestor = await listOf(await get("pulls", { root: "INFRA-20" }));
+      const ancestor = await listOf(await get("pulls", { root: "STARLING-55" }));
       expect(ancestor.rows.map(({ number }) => number)).toEqual([number]);
-      const later = await get("pulls", { observedAt: "2026-12-23T21:03:41.188Z" });
+      const later = await get("pulls", { observedAt: "2026-12-23T21:03:51.188Z" });
       expect(later.status).toBe(400);
     }
   );

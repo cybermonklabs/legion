@@ -116,8 +116,6 @@ The latest queue action is the one with the latest `updated_at`, then the latest
 The merge time is the census merge time at the generation's own cutoff.
 At an earlier cutoff, or with no census merge time, it is the `merged_at` that the merged GitHub pull state receipts at the cutoff record.
 The update time of a merged receipt is not the merge time: an edit after the merge sends `merged=true` with the edit's `updated_at`.
-Read that way, INFRA's merges for 2026-12-16 21:00:24Z to 2026-12-23 21:00:24Z counted 5,121.
-Read from `merged_at`, they count 5,082: the census's 5,079, and 3 pull requests merged in the window whose census record has no merge time.
 Each holds continuation binds its generation, scope, window bounds, cutoff, `since` and list.
 
 ## Refresh

@@ -100,7 +100,7 @@ test("the findings view lists change requests, failed attempts and jobs, and hol
         at: null,
         receivedAt: "2026-12-23T18:10:00.000Z",
         revision: null,
-        url: "https://github.com/cybermonklabs/legion/pull/11101",
+        url: "https://github.com/cybermonklabs/legion/pull/97031",
         runId: null,
         attempt: null,
         finding: true,

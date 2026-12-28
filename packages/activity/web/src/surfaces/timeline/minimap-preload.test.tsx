@@ -5,7 +5,7 @@ import type { Selection } from "../../../../shared/contract";
 import { registerDom } from "../../../test/dom";
 
 const { render, waitFor, within } = await registerDom(
-  "http://activity.test/timeline?project=INFRA&hours=168"
+  "http://activity.test/timeline?project=STARLING&hours=168"
 );
 // React DOM and the page must load after the DOM registration.
 const { default: timeline, minimapChunk, loadChart } = await import("./index");
@@ -21,7 +21,7 @@ test("the Timeline starts loading its chart while its data is still on the way",
   const load = spyOn(minimapChunk, "load").mockImplementation(() => new Promise(() => {}));
   try {
     const selection: Selection = {
-      scope: { kind: "project", project: "INFRA" },
+      scope: { kind: "project", project: "STARLING" },
       window: { hours: 168 },
     };
     render(

@@ -334,7 +334,7 @@ describe("the kind of each merge, by the published rule", () => {
 
   test("a merge of another experiment's answer, or outside the window, is not counted", () => {
     const db = model();
-    const two = { experiment: "linux-exp-two", repositoryId: 4002 };
+    const two = { experiment: "spruce-two", repositoryId: 4002 };
     covered(db, { ...two, coverageRepo: "acme/linux-exp-two" });
     merge(db, 1, from, [modified(proof, 1, 0)]);
     merge(db, 2, "2026-12-25T11:00:00Z", [modified(proof, 1, 0)], {
@@ -381,13 +381,13 @@ describe("merges whose attribution the facts do not settle", () => {
 
   test("one merge revision that two experiments name with two pull request numbers is a merge of unknown kind", () => {
     const db = model();
-    covered(db, { experiment: "linux-exp-two" });
+    covered(db, { experiment: "spruce-two" });
     merge(db, 7, "2026-12-25T10:00:00Z", [modified(proof, 1, 0)], { sha: "m1" });
     merge(db, 8, "2026-12-25T10:00:00Z", [modified(proof, 1, 0)], {
       sha: "m1",
-      experiment: "linux-exp-two",
+      experiment: "spruce-two",
     });
-    expect(counts(db, ["linux-exp-one", "linux-exp-two"])).toEqual({
+    expect(counts(db, ["linux-exp-one", "spruce-two"])).toEqual({
       merges: 1,
       proofs: null,
       proofChanges: null,
@@ -487,9 +487,9 @@ describe("the merges of a window are known only where the read's coverage holds 
 
   test("two experiments, one read, are unknown", () => {
     const db = model();
-    expect(counts(db, ["linux-exp-one", "linux-exp-two"])).toEqual(unknownCounts);
-    covered(db, { experiment: "linux-exp-two", coverageRepo: "acme/linux-exp-two" });
-    expect(counts(db, ["linux-exp-one", "linux-exp-two"]).merges).toBe(0);
+    expect(counts(db, ["linux-exp-one", "spruce-two"])).toEqual(unknownCounts);
+    covered(db, { experiment: "spruce-two", coverageRepo: "acme/linux-exp-two" });
+    expect(counts(db, ["linux-exp-one", "spruce-two"]).merges).toBe(0);
   });
 
   test.each(["partial", "waiting", null])(
@@ -619,13 +619,13 @@ describe("one merge revision counts once", () => {
 
   test("two experiments of one scope sharing a repository and a pull request count it once", () => {
     const db = model();
-    covered(db, { experiment: "linux-exp-two" });
+    covered(db, { experiment: "spruce-two" });
     merge(db, 7, "2026-12-25T10:00:00Z", [modified(proof, 1, 0)], { sha: "m1" });
     merge(db, 7, "2026-12-25T10:00:00Z", [modified(proof, 1, 0)], {
       sha: "m1",
-      experiment: "linux-exp-two",
+      experiment: "spruce-two",
     });
-    expect(counts(db, ["linux-exp-one", "linux-exp-two"])).toEqual({
+    expect(counts(db, ["linux-exp-one", "spruce-two"])).toEqual({
       merges: 1,
       proofs: 1,
       proofChanges: 0,
@@ -635,13 +635,13 @@ describe("one merge revision counts once", () => {
 
   test("its control: two revisions of one repository are two merges", () => {
     const db = model();
-    covered(db, { experiment: "linux-exp-two" });
+    covered(db, { experiment: "spruce-two" });
     merge(db, 7, "2026-12-25T10:00:00Z", [modified(proof, 1, 0)], { sha: "m1" });
     merge(db, 8, "2026-12-25T11:00:00Z", [modified(proof, 1, 0)], {
       sha: "m2",
-      experiment: "linux-exp-two",
+      experiment: "spruce-two",
     });
-    expect(counts(db, ["linux-exp-one", "linux-exp-two"]).merges).toBe(2);
+    expect(counts(db, ["linux-exp-one", "spruce-two"]).merges).toBe(2);
   });
 });
 
@@ -715,12 +715,12 @@ describe("the experiment ID the merge read takes", () => {
     expect([
       idOf([["pine-two", launched]]),
       idOf([
-        ["vlx--x86", launched],
-        ["vlx--x86", launched],
+        ["maple--x86", launched],
+        ["maple--x86", launched],
       ]),
     ]).toEqual([
       { experimentId: "pine-two", reason: null },
-      { experimentId: "vlx--x86", reason: null },
+      { experimentId: "maple--x86", reason: null },
     ]);
   });
 

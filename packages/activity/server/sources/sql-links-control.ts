@@ -1,7 +1,28 @@
 import assert from "node:assert/strict";
 import { queries } from "./queries";
 
-const to = Date.parse("2026-12-23T21:00:15.895Z");
+const args = Bun.argv.slice(2);
+const [cutoff, completeProject, incompleteProject] = args;
+assert(
+  args.length === 3 && cutoff && completeProject && incompleteProject,
+  "Usage: bun sql-links-control.ts <UTC cutoff> <complete project> <incomplete project>"
+);
+assert(
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(cutoff),
+  "The cutoff must be an ISO 8601 UTC timestamp ending in Z."
+);
+const to = Date.parse(cutoff);
+const cutoffWithMilliseconds = cutoff.replace(/(T\d{2}:\d{2}:\d{2})Z$/, "$1.000Z");
+assert(
+  Number.isFinite(to) && new Date(to).toISOString() === cutoffWithMilliseconds,
+  "The cutoff must be a valid date and time."
+);
+const projectKey = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*$/;
+assert(
+  projectKey.test(completeProject) && projectKey.test(incompleteProject),
+  "Both projects must be uppercase project keys."
+);
+assert.notEqual(completeProject, incompleteProject, "Choose two distinct projects.");
 const from = to - 24 * 60 * 60 * 1000;
 const parameters = { from, to, observedAt: to, issueKeys: "[]" };
 function bind(query: string) {
@@ -35,7 +56,7 @@ const sql = `WITH reference_links AS (
       UNION ALL
       SELECT arrayJoin(['all', project]), issue, host, session, 0, 1, snapshot FROM source_links
     )
-    WHERE scope IN ('all', 'LINUX', 'VLX')
+    WHERE scope IN ('all', '${completeProject}', '${incompleteProject}')
     GROUP BY scope, issue, host, session
   )
   SELECT scope, countIf(wanted = 1) AS indexed, countIf(held = 1) AS published,
@@ -51,22 +72,20 @@ const output = Bun.spawnSync(["tq", "sql", "--format", "JSONEachRow", sql], {
   timeout: 25_000,
 });
 assert(output.success, `Pinned links: tq exited ${output.exitCode}. ${output.stderr.toString()}`);
-const rows = output.stdout
-  .toString()
-  .trim()
-  .split("\n")
-  .map((line) => JSON.parse(line));
+const result = output.stdout.toString().trim();
+assert(result, "Link control: the query returned no rows.");
+const rows = result.split("\n").map((line) => JSON.parse(line));
 assert.deepEqual(
   rows.map((row) => row.scope),
-  ["LINUX", "VLX", "all"]
+  [completeProject, incompleteProject, "all"].sort()
 );
 for (const row of rows) {
   assert(row.indexed > 0, `${row.scope}: the reference enumerated no links.`);
-  if (row.scope === "VLX") {
+  if (row.scope === completeProject) {
     assert.equal(
       row.snapshotsOnlyMissing,
       0,
-      "VLX: every linked issue in this cut has a snapshot."
+      `${row.scope}: every linked issue in this cut has a snapshot.`
     );
   } else {
     assert(row.snapshotsOnlyMissing > 0, `${row.scope}: snapshots alone did not lose any links.`);

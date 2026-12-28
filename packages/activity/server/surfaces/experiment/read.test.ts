@@ -21,7 +21,7 @@ import { experimentSurface } from "./storage";
 
 const hour = 3_600_000;
 const at = (isoTime: string) => Date.parse(isoTime);
-const configured: ExperimentConfiguration = { owner: "acme", project: "LINUX" };
+const configured: ExperimentConfiguration = { owner: "acme", project: "FIREFLY" };
 
 describe("whether the window's tool time and model cost are read", () => {
   const from = at("2026-12-26T19:00:00Z");
@@ -65,21 +65,21 @@ describe("whether the window's tool time and model cost are read", () => {
   });
 
   test("a host of the window's sessions whose calls were not read leaves the window not read, naming it", () => {
-    expect(costedHours(from, to, readAfter, ["legion-vlx"])).toEqual({
+    expect(costedHours(from, to, readAfter, ["legion-maple"])).toEqual({
       state: "notRead",
-      hosts: ["legion-vlx"],
+      hosts: ["legion-maple"],
     });
   });
 
   test("and so it does where the calls read holds part of the window", () => {
-    expect(costedHours(from, to, kept(at("2026-12-26T23:30:00Z")), ["legion-vlx"])).toEqual({
+    expect(costedHours(from, to, kept(at("2026-12-26T23:30:00Z")), ["legion-maple"])).toEqual({
       state: "notRead",
-      hosts: ["legion-vlx"],
+      hosts: ["legion-maple"],
     });
   });
 
   test("calls never read are not read for the window, named as not read yet rather than by host", () => {
-    expect(costedHours(from, to, null, ["legion-vlx"])).toEqual({ state: "notRead", hosts: [] });
+    expect(costedHours(from, to, null, ["legion-maple"])).toEqual({ state: "notRead", hosts: [] });
   });
 });
 

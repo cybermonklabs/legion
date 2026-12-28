@@ -2,14 +2,14 @@ import { expect, test } from "bun:test";
 import { pullEventSchema } from "./contract";
 
 const witness = {
-  id: "review:6482745324",
+  id: "review:7301",
   kind: "review",
-  label: "legion-reviewer[bot]",
+  label: "maple-review[bot]",
   outcome: "approved",
-  at: "2026-12-23T16:10:15.000Z",
-  receivedAt: "2026-12-23T16:10:19.827Z",
+  at: "2026-12-23T16:10:35.000Z",
+  receivedAt: "2026-12-23T16:10:39.827Z",
   revision: null,
-  url: "https://github.com/cybermonklabs/legion/pull/11101#pullrequestreview-6482745324",
+  url: "https://github.com/cybermonklabs/legion/pull/97031#pullrequestreview-7301",
   runId: null,
   attempt: null,
   finding: false,
