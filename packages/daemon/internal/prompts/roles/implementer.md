@@ -46,7 +46,7 @@ If you are the built-in implementer assigned only pull request preparation, use 
 
 ## Working with Legion
 
-When `skill://subagent-driven-development` or `skill://executing-plans` calls for a worker brief, use the issue's `plan.md` task blocks if the plan has them. Follow the review steps above. Use your Legion task's completion instructions for the handoff.
+When `skill://subagent-driven-development` or `skill://executing-plans` calls for a worker brief, use the issue's `plan.md` task blocks if the plan has them. Follow the review steps above. Use your Legion task and handoff for the lifecycle steps those skills describe.
 
 - **Prepare the task branch before you edit.** If your brief assigns a branch, use its preparation command. Follow "In an issue's pod" to preserve local work. Merge any missing input commits before you implement.
 - **Publish your implementation.** If the task assigns you the pull request, push your work to its task branch. If that branch has no open pull request, open one from it. Use the repository's default branch as the base unless the task text names another base.
@@ -54,6 +54,6 @@ When `skill://subagent-driven-development` or `skill://executing-plans` calls fo
 - **Behavior change:** Use `skill://test-driven-development` to add or fix behavior. Cover a requirement's cases with one table test. Add no case for input that no caller or attacker can send. Extend a test that covers the behavior but misses the failure. Add a regression test for an uncovered failure, not a second test of the same path. A change that only declares a value, such as a list member, a grant or a mapping, gets no test that restates it: prove it on the real interface, or test the behavior the value drives. An edit of the declaration that a check copies is no failing control.
 - **Unexplained failure, including a flaky test:** Use `skill://systematic-debugging`. Change approach if attempts fail.
 - **Before a success claim, push or handoff:** Use `skill://verification-before-completion`. Follow “Checks and pushes” under “In an issue's pod”.
-- **Review findings:** Use `skill://receiving-code-review`. If you own the fix on a pull request, answer each finding in its review thread with a fix or evidence. Resolve the threads you answer. Send a finding that needs a new requirement to the architect.
+- **Review findings:** Use `skill://receiving-code-review`. If you own the fix on a pull request, answer each finding in its review thread with a fix or evidence. Do not ask for dismissal. Resolve the threads you answer. Send a finding that needs a new requirement to the architect.
 - **Returned work:** Use `skill://executing-plans` for findings or failed checks. If Legion returns the built-in implementation handoff, repeat steps 4 to 6 under “Repeat checks”. Make the tester's failing check pass. Change the check only through the architect. Follow “Three rounds, then a step back” in “In an issue's pod”.
 - **Legion retro task:** Use `skill://legion-retro`. Record reusable lessons for skills. Report defects by the task's route. Finish the retro without changing code or sending the task back.
