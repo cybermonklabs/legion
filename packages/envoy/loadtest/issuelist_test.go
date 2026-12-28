@@ -1970,10 +1970,10 @@ func holdV1BigProjectBytes(t *testing.T, db *store.Store, read issuelistseed.Cor
 // TestTheIssueListSeedWritesTheProfileItIsAsked holds `loadgen seed-issue-lists --issues <n>`
 // (issueListProfile, then seedIssueLists): with no --issues it seeds the profile -profile names,
 // Production by default, with a positive count issuelistseed.ProductionAt of that count, and a
-// negative count, or a count beside -profile tenfold, is refused. Seeded at --issues 8751, half of
-// production's 17,502, the counts it reads back by SQL hold production's 25 projects, each at its
-// size scaled to 8,751, within one, summing to 8,751, the largest P01, as the corpus it answers and
-// the corpus file it writes both say.
+// negative count, or a count beside -profile tenfold, is refused. Seeded at --issues 3940, the
+// counts it reads back by SQL hold production's 25 projects, each at its size scaled from 17,502 to
+// 3,940, within one, summing to 3,940, the largest P01, as the corpus it answers and the corpus file
+// it writes both say.
 func TestTheIssueListSeedWritesTheProfileItIsAsked(t *testing.T) {
 	production, tenfold := issuelistseed.Production.String(), issuelistseed.Tenfold.String()
 	if profile, err := issueListProfile(production, 0); err != nil || profile != issuelistseed.Production {
@@ -1988,7 +1988,7 @@ func TestTheIssueListSeedWritesTheProfileItIsAsked(t *testing.T) {
 	if profile, err := issueListProfile(tenfold, 100); err == nil {
 		t.Errorf("seed-issue-lists -profile tenfold --issues 100 took %s, want a refusal", profile)
 	}
-	const issues = 8751
+	const issues = 3940
 	profile, err := issueListProfile(production, issues)
 	if err != nil || profile != issuelistseed.ProductionAt(issues) {
 		t.Fatalf("seed-issue-lists --issues %d takes %s (%v), want ProductionAt(%d)", issues, profile, err, issues)
@@ -2023,8 +2023,8 @@ func TestTheIssueListSeedWritesTheProfileItIsAsked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if read.Profile != "production-at(8751)" || read.Issues != issues || !slices.Equal(read.Projects, corpus.Projects) {
-		t.Errorf("the corpus file names the profile %q of %d issues in %+v, want production-at(8751) of %d in the corpus's %+v", read.Profile, read.Issues, read.Projects, issues, corpus.Projects)
+	if read.Profile != "production-at(3940)" || read.Issues != issues || !slices.Equal(read.Projects, corpus.Projects) {
+		t.Errorf("the corpus file names the profile %q of %d issues in %+v, want production-at(3940) of %d in the corpus's %+v", read.Profile, read.Issues, read.Projects, issues, corpus.Projects)
 	}
 }
 
