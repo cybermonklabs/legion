@@ -1,0 +1,150 @@
+diff --git a/packages/envoy/internal/dispatch/legion/fencemodel/faults/go-no-epoch-comparison.patch b/packages/envoy/internal/dispatch/legion/fencemodel/faults/go-no-epoch-comparison.patch
+index 2f0de4e..8d90af8 100644
+--- a/packages/envoy/internal/dispatch/legion/fencemodel/faults/go-no-epoch-comparison.patch
++++ b/packages/envoy/internal/dispatch/legion/fencemodel/faults/go-no-epoch-comparison.patch
+@@ -1,7 +1,16 @@
+-# go-no-epoch-comparison: TransactionStep passes a transaction whose epoch is below the fence it read, so the code commits a write the model rolls back, which violates fenceCodeAgrees.
++# go-no-epoch-comparison: TransactionStep passes a transaction whose epoch is below the fence it read, so the code commits a write the model rolls back, which violates fenceCodeAgrees. [Tester control b of INFRA-7307: this build also marks ErrFenceBusy, which fires a planted setup failure in the replay.]
+ --- a/packages/envoy/internal/dispatch/legion/fence.go
+ +++ b/packages/envoy/internal/dispatch/legion/fence.go
+-@@ -255,10 +255,6 @@ func TransactionStep(project string, epoch int64, count func(outcome string, sta
++@@ -130,7 +130,7 @@
++ // ErrFenceBusy is a raise whose wait for one of its locks outlasted RaiseLockTimeout: a daemon
++ // write's transaction or another raise held the gate, or a registration held the activation lock
++ // or waited for it, for longer. The raise changed nothing. The API answers it 503 FENCE_BUSY.
++-var ErrFenceBusy = errors.New("the raise of the Legion fence waited longer than its bound for a lock")
+++var ErrFenceBusy = errors.New("the raise of the Legion fence waited longer than its bound for a lock [tester plant: takegate-read]")
++ 
++ const selectFence = `select epoch, raised_at, raised_by from legion_fences where project_key = $1`
++ 
++@@ -230,10 +230,6 @@
+  			slog.Error("dispatch: a Legion daemon's write wrote at an isolation level the fence does not check, and was rolled back",
+  				"project", project, "epoch", epoch, "fence", fence, "isolation", isolation)
+  			return &FenceIsolationError{Project: project, Level: isolation}
+diff --git a/packages/envoy/internal/dispatch/legion/fencemodel/faults/go-raise-reads-before-gate.patch b/packages/envoy/internal/dispatch/legion/fencemodel/faults/go-raise-reads-before-gate.patch
+index 4bba55d..549f6da 100644
+--- a/packages/envoy/internal/dispatch/legion/fencemodel/faults/go-raise-reads-before-gate.patch
++++ b/packages/envoy/internal/dispatch/legion/fencemodel/faults/go-raise-reads-before-gate.patch
+@@ -1,7 +1,16 @@
+-# go-raise-reads-before-gate: RaiseFence reads the fence before it takes the gate, so a raise queued behind a raise that moves the fence writes over it or fails, which violates fenceCodeAgrees.
++# go-raise-reads-before-gate: RaiseFence reads the fence before it takes the gate, so a raise queued behind a raise that moves the fence writes over it or fails, which violates fenceCodeAgrees. [Tester control b of INFRA-7307: this build also marks ErrFenceBusy, which fires a planted setup failure in the replay.]
+ --- a/packages/envoy/internal/dispatch/legion/fence.go
+ +++ b/packages/envoy/internal/dispatch/legion/fence.go
+-@@ -324,16 +324,16 @@
++@@ -130,7 +130,7 @@
++ // ErrFenceBusy is a raise whose wait for one of its locks outlasted RaiseLockTimeout: a daemon
++ // write's transaction or another raise held the gate, or a registration held the activation lock
++ // or waited for it, for longer. The raise changed nothing. The API answers it 503 FENCE_BUSY.
++-var ErrFenceBusy = errors.New("the raise of the Legion fence waited longer than its bound for a lock")
+++var ErrFenceBusy = errors.New("the raise of the Legion fence waited longer than its bound for a lock [tester plant: first-read]")
++ 
++ const selectFence = `select epoch, raised_at, raised_by from legion_fences where project_key = $1`
++ 
++@@ -346,16 +346,16 @@
+  	if len(earlier) > 0 {
+  		return RaiseResult{Fence: read}, &FenceNotCheckedError{Project: project, Epoch: epoch, Processes: earlier}
+  	}
+diff --git a/packages/envoy/internal/dispatch/legion/fencemodel/faults/go-step-reads-before-gate.patch b/packages/envoy/internal/dispatch/legion/fencemodel/faults/go-step-reads-before-gate.patch
+index 49d2edb..25865ac 100644
+--- a/packages/envoy/internal/dispatch/legion/fencemodel/faults/go-step-reads-before-gate.patch
++++ b/packages/envoy/internal/dispatch/legion/fencemodel/faults/go-step-reads-before-gate.patch
+@@ -1,7 +1,16 @@
+-# go-step-reads-before-gate: TransactionStep takes the gate and reads the fence in one statement, whose snapshot is taken before it waits for the gate, so a write queued behind a raise compares its epoch with the fence the raise replaced, which violates fenceCodeAgrees.
++# go-step-reads-before-gate: TransactionStep takes the gate and reads the fence in one statement, whose snapshot is taken before it waits for the gate, so a write queued behind a raise compares its epoch with the fence the raise replaced, which violates fenceCodeAgrees. [Tester control b of INFRA-7307: this build also marks ErrFenceBusy, which fires a planted setup failure in the replay.]
+ --- a/packages/envoy/internal/dispatch/legion/fence.go
+ +++ b/packages/envoy/internal/dispatch/legion/fence.go
+-@@ -151,7 +151,8 @@
++@@ -130,7 +130,7 @@
++ // ErrFenceBusy is a raise whose wait for one of its locks outlasted RaiseLockTimeout: a daemon
++ // write's transaction or another raise held the gate, or a registration held the activation lock
++ // or waited for it, for longer. The raise changed nothing. The API answers it 503 FENCE_BUSY.
++-var ErrFenceBusy = errors.New("the raise of the Legion fence waited longer than its bound for a lock")
+++var ErrFenceBusy = errors.New("the raise of the Legion fence waited longer than its bound for a lock [tester plant: begin]")
++ 
++ const selectFence = `select epoch, raised_at, raised_by from legion_fences where project_key = $1`
++ 
++@@ -155,7 +155,8 @@
+  	fenceStepGate = `
+  		select state.wrote, state.isolation,
+  			(case when state.wrote and state.isolation = 'read committed'
+@@ -11,7 +20,7 @@
+  		from (select txid_current_if_assigned() is not null as wrote,
+  			current_setting('transaction_isolation') as isolation) as state`
+  	fenceStepRead = `select coalesce((select epoch from legion_fences where project_key = $1), 0)`
+-@@ -202,18 +203,12 @@
++@@ -207,18 +208,12 @@
+  		batch := &pgx.Batch{}
+  		restore := store.QueueLiftDefaultStatementTimeout(batch)
+  		batch.Queue(fenceStepGate, FenceGateNamespace, project).QueryRow(func(row pgx.Row) error {
+diff --git a/packages/envoy/internal/dispatch/legion/fencemodel/replay_test.go b/packages/envoy/internal/dispatch/legion/fencemodel/replay_test.go
+index 4ca09c0..00409de 100644
+--- a/packages/envoy/internal/dispatch/legion/fencemodel/replay_test.go
++++ b/packages/envoy/internal/dispatch/legion/fencemodel/replay_test.go
+@@ -98,6 +98,21 @@ func unavailable(format string, args ...any) error {
+ 	return fmt.Errorf("model replay unavailable: "+format, args...)
+ }
+ 
++// Tester control b of INFRA-7307 (never for merge): testerPlant is true only in the one fault
++// build whose patched legion library marks ErrFenceBusy with " [tester plant: <where>]", and the
++// planted read or begin then runs on a cancelled context, so the database call itself fails.
++func testerPlant(where string) bool {
++	return strings.Contains(legion.ErrFenceBusy.Error(), " [tester plant: "+where+"]")
++}
++
++var testerFirstReadFailed bool
++
++func testerCancelled(ctx context.Context) context.Context {
++	cancelled, cancel := context.WithCancel(ctx)
++	cancel()
++	return cancelled
++}
++
+ func modelBounds(t *testing.T) ([]string, int) {
+ 	t.Helper()
+ 	seeds := []string{defaultSeed}
+@@ -329,7 +344,11 @@ func (r *replay) open(epoch int64, w *write) error {
+ 			close(reached)
+ 			<-release
+ 		})
+-	tx, err := r.database.Pool.BeginTx(store.WithFenceStep(r.ctx, step), pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
++	beginCtx := r.ctx
++	if testerPlant("begin") {
++		beginCtx = testerCancelled(beginCtx)
++	}
++	tx, err := r.database.Pool.BeginTx(store.WithFenceStep(beginCtx, step), pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+ 	if err != nil {
+ 		return unavailable("begin the write at epoch %d: %w", epoch, err)
+ 	}
+@@ -347,7 +366,16 @@ func (r *replay) takeGate(epoch int64, w *write) error {
+ 	passed, err := reachedOrDone(r.t, fmt.Sprintf("the step of the write at epoch %d to pass or refuse it", epoch), w.reached, w.done)
+ 	if passed {
+ 		w.gated, w.passed = true, true
+-		fence, err := r.fence()
++		read := r.fence
++		if testerPlant("takegate-read") {
++			read = func() (int64, error) {
++				saved := r.ctx
++				r.ctx = testerCancelled(saved)
++				defer func() { r.ctx = saved }()
++				return r.fence()
++			}
++		}
++		fence, err := read()
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -813,8 +841,13 @@ func (r *replay) gate() (int, bool, error) {
+ }
+ 
+ func (r *replay) fence() (int64, error) {
++	ctx := r.ctx
++	if testerPlant("first-read") && !testerFirstReadFailed {
++		testerFirstReadFailed = true
++		ctx = testerCancelled(ctx)
++	}
+ 	var epoch int64
+-	if err := r.database.Pool.QueryRow(r.ctx,
++	if err := r.database.Pool.QueryRow(ctx,
+ 		`select coalesce(max(epoch), 0) from legion_fences where project_key = $1`, r.project).Scan(&epoch); err != nil {
+ 		return 0, unavailable("read the fence of %s: %w", r.project, err)
+ 	}
