@@ -13,24 +13,23 @@
 // protection keys on write search_items, and change neither column that a count depends on.
 //
 // The lock is judged in the pass of each package. A function's writes run under the lock where its
-// body, its function literals' included, names the store's constant lockSearchItemsQuery, or ends
-// a call of a store function that takes the lock first, before its first write, or where it is
+// body, its function literals' included, names the store's constant lockSearchItemsQuery, or ends a
+// call of a store function that takes the lock first, before its first write, or where it is
 // unexported and every call of it in its package comes after its caller took the lock, or from a
-// caller whose every call does, to any depth: the store's upsertSearchItems writes for the
-// worker's batch and the fill's batch, each of which takes the lock first. A store function takes
-// the lock first where its first statement calls the store's ExecLockWait with the constant as the
-// statement it runs: the call as the statement, its one value, its one result or an if's init
-// statement, so the function answers nothing before it holds the lock (the store's
-// lockSearchItems). One whose ExecLockWait is on a branch or after another statement, or runs
-// another statement, such as the BM25 fill's row lock or the lock's SQL spelled out, takes no lock
-// its callers count. It reads the order the names and the calls come in, not transactions: that
-// the lock and the write share one is the store's code to keep, which its own tests read. An
-// exported function or method that writes takes the lock itself, since a caller outside its
-// package cannot; so does a function no call of its package names, such as one only handed as a
-// value, and a function literal that a package-level declaration holds. A constant of that name in
-// another package, and the lock's SQL spelled out, are not the lock. Writers names the writers the
-// rule must see write, so it cannot pass by seeing nothing, and the store's constant gone is
-// reported too.
+// caller whose every call does, to any depth: the store's upsertSearchItems writes for the worker's
+// batch, which takes the lock first. A store function takes the lock first where its first
+// statement calls the store's ExecLockWait with the constant as the statement it runs: the call as
+// the statement, its one value, its one result or an if's init statement, so the function answers
+// nothing before it holds the lock (the store's lockSearchItems). One whose ExecLockWait is on a
+// branch or after another statement, or runs another statement, such as the BM25 fill's row lock or
+// the lock's SQL spelled out, takes no lock its callers count. It reads the order the names and the
+// calls come in, not transactions: that the lock and the write share one is the store's code to
+// keep, which its own tests read. An exported function or method that writes takes the lock itself,
+// since a caller outside its package cannot; so does a function no call of its package names, such
+// as one only handed as a value, and a function literal that a package-level declaration holds. A
+// constant of that name in another package, and the lock's SQL spelled out, are not the lock.
+// Writers names the writers the rule must see write, so it cannot pass by seeing nothing, and the
+// store's constant gone is reported too.
 //
 // The routes are judged in each root pass (a main package, a test package) whose closure holds
 // package api, over the server program as package program summarises it: no route the server
@@ -96,8 +95,8 @@ type Stop struct {
 }
 
 // Writers are the writers of search_items the rule must see write: the worker's batch, which takes
-// the lock itself, and the upsert that the worker's batch and the fill's batch call under it. If a
-// rename or a refactor hid them from the rule, it would pass by seeing nothing.
+// the lock itself, and the upsert that it calls under it. If a rename or a refactor hid them from
+// the rule, it would pass by seeing nothing.
 var Writers = []Function{
 	{"internal/dispatch/store/search_items_worker.go", "DrainSearchItemsQueueIn"},
 	{"internal/dispatch/store/search_items.go", "upsertSearchItems"},

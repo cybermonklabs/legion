@@ -65,7 +65,7 @@ var Anchors = []Anchor{
 	{"G6", "envoy/internal/dispatch/docs/ledger.go", "func recordPendingReview("},
 	{"G6", "envoy/internal/dispatch/docs/settlement.go", "type settlement struct {"},
 	{"G6", "envoy/internal/dispatch/docs/ask_roll_window.go", "type blockWriteReads struct {"},
-	{"G6", "envoy/internal/dispatch/api/write_advice.go", "func newestReviewAsApproval("},
+	{"G6", "envoy/internal/dispatch/api/write_advice.go", "docs.NewestReview(ctx, adviceTx, artifactID)"},
 	{"G6", "envoy/internal/dispatch/api/write_advice.go", "func supersededBy("},
 	{"G7", "envoy/internal/dispatch/docs/approval_carry.go", "func writeCarriedReview("},
 	{"G7", "envoy/internal/dispatch/docs/approval_carry.go", "func approvalOrigin(newest model.ArtifactReview) int {"},

@@ -38,7 +38,7 @@ func TestEveryV2ReadOfALostProjectGoesByTheGrantsOfItsSnapshot(t *testing.T) {
 }
 
 func loseAProjectBeforeTheSnapshot(t *testing.T, v2 bool, lost string) {
-	world := newWorldBelowAnotherProject(t, true)
+	world := newWorldBelowAnotherProject(t)
 	hook := &afterTheViewerRead{}
 	server := newAllPublicPairOn(t, world.rig.deps, storetest.TracedStore(t, world.raw, hook)).request
 	seedExec(t, world.raw, "admit the lost project's holder", `insert into people (email, member_kind) values ($1, 'full')`, everyProjectsHolder)
@@ -137,8 +137,6 @@ func TestIssueListsStartAgainWithTheGrantsOfTheirSnapshot(t *testing.T) {
 	parent := create("PRIV", "Amber bridge above", map[string]any{"priority": 1, "advances": []string{"harbour"}})
 	blocker := create("PRIV", "Violet harbor before", nil)
 	child := create("PUB", "Quartz lantern below", map[string]any{"parent": parent.Key, "blocked_by": []string{blocker.Key}})
-	fillPriorityMembers(t, database)
-	fillIssueResolved(t, database)
 	var beforeAll int64
 	if err := database.Pool.QueryRow(t.Context(), `select max(id) from events`).Scan(&beforeAll); err != nil {
 		t.Fatal(err)

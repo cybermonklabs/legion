@@ -12,6 +12,16 @@ const refusedStatementLength = 80
 // decides which events a bound statement reads, so the argument only keeps the function from finding those after the cut.
 const Through = `('infinity'::timestamptz /* the cut */)`
 
+// ListAsks is part of a statement that reads many asks at a cut. Bind then finds the past states of the asks whose ids
+// the SQL array ids (text[]) holds in one call, where the asks shadow makes one call for each ask that it reads. The
+// rows are the same whatever ids holds: an ask that it leaves out takes a call of its own. ids names each table by its
+// schema, and can read the parameters of the statement and, in a WITH RECURSIVE statement, a member that reads no ask.
+func ListAsks(ids string) string { return listedAsks.start + ids + listEnd }
+
+// ListComments is ListAsks for the comments, and for the replies that settled a delivery. Its ids can read the asks
+// shadow, by the name asks, where the statement names asks too.
+func ListComments(ids string) string { return listedComments.start + ids + listEnd }
+
 type RefusedError struct {
 	Statement string
 	Reason    string
@@ -55,7 +65,7 @@ func Bind(sql string, cut Cut) (string, error) {
 	if scan.named == ([len(shadows)]bool{}) {
 		return sql, nil
 	}
-	list := shadowList(cut, &scan.named)
+	list := shadowList(cut, &scan.named, sql)
 	bound := sql[:first.start] + "with " + list + "\n" + sql[first.start:]
 	if head.with {
 		bound = sql[:head.headerEnd] + " " + list + "," + sql[head.headerEnd:]

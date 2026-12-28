@@ -33,14 +33,17 @@ func MessageStateTypes() []string { return slices.Clone(messageStateTypes) }
 var (
 	commentRewriteTypes = []string{"comment.edited", "comment.deleted"}
 	messageRewriteTypes = []string{"message.edited", "message.deleted"}
+	messageCreatedTypes = []string{"message.created", "message.answered"}
 )
 
 var (
 	commentStates = postStates{
-		keys: "dispatch_comment_state_event_keys", states: sqlList(commentStateTypes), rewrites: commentRewriteList,
+		keys: "dispatch_comment_state_event_keys", states: sqlList(commentStateTypes),
+		creates: commentCreatedList, rewrites: commentRewriteList,
 	}
 	messageStates = postStates{
-		keys: "dispatch_message_state_event_keys", states: sqlList(messageStateTypes), rewrites: sqlList(messageRewriteTypes),
+		keys: "dispatch_message_state_event_keys", states: sqlList(messageStateTypes),
+		creates: sqlList(messageCreatedTypes), rewrites: sqlList(messageRewriteTypes),
 	}
 	commentRewriteList = sqlList(commentRewriteTypes)
 )
@@ -207,10 +210,17 @@ func MessageHistoryRowsAtCut(cut string) string {
 //     present read gives it.
 //   - search: what the comments_search trigger computes, from the body at the cut.
 //
-// Each read of the comment's events is a lateral join of one row, by the ids that
-// dispatch_comment_state_event_keys finds for that comment, and tests the time outside it
-// (ownEvents).
+// The comment's events are read once, by the ids that dispatch_comment_state_event_keys finds for
+// that comment, and tested by their time outside that read (postAtCut, ownEvents).
 func commentsShadow(cut string) string {
+	return commentsShadowOf(postAtCut("c", commentStates, cut), historyEventsCount("c", commentStates, cut))
+}
+
+func listedCommentsShadow(cut string) string {
+	return commentsShadowOf(listedPostAtCut(listedComments.stateOf("c.id", cut)), `p.rows_before`)
+}
+
+func commentsShadowOf(past, rowsBefore string) string {
 	return `select c.id as id,
 		c.issue_key as issue_key,
 		c.author as author,
@@ -238,18 +248,9 @@ func commentsShadow(cut string) string {
 		c.replies_to_occurrence as replies_to_occurrence,
 		c.project_key
 	from public.comments c
-	cross join lateral (
-		select from (` + ownEvents(commentStates.keys, itemID("c.id"), commentCreatedList) + `) r
-		where r.created_at <= ` + cut + `
-		limit 1
-	) created
-	cross join lateral (
-		select r.id, r.payload from (` + commentStates.events(itemID("c.id")) + `) r
-		where r.created_at <= ` + cut + `
-		order by r.id desc limit 1
-	) p
-	left join lateral (` + rewriteAfterCut("c", commentStates, cut) + `) f on true
-	cross join lateral (select ` + postBodyAtCut("c", "comment_id", "p", "f", commentStates, cut) + ` as body) b`
+	cross join lateral (` + past + `) p
+	cross join lateral (select ` + postBodyAtCut("c", "comment_id", "p", rowsBefore) + ` as body) b
+	where p.created`
 }
 
 // messagesShadow is decision 2's messages: each message whose creating event (message.created, or
@@ -294,13 +295,8 @@ func messagesShadow(cut string) string {
 		m.writer_project_known, m.writer_origin, m.recipient_project,
 		m.recipient_person, m.recipient_decided
 	from public.messages m
-	left join lateral (
-		select r.id, r.payload from (` + messageStates.events(itemID("m.id")) + `) r
-		where r.created_at <= ` + cut + `
-		order by r.id desc limit 1
-	) p on true
-	left join lateral (` + rewriteAfterCut("m", messageStates, cut) + `) f on true
-	cross join lateral (select ` + postBodyAtCut("m", "message_id", "p", "f", messageStates, cut) + ` as body) b
+	cross join lateral (` + postAtCut("m", messageStates, cut) + `) p
+	cross join lateral (select ` + postBodyAtCut("m", "message_id", "p", historyEventsCount("m", messageStates, cut)) + ` as body) b
 	where m.created_at <= ` + cut
 }
 
@@ -317,6 +313,21 @@ func messagesShadow(cut string) string {
 // session_id, envelope_id, error, resolve_error, reply_id and requested_by null; duplicate false).
 // claimed_at is a sender's lease, which no record dates; it is null.
 func commentDeliveriesShadow(cut string) string {
+	return commentDeliveriesShadowOf(cut, `
+		select reply.id from (`+ownEvents(commentStates.keys, itemID("d.reply_id"), commentCreatedList)+`) reply
+		where d.reply_id is not null and reply.created_at <= `+cut+`
+		limit 1
+	`)
+}
+
+func listedCommentDeliveriesShadow(cut string) string {
+	return commentDeliveriesShadowOf(cut, `
+		select d.reply_id as id
+		where d.reply_id is not null and (`+listedComments.stateOf("d.reply_id", cut)+`->>0)::boolean
+	`)
+}
+
+func commentDeliveriesShadowOf(cut, reply string) string {
 	return `select d.comment_id as comment_id,
 		d.target as target,
 		d.attempt as attempt,
@@ -348,11 +359,7 @@ func commentDeliveriesShadow(cut string) string {
 			and e.created_at <= ` + cut + ` and ` + ownedBy("e", "c") + `
 		order by e.id desc limit 1
 	) r on true
-	left join lateral (
-		select reply.id from (` + ownEvents(commentStates.keys, itemID("d.reply_id"), commentCreatedList) + `) reply
-		where d.reply_id is not null and reply.created_at <= ` + cut + `
-		limit 1
-	) y on true
+	left join lateral (` + reply + `) y on true
 	where d.created_at <= ` + cut + ` or r.id is not null or y.id is not null`
 }
 

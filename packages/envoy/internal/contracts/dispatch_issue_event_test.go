@@ -2,6 +2,7 @@ package contracts
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
@@ -32,11 +33,6 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 			name: "comment with a name written twice", kind: "comment.created",
 			hidden:    `{"reply_block_projects":["PRIV"],"reply_block":{"text":"One","text":"Two","node":"comment/2#b2","node":"comment/2#b2"},"id":"1","id":"1"}`,
 			untouched: `{"reply_block":{"text":"","node":"comment/2#b2"},"id":"1"}`,
-		},
-		{
-			name: "result", kind: "result.recorded",
-			hidden:    `{"result":"passed","issue":"PRIV-1","check":"unit"}`,
-			untouched: `{"result":"passed","check":"unit"}`,
 		},
 		{
 			name: "approval", kind: "ask.opened",
@@ -73,6 +69,38 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 			}
 			if got := apply(test.untouched); got != nil {
 				t.Errorf("the payload with nothing hidden became %s, want no replacement", got)
+			}
+		})
+	}
+}
+
+// TestACutKindIsNamedToAFullMemberForItsPublicItems: a full member, for whom sees("") holds, is told of the kinds whose
+// items in the projects that they see pass the cap. The counts reach nobody whose event is projected.
+func TestACutKindIsNamedToAFullMemberForItsPublicItems(t *testing.T) {
+	t.Parallel()
+	const cut = `{"id":"1","references_changed_truncated":true,"references_changed_truncated_kinds":["issue","ask"],` +
+		`"references_changed_truncated_projects":{"issue":{"PUB":60,"LATER":41},"ask":{"PUB":101}}}`
+	const nothing, both = `{"id":"1"}`, `{"id":"1","references_changed_truncated":true,"references_changed_truncated_kinds":["issue","ask"]}`
+	const asks = `{"id":"1","references_changed_truncated":true,"references_changed_truncated_kinds":["ask"]}`
+	for name, reader := range map[string]struct {
+		sees []string
+		want string
+	}{
+		"a full member who sees both projects": {[]string{"", "PUB", "LATER"}, both},
+		"a full member who lost one":           {[]string{"", "PUB"}, asks},
+		"a full member who sees neither":       {[]string{""}, nothing},
+		"a limited member who sees both":       {[]string{"PUB", "LATER"}, nothing},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var payload map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(cut), &payload); err != nil {
+				t.Fatal(err)
+			}
+			projected, err := ProjectableDispatchEvent("comment.created").Apply(json.RawMessage(cut), payload, "PUB",
+				func(project string) bool { return slices.Contains(reader.sees, project) }, nil, nil)
+			if err != nil || string(projected) != reader.want {
+				t.Errorf("the event is replaced by %q (%v), want %q", projected, err, reader.want)
 			}
 		})
 	}

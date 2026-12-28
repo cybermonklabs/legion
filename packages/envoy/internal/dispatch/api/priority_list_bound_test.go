@@ -3,6 +3,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -103,7 +104,9 @@ const priorityListProbeBlocks = 3
 
 const viewerProjectsReads = 2
 
-var viewerProjectsPlan = regexp.MustCompile(`(?:= ANY \(|<@ )\((InitPlan \d+)\)\.col1`)
+// viewerProjectsPlan finds what a policy asks first where it compares projects: whether everything is public to the
+// reader. The hashed list or the lookup that follows it is not read while that holds, as it does for this corpus.
+var viewerProjectsPlan = regexp.MustCompile(`\((InitPlan \d+)\)\.col1\)? OR \((?:ANY \([^()]* = \(hashed SubPlan |\(\(InitPlan \d+\)\.col1 \?& )`)
 
 var initPlanName = regexp.MustCompile(`InitPlan \d+`)
 
@@ -213,7 +216,7 @@ func (c listCorpus) tableBlocks(t *testing.T, reading forcedPlanReading) (map[st
 	conditions := func(node analyzedNode) string { return node.Filter + " " + node.IndexCond + " " + node.OneTimeFilter }
 	for _, node := range reading.top.everyNode() {
 		for _, named := range viewerProjectsPlan.FindAllStringSubmatch(conditions(node), -1) {
-			viewerProjects[named[1]] = true
+			viewerProjects[cmp.Or(named[1], named[2])] = true
 		}
 		if name := initPlanName.FindString(node.SubplanName); name != "" {
 			initPlans[name] = node.SharedHitBlocks + node.SharedReadBlocks

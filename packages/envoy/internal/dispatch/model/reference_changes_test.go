@@ -8,7 +8,7 @@ import (
 func TestTypedAndMapPayloadsNameTheSameReferenceKeys(t *testing.T) {
 	changes := ReferenceChanges{
 		Targets:        []ChangedReference{{Kind: "issue", ID: "CORE-1"}},
-		TruncatedKinds: []string{"artifact"},
+		TruncatedKinds: []string{"artifact"}, TruncatedProjects: map[string]map[string]int{"artifact": {"CORE": 101}},
 	}
 	encoded, err := json.Marshal(NewAskEventPayload(Ask{ID: "ask-1"}, changes, ""))
 	if err != nil {
@@ -21,7 +21,7 @@ func TestTypedAndMapPayloadsNameTheSameReferenceKeys(t *testing.T) {
 	mapped := map[string]any{}
 	NameReferenceChanges(mapped, changes)
 
-	for _, key := range []string{ReferencesChangedKey, ReferencesChangedTruncatedKey, ReferencesChangedTruncatedKindsKey} {
+	for _, key := range []string{ReferencesChangedKey, ReferencesChangedTruncatedKey, ReferencesChangedTruncatedKindsKey, ReferencesChangedTruncatedProjectsKey} {
 		if _, named := typed[key]; !named {
 			t.Fatalf("typed payload does not carry %q: %s", key, encoded)
 		}
@@ -32,8 +32,8 @@ func TestTypedAndMapPayloadsNameTheSameReferenceKeys(t *testing.T) {
 	if typed[ReferencesChangedTruncatedKey] != true || mapped[ReferencesChangedTruncatedKey] != true {
 		t.Fatalf("truncated flag typed=%#v mapped=%#v, want true on both", typed[ReferencesChangedTruncatedKey], mapped[ReferencesChangedTruncatedKey])
 	}
-	if len(mapped) != 3 {
-		t.Fatalf("map payload keys = %#v, want exactly the three reference keys", mapped)
+	if len(mapped) != 4 {
+		t.Fatalf("map payload keys = %#v, want exactly the four reference keys", mapped)
 	}
 }
 

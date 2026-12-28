@@ -19,12 +19,17 @@ func AskEdits(ctx context.Context) string {
 		order by e.payload->>'id', e.id`
 }
 
-// AskFollowers reads the sessions following each of the asks $1 names.
-var AskFollowers = `
-		select f.ask_id::text, f.session_id, f.since, ` + asof.FollowerActorSQL("f") + `
-		from ask_followers f
-		where f.ask_id = any($1::uuid[])
-		order by f.ask_id, f.since, f.session_id`
+// AskFollowers reads the sessions following each of the asks $1 (uuid[]) names, at the cut where ctx has one.
+func AskFollowers(ctx context.Context) string {
+	from := `ask_followers where ask_id = any($1::uuid[])`
+	if cut, atCut := asof.CutFrom(ctx); atCut {
+		from = `(` + asof.AskFollowersAt(`$1::uuid[]`, cut.Literal()) + `) followed`
+	}
+	return `
+		select ask_id::text, session_id, since
+		from ` + from + `
+		order by ask_id, since, session_id`
+}
 
 // AskReaches reads, for each of the asks $1 names, the actor holding the claim on its issue,
 // only while a session holds it (the outbox's claimant route), and its issue's route; a project

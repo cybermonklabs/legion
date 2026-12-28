@@ -223,10 +223,6 @@ var stampUnmoved = map[string]string{
 	"going_runs.continues":                  copiedOnce,
 	"going_runs.issues":                     copiedOnce,
 	"request_key_steps.entry":               copiedOnce,
-	"search_term_queue.artifact_id":         copiedOnce,
-	"search_term_queue.issue_key":           copiedOnce,
-	"search_term_queue.item_id":             copiedOnce,
-	"search_term_queue.kind":                copiedOnce,
 }
 
 type stampColumn struct {

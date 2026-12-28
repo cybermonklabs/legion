@@ -90,7 +90,7 @@ var visibleProjectsForCredential = `
 				end as member_kind
 		), viewer as (
 			select person.person, person.member_kind,
-				coalesce(person.member_kind = 'restricted', false) as restricted,
+				coalesce(person.member_kind <> 'full', false) as restricted,
 				coalesce(cardinality(credential.listed), 0) > 0 as listed,
 				deployment.private
 			from deployment, person
@@ -352,7 +352,7 @@ func roleProjectSQL(roleExpr string) string {
 func RoleProjectClause(keyExpr, viewerParam string) string {
 	return clause("RoleProjectClause", fmt.Sprintf(`(not (%[2]s and exists (
 		select 1 from projects hidden
-		where hidden.key = (%[1]s) and hidden.visibility = 'private'
+		where hidden.key = (%[1]s) and hidden.visibility is distinct from 'public'
 			and not %[3]s
 		offset 0)))`,
 		keyExpr, ViewerFlag(viewerParam, "private"), ProjectClause("hidden.key", viewerParam)))

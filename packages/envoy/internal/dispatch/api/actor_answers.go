@@ -14,16 +14,27 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-func redactHiddenActors(ctx context.Context, encoded []byte) ([]byte, bool, error) {
+func (s *server) redactHiddenActors(ctx context.Context, encoded []byte) ([]byte, bool, error) {
 	if !viewerHidesRows(ctx) {
 		return encoded, false, nil
 	}
-	return contracts.RedactDispatchActors(encoded, "", referenceSeen(ctx))
+	agents, err := contracts.FindDispatchAgents(encoded)
+	if err != nil {
+		return nil, false, err
+	}
+	viewer, _ := viewerFrom(ctx)
+	hides, err := hiddenAgents(ctx, s.deps.Store.Pool, viewer, agents.Named())
+	if err != nil {
+		return nil, false, err
+	}
+	redacted, changed := agents.Hide(hides)
+	return redacted, changed, nil
 }
 
 func (s *server) hideSessionActors(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(context.WithValue(r.Context(), askedPostsKey{}, &askedPosts{}))
+		ctx := context.WithValue(r.Context(), askedPostsKey{}, &askedPosts{})
+		r = r.WithContext(context.WithValue(ctx, askedAgentsKey{}, &askedAgents{}))
 		answer := &actorAnswer{ResponseWriter: w, server: s, request: r}
 		next(answer, r)
 		answer.finish()
@@ -124,7 +135,13 @@ func (w *actorAnswer) finish() {
 		w.server.deps.System != nil && (contracts.MayNameDispatchSession(w.held.Bytes()) || len(namedPosts(w.held.Bytes())) > 0) {
 		_, _ = w.server.requestViewer(ctx)
 	}
-	redacted, changed, err := redactHiddenActors(ctx, w.held.Bytes())
+	redacted, changed, err := w.server.redactHiddenActors(ctx, w.held.Bytes())
+	if err != nil && w.status >= http.StatusBadRequest {
+		var agents contracts.DispatchAgents
+		if agents, err = contracts.FindDispatchAgents(w.held.Bytes()); err == nil {
+			redacted, changed = agents.Hide(namesAgent)
+		}
+	}
 	if err == nil {
 		var blanked bool
 		redacted, blanked, err = w.server.hideNamedPosts(ctx, redacted)

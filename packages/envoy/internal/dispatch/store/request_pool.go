@@ -72,9 +72,11 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 		return nil, fmt.Errorf("store: open the request pool: %w", err)
 	}
 	if form == asRequestRole {
-		if err := checkRequestRole(ctx, opened); err != nil {
-			opened.Close()
-			return nil, err
+		for _, role := range requestRoles {
+			if err := checkRoleOfRequests(ctx, opened, role); err != nil {
+				opened.Close()
+				return nil, err
+			}
 		}
 	}
 	request := &Pool{pool: opened, sizes: system.sizes, request: &requestPart{system: system, form: form, observe: observeRequestStatement}}
@@ -85,7 +87,18 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	return request, nil
 }
 
-func checkRequestRole(ctx context.Context, q Queryer) error {
+// checkRoleOfRequests takes role as a request's transaction does, so a login that may not take it fails here and not at
+// each request.
+func checkRoleOfRequests(ctx context.Context, pool *pgxpool.Pool, role string) error {
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select set_config('role', $1, true)`, role); err != nil {
+			return fmt.Errorf("store: take the role %s, which a request can get: %w", role, err)
+		}
+		return checkRequestRole(ctx, tx, role)
+	})
+}
+
+func checkRequestRole(ctx context.Context, q Queryer, want string) error {
 	var role string
 	var superuser, bypasses, createsRoles, replicates, createsObjects, administersRoles, serverFiles, unfiltered, ownsFunctions bool
 	var owned, inherited int
@@ -102,8 +115,8 @@ func checkRequestRole(ctx context.Context, q Queryer) error {
 		return fmt.Errorf("store: read the role that requests run as: %w", err)
 	}
 	var faults []string
-	if role != RequestRole {
-		faults = append(faults, "is not "+RequestRole)
+	if role != want {
+		faults = append(faults, "is not "+want)
 	}
 	if superuser {
 		faults = append(faults, "is a superuser")

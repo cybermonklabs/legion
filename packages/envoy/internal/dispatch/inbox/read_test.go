@@ -421,6 +421,147 @@ func TestReadOnOneConnectionAnswersTheSharedPoolsPage(t *testing.T) {
 	}
 }
 
+type sentStatementKey struct{}
+
+const exportSnapshot = "select pg_export_snapshot()"
+
+type importStops struct {
+	exporter, importer          atomic.Pointer[pgx.Conn]
+	exported, exporterEnded     chan struct{}
+	importerReads               chan struct{}
+	switched, projectRestricted chan struct{}
+}
+
+func (s *importStops) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	sent := strings.TrimSpace(data.SQL)
+	switch {
+	case sent == exportSnapshot:
+		s.exporter.Store(conn)
+	case strings.Contains(sent, "set transaction snapshot '"):
+		s.importer.Store(conn)
+	case strings.HasPrefix(sent, "with recursive") && conn == s.importer.Load():
+		close(s.importerReads)
+		awaitClosed(ctx, s.projectRestricted)
+	}
+	return context.WithValue(ctx, sentStatementKey{}, sent)
+}
+
+func (s *importStops) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if conn != s.exporter.Load() {
+		return
+	}
+	switch ctx.Value(sentStatementKey{}) {
+	case exportSnapshot:
+		close(s.exported)
+		awaitClosed(ctx, s.switched)
+	case "rollback":
+		close(s.exporterEnded)
+	}
+}
+
+func awaitClosed(ctx context.Context, stop <-chan struct{}) {
+	select {
+	case <-stop:
+	case <-ctx.Done():
+	}
+}
+
+// TestAnImportFromBeforeTheSwitchReadsNothingWrittenAfterIt: row security is turned on between the read's two
+// transactions. The second begins after that, so a write that makes a project private does not wait for it, and by the
+// snapshot that it imported it works as store.OpenRole all the same. It may show what everybody saw at that snapshot,
+// and nothing from after it.
+func TestAnImportFromBeforeTheSwitchReadsNothingWrittenAfterIt(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	exec(t, s.db, `update projects set owner = $1 where key = 'CORE'`, bob)
+	comment := func(body map[string]any, login string) string {
+		t.Helper()
+		return idOf(created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+s.issue+"/comments", body, login)))
+	}
+	answeredLater := comment(map[string]any{"body": "Alice asks around."}, alice)
+	r := request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)
+	want := entryKeys(read(t, s.db.Pool, r))
+	stops := &importStops{
+		exported: make(chan struct{}), exporterEnded: make(chan struct{}), importerReads: make(chan struct{}),
+		switched: make(chan struct{}), projectRestricted: make(chan struct{}),
+	}
+	stopped, err := store.OpenRequestPoolForTest(t.Context(), storetest.Traced(t, s.db.Pool, stops, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type answer struct {
+		page inbox.Page
+		err  error
+	}
+	answered := make(chan answer, 1)
+	var before storetest.RequestRoles
+	go func() {
+		ctx := store.WithViewer(t.Context(), store.Viewer{Person: alice, Sees: []string{"CORE"}, Open: true})
+		page, err := inbox.Read(inbox.WithImportFirst(before.Watch(ctx, "the read across the switch")), stopped, r)
+		answered <- answer{page, err}
+	}()
+	reach := func(what string, stop <-chan struct{}) {
+		t.Helper()
+		testwait.UntilBeforeAnswer(t, what, "the Inbox read", answered, func() (struct{}, bool) {
+			select {
+			case <-stop:
+				return struct{}{}, true
+			default:
+				return struct{}{}, false
+			}
+		})
+	}
+
+	reach("the first transaction has exported its snapshot", stops.exported)
+	comment(map[string]any{"body": "Bob answers later.", "reply_to": answeredLater}, bob)
+	storetest.TurnRowSecurityOn(t, s.db)
+	close(stops.switched)
+	reach("the second transaction is about to read", stops.importerReads)
+	reach("the first transaction has ended", stops.exporterEnded)
+	testwait.Until(t, "CORE may turn private while the second transaction is open", func() (string, bool) {
+		err := pgx.BeginFunc(t.Context(), s.db.Pool, func(tx pgx.Tx) error {
+			_, _, err := access.SetVisibility(t.Context(), tx, events.NewBroker(), "CORE", model.ProjectPrivate, model.BrowserActor(bob))
+			return err
+		})
+		if err == nil {
+			return "", true
+		}
+		if !errors.Is(err, store.ErrRowSecurityNotReady) {
+			t.Fatalf("make CORE private: %v", err)
+		}
+		return err.Error(), false
+	})
+	close(stops.projectRestricted)
+
+	got := testwait.Receive(t, "the Inbox read's answer", answered)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	before.Require(t, "in a snapshot from before the switch", store.OpenRole)
+	if holdsThread(got.page, answeredLater) {
+		t.Errorf("the read shows thread %s, which was answered after its snapshot", answeredLater)
+	}
+	if keys := entryKeys(got.page); !slices.Equal(keys, want) {
+		t.Errorf("the read answers %v, want %v, as at its snapshot", keys, want)
+	}
+
+	var after storetest.RequestRoles
+	r.HidesRows = true
+	next, err := inbox.Read(after.Watch(store.WithViewer(t.Context(), store.Viewer{Person: alice, Open: true}), "the next read"),
+		storetest.RequestAsReleased(t, s.db).Pool, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after.Require(t, "once CORE is private", store.RequestRole)
+	if len(next.Asks) != 0 || len(next.Threads) != 0 {
+		t.Errorf("once CORE is private, the next read holds %v, want no ask and no thread of it", entryKeys(next))
+	}
+	exec(t, s.db, `update projects set visibility = 'public' where key = 'CORE'`)
+	if r.HidesRows = false; !holdsThread(read(t, s.db.Pool, r), answeredLater) {
+		t.Error("control: with CORE public again the reader does not find the answered thread, so its absence above proves nothing")
+	}
+}
+
 // entryKeys names each of page's entries by its kind and the id of its row, in the page's order.
 func entryKeys(page inbox.Page) []string {
 	keys := make([]string, 0, len(page.Entries))

@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // TestMissingHeldProjectStaysOutsideProjectAcrossPublicAndPrivateCreation: the controls are a writer who claims a missing
@@ -31,6 +32,7 @@ func TestMissingHeldProjectStaysOutsideProjectAcrossPublicAndPrivateCreation(t *
 			changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys)
 				values ('broker-alpha', 'ALPHA', true, '{}')`)
 
+			turnRowSecurityOnForTest(t, database)
 			request, err := OpenRequestPool(ctx, database.Pool)
 			if err != nil {
 				t.Fatal(err)
@@ -189,7 +191,7 @@ func TestServerCodeNeitherDeletesAProjectNorChangesItsKey(t *testing.T) {
 		t.Fatalf("benign project update falsely triggered: %v", hits)
 	}
 
-	envoyRoot := filepath.Join("..", "..", "..")
+	envoyRoot := testcheckout.In(t, filepath.Join("..", "..", ".."))
 	roots := []string{
 		filepath.Join(envoyRoot, "cmd", "dispatch"),
 		filepath.Join(envoyRoot, "internal", "dispatch"),

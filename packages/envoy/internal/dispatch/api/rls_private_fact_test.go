@@ -84,7 +84,15 @@ func TestTheInboxAndItsCountsNameNoHiddenRequester(t *testing.T) {
 		t.Error("asked as the owner, the counts' statement names the hidden requester")
 	}
 
-	seedExec(t, rig.database, "ask what is private with the caller's rights", `alter function public.dispatch_privacy_active() security invoker`)
+	// A policy holds the function by its OID and goes on asking as the owner. A statement finds it by its name.
+	for _, step := range []string{
+		`alter function public.dispatch_privacy_active() rename to dispatch_privacy_active_of_policies`,
+		`create function public.dispatch_privacy_active() returns boolean language sql stable security invoker
+			as $$ select exists (select from public.projects where visibility is distinct from 'public') $$`,
+		`grant execute on function public.dispatch_privacy_active() to dispatch_app`,
+	} {
+		seedExec(t, rig.database, "ask what is private with the caller's rights", step)
+	}
 	if !named() {
 		t.Error("asked with the caller's rights, the counts' statement names no requester, so nothing here shows what the owner's rights are for")
 	}

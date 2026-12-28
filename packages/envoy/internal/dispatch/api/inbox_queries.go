@@ -65,7 +65,7 @@ func (s *server) loadInboxAskFollowers(ctx context.Context, q queryer, askIDs []
 	for _, askID := range askIDs {
 		followers[askID] = []model.AskFollower{}
 	}
-	rows, err := q.Query(ctx, inboxsql.AskFollowers, askIDs)
+	rows, err := q.Query(ctx, inboxsql.AskFollowers(ctx), askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load inbox ask followers: %w", err)
 	}
@@ -86,7 +86,7 @@ func (s *server) loadInboxAskFollowers(ctx context.Context, q queryer, askIDs []
 func scanAskFollower(row pgx.Row) (string, model.AskFollower, error) {
 	var askID string
 	var follower model.AskFollower
-	if err := row.Scan(&askID, &follower.SessionID, &follower.Since, &follower.FollowedBy); err != nil {
+	if err := row.Scan(&askID, &follower.SessionID, &follower.Since); err != nil {
 		return "", model.AskFollower{}, fmt.Errorf("scan inbox ask follower: %w", err)
 	}
 	return askID, follower, nil
@@ -194,45 +194,58 @@ func (s *server) askRouteReachReader(ctx context.Context) func(*askReach) {
 	}
 }
 
+var askReachesQuery = inboxsql.AskReaches + asof.ListAsks(`$1::uuid[]::text[]`)
+
 func scanAskReaches(ctx context.Context, q queryer, askIDs []string) (map[string]askReach, error) {
 	reaches := make(map[string]askReach, len(askIDs))
-	rows, err := q.Query(ctx, inboxsql.AskReaches, askIDs)
+	var ids []string
+	var read []*askReach
+	rows, err := q.Query(ctx, askReachesQuery, askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load ask reach: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		askID, reach, err := scanAskReach(ctx, rows)
+		askID, reach, err := scanAskReach(rows)
 		if err != nil {
 			return nil, err
 		}
-		reaches[askID] = reach
+		ids, read = append(ids, askID), append(read, &reach)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("load ask reach: %w", err)
 	}
+	rows.Close()
+	if err := hideClaimants(ctx, q, read); err != nil {
+		return nil, err
+	}
+	for index, askID := range ids {
+		reaches[askID] = *read[index]
+	}
 	return reaches, nil
 }
 
-func scanAskReach(ctx context.Context, row pgx.Row) (string, askReach, error) {
+func scanAskReach(row pgx.Row) (string, askReach, error) {
 	var askID string
 	var claimed *model.Actor
 	var reach askReach
 	if err := row.Scan(&askID, &claimed, &reach.Route); err != nil {
 		return "", askReach{}, fmt.Errorf("scan ask reach: %w", err)
 	}
-	if claimed != nil && claimed.ID != "" && visibleArtifactActor(ctx, "", *claimed).Kind == "session" {
-		reach.Claimant = &claimed.ID
+	if claimed != nil && claimed.ID != "" && claimed.Kind == "session" {
+		reach.Claimant, reach.claimed = &claimed.ID, claimed
 	}
 	return askID, reach, nil
 }
+
+var inboxAskReplyChainsQuery = inboxsql.AskReplyChains + asof.ListComments(inboxsql.AskThreadComments(`$1::uuid[]`))
 
 func (s *server) loadInboxAskReplyChains(ctx context.Context, q queryer, who model.Actor, askIDs []string) (map[string][]model.Comment, error) {
 	replies := make(map[string][]model.Comment, len(askIDs))
 	for _, askID := range askIDs {
 		replies[askID] = []model.Comment{}
 	}
-	rows, err := q.Query(ctx, inboxsql.AskReplyChains, askIDs)
+	rows, err := q.Query(ctx, inboxAskReplyChainsQuery, askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load inbox ask replies: %w", err)
 	}

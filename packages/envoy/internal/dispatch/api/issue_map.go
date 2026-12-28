@@ -33,8 +33,8 @@ var issueMapWalkStatement = `
 	from map_subtree i limit $2`
 
 var issueMapPrioritiesStatement = `
-	with subjects as (select unnest($1::text[]) as key),
-	` + issueInheritedPriorityTerms("subjects", "priority_resolved") + `
+	with recursive subjects as (select unnest($1::text[]) as key),
+	` + refs.IssuePriorityTerms + `
 	select i.key, i.priority, ` + refs.IssuePriorityColumns + `
 	from subjects s join issues i on i.key = s.key
 	` + refs.IssuePriorityJoinOn("i.key")
@@ -125,7 +125,7 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 	var links []issueMapLink
 	outsideKeys := map[string]bool{}
 	second := &pgx.Batch{}
-	second.Queue(issueMapPrioritiesStatement, drawn).Query(func(rows pgx.Rows) error {
+	second.Queue(priorityStatement(ctx, issueMapPrioritiesStatement), drawn).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var cardKey string
 			var priority, resolved *int

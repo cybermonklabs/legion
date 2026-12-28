@@ -2,8 +2,8 @@ package api
 
 import (
 	"context"
-	"fmt"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -17,14 +17,15 @@ func (s *server) shownSessions(ctx context.Context, ids []string) (func(id strin
 	if err != nil {
 		return nil, err
 	}
-	if viewerSeesEveryRow(viewer) {
-		return everyOne, nil
+	named := make([]contracts.DispatchWorkflowActor, len(ids))
+	for index, id := range ids {
+		named[index] = contracts.DispatchWorkflowActor{Kind: "session", ID: id}
 	}
-	seen, err := s.sessionsInList(ctx, ids, viewer)
+	hides, err := hiddenAgents(ctx, s.deps.Store.Pool, viewer, named)
 	if err != nil {
-		return nil, fmt.Errorf("read which of the named sessions the caller sees: %w", err)
+		return nil, err
 	}
-	return func(id string) bool { return seen[id] }, nil
+	return func(id string) bool { return !hides(contracts.DispatchWorkflowActor{Kind: "session", ID: id}) }, nil
 }
 
 func (s *server) hideStepSessions(ctx context.Context, tasks []model.StepTask) error {

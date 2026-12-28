@@ -290,7 +290,7 @@
 // Before the transactional statements, [Exec] first takes SHARE UPDATE EXCLUSIVE on each
 // eligible existing table that the migration may lock against autovacuum. It locks the tables
 // in sorted name order and normally includes their descendants. A table touched only by
-// standalone ALTER TABLE ONLY … ENABLE ROW LEVEL SECURITY gets a parent-only first lock.
+// standalone ALTER TABLE ONLY … ENABLE ROW LEVEL SECURITY and by its policies gets a parent-only first lock.
 // The runner takes each lock under [FirstLockTimeout], then restores [LockTimeout].
 // [FirstLockTables] covers DDL targets (including REFERENCES), the tables of dropped or altered
 // indexes, and the tables referenced by foreign keys of a dropped table. Inside a DO block, it
@@ -308,14 +308,21 @@
 // times out if a non-cancellable holder outlasts it. A migration's own SET LOCAL lock_timeout
 // changes the bound for its statements, not the first lock.
 //
-// [RetryLockTimeouts] tries again only on a lock timeout. [Locking.ForRun] shares one
+// NOWAIT is refused beside a vacuum and never cancels it, so a migration that locks its tables with
+// LOCK TABLE … NOWAIT rests on the first lock to cancel a routine autovacuum: [FirstLockTables] covers
+// every table that the statement names. A runner that takes a NOWAIT lock itself before [Exec] calls
+// [Locking.FirstLock] first.
+//
+// [RetryLockTimeouts] tries again on a lock timeout, on a lock refused at once (NOWAIT) and on a lost
+// deadlock, and on nothing else. [Locking.ForRun] shares one
 // [LockTimeoutRetryBudget] across the run's steps. Dispatch's creation of the extension
 // pg_textsearch, before those steps, has a budget of its own: a boot goes on without the
 // extension, so a creation that waits spends none of the retries that a migration needs. Each
 // timed-out attempt, including its diagnosis, and each pause spends its elapsed time; a
 // successful attempt spends none. Dispatch rolls back or closes the attempt's connection and
 // releases the advisory key before diagnosis and the pause, so queued work can run. The pause
-// doubles from [LockTimeoutRetryPause] up to [LockTimeoutRetryPauseMax]. The next attempt runs
+// doubles from [LockTimeoutRetryPause] up to [LockTimeoutRetryPauseMax]; after a lock refused at once
+// it is [LockRefusedRetryPause], which does not double. The next attempt runs
 // only while the spent budget plus the pause fits; a pause that wakes past the budget ends the
 // step with its last error. Each timed-out attempt is logged at WARN with its number, spent time
 // and budget.
@@ -387,6 +394,12 @@
 // bound and, when observed, the lock, the holders and their diagnoses. Its pg_stat_activity query
 // can miss a prepared transaction whose locks carry no PID. Let the holder finish or end it,
 // then start the server again.
+//
+// # Warnings of a migration
+//
+// A migration that goes on although something is wrong says so with RAISE WARNING, and each runner logs
+// it at WARN with the migration's file name ([LogWarning]). The text reaches the operator's logs, so it
+// holds no row's words and no query's text. A NOTICE is not logged.
 //
 // # Text settings, name resolution and session cleanup
 //

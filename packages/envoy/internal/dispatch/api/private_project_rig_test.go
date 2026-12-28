@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
@@ -123,9 +124,12 @@ type privateProjectRig struct {
 	alsoPrivate []string
 }
 
+// newPrivateProjectRig serves a database whose row security is on from the start, so a test that reads under the
+// policies does it before a project is private too.
 func newPrivateProjectRig(t *testing.T, serving testServerOptions, options ...func(*ciphertoken.Options)) *privateProjectRig {
 	t.Helper()
 	rig := &privateProjectRig{brokerTokenRig: newBrokerTokenRigOn(t, serving, options...), caller: newBrokerCaller(t)}
+	storetest.TurnRowSecurityOn(t, rig.database)
 	for token, project := range map[string]string{scopedToken: brokerTestProject, namingToken: privateTestProject} {
 		answer := liveNamedToken(rig.caller.jkt)
 		answer.Projects = []string{project}
@@ -151,23 +155,18 @@ func (rig *privateProjectRig) issue(t *testing.T, project, title string, fields 
 func (rig *privateProjectRig) makePrivate(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := rig.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the visibility write: %v", err)
-	}
-	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
-	for _, project := range append([]string{privateTestProject}, rig.alsoPrivate...) {
-		if _, _, err := access.SetOwner(ctx, tx, rig.deps.Events, project, brokerTestPerson, by); err != nil {
-			t.Fatalf("give %s to %s: %v", project, brokerTestPerson, err)
+	accessWrite(t, rig.database, "make the rig's projects private", func(tx pgx.Tx) error {
+		for _, project := range append([]string{privateTestProject}, rig.alsoPrivate...) {
+			if _, _, err := access.SetOwner(ctx, tx, rig.deps.Events, project, brokerTestPerson, by); err != nil {
+				return fmt.Errorf("give %s to %s: %w", project, brokerTestPerson, err)
+			}
+			if _, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, project, model.ProjectPrivate, by); err != nil {
+				return fmt.Errorf("make %s private: %w", project, err)
+			}
 		}
-		if _, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, project, model.ProjectPrivate, by); err != nil {
-			t.Fatalf("make %s private: %v", project, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the visibility write: %v", err)
-	}
+		return nil
+	})
 }
 
 func (rig *privateProjectRig) limitCreator(t *testing.T, listed string) {

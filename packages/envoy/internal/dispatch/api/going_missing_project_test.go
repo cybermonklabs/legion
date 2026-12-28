@@ -100,7 +100,7 @@ func TestAbsentHeldProjectGoingKeepsAuthorOnlyReadsAndNoProjectPrivacy(t *testin
 }
 
 // TestARunLeavesOutAProjectThatDoesNotExist: an agent's token can name a project that Dispatch does not have. The control
-// is a run that keeps the name: while every project is public, its worker is refused and its own person finds no run.
+// is a run that keeps the name: its worker is refused, and once a project is private its own person finds no run.
 func TestARunLeavesOutAProjectThatDoesNotExist(t *testing.T) {
 	t.Parallel()
 	const missing = "NOPE"
@@ -136,9 +136,6 @@ func TestARunLeavesOutAProjectThatDoesNotExist(t *testing.T) {
 			}
 			seedExec(t, rig.database, "a copy that keeps the missing name",
 				`update going_runs set copied_project_keys = array_append(copied_project_keys, $2::text) where id = $1::uuid`, control.id, missing)
-			if code := status(control); code != http.StatusNotFound {
-				t.Errorf("control: bob reads the run that keeps the missing name as %d, want 404", code)
-			}
 			if _, err := readRoster(control); err == nil {
 				t.Error("control: the worker of the run that keeps the missing name goes on, want a refusal")
 			}
@@ -173,6 +170,9 @@ func TestARunLeavesOutAProjectThatDoesNotExist(t *testing.T) {
 			rig.makePrivate(t)
 			seedMember(t, rig.database, rig.deps, "bob", "full", privateTestProject)
 			require("bob sees the private project", http.StatusOK)
+			if code := status(control); code != http.StatusNotFound {
+				t.Errorf("control: bob, who sees both of its projects, reads the run that keeps the missing name as %d, want 404", code)
+			}
 
 			requireTaken(t, "create the project of the missing name",
 				rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": missing, "name": "Later"}), http.StatusCreated)
@@ -208,6 +208,14 @@ func TestAHiddenProjectStaysInACopy(t *testing.T) {
 	if got, err := copied.existingProjects(asBob, requests.Pool); err != nil || !slices.Equal(got, want) {
 		t.Errorf("on the pool, bob's copy keeps %v, %v; want %v", got, err, want)
 	}
+	seedExec(t, rig.database, "an agent of the private project", `insert into agent_sessions (id, project_key, placed_by_broker) values ('agent-in-a-copy', $1, true)`, privateTestProject)
+	var named goingCopyProtection
+	if err := named.addAgents([]byte(`[{"kind":"session","id":"agent-in-a-copy"},{"kind":"session","id":"agent-without-a-row"}]`)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := named.existingProjects(asBob, requests.Pool); err != nil || !slices.Equal(got, []string{privateTestProject}) {
+		t.Errorf("a copy that names an agent keeps %v, %v; want the project that is stored for the agent, %s", got, err, privateTestProject)
+	}
 	tx, err := requests.Pool.Begin(asBob)
 	if err != nil {
 		t.Fatal(err)
@@ -217,7 +225,7 @@ func TestAHiddenProjectStaysInACopy(t *testing.T) {
 		t.Errorf("in a transaction, bob's copy keeps %v, %v; want %v", got, err, want)
 	}
 	var seen []string
-	if err := tx.QueryRow(asBob, copiedProjectsQuery, copied.projects).Scan(&seen); err != nil || !slices.Equal(seen, []string{brokerTestProject}) {
+	if err := tx.QueryRow(asBob, copiedProjectsQuery, copied.projects, []string{"agent-in-a-copy"}).Scan(&seen); err != nil || !slices.Equal(seen, []string{brokerTestProject}) {
 		t.Errorf("control: with bob's own rights the same question answers %v, %v; want %s alone", seen, err, brokerTestProject)
 	}
 }

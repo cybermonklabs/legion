@@ -53,7 +53,6 @@ var systemUses = map[string]systemUse{
 	"server.asOfGate":                     {1, "reads the database's clock before the caller is resolved"},
 	"server.getBlockSchema":               {1, "the types of the deployment, which each caller reads, a limited member and one with no credential among them"},
 	"server.listLensKindsV2":              {1, "the types of the deployment, which each caller reads, a limited member and one with no credential among them"},
-	"server.searchItemsReady":             {1, "checks the process-wide search_items fill status before serving a search"},
 	"server.searchRead":                   {2, "reads which ranking the deployment's keyword search uses and which of its indexes are built, which is the same for every caller"},
 	"server.sessionFillEnded":             {1, "answers only whether the fill of agent_sessions has ended, from a table that requests may not read"},
 	"server.readPriorityShares":           {1, "reads the planner's statistics to choose a listing's statement, which pg_stats withholds from a role under row security; no answer shows them"},
