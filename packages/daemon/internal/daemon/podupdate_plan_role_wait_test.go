@@ -174,12 +174,17 @@ func TestAPlanReviewRoleInAnOlderPodOpensItsRoundByItsClaimsRole(t *testing.T) {
 				}
 				return record.PlanRole{Issue: issue, Role: "critic", Type: typ.Load().(stepplan.Type), Prompt: "# critic"}, true, nil
 			}
+			rig.s.reviewRolePods = newSupervision(rig.s.cfg, quietLogger(), rig.s.plan, rig.s.runtime, rig.sup, nil, nil).reviewRolePods
+			rig.s.holdReviewDeliveries(rig.sup)
 			if tc.launched != "" {
 				rig.sweepsSettled(2)
 				rig.wantNoRound("sweeps while the plan gives the critic the type " + string(tc.launched))
 				typ.Store(stepplan.TypeReview)
 				rig.clock.advance(time.Minute)
 			}
+			rig.sweepsSettled(1)
+			rig.wantNoRound("a sweep while no delivery to the critic is held")
+			heldDelivery(t, rig, rig.claimOf("critic"), outboxHoldSource(1), "a delivery")
 			rig.sweepsSettled(1)
 			reason, lacks := sandboxContracts().ReviewRolesGap(made, "critic")
 			if !lacks {
