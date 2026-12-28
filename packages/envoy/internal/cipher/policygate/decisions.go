@@ -220,7 +220,7 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 			if r.Restricted || withheld {
 				continue
 			}
-			// The App's own name is asked too: it can also be an entry of the profiles file, and then
+			// The App's own name is withheld too: it can also be an entry of the profiles file, and then
 			// each side must agree on which App it withholds.
 			variants := []string{withheldVariant(true), "source withheld "}
 			for i, own := range slices.Compact([]string{name, credential}) {
@@ -303,7 +303,8 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 	return compareAuthorityDecisions(ctx, in, snapshot, principals, credentials, report)
 }
 
-// withheldVariant starts the variant of a case whose requester withholds the name that it asks for.
+// withheldVariant is how the variant of a case starts: "withheld " if its requester withholds the name
+// that it asks for, and nothing if not.
 func withheldVariant(withheld bool) string {
 	if withheld {
 		return "withheld "

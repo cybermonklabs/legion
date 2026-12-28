@@ -30,9 +30,10 @@ type Inputs struct {
 }
 
 // RefusedByName reports whether the load refuses the file entry p by its name alone
-// (policy.ProfileNameFault): the name is a dotted App's own, or has an access word's shape. The applied
-// set then holds no such profile, and the name stands for itself. A row for p would make it stand for
-// p's source instead, so a person who withholds the App of that name would withhold another one.
+// (policy.ProfileNameFault) and the name does not stand for p's source: it is another dotted App's own, or
+// has an access word's shape and is no word that p's source serves. A row for p would make the name stand
+// for p's source, so a person who withholds the App of that name would withhold another one. It is false for
+// a refused entry of its source's own name, or of a word its source serves: a row changes nothing there.
 func (in Inputs) RefusedByName(p *policy.Profile) bool {
 	return p.Name != p.Source && !slices.Contains(in.Set.ProfilesOf(p.Source), p.Name)
 }
@@ -180,7 +181,7 @@ func Convert(in Inputs) (policyrev.PolicyChange, error) {
 	}
 	for _, name := range in.Profiles.Names() {
 		// Only the applied set can confer access. Keep the file entry's row when it was refused,
-		// but do not give it any permits. An entry refused by its name alone gets no row.
+		// but do not give it any permits. An entry whose name does not stand for its source gets no row.
 		if _, served := c.profiles[name]; served {
 			continue
 		}

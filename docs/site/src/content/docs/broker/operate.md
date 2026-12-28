@@ -3442,6 +3442,7 @@ It names no project, issue or target.
 So it does not see a limit that exempts a requester by name, a request for its project, issue or target, or only a longer grant.
 The full report lists under `not_converted` each GitHub profile that the conversion leaves out for a known reason.
 There are three such reasons: the broker does not serve its App today; its secret is a `github-installations` secret, the one other type a GitHub profile fits; or the broker refuses the profile by its name alone.
+The report does not list a refused profile whose name is an access word that a served App has: the App's own word is converted under that name.
 A GitHub profile is unknown if its source is not in the secret listing, or if the `type` tag of that secret is wrong or missing.
 The gate then exits 3, even on an empty database.
 The full report names credentials the broker could not compare because it refused their stored value or binding.
