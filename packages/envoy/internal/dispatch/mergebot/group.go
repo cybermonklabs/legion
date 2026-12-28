@@ -170,7 +170,7 @@ func omittedVerdicts(in Input, g Group, trunks map[int]mergewindow.Trunk) []Wind
 			}
 			judged[v.Number] = true
 			if v.Line != "" && wanted[v.Number] {
-				out = append(out, WindowVerdict{Number: v.Number, Head: h.Head, Line: v.Line})
+				out = append(out, WindowVerdict{Number: v.Number, Head: h.Head, Line: v.Line, Named: v.Named})
 			}
 		}
 	}
