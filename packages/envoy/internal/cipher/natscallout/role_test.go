@@ -347,6 +347,77 @@ func TestASessionReachesItsOwnRepliesAndNoHandOver(t *testing.T) {
 	}
 }
 
+func heartbeatSubjects(t *testing.T, s *session) (heartbeat, replies string) {
+	t.Helper()
+	heartbeat, err := native.SessionServiceSubject("heartbeat", s.id, roleContextID(t, s))
+	require.NoError(t, err)
+	replies, err = native.SessionReplyPrefix(s.id, roleContextID(t, s))
+	require.NoError(t, err)
+	return heartbeat, replies
+}
+
+func TestASessionSendsItsOwnHeartbeatAndHearsItsOwnAnswerAlone(t *testing.T) {
+	t.Parallel()
+	a, b := newJobSession(t, "ses_a", time.Hour, "named", "INFRA"), newJobSession(t, "ses_b", time.Hour, "named", "INFRA")
+	own, replies := heartbeatSubjects(t, a)
+	others, othersReplies := heartbeatSubjects(t, b)
+	underAnotherContext, repliesUnderAnotherContext := heartbeatSubjects(t, newJobSession(t, "ses_a", time.Hour, "named", "INFRA", "LEGION"))
+	publishes := []roleTarget{
+		{"another-sessions-heartbeat", others},
+		{"its-own-under-another-context", underAnotherContext},
+		{"another-verb", strings.Replace(own, ".heartbeat.", ".read.", 1)},
+		{"below-its-own", own + ".extra"},
+		{"its-own-answer", replies + ".catchup.1"},
+	}
+	subscribes := []roleTarget{
+		{"its-whole-reply-prefix", replies + ".>"},
+		{"another-sessions-answers", othersReplies + ".catchup.>"},
+		{"its-own-answers-under-another-context", repliesUnderAnotherContext + ".catchup.>"},
+		{"its-own-heartbeat", own},
+	}
+	var wide natsgrant.Permissions
+	for _, target := range publishes {
+		wide.Publish = append(wide.Publish, target.subject)
+	}
+	for _, target := range subscribes {
+		wide.Subscribe = append(wide.Subscribe, target.subject)
+	}
+	for _, row := range []struct {
+		name    string
+		widened natsgrant.Permissions
+		reaches bool
+	}{
+		{"as-answered", natsgrant.Permissions{}, false},
+		{"control-a-wider-grant", wide, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			hub := startRoleHub(t, row.widened, a)
+			conn := hub.session(t, a)
+			service, err := hub.admin.Subscribe(own, func(msg *nats.Msg) { _ = msg.Respond([]byte("answer to " + string(msg.Data))) })
+			require.NoError(t, err)
+			answers := make(chan *nats.Msg, 1)
+			_, err = conn.ChanSubscribe(replies+".catchup.>", answers)
+			require.NoError(t, err)
+			flushed(t, hub.admin, conn)
+			require.NoError(t, conn.PublishRequest(own, replies+".catchup.1", []byte("alive")))
+			require.Equal(t, "answer to alive", string(testwait.Receive(t, "the answer to its heartbeat", answers).Data))
+			require.NoError(t, conn.LastError())
+			require.NoError(t, service.Unsubscribe())
+			for _, target := range publishes {
+				t.Run("publish/"+target.name, func(t *testing.T) {
+					require.Equal(t, row.reaches, hub.publishes(t, conn, target.subject), target.subject)
+				})
+			}
+			for _, target := range subscribes {
+				t.Run("subscribe/"+target.name, func(t *testing.T) {
+					require.Equal(t, row.reaches, hub.receives(t, conn, target.subject, "", strings.Replace(target.subject, ">", "probe", 1)), target.subject)
+				})
+			}
+		})
+	}
+}
+
 func TestTheRoleServiceReachesNoStoreAndNoNotification(t *testing.T) {
 	t.Parallel()
 	a := newJobSession(t, "ses_a", time.Hour, "named", "INFRA")
@@ -646,8 +717,8 @@ func TestASessionsRoleSubjectsNameItsVerifiedAuthority(t *testing.T) {
 			own := ".session.ses_a." + row.contextID
 			require.Equal(t, append(today.Publish,
 				"envoy.roles.v1.send"+own, "envoy.roles.v1.claim"+own, "envoy.roles.v1.read"+own, "envoy.roles.v1.catchup"+own,
-				"envoy.roles.v1.receipt"+own, "envoy.roles.v1.refuse"+own, "envoy.roles.v1.release"+own), decision.Grant.Publish)
-			require.Equal(t, append(today.Subscribe, "_INBOX_envoy"+own+".roles.>", "envoy.live"+own), decision.Grant.Subscribe)
+				"envoy.roles.v1.receipt"+own, "envoy.roles.v1.refuse"+own, "envoy.roles.v1.release"+own, "envoy.catchup.v1.heartbeat"+own), decision.Grant.Publish)
+			require.Equal(t, append(today.Subscribe, "_INBOX_envoy"+own+".roles.>", "envoy.live"+own, "_INBOX_envoy"+own+".catchup.>"), decision.Grant.Subscribe)
 			require.Equal(t, today.PublishDeny, decision.Grant.PublishDeny)
 			require.Equal(t, today.SubscribeDeny, decision.Grant.SubscribeDeny)
 		})

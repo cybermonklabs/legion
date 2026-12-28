@@ -46,8 +46,9 @@ func TestARoleSessionIsBoundToItsSessionAndItsContext(t *testing.T) {
 		Publish: []string{
 			"envoy.roles.v1.send" + own, "envoy.roles.v1.claim" + own, "envoy.roles.v1.read" + own, "envoy.roles.v1.catchup" + own,
 			"envoy.roles.v1.receipt" + own, "envoy.roles.v1.refuse" + own, "envoy.roles.v1.release" + own,
+			"envoy.catchup.v1.heartbeat" + own,
 		},
-		Subscribe: []string{"_INBOX_envoy" + own + ".roles.>", "envoy.live" + own},
+		Subscribe: []string{"_INBOX_envoy" + own + ".roles.>", "envoy.live" + own, "_INBOX_envoy" + own + ".catchup.>"},
 	}, grant)
 	other := strings.Repeat("b", 64)
 	for _, verb := range []string{"claim", "read", "catchup", "receipt", "refuse", "release"} {

@@ -110,7 +110,7 @@ func TestEveryAdmittedKindIsDeniedTheBarriers(t *testing.T) {
 }
 
 // No kind this service admits publishes on a catch-up session's subjects, and a session's token
-// only on its own session's: an allow entry that meets bus.CatchupSessionSubjects outside a deny
+// only its own heartbeat: an allow entry that meets bus.CatchupSessionSubjects outside a deny
 // covering that meeting is refused.
 func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 	t.Parallel()
@@ -120,7 +120,7 @@ func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 			if !ok || matchesAny(admitted.grant.PublishDeny, meet, false) {
 				continue
 			}
-			own := admitted.name == "session ses_a" && server.SubjectMatchesFilter(meet, "envoy.catchup.v1.ses_a.session.>")
+			own := admitted.name == "session ses_a" && server.SubjectMatchesFilter(meet, "envoy.catchup.v1.heartbeat.session.ses_a.*")
 			require.True(t, own, "%s publishes %q on a catch-up session's subjects", admitted.name, meet)
 		}
 	}
