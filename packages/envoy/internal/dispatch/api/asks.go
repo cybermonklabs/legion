@@ -224,6 +224,8 @@ func (s *server) openAsk(
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
+	embedding := s.startRelatedEmbedding(r.Context(), input.Question)
+	defer embedding.end()
 	multiple := false
 	if input.Multiple != nil {
 		multiple = *input.Multiple
@@ -410,6 +412,7 @@ func (s *server) openAsk(
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
+	committed := s.clock().Now()
 	ask.OpenedEventID = &event.ID
 	s.publish(r.Context(), appendedEvents(appended...)...)
 	s.storeDisplayTrees(r.Context(), ask.ID, texttrees.AskWrittenTexts(nil, ask.Question, ask.Options)...)
@@ -419,8 +422,9 @@ func (s *server) openAsk(
 	} else if owner.ArtifactID != nil {
 		source.artifactID = *owner.ArtifactID
 	}
-	suggestions := s.relatedCheckOf(r, relatedInput{
+	suggestions, _ := s.relatedCheckOf(r, relatedInput{
 		text: ask.Question, title: ask.Question, source: source, question: true, record: true,
+		meaningBy: s.writeMeaningDeadline(committed, 0), embedding: embedding,
 	})
 	return ask, advice, suggestions, true
 }
@@ -1160,7 +1164,7 @@ func answerEventsQuery(columns, from, filter string) string {
 		` + answerEventOrder
 }
 
-func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskAnswer, error) {
+func (s *server) loadAskAnswersByAsk(ctx context.Context, q store.Queryer, askIDs []string) (map[string][]model.AskAnswer, error) {
 	answers := make(map[string][]model.AskAnswer, len(askIDs))
 	for _, askID := range askIDs {
 		answers[askID] = []model.AskAnswer{}

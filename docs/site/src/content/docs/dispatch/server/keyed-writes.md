@@ -108,6 +108,7 @@ Each item below names a status and code, then its meaning.
   If a saved row cannot be verified against the recorded reversal or any of its targets is hidden, Dispatch answers `404 GOING_RUN_NOT_FOUND` without sending the saved receipt or its replay header.
   The replay checks leave the key and the original write unchanged.
   What a repeat answers on each route, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in [`dispatch-api-constants.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/src/dispatch-api-constants.ts).
+  A replay judges each item its kept answer names by the reading of the step that named it (`keptReader`): an offer of the related-item check as that check reads, for a reader who proves no author, and a near copy as the near-copy gate reads, for the caller.
 
 - The first status with `ANSWER_NOT_KEPT`
 

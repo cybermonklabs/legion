@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -436,6 +438,51 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 	}
 }
 
+func TestAnIssueSearchAtACutOfOneProjectReadsThatProjectAlone(t *testing.T) {
+	t.Parallel()
+	const project, other = "ISCA", "ISCB"
+	statements := &statementCounter{}
+	w := newSearchAtCutWorldWith(t, testServerOptions{tracer: statements, cutStatementBound: pastTheRun}, project, "Rig the schooner", "The rigging plan.")
+	near := createInteractionIssue(t, w.handler, other, "Caulk the hull", "The caulking plan.").Key
+	w.settle(t)
+	windowOwedOwners(t, w.served.deps)
+	embedWindowsAs(t, w.database, w.embedder, searchMeaningArmKinds["issue"], w.issue, angledVector(0.7, 3))
+	embedWindowsAs(t, w.database, w.embedder, searchMeaningArmKinds["issue"], near, angledVector(0.9, 4))
+	processAllPending(t, w.database, w.embedder)
+	cut := w.cut(t)
+	w.fill(t, cut)
+
+	issues := func(scope url.Values) url.Values {
+		scope["q"], scope["kind"] = []string{searchAtCutQuery}, []string{"issue"}
+		return scope
+	}
+	if every := w.searchAt(t, issues(url.Values{}), cut); every.hit("issue", w.issue) == nil || every.hit("issue", near) == nil {
+		t.Fatalf("the issue search of every project at the cut misses %s or %s: %+v", w.issue, near, every.Results)
+	}
+	if scoped := w.searchAt(t, issues(url.Values{"project": {project}}), cut); scoped.hit("issue", w.issue) == nil || scoped.hit("issue", near) != nil {
+		t.Errorf("the issue search of %s at the cut answers %+v, want %s and not %s of %s", project, scoped.Results, w.issue, near, other)
+	}
+	sent := searchStatementSent(t, statements, w.handler,
+		withAsOf(t, "/api/v1/search/results?"+issues(url.Values{"project": {project}}).Encode(), cut), cut.String(), "meaning statements",
+		func(sql string) bool { return strings.Contains(sql, "meaning_issue_candidates") }, cutRoutedPageCheck(0))
+	run := func(args []any) searchAnswer {
+		return searchAnswer{SearchResponse: cutReadResponse(t, w.database, explaintest.Statement{SQL: sent.SQL, Args: args}, 0)}
+	}
+	if read := run(sent.Args); read.hit("issue", w.issue) == nil || read.hit("issue", near) != nil {
+		t.Errorf("the statement the issue search of %s at the cut sent answers %+v, want %s and not %s", project, read.Results, w.issue, near)
+	}
+	renamed := slices.Clone(sent.Args)
+	at := slices.Index(renamed, any(project))
+	if at < 0 {
+		t.Fatalf("the issue search of %s at the cut binds its project nowhere", project)
+	}
+	renamed[at] = other
+	if read := run(renamed); read.hit("issue", w.issue) != nil || read.hit("issue", near) == nil {
+		t.Errorf("control: the statement bound to %s answers %+v, want %s and not %s, so its bound project is what limits it",
+			other, read.Results, near, w.issue)
+	}
+}
+
 func TestASearchAtACutTheFillHasNotReachedIsRefused(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASNF", "Fill the keyword table", "The fill's notes.")
@@ -616,5 +663,72 @@ func TestAPastTimeSearchANDsItsWords(t *testing.T) {
 		if len(at.Results) != 0 || at.Total != 0 || at.Reachable != 0 {
 			t.Errorf("the search at the cut for %q answers %+v (total %d): a query that matched nothing at the cut answers no result", q.Encode(), at.Results, at.Total)
 		}
+	}
+}
+
+// TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone holds the answer for one
+// shape of ask: an ask whose issue is of project A and did not exist at the cut, with its typed
+// block in a document of project B. No route writes that shape; cmd/dispatch-seed does (its
+// planAsks and planDocuments). At the cut the ask is of B, its document's project, since its issue
+// did not exist then (searchAsOfAskProject), but its copy in meaning_vectors lies in A's partition,
+// its present issue's (meaning_vectors_owner), so a search of B at the cut, which reads B's
+// partition alone, does not find it, as main's statement of one project, whose walk read the
+// windows of B alone, did not (searchAsOfAskWindowProject). A search of every project reads A's
+// partition and finds it. A search of A reads A's partition and drops it, since it is not of A at
+// the cut.
+func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const home, other = "SEEA", "SEEB"
+	w := newSearchAtCutWorld(t, home, "Rig the schooner", "The rigging plan.")
+	createSuggestionProject(t, w.handler, other)
+	document := createProjectDocument(t, w.handler, other, "Seamanship", "# Seamanship\n\nThe watch bill.\n")
+	ask := createSearchAsk(t, w.handler, w.issue, "Is the bowsprit braced?")
+	seedExec(t, w.database, "the ask's typed block in a document of "+other,
+		`update public.asks set block_artifact_id = $1, block_id = 'seeded-block' where id = $2`, document.ID, ask)
+	w.settle(t)
+	embedWindowsAs(t, w.database, w.embedder, "ask_part", cutItem{kind: "ask", id: ask}.owner(), angledVector(0.9, 3))
+	processAllPending(t, w.database, w.embedder)
+	if err := w.database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatalf("make the projects' meaning_vectors partitions: %v", err)
+	}
+	var partition string
+	if err := w.database.Pool.QueryRow(ctx, `select project_key from public.meaning_vectors where kind = 'ask_part' and owner_id = $1 limit 1`, ask).Scan(&partition); err != nil || partition != home {
+		t.Fatalf("the ask's copy lies in the partition of %q (%v), want %s's, its issue's", partition, err, home)
+	}
+	cut := w.cut(t)
+	w.fill(t, cut)
+	after := cut.Time().Add(time.Minute)
+	seedExec(t, w.database, "the issue's state events after the cut",
+		`update public.events set created_at = $1 where issue_key = $2 and type like 'issue.%'`, after, w.issue)
+	seedExec(t, w.database, "the issue's present row changed after the cut",
+		`update public.issues set updated_at = $1 where key = $2`, after, w.issue)
+
+	for _, search := range []struct {
+		name, project string
+		found         bool
+	}{{"a search of " + other, other, false}, {"a search of every project", "", true}, {"a search of " + home, home, false}} {
+		query := meaning(searchAtCutQuery)
+		if search.project != "" {
+			query.Set("project", search.project)
+		}
+		at := w.searchAt(t, query, cut)
+		if at.Degraded != "" {
+			t.Fatalf("%s at the cut is degraded (%s): its meaning arms did not run", search.name, at.Degraded)
+		}
+		if found := at.hit("ask", ask) != nil; found != search.found {
+			t.Errorf("%s at the cut finds the seeded ask: %t, want %t", search.name, found, search.found)
+		}
+	}
+	parameters := searchParameters{text: searchAtCutQuery, project: other, limit: searchDefaultLimit,
+		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+	mainSQL, err := asof.Bind(cutMainMeaningQuery(store.TextVersions{Cut: cut.Time()}, true, meaningOneProject), cut)
+	if err != nil {
+		t.Fatalf("bind main's statement of one project to the cut: %v", err)
+	}
+	main := searchAnswer{SearchResponse: cutReadResponse(t, w.database, explaintest.Statement{SQL: mainSQL,
+		Args: searchMeaningQueryArguments(asof.WithCut(ctx, cut), parameters, queryVector(), w.embedder.Identity())}, 0)}
+	if main.hit("ask", ask) != nil {
+		t.Errorf("main's statement of a search of %s at the cut finds the seeded ask, want it missed as the head misses it", other)
 	}
 }

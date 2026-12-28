@@ -16,8 +16,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: fmt.Sprintf("Run the related-item check an issue create runs over a title and a text as long "+
 			"as an issue's spec (checked as the title, a "+
 			"newline and the text; either alone is enough), writing no issue, ask, suggestion or related_checks "+
-			"record and waiting at most 5 seconds. A check whose text holds a word to weigh, of a project that has "+
-			"no term statistics yet, starts the refresh that writes them, as every related-item check does. "+
+			"record and waiting at most 5 seconds. The check weighs each word by how many of the project's items "+
+			"hold it: it reads the word counts the database keeps, or counts over the items where those do not "+
+			"cover the project yet, and changes neither. "+
 			"A title over %d characters is 400 CAP_EXCEEDED, "+
 			"and the text is held to the body's 1 MiB bound. exclude_issue leaves that issue of the project and "+
 			"everything it holds out of the results and out of the word statistics; exclude_issues leaves each of up to "+
@@ -32,7 +33,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"ranked by meaning alone and offered with no claim that they answer the question. 404 PROJECT_NOT_FOUND for "+
 			"a project that does not exist, and for a private project the caller may not read, with one body for both. It answers for the forms of /api/v1/projects/{key}/related, so the Link of "+
 			"that route's GET names this POST: the GET's query fields go in this route's JSON body.",
-			contracts.IssueTitleMax, relatedExcludeLimit, searchOwnWindowBudgetDescription()),
+			contracts.IssueTitleMax, relatedExcludeLimit, searchOwnWindowBudgetDescription(relatedVectorArmsLead)),
 		Handler:  s.postRelatedSearchV2,
 		Resource: "related-searches", Kind: kindComputation,
 		Query: relatedSearchV2Query{},

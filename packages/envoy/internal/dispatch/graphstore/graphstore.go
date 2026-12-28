@@ -24,6 +24,8 @@ var (
 
 func NodeStates() []string { return slices.Clone(nodeStates[:]) }
 
+func Visibilities() []string { return slices.Clone(visibilities[:]) }
+
 const KindValue = "value"
 
 const NoEvent int64 = 0

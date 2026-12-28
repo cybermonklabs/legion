@@ -177,7 +177,6 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 		subject.linkRef = "dispatch://" + refOwner + "/artifact/" + link.Slug
 		awaitLinked(t, handler, subject.ref, link.ID)
 	}
-	refreshTermStatsPass(t, database, key)
 	return f
 }
 

@@ -16,6 +16,11 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+// SearchNameWords is the one normalization of the name field: the words of text in lower case,
+// with each `-`, `_` and `.` read as a space, each run of white space read as one space, and no
+// space at either end. Every stored name goes through it (SearchNameOfIssue,
+// SearchNameOfDocument), and so must a query's typed name, so that `Infra_Controller` and
+// `infra-controller` are the one name `infra controller`.
 func SearchNameWords(text string) string {
 	words := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
 		switch r {
@@ -97,7 +102,7 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 		       i.key, i.title,
 		       search_text(i.key) || ' ' || search_text(i.title) || E'\n' ||
 		         search_document_text(coalesce(issue_embedding_spec(i.key), '')),
-		       coalesce(i.search, ''::tsvector)::text
+		       issue_search_vector(i.key, i.title, issue_embedding_spec(i.key))::text
 		  from issues i`,
 			key: "i.key", keyType: "text",
 			nameParts: SearchNameOfIssue,
@@ -108,7 +113,7 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 		select a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
 		       a.name, a.slug,
 		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(coalesce(` + form.TextOf("v") + `, '')),
-		       coalesce(d.search, ''::tsvector)::text
+		       search_vector('', search_document_text(coalesce(` + form.TextOf("v") + `, '')))::text
 		  from artifacts a
 		  join projects p on p.key = a.project_key
 		  join document_search d on d.artifact_id = a.id
@@ -124,7 +129,7 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 		       coalesce(c.edited_at, c.created_at), 'comment', c.id::text,
 		       '', '',
 		       search_text(c.body),
-		       coalesce(c.search, ''::tsvector)::text
+		       search_vector('', search_text(c.body))::text
 		  from comments c
 		  left join issues i on i.key = c.issue_key
 		  left join artifacts a on a.id = c.artifact_id`,
@@ -137,7 +142,7 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 		       coalesce(k.edited_at, k.created_at), 'ask', k.id::text,
 		       '', '',
 		       search_text(k.question || ' ' || ask_search_suffix(k.options, k.answer)),
-		       coalesce(k.search, ''::tsvector)::text
+		       search_vector('', search_text(k.question || ' ' || ask_search_suffix(k.options, k.answer)))::text
 		  from asks k
 		  left join issues i on i.key = k.issue_key
 		  left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)`,
@@ -150,7 +155,7 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 		       coalesce(m.edited_at, m.created_at), 'message', m.id::text,
 		       '', '',
 		       search_text(m.body),
-		       coalesce(m.search, ''::tsvector)::text
+		       search_vector('', search_text(m.body))::text
 		  from messages m
 		  join issues i on i.key = m.issue_key`,
 			key: "m.id", keyType: "uuid",
@@ -267,6 +272,10 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 
 const lockSearchItemsQuery = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
 
+// SearchItemKey is an item as search_items keys it and as a row of search_items_queue names it:
+// its kind and its id.
+type SearchItemKey struct{ Kind, ID string }
+
 func lockSearchItems(ctx context.Context, tx pgx.Tx) error {
 	if err := ExecLockWait(ctx, tx, lockSearchItemsQuery); err != nil {
 		return fmt.Errorf("take the search items lock: %w", err)
@@ -292,9 +301,10 @@ const BM25CountsFillBatch = 200
 // p95, and the worker's one-second tick takes up to half of it before any batch runs. How long a
 // batch holds the lock is set by the size of its items, not by their count - a document's text is
 // its whole markdown - and a count that is short for issues and comments is long for documents of
-// hundreds of KB. 250 ms, an eighth of the two seconds, leaves the tick, the worker's own batch and
-// the one fill batch it can wait behind well inside them, and is still long beside the fixed costs
-// each batch pays, which a shorter target would pay for fewer items.
+// hundreds of KB. 250 ms, an eighth of the two seconds, leaves the tick, a worker batch of ordinary
+// items and the one fill batch it can wait behind well inside them, and is still long beside the
+// fixed costs each batch pays, which a shorter target would pay for fewer items. A worker batch of
+// long items can hold the lock for the two seconds by itself (SearchItemsQueueBatchTarget).
 const BM25CountsFillBatchTarget = 250 * time.Millisecond
 
 const bm25CountsFillProgressEvery = 30 * time.Second

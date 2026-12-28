@@ -83,6 +83,7 @@ func treeRig(t *testing.T, rows []treeRow) ruleRig {
 	if err := rig.database.Pool.SendBatch(context.Background(), batch).Close(); err != nil {
 		t.Fatalf("load the case: %v", err)
 	}
+	drainSearchItems(t, context.Background(), rig.database)
 	return rig
 }
 

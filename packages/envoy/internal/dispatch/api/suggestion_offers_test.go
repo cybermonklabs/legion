@@ -113,7 +113,8 @@ func seedCrossProjectOffers(t *testing.T, asking, other string, count int) offer
 	for _, text := range crossProjectQueryTexts() {
 		embedder.vectors[text] = queryVector()
 	}
-	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, relatedBound: meaningVerdictBound(t), clock: clocktest.Held()})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, relatedBound: meaningVerdictBound(t), clock: clocktest.Held()})
+	served.writeSearchBudget = meaningVerdictBound(t)
 	_, _, host, hostArtifact := crossProjectAsker(t, handler, database, embedder, asking)
 	createSuggestionProject(t, handler, other)
 	owner := createSearchIssue(t, handler, other, "Backlog runbook", "What to do when the backlog grows.")
@@ -132,7 +133,6 @@ func seedCrossProjectOffers(t *testing.T, asking, other string, count int) offer
 		offered = append(offered, seedAnsweredQuestion(t, handler, database, embedder, owner,
 			seed.question, seed.answer, seed.similarity, seed.axis))
 	}
-	refreshTermStats(t, database, asking)
 	processAllPending(t, database, embedder)
 	return offerFixture{
 		handler: handler, database: database, deps: deps,

@@ -337,6 +337,14 @@ func (r *storeHoldRig) readerSocket(t *testing.T, capable bool) *gws.Conn {
 	return connection
 }
 
+func (r *storeHoldRig) joinedReader(t *testing.T, who string, rules ...frameRule) (*gws.Conn, *heldFrames) {
+	t.Helper()
+	connection := r.readerSocket(t, true)
+	frames := r.watch(who, connection, rules...)
+	awaitJoined(t, frames, who)
+	return connection, frames
+}
+
 func (r *storeHoldRig) watchedReaders(t *testing.T, rules ...frameRule) map[string]*heldFrames {
 	t.Helper()
 	readers := map[string]*heldFrames{
@@ -986,8 +994,7 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 		})
 		writer := rig.writerSocket(t)
 		sending := rig.watch("the sending socket", writer)
-		reader := rig.watch("the reading socket", rig.readerSocket(t, true))
-		awaitJoined(t, reader, "the reading socket")
+		_, reader := rig.joinedReader(t, "the reading socket")
 
 		rig.switches.Set(safedeletehooks.Settings{HoldOffArtifact: rig.artifactID})
 		failing.failing.Store(true)
@@ -1165,9 +1172,7 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 		t.Parallel()
 		rig := newStoreHoldRig(t)
 		writer := rig.writerSocket(t)
-		reader := rig.readerSocket(t, true)
-		frames := rig.watch("the reading socket", reader, anEdit(heldEdit))
-		awaitJoined(t, frames, "the reading socket")
+		reader, frames := rig.joinedReader(t, "the reading socket", anEdit(heldEdit))
 		sendUpdate(t, writer, rig.artifactID, typedParagraph(t, heldEdit))
 		awaitEveryReader(t, map[string]*heldFrames{"the reading socket": frames}, heldEdit)
 		waitForPersistedProofTextHolding(t, rig.database, rig.artifactID, heldEdit)
@@ -1243,9 +1248,8 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 		t.Parallel()
 		rig := newStoreHoldRig(t)
 		writer := rig.writerSocket(t)
-		reader := rig.readerSocket(t, true)
-		readers := map[string]*heldFrames{"the failing socket": rig.watch("the failing socket", reader, anEdit(heldEdit))}
-		awaitJoined(t, readers["the failing socket"], "the failing socket")
+		reader, frames := rig.joinedReader(t, "the failing socket", anEdit(heldEdit))
+		readers := map[string]*heldFrames{"the failing socket": frames}
 
 		rig.holdTheStore(t)
 		sendUpdate(t, writer, rig.artifactID, typedParagraph(t, heldEdit))
@@ -1305,8 +1309,7 @@ func TestTheHoldBlocksOnlyItsOwnSocket(t *testing.T) {
 		func(server *websocket.Server) { server.PeerWriteQueueSize = 8 })
 	rig.listener.writeBuffer.Store(4 << 10)
 	writer := rig.writerSocket(t)
-	reading := rig.watch("the reading socket", rig.readerSocket(t, true))
-	awaitJoined(t, reading, "the reading socket")
+	_, reading := rig.joinedReader(t, "the reading socket")
 
 	dialer := documentDialer(t)
 	dialer.NetDialContext = (&net.Dialer{Control: func(_, _ string, raw syscall.RawConn) error {

@@ -98,9 +98,14 @@ func queryVector() []float32 { return angledVector(1, 1) }
 
 func defaultVector() []float32 { return angledVector(0, 1) }
 
-func issueEmbeddingText(title, spec string) string { return title + "\n\n" + spec + "\n" }
+func issueEmbeddingText(title, spec string) string {
+	if strings.TrimSpace(spec) == "" {
+		return title
+	}
+	return title + "\n\n" + spec + "\n"
+}
 
-func processAllPending(t *testing.T, database *store.Store, embedder embed.Embedder) {
+func processAllPending(t testing.TB, database *store.Store, embedder embed.Embedder) {
 	t.Helper()
 	deps := embedqueue.Deps{Store: database, Embedder: embedder}
 	for {
@@ -168,22 +173,44 @@ func windowOwedItems(t *testing.T, database *store.Store) {
 	}
 }
 
-func windowOwedOwners(t *testing.T, deps Deps) {
+func windowOwedOwners(t testing.TB, deps Deps) {
 	t.Helper()
 	service, ok := documentServiceOf(deps.Docs)
 	if !ok {
 		t.Fatal("the test server holds no document service to run the block-index tick with")
 	}
-	for range 10 {
-		tick, err := service.ReconcileBlockIndex(context.Background(), docs.BlockIndexCursors{}, nil)
+	ctx := context.Background()
+	owed := func() int {
+		t.Helper()
+		documents, err := refs.DocumentsOwedWindows(ctx, deps.Store.Pool, "", math.MaxInt32)
+		if err != nil {
+			t.Fatalf("count the documents owed windows: %v", err)
+		}
+		count := len(documents)
+		for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk} {
+			items, err := refs.ItemsOwedWindows(ctx, deps.Store.Pool, kind, "", math.MaxInt32)
+			if err != nil {
+				t.Fatalf("count the %ss owed windows: %v", kind, err)
+			}
+			count += len(items)
+		}
+		return count
+	}
+	for left := owed(); ; {
+		tick, err := service.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil)
 		if err != nil {
 			t.Fatalf("one pass of the block-index reconciliation: %v", err)
 		}
 		if tick.Windows == 0 {
 			return
 		}
+		now := owed()
+		if now >= left {
+			t.Fatalf("a pass of the block-index reconciliation windowed %d owners and left %d owed, no fewer than the %d before it: a writer queues them again",
+				tick.Windows, now, left)
+		}
+		left = now
 	}
-	t.Fatal("ten passes of the block-index reconciliation still had owners to window")
 }
 
 func embedWindowsAs(t *testing.T, database *store.Store, embedder *fakeEmbedder, kind, ownerKey string, vector []float32) {
@@ -390,15 +417,17 @@ func searchWhileEmbedqueueIsThrottled(t *testing.T, lane benchtime.Lane) {
 // TestSearchMeaningFloorExcludesWeakMatches is the regression the floor exists for: a result
 // Cohere ranks closest to the query, in a kind otherwise empty of better candidates, is not the
 // same thing as a relevant result. Below searchMeaningFloor the content never reaches legs at
-// all; at or above it, it does.
+// all; above it, it does. Neither match sits on the floor: the issue, ask and message arms
+// measure distance between halfvec(1536) copies (meaning_vectors), whose rounding moves a cosine
+// of exactly 0.25 to 0.249996, so a match on the floor itself is not one a search can promise.
 func TestSearchMeaningFloorExcludesWeakMatches(t *testing.T) {
 	t.Parallel()
 	const belowFloor = 0.1
-	const atFloor = 0.25
-	const weakTitle, lineTitle, spec = "Unrelated quarterly budget notes", "Right at the line", "Body text."
+	const aboveFloor = 0.3
+	const weakTitle, lineTitle, spec = "Unrelated quarterly budget notes", "Just above the line", "Body text."
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
 		issueEmbeddingText(weakTitle, spec): angledVector(belowFloor, 2),
-		issueEmbeddingText(lineTitle, spec): angledVector(atFloor, 3),
+		issueEmbeddingText(lineTitle, spec): angledVector(aboveFloor, 3),
 		"wibbleflorp":                       queryVector(),
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
@@ -415,7 +444,7 @@ func TestSearchMeaningFloorExcludesWeakMatches(t *testing.T) {
 		t.Errorf("a %.2f-similarity match appeared in results; want it excluded below searchMeaningFloor (0.25)", belowFloor)
 	}
 	if !ids[line.Key] {
-		t.Errorf("a %.2f-similarity match (at the floor) did not appear; want >= searchMeaningFloor included", atFloor)
+		t.Errorf("a %.2f-similarity match (above the floor) did not appear; want it included above searchMeaningFloor", aboveFloor)
 	}
 }
 

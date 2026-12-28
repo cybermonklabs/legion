@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A search answer marked `meaning_partial` now says "Part of the meaning search did not run: some
+  results were found by keyword only." The old text named only a project's documents and comments,
+  but a search can now also leave out an issue, ask or message slice whose graph is cold, or every
+  slice when the read of which graphs it may walk fails.
+time: 2026-12-23T08:30:00Z
+custom:
+    Issue: INFRA-7302

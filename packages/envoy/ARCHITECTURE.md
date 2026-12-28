@@ -67,6 +67,7 @@ The three share one module, which pins their dependency versions, and one image;
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process whose roles include `worker` drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.
+  An index that no release reads, as a partition's one graph of every kind of `meaning_vectors` (`<partition>_hnsw`), is dropped in the release that stops building it.
 
 - Readiness waits for every migration of the build, including optional index builds.
   With the migrate step off, deferred index builds run after the server starts serving, in a process whose roles include `worker`, without holding the advisory lock another server needs to prepare its schema.
@@ -100,6 +101,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
   Its live proofs (`internal/dispatch/hnswfreeze/freezetest`, `cmd/dispatch-freeze-test`) are app-owned proof support, not server maintenance.
+
+- The meaning graph builds (`store.BuildMeaningVectorIndexes`) are the only index builds that take memory and parallel workers of their own, each sized from its graph's rows within a budget the deployment sets (`DISPATCH_MEANING_GRAPH_BUILD_*`); every other concurrent build, a migration's and each of `store.BuildSearchIndexes` among them, keeps the migration runner's serial rule, and `pgmigrate` refuses sized settings on a build that is not HNSW.
+  An issue, ask or message graph is partial on its kind, so its concurrent build is not safe and every other concurrent build in the database waits for it before it turns valid; a document or comment graph indexes a column that is null on every other row, with no predicate, so no build waits for it.
+  So graph builds and `store.BuildSearchIndexes` keep out of each other: each graph build's connection holds `store.MeaningGraphBuildsKey` until its backend ends, a graph pass starts nothing while the search index build's key (`store.SearchIndexLockKey`) is held, and the search index build starts nothing while `store.MeaningGraphBuildsKey` is held.
 
 - The listener and Dispatch share `internal/mergestate`, the merge-state reads owed to pull requests with a subscribed session, kept in the `envoy_merge_state` bucket, which has no expiry.
   A push to such a pull request's head or base, a new subscription and the listener's store becoming ready owe a read; Dispatch's reader reads GitHub through the configured App client, and the listener stores each confirmed conflict once for each head on each subscribed session's own consumer.
@@ -434,12 +439,30 @@ The three share one module, which pins their dependency versions, and one image;
   At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach them, as they reach every store there.
   No layout step creates either store.
 
-- The search word counts (`search_word_counts` and `search_word_projects`, migration `20261219040000`) are kept per project, one count for every reader of the project, and rest on three facts.
-  A row of a project is readable by exactly the readers of the project, apart from a node reserved for its author: `internal/dispatch/access/items.go` reduces each owned row, document and message to the project test, and no access is per document; a rule that hides a row of a project from some of its readers makes the counts wrong for those readers.
+- The search word counts the term picker reads (`search_word_counts` and `search_word_projects`, migration `20261219040000`) are kept per project, and rest on three facts.
+  A row of a project is readable by exactly the readers of the project, apart from a node reserved for its author, which no kind of `search_items` takes: `internal/dispatch/access/items.go` reduces each owned row, document and message to the project test, and no access is per document.
   For each project that is not on the counts' not-filled list, the counts equal an aggregate of its `search_items` rows at every commit, since statement triggers on `search_items` keep them in the transaction of each statement that writes it, whichever build or step runs it.
+  The counts follow a write when the search items worker takes it, and lag it until then: they only weigh the words a check searches by, so no answer names or returns an item from them.
   Every writer of `search_items` takes `lockSearchItemsQuery`, and none runs in a person's or an agent's write.
   So a change that adds an input of the filter through which the counts are read, a rule that hides a row of a project from some of its readers, or a writer of `search_items` adds in the same pull request what keeps the counts exact: for the input or the rule, a queue row for each item it changes or a live read of it by whatever reads the counts; for the writer, the lock, or a queue row for the worker instead.
   The code-rule analyzer `internal/lint/searchitemswriters` holds the writers of `search_items` to the lock and keeps them out of every route's path.
+
+- With `DISPATCH_MEANING_VECTOR_ARMS` on and the meaning vector fill recorded done, every meaning arm of search, of the present and at a past time, walks only graphs of one project and one kind (`store.MeaningGraphKinds`: each partition of `meaning_vectors` holds one of each kind), of the projects its reader may read (`meaningVectorReadProjects`, `internal/dispatch/api/search_meaning_vector_parts.go`), and reads each other slice of its scope exactly or leaves it out, marked; no graph it walks holds another project's or another kind's vectors, so a row the reader may not read changes no meaning result.
+  The related-item check's arms and its cross-project leg walk the same graphs, as items of a meaning queue, each on one connection of its own.
+  With the switch off, or until the fill records itself done, a search by meaning, the related-item check and its cross-project leg send the statements of `internal/dispatch/api/search_meaning_before_arms.go`, which walk `embeddings_cosine_issue`, `embeddings_cosine_ask_part` and `embeddings_cosine_message_block`.
+  Each of those graphs holds every project's vectors of its kind, so in that mode a row the reader may not read is never returned or counted, and can still change which readable items a search finds by meaning.
+  This rests on the fact the word counts rest on: a row of a project is readable by exactly the readers of the project, apart from a node reserved for its author, which no searchable kind takes; `TestEachItemClausePassesAProjectRowByItsProjectAlone` (`internal/dispatch/access`) fails an item clause that tests a row of a project by anything but its project.
+  A change that admits a visibility that splits a project's readers for a node kind that a graph or the word counts hold keeps such rows out of them in the same pull request.
+  Until it does, `api.Register` refuses to start the server and names each index, node kind and visibility that splits a project's readers (`indexesSplittingReaders`, `internal/dispatch/api/split_readers.go`).
+  An arm at a past time tests the cut inside its walk, before its limit.
+
+- Each Dispatch process has one extended-budget place for filtered meaning work, `filtered` in the API's `meaningSlots` (`internal/dispatch/api/server.go`); the search's own meaning queue bounds that work's time, and no other component or scheduler admits or runs it.
+  A search of the present filtered by status, author or a written time, with a document or comment slice above its kind's exact-read bound, tries to take the place once, without waiting, before its first count pass, and that one try serves both kinds.
+  The search gives the place back only once its meaning queue has stopped (`meaningQueue.stop`), whatever ended the search: every helper has returned and given back its connection, so no filtered work of the search still runs in the process.
+  A cancelled helper's backend can still run its statement until PostgreSQL finds the closed socket, so the place bounds the search's work in the process, not in the database.
+  A search refused the place runs no count pass: it walks each such slice only within that slice's share of the search's time left, marked `filter_budget`, or leaves it out, marked.
+  The place adds no meaning slot and no helper connection.
+  It exists because a filtered search spends up to 1 s on documents and 4 s on comments while it holds a meaning slot and its helpers' connections, so a few such searches at once would hold every slot.
 
 - A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.
   nats.go keeps no `git_commit`, so the bus's dialer keeps the first INFO line of every socket it dials, and a connection the bus did not dial cannot be checked.

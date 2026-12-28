@@ -36,12 +36,14 @@ const (
 	jobBM25CountsFill
 	jobGitHubSnippetEvictions
 	jobCommentListWarm
+	jobEmbedderKeepWarm
 	jobSchemaAdmission
 	jobGitHubRateReading
 	jobOutboxPublisher
 	jobEmbeddingQueue
 	jobMeaningVectorsFill
 	jobMeaningVectorIndexBuild
+	jobMeaningVectorPrewarm
 	jobSearchItemsWorker
 	jobFileTextExtractor
 	jobSearchWordCountsWalk
@@ -117,12 +119,14 @@ var jobs = [...]struct {
 	jobBM25CountsFill:                 {"BM25 counts fill", apiRole, []string{"BM25 counts fill"}, []string{"search-items-fill"}},
 	jobGitHubSnippetEvictions:         {"GitHub snippet evictions", apiRole, nil, nil},
 	jobCommentListWarm:                {"comment list warm-up", apiRole, nil, nil},
+	jobEmbedderKeepWarm:               {"embedder keep-warm", apiRole, nil, nil},
 	jobSchemaAdmission:                {"schema admission", roomsRole, nil, nil},
 	jobGitHubRateReading:              {"GitHub rate reading", apiRole | workerRole, nil, nil},
 	jobOutboxPublisher:                {"outbox publisher", workerRole, nil, []string{"dispatch-outbox"}},
 	jobEmbeddingQueue:                 {"embedding queue", workerRole, nil, nil},
 	jobMeaningVectorsFill:             {"meaning vectors fill", workerRole, []string{"meaning vectors fill"}, []string{"meaning-vectors-fill"}},
 	jobMeaningVectorIndexBuild:        {"meaning vector index build", workerRole, nil, nil},
+	jobMeaningVectorPrewarm:           {"meaning vector prewarm", workerRole, nil, nil},
 	jobSearchItemsWorker:              {"search items worker", workerRole, nil, []string{"search-items-worker"}},
 	jobFileTextExtractor:              {"file text extractor", workerRole, nil, nil},
 	jobSearchWordCountsWalk:           {"search word counts walk", workerRole, []string{"search word counts walk"}, []string{"search-word-counts-fill"}},

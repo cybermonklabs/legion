@@ -261,6 +261,11 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 	if t.pool == nil {
 		return nil, errNoPool
 	}
+	return ReadKeysOn(ctx, t.pool, keys)
+}
+
+// ReadKeysOn is ReadKeys read on q, such as a search's reads under its deadline.
+func ReadKeysOn(ctx context.Context, q store.Queryer, keys []Key) (map[Key]json.RawMessage, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
@@ -281,7 +286,7 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 		sums = append(sums, key.Sum[:])
 		modes = append(modes, mode)
 	}
-	rows, err := t.pool.Query(ctx, ReadStatement, pmdoc.DisplayTreeVersionNow(), sums, modes)
+	rows, err := q.Query(ctx, ReadStatement, pmdoc.DisplayTreeVersionNow(), sums, modes)
 	if err != nil {
 		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
 	}

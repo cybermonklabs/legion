@@ -291,6 +291,48 @@ func TestARefusedSearchWorkerPassesAgainWithNoWake(t *testing.T) {
 	}
 }
 
+// A refused pass between two failed ones leaves the wait after a failure to grow, so two workers that
+// fail on the same row wait longer each time, up to searchItemsWorkerRetryMax.
+//
+// Negative control: a refused pass that starts the wait again makes the second failure wait as the first.
+func TestARefusedPassLeavesTheWaitAfterAFailureToGrow(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	seedSearchItemsParent(t, database)
+	drainSearchItems(t, ctx, database)
+	searchItemsCommit(t, database, "queue a comment that cannot be written", []searchItemsStatement{
+		searchItemsSQL(`create function refuse_search_item() returns trigger language plpgsql as 'begin raise exception ''refused''; end'`),
+		searchItemsSQL(`create trigger refuse_search_item before insert on search_items for each row execute function refuse_search_item()`),
+		insertSearchComment(uuid.NewString(), "A comment no batch can write."),
+	})
+	fake := clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
+	run := runWokenLoop(t, func(context.Context) duty.WokenLoop { return searchItemsWorker(database, make(chan struct{}), fake) })
+	run.Next(t, "the worker's wait before its boot pass")
+	requireWait := func(after string, want time.Duration) {
+		t.Helper()
+		if wait := run.Next(t, "the worker's wait after "+after); !wait.OK || !wait.At.Equal(fake.Now().Add(want)) {
+			t.Fatalf("after %s the worker waits %+v at %v, want %v", after, wait, fake.Now(), want)
+		}
+	}
+	requireWait("a failed pass", searchItemsWorkerRetry)
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	if took, err := duty.TryTransactionLease(ctx, holder, "search-items-worker"); err != nil || !took {
+		t.Fatalf("take the worker's lease: took %v, %v", took, err)
+	}
+	fake.Advance(searchItemsWorkerRetry)
+	requireWait("a refused pass", searchItemsWorkerRetry)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fake.Advance(searchItemsWorkerRetry)
+	requireWait("a second failed pass", 2*searchItemsWorkerRetry)
+}
+
 // A batch whose process stops in the middle of it costs the queue no more than another process's
 // next pass, which no notification has to wake. One process's batch stands inside its write
 // (holdASearchItemsBatch) while the other process's worker, which has no wake, is refused, and ten
@@ -369,6 +411,9 @@ func TestTheSearchQueueDrainsWithinItsBoundAfterTheProcessHoldingItsBatchStops(t
 // A pass must keep draining full batches without waiting for another pass. Two full batches and
 // one comment more: a pass that stopped after its first full batch, or after the one batch more
 // that follows a batch that took rows, leaves the end of this queue and its comments unwritten.
+//
+// Negative control: a pass that calls a batch full at SearchItemsQueueBatch rows, and not at the rows
+// it asked for, stops after two batches, since a new Store's first batch asks for one row.
 func TestASearchWorkerPassDrainsPastAFullBatch(t *testing.T) {
 	t.Parallel()
 	ctx := poolguard.WithTransactionTracking(context.Background())
@@ -427,12 +472,13 @@ func TestASearchWorkerPassSendsNoBatchOverAnEmptyQueue(t *testing.T) {
 type commitDuringEachBatch struct {
 	t        *testing.T
 	database *store.Store
+	armed    bool
 	batches  int
 	ids      []string
 }
 
 func (c *commitDuringEachBatch) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if !strings.Contains(data.SQL, "insert into search_items ") {
+	if !c.armed || !strings.Contains(data.SQL, "insert into search_items ") {
 		return ctx
 	}
 	c.batches++
@@ -453,6 +499,8 @@ func (c *commitDuringEachBatch) TraceQueryEnd(context.Context, *pgx.Conn, pgx.Tr
 // the stop, a steady stream of writes would keep the pass sending batches. Here a comment commits at
 // the start of every batch's write: the pass makes two batches, writes the comment queued before it
 // and the one that came in during its first batch, and leaves the one that came in during its second.
+// The worker's Store drains the parent issue first and its clock stands still, so each batch here asks
+// for two rows and is not full, however slow the machine is.
 //
 // Negative controls: a pass that drains again only after a full batch leaves the second comment
 // without its row; a pass that drains on while any batch took a row makes six batches.
@@ -461,13 +509,15 @@ func TestASearchWorkerPassDrainsWhatCameInDuringItsBatch(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedSearchItemsParent(t, database)
-	drainSearchItems(t, ctx, database)
-	first := searchItemKey{"comment", uuid.NewString()}
-	searchItemsCommit(t, database, "queue the first batch's own comment", []searchItemsStatement{insertSearchComment(first.id, "The batch's own comment.")})
 	during := &commitDuringEachBatch{t: t, database: database}
 	worker := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, during)
 	})
+	worker.SetClockForTest(clocktest.New(time.Unix(0, 0).UTC()))
+	drainSearchItems(t, ctx, worker)
+	first := searchItemKey{"comment", uuid.NewString()}
+	searchItemsCommit(t, database, "queue the first batch's own comment", []searchItemsStatement{insertSearchComment(first.id, "The batch's own comment.")})
+	during.armed = true
 
 	drainSearchItemsQueue(ctx, worker)
 	if during.batches != 2 {
@@ -524,7 +574,7 @@ func TestASearchWorkerBatchErrorRollsBackWithoutClosingItsSession(t *testing.T) 
 					return failure
 				})
 			}
-			taken, _, err := worker.TryDrainSearchItemsQueue(failCtx, versions.HeadForm)
+			taken, _, _, err := worker.TryDrainSearchItemsQueue(failCtx, versions.HeadForm)
 			if phase == "try" {
 				var poison, refused *pgconn.PgError
 				if !errors.As(injected, &poison) || poison.Code != "22012" ||
@@ -556,7 +606,7 @@ func TestASearchWorkerBatchErrorRollsBackWithoutClosingItsSession(t *testing.T) 
 			if stored := storedSearchItems(t, database, `where kind = $1 and id = $2`, key.kind, key.id); len(stored) != 0 {
 				t.Errorf("the failed batch made its comment visible: %v", stored)
 			}
-			if taken, held, err := worker.TryDrainSearchItemsQueue(ctx, versions.HeadForm); err != nil || !held || taken != 1 {
+			if taken, _, held, err := worker.TryDrainSearchItemsQueue(ctx, versions.HeadForm); err != nil || !held || taken != 1 {
 				t.Fatalf("the next batch answered taken=%d, held=%v, %v; want its one queue row under the lease", taken, held, err)
 			}
 			if _, held := storedSearchItems(t, database, `where kind = $1 and id = $2`, key.kind, key.id)[key]; !held {
@@ -642,7 +692,7 @@ func TestASearchWorkerWaitsForTheCountsFillAndWritesTheNewerRead(t *testing.T) {
 	}
 	skipped := make(chan batch, 1)
 	standby.start(t, func(ctx context.Context, database *store.Store) {
-		taken, held, err := database.TryDrainSearchItemsQueue(ctx, versions.HeadForm)
+		taken, _, held, err := database.TryDrainSearchItemsQueue(ctx, versions.HeadForm)
 		skipped <- batch{taken, held, err}
 	})
 	if got := testwait.Receive(t, "the standby worker's refused batch to return without waiting for the fill", skipped); got.err != nil || got.held || got.taken != 0 {

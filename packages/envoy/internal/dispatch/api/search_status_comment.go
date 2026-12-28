@@ -20,6 +20,10 @@ func searchStatusProjectFilterSQL(viewer string) string {
 		access.ViewerFlag(viewer, "open") + ` and not ` + access.ViewerFlag(viewer, "private") + `)))`
 }
 
+func searchStatusCommentWholeSQL(author, viewer string) string {
+	return `not case when ` + searchStatusProjectFilterSQL(viewer) + ` then ` + searchStatusCommentAuthorSQL(author) + ` else false end`
+}
+
 func searchStatusCommentBodySQL(body, author, viewer string) string {
 	return `(case when ` + searchStatusProjectFilterSQL(viewer) + ` and ` + searchStatusCommentAuthorSQL(author) +
 		` then ` + searchStatusProjectedBodySQL(body, viewer) + ` else ` + body + ` end)`
@@ -83,6 +87,10 @@ func searchStatusStoredAuthorSQL(id string) string {
 
 func searchBM25StatusComment(viewer string) string {
 	return `(` + searchStatusProjectFilterSQL(viewer) + ` and ` + searchStatusCommentAuthorSQL("s.author") + `)`
+}
+
+func searchBM25StatusItem(p searchBM25Params) string {
+	return `(s.kind = 'comment' and ` + searchBM25StatusComment(searchParam(p.viewer)) + `)`
 }
 
 func searchBM25NewestCommentVector(viewer string) string {

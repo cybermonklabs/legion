@@ -71,7 +71,7 @@ func mediumMemorySeed(t *testing.T) *storetest.Built {
 			if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 				return err
 			}
-			built, err := database.BuildMeaningVectorIndexes(ctx)
+			built, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{})
 			if err != nil {
 				return err
 			}
@@ -164,16 +164,9 @@ func (h *memoryHarness) buildSnapshotFixture(t *testing.T, documentIndexSlot cha
 		return
 	}
 	began := time.Now()
-	drained := 0
-	for {
-		taken, err := h.database.DrainSearchItemsQueue(ctx, dispatchversions.HeadForm)
-		if err != nil {
-			t.Fatalf("project the snapshot's search items: %v", err)
-		}
-		drained += taken
-		if taken < store.SearchItemsQueueBatch {
-			break
-		}
+	drained, err := h.database.DrainSearchItemsQueue(ctx, dispatchversions.HeadForm)
+	if err != nil {
+		t.Fatalf("project the snapshot's search items: %v", err)
 	}
 	t.Logf("search items after a snapshot build: drained %d queued writes in %s", drained, time.Since(began))
 }
