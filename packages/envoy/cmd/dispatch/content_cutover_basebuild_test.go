@@ -58,6 +58,7 @@ type contentCutoverCase struct {
 	Volatile []string          `json:"volatile"`
 	Keyword  bool              `json:"keyword"`
 	Setup    bool              `json:"setup,omitempty"`
+	Past     bool              `json:"past,omitempty"`
 	Capture  map[string]string `json:"capture,omitempty"`
 }
 
@@ -352,7 +353,7 @@ func contentCutoverStartFixture(t *testing.T) {
 	}
 	directory := t.TempDir()
 	output := filepath.Join(directory, "fixture.env")
-	cmd := exec.Command(binary, "-test.run=^TestContentCutoverFixtureService$", "-test.timeout=55s", "-test.v")
+	cmd := exec.Command(binary, "-test.run=^TestContentCutoverFixtureService$", "-test.v")
 	cmd.Dir = filepath.Join("..", "..", "internal", "dispatch", "api")
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")
@@ -622,6 +623,9 @@ func contentCutoverRun(t *testing.T, builds *namedBuildRun, role buildRole, data
 		if restoreFinished != nil {
 			restoreFinished(answer)
 		}
+		if drive.Past && contentCutoverListsNothing(answer.body) {
+			t.Errorf("%s %s: %s %s lists nothing, so its comparison proves nothing: %s", role.name, drive.Name, drive.Method, path, answer)
+		}
 		if len(drive.Capture) != 0 {
 			var decoded any
 			if err := json.Unmarshal(answer.body, &decoded); err != nil {
@@ -658,6 +662,24 @@ func contentCutoverRun(t *testing.T, builds *namedBuildRun, role buildRole, data
 		t.Fatalf("the %s process's SQL recording was incomplete: %v", role.name, failures)
 	}
 	return observation
+}
+
+func contentCutoverListsNothing(body []byte) bool {
+	var value any
+	if json.Unmarshal(body, &value) != nil {
+		return false
+	}
+	if page, ok := value.(map[string]any); ok {
+		for _, member := range []string{"items", "results", "asks"} {
+			if listed, found := page[member]; found {
+				rows, _ := listed.([]any)
+				return len(rows) == 0
+			}
+		}
+		return false
+	}
+	rows, ok := value.([]any)
+	return ok && len(rows) == 0
 }
 
 func contentCutoverRestoreRoute(route string) bool {

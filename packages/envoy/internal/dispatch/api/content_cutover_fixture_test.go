@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -46,6 +47,7 @@ type contentCutoverCase struct {
 	Keyword  bool              `json:"keyword"`
 	Capture  map[string]string `json:"capture,omitempty"`
 	Setup    bool              `json:"setup,omitempty"`
+	Past     bool              `json:"past,omitempty"`
 }
 
 type contentCutoverExport struct {
@@ -157,6 +159,7 @@ func contentCutoverSeed(t, lifetime *testing.T, databaseURL string, service *con
 	world, tour, environment, stop := contentCutoverWorld(t, lifetime, database)
 	defer stop()
 	world.seed(t)
+	cut := contentCutoverPast(t, world)
 	awaitSettledDocuments(t, database)
 	world.as(t, "alice", http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, http.StatusOK)
 	awaitSettledDocuments(t, database)
@@ -167,6 +170,8 @@ func contentCutoverSeed(t, lifetime *testing.T, databaseURL string, service *con
 	for _, route := range tour.served.routes() {
 		if contentSecurityRoute(route) {
 			routes[route.Method+" "+route.Pattern] = route
+		} else if declaredClass(route).AsOf == asOfAnswers {
+			t.Fatalf("%s %s answers as_of and no case reads it", route.Method, route.Pattern)
 		}
 	}
 	var missing []string
@@ -234,6 +239,18 @@ func contentCutoverSeed(t, lifetime *testing.T, databaseURL string, service *con
 			service.signers[item.Name] = signer
 		}
 		exported.Cases = append(exported.Cases, item)
+		if declaredClass(route).AsOf == asOfAnswers {
+			signer := service.signers[item.Name]
+			item.Name += " at a past moment"
+			item.Past = true
+			item.Path = withAsOf(t, item.Path, cut)
+			if !item.Keyword {
+				item.Volatile = nil
+			}
+			signer.path = item.Path
+			service.signers[item.Name] = signer
+			exported.Cases = append(exported.Cases, item)
+		}
 	}
 	if len(missing) != 0 {
 		t.Fatalf("owned mounted content routes have no real fixture:\n%s", strings.Join(missing, "\n"))
@@ -253,8 +270,36 @@ func contentCutoverSeed(t, lifetime *testing.T, databaseURL string, service *con
 	awaitSettledDocuments(t, database)
 	awaitBackgroundWrites(t, tour.served)
 	stop()
+	database.TextVersionsReachMargin = asOfReachMargin
+	fillOfflineTextVersionsPast(t, database, cut)
 	database.Pool.Close()
 	return exported
+}
+
+func contentCutoverPast(t *testing.T, world *driveWorld) asof.Cut {
+	t.Helper()
+	askedOwners := func(asked string) (issue, document string) {
+		t.Helper()
+		title := "Dated after the past moment, asked " + asked + " it"
+		issue = decodeBody[model.Issue](t, world.as(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": world.values["project"], "title": title, "force": true,
+		}, http.StatusCreated)).Key
+		document = createProjectDocument(t, world.rig.handler, world.values["project"], "asked-"+asked+".md", "# "+title+"\n").ID
+		for _, owner := range []string{"/api/v1/issues/" + issue, "/api/v1/artifacts/" + document} {
+			world.asSession(t, driveSession, http.MethodPost, owner+"/asks", map[string]any{
+				"question": "Is this asked " + asked + " the past moment?", "asked_of": drivePerson,
+			}, http.StatusCreated)
+		}
+		return issue, document
+	}
+	issue, document := askedOwners("before")
+	cut := databaseCut(t, world.raw)
+	awaitDatabasePast(t, world.raw, cut.Time())
+	seedExec(t, world.raw, "date the issue's states after the cut", `
+		update events set created_at = clock_timestamp() where issue_key = $1 and type = any($2)`, issue, asof.IssueStateTypes())
+	seedExec(t, world.raw, "date the document after the cut", `update artifacts set created_at = clock_timestamp() where id = $1`, document)
+	askedOwners("after")
+	return cut
 }
 
 func contentCutoverWorld(t, lifetime *testing.T, database *store.Store) (*driveWorld, *routeTour, map[string]string, func()) {
