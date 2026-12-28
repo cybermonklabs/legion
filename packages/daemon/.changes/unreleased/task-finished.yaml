@@ -1,0 +1,5 @@
+kind: Added
+custom:
+  Issue: INFRA-9410
+body: |
+  The architect gets one notice when a task finishes or is cancelled. A closing issue gives its last task's notice a chance to publish before it ends the architect's session.

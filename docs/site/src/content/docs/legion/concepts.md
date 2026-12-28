@@ -311,6 +311,10 @@ hyphens, starting with a letter or a digit, at most 64 bytes) is refused, so the
 whatever the plan holds.
 Legion does not require a tester or reviewer. A later version may remove the last step that checks a task's work if the change meets the other plan checks.
 
+The architect gets one `task-finished` notice when a plan task reaches `done`, is stopped, or is removed while waiting.
+The notice names the task and how it ended.
+Finishing a step sends this notice only if it also finishes the task.
+
 For an issue whose experiment group runs the project's default steps, the version is refused `PLAN_NOT_TAKEN`, as any version that changes more than the text of the task `default` is.
 A plan given before the issue's work starts, over a plan in force that only earlier owners gave, is a new plan, since the issue's first step passes that plan over.
 An issue whose owner gives it no plan, or a task with
