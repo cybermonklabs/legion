@@ -125,6 +125,7 @@ internal/store advancePhaseWork 1 token
 internal/store advancePhaseWork 2 token
 internal/store confirmationHolds 1 issue
 internal/store foldDesignNews 1 token
+internal/store holdIdentityStands 1 token
 internal/store holdKeptDecisions 1 token
 internal/store holdKeptDecisions 2 token
 internal/store issueStopFences 1 issue
