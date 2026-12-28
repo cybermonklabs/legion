@@ -20,6 +20,7 @@ filegroup(
 )
 
 # gazelle:build_tags basebuild
+# gazelle:build_tags testhooks
 
 go_library(
     name = "api",
@@ -153,6 +154,7 @@ go_library(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
+        "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_swaggest_jsonschema_go//:jsonschema-go",
         "@com_github_swaggest_openapi_go//openapi31",
         "@org_golang_x_sync//errgroup",
@@ -306,6 +308,7 @@ go_test(
         "testdata/listing-main-8d354c25-pinned.sql",
         "testdata/listing-main-8d354c25-unpaged.sql",
         "testdata/priorities-read-corpus.sql",
+        "testdata/priority-list-main-ef59383e.sql",
         "testdata/expert_press_baseline.json",
         "testdata/broker-append-main-20f7ea15.sql",
         "testdata/listing-v2-574fc92a-ancestor-paged.sql",
@@ -322,7 +325,7 @@ go_test(
     ],
     env = _API_ENV,  # keep
     race = "on",  # keep
-    services = ["postgres"],  # keep
+    services = ["postgres_dispatch"],  # keep
     shards = 47,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
@@ -341,6 +344,7 @@ go_test(
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
@@ -385,6 +389,8 @@ go_test(
         "//packages/envoy/internal/dispatch/api/answertreetest",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/app",
+        "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
@@ -461,6 +467,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/prioritystore",
+        "//packages/envoy/internal/dispatch/prioritystore/prioritytest",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/push/pushstore",
         "//packages/envoy/internal/dispatch/readiness",
@@ -497,7 +504,6 @@ go_test(
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/dispatch/xidwindowtest",
         "//packages/envoy/internal/explaintest",
-        "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
@@ -618,7 +624,6 @@ go_test_part(
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
-    services = ["postgres"],
     shared = True,
     tags = _API_PART_TAGS,
 )
@@ -636,7 +641,6 @@ go_test_part(
         ],
         check = "//packages/envoy/scripts:database_skips_check",  # keep
         deadline = 60,
-        services = ["postgres"],
         shared = True,
         tags = _API_PART_TAGS,
     )
@@ -677,19 +681,17 @@ go_test_part(
         anchored(_TEST_MEMBERSHIP["dispatch_cli"]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    data = [
-        "//packages/contracts:srcs",
-        "//packages/envoy-client:dispatch_cli",
-        "//packages/envoy-client:srcs",
-    ],
+    data = ["//packages/envoy-client:dispatch_cli_bundle"],
     deadline = 60,
+    env = dict(
+        _API_ENV,
+        DISPATCH_TEST_CLI = "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)",
+    ),
     shared = True,
     tags = _API_PART_TAGS,
     tools = [
         "bun",
-        "bun_checkout",
         "git",
-        "source_tree",
     ],
 )
 
@@ -727,7 +729,7 @@ go_test_part(
     services = [
         "clickhouse",
         "nats_event_store",
-        "postgres",
+        "postgres_dispatch",
     ],
     shared = True,
     tags = [
@@ -806,7 +808,7 @@ go_test_part(
         ),
         (
             "api_bm25_ranker_test",
-            "postgres",
+            "postgres_dispatch",
             _TEST_MEMBERSHIP["either_ranker"] + _TEST_MEMBERSHIP["bm25_ranker"] + _TEST_MEMBERSHIP["bm25_move"],
         ),
         (
@@ -816,7 +818,7 @@ go_test_part(
         ),
         (
             "api_bm25_snapshot_grants_test",
-            "postgres",
+            "postgres_dispatch",
             _TEST_MEMBERSHIP["snapshot_grants"],
         ),
     ]
@@ -1068,6 +1070,9 @@ go_test_part(
         "DISPATCH_APPEND_COST",
         "DISPATCH_BENCH_DATABASE_URL",
         "DISPATCH_BENCH_TIMING",
+        "DISPATCH_PRIORITIES_ANSWER_FILE",
+        "DISPATCH_PRIORITIES_CORPUS_URL",
+        "DISPATCH_PRIORITIES_HEAVY",
         "DISPATCH_READS_ANALYZED",
         "DISPATCH_READS_QUERY_SALT",
         "DISPATCH_RECORD_BASE",
