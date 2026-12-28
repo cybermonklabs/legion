@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -141,10 +142,9 @@ func cmdEnrollPod(service, tokenFile, out string, projects podProjects, stdout, 
 }
 
 const (
-	lostKeyPoll   = time.Minute
-	lostKeyWait   = time.Hour
-	loginMargin   = 2 * time.Minute
-	lostKeyMarker = "enrollment.wait"
+	lostKeyPoll = time.Minute
+	lostKeyWait = time.Hour
+	loginMargin = 2 * time.Minute
 )
 
 const (
@@ -173,7 +173,9 @@ type podEnrolment struct {
 	credentialEnds time.Time
 	step           string
 	deadline       time.Time
+	bounded        bool
 	waiting        bool
+	asked          []string
 }
 
 type podStop struct{ line string }
@@ -183,7 +185,7 @@ func (e *podStop) Error() string { return e.line }
 func enrolPod(ctx context.Context, clk podClock, service, tokenFile, out string, projects podProjects, base cipheraddr.Address, prefix string, stdout, stderr io.Writer) int {
 	started := clk.Now()
 	r := &podEnrolment{ctx: ctx, clk: clk, c: newClient(base), base: base, service: service, tokenFile: tokenFile, out: out,
-		projects: projects, prefix: prefix, stdout: stdout, stderr: stderr,
+		projects: projects, prefix: prefix, stdout: stdout, stderr: stderr, asked: slices.Sorted(slices.Values(projects.keys)),
 		outages: &podOutages{ctx: ctx, clock: clk, started: started, end: started.Add(podOutageBudget)}}
 	if err := r.readToken(); err != nil {
 		return r.stop(err)
@@ -196,14 +198,21 @@ func enrolPod(ctx context.Context, clk podClock, service, tokenFile, out string,
 	if r.launcherKey, err = proof.NewKey(); err != nil {
 		return r.stop(&podStop{fmt.Sprintf("%s --pod: generate the login key: %v", prefix, err)})
 	}
-	if err := r.outages.call(r.logIn); err != nil {
-		return r.stop(err)
-	}
-	key, thumbprint, made, err := podSessionKey(out, clk.Now())
+	key, thumbprint, made, err := loadPodKey(out, r.asked)
 	if err != nil {
 		return r.stop(r.stopLine(err))
 	}
-	r.deadline = made.Add(lostKeyWait)
+	r.bind(made)
+	if err := r.outages.call(r.logIn); err != nil {
+		return r.stop(err)
+	}
+	if key == nil {
+		made = clk.Now()
+		if key, thumbprint, err = makePodKey(out, made, r.asked); err != nil {
+			return r.stop(r.stopLine(err))
+		}
+		r.bind(made)
+	}
 	for {
 		var enrollmentID string
 		var alreadyLive bool
@@ -225,7 +234,7 @@ func enrolPod(ctx context.Context, clk podClock, service, tokenFile, out string,
 		if !r.waiting {
 			r.waiting = true
 			r.outages.end = r.deadline
-			r.refuse(fmt.Sprintf("%s --pod: this pod (%s) holds a key in %s that enroll --pod made at %s and the broker has not enrolled: the broker refuses it while an enrollment of another key for this pod is live (%s), as when a restart of the pod's VM empties that directory, so enroll --pod asks again every %s until that enrollment's lease ends, up to %s, %s after it made the key",
+			r.refuse(fmt.Sprintf("%s --pod: this pod (%s) holds a key in %s that enroll --pod made at %s, and the broker refuses to enrol it while an enrollment of another key for this pod is live (%s), as when a restart of the pod's VM empties that directory, so enroll --pod asks again every %s until that enrollment's lease ends, up to %s, %s after it made the key",
 				prefix, identity, outDir, made.UTC().Format(time.RFC3339), refusalWords(held), lostKeyPoll, r.deadline.UTC().Format(time.RFC3339), lostKeyWait))
 		}
 		select {
@@ -286,8 +295,22 @@ func (r *podEnrolment) loginDue() bool {
 	return r.launcher == nil || !r.credentialEnds.IsZero() && !r.clk.Now().Add(loginMargin).Before(r.credentialEnds)
 }
 
+func (r *podEnrolment) bind(made time.Time) {
+	if made.IsZero() {
+		return
+	}
+	r.deadline = made.Add(lostKeyWait)
+	if !r.clk.Now().Before(r.deadline) {
+		return
+	}
+	r.bounded = true
+	if r.deadline.Before(r.outages.end) {
+		r.outages.end = r.deadline
+	}
+}
+
 func (r *podEnrolment) within(call func(context.Context) error) error {
-	if !r.waiting {
+	if !r.bounded {
 		return call(r.ctx)
 	}
 	ctx, cancel := context.WithTimeout(r.ctx, r.deadline.Sub(r.clk.Now()))
@@ -502,56 +525,76 @@ func (c *client) TokenLogin(ctx context.Context, token, request string) (string,
 	return result.CredentialID, result.ExpiresAt, nil
 }
 
-func podSessionKey(dir string, now time.Time) (key *ecdsa.PrivateKey, thumbprint string, made time.Time, err error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, "", time.Time{}, fmt.Errorf("make %s: %w", outDir, redact.File(err))
-	}
+type keyWaitRecord struct {
+	Thumbprint string    `json:"thumbprint"`
+	Made       time.Time `json:"made"`
+	Projects   []string  `json:"projects"`
+}
+
+func loadPodKey(dir string, projects []string) (key *ecdsa.PrivateKey, thumbprint string, made time.Time, err error) {
 	path := filepath.Join(dir, keyFile)
-	if exists(path) {
-		if key, err = loadKey(path, outKeyFile); err != nil {
-			return nil, "", time.Time{}, err
-		}
-		if thumbprint, err = proof.Thumbprint(&key.PublicKey); err != nil {
-			return nil, "", time.Time{}, fmt.Errorf("thumbprint: %w", err)
-		}
-		return key, thumbprint, keyMadeAt(filepath.Join(dir, lostKeyMarker), thumbprint), nil
+	if !exists(path) {
+		return nil, "", time.Time{}, nil
 	}
-	if err := os.Remove(filepath.Join(dir, enrollmentFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, "", time.Time{}, fmt.Errorf("remove the %s of the key that is gone from %s: %w", enrollmentFile, outDir, redact.File(err))
-	}
-	if key, err = proof.NewKey(); err != nil {
-		return nil, "", time.Time{}, fmt.Errorf("generate key: %w", err)
+	if key, err = loadKey(path, outKeyFile); err != nil {
+		return nil, "", time.Time{}, err
 	}
 	if thumbprint, err = proof.Thumbprint(&key.PublicKey); err != nil {
 		return nil, "", time.Time{}, fmt.Errorf("thumbprint: %w", err)
 	}
-	pemBytes, err := encodeKeyPEM(key)
-	if err != nil {
-		return nil, "", time.Time{}, err
+	wait, ok := readKeyWait(dir)
+	switch {
+	case !ok || wait.Thumbprint != thumbprint || exists(filepath.Join(dir, enrollmentFile)):
+		return key, thumbprint, time.Time{}, nil
+	case !slices.Equal(wait.Projects, projects):
+		if err := os.Remove(filepath.Join(dir, lostKeyMarker)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, "", time.Time{}, fmt.Errorf("remove %s in %s, which names other projects than this run asks for: %w", lostKeyMarker, outDir, redact.File(err))
+		}
+		return key, thumbprint, time.Time{}, nil
 	}
-	if err := writeFileAtomic(filepath.Join(dir, lostKeyMarker), []byte(thumbprint+" "+now.UTC().Format(time.RFC3339Nano)+"\n")); err != nil {
-		return nil, "", time.Time{}, fmt.Errorf("write %s in %s: %w", lostKeyMarker, outDir, redact.File(err))
-	}
-	if err := writeFileAtomic(path, pemBytes); err != nil {
-		return nil, "", time.Time{}, fmt.Errorf("write %s: %w", outKeyFile, redact.File(err))
-	}
-	return key, thumbprint, now, nil
+	return key, thumbprint, wait.Made, nil
 }
 
-func keyMadeAt(marker, thumbprint string) time.Time {
-	data, err := os.ReadFile(marker)
+func readKeyWait(dir string) (keyWaitRecord, bool) {
+	data, err := os.ReadFile(filepath.Join(dir, lostKeyMarker))
 	if err != nil {
-		return time.Time{}
+		return keyWaitRecord{}, false
 	}
-	fields := strings.Fields(string(data))
-	if len(fields) != 2 || fields[0] != thumbprint {
-		return time.Time{}
+	var wait keyWaitRecord
+	if json.Unmarshal(data, &wait) != nil || wait.Thumbprint == "" || wait.Made.IsZero() {
+		return keyWaitRecord{}, false
 	}
-	made, err := time.Parse(time.RFC3339Nano, fields[1])
+	return wait, true
+}
+
+func makePodKey(dir string, now time.Time, projects []string) (key *ecdsa.PrivateKey, thumbprint string, err error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, "", fmt.Errorf("make %s: %w", outDir, redact.File(err))
+	}
+	if key, err = proof.NewKey(); err != nil {
+		return nil, "", fmt.Errorf("generate key: %w", err)
+	}
+	if thumbprint, err = proof.Thumbprint(&key.PublicKey); err != nil {
+		return nil, "", fmt.Errorf("thumbprint: %w", err)
+	}
+	pemBytes, err := encodeKeyPEM(key)
 	if err != nil {
-		return time.Time{}
+		return nil, "", err
 	}
-	return made
+	wait, err := json.Marshal(keyWaitRecord{Thumbprint: thumbprint, Made: now.UTC(), Projects: projects})
+	if err != nil {
+		return nil, "", err
+	}
+	if err := writeFileAtomic(filepath.Join(dir, lostKeyMarker), append(wait, '\n')); err != nil {
+		return nil, "", fmt.Errorf("write %s in %s: %w", lostKeyMarker, outDir, redact.File(err))
+	}
+	if err := os.Remove(filepath.Join(dir, enrollmentFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, "", fmt.Errorf("remove the %s of the key that is gone from %s: %w", enrollmentFile, outDir, redact.File(err))
+	}
+	if err := writeFileAtomic(filepath.Join(dir, keyFile), pemBytes); err != nil {
+		return nil, "", fmt.Errorf("write %s: %w", outKeyFile, redact.File(err))
+	}
+	return key, thumbprint, nil
 }
 
 const outKeyFile = "key.pem in " + outDir

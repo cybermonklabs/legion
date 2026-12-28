@@ -593,6 +593,7 @@ func TestEnrollPodWaitsForALostKeysLeaseOnlyForAKeyItMadeAndForAnHourAtMost(t *t
 		now     func() time.Time
 		answers func(n int) answer
 		renew   func(*http.Request)
+		lost    int
 	}
 	serveSlot := func(t *testing.T, s slot) func() (logins, enrolments []sent) {
 		var mu sync.Mutex
@@ -617,6 +618,12 @@ func TestEnrollPodWaitsForALostKeysLeaseOnlyForAKeyItMadeAndForAnHourAtMost(t *t
 				_ = json.NewEncoder(w).Encode(map[string]any{"credential_id": "credential-for-the-pod", "expires_at": s.now().Add(time.Hour)})
 			case enrolment:
 				enrolled = append(enrolled, sent{at: s.now(), token: body.PodToken, thumbprint: body.Thumbprint})
+				if len(enrolled) == s.lost {
+					if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+						_ = conn.Close()
+					}
+					return
+				}
 				a := s.answers(len(enrolled))
 				if a.status == http.StatusCreated || a.status == http.StatusOK {
 					w.WriteHeader(a.status)
@@ -727,20 +734,96 @@ func TestEnrollPodWaitsForALostKeysLeaseOnlyForAKeyItMadeAndForAnHourAtMost(t *t
 		}
 	})
 
-	t.Run("a key whose hour has passed does not wait", func(t *testing.T) {
+	t.Run("a key whose hour has passed is asked for once, as any key is", func(t *testing.T) {
 		fake := clocktest.New(start)
-		asked := serveSlot(t, slot{now: fake.Now, answers: always(held)})
+		asked := serveSlot(t, slot{now: fake.Now, answers: func(n int) answer {
+			if n == 1 {
+				return answer{http.StatusServiceUnavailable, issuerUnavailable, "5"}
+			}
+			return held
+		}})
 		out := t.TempDir()
-		if _, _, _, err := podSessionKey(out, start.Add(-2*time.Hour)); err != nil {
+		if _, _, err := makePodKey(out, start.Add(-2*time.Hour), nil); err != nil {
 			t.Fatal(err)
 		}
 		code, _, stderr, waits := enrolPodOnFakeClock(t, fake, writePodToken(t, token), out)
-		if code != 1 || len(waits) != 0 {
-			t.Fatalf("enroll --pod with a key made two hours ago = exit %d after waits %v, stderr %q; want exit 1 at once", code, waits, stderr)
+		if code != 1 || !slices.Equal(waits, []time.Duration{5 * time.Second}) {
+			t.Fatalf("enroll --pod with a key made two hours ago = exit %d after waits %v, stderr %q; want exit 1 after only the 503's wait of 5 s, which any run waits out", code, waits, stderr)
 		}
-		saysAll(t, "stderr", stderr, "stayed live through every ask up to 2026-12-28T04:08:38Z")
-		if _, enrolments := asked(); len(enrolments) != 1 {
-			t.Fatalf("the run asked to enrol %d times, want once", len(enrolments))
+		if strings.Contains(stderr, madeAt) || !strings.Contains(stderr, "stayed live through every ask up to 2026-12-28T04:08:38Z") {
+			t.Fatalf("stderr %q, want no wait line and the last line naming the hour that ended", stderr)
+		}
+		if _, enrolments := asked(); len(enrolments) != 2 {
+			t.Fatalf("the run asked to enrol %d times, want twice: once, and once more after the 503", len(enrolments))
+		}
+	})
+
+	t.Run("a run that resumes an hour with seconds left sends nothing past it", func(t *testing.T) {
+		fake := clocktest.New(start)
+		asked := serveSlot(t, slot{now: fake.Now, answers: func(n int) answer {
+			if n == 1 {
+				return answer{http.StatusServiceUnavailable, issuerUnavailable, "30"}
+			}
+			return held
+		}})
+		out := t.TempDir()
+		if _, _, err := makePodKey(out, start.Add(10*time.Second-time.Hour), nil); err != nil {
+			t.Fatal(err)
+		}
+		code, _, stderr, waits := enrolPodOnFakeClock(t, fake, writePodToken(t, token), out)
+		_, enrolments := asked()
+		if code != 1 || len(waits) != 0 || len(enrolments) != 1 {
+			t.Fatalf("enroll --pod resuming a wait with 10 s of its hour left, whose first ask the broker answers 503 asking 30 s = exit %d after waits %v and %d asks, stderr %q; want exit 1 with no wait and one ask, as that wait ends past the hour",
+				code, waits, len(enrolments), stderr)
+		}
+		saysAll(t, "stderr", stderr, "HTTP 503 "+issuerUnavailable)
+	})
+
+	t.Run("a run naming other projects than the key was made under does not wait, nor does a run after it", func(t *testing.T) {
+		fake := clocktest.New(start)
+		asked := serveSlot(t, slot{now: fake.Now, answers: always(held), lost: 1})
+		tokenFile := writePodToken(t, token)
+		out := t.TempDir()
+		first := startEnrolPodNaming(t, fake, testPodService, tokenFile, out, podProjects{keys: []string{"PRIV"}})
+		if _, exited := first.next(t); !exited || first.code != 1 {
+			t.Fatalf("enroll --pod whose ask the broker took and whose answer was lost = exited %t, exit %d, stderr %q; want exit 1", exited, first.code, first.stderr.String())
+		}
+		for _, projects := range [][]string{nil, {"PRIV"}} {
+			run := startEnrolPodNaming(t, fake, testPodService, tokenFile, out, podProjects{keys: projects})
+			if _, exited := run.next(t); !exited || run.code != 1 || strings.Contains(run.stderr.String(), "made at") || !strings.Contains(run.stderr.String(), "could not enrol: HTTP 409 ALREADY_ENROLLED") {
+				t.Fatalf("a run naming %v after a run naming PRIV lost its answer = exited %t, exit %d, stderr %q; want exit 1 at the refusal and no wait: the broker may hold this key under PRIV, and refuses it under other projects",
+					projects, exited, run.code, run.stderr.String())
+			}
+		}
+		if _, enrolments := asked(); len(enrolments) != 3 || enrolments[0].thumbprint != enrolments[2].thumbprint {
+			t.Fatalf("the runs asked to enrol %d times, want 3 with one key", len(enrolments))
+		}
+		if exists(filepath.Join(out, lostKeyMarker)) {
+			t.Fatalf("%s is still in the key directory, want it removed by the run that named other projects", lostKeyMarker)
+		}
+	})
+
+	t.Run("a run that makes a key writes enrollment.wait before it removes the lost key's enrollment", func(t *testing.T) {
+		fake := clocktest.New(start)
+		serveSlot(t, slot{now: fake.Now, answers: always(held)})
+		out := t.TempDir()
+		t.Setenv("AGENT_SECRETS_KEY_DIR", out)
+		if err := os.MkdirAll(filepath.Join(out, enrollmentFile, "kept"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		code, _, stderr, waits := enrolPodOnFakeClock(t, fake, writePodToken(t, token), out)
+		if code != 1 || len(waits) != 0 || !strings.Contains(stderr, "remove the enrollment of the key that is gone") {
+			t.Fatalf("enroll --pod that cannot remove the lost key's enrollment = exit %d after waits %v, stderr %q; want exit 1 saying so", code, waits, stderr)
+		}
+		if !exists(filepath.Join(out, lostKeyMarker)) || exists(filepath.Join(out, keyFile)) {
+			t.Fatalf("the key directory after that stop: %s there %t, %s there %t; want %s written first and no key.pem",
+				lostKeyMarker, exists(filepath.Join(out, lostKeyMarker)), keyFile, exists(filepath.Join(out, keyFile)), lostKeyMarker)
+		}
+		if err := os.RemoveAll(filepath.Join(out, enrollmentFile)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := keyDirSource(out).held(); err == nil || !strings.Contains(err.Error(), "enrollment did not finish (an enrollment.wait with no key.pem)") {
+			t.Fatalf("a command reading a key directory that holds only %s gets %v; want it stopped, as a run stopped before it wrote key.pem leaves that directory", lostKeyMarker, err)
 		}
 	})
 
@@ -886,19 +969,22 @@ func TestEnrollPodWaitsForALostKeysLeaseOnlyForAKeyItMadeAndForAnHourAtMost(t *t
 	for _, row := range []struct {
 		name       string
 		enrollment bool
+		wait       bool
 	}{
-		{"a directory that held its key and its enrollment does not wait", true},
-		{"a directory that held a key enroll --pod did not make does not wait", false},
+		{"a directory that held its key, its enrollment and the wait record of that key does not wait", true, true},
+		{"a directory that held a key enroll --pod did not make does not wait", false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := clocktest.New(start)
 			asked := serveSlot(t, slot{now: fake.Now, answers: always(held)})
 			out := t.TempDir()
-			if _, _, _, err := podSessionKey(out, start); err != nil {
+			if _, _, err := makePodKey(out, start, nil); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Remove(filepath.Join(out, lostKeyMarker)); err != nil {
-				t.Fatal(err)
+			if !row.wait {
+				if err := os.Remove(filepath.Join(out, lostKeyMarker)); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if row.enrollment {
 				if err := writeFileAtomic(filepath.Join(out, enrollmentFile), []byte("enrollment-of-this-key\n")); err != nil {
@@ -929,11 +1015,16 @@ type podRun struct {
 
 func startEnrolPod(t *testing.T, fake *clocktest.Fake, service, tokenFile, out string) *podRun {
 	t.Helper()
+	return startEnrolPodNaming(t, fake, service, tokenFile, out, podProjects{})
+}
+
+func startEnrolPodNaming(t *testing.T, fake *clocktest.Fake, service, tokenFile, out string, projects podProjects) *podRun {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	run := &podRun{fake: fake, done: make(chan struct{})}
 	go func() {
 		defer close(run.done)
-		run.code = enrolPod(ctx, fake, service, tokenFile, out, podProjects{}, brokerBaseURL(), "agent-secrets enroll", &run.stdout, &run.stderr)
+		run.code = enrolPod(ctx, fake, service, tokenFile, out, projects, brokerBaseURL(), "agent-secrets enroll", &run.stdout, &run.stderr)
 	}()
 	t.Cleanup(func() {
 		cancel()
