@@ -824,7 +824,6 @@
 //packages/envoy/internal/dispatch/eventidtest:eventidtest_test	medium	moderate	-
 //packages/envoy/internal/dispatch/events:events_test	medium	moderate	-
 //packages/envoy/internal/dispatch/files:files_test	medium	moderate	-
-//packages/envoy/internal/dispatch/github:github_test	medium	moderate	-	//packages/envoy/internal/dispatch/githubauthority:githubauthority_test
 //packages/envoy/internal/dispatch/githubapi:githubapi_test	medium	moderate	-
 //packages/envoy/internal/dispatch/githubapp/ratelimit:ratelimit_test	medium	moderate	-
 //packages/envoy/internal/dispatch/githubapp:githubapp_test	medium	moderate	-

@@ -16,12 +16,11 @@
 # the Envoy module only its own packages and what lib's note depends on outside Dispatch.
 # An independent evaluation imports nothing of the code that it evaluates: nothing of the
 # Envoy module but its own package.
-# A rule with no !$test line reads test files too. The linter reads a file behind a build tag
-# only when build-tags names the tag.
+# A rule with no !$test line reads test files too, those behind a build tag included: BUILD.bazel
+# gives the linter every tag that a package of this module declares.
 version: "2"
 run:
   tests: true
-  build-tags: [basebuild, e2e, failover, farm, memory, multiprocess, natslive, twobuild]
 linters:
   default: none
   enable: [depguard]
