@@ -107,7 +107,7 @@ func TestACheckFetchesEveryMatchWhereADeletedOneLeavesItsKindShort(t *testing.T)
 	embedder := &fakeEmbedder{}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
 	host := createInteractionIssue(t, handler, "CUT", "Harbour survey", "").Key
-	other := createInteractionIssue(t, handler, "CUT", "Pier survey", "").Key
+	other := createSearchIssue(t, handler, "CUT", "Pier survey", "")
 	const beyond = 5
 	seedExec(t, database, "the comments", `
 		insert into comments (issue_key, author, body)
