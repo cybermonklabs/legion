@@ -895,7 +895,7 @@ In a repository of `DISPATCH_MERGE_WINDOW_CI_GATE`, the window journals each wri
 did not hold; `failed` for a write GitHub refused or one never sent; or `unknown` for one with no
 answer that tells whether it landed). `sent_at` is the process clock read just before Dispatch
 calls the label writer; an attempt from a fresh judgement also carries `decided_at` and, when known,
-the `pass_id` of its committed decision set, and retries and cleanup attempts carry neither. The
+the `pass_id` of its committed decision set, and retries from recorded decisions and cleanup attempts carry neither. The
 next pass sends again each label a failed write, or one
 of unknown outcome, left unmatched. The last counted write of each pull request is kept; every
 other write past 30 days is deleted.

@@ -70,9 +70,15 @@ create trigger merge_window_capture_decision_pass after insert or update on merg
     for each row execute function merge_window_capture_decision_pass();
 alter table merge_window_decision_inputs enable always trigger merge_window_capture_decision_pass;
 
-grant select (decided_at, sent_at, pass_id) on merge_window_label_writes to dispatch_reader;
-grant select (label_name, actor_login, actor_app_id) on merge_window_events to dispatch_reader;
-grant select (pass_id, repo, previous_pass_id, decided_at, recorded_at, writer_xid, decision_count)
-    on merge_window_decision_passes to dispatch_reader;
-grant select (pass_id, number, head, verdict, holders, mergeable, peer_read_until)
-    on merge_window_pass_decisions to dispatch_reader;
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (decided_at, sent_at, pass_id) on public.merge_window_label_writes to dispatch_reader;
+    grant select (label_name, actor_login, actor_app_id) on public.merge_window_events to dispatch_reader;
+    grant select (pass_id, repo, previous_pass_id, decided_at, recorded_at, writer_xid, decision_count)
+      on public.merge_window_decision_passes to dispatch_reader;
+    grant select (pass_id, number, head, verdict, holders, mergeable, peer_read_until)
+      on public.merge_window_pass_decisions to dispatch_reader;
+  end if;
+end
+$$;
