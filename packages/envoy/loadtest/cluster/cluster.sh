@@ -1364,6 +1364,7 @@ ENVOY_IMAGE_REPO=ghcr.io/cybermonklabs/legion/envoy
 PG_IMAGE=mirror.gcr.io/library/postgres:18.7-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0
 PG_EXTENSIONS_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
 PRODUCTION_MAX_CONNECTIONS=2000
+PG_POD_PSQL=(env "PGOPTIONS=-c statement_timeout=0" psql -X -U dispatch)
 SOCAT_IMAGE=mirror.gcr.io/alpine/socat:1.8.0.3@sha256:beb4a68d9e4fe6b0f21ea774a0fde6c31f580dde6368939ed70100c5385b015e
 RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 IN_CLUSTER=${LOADTEST_CLUSTER_IN_CLUSTER:-}
@@ -2628,10 +2629,10 @@ sampler_wait() {
 
 
 psql_at() {
-  kube_read exec postgres-0 -c postgres -- psql -X -U dispatch -d "$1" -v ON_ERROR_STOP=1 -At -c "$2"
+  kube_read exec postgres-0 -c postgres -- "${PG_POD_PSQL[@]}" -d "$1" -v ON_ERROR_STOP=1 -At -c "$2"
 }
 psql_write() {
-  postgres_exec psql -X -U dispatch -d "$1" -v ON_ERROR_STOP=1 -At -c "$2"
+  postgres_exec "${PG_POD_PSQL[@]}" -d "$1" -v ON_ERROR_STOP=1 -At -c "$2"
 }
 psql_maintenance() {
   postgres_exec -t "$COPY_EXEC_SECONDS" psql -X -U dispatch -d "$1" -v ON_ERROR_STOP=1 -At \

@@ -163,6 +163,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 			return nil, fmt.Errorf("migrate target database to head: %w", err)
 		}
 	}
+	if err := setServerRoleLimit(ctx, database.Pool); err != nil {
+		return nil, err
+	}
 	unruled, err := copyTablesWithNoRule(ctx, database.Pool)
 	if err != nil {
 		return nil, err
@@ -237,6 +240,20 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		return nil, err
 	}
 	return rec, nil
+}
+
+func setServerRoleLimit(ctx context.Context, pool *store.Pool) error {
+	_, err := pool.Exec(ctx, fmt.Sprintf(`do $$
+	begin
+		if exists (select from public.schema_migrations where version = 20261224031500) then
+			execute format('alter role %%I in database %%I set statement_timeout = %%L', current_user, current_database(), '%dms');
+		end if;
+	end
+	$$`, store.RoleStatementTimeout.Milliseconds()))
+	if err != nil {
+		return fmt.Errorf("give the server's role its statement_timeout: %w", err)
+	}
+	return nil
 }
 
 var copyOwnTables = []string{"loadtest_copy_progress", "loadtest_doc_update_commits", "loadtest_event_commits", "loadtest_mix_edit_sources", "loadtest_replay_anchors", "loadtest_replay_ids"}

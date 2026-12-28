@@ -1251,7 +1251,7 @@ case $verb in
         cat "$FAKE_DIR/restore-source"
         ;;
       *"select pg_database_size('dispatch')"*) echo "${FAKE_RESTORED_BYTES:-10737418240}" ;;
-      psql*) ;;
+      psql* | "env PGOPTIONS=-c statement_timeout=0 psql "*) ;;
       *cpuinfo*) printf 'model name\t: Fake CPU @ 2.00GHz\n' ;;
       # Dispatch's container keeps its 16-core limit; Postgres's reads FAKE_DIR/cpu.max.
       "cat /sys/fs/cgroup/cpu.max") if [ "$ctr" = envoy-dispatch ]; then echo '1600000 100000'; else cat "$FAKE_DIR/cpu.max"; fi ;;
@@ -6709,7 +6709,7 @@ pass "each build's Deployment and migrate Job of tenfold --seed --seed-image car
 
 part_seed_embed() {
 
-local envimg oldimg mix_args incluster_args seed_fake_args run_dir stub stub_at roll_at seed_at fin_at rename_at base
+local envimg oldimg mix_args incluster_args seed_fake_args run_dir stub stub_at roll_at seed_at fin_at rename_at base psql_lines
 tenfold_seed_setup
 export FAKE_FAST_SLEEP=$replay_fast_sleep FAKE_COPY_SOURCE=seed
 export "${pod_dsn_env[@]}"
@@ -6739,6 +6739,10 @@ grep -qx 'stub-embed-seed' "$fake/runner-stops" || fail "the seed's stub embedde
 jq -e '.stub_embed_job == null and .stub_embed.latency == "250ms" and .stub_embed_documents.latency == "100ms"' "$run_dir/state.json" >/dev/null ||
   fail "state.json does not keep the seed's stub embedder's answer times with its job cleared once stopped: $(jq -c '{stub_embed, stub_embed_documents, stub_embed_job}' "$run_dir/state.json")"
 pass "tenfold --seed starts the stub embedder at the run's stated answer times and rolls Dispatch to it before the seed writes anything, waits in seed-finish up to 1 h for the embedding queue to drain before the template is taken, and its replay-mix reuses that stub embedder, starting no second one, and stops it at the run's end"
+psql_lines=$(grep -F 'exec postgres-0 -c postgres -- ' "$fake/kubectl.log" | grep -F ' psql -X -U dispatch ' | grep -vF -- '-c set statement_timeout') || true
+{ [ -n "$psql_lines" ] && ! grep -qvF -- '-- env PGOPTIONS=-c statement_timeout=0 psql -X -U dispatch ' <<<"$psql_lines"; } ||
+  fail "a psql of the Postgres pod as the server's role that sets no statement_timeout of its own keeps that role's 30 s: $(grep -vF -- '-- env PGOPTIONS=-c statement_timeout=0 psql ' <<<"$psql_lines" | head -n 3)"
+pass "each psql of the Postgres pod as the server's role that sets no statement_timeout of its own starts with none (PGOPTIONS), as loadgen's sessions do"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-seed-embed-undrained
