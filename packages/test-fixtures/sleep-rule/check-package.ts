@@ -29,8 +29,6 @@ const CANARY = [
   "",
 ].join("\n");
 const RULE_MESSAGE = "no-test-sleep: ";
-// no-test-sleep.grit reports a call only where the file's own text names the sleep by one of these words. Running the
-// plugin is most of this check's time, so Biome gets only the files that hold one.
 const REPORTED_WORDS = /sleep|setTimeout|realTime|waitForTimeout/;
 
 const problems: string[] = [];
