@@ -78,7 +78,7 @@ function issue(key: string, title: string): IssueDetails {
     priority_from: null,
     project: "CORE",
     rank: "U",
-    referenced_by_count: 0,
+    referenced_by_count: null,
     route: null,
     repo: null,
     resolved_repo: null,
@@ -150,7 +150,11 @@ test("the card opens only after the hover delay, loads populated, and closes whe
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS - 1);
     });
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
-    expect(getIssue).toHaveBeenCalledWith("CORE-1", { artifacts: "documents", versions: "latest" });
+    expect(getIssue).toHaveBeenCalledWith("CORE-1", {
+      artifacts: "documents",
+      referenced_by_count: "none",
+      versions: "latest",
+    });
 
     act(() => {
       jest.advanceTimersByTime(1);
@@ -2048,7 +2052,7 @@ test("the hover card of an issue the page holds whole draws its title at once, i
     expect(
       getIssue.mock.calls.map(([, query]) => query),
       "the card did not refresh the shape the page holds exactly once"
-    ).toStrictEqual([undefined]);
+    ).toStrictEqual([{ referenced_by_count: "none" }]);
   } finally {
     view.unmount();
     getIssue.mockRestore();

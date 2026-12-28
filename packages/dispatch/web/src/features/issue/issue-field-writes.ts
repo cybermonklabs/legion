@@ -7,8 +7,6 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 
-import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
-
 import { issuePatchRequest, type WriteRequest } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
 import {
@@ -19,6 +17,7 @@ import {
 import { boardMoveMutationKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Issue, IssuePriority } from "../../api/types";
+import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import type { BoardMoveVariables } from "../project/board-moves";
 import { type Shape, shape } from "../writes/tab-storage";
 import type { KeyedPress } from "../writes/useKeyedWrite";
@@ -433,14 +432,12 @@ function confirmLanding(
     for (const field of everyField) {
       if (!Object.hasOwn(issue, field)) continue;
       const name = fieldName({ field, issueKey: issue.key });
-      landings.set(name, { at, look: issueLook(field, issue) });
+      landings.set(name, { at, look: issueLook(field, issue), moment: issue.updated_at });
     }
   }
   return sets.map((pick) => {
     if (issue?.key === pick.issueKey) {
-      return Object.hasOwn(issue, pick.field)
-        ? { at, look: issueLook(pick.field, issue) }
-        : undefined;
+      return Object.hasOwn(issue, pick.field) ? landings.get(fieldName(pick)) : undefined;
     }
     const fields = { ...confirmedOf(client, pick)?.look.fields, ...pickLook(pick).fields };
     const landing = { at, look: { fields } };

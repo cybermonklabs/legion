@@ -4218,22 +4218,34 @@ function landingAnswers() {
   };
 }
 
-async function refusePick(client: DispatchQueryClient, refusal: { reject: (e: Error) => void }) {
-  await act(async () => {
-    void writesOf(client)
-      .run({
-        detail: null,
-        kind: plainWrite,
-        label: "CORE-1 set to P1",
-        presentation: "indicator",
-        request: issuePatchRequest(issue.key, { priority: 1 }),
-        target: `issue:${issue.key}`,
-      })
-      .catch(() => undefined);
-  });
-  await act(async () => {
-    refusal.reject(closed());
-  });
+async function refusePick(
+  client: DispatchQueryClient,
+  refusal: { reject: (e: Error) => void },
+  lastPatch: () => unknown
+) {
+  const reads = dispatchReads();
+  reads.store(2, { updated_at: "2026-09-09T00:10:00Z" });
+  const answer = reads.hold();
+  const detail = mock(reads.detail);
+  const view = renderIn(client, <CachedPriority reads={{ ...reads, detail }} />);
+  try {
+    await pickPriority(userEvent.setup(), "P1");
+    await waitFor(() => expect(lastPatch()).toEqual({ priority: 1 }));
+    expect(shownPriority()).toBe("P1");
+    expect(client.getQueryData<IssueDetails>(detailKey)?.priority).toBe(1);
+    const calls = detail.mock.calls.length;
+    await act(async () => refusal.reject(closed()));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not update the priority");
+    await waitFor(() => expect(detail.mock.calls.length).toBe(calls + 1));
+    expect(client.getQueryState(detailKey)?.fetchStatus).toBe("fetching");
+    expect(shownPriority()).toBe("P0");
+    expect(client.getQueryData<IssueDetails>(detailKey)?.priority).toBe(0);
+    await act(async () => answer());
+    await waitFor(() => expect(shownPriority()).toBe("P2"));
+  } finally {
+    answer();
+    view.unmount();
+  }
 }
 
 for (const order of [
@@ -4248,6 +4260,7 @@ for (const order of [
     const refusal = Promise.withResolvers<Issue>();
     const patchIssue = answerIssuePatches().mockImplementationOnce(() => refusal.promise);
     const client = signedInHolding();
+    writesOf(client);
     const answers = landingAnswers();
     const gates = {
       inbox: Promise.withResolvers<void>(),
@@ -4290,13 +4303,7 @@ for (const order of [
       });
       expect(client.getQueryData<IssueDetails>(WHOLE_KEY)?.priority).toBe(0);
 
-      await refusePick(client, refusal);
-      await waitFor(() =>
-        expect(
-          client.getQueryData<IssueDetails>(WHOLE_KEY)?.priority,
-          "the refusal put back an answer the issue has moved past"
-        ).toBe(0)
-      );
+      await refusePick(client, refusal, () => bodies(patchIssue).at(-1));
     } finally {
       patchIssue.mockRestore();
     }
@@ -4306,27 +4313,51 @@ for (const order of [
 test("a refused pick keeps the newest answer when one key answers with an older reply", async () => {
   const refusal = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches().mockImplementationOnce(() => refusal.promise);
-  const client = signedInHolding();
+  const client = signedInHolding([detailKey, { ...details, priority: 0 }]);
+  writesOf(client);
   const answers = landingAnswers();
   await act(async () => {
     await client.fetchQuery({ queryFn: async () => answers.whole, queryKey: WHOLE_KEY });
   });
   // The same key answers again with something the issue has moved past.
   await act(async () => {
-    client.setQueryDefaults(WHOLE_KEY, {
-      queryFn: async () => ({ ...answers.narrow, priority: 3, updated_at: OLDEST }),
+    const reply = await client.fetchQuery({
+      queryKey: WHOLE_KEY,
+      queryFn: async () => answers.narrow,
+      staleTime: 0,
     });
-    await client.refetchQueries({ queryKey: WHOLE_KEY });
+    expect(reply.priority).toBe(3);
   });
   try {
-    await refusePick(client, refusal);
-    await waitFor(() =>
-      expect(
-        client.getQueryData<IssueDetails>(WHOLE_KEY)?.priority,
-        "the refusal put back a reply the key had already moved past"
-      ).toBe(0)
-    );
+    await refusePick(client, refusal, () => bodies(patchIssue).at(-1));
   } finally {
+    patchIssue.mockRestore();
+  }
+});
+
+test("a P0 write stays confirmed when a later read returns an older P3 before P1 is refused", async () => {
+  const refusal = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches()
+    .mockResolvedValueOnce({ ...issue, priority: 0, updated_at: NEWEST })
+    .mockImplementationOnce(() => refusal.promise);
+  const client = signedIn();
+  const reads = dispatchReads();
+  reads.store(3, { updated_at: OLDEST });
+  const first = renderIn(client, <CachedPriority reads={reads} />);
+  try {
+    await pickPriority(userEvent.setup(), "P0");
+    await waitFor(() => expect(bodies(patchIssue)).toEqual([{ priority: 0 }]));
+    await waitFor(() => expect(writesOf(client).rows()).toHaveLength(0));
+    await waitFor(() => expect(client.getQueryState(detailKey)?.fetchStatus).toBe("idle"));
+    first.unmount();
+    const stale = await client.fetchQuery({
+      queryKey: WHOLE_KEY,
+      queryFn: async () => landingAnswers().narrow,
+    });
+    expect(stale.priority).toBe(3);
+    await refusePick(client, refusal, () => bodies(patchIssue).at(-1));
+  } finally {
+    first.unmount();
     patchIssue.mockRestore();
   }
 });

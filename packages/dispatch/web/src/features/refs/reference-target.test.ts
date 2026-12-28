@@ -462,7 +462,9 @@ test("hovering an issue a page holds whole warms its spec from that read and ref
   await waitFor(() =>
     expect(reads.getArtifactText, "the warm waited for the refresh").toHaveBeenCalledWith("spec-1")
   );
-  expect(reads.getIssue.mock.calls.map(([, query]) => query)).toStrictEqual([undefined]);
+  expect(reads.getIssue.mock.calls.map(([, query]) => query)).toStrictEqual([
+    { referenced_by_count: "none" },
+  ]);
   refreshed.resolve(held as never);
   await expectKeys(queryClient, [
     ["issue", "CORE-1", "full"],
