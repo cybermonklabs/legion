@@ -47,8 +47,8 @@
 # Bun publishes the same binary to npm, one package per platform, so a bun row's second source is
 # the npm registry: a different service, one every job already reaches for `bun install`, and one
 # that needs no copy, so it serves the bytes on the day a copy would still be cold.
-# uv's PyPI wheel and GitHub tarball contain the same binary. The row pins that binary
-# and separately verifies the GitHub tarball before unpacking it.
+# uv's PyPI wheel and GitHub tarball contain the same binary. The row pins that binary,
+# and each of the two archives by a digest of its own.
 # The docker provider plugin and the Pulumi CLI take get.pulumi.com and the GitHub release in
 # opposite orders. Pulumi serves each tarball byte for byte at both addresses, measured on
 # 2026-11-09: the plugin's 24184600 bytes and the CLI's 119816773 bytes each read one sha256
@@ -93,7 +93,7 @@
 # in `primary_digest`, as uv's tarball does, and .github/scripts/ci-tools.sh and
 # bazel/ci_tools.bzl hold each to it before they take the member out.
 
-# Single-source entries document downloads that cannot use the two-source tool rows.
+# Single-source entries describe downloads that cannot use the two-source tool rows.
 #
 # The public package used for digest-addressed tool blobs, not for CI runner images.
 registry: ghcr.io/cybermonklabs/legion/ci
@@ -524,6 +524,10 @@ tools:
     # The member to take out of what `second_url` served, and "" to keep the whole file. A `.whl`
     # or a `.zip` is read with python3's zipfile and anything else with `tar -xzO`.
     second_member: uv-0.13.5.data/scripts/uv
+    # For a row with a `second_member`: the sha256 of the whole archive `second_url` serves.
+    # bazel/ci_tools.bzl extracts that archive, so it holds the archive to this digest first and
+    # refuses such a row without one.
+    second_digest: fa8d26e08e34c29c0c4e820cf3181757086d547240b4f4d31ff1d8bd810ca946
 
   # gh, the GitHub CLI the worker image ships, pinned by
   # `packages/daemon/docker/worker.Dockerfile#ARG GH_TOOL` and
@@ -578,6 +582,24 @@ tools:
     second_source: pulumi-releases
     max_time: 60
     second_url: https://get.pulumi.com/releases/plugins/pulumi-resource-docker-v4.11.0-linux-amd64.tar.gz
+    second_member: ""
+
+  # The Kubernetes provider for the chart-engine tests, matching the SDK in
+  # packages/envoy/infra/go.mod. The release's pulumi-kubernetes_4.35.0_checksums.txt gives
+  # this archive's digest; its GoReleaser configuration publishes the same archive to
+  # get.pulumi.com as well as GitHub.
+  - name: pulumi-kubernetes
+    version: 4.35.0
+    digest: c7e08268a4dc65b1f84bc4ab2dd0d5bf41e883a69bbe26d479019dcd5e454e55
+    digest_of: the release tarball pulumi-resource-kubernetes-v4.35.0-linux-amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/pulumi/pulumi-kubernetes/releases/download/v4.35.0/pulumi-resource-kubernetes-v4.35.0-linux-amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: pulumi-releases
+    max_time: 60
+    second_url: https://get.pulumi.com/releases/plugins/pulumi-resource-kubernetes-v4.35.0-linux-amd64.tar.gz
     second_member: ""
 
   # The Pulumi CLI .github/actions/install-pulumi installs. Its two sides are the plugin row's
@@ -1351,7 +1373,7 @@ tools:
     mirror_from: https://files.pythonhosted.org/packages/05/8e/961c0007c59b8dd7729d542c61a4d537767a59645b82a0b521206e1e25c2/pyyaml-6.0.3.tar.gz
     mirror_member: ""
 
-# Downloads pinned at their call sites that have no second source.
+# Downloads with no second source.
 no_second_source:
   # gitleaks, the engine .github/scripts/release-push.sh runs this repository's own private-name
   # rules with before each of its seven writes to a public GitHub repository. The version is the one
@@ -1371,9 +1393,10 @@ no_second_source:
       with curl, sha256sum and tar, which are not dependency commands. A second source here is
       therefore a ghcr copy and a way for a credentialed job to read it without the helper.
 
-  # Bazel and the worker image both fetch the archive named by .omp-pin. Update the worker
-  # Dockerfile's OMP_SHA256 and this digest when the pin changes.
-  - url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
+  # Bazel loads the digest from this row without loading the Dockerfile. Release builds still
+  # use its ARG OMP_SHA256, so move both pins together when .omp-pin changes.
+  - name: omp
+    url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
     digest: 0f819e10e54453fe515e656a6fd2403a2017d6c2436dec60d937768c601ef5a5
     pinned_in: packages/daemon/docker/worker.Dockerfile
     pinned_as: ARG OMP_SHA256

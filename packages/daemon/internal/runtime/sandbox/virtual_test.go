@@ -21,10 +21,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-const goldenMetadataDenialLabel = "example.com/metadata"
+const (
+	goldenMetadataDenialLabel = "example.com/metadata"
+	testVirtualGitCache       = "https://git-cache.example.test"
+)
 
 func testVirtual() *Virtual {
-	return &Virtual{Issues: []string{testTree}, DiskSize: resource.MustParse("64Gi"), GitCache: DefaultGitCache, MetadataDenialLabel: goldenMetadataDenialLabel}
+	return &Virtual{Issues: []string{testTree}, DiskSize: resource.MustParse("64Gi"), GitCache: testVirtualGitCache, MetadataDenialLabel: goldenMetadataDenialLabel}
 }
 
 func virtualSandbox(v *Virtual) SandboxConfig {
@@ -100,7 +103,7 @@ func TestVirtualPodShape(t *testing.T) {
 	}
 	vws := pod.InitContainers[0]
 	wantCommand := []string{"/opt/lattice/bin/vwsd", "pod", "--device", "/dev/vws-disk", "--run", "/vws/run", "--owner", "1000:1000",
-		"--git-cache", "https://git-cache-serving.git-cache.svc.cluster.local", "--git-cache-ca-file", "/etc/git-cache/ca.crt",
+		"--git-cache", "https://git-cache.example.test", "--git-cache-ca-file", "/etc/git-cache/ca.crt",
 		"--git-token-file", ProvisionDir + "/LEGION_PROVISION_TOKEN", "--repo", "sjawhar/legion-smoke"}
 	if !slices.Equal(vws.Command, wantCommand) {
 		t.Errorf("vws runs %q, want %q", vws.Command, wantCommand)
@@ -135,7 +138,7 @@ func TestVirtualPodShape(t *testing.T) {
 	for _, e := range init.Env {
 		initEnv[e.Name] = e.Value
 	}
-	if got := initEnv[workspace.GitCacheURLVariable]; got != "https://git-cache-serving.git-cache.svc.cluster.local/sjawhar/legion-smoke" {
+	if got := initEnv[workspace.GitCacheURLVariable]; got != "https://git-cache.example.test/sjawhar/legion-smoke" {
 		t.Errorf("workspace-init is told %s %q, want the repository's address on the git cache", workspace.GitCacheURLVariable, got)
 	}
 	if got := initEnv[workspace.GitCacheCAFileVariable]; got != ProvisionDir+"/LEGION_GIT_CACHE_CA" {
@@ -203,7 +206,7 @@ func TestVirtualPodShape(t *testing.T) {
 
 func TestTheVwsSidecarIsToldTheGitCacheByFourFlags(t *testing.T) {
 	t.Parallel()
-	for _, base := range []string{DefaultGitCache, "https://git-cache.example:8443/mirror"} {
+	for _, base := range []string{testVirtualGitCache, "https://git-cache.example:8443/mirror"} {
 		v := testVirtual()
 		v.GitCache = base
 		pod := podOf(t, sandboxRuntime(t, virtualSandbox(v)), rootSpec(t))
@@ -236,7 +239,7 @@ func TestPrepareGivesAVirtualPodTheGitCacheAlone(t *testing.T) {
 	t.Parallel()
 	r := sandboxRuntime(t, virtualSandbox(testVirtual()))
 	virtual := launchOf(t, r, rootSpec(t))
-	if virtual.gitCacheURL != DefaultGitCache+"/sjawhar/legion-smoke" || virtual.cacheURL != "" {
+	if virtual.gitCacheURL != testVirtualGitCache+"/sjawhar/legion-smoke" || virtual.cacheURL != "" {
 		t.Errorf("a virtual pod's launch reads the git cache %q and the repository cache %q, want the git cache alone", virtual.gitCacheURL, virtual.cacheURL)
 	}
 	checkout := launchOf(t, sandboxRuntime(t, virtualSandbox(nil)), rootSpec(t))

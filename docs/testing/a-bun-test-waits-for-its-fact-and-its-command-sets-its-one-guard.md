@@ -7,12 +7,20 @@
   In a Dispatch `web/src` test, a Testing Library `waitFor` or `findBy*` query that sets no `timeout` of its own is this path too, because `packages/dispatch/web/src/__tests__/setup.ts` takes its budget from `timeLeft()`; a Testing Library wait under fake timers is not.
   Outside `bun test`, a Bun driver takes its deadline from `LEGION_PROOF_DEADLINE_MS`, epoch milliseconds its script sets, and with neither a wait refuses to start.
   A shell process a row starts can take that same deadline as `Date.now() + Math.floor(timeLeft())`.
-  Its fact loops compare epoch milliseconds with `LEGION_PROOF_DEADLINE_MS`, so the shared wait's margin leaves time for their diagnostic before the case guard ends the process (`controller-p0-run.test.ts`).
+  Its fact loops compare epoch milliseconds with `LEGION_PROOF_DEADLINE_MS`, so the shared wait's margin leaves time for their diagnostic before the case guard ends the process.
+  A row that stops the shell itself, at a bound of its own, gives the loops a deadline a little before that bound (`controller-p0-run.test.ts`).
+
+- A row that reads which deadline the code arms with `AbortSignal.timeout` can hold it through `@legion/test-fixtures/held-deadlines`: `holdDeadlines(ms)` holds every deadline of that length the code arms.
+  `end` times out the deadlines held so far, and one armed later is held until the next `end`; `restore` puts the real `AbortSignal.timeout` back and times out none.
+  A hold proves which deadline ends the wait: one the code armed at another length is never held, and a row that waits for the held one to be armed fails at its deadline, naming the wait.
+  It does not prove that the code did not end before that deadline, because holding one deadline stops no other real timer.
+  A row that must show "not before" runs the code on the fake clock, moves it to `ms - 1` and reads the code there, then moves the last 1 ms (`atDeadline` in `packages/envoy-client/src/__tests__/nats-credential-deadlines.test.ts`).
 
 - Outside `packages/dispatch/e2e` and `packages/dispatch/web/src`, the sleep rule's Bazel tests (the test `sleep_rule` of each package that holds such a file, which `packages/test-fixtures/sleep-rule/sleep_rule.bzl` declares, and `//packages/test-fixtures/sleep-rule:policy`) report each real-clock sleep in a `*.test.ts`, `*.test.tsx` or `*.e2e.ts` file, with its file and line:
   `Bun.sleep`, `Bun.sleepSync`, `realTime` of `@legion/test-fixtures/fake-clock`, `waitForTimeout`, and a promise that only waits for `setTimeout`.
   The rule reads the test file alone, so a sleep inside a helper of another module, such as `span` and `quiet` of `@legion/test-fixtures/wait`, is not reported where a test calls it.
-  The comments of `packages/test-fixtures/sleep-rule/no-test-sleep.grit` give each form, and the headers of `check-package.ts` and `check-policy.ts` beside it give each check and each exit status.
+  The comments of `packages/test-fixtures/sleep-rule/no-test-sleep.grit` describe each form.
+  A form added to the rule needs its word in `REPORTED_WORDS` of `check-package.ts` beside it, which gives the rule only the files that hold such a word.
 
   Move a timer of the code under test to Bun's fake clock.
   Wait for a fact with `until` or `settled`, or with `turnsUntil` under fake timers.
@@ -53,6 +61,9 @@
   Such a row takes a guard of its own, at least twice its slowest reading on a machine that runs the suite (CI's, or a dev box's); the number lives in its `useRowGuard` and `test` call, and the commit or pull request that sets it gives the readings and their runs.
   `@legion/test-fixtures/row-clock`'s `onRowClock(limitMs, run)` gives a row's own guard to `useRowGuard` and to each process that `spawnWithin` or `spawnWithinAsync` starts in `run`'s async chain until `run` settles (`rowWithLimit` in `packages/pi-legion/scripts/skill-scenarios/test-limit.ts` calls it).
   A file whose rows need a much larger guard than the rest runs in a second `bun test` command of the same script, with its own `--timeout` and the same preload.
+  Bazel ends a `small` target 60 s after it starts, and the rows of one file run one after another, so a guard of 60 s lets Bazel end the target before a late row's wait can name its fact.
+  Where a target's rows start many processes, give each file few rows, so that the files share the target's CPUs under `--parallel`, and pass a guard that fits after a file's earlier rows as the target's own `--timeout` (`_CODEX_ROLE_TESTS` in `packages/claude-envoy/BUILD.bazel`).
+  Code under test that syncs small files can wait seconds for a busy disk, so such rows keep their state under `memoryRoot()` of `@legion/test-fixtures/memory-root`.
   Tests written before this rule still set guards of their own (`git grep -n setDefaultTimeout -- '*.ts'` lists the files);
   each moves to its command's guard as it is carried to the shared wait, unless the migration must preserve its existing guard.
   A preserved guard is declared with `useRowGuard` and kept unchanged in the native row or hook timeout.
