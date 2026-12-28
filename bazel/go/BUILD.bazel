@@ -31,7 +31,6 @@ exports_files(
 
 exports_files(
     [
-        "go-vet-tool.sh",
         "go_build_tags.py",
         "go_name_lists.py",
     ],
@@ -119,7 +118,6 @@ nogo(
 go_vet_suite_test(
     name = "vet_suite_test",
     size = "small",
-    code_rules = "//packages/envoy/cmd/code-rules",
     data = ["//:bazel_pins"],
     nogo = ":nogo_full_actual",
     nogo_race = ":nogo_race_actual",
