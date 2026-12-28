@@ -17,16 +17,11 @@ func TestAKnownBucketOpenLostWithItsConnectionLetsRepairMuGo(t *testing.T) {
 	url := testnats.URL(t)
 	hold := testnats.StartReplyHold(t, url)
 	t.Cleanup(hold.Restore)
-	client, err := bus.Connect([]string{hold.URL()}, bus.WithReconnectWait(10*time.Millisecond))
-	if err != nil {
-		t.Fatalf("connect through the hold: %v", err)
-	}
-	t.Cleanup(client.Close)
+	client := bustest.HeldClient(t, hold.URL(), bus.WithReconnectWait(10*time.Millisecond))
 	ends := make(chan error, 2)
 	timers := clocktest.New(time.Unix(0, 0))
-	known, err := OpenKnownSessions(testwait.Context(t), client.Connection(), WithKnownSessionReplicas(1),
-		WithKnownSessionTimers(timers), WithKnownSessionOpenWait(testwait.UntilGiveUp(t)),
-		WithKnownSessionRepairs(func(err error) { ends <- err }))
+	known, err := OpenKnownSessions(testwait.Context(t), client.Connection(), append(givenUpKnownOptions(t), WithKnownSessionReplicas(1),
+		WithKnownSessionTimers(timers), WithKnownSessionRepairs(func(err error) { ends <- err }))...)
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -113,11 +114,7 @@ func TestEachMergeStatePassWhoseBucketCallTheDropLostAnswersTheLossAndTheNextPas
 			r.put(t, testPR, func(rec *Record) { rec.Merged = true })
 			proxy := testnats.StartProxy(t, testnats.URL(t))
 			t.Cleanup(proxy.Restore)
-			client, err := bus.Connect([]string{proxy.URL()}, bus.WithReconnectWait(10*time.Millisecond))
-			if err != nil {
-				t.Fatalf("connect through the proxy: %v", err)
-			}
-			t.Cleanup(client.Close)
+			client := bustest.HeldClient(t, proxy.URL(), bus.WithReconnectWait(10*time.Millisecond))
 			listener := &Listener{Bucket: &Bound{Client: client}, Subscribers: staticSubscribers{}, Publisher: r.sent, Log: slog.New(slog.NewTextHandler(r.logs, nil))}
 			withheld := proxy.Withhold(purge, "")
 			t.Cleanup(withheld.Release)
@@ -188,21 +185,12 @@ type passLossRig struct {
 func newPassLossRig(t *testing.T) *passLossRig {
 	t.Helper()
 	ctx := testwait.Context(t)
-	direct, err := bus.Connect([]string{testnats.URL(t)})
-	if err != nil {
-		t.Fatalf("connect to the test's server: %v", err)
-	}
-	t.Cleanup(direct.Close)
-	if err := Open(ctx, direct, 1); err != nil {
+	if err := Open(ctx, bustest.HeldClient(t, testnats.URL(t)), 1); err != nil {
 		t.Fatalf("open the merge-state bucket: %v", err)
 	}
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	t.Cleanup(hold.Restore)
-	client, err := bus.Connect([]string{hold.URL()}, bus.WithReconnectWait(10*time.Millisecond))
-	if err != nil {
-		t.Fatalf("connect through the hold: %v", err)
-	}
-	t.Cleanup(client.Close)
+	client := bustest.HeldClient(t, hold.URL(), bus.WithReconnectWait(10*time.Millisecond))
 	bound := &Bound{Client: client}
 	if _, err := bound.bucket(); err != nil {
 		t.Fatalf("open the bucket's handle, so that a pass's scan sends no request for it: %v", err)

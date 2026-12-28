@@ -28,19 +28,16 @@ func newStoreLossRig(t *testing.T) *storeLossRig {
 	t.Helper()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	t.Cleanup(hold.Restore)
-	client, err := bus.Connect([]string{hold.URL()}, bus.WithReconnectWait(10*time.Millisecond))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(client.Close)
+	client := bustest.HeldClient(t, hold.URL(), bus.WithReconnectWait(10*time.Millisecond))
 	logs := &logtest.Buffer{}
-	giveUp, _ := testwait.GiveUpAt(t)
-	reg, err := Open(testwait.Context(t), bustest.Fixture(client.Connection()), WithReplicas(1), WithLogger(slog.New(slog.NewJSONHandler(logs, nil))), WithRequestWait(time.Until(giveUp)))
+	reg, err := openOnScanClock(t, testwait.Context(t), bustest.Fixture(client.Connection()), WithReplicas(1), WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(reg.StopWatch)
-	testwait.Until(t, "the interest cache to finish its first read", func() (bool, bool) { return reg.watcher.Following(), reg.watcher.Following() })
+	testwait.Until(t, "the interest and role claim caches to finish their first reads", func() ([2]bool, bool) {
+		interests, roles := reg.watcher.Following(), reg.roleWatcher.Following()
+		return [2]bool{interests, roles}, interests && roles
+	})
 	reg.StopWatch()
 	return &storeLossRig{client: client, hold: hold, registry: reg, ctx: testwait.Context(t), logs: logs}
 }
@@ -93,18 +90,15 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 			var interestRevision uint64
 			var row Interest
 			switch name {
-			case "ReapRoleClaims":
+			case "ReapRoleClaims", "ReapRoleClaims' scan":
 				keys := storeRoleClaimsUnderRefusedKeys(t, reg.roles().Legacy(), holder, []string{"x"})
 				prefix = "$KV." + bus.RoleClaimBucket + "." + keys[0]
+				if name == "ReapRoleClaims' scan" {
+					prefix = "$JS.API.STREAM.INFO.KV_" + bus.RoleClaimBucket
+				}
 				call = func() error {
 					var err error
 					sweep, err = reg.ReapRoleClaims(r.ctx, func(string) bool { return true }, 0, time.Minute)
-					return err
-				}
-			case "ReapRoleClaims' scan":
-				prefix = "$JS.API.STREAM.INFO.KV_" + bus.RoleClaimBucket
-				call = func() error {
-					_, err := reg.ReapRoleClaims(r.ctx, func(string) bool { return true }, 0, time.Minute)
 					return err
 				}
 			case "RoleClaim":
@@ -215,6 +209,9 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 			if err := call(); err != nil {
 				t.Fatalf("next caller: %v", err)
 			}
+			if name == "ReapRoleClaims' scan" && sweep.Reaped != 1 {
+				t.Fatalf("the pass after the lost scan answered %+v, want the claim stored under the refused key reaped", sweep)
+			}
 		})
 	}
 }
@@ -226,11 +223,7 @@ func TestEveryInterestMarkerPassCallLostWithItsConnectionIsRetriedByTheNextPass(
 			t.Parallel()
 			proxy := testnats.StartProxy(t, testnats.URL(t))
 			t.Cleanup(proxy.Restore)
-			client, err := bus.Connect([]string{proxy.URL()}, bus.WithReconnectWait(10*time.Millisecond))
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(client.Close)
+			client := bustest.HeldClient(t, proxy.URL(), bus.WithReconnectWait(10*time.Millisecond))
 			records, logger := ownJSONLogs(t)
 			reg := openRegistry(t, bustest.Fixture(client.Connection()), WithLogger(logger))
 			reg.StopWatch()
@@ -264,7 +257,7 @@ func TestEveryInterestMarkerPassCallLostWithItsConnectionIsRetriedByTheNextPass(
 			testwait.Receive(t, "the selected collector request", gate.Held())
 			proxy.Cut()
 			gate.Release()
-			err = testwait.Receive(t, "the collector pass to answer before reconnect", answered)
+			err := testwait.Receive(t, "the collector pass to answer before reconnect", answered)
 			if name == "scan's stream read" {
 				requireScanLossRefused(t, err, records())
 			} else if !errors.Is(err, bus.ErrRequestLostWithConnection) {

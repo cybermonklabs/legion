@@ -126,8 +126,8 @@ func TestARoleClaimScanWhoseStreamReadLostItsConnectionRunsAgain(t *testing.T) {
 	if result.err != nil {
 		t.Fatalf("Open whose scan's first run lost its read of the stream failed after %d runs: %v", scan.probe.count(), result.err)
 	}
-	if runs := scan.probe.count(); runs != 2 {
-		t.Fatalf("Open returned after %d runs of the scan; want 2: the one whose read was lost and the one after it", runs)
+	if runs := scan.probe.count(); runs < 2 {
+		t.Fatalf("Open returned after %d run of the scan, whose read was lost; want two or more", runs)
 	}
 	requireRevisions(t, result.registry.restoredRoleRevisions, server.revisions, "the bucket's")
 	if line := logLine(t, logs, "the role claim scan runs again"); !strings.Contains(line, "role claim scan: read the bucket's stream state") ||

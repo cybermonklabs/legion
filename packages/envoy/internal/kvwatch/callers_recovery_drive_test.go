@@ -109,11 +109,11 @@ func TestARewatchWhoseStreamReadLostItsConnectionIsMadeAgainByTheReconnectsHookR
 	if len(into.reads()) <= begun {
 		t.Fatalf("the Rewatch of the run the reconnect after the drop brought answered nil and began no read of the bucket on the new connection: %d reads begun, as many as before it", begun)
 	}
-	testwait.Until(t, "the read of the bucket the second run's Rewatch began to complete", func() (int, bool) {
+	testwait.Until(t, "the read of the bucket the second run's Rewatch began to complete, and the watcher to follow", func() (int, bool) {
 		completed := len(into.completions())
-		return completed, completed > reads
+		return completed, completed > reads && w.Following()
 	})
-	if w.Err() != nil || !w.Following() || !into.has("kept") || !into.has("written-while-down") {
-		t.Fatalf("after the run that rewatched: watcher error %v, following %v, kept %v, written while down %v; want the bucket read again whole", w.Err(), w.Following(), into.has("kept"), into.has("written-while-down"))
+	if w.Err() != nil || !into.has("kept") || !into.has("written-while-down") {
+		t.Fatalf("after the run that rewatched: watcher error %v, kept %v, written while down %v; want the bucket read again whole", w.Err(), into.has("kept"), into.has("written-while-down"))
 	}
 }

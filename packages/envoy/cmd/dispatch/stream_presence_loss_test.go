@@ -24,7 +24,9 @@ func TestAStreamReadLostWithItsConnectionLeavesPresenceUnknownAndIsReadAgain(t *
 	held := hold.Hold("$JS.API.STREAM.INFO." + bus.Stream)
 	log := &logtest.Recorder{}
 	answer := make(chan streamState, 1)
-	go func() { answer <- checkStreamAtStart(testwait.Context(t), publisher, clock.Real(), slog.New(log)) }()
+	go func() {
+		answer <- checkStreamAtStart(testwait.Context(t), publisher, clocktest.New(time.Now()), slog.New(log))
+	}()
 	testwait.Receive(t, "the hold to withhold the start's stream read", held.Withheld())
 	hold.Cut()
 	state := testwait.Receive(t, "the start check whose read the drop lost", answer)

@@ -1,15 +1,33 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
+
+type failedCIReads struct {
+	delivery.CIRecords
+	failed chan error
+}
+
+func (r failedCIReads) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+	state, held, err := r.CIRecords.Head(ctx, owner, repo, number, sha)
+	if err != nil {
+		r.failed <- err
+	}
+	return state, held, err
+}
 
 func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t *testing.T) {
 	t.Parallel()
@@ -17,13 +35,14 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	listener := newListenerCIRig(t)
 	hold := testnats.StartReplyHold(t, listener.uri)
 	testcleanup.Add(t, hold.Restore)
-	client, err := bus.Connect([]string{hold.URL()}, bus.WithReconnectWait(10*time.Millisecond))
+	client, err := bus.Connect([]string{hold.URL()}, bustest.Held(t, bus.WithReconnectWait(10*time.Millisecond))...)
 	if err != nil {
 		t.Fatalf("connect through the hold: %v", err)
 	}
 	testcleanup.Add(t, client.Close)
 	conn := client.Connection()
-	served, _ := newSettlerServerWith(t, rig.database, settlerServerOptions{ciRecords: listener.open(conn)})
+	records := failedCIReads{CIRecords: listener.open(conn), failed: make(chan error, 8)}
+	served, _ := newSettlerServerWith(t, rig.database, settlerServerOptions{ciRecords: records})
 	leases, err := rig.callers.For("check states retry")
 	if err != nil {
 		t.Fatalf("reserve a lease connection for the settler: %v", err)
@@ -53,6 +72,9 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	}
 	wantEvents(t, "the settle whose MaxAge read the drop lost", eventsOfCheck(checkStateEventsAfter(t, rig.database, after), "k3", eachHeadH1),
 		stateWant{"k3", eachHeadH1, "unknown", "read_failed"})
+	if err := testwait.Receive(t, "the error of the settle's read of the CI record", records.failed); !errors.Is(err, bus.ErrRequestLostWithConnection) {
+		t.Fatalf("the settle's read of the CI record whose MaxAge read the drop lost answered %v, want bus.ErrRequestLostWithConnection", err)
+	}
 	wantRetryDuring(t, marksHeld(t, rig.database, rig.issue), began, ended, schedule.retry)
 	testwait.Until(t, "the client to reconnect once the hold was restored", func() (string, bool) {
 		return conn.Status().String(), conn.IsConnected()

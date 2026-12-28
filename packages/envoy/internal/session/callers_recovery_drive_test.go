@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -39,16 +40,9 @@ func newKnownLossRig(t *testing.T) knownLossRig {
 	clock := &knownClock{at: time.Now()}
 	timers := clocktest.New(clock.Now())
 	logs := &logtest.Buffer{}
-	known := openKnownOn(t, conn, clock.Now, WithKnownSessionTimers(timers), WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
+	notReady := KnownSessionTouches{Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
+	known := openKnownOn(t, conn, clock.Now, WithKnownSessionTouches(notReady), WithKnownSessionTimers(timers), WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
 	return knownLossRig{hold: hold, conn: conn, known: known, clock: clock, timers: timers, logs: logs}
-}
-
-func (r knownLossRig) cutAt(t *testing.T, prefix string, d time.Duration) {
-	t.Helper()
-	held := r.hold.Hold(prefix)
-	r.timers.Advance(d)
-	testwait.Receive(t, "the hold to withhold the reply to the pass's request on "+prefix, held.Withheld())
-	r.hold.Cut()
 }
 
 func (r knownLossRig) restore(t *testing.T) {
@@ -107,7 +101,10 @@ func TestAKnownSessionChunkCollectionLostWithItsConnectionIsMadeAgainByTheNextPa
 
 	first := r.timers.Now().Add(knownSessionSweepInterval)
 	r.timers.AwaitArmedAt(t, "the sweep's hourly tick", first)
-	r.cutAt(t, "$KV."+bus.KnownSessionBucket+"."+kvchunk.Prefix, knownSessionSweepInterval)
+	held := r.hold.Hold("$KV." + bus.KnownSessionBucket + "." + kvchunk.Prefix)
+	r.timers.Advance(knownSessionSweepInterval)
+	testwait.Receive(t, "the hold to withhold the reply to the pass's first chunk delete", held.Withheld())
+	r.hold.Cut()
 	r.timers.AwaitArmedAt(t, "the sweep's hourly tick after the pass whose chunk delete the drop lost, armed once that pass returned", first.Add(knownSessionSweepInterval))
 	r.requireLine(t, "the known-session store could not collect the chunks no record names", "chunks_collected=0")
 
@@ -144,8 +141,18 @@ func TestAChunkMarkerPurgeLostWithItsConnectionKeepsItsMarkersForTheNextPass(t *
 
 	tick := r.timers.Now().Add(kvchunk.MarkerGrace)
 	r.timers.AwaitArmedAt(t, "the sweep's marker tick", tick)
-	r.cutAt(t, "$JS.API.STREAM.PURGE.KV_"+bus.KnownSessionBucket, kvchunk.MarkerGrace)
-	r.timers.AwaitArmedAt(t, "the sweep's marker tick after the pass whose purge the drop lost, armed once that pass returned", tick.Add(kvchunk.MarkerGrace))
+	ctx := testwait.Context(t)
+	held := r.hold.Hold("$JS.API.STREAM.PURGE.KV_" + bus.KnownSessionBucket)
+	passed := make(chan error, 1)
+	go func() {
+		_, err := r.known.purgeChunkMarkers(ctx)
+		passed <- err
+	}()
+	testwait.Receive(t, "the hold to withhold the reply to the pass's purge", held.Withheld())
+	r.hold.Cut()
+	if err := testwait.Receive(t, "the pass whose purge the drop lost to answer while every reconnect is refused", passed); !errors.Is(err, bus.ErrRequestLostWithConnection) {
+		t.Fatalf("the pass whose purge the drop lost answered %v, want bus.ErrRequestLostWithConnection", err)
+	}
 	r.requireLine(t, "the known-session store could not purge the markers of its replaced chunks",
 		"markers_purged=0", fmt.Sprintf("markers_due=%d", replaced))
 	if kept := r.due(); kept != replaced {
@@ -154,7 +161,7 @@ func TestAChunkMarkerPurgeLostWithItsConnectionKeepsItsMarkersForTheNextPass(t *
 
 	r.restore(t)
 	r.timers.Advance(kvchunk.MarkerGrace)
-	r.timers.AwaitArmedAt(t, "the sweep's marker tick after the next pass, armed once that pass returned", tick.Add(2*kvchunk.MarkerGrace))
+	r.timers.AwaitArmedAt(t, "the sweep's marker tick after the next pass, armed once that pass returned", tick.Add(kvchunk.MarkerGrace))
 	if subjects, kept := chunkSubjects(t, r.conn), r.due(); subjects != live || kept != 0 {
 		t.Fatalf("after the next marker pass the bucket holds %d chunk subjects and the store keeps %d markers, want the record's %d live chunks and none", subjects, kept, live)
 	}

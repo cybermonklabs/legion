@@ -2,6 +2,7 @@ package kvwatch_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -27,11 +29,7 @@ func TestAWatcherOpenTheDropLostIsMadeAgainByTheNextRunOfTheReconnectHooks(t *te
 			t.Parallel()
 			const bucket = "kvwatch-reopen-lost"
 			relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.INFO.KV_"+bucket)
-			client, err := bus.Connect([]string{relay.URL()}, bus.WithReconnectWait(10*time.Millisecond))
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(client.Close)
+			client := bustest.HeldClient(t, relay.URL(), bus.WithReconnectWait(10*time.Millisecond))
 			js, err := bus.JetStreamOn(client.Connection(), testnats.MaxWait(t))
 			if err != nil {
 				t.Fatal(err)
@@ -45,10 +43,16 @@ func TestAWatcherOpenTheDropLostIsMadeAgainByTheNextRunOfTheReconnectHooks(t *te
 			t.Cleanup(w.Stop)
 			w.Start()
 			eventually(t, "the watcher's first complete read", w.Following)
-			runs := make(chan error, 16)
+			completed := len(into.completions())
+			type hookRun struct {
+				err   error
+				begun int
+			}
+			runs := make(chan hookRun, 16)
 			client.AddReconnectHook(func(ctx context.Context, conn *natsgo.Conn) error {
+				before := len(into.reads())
 				err := w.Rewatch(ctx, conn)
-				runs <- err
+				runs <- hookRun{err: err, begun: len(into.reads()) - before}
 				return err
 			})
 
@@ -59,13 +63,19 @@ func TestAWatcherOpenTheDropLostIsMadeAgainByTheNextRunOfTheReconnectHooks(t *te
 				return sent, sent > row.pass
 			})
 			relay.Drop()
-			if err := testwait.Receive(t, "the end of the hook run whose open the drop lost", runs); err == nil || !strings.HasPrefix(err.Error(), "open reopen loss KV bucket: ") {
-				t.Fatalf("the hook run whose open the drop lost ended with %v, want its open of the bucket to fail at the drop", err)
+			lost := testwait.Receive(t, "the end of the hook run whose open the drop lost", runs)
+			if lost.err == nil || !strings.HasPrefix(lost.err.Error(), "open reopen loss KV bucket: ") ||
+				!errors.Is(lost.err, bus.ErrRequestLostWithConnection) && !errors.Is(lost.err, context.Canceled) {
+				t.Fatalf("the hook run whose open the drop lost ended with %v, want the open's failure: the drop's loss, or the end of the run the drop ended", lost.err)
 			}
-			if err := testwait.Receive(t, "the next run of the reconnect hooks once the connection was back", runs); err != nil {
-				t.Fatalf("the next run of the reconnect hooks once the connection was back = %v, want the watcher moved", err)
+			next := testwait.Receive(t, "the next run of the reconnect hooks once the connection was back", runs)
+			if next.err != nil || next.begun == 0 {
+				t.Fatalf("the next run of the reconnect hooks once the connection was back = %v and began %d reads of the bucket, want the watcher moved and reading the bucket again", next.err, next.begun)
 			}
-			eventually(t, "the moved watcher's read to complete", w.Following)
+			testwait.Until(t, "the read the moved watcher began to complete", func() (int, bool) {
+				done := len(into.completions())
+				return done, done > completed && w.Following()
+			})
 			if _, err := w.KV().Put("after-the-move", []byte("1")); err != nil {
 				t.Fatalf("a write through the moved handle: %v", err)
 			}

@@ -64,6 +64,7 @@ go_test(
     shared_inner = True,  # The model supplies its own selector.
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",

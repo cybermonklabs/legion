@@ -13,7 +13,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -21,7 +23,10 @@ func TestAKnownRecordLastSeenWriteTheDropLostIsAnsweredAndEachCallerActsAgain(t 
 	t.Parallel()
 	t.Run("the sweep's next pass touches the record again", func(t *testing.T) {
 		t.Parallel()
-		r := newSessionLossRig(t)
+		proxy := testnats.StartProxy(t, testnats.URL(t))
+		t.Cleanup(proxy.Restore)
+		conn := bustest.Fixture(bustest.HeldClient(t, proxy.URL(), bus.WithReconnectWait(10*time.Millisecond)).Connection())
+		ctx := testwait.Context(t)
 		const sessionID = "ses_touch_lost"
 		clk := &knownClock{at: time.Now().Truncate(time.Millisecond)}
 		timers := clocktest.New(clk.Now())
@@ -29,11 +34,12 @@ func TestAKnownRecordLastSeenWriteTheDropLostIsAnsweredAndEachCallerActsAgain(t 
 		touches := KnownSessionTouches{Sessions: func() []ListedSession {
 			return []ListedSession{{SessionID: sessionID, UpdatedAt: clk.Now().UnixMilli()}}
 		}, Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
-		known := openKnownOn(t, r.client.Connection(), clk.Now, WithKnownSessionTimers(timers), WithKnownSessionTouches(touches), WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
+		known := openKnownOn(t, conn, clk.Now, WithKnownSessionTimers(timers), WithKnownSessionTouches(touches), WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
 		next := timers.Now().Add(time.Hour)
 		timers.AwaitArmedAt(t, "the known store's hourly sweep", next)
-		raw := rawKnown(t, r.client.Connection())
-		value, err := json.Marshal(KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.touch"}, LastSeen: clk.Now().Add(-25 * time.Hour).UnixMilli()})
+		raw := rawKnown(t, conn)
+		stored := clk.Now().Add(-25 * time.Hour).UnixMilli()
+		value, err := json.Marshal(KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.touch"}, LastSeen: stored})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -45,32 +51,33 @@ func TestAKnownRecordLastSeenWriteTheDropLostIsAnsweredAndEachCallerActsAgain(t 
 			return ok, ok
 		})
 
-		held := r.hold.Hold("$KV." + bus.KnownSessionBucket + "." + sessionID)
+		withheld := proxy.Withhold("$KV."+bus.KnownSessionBucket+"."+sessionID, "")
+		t.Cleanup(withheld.Release)
 		touched := make(chan struct{})
 		go func() {
 			defer close(touched)
-			known.touchDue(r.ctx)
+			known.touchDue(ctx)
 		}()
-		testwait.Receive(t, "the hold to withhold the reply of the touch's write", held.Withheld())
-		r.hold.Cut()
-		testwait.Receive(t, "the touches to answer while the hold refuses every reconnect", touched)
-		r.hold.Restore()
+		testwait.Receive(t, "the proxy to keep the touch's write from the server", withheld.Held())
+		proxy.Cut()
+		testwait.Receive(t, "the touches to answer while the proxy refuses every reconnect", touched)
+		withheld.Release()
+		proxy.Restore()
 		warning := logs.Lines("the known-session store could not touch the records of some of this machine's sessions; the next pass tries them again")
 		if !strings.Contains(warning, "touches_failed=1") || !strings.Contains(warning, bus.ErrRequestLostWithConnection.Error()) {
 			t.Fatalf("the touches whose write the drop lost logged %q, want the pass's one WARN counting the failed touch and naming the loss:\n%s", warning, logs.String())
 		}
 		testwait.Until(t, "the store's client to reconnect", func() (string, bool) {
-			return r.client.Connection().Status().String(), r.client.Connection().IsConnected()
+			return conn.Status().String(), conn.IsConnected()
 		})
 
-		if got, found, err := known.Read(r.ctx, sessionID); err != nil || !found || got.LastSeen != clk.Now().UnixMilli() {
-			t.Fatalf("the record the lost touch left: %+v, %t, %v; want the touch landed at %d", got, found, err, clk.Now().UnixMilli())
+		if got, found, err := known.Read(ctx, sessionID); err != nil || !found || got.LastSeen != stored {
+			t.Fatalf("the record after the touch the server never received: %+v, %t, %v; want last_seen still %d", got, found, err, stored)
 		}
-		clk.set(clk.Now().Add(25 * time.Hour))
 		timers.Set(next)
 		timers.AwaitArmedAt(t, "the next hourly pass to finish", next.Add(time.Hour))
-		if got, found, err := known.Read(r.ctx, sessionID); err != nil || !found || got.LastSeen != clk.Now().UnixMilli() {
-			t.Fatalf("the record after the next pass: %+v, %t, %v; want it touched at %d", got, found, err, clk.Now().UnixMilli())
+		if got, found, err := known.Read(ctx, sessionID); err != nil || !found || got.LastSeen != clk.Now().UnixMilli() {
+			t.Fatalf("the record after the next pass: %+v, %t, %v; want the lost touch made again, at %d", got, found, err, clk.Now().UnixMilli())
 		}
 		if warnings := strings.Count(logs.String(), "could not touch the records"); warnings != 1 {
 			t.Fatalf("the store logged %d touch failures, want the lost pass's one alone:\n%s", warnings, logs.String())

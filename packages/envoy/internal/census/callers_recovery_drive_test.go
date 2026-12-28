@@ -11,6 +11,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
@@ -103,11 +104,7 @@ func newStepLossRig(t *testing.T) *stepLossRig {
 	knownBucket(t, natsgo.KeyValueConfig{History: 1, TTL: 30 * 24 * time.Hour})
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	t.Cleanup(hold.Restore)
-	client, err := bus.Connect([]string{hold.URL()}, bus.WithReconnectWait(10*time.Millisecond))
-	if err != nil {
-		t.Fatalf("connect through the hold: %v", err)
-	}
-	t.Cleanup(client.Close)
+	client := bustest.HeldClient(t, hold.URL(), bus.WithReconnectWait(10*time.Millisecond))
 	ctx := testwait.Context(t)
 	kv, err := bus.OpenKeyValue(ctx, client.Connection(), client.JS(), bus.KnownSessionBucket)
 	if err != nil {
@@ -126,6 +123,7 @@ func newStepLossRig(t *testing.T) *stepLossRig {
 
 func (r *stepLossRig) requireStep(t *testing.T, what string, want ...string) []storeCall {
 	t.Helper()
+	before := r.p.published.Load()
 	r.store.calls = nil
 	r.p.step(r.ctx)
 	calls := r.store.calls
@@ -141,8 +139,9 @@ func (r *stepLossRig) requireStep(t *testing.T, what string, want ...string) []s
 	if at < len(want) {
 		t.Fatalf("%s made %v, want %v among them in that order", what, calls, want)
 	}
-	if r.p.published.Load() == nil {
-		t.Fatalf("%s published no report; its calls: %v\n%s", what, calls, r.logs.String())
+	report := r.p.published.Load()
+	if report == nil || before != nil && report.capture == before.capture {
+		t.Fatalf("%s published no report of its own; its calls: %v\n%s", what, calls, r.logs.String())
 	}
 	return calls
 }

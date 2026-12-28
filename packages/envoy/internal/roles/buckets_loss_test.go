@@ -36,11 +36,7 @@ func TestABucketsReadLostWithItsConnectionInFlightIsReadAgainOnTheNewConnection(
 		t.Run(row.name, func(t *testing.T) {
 			_, url := testnats.Start(t)
 			relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.DIRECT.GET.KV_"+row.bucket+".$KV."+row.bucket+"."+row.key)
-			client, err := bus.Connect([]string{relay.URL()}, bus.WithPromptReconnect())
-			if err != nil {
-				t.Fatalf("connect through the relay: %v", err)
-			}
-			t.Cleanup(client.Close)
+			client := bustest.HeldClient(t, relay.URL(), bus.WithPromptReconnect())
 			bustest.Fixture(client.Connection())
 			js := client.JS()
 			if _, err := bus.EnsureKeyValue(t.Context(), client.Connection(), js, &nats.KeyValueConfig{Bucket: row.bucket, Storage: nats.MemoryStorage}); err != nil {
