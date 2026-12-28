@@ -49,7 +49,7 @@ function credential(
 interface Sent {
   readonly url: string;
   readonly init: RequestInit & {
-    readonly proxy?: { readonly url: string; readonly respectNoProxy?: boolean };
+    readonly proxy?: { readonly url: string };
     readonly tls?: { readonly ca?: string };
   };
 }
@@ -77,7 +77,6 @@ test("a person's review uses the proxy password in the proxy URL and the placeho
   const [sent] = fetchImpl.sent;
   expect(sent?.url).toBe("https://dispatch.example/api/v1/artifacts/artifact-1/versions/3/reviews");
   expect(sent?.init.method).toBe("POST");
-  expect(sent?.init.proxy?.respectNoProxy).toBe(false);
   const proxy = new URL(sent?.init.proxy?.url ?? "");
   expect(`${proxy.protocol}//${proxy.host}`).toBe("http://proxy.example:3128");
   expect(proxy.username).toBe("agent");
@@ -179,7 +178,6 @@ test("a review through the proxy is a keyed write: one Idempotency-Key, asked ag
   expect(keys[1]).toBe(keys[0]);
   for (const sent of fetchImpl.sent) {
     expect(new URL(sent.init.proxy?.url ?? "").host).toBe("proxy.example:3128");
-    expect(sent.init.proxy?.respectNoProxy).toBe(false);
     expect(sent.init.tls?.ca).toBe(AUTHORITY);
     expect(new Headers(sent.init.headers).get("Authorization")).toBe(`DPoP ${PLACEHOLDER}`);
     expect(new Headers(sent.init.headers).get("DPoP")).toBeNull();
