@@ -11,6 +11,7 @@ remaining_0_outranks_retry_after	403	0	60	Forbidden	gh: Forbidden (HTTP 403)	unc
 permission_sentence	403	-	-	Resource not accessible by integration	gh: Resource not accessible by integration (HTTP 403)	none	none
 permission_sentence_whatever_the_headers	403	0	60	Resource not accessible by integration	gh: Resource not accessible by integration (HTTP 403)	none	none
 permission_sentence_quoting_rate_words	403	-	-	Resource not accessible by integration	##[error]Resource not accessible by integration (the step's retry reads API rate limit exceeded as a limit)	none	none
+permission_message_with_a_limit_in_its_errors	403	-	-	Resource not accessible by integration	HTTP/2 403\n{"message":"Resource not accessible by integration","errors":[{"message":"API rate limit exceeded for installation ID 4242."}]}	none	skip
 admin_rights	403	-	-	Must have admin rights to Repository.	gh: Must have admin rights to Repository. (HTTP 403)	none	none
 too_many_requests_429	429	-	-	Too Many Requests	gh: Too Many Requests (HTTP 429)	unclassified	unclassified
 bare_http_403_at_line_end	403	-	-	-	Error: the release read failed: HTTP 403	unclassified	skip
