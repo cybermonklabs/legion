@@ -1,0 +1,106 @@
+load("//bazel/bun:defs.bzl", "bun_build", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+
+_SRCS = glob(
+    [
+        "bin/**",
+        "src/**",
+        "package.json",
+        "tsconfig.json",
+    ],
+    exclude = ["**/*.test.ts"],
+)
+
+_PACK_DATA = _SRCS + [
+    "README.md",
+    "//:bun_install_inputs",
+    "//packages/envoy-client:dispatch_cli",
+    "//packages/envoy-client:srcs",
+    "//packages/pi-shared:test_support",
+    "//packages/test-fixtures:srcs",
+    "//scripts:bundled-dependencies.ts",
+    "//scripts:pi-plugin-prepack.sh",
+    "//scripts:plugin-skills.ts",
+    "//scripts:third-party-notices.ts",
+    "//scripts/e2e/lib:pack-plugin.sh",
+    "//skills:tree",
+]
+
+bun_test(
+    name = "bun_test",
+    size = "small",
+    srcs = ["src/extension.test.ts"],
+    bun_args = ["src/extension.test.ts"],
+    data = _SRCS,
+    install = False,
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_pack",
+    size = "small",
+    srcs = ["test/pack.test.ts"],
+    bun_args = [
+        "--timeout",
+        "50000",
+        "test/pack.test.ts",
+    ],
+    data = _PACK_DATA,
+    script = None,
+    tools = ["tar"],
+)
+
+bun_script_test(
+    name = "typecheck",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "--no-install",
+        "tsgo",
+        "--noEmit",
+    ],
+    data = _PACK_DATA + glob(["**/*.test.ts"]),
+    tools = ["node"],
+)
+
+bun_build(
+    name = "dispatch_cli_bundle",
+    srcs = [
+        "package.json",
+        "//packages/envoy-client:dispatch_cli",
+        "//packages/envoy-client:srcs",
+    ],
+    command = [
+        "bash",
+        "../../packages/envoy-client/scripts/build-dispatch-cli.sh",
+        "bundle",
+    ],
+    out_dir = "bundle",
+    visibility = [
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//scripts:__pkg__",
+    ],
+)
+
+exports_files(
+    [
+        "ARCHITECTURE.md",
+        "package.json",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "changelog",
+    srcs = [".changie.yaml"] + glob(
+        [".changes/unreleased/**"],
+        allow_empty = True,
+    ),
+    visibility = ["//visibility:private"],
+)
+
+all_files()
+
+workspace_sources(name = "tree")

@@ -71,7 +71,6 @@ func (s *server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 	ctx := r.Context()
 	var page continuedFirstPage
 	var items []issueListItemV2
-	var ok bool
 	if read.routeStatus == "" {
 		err := s.inContinuationSnapshot(ctx, func(tx pgx.Tx) error {
 			var pageKeys []string
@@ -86,8 +85,9 @@ func (s *server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		items, ok = s.enrichIssueListV2(w, r, items, read.known)
+		s.enrichIssueListV2(ctx, items, read.known)
 	} else {
+		var ok bool
 		items, ok = s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.inContinuationSnapshot,
 			func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
 				return readContinuedRouteCandidates(ctx, tx, read)
@@ -100,9 +100,9 @@ func (s *server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 				}
 				return readFirstPageItems(ctx, tx, read, pageKeys)
 			})
-	}
-	if !ok {
-		return
+		if !ok {
+			return
+		}
 	}
 	var link string
 	if page.expires != nil {
@@ -502,9 +502,7 @@ func (s *server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 		writeError(w, r, apicode.PageTokenExpired, pageTokenLostMessage)
 		return
 	}
-	if items, ok = s.enrichIssueListV2(w, r, items, nil); !ok {
-		return
-	}
+	s.enrichIssueListV2(ctx, items, nil)
 	var link string
 	if end := place + len(items); end < total {
 		link = continuedPageLink(r, continuation.Token{ID: token.ID, Place: uint32(end), Expires: *header.expiresAt})

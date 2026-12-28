@@ -2967,7 +2967,7 @@ func TestAContinuedFirstPageKeepsItsTransactionSettingsInsideItsTransaction(t *t
 	}
 }
 
-type planSettings struct {
+type keyPlanSettings struct {
 	seqScan        string
 	bitmapScan     string
 	sort           string
@@ -2977,12 +2977,12 @@ type planSettings struct {
 
 type observedPlanSettings struct {
 	sql      string
-	settings planSettings
+	settings keyPlanSettings
 }
 
-func readPlanSettings(t testing.TB, ctx context.Context, connection *pgx.Conn) planSettings {
+func readKeyPlanSettings(t testing.TB, ctx context.Context, connection *pgx.Conn) keyPlanSettings {
 	t.Helper()
-	var got planSettings
+	var got keyPlanSettings
 	if err := connection.QueryRow(ctx, `select current_setting('enable_seqscan'), current_setting('enable_bitmapscan'), current_setting('enable_sort'), current_setting('work_mem'), current_setting('random_page_cost')`).Scan(
 		&got.seqScan, &got.bitmapScan, &got.sort, &got.workMem, &got.randomPageCost,
 	); err != nil {
@@ -2991,7 +2991,7 @@ func readPlanSettings(t testing.TB, ctx context.Context, connection *pgx.Conn) p
 	return got
 }
 
-func requirePlanPins(t testing.TB, label string, observed []observedPlanSettings, sent []speedStatement, keyText, set, restore string, baseline planSettings) {
+func requirePlanPins(t testing.TB, label string, observed []observedPlanSettings, sent []speedStatement, keyText, set, restore string, baseline keyPlanSettings) {
 	t.Helper()
 	texts := make([]string, len(sent))
 	for i, statement := range sent {
@@ -3052,16 +3052,16 @@ func TestAPlainContinuedFirstPagePinsItsKeyStatementAlone(t *testing.T) {
 	byKeyText := texts["key_paged"]
 	reader := corpus.Member
 
-	observe := func(t *testing.T, target string, extraHook func(connection *pgx.Conn, sql string)) ([]observedPlanSettings, []speedStatement, planSettings) {
+	observe := func(t *testing.T, target string, extraHook func(connection *pgx.Conn, sql string)) ([]observedPlanSettings, []speedStatement, keyPlanSettings) {
 		t.Helper()
 		var observed []observedPlanSettings
-		var baseline planSettings
+		var baseline keyPlanSettings
 		haveBaseline := false
 		rig.trace.setHook(func(_ context.Context, connection *pgx.Conn, sql string, _ []any) {
 			if extraHook != nil {
 				extraHook(connection, sql)
 			}
-			settings := readPlanSettings(t, ctx, connection)
+			settings := readKeyPlanSettings(t, ctx, connection)
 			if !haveBaseline {
 				baseline = settings
 				haveBaseline = true
@@ -3104,7 +3104,7 @@ func TestAPlainContinuedFirstPagePinsItsKeyStatementAlone(t *testing.T) {
 				t.Fatalf("builder wrote no key statement %q", row.keyName)
 			}
 			observed, sent, baseline := observe(t, row.target, nil)
-			if baseline != (planSettings{seqScan: "on", bitmapScan: "on", sort: "on", workMem: "4MB", randomPageCost: "4"}) {
+			if baseline != (keyPlanSettings{seqScan: "on", bitmapScan: "on", sort: "on", workMem: "4MB", randomPageCost: "4"}) {
 				t.Fatalf("connection baseline settings %+v, want the defaults", baseline)
 			}
 			requirePlanPins(t, row.name, observed, sent, keyText, row.settings[0], row.settings[1], baseline)
@@ -3137,7 +3137,7 @@ func TestAPlainContinuedFirstPagePinsItsKeyStatementAlone(t *testing.T) {
 	})
 }
 
-func requireSettingsPutBack(t testing.TB, ctx context.Context, connection *pgx.Conn, label, set, restore string, session, want planSettings) {
+func requireSettingsPutBack(t testing.TB, ctx context.Context, connection *pgx.Conn, label, set, restore string, session, want keyPlanSettings) {
 	t.Helper()
 	tx, err := connection.Begin(ctx)
 	if err != nil {
@@ -3147,13 +3147,13 @@ func requireSettingsPutBack(t testing.TB, ctx context.Context, connection *pgx.C
 	if _, err := tx.Exec(ctx, set); err != nil {
 		t.Fatalf("%s: set: %v", label, err)
 	}
-	if got := readPlanSettings(t, ctx, connection); got != want {
+	if got := readKeyPlanSettings(t, ctx, connection); got != want {
 		t.Errorf("%s: after the set the settings are %+v, want %+v", label, got, want)
 	}
 	if _, err := tx.Exec(ctx, restore); err != nil {
 		t.Fatalf("%s: restore: %v", label, err)
 	}
-	if got := readPlanSettings(t, ctx, connection); got != session {
+	if got := readKeyPlanSettings(t, ctx, connection); got != session {
 		t.Errorf("%s: after the restore the settings are %+v, want the session's %+v", label, got, session)
 	}
 }
@@ -3180,9 +3180,9 @@ func TestTheKeyStatementSettingsPutBackTheirEarlierValues(t *testing.T) {
 	defer func() {
 		_, _ = connection.Exec(context.WithoutCancel(ctx), `reset enable_seqscan; reset work_mem; reset random_page_cost`)
 	}()
-	session := planSettings{seqScan: "off", bitmapScan: "on", sort: "on", workMem: "5MB", randomPageCost: "2"}
-	pinned := planSettings{seqScan: "off", bitmapScan: "off", sort: "off", workMem: "5MB", randomPageCost: "2"}
-	planner := planSettings{seqScan: "off", bitmapScan: "on", sort: "on", workMem: issueKeyStatementWorkMem, randomPageCost: issueKeyStatementRandomPageCost}
+	session := keyPlanSettings{seqScan: "off", bitmapScan: "on", sort: "on", workMem: "5MB", randomPageCost: "2"}
+	pinned := keyPlanSettings{seqScan: "off", bitmapScan: "off", sort: "off", workMem: "5MB", randomPageCost: "2"}
+	planner := keyPlanSettings{seqScan: "off", bitmapScan: "on", sort: "on", workMem: issueKeyStatementWorkMem, randomPageCost: issueKeyStatementRandomPageCost}
 	requireSettingsPutBack(t, ctx, connection.Conn(), "the plan pins", issueKeyStatementPins.set, issueKeyStatementPins.restore, session, pinned)
 	requireSettingsPutBack(t, ctx, connection.Conn(), "the planner's settings", issueKeyStatementPlanner.set, issueKeyStatementPlanner.restore, session, planner)
 

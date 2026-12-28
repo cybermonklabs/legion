@@ -503,7 +503,13 @@ func newFakeListenerServer(t *testing.T, roster *fakeRoster) string {
 // from the stored tables, the member advances= too, and the non-member, who sees every project but
 // PB, reads advances= from them less each entry a hidden issue cuts.
 //
-// Each reader's rows are a test of their own, so that neither holds Bazel's 60 s case cap.
+// A build that ends a row's priority at the first issue its reader may not read answers the
+// non-member g2, h1, e5 and f6 no resolved_priority and fails; a build that names c3 as g2's or h1's
+// priority_from to the non-member fails; a build that gives the non-member g2 under ancestor=p, c3
+// in p's progress, or g2's and e5's access-01 entries fails; and a build that serves the stored
+// advances rows to every reader fails where the non-member gets g2 and
+// e5 under advances=access-01. Each reader's rows are a test of their own, so that neither holds
+// Bazel's 60 s case cap.
 func TestTheAncestorFilterAnswersAMemberEveryIssueItMayReadBelowTheAnchor(t *testing.T) {
 	t.Parallel()
 	ancestorFilterAnswersWhatTheReaderMayRead(t, true)

@@ -27,6 +27,7 @@ const (
 
 	readAskMax   = 6 * time.Hour
 	readAskRetry = time.Minute
+	rerunAskFor  = 6 * time.Hour
 )
 
 func readKey(owner, repo, number, sha string) string {
@@ -121,13 +122,18 @@ type owedRead struct {
 }
 
 func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) {
-	if !r.waiting {
+	first := now
+	switch {
+	case r.waiting:
+	case r.rerun && now < r.LastEventAt+rerunAskFor.Milliseconds():
+		first = r.LastEventAt + z.debounce.Milliseconds()
+	default:
 		delete(z.reads, key)
 		return
 	}
 	ask, held := z.reads[key]
 	if !held || ask.snapshot != r.snapshot {
-		ask = readAsk{snapshot: r.snapshot, nextAt: now}
+		ask = readAsk{snapshot: r.snapshot, nextAt: first}
 	}
 	if now >= ask.nextAt {
 		ask.asks++
@@ -135,7 +141,11 @@ func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) {
 		z.owedReads = append(z.owedReads, owedRead{key: key, head: r.CIHead, asks: ask.asks})
 	}
 	z.reads[key] = ask
-	z.queue.set(key, ask.nextAt)
+	at := ask.nextAt
+	if line := heldLineAt(r); now < line {
+		at = min(at, line)
+	}
+	z.queue.set(key, at)
 }
 
 func (z *summarizer) askOwedReads(ctx context.Context, logger *logging.Logger, now int64) {
