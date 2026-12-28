@@ -87,10 +87,13 @@ func (b *book) changes(session string, read entry, change func(*entry)) bool {
 }
 
 // answers are what one service has answered to the owner's marks, as far as the owner's reader gave them.
+// came holds the sessions whose value came with the last step, and isWhole is true where that step also
+// proves each other one missing.
 type answers struct {
-	reader   *markstore.Reader
-	values   map[string]markstore.Value
-	isShared bool
+	reader            *markstore.Reader
+	values            map[string]markstore.Value
+	came              map[string]bool
+	isWhole, isShared bool
 }
 
 func (a *answers) readAll(ctx context.Context) error {
@@ -98,31 +101,39 @@ func (a *answers) readAll(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if !keys.IsShared {
-		a.values = map[string]markstore.Value{}
-	}
-	a.isShared = keys.IsShared
+	a.values, a.isShared, a.isWhole = map[string]markstore.Value{}, keys.IsShared, !keys.IsShared
 	a.take(keys.Keys)
 	return nil
 }
 
 func (a *answers) next(wait time.Duration) error {
 	keys, err := a.reader.Next(wait)
+	a.isWhole = false
 	a.take(keys)
 	return err
 }
 
 func (a *answers) take(keys []markstore.Key) {
+	a.came = map[string]bool{}
 	for _, key := range keys {
 		name, ok := native.ParseMarkKey(key.Name)
-		switch {
-		case !ok:
-		case key.Data == nil:
-			delete(a.values, name.Session)
-		default:
-			a.values[name.Session] = key.Value
+		if !ok {
+			continue
 		}
+		a.came[name.Session] = true
+		if key.Data == nil {
+			delete(a.values, name.Session)
+			continue
+		}
+		a.values[name.Session] = key.Value
 	}
+}
+
+// differs reports whether the answer to session is another one than kept, where this step says so.
+func (a *answers) differs(session string, kept markstore.Value) bool {
+	value := a.values[session]
+	isSame := value.Revision == kept.Revision && string(value.Data) == string(kept.Data)
+	return !isSame && (a.isWhole || a.came[session])
 }
 
 func (a *answers) to(session, id string) (markstore.Value, native.Answer) {
@@ -193,6 +204,11 @@ func (o *owner) resumes(session string) {
 
 func (o *owner) step(ctx context.Context) error {
 	isFull := time.Since(o.passed) >= o.w.ages.pass
+	recorded := map[string]entry{}
+	for _, session := range o.book.sessions() {
+		recorded[session] = o.book.see(session)
+	}
+	before := o.marks.Marks
 	if err := o.reads(ctx, isFull); err != nil {
 		o.passed = time.Time{}
 		return err
@@ -208,14 +224,14 @@ func (o *owner) step(ctx context.Context) error {
 		}
 	}
 	if isFull && o.marks.Store != "" && !o.marks.IsComplete() && o.marks.Unread == 0 && !o.marks.IsShared {
-		if err := o.recovers(ctx); err != nil {
-			o.passed = time.Time{}
-			return err
-		}
+		err := o.recovers(ctx)
+		o.passed = time.Time{}
+		return err
 	}
 	var failures []error
-	for _, session := range o.book.sessions() {
-		if err := o.settles(ctx, session, isFull); err != nil {
+	for session, e := range recorded {
+		isNew := isFull || o.marks.Marks[session].Revision != before[session].Revision
+		if err := o.settles(ctx, session, e, isFull, isNew); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", session, err))
 			o.passed = time.Time{}
 		}
@@ -249,8 +265,10 @@ func (o *owner) isStanding(session string) bool {
 	return value.Data != nil && (err != nil || mark.State == native.MarkStateStands)
 }
 
-func (o *owner) settles(ctx context.Context, session string, isFull bool) error {
-	e := o.book.see(session)
+// settles compares what e says, which was recorded before the reading, with the reading. So an older
+// reading starts no agent that another process of the owner has frozen since. isNew says that the last step
+// tells of the mark.
+func (o *owner) settles(ctx context.Context, session string, e entry, isFull, isNew bool) error {
 	reading, isKnown := o.marks.Of(session)
 	mark, err := native.DecodeMark(reading.Mark.Data)
 	isSpoiled := reading.Mark.Data != nil && err != nil
@@ -265,7 +283,7 @@ func (o *owner) settles(ctx context.Context, session string, isFull bool) error 
 	switch e.state {
 	case isRunning:
 		if e.wants && !o.isOff.Load() {
-			if o.marks.IsComplete() && !o.isStanding(session) {
+			if isKnown && o.marks.IsComplete() && !o.isStanding(session) {
 				return o.begins(ctx, session, e)
 			}
 		}
@@ -293,8 +311,8 @@ func (o *owner) settles(ctx context.Context, session string, isFull bool) error 
 			e.agent.freezes()
 		})
 	case isSuspended:
-		sleeps := stands && same(mailValue, e.mail) && same(rolesValue, e.roles) && !o.isOff.Load() && !e.resumes
-		if sleeps || !isKnown && o.marks.IsShared {
+		isGone := !stands && isNew && (isKnown || !o.marks.IsShared)
+		if !isGone && !o.mail.differs(session, e.mail) && !o.roles.differs(session, e.roles) && !o.isOff.Load() && !e.resumes {
 			return nil
 		}
 		if isLost && !e.isEnded {
@@ -321,10 +339,6 @@ func (o *owner) settles(ctx context.Context, session string, isFull bool) error 
 		}
 	}
 	return nil
-}
-
-func same(a, b markstore.Value) bool {
-	return a.Revision == b.Revision && string(a.Data) == string(b.Data)
 }
 
 // begins records the suspend first, and then writes the mark.
@@ -417,8 +431,5 @@ func (o *owner) recovers(ctx context.Context) error {
 	if _, err := o.side.SetComplete(ctx, o.marks); err != nil {
 		return err
 	}
-	if err := o.w.holds.pass(ctx, o.name+" has written complete"); err != nil {
-		return err
-	}
-	return o.reads(ctx, true)
+	return o.w.holds.pass(ctx, o.name+" has written complete")
 }
