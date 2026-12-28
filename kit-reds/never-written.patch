@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/dispatch/app/scratch/scratchops/scratchops.go b/packages/envoy/internal/dispatch/app/scratch/scratchops/scratchops.go
+index 4e59f48..1721dab 100644
+--- a/packages/envoy/internal/dispatch/app/scratch/scratchops/scratchops.go
++++ b/packages/envoy/internal/dispatch/app/scratch/scratchops/scratchops.go
+@@ -19,6 +19,11 @@ type PaintQuery struct {
+ 	Shade string `query:"shade"`
+ }
+ 
++func (Paint) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
++	s.Properties["ghost"] = &huma.Schema{Type: huma.TypeString}
++	return s
++}
++
+ // Paint is what every scratch operation answers.
+ type Paint struct {
+ 	Name   string `json:"name"`
