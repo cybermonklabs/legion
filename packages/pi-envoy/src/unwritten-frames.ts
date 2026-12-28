@@ -311,15 +311,11 @@ export class UnwrittenFrames {
         return;
       }
       if (result !== undefined && typeof (result as PromiseLike<void>).then === "function") {
-        // The host returned a promise; keep the notice queued until it settles.
         notice.pending = true;
         (result as PromiseLike<void>).then(
           () => {
             const at = this.#notices.indexOf(notice);
             if (at < 0) return;
-            // The host may have switched sessions while the promise was in flight.
-            // hostIsOn reads the real host, not the cached vars.sessionID which
-            // may lag behind during reconciliation or rebind.
             if (!this.#host.hostIsOn(notice.sessionID)) return;
             this.#notices.splice(at, 1);
             if (notice.recorded) {
@@ -332,7 +328,6 @@ export class UnwrittenFrames {
             }
           },
           (error: unknown) => {
-            // Late failure after session switch or removal: ignore.
             if (!this.#notices.includes(notice)) return;
             notice.pending = false;
             this.#host.handNoticeFailed(error);

@@ -288,7 +288,6 @@ interface ChannelNotificationOf<Take, Block> {
   readonly dispatchMessageId?: string
   readonly take?: Take
   readonly blocks?: readonly Block[]
-  /** True for a notice that asks nothing of the model, which starts no turn in an idle session. */
   readonly status?: true
   readonly carried?: string
 }
@@ -393,7 +392,6 @@ interface ChannelWaitingMark {
 export interface ChannelDeliveryPath extends ChannelDelivery {
   markWaitingPersonMessages(): ChannelWaitingMark
   notice(content: string, addressed?: string): Promise<void>
-  /** Shows a notice that asks nothing of the model and wakes no idle session. */
   status(content: string): Promise<void>
 }
 
@@ -2269,16 +2267,10 @@ function installRelay(
     if (githubWithheldNoticed) return
     githubWithheldNoticed = true
     const episode = githubWithheldEpisode
-    // When the outage has already recovered (deep-first ordering), send the
-    // restored text so the session knows events may be missing without
-    // claiming the outage is still active.
     const text = recovered
       ? inboundRestoredNoticeText("github_withheld")
       : inboundUnavailableNoticeText(outage as Parameters<typeof inboundUnavailableNoticeText>[0], retrying)
     showNotice(text).catch((noticeError: unknown) => {
-      // Reset only if we are still in the same episode. A rejection that
-      // arrives after recovery and a new episode has started must not clear
-      // the new episode's flag, even on the same session.
       if (githubWithheldEpisode === episode) {
         githubWithheldNoticed = false
       }
@@ -2292,9 +2284,6 @@ function installRelay(
       const { line } = INBOUND_UNAVAILABLE_LINES[outage.kind]
       const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT)
       sessionStderr(line(outage.why, retrying))
-      // R3: automatic outage notices removed. Only GitHub-withheld events get
-      // one warning per interruption because the session may need to check
-      // GitHub for missed events it cannot replay.
       if (outage.kind === "github_withheld") {
         sendGithubWithheldOnce(outage, false, retrying)
       }
@@ -2303,17 +2292,11 @@ function installRelay(
       restored: (ended) => {
         const { line } = INBOUND_RESTORED_LINES[ended.kind]
         sessionStderr(line)
-        // R3: when github_withheld was superseded by a deeper outage, the tell
-        // callback did not fire for it (depth check in inboundUnavailable).
-        // #6362's restored calls back once per tracked kind on recovery. Use
-        // the ended outage directly — it was never set by tell in deep-first.
         if (ended.kind === "github_withheld") {
           sendGithubWithheldOnce(ended, true)
           githubWithheldNoticed = false
           githubWithheldEpisode += 1
         }
-        // R3: no session-facing recovery notices. Operator logs trace the
-        // recovery; the session receives no routine row or waking event.
       },
       stopping: () => vars.shuttingDown,
     },

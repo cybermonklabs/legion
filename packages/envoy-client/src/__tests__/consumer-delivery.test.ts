@@ -1464,6 +1464,81 @@ describe("frames already written", () => {
     await settled();
     expect(handed.map((item) => item.subject)).toEqual([normal, ci]);
   });
+
+  test("recipient restart: restored ledger deduplicates, fresh ledger does not, all IDs delivered exactly once", async () => {
+    const clock = { now: T0 };
+
+    // --- Episode 1: deliver 5 messages, ACK 1/3/5, leave 2/4 pending ---
+    const persisted: { snapshot?: LedgerSnapshot } = {};
+    const before = deliveryLedger(clock, persisted);
+    const first = setup({ clock, ledger: before });
+    const acked = new Set<number>();
+    first.state.deliver = async (frame) => {
+      // ACK odd-numbered messages, leave even ones pending (the "hole")
+      if (frame.streamSeq % 2 === 1) {
+        await before.recordDelivered(JSON.parse(frame.data));
+        acked.add(frame.streamSeq);
+        frame.done();
+      }
+      // Even-numbered: host received but did not persist to ledger (crash before write)
+    };
+    for (let seq = 1; seq <= 5; seq += 1) {
+      first.delivery.receive(relay({ seq, reply: `_INBOX.ep1.${seq}` }));
+    }
+    await first.settled();
+    // Verify episode 1: host saw all 5, ACKed 1/3/5
+    expect(seqs(first.handed)).toEqual([1, 2, 3, 4, 5]);
+    expect([...acked].sort()).toEqual([1, 3, 5]);
+
+    // --- Episode 2: restart with RESTORED ledger ---
+    const after = deliveryLedger(clock);
+    after.restore(persisted.snapshot ?? { ledger: [] });
+    const second = setup({ clock, ledger: after });
+    const secondDelivered: number[] = [];
+    second.state.deliver = async (frame) => {
+      secondDelivered.push(frame.streamSeq);
+      await after.recordDelivered(JSON.parse(frame.data));
+      frame.done();
+    };
+    // Consumer restarts at seq 1 and re-delivers all 5 + a new message 6
+    for (let seq = 1; seq <= 6; seq += 1) {
+      second.delivery.receive(
+        relay({ seq, delivered: seq <= 5 ? 2 : 1, reply: `_INBOX.ep2.${seq}` })
+      );
+    }
+    await second.settled();
+
+    // The production ledger suppresses 1/3/5 (already delivered).
+    // Only 2/4/6 reach the host.
+    expect(secondDelivered).toEqual([2, 4, 6]);
+    // Previously-delivered messages answered "done" immediately (not handed).
+    expect(repliesTo(second.replies, "_INBOX.ep2.1")).toEqual(["received", "done"]);
+    expect(repliesTo(second.replies, "_INBOX.ep2.3")).toEqual(["received", "done"]);
+    expect(repliesTo(second.replies, "_INBOX.ep2.5")).toEqual(["received", "done"]);
+    // New/pending messages handed to host and answered "done" after delivery.
+    expect(repliesTo(second.replies, "_INBOX.ep2.2")).toEqual(["received", "done"]);
+    expect(repliesTo(second.replies, "_INBOX.ep2.4")).toEqual(["received", "done"]);
+    expect(repliesTo(second.replies, "_INBOX.ep2.6")).toEqual(["received", "done"]);
+
+    // --- Negative control: restart WITHOUT restored ledger ---
+    // This proves the deduplication comes from the production ledger,
+    // not from test-level tracking.
+    const bypass = deliveryLedger(clock); // fresh, no restore
+    const control = setup({ clock, ledger: bypass });
+    const controlDelivered: number[] = [];
+    control.state.deliver = async (frame) => {
+      controlDelivered.push(frame.streamSeq);
+      frame.done();
+    };
+    for (let seq = 1; seq <= 5; seq += 1) {
+      control.delivery.receive(
+        relay({ seq, delivered: 2, reply: `_INBOX.ctrl.${seq}` })
+      );
+    }
+    await control.settled();
+    // Without the ledger: ALL 5 messages reach the host again (no dedup).
+    expect(controlDelivered).toEqual([1, 2, 3, 4, 5]);
+  });
 });
 
 describe("follow filter", () => {
