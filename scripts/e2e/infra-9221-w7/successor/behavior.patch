@@ -1,0 +1,574 @@
+diff --git a/packages/dispatch/browser-groups.bzl b/packages/dispatch/browser-groups.bzl
+index 59095a5e1c7636e683c18d07dcb1dac05eec8288..358da527874e1d7bc032e39edbabfd4568ed2207 100644
+--- a/packages/dispatch/browser-groups.bzl
++++ b/packages/dispatch/browser-groups.bzl
+@@ -346,6 +346,8 @@ BROWSER_REAL_GROUPS = [
+             "e2e/issues-list-access.e2e.ts",
+             "e2e/issues-list-controls.e2e.ts",
+             "e2e/issues-list-events.e2e.ts",
++            "e2e/issues-list-hidden-order.e2e.ts",
++            "e2e/issues-list-hierarchy.e2e.ts",
+             "e2e/issues-list-identity.e2e.ts",
+             "e2e/issues-list-inherited-rank.e2e.ts",
+             "e2e/issues-list-move.e2e.ts",
+diff --git a/packages/dispatch/e2e/issues-list-cursor.ts b/packages/dispatch/e2e/issues-list-cursor.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..09f6100600679a4576061071a9a8b46502ec03a1
+--- /dev/null
++++ b/packages/dispatch/e2e/issues-list-cursor.ts
+@@ -0,0 +1,89 @@
++import type { APIRequestContext, Page, Response } from "@playwright/test";
++import { baseUrl } from "./api";
++import { expect } from "./test";
++
++export const PAGE_LIMIT = 100;
++
++export interface IssuePage {
++  items:
++    | {
++        key: string;
++        parent?: string | null;
++        ancestors?: string[] | null;
++        ancestor_path?: string[] | null;
++      }[]
++    | null;
++  total: number;
++  limit: number;
++  offset: number;
++  next_cursor: string | null;
++}
++
++export async function enableIssuesAcross(page: Page): Promise<void> {
++  await page.goto("/settings");
++  await page
++    .getByRole("region", { name: "Preview" })
++    .getByRole("checkbox", { exact: true, name: "Issues across projects" })
++    .check();
++}
++
++export function isIssuesRead(response: Response): boolean {
++  return (
++    response.request().method() === "GET" && new URL(response.url()).pathname === "/api/v2/issues"
++  );
++}
++
++export function issuePageParams(filters: URLSearchParams, cursor?: string): URLSearchParams {
++  const query = new URLSearchParams(filters);
++  query.set("limit", String(PAGE_LIMIT));
++  if (cursor === undefined) query.set("offset", "0");
++  else query.set("cursor", cursor);
++  return query;
++}
++
++export function expectPage(page: IssuePage, expected: readonly string[], depth: number): void {
++  const rows = expected.slice(depth, depth + PAGE_LIMIT);
++  expect(page.total).toBe(expected.length);
++  expect(page.limit).toBe(PAGE_LIMIT);
++  expect((page.items ?? []).map(({ key }) => key)).toEqual(rows);
++  if (depth + rows.length === expected.length) {
++    expect(page.next_cursor).toBeNull();
++  } else {
++    expect(page.next_cursor).toEqual(expect.any(String));
++    expect(page.next_cursor).not.toBe("");
++  }
++}
++
++export async function readIssueKeys(
++  request: APIRequestContext,
++  filters: URLSearchParams
++): Promise<string[]> {
++  const keys: string[] = [];
++  const cursors = new Set<string>();
++  let cursor: string | undefined;
++  let total: number | undefined;
++  do {
++    const query = issuePageParams(filters, cursor);
++    const response = await request.get(`${baseUrl}/api/v2/issues?${query}`);
++    const text = await response.text();
++    expect(response.status(), text).toBe(200);
++    const answer = JSON.parse(text) as IssuePage;
++    total ??= answer.total;
++    expect(answer.total).toBe(total);
++    expect(answer.limit).toBe(PAGE_LIMIT);
++    const pageKeys = (answer.items ?? []).map(({ key }) => key);
++    expect(pageKeys).toHaveLength(Math.min(PAGE_LIMIT, total - keys.length));
++    keys.push(...pageKeys);
++    if (keys.length === total) {
++      expect(answer.next_cursor).toBeNull();
++      return keys;
++    }
++    expect(typeof answer.next_cursor).toBe("string");
++    if (!answer.next_cursor || cursors.has(answer.next_cursor)) {
++      throw new Error(`Cursor repeated or missing after ${keys.length} of ${total} rows`);
++    }
++    cursors.add(answer.next_cursor);
++    cursor = answer.next_cursor;
++  } while (cursor !== undefined);
++  throw new Error("The cursor walk did not reach a terminal page");
++}
+diff --git a/packages/dispatch/e2e/issues-list-hidden-order.e2e.ts b/packages/dispatch/e2e/issues-list-hidden-order.e2e.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..67222849ee6f86130c32e264848d86eb22094195
+--- /dev/null
++++ b/packages/dispatch/e2e/issues-list-hidden-order.e2e.ts
+@@ -0,0 +1,155 @@
++/** @stack real A filtered move names only visible neighbours and persists the whole board order. */
++import { baseUrl, createIssue, createProject } from "./api";
++import { openFilterPanel } from "./filters";
++import { enableIssuesAcross, readIssueKeys } from "./issues-list-cursor";
++import { expect, type Page, test } from "./test";
++import { asUser } from "./users";
++
++const wholeBoard = new URLSearchParams("open=true&sort=rank");
++const rootsOnly = new URLSearchParams("open=true&sort=rank&roots=true");
++
++function issueRow(page: Page, key: string) {
++  return page.locator(`[data-issue-row="${key}"]`);
++}
++
++async function dragIssue(page: Page, key: string, target: string, project: string): Promise<void> {
++  const source = await issueRow(page, key)
++    .getByRole("cell", { name: project, exact: true })
++    .boundingBox();
++  const destination = await issueRow(page, target).boundingBox();
++  if (!source || !destination) throw new Error(`Could not see ${key} and ${target} for the drag`);
++  const x = source.x + source.width / 2;
++  const y = source.y + source.height / 2;
++  await page.mouse.move(x, y);
++  await page.mouse.down();
++  try {
++    await page.mouse.move(x, y + 10);
++    await expect(issueRow(page, key)).toHaveCSS("cursor", "grabbing");
++    await page.mouse.move(x, destination.y + destination.height / 2, { steps: 16 });
++  } finally {
++    await page.mouse.up();
++  }
++}
++
++test.use({ signedIn: "bob" });
++
++// SLOW(>=2s): three real moves, each followed by an independent signed whole-order read.
++test("hidden-order: keyboard and drag use the visible roots and preserve every other board position", async ({
++  page,
++  browser,
++}, info) => {
++  await createProject({ key: "AA", name: "Alpha" });
++  await createProject({ key: "BB", name: "Beta" });
++  const a1 = await createIssue({ project: "AA", title: "First anchor" });
++  const b1 = await createIssue({ project: "BB", title: "Left anchor" });
++  const r0 = await createIssue({ project: "AA", title: "First root" });
++  const h1 = await createIssue({ project: "BB", title: "First hidden child", parent: r0.key });
++  const ra = await createIssue({ project: "BB", title: "Middle root" });
++  const x = await createIssue({ project: "AA", title: "Second hidden child", parent: ra.key });
++  const rb = await createIssue({ project: "AA", title: "Moving root" });
++  const b2 = await createIssue({ project: "BB", title: "Right anchor" });
++  const before = [a1.key, b1.key, r0.key, h1.key, ra.key, x.key, rb.key, b2.key];
++  const rootKeys = [a1.key, b1.key, r0.key, ra.key, rb.key, b2.key];
++  const movedRoots = [a1.key, b1.key, r0.key, rb.key, ra.key, b2.key];
++  const writes: { path: string; body: unknown; status?: number }[] = [];
++  const observations: unknown[] = [];
++  const byRequest = new Map<object, (typeof writes)[number]>();
++  page.on("request", (request) => {
++    const path = new URL(request.url()).pathname;
++    if (request.method() !== "PATCH" || !path.startsWith("/api/v1/issues/")) return;
++    const write = { path, body: request.postDataJSON() };
++    writes.push(write);
++    byRequest.set(request, write);
++  });
++  page.on("response", (response) => {
++    const write = byRequest.get(response.request());
++    if (write) write.status = response.status();
++  });
++
++  await enableIssuesAcross(page);
++  const independent = await asUser(browser, "bob", { baseURL: baseUrl });
++  const rows = page
++    .getByRole("table", { name: "Issues across projects" })
++    .locator("[data-issue-row]");
++  async function expectDrawn(keys: readonly string[]): Promise<void> {
++    await expect(rows).toHaveCount(keys.length);
++    await expect
++      .poll(() =>
++        rows.evaluateAll((shown) => shown.map((row) => row.getAttribute("data-issue-row")))
++      )
++      .toEqual(keys);
++  }
++  async function moveWithNeighbours(
++    after: string,
++    beforeKey: string,
++    action: () => Promise<void>
++  ): Promise<void> {
++    const start = writes.length;
++    await action();
++    await expect.soft
++      .poll(
++        () => writes.slice(start).find(({ path }) => path === `/api/v1/issues/${rb.key}`)?.status
++      )
++      .toBe(200);
++    const move = writes.slice(start);
++    expect
++      .soft(move)
++      .toEqual([
++        {
++          path: `/api/v1/issues/${rb.key}`,
++          body: { rank: { after, before: beforeKey } },
++          status: 200,
++        },
++      ]);
++  }
++  async function readMovedOrder(method: string): Promise<string[]> {
++    const actual = await readIssueKeys(independent.request, wholeBoard);
++    observations.push({ method, actual });
++    expect(actual).toHaveLength(before.length);
++    expect(new Set(actual).size).toBe(before.length);
++    expect(actual.indexOf(rb.key)).toBeGreaterThan(actual.indexOf(r0.key));
++    expect(actual.indexOf(rb.key)).toBeLessThan(actual.indexOf(ra.key));
++    expect(actual.filter((key) => key !== rb.key)).toEqual(before.filter((key) => key !== rb.key));
++    return actual;
++  }
++  async function showRoots(): Promise<void> {
++    await page.goto("/issues");
++    const panel = await openFilterPanel(page);
++    await panel.getByRole("button", { name: "Roots only", exact: true }).click();
++    await page.keyboard.press("Escape");
++    await expect(page).toHaveURL(/\/issues\?roots=1$/);
++    await expectDrawn(rootKeys);
++  }
++
++  try {
++    expect(await readIssueKeys(page.request, wholeBoard)).toEqual(before);
++    expect(await readIssueKeys(independent.request, wholeBoard)).toEqual(before);
++    expect(await readIssueKeys(page.request, rootsOnly)).toEqual(rootKeys);
++    await showRoots();
++    await moveWithNeighbours(r0.key, ra.key, async () => {
++      await issueRow(page, rb.key).focus();
++      await expect(issueRow(page, rb.key)).toBeFocused();
++      await page.keyboard.press("Shift+K");
++    });
++    const afterKeyboard = await readMovedOrder("Shift+K");
++    await expectDrawn(movedRoots);
++
++    await page.goto("/issues");
++    await expectDrawn(afterKeyboard);
++    await moveWithNeighbours(x.key, b2.key, () => dragIssue(page, rb.key, x.key, "AA"));
++    expect(await readIssueKeys(independent.request, wholeBoard)).toEqual(before);
++    await expectDrawn(before);
++
++    await showRoots();
++    await moveWithNeighbours(r0.key, ra.key, () => dragIssue(page, rb.key, ra.key, "AA"));
++    await readMovedOrder("drag");
++    await expectDrawn(movedRoots);
++    expect(writes).toHaveLength(3);
++  } finally {
++    await info.attach("hidden-order requests and independent reads", {
++      body: JSON.stringify({ before, rootKeys, observations, writes }, null, 2),
++      contentType: "application/json",
++    });
++    await independent.close();
++  }
++});
+diff --git a/packages/dispatch/e2e/issues-list-hierarchy.e2e.ts b/packages/dispatch/e2e/issues-list-hierarchy.e2e.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..8fc8e32bad188443d8c39deff4c111c867967ea6
+--- /dev/null
++++ b/packages/dispatch/e2e/issues-list-hierarchy.e2e.ts
+@@ -0,0 +1,299 @@
++/** @stack real The API supplies the hierarchy, total, one board order and each opaque cursor. */
++import { baseUrl, createIssue, createProject, patchIssue } from "./api";
++import { openFilterPanel } from "./filters";
++import {
++  enableIssuesAcross,
++  expectPage,
++  isIssuesRead,
++  type IssuePage,
++  issuePageParams,
++  PAGE_LIMIT,
++  readIssueKeys,
++} from "./issues-list-cursor";
++import { sql } from "./psql";
++import { expect, type Page, test } from "./test";
++import { asUser } from "./users";
++
++const EXCLUDED_LABEL = "skip-hierarchy";
++const BOARD_QUERY = "open=true&sort=rank";
++
++test.use({ signedIn: "bob" });
++
++async function seedHierarchy() {
++  await createProject({ key: "AA", name: "Alpha" });
++  await createProject({ key: "BB", name: "Beta" });
++  await createProject({ key: "CC", name: "Hidden projects" });
++  const root = await createIssue({ project: "AA", title: "A root without an epic label" });
++  const outside = await createIssue({ project: "AA", title: "Unrelated root" });
++  const first = await createIssue({ project: "AA", title: "First child", parent: root.key });
++  const branch = await createIssue({ project: "BB", title: "Wide branch", parent: root.key });
++  const hidden = await createIssue({
++    project: "CC",
++    title: "Private intermediate",
++    parent: root.key,
++  });
++  const excluded = await createIssue({
++    project: "BB",
++    title: "Grandchild with the excluded label",
++    parent: first.key,
++    labels: [EXCLUDED_LABEL],
++  });
++  const separated = await createIssue({
++    project: "AA",
++    title: "Visible below a private parent",
++    parent: hidden.key,
++  });
++  const leaves: string[] = [];
++  for (let i = 0; i < 300; i++) {
++    const leaf = await createIssue({
++      project: i % 2 === 0 ? "AA" : "BB",
++      title: `Cross-project leaf ${i + 1}`,
++      parent: branch.key,
++    });
++    leaves.push(leaf.key);
++  }
++  const deep = await createIssue({
++    project: "AA",
++    title: "Deep child with its own priority",
++    parent: excluded.key,
++    priority: 2,
++  });
++  await patchIssue(deep.key, { rank: { before: branch.key } });
++  await patchIssue(excluded.key, { rank: { after: leaves.at(-1)! } });
++  await patchIssue(root.key, { rank: { after: excluded.key } });
++  await patchIssue(first.key, { rank: { after: root.key } });
++  await sql("update projects set owner='alice', visibility='private' where key='CC'");
++
++  return { root, outside, first, branch, hidden, excluded, separated, deep, leaves };
++}
++
++type ReadReceipt = {
++  search: string;
++  status: number;
++  total: number;
++  keys: string[];
++  next: string | null;
++};
++
++async function readBrowserList(
++  page: Page,
++  filters: URLSearchParams,
++  expected: readonly string[],
++  start: () => Promise<unknown>,
++  receipts: ReadReceipt[]
++): Promise<void> {
++  // Capture by page and request order before comparing the whole query. Selecting on the
++  // expected filter would turn a wrong parameter into a timeout and hide the actual request.
++  let response = page.waitForResponse(isIssuesRead);
++  await start();
++  let cursor: string | undefined;
++  let depth = 0;
++  for (;;) {
++    const received = await response;
++    const url = new URL(received.url());
++    expect(received.status(), url.search).toBe(200);
++    const answer = (await received.json()) as IssuePage;
++    receipts.push({
++      search: url.search,
++      status: received.status(),
++      total: answer.total,
++      keys: (answer.items ?? []).map(({ key }) => key),
++      next: answer.next_cursor,
++    });
++    const expectedParams = issuePageParams(filters, cursor);
++    expectedParams.sort();
++    url.searchParams.sort();
++    expect(url.searchParams.toString()).toBe(expectedParams.toString());
++    expectPage(answer, expected, depth);
++    if (answer.next_cursor === null) break;
++    depth += PAGE_LIMIT;
++    cursor = answer.next_cursor;
++    response = page.waitForResponse(isIssuesRead);
++    const next = page.getByRole("button", { name: "Show more", exact: true });
++    await next.click();
++  }
++  await expect(
++    page.getByText(`${expected.length} open issues in board order.`, { exact: true })
++  ).toBeVisible();
++  const table = page.getByRole("table", { name: "Issues across projects" });
++  await expect(table).toHaveAttribute("aria-rowcount", String(expected.length + 1));
++  const final = expected.at(-1);
++  if (!final) throw new Error("Hierarchy fixture unexpectedly has no rows");
++  await page.getByTestId("issues-across-scroll").evaluate((element) => {
++    element.scrollTop = element.scrollHeight;
++  });
++  await expect(table.locator(`[data-issue-row="${final}"]`)).toBeVisible();
++}
++
++async function selectRoots(page: Page): Promise<void> {
++  const filter = await openFilterPanel(page);
++  await filter.getByRole("button", { name: "Roots only", exact: true }).click();
++  await page.keyboard.press("Escape");
++}
++
++async function selectParent(page: Page, key: string, subtree: boolean): Promise<void> {
++  const filter = await openFilterPanel(page);
++  const form = filter.getByRole("form", { name: "Parent filter", exact: true });
++  const scope = form.getByRole("button", { name: "Whole subtree", exact: true });
++  if ((await scope.getAttribute("aria-pressed")) !== String(subtree)) await scope.click();
++  await form.getByRole("searchbox", { name: "Parent", exact: true }).fill(key);
++  await form.getByRole("button", { name: "Set parent", exact: true }).click();
++  await page.keyboard.press("Escape");
++}
++
++async function excludeLabel(page: Page): Promise<void> {
++  const filter = await openFilterPanel(page);
++  await filter.getByRole("button", { name: "Does not have label", exact: true }).click();
++  await page.getByRole("combobox", { name: "Label name", exact: true }).fill(EXCLUDED_LABEL);
++  await page.getByRole("option", { name: `Add label "${EXCLUDED_LABEL}"`, exact: true }).click();
++  await page.keyboard.press("Escape");
++}
++
++// SLOW(>=2s): writes the 300-row branch through the API and walks the real cursor on every list.
++test("hierarchy: Roots, Direct children and Whole subtree use the reader's tree on every page @phone", async ({
++  page,
++  browser,
++}, info) => {
++  test.setTimeout(10 * 60_000);
++  const tree = await seedHierarchy();
++  const roots = [tree.outside.key, tree.separated.key, tree.root.key];
++  const direct = [tree.branch.key, tree.first.key];
++  const subtree = [
++    tree.deep.key,
++    tree.branch.key,
++    ...tree.leaves,
++    tree.excluded.key,
++    tree.first.key,
++  ];
++  const filtered = subtree.filter((key) => key !== tree.excluded.key);
++  expect(subtree).toHaveLength(304);
++  expect(tree.root.labels ?? []).not.toContain("epic");
++  expect(tree.deep.priority).toBe(2);
++  const completeOwnerOrder = [
++    ...subtree,
++    tree.outside.key,
++    tree.separated.key,
++    tree.root.key,
++    tree.hidden.key,
++  ];
++  const forms = {
++    roots: { address: "/issues?roots=1", params: `${BOARD_QUERY}&roots=true`, keys: roots },
++    direct: {
++      address: `/issues?parent=${tree.root.key}`,
++      params: `${BOARD_QUERY}&parent=${tree.root.key}`,
++      keys: direct,
++    },
++    subtree: {
++      address: `/issues?parent=${tree.root.key}&subtree=1`,
++      params: `${BOARD_QUERY}&ancestor=${tree.root.key}`,
++      keys: subtree,
++    },
++    filtered: {
++      address: `/issues?parent=${tree.root.key}&subtree=1&without_label=${EXCLUDED_LABEL}`,
++      params: `${BOARD_QUERY}&ancestor=${tree.root.key}&without_label=${EXCLUDED_LABEL}`,
++      keys: filtered,
++    },
++  };
++  const receipts: ReadReceipt[] = [];
++  const apply = async (form: (typeof forms)[keyof typeof forms], start: () => Promise<unknown>) => {
++    await readBrowserList(page, new URLSearchParams(form.params), form.keys, start, receipts);
++    await expect(page).toHaveURL(new URL(form.address, baseUrl).href);
++  };
++
++  await enableIssuesAcross(page);
++  await page.goto("/issues");
++  const owner = await asUser(browser, "alice", { baseURL: baseUrl });
++  try {
++    await test.step("roots expose the child below a private parent without exposing that ancestor", async () => {
++      await apply(forms.roots, () => selectRoots(page));
++      const answer = await page.request.get(
++        `${baseUrl}/api/v2/issues?${forms.roots.params}&limit=100`
++      );
++      expect(answer.status()).toBe(200);
++      const row = ((await answer.json()) as IssuePage).items?.find(
++        (issue) => issue.key === tree.separated.key
++      );
++      expect(row?.key).toBe(tree.separated.key);
++      expect(row?.parent ?? null).toBeNull();
++      expect(row?.ancestors ?? []).toEqual([]);
++    });
++    await test.step("direct children and all four subtree pages follow separate server filters", async () => {
++      await apply(forms.direct, () => selectParent(page, tree.root.key, false));
++      await apply(forms.subtree, () => selectParent(page, tree.root.key, true));
++    });
++    await test.step("the last hierarchy control clears its alternative", async () => {
++      await apply(forms.roots, () => selectRoots(page));
++      await apply(forms.subtree, () => selectParent(page, tree.root.key, true));
++    });
++    await test.step("label exclusion keeps the deep child's own board place", async () => {
++      await apply(forms.filtered, () => excludeLabel(page));
++    });
++    await test.step("direct addresses, reload, back and forward restore the hierarchy", async () => {
++      for (const form of Object.values(forms)) {
++        const opened = await page.context().newPage();
++        try {
++          await readBrowserList(
++            opened,
++            new URLSearchParams(form.params),
++            form.keys,
++            () => opened.goto(form.address),
++            receipts
++          );
++          await readBrowserList(
++            opened,
++            new URLSearchParams(form.params),
++            form.keys,
++            () => opened.reload(),
++            receipts
++          );
++        } finally {
++          await opened.close();
++        }
++      }
++      for (const [navigate, form] of [
++        [() => page.goBack(), forms.subtree],
++        [() => page.goBack(), forms.roots],
++        [() => page.goForward(), forms.subtree],
++        [() => page.goForward(), forms.filtered],
++      ] as const) {
++        await navigate();
++        await expect(page).toHaveURL(new URL(form.address, baseUrl).href);
++        await expect(
++          page.getByText(new RegExp(`${form.keys.length} open issues in board order\\.$`))
++        ).toBeVisible();
++      }
++    });
++    await test.step("each signed page equals the independent unrestricted rank and hierarchy reference", async () => {
++      const reference = await owner.request.get(`${baseUrl}/api/v1/issues?order=rank`);
++      expect(reference.status()).toBe(200);
++      const full = (await reference.json()) as { key: string }[];
++      expect(Array.isArray(full)).toBe(true);
++      expect(full).toHaveLength(completeOwnerOrder.length);
++      expect(new Set(full.map(({ key }) => key))).toEqual(new Set(completeOwnerOrder));
++      for (const form of Object.values(forms)) {
++        expect(full.flatMap(({ key }) => (form.keys.includes(key) ? [key] : []))).toEqual(
++          form.keys
++        );
++        expect(await readIssueKeys(page.request, new URLSearchParams(form.params))).toEqual(
++          form.keys
++        );
++      }
++      const ownerSubtree = await readIssueKeys(
++        owner.request,
++        new URLSearchParams(forms.subtree.params)
++      );
++      expect(ownerSubtree).toHaveLength(subtree.length + 2);
++      expect(ownerSubtree).toContain(tree.hidden.key);
++      expect(ownerSubtree).toContain(tree.separated.key);
++      expect(
++        ownerSubtree.filter((key) => key !== tree.hidden.key && key !== tree.separated.key)
++      ).toEqual(subtree);
++    });
++  } finally {
++    await info.attach("hierarchy browser cursor pages", {
++      body: JSON.stringify({ forms, receipts }, null, 2),
++      contentType: "application/json",
++    });
++    await owner.close();
++  }
++});
