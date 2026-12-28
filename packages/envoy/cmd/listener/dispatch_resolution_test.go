@@ -408,7 +408,7 @@ func (rig *architectRig) personEditsAndTheQuietEnds(t *testing.T, issue architec
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		rig.documents.RunEditNotices(ctx, leases, nil)
+		rig.documents.RunEditNotices(ctx, leases, nil, 0)
 	}()
 	t.Cleanup(func() {
 		cancel()

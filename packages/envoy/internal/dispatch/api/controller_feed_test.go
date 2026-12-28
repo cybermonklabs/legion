@@ -176,7 +176,6 @@ func TestALevelChangeSendsOneCopyPerProjectForTheWholeCascade(t *testing.T) {
 func TestATitleChangeReachesEachMemberProject(t *testing.T) {
 	t.Parallel()
 	rig := newFeedRig(t)
-	seedExec(t, rig.database, "completed membership fill", `update priority_members_fill set done = true`)
 	const id = "release"
 	feedPriority(t, rig, id, "Release candidate")
 	parent := rig.issue(t, brokerTestProject, "Select a candidate", map[string]any{"advances": []string{id}})
@@ -218,7 +217,6 @@ func TestAMembershipChangeReachesOnlyTheProjectWhoseMemberMoved(t *testing.T) {
 func TestADeleteReachesThePreDeleteMemberProjects(t *testing.T) {
 	t.Parallel()
 	rig := newFeedRig(t)
-	seedExec(t, rig.database, "completed membership fill", `update priority_members_fill set done = true`)
 	const id = "retire"
 	feedPriority(t, rig, id, "Retire this priority")
 	parent := rig.issue(t, brokerTestProject, "Own member", map[string]any{"advances": []string{id}})
@@ -231,21 +229,6 @@ func TestADeleteReachesThePreDeleteMemberProjects(t *testing.T) {
 	if got := countRows(t, rig.database, `select count(*) from priority_members where priority_id = $1`, id); got != 2 {
 		t.Fatalf("the deleted priority's retained member pairs = %d, want 2", got)
 	}
-}
-
-func TestMemberProjectsBeforeTheFillIsDone(t *testing.T) {
-	t.Parallel()
-	rig := newFeedRig(t)
-	const id = "unfilled"
-	feedPriority(t, rig, id, "Before filling")
-	parent := rig.issue(t, brokerTestProject, "Own member", map[string]any{"advances": []string{id}})
-	rig.issue(t, otherControllerProject, "Inherited member", map[string]any{"parent": parent.Key})
-	seedExec(t, rig.database, "unfinished membership fill", `update priority_members_fill set done = false`)
-	seedExec(t, rig.database, "unfilled membership", `delete from priority_members where priority_id = $1`, id)
-	from := lastEventID(t, rig.database)
-	feedPriorityPatch(t, rig, id, map[string]any{"title": "While filling"})
-	change := model.ControllerFeedChange{Kind: "priority", Priority: id, Title: "While filling", Field: "title", Before: new("Before filling"), After: new("While filling")}
-	requireFeedChanges(t, rig.database, from, "priority.updated", map[string][]model.ControllerFeedChange{brokerTestProject: {change}, otherControllerProject: {change}})
 }
 
 func TestAPriorityCreateSendsNothing(t *testing.T) {
