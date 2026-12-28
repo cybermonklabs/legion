@@ -50,7 +50,7 @@ create index ci_job_logs_owed_owed_at on ci_job_logs_owed (owed_at);
 create table ci_job_log_downloads (
   owner text not null,
   hour timestamptz not null,
-  downloads integer not null check (downloads >= 0),
+  downloads bigint not null check (downloads >= 0),
   primary key (owner, hour)
 );
 do $$
