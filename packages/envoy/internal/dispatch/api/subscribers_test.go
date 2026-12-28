@@ -832,7 +832,7 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 	seedExec(t, database, "the second project made private", `
 		update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'
 	`)
-	seedExec(t, database, "the session that a person removes", `insert into agent_sessions (id) values ('reviewer')`)
+	seedExec(t, database, "the session that a person removes", `insert into agent_sessions (id, project_key, placed_by_broker) values ('reviewer', 'TEST', true)`)
 	topic := issueSubscriberBase(key) + ".>"
 	hiddenTopic := issueSubscriberBase(hiddenKey) + ".>"
 	envoyURL, listener := newFakeListener(t, map[string][]string{

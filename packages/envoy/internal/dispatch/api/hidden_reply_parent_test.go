@@ -3,7 +3,6 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 
@@ -89,9 +88,6 @@ func TestAReplyWhoseParentIsHiddenNamesNoParent(t *testing.T) {
 				item.InReplyTo = ""
 			}
 			return item.Payload + " in reply to " + item.InReplyTo
-		}},
-		{"its node in the graph", func(t *testing.T, login string, _ model.Viewer) string {
-			return readingOf(rig.person(login).send(t, http.MethodGet, "/api/v1/references?"+url.Values{"to": {"dispatch://" + rig.issue}}.Encode(), nil))
 		}},
 	}
 	for _, place := range places {

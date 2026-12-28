@@ -265,6 +265,8 @@ func TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAc
 	close(release)
 
 	held.snapshot(t, "a")
+	rig.clock.AwaitArmedAt(t, "the next read of the board, for the subscriber who is left on it", rig.clock.Now().Add(viewQuiet))
+	rig.clock.Advance(viewQuiet)
 	joined.refusal(t, "b", "PROJECT_NOT_FOUND")
 	joined.empty(t, "the refusal of a subscriber who lost VAULT while the board recomputed")
 }

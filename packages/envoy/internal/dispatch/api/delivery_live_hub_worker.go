@@ -205,7 +205,7 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
 	case err == nil && spec.isScopedDelivery() && read.viewer != nil && !spec.answers(*spec.reader, *read.viewer):
 		view.body, view.bodyEpoch, view.expiry = nil, nil, time.Time{}
-		g.readCallerAgainLocked(*spec.reader)
+		h.server.socketAccess.Invalidate()
 	case (err == nil || refused) && read.viewer != nil && !spec.answers(*spec.reader, *read.viewer):
 		// The reader of this read may not stay on the view. The next one is made for a reader who does (runDue).
 		h.markDirtyLocked(g, view, now, deliveryMarkRetry)

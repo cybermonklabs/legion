@@ -1856,13 +1856,15 @@ func TestADeliveryViewReadWhileItsReaderLosesAndRegainsAProjectIsMadeAgain(t *te
 	t.Parallel()
 	rig := newDeliveryEpochRig(t, nil, nil)
 	rig.merge(t, 3, rig.open)
+	regained := map[string]bool{}
 	lose := func(note deliveryHubNote) {
-		if !strings.Contains(note.view, epochBobView) {
+		if !strings.Contains(note.view, epochBobView) || regained[note.view] {
 			return
 		}
 		switch note.what {
 		case "recompute position", "recompute read":
-			if err := rig.setBobsAccess("VAULT", note.what == "recompute read"); err != nil {
+			regained[note.view] = note.what == "recompute read"
+			if err := rig.setBobsAccess("VAULT", regained[note.view]); err != nil {
 				t.Errorf("change bob's access to VAULT: %v", err)
 			}
 		}
@@ -1881,4 +1883,17 @@ func TestADeliveryViewReadWhileItsReaderLosesAndRegainsAProjectIsMadeAgain(t *te
 	rig.changeAccess()
 	rig.settleAtMost(t, due, 5, "")
 	rig.requireShown(t, "once bob has VAULT again", map[string][]int{"alice near": {1, 2, 3}, "bob near": {1, 2, 3}, "bob far": {1, 2, 3}})
+}
+
+func TestADeliveryViewFollowsAnAccessChangeThatNoNoticeTold(t *testing.T) {
+	t.Parallel()
+	rig := newDeliveryEpochRig(t, nil, nil)
+	if err := rig.setBobsAccess("VAULT", false); err != nil {
+		t.Fatalf("take bob off VAULT: %v", err)
+	}
+	since := rig.hub.mark()
+	rig.merge(t, 3, rig.open)
+	rig.hub.passQuiet(t)
+	rig.settleAtMost(t, since, 5, "")
+	rig.requireShown(t, "before the timed refresh", map[string][]int{"alice near": {1, 2, 3}, "bob near": {1, 3}, "bob far": {1, 3}})
 }

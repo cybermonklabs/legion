@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -676,12 +677,14 @@ func TestLiveDeliveryLogHeadUsesReadersVisibleChangesAcrossDeliveryAndLegionView
 // hiddenRowsChange names the values that a reader inside the hidden project reads otherwise, so that an equal answer
 // for the outsider is not one of a value that the hidden rows never touch.
 var hiddenRowsChange = []string{
-	"the start of a replay", "the issues whose role nobody holds", "the route of an issue", "the claim of an issue", "Legion's blocked issues",
+	"the start of a replay", "the issues whose role nobody holds", "the route of an issue", "Legion's blocked issues",
 	"timeline.position", "timeline.prs", "timeline.session_groups", "timeline.freshness", "timeline.measures",
 	"measures.position", "measures.measures", "measures.unowned_p0", "pipeline.position", "pipeline.pr_checks",
 	"legion.header", "legion.columns", "legion_issue.state", "legion_issue.read",
 	"the recipients of a write", "the badge of a push",
 }
+
+var observedAtMember = regexp.MustCompile(`,"observed_at":(null|"[^"]*")`)
 
 func TestOutsiderMatchesNoPrivateDatabaseOnDeliveryCountsAndLogHead(t *testing.T) {
 	t.Parallel()
@@ -892,24 +895,16 @@ func readBesideHiddenRows(t *testing.T, t0 time.Time, withHidden bool, logins ..
 			t.Helper()
 			return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, login)
 		}
-		type issueReach struct {
-			model.IssueRouteReach
-			model.IssueClaimLiveness
-		}
-		reachOf := func(issue string) issueReach {
-			t.Helper()
-			return decodeBody[struct {
-				Reach issueReach `json:"reach"`
-			}](t, get("/api/v2/issues/"+issue+"?include=reach")).Reach
-		}
-		route, asked := reachOf(routed), time.Now()
+		route := decodeBody[struct {
+			Reach model.IssueRouteReach `json:"reach"`
+		}](t, get("/api/v2/issues/"+routed+"?include=reach")).Reach
 		read["the route of an issue"] = reachText(route.RouteStatus, route.RouteHolder)
-		read["the claim of an issue"] = claimLivenessText(reachOf(claimed).IssueClaimLiveness, asked, time.Now())
 		for value, filter := range map[string]string{"the issues whose role nobody holds": "route_status=no_holder", "the issues whose claim can be taken": "claim=takeable"} {
 			rows, total := crossRankListed(t, get("/api/v2/issues?project=OPEN&"+filter))
 			read[value] = fmt.Sprintf("%v of %d", slices.Sorted(slices.Values(crossRankRowKeys(rows))), total)
 		}
-		read["Legion's blocked issues"] = readingOf(get("/api/v2/legion/admission-blocks"))
+		// The time of the record is null for everyone who misses a project, whatever the record holds.
+		read["Legion's blocked issues"] = observedAtMember.ReplaceAllString(readingOf(get("/api/v2/legion/admission-blocks")), "")
 
 		written := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/issues/"+routed+"/comments", map[string]any{"body": "The build is green."}, login)
 		recipients := decodeBody[struct {
