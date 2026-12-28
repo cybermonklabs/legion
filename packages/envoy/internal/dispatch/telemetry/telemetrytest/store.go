@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -271,6 +272,10 @@ func (s *Store) QueryOn(t testing.TB, name string, login telemetry.Login, statem
 	return strings.TrimSuffix(answer, "\n")
 }
 
+// StopServer stops the store's server name with SIGTERM, as a deployment stops a replica. It first
+// closes the test's idle HTTP connections: ClickHouse's graceful stop waits for every open
+// connection, up to shutdown_wait_unfinished, and an idle keep-alive one ends only at the server's
+// keep_alive_timeout, 30 seconds.
 func (s *Store) StopServer(t testing.TB, name string) { s.takeDown(t, name, "stop", "SIGTERM") }
 
 func (s *Store) KillServer(t testing.TB, name string) { s.takeDown(t, name, "kill", "SIGKILL") }
@@ -281,6 +286,7 @@ func (s *Store) takeDown(t testing.TB, name, action, signal string) {
 	if s.down[name] {
 		t.Fatalf("%s the store's server %s: it is down already", action, name)
 	}
+	http.DefaultClient.CloseIdleConnections()
 	serviceReplicaRequest(t, name, "kill", signal)
 	s.down[name] = true
 }
