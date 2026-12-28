@@ -1,10 +1,12 @@
 import { afterEach, expect, test } from "bun:test"
 import { appendFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts"
 import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery"
-import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { attemptKey, commandKey } from "@legion/envoy-client/host/identity"
+import { MOVED_COMMAND_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { type ClaudeHostRecords, createClaudeHostRecords } from "../src/claude-host-records"
@@ -77,7 +79,7 @@ function routerOn(
   f: Awaited<ReturnType<typeof fixture>>,
   runtime: ClaudeRecordRuntime,
   options: {
-    readonly accepts?: () => void
+    readonly accepts?: () => void | Promise<void>
     readonly reply?: UserTurnRouterOptions["reply"]
     readonly inbox?: () => Promise<ChannelNotificationOutcome>
     readonly command?: () => Promise<string>
@@ -112,7 +114,7 @@ function routerOn(
     dispatch: async () =>
       ({
         acceptMessageDelivery: async () => {
-          options.accepts?.()
+          await options.accepts?.()
           return { message_id: messageId, body: f.body, delivery: "steer" }
         },
         getMessageThread: async () => ({ message: { id: messageId, deliveries: [] } }),
@@ -697,6 +699,144 @@ test.each([
     expect(await firstAttempt(f)).toBe(saved ? "withdrawn" : undefined)
     await ended
     expect(shown).toEqual([])
+  },
+)
+
+function heldStep() {
+  const reached = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  return {
+    reached: reached.promise,
+    release: release.resolve,
+    async wait(): Promise<void> {
+      reached.resolve()
+      await release.promise
+    },
+  }
+}
+
+async function clearedDuring(
+  step: ReturnType<typeof heldStep>,
+  f: Awaited<ReturnType<typeof fixture>>,
+  runtime: ClaudeRecordRuntime,
+  accepts: () => void | Promise<void>,
+) {
+  const identity = new SessionIdentity(sessionId, "/tmp")
+  const told: { readonly result: DeliveryReplyArgs; readonly from: string | undefined }[] = []
+  const started: string[] = []
+  const router = routerOn(f, runtime, {
+    accepts,
+    command: async () => {
+      started.push("the command")
+      return "ran"
+    },
+    deliver: async () => {
+      started.push("the turn")
+      return undefined
+    },
+  })
+  const delivery = createClaudeRecordDelivery({
+    identity,
+    runtime: () => runtime,
+    notifier: {
+      async notification({ content }) {
+        started.push(content)
+      },
+    },
+    router: () => router,
+    reply: async (_target, result, from) => {
+      told.push({ result, from })
+    },
+    stderr: () => undefined,
+  })
+  const closes = Promise.withResolvers<{ readonly reply: () => Promise<"done" | "nak"> }>()
+  const ended = delivery
+    .enqueue(
+      { subject, raw: f.raw },
+      {
+        isOpen: () => identity.id === sessionId,
+        started: () => undefined,
+        replyOnClose: (reply) => closes.resolve({ reply }),
+      },
+    )
+    .catch(() => undefined)
+  await step.reached
+  identity.set("55555555-5555-4555-8555-555555555555")
+  const { reply } = await closes.promise
+  const closing = reply()
+  step.release()
+  const answer = await closing
+  await ended
+  return {
+    answer,
+    told,
+    started,
+    async comesAgain(): Promise<void> {
+      identity.set(sessionId)
+      await delivery.enqueue({ subject, raw: f.raw }, openDelivery)
+    },
+  }
+}
+
+test("a /clear while Dispatch accepts a message tells its person once, and the message starts nothing", async () => {
+  const f = await fixture("ship it")
+  const accept = heldStep()
+  const { answer, told, started } = await clearedDuring(accept, f, f.runtime, accept.wait)
+  expect(answer).toBe("nak")
+  expect(told).toEqual([{ result: { body: MOVED_ACCEPTED_SEND_REPLY }, from: sessionId }])
+  expect(started).toEqual([])
+})
+
+test.each(["Dispatch accepts it", "it is saved as queued"] as const)(
+  "a command whose session a /clear ends while %s is refused to its person once, and never runs",
+  async (when) => {
+    const f = await fixture("/compact")
+    const step = heldStep()
+    const runtime = createClaudeRecordRuntime({
+      binding,
+      records: {
+        ...f.records,
+        async append(address, batch) {
+          const isQueued = batch.some(({ kind }) => kind === "command-state")
+          if (when === "it is saved as queued" && isQueued) await step.wait()
+          return await f.records.append(address, batch)
+        },
+      },
+      now: () => 100,
+      storeRetryMs: 1,
+      rowPollMs: 1,
+    })
+    runtimes.add(runtime)
+    const { answer, told, started, comesAgain } = await clearedDuring(step, f, runtime, () =>
+      when === "Dispatch accepts it" ? step.wait() : undefined,
+    )
+    expect(answer).toBe("done")
+    const refused = {
+      result: { body: MOVED_COMMAND_REFUSAL, command_outcome: "not_sent" as const },
+      from: sessionId,
+    }
+    expect(told).toEqual([refused])
+    await comesAgain()
+    expect(told).toEqual([refused])
+    expect(started).toEqual([])
+  },
+)
+
+test.each([
+  ["refuses", "ACCEPT_FAILED"],
+  ["says that a Stop withdrew", "ACCEPT_WITHDRAWN"],
+] as const)(
+  "a message that Dispatch %s as a /clear comes shows nowhere, and nobody is told that it moved",
+  async (_, code) => {
+    const f = await fixture("not for the next session")
+    const accept = heldStep()
+    const { answer, told, started } = await clearedDuring(accept, f, f.runtime, async () => {
+      await accept.wait()
+      throw new DispatchServiceError(code, 409, "the accept is refused")
+    })
+    expect(answer).toBe("nak")
+    expect(told).toEqual([])
+    expect(started).toEqual([])
   },
 )
 

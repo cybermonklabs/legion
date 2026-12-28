@@ -13,28 +13,20 @@ import { readAttempt, WITHDRAWN_AT_DISPATCH } from "@legion/pi-shared/stop-told"
 import type { ClaudeRecordRuntime } from "../claude-record-delivery"
 import {
   acceptLanded,
-  answerBtw,
   type PreparedRecordedTurn,
-  postThenRecordTake,
-  replyWarning,
-  routerWrites,
   takeWithdrawn,
   type UserTurnRouter,
   type UserTurnRouterOptions,
-  withdrawnTurn,
 } from "../user-turn-router"
-import type { UserTurnState } from "../user-turn-state"
 import type { CodexInboxItem } from "./codex-inbox"
 
 export interface CodexUserTurnOptions {
   readonly sessionId: () => string
-  readonly state: UserTurnState
-  readonly records?: ClaudeRecordRuntime
+  readonly records: ClaudeRecordRuntime
   readonly dispatch: (ms: number) => Promise<DispatchClient | undefined>
   readonly reply: UserTurnRouterOptions["reply"]
   readonly deliver: (item: CodexInboxItem) => Promise<void>
   readonly ask: (question: string) => Promise<string>
-  readonly taken: UserTurnRouterOptions["taken"]
   readonly warn: (text: string) => void
   readonly managedAcceptance?:
     | ((sessionId: string) =>
@@ -52,13 +44,11 @@ export const CODEX_COMMAND_REFUSAL =
   "a Codex session runs only the commands typed at its own terminal; nothing was sent"
 
 export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTurnRouter {
-  const { state, warn } = options
-  const writes = routerWrites(options.taken, state, warn)
+  const { warn } = options
 
   return {
     async prepareRecorded({ rendered, identity, view, check, start, frame }) {
       const runtime = options.records
-      if (runtime === undefined) throw new Error("Codex recorded turns require HostRecords")
       const acceptingSessionId = options.sessionId()
       const delivery = rendered.delivery
       if (delivery === undefined) return undefined
@@ -173,7 +163,6 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           )
         },
       })
-      checked()
       if (accepted === undefined) return undefined
       if (accepted === "withdrawn") return withdrawn
       const { delivery: acceptedDelivery, turn } = accepted
@@ -210,94 +199,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           }),
       }
     },
-    async prepare(rendered, checkRecipient, startHandoff, frame) {
-      const acceptingSessionId = options.sessionId()
-      const btw = rendered.delivery
-      if (btw?.mode === "btw") {
-        return {
-          handoff: () => {
-            startHandoff()
-            answerBtw(
-              btw,
-              options.ask,
-              (target, result) => options.reply(target, result, acceptingSessionId),
-              warn,
-              () => writes.take({ sessionId: acceptingSessionId, messageId: btw.id }),
-            )
-          },
-        }
-      }
-      const retained = options.managedAcceptance?.(acceptingSessionId)
-      const accepted = await acceptUserTurn({
-        actorId: acceptingSessionId,
-        checkRecipient,
-        dispatch: options.dispatch,
-        frame,
-        handle: state.handle,
-        handled: state.handled,
-        rendered,
-        retained,
-        warn: (refusal) => {
-          if (refusal.reason === "landed") {
-            warn(acceptLanded(refusal.delivery.id, refusal.error))
-            return
-          }
-          if (refusal.reason === "withdrawn") {
-            warn(takeWithdrawn(refusal.delivery.id))
-            return
-          }
-          warn(
-            `Dispatch message ${refusal.delivery.id} arrives as a card (${refusal.reason === "failed" ? messageFor(refusal.error) : refusal.reason})`,
-          )
-        },
-      })
-      if (accepted === undefined) return undefined
-      if (accepted === "withdrawn") return withdrawnTurn(startHandoff)
-      const { delivery, turn } = accepted
-      if (turn.body.startsWith("/")) {
-        return {
-          acceptedKind: "command",
-          handoff: () => {
-            void retained?.forget(delivery).catch((error: unknown) => warn(messageFor(error)))
-            const said = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
-            if (said !== undefined) {
-              void postThenRecordTake(
-                () =>
-                  options.reply(
-                    delivery,
-                    { body: said, command_outcome: "refused" },
-                    acceptingSessionId,
-                  ),
-                () => writes.take({ sessionId: acceptingSessionId, messageId: delivery.id }),
-              ).catch((error: unknown) => {
-                warn(replyWarning(delivery.id, error))
-              })
-            }
-          },
-        }
-      }
-      const item = {
-        content: turn.body,
-        dispatchMessageId: turn.messageId,
-        dispatchAttempt: delivery.attempt,
-        take: { sessionId: acceptingSessionId, messageId: turn.messageId },
-        ...(rendered.envelope?.event_id === undefined
-          ? {}
-          : { eventId: rendered.envelope.event_id }),
-      }
-      return {
-        acceptedKind: "plain",
-        handoff: async (): Promise<void> => {
-          startHandoff()
-          if (retained !== undefined) {
-            await retained.handoff(delivery, item)
-            checkRecipient()
-          }
-          await options.deliver(item)
-        },
-      }
-    },
-    idle: writes.idle,
+    idle: () => Promise.resolve(),
     observe() {},
   }
 }

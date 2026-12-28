@@ -12,7 +12,7 @@ import { threadIdShape } from "./codex-thread-id"
 
 export const CodexSessionRecord = z.object({
   session_id: z.string().min(1),
-  transcript_path: z.string().nullable(),
+  transcript_path: z.string(),
   codex_home: z.string().min(1),
   cwd: z.string().min(1),
   source: z.string().nullable(),
@@ -334,9 +334,10 @@ export function watchRecord(
   ended: (sessionId: string) => Promise<boolean>,
   changed: (record: CodexSessionRecord, ended: boolean) => void,
   intervalMs: number,
+  refused?: (reason: string) => void,
 ): () => void {
   const look = (): void => {
-    void readCodexSessionRecord(file)
+    void readCodexSessionRecord(file, refused)
       .then(async (record) => {
         if (record === undefined || !recordOfProcess(record, await started)) return
         changed(record, await ended(record.session_id))
@@ -369,6 +370,7 @@ export async function writeCodexSessionRecord(
 
 export async function readCodexSessionRecord(
   file: string,
+  refused?: (reason: string) => void,
 ): Promise<CodexSessionRecord | undefined> {
   let text: string
   try {
@@ -379,7 +381,11 @@ export async function readCodexSessionRecord(
   }
   try {
     const parsed = CodexSessionRecord.safeParse(JSON.parse(text))
-    return parsed.success ? parsed.data : undefined
+    if (parsed.success) return parsed.data
+    if (parsed.error.issues.some(({ path }) => path[0] === "transcript_path")) {
+      refused?.(`the Codex session file ${file} names no rollout, so its session does not start`)
+    }
+    return undefined
   } catch {
     return undefined
   }

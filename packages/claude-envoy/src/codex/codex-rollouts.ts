@@ -148,7 +148,6 @@ export function refuseCompressed(path: string): void {
   }
 }
 
-/** The path of each of these files that is in either place, also where Codex has compressed it. */
 export async function presentRollouts(
   home: string,
   files: ReadonlySet<string>,
