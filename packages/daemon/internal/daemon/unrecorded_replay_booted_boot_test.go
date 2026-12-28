@@ -10,11 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -33,18 +30,6 @@ func TestABootLeavesOutAPullRequestWhoseKeptReviewCannotBeRead(t *testing.T) {
 	}
 	b.stop()
 
-	session := "ses_suspended_" + randomSuffix(t)[:6]
-	st, err := testpg.OpenStore(context.Background(), b.cfg.PostgresDSN)
-	if err != nil {
-		t.Fatalf("open the store: %v", err)
-	}
-	if _, err := st.AdmitClaim(context.Background(), supervise.Claim{Token: other.implementer, Project: b.project, Tree: other.key, Issue: other.key,
-		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateQueued,
-		Session: session, SessionFile: t.TempDir() + "/" + session + ".jsonl"}); err != nil {
-		t.Fatalf("record %s's implementer queued with its session kept: %v", other.key, err)
-	}
-	st.Close()
-	writePrompt(t, b.cfg, other.implementer)
 	for _, r := range []*replayRow{failing, other} {
 		r.pull.open()
 		r.pull.arm()
@@ -54,14 +39,6 @@ func TestABootLeavesOutAPullRequestWhoseKeptReviewCannotBeRead(t *testing.T) {
 
 	b.boot(nil)
 	other.awaitRecorded("#" + other.key + " recorded by the boot's read of links")
-	testwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, "the start of "+string(other.implementer)+", which the daemon suspended", func() bool {
-		for _, call := range b.rt.Calls() {
-			if (call.Method == "Resume" || call.Method == "Spawn") && call.Spec.Claim == other.implementer {
-				return true
-			}
-		}
-		return false
-	})
 	if body, permission := failing.pull.reads(); permission == 0 || body != 0 {
 		t.Fatalf("the boot read the kept review's author's permission %d times and its body %d times, want the failed permission read this test is of and no body read", permission, body)
 	}

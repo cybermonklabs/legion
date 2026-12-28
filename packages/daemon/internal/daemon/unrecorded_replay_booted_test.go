@@ -1328,7 +1328,10 @@ func (g *replayGitHub) miss(w http.ResponseWriter, req *http.Request) {
 	_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 }
 
-var replayBootRecorders = []string{"opened", "handoff", "branch read", "link read"}
+// replayBootRecorders holds no "handoff": its rows seeded a positional implementer and waited for the
+// daemon to start it, and R69 (spec.md:479) lets no engine but the task engine start an issue's agents.
+// connectImplementer still refuses such a seed.
+var replayBootRecorders = []string{"opened", "branch read", "link read"}
 
 func (r *replayRow) awaitMark(source, eventID string) {
 	t := r.t()

@@ -21,6 +21,9 @@ func TestACrashBeforeSettlementKeepsOneMerge(t *testing.T) {
 	rig := newDequeueRig(t)
 	rig.o.outboxSweep = time.Second
 	issue := rig.seed(t, phase.Merging, supervise.StateQueued, false)
+	// The engine is task-synchronized from its build (R69), so the boot starts no queued
+	// positional merger; the merge read below is driven by the facts this test applies.
+	rig.issues[len(rig.issues)-1].resumedByBoot = false
 	applyReady := make(chan func(context.Context, string, string, intake.Fact) (intake.Result, error), 1)
 	rig.o.supervising = func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
 		applyReady <- apply

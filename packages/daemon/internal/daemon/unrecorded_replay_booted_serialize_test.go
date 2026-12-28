@@ -26,8 +26,6 @@ type serializeRun struct {
 func serializeSpec(name, recorder string) replayRowSpec {
 	spec := replayRowSpec{name: name, at: phase.Merging, unserialized: true}
 	switch recorder {
-	case "handoff opened":
-		spec.at, spec.implementer = phase.Implementing, true
 	case "start read":
 		spec.at = phase.Implementing
 	}
@@ -72,7 +70,7 @@ func TestAKeptFactAndARecorderSerializeOnThePullRequest(t *testing.T) {
 		from, to := "acme/u1from9065", "ACME/U1To9065"
 		b.cfg.RepositoryRenames = ghrepo.MustRenames(ghrepo.MustRename(from, to))
 		var runs []*serializeRun
-		for _, recorder := range []string{"link read", "branch read", "handoff opened", "opened", "renamed", "recorder first"} {
+		for _, recorder := range []string{"link read", "branch read", "opened", "renamed", "recorder first"} {
 			spec := serializeSpec(recorder, recorder)
 			if recorder == "renamed" {
 				spec.recordAs, spec.spellAs = from, to
@@ -120,12 +118,9 @@ func TestAKeptFactAndARecorderSerializeOnThePullRequest(t *testing.T) {
 					}
 					r.awaitMark("github", dequeue)
 				default:
-					recorder := map[string]string{"handoff opened": "handoff", "renamed": "link read"}[run.recorder]
-					if recorder == "" {
-						recorder = run.recorder
-					}
-					if recorder == "handoff" {
-						r.connectImplementer()
+					recorder := run.recorder
+					if recorder == "renamed" {
+						recorder = "link read"
 					}
 					read := r.hold("before", replayIsRecorder)
 					end := r.triggerRead(recorder)
@@ -162,6 +157,10 @@ func TestAKeptFactAndARecorderSerializeOnThePullRequest(t *testing.T) {
 					_, linked := fact.(intake.PullRequestLinkReadDone)
 					return source == "outbox" && linked
 				}
+				// The boot also reads the merging issue's pull request (issue_reads.go:150). That
+				// recorder is held to the end, or it can record the pull request before the dequeue
+				// arrives, and the dequeue then applies with nothing kept and never reaches its hold.
+				r.hold("before", replayIsOpenedRead)
 			}
 			dequeue := r.eventID("dequeue")
 			read := r.hold("before", isRecorder)
