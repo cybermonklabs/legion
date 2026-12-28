@@ -202,9 +202,9 @@ That section also owns the shared retry budget and selective lock-watch semantic
 The vacuum after a baseline sets `statement_timeout`, and `transaction_timeout` on a server that has it, to 0 on a session that the key's release resets (`vacuumRewritten` in `store.go`).
 The [operating-limits reference](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) owns registered values; [`pgmigrate/lock.go`](../../pgmigrate/lock.go) owns other bounds, including `MigrationStatementTimeout`.
 
-The runner takes the exclusive lock for `20261223223505_document_block_position` on `document_blocks` with `NOWAIT`.
-If a transaction holds the table, the attempt rolls back without queuing an exclusive lock and retries within the migration budget.
-The recorded SQL and schema of these two migrations stay unchanged.
+The runner takes the exclusive lock for `20261223223505_document_block_position` with `NOWAIT`.
+If a transaction holds `document_blocks`, the attempt rolls back without queuing an exclusive lock and retries within the migration budget.
+The recorded SQL and schema stay unchanged.
 
 Every later migration that holds up a save or a read of a standing table has one of two forms, and `TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation` refuses a third.
 A migration that locks one table or view sets `lock_timeout` to at most 3 s before it, because every later request for that table queues behind the wait.
@@ -227,10 +227,6 @@ An image rollback leaves the additive columns and triggers in place.
 `20261225194950_issue_row_security` needs the exclusive lock on `issues`, which waits for each open read of the table.
 It sets its own `lock_timeout` of three seconds, so a later read waits behind a try for no longer than that.
 The runner's first lock comes before it, for up to two seconds, and has a routine autovacuum of `issues` cancelled.
-
-The runner takes the exclusive lock for `20261223223505_document_block_position` on `document_blocks` with `NOWAIT`.
-If a transaction holds the table, the attempt rolls back without queuing an exclusive lock and retries within the migration budget.
-The recorded SQL and schema stay unchanged.
 
 A Dispatch process whose roles include `worker` builds the optional indexes that `deferredIndexVersion` names after it starts serving.
 Until each is valid, the reads it serves use a narrower index or scan their table.

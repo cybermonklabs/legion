@@ -140,12 +140,6 @@ The three share one module, which pins their dependency versions, and one image;
   A link row names two items, and at most one of them changes its keys after its first write: a session, or a file that a session owns.
   Such a file is no document, so it cites nothing, and only a message on an issue can be edited or deleted.
   So two changes of keys never share a link row, and nothing orders them there: the changes of two files that cite each other would deadlock, on the rows of `graph_tuples` or on the foreign key of a `block_refs` row that one change writes twice.
-- Request SQL runs through a separate pool as `dispatch_app` (`NOBYPASSRLS`, non-owner, `NOLOGIN`) inside a transaction carrying its viewer settings (`internal/dispatch/store/viewer.go`), a read at a past time included, while background work, migrations and ordinary grant resolution use the owner-authorized system pool through `Deps.System`.
-  The two pools divide the one size `DISPATCH_POOL_SIZE_SHARED`, and a process opens both whatever its roles are, so nothing in a `worker` can answer a reader from the owner's pool (`store/README.md`).
-  Each transaction asks the database, after its viewer settings, for the name of the request role by the step of its build (`public.dispatch_role_for_build`, `buildStep` in `store/viewer.go`), so that a release which takes a right from `dispatch_app` or puts a policy on another table can have the servers of an earlier step work as the tables' owner while it rolls out; that release raises the step and replaces the function.
-  A null name counts as `dispatch_app`, because `set_config('role', null, true)` gives back the role the login started with, and a request fails where the function is missing, fails or names a role the login cannot take.
-  Row-level security on `issues` is enabled without `FORCE`, with two all-command policies: `dispatch_app` reads and writes only projects named by `dispatch_viewer_projects()` (the installed list, and every project for an open viewer while none is private, or being made private, in the statement's snapshot, when the policy admits each row without reading the list), and non-request database logins keep their existing access through `not (select dispatch_request_role())`.
-  Request-pool startup also rejects privileges inherited from a relation's owning role; non-`FORCE` row security cannot constrain an effective owner.
 
 - A stamp locks each source before a separate read, so a wait for a protection change cannot retain the snapshot from before that change.
   Where it reads a source without a lock, it relies on the source's change to stamp the row again, and the generator refuses a source whose keys can change where nothing does that.
@@ -323,7 +317,7 @@ The three share one module, which pins their dependency versions, and one image;
   Until then the context is the whole record.
   A recovered Define run and a background Rewrite run first check the requesting person's access again.
 
-- Every request's SQL runs through the request pool as `dispatch_app` or `dispatch_open` (each `NOBYPASSRLS`, non-owner, `NOLOGIN`) inside a transaction that sets the caller's viewer (`internal/dispatch/store/viewer.go`), and the server's own background work, migrations and ordinary viewer resolution run through `Deps.System` as the tables' owner.
+- Every request's SQL, that of a read at a past time included, runs through the request pool as `dispatch_app` or `dispatch_open` (each `NOBYPASSRLS`, non-owner, `NOLOGIN`) inside a transaction that sets the caller's viewer (`internal/dispatch/store/viewer.go`), and the server's own background work, migrations and ordinary viewer resolution run through `Deps.System` as the tables' owner.
   The two pools divide the one size `DISPATCH_POOL_SIZE_SHARED`, and a process opens both whatever its roles are, so nothing in a `worker` can answer a reader from the owner's pool (`store/README.md`).
   Each transaction asks the database, after its viewer settings, for the name of the request role by the step of its build (`public.dispatch_role_for_build`, `buildStep` in `store/viewer.go`), so that a release which takes a right from `dispatch_app` or puts a policy on another table can have the servers of an earlier step work as the tables' owner while it rolls out; that release raises the step and replaces the function.
   A release that changes a right or a policy of `dispatch_app` on a table which the release before it uses takes the next step number, and brings its text of the function in a migration numbered below the first such change.
@@ -331,7 +325,8 @@ The three share one module, which pins their dependency versions, and one image;
   The transaction keeps its answer in `dispatch.request_role`, and a step that ran as the owner gives back that role without asking again (`keptRoleSQL`). Nothing else keeps it, so the next transaction on the same connection or live socket asks anew.
   The migration after that one waits for each transaction that began under the old name, for at most 30 seconds, and warns in the log of any that it went past.
   A null name counts as `dispatch_app`, because `set_config('role', null, true)` gives back the role the login started with, and a request fails where the function is missing, fails or names a role the login cannot take.
-  Startup refuses a request role with any right that row security does not hold, such as the ownership or the privileges that it inherits from a relation's owner.
+  Startup refuses a request role with any right that row security does not hold, such as the ownership or the privileges that it inherits from a relation's owner, whom row security without `FORCE` does not hold.
+  Other database logins keep their access to `issues` through a policy of their own, `not (select dispatch_request_role())`.
   A policy admits the projects that `dispatch_viewer_projects()` names: the installed list, and for an open viewer every project while none is private or being made private in the statement's snapshot, which is also when the server skips its own hidden-row checks and the policy on `issues` admits each row without reading the list.
   While that holds, an open viewer's comparison of projects also admits a row that names a project which Dispatch does not hold; the place of a new row is judged by the list alone, so no row takes such a name from a session (`writerKeysSQL`, `internal/dispatch/store/row_security_writer_keys.go`).
   `dispatch_privacy_active()` alone answers whether a project is private or being made private, and it runs as its owner, because the policy on `projects` hides a private project from exactly the caller who may not see it.
@@ -355,7 +350,6 @@ The three share one module, which pins their dependency versions, and one image;
 - Row protection relies on a project's key never changing and a project never being deleted, because a credential naming a nonexistent project places an otherwise unplaced row outside any project; any future project rename or deletion must settle writes carrying the old project name.
   An agent's conversation and a run of the command bar count a project's name only while the project exists, so a deletion would also open what the deleted project had closed.
 
-- Every answer of the API takes its reader from `viewerFrom` (`internal/dispatch/api/sight.go`): the request's resolved viewer, or `model.ServerViewer`, which work that the server does for itself puts in its context where it starts.
 - The reader of every answer of the API is the request's resolved viewer, or `model.ServerViewer`, which work that the server does for itself puts in its context where it starts.
   `requestViewer` (`internal/dispatch/api/graph_reader.go`) resolves the viewer and fails where the context carries none.
   `viewerFrom` (`sight.go`) cannot fail, and in a write it includes the hold on the project that the write's credential lists.
