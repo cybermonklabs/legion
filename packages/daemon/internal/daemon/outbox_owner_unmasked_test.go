@@ -10,6 +10,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -124,32 +128,35 @@ func clearBoundStart(t *testing.T, r *outbox) {
 	}
 }
 
-// assertUnmaskedAge reads the overdue age at clearedAt, the clear transaction's own `select now()`
-// read apart from the stamp, and 20 s later, and requires 0 s and 20 s. The clear stamps its
-// transaction's time, so a stamp from any other clock, or the grant of a lease the clear should have
-// read as expired, moves one of the two readings. atRead, when given, checks the start after each.
-func assertUnmaskedAge(t *testing.T, r *outbox, now *time.Time, clearedAt time.Time, atRead func()) {
+// assertUnmaskedAge reads the hold-end time the clear stored on start id, T, and requires the
+// overdue age to be exactly 0 s at T and 20 s at T + 20 s. before is a PostgreSQL clock read taken
+// before the clear statement ran, apart from the stamp, and the age read there must be 0: a stamp
+// older than the statement (its transaction's start, before a barrier wait, or the grant of a lease
+// the clear should have read as expired) ages the start already at before. atRead, when given,
+// checks the start after each read from T.
+func assertUnmaskedAge(t *testing.T, r *outbox, now *time.Time, id int64, before time.Time, atRead func(time.Duration)) {
 	t.Helper()
+	*now = before
+	if !r.sweep(t.Context()) {
+		t.Fatal("sweep did not finish")
+	}
+	if got := outboxSample(t, r, "owner_outbox_oldest_overdue_seconds"); got != 0 {
+		t.Fatalf("at %s, before the clear statement ran, oldest overdue = %g seconds, want 0", before, got)
+	}
+	var stamped *time.Time
+	if err := r.pool.QueryRow(t.Context(), `select hold_released_at from outbox where id = $1`, id).Scan(&stamped); err != nil {
+		t.Fatal(err)
+	}
+	if stamped == nil {
+		t.Fatalf("the clear stored no hold-end time on start %d", id)
+	}
 	for _, elapsed := range []time.Duration{0, 20 * time.Second} {
-		*now = clearedAt.Add(elapsed)
+		*now = stamped.Add(elapsed)
 		assertOutboxAge(t, r, elapsed.Seconds())
 		if atRead != nil {
-			atRead()
+			atRead(elapsed)
 		}
 	}
-}
-
-// openedPullClock witnesses the transaction's clock independently of the overdue stamp.
-type openedPullClock struct {
-	*workflow.Engine
-	at time.Time
-}
-
-func (h *openedPullClock) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	if err := tx.QueryRow(ctx, `select now()`).Scan(&h.at); err != nil {
-		return intake.Result{}, err
-	}
-	return h.Engine.Apply(ctx, tx, fact)
 }
 
 func recordBoundStartTask(t *testing.T, r *outbox) {
@@ -178,6 +185,11 @@ func recordBoundStartTask(t *testing.T, r *outbox) {
 	}
 }
 
+// openReplacementPullAt applies the opening of a replacement pull request through the daemon's
+// workflow while a second connection holds the project barrier. The fact's transaction begins, waits
+// behind the barrier, and the holder lets the barrier go 1 s later. It returns the holder's clock
+// read just before that release: the clear runs after it, and the fact's transaction began at least
+// 1 s before it.
 func openReplacementPullAt(t *testing.T, r *outbox) time.Time {
 	t.Helper()
 	var branch string
@@ -191,14 +203,53 @@ func openReplacementPullAt(t *testing.T, r *outbox) time.Time {
 	}
 	engine := workflow.New(r.records, workflow.Config{Project: r.dispatchProject, Repositories: testRepositories, Clock: r.now},
 		quietLogger(), workflowtest.Core)
-	clock := &openedPullClock{Engine: engine}
-	applyFact(t, r.pool, "github", "replacement-opened", intake.PullRequestOpened{
-		Repo: "acme/widgets", Number: 2, Branch: branch, Base: "main", HeadSHA: "replacement", UpdatedAt: r.now(),
-	}, clock)
-	if clock.at.IsZero() {
-		t.Fatal("pull request fact did not reach the workflow")
+	ctx := t.Context()
+	holder, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	return clock.at
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if err := treelock.HoldExclusiveForTests(ctx, holder, testpg.Project); err != nil {
+		t.Fatal(err)
+	}
+	var holderPID int32
+	if err := holder.QueryRow(ctx, `select pg_backend_pid()`).Scan(&holderPID); err != nil {
+		t.Fatal(err)
+	}
+	type outcome struct {
+		result intake.Result
+		err    error
+	}
+	applied := make(chan outcome, 1)
+	go func() {
+		result, err := intake.ApplyFact(context.Background(), r.pool, "github", "replacement-opened", intake.PullRequestOpened{
+			Repo: "acme/widgets", Number: 2, Branch: branch, Base: "main", HeadSHA: "replacement", UpdatedAt: r.now(),
+		}, engine)
+		applied <- outcome{result, err}
+	}()
+	if !testwait.Holds(testpg.BarrierWaitBound, testwait.Poll, func() bool {
+		var waits bool
+		err := holder.QueryRow(ctx, `select exists (select from pg_locks where not granted and $1::int = any(pg_blocking_pids(pid)))`,
+			holderPID).Scan(&waits)
+		return err == nil && waits
+	}) {
+		_ = holder.Rollback(context.Background())
+		got := <-applied
+		t.Fatalf("the pull request's opening did not wait behind the project barrier the test holds; it answered %+v, %v", got.result.Refusal, got.err)
+	}
+	var released time.Time
+	if err := holder.QueryRow(ctx, `select clock_timestamp() from pg_sleep(1)`).Scan(&released); err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-applied; got.err != nil || got.result.Refusal != nil {
+		t.Fatalf("apply replacement-opened = %+v, %v; want it accepted", got.result.Refusal, got.err)
+	}
+	settleOwedPasses(t, r.pool, engine)
+	testrank.Drain(t, r.pool, engine)
+	return released
 }
 
 func assertBindingState(t *testing.T, r *outbox, held bool) {
@@ -277,16 +328,18 @@ func TestAGenerationChangeStartsAnUnmaskedRowsOverdueClock(t *testing.T) {
 	assertUnmaskedStartAges(t, r, now, id, reenterTheChildAt(t, r, now), nil)
 }
 
+// reenterTheChildAt re-enters the child through the workflow and returns its transaction's start,
+// a clock read taken before the clear.
 func reenterTheChildAt(t *testing.T, r *outbox, now *time.Time) time.Time {
 	t.Helper()
 	engine := workflow.New(r.records, workflow.Config{Project: r.dispatchProject, Repositories: testRepositories, Clock: r.now},
 		quietLogger(), workflowtest.Core)
-	var clearedAt time.Time
+	var began time.Time
 	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `select now()`).Scan(&clearedAt); err != nil {
+		if err := tx.QueryRow(ctx, `select now()`).Scan(&began); err != nil {
 			return err
 		}
-		*now = clearedAt
+		*now = began
 		child, err := r.records.Issue(ctx, tx, "LEGION-208")
 		if err != nil {
 			return err
@@ -307,12 +360,12 @@ func reenterTheChildAt(t *testing.T, r *outbox, now *time.Time) time.Time {
 	if generation != 2 {
 		t.Fatalf("LEGION-208's generation after its re-entry = %d, want 2", generation)
 	}
-	return clearedAt
+	return began
 }
 
-func assertUnmaskedStartAges(t *testing.T, r *outbox, now *time.Time, id int64, clearedAt time.Time, failure *time.Time) {
+func assertUnmaskedStartAges(t *testing.T, r *outbox, now *time.Time, id int64, before time.Time, failure *time.Time) {
 	t.Helper()
-	assertUnmaskedAge(t, r, now, clearedAt, func() {
+	assertUnmaskedAge(t, r, now, id, before, func(elapsed time.Duration) {
 		assertBindingState(t, r, false)
 		var waitsForSlot, unleased bool
 		var recorded *time.Time
@@ -320,14 +373,14 @@ func assertUnmaskedStartAges(t *testing.T, r *outbox, now *time.Time, id int64, 
 			lease_until is null and lease_token = '', failing_since from outbox where id = $1`, id).
 			Scan(&waitsForSlot, &unleased, &recorded)
 		if errors.Is(err, pgx.ErrNoRows) {
-			t.Fatalf("%s after the clear, start %d is gone; want the same row still pending", now.Sub(clearedAt), id)
+			t.Fatalf("%s after the clear, start %d is gone; want the same row still pending", elapsed, id)
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
 		if waitsForSlot || !unleased || (recorded == nil) != (failure == nil) || failure != nil && !failure.Equal(*recorded) {
 			t.Fatalf("%s after the clear: needsSlot=%t unleased=%t failure=%v, want runnable and pending with failure %v",
-				now.Sub(clearedAt), waitsForSlot, unleased, recorded, failure)
+				elapsed, waitsForSlot, unleased, recorded, failure)
 		}
 	})
 }
@@ -442,11 +495,11 @@ func TestClearingTheBindingOfAStartLeasedBeforeTheGrantRecordStartsItsClock(t *t
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r, now, id, clearedAt := tc.clear(t)
+			r, now, id, before := tc.clear(t)
 			assertBindingState(t, r, false)
 			var unmarked, leaseLive, grantRecorded bool
 			if err := r.pool.QueryRow(t.Context(), `select not (payload ? 'needsSlot'), lease_until > $2,
-				lease_slot_admitted_at is not null from outbox where id = $1`, id, clearedAt).
+				lease_slot_admitted_at is not null from outbox where id = $1`, id, before).
 				Scan(&unmarked, &leaseLive, &grantRecorded); err != nil {
 				t.Fatal(err)
 			}
@@ -454,19 +507,19 @@ func TestClearingTheBindingOfAStartLeasedBeforeTheGrantRecordStartsItsClock(t *t
 				t.Fatalf("start after clear: unmarked=%t lease live=%t grant recorded=%t, want it unmarked and still leased with no grant",
 					unmarked, leaseLive, grantRecorded)
 			}
-			assertUnmaskedAge(t, r, now, clearedAt, nil)
+			assertUnmaskedAge(t, r, now, id, before, nil)
 		})
 	}
 }
 
 // A lease that is live when the clear's transaction starts and expired by the time the clear runs
 // must not hand the gauge the grant that lease ran under: no slot is left, so the row ages from
-// the clear's transaction time. The transaction waits once, because only a clock that moves inside
-// it tells the transaction's start time apart from the moment the clear reads.
+// the clear. The transaction waits once, because only a clock that moves inside it tells the
+// transaction's start time apart from the moment the clear reads.
 func TestALeaseThatExpiresDuringTheClearTransactionDoesNotSetTheOverdueAge(t *testing.T) {
 	t.Parallel()
 	r, now, id := boundStartGaugeFixture(t)
-	var began, cleared time.Time
+	var began, before time.Time
 	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `select now()`).Scan(&began); err != nil {
 			return err
@@ -479,22 +532,22 @@ func TestALeaseThatExpiresDuringTheClearTransactionDoesNotSetTheOverdueAge(t *te
 		if _, err := tx.Exec(ctx, `select pg_sleep(0.5)`); err != nil {
 			return err
 		}
-		if err := r.records.ClearSlotBinding(ctx, tx, "LEGION-208"); err != nil {
+		if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&before); err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&cleared)
+		return r.records.ClearSlotBinding(ctx, tx, "LEGION-208")
 	}); err != nil {
 		t.Fatal(err)
 	}
 	var liveAtStart, expiredAtClear, slotless bool
 	if err := r.pool.QueryRow(t.Context(), `select outbox.lease_until > $2, outbox.lease_until < $3,
-		not exists (select 1 from slots where slots.issue = outbox.issue) from outbox where id = $1`, id, began, cleared).
+		not exists (select 1 from slots where slots.issue = outbox.issue) from outbox where id = $1`, id, began, before).
 		Scan(&liveAtStart, &expiredAtClear, &slotless); err != nil {
 		t.Fatal(err)
 	}
 	if !liveAtStart || !expiredAtClear || !slotless {
-		t.Fatalf("the crossing lease: live at the transaction's start = %t, expired at the clear = %t, no current slot = %t; want all three",
+		t.Fatalf("the crossing lease: live at the transaction's start = %t, expired before the clear = %t, no current slot = %t; want all three",
 			liveAtStart, expiredAtClear, slotless)
 	}
-	assertUnmaskedAge(t, r, now, began, nil)
+	assertUnmaskedAge(t, r, now, id, before, nil)
 }
