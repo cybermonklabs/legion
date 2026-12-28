@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -361,6 +362,25 @@ func TestTheAnswersReadOnAPIV2ReadsItsPageAndItsMarksInOneSnapshot(t *testing.T)
 	items, _ = v2AnswerPage(t, v2AnswersRead(t, reader, "alice", ""))
 	if len(items) != 1 || itemMember[*v2Agreement](t, items[0], "agreement") == nil {
 		t.Fatalf("UNKNOWN: the next read carries no mark on answer event %d either, so the mark never landed: %v", event, items)
+	}
+}
+
+// The transaction a read of /api/v2's answers opens (beginMyAnswersRead) is read only: Postgres
+// refuses a write in it (SQLSTATE 25006). A snapshot opened read-write hides a mark committed between
+// the page read and the marks read just as well, so
+// TestTheAnswersReadOnAPIV2ReadsItsPageAndItsMarksInOneSnapshot cannot tell the two apart.
+func TestTheAnswersReadOnAPIV2SnapshotRefusesAWrite(t *testing.T) {
+	t.Parallel()
+	_, _, deps := newTestServer(t, testServerOptions{})
+	ctx := context.Background()
+	tx, err := directServer(deps).beginMyAnswersRead(ctx)
+	if err != nil {
+		t.Fatalf("begin the answers read's transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, `update answer_agreements set login = login where false`)
+	if !store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction) {
+		t.Errorf("a write in the answers read's transaction answered %v, want SQLSTATE %s, read_only_sql_transaction", err, pgerrcode.ReadOnlySQLTransaction)
 	}
 }
 

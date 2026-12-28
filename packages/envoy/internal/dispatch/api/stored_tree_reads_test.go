@@ -277,11 +277,10 @@ func TestTheAnswersReadOnAPIV2ReadsItsStoredTreesAndStoresTheTreesItBuilt(t *tes
 	response := countedTreesRead(t, handler, "/api/v2/me/answers")
 	counted := counter.take()
 	lines := strings.Join(roundTripLines(counted), "\n")
-	const snapshot = "begin isolation level repeatable read read only"
-	begin := slices.Index(counted, snapshot)
+	begin := slices.IndexFunc(counted, func(statement string) bool { return strings.HasPrefix(statement, "begin") })
 	commit := max(begin, 0) + slices.Index(counted[max(begin, 0):], "commit")
 	if begin < 0 || commit < begin {
-		t.Fatalf("the read of /api/v2's answers sent no %q followed by a commit:\n%s", snapshot, lines)
+		t.Fatalf("the read of /api/v2's answers sent no begin followed by a commit:\n%s", lines)
 	}
 	for _, read := range []struct{ what, fragment string }{{"page read", "with answered as"}, {"marks read", "from answer_agreements g"}} {
 		if index := slices.IndexFunc(counted, func(statement string) bool { return strings.Contains(statement, read.fragment) }); index <= begin || index >= commit {

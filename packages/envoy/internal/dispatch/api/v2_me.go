@@ -259,9 +259,13 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newPage(items, total, query))
 }
 
+func (s *server) beginMyAnswersRead(ctx context.Context) (pgx.Tx, error) {
+	return s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+}
+
 func (s *server) readMyAnswersV2(r *http.Request, caller model.Actor, query pageQuery) ([]myAnswerItemV2, int, error) {
 	ctx := r.Context()
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.beginMyAnswersRead(ctx)
 	if err != nil {
 		return nil, 0, fmt.Errorf("read my answers: %w", err)
 	}
