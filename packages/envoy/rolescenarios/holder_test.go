@@ -90,6 +90,34 @@ func TestClaimOutcomesOfToday(t *testing.T) {
 	}
 }
 
+// The process that holds a role crashes, and its session runs on in a new one that has lost the role's
+// project. What counts is the process that claimed: the role is free one live window after its last sign.
+func TestTheNextProcessOfASessionKeepsNoRoleAlive(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	a, b := r.agent("ses_a").holds(), r.agent("ses_b")
+	r.privateProjects("ACME", "CORE")
+	next := r.agent("ses_a", "CORE")
+	next.process = "p2"
+	claims := func(passed time.Duration) native.RoleClaimAnswer {
+		r.clock.Pass(passed)
+		next.beat()
+		if got := next.claim(native.RoleClaimModeSoft); got.Reason != native.RoleClaimRefusalNotAllowed || got.Holder != nil {
+			t.Errorf("the next process claims and hears %+v", got)
+		}
+		b.beat()
+		return b.claim(native.RoleClaimModeSoft)
+	}
+	for _, passed := range []time.Duration{0, 290 * time.Second} {
+		if got := claims(passed); got.Reason != native.RoleClaimRefusalHeldByOther || got.Holder == nil || got.Holder.ClientInstanceID != "p1" {
+			t.Errorf("another session claims within the live window and hears %+v", got)
+		}
+	}
+	if got := claims(11 * time.Second); got.Result != native.RoleClaimResultHeld || got.HolderEpoch <= a.epoch {
+		t.Errorf("another session claims 301 seconds after the crash and hears %+v, want an epoch above %d", got, a.epoch)
+	}
+}
+
 // A holder is paused with a read, a receipt and a refusal ready to go. Meanwhile another session takes
 // the role.
 func TestAFormerHolderIsRefused(t *testing.T) {
