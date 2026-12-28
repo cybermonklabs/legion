@@ -60,8 +60,6 @@ var (
 	//carry:part issues_codes.go
 	//carry:part posts_codes.go
 	//carry:part issues_codes.go
-	// DatabaseUnavailable is a request to a server that runs without its database, which answers
-	// every route that needs it so.
 	DatabaseUnavailable = both("DATABASE_UNAVAILABLE", http.StatusServiceUnavailable)
 	//carry:part posts_codes.go
 	//carry:part documents_codes.go
@@ -109,33 +107,19 @@ var (
 	//carry:part documents_codes.go
 	//carry:part search_codes.go
 
-	// InvalidKind refuses a mark whose kind the route does not accept, listing the allowed
-	// kinds. The decoder takes kind from the path when declared there, otherwise from
-	// the body. See apiRoute.decoded.
 	InvalidKind = both("INVALID_KIND", http.StatusBadRequest)
 
-	// InvalidLimit refuses a query limit that is not one integer within the route's bounds
-	// and names the bound (apiRoute.decoded).
 	InvalidLimit = both("INVALID_LIMIT", http.StatusBadRequest)
 	//carry:part documents_codes.go
 	//carry:part posts_codes.go
 	//carry:part search_codes.go
 
-	// InvalidOffset refuses a query offset that is not one nonnegative integer (apiRoute.decoded).
 	InvalidOffset = both("INVALID_OFFSET", http.StatusBadRequest)
 
 	//carry:part documents_codes.go
 	//carry:part issues_codes.go
 	//carry:part projects_codes.go
 
-	// InvalidQuery refuses an unreadable query or an inadmissible query value, naming the
-	// key and what it accepts: an allowed enum member or sort field, true or false, an
-	// RFC 3339 time, an integer in range, or one value for a key that may not repeat.
-	// Decoded routes use [InvalidLimit] and [InvalidOffset] for their pagination bounds.
-	// See apiRoute.decoded for which routes use the decoder. Delivery reads in both versions
-	// can instead report this code in their handlers:
-	// an invalid RFC 3339 from, to or at, or a window that is empty or exceeds
-	// api.maxDeliveryWindow, gets this code.
 	InvalidQuery = both("INVALID_QUERY", http.StatusBadRequest)
 	//carry:part graph_codes.go
 	//carry:part github_codes.go
@@ -144,14 +128,10 @@ var (
 	//carry:part legion_codes.go
 	//carry:part issues_codes.go
 	//carry:part agents_codes.go
-	// InvalidSince refuses a since that is not one RFC 3339 time on the list of open asks, or no
-	// event id on a read of references.
 	InvalidSince = both("INVALID_SINCE", http.StatusBadRequest)
 	InvalidState = both("INVALID_STATE", http.StatusBadRequest)
 	//carry:part issues_codes.go
 	//carry:part posts_codes.go
-	// InvalidUpdatedSince refuses an issue list's or a search's updated_since that is no RFC 3339
-	// time.
 	InvalidUpdatedSince = both("INVALID_UPDATED_SINCE", http.StatusBadRequest)
 	//carry:part issues_codes.go
 	// InvalidUTF8 protects PostgreSQL text, which cannot store invalid UTF-8.
@@ -174,14 +154,9 @@ var (
 	//carry:part posts_codes.go
 	//carry:part asks_codes.go
 
-	// NotAuthor refuses an edit or deletion of a comment or issue message by anyone other than
-	// its author. It also refuses rewording an ask by a caller who is neither its asking
-	// session nor a credential with the person scope.
 	NotAuthor = both("NOT_AUTHOR", http.StatusForbidden)
 	//carry:part documents_codes.go
 
-	// NotFound means the requested item was not found, or, in /api/v1, that no route serves
-	// the method and path ("no route for …"). /api/v2 uses [NoRoute] for the latter.
 	NotFound = both("NOT_FOUND", http.StatusNotFound)
 	//carry:part documents_codes.go
 	//carry:part agents_codes.go
@@ -190,8 +165,6 @@ var (
 	// In a live document's text, reads and saved versions replace it with U+FFFD, as CommonMark does.
 	NULCharacter = both("NUL_CHARACTER", http.StatusBadRequest)
 	//carry:part identity_codes.go
-	// OwnerInvalid refuses a read of comments, asks or anchors that does not name exactly one
-	// issue or one document as their owner.
 	OwnerInvalid = both("OWNER_INVALID", http.StatusBadRequest)
 	//carry:part issues_codes.go
 
@@ -219,7 +192,6 @@ var (
 	//carry:part graph_codes.go
 	//carry:part documents_codes.go
 	//carry:part posts_codes.go
-	// RequestBodyUnreadable refuses a request whose body could not be read to its end.
 	RequestBodyUnreadable = both("REQUEST_BODY_UNREADABLE", http.StatusBadRequest)
 	RequestTooLarge       = both("REQUEST_TOO_LARGE", http.StatusRequestEntityTooLarge)
 	//carry:part issues_codes.go
@@ -237,11 +209,7 @@ var (
 	//carry:part posts_codes.go
 
 	//carry:part identity_codes.go
-	// ShuttingDown refuses a new subscription to Dispatch's event stream on a process that is
-	// shutting down.
-	ShuttingDown = both("SHUTTING_DOWN", http.StatusServiceUnavailable)
-	// SlowWriteCutOff is a write the slow-write test hook delayed whose request ended before the
-	// delay did: the handler never ran, nothing is written, and the Idempotency-Key is released.
+	ShuttingDown    = both("SHUTTING_DOWN", http.StatusServiceUnavailable)
 	SlowWriteCutOff = both("SLOW_WRITE_CUT_OFF", http.StatusServiceUnavailable)
 	//carry:part asks_codes.go
 	//carry:part architecture_codes.go
@@ -252,23 +220,18 @@ var (
 	//carry:part documents_codes.go
 	//carry:part github_codes.go
 	//carry:part posts_codes.go
-	// ThreadIDInput refuses a thread's {id} in a path that is no whole uuid.
 	ThreadIDInput = both("THREAD_ID_INPUT", http.StatusBadRequest)
 	//carry:part identity_codes.go
 	// TransactionOutcomeUnknown is a write whose bound of one server transaction ended while its
 	// COMMIT ran, so it may stand: a read shows whether it does.
 	TransactionOutcomeUnknown = both("TRANSACTION_OUTCOME_UNKNOWN", http.StatusServiceUnavailable)
 
-	// TransactionTimeout is a write whose transaction was stopped at the bound of one server
-	// transaction before its COMMIT, so it rolled back and wrote nothing.
 	TransactionTimeout = both("TRANSACTION_TIMEOUT", http.StatusServiceUnavailable)
 	//carry:part posts_codes.go
 	//carry:part identity_codes.go
 	//carry:part checks_codes.go
 
 	//carry:part documents_codes.go
-	// WebBuildRequired refuses a signed-in page's upgrade to the live socket that names no build
-	// in web_build.
 	WebBuildRequired = both("WEB_BUILD_REQUIRED", http.StatusBadRequest)
 )
 
@@ -279,17 +242,10 @@ var (
 )
 
 var (
-	KeyReused = both(contracts.IdempotencyKeyReused, http.StatusUnprocessableEntity)
-	// KeyInFlight refuses a repeat under an Idempotency-Key whose first request is still running,
-	// ended while the repeat's body arrived, or was taken over by another attempt: this one was not
-	// run, and the client asks again under the same key.
-	KeyInFlight = both(contracts.IdempotencyKeyInFlight, http.StatusConflict)
-	// KeyCommitted refuses a repeat under an Idempotency-Key whose first request's write landed and
-	// whose answer was lost: Dispatch does not run it again and has no answer to replay.
+	KeyReused    = both(contracts.IdempotencyKeyReused, http.StatusUnprocessableEntity)
+	KeyInFlight  = both(contracts.IdempotencyKeyInFlight, http.StatusConflict)
 	KeyCommitted = both(contracts.IdempotencyKeyCommitted, http.StatusConflict)
-	// KeyInvalid refuses an Idempotency-Key sent more than once, or one that is not 1 to
-	// contracts.IdempotencyKeyMax letters, digits, '.', '_', ':' or '-', bare or in double quotes.
-	KeyInvalid = both(contracts.IdempotencyKeyInvalid, http.StatusBadRequest)
+	KeyInvalid   = both(contracts.IdempotencyKeyInvalid, http.StatusBadRequest)
 	// IDAmbiguous is no answer for an ID in a request body, because its producer holds the complete ID.
 	IDAmbiguous = both(contracts.IDAmbiguous, http.StatusConflict)
 	//carry:part identity_codes.go
@@ -300,24 +256,16 @@ var (
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest)
 	//carry:part legion_codes.go
 
-	// AnswerNotKept answers a repeat of a keyed write whose first answer could not be kept, with
-	// the status that first answer had (request_keys.go): its status is the call's, so
-	// writeErrorAt writes it.
 	AnswerNotKept = statusFromCall(contracts.IdempotencyAnswerNotKept, "Answer Not Kept")
 )
 
 //carry:part identity_codes.go
 
 var (
-	// OriginRefused is the cookie-origin guard's 403 for a write a session cookie carries from
-	// another origin, which answered no code before /api/v2 (R3.2).
 	OriginRefused = both("ORIGIN_REFUSED", http.StatusForbidden)
 
 	//carry:part identity_codes.go
 
-	// ForwardedForInvalid is the 400 the router answers a
-	// request from a trusted proxy (DISPATCH_TRUSTED_PROXY_RANGES) whose X-Forwarded-For that proxy
-	// could not have written (routes' resolveClientAddress).
 	ForwardedForInvalid = both("FORWARDED_FOR_INVALID", http.StatusBadRequest)
 )
 
@@ -330,8 +278,6 @@ var (
 	//carry:part documents_codes.go
 	//carry:part search_codes.go
 
-	// TestModelRefused refuses a request whose Dispatch-Test-Model header names a test model, on
-	// a server without its test hooks or naming one DISPATCH_TEST_MODELS does not list.
 	TestModelRefused = both("TEST_MODEL_REFUSED", http.StatusBadRequest)
 )
 
@@ -344,13 +290,8 @@ var (
 )
 
 var (
-	// CapExceeded is a field, a block or a count past its cap (capExceededError,
-	// countExceededError, blockBoundError).
 	CapExceeded = both("CAP_EXCEEDED", http.StatusBadRequest)
 
-	// CapExceededTooLarge is a body, an upload or a document past its size bound, which /api/v1
-	// answered with the field cap's code at 413. /api/v2 answers it as it answers a JSON body past
-	// its bound (RequestTooLarge).
 	CapExceededTooLarge = renamed("CAP_EXCEEDED", http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE")
 
 	//carry:part documents_codes.go
@@ -363,13 +304,8 @@ var (
 )
 
 var (
-	// QueryKeyUnknown refuses a query key a decoded route does not declare, before its
-	// handler reads or writes anything. The body has code, error, key (the offending key)
-	// and declared (every accepted key, including session, sorted). See apiRoute.decoded.
 	QueryKeyUnknown = both("QUERY_KEY_UNKNOWN", http.StatusBadRequest)
 
-	// StateInvalid refuses an absent or unrecognized state in a body keyed by state,
-	// such as PUT to a /state route. The decoder lists the accepted states. See apiRoute.decoded.
 	StateInvalid = both("STATE_INVALID", http.StatusBadRequest)
 )
 
@@ -382,19 +318,11 @@ var (
 )
 
 var (
-	// NoRoute means no /api/v2 route serves the method and path. The response hints
-	// "GET /api/v2 lists every route". /api/v1 answers [NotFound] in this case.
 	NoRoute = v2Only("NO_ROUTE", http.StatusNotFound)
 
-	// PositionInvalid refuses a log's after beyond its last written position, or an after or
-	// before that does not match the format of the log's position field. /api/v2 alone uses
-	// this code and the message names the parameter and position field.
 	PositionInvalid = v2Only("POSITION_INVALID", http.StatusBadRequest)
 	//carry:part legion_codes.go
 
-	// PreconditionRequired is a write that takes effect only over the state its caller read, and
-	// whose If-Match names no ETag of that state: PUT /api/v2/comments/{id}/body sent with none, or
-	// with `*` (the api package's ifMatchMissingRefusal).
 	PreconditionRequired = v2Only("PRECONDITION_REQUIRED", http.StatusBadRequest)
 
 	//carry:part projects_codes.go
@@ -410,18 +338,10 @@ var (
 	//carry:part posts_codes.go
 	//carry:part identity_codes.go
 
-	// ThreadNotFound is a thread mark's {id} that names no ask, root comment or root message
-	// (ThreadMissing): /api/v1 wrote nothing for such an id and answered 204. It also answers the
-	// thread of an ask its caller cannot see ([IssueNotFound]).
 	ThreadNotFound = v2Only("THREAD_NOT_FOUND", http.StatusNotFound)
 
-	// SourceMapNotFound is a {file} of GET /api/v2/source-maps/{file} that names no source map a
-	// build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
 	SourceMapNotFound = v2Only("SOURCE_MAP_NOT_FOUND", http.StatusNotFound)
 
-	// SourceMapsBusy is a source map read (GET /api/v2/source-maps/{file}) that took none of the
-	// slots of the reads one process runs at once within its wait, or whose read of the store, in a
-	// slot, did not end within its bound while its caller still waited. It carries Retry-After.
 	SourceMapsBusy = v2Only("SOURCE_MAPS_BUSY", http.StatusServiceUnavailable)
 	//carry:part legion_codes.go
 )
@@ -433,12 +353,6 @@ var (
 
 	//carry:part documents_codes.go
 
-	// The refusals of a read at a past time that answers as_of: every such /api/v1 route, and the
-	// one /api/v2 row that answers it, GET /api/v2/me/inbox (dispatch://INFRA-1152/artifact/plan-md,
-	// decision 18); the rest of /api/v2 stands at main's freeze (dispatch://INFRA-4071/spec R2).
-	// InvalidAsOf is an as_of the gate cannot read, one sent more than once, or a cut later than
-	// the database's present time (asOfGate); AsOfSearchNotFilled is a search at a cut that the
-	// keyword table's fill has not reached (writeSearchNotFilled).
 	InvalidAsOf = both(contracts.DispatchInvalidAsOf, http.StatusBadRequest)
 	//carry:part search_codes.go
 

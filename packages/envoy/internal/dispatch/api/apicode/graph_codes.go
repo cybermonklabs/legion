@@ -23,24 +23,16 @@ var (
 	// of that credential cannot be distinguished.
 	AuthorNamesNobody = both("AUTHOR_NAMES_NOBODY", http.StatusForbidden)
 
-	// InvalidAttributeValue refuses a node state or visibility outside the values the
-	// attribute takes. graphstore.InvalidAttributeValueError names the attribute and values.
 	InvalidAttributeValue = both("INVALID_ATTRIBUTE_VALUE", http.StatusBadRequest)
 
-	// InvalidPointer refuses a tuple whose ends or target violate graphstore.pointerRules.
-	// graphstore.InvalidPointerError names the tuple and its admitted targets.
 	InvalidPointer = both("INVALID_POINTER", http.StatusBadRequest)
 	// PointerAlreadyAsserted must reveal nothing beneath a lens the caller may not see.
 	PointerAlreadyAsserted = both("POINTER_ALREADY_ASSERTED", http.StatusConflict)
-	// SupertagNotHeld refuses a node of a type the store holds no supertag row of: the message
-	// names each type, and nothing of the write is stored.
-	SupertagNotHeld = both("SUPERTAG_NOT_HELD", http.StatusConflict)
+	SupertagNotHeld        = both("SUPERTAG_NOT_HELD", http.StatusConflict)
 	// VisibilityNotAdmitted keeps author-only nodes out of kinds whose readers do not all
 	// enforce the author predicate.
 	VisibilityNotAdmitted = both("VISIBILITY_NOT_ADMITTED", http.StatusBadRequest)
 
-	// VisibilityWiderThanParent refuses a project-visible node under or on an author-only
-	// node. graphstore.VisibilityWiderThanParentError names both nodes; nothing is written.
 	VisibilityWiderThanParent = both("VISIBILITY_WIDER_THAN_PARENT", http.StatusBadRequest)
 )
 

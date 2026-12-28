@@ -26,14 +26,9 @@ var (
 	GoingRunNotEnded         = v2Only("GOING_RUN_NOT_ENDED", http.StatusConflict)
 	GoingRunNotFound         = v2Only("GOING_RUN_NOT_FOUND", http.StatusNotFound)
 	GoingPlanNotFound        = v2Only("GOING_PLAN_NOT_FOUND", http.StatusNotFound)
-	// GoingPlanChanged refuses a plan review or reversal when the plan or run state has changed,
-	// the required credential or sign-in no longer permits it, or a reversal target is unavailable,
-	// changes during the write or is refused by its write route.
-	GoingPlanChanged = v2Only("GOING_PLAN_CHANGED", http.StatusConflict)
-	// GoingPlanReviewInput refuses a malformed plan review, a review whose selected rows, edits or
-	// targets fail validation or authorization, or a reversal request that carries a body.
-	GoingPlanReviewInput = v2Only("GOING_PLAN_REVIEW_INPUT", http.StatusBadRequest)
-	GoingRunNotLatest    = v2Only("GOING_RUN_NOT_LATEST", http.StatusConflict)
-	GoingRunQueueFull    = v2Only("GOING_RUN_QUEUE_FULL", http.StatusTooManyRequests)
-	GoingRunReadersFull  = v2Only("GOING_RUN_READERS_FULL", http.StatusTooManyRequests)
+	GoingPlanChanged         = v2Only("GOING_PLAN_CHANGED", http.StatusConflict)
+	GoingPlanReviewInput     = v2Only("GOING_PLAN_REVIEW_INPUT", http.StatusBadRequest)
+	GoingRunNotLatest        = v2Only("GOING_RUN_NOT_LATEST", http.StatusConflict)
+	GoingRunQueueFull        = v2Only("GOING_RUN_QUEUE_FULL", http.StatusTooManyRequests)
+	GoingRunReadersFull      = v2Only("GOING_RUN_READERS_FULL", http.StatusTooManyRequests)
 )

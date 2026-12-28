@@ -10,8 +10,6 @@ var (
 )
 
 var (
-	// FrameInput refuses the agent stream test hook's frame that cannot be read or is not UTF-8
-	// text, and a responder body that is not {"responding": bool}.
 	FrameInput = both("FRAME_INPUT", http.StatusBadRequest)
 )
 

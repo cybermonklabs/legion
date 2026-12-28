@@ -5,14 +5,8 @@ import (
 )
 
 var (
-	// AdvancesInput refuses an `advances` input no relation can be written from, as
-	// BlockedByInput refuses a blocker list beside it: more ids than the cap holds, an id no
-	// priority row names, a priority whose state is gone, and a relation whose issue does not
-	// exist. Each of the four is a 400 naming the key it refuses.
 	AdvancesInput = both("ADVANCES_INPUT", http.StatusBadRequest)
 
-	// AdvancesRevision refuses an `advances` write the revision rule does not let through: the
-	// one refusal of that field that is not a 400.
 	AdvancesRevision = both("ADVANCES_REVISION", http.StatusConflict)
 )
 
@@ -37,10 +31,6 @@ var (
 )
 
 var (
-	// DueDateInput refuses a due_date that is neither JSON null nor a calendar date in
-	// YYYY-MM-DD form, from 0001-01-01 to 9999-12-31, that formats back to the original string
-	// without trimming. This applies to POST /api/v1/issues and /api/v2/issues and PATCH on
-	// their /{key} paths. The request writes nothing and appends no event.
 	DueDateInput = both("DUE_DATE_INPUT", http.StatusBadRequest)
 )
 
@@ -58,9 +48,7 @@ var (
 )
 
 var (
-	// InvalidClosedBefore refuses an issue list's closed_before that is no RFC 3339 time.
 	InvalidClosedBefore = both("INVALID_CLOSED_BEFORE", http.StatusBadRequest)
-	// InvalidClosedSince refuses an issue list's closed_since that is no RFC 3339 time.
 	InvalidClosedSince  = both("INVALID_CLOSED_SINCE", http.StatusBadRequest)
 	InvalidClosedWindow = both("INVALID_CLOSED_WINDOW", http.StatusBadRequest)
 )
@@ -75,8 +63,6 @@ var (
 )
 
 var (
-	// InvalidRouteStatus refuses an issue list's route_status that is not live,
-	// holder_unresponsive, no_holder or unknown.
 	InvalidRouteStatus = both("INVALID_ROUTE_STATUS", http.StatusBadRequest)
 )
 
@@ -95,41 +81,8 @@ var (
 )
 
 var (
-	// IssueNotFound also answers a caller that cannot see an issue, as AskNotFound (NotFound under
-	// /api/v1) and ThreadNotFound answer one that cannot see an ask: the status, body and headers
-	// of a row that does not exist, with nothing written (withinSeenTarget in api's
-	// seen_target.go). Each route whose path names an ask by its id is held to it (every route
-	// under /api/v1/asks/{id}, /api/v2/asks/{id} and /api/v1/me/asks/{id}, the marks of an ask and
-	// of its thread at /api/v2/me/marks/ask/{id} and /api/v2/me/marks/thread/{id}, and
-	// PUT /api/v1/me/threads/{id}/read), as is a comment's create on an issue (POST
-	// /api/v1/issues/{key}/comments and its /api/v2 path), a reply in an ask's thread among them.
-	// Who can see an ask or an issue is the access package's rule of that row
-	// (access.ItemOwnerClause, access.IssueProjectClause): an ask by the project of its issue or
-	// its document, and an ask on a file of an agent's conversation, which no project owns, by
-	// that conversation's session. The check marks the request just inside the prefix layer and
-	// runs the route as before; each read of the marked ask or issue by its id or key answers it
-	// as one no row has, so every refusal made before that read is the missing one's, and the
-	// Idempotency-Key layer records and replays the missing one's 404. A short ask id is held to
-	// the same rule: one only such asks carry answers NotFound as a short id no ask has, and one
-	// it shares with an ask the caller sees names that ask alone, never ID_AMBIGUOUS (refs'
-	// andReads). A body that names the ask answers alike: an ask or a thread item of PATCH
-	// /api/v2/me/marks, a reply: row of POST /api/v1/me/inbox/dismiss (a row the caller does not
-	// hold), and a Define of an ask (POST /definitions with ask_id), which calls no model. A
-	// project-scoped broker token whose person cannot see the project gets [ProjectScope], the
-	// answer that token gets for an ask or an issue that does not exist. The lists are not held
-	// to this check yet: the Inbox lists (GET /api/v1/me/replies, GET /api/v2/me/threads) still
-	// show a person who once wrote in a private ask's thread that thread, with the ask's subject
-	// and the first line of each later reply, and GET /api/v2/me/marks still lists that person's
-	// marks on the ask and its thread, until row security covers those lists.
 	IssueNotFound = both("ISSUE_NOT_FOUND", http.StatusNotFound)
 
-	// IssueCreateScopeRequired refuses an issue create, in either API version, while
-	// DISPATCH_ISSUE_CREATE_SCOPE is on, to a credential that holds neither the person scope nor
-	// issue-create, or that holds issue-create without person and names a project other than the
-	// create's, whatever actor the body names, and the opening of a project's outage issue that
-	// DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS does not grant (refuseIssueCreateWithoutScope); its
-	// challenge names issue-create. Nothing is written, so the request key is released
-	// (storedAnswer).
 	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
 )
 
@@ -139,7 +92,6 @@ var (
 )
 
 var (
-	// NearCopyCheckIDInput refuses a near-copy check's {id} in a path that is no whole uuid.
 	NearCopyCheckIDInput  = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)
 	NearCopyCheckNotFound = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound)
 	NeedsInput            = both("NEEDS_INPUT", http.StatusBadRequest)
@@ -177,8 +129,6 @@ var (
 	// placement changed three times under it. The caller can retry.
 	RankContended = both("RANK_CONTENDED", http.StatusConflict)
 
-	// RankInput refuses a move to a place the order does not have, which is the code and the
-	// wording the issue board's own drag is refused with (the api package's issue_rank.go).
 	RankInput = both("RANK_INPUT", http.StatusBadRequest)
 )
 
@@ -191,20 +141,11 @@ var (
 )
 
 var (
-	// ParentInput is a parent the request names that cannot be the issue's parent: a value that is
-	// no issue key or is blank, the issue itself, or an issue that does not exist, which is also
-	// how an issue of a private project answers a credential that names another project.
 	ParentInput = both("PARENT_INPUT", http.StatusBadRequest)
-	// ParentCycle is a parent that would make the issue its own ancestor (validateIssueParent).
-	// /api/v2 answers a loop through parents and a loop through dependencies with one code (R7).
 	ParentCycle = renamed("PARENT_INPUT", http.StatusConflict, "ISSUE_CYCLE")
 
-	// ParentTooDeep is a parent that would put an issue more links below its root than the cap
-	// (refuseParentTooDeep), which /api/v1 answered under the parent loop's code.
 	ParentTooDeep = renamed("PARENT_INPUT", http.StatusConflict, "PARENT_TOO_DEEP")
 
-	// DependencyCycle is a blocked_by or parent link that would make an issue wait on itself, or
-	// a dependency graph deeper than the walk that looks for one (assertNoWaitPath).
 	DependencyCycle = renamed("DEPENDENCY_CYCLE", http.StatusConflict, "ISSUE_CYCLE")
 )
 

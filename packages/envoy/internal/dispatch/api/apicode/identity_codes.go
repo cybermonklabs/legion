@@ -22,27 +22,19 @@ var (
 )
 
 var (
-	// BrokerTokenKeyMismatch refuses a DPoP proof signed by a key other than the one bound to the token.
 	BrokerTokenKeyMismatch = both("BROKER_TOKEN_KEY_MISMATCH", http.StatusUnauthorized)
-	// BrokerTokenNotASession refuses an access token the secrets broker did not associate with a session.
 	BrokerTokenNotASession = both("BROKER_TOKEN_NOT_A_SESSION", http.StatusUnauthorized)
 
-	// BrokerTokenNotActive means the secrets broker does not hold the access token as live.
 	BrokerTokenNotActive = both("BROKER_TOKEN_NOT_ACTIVE", http.StatusUnauthorized)
 
-	// BrokerTokenProofInvalid refuses a missing or invalid DPoP proof.
 	BrokerTokenProofInvalid = both("BROKER_TOKEN_PROOF_INVALID", http.StatusUnauthorized)
 	// BrokerTokenRateLimited asks the caller to wait for Retry-After before trying again.
 	BrokerTokenRateLimited = both("BROKER_TOKEN_RATE_LIMITED", http.StatusTooManyRequests)
 
-	// BrokerUnavailable means the broker supplied no token judgment. brokerTokenActor carries
-	// a broker-provided wait in Retry-After, rounded up to whole seconds; otherwise none.
 	BrokerUnavailable = both("BROKER_UNAVAILABLE", http.StatusServiceUnavailable)
 )
 
 var (
-	// DeploysOnlyToken refuses a deploy-only credential on a route that does not accept deploy
-	// tokens, or a deploy recording outside the repository and program rows granted to that credential.
 	DeploysOnlyToken = both("DEPLOYS_ONLY_TOKEN", http.StatusForbidden)
 )
 
@@ -57,17 +49,10 @@ var (
 )
 
 var (
-	// BrowserSignInRequired refuses a token on an operation restricted to a person signed in at a
-	// browser: a confirmed box sign-in's token on any route whose declaration carries
-	// CreatesCredential or CreatesCredentialStates (so only a human browser caller looks up or
-	// decides a credential request or mints or changes a personal token).
 	BrowserSignInRequired = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden)
 )
 
 var (
-	// RestrictedMember refuses a restricted member a route that holds rows of projects it may not
-	// see and no rule of its own for them, among them every route whose rows are not yet held to
-	// what its caller sees (holdToSight, sightUntilPrivate), which admits every full member.
 	RestrictedMember = both("RESTRICTED_MEMBER", http.StatusForbidden)
 	// ProofStoreUnavailable is Dispatch's own DPoP proof store (dpopreplay.DPoPProofs) failing to
 	// record a broker token's proof, or not answering within its bound: the request was never
@@ -82,8 +67,6 @@ var (
 )
 
 var (
-	// SessionScope refuses a caller whose credential proved one session a write addressed to
-	// another session's own rows.
 	SessionScope = both("SESSION_SCOPE", http.StatusForbidden)
 )
 
@@ -102,17 +85,11 @@ var (
 	SignInRequired = both(contracts.DispatchSignInRequired, http.StatusForbidden)
 	LoginChanged   = both(contracts.DispatchLoginChanged, http.StatusConflict)
 
-	// ReadOnlyToken is a read-only token's call of a route outside the read class and
-	// caller-introspection routes (refuseLimitedToken).
 	ReadOnlyToken = both(contracts.DispatchReadOnlyToken, http.StatusForbidden)
 	// ApproveOnlyToken is checked before keyed replay so a limited token cannot receive the
 	// stored answer of a request that it may not make itself.
 	ApproveOnlyToken = both(contracts.DispatchApproveOnlyToken, http.StatusForbidden)
 
-	// DelegationOnlyToken is a delegated token's call of a route its delegation does not admit
-	// (delegationAdmits, refuseLimitedToken), or its write of a body, anchor, target or delivery
-	// outside its operation and project (gateDelegatedWrite, projectScopeRefusal); the message
-	// names the reason (delegationRefusal in api/delegation_policy.go).
 	DelegationOnlyToken = both(contracts.DispatchDelegationOnlyToken, http.StatusForbidden)
 	// PersonPodToken is a decision on a person's ask, an answer, an approval, a decline, a hand-on
 	// to another person or the close of another session's approval request, under a token the
@@ -131,41 +108,24 @@ var (
 )
 
 var (
-	// HostMismatch is dev sign-in mode's 421 for a request whose Host is not the dashboard's
-	// origin.
 	HostMismatch = both("HOST_MISMATCH", http.StatusMisdirectedRequest)
 )
 
 var (
-	// TokenProjectsInput refuses a personal token's list of projects: more than the most a token
-	// lists, a project the minting credential does not see or no project holds, or a list on a
-	// read-only token.
 	TokenProjectsInput = both("TOKEN_PROJECTS_INPUT", http.StatusBadRequest)
 
-	// ProjectsRequired refuses a restricted member's personal token that lists no project.
 	ProjectsRequired = both("PROJECTS_REQUIRED", http.StatusBadRequest)
 )
 
 var (
-	// ServiceCallerRequired refuses a read that only a service may make to an authenticated caller
-	// whose credential its rule does not admit: GET /api/v2/covered-repositories and its /api/v1
-	// path, whose set holds the repositories of private projects. The rule is the api package's
-	// provesServiceAlone (covered_repositories.go).
 	ServiceCallerRequired = both("SERVICE_CALLER_REQUIRED", http.StatusForbidden)
 )
 
 var (
-	// SessionMoveConsumerRequired refuses POST /api/v2/session-moves/consume and /assign
-	// to an authenticated caller other than a verified service account in DISPATCH_SESSION_MOVE_CONSUMERS.
-	// The session watch uses both routes to retain a session's id on its Sandbox.
 	SessionMoveConsumerRequired = v2Only("SESSION_MOVE_CONSUMER_REQUIRED", http.StatusForbidden)
 
-	// SessionMoveNonPerson refuses a move whose confirmed registration names a service, not a person.
 	SessionMoveNonPerson = v2Only("SESSION_MOVE_NON_PERSON", http.StatusForbidden)
 
-	// SessionMoveNotFound is a consume of a Sandbox uid no reservation holds unconsumed and
-	// unexpired: none was made for it, it expired, or it was consumed already, once being all a
-	// reservation serves.
 	SessionMoveNotFound = v2Only("SESSION_MOVE_NOT_FOUND", http.StatusNotFound)
 )
 

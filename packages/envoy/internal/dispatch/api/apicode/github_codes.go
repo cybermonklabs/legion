@@ -14,7 +14,5 @@ var (
 )
 
 var (
-	// NothingToAge refuses the GitHub state test hook's aging of durable GitHub state when no such
-	// state matches.
 	NothingToAge = both("NOTHING_TO_AGE", http.StatusNotFound)
 )
