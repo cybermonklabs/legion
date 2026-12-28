@@ -358,7 +358,7 @@ func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHea
 		if !mapped || !r.recordVerdict(observation, head) {
 			continue
 		}
-		if attempt := placed[items[i].GetID()]; attempt > 0 {
+		if attempt := placed[items[i].GetID()]; attempt > 0 && false {
 			observation.RunAttempt = attempt
 		}
 		runs = append(runs, observation)
