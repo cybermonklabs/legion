@@ -19,6 +19,7 @@ import {
   DispatchTargetedCommentPayloadSchema,
   DispatchTargetedMessagePayloadSchema,
   dedupeKeyNamesItsEvent,
+  dispatchRecordSubjectParts,
   ENVELOPE_SOURCES,
   EXPECTS_REPLY_VALUES,
   type ExpectsReply,
@@ -29,7 +30,9 @@ import {
   MessageEventPayloadSchema as MessagePayloadSchema,
   type MessageRead,
   type MessageReplyInput,
+  PRIVATE_PREFIX,
   perSessionForm,
+  publicForm,
   ROLE_TOPIC_PREFIX,
   readDispatchPayload,
   type SessionAnswerRelation,
@@ -1015,6 +1018,54 @@ function parseDispatchFrame(rawPayload: string, wholeBody?: WholeBody): Dispatch
   }
 }
 
+function privateRecordMatches(
+  subject: string,
+  envelope: Pick<InboundEnvelope, "source" | "topic">,
+  frame: DispatchFrame
+): boolean {
+  const record = dispatchRecordSubjectParts(subject);
+  return (
+    record !== undefined &&
+    envelope.source === "dispatch" &&
+    (envelope.topic === subject || envelope.topic === publicForm(subject)) &&
+    "event" in frame &&
+    frame.delivery === undefined &&
+    frame.event.project === record.project &&
+    frame.event.issue_key === record.issueKey &&
+    frame.event.type === record.eventType
+  );
+}
+
+function tooLargeRecordNoticeMatches(subject: string, envelope: InboundEnvelope): boolean {
+  if (
+    dispatchRecordSubjectParts(subject) === undefined ||
+    envelope.source !== "envoy" ||
+    envelope.payload === undefined ||
+    envelope.dedupe_key?.startsWith("envoy.too_large.") !== true
+  ) {
+    return false;
+  }
+  const names = (topic: unknown) => topic === subject || topic === publicForm(subject);
+  const payload = parseFrameJSON(envelope.payload);
+  if (!names(envelope.topic) || !isObject(payload)) return false;
+  const { reason, original_topic: originalTopic } = payload;
+  return reason === "too_large" && names(originalTopic);
+}
+
+export function inboundInterestSubject(raw: string, subject: string): string | undefined {
+  if (!subject.startsWith(PRIVATE_PREFIX)) return subject;
+  try {
+    const envelope = InboundEnvelopeSchema.safeParse(parseFrameJSON(raw));
+    if (!envelope.success || envelope.data.payload === undefined) return undefined;
+    return tooLargeRecordNoticeMatches(subject, envelope.data) ||
+      privateRecordMatches(subject, envelope.data, parseDispatchFrame(envelope.data.payload))
+      ? publicForm(subject)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export const INBOUND_CARD_MAX_BYTES = 1 << 20;
 
 function encodeWithin(value: unknown, maxBytes: number): string | undefined {
@@ -1158,11 +1209,21 @@ export function renderInbound(
     topicForms(envelope.topic).includes(legacyAgentSubject(sessionID));
   const dispatchRendered = envelope.source === "dispatch" && envelope.payload !== undefined;
   if (envelope.source === "dispatch") {
-    const topic = subject ?? envelope.topic;
+    const physicalTopic = subject ?? envelope.topic;
+    const privateRecord = physicalTopic?.startsWith(PRIVATE_PREFIX) === true;
+    const topic = physicalTopic === undefined ? undefined : publicForm(physicalTopic);
     if (envelope.payload === undefined) {
+      if (privateRecord) return { skip: true, content: "", envelope };
       dispatchIssue = "payload";
     } else {
       const frame = parseDispatchFrame(envelope.payload, wholeBody);
+      if (
+        privateRecord &&
+        physicalTopic !== undefined &&
+        !privateRecordMatches(physicalTopic, envelope, frame)
+      ) {
+        return { skip: true, content: "", envelope };
+      }
       if ("event" in frame) {
         const quiet = frame.quiet === undefined ? frame.notify === false : frame.quiet === true;
         if (
@@ -1366,6 +1427,7 @@ export function renderInbound(
           if (edit.success) trailer = humanEditDiffBlock(edit.data.diff, edit.data.diff_truncated);
         }
       } else {
+        if (privateRecord) return { skip: true, content: "", envelope };
         dispatchIssue = "payload";
         rejectedDelivery = frame.rejectedDelivery;
         malformedDelivery = frame.malformedDelivery === true;
