@@ -50,6 +50,10 @@ func (c *call) stop() {
 	c.open, c.cancel = 0, nil
 }
 
+func (c *call) looks() bool {
+	return c.verb == native.RoleCallVerbRead && (c.why == routine || c.why == atHeartbeat)
+}
+
 func (c *call) again(now time.Time) {
 	c.stop()
 	c.at = now
@@ -157,7 +161,7 @@ func (h *holder) needless(c *call) bool {
 	case native.RoleCallVerbRead:
 		return h.releasing != 0 || h.outlived(c) || c.why != beforeForce && h.force || c.why != afterLoss && c.why != beforeForce && h.claimIsDue()
 	case native.RoleCallVerbRelease:
-		return h.releasing == 0 || h.held && h.wanted && !h.forbidden && (h.ending || h.releasesOut == 0)
+		return h.releasing == 0 || h.wanted && !h.forbidden && (h.ending || h.releasesOut == 0)
 	}
 	return false
 }

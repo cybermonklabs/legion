@@ -1002,3 +1002,46 @@ func TestCase_A7_ASecondChangeOfTheRights(t *testing.T) {
 		}
 	})
 }
+
+func TestALookThatNewRightsDropLeavesNoSilence(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.start(t)
+		after(80 * time.Second)
+		r.svc.await(native.RoleCallVerbRead, reviewer, 1, 10*time.Millisecond)
+		r.SetRights(rights("other"))
+		after(20 * time.Minute)
+		if n := len(r.svc.sent(native.RoleCallVerbRead, reviewer)); n < 2 {
+			t.Fatalf("%d looks went out in 20 minutes, want one more after the claims that follow new rights", n)
+		}
+		wantHeard(t, r, reviewer, nativeclient.WordHeld)
+		if errs := r.logs.lines("ERROR"); len(errs) != 0 {
+			t.Errorf("nothing stood still, and the log has %q", errs)
+		}
+	})
+}
+
+func TestARoleComesBackBesideAReleaseThatIsToldToWait(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, planner)
+		r.svc.treat = func(q request, _ int) *treatment {
+			if q.Verb == native.RoleCallVerbRelease {
+				return &treatment{answer: unavailable(q.Verb, time.Minute)}
+			}
+			return nil
+		}
+		r.start(t)
+		after(time.Second)
+		epoch := r.svc.leaseOf(planner).epoch
+		r.SetRights(rights("narrow"))
+		after(5 * time.Second)
+		r.SetRights(rights("full"))
+		after(5 * time.Second)
+		wantHeld(t, r, planner, epoch)
+		wantHeard(t, r, planner, nativeclient.WordHeld, nativeclient.WordNotAllowed, nativeclient.WordHeld)
+		after(5 * time.Minute)
+		tenureCount(t, r, native.RoleCallVerbRelease, planner, 1)
+	})
+}

@@ -185,7 +185,7 @@ func (h *holder) step() (next time.Time) {
 	}
 	if h.link != nil {
 		if h.askLoss && !h.force && h.losing == nil && !now.Before(h.freeAt()) {
-			if c := h.asking; c != nil && (c.why == routine || c.why == atHeartbeat) && c.verb == native.RoleCallVerbRead {
+			if c := h.asking; c != nil && c.looks() {
 				c.stop()
 				h.asking = nil
 			}
@@ -777,6 +777,9 @@ func (h *holder) connected(l *link, changed bool) {
 		case changed:
 			h.asking = nil
 			h.askBlind = c.why == afterBlind
+			if c.looks() {
+				delete(h.silent, c.key)
+			}
 		default:
 			c.again(now)
 		}
