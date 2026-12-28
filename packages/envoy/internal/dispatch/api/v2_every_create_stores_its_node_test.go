@@ -1,58 +1,31 @@
 package api
 
 import (
-	"context"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 )
 
-// TestEveryV2CreateStoresItsNode holds each /api/v2 route v2CreateCalls holds to leaving no row of
-// a project-owned kind without its node in the project, or between the parties, the row belongs
-// to. On a server seeded (seedEveryKind), it calls each route v2CreateCalls holds with its
-// request, held to a 2xx where it creates; it settles every document the calls left owing a
-// settlement, requires each new ask block's ask, and asks graphcensus.ProjectComplete, which names
-// any row left without a node, with no project, or with another than its row's.
+// TestEveryV2CreateStoresItsNode calls each composed /api/v2 POST, and each other create that
+// v2CreateCalls holds, and wants no row of a project-owned kind left without its node in the
+// project, or between the parties, that the row belongs to (createsStoreTheirNodes).
 func TestEveryV2CreateStoresItsNode(t *testing.T) {
 	t.Parallel()
-	rig := newStoreWriterRig(t)
-	ctx := context.Background()
-	fixture := seedEveryKind(t, rig)
-
-	calls := v2CreateCalls
-	names := slices.Sorted(maps.Keys(calls))
-
-	var blocks []string
-	for _, name := range names {
-		call := calls[name]
-		method, pattern, _ := strings.Cut(name, " ")
-		if call.id != nil {
-			pattern = strings.Replace(pattern, "{id}", call.id(fixture), 1)
-		}
-		response := call.sendAs(t, rig, fixture, method, pattern)
-		if call.succeeds && (response.Code < 200 || response.Code > 299) {
-			t.Errorf("%s answered %d %s, want a 2xx", name, response.Code, response.Body.String())
-			continue
-		}
-		if call.askBlock != "" {
-			blocks = append(blocks, call.askBlock)
+	visits := visitsOf(t, true, func(route apiRoute) bool {
+		_, called := v2CreateCalls[composedName(route)]
+		return called || route.Method == http.MethodPost && route.Version == apiV2
+	})
+	names := slices.Collect(maps.Keys(v2CreateCalls))
+	for _, route := range composedTable(true) {
+		if name := composedName(route); route.Method == http.MethodPost && route.Version == apiV2 && !slices.Contains(names, name) {
+			names = append(names, name)
 		}
 	}
-	asks := settledAskBlocks(t, rig, blocks)
-
-	incomplete, err := graphcensus.ProjectComplete(ctx, rig.database.Pool)
-	if err != nil {
-		t.Fatalf("read the rows whose node names no project: %v", err)
-	}
-	if len(incomplete) != 0 {
-		t.Errorf("after every /api/v2 create, these rows have no node in their project: %v", incomplete)
-	}
-	t.Logf("called %d /api/v2 routes; the settlements opened the asks %v", len(names), asks)
+	slices.Sort(names)
+	createsStoreTheirNodes(t, names, visits)
 }
 
 type v2CreateCall struct {
@@ -129,10 +102,39 @@ var v2CreateCalls = map[string]v2CreateCall{
 			return response
 		},
 	},
-	"POST /api/v2/artifacts/{id}/restores":         {postCall: noObject},
-	"POST /api/v2/agents/{session_id}/interrupts":  {postCall: noObject},
-	"POST /api/v2/search-records/{id}/opened-hits": {postCall: noObject},
-	"POST /api/v2/issues/{key}/status-writes":      {postCall: noObject},
+	"POST /api/v2/artifacts/{id}/restores":             {postCall: noObject},
+	"POST /api/v2/agents/{session_id}/interrupts":      {postCall: noObject},
+	"POST /api/v2/search-records/{id}/opened-hits":     {postCall: noObject},
+	"POST /api/v2/issues/{key}/status-writes":          {postCall: noObject},
+	"POST /api/v2/artifacts/{id}/plan-reviews":         {postCall: noObject},
+	"POST /api/v2/artifacts/{id}/reviews":              {postCall: noObject},
+	"POST /api/v2/asks/{id}/instructed-rewrites":       {postCall: noObject},
+	"POST /api/v2/asks/{id}/rewrites":                  {postCall: noObject},
+	"POST /api/v2/comments/{id}/deliveries":            {postCall: noObject},
+	"POST /api/v2/definitions":                         {postCall: noObject},
+	"POST /api/v2/delivery-rank":                       {postCall: noObject},
+	"POST /api/v2/deploys":                             {postCall: noObject},
+	"POST /api/v2/going-requests":                      {postCall: noObject},
+	"POST /api/v2/issues/{key}/handoffs":               {postCall: noObject},
+	"POST /api/v2/issues/{key}/lenses":                 {postCall: noObject},
+	"POST /api/v2/issues/{key}/result-carries":         {postCall: noObject},
+	"POST /api/v2/issues/{key}/result-carries/dry-run": {postCall: noObject},
+	"POST /api/v2/issues/{key}/results":                {postCall: noObject},
+	"POST /api/v2/issues/{key}/results/dry-run":        {postCall: noObject},
+	"POST /api/v2/machine-login-lookups":               {postCall: noObject},
+	"POST /api/v2/markdown-file-round-trips":           {postCall: noObject},
+	"POST /api/v2/markdown-round-trips":                {postCall: noObject},
+	"POST /api/v2/me/agent-tokens":                     {postCall: noObject},
+	"POST /api/v2/me/push-subscriptions":               {postCall: noObject},
+	"POST /api/v2/messages/{id}/deliveries":            {postCall: noObject},
+	"POST /api/v2/priorities":                          {postCall: noObject},
+	"POST /api/v2/projects":                            {postCall: noObject},
+	"POST /api/v2/projects/{key}/architecture-syncs":   {postCall: noObject},
+	"POST /api/v2/projects/{key}/delivery-rank":        {postCall: noObject},
+	"POST /api/v2/projects/{key}/related-searches":     {postCall: noObject},
+	"POST /api/v2/session-moves":                       {postCall: noObject},
+	"POST /api/v2/session-moves/assign":                {postCall: noObject},
+	"POST /api/v2/session-moves/consume":               {postCall: noObject},
 	"POST /api/v2/projects/{key}/legion-outages": {
 		postCall: postCall{succeeds: true, body: map[string]any{
 			"action": "join", "item": 1, "effect": 1, "kind": "step",

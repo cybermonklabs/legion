@@ -30,7 +30,7 @@ func TestGoingRegistryFollowsLiveToolSpec(t *testing.T) {
 		if !ok || !reflect.DeepEqual(tool.Spec.Arguments, spec.Arguments) || len(tool.Routes) == 0 {
 			t.Fatalf("shared registry lost the live field or its route: %+v", tool)
 		}
-		catalogue, err := buildGoingCatalogue((&server{}).routes(), apiV2)
+		catalogue, err := buildGoingCatalogue(composedTable(false), apiV2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -194,7 +194,7 @@ func TestGoingCandidateReadKeepsThePersonsProjectBoundary(t *testing.T) {
 func TestGoingCandidateBindingsAreMountedReads(t *testing.T) {
 	t.Parallel()
 	mounted := map[string]bool{}
-	for _, route := range (&server{}).routes() {
+	for _, route := range composedTable(false) {
 		if route.Method == http.MethodGet && route.Read.Writes == readWritesNothing {
 			mounted[route.Pattern] = true
 		}

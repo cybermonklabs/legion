@@ -140,7 +140,8 @@ func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
 	bob := "bob"
 	writes := 0
-	for _, route := range served.routes() {
+	visits := visitsOf(t, false, func(route apiRoute) bool { return route.Method != http.MethodGet })
+	for _, route := range composedOf(served) {
 		if route.Method == http.MethodGet {
 			continue
 		}
@@ -174,6 +175,7 @@ func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 					route.Method, route.Pattern, caller, refused.Code, refused.Body.String(), status, code)
 			}
 		}
+		visits.add(route)
 	}
 	if writes == 0 {
 		t.Fatal("the routes table holds no write route")

@@ -53,6 +53,7 @@ func TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction(t *testing.T
 			"and it opens no attempt and makes no delivery",
 	}
 	selected := deliveryWriteRoutes()
+	visits := visitsOf(t, false, func(route apiRoute) bool { return selected[composedName(route)] != "" })
 	covered := map[string][]string{}
 	for _, row := range rows {
 		for _, route := range row.routes {
@@ -73,9 +74,13 @@ func TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction(t *testing.T
 		if _, ok := selected[route]; !ok {
 			t.Errorf("%s is exempt (%s), and the predicate does not select it", route, exempt[route])
 		}
+		visits.addNamed(route)
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) { rig.check(t, row) })
+		for _, route := range row.routes {
+			visits.addNamed(route)
+		}
 	}
 	for _, keyed := range rig.keyedRows() {
 		t.Run(keyed.name, func(t *testing.T) { rig.checkRepeat(t, keyed) })
@@ -89,7 +94,7 @@ var deliveryRetryRoutes = []string{
 
 func deliveryWriteRoutes() map[string]string {
 	selected := map[string]string{}
-	for _, route := range (&server{}).routes() {
+	for _, route := range composedTable(false) {
 		if route.Method == http.MethodGet {
 			continue
 		}

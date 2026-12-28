@@ -35,12 +35,16 @@ func approveTestTokens(jkt string) []approveTestToken {
 	}
 }
 
+func namesApprove(route apiRoute) bool {
+	return slices.Contains(route.Caller.scopes(), model.ScopeApprove) || slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool {
+		return slices.Contains(rule.Scopes, model.ScopeApprove)
+	})
+}
+
 func approveRows(served *server) []apiRoute {
 	var rows []apiRoute
-	for _, route := range served.routes() {
-		if slices.Contains(route.Caller.scopes(), model.ScopeApprove) || slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool {
-			return slices.Contains(rule.Scopes, model.ScopeApprove)
-		}) {
+	for _, route := range composedOf(served) {
+		if namesApprove(route) {
 			rows = append(rows, route)
 		}
 	}
@@ -120,6 +124,7 @@ func TestNoBrokerTokenGetsApprove(t *testing.T) {
 		}
 	}
 	t.Logf("the route table names approve on %d rows: %v", len(rows), names)
+	visits := visitsOf(t, rig.served.deps.TestHooksEnabled, namesApprove)
 
 	for _, route := range rows {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
@@ -149,6 +154,7 @@ func TestNoBrokerTokenGetsApprove(t *testing.T) {
 			if refused, why := authRefusal(browser, route.Caller); refused {
 				t.Fatalf("%s %s refuses %s's browser session with %s: %s", route.Method, route.Pattern, brokerTestPerson, why, browser.Body.String())
 			}
+			visits.add(route)
 		})
 	}
 }
@@ -364,12 +370,14 @@ func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 		rig.broker.Says(token.token, token.answer)
 	}
 	probed := 0
-	for _, route := range rig.served.routes() {
+	visits := visitsOf(t, true, func(route apiRoute) bool { return slices.Contains(route.Caller.scopes(), model.ScopePerson) })
+	for _, route := range composedOf(rig.served) {
 		if !slices.Contains(route.Caller.scopes(), model.ScopePerson) {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
 		probed++
+		visits.add(route)
 		t.Run(name, func(t *testing.T) {
 			path := routeProbePath(route.Pattern)
 			var body any

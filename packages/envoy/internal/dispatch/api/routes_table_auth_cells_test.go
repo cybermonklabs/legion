@@ -172,7 +172,8 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				response.Code, response.Body.String(), status, code)
 		}
 	}
-	for _, route := range (&server{}).routes() {
+	visits := visitsOf(t, false, everyRoute)
+	for _, route := range composedTable(false) {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
 			rule := route.Caller
 			if rule.Kind == callerNone {
@@ -291,6 +292,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				t.Fatalf("%s %s states the caller rule %s, which this walk holds to nothing", route.Method, route.Pattern, rule.Kind)
 			}
 		})
+		visits.add(route)
 	}
 }
 

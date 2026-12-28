@@ -1477,11 +1477,19 @@ func compareCallerPart(t *testing.T) {
 	}
 	world := open(t, part.server, newServiceTokenIssuer(t), newCallerIAP(t))
 	sent := map[callerMounted]bool{}
+	share := map[string]bool{}
+	for _, mount := range part.sends(mounts) {
+		share[mount.name()] = !mount.socket
+	}
+	visits := visitsOf(t, part.server.hooks, func(route apiRoute) bool { return share[composedName(route)] })
 	for _, mount := range part.sends(mounts) {
 		sent[callerMounted{part.server, mount.name()}] = true
 		t.Run(mount.name(), func(t *testing.T) {
 			run.answers(t, world, mount, requests[mount.name()](t, world, mount))
 		})
+		if !mount.socket {
+			visits.addNamed(mount.name())
+		}
 	}
 	passes := []string{passBase}
 	if callerRuleChecks != nil {
