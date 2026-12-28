@@ -165,6 +165,21 @@ describe("putBackInstall", () => {
     expect(readdirSync(codexRuntimesDirectory(state))).toEqual([basename(copy)])
   })
 
+  test("leaves a version deleted when the newer one goes while the copy is made", async () => {
+    const { copy, installRoot, root, state } = await deletedInstall()
+    const newer = install(root, "10.10.0", DIST)
+    const copying = () =>
+      readdirSync(codexRuntimesDirectory(state)).some((name) => name.startsWith(".copy-"))
+
+    const putBack = putBackInstall(copy, installRoot)
+    while (!copying()) await new Promise(setImmediate)
+    rmSync(newer, { recursive: true })
+    await putBack
+
+    expect(existsSync(installRoot)).toBe(false)
+    expect(copying()).toBe(false)
+  })
+
   test("leaves a version deleted where the plugin was uninstalled or rolled back to an older version", async () => {
     const { copy, installRoot, root } = await deletedInstall()
     await putBackInstall(copy, installRoot)

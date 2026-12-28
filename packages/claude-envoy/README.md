@@ -451,7 +451,8 @@ and does not register.
   version's files before each run (`codex-rs/hooks/src/engine/plugin_trust.rs`). So a server that
   runs from a copy looks once a second whether its version is still installed, and puts it back from
   the copy when Codex deleted it for a newer one (`putBackInstall`): a hook that runs in that second
-  fails, and the next one runs. New sessions start on the newer version, since Codex starts the
+  fails, and the next one runs. A failure to put it back is retried after 1 second, then after twice
+  as long each time, up to a minute. New sessions start on the newer version, since Codex starts the
   greatest one installed, and Codex's next install deletes a version put back whose sessions have
   ended. The server puts nothing back when the plugin was removed or an older version was installed
   in place of its own: that session's hooks fail until it restarts. Each new version's hooks wait

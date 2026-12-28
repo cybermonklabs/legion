@@ -95,6 +95,7 @@ export async function putBackInstall(copy: string, installRoot: string): Promise
   try {
     const whole = join(staging, "install")
     await cp(copy, whole, { filter: (from) => from !== join(copy, USERS), recursive: true })
+    if (!(await newerInstalled(installRoot))) return
     await rename(whole, installRoot).catch(async (error: unknown) => {
       if (!(await isDirectory(installRoot))) throw error
     })

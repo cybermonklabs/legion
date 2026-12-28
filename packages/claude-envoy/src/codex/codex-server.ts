@@ -657,19 +657,22 @@ async function codexRuntimeOptions(
 
 function keepInstall(build: CodexBuild, warn: (text: string) => void): void {
   if (build.directory === build.installRoot) return
+  const { directory, installRoot } = build
+  const backoff = new ThreadStartBackoff()
   let looking = false
-  let warned = false
   const poll = setInterval(() => {
-    if (looking) return
+    if (looking || !backoff.mayStart(installRoot)) return
     looking = true
-    void putBackInstall(build.directory, build.installRoot)
-      .catch((error: unknown) => {
-        if (warned) return
-        warned = true
-        warn(
-          `could not put back ${build.installRoot}, which Codex deleted, so this session's hooks fail until it restarts: ${messageFor(error)}`,
-        )
-      })
+    void putBackInstall(directory, installRoot)
+      .then(
+        () => backoff.ended(installRoot),
+        (error: unknown) => {
+          const wait = backoff.failed(installRoot, directory, performance.now())
+          warn(
+            `could not put back ${installRoot}, which Codex deleted, so this session's hooks fail: ${messageFor(error)}; trying again in ${Math.round(wait / 1000)} s`,
+          )
+        },
+      )
       .finally(() => {
         looking = false
       })
