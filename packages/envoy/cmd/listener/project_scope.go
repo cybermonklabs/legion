@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/serverwait"
 	"github.com/sjawhar/envoy/internal/session"
@@ -48,10 +49,6 @@ func EdgeAdmits(edgeProjects []string, caller ciphertoken.Caller) error {
 }
 
 const (
-	edgeTokenNotAdmitted         = "token_not_admitted"
-	edgeTopicNotInProject        = "topic_not_in_project"
-	edgeRepositoryNotInProject   = "repository_not_in_project"
-	edgeRepositoriesUnknown      = "repositories_unknown"
 	edgeTopicNotPublished        = "topic_not_published"
 	edgeRoleNotInProject         = "role_not_in_project"
 	edgeSessionNotInProject      = "session_not_in_project"
@@ -76,7 +73,7 @@ func (e *edgeRefusal) write(w http.ResponseWriter) {
 	writeJSON(w, e.status, e.body)
 }
 
-func (e *edgeRefusal) writeRegistration(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, cause registrationRefusal) {
+func (e *edgeRefusal) writeRegistration(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, cause refusal.Cause) {
 	refusals.count(r, cause)
 	e.write(w)
 }
@@ -321,11 +318,11 @@ const edgeReleaseFailedPrefix = "envoy: a role claim of a project the session's 
 
 func writeEdgeReleaseRefusal(ctx context.Context, w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, err error) {
 	if !storeAnswered(ctx, err) {
-		refusals.writeBusUnavailable(w, r, refusedEdgeBusUnavailable, err)
+		refusals.writeBusUnavailable(w, r, refusal.EdgeBusUnavailable, err)
 		return
 	}
 	w.Header().Set("Retry-After", "1")
-	refusals.writeError(w, r, refusedEdgeReleaseFailed, http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", edgeReleaseFailedPrefix, err))
+	refusals.writeError(w, r, refusal.EdgeReleaseFailed, http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", edgeReleaseFailedPrefix, err))
 }
 
 func (h *edgeTopicHold) holdsRole(role string) bool {
@@ -396,25 +393,25 @@ func edgeTopicRule(sessionID string, projects []string, topic string) (reason, o
 		if ownTaskSubagentTopic(sessionID, projects, topic) {
 			return "", "", ""
 		}
-		return edgeTopicNotInProject, "", ""
+		return refusal.TopicNotInProject.String(), "", ""
 	case ownAgentSubject(sessionID, projects, topic):
 		return "", "", ""
 	case strings.HasPrefix(topic, contracts.GithubTopicPrefix):
 		if owner, name, single := githubSubjectRepository(topic); single {
 			return "", owner, name
 		}
-		return edgeRepositoryNotInProject, "", ""
+		return refusal.RepositoryNotInProject.String(), "", ""
 	case strings.HasPrefix(topic, contracts.AgentTopicPrefix), strings.HasPrefix(topic, listenerLanePrefix):
-		return edgeTopicNotInProject, "", ""
+		return refusal.TopicNotInProject.String(), "", ""
 	}
 	if lane, isRole := strings.CutPrefix(topic, contracts.RoleTopicPrefix); isRole && !strings.ContainsAny(lane, "*>") {
 		if _, ok := roleNameOfProjects(lane, projects); !ok {
-			return edgeTopicNotInProject, "", ""
+			return refusal.TopicNotInProject.String(), "", ""
 		}
 		return "", "", ""
 	}
 	if project, _, ok := contracts.SubjectProject(topic); !ok || !slices.Contains(projects, project) {
-		return edgeTopicNotInProject, "", ""
+		return refusal.TopicNotInProject.String(), "", ""
 	}
 	return "", "", ""
 }
@@ -443,19 +440,19 @@ func (h *edgeTopicHold) refused(ctx context.Context, topics []string) ([]string,
 		}
 		for _, topic := range github {
 			if !repositoryAmong(answered, topic.owner, topic.name) {
-				reasons[topic.topic] = edgeRepositoryNotInProject
+				reasons[topic.topic] = refusal.RepositoryNotInProject.String()
 			}
 		}
 	}
 	var refused []string
-	reason := edgeRepositoryNotInProject
+	reason := refusal.RepositoryNotInProject.String()
 	for _, topic := range topics {
 		if reasons[topic] == "" || slices.Contains(refused, topic) {
 			continue
 		}
 		refused = append(refused, topic)
-		if reasons[topic] == edgeTopicNotInProject {
-			reason = edgeTopicNotInProject
+		if reasons[topic] == refusal.TopicNotInProject.String() {
+			reason = refusal.TopicNotInProject.String()
 		}
 	}
 	return refused, reason, nil
@@ -527,15 +524,15 @@ func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.Respo
 	registry.RecordRenewalFailures(h.sessionID, err)
 	h.renewThroughOutage(ctx, sessions, machineID)
 	if h.private != nil {
-		privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusedPrivateProjectsUnknown)
+		privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusal.PrivateProjectsUnknown)
 		return
 	}
-	refusal := refuseEdge(http.StatusServiceUnavailable, edgeRepositoriesUnknown,
+	answer := refuseEdge(http.StatusServiceUnavailable, refusal.RepositoriesUnknown.String(),
 		fmt.Sprintf("the repositories of %s's issues could not be read, so no GitHub topic is followed now; register again shortly", strings.Join(h.projects, ", ")))
 	if wait, named := serverwait.WaitIn(err); named {
-		refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
+		answer.retryAfter = ratelimit.RetryAfterSeconds(wait)
 	}
-	refusal.writeRegistration(w, r, refusals, refusedRepositoriesUnknown)
+	answer.writeRegistration(w, r, refusals, refusal.RepositoriesUnknown)
 }
 
 func holdOutage(err error) bool {
