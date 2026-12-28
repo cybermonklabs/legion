@@ -11,8 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -143,5 +146,81 @@ func TestPlacementAdviceOnADocumentOnlyTheRendererRefusesJudgesPointersAgainstNo
 		if !liveTree(t, service, document).Equal(prior) {
 			t.Fatalf("the refused batch at %s %s changed the document", anchor.field, anchor.id)
 		}
+	}
+}
+
+func TestPlacementAdviceNamesNoAnchorTheWriterRefuses(t *testing.T) {
+	t.Parallel()
+	for _, path := range []struct {
+		name        string
+		conditional bool
+	}{
+		{name: "ordinary"},
+		{name: "conditional_table_prevalidation", conditional: true},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			markdown := ":::requirement{#r1}\nRule.\n:::\n\nCarried.\n"
+			if path.conditional {
+				markdown = "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n" + markdown
+			}
+			document := createDocument(t, database, markdown)
+			seeder := New(testServiceDeps(database))
+			seeder.SetFormGate(formKept)
+			seedServiceText(t, seeder, document, markdown)
+			if err := seeder.Shutdown(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := AppendStoredChangeForTest(ctx, database, document, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+				children := fragment.Children()
+				paragraph, isElement := children[len(children)-1].(*crdt.YXmlElement)
+				if !isElement {
+					return fmt.Errorf("the document's last block is %T, want the paragraph", children[len(children)-1])
+				}
+				text := crafted.FirstText(&paragraph.YXmlFragment)
+				if text == nil {
+					return errors.New("the paragraph holds no text")
+				}
+				text.Delete(transaction, 0, len("Carried."))
+				text.InsertEmbed(transaction, 0, "Carried.", nil)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			service := newTestServiceOnTo(t, database, nil)
+			service.settle = time.Hour
+			prior, err := service.storedTree(ctx, document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if text := pmdoc.TextContent(prior.Children[len(prior.Children)-1]); text != "Carried." {
+				t.Fatalf("the embed paragraph reads %q, want its string as text", text)
+			}
+			history := historyCountOf(t, service, document)
+
+			actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+			var ops []model.EditOp
+			var precondition *model.EditPrecondition
+			if path.conditional {
+				precondition = liveDocumentToken(t, service, document)
+				ops = append(ops, model.EditOp{Op: "delete_row", Block: prior.Children[0].ID(), Index: []byte("1")})
+			}
+			ops = append(ops, model.EditOp{Op: "insert", After: "Rule.", Markdown: "## H"})
+			_, err = joinedApplyOps(service, document, ops, actor, precondition)
+			var placement *ErrInsertDoesNotFit
+			if !errors.Is(err, pmdoc.ErrSchema) || errors.As(err, &placement) || namedAnchor.MatchString(err.Error()) {
+				t.Fatalf("the refused insert = %T %v, want the writer's schema refusal and no anchor", err, err)
+			}
+			after, err := service.storedTree(ctx, document)
+			if err != nil || !after.Equal(prior) {
+				t.Fatalf("the refused insert changed the stored document: %v", err)
+			}
+			if now := historyCountOf(t, service, document); now != history {
+				t.Fatalf("the refused insert left the stored history %+v, want it as it was, %+v", now, history)
+			}
+		})
 	}
 }

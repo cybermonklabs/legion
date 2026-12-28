@@ -25,9 +25,9 @@ func TestEachRoleMountsExactlyItsRoutes(t *testing.T) {
 		"POST "+githubLinkStartPath, "GET "+githubLinkCallbackPath, "GET "+githubLinkCompletePath, "POST "+githubLinkCompletePath,
 		"POST "+cspReportsRoute, "/api/github/rest/", "GET /ws/live", "/", "GET /auth/_dev/signin",
 	)
-	hookPatterns := extraPatterns(mountedPatterns(t, roleTestContext(t, true), roles.All), mountedPatterns(t, roleTestContext(t, false), roles.All))
-	if len(hookPatterns) == 0 {
-		t.Fatal("turning the test hooks on mounts no route")
+	hookPatterns := extraPatterns(mountedPatterns(t, roleTestContext(t, everyRouteHooks()), roles.All), mountedPatterns(t, roleTestContext(t, api.TestHooks{}), roles.All))
+	if (len(hookPatterns) > 0) != hookRoutesBuilt {
+		t.Fatalf("turning the test hooks on mounts %d routes; this build holds hook routes: %t", len(hookPatterns), hookRoutesBuilt)
 	}
 	for _, pattern := range hookPatterns {
 		if !strings.Contains(pattern, "/_test") {
@@ -35,15 +35,16 @@ func TestEachRoleMountsExactlyItsRoutes(t *testing.T) {
 		}
 	}
 	for set := roles.Set(1); set <= roles.All; set++ {
-		for _, hooks := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/hooks=%t", set, hooks), func(t *testing.T) {
-				ctx := roleTestContext(t, hooks)
+		for _, hooks := range []struct {
+			name     string
+			on       api.TestHooks
+			patterns []string
+		}{{"off", api.TestHooks{}, nil}, {"on", everyRouteHooks(), hookPatterns}} {
+			t.Run(fmt.Sprintf("%s/hooks=%s", set, hooks.name), func(t *testing.T) {
+				ctx := roleTestContext(t, hooks.on)
 				var want []string
 				if set.Has(roles.API) {
-					want = append(want, apiPatterns...)
-					if hooks {
-						want = append(want, hookPatterns...)
-					}
+					want = slices.Concat(want, apiPatterns, hooks.patterns)
 				}
 				if set.Has(roles.Rooms) {
 					want = append(want, "GET /ws/doc/{room}")
@@ -88,7 +89,7 @@ func TestEachRoleMountsExactlyItsRoutes(t *testing.T) {
 	}
 }
 
-func roleTestContext(t *testing.T, hooks bool) *AppContext {
+func roleTestContext(t *testing.T, hooks api.TestHooks) *AppContext {
 	t.Helper()
 	people := newMemoryPeople()
 	sessions := &memorySessionStore{}
@@ -100,7 +101,7 @@ func roleTestContext(t *testing.T, hooks bool) *AppContext {
 		SigningKey: testSigningKey, People: people, Sessions: sessions,
 		Identity:  identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
 		ServerURL: devSignInOrigin, WebDistDir: webDist, DevSignIn: true,
-		Lifetime: t.Context(), TestHooksEnabled: hooks,
+		Lifetime: t.Context(), TestHooks: hooks,
 	}))
 	if err != nil {
 		t.Fatal(err)

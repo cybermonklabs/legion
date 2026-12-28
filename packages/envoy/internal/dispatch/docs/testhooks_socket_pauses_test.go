@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -16,7 +18,7 @@ import (
 // hooks answers each hook ErrTestHooksOff and holds no step.
 func TestASocketPauseHoldsTheTokenStepUntilReleased(t *testing.T) {
 	t.Parallel()
-	service := &Service{hooks: newTestHooks()}
+	service := &Service{hooks: newTestHooks(TestHooks{Enabled: true})}
 	ctx := context.Background()
 	const document, other = "doc-a", "doc-b"
 	if err := service.ArmSocketPause(document, "sideways"); !errors.Is(err, ErrSocketPausePoint) {
@@ -85,7 +87,7 @@ func TestASocketPauseHoldsTheTokenStepUntilReleased(t *testing.T) {
 // the test released it. The pause stays taken, and its release reports the step that parked.
 func TestASocketPauseEndsWhenItsSocketsContextEnds(t *testing.T) {
 	t.Parallel()
-	service := &Service{hooks: newTestHooks()}
+	service := &Service{hooks: newTestHooks(TestHooks{Enabled: true})}
 	const document = "doc-a"
 	if err := service.ArmSocketPause(document, SocketPauseAfterTokenRead); err != nil {
 		t.Fatalf("arm the after-token-read pause: %v", err)

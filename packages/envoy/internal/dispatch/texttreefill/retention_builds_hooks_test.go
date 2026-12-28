@@ -12,12 +12,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestRecordBuildRefreshesItsVersionAndTime(t *testing.T) {
 	ctx := context.Background()
-	database := storetest.OpenFilled(t, retentionFillTemplate)
+	database, _ := openFill(t)
 	restore := pmdoc.SetDisplayTreeVersionForTest(8)
 	t.Cleanup(restore)
 	if err := RecordBuild(ctx, database.Pool, "A"); err != nil {
@@ -47,9 +46,10 @@ func TestRecordBuildRefreshesItsVersionAndTime(t *testing.T) {
 	}
 }
 
+// A rollback starts A again after B. C must retain A's version while A still serves.
 func TestRetentionKeepsTheRolledBackBuildDuringTheNextDeploy(t *testing.T) {
 	ctx := context.Background()
-	database, fill := openRetentionFill(t)
+	database, fill := openFill(t)
 	seedTrees(t, database, 7, 1)
 	seedTrees(t, database, 8, 1)
 	seedTrees(t, database, 9, 1)
@@ -76,35 +76,22 @@ func TestRetentionKeepsTheRolledBackBuildDuringTheNextDeploy(t *testing.T) {
 	}
 }
 
-var versionsEightAndNineTemplate = storetest.Filled{
-	Key:  "finished text tree versions 8 and 9",
-	From: &retentionFillTemplate,
-	Fill: func(ctx context.Context, database *store.Store) error {
-		for _, version := range []int{8, 9} {
-			if err := store.EnsureTextTreePartition(ctx, database.Pool, version); err != nil {
-				return fmt.Errorf("make the partition of version %d: %w", version, err)
-			}
-		}
-		_, err := database.Pool.Exec(ctx, `
-			with versions(v) as (values (8), (9)), trees as (
-				insert into text_trees (sum, mode, version, tree)
-				select sha256(convert_to(v || '/' || n, 'UTF8')), 0, v, '\x7b7d'::bytea
-				  from versions cross join generate_series(1, 2) n
-			)
-			insert into text_tree_rebuild (version, through, done)
-			select v, now(), true from versions
-		`)
-		return err
-	},
-}
-
+// versionsEightAndNine is a table with two trees and a finished cursor at each of versions 8 and 9,
+// read by a process at version 9.
 func versionsEightAndNine(t *testing.T) *store.Store {
 	t.Helper()
-	database := storetest.OpenFilled(t, versionsEightAndNineTemplate)
+	database, _ := openFill(t)
 	t.Cleanup(pmdoc.SetDisplayTreeVersionForTest(9))
+	seedTrees(t, database, 8, 2)
+	seedTrees(t, database, 9, 2)
 	return database
 }
 
+// afterRollbackToAnUnrecordedBuild is the table after N1, the first release at version 9, recorded
+// itself and finished its fill, and a rollback started a build that reads version 8 and records no
+// version, as every release before text_tree_builds: two trees and a finished cursor at each of 8
+// and 9, N1's row of text_tree_builds, and N2, the next release at 9, recorded as it boots. The
+// caller writes the server_processes rows the fleet holds.
 func afterRollbackToAnUnrecordedBuild(t *testing.T) *store.Store {
 	t.Helper()
 	database := versionsEightAndNine(t)
@@ -113,7 +100,10 @@ func afterRollbackToAnUnrecordedBuild(t *testing.T) *store.Store {
 	return database
 }
 
-// N2 records the unknown version at boot while the rolled-back build still serves.
+// afterTheRolledBackBuildStopped is the table after N1 at 9 recorded itself, a rollback started
+// rolled-back, a build that records no version and reads 8, two hours ago, N2 at 9 booted an hour
+// ago while rolled-back still served, and rolled-back's processes then stopped and deleted their
+// rows of server_processes. N2's boot saw rolled-back in the fleet and recorded it with no version.
 func afterTheRolledBackBuildStopped(t *testing.T) *store.Store {
 	t.Helper()
 	database := versionsEightAndNine(t)
@@ -124,7 +114,11 @@ func afterTheRolledBackBuildStopped(t *testing.T) *store.Store {
 	return database
 }
 
-// A live build outside text_tree_builds must still keep the older version it reads.
+// A rolled-back build that records no version serves version 8 while N2 deploys: its processes
+// are in server_processes, and the only other build text_tree_builds holds is N1 at 9. N2's first
+// pass finds the version-9 fill finished and runs the retention, which keeps the two newest table
+// versions while a process of an unrecorded build is in the fleet, so version 8 and its cursor
+// stay for the build that reads them.
 func TestRetentionKeepsTheVersionOfALiveBuildThatRecordsNoVersion(t *testing.T) {
 	database := afterRollbackToAnUnrecordedBuild(t)
 	seed(t, database, fmt.Sprintf(`insert into server_processes (instance, commit, owner_lock_protocol) values (gen_random_uuid(), 'rolled-back', %d)`,
@@ -139,6 +133,10 @@ func TestRetentionKeepsTheVersionOfALiveBuildThatRecordsNoVersion(t *testing.T) 
 	}
 }
 
+// The rolled-back build, which records no version and reads 8, is the build that served before
+// N2, and its version stays unknown after its processes stop: N2's boot recorded it with no
+// version while it served. N2's pass runs the retention after those processes are gone, and
+// version 8 and its cursor stay, because the build before N2 is not known.
 func TestRetentionKeepsTheVersionOfAnUnknownBuildAfterItsProcessesStop(t *testing.T) {
 	database := afterTheRolledBackBuildStopped(t)
 
@@ -151,7 +149,11 @@ func TestRetentionKeepsTheVersionOfAnUnknownBuildAfterItsProcessesStop(t *testin
 	}
 }
 
-// A heartbeat older than OwnerLockLegacyWindow must not keep the older version once N2 is the previous build.
+// Version 8 stays while the build before the one that runs the retention is the unknown one, and
+// goes once a recorded version-9 build is: N2's pass keeps it, and then N3 at 9 boots and its pass
+// deletes version 8 and its cursor, since the build before N3 is N2 at 9. A process of another
+// unrecorded build, long-gone, last heartbeated a minute before store.OwnerLockLegacyWindow, so it
+// is not in the fleet and N3's boot records no row of it.
 func TestRetentionDropsTheVersionBelowOnceTheBuildBeforeItIsRecorded(t *testing.T) {
 	database := afterTheRolledBackBuildStopped(t)
 	seed(t, database, fmt.Sprintf(`insert into server_processes (instance, commit, started_at, heartbeat_at, owner_lock_protocol)
@@ -173,7 +175,10 @@ func TestRetentionDropsTheVersionBelowOnceTheBuildBeforeItIsRecorded(t *testing.
 	}
 }
 
-// The most recent recorded build does not stand in for an older build that still serves.
+// A build of unknown version still in the fleet keeps its version even when a recorded build
+// started after it: rolled-back served before N1, N1 recorded itself and rolled while
+// rolled-back still served, and N2 boots before N1's roll ends. The build before N2 is N1 at 9,
+// but rolled-back's processes still read 8, so N2's pass keeps version 8 and its cursor.
 func TestRetentionKeepsTheVersionOfAnUnknownBuildStillInTheFleetBehindANewerBuild(t *testing.T) {
 	database := versionsEightAndNine(t)
 	serveUnrecorded(t, database, 24*time.Hour)
@@ -189,7 +194,14 @@ func TestRetentionKeepsTheVersionOfAnUnknownBuildStillInTheFleetBehindANewerBuil
 	}
 }
 
-// Recreate and stop-path recovery can both leave no old process to show which version needs keeping.
+// A build that records no version is the build before N2 even when none of its processes runs
+// beside N2, because its fleet announced it while it served alone. Two paths start N2 with no
+// process of the build before it in server_processes: a one-pod stack, which the component rolls
+// with Recreate, and a forward recovery through the stop path at zero replicas. On each, the build
+// rolled back to, rolled-back, reads 8, records no version and was announced after N1, its
+// processes are gone, and N2's pass keeps version 8 and its cursor. N2 is announced in its turn,
+// and the pass of N3, the next recorded build at 9, deletes version 8 and its cursor: an
+// announcement of a build that records its version keeps nothing.
 func TestRetentionKeepsTheVersionOfAnAnnouncedBuildNoProcessOfWhichRuns(t *testing.T) {
 	for _, path := range []struct {
 		name   string
@@ -234,12 +246,15 @@ func TestRetentionKeepsTheVersionOfAnAnnouncedBuildNoProcessOfWhichRuns(t *testi
 	}
 }
 
-// A rollback to the latest announced build emits no new announcement.
+// N1 never becomes fleet-wide, so rollback to the still-latest announced old build emits no new
+// announcement. N2 keeps its version, including after N2 itself is announced. N3 can drop it
+// because the build announced before N3 is N2, whose version is recorded.
 func TestRetentionKeepsThePreviousUnknownAnnouncementAfterThisBuildIsAnnounced(t *testing.T) {
 	ctx := context.Background()
 	database := versionsEightAndNine(t)
 	announce(t, database, "rolled-back", 4*time.Hour)
 	bootBuild(t, database, "N1", 3*time.Hour)
+	// A stop-path rollback runs rolled-back again; its announcer writes no duplicate row.
 	bootBuild(t, database, "N2", time.Hour)
 
 	pass(ctx, database.Pool, unpaced(), "N2")
@@ -275,7 +290,9 @@ func TestRetentionKeepsThePreviousUnknownAnnouncementAfterThisBuildIsAnnounced(t
 	}
 }
 
-// Undoing a stalled roll need not restart the old pods or announce their build again.
+// A stalled N1 roll is undone without restarting the old pods. N2's boot sees them, but they
+// stop before N2 is announced. The newest announcement of another build remains the unknown
+// old build, so N2's retention must still keep its version and cursor after N2 is announced.
 func TestRetentionKeepsTheUnknownBuildAfterAStalledRollIsUndone(t *testing.T) {
 	ctx := context.Background()
 	database := versionsEightAndNine(t)

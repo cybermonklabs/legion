@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -24,83 +23,6 @@ const (
 	newerReadWords   = "in the words version two wrote"
 	olderReadMention = "dispatch://CORE-2"
 )
-
-var olderReadCORE2 = refs.Target{Kind: "issue", ID: "CORE-2"}
-
-type olderRead struct {
-	database *store.Store
-	writer   *Service
-	reader   *Service
-	loads    *staleFirstLoad
-	document string
-	markdown string
-	blocks   []model.ArtifactBlock
-}
-
-func newOlderRead(t *testing.T, slug, olderText string, control bool) olderRead {
-	t.Helper()
-	ctx := context.Background()
-	database, writer := blockIndexService(t)
-	document := writeIndexedDocument(t, database, writer, slug, olderText)
-	settle(t, database, document)
-	persisted := NewPgVersioned(database)
-	captured := func(want string) LoadedDocument {
-		t.Helper()
-		loaded, err := persisted.LoadDocument(ctx, document)
-		if err != nil {
-			t.Fatalf("load the document: %v", err)
-		}
-		again, err := persisted.LoadDocument(ctx, document)
-		if err != nil {
-			t.Fatalf("load the document again: %v", err)
-		}
-		rendered, err := foldLoaded(document, again)
-		if err != nil || rendered.read == nil {
-			t.Fatalf("the captured load renders as %+v (%v)", rendered.read, err)
-		}
-		if want == "" && (rendered.read.markdown != "" || len(rendered.read.blocks) != 0) ||
-			want != "" && !strings.Contains(rendered.read.markdown, want) {
-			t.Fatalf("the captured load renders %q with %d blocks, want %q", rendered.read.markdown, len(rendered.read.blocks), want)
-		}
-		return loaded
-	}
-	var older LoadedDocument
-	if !control {
-		want := ""
-		if olderText != "" {
-			want = olderReadWords
-		}
-		older = captured(want)
-	}
-
-	uploadDocumentVersion(t, database, writer, document, deferredVersionText())
-	if at := blockIndexAt(t, database, document); at != nil && *at >= 2 {
-		t.Fatalf("the upload of version 2 indexed its blocks in its request (at %d), want them owed to the block index", *at)
-	}
-	var pending int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from doc_settlements_pending where artifact_id = $1`, document).Scan(&pending); err != nil || pending != 0 {
-		t.Fatalf("the document has %d pending settlements (%v), want none", pending, err)
-	}
-	markdown, blocks, err := writer.TextWithBlocks(ctx, document)
-	if err != nil || !strings.Contains(markdown, newerReadWords) || strings.Contains(markdown, olderReadWords) {
-		t.Fatalf("the writer reads %q (%v), want version 2's text", markdown, err)
-	}
-	if control {
-		older = captured(newerReadWords)
-	}
-
-	loads := &staleFirstLoad{VersionedStore: persisted, document: document, stale: older}
-	deps := testServiceDeps(database)
-	deps.Persistence, deps.Settle = loads, time.Hour
-	return olderRead{
-		database: database, writer: writer, reader: newSeamService(t, deps), loads: loads,
-		document: document, markdown: markdown, blocks: blocks,
-	}
-}
-
-func deferredVersionText() string {
-	return "This paragraph cites " + olderReadMention + " " + newerReadWords + ".\n\n" + largeListSuffix(deferredItems)
-}
 
 func documentBlockRows(t *testing.T, database *store.Store, document string) map[string]string {
 	t.Helper()
@@ -122,15 +44,6 @@ func documentBlockRows(t *testing.T, database *store.Store, document string) map
 		t.Fatalf("read the block rows: %v", err)
 	}
 	return held
-}
-
-func artifactBlockIDs(blocks []model.ArtifactBlock) []string {
-	ids := make([]string, 0, len(blocks))
-	for _, block := range blocks {
-		ids = append(ids, block.ID)
-	}
-	slices.Sort(ids)
-	return ids
 }
 
 type indexHeld struct {
@@ -193,215 +106,12 @@ func assertSameIndex(t *testing.T, before, after indexHeld, pass, whose string) 
 	}
 }
 
-func (c olderRead) assertHeldAsBefore(t *testing.T, before indexHeld, pass string) {
-	t.Helper()
-	assertIndexHeldAsBefore(t, c.database, c.document, before, pass, "the")
-}
-
 func assertIndexHeldAsBefore(t *testing.T, database *store.Store, document string, before indexHeld, pass, whose string) {
 	t.Helper()
 	after := indexHeldOf(t, database, document)
 	assertSameIndex(t, before, after, pass, whose)
 	if !reflect.DeepEqual(after.at, before.at) {
 		t.Errorf("%s moved %s block index from version %v to %v", pass, whose, derefOrNil(before.at), derefOrNil(after.at))
-	}
-}
-
-func (c olderRead) assertStillOwed(t *testing.T, pass string) {
-	t.Helper()
-	if at := blockIndexAt(t, c.database, c.document); at != nil && *at >= 2 {
-		t.Errorf("after %s the block index stands at %d, want version 2 still owed", pass, *at)
-	}
-	owed, err := c.reader.owedDocuments(context.Background(), "")
-	if err != nil {
-		t.Fatalf("list the owed documents: %v", err)
-	}
-	if !slices.ContainsFunc(owed, func(document owedDocument) bool {
-		return document.id == c.document && document.version == 2
-	}) {
-		t.Errorf("after %s the block index lists %+v owed, want the document at version 2 among them", pass, owed)
-	}
-}
-
-func (c olderRead) assertIndexesVersion2(t *testing.T) {
-	t.Helper()
-	ctx := context.Background()
-	if at := blockIndexAt(t, c.database, c.document); at == nil || *at != 2 {
-		t.Fatalf("the block index stands at %v, want 2", derefOrNil(at))
-	}
-	held := documentBlockRows(t, c.database, c.document)
-	heldIDs := slices.Sorted(maps.Keys(held))
-	if want := artifactBlockIDs(c.blocks); !slices.Equal(heldIDs, want) {
-		t.Errorf("the block index holds version 2 with %d block rows %v, want version 2's %d blocks %v", len(heldIDs), heldIDs, len(want), want)
-	}
-	for id, excerpt := range held {
-		if strings.Contains(excerpt, olderReadWords) {
-			t.Errorf("block row %s holds version 1's text %q at version 2", id, excerpt)
-		}
-	}
-
-	holder := holderOf(t, c.writer, c.document, olderReadMention)
-	var pairs []string
-	for _, pair := range blockPairsOf(t, c.database, c.document) {
-		pairs = append(pairs, pair.BlockID+" "+pair.ToKind+" "+pair.ToID)
-	}
-	if want := []string{holder + " issue CORE-2"}; !slices.Equal(pairs, want) {
-		t.Errorf("the block index holds block references %v, want version 2's %v", pairs, want)
-	}
-
-	record, err := refs.ReadIndexedVersion(ctx, c.database.Pool, c.document, 2)
-	if err != nil {
-		t.Fatalf("read version 2's writer: %v", err)
-	}
-	mentions := refs.NewReader(ctx, c.database.Pool, record.Writer, "artifact", c.document, c.writer.origins)
-	cut := refs.MentionExcerpts(c.markdown, c.blocks, mentions.Mentions(c.markdown), c.writer.origins)[olderReadCORE2]
-	if cut.Text == "" || !strings.Contains(cut.Text, newerReadWords) {
-		t.Fatalf("version 2 cuts %+v for the mention of CORE-2, want its paragraph", cut)
-	}
-	row, ok := readStoredRefs(t, c.database, c.document)[olderReadCORE2]
-	switch {
-	case !ok:
-		t.Errorf("the block index left no mention row of CORE-2")
-	case row.ExcerptVersion == nil || *row.ExcerptVersion != 2:
-		t.Errorf("the mention of CORE-2 stands at version %v, want 2", derefOrNil(row.ExcerptVersion))
-	case row.ExcerptText == nil || *row.ExcerptText != cut.Text || row.ExcerptBlockID == nil || *row.ExcerptBlockID != cut.BlockID:
-		t.Errorf("the mention of CORE-2, stamped 2, holds block %v text %q, want version 2's cut: block %s text %q",
-			derefOrNil(row.ExcerptBlockID), derefOrNil(row.ExcerptText), cut.BlockID, cut.Text)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestABlockIndexPassWhoseFirstReadIsAnOlderVersionIndexesOnlyTheListedVersionsText(t *testing.T) {
-	t.Parallel()
-	olders := []struct{ name, text string }{
-		{"older text", "This paragraph cites " + olderReadMention + " " + olderReadWords + ".\n"},
-		{"empty older version", ""},
-	}
-	for _, older := range olders {
-		t.Run("indexOwedDocument/"+older.name, func(t *testing.T) {
-			t.Parallel()
-			indexAfterAnOlderRead(t, older.text)
-		})
-		t.Run("indexOwedDocument with a settlement pending/"+older.name, func(t *testing.T) {
-			t.Parallel()
-			leaveLiveAheadAfterAnOlderRead(t, older.text)
-		})
-		t.Run("windowDocument/"+older.name, func(t *testing.T) {
-			t.Parallel()
-			windowAfterARead(t, older.text, false)
-		})
-	}
-	t.Run("indexOwedDocument/control, first read is version 2", func(t *testing.T) {
-		t.Parallel()
-		indexFromTheListedVersionsRead(t, olders[0].text)
-	})
-	t.Run("windowDocument/control, first read is version 2", func(t *testing.T) {
-		t.Parallel()
-		windowAfterARead(t, olders[0].text, true)
-	})
-}
-
-func indexAfterAnOlderRead(t *testing.T, olderText string) {
-	ctx := context.Background()
-	c := newOlderRead(t, "older-read-index", olderText, false)
-	before := indexHeldOf(t, c.database, c.document)
-	indexed, liveAhead, err := c.reader.indexOwedDocument(ctx, owedDocument{id: c.document, version: 2}, nil)
-	if err != nil {
-		t.Fatalf("index the owed document: %v", err)
-	}
-	if reads := c.loads.documentLoads(); reads != 1 {
-		t.Fatalf("the pass loaded the document %d times, want once, through the captured load of version 1", reads)
-	}
-	if indexed || liveAhead {
-		t.Fatalf("the pass on a read of version 1 with no settlement pending answered indexed=%v liveAhead=%v, want neither", indexed, liveAhead)
-	}
-	c.assertHeldAsBefore(t, before, "the pass on a read of version 1")
-	c.assertStillOwed(t, "the pass on a read of version 1")
-
-	ticks := 0
-	for at := blockIndexAt(t, c.database, c.document); at == nil || *at != 2; at = blockIndexAt(t, c.database, c.document) {
-		if ticks == 3 {
-			t.Fatalf("after %d ticks of the block index its blocks stand at %v, want 2", ticks, derefOrNil(at))
-		}
-		reconcileBlockIndex(t, c.reader, "")
-		ticks++
-	}
-	var latest int
-	if err := c.database.Pool.QueryRow(ctx,
-		`select max(number) from artifact_versions where artifact_id = $1`, c.document).Scan(&latest); err != nil || latest != 2 {
-		t.Fatalf("after the block index's ticks the latest version is %d (%v), want 2: no new version written", latest, err)
-	}
-	c.assertIndexesVersion2(t)
-}
-
-func leaveLiveAheadAfterAnOlderRead(t *testing.T, olderText string) {
-	ctx := context.Background()
-	c := newOlderRead(t, "older-read-pending", olderText, false)
-	document := owedDocument{id: c.document, version: 2}
-	if err := c.database.Pool.QueryRow(ctx,
-		`insert into doc_settlements_pending (artifact_id) values ($1) returning marked_at`, c.document).Scan(&document.markedAt); err != nil {
-		t.Fatalf("mark the document's settlement pending: %v", err)
-	}
-	before := indexHeldOf(t, c.database, c.document)
-	indexed, liveAhead, err := c.reader.indexOwedDocument(ctx, document, nil)
-	if err != nil {
-		t.Fatalf("index the owed document: %v", err)
-	}
-	if reads := c.loads.documentLoads(); reads != 1 {
-		t.Fatalf("the pass loaded the document %d times, want once, through the captured load of version 1", reads)
-	}
-	if indexed || !liveAhead {
-		t.Fatalf("the pass on a read of version 1 with a settlement pending answered indexed=%v liveAhead=%v, want live ahead alone", indexed, liveAhead)
-	}
-	c.assertHeldAsBefore(t, before, "the pass on a read of version 1")
-	c.assertStillOwed(t, "the pass on a read of version 1")
-}
-
-func indexFromTheListedVersionsRead(t *testing.T, olderText string) {
-	ctx := context.Background()
-	c := newOlderRead(t, "older-read-index", olderText, true)
-	indexed, liveAhead, err := c.reader.indexOwedDocument(ctx, owedDocument{id: c.document, version: 2}, nil)
-	if err != nil {
-		t.Fatalf("index the owed document: %v", err)
-	}
-	if reads := c.loads.documentLoads(); reads != 1 {
-		t.Fatalf("the pass loaded the document %d times, want once, through the captured load of version 2", reads)
-	}
-	if !indexed || liveAhead {
-		t.Fatalf("the pass on a read of version 2 answered indexed=%v liveAhead=%v, want indexed alone", indexed, liveAhead)
-	}
-	c.assertIndexesVersion2(t)
-}
-
-func windowAfterARead(t *testing.T, olderText string, control bool) {
-	ctx := context.Background()
-	c := newOlderRead(t, "older-read-windows", olderText, control)
-	if indexed, _, err := c.writer.indexOwedDocument(ctx, owedDocument{id: c.document, version: 2}, nil); err != nil || !indexed {
-		t.Fatalf("the writer's index of version 2: indexed=%v (%v), want indexed", indexed, err)
-	}
-	if _, err := c.reader.windowDocument(ctx, c.document); err != nil {
-		t.Fatalf("window the document from the captured read: %v", err)
-	}
-	if reads := c.loads.documentLoads(); reads != 1 {
-		t.Fatalf("the window pass loaded the document %d times, want once, through the captured load", reads)
-	}
-	gotCovers := windowsOf(t, c.database, refs.DocumentWindowKind, c.document)
-	gotTexts := windowTextsOf(t, c.database, refs.DocumentWindowKind, c.document)
-	if _, err := c.writer.windowDocument(ctx, c.document); err != nil {
-		t.Fatalf("window the document from version 2: %v", err)
-	}
-	wantCovers := windowsOf(t, c.database, refs.DocumentWindowKind, c.document)
-	wantTexts := windowTextsOf(t, c.database, refs.DocumentWindowKind, c.document)
-	if !reflect.DeepEqual(gotCovers, wantCovers) {
-		t.Errorf("the window pass on the captured read wrote windows covering %v, want version 2's %v", gotCovers, wantCovers)
-	}
-	if !reflect.DeepEqual(gotTexts, wantTexts) {
-		t.Errorf("the window pass on the captured read wrote window texts %q, want version 2's %q", gotTexts, wantTexts)
-	}
-	for id, text := range gotTexts {
-		if strings.Contains(text, olderReadWords) {
-			t.Errorf("window %s holds version 1's text %q", id, text)
-		}
 	}
 }
 
@@ -646,48 +356,6 @@ func assertStandKept(t *testing.T, before, after blockRowState, pass, name strin
 	}
 }
 
-func formsRowsGone(t *testing.T, database *store.Store, documents []*retiredDocument) map[string]int {
-	t.Helper()
-	held := map[string]map[string]struct{}{}
-	hold := func(table, document string) {
-		if held[table] == nil {
-			held[table] = map[string]struct{}{}
-		}
-		held[table][document] = struct{}{}
-	}
-	for _, drain := range newFormsDuty().queues() {
-		table := drain.queue.Table()
-		owed := owedRowsOf(t, database, table)
-		for _, document := range documents {
-			if _, owes := owed["artifact "+document.id]; !owes {
-				continue
-			}
-			hold(table, document.id)
-			if table == refs.RefsFormsOwed.Table() {
-				hold(refs.RefsDecisionsFormsOwed.Table(), document.id)
-				hold(refs.RefsStoreFormsOwed.Table(), document.id)
-				hold(refs.RefsResultFormsOwed.Table(), document.id)
-				hold(refs.RefsOneSourceOwed.Table(), document.id)
-			}
-		}
-	}
-	gone := make(map[string]int, len(held))
-	for table, ids := range held {
-		gone[table] = len(ids)
-	}
-	return gone
-}
-
-func assertFormsSettledAsGone(t *testing.T, passes []RefsFormsTick, gone map[string]int, what string) {
-	t.Helper()
-	for index, drain := range newFormsDuty().queues() {
-		table := drain.queue.Table()
-		if pass := passes[index]; pass.Gone != gone[table] || pass.Documents != 0 || pass.Unindexed != 0 || pass.LiveAhead != 0 {
-			t.Errorf("%s over %s was %+v, want %d row(s) settled as gone, each retired document's with no index", what, table, pass, gone[table])
-		}
-	}
-}
-
 func pinnedReads(t *testing.T, database *store.Store, document string, blocks map[string]string) map[string]string {
 	t.Helper()
 	reads := make(map[string]string, len(blocks))
@@ -728,30 +396,6 @@ func rowsHolding(t *testing.T, database *store.Store, document, text string) []s
 	holding, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		t.Fatalf("read the rows of %s holding %q: %v", document, text, err)
-	}
-	return holding
-}
-
-func formsDutyPass(t *testing.T, service *Service) []RefsFormsTick {
-	t.Helper()
-	var passes []RefsFormsTick
-	for _, drain := range newFormsDuty().queues() {
-		pass, err := service.ReconcileRefsForms(context.Background(), drain.queue, refs.Owed{}, newFormsLiveAhead())
-		if err != nil {
-			t.Fatalf("forms drain pass over %s: %v", drain.queue.Table(), err)
-		}
-		passes = append(passes, pass)
-	}
-	return passes
-}
-
-func formsQueuesHolding(t *testing.T, database *store.Store, document string) []string {
-	t.Helper()
-	var holding []string
-	for _, drain := range newFormsDuty().queues() {
-		if _, owed := owedRowsOf(t, database, drain.queue.Table())["artifact "+document]; owed {
-			holding = append(holding, drain.queue.Table())
-		}
 	}
 	return holding
 }

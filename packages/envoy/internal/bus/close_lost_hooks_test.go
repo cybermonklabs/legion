@@ -1,0 +1,132 @@
+//go:build testhooks
+
+package bus
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func withLifeEndGate(gate func()) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.testHooks.lifeEndGate = gate })
+}
+
+type lifeEndHold struct {
+	held, released chan struct{}
+	once           sync.Once
+	releaseOnce    sync.Once
+}
+
+func newLifeEndHold() *lifeEndHold {
+	return &lifeEndHold{held: make(chan struct{}), released: make(chan struct{})}
+}
+
+func (h *lifeEndHold) gate() {
+	h.once.Do(func() { close(h.held) })
+	<-h.released
+}
+
+func (h *lifeEndHold) release() { h.releaseOnce.Do(func() { close(h.released) }) }
+
+func gatedClient(t *testing.T, hold *lifeEndHold) (*Client, *testnats.ReplyHold) {
+	t.Helper()
+	relay := testnats.StartReplyHold(t, testnats.URL(t))
+	client, err := ConnectOwningStream([]string{relay.URL()}, WithReplicas(1), withLifeEndGate(hold.gate))
+	if err != nil {
+		t.Fatalf("connect through the hold: %v", err)
+	}
+	t.Cleanup(client.Close)
+	t.Cleanup(hold.release)
+	return client, relay
+}
+
+var connectionCloses = []error{
+	nats.ErrConnectionClosed,
+	nats.ErrConnectionDraining,
+	nats.ErrDrainTimeout,
+	nats.ErrNoServers,
+	nats.ErrDisconnected,
+	fmt.Errorf("nats: the reply's channel was closed: %w", nats.ErrConnectionClosed),
+}
+
+func TestAReadAnsweredForItsConnectionsCloseBeforeTheLifeEndsIsLost(t *testing.T) {
+	t.Parallel()
+	gate := newLifeEndHold()
+	client, relay := gatedClient(t, gate)
+	kv := lostReplyBucket(t, client)
+	held := relay.Hold("$JS.API.DIRECT.GET.KV_envoy_lost_reply")
+	answered := make(chan error, 1)
+	go func() {
+		_, _, err := BoundedOn(t.Context(), kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") })
+		answered <- err
+	}()
+	testwait.Receive(t, "the hold to withhold a reply", held.Withheld())
+	client.Connection().Close()
+	err := testwait.Receive(t, "an answer of the read the connection's close cut off", answered)
+	gate.release()
+	if !errors.Is(err, ErrRequestLostWithConnection) {
+		t.Fatalf("the read a running client's connection close cut off answered %v, before its life ended, want ErrRequestLostWithConnection", err)
+	}
+	relay.Release()
+	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
+	defer cancel()
+	if !Reconnected(ctx, err) {
+		t.Fatalf("the client did not recover its connection within the row's wait: %v", err)
+	}
+	_, readAnswered, again := BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") })
+	if readAnswered || !errors.Is(again, ErrRequestLostWithConnection) || !RequestUnsent(again) || errors.Is(again, nats.ErrConnectionClosed) {
+		t.Fatalf("a read on the handle of the replaced connection answered %v (answered %t), want ErrRequestLostWithConnection, unsent and unanswered, and not nats.ErrConnectionClosed", again, readAnswered)
+	}
+	if !Reconnected(ctx, again) {
+		t.Fatalf("Reconnected did not match %v, the read on the handle of the replaced connection, with the client connected", again)
+	}
+	fresh := lostReplyBucket(t, client)
+	if _, _, err := BoundedOn(ctx, fresh, func() (nats.KeyValueEntry, error) { return fresh.Get("key") }); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Fatalf("a read on a handle of the client's connection answered %v, want the bucket's own answer", err)
+	}
+}
+
+func TestEveryCloseOfARunningClientsConnectionIsALostRequest(t *testing.T) {
+	t.Parallel()
+	gate := newLifeEndHold()
+	client, _ := gatedClient(t, gate)
+	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
+	defer cancel()
+	for _, closed := range connectionCloses {
+		_, finish := client.bindRequest(ctx)
+		if err := finish(closed); !errors.Is(err, closed) || errors.Is(err, ErrRequestLostWithConnection) {
+			t.Fatalf("%v answered to a request on a connected connection came back %v, want it as it is", closed, err)
+		}
+	}
+	finishes := make([]func(error) error, len(connectionCloses))
+	for i := range connectionCloses {
+		_, finishes[i] = client.bindRequest(ctx)
+	}
+	client.Connection().Close()
+	testwait.Receive(t, "an end of the closed connection's life to reach the gate", gate.held)
+	for i, closed := range connectionCloses {
+		err := finishes[i](closed)
+		if !errors.Is(err, ErrRequestLostWithConnection) {
+			t.Errorf("%v answered for the closed connection before its life ended came back %v, want ErrRequestLostWithConnection", closed, err)
+			continue
+		}
+		var lost *connectionLost
+		if !errors.As(err, &lost) || lost.client != client || lost.unsent {
+			t.Errorf("%v came back %#v, want the client's connectionLost, sent", closed, err)
+		}
+	}
+	gate.release()
+	for i, closed := range connectionCloses {
+		if err := finishes[i](closed); !Reconnected(ctx, err) {
+			t.Errorf("Reconnected did not match %v once the client recovered its connection", err)
+		}
+	}
+}
