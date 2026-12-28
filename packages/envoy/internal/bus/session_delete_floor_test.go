@@ -672,13 +672,16 @@ func TestTheWalkOfASessionsRecordsIsBounded(t *testing.T) {
 		name     string
 		each     time.Duration
 		inMemory bool
+		repair   bool
 		silent   func(subject string) bool
 		within   time.Duration
 		leaves   int
 		reads    float64
 	}{
 		{name: "a registration", each: 200 * time.Millisecond},
+		{name: "a repair", each: 300 * time.Millisecond, repair: true, reads: 3},
 		{name: "a restart from a start in memory", each: 300 * time.Millisecond, inMemory: true},
+		{name: "a restart from a start in memory whose walk gets no answer", inMemory: true, silent: onceOnSubject(storedMessageAPI, 1), within: time.Second},
 		{name: "a registration whose walk gets no answer", each: 200 * time.Millisecond, silent: onceOnSubject(storedMessageAPI, 1), within: 4*200*time.Millisecond + time.Second},
 		{name: "a registration that still has its row and its entry to read and write", each: 250 * time.Millisecond, leaves: 7},
 		{name: "a registration that the walk would leave no time", each: 700 * time.Millisecond},
@@ -701,6 +704,11 @@ func TestTheWalkOfASessionsRecordsIsBounded(t *testing.T) {
 			how, most := pacedCall{limit: registrationLimit, each: tc.each, silent: tc.silent}, floor+1
 			call := func(ctx context.Context) (SessionConsumerStart, error) {
 				return registeredCreate(consumers.Prepare, 0)(ctx, session, s.filters, named+100)
+			}
+			if tc.repair {
+				call = func(ctx context.Context) (SessionConsumerStart, error) {
+					return consumers.Ensure(ctx, session, s.filters, named+100)
+				}
 			}
 			if tc.inMemory {
 				how.limit, how.atOnce, most = restartTimeLimit, 2, named+40
@@ -731,24 +739,35 @@ func TestTheWalkOfASessionsRecordsIsBounded(t *testing.T) {
 func TestARepeatedCreateLeavesItsRegistrationTheTimeOfItsLaterCalls(t *testing.T) {
 	t.Parallel()
 	const (
-		session  = "ses_delete_repeated"
-		each     = 280 * time.Millisecond
-		limit    = 3500*time.Millisecond - 3*each
-		rowEntry = 6
+		session   = "ses_delete_repeated"
+		slow      = 280 * time.Millisecond
+		slowLimit = 3500*time.Millisecond - 3*slow
 	)
-	uri := testnats.URL(t)
-	hub := startPacedHub(t, uri)
-	owner, consumers := streamOwner(t, uri), pacedListener(t, hub, nil)
-	agent := contracts.LegacyAgentSubject(session)
-	unseen := publishStored(t, owner, agent, "unseen")
-	create := onPacedHub(t, hub, consumers, pacedCall{limit: limit, each: each}, func(ctx context.Context) (SessionConsumerStart, error) {
-		return registeredCreate(consumers.Prepare, unseen)(ctx, session, []string{agent}, unseen)
-	})
-	if create.err != nil || !create.value.Created || create.value.StartSeq != unseen {
-		t.Fatalf("the repeated create = %+v, %v after %s and the requests %q; want it at the start that it was fixed at, %d", create.value, create.err, create.took, create.asked, unseen)
-	}
-	if left := limit - create.took; left < rowEntry*each {
-		t.Errorf("the repeated create took %s with the requests %q and left the registration %s, want the time of its row's and its entry's %d calls of %s", create.took, create.asked, left, rowEntry, each)
+	for _, tc := range []struct {
+		name   string
+		how    pacedCall
+		within time.Duration
+	}{
+		{name: "too little time for the read of the last record", how: pacedCall{limit: slowLimit, each: slow}, within: slowLimit - 6*slow},
+		{name: "no answer to the read of the last record", how: pacedCall{limit: 3500 * time.Millisecond, silent: onSubject(storedMessageAPI)}, within: 400 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			uri := testnats.URL(t)
+			hub := startPacedHub(t, uri)
+			owner, consumers := streamOwner(t, uri), pacedListener(t, hub, nil)
+			agent := contracts.LegacyAgentSubject(session)
+			unseen := publishStored(t, owner, agent, "unseen")
+			create := onPacedHub(t, hub, consumers, tc.how, func(ctx context.Context) (SessionConsumerStart, error) {
+				return registeredCreate(consumers.Prepare, unseen)(ctx, session, []string{agent}, unseen)
+			})
+			if create.err != nil || !create.value.Created || create.value.StartSeq != unseen {
+				t.Fatalf("the repeated create = %+v, %v after %s and the requests %q; want it at the start that it was fixed at, %d", create.value, create.err, create.took, create.asked, unseen)
+			}
+			if create.took > tc.within {
+				t.Errorf("the repeated create took %s of its registration's %s with the requests %q, want at most %s", create.took, tc.how.limit, create.asked, tc.within)
+			}
+		})
 	}
 }
 
