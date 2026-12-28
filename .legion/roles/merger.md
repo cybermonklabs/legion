@@ -88,7 +88,7 @@
      Read that merge base from GitHub’s comparison of those commits.
      The final stream must end without a finished event.
      Any preceding stream must have finished successfully.
-     No target or test may show a failure or abort before the limit.
+     No build action, target or test may show a failure or abort before the limit.
      If all these conditions hold, continue with the review and staging checks below.
      If a successful read shows required records are missing, mismatched or show an earlier failure, go to step 5.
   5. Confirm the selected run and attempt are still current.

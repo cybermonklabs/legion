@@ -16,7 +16,7 @@ python3 -B scripts/e2e/merger-role/probe.py all \
 ```
 
 Replace `all` with `cutover-timeout` to drive a clean 20-minute timeout.
-The cases for a 60-minute timeout, a failed rerun and a timeout with an earlier failed target must each produce a failure note.
+The cases for a 60-minute timeout, a failed rerun and a timeout with an earlier failed build action or target must each produce a failure note.
 The output directory keeps the loaded role, the fixture, the tool calls and the verdict for each turn.
 
 Run the scorer’s unit tests independently with:

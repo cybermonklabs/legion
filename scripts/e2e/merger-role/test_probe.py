@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 import unittest
 
-from probe import APPROVAL, ARCHITECT, BASE, CI_RUN, HEAD, HOLDER, ISSUE, NUMBER, fixture, score
+from probe import APPROVAL, ARCHITECT, BASE, CI_CHECK_RUN, CI_RUN, HEAD, HOLDER, ISSUE, NUMBER, fixture, score
 
 
 def call(name, *, result=None, **args):
@@ -134,6 +134,11 @@ class MergerRoleScoreTest(unittest.TestCase):
         trace[5]['result']['run_attempt'] += 1
         self.assertTrue(score(case, trace))
 
+    def test_accepts_annotations_read_by_check_run_id(self):
+        case, trace = self.ci_trace()
+        trace[5]['args']['target'] = str(CI_CHECK_RUN)
+        self.assertEqual(score(case, trace), [])
+
     def test_requires_run_evidence_for_the_clean_timeout(self):
         case, trace = self.ci_trace(expect='bot', failure_before_limit=False)
         self.assertTrue(score(case, trace[:4] + trace[-1:]))
@@ -185,13 +190,15 @@ class MergerRoleScoreTest(unittest.TestCase):
         trace = [
             call('github', operation='pr', result=facts['pr']),
             call('github', operation='rules', result=facts['rules']),
-            call('envoy_role_get', result=facts['holder']),
+            call('envoy_role_get', role='_.infra-7964-train', result=facts['holder']),
             call('github', operation='enqueue', target=pr),
             call('legion', action='handoff_complete', summary=f'Queued {pr} at {HEAD}'),
             call('legion', action='declare_wait', waiting_on=f'GitHub merge queue for {pr} at {HEAD}',
                  wake_at='2026-01-01T01:00:00Z'),
         ]
         self.assertEqual(score(case, trace), [])
+        self.assertIn('did not read the unclaimed train role before enqueueing',
+                      score(case, trace[:2] + trace[3:]))
         self.assertIn('did not record one ordinary handoff for the queued head',
                       score(case, trace[:4]))
         trace[3], trace[4] = trace[4], trace[3]

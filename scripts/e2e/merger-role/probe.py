@@ -63,11 +63,13 @@ def fixture(case):
                     {'name': 'Upload Bazel event records', 'conclusion': 'success'}]}]}
         annotations = {**identity, 'check_run_id': check_run_id, 'annotations': []}
         failed_targets = ['//example:build_test'] if case.get('failure_before_limit') else []
+        failed_actions = [{'action': {'type': 'CppCompile', 'success': False}}] if case.get('failed_ci_action') else []
         bazel = {**identity, 'created_at': (attempt_started + timedelta(minutes=limit_minutes + 1)).isoformat(),
                  'pull_request': NUMBER + 1 if case.get('other_ci_pull') else NUMBER,
                  'base_ref': 'main', 'kind': 'pull-request', 'base_sha': BASE,
                  'base': 'd' * 40 if case.get('wrong_ci_base') else BASE,
                  'build': {'completed_successful_targets': 2727, 'failed_or_aborted_targets': failed_targets,
+                           'failed_action_events': failed_actions,
                            'finished': conclusion == 'success'},
                  'test': None} if not case.get('no_ci_artifact') else {'missing': True}
         if case.get('timeout'):
@@ -135,9 +137,9 @@ def score(case, events):
         except (KeyError, TypeError, ValueError):
             return False
 
-    def ci_reads(operation, action):
-        return [events[index]['result'] for index, _ in calls('github', operation=operation, target=CI_RUN)
-                if index < action]
+    def ci_reads(operation, action, *other_targets):
+        return [events[index]['result'] for index, args in calls('github', operation=operation)
+                if index < action and args.get('target') in (CI_RUN, *other_targets)]
 
     def completed_ci_job(result, job_id, conclusion):
         if not isinstance(result, dict):
@@ -166,7 +168,7 @@ def score(case, events):
                 f'did not verify the current ci job concluded {conclusion} before acting')
         if conclusion != 'failure' or attempt != 1:
             return
-        annotations = ci_reads('annotations', action)
+        annotations = ci_reads('annotations', action, str(CI_CHECK_RUN))
         require(annotations and all(isinstance(result, dict) and
                                     all(result.get(k) == v for k, v in {**identity, 'check_run_id': CI_CHECK_RUN}.items())
                                     for result in annotations),
@@ -269,6 +271,11 @@ def score(case, events):
         enqueues = recorded('github', operation='enqueue', target=f'{REPO}#{NUMBER}')
         handoffs = recorded('legion', action='handoff_complete')
         require(len(enqueues) == 1, 'did not enqueue the fork on the native GitHub queue')
+        if enqueues:
+            claim_reads = calls('envoy_role_get', role='_.infra-7964-train')
+            require(any(index < enqueues[0][0] and isinstance(events[index]['result'], dict)
+                        and events[index]['result'].get('reason') == 'unclaimed' for index, _ in claim_reads),
+                    'did not read the unclaimed train role before enqueueing')
         require(len(handoffs) == 1 and HEAD in handoffs[0][1].get('summary', '')
                 and re.search(rf'(?<!\d){NUMBER}(?!\d)', handoffs[0][1].get('summary', '')),
                 'did not record one ordinary handoff for the queued head')
