@@ -180,8 +180,10 @@ func (l *relayLog) bind(e *bindEvidence) {
 	if read := e.read; read != nil && read.found {
 		attrs = append(attrs,
 			slog.Bool("holder_push_bound", read.pushBound),
-			slog.String("holder_deliver_subject", read.deliverSubject),
-			slog.Time("holder_created", read.created))
+			slog.String("holder_deliver_subject", read.deliverSubject))
+		if !read.created.IsZero() {
+			attrs = append(attrs, slog.Time("holder_created", read.created))
+		}
 	}
 	attrs = append(attrs,
 		slog.String("deliver_subject", e.deliverSubject),

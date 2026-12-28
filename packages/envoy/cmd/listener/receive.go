@@ -332,6 +332,12 @@ func (r *durableReceiver) serveOnce(ctx, termCtx context.Context, status leaseSt
 	}
 	acquisition := r.bindings.acquire()
 	defer acquisition.discard()
+	if l != nil {
+		acquisition.underLease(l.Status().Between, func(info *nats.ConsumerInfo) bool {
+			foreign, err := anotherBuildsDurable(r.client, r.consumer, info)
+			return err == nil && foreign
+		})
+	}
 	var info *nats.ConsumerInfo
 	var subject string
 	take := &durableTake{start: start}
@@ -666,6 +672,9 @@ func (r *durableReceiver) begin(termCtx context.Context, subject string, hold ti
 	r.term, r.state = t, receiveActive
 	r.mu.Unlock()
 	r.relays.setOwned(true)
+	if r.lease != nil && acquisition != nil {
+		r.lease.relayedAfter(acquisition.between)
+	}
 	go t.handle(r)
 	go t.keepAlive(r.timing.inProgressEvery)
 	return nil

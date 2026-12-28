@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -78,6 +79,12 @@ type leaseStatus struct {
 	Ready          bool
 	Failing        time.Duration
 	FailingReason  string
+	Between        *leaseBetween
+}
+
+type leaseBetween struct {
+	deliverSubject string
+	readAt         time.Time
 }
 
 type leaseSighting struct {
@@ -96,6 +103,7 @@ type leaseClaim struct {
 	how      leaseAcquisition
 	term     uint64
 	replaced leaseSighting
+	between  *leaseBetween
 }
 
 func (c *leaseClaim) predates(record leaseRecord, rev uint64) bool {
@@ -113,6 +121,9 @@ func (c *leaseClaim) floor() uint64 {
 }
 
 func (c *leaseClaim) stamp(created time.Time, ttl time.Duration) {
+	if c.between != nil {
+		c.between.readAt = created
+	}
 	if !c.record.AcquiredAt.IsZero() {
 		return
 	}
@@ -165,6 +176,7 @@ type lease struct {
 	drained        bool
 	drainedUnbound bool
 	deliverSubject string
+	between        *leaseBetween
 	giveUpTerm     uint64
 	receiveUp      func() bool
 	reopen         func(context.Context) (bus.KeyValue, error)
@@ -259,6 +271,7 @@ func (l *lease) Status() leaseStatus {
 		StaleBinding: l.held && l.claim.record.StaleBinding,
 		ValidUntil:   l.validUntil,
 		Ready:        l.ready,
+		Between:      l.between,
 	}
 	status.Failing, status.FailingReason = l.failure.status(now)
 	if !l.record.Released && now.Sub(l.seen.at) < l.cfg.ttl {
@@ -287,6 +300,14 @@ func (l *lease) Subscribed(term uint64) {
 	if claim != nil {
 		l.wake()
 	}
+}
+
+func (l *lease) relayedAfter(between *leaseBetween) {
+	l.mu.Lock()
+	if l.between == between {
+		l.between = nil
+	}
+	l.mu.Unlock()
 }
 
 // Unsubscribed records that term's holder is ending its subscription because another build can hold
@@ -1063,6 +1084,9 @@ func (l *lease) acquire(previous nats.KeyValueEntry, record leaseRecord, how lea
 		claim.rev = previous.Revision()
 		claim.replaced = leaseSighting{id: record.id(), rev: claim.rev, at: previous.Created()}
 	}
+	if boot, _, known := strings.Cut(claim.replaced.id, "/"); known && boot != l.boot {
+		claim.between = &leaseBetween{deliverSubject: record.DeliverSubject}
+	}
 	record.StaleBinding = record.bound()
 	record.Unsettled = record.Unsettled || record.StaleBinding || how == leaseTakenExpired
 	record.Subscribed, record.Released, record.AcquiredAt = false, false, time.Time{}
@@ -1139,6 +1163,9 @@ func (l *lease) hold(claim *leaseClaim, rev uint64, start time.Time) bool {
 	claim.term = l.term
 	l.held, l.validUntil, l.ready = true, until, true
 	l.how, l.settle = claim.how, claim.record.Unsettled
+	if claim.between != nil {
+		l.between, claim.between = claim.between, nil
+	}
 	record, resumed, term, settle := claim.record, claim.resumed, l.term, l.settle
 	l.record, l.seen = record, leaseSighting{id: record.id(), rev: rev, at: now}
 	l.mu.Unlock()

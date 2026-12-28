@@ -118,6 +118,11 @@ body: |-
   A stream read that ends after its relay moved to another stream no longer replaces the floor the
   relay holds for that stream, which lost the role receipt of a completed message removed since.
   A first-handling proof write that fails logs its storage error with the session and event.
+  A listener process that takes its machine's lease reads from the lease's record who held it before.
+  Where that was another process, or another build is still subscribed, each session's relay start counts
+  a `binding` move, and the listener forgets what it last found of each consumer. A process that takes
+  its own lease back, with its old subscription still shown by NATS, counts no move. A listener without
+  the lease also forgets each session that ended, and writes the relay log records owed for it.
 time: 2026-12-24T03:45:00Z
 custom:
   Issue: INFRA-8516
