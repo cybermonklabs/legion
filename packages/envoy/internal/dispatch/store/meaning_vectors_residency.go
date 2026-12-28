@@ -212,7 +212,7 @@ func (s *Store) MeaningVectorResidencyEpoch(ctx context.Context) (string, error)
 	return epoch, nil
 }
 
-// RecordMeaningVectorResidency records index's graph as read into shared buffers under epoch, by
+// RecordMeaningVectorResidency records, on q, index's graph as read into shared buffers under epoch, by
 // the files the pass read, and answers whether it recorded it. It records nothing where epoch is no
 // longer the server's (a crash since the pass began truncated it, or the server restarted), or
 // where the partition's or the graph's file is no longer the one index names (a rebuild since the
@@ -220,9 +220,9 @@ func (s *Store) MeaningVectorResidencyEpoch(ctx context.Context) (string, error)
 // it removes each row of the partition whose graph is no longer one of its valid, ready and live
 // indexes, as REINDEX INDEX CONCURRENTLY leaves the graph it replaced, so no row names a graph
 // that is gone.
-func (s *Store) RecordMeaningVectorResidency(ctx context.Context, index MeaningVectorIndex, epoch string) (bool, error) {
+func RecordMeaningVectorResidency(ctx context.Context, q Queryer, index MeaningVectorIndex, epoch string) (recorded bool, err error) {
 	graph := index.Graph
-	tag, err := s.Pool.Exec(ctx, `with gone as (
+	err = q.QueryRow(ctx, `with gone as (
 		  delete from public.meaning_vectors_residency r
 		   where r.partition_oid = $1::oid and r.graph_oid <> $3::oid
 		     and not exists (select from pg_index i
@@ -235,12 +235,13 @@ func (s *Store) RecordMeaningVectorResidency(ctx context.Context, index MeaningV
 		                where e.epoch = $5::uuid and e.server_started = pg_postmaster_start_time())
 		   and pg_relation_filenode($1::oid::regclass) = $2::oid and pg_relation_filenode($3::oid::regclass) = $4::oid
 		on conflict (graph_oid) do update set graph_filenode = excluded.graph_filenode, partition_oid = excluded.partition_oid,
-		   partition_filenode = excluded.partition_filenode, epoch = excluded.epoch, read_at = excluded.read_at`,
-		int64(graph.PartitionOID), int64(graph.PartitionFilenode), int64(graph.OID), int64(graph.Filenode), epoch)
-	if err != nil {
+		   partition_filenode = excluded.partition_filenode, epoch = excluded.epoch, read_at = excluded.read_at
+		returning true`,
+		int64(graph.PartitionOID), int64(graph.PartitionFilenode), int64(graph.OID), int64(graph.Filenode), epoch).Scan(&recorded)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, fmt.Errorf("record meaning vector graph %s as read: %w", index.Index, err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return recorded, nil
 }
 
 // SetMeaningVectorPassApplicationName names the transaction tx as one of the prewarm pass's own

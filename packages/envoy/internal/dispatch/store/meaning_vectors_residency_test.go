@@ -113,7 +113,7 @@ func TestARebuiltGraphsResidencyRowReplacesItsOldOne(t *testing.T) {
 		t.Fatalf("the prewarm reads the graphs %v of MVREB, want one of each of the %d kinds", slices.Sorted(maps.Keys(graphs)), len(MeaningGraphKinds))
 	}
 	for _, kind := range MeaningGraphKinds {
-		if recorded, err := db.RecordMeaningVectorResidency(ctx, graphs[kind.Key], epoch); err != nil || !recorded {
+		if recorded, err := RecordMeaningVectorResidency(ctx, db.Pool, graphs[kind.Key], epoch); err != nil || !recorded {
 			t.Fatalf("record the %s graph: recorded %t, error %v", kind.Key, recorded, err)
 		}
 	}
@@ -128,7 +128,7 @@ func TestARebuiltGraphsResidencyRowReplacesItsOldOne(t *testing.T) {
 	if rebuilt.Graph.OID == old {
 		t.Fatalf("the rebuilt document graph kept its OID %d, so the record would update its row in place", old)
 	}
-	if recorded, err := db.RecordMeaningVectorResidency(ctx, rebuilt, epoch); err != nil || !recorded {
+	if recorded, err := RecordMeaningVectorResidency(ctx, db.Pool, rebuilt, epoch); err != nil || !recorded {
 		t.Fatalf("record the rebuilt document graph: recorded %t, error %v", recorded, err)
 	}
 	rows := residencyRows(t, db, partition)
@@ -190,7 +190,7 @@ func TestTheReachAnswersEachSliceExactWalkedColdOrMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	graphs := residencyGraphs(t, db, "MVRCH")
-	if recorded, err := db.RecordMeaningVectorResidency(ctx, graphs["issue"], epoch); err != nil || !recorded {
+	if recorded, err := RecordMeaningVectorResidency(ctx, db.Pool, graphs["issue"], epoch); err != nil || !recorded {
 		t.Fatalf("record MVRCH's issue graph: recorded %t, error %v", recorded, err)
 	}
 	kinds := reachKinds(map[string]int{"issue": 30, "ask": 10, "message": 10, "document": 30, "comment": 31})
@@ -222,7 +222,7 @@ func TestTheReachAnswersEachSliceExactWalkedColdOrMissing(t *testing.T) {
 			t.Errorf("the reach of the %s slices names %d projects, want each of the 3 asked", kind.Key, len(reach[kind.Key]))
 		}
 	}
-	if recorded, err := db.RecordMeaningVectorResidency(ctx, graphs["ask"], epoch); err != nil || !recorded {
+	if recorded, err := RecordMeaningVectorResidency(ctx, db.Pool, graphs["ask"], epoch); err != nil || !recorded {
 		t.Fatalf("record MVRCH's ask graph: recorded %t, error %v", recorded, err)
 	}
 	reach, err = ReadMeaningReach(ctx, db.Pool, []string{"MVRCH"}, kinds)
@@ -262,7 +262,7 @@ func TestARecordedGraphGoesColdWhenItsFilesOrTheServersStartChange(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if recorded, err := db.RecordMeaningVectorResidency(ctx, residencyGraphs(t, db, "MVCLD")["document"], epoch); err != nil || !recorded {
+		if recorded, err := RecordMeaningVectorResidency(ctx, db.Pool, residencyGraphs(t, db, "MVCLD")["document"], epoch); err != nil || !recorded {
 			t.Fatalf("%s: record the graph: recorded %t, error %v", why, recorded, err)
 		}
 		if got := state(); got != MeaningReachWalked {

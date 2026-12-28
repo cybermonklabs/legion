@@ -246,7 +246,7 @@ func (r *MeaningVectorResidency) pass(ctx context.Context, database *store.Store
 	}
 	sessions.Wait()
 	for _, graph := range pass.ready() {
-		if pass.record(bounded, graph) && len(reads) > 0 {
+		if pass.record(bounded, database.Pool, graph) && len(reads) > 0 {
 			reads[0].recorded++
 		}
 	}
@@ -287,14 +287,13 @@ type meaningRowsPlace struct {
 }
 
 type meaningPrewarmPass struct {
-	mu       sync.Mutex
-	scope    MeaningPrewarmScope
-	epoch    string
-	budget   int64
-	queue    []meaningPrewarmWork
-	at       int
-	graphs   []*meaningGraphWork
-	database *store.Store
+	mu     sync.Mutex
+	scope  MeaningPrewarmScope
+	epoch  string
+	budget int64
+	queue  []meaningPrewarmWork
+	at     int
+	graphs []*meaningGraphWork
 }
 
 type meaningPrewarmWork struct {
@@ -334,7 +333,7 @@ type meaningGraphWork struct {
 }
 
 func (r *MeaningVectorResidency) plan(ctx context.Context, database *store.Store, indexes []store.MeaningVectorIndex, epoch string) (*meaningPrewarmPass, error) {
-	pass := &meaningPrewarmPass{scope: r.prewarm.Scope, epoch: epoch, budget: math.MaxInt64, database: database}
+	pass := &meaningPrewarmPass{scope: r.prewarm.Scope, epoch: epoch, budget: math.MaxInt64}
 	if r.passBudget > 0 {
 		pass.budget = r.passBudget
 	}
@@ -586,7 +585,7 @@ func (p *meaningPrewarmPass) session(ctx context.Context, database *store.Store,
 			}
 		}
 		for _, graph := range p.ready() {
-			if p.record(ctx, graph) {
+			if p.record(ctx, conn, graph) {
 				read.recorded++
 			}
 		}
@@ -602,8 +601,8 @@ func (p *meaningPrewarmPass) drop(work meaningPrewarmWork) {
 	}
 }
 
-func (p *meaningPrewarmPass) record(ctx context.Context, graph *meaningGraphWork) bool {
-	recorded, err := p.database.RecordMeaningVectorResidency(ctx, graph.index, p.epoch)
+func (p *meaningPrewarmPass) record(ctx context.Context, q store.Queryer, graph *meaningGraphWork) bool {
+	recorded, err := store.RecordMeaningVectorResidency(ctx, q, graph.index, p.epoch)
 	switch {
 	case err != nil:
 		if ctx.Err() == nil {

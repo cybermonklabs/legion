@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -271,26 +273,39 @@ select named.place
               else false end
        end`
 
-func (s *server) heldLessUnreadableNames(r *http.Request, held heldRequestKey) (heldRequestKey, error) {
-	if !held.kept {
-		return held, nil
+// heldAnswerNow is the answer that a key holds less each item it names that its caller may not read
+// now, and whether the delete of an item it still holds ended it. One snapshot reads the caller's
+// access, the items and the deletes, so an item that the caller loses while they run is left out or
+// is not yet deleted: the answer never tells the caller of its delete.
+func (s *server) heldAnswerNow(r *http.Request, held heldRequestKey) (now heldRequestKey, ended bool, err error) {
+	ctx := asof.WithoutCut(r.Context())
+	var places []keptPlace
+	if held.kept {
+		places = keptPlacesOf(held.response)
 	}
-	places := keptPlacesOf(held.response)
 	if len(places) == 0 {
-		return held, nil
+		ended, err = answerEndedByDelete(ctx, s.deps.Store.Pool, held)
+		return held, ended, err
 	}
-	readable, err := s.readableKeptNames(r, places)
-	if err != nil {
-		return held, err
+	caller, _, ok := admittedCallerOf(r)
+	if !ok {
+		return held, false, errNoAdmittedCaller
 	}
-	if !slices.Contains(readable, false) {
-		return held, nil
-	}
-	held.response = answerLessNames(held.response, places, readable)
-	return held, nil
+	err = pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, func(tx pgx.Tx) error {
+		readable, err := readableKeptNames(ctx, tx, caller, places)
+		if err != nil {
+			return err
+		}
+		if slices.Contains(readable, false) {
+			held.response = answerLessNames(held.response, places, readable)
+		}
+		ended, err = answerEndedByDelete(ctx, tx, held)
+		return err
+	})
+	return held, ended, err
 }
 
-func (s *server) readableKeptNames(r *http.Request, places []keptPlace) ([]bool, error) {
+func readableKeptNames(ctx context.Context, tx pgx.Tx, caller model.Actor, places []keptPlace) ([]bool, error) {
 	var kinds, ids []string
 	var near []bool
 	for _, place := range places {
@@ -298,15 +313,11 @@ func (s *server) readableKeptNames(r *http.Request, places []keptPlace) ([]bool,
 			kinds, ids, near = append(kinds, name.kind), append(ids, name.id), append(near, name.reader == nearCopyReader)
 		}
 	}
-	caller, _, ok := admittedCallerOf(r)
-	if !ok {
-		return nil, errNoAdmittedCaller
-	}
-	viewer, err := s.viewerOf(r.Context(), caller)
+	viewer, err := access.Resolve(ctx, tx, caller)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), keptNamesReadableQuery, kinds, ids, near,
+	rows, err := tx.Query(ctx, keptNamesReadableQuery, kinds, ids, near,
 		refs.VisibilityArg(model.Actor{}), refs.VisibilityArg(caller), access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read which items a kept answer names its caller may read now: %w", err)

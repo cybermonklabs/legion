@@ -271,6 +271,25 @@ func TestPrewarmCountersCountAPassThatCannotReadItsEpoch(t *testing.T) {
 	}
 }
 
+// A prewarm session records a graph on the connection it read it with. The pool here has one
+// connection, so a session that asked for a second to record would wait until the pass's 20 s end
+// it, as every session of a small pool would wait for the others'.
+func TestAPrewarmSessionRecordsItsGraphsOnItsOwnConnection(t *testing.T) {
+	t.Parallel()
+	w := newVectorArmWorld(t, "VONE")
+	graphs(t, w.database)
+	NewMeaningVectorResidency().Prewarm(context.Background(), storetest.SingleConnection(t, w.database), 20*time.Second)
+	indexes, err := store.ReadMeaningVectorIndexes(context.Background(), w.database.Pool, nil)
+	if err != nil || len(indexes) == 0 {
+		t.Fatalf("the graphs read %v (error %v)", indexes, err)
+	}
+	for _, index := range indexes {
+		if !index.Resident {
+			t.Errorf("a pass on a pool of one connection did not record the graph %s", index.Index)
+		}
+	}
+}
+
 func TestAPrewarmSessionReturnsItsMeasuredReadTime(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VIOT")

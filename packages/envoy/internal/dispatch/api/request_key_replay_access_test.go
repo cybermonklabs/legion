@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -117,7 +118,7 @@ func makeProjectPrivate(t testing.TB, database *store.Store, deps Deps, project 
 
 // TestAKeyedRepeatLeavesOutEachOfferItsCallerMayNoLongerRead: a repeat of a keyed write whose kept
 // answer holds a related-item check's result is answered from the kept bytes less each item the
-// check offered that its caller may not read now (heldLessUnreadableNames).
+// check offered that its caller may not read now (heldAnswerNow).
 //
 // Each row is one write that answers a check, in each place an answer holds the result: a
 // create's advice (an issue create on /api/v1 and on /api/v2, and an ask create), a document
@@ -386,7 +387,62 @@ func TestAKeyedRepeatLeavesOutEachOfferItsCallerMayNoLongerRead(t *testing.T) {
 			t.Fatalf("control: the repeat after the delete of an offer bob may read answers %s, want %s", ended.Body.String(), contracts.IdempotencyAnswerNotKept)
 		}
 	})
+
+	t.Run("an offer deleted once the caller loses its project during the repeat: POST /api/v1/projects/{key}/related", func(t *testing.T) {
+		t.Parallel()
+		hook := &beforeTheKeptNamesRead{}
+		handler, database, deps := newTestServer(t, testServerOptions{tracer: hook})
+		seedMember(t, database, deps, "bob", "full", "")
+		first := createInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
+		goes := searchComment(t, handler, first.Key, "alice", "The zymurgy ledger totals drifted.")
+		send := func(what string) *httptest.ResponseRecorder {
+			t.Helper()
+			response := keyedRequest(t, handler, http.MethodPost, "/api/v1/projects/HOME/related",
+				map[string]any{"title": "Zymurgy ledger totals"}, "bob", "kept-offers-replay-race")
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s: status=%d body=%s, want 200", what, response.Code, response.Body.String())
+			}
+			return response
+		}
+		kept := send("the first request").Body.Bytes()
+		if got := namedIn(t, keptMember(t, kept), "related", "id"); !slices.Contains(got, goes) {
+			t.Fatalf("the first answer offers %v, want the comment %s", got, goes)
+		}
+
+		var actErr error
+		hook.act = func() {
+			if actErr = takeProject(database, deps.Events, "HOME"); actErr == nil {
+				_, actErr = database.Pool.Exec(context.Background(),
+					`update comments set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, goes)
+			}
+		}
+		hook.armed.Store(true)
+		replay := send("the repeat that bob loses HOME during")
+		if hook.armed.Load() || actErr != nil {
+			t.Fatalf("the repeat read no kept name (%t), or the writes beside it failed: %v", hook.armed.Load(), actErr)
+		}
+		if !replayed(replay) || !bytes.Equal(replay.Body.Bytes(), kept) {
+			t.Fatalf("the repeat that began before bob lost HOME and the comment was deleted (replayed %t) answers\n  %s\nwant the first answer, which tells him of no delete\n  %s",
+				replayed(replay), replay.Body.String(), kept)
+		}
+	})
 }
+
+// beforeTheKeptNamesRead acts once, after a repeat has read its caller's access and before it reads
+// which of the items its kept answer names that caller may read.
+type beforeTheKeptNamesRead struct {
+	armed atomic.Bool
+	act   func()
+}
+
+func (h *beforeTheKeptNamesRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == keptNamesReadableQuery && h.armed.CompareAndSwap(true, false) {
+		h.act()
+	}
+	return ctx
+}
+
+func (*beforeTheKeptNamesRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // TestAKeyedRepeatOfARefusalLeavesOutEachNearCopyItsCallerMayNoLongerRead: bob's create of a near
 // copy of two open issues of alice's is refused 409 POSSIBLE_DUPLICATE naming both, under a key,
