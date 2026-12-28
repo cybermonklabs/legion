@@ -113,12 +113,7 @@ func (rig *delegationAPIRig) requireRecordedOperation(t *testing.T, operation de
 
 func (rig *delegationAPIRig) requireOperationEvent(t *testing.T, operation delegationOperation, id string) json.RawMessage {
 	t.Helper()
-	var after int64
-	if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(min(id) - 1, 0) from events where type = $1 and payload->>'id' = $2`,
-		operation.event, id).Scan(&after); err != nil {
-		t.Fatalf("find the %s event of %s: %v", operation.event, id, err)
-	}
-	read := rig.asPerson(t, http.MethodGet, fmt.Sprintf("/api/v1/events/log?after=%d&limit=1000", after), nil)
+	read := rig.asPerson(t, http.MethodGet, "/api/v1/events/log?limit=1000", nil)
 	requireDelegationStatus(t, operation.name+" event log", read, http.StatusOK)
 	logged := decodeBody[[]struct {
 		Type    string          `json:"type"`
