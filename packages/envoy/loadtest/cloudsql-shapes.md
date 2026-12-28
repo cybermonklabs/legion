@@ -224,6 +224,8 @@ A dry run that ends with no host having run the swap's first commands fails, nam
 shapes-report reads `neighbour.json` and `neighbour-cpu.json` strictly as their writers write them: a shared run with no `neighbour.json` lacks a deciding reading, it is short where its lowest minute sent less than its floor of the schedule, and SHAPES.md's neighbour rows give the hour's CPU ratio and the ratios in the target's p95 and highest minutes, with their times, and the ratio of the total of blocks, which no line judges.
 It copies each run's summary.json `mix.schedule` (each source minute's factor, offered, dropped and sent, as the replay counted them) and `mix_sha256` into shapes.json, and a run is short where its replay sent under 0.95 of what any minute of its schedule offered, which the judge's whole-window `load.sent_over_offered` lets pass. With `-rehearsal WHY`, shapes.json carries `rehearsal` and SHAPES.md opens with a line saying the report is a rehearsal's.
 `cluster.sh catalog` runs `loadgen catalog-fetch` in a Job whose Google identity the Cloud Billing Catalog API accepts, which writes the Cloud SQL SKUs of us-west1 and us-central1 (`-regions`) to one file; `loadgen shape-price -catalog` prices each shape from that file, regional in us-west1 at 730 hours with the zonal, committed-use and us-central1 prices beside it, and prices the neighbours' own instance at the calibration's tier for a shape that runs Dispatch alone.
+A calibration that missed a limit is refused there and by the campaign.
+`-neighbour-tier-ruling VALUE,REFERENCE` lets one miss stand, the CPU of the target's highest minute up to VALUE times its target, and the campaign's state and result page then name the miss and where the ruling is written.
 
 ## The Cloud SQL Auth Proxy
 

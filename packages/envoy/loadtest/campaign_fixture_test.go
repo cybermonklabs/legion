@@ -1147,8 +1147,11 @@ func (f *fakeCampaignTools) Loadgen(ctx context.Context, args []string) (int, er
 				}
 			}
 		}
-		return write(argAfter(args, "-out"), map[string]any{"monthly_usd": map[string]any{
-			"zonal": map[string]any{"total": price / 2}, "regional": map[string]any{"total": price}}})
+		out := map[string]any{"monthly_usd": map[string]any{"zonal": map[string]any{"total": price / 2}, "regional": map[string]any{"total": price}}}
+		if ruling := argAfter(args, "-neighbour-tier-ruling"); ruling != "" {
+			out["neighbour_tier"] = map[string]any{"ruled": "the highest minute is 1.127 of its target: allowed by " + ruling}
+		}
+		return write(argAfter(args, "-out"), out)
 	case "shapes-report":
 		if f.reportFails {
 			return 1, nil
