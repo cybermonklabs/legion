@@ -1227,6 +1227,10 @@
                             }
                           },
                           {
+                            "name": "ENVOY_NO_SESSION_CONSUMER_GRANT",
+                            "value": "true"
+                          },
+                          {
                             "name": "ENVOY_WEBHOOK_REDELIVERY",
                             "value": "on"
                           },
@@ -4850,6 +4854,10 @@
                                 "name": "example-dispatch-listener"
                               }
                             }
+                          },
+                          {
+                            "name": "ENVOY_NO_SESSION_CONSUMER_GRANT",
+                            "value": "true"
                           },
                           {
                             "name": "ENVOY_WEBHOOK_REDELIVERY",
@@ -13048,6 +13056,10 @@
                                 "name": "example-dispatch-listener"
                               }
                             }
+                          },
+                          {
+                            "name": "ENVOY_NO_SESSION_CONSUMER_GRANT",
+                            "value": "true"
                           },
                           {
                             "name": "ENVOY_WEBHOOK_REDELIVERY",
