@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:prefix github.com/sjawhar/legion/bazel/go/internal/packagetags
+
+go_library(
+    name = "packagetags",
+    srcs = ["packagetags.go"],
+    importpath = "github.com/sjawhar/legion/bazel/go/internal/packagetags",
+    visibility = ["//visibility:private"],
+)
+
+go_test(
+    name = "packagetags_test",
+    size = "small",
+    srcs = ["packagetags_test.go"],
+    data = [
+        "//packages/daemon:go_import_tree",  # keep
+        "//packages/envoy:go_import_tree",  # keep
+        "@legion_go_tags//:package_tags.json",  # keep
+    ],
+    embed = [":packagetags"],
+    env = {"PACKAGE_TAGS": "$(rlocationpath @legion_go_tags//:package_tags.json)"},  # keep
+)

@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# reads_build_tags cipher_no_github,cipher_no_google,cipher_no_kubernetes
+
 go_library(
     name = "boot",
     srcs = [

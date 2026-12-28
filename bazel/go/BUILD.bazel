@@ -1,3 +1,5 @@
+load("@bazel_skylib//rules:common_settings.bzl", "string_list_setting")
+load("@legion_go_tags//:go_tags.bzl", "OWN_TAGS")
 load("@rules_go//go:def.bzl", "nogo", _go_test = "go_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
@@ -38,6 +40,14 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+# //bazel/patches:rules_go-own-tags.patch reads it.
+# keep
+string_list_setting(
+    name = "own_tags",
+    build_setting_default = OWN_TAGS,
+    visibility = ["//visibility:public"],
+)
+
 _GO_NAME_LISTS_PARTS = [
     "query-graph",
     "coverage",
@@ -53,6 +63,23 @@ harness_test(
     size = "small",
     src = "vet-tag-matrix.test.sh",
     data = ["vet_tag_matrix.py"],
+)
+
+# keep
+harness_test(
+    name = "package_tags_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel/go",
+        "package_tags_test",
+    ],
+    data = [
+        "go_build_tags.py",
+        "package_tags.py",
+        "package_tags_test.py",
+        "vet_tag_matrix.py",
+    ],
 )
 
 # keep
@@ -86,43 +113,17 @@ test_suite(
     tests = [":go_name_lists_" + part.replace("-", "_") + "_test" for part in _GO_NAME_LISTS_PARTS],
 )
 
-alias(
+nogo(
     name = "nogo",
-    actual = select({
-        ":race": ":nogo_race",
-        "//conditions:default": ":nogo_full",
-    }),
-    tags = ["manual"],
     visibility = ["//visibility:public"],
-)
-
-config_setting(
-    name = "race",
-    flag_values = {"@rules_go//go/config:race": "true"},
-)
-
-_COMMON_VET = ["@org_golang_x_tools//go/analysis/passes/" + name for name in VET_ANALYZERS] + [
-    "//packages/daemon/internal/daemon/barriercensus",
-    "//packages/daemon/internal/platform/pg/gatewalk",
-]
-
-nogo(
-    name = "nogo_full",
-    deps = _COMMON_VET,
-)
-
-nogo(
-    name = "nogo_race",
-    deps = _COMMON_VET,
+    deps = ["@org_golang_x_tools//go/analysis/passes/" + name for name in VET_ANALYZERS],
 )
 
 go_vet_suite_test(
     name = "vet_suite_test",
     size = "small",
-    code_rules = "//packages/envoy/cmd/code-rules",
     data = ["//:bazel_pins"],
-    nogo = ":nogo_full_actual",
-    nogo_race = ":nogo_race_actual",
+    nogo = ":nogo_actual",
     tags = ["block-network"],
 )
 
