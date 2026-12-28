@@ -230,6 +230,41 @@ describe("the session's heartbeat", () => {
     expect(rig.on({ kind: "down" }).on({ kind: "up" }).wait(MINUTE).since()).toEqual([]);
   });
 
+  test("E1: each presence without an answer can still be written, so the end goes once more after the last of them", () => {
+    const ended = { result: "ended" } as const;
+    const answered = (rig: Rig, beat: number, answer: HeartbeatAnswer) =>
+      rig.on({ kind: "answer", beat, answer });
+    const rig = new Rig().on({ kind: "up" }).wait(SECOND);
+    rig.on({ kind: "end" });
+    expect([rig.since(), rig.state.beats]).toEqual([["0 beat regular", "1 beat", "1 end"], 3]);
+    answered(rig, 3, ended).wait(SECOND);
+    expect(rig.since()).toEqual([]);
+    expect(answered(rig, 2, STANDS).wait(SECOND).since()).toEqual([]);
+    expect(answered(rig, 1, STANDS).since()).toEqual(["3 end"]);
+    expect(answered(rig, 3, ended).state.ending).toBe("yes");
+    expect(answered(rig, 4, ended).state.ending).toBe("done");
+    const silent = new Rig().on({ kind: "up" }).wait(SECOND).on({ kind: "end" });
+    silent.since();
+    answered(silent, 3, ended);
+    expect(
+      silent
+        .wait(20 * SECOND)
+        .since()
+        .slice(0, 2)
+    ).toEqual(["11 end", "11.25 end"]);
+  });
+
+  test("E1: an answer to any end counts, also a late one", () => {
+    for (const result of ["ended", "refused"] as const) {
+      const rig = new Rig().answering(STANDS).on({ kind: "up" }).wait(SECOND).answering(undefined);
+      rig.on({ kind: "end" }).wait(300);
+      const answer = result === "ended" ? { result } : { result, code: "no_session" };
+      rig.on({ kind: "answer", beat: 2, answer });
+      expect(rig.since()).toEqual(["0 beat regular", "1 end", "1.25 end"]);
+      expect(rig.wait(MINUTE).since()).toEqual([]);
+    }
+  });
+
   test("E1: an end that is answered unavailable goes again as soon as one without an answer", () => {
     const rig = new Rig().answering(STANDS).on({ kind: "up" }).wait(SECOND);
     rig.since();

@@ -63,6 +63,7 @@ export interface Lease {
   readonly readDue: boolean;
   readonly holderBy: number | undefined;
   readonly open: LeaseCall | undefined;
+  readonly mayHaveWon: boolean;
   readonly claimedAt: number;
   readonly lookedAt: number;
   readonly rightsAt: number;
@@ -95,6 +96,7 @@ export function newLease(me: Lease["me"]): Lease {
     readDue: false,
     holderBy: undefined,
     open: undefined,
+    mayHaveWon: false,
     claimedAt: NEVER,
     lookedAt: NEVER,
     rightsAt: NEVER,
@@ -126,6 +128,7 @@ export function giveUp(lease: Lease, mode: RoleReleaseMode): Lease {
   return {
     ...lease,
     host: { kind: "none", goesBy: mode },
+    stale: lease.stale && lease.voided,
     leaving: lease.epoch === undefined ? undefined : mode,
     lastRelease: lease.lastRelease && { ...lease.lastRelease, mode },
     claim: undefined,
@@ -154,7 +157,7 @@ function withWish(lease: Lease, state: Wish["state"], force?: Wish["force"]): Le
 }
 
 export function isGone(lease: Lease): boolean {
-  return lease.epoch === undefined && lease.stray === undefined && lease.open?.verb !== "claim";
+  return lease.epoch === undefined && lease.stray === undefined && !lease.mayHaveWon;
 }
 
 export function nextCall(
@@ -204,6 +207,7 @@ export function sent(lease: Lease, call: LeaseCall, now: number): Lease {
   return {
     ...(due === undefined ? lease : withWish(lease, "out", due.force)),
     open: call,
+    mayHaveWon: true,
     claimedAt: now,
     claim: undefined,
     streak:
@@ -231,6 +235,7 @@ export function claimAnswered(
   const lease: Lease = {
     ...before,
     open: undefined,
+    mayHaveWon: false,
     rightsAt: isLast ? NEVER : before.rightsAt,
   };
   if (answer.result === "held") {
@@ -272,6 +277,7 @@ export function readAnswered(
     ...(isInPlace ? withWish(before, "due") : before),
     wasHeld: before.wasHeld || isMine,
     open: undefined,
+    mayHaveWon: false,
     claimedAt: isLast && (!isMine || named.handed_back) ? NEVER : before.claimedAt,
   };
   const isLossOpen = before.holderBy !== undefined && dueWish(lease) === undefined;
@@ -327,10 +333,9 @@ export function released(lease: Lease, now: number): LeaseChange {
 export function kept(lease: Lease, epoch: bigint, now: number): LeaseChange {
   const { host, open } = lease;
   const wish = host.kind === "wish" ? host : undefined;
-  const seen = wish?.force?.seen;
-  const isOfOther = seen !== undefined && seen !== epoch;
+  const isOwn = wish?.force?.seen === epoch;
   return change({
-    ...(wish === undefined || isOfOther ? lease : withWish(lease, wish.state)),
+    ...(wish !== undefined && isOwn ? withWish(lease, wish.state) : lease),
     epoch,
     over: undefined,
     stale: true,

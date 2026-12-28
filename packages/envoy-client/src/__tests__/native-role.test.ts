@@ -59,6 +59,8 @@ class Rig {
           this.#seen.push(`give ${name}`);
         } else if (act.kind === "tell") {
           this.#seen.push(`told ${act.notice.kind}`);
+        } else if (act.kind === "failed") {
+          this.#seen.push(`failed ${String(act.error)}`);
         } else if (act.kind === "line") {
           this.#seen.push(`line ${act.what}${act.moves ? " moves" : ""}`);
         } else {
@@ -88,9 +90,13 @@ class Rig {
   }
 
   word(name: string, word: RoleWord): this {
+    return this.on({ kind: "word", call: this.callOf(name), word });
+  }
+
+  callOf(name: string): number {
     const call = this.#given.get(name);
     if (call === undefined) throw new Error(`the host was never given ${name}`);
-    return this.on({ kind: "word", call, word });
+    return call;
   }
 
   start(): this {
@@ -225,15 +231,17 @@ describe("a role from its claim to a receipt", () => {
   });
 });
 
-test("one step gives one item, so that a not now for it is taken in before the next", () => {
+test("an answer gives nothing in its own step, so that the answers that came with it are taken in first", () => {
   const rig = new Rig().start().answer("claim", HELD);
   const { call } = rig.role.readWait ?? {};
   if (call === undefined) throw new Error("no read is open");
-  const first = step(rig.role, { kind: "answer", call, answer: page([1, 2]) }, 0);
-  expect(first.acts.filter(({ kind }) => kind === "give")).toHaveLength(1);
+  const page12 = step(rig.role, { kind: "answer", call, answer: page([1, 2]) }, 0);
+  expect([page12.acts, page12.at]).toEqual([[], 0]);
+  const first = step(page12.role, { kind: "time" }, 0);
+  expect(first.acts.map(({ kind }) => kind)).toEqual(["give"]);
   expect(first.at).toBe(0);
-  const second = step(first.role, { kind: "word", call: 1, word: "not-now" }, 0);
-  expect(second.acts).toEqual([]);
+  const word = step(first.role, { kind: "word", call: 1, word: "not-now" }, 0);
+  expect(word.acts).toEqual([]);
 });
 
 describe("what the host has put off", () => {
@@ -585,6 +593,31 @@ describe("a host that stands still", () => {
     expect(seen.filter((what) => what.startsWith("give"))).toHaveLength(700);
     expect(rig.word("m1", "handled").since()).toEqual(["receipt 7 m1", "line host moves"]);
   });
+
+  test("H2: a new connection each 50 seconds does not hide it", () => {
+    const rig = new Rig().holds(1);
+    for (let i = 0; i < 30; i += 1) {
+      rig.word("m1", "not-now").wait(5 * SECOND);
+      if (i % 10 !== 9) continue;
+      rig.on({ kind: "down" }).on({ kind: "up" });
+      rig.answer("claim", HELD).answer("catchup", page([1]));
+      rig.wait(5 * SECOND);
+    }
+    expect(rig.since().filter((what) => what.startsWith("line"))).toEqual(["line host"]);
+  });
+
+  test("H2: a call that throws is told once, until the message is through", () => {
+    const fails = (rig: Rig, name: string) =>
+      rig.on({ kind: "failure", call: rig.callOf(name), error: name }).wait(5 * SECOND);
+    const rig = new Rig().holds(1);
+    for (let i = 0; i < 20; i += 1) fails(rig, "m1");
+    const seen = rig.since();
+    expect(seen.filter((what) => what.startsWith("failed"))).toEqual(["failed m1"]);
+    expect(seen.filter((what) => what.startsWith("give"))).toHaveLength(20);
+    rig.word("m1", "handled").answer("receipt", DONE).on({ kind: "push", epoch: 7n });
+    rig.answer("catchup", page([2])).since();
+    expect(fails(rig, "m2").since()).toEqual(["failed m2", "give m2"]);
+  });
 });
 
 describe("a role that the host lets go", () => {
@@ -619,6 +652,36 @@ describe("a role that the host lets go", () => {
     expect(rig.wait(9_999).since()).toEqual([]);
     expect(rig.wait(1).since()).toEqual(["release 7"]);
     expect(rig.answer("release", DONE).word("m1", "handled").wait(MINUTE).since()).toEqual([]);
+  });
+
+  test("E3: the receipts go first also after a release, a wish and a release without a connection", () => {
+    const rig = new Rig().holds(1, 2).on({ kind: "down" });
+    rig.word("m1", "handled").word("m2", "handled");
+    letGo(rig).on({ kind: "want" });
+    letGo(rig).since();
+    rig.on({ kind: "up" });
+    expect(rig.since()).toEqual(["receipt 7 m1", "receipt 7 m2"]);
+    rig.answer("receipt", DONE, 1).answer("receipt", DONE);
+    expect(rig.since()).toEqual(["release 7"]);
+  });
+
+  test("E3: it does not wait behind a read without an answer, and has repeats of its own", () => {
+    const rig = new Rig()
+      .holds()
+      .on({ kind: "who", ask: 1 })
+      .wait(80 * SECOND);
+    rig.since();
+    expect(letGo(rig).since()).toEqual(["release 7"]);
+    expect(rig.wait(5 * SECOND).since()).toEqual(["release 7"]);
+    const late = new Rig().holds().on({ kind: "who", ask: 1 }).wait(SECOND);
+    late.since();
+    expect(letGo(late).since()).toEqual([]);
+    expect(late.wait(4 * SECOND).since()).toEqual(["holder not-known", "release 7"]);
+  });
+
+  test("a role that is taken before its release went out is claimed by force", () => {
+    const rig = new Rig().holds(1).on({ kind: "let-go", mode: "hand_back" });
+    expect(rig.on({ kind: "take" }).since()).toEqual(["claim hard"]);
   });
 
   test("E3: a lease that is gone does not end the wait for the open calls", () => {

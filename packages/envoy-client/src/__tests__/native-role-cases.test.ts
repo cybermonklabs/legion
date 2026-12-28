@@ -339,6 +339,7 @@ describe("a host that stands still", () => {
       bench.host = () => "handled";
       await bench.run(6);
       const lines = bench.logged.filter((line) => !line.startsWith("error: "));
+      expect(bench.logged.length - lines.length).toBe(word === "throws" ? 1 : 0);
       expect(lines.map((line) => line.replace(/^.*\) (waits|moves).*$/, "$1"))).toEqual([
         "waits",
         "moves",
@@ -1246,6 +1247,7 @@ describe("claims", () => {
       const bench = await heldWithOpen("m1");
       const other = bench.service.give("reviewer", OTHER_SESSION);
       bench.service.plan("claim", { answer }, { answer });
+      if (!isSeen) bench.service.plan("read", { answer: { lateBy: 4_000 } });
       bench.program.mail.take(REVIEWER, isSeen ? other.epoch : undefined);
       await bench.run(1);
       bench.answer("m1", "handled");
@@ -1418,7 +1420,7 @@ describe("rights", () => {
     for (const [verb, during, after] of [
       ["claim", ["reviewer silent"], ["reviewer answers", "m2, maybe again"]],
       ["read", ["m2", "reviewer silent"], ["reviewer answers"]],
-      ["catchup", ["reviewer silent"], ["m2", "reviewer answers"]],
+      ["catchup", ["reviewer silent"], ["reviewer answers", "m2"]],
       ["receipt", ["m2", "reviewer silent"], ["reviewer answers"]],
       [undefined, ["reviewer silent"], ["m2", "reviewer answers"]],
     ] as const) {
@@ -1844,7 +1846,7 @@ describe("the connection", () => {
       expect(named.hears()).toEqual(["reviewer silent"]);
       expect(named.logged).toEqual([expect.stringMatching(/^warn: .*a pause that the service/)]);
       await named.run(2 * MINUTE);
-      expect(named.hears()).toEqual(["m1", "reviewer answers"]);
+      expect(named.hears()).toEqual(["reviewer answers", "m1"]);
     }
     const late = newBench();
     late.service.plan("claim", { answer: { lateBy: 3_000 } });
@@ -2405,7 +2407,8 @@ describe("the end", () => {
           if (wish === "softly") bench.program.mail.want(REVIEWER);
           else bench.program.mail.take(REVIEWER, wish === "by force" ? epoch : undefined);
           await bench.run(1);
-          expect(new Set(bench.asked("claim"))).toEqual(new Set(["claim reviewer soft"]));
+          const mode = wish === "by force, blind" ? "hard" : "soft";
+          expect(new Set(bench.asked("claim"))).toEqual(new Set([`claim reviewer ${mode}`]));
           expect(bench.hears()).toEqual(["reviewer held"]);
           if (!isHandled) bench.answer("m1", "handled");
           await bench.run(3 * MINUTE);

@@ -76,8 +76,8 @@ A lint rule in `biome.json` holds that.
 - After a lost connection, a change of rights or a new hold, nothing is given from memory: another session can have handled it meanwhile, so only a new read says what is unread.
   A copy that the host had put off leaves its place in the row, so that nothing stored after it is given before the read has reached it.
 
-- One step gives the host one item at most, and the actor takes in every event that has come before it asks for the next.
-  Else an item could start behind one that the host has just put off.
+- Only the step for the time gives the host an item, one at most, and the actor asks for that step once it has taken in every event that has come.
+  Else an item could start behind one that the host has just put off, also where it answers several from inside one call.
 
 - The host's calls and its answers are plain function calls, and an answer is taken in before `answer` returns.
   So whatever the host is given after its "not now" was started with that answer known.
@@ -123,6 +123,7 @@ A lint rule in `biome.json` holds that.
 
 - The end of a program releases no role, so that mail that waits wakes the next start.
   The end of its presence goes last, and after it nothing.
+  Each presence that has no answer yet can still be written after it, so the end goes once more after the last of them.
 
 - A message reaches the host with the envelope that the library has read, so that no host takes for mail what the library refuses.
 

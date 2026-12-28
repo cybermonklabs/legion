@@ -5,10 +5,11 @@ import {
   type HeartbeatAnswer,
   type HeartbeatEvent,
   heartbeatStep,
+  isAwaited,
   newHeartbeat,
 } from "./heartbeat";
 import type { RoleHost, RoleName, SessionNotice } from "./host";
-import { type Definite, isGone } from "./lease";
+import type { Definite } from "./lease";
 import { readRoleCopy } from "./read-copy";
 import { END_MS, isSettled, type Role } from "./role";
 import { RoleActor, type RoleActorOptions, type RoleLine } from "./role-actor";
@@ -72,7 +73,8 @@ export class RoleMail {
   release(role: RoleName, mode: RoleReleaseMode): Promise<"taken" | "going-on"> {
     const actor = this.#actor(role);
     actor.on({ kind: "let-go", mode });
-    return this.#until(() => isGone(actor.role.lease), RELEASED_WITHIN_MS).then((taken) =>
+    const { letsGo } = actor.role;
+    return this.#until(() => actor.role.hasLetGo >= letsGo, RELEASED_WITHIN_MS).then((taken) =>
       taken ? "taken" : "going-on"
     );
   }
@@ -117,6 +119,7 @@ export class RoleMail {
   }
 
   noRights(): void {
+    this.#up = false;
     this.#hasRights = false;
     this.#beat({ kind: "no-rights" });
     for (const actor of this.#actors.values()) actor.on({ kind: "no-rights" });
@@ -171,7 +174,7 @@ export class RoleMail {
       up: false,
       ending: "done",
       open: undefined,
-      last: undefined,
+      presences: [],
     };
     this.#dropBeats();
     this.#options.wire.close();
@@ -209,6 +212,7 @@ export class RoleMail {
     });
     this.#actors.set(key, actor);
     if (this.#ended) actor.end();
+    else if (this.#closing !== undefined) actor.on({ kind: "end" });
     else if (this.#up) actor.on({ kind: "up" });
     else if (!this.#hasRights) actor.on({ kind: "no-rights" });
     return actor;
@@ -258,9 +262,8 @@ export class RoleMail {
   }
 
   #dropBeats(): void {
-    const { open, last } = this.#heartbeat;
     for (const [beat, drop] of this.#beats) {
-      if (beat === open?.beat || beat === last?.beat) continue;
+      if (isAwaited(this.#heartbeat, beat)) continue;
       this.#beats.delete(beat);
       drop();
     }

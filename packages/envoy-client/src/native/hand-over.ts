@@ -31,6 +31,7 @@ interface Entry {
   readonly place: Place;
   readonly since?: number;
   readonly refused?: boolean;
+  readonly failed?: true;
 }
 
 export interface HandOver {
@@ -94,7 +95,18 @@ export function hold(state: HandOver): HandOver {
 }
 
 export function lose(state: HandOver): HandOver {
-  return { ...cut(state), held: false, endings: [], toldNewer: NONE };
+  const { row, ...rest } = cut(state);
+  return {
+    ...rest,
+    row: row.map(({ item, place, since }) => ({
+      item,
+      place,
+      ...(place.kind === "open" && since !== undefined ? { since } : {}),
+    })),
+    held: false,
+    endings: [],
+    toldNewer: NONE,
+  };
 }
 
 export function pushed(state: HandOver): HandOver {
@@ -105,7 +117,7 @@ export function readWanted(state: HandOver): bigint | undefined {
   if (!state.held || state.reading) return undefined;
   if (state.owed) return 0n;
   if (state.next !== undefined) {
-    const held = state.row.some(
+    const held = reached(state.row).some(
       ({ place }) => place.kind === "waiting" || place.kind === "put-off"
     );
     return held ? undefined : state.next;
@@ -180,15 +192,16 @@ function put(row: Entry[], item: Extract<RoleItem, { kind: "copy" }>, paused: bo
     (entry) => entry.item.kind === "copy" && entry.item.mail.seq >= mail.seq
   );
   if (at === -1) row.push({ item, place: WAITING });
-  else if (isGone(row[at], mail)) row[at] = { item, place: paused ? PUT_OFF : WAITING };
-  else row.splice(at, 0, { item, place: WAITING });
+  else if (isGone(row[at], mail)) {
+    row[at] = { ...row[at], item, place: paused ? PUT_OFF : WAITING };
+  } else row.splice(at, 0, { item, place: WAITING });
 }
 
 function putGap(row: Entry[], at: number | null, saved: number): void {
   if (at === null || at <= saved) return;
   if (row.some(({ item }) => item.kind === "gap" && item.at === at)) return;
-  const waiting = row.findIndex(isWaiting);
-  row.splice(waiting === -1 ? row.length : waiting, 0, {
+  const before = row.findIndex(({ place }) => place.kind === "waiting" || place.kind === "gone");
+  row.splice(before === -1 ? row.length : before, 0, {
     item: { kind: "gap", at },
     place: WAITING,
   });
@@ -215,7 +228,7 @@ export function giveNext(
     );
   }
   const open = row.filter(({ place }) => place.kind === "open").length;
-  const index = row.findIndex(isWaiting);
+  const index = reached(row).findIndex(isWaiting);
   const entry = row[index];
   if (entry === undefined || open >= HOST_CALLS_MAX) return { state };
   const call = state.calls + 1;
@@ -281,6 +294,21 @@ export function takeAnswer(
   return { state: { ...answered, row, endings: [...state.endings, end] }, end };
 }
 
+/** The host's call threw: a "not now" whose error is news while no other one waits. */
+export function takeFailure(
+  state: HandOver,
+  call: number,
+  now: number
+): { readonly state: HandOver; readonly isNews: boolean } {
+  const row = state.row.map((entry) =>
+    entry.place.kind === "open" && entry.place.call === call
+      ? { ...entry, failed: true as const }
+      : entry
+  );
+  const isNews = !state.row.some(({ failed }) => failed);
+  return { state: takeAnswer({ ...state, row }, call, "not-now", now).state, isNews };
+}
+
 export function ended(state: HandOver, copy: string): HandOver {
   return {
     ...state,
@@ -300,6 +328,11 @@ export function refusedGapSince(state: HandOver): number | undefined {
 
 export function hostIsDone(state: HandOver): boolean {
   return !state.row.some(({ place }) => place.kind === "open");
+}
+
+function reached(row: readonly Entry[]): readonly Entry[] {
+  const gone = row.findIndex(({ place }) => place.kind === "gone");
+  return gone === -1 ? row : row.slice(0, gone);
 }
 
 function isWaiting(entry: Entry): boolean {

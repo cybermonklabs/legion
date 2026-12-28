@@ -408,6 +408,18 @@ describe("a gap", () => {
     expect(row.wait(5 * SECOND).since()).toEqual(["gap 7", "gap 9"]);
   });
 
+  test("one that is put off waits for the read that brings an earlier message again", () => {
+    const row = new Row().store("m1").run();
+    row.gapAt = 7;
+    row.push().answer("m1", "not-now").answer("gap 7", "not-now");
+    row.state = cut(row.state);
+    row.now += 5 * SECOND;
+    const read = row.read();
+    expect(giveNext(row.state, row.now).give).toBeUndefined();
+    row.since();
+    expect(row.page(read).run().since()).toEqual(["m1", "gap 7"]);
+  });
+
   test("one that is put off comes again only while the role is held", () => {
     const row = new Row();
     row.gapAt = 7;
