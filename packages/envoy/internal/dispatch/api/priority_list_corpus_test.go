@@ -428,36 +428,62 @@ func writeListCorpusOf(t *testing.T, database *store.Store, shape listCorpusShap
 		}
 	}
 
-	var restore []string
+	// Both writes stand main's three projection triggers down and recompute the projections, as
+	// main does. The set-based write also stands listCorpusIssueTriggers down while the issues
+	// are copied, and listCorpusArtifactTriggers while the artifacts are written.
+	issueTriggers, artifactTriggers := listCorpusProjectionTriggers, []listCorpusTrigger(nil)
 	if derived == listCorpusSetBased {
-		var err error
-		if restore, err = listCorpusPauseTriggers(ctx, database); err != nil {
-			return fmt.Errorf("stand the per-row triggers down while the corpus is written: %w", err)
-		}
+		issueTriggers = append(slices.Clone(issueTriggers), listCorpusIssueTriggers...)
+		artifactTriggers = listCorpusArtifactTriggers
+	}
+	issuesRestore, err := listCorpusPauseTriggers(ctx, database, issueTriggers)
+	if err != nil {
+		return fmt.Errorf("stand the per-row triggers of the issues down while they are written: %w", err)
+	}
+	artifactsRestore, err := listCorpusPauseTriggers(ctx, database, artifactTriggers)
+	if err != nil {
+		return fmt.Errorf("stand the per-row triggers of the artifacts down while they are written: %w", err)
 	}
 	copySeededRows(t, database, "projects", seededProjectColumns, projectRows)
-	copySeededRows(t, database, "issues", listCorpusIssueColumns, issues[:shape.analyzedAfter])
-	if derived == listCorpusPerRow {
-		// The embeddings the first issues' triggers wrote are analyzed before the later issues'
-		// triggers write theirs. The set-based write has no embedding until every issue is in,
-		// and settleSpeedCorpus analyzes every table once the corpus is whole.
-		if _, err := database.Pool.Exec(ctx, `analyze embeddings`); err != nil {
-			return fmt.Errorf("analyze embeddings after the first %d issues: %w", shape.analyzedAfter, err)
+	// Each batch of issues is copied in a transaction of its own, as main copies it; the
+	// set-based write writes what the batch's triggers write in the same transaction, so the
+	// rows share its transaction id and its now().
+	for first, batch := range [][][]any{issues[:shape.analyzedAfter], issues[shape.analyzedAfter:]} {
+		keys := make([]string, len(batch))
+		for index, row := range batch {
+			keys[index] = row[0].(string)
 		}
-	}
-	copySeededRows(t, database, "issues", listCorpusIssueColumns, issues[shape.analyzedAfter:])
-	copySeededRows(t, database, "priority_nodes", seededNodeColumns, priorityRows)
-	copySeededRows(t, database, "priority_tuples", seededTupleColumns, tuples)
-	if derived == listCorpusSetBased {
-		recomputePriorityProjections(t, database)
-	}
-
-	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
-		if derived == listCorpusSetBased {
-			if err := writeListCorpusDerived(ctx, tx, listCorpusIssuesDerived); err != nil {
+		if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+			landed, err := tx.CopyFrom(ctx, pgx.Identifier{"issues"}, listCorpusIssueColumns, pgx.CopyFromRows(batch))
+			if err != nil {
 				return err
 			}
+			if landed != int64(len(batch)) {
+				return fmt.Errorf("%d of %d issues landed", landed, len(batch))
+			}
+			if derived == listCorpusSetBased {
+				return writeListCorpusDerived(ctx, tx, listCorpusIssuesDerived, keys)
+			}
+			return nil
+		}); err != nil {
+			return fmt.Errorf("copy a batch of %d issues: %w", len(batch), err)
 		}
+		if first == 0 {
+			if _, err := database.Pool.Exec(ctx, `analyze embeddings`); err != nil {
+				return fmt.Errorf("analyze embeddings after the first %d issues: %w", shape.analyzedAfter, err)
+			}
+		}
+	}
+	copySeededRows(t, database, "priority_nodes", seededNodeColumns, priorityRows)
+	copySeededRows(t, database, "priority_tuples", seededTupleColumns, tuples)
+	for _, statement := range issuesRestore {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("turn the issues' per-row triggers on again: %w", err)
+		}
+	}
+	recomputePriorityProjections(t, database)
+
+	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
 		for _, statement := range []string{
 			listCorpusWidths + listCorpusWiden,
 			searchIndex,
@@ -471,7 +497,7 @@ func writeListCorpusOf(t *testing.T, database *store.Store, shape listCorpusShap
 			}
 		}
 		if derived == listCorpusSetBased {
-			if err := writeListCorpusDerived(ctx, tx, listCorpusArtifactsDerived); err != nil {
+			if err := writeListCorpusDerived(ctx, tx, listCorpusArtifactsDerived, nil); err != nil {
 				return err
 			}
 		}
@@ -487,7 +513,7 @@ func writeListCorpusOf(t *testing.T, database *store.Store, shape listCorpusShap
 				return err
 			}
 		}
-		for _, statement := range restore {
+		for _, statement := range artifactsRestore {
 			if _, err := tx.Exec(ctx, statement); err != nil {
 				return fmt.Errorf("turn the per-row triggers on again: %w", err)
 			}

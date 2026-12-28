@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,139 +18,165 @@ import (
 )
 
 // listCorpusDerived says how writeListCorpusOf writes the rows that the per-row triggers of
-// issues, priority_tuples, embeddings and artifacts derive from the corpus's own rows.
+// issues, embeddings and artifacts derive from the corpus's own rows.
 type listCorpusDerived int
 
 const (
-	// listCorpusSetBased turns those triggers off (listCorpusPausedTriggers) while the corpus is
-	// written, writes their rows in one statement each (listCorpusIssuesDerived,
-	// recomputePriorityProjections, listCorpusArtifactsDerived) and turns them on again in the
-	// transaction that writes the artifacts. seedListCorpus's template is written so.
+	// listCorpusSetBased stands listCorpusIssueTriggers down while each batch of issues is
+	// copied, and listCorpusArtifactTriggers while the artifacts are written, and writes their
+	// rows in the same transaction, in the order the rows are written
+	// (listCorpusIssuesDerived, listCorpusArtifactsDerived). seedListCorpus's template is
+	// written so.
 	listCorpusSetBased listCorpusDerived = iota
-	// listCorpusPerRow leaves every trigger on, as an application's write runs them: the write
-	// that TestTheListCorpusWritesWhatItsTriggersWrite holds listCorpusSetBased's rows to.
+	// listCorpusPerRow is main's write: every trigger fires but listCorpusProjectionTriggers. It
+	// is the write TestTheListCorpusWritesWhatItsTriggersWrite holds listCorpusSetBased to.
 	listCorpusPerRow
 )
 
-// listCorpusPausedTriggers are the triggers listCorpusSetBased turns off. The others stay on:
-// issues_search and artifacts_ref_key set columns of the corpus's own rows, the statement trigger
-// backlink_mark_artifacts_insert fires once, and delivery_rank_link_revision fires for each of the
-// few blocked_by links.
-var listCorpusPausedTriggers = []struct{ table, name string }{
+type listCorpusTrigger struct{ table, name string }
+
+// listCorpusProjectionTriggers are the triggers both writes stand down while the issues and
+// tuples are copied, as main does: recomputePriorityProjections writes their projections once.
+var listCorpusProjectionTriggers = []listCorpusTrigger{
+	{"issues", "issues_priority_members_insert"},
+	{"issues", "issues_issue_resolved_insert"},
+	{"priority_tuples", "priority_tuples_priority_members"},
+}
+
+// listCorpusIssueTriggers are the triggers of an issue's insert that listCorpusSetBased stands
+// down. The others stay on: issues_search sets a column of the issue itself, the _exclusive
+// triggers set a setting of the transaction, and the queue triggers (issues_search_items_queue,
+// issues_search_term_queue) number their rows in the order the rows are written, which the
+// queues' workers read.
+var listCorpusIssueTriggers = []listCorpusTrigger{
 	{"issues", "issue_folds_insert"},
 	{"issues", "issues_embeddings_enqueue"},
-	{"issues", "issues_issue_resolved_insert"},
-	{"issues", "issues_issue_resolved_insert_exclusive"},
 	{"issues", "issues_never_appended_insert"},
-	{"issues", "issues_priority_members_insert"},
-	{"issues", "issues_priority_members_insert_exclusive"},
-	{"issues", "issues_search_items_queue"},
-	{"issues", "issues_search_term_queue"},
 	{"issues", "meaning_vectors_issue_insert"},
 	{"issues", "search_coverage_issues_rows"},
 	{"issues", "task_progress_owe_issues"},
-	{"priority_tuples", "priority_tuples_priority_members"},
-	{"priority_tuples", "priority_tuples_priority_members_exclusive"},
 	{"embeddings", "search_coverage_embeddings_insert"},
+}
+
+// listCorpusArtifactTriggers are the triggers of an artifact's insert that listCorpusSetBased
+// stands down. artifacts_ref_key sets a column of the artifact itself, and
+// artifacts_search_items_queue numbers its queue rows, so they stay on.
+// search_coverage_artifacts_rows refreshes a coverage row that a spec with no version leaves as
+// it was, and comment_list_mark_document marks nothing for a document no comment, ask or
+// message reaches; the comparison holds both.
+var listCorpusArtifactTriggers = []listCorpusTrigger{
 	{"artifacts", "artifacts_question_revisions_inserted"},
 	{"artifacts", "artifacts_scope_marks"},
-	{"artifacts", "artifacts_search_items_queue"},
 	{"artifacts", "meaning_vectors_artifact_insert"},
 	{"artifacts", "search_coverage_artifacts_rows"},
 }
 
-// listCorpusPauseTriggers turns listCorpusPausedTriggers off and returns the statements that turn
-// each on again as it was: enable, enable always (artifacts_scope_marks) or enable replica.
-func listCorpusPauseTriggers(ctx context.Context, database *store.Store) ([]string, error) {
-	restore := make([]string, 0, len(listCorpusPausedTriggers))
-	for _, trigger := range listCorpusPausedTriggers {
+// listCorpusPauseTriggers turns triggers off and returns the statements that turn each on again
+// as it was. It reads every trigger's state before it turns any off: a trigger must fire on this
+// session as main's write runs it, so on (O) or always (A); off (D) or replica (R) is an error.
+func listCorpusPauseTriggers(ctx context.Context, database *store.Store, triggers []listCorpusTrigger) ([]string, error) {
+	restore := make([]string, 0, len(triggers))
+	for _, trigger := range triggers {
 		var enabled string
 		if err := database.Pool.QueryRow(ctx, `select tgenabled::text from pg_trigger where tgrelid = $1::regclass and tgname = $2`,
 			trigger.table, trigger.name).Scan(&enabled); err != nil {
 			return nil, fmt.Errorf("read whether %s on %s is on: %w", trigger.name, trigger.table, err)
 		}
-		state, on := map[string]string{"O": "enable", "A": "enable always", "R": "enable replica"}[enabled]
-		if !on {
-			return nil, fmt.Errorf("%s on %s is not on (tgenabled %q)", trigger.name, trigger.table, enabled)
+		state, fires := map[string]string{"O": "enable", "A": "enable always"}[enabled]
+		if !fires {
+			return nil, fmt.Errorf("%s on %s does not fire on this session (tgenabled %q)", trigger.name, trigger.table, enabled)
 		}
+		restore = append(restore, "alter table "+trigger.table+" "+state+" trigger "+trigger.name)
+	}
+	for _, trigger := range triggers {
 		if _, err := database.Pool.Exec(ctx, "alter table "+trigger.table+" disable trigger "+trigger.name); err != nil {
 			return nil, fmt.Errorf("turn %s on %s off: %w", trigger.name, trigger.table, err)
 		}
-		restore = append(restore, "alter table "+trigger.table+" "+state+" trigger "+trigger.name)
 	}
 	return restore, nil
 }
 
-// listCorpusDerivedWrite is one statement that writes, for every row of the corpus at once, what
-// the named paused triggers write for each, as their functions write it into tables that hold no
-// row for the corpus's issues and documents yet. The _exclusive triggers set a setting of their
-// transaction alone and write no row.
+// listCorpusDerivedWrite is one statement that writes what the named triggers write for the
+// rows of one write, in the order those rows are written.
 type listCorpusDerivedWrite struct{ triggers, statement string }
 
-// listCorpusIssuesDerived writes, once the issues and tuples are in and before the issues' widths,
-// the rows each issue's insert fires, in the order the issues were written (created_at), then the
-// queue rows that each issue the widths' update (listCorpusWiden) changes fires.
+// listCorpusIssuesDerived writes, in the transaction that copies a batch of issues and after
+// the copy, what each issue's insert fires, issue by issue in the order of the batch ($1, the
+// batch's keys): each table takes its rows from one trigger, so its ids follow the batch's
+// order. task_progress_owe_issues fires at the commit, after the others.
+// search_coverage_issue_refresh runs as the embedding's insert runs it, once for each issue in
+// order; the issue's own refresh that follows finds the row as it would leave it.
 var listCorpusIssuesDerived = []listCorpusDerivedWrite{
 	{"issue_folds_insert (issue_folds_write)", `
 		insert into issue_folds (key, project_key, key_folded, title_folded)
-		select key, project_key, issue_fold(key), issue_fold(title) from issues order by created_at`},
-	{"issues_never_appended_insert (issues_never_appended_write)", `
-		insert into issues_never_appended (key) select key from issues where last_seq = 0 order by created_at`},
+		select i.key, i.project_key, issue_fold(i.key), issue_fold(i.title)
+		from unnest($1::text[]) with ordinality b(key, n) join issues i on i.key = b.key
+		order by b.n
+		on conflict (key) do update
+			set project_key = excluded.project_key, key_folded = excluded.key_folded, title_folded = excluded.title_folded`},
 	{"issues_embeddings_enqueue (embeddings_enqueue_issue, embeddings_enqueue)", `
-		insert into embeddings (kind, id, text_snapshot, content_hash, project_key)
-		select 'issue', i.key, e.text, encode(sha256(convert_to(e.text, 'UTF8')), 'hex'), embeddings_owner_project_key('issue', i.key)
-		from issues i cross join lateral (select issue_embedding_text(i.title, issue_embedding_spec(i.key)) as text) e
-		order by i.created_at`},
-	{"issues_search_items_queue (issues_search_items_queue)", `
-		insert into search_items_queue (kind, item_id) select 'issue', key from issues order by created_at`},
-	{"issues_search_term_queue (issues_search_term_queue)", `
-		insert into search_term_queue (kind, issue_key, old_search) select 'issue', key, null from issues order by created_at`},
+		with written as (
+			insert into embeddings (kind, id, text_snapshot, content_hash, project_key)
+			select 'issue', i.key, e.text, encode(sha256(convert_to(e.text, 'UTF8')), 'hex'), embeddings_owner_project_key('issue', i.key)
+			from unnest($1::text[]) with ordinality b(key, n) join issues i on i.key = b.key
+			cross join lateral (select issue_embedding_text(i.title, issue_embedding_spec(i.key)) as text) e
+			order by b.n
+			on conflict (kind, id) do update
+				set text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash,
+				    project_key = excluded.project_key, attempt_count = 0, confirmed_failures = 0,
+				    next_attempt_at = now(), dead = false, dead_model = null, pending_since = now()
+				where embeddings.content_hash is distinct from excluded.content_hash
+			returning 1
+		)
+		select pg_notify('dispatch_embeddings', '') where exists (select 1 from written)`},
+	{"search_coverage_embeddings_insert and search_coverage_issues_rows (search_coverage_issue_refresh)", `
+		select search_coverage_issue_refresh(b.key)
+		from (select key, n from unnest($1::text[]) with ordinality b(key, n) order by n) b`},
+	{"issues_never_appended_insert (issues_never_appended_write)", `
+		insert into issues_never_appended (key)
+		select i.key from unnest($1::text[]) with ordinality b(key, n) join issues i on i.key = b.key
+		where i.last_seq = 0
+		order by b.n
+		on conflict (key) do nothing`},
 	{"meaning_vectors_issue_insert (meaning_vectors_queue_owner_if_source)", `
 		insert into meaning_vectors_owner_repairs (kind, owner_id)
-		select 'issue', i.key from issues i
+		select 'issue', b.key from unnest($1::text[]) with ordinality b(key, n)
 		where exists (
 			select 1 from embeddings e
-			where e.kind = 'issue' and e.id = i.key and e.embedding is not null and e.model is not null)
-		order by i.created_at`},
+			where e.kind = 'issue' and e.id = b.key and e.embedding is not null and e.model is not null)
+		order by b.n`},
 	{"task_progress_owe_issues (task_progress_owe)", `
-		insert into task_progress_owed (issue_key)
-		select i.key from issues i
-		where i.tasks_version is distinct from coalesce((
-				select v.number from artifact_versions v
-				where v.artifact_id = (select a.id from artifacts a where a.issue_key = i.key and a.is_primary)
-				order by v.number desc limit 1), 0)
-			or not exists (
-				select 1 from issue_task_progress_rules r
-				where r.issue_key = i.key and r.counted_version = i.tasks_version)
-		order by i.created_at`},
-	{"issues_search_items_queue and issues_search_term_queue on the widths' update", listCorpusWidths + `, widened as (
-			select i.key, i.search from issues i
-			join assigned a on a.key = i.key
-			join vectors v on a.slot >= v.lo and a.slot < v.hi
-		), items as (
-			insert into search_items_queue (kind, item_id) select 'issue', key from widened
+		with owed as (
+			insert into task_progress_owed (issue_key)
+			select i.key from unnest($1::text[]) with ordinality b(key, n) join issues i on i.key = b.key
+			where i.tasks_version is distinct from coalesce((
+					select v.number from artifact_versions v
+					where v.artifact_id = (select a.id from artifacts a where a.issue_key = i.key and a.is_primary)
+					order by v.number desc limit 1), 0)
+				or not exists (
+					select 1 from issue_task_progress_rules r
+					where r.issue_key = i.key and r.counted_version = i.tasks_version)
+			order by b.n
+			returning 1
 		)
-		insert into search_term_queue (kind, issue_key, old_search)
-		select 'issue', key, coalesce(search, ''::tsvector) from widened`},
+		select pg_notify('dispatch_task_progress_owed', '') where exists (select 1 from owed)`},
 }
 
-// listCorpusArtifactsDerived writes, once the artifacts are in, the rows each artifact's insert
-// fires, and the search coverage of each issue, which its insert, its embedding's and its spec's
-// fire. comment_list_mark_document marks nothing for a document that no comment, ask or message
-// reaches, so it runs for the others alone.
+// listCorpusArtifactsDerived writes, in the transaction that writes the artifacts and after
+// them, what each artifact's insert fires, in the order the artifacts were written (ctid: the
+// table held none before).
 var listCorpusArtifactsDerived = []listCorpusDerivedWrite{
 	{"artifacts_question_revisions_inserted (artifacts_question_revisions, question_owner_bump)", `
 		insert into question_owner_revisions (issue_key, weight)
-		select issue_key, 1 from artifacts where is_primary and issue_key is not null`},
-	{"artifacts_search_items_queue (search_items_queue_by_id)", `
-		insert into search_items_queue (kind, item_id) select 'document', id::text from artifacts`},
+		select issue_key, 1 from artifacts where is_primary and issue_key is not null order by ctid`},
 	{"meaning_vectors_artifact_insert (meaning_vectors_queue_owner_if_source)", `
 		insert into meaning_vectors_owner_repairs (kind, owner_id)
 		select 'document_block', a.id::text from artifacts a
 		where exists (
 			select 1 from embeddings e
 			where e.kind = 'document_block' and split_part(e.id, '#', 1) = a.id::text
-				and e.embedding is not null and e.model is not null)`},
+				and e.embedding is not null and e.model is not null)
+		order by a.ctid`},
 	{"artifacts_scope_marks (comment_list_mark_document)", `
 		select comment_list_mark_document(a.id, case when a.is_primary then a.issue_key end)
 		from artifacts a
@@ -161,43 +189,16 @@ var listCorpusArtifactsDerived = []listCorpusDerivedWrite{
 				where coalesce(k.block_artifact_id, (k.anchor ->> 'artifact_id')::uuid) = a.id
 					or k.artifact_id = a.id or a.is_primary and k.issue_key = a.issue_key)
 			or exists (select 1 from messages m where a.is_primary and m.issue_key = a.issue_key)`},
-	{"search_coverage_issues_rows, search_coverage_embeddings_insert and search_coverage_artifacts_rows (search_coverage_issue_refresh)", `
-		insert into search_coverage_issues (key, has_text, matched, model, dead, waited_since, inputs)
-		select c.key, c.has_text, c.matched, case when c.matched then coalesce(c.model, '') else '' end,
-		       c.dead, c.waited_since, c.inputs
-		from (
-			select i.key, i.created_at,
-			       (ascii(i.title) between 33 and 126
-			        or issue_embedding_text(i.title, issue_embedding_spec(i.key)) ~ '[^[:space:]]') as has_text,
-			       coalesce(e.embedding is not null and e.embedded_hash = case
-			         when r.source = src.issue_source then e.content_hash
-			         else encode(sha256(convert_to(issue_embedding_text(i.title, issue_embedding_spec(i.key)), 'UTF8')), 'hex')
-			       end, false) as matched,
-			       e.model,
-			       coalesce(e.dead, false) as dead,
-			       greatest(e.pending_since, i.created_at) as waited_since,
-			       search_coverage_issue_inputs(src.issue_source, i.created_at, e.id, e.xmin) as inputs
-			from issues i
-			left join lateral (
-				select v.id, v.xmin
-				from artifact_versions v
-				where v.artifact_id = (select a.id from artifacts a where a.issue_key = i.key and a.is_primary)
-				order by v.number desc
-				limit 1
-			) spec on true
-			left join embeddings e on e.kind = 'issue' and e.id = i.key
-			left join embedding_issue_sources r on r.key = i.key
-			cross join lateral (
-				select coalesce(spec.id::text, '-') || ':' || coalesce(spec.xmin::text, '-') || ':'
-					|| coalesce(e.content_hash, '-') || ':' || i.title as issue_source
-			) src
-		) c
-		order by c.created_at`},
 }
 
-func writeListCorpusDerived(ctx context.Context, tx pgx.Tx, writes []listCorpusDerivedWrite) error {
+// writeListCorpusDerived runs writes in tx, each with keys as $1 where keys is not nil.
+func writeListCorpusDerived(ctx context.Context, tx pgx.Tx, writes []listCorpusDerivedWrite, keys []string) error {
 	for _, write := range writes {
-		if _, err := tx.Exec(ctx, write.statement); err != nil {
+		var arguments []any
+		if keys != nil {
+			arguments = append(arguments, keys)
+		}
+		if _, err := tx.Exec(ctx, write.statement, arguments...); err != nil {
 			return fmt.Errorf("write what %s writes: %w", write.triggers, err)
 		}
 	}
@@ -213,20 +214,22 @@ var listCorpusTriggersShape = listCorpusShape{
 	analyzedAfter: 100,
 }
 
-// listCorpusDerivedTables are tables the paused triggers write rows of the corpus into. The
-// comparison must find rows in each, or it could pass without having read what they write.
+// listCorpusDerivedTables are tables the paused triggers, and the triggers that stay on, write
+// rows of the corpus into, and the sequences. The comparison must find rows in each, or it could
+// pass without having read what they write.
 var listCorpusDerivedTables = []string{
-	"public.embeddings", "public.issue_folds", "public.issue_resolved", "public.issues_never_appended",
+	"(sequences)", "public.embeddings", "public.issue_folds", "public.issue_resolved", "public.issues_never_appended",
 	"public.priority_members", "public.question_owner_revisions", "public.search_coverage_deltas",
 	"public.search_coverage_issues", "public.search_items_queue", "public.search_term_queue",
 	"public.task_progress_owed",
 }
 
-// TestTheListCorpusWritesWhatItsTriggersWrite holds listCorpusSetBased to the per-row triggers.
-// It writes listCorpusTriggersShape twice, each on a database of its own: once with every trigger
-// on (listCorpusPerRow), and once as seedListCorpus's template is written (listCorpusSetBased).
-// Every row of every table must be the same in both, but for the values that no two writes share
-// (listCorpusRowsRead), and every trigger must be as on or off in one as in the other.
+// TestTheListCorpusWritesWhatItsTriggersWrite holds listCorpusSetBased to main's write. It writes
+// listCorpusTriggersShape twice, each on a database cloned from the same template: once as main
+// writes it (listCorpusPerRow), and once as seedListCorpus's template is written
+// (listCorpusSetBased). Every row of every table must be the same in both, ids and sequences
+// included, and each row in the same transaction, with the same write times, counted by their
+// order (listCorpusRowsRead). Every trigger must be as on or off in one as in the other.
 func TestTheListCorpusWritesWhatItsTriggersWrite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -271,7 +274,7 @@ func TestTheListCorpusWritesWhatItsTriggersWrite(t *testing.T) {
 	for _, table := range slices.Sorted(maps.Keys(tables)) {
 		rows += len(want[table])
 		if onlyWant, onlyGot := listCorpusRowsApart(want[table], got[table]); len(onlyWant)+len(onlyGot) > 0 {
-			t.Errorf("%s holds %d rows after the per-row write and %d after the set-based write; %d only after the per-row write, first %q; %d only after the set-based write, first %q",
+			t.Errorf("%s holds %d rows after main's write and %d after the set-based write; %d only after main's, first %q; %d only after the set-based write, first %q",
 				table, len(want[table]), len(got[table]), len(onlyWant), listCorpusFirstRows(onlyWant), len(onlyGot), listCorpusFirstRows(onlyGot))
 		}
 	}
@@ -279,59 +282,66 @@ func TestTheListCorpusWritesWhatItsTriggersWrite(t *testing.T) {
 
 	wantTriggers, gotTriggers := listCorpusTriggerStates(t, perRow), listCorpusTriggerStates(t, setBased)
 	if onlyWant, onlyGot := listCorpusRowsApart(wantTriggers, gotTriggers); len(onlyWant)+len(onlyGot) > 0 {
-		t.Errorf("the triggers are not as on after the set-based write as after the per-row one: per-row %q, set-based %q", onlyWant, onlyGot)
+		t.Errorf("the triggers are not as on after the set-based write as after main's: main's %q, set-based %q", onlyWant, onlyGot)
 	}
 	t.Logf("compared the state of %d triggers", len(wantTriggers))
 }
 
+// listCorpusMark is a value listCorpusRowsRead reads by its order among the database's values
+// of its kind: x a transaction id, t a time at or after the writes began.
+var listCorpusMark = regexp.MustCompile(`⟨([xt]):(-?[0-9]+)⟩`)
+
 // listCorpusRowsRead reads every row of every table of database, by table, each row as text and
-// the rows sorted. In place of a value no two writes share it reads a mark of what it is: a
-// column a sequence or an identity numbers, a transaction id, a time at or after since (the time
-// before the writes, so a time the write stamps), and in search_coverage_issues.inputs the
-// transaction id of the issue's embedding row (search_coverage_issue_inputs).
+// the rows sorted, and the last value of each sequence as table "(sequences)". Each row begins
+// with the transaction that wrote it (xmin). A transaction id, in a column or in
+// search_coverage_issues.inputs (search_coverage_issue_inputs), reads as its place among the
+// database's transaction ids, and a time at or after since as its place among those times: two
+// writes from one template that write the same rows in the same transactions at the same moments
+// of them read the same, and a row moved to another transaction, or a time moved, does not.
 func listCorpusRowsRead(t *testing.T, database *store.Store, since time.Time) map[string][]string {
 	t.Helper()
 	ctx := context.Background()
 	rows, err := database.Pool.Query(ctx, `
-		select format('%I.%I', n.nspname, c.relname), a.attname, a.atttypid::regtype::text,
-		       a.attidentity <> '' or coalesce(pg_get_expr(d.adbin, d.adrelid), '') like 'nextval(%'
+		select format('%I.%I', n.nspname, c.relname), a.attname, a.atttypid::regtype::text
 		from pg_class c
 		join pg_namespace n on n.oid = c.relnamespace
 		join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
-		left join pg_attrdef d on d.adrelid = c.oid and d.adnum = a.attnum
 		where c.relkind = 'r' and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg_toast%'
 		order by 1, a.attnum`)
 	if err != nil {
 		t.Fatalf("read the tables' columns: %v", err)
 	}
-	type column struct {
-		Table, Name, Type string
-		Numbered          bool
-	}
+	type column struct{ Table, Name, Type string }
 	columns, err := pgx.CollectRows(rows, pgx.RowToStructByPos[column])
 	if err != nil {
 		t.Fatalf("read the tables' columns: %v", err)
 	}
 	selects := map[string][]string{}
 	for _, c := range columns {
+		if selects[c.Table] == nil {
+			selects[c.Table] = []string{`'⟨x:' || t.xmin::text || '⟩'`}
+		}
 		value := "t." + pgx.Identifier{c.Name}.Sanitize()
 		switch {
-		case c.Numbered:
-			value = fmt.Sprintf("case when %s is not null then '(numbered)' end", value)
 		case c.Type == "xid" || c.Type == "xid8":
-			value = fmt.Sprintf("case when %s is not null then '(a transaction id)' end", value)
+			value = fmt.Sprintf(`'⟨x:' || (%s::text::numeric %% 4294967296)::text || '⟩'`, value)
 		case c.Type == "timestamp with time zone":
-			value = fmt.Sprintf("case when %[1]s >= '%[2]s'::timestamptz then '(stamped by the write)' else %[1]s::text end",
+			value = fmt.Sprintf(`case when isfinite(%[1]s) and %[1]s >= '%[2]s'::timestamptz
+				then '⟨t:' || (extract(epoch from %[1]s) * 1000000)::bigint::text || '⟩' else %[1]s::text end`,
 				value, since.Format(time.RFC3339Nano))
 		case c.Table == "public.search_coverage_issues" && c.Name == "inputs":
-			value = `regexp_replace(t.inputs, '^([^:]*:[^:]*:)' || coalesce((select e.xmin::text from public.embeddings e
-				where e.kind = 'issue' and e.id = t.key), '-') || ':', '\1(its embedding''s transaction id):')`
+			value = `regexp_replace(t.inputs, '^([^:]*:[^:]*:)([0-9]+):', '\1⟨x:\2⟩:')`
 		}
 		selects[c.Table] = append(selects[c.Table], value)
 	}
 	read := map[string][]string{}
+	statements := map[string]string{"(sequences)": `
+		select format('%I.%I %s', schemaname, sequencename, coalesce(last_value::text, 'never called')) from pg_sequences`}
 	for table, values := range selects {
-		texts, err := database.Pool.Query(ctx, fmt.Sprintf("select row(%s)::text from only %s t", strings.Join(values, ", "), table))
+		statements[table] = fmt.Sprintf("select row(%s)::text from only %s t", strings.Join(values, ", "), table)
+	}
+	for table, statement := range statements {
+		texts, err := database.Pool.Query(ctx, statement)
 		if err != nil {
 			t.Fatalf("read the rows of %s: %v", table, err)
 		}
@@ -340,11 +350,43 @@ func listCorpusRowsRead(t *testing.T, database *store.Store, since time.Time) ma
 			t.Fatalf("read the rows of %s: %v", table, err)
 		}
 		if len(lines) > 0 {
-			slices.Sort(lines)
 			read[table] = lines
 		}
 	}
+	listCorpusPlaceMarks(read)
 	return read
+}
+
+// listCorpusPlaceMarks replaces each listCorpusMark in read by the place of its value among the
+// values of its kind in read, and sorts each table's rows.
+func listCorpusPlaceMarks(read map[string][]string) {
+	values := map[string]map[int64]bool{"x": {}, "t": {}}
+	for _, rows := range read {
+		for _, row := range rows {
+			for _, mark := range listCorpusMark.FindAllStringSubmatch(row, -1) {
+				value, _ := strconv.ParseInt(mark[2], 10, 64)
+				values[mark[1]][value] = true
+			}
+		}
+	}
+	places := map[string]map[int64]int{}
+	for kind, seen := range values {
+		places[kind] = map[int64]int{}
+		for place, value := range slices.Sorted(maps.Keys(seen)) {
+			places[kind][value] = place + 1
+		}
+	}
+	names := map[string]string{"x": "transaction", "t": "time"}
+	for _, rows := range read {
+		for index, row := range rows {
+			rows[index] = listCorpusMark.ReplaceAllStringFunc(row, func(text string) string {
+				mark := listCorpusMark.FindStringSubmatch(text)
+				value, _ := strconv.ParseInt(mark[2], 10, 64)
+				return fmt.Sprintf("⟨%s %d⟩", names[mark[1]], places[mark[1]][value])
+			})
+		}
+		slices.Sort(rows)
+	}
 }
 
 func listCorpusTriggerStates(t *testing.T, database *store.Store) []string {
