@@ -300,8 +300,7 @@ func (d *intakeDelivery) publishHandBack(msg *natsgo.Msg, after time.Duration) b
 		if err := msg.NakWithDelay(after); err != nil {
 			return struct{}{}, err
 		}
-		metadata, _ := msg.Metadata()
-		eventline.NewDurableAck(d.durable, msg.Subject, metadata, eventline.AckNak).Write()
+		d.writeAnswer(msg, eventline.AckNak)
 		return struct{}{}, nil
 	}, "subject", msg.Subject, "delay", after)
 	return true
@@ -379,13 +378,17 @@ func (d *intakeDelivery) natsConnected() bool {
 	return bus.ConnectionUp(d.nats.Connection())
 }
 
+func (d *intakeDelivery) writeAnswer(msg *natsgo.Msg, outcome eventline.AckOutcome) {
+	metadata, _ := msg.Metadata()
+	eventline.NewDurableAck(d.durable, msg.Subject, metadata, outcome).Write()
+}
+
 func (d *intakeDelivery) acknowledge(msg *natsgo.Msg, outcome eventline.AckOutcome) {
 	failed, answered := callNATS(d.tuning, "acknowledge message", func() (bool, error) {
 		if err := msg.Ack(); err != nil {
 			return true, err
 		}
-		metadata, _ := msg.Metadata()
-		eventline.NewDurableAck(d.durable, msg.Subject, metadata, outcome).Write()
+		d.writeAnswer(msg, outcome)
 		return false, nil
 	}, "subject", msg.Subject)
 	if answered && failed {

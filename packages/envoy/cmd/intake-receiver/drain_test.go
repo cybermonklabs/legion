@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -110,7 +111,7 @@ const failedStopWrite = 5 * time.Second
 // until failedStopWrite after the failure at the latest, and a SIGTERM a second later does not give
 // the write the window to Cloud Run's kill that a stop the signal began would have. A start that
 // finds no intake stores fails at once. A listener fails once the receiver serves, as the copy's
-// SIGUSR2 closes the socket it is served on (serveFailureBuild), while a delivery whose
+// SIGUSR2 closes the socket it is served on (closeOnSIGUSR2), while a delivery whose
 // acknowledgement the proxy withholds holds the drain until heldDrain after the failure, past the
 // signal, so the write's end is the failure's only where the failure opened the window. The
 // receiver runs in a copy of this test binary with the Log's writer blocked
@@ -232,6 +233,15 @@ func copyGORACE() string {
 	return strings.Join(options, " ")
 }
 
+func closeOnSIGUSR2(server *receiver.Server) {
+	received := make(chan os.Signal, 1)
+	signal.Notify(received, syscall.SIGUSR2)
+	go func() {
+		<-received
+		server.CloseListener()
+	}()
+}
+
 func receiverWithItsLinesHeld() int {
 	logs := os.Stderr
 	read, held, err := eventlinetest.FullPipe()
@@ -241,7 +251,7 @@ func receiverWithItsLinesHeld() int {
 	}
 	os.Stderr = held
 	eventMarkIntervalBuild = "100ms"
-	serveFailureBuild = "on"
+	listening = closeOnSIGUSR2
 	environ := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
 		return key == heldLinesEnv || key == "GORACE"

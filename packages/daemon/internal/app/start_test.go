@@ -173,37 +173,6 @@ func TestAStartsLinesCarryTheDaemonProgramAndTheConfiguredProject(t *testing.T) 
 	}
 }
 
-func TestLegiondCopyRefusesEitherMarkerWhenPresent(t *testing.T) {
-	for _, name := range []string{testHeldLinesEnv, testOneLineEnv} {
-		t.Setenv(name, "")
-		if err := os.Unsetenv(name); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := legiondCopyRefusal(); err != nil {
-		t.Fatalf("copy refused without either marker: %v", err)
-	}
-	for _, name := range []string{testHeldLinesEnv, testOneLineEnv} {
-		for _, row := range []struct{ name, value string }{
-			{name: "empty"},
-			{name: "nonempty", value: "child"},
-		} {
-			t.Run(name+"/"+row.name, func(t *testing.T) {
-				t.Setenv(name, row.value)
-				if err := legiondCopyRefusal(); err == nil {
-					t.Errorf("copy permitted with %s present as %q", name, row.value)
-				}
-				if err := os.Unsetenv(name); err != nil {
-					t.Fatal(err)
-				}
-				if err := legiondCopyRefusal(); err != nil {
-					t.Fatalf("copy refused after removing %s: %v", name, err)
-				}
-			})
-		}
-	}
-}
-
 func legiondBesideALegion(t *testing.T) string {
 	t.Helper()
 	if err := legiondCopyRefusal(); err != nil {

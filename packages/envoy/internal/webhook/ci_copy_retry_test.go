@@ -156,17 +156,9 @@ func cutCICopyAck(t *testing.T, lines *eventlinetest.Lines, row ciCopyAckRecover
 		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), options...)
 	requireLine := func(before int, result string) {
 		t.Helper()
-		var got []map[string]any
-		for _, entry := range lines.Entries(t)[before:] {
-			if entry["event"] == "envoy.webhook" {
-				got = append(got, entry)
-			}
-		}
-		if len(got) != 1 {
-			t.Fatalf("the delivery wrote %d webhook lines, want one: %v", len(got), got)
-		}
-		if got[0]["webhook_event"] != "check_run" || got[0]["result"] != result || got[0]["observation"] != "redelivery" {
-			t.Errorf("the webhook line is %v, want event check_run, result %s and observation redelivery", got[0], result)
+		got := webhookLineOf(t, lines.Entries(t)[before:], nil)
+		if got["webhook_event"] != "check_run" || got["result"] != result || got["observation"] != "redelivery" {
+			t.Errorf("the webhook line is %v, want event check_run, result %s and observation redelivery", got, result)
 		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())

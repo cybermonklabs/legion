@@ -42,7 +42,8 @@ Each shard owns its PostgreSQL server and runs up to eight tests at once unless 
 The wall-clock and transaction-ID checks run in `dispatch_alone_test`, `dispatch_autovacuum_test`, `dispatch_process_bounds_test`, and `dispatch_migrate_bounds_test`.
 A test there that starts Dispatch processes holds one process slot for each (`dispatchSlots`, at most `testlimits.MaxProcessesAtOnce`), and a parallel test that runs several at once reserves them before its first start (`dispatchSlots.reserve`).
 `TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget` (`connection_budget_test.go`) stays serial and reserves all `testlimits.MaxProcessesAtOnce` slots before its shared `cmdtest.Build`, so no start sets `requireRunsAlone`'s environment marker and every start's memo lookup sees the environment of that build.
-The held-lines stop tests of `log_exit_test.go` stay serial, each in a part of its own (`dispatch_signalled_stop_test`, `dispatch_failed_serve_stop_test`), since their ordered stop must end before the Log's drain deadline, which another Dispatch's work beside them can push it past.
+The held-lines stop tests of `log_exit_test.go` run beside no other test, each in a part of its own (`dispatch_signalled_stop_test`, `dispatch_failed_serve_stop_test`), since their ordered stop must end before the Log's drain deadline, which another Dispatch's work beside them can push it past.
+The rows of the failed-serve test run beside each other.
 Their held-lines builds pass a full, unread pipe onto actual standard error before the event Log starts.
 The event Log keeps its normal handler and pipe-write path; only these builds send synchronous legacy diagnostics to standard output, so startup and deferred cleanup can finish while event output remains blocked.
 The signalled-stop test observes the return from `runDispatch`, after its deferred cleanup and before the final Log drain, and requires that endpoint to leave at least half a second of its grace.
@@ -52,6 +53,7 @@ Under Bazel, `dispatch_checkout_builds_test` gives it that binary from the build
 `TestAProcessStartedWhileNATSIsDownServesAndConnectsLater` and `TestNativeReceiptServerEmissionAndReaderSmoke` share a linker-stamped Dispatch binary; the receipt smoke also builds the real `github-native-cost` reader.
 `TestMergeGroupCancelInTwoDispatchProcesses` builds a linker-stamped Dispatch binary of its own.
 `TestMain` decides which builds and fixtures to start early by matching the whole `-test.run` and `-test.skip` regexps against the top-level test names (`early_builds_test.go`).
+In a shard of a Bazel target it starts only what the tests of that shard's list need (`GO_TEST_SHARD_TESTS`).
 This check does not apply Go's subtest matching rules.
 Listing tests, setting `-test.count=0`, or running without `DISPATCH_TEST_DATABASE_URL` starts no early build or App-key generation.
 The selected builds run one after the other under `nice -n 19`, alongside the serial tests: the newer-schema overlay first, where `DISPATCH_CHECKOUT_BUILDS` names no declared one, then the stamped build of the NATS-down and native-receipt tests, then the merge-group-cancel stamped build, then the reader.

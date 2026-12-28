@@ -16,20 +16,15 @@ var (
 	eventMarkIntervalBuild       string
 	headWriteMaxDeliveriesBuild  string
 	headWriteRedeliverAfterBuild string
-	holdLinesBuild               string
 	stopGraceBuild               string
-	serveFailureBuild            string
-	holdStopBuild                string
 	githubRateFirstAfterBuild    string
 )
 
 type buildOptions struct {
 	marks                []eventline.Option
-	holdLines            bool
 	limits               delivery.IntakeLimits
 	grace                time.Duration
-	serveFailure         bool
-	holdStop             bool
+	hooks                stopHooks
 	githubRateFirstAfter time.Duration
 }
 
@@ -57,7 +52,7 @@ func buildSettings() (buildOptions, error) {
 		build.limits.HeadWriteRedeliverAfter = after
 	}
 	var err error
-	if build.holdLines, err = buildSwitch("holdLinesBuild", holdLinesBuild); err != nil {
+	if build.hooks, err = buildStopHooks(); err != nil {
 		return buildOptions{}, err
 	}
 	if stopGraceBuild != "" {
@@ -67,12 +62,6 @@ func buildSettings() (buildOptions, error) {
 		}
 		build.grace = grace
 	}
-	if build.serveFailure, err = buildSwitch("serveFailureBuild", serveFailureBuild); err != nil {
-		return buildOptions{}, err
-	}
-	if build.holdStop, err = buildSwitch("holdStopBuild", holdStopBuild); err != nil {
-		return buildOptions{}, err
-	}
 	if githubRateFirstAfterBuild != "" {
 		after, err := time.ParseDuration(githubRateFirstAfterBuild)
 		if err != nil || after <= 0 {
@@ -81,13 +70,6 @@ func buildSettings() (buildOptions, error) {
 		build.githubRateFirstAfter = after
 	}
 	return build, nil
-}
-
-func buildSwitch(name, value string) (bool, error) {
-	if value != "" && value != "on" {
-		return false, fmt.Errorf("main.%s=%q is not on", name, value)
-	}
-	return value == "on", nil
 }
 
 func mustBuildSettings() buildOptions {
@@ -110,12 +92,12 @@ func main() {
 
 func serveDispatch(build buildOptions) {
 	startup := prepareStartup(build)
-	startup.startEventLines()
+	startup.hooks.beforeLines()
+	startLines(startup.marks)
+	startup.hooks.afterLines()
 	defer startup.lines.StopLog()
 	runDispatch(startup)
-	if startup.holdLines {
-		slog.Info(stopEndedLine)
-	}
+	startup.hooks.stopEnded()
 }
 
 func subcommandMain(args []string, marks []eventline.Option) int {

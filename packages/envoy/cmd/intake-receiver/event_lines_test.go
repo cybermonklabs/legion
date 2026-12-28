@@ -64,6 +64,8 @@ func TestTheReceiverWritesOneLineForEachSignedDelivery(t *testing.T) {
 		})
 		process.Terminate(t)
 		process.WaitExit(t, "the deliveries")
+		require.NotContains(t, process.Output.String(), "lines-body-", "the receiver's output holds a delivery's body")
+		require.NotContains(t, process.Output.String(), hookURL, "the receiver's output holds a hook URL")
 
 		lines := receiverLines(t, process)
 		var webhooks []map[string]any
@@ -75,10 +77,6 @@ func TestTheReceiverWritesOneLineForEachSignedDelivery(t *testing.T) {
 					"hook": line["hook"], "result": line["result"], "body_bytes": line["body_bytes"],
 				})
 			}
-			text, err := json.Marshal(line)
-			require.NoError(t, err)
-			require.NotContains(t, string(text), "lines-body-", "a line holds a delivery's body")
-			require.NotContains(t, string(text), hookURL, "a line holds a hook URL")
 		}
 		require.ElementsMatch(t, []map[string]any{
 			{"route": "github", "webhook_event": "pull_request", "action": "opened", "hook": "700000001", "result": "stored", "body_bytes": float64(len(stored))},

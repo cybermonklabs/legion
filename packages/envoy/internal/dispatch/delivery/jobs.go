@@ -109,8 +109,7 @@ func (j *JobIntake) deliver(d *intakeDelivery, message intakeMessage) {
 		if err := msg.Ack(); err != nil {
 			return struct{}{}, err
 		}
-		metadata, _ := msg.Metadata()
-		eventline.NewDurableAck(d.durable, msg.Subject, metadata, eventline.AckAck).Write()
+		d.writeAnswer(msg, eventline.AckAck)
 		return struct{}{}, nil
 	}, "subject", msg.Subject)
 	var envelope contracts.Envelope

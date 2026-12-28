@@ -193,6 +193,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			st.Close()
 		}
 	}
+	stopOrFail := func(message string, err error) error {
+		abandonStart()
+		if ctx.Err() != nil {
+			log.Info(message, "project", cfg.Project)
+			return nil
+		}
+		return err
+	}
 	var openFault *fault.Error
 	err = bootprobe.Run(pg.Track(ctx, pg.ClassBoot), "Postgres store", openRetry, log,
 		readinessAttempt(func(attempt context.Context) error {
@@ -217,12 +225,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	treelock.UseSerial(cfg.FactScope == config.FactScopeSerial)
 	hold, err := takeProjectHold(ctx, st, cfg.Project, o, log)
 	if err != nil {
-		abandonStart()
-		if ctx.Err() != nil {
-			log.Info("legion daemon stopped while it waited for its project's hold", "project", cfg.Project)
-			return nil
-		}
-		return err
+		return stopOrFail("legion daemon stopped while it waited for its project's hold", err)
 	}
 	defer hold.release(ctx)
 	plan.projectHold = hold
@@ -240,14 +243,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if remaining <= 0 {
 		abandonStart()
 		return fmt.Errorf("pre-migration boot checks: %w", context.DeadlineExceeded)
-	}
-	stopOrFail := func(message string, err error) error {
-		abandonStart()
-		if ctx.Err() != nil {
-			log.Info(message, "project", cfg.Project)
-			return nil
-		}
-		return err
 	}
 	migrationCtx, cancelMigration := context.WithTimeout(pg.Track(ctx, pg.ClassBoot), migrationTimeout)
 	applied, err := st.Migrate(migrationCtx)
@@ -302,12 +297,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	claimApps := roleApps(planRole)
 	workflow, err = openWorkflow(ctx, cfg, st, runID, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs, quota, plan.beginStop)
 	if err != nil {
-		abandonStart()
-		if ctx.Err() != nil {
-			log.Info("legion daemon stopped while it opened its workflow (its GitHub Apps' logins and key proof, its boot's record, its repository backfill or the publications it queues)", "project", cfg.Project)
-			return nil
-		}
-		return err
+		return stopOrFail("legion daemon stopped while it opened its workflow (its GitHub Apps' logins and key proof, its boot's record, its repository backfill or the publications it queues)", err)
 	}
 	if workflow != nil {
 		hold.nameBoot(ctx, workflow.bootRecord)
@@ -437,12 +427,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if plan.probe != nil {
 		report, err := plan.probe(ctx, s.runtime)
 		if err != nil {
-			abandonStart()
-			if ctx.Err() != nil {
-				log.Info("legion daemon stopped before its worker image passed its probe", "project", cfg.Project)
-				return nil
-			}
-			return err
+			return stopOrFail("legion daemon stopped before its worker image passed its probe", err)
 		}
 		s.imageReport, s.probed = report, true
 		var cancelAfterProbe context.CancelFunc
@@ -515,12 +500,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				readinessAttempt(workflow.checkStatesAttempt(probing), bound, dispatch.Unreachable))
 		}
 		if err != nil {
-			abandonStart()
-			if ctx.Err() != nil {
-				log.Info("legion daemon stopped before its workflow dependencies were reachable", "project", cfg.Project)
-				return nil
-			}
-			return err
+			return stopOrFail("legion daemon stopped before its workflow dependencies were reachable", err)
 		}
 		log.Info("legion workflow boot stage", "stage", "admission")
 		workflow.attach(s)

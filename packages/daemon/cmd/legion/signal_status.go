@@ -7,6 +7,8 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+
+	"github.com/sjawhar/legion/daemon/internal/clikit"
 )
 
 var mainNotified = []syscall.Signal{syscall.SIGINT, syscall.SIGTERM}
@@ -16,7 +18,7 @@ func endedBySignal(cause error) (status int, ok bool) {
 		return 128 + int(syscall.SIGHUP), true
 	}
 	for _, sig := range mainNotified {
-		if cause.Error() == sig.String()+" signal received" {
+		if clikit.EndedBy(cause, sig) {
 			return 128 + int(sig), true
 		}
 	}
