@@ -521,6 +521,7 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 }
 
 func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
+	ctx = withHeldViewer(ctx, *model.ServerViewer)
 	var checks []string
 	for _, entry := range entries {
 		checks = append(checks, entry.Checks...)

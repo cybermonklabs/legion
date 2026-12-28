@@ -863,7 +863,7 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 	fixture := buildFullIssueRead(t, handler)
 	deps.Store = storetest.SingleConnection(t, database)
 	served := directServer(deps)
-	ctx := context.Background()
+	ctx := withHeldViewer(context.Background(), everyProjectViewer)
 
 	if _, err := served.readIssue(ctx, model.Actor{}, fixture.key, false, everyIssueReadPart); err != nil {
 		t.Fatalf("read the issue: %v", err)

@@ -71,7 +71,7 @@ func relationRows(node map[string]any, into map[string]float64) {
 func TestTheAskReadAnswersAnExactStoredCountWithoutReadingTheCountedTables(t *testing.T) {
 	t.Parallel()
 	capture := &askCountCapture{}
-	handler, database, _ := newTestServer(t, testServerOptions{tracer: capture})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: capture})
 	createReferenceAPIProject(t, handler, "STORED")
 	key := createSpecIssue(t, handler, "STORED", "A stored count.").Key
 	opened := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{
@@ -116,30 +116,38 @@ func TestTheAskReadAnswersAnExactStoredCountWithoutReadingTheCountedTables(t *te
 		t.Fatal("the ask read sent no statement after its plan setting")
 	}
 
-	var raw []byte
-	if err := database.Pool.QueryRow(t.Context(), "explain (analyze, verbose, format json) "+sql, args...).Scan(&raw); err != nil {
-		t.Fatalf("explain the count statement: %v", err)
+	for _, reader := range []struct {
+		name string
+		ctx  context.Context
+		pool *store.Pool
+	}{{"the server", t.Context(), database.Pool}, {"a request", asRequest(served), served.deps.Store.Pool}} {
+		t.Run(reader.name, func(t *testing.T) {
+			var raw []byte
+			if err := reader.pool.QueryRow(reader.ctx, "explain (analyze, verbose, format json) "+sql, args...).Scan(&raw); err != nil {
+				t.Fatalf("explain the count statement: %v", err)
+			}
+			var plan []struct {
+				Plan map[string]any `json:"Plan"`
+			}
+			if err := json.Unmarshal(raw, &plan); err != nil {
+				t.Fatal(err)
+			}
+			rows := map[string]float64{}
+			relationRows(plan[0].Plan, rows)
+			var counted []string
+			for relation, read := range rows {
+				if read > 0 && !strings.HasPrefix(relation, "pg_catalog.") && !strings.HasPrefix(relation, "public.backlink_") {
+					counted = append(counted, fmt.Sprintf("%s %.0f", relation, read))
+				}
+			}
+			sort.Strings(counted)
+			if len(counted) > 0 {
+				t.Fatalf("the ask read's count statement reads %v: it computed the count instead of answering the exact stored row", counted)
+			}
+			if rows["public.backlink_counts"] < 1 {
+				t.Fatalf("the ask read's count statement read no stored count; the rows it read: %v", rows)
+			}
+			t.Logf("the rows the count statement read: %v", rows)
+		})
 	}
-	var plan []struct {
-		Plan map[string]any `json:"Plan"`
-	}
-	if err := json.Unmarshal(raw, &plan); err != nil {
-		t.Fatal(err)
-	}
-	rows := map[string]float64{}
-	relationRows(plan[0].Plan, rows)
-	var counted []string
-	for relation, read := range rows {
-		if read > 0 && !strings.HasPrefix(relation, "pg_catalog.") && !strings.HasPrefix(relation, "public.backlink_") {
-			counted = append(counted, fmt.Sprintf("%s %.0f", relation, read))
-		}
-	}
-	sort.Strings(counted)
-	if len(counted) > 0 {
-		t.Fatalf("the ask read's count statement reads %v: it computed the count instead of answering the exact stored row", counted)
-	}
-	if rows["public.backlink_counts"] < 1 {
-		t.Fatalf("the ask read's count statement read no stored count; the rows it read: %v", rows)
-	}
-	t.Logf("the rows the count statement read: %v", rows)
 }
