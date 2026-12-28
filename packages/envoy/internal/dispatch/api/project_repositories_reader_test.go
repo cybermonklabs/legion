@@ -199,9 +199,9 @@ func TestAListedReaderReadsAPrivateProjectsRepositoriesUnderRowSecurity(t *testi
 	holdToProjects(t, database, map[string]string{
 		"projects":               "key",
 		"issues":                 "project_key",
-		"pull_request_heads":     projectOfKey("issue_key"),
-		"delivery_pull_requests": projectOfKey("issue_key"),
-		"issue_external_links":   projectOfKey("issue_key"),
+		"pull_request_heads":     projectOfKeySQL("issue_key"),
+		"delivery_pull_requests": projectOfKeySQL("issue_key"),
+		"issue_external_links":   projectOfKeySQL("issue_key"),
 	})
 
 	const target = "/api/v2/access/projects/PRIV/repositories"

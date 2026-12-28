@@ -29,10 +29,11 @@ export EVIDENCE_DIR=${TEST_UNDECLARED_OUTPUTS_DIR:?}/content-cutover
 export ENVOY_TEST_BINARIES
 ENVOY_TEST_BINARIES=$(jq -nc --arg sha "$head" \
   '{command:"envoy-dispatch",binaries:[{flags:["-tags","testhooks","-ldflags",("-X main.buildCommit="+$sha)],path:"head-dispatch"}]}')
-git clone --quiet --no-checkout "$builds/history.bundle" "$work/checkout"
+git init --quiet "$work/checkout"
+printf '%s\n' "$builds/objects" > "$work/checkout/.git/objects/info/alternates"
 git -C "$work/checkout" checkout --quiet --detach "$head"
 git -C "$work/checkout" update-ref refs/remotes/origin/main "$main"
 export CONTENT_CUTOVER_SOURCE_CHECKOUT=$work/checkout
 export CONTENT_CUTOVER_BINARY_RUNFILES=$work/declared
 
-"$wrapper" --check "$check" "$inner" -test.paniconexit0 -test.timeout=55s "$@"
+"$wrapper" --check "$check" "$inner" -test.paniconexit0 -test.timeout="$((${TEST_TIMEOUT:?} - SECONDS - 5))s" "$@"

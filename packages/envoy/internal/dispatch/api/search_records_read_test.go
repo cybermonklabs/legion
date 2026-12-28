@@ -363,10 +363,9 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 // node reserved for its author), and a comment bob deletes once the search has answered; alice
 // opens the two issues. Bob, a full member, so an open reader who sees SEEN and not HIDDEN, reads
 // the record with alice's words, caller and client, the issue of SEEN with its kind, id, address,
-// owner and title, in the results and as an opened hit, and each of the other three by its rank
-// alone, with no kind, id, address or owner. Alice, who owns HIDDEN and wrote the private comment,
-// reads those two with all four, and the deleted comment by its rank alone, as everyone does: it
-// is gone. Carol, a restricted member whom SEEN's access list names, does not read the record at
+// owner and title, in the results and as an opened hit, at rank 1 in both, and nothing of the other
+// three. Alice, who owns HIDDEN and wrote the private comment, reads those two with all four, and
+// the deleted comment by its rank alone: it is gone. Carol, a restricted member whom SEEN's access list names, does not read the record at
 // all, since it names no project, and the page's total does not count it.
 func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	t.Parallel()
@@ -422,12 +421,16 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	shown := []string{"id", "kind", "owner", "rank", "ref", "title"}
 	openedShown := append([]string{"opened_at"}, shown...)
 	slices.Sort(openedShown)
+	found := make([]string, len(rank))
+	for hit, at := range rank {
+		found[at-1] = hit
+	}
 	for _, reader := range []struct {
-		login string
-		sees  []string
+		login                string
+		sees, listed, opened []string
 	}{
-		{"bob", []string{seenHit}},
-		{"alice", []string{seenHit, hiddenHit, privateHit}},
+		{"bob", []string{seenHit}, []string{seenHit}, []string{seenHit}},
+		{"alice", []string{seenHit, hiddenHit, privateHit}, found, []string{hiddenHit, seenHit}},
 	} {
 		t.Run(reader.login, func(t *testing.T) {
 			var record *searchRecordAnswer
@@ -446,29 +449,20 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 				t.Errorf("%s reads the search's words, caller and client as %q, %s %q, %q; want marrowquill, user alice, %q",
 					reader.login, record.Words, record.CallerKind, record.CallerID, record.Client, client)
 			}
-			byRank := map[int]string{}
-			for hit, at := range rank {
-				byRank[at] = hit
-			}
-			if len(record.Results) != len(rank) {
-				t.Fatalf("%s reads %d results, want the search's %d", reader.login, len(record.Results), len(rank))
+			if len(record.Results) != len(reader.listed) {
+				t.Fatalf("%s reads %d results, want %v", reader.login, len(record.Results), reader.listed)
 			}
 			for index, item := range record.Results {
+				hit := reader.listed[index]
 				requireSearchRecordItem(t, reader.login+"'s result at rank "+fmt.Sprint(index+1), item, index+1,
-					byRank[index+1], slices.Contains(reader.sees, byRank[index+1]), shown, seen.Key)
+					hit, slices.Contains(reader.sees, hit), shown, seen.Key)
 			}
-			if len(record.OpenedHits) != 2 {
-				t.Fatalf("%s reads %d opened hits, want alice's two", reader.login, len(record.OpenedHits))
+			if len(record.OpenedHits) != len(reader.opened) {
+				t.Fatalf("%s reads %d opened hits, want %v", reader.login, len(record.OpenedHits), reader.opened)
 			}
-			for index, hit := range []string{hiddenHit, seenHit} {
-				item := record.OpenedHits[index]
-				if !slices.Contains(reader.sees, hit) {
-					if got := memberNames(item); !slices.Equal(got, []string{"opened_at", "rank"}) {
-						t.Errorf("%s reads the opened hit %s with %v, want its rank and opened_at alone", reader.login, hit, got)
-					}
-					continue
-				}
-				requireSearchRecordItem(t, reader.login+"'s opened hit "+hit, item, rank[hit], hit, true, openedShown, seen.Key)
+			for index, hit := range reader.opened {
+				requireSearchRecordItem(t, reader.login+"'s opened hit "+hit, record.OpenedHits[index],
+					slices.Index(reader.listed, hit)+1, hit, true, openedShown, seen.Key)
 			}
 		})
 	}

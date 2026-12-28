@@ -360,7 +360,7 @@ func (reader eventReader) hideChangedFiles(event *model.Event, fields map[string
 	}
 	own := readersOwnID(reader.viewer, event.Actor)
 	shown, hidden := blankAgentPlaces(raw, files, func(id string) bool {
-		return reader.hides(contracts.DispatchWorkflowActor{Kind: "session", ID: id}) && (own == "" || own == id)
+		return reader.agents.hides(contracts.DispatchWorkflowActor{Kind: "session", ID: id}) && (own == "" || own == id)
 	})
 	if hidden {
 		fields[model.ReferencesChangedKey] = shown

@@ -66,7 +66,7 @@ create function public.dispatch_projects_cover_all(projects text[]) returns bool
 language sql stable security definer
 set search_path = pg_catalog, public, pg_temp
 as $$
-  select not exists (select from public.projects p where not coalesce(p.key = any($1), false))
+  select not exists (select p.key from public.projects p except select unnest($1))
 $$;
 revoke all on function public.dispatch_projects_cover_all(text[]) from public;
 grant execute on function public.dispatch_projects_cover_all(text[]) to dispatch_app;

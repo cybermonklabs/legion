@@ -429,3 +429,34 @@ func TestASessionOfAPersonOfAnUnknownKindIsHeldToItsOneProject(t *testing.T) {
 		}
 	}
 }
+
+// TestTheRowKeepsWhoUsedTheSessionWithoutAList: each person stays, and a use by no person is kept as an empty text. A use
+// with a list adds nobody, and leaves a row for which no use is recorded as it is.
+func TestTheRowKeepsWhoUsedTheSessionWithoutAList(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	changeRow(t, database, `insert into agent_sessions (id) values ('from-before')`)
+	listed := []string{"SEEDA", "SEEDB"}
+	for _, step := range []struct {
+		session, person string
+		projects        []string
+		broker          bool
+		want            string
+	}{
+		{"new", "dave", listed, true, "{}"},
+		{"new", "dave", nil, true, "{dave}"},
+		{"new", "erin", listed, false, "{dave}"},
+		{"new", "erin", nil, false, "{dave,erin}"},
+		{"new", "", nil, false, `{"",dave,erin}`},
+		{"new", "dave", nil, false, `{"",dave,erin}`},
+		{"new-by-nobody", "", nil, false, `{""}`},
+		{"from-before", "dave", listed, false, "nothing recorded"},
+		{"from-before", "dave", nil, false, "{dave}"},
+	} {
+		if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: step.session, Person: step.person, Projects: step.projects, Broker: step.broker}); err != nil {
+			t.Fatal(err)
+		}
+		contentWant(t, database, `select coalesce(used_without_list_by::text, 'nothing recorded') from agent_sessions where id = '`+step.session+`'`, step.want)
+	}
+}

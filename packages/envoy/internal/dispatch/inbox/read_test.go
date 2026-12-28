@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -312,8 +313,10 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 		select $1, gen_random_uuid(), 'comment', 'CORE', $2, now() - (n || ' seconds')::interval,
 		       case when n % 4 = 0 then now() - interval '1 day' else now() end
 		from generate_series(1, 2000) n`, alice, s.issue)
-	exec(t, s.db, `analyze asks, ask_blocks, ask_block_state, ask_followers, events, graph_nodes, graph_tuples,
-		issues, projects, artifacts, comments, messages, user_threads`)
+	if err := testdb.ExecSetupMaintenance(t.Context(), s.db.Pool, `analyze asks, ask_blocks, ask_block_state, ask_followers, events, graph_nodes, graph_tuples,
+		issues, projects, artifacts, comments, messages, user_threads`); err != nil {
+		t.Fatalf("analyze the seeded rows: %v", err)
+	}
 	recorded := &statements{}
 	shared := storetest.Traced(t, s.db.Pool, recorded, nil)
 	single := storetest.Reopened(t, s.db, func(config *pgxpool.Config) {
@@ -518,18 +521,9 @@ func TestAnImportFromBeforeTheSwitchReadsNothingWrittenAfterIt(t *testing.T) {
 	close(stops.switched)
 	reach("the second transaction is about to read", stops.importerReads)
 	reach("the first transaction has ended", stops.exporterEnded)
-	testwait.Until(t, "CORE may turn private while the second transaction is open", func() (string, bool) {
-		err := pgx.BeginFunc(t.Context(), s.db.Pool, func(tx pgx.Tx) error {
-			_, _, err := access.SetVisibility(t.Context(), tx, events.NewBroker(), "CORE", model.ProjectPrivate, model.BrowserActor(bob))
-			return err
-		})
-		if err == nil {
-			return "", true
-		}
-		if !errors.Is(err, store.ErrRowSecurityNotReady) {
-			t.Fatalf("make CORE private: %v", err)
-		}
-		return err.Error(), false
+	storetest.WriteAccess(t, s.db, "make CORE private while the second transaction is open", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, events.NewBroker(), "CORE", model.ProjectPrivate, model.BrowserActor(bob))
+		return err
 	})
 	close(stops.projectRestricted)
 

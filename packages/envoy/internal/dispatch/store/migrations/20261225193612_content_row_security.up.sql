@@ -156,9 +156,6 @@ begin
 end
 $$;
 revoke all on function public.comments_watermark() from public;
-alter function public.comment_list_mark_scope(uuid[]) security definer;
-alter function public.comment_list_mark_scope(uuid[]) set search_path = pg_catalog, public, pg_temp;
-revoke all on function public.comment_list_mark_scope(uuid[]) from public, dispatch_row_limited, dispatch_app;
 alter function public.comment_list_mark_below(uuid[]) security definer;
 alter function public.comment_list_mark_below(uuid[]) set search_path = pg_catalog, public, pg_temp;
 revoke all on function public.comment_list_mark_below(uuid[]) from public, dispatch_row_limited, dispatch_app;

@@ -679,7 +679,7 @@ type resultsView struct {
 }
 
 func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
-	body, reader, err := s.discoverIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, view)
+	body, reader, err := s.judgeIssueChecks(ctx, issueKey, at, readOnly, gate, trees, view.captureItemIdentities)
 	if reader != nil {
 		if flushErr := delivery.RequestCIWholeReads(ctx, s.deps.Store.Pool, reader.wholeReads); flushErr != nil {
 			return issueCheckResults{}, nil, flushErr
@@ -688,10 +688,49 @@ func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, r
 	if err != nil {
 		return issueCheckResults{}, nil, err
 	}
+	_, atCut := asof.CutFrom(ctx)
+	ciAtCut := make(map[string]bool)
+	if atCut {
+		// A result that the reader does not see decides this too, as it decides the state.
+		for index := range body.Checks {
+			check := &body.Checks[index]
+			ciAtCut[check.BlockID] = validCICheck(*check, hasOrdinaryResult(check.Results))
+		}
+	}
+	given, err := s.hideUnseenResults(ctx, reader, body.Checks)
+	if err != nil {
+		return issueCheckResults{}, nil, err
+	}
+	if view.check != "" {
+		index := slices.IndexFunc(body.Checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == view.check })
+		if index == -1 {
+			body.Checks = body.Checks[:0]
+		} else {
+			body.Checks = body.Checks[index : index+1]
+		}
+	}
+	for index := range body.Checks {
+		check := &body.Checks[index]
+		if view.standing && atCut {
+			keepResultsThatMayStand(check)
+		} else if view.standing {
+			keepStandingResults(check, given[check.BlockID])
+		}
+		if atCut {
+			checkAtTheCut(ctx, check, index, ciAtCut[check.BlockID])
+		}
+		if view.noComparisons {
+			check.ComparedWith = check.ComparedWith[:0]
+			check.PassStands.Subjects = nil
+		}
+		for i := range check.Results {
+			trees.text(&check.Results[i].ObservedTree, check.Results[i].Observed)
+		}
+	}
 	return body, reader, nil
 }
 
-func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
+func (s *server) judgeIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader, captureItemIdentities bool) (issueCheckResults, *comparisonReader, error) {
 	if gate == nil && githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
@@ -721,12 +760,16 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	if err != nil {
 		return issueCheckResults{}, nil, err
 	}
-	recorded, err := loadCheckResults(ctx, s.deps.Store.Pool, artifact.ID)
-	if err != nil {
-		return issueCheckResults{}, nil, err
-	}
-	retracted, err := loadCheckResultRetractions(ctx, s.deps.Store.Pool, artifact.ID)
-	if err != nil {
+	var recorded map[string][]displaymodel.CheckResult
+	var retracted map[string]model.CheckResultRetracted
+	if err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerJudgesChecks, func(q store.Queryer) error {
+		var err error
+		if recorded, err = loadCheckResults(ctx, q, artifact.ID); err != nil {
+			return err
+		}
+		retracted, err = loadCheckResultRetractions(ctx, q, artifact.ID)
+		return err
+	}); err != nil {
 		return issueCheckResults{}, nil, err
 	}
 	for index := range checks {
@@ -750,7 +793,7 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 			defer func() { <-s.resultsReads }()
 		}
 		reader = newComparisonReader(s, at, readOnly, map[string]repositoryAnswer{issueKey: repo})
-		reader.captureItemIdentities = view.captureItemIdentities
+		reader.captureItemIdentities = captureItemIdentities
 		if gate != nil {
 			reader.gateHeads = gate.heads
 		}
@@ -760,61 +803,34 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 			return issueCheckResults{}, nil, err
 		}
 		reader.headCI = headCI
-	}
-	if !atCut {
 		for index := range checks {
 			if err := reader.answer(ctx, &checks[index]); err != nil {
 				return issueCheckResults{}, reader, err
 			}
 		}
 	}
-	if view.check != "" {
-		index := slices.IndexFunc(checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == view.check })
-		if index == -1 {
-			checks = checks[:0]
-		} else {
-			checks = checks[index : index+1]
-		}
-	}
-	for index := range checks {
-		check := &checks[index]
-		ciAtCut := atCut && validCICheck(*check, hasOrdinaryResult(check.Results))
-		if view.standing && atCut {
-			keepResultsThatMayStand(check)
-		} else if view.standing {
-			keepStandingResults(check)
-		}
-		if atCut {
-			checkAtTheCut(ctx, check, index, ciAtCut)
-		}
-		if view.noComparisons {
-			check.ComparedWith = check.ComparedWith[:0]
-			check.PassStands.Subjects = nil
-		}
-		for i := range check.Results {
-			trees.text(&check.Results[i].ObservedTree, check.Results[i].Observed)
-		}
-	}
 	body.Checks = checks
 	return body, reader, nil
 }
 
-func keepStandingResults(check *displaymodel.CheckBlock) {
+func keepStandingResults(check *displaymodel.CheckBlock, given ...displaymodel.CheckPassStands) {
 	count := len(check.Results)
 	check.ResultCount = &count
 	if count < 2 {
 		return
 	}
 	keep := make(map[string]struct{})
-	for _, id := range check.PassStands.Results {
-		keep[id] = struct{}{}
-	}
-	for _, subject := range check.PassStands.Subjects {
-		for _, id := range subject.Results {
+	for _, stands := range append(given, check.PassStands) {
+		for _, id := range stands.Results {
 			keep[id] = struct{}{}
 		}
-		if subject.CI != nil && subject.CI.Result != "" {
-			keep[subject.CI.Result] = struct{}{}
+		for _, subject := range stands.Subjects {
+			for _, id := range subject.Results {
+				keep[id] = struct{}{}
+			}
+			if subject.CI != nil && subject.CI.Result != "" {
+				keep[subject.CI.Result] = struct{}{}
+			}
 		}
 	}
 	if check.CI != nil {
@@ -933,17 +949,11 @@ func issuesOpenForResult(ctx context.Context, tx pgx.Tx, issueKey, checkIssueKey
 }
 
 func (s *server) requireIssueExists(ctx context.Context, key string) error {
-	if s.deps.Store == nil || s.deps.Store.Pool == nil {
-		return errorf(apicode.DatabaseUnavailable, "database unavailable")
+	err := s.refuseMissingIssueOnPool(ctx, key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errorf(apicode.NotFound, "issue not found")
 	}
-	var exists bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select true from issues where key = $1`, key).Scan(&exists); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errorf(apicode.NotFound, "issue not found")
-		}
-		return fmt.Errorf("read issue %s: %w", key, err)
-	}
-	return nil
+	return err
 }
 
 func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, slug string) (model.Artifact, bool, error) {
