@@ -169,6 +169,93 @@ func TestDispatchPositionIsNotIdleWhileTheStoreHoldsAMessageTheConsumerHasNotCou
 	}
 }
 
+func TestABusyDispatchConsumerReachedATargetOnceItHandledWhatTheStreamHeldThen(t *testing.T) {
+	t.Parallel()
+	const dispatchEvent = "notifications.dispatch.issue.CAPTURE-3.issue.updated"
+	const githubEvent = "notifications.github.sjawhar.legion.pr.1"
+	refused := func(context.Context) (*jetstream.RawStreamMsg, error) {
+		return nil, errors.New("nats: permissions violation")
+	}
+	for _, tc := range []struct {
+		name      string
+		held      []string
+		failing   uint64
+		uncounted bool
+		getMsg    func(context.Context) (*jetstream.RawStreamMsg, error)
+		want      bool
+	}{
+		{name: "a later event fails and no event of the consumer is last", held: []string{dispatchEvent, githubEvent}, failing: 3, want: true},
+		{name: "a later event fails and an event of the consumer is last", held: []string{githubEvent, dispatchEvent}, failing: 3, want: true},
+		{name: "a later event is stored and not counted yet", held: []string{dispatchEvent, githubEvent}, uncounted: true, want: true},
+		{name: "an event below the target fails", held: []string{dispatchEvent, githubEvent}, failing: 1},
+		{name: "the event at the target fails", held: []string{githubEvent, dispatchEvent}, failing: 2},
+		{name: "a later event fails and the store refuses the read", held: []string{dispatchEvent, githubEvent}, failing: 3, getMsg: refused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			served, stream := testJetStream(t)
+			standIn := &lagStandIn{JetStream: served}
+			spec := consumerSpec(&lockedBuffer{})
+			spec.AckWait = time.Hour
+			consumers, err := OpenConsumers(ctx, standIn, testpg.ForProject(migratedPool(t)), spec)
+			if err != nil {
+				t.Fatalf("OpenConsumers: %v", err)
+			}
+			consumer, err := stream.Consumer(ctx, dispatchConsumerName(spec.Project))
+			if err != nil {
+				t.Fatalf("read the Dispatch consumer: %v", err)
+			}
+			settle := func() {
+				t.Helper()
+				message, err := consumer.Next(jetstream.FetchMaxWait(testwait.Bounded(t, time.Minute, time.Second)))
+				if err != nil {
+					t.Fatalf("take the next Dispatch event: %v", err)
+				}
+				metadata, err := message.Metadata()
+				if err != nil {
+					t.Fatalf("read a Dispatch event's metadata: %v", err)
+				}
+				if metadata.Sequence.Stream == tc.failing {
+					err = message.NakWithDelay(time.Hour)
+				} else {
+					err = message.DoubleAck(ctx)
+				}
+				if err != nil {
+					t.Fatalf("settle message %d: %v", metadata.Sequence.Stream, err)
+				}
+			}
+			for _, subject := range tc.held {
+				publish(t, served, subject, []byte(`{}`))
+			}
+			settle()
+			target, err := consumers.DispatchTarget(ctx)
+			if err != nil || target != 2 {
+				t.Fatalf("UNKNOWN: DispatchTarget = %d, %v; want 2, the case's premise", target, err)
+			}
+			publish(t, served, dispatchEvent, []byte(`{}`))
+			if standIn.uncounted = tc.uncounted; !tc.uncounted {
+				settle()
+			}
+			standIn.getMsg = tc.getMsg
+			for name, read := range map[string]func(context.Context) (DispatchConsumerPosition, error){
+				"DispatchPosition": consumers.DispatchPosition, "ReconcilePosition": consumers.ReconcilePosition,
+			} {
+				position, err := read(ctx)
+				if err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				if position.Idle {
+					t.Fatalf("%s = %+v with message 3 or an earlier one open, want not idle", name, position)
+				}
+				if got := position.Reached(target); got != tc.want {
+					t.Errorf("%s = %+v: reached the target %d = %t, want %t", name, position, target, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
 func rowRead(t *testing.T) func() (context.Context, context.CancelFunc) {
 	return func() (context.Context, context.CancelFunc) {
 		return context.WithTimeout(context.Background(), testwait.Bounded(t, time.Minute, time.Second))

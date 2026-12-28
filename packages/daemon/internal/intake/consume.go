@@ -454,10 +454,11 @@ func (c *Consumers) DispatchTarget(ctx context.Context) (int64, error) {
 }
 
 func (c *Consumers) DispatchPosition(ctx context.Context) (DispatchConsumerPosition, error) {
-	position, _, _, unconfirmed, err := c.consumerPosition(ctx, dispatchConsumerName(c.spec.Project), "Dispatch")
+	position, _, info, unconfirmed, err := c.consumerPosition(ctx, dispatchConsumerName(c.spec.Project), "Dispatch")
 	if err != nil {
 		return DispatchConsumerPosition{}, err
 	}
+	position.AckFloorStream = c.handledThrough(ctx, info, position)
 	if unconfirmed != nil {
 		c.spec.Logger.Warn("intake: the Dispatch consumer's next stored message could not be read, so its idle is its own count alone, which can miss a message the server stored and has not counted yet; the read's bound passed, on a loaded NATS server or because the daemon's NATS user lacks $JS.API.STREAM.MSG.GET."+notificationStream,
 			"consumer", dispatchConsumerName(c.spec.Project), "error", unconfirmed)
@@ -466,16 +467,30 @@ func (c *Consumers) DispatchPosition(ctx context.Context) (DispatchConsumerPosit
 }
 
 func (c *Consumers) ReconcilePosition(ctx context.Context) (DispatchConsumerPosition, error) {
-	position, _, _, unconfirmed, err := c.consumerPosition(ctx, dispatchConsumerName(c.spec.Project), "Dispatch")
+	position, _, info, unconfirmed, err := c.consumerPosition(ctx, dispatchConsumerName(c.spec.Project), "Dispatch")
 	if err != nil {
 		return DispatchConsumerPosition{}, err
 	}
+	position.AckFloorStream = c.handledThrough(ctx, info, position)
 	if unconfirmed != nil {
 		position.Idle = false
 		c.spec.Logger.Warn("intake: the Dispatch consumer's next stored message could not be read, so a reconcile reads the consumer as not idle and holds the keys its listing shows behind their log; the read's bound passed, on a loaded NATS server or because the daemon's NATS user lacks $JS.API.STREAM.MSG.GET."+notificationStream,
 			"consumer", dispatchConsumerName(c.spec.Project), "error", unconfirmed)
 	}
 	return position, nil
+}
+
+func (c *Consumers) handledThrough(ctx context.Context, info *jetstream.ConsumerInfo, position DispatchConsumerPosition) int64 {
+	if position.Idle {
+		return position.AckFloorStream
+	}
+	read, cancel := c.spec.Clock.WithTimeout(ctx, consumerOldestBound)
+	defer cancel()
+	first, err := c.firstStoredAfter(read, info, info.AckFloor.Stream)
+	if err != nil || first == nil {
+		return position.AckFloorStream
+	}
+	return int64(first.Sequence) - 1
 }
 
 type GitHubCatchUp struct {
