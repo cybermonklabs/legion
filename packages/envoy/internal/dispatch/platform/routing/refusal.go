@@ -62,14 +62,15 @@ func RenderCode(version int, code apicode.Code, callStatus int) (string, int) {
 }
 
 // refusalSite is the file and line of the first caller outside the refusal writers, which are
-// RenderCode and the functions of package api that write or map a refusal for their caller.
+// RenderCode, WriteError and the functions of package api that write or map a refusal for their
+// caller.
 func refusalSite() string {
 	pcs := make([]uintptr, 16)
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
 	for {
 		frame, more := frames.Next()
 		switch frame.Function[strings.LastIndex(frame.Function, ".")+1:] {
-		case "RenderCode", "renderCode", "writeVersionedError", "writeError", "writeErrorAt", "refusalPair", "writeHandlerError",
+		case "RenderCode", "WriteError", "renderCode", "writeVersionedError", "writeError", "writeErrorAt", "refusalPair", "writeHandlerError",
 			"codeProblem", "versionedProblem", "contextRefusalPair", "handlerProblem", "authenticationProblem", "envoyProblem",
 			"brokerLookupProblem", "brokerRefusalProblem", "brokerUnansweredProblem", "ambiguousTargetProblem":
 		default:

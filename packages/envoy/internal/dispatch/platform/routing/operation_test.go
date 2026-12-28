@@ -3,6 +3,7 @@ package routing
 import (
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -57,6 +58,24 @@ func TestAModuleDefaultFillsOnlyWhatAnOperationLeavesOut(t *testing.T) {
 	}
 	if declared.Policy.Scope != WriteScope("issue") || declared.Policy.Caller.Kind != CallerPerson {
 		t.Errorf("Declare returned %+v, want the stored policy", declared.Policy)
+	}
+}
+
+// The composition refuses a module default that only an operation's own declaration may state, so
+// it reads the defaults apart from the policy they filled.
+func TestAnOperationCarriesItsModulesDefaultsApartFromItsPolicy(t *testing.T) {
+	defaults := Policy{Caller: Caller{Kind: CallerPerson}, Scope: WriteScope("project")}
+	set := NewSet("scratch", defaults)
+	declared := Declare(set, scratchOperation(http.MethodPost, "/scratch", Policy{Scope: WriteScope("issue")}))
+	binding := Bind(Declare(set, boundOperation("/bound")), nil, Hooks{})
+	for name, facts := range map[string]OperationFacts{"the set": set.Operations()[0], "the operation": declared.Facts(), "its binding": binding.Facts()} {
+		if !reflect.DeepEqual(facts.Defaults, defaults) {
+			t.Errorf("%s gives the defaults %+v, want the module's own, %+v", name, facts.Defaults, defaults)
+		}
+	}
+	undeclared := scratchOperation(http.MethodPost, "/scratch", Policy{Scope: WriteScope("issue")})
+	if got := undeclared.Facts().Defaults; !reflect.DeepEqual(got, Policy{}) {
+		t.Errorf("an operation no set holds gives the defaults %+v, want none", got)
 	}
 }
 

@@ -37,7 +37,7 @@ func TestAnAnswerOfJSONOrBytesByRequestIsWrittenAndDecodedBothWays(t *testing.T)
 		return &RawOrJSON{Status: http.StatusOK, ContentType: "application/json", Body: versionJSON{Number: 3, Text: "v3 & text"}}, nil
 	}, Hooks{})
 	server := serve(t, 2, nil, func(r *http.Request) *Request {
-		return &Request{Query: versionQuery{Format: r.URL.Query().Get("format")}, PathValues: map[string]string{"number": r.PathValue("number")}, Version: 2}
+		return &Request{Query: versionQuery{Format: r.URL.Query().Get("format")}, PathValue: r.PathValue, Version: 2}
 	}, binding)
 
 	status, header, body := send(t, http.MethodGet, server.URL+"/api/v2/versions/3?format=raw", nil)

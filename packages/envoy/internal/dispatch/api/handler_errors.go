@@ -139,6 +139,23 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	writeProblem(w, handlerProblem(requestContext(r), s.problemFacts(), "", accesslog.ClosedByClient(w, err), err))
 }
 
+// codedRefusal is the coded refusal err holds, a module's (routing.CodeError) or this package's
+// own (apiError), as one type, so the mapping answers both alike.
+func codedRefusal(err error) (*routing.CodeError, bool) {
+	var refusal *routing.CodeError
+	if errors.As(err, &refusal) {
+		return refusal, true
+	}
+	var own *apiError
+	if errors.As(err, &own) {
+		return &routing.CodeError{
+			Code: own.code, Message: own.message, StatusOverride: own.statusOverride,
+			RetryAfter: own.retryAfter, Scope: own.scope,
+		}, true
+	}
+	return nil, false
+}
+
 // handlerProblem is writeHandlerError's mapping of err to its refusal, which writes its error
 // line where the refusal is a server fault, unless the request's client closed it (closed).
 func handlerProblem(ctx context.Context, facts problemFacts, operation string, closed bool, err error) *routing.Problem {
@@ -148,20 +165,19 @@ func handlerProblem(ctx context.Context, facts problemFacts, operation string, c
 		code, status := contextRefusalPair(ctx, apicode.SpecForm)
 		return routing.NewProblem(status, code, formRefusal.Error(), formRefusal.body(code), nil)
 	}
-	var apiErr *apiError
-	if errors.As(err, &apiErr) {
+	if refusal, coded := codedRefusal(err); coded {
 		header := http.Header{}
-		if apiErr.retryAfter > 0 {
-			header.Set("Retry-After", strconv.Itoa(apiErr.retryAfter))
+		if refusal.RetryAfter > 0 {
+			header.Set("Retry-After", strconv.Itoa(refusal.RetryAfter))
 		}
-		if apiErr.scope != "" {
-			header.Set("WWW-Authenticate", insufficientScopeChallenge(apiErr.scope))
+		if refusal.Scope != "" {
+			header.Set("WWW-Authenticate", insufficientScopeChallenge(refusal.Scope))
 		}
-		if apiErr.statusOverride != 0 {
-			return codeProblem(ctx, apiErr.code, apiErr.statusOverride, apiErr.message, header)
+		if refusal.StatusOverride != 0 {
+			return codeProblem(ctx, refusal.Code, refusal.StatusOverride, refusal.Message, header)
 		}
-		problem := codeProblem(ctx, apiErr.code, 0, apiErr.message, header)
-		if name, status, _ := codePair(contextAPIVersion(ctx), apiErr.code); status == http.StatusInternalServerError && !closed {
+		problem := codeProblem(ctx, refusal.Code, 0, refusal.Message, header)
+		if name, status, _ := codePair(contextAPIVersion(ctx), refusal.Code); status == http.StatusInternalServerError && !closed {
 			logProblem(ctx, facts, operation, slog.LevelError, "dispatch: API handler failed", err, "code", name)
 		}
 		return problem
@@ -378,6 +394,7 @@ func init() {
 		(*server).refuseStatusChangeKey,
 		(*server).refuseKeyed,
 		(*server).refusePriorityWrite,
+		routing.WriteError,
 	} {
 		handlerErrorWriters[runtime.FuncForPC(reflect.ValueOf(writer).Pointer()).Name()] = true
 	}
