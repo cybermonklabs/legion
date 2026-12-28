@@ -179,9 +179,8 @@ Keep the prefix separate so changes to listener wire types do not invalidate eve
 The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` from runfiles and puts the declared tools' directories first on `PATH`.
 `with_tools_test` drops each tool-provided variable from the target's `env_inherit` so the caller's value cannot replace the declared runfile.
 Tool declaration alone does not install or start a service.
-With `--config=ci`, cacheable tests start with a fixed system path.
-`bazel/sh/test-path.sh` prevents managed tool names from resolving to the runner's copies; targets declare those tools to put their runfiles first.
-An `external` test can inherit the caller's path because Bazel does not reuse its result.
+With `--config=ci`, tests start with a fixed system `PATH` by default.
+`bazel/sh/test-path.sh` prevents managed tool names from resolving to the runner's copies on that path.
 Declare what a cacheable test reads as a Bazel input, and use test-owned services for servers it needs.
 Connection addresses configure connections; they do not establish that a server belongs to the test.
 

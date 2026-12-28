@@ -333,10 +333,9 @@ def service_test_tags(tags):
     An owner tagged no-sandbox keeps it, and stays external whatever cacheable
     says, since its tests write outside the sandbox's writable paths. On Linux, svcinit keeps its
     assigned ports reserved until it exits (bazel/patches/rules_itest-hold-service-ports.patch).
-    This tag is for a test that starts its own servers and builds or runs host programs from the
-    checkout. For example, it can build a binary with the host's Go or run Claude Code under the
-    runner's HOME. Once those reads are declared inputs, the test drops no-sandbox and runs in
-    the sandbox."""
+    This tag is for a test that starts its own servers and needs access to the checkout or
+    another path outside its sandbox. The test declares the managed programs that it runs.
+    Once its files are declared inputs and its writes fit the sandbox, it drops no-sandbox."""
     kept = without(tags, SANDBOX_EXITS + ["block-network"])
     if "no-sandbox" in tags:
         return kept + ([] if "external" in kept else ["external"]) + ["no-sandbox"]

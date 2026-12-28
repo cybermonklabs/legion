@@ -21,11 +21,9 @@ startup and cleanup too. The service_test owns the caller's env and the public t
 service_runner_test builds that wrapping around any shell runner and its args; bazel/bun/defs.bzl's
 bun_test builds its service owners with it too.
 
-step_test: a command of a job that cannot run in the sandbox (a browser leg, the docs build, an
-image build, the Lean build): its command, from its working directory of the checkout
-(checkout.sh), on the runner with the services and tools the job's earlier steps set up. It is
-tagged no-sandbox, and its data names every file the command reads, which is what
-the tool hashes.
+step_test: a job's command that uses the checkout outside the sandbox. checkout.sh runs it from
+its working directory. The target is tagged no-sandbox and names every file it reads in data.
+Use tool_step_test (bazel/tools/defs.bzl) for a command that needs managed tools.
 
 A shell harness that starts containers is a tool_harness_test (bazel/tools/defs.bzl) with its
 images, not a harness_test: with-tools.sh loads them before the harness runs.
@@ -293,8 +291,8 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
         )
 
 def job_url_inherit(env_inherit, tags):
-    """Only tests that cannot reuse results get the job's service URLs or PATH."""
-    return with_job_urls(env_inherit or [], JOB_URLS + ["PATH"]) if "external" in tags else env_inherit or []
+    """Add the job's service variables for external tests."""
+    return with_job_urls(env_inherit or [], JOB_URLS) if "external" in tags else env_inherit or []
 
 def _timed_service_impl(ctx):
     ctx.actions.symlink(output = ctx.outputs.executable, target_file = ctx.executable._deadline)

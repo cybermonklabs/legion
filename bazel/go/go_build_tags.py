@@ -28,11 +28,8 @@ the fewer sets there are, the fewer times a change's importers compile. Whether 
 is never decided here: `go list -find`, run with the module's own toolchain for the target
 platform and the set, says so, so Go's own constraint grammar, file-name suffixes and
 toolchain names decide every answer. This script only reads which names a constraint uses
-(constraint_names) and which of those are tags (is_tag). The vets that loop over the sets it
-prints, so that a tag a file is built under is a set they vet, are the go_vet_darwin targets of
-bazel/go/defs.bzl (in packages/daemon, packages/envoy and packages/envoy/infra), its
-go_code_rules_vet target (//packages/envoy:code_rules_vet, for linux).
-The Darwin targets run cmd/vet, and the code-rule vet runs cmd/code-rules through go-vet-tool.sh.
+(constraint_names) and which of those are tags (is_tag). The derived tag-set check in
+`bazel/go/vet.bzl` compares this output with the sets declared by `go_vet` for the variant.
 """
 
 import itertools
