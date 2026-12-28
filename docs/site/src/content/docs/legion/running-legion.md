@@ -1346,6 +1346,7 @@ What each part is for:
   reads the state. A file that cannot be read refuses the start.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
+<<<<<<< fc6605045cdd14af1591bd50e57b9f9c64c1daef
 <<<<<<< 12de77c8958298e3fb36b9cab3d87f1ecd582090
 - **`consumer_names`** (optional) is how the daemon names its durable consumers,
   `legion-go-<project>-dispatch`, `-github`, `-wake`, the five more that `scoped_nats_intake` opens
@@ -1354,6 +1355,17 @@ What each part is for:
 =======
 - **`consumer_names`** (optional) is how the daemon names its five durable consumers,
   `legion-go-<project>-dispatch`, `-github`, `-wake`, `-kept` and the hand-off consumer
+=======
+- **`role_service`** (optional) is which side serves the roles of the daemon's stack: `true` for the
+  Envoy role service, `false` (the default) for the Envoy listener. That side takes each message of
+  the daemon to a role and answers who holds a role. The daemon never tries the other side after a
+  failed call. `true` needs `dispatch_url`, `nats_daemon_service_token_file`, `scoped_nats_intake: true`
+  and a `daemon/-/-` entry of the broker, and the daemon's row in the role service's
+  `ENVOY_ROLE_TRUSTED_SCOPES`. The daemon asks one question at its start: a missing row ends the
+  start with an error that names that setting, and no answer keeps the daemon waiting and not ready.
+- **`consumer_names`** (optional) is how the daemon names its four durable consumers,
+  `legion-go-<project>-dispatch`, `-github`, `-wake` and the hand-off consumer
+>>>>>>> 507e440f3fa
   `legion-go-<token>-answers`, `<token>` the project's letters and digits in lower case: `fixed` (the default) keeps those names,
 >>>>>>> refs/up/9239now
   and `fresh` makes a new name at each creation, `<logical>~<id>`, which the daemon's

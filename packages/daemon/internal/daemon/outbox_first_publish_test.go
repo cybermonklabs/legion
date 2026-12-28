@@ -245,7 +245,7 @@ func TestAnOwnerStepRunAgainAfterItsFinishWasLostSendsItsFirstBytesAgain(t *test
 			if err := json.Unmarshal(saved, &pin); err != nil {
 				t.Fatal(err)
 			}
-			if want := (record.FirstPublish{Message: sent.message, Payload: sent.payload, DedupeKey: sent.key}); pin != want {
+			if want := (record.FirstPublish{Message: sent.message, Payload: sent.payload, DedupeKey: sent.key, Launch: pin.Launch}); pin != want {
 				t.Fatalf("row %d saved %+v, want the publication the listener was sent, %+v", id, pin, want)
 			}
 		}

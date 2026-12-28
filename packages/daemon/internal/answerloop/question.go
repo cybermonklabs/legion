@@ -268,7 +268,7 @@ func (l *Loop) settle(ctx context.Context, q store.AnswerQuestion, origin Origin
 	switch {
 	case q.ReplyKind == string(answer.None):
 		return l.drop(ctx, &q, "the message asks the agent nothing; its exchange is in the conversation")
-	case q.PassReason == string(answer.ToolList):
+	case q.PassReason == string(answer.ToolList), endedUnanswered(q):
 		return l.passOnUnposted(ctx, q, origin)
 	}
 	if q.State != store.QuestionAppended {
@@ -759,6 +759,9 @@ type forwardCall struct {
 }
 
 func (l *Loop) forward(ctx context.Context, q store.AnswerQuestion, origin Origin) error {
+	if q.ForwardDelivered {
+		return l.passOnEnded(ctx, q, origin)
+	}
 	if err := l.move(ctx, &q, store.QuestionForwarded, q.State); err != nil {
 		return err
 	}
@@ -791,7 +794,11 @@ func (l *Loop) deliverForward(ctx context.Context, q store.AnswerQuestion, origi
 	}
 	payload.Text = text.String()
 	summary := fmt.Sprintf("A question for the %s of %s from %s", q.Role, q.Issue, origin.Asker)
+<<<<<<< fc6605045cdd14af1591bd50e57b9f9c64c1daef
 	holder, err := l.cfg.Envoy.Publish(ctx, notify.RoleTopicPrefix+string(q.Token), summary, payload, record.AfterRefusals(record.AnswerKeyPrefix+q.ID, q.ForwardRefusals))
+=======
+	taken, err := l.cfg.Envoy.Publish(ctx, notify.RoleTopicPrefix+string(q.Token), summary, payload, record.AfterRefusals(answerDedupePrefix+q.ID, q.ForwardRefusals))
+>>>>>>> 507e440f3fa
 	if errors.Is(err, notify.ErrPublishRefused) {
 		if noted := l.cfg.Store.NoteForwardRefusal(ctx, q.ID); noted != nil {
 			return fmt.Errorf("forward the question to %s: %w; counting the refusal did not confirm its commit: %w", q.Token, err, noted)
@@ -801,18 +808,42 @@ func (l *Loop) deliverForward(ctx context.Context, q store.AnswerQuestion, origi
 		l.cfg.Log.Info("answers: the forwarded question waits until the agent holds its role", "question", q.ID, "token", q.Token)
 		return nil
 	}
+	if ended := (*notify.EndedError)(nil); errors.As(err, &ended) {
+		return l.forwardEnded(ctx, q, origin, ended)
+	}
 	if err != nil {
 		return fmt.Errorf("forward the question to %s: %w", q.Token, err)
 	}
 	next := q
 	next.ForwardDelivered, next.UpdatedAt = true, l.cfg.Now().UTC()
-	notice := workerevent.Event{Kind: workerevent.Notice, Issue: q.Issue, Role: string(q.Role), Session: holder,
+	notice := workerevent.Event{Kind: workerevent.Notice, Issue: q.Issue, Role: string(q.Role), Session: taken.Holder,
 		Notice: payload.Kind, Reason: "question forwarded", TextSHA256: workerevent.TextDigest(payload.Text)}
 	if err := l.cfg.Store.DeliverForward(ctx, next, notice, store.QuestionForwarded); err != nil {
 		return err
 	}
 	l.logState(next, Reason(next.PassReason))
 	return nil
+}
+
+func (l *Loop) forwardEnded(ctx context.Context, q store.AnswerQuestion, origin Origin, ended *notify.EndedError) error {
+	l.cfg.Log.Warn("answers: the forwarded question ended before the agent read it", "question", q.ID, "token", q.Token, "reason", ended.Reason)
+	q.ForwardDelivered = true
+	if !l.cfg.Gate.Running(q.Token, q.Session) {
+		return l.move(ctx, &q, store.QuestionReceived, store.QuestionForwarded)
+	}
+	return l.passOnEnded(ctx, q, origin)
+}
+
+func (l *Loop) passOnEnded(ctx context.Context, q store.AnswerQuestion, origin Origin) error {
+	q.PassReason = string(ReasonNotAnswered)
+	if err := l.move(ctx, &q, store.QuestionReceived, q.State); err != nil {
+		return err
+	}
+	return l.passOnUnposted(ctx, q, origin)
+}
+
+func endedUnanswered(q store.AnswerQuestion) bool {
+	return q.ForwardDelivered && q.PassReason != "" && q.ReplyKind == "" && q.ReplyText == ""
 }
 
 func changeNote(issue string, facts IssueFacts) string {

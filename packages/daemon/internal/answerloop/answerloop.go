@@ -51,7 +51,7 @@ type Dispatch interface {
 
 type Envoy interface {
 	Send(ctx context.Context, m notify.Message) error
-	Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (string, error)
+	Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (notify.Published, error)
 }
 
 type Gate interface {
