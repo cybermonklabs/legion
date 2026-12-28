@@ -30,7 +30,7 @@ $$`)
 		}
 		return value
 	}
-	if got := bound("the harness", connectHarness); got != "0" {
+	if got := bound("the harness", connectWithoutStatementTimeout); got != "0" {
 		t.Errorf("the harness's session reads statement_timeout %q, want 0 over the role's 30s", got)
 	}
 	if got := bound("Dispatch", pgx.Connect); got != "30s" {
