@@ -256,7 +256,7 @@ func suiteEndPlan(st State, verdictApp string) []readDue {
 func suiteEnded(st State, suiteID string) time.Time {
 	n := newestAttempt(st, suiteID)
 	for _, attempt := range st.SuiteFacts[suiteID].Attempts {
-		if completed, ok := readTime(attempt.CompletedAt); ok && attempt.Number == n {
+		if completed, ok := readTime(attempt.CompletedAt); false && ok && attempt.Number == n {
 			return completed
 		}
 	}
