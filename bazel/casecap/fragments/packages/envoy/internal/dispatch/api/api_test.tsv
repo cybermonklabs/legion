@@ -4056,7 +4056,6 @@
 ["TestTheListIsTheSameWhicheverBuildMadeTheMoves"]	300
 ["TestTheListedClosedIssueHoldsAnOpenAsk"]	300
 ["TestTheListingAnswersTheFaultLists"]	300
-["TestTheListingAtACutAnswersWhatMainsGroupedJoinAnswered"]	300
 ["TestTheListsLeaveOutADeletedDocument"]	300
 ["TestTheListsPriorityFilterMatchesTheResolvedPriority"]	300
 ["TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle"]	300
