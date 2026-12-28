@@ -133,6 +133,7 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 	}
 	c.open = 0
 	h.lastCall = lastCall{verb: c.verb, at: h.now()}
+	c.paused = false
 	if err != nil {
 		h.lastCall.answer = "none"
 		return
