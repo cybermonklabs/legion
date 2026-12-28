@@ -203,6 +203,64 @@ func TestR35UnlistedIntermediateStatusKeepsOtherWritersRights(t *testing.T) {
 	}
 }
 
+func TestR35StoppedChildCannotResumeByReparenting(t *testing.T) {
+	t.Parallel()
+	for _, project := range []struct {
+		name    string
+		project managementProject
+	}{
+		{name: "listed", project: listedProject},
+		{name: "unlisted", project: unlistedProject},
+	} {
+		t.Run(project.name, func(t *testing.T) {
+			rig := provenSessionsRigOn(t, project.project.serving)
+			stored := ruleRig{database: rig.database}
+			architect := rig.provenSession(t, childStatusArchitect)
+			controller := rig.provenSession(t, childStatusController)
+			for _, stop := range []string{"person", "controller"} {
+				for _, departure := range []string{"clear_parent", "non_legion_parent"} {
+					for _, status := range []string{"todo", "in_progress"} {
+						t.Run(stop+"/"+departure+"/"+status, func(t *testing.T) {
+							parent := rig.issue(t, []string{"legion"}, "", "in_progress")
+							rig.publishRoles(t, parent, architectOf(childStatusArchitect))
+							child := rig.issue(t, nil, parent, "in_progress")
+							path := "/api/v2/issues/" + child
+							park := map[string]any{"status": "backlog"}
+							if stop == "person" {
+								requireTaken(t, "the person parks the active child", rig.asPerson(t, http.MethodPatch, path, park), http.StatusOK)
+							} else {
+								requireTaken(t, "the controller parks the active child", controller.send(t, http.MethodPatch, path, park), http.StatusOK)
+							}
+							stored.requireIssue(t, child, "backlog", parent)
+
+							var outside string
+							var destination any
+							keys := []string{child, parent}
+							if departure == "non_legion_parent" {
+								outside = rig.issue(t, nil, "", "in_progress")
+								destination = outside
+								keys = append(keys, outside)
+							}
+							requireTaken(t, "the person moves the parked child out of Legion's tree", rig.asPerson(t, http.MethodPatch, path,
+								map[string]any{"parent": destination}), http.StatusOK)
+							stored.requireIssue(t, child, "backlog", outside)
+							before := childStatusSnapshotOf(t, rig, keys...)
+
+							response := architect.send(t, http.MethodPatch, path, map[string]any{"parent": parent, "status": status})
+							if response.Code != http.StatusForbidden {
+								t.Errorf("reparent and resume returned HTTP %d, want 403 STATUS_WRITE_NOT_PERMITTED", response.Code)
+							} else {
+								requireChildStatusRefusal(t, response, "STATUS_WRITE_NOT_PERMITTED", "")
+							}
+							requireChildStatusUnchanged(t, rig, before, keys...)
+						})
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestManagingParentResumeRetriesCommitOneMove(t *testing.T) {
 	t.Parallel()
 	rig := provenSessionsRigOn(t, testServerOptions{})

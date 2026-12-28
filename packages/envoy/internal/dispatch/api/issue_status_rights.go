@@ -156,10 +156,10 @@ func (s *server) authorizeManagementWrite(ctx context.Context, q queryer, writer
 	active := slices.Contains(model.IssueStatusesInFlight, step.statusBefore)
 	daemon := writer.provesProjectDaemon(step.project)
 	managingPark := status == "backlog" && child && active && before.architect && after.architect && writer.actor.Proven && !daemon
-	parkedChild := childBefore && changesStatus && slices.Contains(model.IssueStatusesParked, step.statusBefore)
-	resume := parkedChild && status == "todo"
-	managingStart := provenSessions && parkedChild && before.architect && writer.actor.Proven &&
-		!daemon && slices.Contains(model.IssueStatusesInFlight, status)
+	changesParkedStatus := changesStatus && slices.Contains(model.IssueStatusesParked, step.statusBefore)
+	resume := childBefore && changesParkedStatus && status == "todo"
+	managingStart := provenSessions && changesParkedStatus && (before.architect || after.architect) &&
+		writer.actor.Proven && !daemon && (status == "todo" || slices.Contains(model.IssueStatusesInFlight, status))
 	repeatPark := repeatsBacklog && childBefore
 	listedProtected := listed && (child || (status == "backlog" && managed)) && !managingPark
 	statusProtected := listedProtected || resume || repeatPark ||
