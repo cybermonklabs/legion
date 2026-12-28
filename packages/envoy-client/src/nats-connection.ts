@@ -397,6 +397,12 @@ export async function connectNats(
       failures.add(error);
       brokerRefusals?.failed(error);
     };
+    const endRound = () => {
+      over = true;
+      const refusal = brokerRefusals?.roundEnded();
+      if (refusal?.droppedOn !== undefined) hooks.onTokenDropped?.(refusal.droppedOn, attempt);
+      return refusal;
+    };
     try {
       const nc = await boundedDial(
         dial,
@@ -409,14 +415,13 @@ export async function connectNats(
         clock
       );
       restoreCallerOptions(nc, timeout);
+      endRound();
       brokerRefusals?.admitted(dialedAt);
       return nc;
     } catch (error) {
       failed = error;
       dialFailed(error);
-      over = true;
-      const refusal = brokerRefusals?.roundEnded();
-      if (refusal?.droppedOn !== undefined) hooks.onTokenDropped?.(refusal.droppedOn, attempt);
+      const refusal = endRound();
       const waitMs = refusal?.waitMs ?? delayMs;
       if (
         !redialCures(error, options) ||
@@ -441,7 +446,6 @@ function restoreCallerOptions(nc: NatsConnection, timeout: number): void {
   const opened: ConnectionOptions & PatchedOptions = nc.options;
   opened.timeout = timeout;
   delete opened.abandonSignal;
-  delete opened.dialFailed;
 }
 
 interface PatchedOptions {
