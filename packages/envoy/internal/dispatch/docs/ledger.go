@@ -40,6 +40,7 @@ type Ledger struct {
 	announced       []ledgerAnnouncement
 	roomSyncSends   map[string]int
 	flushes         []*RoomFlush
+	inFlight        []inFlightRun
 	removals        map[string]map[string]heldRemoval
 	// kept for one release: decisions-step
 	stepRebuilt  []RebuiltDocument
@@ -339,12 +340,17 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, 
 }
 
 type pendingRoom struct {
-	head      int64
-	deletes   int64
-	recovered *int64
-	rebuilt   bool
-	appended  int64
-	changed   bool
+	head       int64
+	generation int64
+	deletes    int64
+	recovered  *int64
+	rebuilt    bool
+	appended   int64
+	changed    bool
+}
+
+func (pending *pendingRoom) historyHead() historyHead {
+	return historyHead{head: pending.head, generation: pending.generation}
 }
 
 func pendingRoomOf(ctx context.Context, tx pgx.Tx, room string) *pendingRoom {
@@ -668,6 +674,15 @@ func (l *Ledger) deferAnnouncement(artifactID string, version persistence.Versio
 	l.announced = append(l.announced, ledgerAnnouncement{artifactID: artifactID, head: version})
 }
 
+func (l *Ledger) replacedHistory(tx pgx.Tx, artifactID string) {
+	if l == nil || l.tx != tx {
+		return
+	}
+	l.announced = slices.DeleteFunc(l.announced, func(announced ledgerAnnouncement) bool {
+		return announced.artifactID == artifactID
+	})
+}
+
 func (l *Ledger) announceAppends(ctx context.Context) error {
 	if len(l.announced) == 0 {
 		return nil
@@ -681,9 +696,18 @@ func (l *Ledger) announceAppends(ctx context.Context) error {
 	l.announced = nil
 	l.noteRoomSyncSends(documentHeadChannel, len(rooms))
 	l.noteRoomSyncSends(documentChangedChannel, len(rooms))
-	return writeExec(ctx, l.tx, "announce the documents the transaction appended to", `
-		select `+announceDocumentHead("announced.room", "announced.head", "$3::text")+`
-		from unnest($1::text[], $2::bigint[]) with ordinality as announced(room, head, position)
+	return writeExec(ctx, l.tx, writeRoomStateWhat+" of the documents the transaction appended to", `
+		with announced as (
+			select room, head, position
+			from unnest($1::text[], $2::bigint[]) with ordinality as appended(room, head, position)
+		), state as (
+			insert into doc_room_state (artifact_id, head)
+			select room::uuid, head from announced
+			on conflict (artifact_id) do update set head = excluded.head
+			returning artifact_id, generation, head
+		)
+		select `+announceDocumentHead("announced.room", "state.head", "$3::text", "state.generation")+`
+		from announced join state on state.artifact_id = announced.room::uuid
 		order by announced.position
 	`, rooms, heads, l.service.processID)
 }
@@ -745,11 +769,9 @@ func txFromContext(ctx context.Context) (pgx.Tx, bool) {
 
 // A step that the transaction takes just before its COMMIT (store.BeforeCommit, the Legion fence's
 // among them) can refuse the transaction. Then no COMMIT was sent, so the outcome is known: Commit
-// returns the *store.BeforeCommitError that holds the step's error, the live writes are
-// dropped, and nothing reaches a room but one whose load had already taken in the transaction's
-// versions, which is failed and reloads the durable document. When the commit itself returns any
-// other error its outcome is taken as unknown, so the rooms the transaction wrote are failed and
-// reload the durable document.
+// returns the *store.BeforeCommitError that holds the step's error, the live writes are dropped, and
+// no room fails. When the commit itself returns any other error its outcome is taken as unknown, so
+// the rooms the transaction wrote are failed and reload the durable document.
 func (l *Ledger) Commit(ctx context.Context) error {
 	return l.CommitReading(ctx, nil)
 }
@@ -806,10 +828,18 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 			captures = append(captures, roomCapture{room: artifactID, capture: authorCapture{state: write.state}, shadow: shadow})
 		}
 	}
-	marks := l.takeRoomCursors()
-	err = l.service.commitConsuming(marks.commitContext(ctx), l.tx, captures, func(error) {
+	defer func() {
+		resolveInFlightRuns(l.inFlight, false)
+		l.inFlight = nil
+	}()
+	l.takeRoomCursors()
+	err = l.service.commitConsuming(ctx, l.tx, captures, func(error) {
 		l.endRebuilds()
 	})
+	if err == nil {
+		resolveInFlightRuns(l.inFlight, true)
+		l.inFlight = nil
+	}
 	if err == nil && l.service.afterLiveCommit != nil {
 		for _, artifactID := range l.order {
 			l.service.afterLiveCommit(artifactID)
@@ -818,12 +848,6 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	l.versions = nil
 	if err != nil {
 		if errors.As(err, new(*store.BeforeCommitError)) {
-			if l.service.afterRefusedCommit != nil {
-				for _, artifactID := range l.order {
-					l.service.afterRefusedCommit(artifactID)
-				}
-			}
-			marks.failStarted(l.service, err)
 			l.Discard()
 			return err
 		}
@@ -874,94 +898,29 @@ func (l *Ledger) countRoomSyncSends() {
 	l.roomSyncSends = nil
 }
 
-func (l *Ledger) takeRoomCursors() roomCursorMarks {
-	var marks roomCursorMarks
+func (l *Ledger) takeRoomCursors() {
 	taken := make(map[*RoomFlush]bool, len(l.flushes))
 	for _, artifactID := range l.order {
 		write := l.live[artifactID]
-		if flush := l.flushOf(artifactID, write.point.cursor); flush != nil {
-			taken[flush] = true
-			marks.advance(flush.cursor, flush.appended(write.versions))
-		} else {
-			marks.advance(write.point.cursor, write.versions)
+		if write.point.cursor != nil && write.point.cursor.historyGeneration() == write.generation {
+			if flush := l.flushOf(artifactID, write.point.cursor); flush != nil {
+				taken[flush] = true
+				l.recordInFlight(flush.cursor, flush.appended(write.versions))
+			} else {
+				l.recordInFlight(write.point.cursor, write.versions)
+			}
 		}
-		l.service.takeResidentVersions(&marks, artifactID, write.versions)
+		l.inFlight = append(l.inFlight, l.service.tookResidentVersions(artifactID, write.generation, write.versions)...)
 	}
 	for _, flush := range l.flushes {
 		if !taken[flush] {
-			marks.advance(flush.cursor, flush.appended(nil))
-		}
-	}
-	return marks
-}
-
-type roomCursorMarks struct {
-	cursors []roomCursorMark
-	loads   []roomLoadMark
-	started []string
-}
-
-type roomCursorMark struct {
-	cursor  *roomCursor
-	through int64
-	above   []int64
-}
-
-type roomLoadMark struct {
-	room     string
-	load     *roomLoad
-	appended int
-}
-
-func (marks *roomCursorMarks) advance(cursor *roomCursor, versions []persistence.Version) {
-	if len(versions) > 0 {
-		marks.mark(cursor)
-	}
-	advanceRoomCursorThrough(cursor, versions)
-}
-
-func (marks *roomCursorMarks) mark(cursor *roomCursor) {
-	if cursor == nil || slices.ContainsFunc(marks.cursors, func(marked roomCursorMark) bool { return marked.cursor == cursor }) {
-		return
-	}
-	through, above := cursor.held()
-	marks.cursors = append(marks.cursors, roomCursorMark{cursor: cursor, through: through, above: above})
-}
-
-func (marks *roomCursorMarks) moved() bool {
-	return len(marks.cursors) > 0 || len(marks.loads) > 0
-}
-
-func (marks *roomCursorMarks) commitContext(ctx context.Context) context.Context {
-	if !marks.moved() {
-		return ctx
-	}
-	return store.WithStepRefused(ctx, func(error) { marks.setBack() })
-}
-
-func (marks *roomCursorMarks) setBack() {
-	for _, marked := range marks.cursors {
-		marked.cursor.mu.Lock()
-		marked.cursor.through, marked.cursor.above = marked.through, marked.above
-		marked.cursor.mu.Unlock()
-	}
-	for _, marked := range marks.loads {
-		marked.load.mu.Lock()
-		started := marked.load.instance != nil
-		if !started {
-			marked.load.appended = marked.load.appended[:marked.appended]
-		}
-		marked.load.mu.Unlock()
-		if started {
-			marks.started = append(marks.started, marked.room)
+			l.recordInFlight(flush.cursor, flush.appended(nil))
 		}
 	}
 }
 
-func (marks *roomCursorMarks) failStarted(s *Service, cause error) {
-	for _, room := range marks.started {
-		s.failRoom(room, fmt.Errorf("a room started holding versions of a commit that rolled back: %w", cause))
-	}
+func (l *Ledger) recordInFlight(cursor *roomCursor, versions []persistence.Version) {
+	l.inFlight = recordInFlightRun(l.inFlight, cursor, versions)
 }
 
 type roomCapture struct {
