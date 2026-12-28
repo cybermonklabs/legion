@@ -534,7 +534,7 @@ func runEdgeCounterRows(t *testing.T) {
 			r.stamp.Advance(time.Minute)
 			switch kind {
 			case "renewal":
-				hold.renewThroughOutage(testwait.Context(t), r.harness.sessions, session.SessionEntry{MachineID: "test-machine"})
+				hold.renewThroughOutage(testwait.Context(t), r.harness.sessions, session.SessionEntry{MachineID: "test-machine"}, nil)
 			case "gap_mark_clear":
 				relays.repositoryGapSent(testwait.Context(t), id, mark)
 			default:
@@ -668,7 +668,7 @@ func runCounterZeroRow(t *testing.T) {
 				r.deps.consumers.awaitDeletes(testwait.Context(t))
 			case "edge renewal":
 				hold := &edgeTopicHold{sessionID: id, logger: logging.NewWithWriter("test", io.Discard), checkCounters: r.counters}
-				hold.renewThroughOutage(testwait.Context(t), r.harness.sessions, session.SessionEntry{MachineID: "test-machine"})
+				hold.renewThroughOutage(testwait.Context(t), r.harness.sessions, session.SessionEntry{MachineID: "test-machine"}, nil)
 			case "session reap":
 				r.stamp.Advance(time.Minute)
 				if err := r.harness.sessions.Put(id, session.SessionEntry{MachineID: "test-machine"}); err != nil {

@@ -440,6 +440,8 @@ func presenceRowOutage(t *testing.T) {
 			rig.placeElsewhere(t, c.sessionID, "PRIV")
 		}
 	}
+	const role = "legion-priv-priv-1-tester"
+	granted := mustGrantEpochRole(t, rig.deps.registry, cases[0].sessionID, newerInstance, role)
 	unread := newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), rig.projects, newEdgeWithheldCounter(metrics.New()), logging.New("test"))
 	unread.client = &http.Client{Transport: edgeBrokerTransport(func(*http.Request) (*http.Response, error) { return nil, errors.New("the broker is down") })}
 	rig.deps.repositories = unread
@@ -460,6 +462,13 @@ func presenceRowOutage(t *testing.T) {
 		records.requireHeld(t, c.sessionID, "after "+c.what, map[string]bool{olderInstance: true, newerInstance: c.written})
 	}
 	records.requireOutcomes(t, "after four registrations and two landed renewals", 6, 0, 0)
+	renewed, err := registryRoleKV(t, rig.deps.registry).Get(role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if written := records.storedAt(t, cases[0].sessionID, newerInstance); renewed.Revision() == granted.Revision || !renewed.Created().Before(written) {
+		t.Errorf("the heartbeat renewed %s at %s (revision %d, granted at %d) and wrote its presence record at %s, want the role renewed first: the presence write can take the request's last time", role, renewed.Created(), renewed.Revision(), granted.Revision, written)
+	}
 }
 
 func presenceRowGrants(t *testing.T) {

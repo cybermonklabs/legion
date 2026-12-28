@@ -25,7 +25,7 @@ What Envoy keeps:
     After the hour, a refusal records the listener's reason on the failed attempt.
 
   - A kept copy that names no sender session and that Dispatch does not answer for can end without notice.
-    This can happen at its hour, on a delivery-mode refusal, or at a terminal key conflict.
+    This can happen at its hour, on a delivery-mode refusal, at a terminal key conflict, or when the copy that Envoy forwards to a holder is too large for the server.
     The walk logs at ERROR and increments `envoy_role_kept_expired_unaccounted_total`.
     Only the hour-end drop also increments `envoy_role_kept_expired_total`.
 

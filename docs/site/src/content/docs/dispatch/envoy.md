@@ -583,11 +583,12 @@ dropped it. A dead letter quotes nothing of a message from Dispatch. A comment o
 named by its id and its `dispatch://` reference, where its event carries them, because its author
 can edit or delete it; any other message from Dispatch, such as an ask's, an issue's or a delivery
 receipt, is named by its event id alone. The listener also sends one when it drops a kept message
-inside its hour because the live holder does not take the message's delivery mode, and when its
-copy fits the server's payload limit only without the `Envoy-Origin-Subject` header, and a reader
-needs that header to tell who may see the message. `envoy_role_dead_letters_total` counts each of these. A
-message that a listener ends for that last reason before it keeps it, or while it takes over or hands
-over its session's messages, also sends one, which quotes nothing of the message;
+inside its hour because the live holder does not take the message's delivery mode, and when what Envoy
+adds to send the message to that holder takes it past the server's payload limit. That addition includes
+the `Envoy-Origin-Subject` header where a reader needs it to tell who may see the message.
+`envoy_role_dead_letters_total` counts each of these. A message that is too large in the same way when a
+listener takes over or hands over its session's messages also sends one, as does one that a
+listener cannot keep, forward or relay with that header; each quotes nothing of the message;
 `envoy_origin_copies_too_large_total` counts those. Where the session that held the role, or a replaced
 session, may have received the message, the letter names it, and says to look there before you send
 the message again. A kept message is dropped one hour after it was first

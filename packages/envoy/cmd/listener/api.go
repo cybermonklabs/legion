@@ -2204,7 +2204,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				supersedable, claim, verdict, decideErr = decideSoftClaim()
 				switch {
 				case verdict == roleHolderUnread:
-					writeBusUnavailable(w, unresolvedHolder(edgeScopeOf(r, nil), d.privateProjects.holdOf(r), body.Role, decideErr, logger))
+					writeBusUnavailable(w, unresolvedHolder(logger, body.Role, decideErr))
 					return
 				case verdict == roleGrantGuarded:
 					logger.Info("listener role claim refused: the grant guard cannot vouch that the process holding the role under this session id stopped renewing it",
@@ -2242,19 +2242,11 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				Sent:              sentSeries(d.checkCounters.RecordWrites, "term", "role_claim"),
 			})
 			if errors.Is(err, store.ErrRoleClaimContended) || errors.Is(err, errTakeoverUnrecorded) {
-				named := true
 				if errors.Is(err, errTakeoverUnrecorded) {
 					warnTakeoverUnrecorded(logger, d.clk().Now(), body.Role, body.SessionID, err)
-					var unrecorded takeoverUnrecordedError
-					if errors.As(err, &unrecorded) {
-						var namedErr error
-						named, namedErr = holderNamed(ctx, r, d, unrecorded.previous)
-						named = named && namedErr == nil
-					}
 				}
-				message := takeoverRefusalText(err, named)
 				w.Header().Set("Retry-After", "1")
-				writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: message, Code: listenerwire.CodeRoleClaimNotWritten})
+				writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: takeoverRefusalText(err, body.Role), Code: listenerwire.CodeRoleClaimNotWritten})
 				return
 			}
 			var stale *store.ErrRoleClaimRevisionMismatch
@@ -2344,10 +2336,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 					slog.String("session_id", body.SessionID),
 					slog.String("error", handoverErr.Error()))
 				w.Header().Set("Retry-After", "1")
-				if errors.Is(handoverErr, errHandoverUnrecorded) {
-					handoverErr = errHandoverUnrecorded
-				}
-				writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: handoverErr.Error(), Code: listenerwire.CodeHandoverUnrecorded})
+				writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: handoverRefusalText(handoverErr, body.Role), Code: listenerwire.CodeHandoverUnrecorded})
 				return
 			}
 			answer := roleSetResponse{Interest: item, HolderEpoch: granted.HolderEpoch()}
@@ -2392,8 +2381,8 @@ func roleHeldElsewhere(role string) map[string]any {
 // did not answer within its cap or that budget - the claim read or the holder's session read -
 // and is answered as the publish route answers it (writeBusUnavailable): the 503 with
 // Retry-After: 1 whose body begins busUnansweredPrefix and names the call, or the 413 and 400 a
-// refused key gets. At the edge a holder's session read that did not answer names no holder: it
-// is answered in the listener's own words, and logger gets the read's error (edgeScope.unresolved).
+// refused key gets. A holder's session read that did not answer names the role and no holder, and
+// logger gets the holder and the read's error (unresolvedHolder).
 //
 // Both answers carry claim_revision, the role bucket revision of the claim record the resolution
 // read: the revision the live holder's claim was read at on the 200, and on the 404 the revision
@@ -2466,7 +2455,7 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		if err != nil {
-			writeBusUnavailable(w, unresolvedHolder(scope, d.privateProjects.holdOf(r), role, err, logger))
+			writeBusUnavailable(w, unresolvedHolder(logger, role, err))
 			return
 		}
 		confirmed, confErr := scope.holderConfirmed(ctx, d.sessions, result)
@@ -3041,6 +3030,36 @@ func (d *listenerDeps) registerPass(
 
 func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger) http.HandlerFunc {
 	errRegistrationContinuity := errors.New("changing the registration principal requires its current key, its current proof, or a token of the person it names; with none of them this session's owner asks an operator to reset its record (`nats kv del envoy_known_sessions <session-id>`), which no caller does for itself: packages/envoy/README.md, \"Recovering a session whose registration key is lost\", holds the checks the operator makes first")
+	renewRoles := func(ctx context.Context, body listenerwire.SubscribeRequest, hold *edgeTopicHold, row store.Interest, registeredAt int64, level slog.Level, stated store.HolderStatement) store.RoleRenewal {
+		renewal, err := d.registry.RenewRoleClaims(ctx, body.SessionID, strings.TrimSpace(body.ClientInstanceID), row, registeredAt, hold.roleRule(), stated)
+		for _, dropped := range renewal.Dropped {
+			logger.LogEvent(level, "registry dropped a role claim renewal a claim landed under",
+				slog.String("role", dropped.Role), slog.String("session_id", body.SessionID),
+				slog.String("client_instance_id", strings.TrimSpace(body.ClientInstanceID)),
+				slog.Uint64("read_revision", dropped.ReadRevision))
+		}
+		for _, refused := range renewal.Superseded {
+			if stated.Refused(refused.Role) {
+				continue
+			}
+			logger.LogEvent(level, "registry refused a role claim renewal stating an older holder epoch than the claim's",
+				slog.String("role", refused.Role), slog.String("session_id", body.SessionID),
+				slog.String("client_instance_id", strings.TrimSpace(body.ClientInstanceID)),
+				slog.Uint64("stated_holder_epoch", stated.Epoch(refused.Role)),
+				slog.Uint64("holder_epoch", refused.HolderEpoch))
+		}
+		logger.LogEvent(slog.LevelDebug, "listener subscribe weighed the session's role claims",
+			slog.String("session_id", body.SessionID),
+			slog.Any("roles", renewal.Set),
+			slog.Any("renewed", renewal.Renewed),
+			slog.Any("superseded", renewal.SupersededRoles()))
+		if err != nil {
+			logger.Warn("listener subscribe left a role claim unrenewed",
+				slog.String("session_id", body.SessionID),
+				slog.String("error", err.Error()))
+		}
+		return renewal
+	}
 	registrationAnswer := func(ctx context.Context, body listenerwire.SubscribeRequest, requested []string, hold *edgeTopicHold, released []string, registered registeredSession, stated store.HolderStatement, statedNames map[string]string) (listenerwire.SubscribeResponse, map[string]struct{}, store.RoleRenewal) {
 		item, plan, delivery := registered.row, registered.plan, registered.delivery
 		uncaptured := registered.uncaptured
@@ -3083,34 +3102,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if delivery.relayed() && !delivery.creating {
 			d.consumers.relay.registered(body.SessionID, registered.epochChanged, delivery.heard, delivery.floor)
 		}
-		renewal, err := d.registry.RenewRoleClaims(ctx, body.SessionID, strings.TrimSpace(body.ClientInstanceID), registered.row, registered.registeredAt, hold.roleRule(), stated)
-		level := registrationLogLevel(registered.unchanged)
-		for _, dropped := range renewal.Dropped {
-			logger.LogEvent(level, "registry dropped a role claim renewal a claim landed under",
-				slog.String("role", dropped.Role), slog.String("session_id", body.SessionID),
-				slog.String("client_instance_id", strings.TrimSpace(body.ClientInstanceID)),
-				slog.Uint64("read_revision", dropped.ReadRevision))
-		}
-		for _, refused := range renewal.Superseded {
-			if stated.Refused(refused.Role) {
-				continue
-			}
-			logger.LogEvent(level, "registry refused a role claim renewal stating an older holder epoch than the claim's",
-				slog.String("role", refused.Role), slog.String("session_id", body.SessionID),
-				slog.String("client_instance_id", strings.TrimSpace(body.ClientInstanceID)),
-				slog.Uint64("stated_holder_epoch", stated.Epoch(refused.Role)),
-				slog.Uint64("holder_epoch", refused.HolderEpoch))
-		}
-		logger.LogEvent(slog.LevelDebug, "listener subscribe weighed the session's role claims",
-			slog.String("session_id", body.SessionID),
-			slog.Any("roles", renewal.Set),
-			slog.Any("renewed", renewal.Renewed),
-			slog.Any("superseded", renewal.SupersededRoles()))
-		if err != nil {
-			logger.Warn("listener subscribe left a role claim unrenewed",
-				slog.String("session_id", body.SessionID),
-				slog.String("error", err.Error()))
-		}
+		renewal := renewRoles(ctx, body, hold, registered.row, registered.registeredAt, registrationLogLevel(registered.unchanged), stated)
 		for _, role := range released {
 			warnings = append(warnings, hold.releasedRoleWarning(role))
 		}
@@ -3199,10 +3191,18 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			hold.presence = d.presence
 		}
 		present := presentEntry(body, machineID)
+		epochs, statedNames := statedEpochs(body.HolderEpochs)
+		stated := store.NewHolderStatement(epochs, holderShown(r, d, body.SessionID))
+		answerOutageBeforeRenewal := func(err error) {
+			d.registry.RecordRenewalFailures(body.SessionID, err)
+			hold.answerRepositoryOutage(ctx, w, r, refusals, d.sessions, present, func(renewedAt int64) {
+				row, _ := d.registry.Cached(body.SessionID)
+				renewRoles(ctx, body, hold, row, renewedAt, slog.LevelInfo, stated.AdoptingNone())
+			}, err)
+		}
 		topicRefusal, err := hold.refusal(ctx, body.Topics)
 		if err != nil {
-			d.registry.RecordRenewalFailures(body.SessionID, err)
-			hold.answerRepositoryOutage(ctx, w, r, refusals, d.sessions, present, err)
+			answerOutageBeforeRenewal(err)
 			return
 		}
 		if topicRefusal != nil {
@@ -3227,13 +3227,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			topicRefusal.writeRegistration(w, r, refusals, cause)
 			return
 		}
-		epochs, statedNames, err := statedEpochs(body.HolderEpochs, hold.roleRule())
-		if err != nil {
-			d.registry.RecordRenewalFailures(body.SessionID, err)
-			hold.answerRepositoryOutage(ctx, w, r, refusals, d.sessions, present, err)
+		if err := epochs.JudgeableBy(hold.roleRule()); err != nil {
+			answerOutageBeforeRenewal(err)
 			return
 		}
-		stated := store.NewHolderStatement(epochs, holderShown(r, d, body.SessionID))
 		if d.consumers != nil {
 			unlock, err := d.consumers.registrationLocks.lockWithin(ctx, body.SessionID)
 			if err != nil {
@@ -3290,12 +3287,16 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		defer move.refused()
 		renewed := false
 		answerFailure := func(err error) {
-			if !renewed {
-				d.registry.RecordRenewalFailures(body.SessionID, err)
-			}
-			if holdOutage(err) {
-				hold.answerRepositoryOutage(ctx, w, r, refusals, d.sessions, present, err)
+			outage := holdOutage(err)
+			switch {
+			case outage && renewed:
+				hold.answerRepositoryOutage(ctx, w, r, refusals, d.sessions, present, nil, err)
 				return
+			case outage:
+				answerOutageBeforeRenewal(err)
+				return
+			case !renewed:
+				d.registry.RecordRenewalFailures(body.SessionID, err)
 			}
 			var entryErr *sessionEntryWriteError
 			if errors.As(err, &entryErr) {
@@ -3335,7 +3336,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			answer, _, renewal := registrationAnswer(ctx, body, requested, hold, released, registered, stated, statedNames)
 			renewed = true
 			if len(renewal.Unjudged) > 0 {
-				hold.answerRepositoryOutage(ctx, w, r, refusals, d.sessions, present, unjudgedRoles(renewal))
+				hold.answerRepositoryOutage(ctx, w, r, refusals, d.sessions, present, nil, unjudgedRoles(renewal))
 				return
 			}
 			fenceCtx, cancelFence := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
@@ -3378,7 +3379,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		answer, uncaptured, renewal := registrationAnswer(ctx, body, requested, hold, released, registered, stated, statedNames)
 		if len(renewal.Unjudged) > 0 {
-			hold.answerRepositoryOutage(ctx, w, r, refusals, d.sessions, present, unjudgedRoles(renewal))
+			hold.answerRepositoryOutage(ctx, w, r, refusals, d.sessions, present, nil, unjudgedRoles(renewal))
 			return
 		}
 		recordedKey, proofHash, issueProof, rekey := admission.RegistrationKey(keyThumbprint, presentedProof, caller.ActsForPersonOf(admission.KeyPrincipal()))
@@ -3418,7 +3419,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 	}
 }
 
-func statedEpochs(stated map[string]uint64, rule store.RoleRule) (store.HolderEpochs, map[string]string, error) {
+func statedEpochs(stated map[string]uint64) (store.HolderEpochs, map[string]string) {
 	var epochs store.HolderEpochs
 	var names map[string]string
 	for name, epoch := range stated {
@@ -3435,15 +3436,7 @@ func statedEpochs(stated map[string]uint64, rule store.RoleRule) (store.HolderEp
 		}
 		epochs[key], names[key] = epoch, name
 	}
-	if rule == nil {
-		return epochs, names, nil
-	}
-	for key := range epochs {
-		if _, err := rule(key); err != nil {
-			return nil, nil, fmt.Errorf("weigh the holder epoch stated for role %s: %w", store.DiagnosticName(key), err)
-		}
-	}
-	return epochs, names, nil
+	return epochs, names
 }
 
 func holderShown(r *http.Request, d *listenerDeps, sessionID string) store.HolderShown {
@@ -3719,8 +3712,8 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		defer cancel()
 		projects, edge := heldProjects(r)
 		rule := requestRoleRule(projects, edge, d.privateProjects.holdOf(r))
-		epochs, statedNames, err := statedEpochs(body.HolderEpochs, rule)
-		if err != nil {
+		epochs, statedNames := statedEpochs(body.HolderEpochs)
+		if err := epochs.JudgeableBy(rule); err != nil {
 			writePrivateHoldError(w, err)
 			return
 		}

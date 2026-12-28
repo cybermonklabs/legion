@@ -47,6 +47,14 @@ const handoverMailCheckWindow = 30 * time.Second
 
 var errHandoverUnrecorded = errors.New("the claim landed, but the handover record of the session it replaces did not store, so claim again")
 
+func handoverRefusalText(err error, role string) string {
+	stated := errHandoverUnrecorded
+	if errors.Is(err, errHandoverUnjudged) {
+		stated = errHandoverUnjudged
+	}
+	return fmt.Sprintf("%s (role %s)", stated, role)
+}
+
 func publishHandover(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, previous, successor string) error {
 	if _, ok := bus.SessionConsumerName(successor); !ok {
 		return nil

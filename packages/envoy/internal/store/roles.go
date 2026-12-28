@@ -552,7 +552,23 @@ func (r *Registry) roleViewEpoch() uint64 {
 	return epoch
 }
 
+// HolderEpochs is the holder epochs a request states, by the claim key of each role
+// (RoleClaimKeyOf).
 type HolderEpochs map[string]uint64
+
+// JudgeableBy is the error of the first role of e whose rule could not be read, and nil where rule
+// answers each, whatever it answers.
+func (e HolderEpochs) JudgeableBy(rule RoleRule) error {
+	if rule == nil {
+		return nil
+	}
+	for role := range e {
+		if _, err := rule(role); err != nil {
+			return fmt.Errorf("weigh the holder epoch stated for role %s: %w", DiagnosticName(role), err)
+		}
+	}
+	return nil
+}
 
 type HolderShown func(ctx context.Context, holderSessionID string) bool
 
@@ -575,17 +591,25 @@ func (rule RoleRule) refuses(roleKey string) bool {
 // holds the epochs as the caller stated them and no rule over which roles the request may hold,
 // which is asked where each claim is weighed (RoleRule). The zero value states nothing.
 type HolderStatement struct {
-	epochs  HolderEpochs
-	shown   HolderShown
-	own     map[string]RoleClaim
-	refused map[string]uint64
-	judged  []string
+	epochs     HolderEpochs
+	shown      HolderShown
+	own        map[string]RoleClaim
+	refused    map[string]uint64
+	adoptsNone bool
 }
 
 // NewHolderStatement is the statement of epochs, weighed against the claims whose holder shown
 // shows; a nil shown shows every holder.
 func NewHolderStatement(epochs HolderEpochs, shown HolderShown) HolderStatement {
 	return HolderStatement{epochs: epochs, shown: shown}
+}
+
+// AdoptingNone is s for a renewal that runs before its registration is admitted: that renewal keeps
+// the claims the registration's process already renews, and takes over none that names no process
+// yet (Registry.RenewRoleClaims).
+func (s HolderStatement) AdoptingNone() HolderStatement {
+	s.adoptsNone = true
+	return s
 }
 
 // Epoch is the holder epoch s states for the role keyed roleKey, as its caller stated it, 0 for
@@ -605,7 +629,7 @@ func (s HolderStatement) Epoch(roleKey string) uint64 {
 // sent, so a claim granted after that write, to the same process too, and one that another process of
 // the session adopted are refused as superseded.
 func (s HolderStatement) JudgedBy(renewal RoleRenewal) HolderStatement {
-	judged := HolderStatement{epochs: s.epochs, shown: s.shown, own: renewal.sent, judged: renewal.Set}
+	judged := HolderStatement{epochs: s.epochs, shown: s.shown, own: renewal.sent, adoptsNone: s.adoptsNone}
 	if len(renewal.Superseded) > 0 {
 		judged.refused = make(map[string]uint64, len(renewal.Superseded))
 		for _, superseded := range renewal.Superseded {
@@ -624,7 +648,7 @@ func (s HolderStatement) Refused(roleKey string) bool {
 
 func (s HolderStatement) of(roleKey string) roleEpochStatement {
 	epoch := s.epochs[roleKey]
-	return roleEpochStatement{epoch: epoch, named: epoch != 0, shown: s.shown, own: s.own[roleKey]}
+	return roleEpochStatement{epoch: epoch, named: epoch != 0, shown: s.shown, own: s.own[roleKey], adoptsNone: s.adoptsNone}
 }
 
 func (s HolderStatement) namedRoles() []string {
@@ -638,10 +662,11 @@ func (s HolderStatement) namedRoles() []string {
 }
 
 type roleEpochStatement struct {
-	epoch uint64
-	named bool
-	shown HolderShown
-	own   RoleClaim
+	epoch      uint64
+	named      bool
+	shown      HolderShown
+	own        RoleClaim
+	adoptsNone bool
 }
 
 func (s roleEpochStatement) sent(claim RoleClaim) bool {
@@ -829,7 +854,7 @@ func (r *Registry) RoleClaim(ctx context.Context, role string) (RoleClaim, error
 	roles := r.roles()
 	entry, answered, err := bus.BoundedOn(ctx, roles, func() (nats.KeyValueEntry, error) { return roles.Get(role) })
 	if !answered {
-		return RoleClaim{}, fmt.Errorf("read role %s's claim: %w", role, err)
+		return RoleClaim{}, fmt.Errorf("read role %s's claim: %w", DiagnosticName(role), err)
 	}
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return RoleClaim{}, nil
@@ -859,15 +884,15 @@ func (r *Registry) readRoleRecordFromLeader(ctx context.Context, role string) (c
 	leader, answered, err := bus.BoundedOn(ctx, roles, func() (bus.LeaderEntry, error) { return roles.ReadFromLeader(ctx, role) })
 	switch {
 	case answered && ctx.Err() != nil && errors.Is(err, ctx.Err()):
-		return RoleClaim{}, 0, 0, fmt.Errorf("read role %s's claim: %w", role, ctx.Err())
+		return RoleClaim{}, 0, 0, fmt.Errorf("read role %s's claim: %w", DiagnosticName(role), ctx.Err())
 	case !answered, err != nil:
-		return RoleClaim{}, 0, 0, fmt.Errorf("read role %s's claim: %w", role, err)
+		return RoleClaim{}, 0, 0, fmt.Errorf("read role %s's claim: %w", DiagnosticName(role), err)
 	case leader.Kind == bus.LeaderAbsent:
 		return RoleClaim{}, 0, 0, nil
 	case leader.Kind == bus.LeaderMarker:
 		return RoleClaim{}, leader.Revision, parseHeaderEpoch(leader.Header), nil
 	case leader.Kind == bus.LeaderServerWritten:
-		return RoleClaim{}, 0, 0, fmt.Errorf("%w: role %s's key holds a message the server wrote", ErrMalformedRoleClaim, role)
+		return RoleClaim{}, 0, 0, fmt.Errorf("%w: role %s's key holds a message the server wrote", ErrMalformedRoleClaim, DiagnosticName(role))
 	}
 	claim, err = DecodeRoleClaim(leader.Value)
 	if err != nil {
@@ -884,7 +909,7 @@ func (r *Registry) readRoleRecordPastFromLeader(ctx context.Context, role string
 			return claim, revision, floorEpoch, err
 		}
 		if err := clock.Real().Sleep(ctx, roleEpochWaitMin); err != nil {
-			return RoleClaim{}, 0, 0, fmt.Errorf("read role %s's claim: %w", role, err)
+			return RoleClaim{}, 0, 0, fmt.Errorf("read role %s's claim: %w", DiagnosticName(role), err)
 		}
 	}
 }

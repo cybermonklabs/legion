@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1015,9 +1016,9 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			}
 			continue
 		}
-		if originCopyTooLarge(forwarded) {
+		if copyTooLarge(forwarded) {
 			cfg.attemptCache.Clear(key, holder)
-			if err := endCopy(stored, keptTooLargeVerdict(&cfg, role, stored, item, judged.at, duplicate || claim.forwardUnconfirmed())); err != nil {
+			if err := endCopy(stored, keptTooLargeVerdict(&cfg, role, stored, item, judged.at, duplicate || claim.forwardUnconfirmed(), slog.String("error", forwarded.Error()))); err != nil {
 				result.end, err = roleKeepWriteFailed(err)
 				return result, err
 			}
@@ -1283,7 +1284,7 @@ func keptKeyConflictVerdict(cfg *listenerDeliveryHandlerConfig, role string, sto
 	return verdict
 }
 
-func keptTooLargeVerdict(cfg *listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, item contracts.Envelope, at time.Time, forwarded bool) keptCopyVerdict {
+func keptTooLargeVerdict(cfg *listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, item contracts.Envelope, at time.Time, forwarded bool, attrs ...slog.Attr) keptCopyVerdict {
 	kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
 	untold := unaccountedKeptCopy(kind, forwarded)
 	return keptCopyVerdict{
@@ -1293,7 +1294,7 @@ func keptTooLargeVerdict(cfg *listenerDeliveryHandlerConfig, role string, stored
 		report: func() {
 			untold.count(*cfg)
 			reportOriginCopyTooLarge(*cfg, slog.LevelError, originCopyDrain, stored.Keep.Origin, stored.Sequence, item,
-				append([]slog.Attr{slog.String("role", role)}, untold.attrs()...)...)
+				slices.Concat([]slog.Attr{slog.String("role", role)}, attrs, untold.attrs())...)
 		},
 	}
 }
@@ -1389,7 +1390,7 @@ func (d keptRoleDrop) explanation() string {
 		return reason
 	}
 	if d.reason == deadLetterTooLarge {
-		reason := "Envoy adds a header that names where the message was first published. With that header, the message is too large for the message bus, so Envoy could not send it."
+		reason := "Envoy adds data to a message when it sends the message to a session. With that data, the message is too large for the message bus, so Envoy could not send it."
 		if d.forwarded {
 			reason += " An earlier forward attempt may have reached a holder."
 		}

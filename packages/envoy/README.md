@@ -526,7 +526,7 @@ A token sees no private project unless it names it, whatever its project scope.
 - **Roles**: `POST /v1/roles/set` and `GET /v1/roles/{role}` refuse a role that works for a private project the token does not name, in either form of its name, with `403 role_not_in_project`.
   A read of any other role whose holder the rule hides (see **Reads**), live or lapsed, answers as the read of a role no claim holds, and a claim's `409` names no such holder and no revision of its claim;
   a lapsed holder whose session entry is gone is judged by its known-session record.
-  A claim's `503` for a takeover record that did not store names no such holder either, nor the record's failure.
+  A claim's `503` for a takeover record that did not store, and for a handover whose record or notice did not store or that could not be judged, names the role and no session to any caller, nor the failure: it carries no `holder_epoch`, and the listener's log line has both.
   A claim whose `previous_session_id` names a session the rule hides or cannot judge is told what one is told that names a session no store knows, that the handover is pending, and the claim itself sends the claimant that notice, unless the claim is refused for its own credential or registration, or because the known-session bucket is not open;
   one that names a session of its own principal hands over as any other claim does, with no warning.
   Whether a handover record is written and messages are handed over does not depend on this rule.
@@ -534,7 +534,7 @@ A token sees no private project unless it names it, whatever its project scope.
   A claim that names the role's holder as the session it replaces can take the role from it, also where the rule hides that holder from the caller; a soft claim leaves the role to a live holder of another client process.
   A publish to the lane of a role whose holder the rule hides is still forwarded to that holder, and its answer names no holder, as the edge's answer names none it does not show;
   one handed to a stopped Legion agent names that agent as `recipient` only where the rule shows it.
-  While the rule may hide anything from the token, a read of a holder's session that did not answer is the `503` in the listener's own words, naming no holder, since that read is the one that would tell whether the token may see it.
+  A read of a holder's session that did not answer is a `503` that names the role and no holder, for every caller: that read is also the one that would tell whether the token may see the holder.
   A role effect that states `holder_epochs` counts such a holder as hidden and gets the effect's own checks, with no `503`, and so does one whose read of the holder does not answer within `roleHolderReadTimeout`, so a stated epoch tells nothing of a holder the token may not see.
   A role claim writes its credential only once it lands - a hard claim taken, a soft or conditional claim granted - and a refused claim (`409`) leaves the session's credential as it was.
   A claim that lands with a broker token writes that token's projects and broker-token mark on the session's entry, and its projects on the session's known-session record, so a session that stops is judged by the broker token that last registered or claimed;

@@ -1312,18 +1312,23 @@ func (r *SessionRegistry) ClearRepositoryGap(ctx context.Context, sessionID, mar
 	return err
 }
 
-func (r *SessionRegistry) RenewWithin(ctx context.Context, sessionID string, owns func(SessionEntry) bool, sent bus.Sent) (renewed bool, err error) {
-	return r.rewriteStoredEntry(ctx, sessionID, "renew it", nil, func(entry *SessionEntry) bool {
+func (r *SessionRegistry) RenewWithin(ctx context.Context, sessionID string, owns func(SessionEntry) bool, sent bus.Sent) (renewedAt int64, err error) {
+	renewed, err := r.rewriteStoredEntry(ctx, sessionID, "renew it", nil, func(entry *SessionEntry) bool {
 		if !owns(*entry) {
 			return false
 		}
 		recorded := entry.CredentialRecorded()
-		entry.UpdatedAt = r.now().UnixMilli()
+		renewedAt = r.now().UnixMilli()
+		entry.UpdatedAt = renewedAt
 		if recorded {
 			entry.CredentialAt = entry.UpdatedAt
 		}
 		return true
 	}, sent)
+	if !renewed {
+		return 0, err
+	}
+	return renewedAt, err
 }
 
 func (r *SessionRegistry) Get(sessionID string) (SessionEntry, error) {

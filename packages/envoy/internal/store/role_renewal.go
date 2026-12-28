@@ -20,9 +20,8 @@ type RoleRenewal struct {
 	Superseded []SupersededRenewal
 	Dropped    []DroppedRenewal
 	Unjudged   []string
-	// RuleErr is why the caller's rule could not be read for the roles of Unjudged, nil for none.
-	RuleErr error
-	sent    map[string]RoleClaim
+	RuleErr    error
+	sent       map[string]RoleClaim
 }
 
 // SupersededRoles is the roles of r.Superseded, in its order.
@@ -140,10 +139,10 @@ type claimRenewal struct {
 // it, and any other listener holds a broker token to the private projects it names. It is asked
 // once for each role, where the renewal weighs that role. A role it refuses is not renewed; freeing
 // such a claim is ReleaseRefusedRoleClaims', which the listener asks before it registers the
-// session. A role whose rule could not be read is renewed as the paragraphs above say where stated
-// names no epoch for it, so an outage of the rule costs no session its claim; where stated names
-// one, the renewal cannot tell whether the request may weigh that claim at all, so it neither reads
-// nor writes it and answers it in RoleRenewal.Unjudged.
+// session. A role whose rule could not be read is renewed as the paragraphs above say, so an outage
+// of the rule costs no session its claim. Where stated names an epoch for that role, it is also
+// answered in RoleRenewal.Unjudged: the renewal weighed the epoch, and cannot tell whether the
+// request may learn what came of it.
 //
 // stated is what the registration states of the roles it renews (HolderStatement); the zero
 // statement states nothing. A role it states an epoch for is read from the role bucket stream's
@@ -157,9 +156,10 @@ type claimRenewal struct {
 // judged (HolderStatement.JudgedBy), each role that renewal refused is answered as it refused it,
 // whether or not it is in this renewal's set, once holds is asked of it, with no read or write of
 // its claim; and every other role is weighed against the stated epoch, as above, except that the
-// claim that renewal's own write of the role sent, answered or not, is not refused. A stated role
-// whose rule cannot be read (RoleRenewal.Unjudged) is recorded as a renewal failure, unless that
-// earlier renewal judged it.
+// claim that renewal's own write of the role sent, answered or not, is not refused. Under a
+// statement that adopts no claim (HolderStatement.AdoptingNone) a claim that names no process is
+// renewed only by a registration that states none, and only where such a registration renewed it
+// before.
 func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanceID string, record Interest, registeredAt int64, holds RoleRule, stated HolderStatement) (RoleRenewal, error) {
 	set, _ := r.weighedRoles(sessionID, record.Topics)
 	var renewal RoleRenewal
@@ -197,12 +197,6 @@ func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanc
 		}
 		renewal.Superseded = append(renewal.Superseded, SupersededRenewal{Role: role, HolderEpoch: stated.refused[role]})
 	}
-	for _, role := range renewal.Unjudged {
-		if !slices.Contains(stated.judged, role) {
-			r.renewalFailures.record(r.now(), renewalFailureKey{role: role, sessionID: sessionID},
-				fmt.Errorf("renew role %s's claim held by %s: the request's rule could not be read: %w", DiagnosticName(role), sessionID, renewal.RuleErr))
-		}
-	}
 	return renewal, errors.Join(failures...)
 }
 
@@ -211,13 +205,12 @@ func (renewal *RoleRenewal) weighs(role string, holds RoleRule, stated HolderSta
 		return true
 	}
 	held, err := holds(role)
-	switch {
-	case err == nil:
+	if err == nil {
 		return held
-	case stated.Epoch(role) != 0:
+	}
+	if stated.Epoch(role) != 0 {
 		renewal.Unjudged = append(renewal.Unjudged, role)
 		renewal.RuleErr = err
-		return false
 	}
 	return true
 }
@@ -441,7 +434,7 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 	key := renewalFailureKey{role: role, sessionID: sessionID}
 	claim, err := stated.readClaim(ctx, r, role)
 	if err != nil {
-		err = fmt.Errorf("renew role %s's claim held by %s: %w", role, sessionID, err)
+		err = fmt.Errorf("renew role %s's claim held by %s: %w", DiagnosticName(role), sessionID, err)
 		r.renewalFailures.record(r.now(), key, err)
 		return claimRenewal{}, err
 	}
@@ -454,10 +447,10 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 			if claim.HolderSessionID != sessionID || claim.HandedBack {
 				return false
 			}
-			if claim.ClientInstanceID == "" {
-				return clientInstanceID == "" || !claim.RenewedWithoutProcess
+			if claim.ClientInstanceID == "" && !claim.RenewedWithoutProcess {
+				return !stated.adoptsNone
 			}
-			return claim.HeldByProcess(clientInstanceID)
+			return claim.ClientInstanceID == clientInstanceID
 		},
 		prepare: func(ctx context.Context, claim RoleClaim) (func() (uint64, error), error) {
 			renewed := claim
@@ -486,7 +479,7 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 	})
 	switch {
 	case err != nil:
-		err = fmt.Errorf("renew role %s's claim held by %s: %w", role, sessionID, err)
+		err = fmt.Errorf("renew role %s's claim held by %s: %w", DiagnosticName(role), sessionID, err)
 		r.renewalFailures.record(r.now(), key, err)
 		return claimRenewal{sent: sent}, err
 	case outcome == roleClaimWriteLanded:
@@ -550,8 +543,11 @@ func (f *renewalFailures) prune(now time.Time, window time.Duration) {
 }
 
 // RecordRenewalFailures records cause against each role a renewal of sessionID would weigh, for a
-// registration refused before it renewed any (RenewalFailedWithin). A renewal records its own
-// failures (RenewRoleClaims).
+// registration that failed before its own renewal (RenewalFailedWithin). A renewal records its own
+// failures (RenewRoleClaims). When the failure is an outage of a read the registration needs, the
+// listener still renews the roles after this record. A role renewed then loses the record, and any
+// other keeps it, one refused as superseded included: the 503 does not tell the process of that
+// refusal.
 func (r *Registry) RecordRenewalFailures(sessionID string, cause error) {
 	var topics []string
 	if row, ok := r.Cached(sessionID); ok {
