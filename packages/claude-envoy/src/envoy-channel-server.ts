@@ -2836,7 +2836,6 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     serialized,
     shutdownSettleMs,
     deregister,
-    showNotice,
     displayPendingGap,
     ledger,
     restoreDelivery,

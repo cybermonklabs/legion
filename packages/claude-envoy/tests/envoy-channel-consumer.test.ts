@@ -1539,7 +1539,9 @@ test("failed status preserves gap_pending; restart retells and clears at turn-st
     expect(afterReject.consumer?.gap_floor).toBeUndefined()
   } finally {
     for (const write of held.pending) {
-      try { write.resolve() } catch {}
+      try {
+        write.resolve()
+      } catch {}
     }
     await session.shutdown()
   }
@@ -1780,7 +1782,9 @@ test("pending status bound to relay A is not confirmed on relay B after handoff 
     await settled()
 
     // No additional gap notifications written for relay B
-    const gapWrites = held.written.filter((w) => w.status === true && w.content?.includes("72 hours"))
+    const gapWrites = held.written.filter(
+      (w) => w.status === true && w.content?.includes("72 hours"),
+    )
     expect(gapWrites).toHaveLength(1) // only relay A's
   } finally {
     for (const write of held.pending) write.resolve()

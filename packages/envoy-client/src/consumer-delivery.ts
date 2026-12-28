@@ -256,7 +256,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const tellGap = (
     kind: ConsumerGapNotice["kind"],
     onAccepted?: () => void,
-    onRejected?: () => void,
+    onRejected?: () => void
   ): GapAcceptance => {
     if (kind === "stream_recreated") replacedTold = true;
     try {
@@ -690,7 +690,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
                 pendingFloor = undefined;
                 persist();
               }
-            },
+            }
           );
           if (acceptance === "accepted") {
             if (canSetFloor) {
@@ -714,7 +714,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
                 persist();
               }
             },
-            undefined,
+            undefined
           );
           if (retell === "accepted") {
             gapPending = false;
