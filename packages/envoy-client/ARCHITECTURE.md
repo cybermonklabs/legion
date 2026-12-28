@@ -8,7 +8,7 @@ pi-envoy, pi-legion, pi-shared and claude-envoy (the Claude Code and Codex hosts
 
 - Listener access: the client of the listener's `/v1` contracts, the role reads, and the NATS connection options every session plugin dials with.
 
-- Inbound delivery: the envelope renderer, the session end of the listener's consumer relay ("Session consumers" in `packages/envoy/docs/architecture.md`), the delivery ledger, and the topic policy the hosts share.
+- Inbound delivery: the envelope renderer, divided into named steps (the envelope read, the Dispatch frame, the event card, its record and the bounded encoding), the session end of the listener's consumer relay ("Session consumers" in `packages/envoy/docs/architecture.md`), the delivery ledger, and the topic policy the hosts share.
   A host keeps only how it shows a card, warns and persists.
 
 - Dispatch access: the HTTP client, the `dispatch` command, and what a host adds to a session's context.
@@ -53,6 +53,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - A client never leaves a topic out of a registration for being outside the stream subjects it was built with; the listener judges each topic against the deployed stream.
   During a roll that stream can capture subjects a newer build added, and a topic left out would drop out of the session's consumer filter.
+
+- NATS connections use nats.js v3: `@nats-io/transport-node` and `@nats-io/nats-core`.
+  `@nats-io/jetstream` and `@nats-io/kv` are test-only dependencies, since a session reads its frames from the listener's relay and opens no stream or bucket itself.
 
 ## Build and deploy
 
