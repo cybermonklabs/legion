@@ -1,5 +1,10 @@
 import { QUESTION_HEAD, textHead } from "./ask-answer";
-import { type DeliveryReplyArgs, type DispatchDelivery, directReplyCommand } from "./delivery";
+import {
+  type DeliveryReplyArgs,
+  type DispatchDelivery,
+  directReplyCommand,
+  messageReplyCommand,
+} from "./delivery";
 import { commandLine } from "./dispatch-command";
 import { DispatchWriteLandedError, writeOutcomeUnknown } from "./dispatch-http";
 import { fenceFor } from "./human-edit";
@@ -44,24 +49,46 @@ function lostWords(
     : undefined;
 }
 
+interface PostCommands {
+  readonly name: string;
+  readonly send: string;
+  readonly read: string;
+}
+
+function commandsOf(delivery: DispatchDelivery): PostCommands | undefined {
+  const { direct, id, issueKey, resource } = delivery;
+  if (direct === true) {
+    return {
+      name: `comment ${id}`,
+      send: directReplyCommand(id),
+      read: commandLine("dispatch_read", { comment: id }),
+    };
+  }
+  if (resource !== "message" || issueKey !== null) return undefined;
+  return {
+    name: `message ${id}`,
+    send: messageReplyCommand(id, issueKey),
+    read: commandLine("dispatch_read", { message: id }),
+  };
+}
+
 export function lostAnswerNotice(
   delivery: DispatchDelivery,
   result: DeliveryReplyArgs,
   error: unknown
 ): string | undefined {
-  if (delivery.direct !== true) return undefined;
+  const commands = commandsOf(delivery);
   const words = lostWords(delivery, result, error);
-  if (words === undefined) return undefined;
+  if (commands === undefined || words === undefined) return undefined;
+  const { name, read, send } = commands;
   const { what, held, again } = words;
-  const post = `(comment ${delivery.id}): ${textHead(delivery.body, QUESTION_HEAD)}`;
+  const post = `(${name}): ${textHead(delivery.body, QUESTION_HEAD)}`;
   const quoted = result.body ?? result.error ?? "";
   const fence = fenceFor(quoted);
   const text = `${held}:\n${fence}\n${quoted}\n${fence}`;
-  const send = directReplyCommand(delivery.id);
   if (!(error instanceof DispatchWriteLandedError || writeOutcomeUnknown(error))) {
     return `Dispatch did not store ${what} ${post}\n${text}\nTo ${again}: ${send}`;
   }
-  const read = commandLine("dispatch_read", { comment: delivery.id });
   return `Dispatch may have stored ${what} ${post}\n${text}\nRead the conversation first: ${read}\nIf it is not there, ${again}: ${send}`;
 }
 
