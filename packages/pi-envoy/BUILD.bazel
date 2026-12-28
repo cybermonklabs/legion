@@ -55,6 +55,7 @@ _OMP_NATS = [
     "extensions/card-answer-lists-omp.test.ts",
     "extensions/card-delivery-omp.test.ts",
     "extensions/card-subagent-replies-omp.test.ts",
+    "extensions/card-subagent-replies-worker-thread-omp.test.ts",
     "extensions/live-stop-long-session-omp.test.ts",
     "extensions/live-stop-omp.test.ts",
     "extensions/session-surface-context-omp.test.ts",
@@ -104,12 +105,48 @@ bun_output(
     tools = ["//bazel/tools:omp"],
 )
 
+_LIFECYCLE_TESTS = [
+    "extensions/envoy-relay-socket.test.ts",
+    "extensions/stopping-gates.test.ts",
+    "extensions/stopping-registration.test.ts",
+    "extensions/stopping-session.test.ts",
+    "src/skills-guard.test.ts",
+]
+
+_REGISTRATION_TESTS = [
+    "extensions/consumer-delivery-outage.test.ts",
+    "extensions/heartbeat-registration.test.ts",
+    "extensions/registration-retry.test.ts",
+]
+
+bun_test(
+    name = "bun_test_lifecycle",
+    size = "small",
+    srcs = _LIFECYCLE_TESTS,
+    bun_args = _TIMEOUT,
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "bun_test_registration",
+    size = "small",
+    srcs = _REGISTRATION_TESTS,
+    bun_args = _TIMEOUT,
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+)
+
 bun_test(
     name = "bun_test",
     size = "small",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = _OMP + [
+        exclude = _OMP + _LIFECYCLE_TESTS + _REGISTRATION_TESTS + [
             _ENVOY,
             "extensions/role-topics.test.ts",
             "scripts/prepack.test.ts",
@@ -394,8 +431,3 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
-
-exports_files(
-    ["ARCHITECTURE.md"],
-    visibility = ["//scripts:__pkg__"],
-)

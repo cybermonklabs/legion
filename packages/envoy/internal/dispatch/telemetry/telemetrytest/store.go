@@ -5,10 +5,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,14 +42,14 @@ func schemaGrants() []string {
 }
 
 type Options struct {
-	ClickHouseURL        string
-	ClickHouseNative     string
-	NATSURL              string
-	ReaderBinary         string
-	WithoutCI, KeepStore bool
-	NotificationLanes    []string
-	Replicas             int
-	Logger               *slog.Logger
+	ClickHouseURL         string
+	ClickHouseNative      string
+	NATSURL               string
+	ReaderBinary          string
+	WithoutCI, KeepSchema bool
+	NotificationLanes     []string
+	Replicas              int
+	Logger                *slog.Logger
 
 	replicaNative [2]string
 	prebuilt      bool
@@ -155,7 +153,7 @@ func Start(t testing.TB, options Options) *Store {
 			}
 			return fmt.Sprint(ready), ready
 		})
-	} else if options.prebuilt && options.KeepStore {
+	} else if options.prebuilt && options.KeepSchema {
 		if err := emptyStore(ctx, admin); err != nil {
 			t.Fatal(err)
 		}
@@ -190,13 +188,27 @@ func PrebuiltStoreReady(ctx context.Context, admin *telemetry.Client) (bool, err
 }
 
 func emptyStore(ctx context.Context, admin *telemetry.Client) error {
-	statements := []string{"DROP USER IF EXISTS " + Reader.User + ", " + DispatchReader.User}
-	for _, table := range append(slices.Sorted(maps.Keys(TypedTables)), "bus") {
-		statements = append(statements, "TRUNCATE TABLE events."+table+" SYNC")
-	}
-	for _, statement := range statements {
+	for _, statement := range []string{
+		"DROP DATABASE IF EXISTS control SYNC",
+		"DROP USER IF EXISTS " + Reader.User + ", " + DispatchReader.User,
+	} {
 		if err := admin.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("empty the store: %s: %w", statement, err)
+		}
+	}
+	return EmptyTables(ctx, admin)
+}
+
+// EmptyTables removes every row of the events database but the versions of the migrations it has applied.
+func EmptyTables(ctx context.Context, admin *telemetry.Client) error {
+	const filled = "SELECT DISTINCT table FROM system.parts WHERE active AND database = 'events' AND table != 'legion_schema_versions' FORMAT TabSeparated"
+	tables, err := admin.Query(ctx, filled)
+	if err != nil {
+		return fmt.Errorf("list the tables of events that hold rows: %w", err)
+	}
+	for table := range strings.FieldsSeq(tables) {
+		if err := admin.Exec(ctx, "TRUNCATE TABLE events."+table+" SYNC"); err != nil {
+			return fmt.Errorf("empty events.%s: %w", table, err)
 		}
 	}
 	return nil
