@@ -96,7 +96,7 @@ internal/store Store.LeftPods 1 issue-probe
 internal/store Store.LiveClaimsTx 1 live
 internal/store Store.LongClaimIssues 1 shown
 internal/store Store.MergedHeads 1 issue
-internal/store Store.PlanAgents 1 token
+internal/store Store.PlanAgents 1 issue
 internal/store Store.PodKeepOf 1 token
 internal/store Store.PutClaimActivity 1 token
 internal/store Store.PutClaimStep 1 token

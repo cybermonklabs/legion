@@ -519,7 +519,7 @@ func fixtureRows(t *testing.T) []planRow {
 			_, err := f.st.PodKeepOf(ctx, "legion", "LEGION-41")
 			return err
 		}),
-		one("internal/store Store.PlanAgents 1", byAgentTokens(2), func(ctx context.Context, f *planFixture) error {
+		one("internal/store Store.PlanAgents 1", scans(pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: 2}, byIssueScan(2)), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.PlanAgents(ctx, "legion", "LEGION-41")
 			return err
 		}),
