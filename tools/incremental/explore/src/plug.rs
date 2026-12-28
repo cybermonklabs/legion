@@ -744,6 +744,16 @@ impl Plug {
 }
 
 fn main() {
+    // A panic on the thread of a run ends the plug-in, as one on the main thread does. Else the plug-in lives on without
+    // that run, never says that it ended, and the engine waits for it for good. Not with PROP_NODUTY: there the
+    // plug-in is to work on after the engine is gone.
+    if std::env::var_os("PROP_NODUTY").is_none() {
+        let default = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            default(info);
+            std::process::exit(101);
+        }));
+    }
     let seed: u64 = std::env::var("PROP_STYLE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     let mut r = Rng(seed);
     let style = Style {

@@ -921,13 +921,15 @@ fn main() {
             if all_run {
                 world.tool(&["withdraw", "--store", sd.to_str().unwrap(), "--on"], &mut side, 0);
             }
-            let why = String::from_utf8_lossy(&o.stderr);
-            let why = why.lines().find(|l| l.contains("incremental:") || l.contains("panicked")).unwrap_or("");
-            let why = why.replace(base.to_str().unwrap(), "");
+            let said = String::from_utf8_lossy(&o.stderr).replace(base.to_str().unwrap(), "");
+            let why = said.lines().find(|l| l.contains("incremental:") || l.contains("panicked")).unwrap_or("");
             let short: String = why.chars().filter(|c| !c.is_ascii_digit()).take(70).collect();
             tally(format!("edited while it ran: exit {:?} {short}", o.status.code()));
-            if why.contains("src/") && !why.contains("plug.rs") {
-                side.push(format!("the engine panicked in a run with edits: {why}"));
+            // Each panic counts, under the name of whose it is: one in plug.rs or in model.rs, its library, is the
+            // plug-in's. A race in which the plug-in died tested little, and an engine panic after it must not hide.
+            for l in said.lines().filter(|l| l.contains("panicked at")) {
+                let ours = ["src/plug.rs", "src/model.rs"].iter().any(|f| l.contains(f));
+                side.push(format!("{} panicked in a run with edits: {l}", if ours { "the plug-in" } else { "the engine" }));
             }
         }
         if mode.contains("READONLY") && step > 0 {
