@@ -1,5 +1,5 @@
 # Build affected targets and run affected small tests on each pull request and on each merge bot
-# staging push. main-cache.yaml tests pushes to main and saves the repository cache.
+# staging push. main-cache.yaml tests pushes to main.
 name: CI
 
 on:
