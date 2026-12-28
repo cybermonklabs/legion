@@ -129,6 +129,11 @@ func (r *outageRig) answer(w http.ResponseWriter, request *http.Request) {
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprintf(w, `{"token":"ghs_cievents","expires_at":%q,"permissions":{"checks":"read","metadata":"read"}}`,
 			time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+	case at == "GET /rate_limit":
+		// The pass reads the installation's GitHub counts once, before its first read (repairPass.quota).
+		reset := time.Now().Add(time.Hour).Unix()
+		fmt.Fprintf(w, `{"resources":{"core":{"limit":15000,"used":1,"remaining":14999,"reset":%d},`+
+			`"graphql":{"limit":5000,"used":0,"remaining":5000,"reset":%d}}}`, reset, reset)
 	case object:
 		fmt.Fprintf(w, `{"id":%s,"head_sha":%q,"status":"completed"}`, id, readerSHA)
 	default:
@@ -249,8 +254,8 @@ func TestALossPassWhoseConnectionIsDownEndsWithTheLossAndTheNextPassRepairsTheRa
 			slices.Sort(reads)
 			slices.Sort(published)
 			if !slices.Equal(reads, lost) || !slices.Equal(published, lost) {
-				t.Fatalf("over that pass and the next one, on a connection that was back, the step read %v from GitHub and published %v, want each of %v read once and one answer for each:\n%s",
-					reads, published, lost, r.logs)
+				t.Fatalf("over that pass and the next one, on a connection that was back, the step read %v from GitHub and published %v, want each of %v read once and one answer for each; GitHub was asked %v:\n%s",
+					reads, published, lost, r.github.requests(), r.logs)
 			}
 		})
 	}
