@@ -2586,14 +2586,18 @@ func serviceCaller(issuer, subject string) string {
 func recordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
 	actor, noted, err := resolveRecordedActor(r, caller, present, supplied)
 	if err == nil {
-		noteActorSession(r, noted)
+		noteActorSession(r, noted, supplied)
 	}
 	return actor, err
 }
 
-func noteActorSession(r *http.Request, noted string) {
-	if noted != "" {
-		accesslog.Note(r.Context(), accesslog.KindSession, noted)
+func noteActorSession(r *http.Request, noted string, supplied *model.Actor) {
+	if noted == "" {
+		return
+	}
+	accesslog.Note(r.Context(), accesslog.KindSession, noted)
+	if named := bodySession(supplied); named != "" {
+		accesslog.NoteActingSession(r.Context(), named)
 	}
 }
 
@@ -2665,7 +2669,7 @@ func actScopes(credential *model.Credential) []string {
 func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	actor, noted, err := resolveBearerSession(r, authenticated, supplied)
 	if err == nil {
-		accesslog.Note(r.Context(), accesslog.KindSession, noted)
+		noteActorSession(r, noted, supplied)
 	}
 	return actor, err
 }
@@ -3158,9 +3162,7 @@ func actingPersonOf(w http.ResponseWriter, r *http.Request, actor model.Actor) (
 					"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
 				return model.Actor{}, false
 			}
-			if session == "" {
-				accesslog.NoteActingSession(r.Context(), named)
-			}
+			accesslog.NoteActingSession(r.Context(), named)
 			session = named
 		}
 	}
@@ -3249,7 +3251,8 @@ func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Acto
 }
 
 func noteBodyActingSession(r *http.Request, actor model.Actor, supplied *model.Actor) {
-	if named := bodySession(supplied); actor.Act != nil && actor.Act.Session == "" && named != "" {
+	named := bodySession(supplied)
+	if actor.Act != nil && named != "" && (actor.Act.Session == "" || actor.Act.Session == named) {
 		accesslog.NoteActingSession(r.Context(), named)
 	}
 }

@@ -8,10 +8,10 @@
 // a pooled connection and to reads of the listener's session list, and how many requests it sent
 // to GitHub (Timing). The Host is how an operator sees which of the server's addresses each caller
 // still uses before one is retired. [Refused] writes the same fields for a request whose forwarded
-// address the router rejects before routing. Each request's database time is charged to its
-// caller on the server's ledger ([Shares]), which counts it by caller kind on /metrics and logs,
-// once a minute, each caller that held more than a tenth of the database time the process
-// charged.
+// address the router rejects before routing. The database time of each request that writes a line
+// is charged to its caller on the server's ledger ([Shares]), which counts it by caller kind on
+// /metrics and logs, once a minute, each caller that held more than a tenth of the database time
+// the process charged.
 //
 // The line is an INFO write to the process logger, with no access-log setting. In the server the
 // write goes synchronously to stderr, so a blocked log pipe stalls the request. Match Message
@@ -244,6 +244,7 @@ type callerFacts struct {
 	credential    string
 	tokenID       string
 	actingSession string
+	namedSession  string
 }
 
 func (c callerFacts) lineFields() (kind, id, credential string) {
@@ -745,25 +746,25 @@ func NoteBrokerToken(ctx context.Context, writer, session string) {
 	rec.mu.Unlock()
 }
 
-// NoteActingSession charges a request to a session in place of a credential that proved no session
-// of its own: the session the request names, where the server accepts it for that credential
-// (api's actingPersonOf for its session parameter, and sessionOrPerson while an ask's resolve or
-// reword names another session in its body; actSessionFromBody and the unchanged repeat of a v2
-// answer or decline for its body's actor; and readableThreadAs for the reader of a direct
-// conversation), or, for any replay of a keyed request, the session its first run was charged to,
-// which the keyed layer stored with its key (ActingSession). For a token that
-// NoteToken noted, the access line writes caller_kind=session caller=<session>
+// NoteActingSession notes the session that a request names, in its session parameter or as its
+// body's actor, where the server accepts that session for the request, or, for a repeat that a
+// request's key answers, the session that the keyed layer stored with the key (ActingSession). It
+// charges the request to that session in place of a credential that proved no session of its own.
+// For a token that NoteToken noted, the access line writes caller_kind=session caller=<session>
 // credential=<kind>:<id> (token:<owner> or service:<subject>) and Shares charges the session, while
 // Caller keeps returning the token's kind and id, so a search record and a command run's origin
 // keep the token's person. For the shared token it notes the session as Note(KindSession, session)
 // does. A later Note replaces the caller, as it replaces any. On a request whose caller is no such
-// credential (a person, a session, a broker token or no credential) it changes nothing.
+// credential (a person, a session, a broker token or no credential) it changes neither the line nor
+// the charge; ActingSession reads from it whether a broker token's request names the session that
+// the token proved.
 func NoteActingSession(ctx context.Context, session string) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
 		return
 	}
 	rec.mu.Lock()
+	rec.caller.namedSession = session
 	switch rec.caller.kind {
 	case KindToken, KindService:
 		rec.caller.actingSession = session
@@ -775,14 +776,15 @@ func NoteActingSession(ctx context.Context, session string) {
 	rec.mu.Unlock()
 }
 
-// ActingSession is the session the request's line is charged to in place of a credential that
-// proved no session of its own (a personal or service-account token, or the shared token), as
-// NoteActingSession or a Note of KindSession put it there, and "" for any other caller, a broker
-// token that proved its session among them. It is cut as the line and Shares cut it (Clip), since
-// a request may name an id as long as its body. The keyed layer stores it with a request's key
-// when the request commits a write and when its answer is stored, so a replay of the request by a
-// credential of the kind that ran it is charged to that session. Where the key holds none, the
-// replay is charged as its own sender's request.
+// ActingSession is the session the request's line is charged to where the request itself names it:
+// the one a personal or service-account token, or the shared token, acts for, as NoteActingSession
+// or a Note of KindSession put it there, and the one a broker token proved, where NoteActingSession
+// noted that the request names it as well. It is "" for a broker token's request that names no
+// session, and for any other caller. It is cut as the line and Shares cut it (Clip), since a
+// request may name an id as long as its body. The keyed layer stores it with a request's key when
+// the request commits a write and when its answer is stored, so a repeat of the request by a token
+// that proves no session is charged to the session that both name. Where the key holds none, the
+// repeat is charged as its own sender's request.
 func ActingSession(ctx context.Context) string {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -797,6 +799,10 @@ func ActingSession(ctx context.Context) string {
 	switch credentialKind, _, _ := strings.Cut(credential, ":"); credentialKind {
 	case KindToken, KindService, KindSharedToken:
 		return Clip(id)
+	case KindBrokerToken:
+		if rec.caller.namedSession == id {
+			return Clip(id)
+		}
 	}
 	return ""
 }

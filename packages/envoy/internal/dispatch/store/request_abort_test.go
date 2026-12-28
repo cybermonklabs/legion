@@ -115,6 +115,88 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		}
 	})
 
+	for _, batched := range []struct {
+		name                          string
+		prepared, unread, transaction bool
+	}{
+		{name: "a pool batch whose results are read"},
+		{name: "a pool batch of prepared statements, closed unread", prepared: true, unread: true},
+		{name: "a batch in a transaction", prepared: true, transaction: true},
+	} {
+		t.Run("(b) "+batched.name+", aborted at its second statement, keeps its connection", func(t *testing.T) {
+			pool := abortPool(t, database, nil)
+			warmConnections(t, pool.pool, 1)
+			marker := "abort row b in " + batched.name
+			send := func(ctx context.Context, on interface {
+				SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
+			}, seconds float64) error {
+				batch := &pgx.Batch{}
+				batch.Queue("select count(*) from abort_rows /* before " + marker + " */")
+				batch.Queue("select pg_sleep($1) /* "+marker+" */", seconds)
+				batch.Queue("select note from abort_rows where id = $1 /* after "+marker+" */", 1)
+				results := on.SendBatch(ctx, batch)
+				if !batched.unread {
+					for range batch.Len() {
+						if _, err := results.Exec(); err != nil {
+							_ = results.Close()
+							return err
+						}
+					}
+				}
+				return results.Close()
+			}
+			if batched.prepared {
+				if err := send(ctx, pool, 0); err != nil {
+					t.Fatalf("prepare the batch's statements: %v", err)
+				}
+			}
+			before := pool.pool.Stat().NewConnsCount()
+			request := aborttest.Serve(t, func(ctx context.Context) error {
+				if !batched.transaction {
+					return send(ctx, pool, 30)
+				}
+				return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+					if _, err := tx.Exec(ctx, `insert into abort_rows values (20, 'written before the batch''s abort')`); err != nil {
+						return err
+					}
+					return send(ctx, tx, 30)
+				})
+			})
+			backend := awaitRunning(t, watch, "select pg_sleep($1) /* "+marker, false, 1, request)[0]
+			request.End()
+			requireKeptByTheAbort(t, pool.pool, backend, before, request.Answer(t, "the aborted batch"))
+			if abortRowExists(t, watch, 20) {
+				t.Error("the aborted transaction's insert is stored, want it rolled back")
+			}
+		})
+	}
+
+	t.Run("(b) a write batch aborted while it waits for a lock under its lift rolls back and keeps its connection", func(t *testing.T) {
+		pool := abortPool(t, database, nil)
+		warmConnections(t, pool.pool, 1)
+		before := pool.pool.Stat().NewConnsCount()
+		hold := holdAbortRow(t, watch, 1)
+		const lock = `select 1 from abort_rows where id = $1 for no key update`
+		request := aborttest.Serve(t, func(ctx context.Context) error {
+			return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+				batch := NewWriteBatch(ctx)
+				batch.Queue("write before the lock", `insert into abort_rows values ($1, 'written before the lock')`, 21)
+				batch.QueueLockWait("take the held row", lock, 1)
+				return batch.Send(ctx, tx)
+			})
+		})
+		backend := awaitRunning(t, watch, lock, true, 1, request)[0]
+		request.End()
+		err := request.Answer(t, "the aborted write batch")
+		if err := hold.Rollback(ctx); err != nil {
+			t.Fatalf("release the held row: %v", err)
+		}
+		requireKeptByTheAbort(t, pool.pool, backend, before, err)
+		if abortRowExists(t, watch, 21) {
+			t.Error("the aborted write batch's insert is stored, want it rolled back")
+		}
+	})
+
 	t.Run("(c) a held cancel lands on no connection the pool hands out", func(t *testing.T) {
 		proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.CloseCancelAtOnce, nil, AbortedStatementBound)
 		pool := abortPool(t, database, proxy.Carries(4))
@@ -1014,6 +1096,20 @@ func backendRunning(t *testing.T, pool *pgxpool.Pool) uint32 {
 		t.Fatalf("run the next statement on the row's pool: %v", err)
 	}
 	return backend
+}
+
+func requireKeptByTheAbort(t *testing.T, pool *pgxpool.Pool, backend uint32, before int64, err error) {
+	t.Helper()
+	next := backendRunning(t, pool)
+	if after := pool.Stat().NewConnsCount(); after != before {
+		t.Errorf("the pool dialed %d connections after the abort, want none", after-before)
+	}
+	if next != backend {
+		t.Errorf("the next statement ran on backend %d, want %d, the one the abort kept", next, backend)
+	}
+	if !cancelRequested(err) {
+		t.Errorf("the aborted batch answered %v, want the 57014 of a cancel request", err)
+	}
 }
 
 func holdAbortRow(t *testing.T, watch *Pool, id int) pgx.Tx {

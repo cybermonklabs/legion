@@ -1080,6 +1080,7 @@ func (s *server) answerHeldKey(
 		s.writeKeyInFlight(w, r, route, key, held.recovery)
 	case keyCommitted:
 		s.writeKeyCommitted(w, r, route, key, held)
+		held.noteChargedSession(r.Context())
 	default:
 		return false
 	}

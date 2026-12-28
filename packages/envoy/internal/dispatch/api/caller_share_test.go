@@ -792,7 +792,8 @@ func TestADelegatedBrokerTokensRequestIsChargedToItsActingSession(t *testing.T) 
 
 // TestADelegatedBrokerTokensWriteIsChargedToItsActingSession: a delegated token's write records the
 // subject session as its author, with the daemon session as its act, and is charged to that acting
-// session as a read is, none of it to the subject; its access line names the acting session.
+// session as a read is, none of it to the subject; its access line names the acting session. Its key
+// stores no session, since the one that its request names, its subject, is not the one charged.
 func TestADelegatedBrokerTokensWriteIsChargedToItsActingSession(t *testing.T) {
 	t.Parallel()
 	logged, logger := serverLog()
@@ -801,12 +802,23 @@ func TestADelegatedBrokerTokensWriteIsChargedToItsActingSession(t *testing.T) {
 	own := seedProject(t, rig.brokerTokenRig, "ACME", "Delegated write charge")
 	charged := observeCharges(shares)
 	before := len(accessLines(t, logged))
-	written := rig.send(t, http.MethodPost, "/api/v1/issues/"+own.issue+"/comments", map[string]any{"body": "A delegated answer."}, "")
+	const key = "a-delegated-comment-that-names-its-subject"
+	written := rig.send(t, http.MethodPost, "/api/v1/issues/"+own.issue+"/comments", map[string]any{
+		"body": "A delegated answer.", "actor": map[string]any{"kind": "session", "id": rig.subject},
+	}, key)
 	requireDelegationStatus(t, "the delegated comment", written, http.StatusCreated)
 	rig.requireActor(t, "the delegated comment's author", decodeBody[struct {
 		Author model.Actor `json:"author"`
 	}](t, written).Author)
 	requireChargedToTheActingSession(t, "the delegated comment", rig, charged, accessLines(t, logged)[before:])
+	var stored string
+	if err := rig.database.Pool.QueryRow(t.Context(),
+		`select coalesce(charged_session, '') from request_keys where idempotency_key = $1`, key).Scan(&stored); err != nil {
+		t.Fatalf("read the session stored with the delegated comment's key: %v", err)
+	}
+	if stored != "" {
+		t.Errorf("the delegated comment's key stores the session %q, want none: its request names its subject, %s", stored, rig.subject)
+	}
 }
 
 func requireChargedToTheActingSession(t *testing.T, what string, rig *delegationAPIRig, charged *chargeLog, lines []string) {

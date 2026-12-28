@@ -1,15 +1,15 @@
--- charged_session is the session a keyed request's first run was charged its database time to in
--- place of a credential that proved no session of its own (accesslog.ActingSession: a personal or
--- service-account token, or the shared token, that named its session in ?session= or in its body
--- or form's actor). The keyed layer stores it with the key in the run's own transaction as it
--- commits a write (api/request_keys.go, markRequestKeyCommitted) and again with the run's answer
--- (settleRequestKey), and when a credential of the kind that ran the request repeats it, the replay
--- of its answer, a stored success or refusal, or the success rebuilt where the run's process ended
--- before it stored its answer, is charged to it (accesslog.NoteActingSession), as the run was,
--- whatever route it took and whatever the repeated request carries. It is null where the run was
--- charged to its credential, and on every key a release before this one stored; such a key's
--- replay is charged to the repeat's own caller: its credential or, on a definition's recovered
--- replay, which resolves its caller again, the session that repeat's ?session= names.
+-- charged_session is the session a keyed request names, in ?session= or in its body or form's
+-- actor, and its first run was charged its database time to (accesslog.ActingSession): the session
+-- a personal or service-account token, or the shared token, acts for, or the one a broker token
+-- proved, where the request names it as well. The keyed layer stores it with the key in the run's
+-- own transaction as it commits a write (api/request_keys.go, markRequestKeyCommitted) and again
+-- with the run's answer (settleRequestKey). When a token that proves no session repeats the
+-- request, the key's answer is charged to it (accesslog.NoteActingSession), whatever route it took:
+-- a stored success or refusal, the success rebuilt where the run's process ended before it stored
+-- its answer, or KEY_COMMITTED where that answer is lost. It is null where the request named no
+-- session that its run accepted, and on every key a release before this one stored; such a key's
+-- repeat is charged to its own caller: its credential or, on a definition's recovered replay, which
+-- resolves its caller again, the session that repeat's ?session= names.
 --
 -- A plain nullable add with no default is a catalog change that rewrites no row, so it holds
 -- request_keys ACCESS EXCLUSIVE for milliseconds. The release before this one neither reads nor

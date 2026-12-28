@@ -331,7 +331,7 @@ func (s *server) askCloser(w http.ResponseWriter, r *http.Request, supplied *mod
 		return model.Actor{}, false
 	}
 	if asker.SameAs(actor) {
-		noteActorSession(r, noted)
+		noteActorSession(r, noted, supplied)
 		return actor, true
 	}
 	return s.personWithAgent(w, r, supplied)
@@ -347,10 +347,15 @@ func (s *server) sessionOrPerson(w http.ResponseWriter, r *http.Request, supplie
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, "", false
 	}
-	if named := requestSession(r); actsAsPerson(r) && named != "" && named != strings.TrimSpace(noted) {
+	named := ""
+	if actsAsPerson(r) {
+		named = requestSession(r)
+	}
+	if named == "" || named == strings.TrimSpace(noted) {
+		noteActorSession(r, noted, supplied)
+	}
+	if named != "" {
 		accesslog.NoteActingSession(r.Context(), named)
-	} else {
-		noteActorSession(r, noted)
 	}
 	return actor, noted, true
 }

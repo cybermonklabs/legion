@@ -82,7 +82,7 @@ type issueWriter struct {
 func (s *server) requestWriter(r *http.Request, supplied *model.Actor) (issueWriter, error) {
 	writer, noted, err := s.resolveRequestWriter(r, supplied)
 	if err == nil {
-		noteActorSession(r, noted)
+		noteActorSession(r, noted, supplied)
 	}
 	return writer, err
 }
