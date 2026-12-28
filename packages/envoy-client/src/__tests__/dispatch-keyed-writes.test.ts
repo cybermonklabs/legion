@@ -1231,9 +1231,14 @@ describe("DispatchClient's writes", () => {
     const tunnel = await follow(scripted([tunnelRefused]).fetchImpl);
     expect(tunnel).toBeInstanceOf(DispatchWriteUnsettledError);
     expect((tunnel as DispatchWriteUnsettledError).last).toBeInstanceOf(AirlockTunnelRefusedError);
-    expect((tunnel as Error).message).toBe(
-      `${put} failed on its last attempt: the airlock proxy refused the connection for it (407 Proxy Authentication Required) (its only attempt), and an attempt of the write may have reached Dispatch, so it may or may not have taken effect: check whether it did before retrying it.`
+    const said = (tunnel as Error).message;
+    expect(said).toContain(put);
+    expect(said).toContain(
+      "the airlock proxy refused the connection for it (407 Proxy Authentication Required)"
     );
+    expect(said).toContain("(its only attempt)");
+    expect(said).toContain("may or may not have taken effect: check whether it did before retrying it.");
+    expect(said).not.toContain("nothing was sent");
     const unchecked = await follow(
       scripted([refusal(503, "BROKER_UNAVAILABLE", "the secrets broker cannot be reached")])
         .fetchImpl

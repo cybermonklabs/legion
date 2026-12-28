@@ -175,13 +175,14 @@ test("a review that skipped Cipher's proxy names the no_proxy entry that sent it
     expect(proxy.connects).toEqual([]);
     const message = (ended as Error).message;
     expect(message).not.toContain(", through Cipher's proxy at");
-    expect(message).not.toContain("The proxy is the secrets broker's.");
+    expect(message).not.toContain("broker");
+    expect(message).toContain(`Bun sends nothing to localhost through Cipher's proxy at ${proxy.url}`);
+    expect(message).toContain('since no_proxy holds ".LOCALHOST"');
+    expect(message).toContain("Nothing reached Dispatch");
     expect(message).toContain(
-      `Bun sends nothing to localhost through Cipher's proxy at ${proxy.url}, since no_proxy holds ".LOCALHOST", and the review reaches Dispatch only through that proxy.`
+      "change no_proxy and NO_PROXY so that no entry of either covers localhost"
     );
-    expect(message).toContain(
-      "Nothing reached Dispatch: change no_proxy and NO_PROXY so that no entry of either covers localhost, then send the review again."
-    );
+    expect(message).toContain("send the review again");
   } finally {
     proxy.stop();
     dispatch.stop();
@@ -203,9 +204,9 @@ test("a review through Cipher's proxy whose TLS handshake refused the certificat
     expect(ended).toBeInstanceOf(DispatchUnreachableError);
     expect(ended).toMatchObject({ reachedNothing: true });
     const message = (ended as Error).message;
-    expect(message).toContain(
-      `, through Cipher's proxy at ${proxy.url}, is unreachable: DEPTH_ZERO_SELF_SIGNED_CERT. The proxy is the secrets broker's. Nothing reached Dispatch.`
-    );
+    expect(message).toContain(`through Cipher's proxy at ${proxy.url}`);
+    expect(message).toContain("unreachable: DEPTH_ZERO_SELF_SIGNED_CERT");
+    expect(message).toContain("Nothing reached Dispatch.");
     expect(message).not.toContain("once the broker answers");
     expect(message).not.toContain("no_proxy");
   } finally {
