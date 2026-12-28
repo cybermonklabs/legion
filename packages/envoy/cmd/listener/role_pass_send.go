@@ -190,30 +190,63 @@ func (s *roleSend) behindKept(ctx context.Context) bool {
 	if s.vouched == nil {
 		return false
 	}
-	cfg, lane := *s.d.delivery, keptLane{role: s.role}
-	head, err := readKeptLaneHead(ctx, cfg.client, lane)
+	older, err := s.readOlderKept(ctx)
 	switch {
+	case errors.Is(err, bus.ErrUnreadableSubject):
+		s.passUnreadKept(err)
+		return false
 	case err != nil:
 		if s.older == nil {
 			s.older = &olderKept{err: err}
 		}
 		return true
-	case !head.left:
+	case older == nil:
 		s.older = nil
 		return false
 	}
-	if s.older == nil || s.older.err != nil || s.older.after != head.cursor.Kept {
-		stored, err := nextKeptCopyOn(ctx, cfg.client, lane, head.cursor.Kept)
-		s.older = &olderKept{after: head.cursor.Kept, stored: stored, err: err}
-		if frame, err := roleframe.Read(stored.Data); err == nil && bus.MsgIDKey(frame.Envelope()) == bus.MsgIDKey(s.item) {
-			s.older = nil
-			return false
-		}
-	}
+	s.older = older
 	if !s.handingOver {
-		s.handingOver = startHandover(cfg, s.role, runKeptRoleDrain)
+		s.handingOver = startHandover(*s.d.delivery, s.role, runKeptRoleDrain)
 	}
 	return true
+}
+
+func (s *roleSend) readOlderKept(ctx context.Context) (*olderKept, error) {
+	client, lane := s.d.delivery.client, keptLane{role: s.role}
+	head, err := readKeptLaneHead(ctx, client, lane)
+	if err != nil || !head.left {
+		return nil, err
+	}
+	if s.older != nil && s.older.err == nil && s.older.after == head.cursor.Kept {
+		return s.older, nil
+	}
+	stored, err := nextKeptCopyOn(ctx, client, lane, head.cursor.Kept)
+	if err != nil {
+		return nil, err
+	}
+	if frame, err := roleframe.Read(stored.Data); err == nil && bus.MsgIDKey(frame.Envelope()) == bus.MsgIDKey(s.item) {
+		return nil, nil
+	}
+	return &olderKept{after: head.cursor.Kept, stored: stored}, nil
+}
+
+func (s *roleSend) passUnreadKept(err error) {
+	s.older = nil
+	if s.warnedUnread {
+		return
+	}
+	s.warnedUnread = true
+	s.d.delivery.logger.LogEvent(slog.LevelWarn, "listener role send does not wait for its role's kept messages: NATS lists a message of their lane and cannot read it",
+		slog.String("role", s.role), slog.String("event_id", s.item.EventID), slog.String("error", err.Error()))
+}
+
+func (s *roleSend) settleKeptCopy() bool {
+	if _, err := s.readOlderKept(s.ctx); errors.Is(err, bus.ErrUnreadableSubject) {
+		s.passUnreadKept(err)
+		startHandover(*s.d.delivery, s.role, runKeptRoleDrain)
+		return true
+	}
+	return handOverKeptCopy(*s.d.delivery, s.role)
 }
 
 func (s *roleSend) reportOlderKept() {

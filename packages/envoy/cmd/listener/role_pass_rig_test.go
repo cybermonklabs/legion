@@ -53,7 +53,12 @@ func newPassRig(t *testing.T) *passRig {
 
 func newPassRigOf(t *testing.T, slots int) *passRig {
 	t.Helper()
-	rig := &passRig{privateRig: newPrivateRig(t)}
+	return newPassRigWith(t, slots, privateRigOptions{})
+}
+
+func newPassRigWith(t *testing.T, slots int, options privateRigOptions) *passRig {
+	t.Helper()
+	rig := &passRig{privateRig: newPrivateRigWith(t, options)}
 	useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
 	rig.token = rig.namedToken(passSender, "INFRA")
 	rig.deps.delivery.logger = rig.harness.config.logger

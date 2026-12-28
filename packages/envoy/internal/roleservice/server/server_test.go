@@ -354,7 +354,6 @@ func TestTheServiceIsNotReadyWhereNATSRefusesItsSubscription(t *testing.T) {
 
 func TestTheServiceAnswersASendThatRunsWhenItIsStopped(t *testing.T) {
 	t.Parallel()
-	require.Greater(t, DrainLimit, native.RolePassWait, "a stop outlasts the longest wait of a send that runs")
 	_, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)
 	base, stop, ended := runHere(t, conn)
@@ -382,6 +381,19 @@ func TestTheServiceAnswersASendThatRunsWhenItIsStopped(t *testing.T) {
 	require.Equal(t, native.RoleSendOutcomeDelivered, testwait.Receive(t, "the running send's answer", running).Outcome)
 	require.NoError(t, testwait.Receive(t, "the service to stop", ended))
 	require.Equal(t, nats.CLOSED, conn.Status())
+}
+
+func TestAStopOutlastsASendThatNoListenerAnswers(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	base, stop, ended := runHere(t, testnats.Connect(t, url))
+	awaitReady(t, base, http.StatusOK)
+	listener := newStandIn(t, url, silentFor("publish.silent"))
+	running := newSession(t, url, sender, named("INFRA")).begin(t, sendOf(t, "publish.silent", named("INFRA"), nil))
+	testwait.Receive(t, "the hand-over", listener.passes)
+	stop()
+	require.Equal(t, native.RoleSendOutcomeUnavailable, testwait.Receive(t, "the running send's answer", running).Outcome)
+	require.NoError(t, testwait.Receive(t, "the service to stop", ended))
 }
 
 func TestSettings(t *testing.T) {
