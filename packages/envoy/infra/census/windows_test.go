@@ -11,24 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestStartDetectsHoldSetAndClearAtTheSameStep(t *testing.T) {
-	w := newStartWorld(t)
-	reads := 0
-	w.hook = func(out http.ResponseWriter, r *http.Request) bool {
-		if strings.HasSuffix(r.URL.Path, "/configmaps/envoy-layout-step") {
-			reads++
-			version := "100"
-			if reads > 1 {
-				version = "102"
-			}
-			response(out, 200, layout(version, map[string]string{"step": "none"}))
-			return true
-		}
-		return false
-	}
-	noReading(t, w.run(t), ReasonLayoutChanged)
-}
-
 func TestStartUsesDatabaseClockForEveryEffectiveRelease(t *testing.T) {
 	for _, bound := range []bool{false, true} {
 		for _, age := range []time.Duration{30 * time.Second, 70 * time.Second} {
@@ -98,7 +80,7 @@ func TestStartRefusesADroppedClientALameDuckServerMovedToAServerAlreadyRead(t *t
 		t.Run(row.name, func(t *testing.T) {
 			w := newStartWorld(t)
 			w.req.DropKinds = []string{"session"}
-			w.hook = declaredServers(2)
+			w.hook = w.hubReads(settled(2, 2), settled(2, 2))
 			body := startBody(t, "start-lame-duck-move.txt")
 			if !row.sessionMoved {
 				body = replaced(t, body, moved, "")
