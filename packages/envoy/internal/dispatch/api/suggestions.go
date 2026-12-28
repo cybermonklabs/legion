@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -329,7 +328,7 @@ func (s *server) runRelatedCheck(
 		stage.took = clk.Now().Sub(stagesStarted)
 		keyword <- stage
 	}) {
-		pick.err = errorf(apicode.ShuttingDown, "the server is shutting down")
+		pick.err = errShuttingDown
 		close(pick.ready)
 		keyword <- relatedStage{err: pick.err}
 	}

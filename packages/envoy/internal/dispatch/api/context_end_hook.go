@@ -1,10 +1,7 @@
 package api
 
 import (
-	"context"
 	"net/http"
-
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 const contextEndLine = "dispatch: test hook: a request's context ended while its handler ran"
@@ -24,21 +21,5 @@ func (s *server) reportsContextEnd(handler http.HandlerFunc) http.HandlerFunc {
 		})
 		defer stop()
 		handler(w, r)
-	}
-}
-
-func onContextEnd(ctx context.Context, callback func()) func() {
-	var running duty.Work
-	running.Begin(1)
-	stop := context.AfterFunc(ctx, func() {
-		defer running.Done()
-		callback()
-	})
-	return func() {
-		running.Stop()
-		if stop() {
-			running.Done()
-		}
-		running.Wait()
 	}
 }

@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -151,7 +150,7 @@ func (r *eventStreamRelay) subscribe(ctx context.Context, buffer int) (relaySubs
 		r.mu.Lock()
 		if r.running.Stopped() || r.lifetime.Err() != nil {
 			r.mu.Unlock()
-			return relaySubscription{}, errorf(apicode.ShuttingDown, "the server is shutting down")
+			return relaySubscription{}, errShuttingDown
 		}
 		if g := r.generation; g != nil {
 			defer r.mu.Unlock()
@@ -183,14 +182,14 @@ func (r *eventStreamRelay) subscribe(ctx context.Context, buffer int) (relaySubs
 			r.mu.Unlock()
 			return relaySubscription{}, fmt.Errorf("read the event stream relay's cursor: %w", err)
 		}
-		if r.lifetime.Err() != nil || r.running.Stopped() {
+		if r.lifetime.Err() != nil {
 			r.mu.Unlock()
-			return relaySubscription{}, errorf(apicode.ShuttingDown, "the server is shutting down")
+			return relaySubscription{}, errShuttingDown
 		}
 		g := r.startLocked(cursor, cursorAt)
 		if g == nil {
 			r.mu.Unlock()
-			return relaySubscription{}, errorf(apicode.ShuttingDown, "the server is shutting down")
+			return relaySubscription{}, errShuttingDown
 		}
 		subscription := r.joinLocked(g, buffer)
 		r.mu.Unlock()

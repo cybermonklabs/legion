@@ -1136,7 +1136,8 @@ type RouteMux interface {
 // worker have ended. Call it only after lifetime has been cancelled, every agent listener has
 // been closed, and before the database pool closes.
 // ArmExit sets the deadline for agent subscriptions, agent interrupts and queued publishes before
-// the server drains HTTP. Wait still joins the database work that prepares and settles delivery.
+// the server drains HTTP, and cancels the shared GitHub snippet fetches Wait still joins at that
+// deadline. Wait still joins the database work that prepares and settles delivery.
 //
 // Register panics when lifetime is nil: the hub, the relay and the test hooks' listener would run
 // on no context that ever ends, so they would outlive the process's shutdown, or the test that
@@ -1150,6 +1151,8 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 func (s *server) background() Background {
 	return Background{
 		Wait:                      s.waitBackground,
+		CloseDetached:             s.detached.Close,
+		Running:                   s.running,
 		ListenAgent:               s.listenAgentAtItsDirectory,
 		ArmExit:                   s.natsExit.arm,
 		SettleDeliveries:          s.settleOwedDeliveries,
@@ -1173,10 +1176,17 @@ func (s *server) background() Background {
 type Background struct {
 	// Wait is the wait Register describes, for shutdown.
 	Wait func()
+	// CloseDetached refuses detached work from then on and waits for the detached work still
+	// running. Shutdown calls it once HTTP has drained, so no request is left to start detached
+	// work, and before the database pool closes.
+	CloseDetached func()
+	// Running counts the work still running of each kind that Wait and CloseDetached join, leaving
+	// out a kind with none, so shutdown can name what it stopped waiting for.
+	Running func() map[string]int
 	// ListenAgent binds the private socket the worker supervisor uses.
 	ListenAgent func(runtime string) (*AgentListener, error)
-	// ArmExit starts the absolute deadline for any agent-stream join or queued publish.
-	// Call it once, before draining HTTP.
+	// ArmExit starts the absolute deadline for any agent-stream join or queued publish, and for the
+	// GitHub snippet fetches Wait joins. Call it once, before draining HTTP.
 	ArmExit func(time.Time)
 	// SettleDeliveries is one pass of the delivery sweep (settleOwedDeliveries): it settles the
 	// owed attempts nothing can send any more and sends none, since the outbox's relay sends every
@@ -1235,21 +1245,17 @@ type Background struct {
 	WarmCommentLists func()
 }
 
-// waitBackground waits for every agent listener, then for every keyed handler and every delivery
-// a request left running past its client, and for the comment lists' warm-up, then for every live
-// socket and the subscriptions it ran, serving none that opens from then on
-// (liveSocketSet.wait), then for the hub's goroutines, the relay's, the test hooks' listener, the
-// shared GitHub snippet fetches and the read workers. The detached work comes first because
-// lifetime does not stop a keyed handler or a delivery: a keyed handler is bounded by
+// waitBackground waits for every keyed handler and every delivery a request left running past
+// its client, and for the comment lists' warm-up, then for every live socket and the
+// subscriptions it ran, serving none that opens from then on (liveSocketSet.wait), then for the
+// hub's goroutines, the relay's and the test hooks' listener. The detached work comes first
+// because lifetime does not stop a keyed handler or a delivery: a keyed handler is bounded by
 // IdempotencyRunLimit, and each delivery's listener calls have a receipt timeout. Queued publishes
 // also have the NATS exit deadline, if supplied; no such deadline changes the database work this
 // wait holds the pool open for.
-//
-// Agent subscriptions and agent interrupts wait on the agent stream's NATS connection, which a
-// stalled writer can hold past any context's end, and nothing in this process can cut that
-// connection. So they are waited for until the exit deadline (ArmExit) and passed there, each kind
-// with a warning that names it and counts what was left running.
 func (s *server) waitBackground() {
+	stopFetches := context.AfterFunc(s.natsExit.ctx, s.githubSnippets.cancelFetches)
+	defer stopFetches()
 	s.agentListeners.Close()
 	s.detached.Wait()
 	s.liveSockets.wait()
@@ -1275,6 +1281,55 @@ func (s *server) waitBackground() {
 
 const agentInterruptExitWarning = "dispatch: stopped waiting for agent-stream interrupts at exit"
 
+type countedWork struct {
+	kind string
+	work *duty.Work
+}
+
+func (s *server) running() map[string]int {
+	kinds := []countedWork{
+		{"listeners", &s.agentListeners},
+		{"detached", &s.detached},
+		{"sockets", &s.liveSockets.serving},
+		{"subscriptions", &s.subscriptions},
+		{"interrupts", &s.agentInterrupts},
+		{"hub", &s.deliveryHub.running},
+		{"relay", &s.eventRelay.running},
+		{"fetches", &s.githubSnippets.running},
+		{"workers", &s.readWork},
+	}
+	if s.testHooks != nil {
+		kinds = append(kinds, countedWork{"test_hooks", &s.testHooks.running})
+	}
+	counts := map[string]int{}
+	for _, counted := range kinds {
+		if count := counted.work.Running(); count != 0 {
+			counts[counted.kind] = count
+		}
+	}
+	return counts
+}
+
+func onContextEnd(ctx context.Context, callback func()) func() {
+	return joinedCallback(func(run func()) func() bool { return context.AfterFunc(ctx, run) }, callback)
+}
+
+func joinedCallback(schedule func(run func()) (stop func() bool), callback func()) func() {
+	var running duty.Work
+	running.Begin(1)
+	stop := schedule(func() {
+		defer running.Done()
+		callback()
+	})
+	return func() {
+		running.Stop()
+		if stop() {
+			running.Done()
+		}
+		running.Wait()
+	}
+}
+
 // detachedFrom is ctx for work a request hands to the server's background work (detached.Go),
 // which runs on past the request: the request's values without its cancellation
 // (context.WithoutCancel), and without its access-log line (accesslog.Detached), so the work's
@@ -1286,9 +1341,6 @@ func detachedFrom(ctx context.Context) context.Context {
 	return accesslog.Detached(context.WithoutCancel(ctx))
 }
 
-// goReadWorker runs a read worker as the server's read work, which waitBackground joins before
-// the pool closes, and answers false, running nothing, once that wait has begun. A test that sets
-// readWorkers also counts the worker there, to join it on its own.
 func (s *server) goReadWorker(work func()) bool {
 	observed := s.readWorkers
 	if observed != nil && !observed.Begin(1) {
@@ -2247,9 +2299,7 @@ var errCheckPastBound = errors.New("the socket's check did not answer within its
 // errCheckPastBound once socketCheckBound (zero: defaultSocketCheckBound) has passed on the real
 // clock with no answer, or with an answer the bound's end caused. The context check runs on ends at
 // the bound, so a read it waits on stops then; a check that does not read it still leaves its
-// socket's loop at the bound. Both goroutines are the server's read work, which waitBackground
-// joins, so a check that outlives its bound still returns before the pool closes; once that wait
-// has begun, the answer is a shutdown refusal.
+// socket's loop at the bound.
 func (s *server) startBoundedCheck(r *http.Request, check func(*http.Request) error) <-chan error {
 	answered := make(chan error, 1)
 	if !s.readWork.Go(func() {
@@ -2257,7 +2307,7 @@ func (s *server) startBoundedCheck(r *http.Request, check func(*http.Request) er
 		defer cancel()
 		answer := make(chan error, 1)
 		if !s.readWork.Go(func() { answer <- check(r.WithContext(ctx)) }) {
-			answered <- errorf(apicode.ShuttingDown, "the server is shutting down")
+			answered <- errShuttingDown
 			return
 		}
 		select {
@@ -2270,7 +2320,7 @@ func (s *server) startBoundedCheck(r *http.Request, check func(*http.Request) er
 			answered <- context.Cause(ctx)
 		}
 	}) {
-		answered <- errorf(apicode.ShuttingDown, "the server is shutting down")
+		answered <- errShuttingDown
 	}
 	return answered
 }
@@ -2352,6 +2402,8 @@ func (e *apiError) statusFor(r *http.Request) int {
 func errorf(code apicode.Code, format string, args ...any) *apiError {
 	return &apiError{code: code, message: fmt.Sprintf(format, args...)}
 }
+
+var errShuttingDown = errorf(apicode.ShuttingDown, "the server is shutting down")
 
 // parseQueryInt reads one query parameter as an integer within [min, max]. present is false
 // when the caller did not supply the parameter at all; a parameter repeated, not an integer, or

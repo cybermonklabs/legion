@@ -14,6 +14,7 @@ import (
 	"strconv"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -228,6 +229,8 @@ type gitHubSnippetFiles struct {
 	once        sync.Once
 	mu          sync.Mutex
 	running     duty.Work
+	fetches     context.Context
+	stop        context.CancelFunc
 	files       *bytelru.Cache[string, string]
 	undrawable  *bytelru.Cache[string, string]
 	branches    map[string]gitHubSnippetBranch
@@ -246,10 +249,16 @@ func (c *gitHubSnippetFiles) init() {
 		c.branches = map[string]gitHubSnippetBranch{}
 		c.reads = map[string]*gitHubSnippetRead{}
 		c.generations = map[string]int64{}
+		c.fetches, c.stop = context.WithCancel(githubrate.WithCaller(context.Background(), GitHubCaller))
 		if c.now == nil {
 			c.now = time.Now
 		}
 	})
+}
+
+func (c *gitHubSnippetFiles) cancelFetches() {
+	c.init()
+	c.stop()
 }
 
 func gitHubSnippetFileKey(owner, name, commit, path string) string {
@@ -464,7 +473,7 @@ func (c *gitHubSnippetFiles) shared(
 		read = &gitHubSnippetRead{done: make(chan struct{})}
 		c.reads[key] = read
 		if !c.running.Go(func() {
-			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.GitHubSnippetReadTimeout)
+			readCtx, cancel := context.WithTimeout(c.fetches, store.GitHubSnippetReadTimeout)
 			defer cancel()
 			file, err := fetch(readCtx)
 			c.mu.Lock()
@@ -476,7 +485,7 @@ func (c *gitHubSnippetFiles) shared(
 		}) {
 			delete(c.reads, key)
 			c.mu.Unlock()
-			return gitHubSnippetFile{}, errorf(apicode.ShuttingDown, "the server is shutting down")
+			return gitHubSnippetFile{}, errShuttingDown
 		}
 	}
 	c.mu.Unlock()
