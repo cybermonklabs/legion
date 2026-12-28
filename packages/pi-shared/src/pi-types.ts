@@ -107,6 +107,7 @@ export interface SessionSwitchEvent {
 }
 
 export interface BeforeAgentStartEvent {
+  readonly reason: "prompt" | "revive" | "wake";
   readonly prompt: string;
   readonly systemPrompt?: readonly string[];
 }
