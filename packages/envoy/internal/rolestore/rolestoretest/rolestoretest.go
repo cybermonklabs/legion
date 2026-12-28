@@ -55,7 +55,7 @@ func Configs() map[string]nats.StreamConfig {
 			config.MaxMsgsPerSubject = rolestore.KeptValues
 		case bus.RoleOutcomesBucket:
 			config.MaxAge = rolelease.CopyAge
-		default:
+		case bus.PrivateProjectsBucket:
 			config.AllowRollup = true
 		}
 		configs["KV_"+bucket] = config
