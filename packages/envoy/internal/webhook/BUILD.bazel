@@ -91,7 +91,6 @@ exports_files(
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )
 
-# Slack webhook fixture bodies shared with loadtest/envoyload's fixture corpus builder.
 # keep
 filegroup(
     name = "slack_fixtures",
