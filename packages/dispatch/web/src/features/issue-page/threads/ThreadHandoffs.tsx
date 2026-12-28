@@ -4,7 +4,6 @@ import { type InfiniteData, useInfiniteQuery, useQuery } from "@tanstack/react-q
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { ApiError } from "../../../api/client";
 import { handoffHistoryQuery } from "../../../api/queries";
 import type { HandoffSummary } from "../../../api/types";
 import { Timestamp } from "../../../components/list/age";
@@ -223,8 +222,7 @@ export function ThreadHandoff({
       heading.current?.focus();
     }
   }, [addressActs, handoff]);
-  const absent = read.error instanceof ApiError && read.error.status === 404;
-  if (named && read.data === undefined && !absent) return <HandoffsUnread read={read} />;
+  if (named && read.data === undefined) return <HandoffsUnread read={read} />;
   if (handoff === undefined) return <p>{THREADS_WORDS.handoff_missing}</p>;
   return (
     <article aria-current="true" className="min-w-0 space-y-2" data-thread-handoff={handoff.id}>

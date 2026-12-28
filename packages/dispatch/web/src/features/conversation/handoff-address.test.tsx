@@ -1,22 +1,24 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { http } from "msw";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { answerRequests } from "../../__tests__/network";
-import { api } from "../../api/client";
+import { api, ApiError } from "../../api/client";
 import type { Handoff, HandoffSummary } from "../../api/types";
 import * as readersPlace from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
 import { IssuePage } from "../issue-page/IssuePage";
+import { ThreadHandoff } from "../issue-page/threads/ThreadHandoffs";
 import { MarginProvider } from "../margin/margin-context";
 import { DESKTOP_WIDTH, issue, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { HandoffFields } from "./HandoffFields";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -35,6 +37,40 @@ function handoff(id: string, version: number, summary: string, at: string): Hand
     phase: "implement",
     version,
   };
+}
+
+for (const status of [403, 404]) {
+  test(`both handoff readers keep the body through a 503 and hide it after a ${status}`, async () => {
+    const get = spyOn(api, "getHandoff")
+      .mockResolvedValueOnce(handoff(ADDRESSED, 1, "Private summary", "2026-09-10T09:00:00Z"))
+      .mockRejectedValueOnce(new ApiError(503, { error: "Temporary outage" }))
+      .mockRejectedValueOnce(new ApiError(status, { error: "Not available" }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["whoami"], { kind: "user", login: "alice" });
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <HandoffFields handoffId={ADDRESSED} id="conversation-fields" />
+          <ThreadHandoff handoffId={ADDRESSED} issueKey={issue.key} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      const queryKey = ["handoff", ADDRESSED];
+      await waitFor(() => expect(screen.getAllByText("Private summary")).toHaveLength(2));
+      await act(async () => client.refetchQueries({ queryKey }));
+      expect(client.getQueryState(queryKey)?.error).toMatchObject({ status: 503 });
+      expect(screen.getAllByText("Private summary")).toHaveLength(2);
+      await act(async () => client.refetchQueries({ queryKey }));
+      await waitFor(() => expect(screen.queryAllByText("Private summary")).toHaveLength(0));
+      expect(view.container.querySelector("[data-thread-handoff]")).toBeNull();
+      expect(screen.getByText("Could not load the handoff.")).toBeVisible();
+    } finally {
+      view.unmount();
+      client.clear();
+      get.mockRestore();
+    }
+  });
 }
 
 test("the address of a handoff opens the Conversation tab with that handoff's card open", async () => {

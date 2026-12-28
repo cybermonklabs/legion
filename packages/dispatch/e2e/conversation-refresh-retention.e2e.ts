@@ -11,6 +11,7 @@ import {
   createProject,
 } from "./api";
 import {
+  choiceButton,
   drawEveryPage,
   openedRecord,
   openRow,
@@ -532,6 +533,7 @@ for (const total of [58, 70] as const) {
       const page = await context.newPage();
       const path = threadsPath(issue.key);
       await page.goto(path);
+      await pickChoice(page, "mine");
       const history = handoffHistory(page);
       await history.locator("summary").click();
       const links = history.locator("a");
@@ -597,7 +599,31 @@ for (const total of [58, 70] as const) {
       await opener.press("Enter");
       await expect(page).toHaveURL(href);
       await expect(threadsView(page).locator("[data-thread-handoff] h2")).toBeFocused();
+      await page.goBack();
+      await expect(page).toHaveURL(path);
+      await expect(choiceButton(page, "mine")).toHaveAttribute("aria-pressed", "true");
+      await expect(opener).toBeFocused();
+      await page.goForward();
+      await expect(page).toHaveURL(href);
+      await expect(opener).toBeHidden();
+      await expect(threadsView(page).locator("[data-thread-handoff] h2")).toBeFocused();
+      await page.goBack();
+      await expect(page).toHaveURL(path);
+      await expect(choiceButton(page, "mine")).toHaveAttribute("aria-pressed", "true");
+      await expect(opener).toBeFocused();
+      expect(await original.evaluate((link) => link.isConnected)).toBe(true);
+      await expect
+        .poll(async () =>
+          Math.abs(
+            (await opener.evaluate((link) => link.getBoundingClientRect().top)) - originalTop
+          )
+        )
+        .toBeLessThanOrEqual(2);
+      await opener.press("Enter");
+      await expect(page).toHaveURL(href);
       await threadsView(page).getByRole("button", { name: "Back to the list" }).click();
+      await expect(page).toHaveURL(path);
+      await expect(choiceButton(page, "mine")).toHaveAttribute("aria-pressed", "true");
       await expect(opener).toBeFocused();
 
       const asked: URL[] = [];

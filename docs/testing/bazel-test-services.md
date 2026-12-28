@@ -1,6 +1,7 @@
 # Optional servers for a target
 
-`go_test`, `harness_test`, `deadline_test` (and so `with_tools_test`, which passes it on) and `bun_test` accept `services = ["postgres"]`, `["postgres_bun"]`, `["postgres_pg_stat"]`, `["seaweedfs"]`, `["nats"]`, `["nats_jetstream"]` or `["nats_jetstream_pool"]`, including combinations.
+`go_test`, `harness_test` and `deadline_test` (and so `with_tools_test`, which passes it on) accept `services = ["postgres"]`, `["postgres17"]`, `["postgres_bun"]`, `["postgres_pg_stat"]`, `["seaweedfs"]`, `["nats"]`, `["nats_jetstream"]` or `["nats_jetstream_pool"]`, including combinations.
+`bun_test` uses the same wrapper with the subset described below.
 `bazel/go/services.bzl` maps each name to its server and the environment variables its tests read.
 The macros wrap an opted-in target in a `rules_itest` `service_test`.
 They wait for its health checks before the test starts and stop its servers when the target ends.
@@ -15,12 +16,14 @@ With a check, `bazel/go/wrapper.sh` runs the binary and then the check over its 
 That deadline is the part's own, else its base's: a shared part of a base whose wrapper has no deadline names one, and `shared_deadline_refusal` in `bazel/go/defs.bzl` gives the refusal, which `bazel/go/testdata/wrapped/contract.bzl` holds.
 For a Bun target, the service wrapper runs `<name>_inner`, the manual sh_test of `bazel/bun/runner.sh` (of `bazel/tools/with-tools.sh` around it when the target names tools); the wrapper carries the runner's args and env, as a `harness_test`'s does, and both are built by `bazel/sh/defs.bzl`'s `service_runner_test`.
 `bun_test` also takes `tools` (`bazel/tools/defs.bzl`): `with_tools_test` runs the runner under `bazel/tools/with-tools.sh`, so the declared tools are first on `PATH` and in their variables before the runner copies anything.
-Bun 1.4.4's SQL client refuses a SCRAM verifier of fewer than 4,096 iterations, and the postgres service's server stores one; a Bun target names `postgres_bun` instead (`//bazel/postgres:server_bun`, the same server with its verifier at 4,096 iterations, and the same three variables), and `bun_test` refuses `postgres` and `postgres_pg_stat`.
+Bun 1.4.4's SQL client refuses a SCRAM verifier of fewer than 4,096 iterations, and the postgres service's server stores one.
+A Bun target names `postgres_bun` instead (`//bazel/postgres:server_bun`, the same server with its verifier at 4,096 iterations, and the same three variables).
+`bun_test` refuses `postgres`, `postgres17`, `postgres_pg_stat` and `postgres_commit_ts`.
 A file a Bun target names in a `BUN_RUNNER_RUNFILE_ONLY_` variable, as `$(rlocationpath <label>)`, stays out of the runner's copy and is read through `TEST_SRCDIR`; `bun_test` writes `<name>_runfile_kinds`, each such file's kind as Bazel's `File.is_source` gives it, and `bazel/bun/runner.sh` refuses one that is a source file, which the copy would then hide.
 
 The wrapper drops the target's `requires-network` and `local` and runs in the sandbox with `block-network`, so under linux-sandbox its tests reach only the servers it started, on a loopback of their own.
 Two exceptions (`bazel/go/services.bzl`'s `service_test_tags`).
-A Go owner tagged `requires-docker`, which names its `images`, runs with the `requires-network` that tag brings, in the runner's network namespace, where Docker answers and publishes its containers' ports, and stays cacheable, as every requires-docker test (`daemon_nats_grant_servers_test`: its grant rows start nats-server containers and open databases on its own Postgres); a `harness_test` or `bun_test` owner takes no images.
+A Go owner tagged `requires-docker`, which names its `images`, runs with the `requires-network` that tag brings, in the runner's network namespace, where Docker answers and the test reaches its containers' servers, on the runner's network or at their addresses on Docker's networks, and stays cacheable, as every requires-docker test; a `harness_test` or `bun_test` owner takes no images.
 An owner tagged `no-sandbox` keeps it and stays external, cacheable or not.
 It is for a test whose servers are its own while it still builds or runs host programs from the checkout; once its checkout reads are declared inputs, the test drops `no-sandbox` and runs in the sandbox.
 `.bazelrc` disables network access by default for sandboxed build and test actions; an action that reads a job's server or another network input needs `requires-network`.
@@ -50,7 +53,10 @@ Outside the `requires-docker` exception, targets using `no-sandbox`, `requires-n
 `scripts/convert-uncached-tests.py` converts such tests a category at a time, from a census of what each one reached with the network blocked and no job server's URL set: a Go test that reached only the job's Postgres names `services = ["postgres"]`, and a test that reached nothing loses its sandbox exits.
 Its report names each call it converts, pins or refuses, and why.
 
-`bazel/postgres` supplies checksum-pinned PostgreSQL 18, PostgreSQL 16 and PgBouncer archives.
+`bazel/postgres` supplies checksum-pinned PostgreSQL 18, PostgreSQL 17, PostgreSQL 16 and PgBouncer archives.
+`postgres17` (`//bazel/postgres:server17`) is the nearest stand-in for Aurora PostgreSQL 17: PostgreSQL 17 with pgvector and without `pg_textsearch`.
+Its `DISPATCH_TEST_DATABASE_URL` names a login that is no superuser and reads no superuser-only setting, so a target on it tests Dispatch's search without BM25 (`store_builtin_ranker_test`, `api_builtin_ranker_test`).
+The database owner can create trusted extensions, including the `btree_gin` that Dispatch's migrations create.
 The PostgreSQL 18 service starts with pinned `en_US.utf8` and `C.utf8` locale data, lists only those locales when it initializes its catalog, and uses the pinned UTC timezone.
 `bazel/seaweedfs:weed` supplies checksum-pinned SeaweedFS.
 Cipher's `storetest` can read `BROKER_TEST_POSTGRES` as the runfiles path of `//bazel/postgres:bin_postgres`, with `//bazel/postgres:postgres` in `data`.
@@ -58,17 +64,64 @@ Without that variable, its own-server helper keeps the host `pg_config`/`PATH` l
 The daemon's `internal/ompsessions` takes its owned servers from its runfiles alone: `LEGION_TEST_POSTGRES16`, `LEGION_TEST_POSTGRES18` and `LEGION_TEST_PGBOUNCER` are the runfiles paths of `//bazel/postgres:bin_postgres16`, `:bin_postgres` and `:bin_pgbouncer`, with `:postgres16`, `:postgres` and `:pgbouncer` in `data`.
 Its tests start PostgreSQL 16.16, PostgreSQL 18.7 and PgBouncer 1.25.2 as child processes, each on a unix socket in a directory of the test's own, so `ompsessions_test` and `ompsessions_left_settings_test` run in the sandbox and are cached; without those variables the tests fail under Bazel or `GITHUB_ACTIONS=true`, and skip elsewhere.
 
-The timeline history part (`telemetry_containers_8_test`) puts its own ClickHouse data in a private directory in `/dev/shm` when that memory filesystem has at least 256 MiB free and the launcher can write there.
-On other hosts it logs why it uses the test's disk directory instead.
-Both routes keep the replicated tables and file sync settings; other ClickHouse parts keep their existing storage.
+Two ClickHouse services keep their server's files in a private directory in `/dev/shm`, so that the ClickHouse server does not wait for the disk to take a write: `clickhouse_migrated_in_memory` for the listener's event-store parts (`event_store_containers_test_part_*`), and `clickhouse_volume_timeline` for the timeline history part (`telemetry_containers_8_test`).
+`clickhouse_migrated_in_memory` needs 24 MiB free in that memory filesystem and `clickhouse_volume_timeline` needs 256 MiB; the launcher must also be able to write there.
+Without that, the launcher logs why and uses the test's disk directory, where only the settings that turn syncs off protect the test from a busy disk.
+Both routes use the same replicated fixture and table settings; other ClickHouse parts keep their existing storage.
+The single-server services set Keeper's `max_log_file_size` to 0, because Keeper otherwise reserves 100 MiB of empty space for its log, more than the 64 MiB of `/dev/shm` that a container has by default.
+Put a test on `clickhouse_migrated_in_memory` only where its server's directory stays under 12 MB, so that four such servers fit in those 64 MiB together; `telemetry_containers_versions_blockers_test` alone fills 37 MB.
+The health check follows the test directory's restore marker to the memory-backed data directory.
+An earlier marker cannot authorize a new restore; after falling back to disk, the launcher removes the old memory-backed marker link.
 
 Envoy's `tests3` accepts `TESTS3_WEED` as the runfiles path of `//bazel/seaweedfs:weed`, with that label in `data`.
 It also accepts the endpoint and supporting variables supplied by the `seaweedfs` service.
-Without either opt-in, `tests3` keeps its container route.
+Without either, `tests3.Start` starts no container: it fails the test, naming `bazel test` of its target.
 
-`clickhouse_migrated` starts the event store's ClickHouse server from `//bazel/clickhouse:state_migrated`, the directories of a server to which a build action, `telemetrytest/cmd/storestate`, applied the store's migrations, once for each set of migrations.
-`clickhouse_before_starting_state` does the same with the migrations older than one version.
-Each sets `TELEMETRY_CLICKHOUSE_STATE`, so the first `telemetrytest.Start` in the test binary keeps that store instead of clearing it, and its `Migrate` applies nothing that the state holds.
-The server starts once around the whole binary, so a later `Start` in it, such as a repeat under `-test.count`, clears and makes the store as on an empty server.
-The built state turns off `fsync_after_insert` and `fsync_part_directory`, which the migrations set on each of the store's tables so that production acknowledges only rows a crash keeps: no test of the state crashes its server, and on a build node whose disk other pods keep busy each of those syncs waits behind their writes.
-`clickhouse` starts an empty server, on which each test applies the migrations itself.
+SeaweedFS test stores leave volume preallocation off: reserving each collection's whole logical volume size would consume blocks before the test writes data and, on tmpfs, consume memory.
+`-volume.max=0` derives the volume count from available space; without preallocation, SeaweedFS also subtracts the unused capacity of existing writable volumes.
+The logical volume-size limit therefore still affects admission even when allocated blocks are small.
+Despite its `MB` suffix, `-master.volumeSizeLimitMB=128` means `128 * 1,048,576` bytes (128 MiB).
+That gives headroom above `files.MaxObjectSize` (25 MiB) and `TestS3AgainstAnS3CompatibleServer`'s double write while keeping enough volume slots on small memory filesystems.
+Keep `one-collection.sh`'s checks before and after writes so a limit that forces automatic growth fails the test.
+
+The migrated ClickHouse services in `//bazel/clickhouse` use a cached native backup of `events` and a startup file with its role definitions, grants and migration records.
+The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.
+`clickhouse_migrated` and `clickhouse_migrated_in_memory` use `//bazel/clickhouse:state_migrated`, and `clickhouse_before_starting_state` uses its cutoff fixture.
+Each service that restores a state sets `TELEMETRY_CLICKHOUSE_STATE` so the first `telemetrytest.Start` keeps the restored store and `Migrate` skips migrations already applied.
+A later `Start` in the same binary, for example under `-test.count`, clears the store.
+The `clickhouse` service starts empty and each test applies its migrations.
+After migrating and before taking the backup, the fixture builder disables `fsync_after_insert` and `fsync_part_directory` on the test store's MergeTree tables so test inserts do not wait for other writes on a shared disk.
+Production migrations keep the syncs that make acknowledged rows survive a crash.
+Every ClickHouse service in `//bazel/clickhouse` runs with `fsync_metadata` off, because a restore writes a metadata file for each table and view, almost one at a time, and would wait for a busy disk at each of them.
+A server on the disk that a test stops or kills loses none of these files, since the kernel already holds them; only a crash of the machine could lose one.
+A server in `/dev/shm` starts in a new, empty directory each time and has none of its earlier files, so put no test that restarts its server on such a service.
+`state_github_use_volume` keeps the GitHub history and its comparison clock in `events`, so restoring the database restores the clock with the rows it describes.
+The seeded “future” report is later than that fixed comparison instant but all seeded clock dates precede the build's UTC day.
+The seeded write times come from their fixed read times.
+On Linux the fixture builder reserves its TCP ports until it exits, using the shared non-listening reservation.
+It keeps four endpoint ports and one interserver port for each of migration, restore and restart.
+ClickHouse can bind beside the reservations; an unrelated listener cannot take a port by binding normally or requesting port zero.
+Test services still receive their ports from the test runner.
+These outputs do not contain a server's data directory, stored password hashes or Keeper log.
+On restart, the launcher replaces the private configuration files rather than writing into the old copies, which can inherit read-only modes from the declared inputs.
+Each service restores its own replicated store and Keeper state before answering its health check.
+It checks the restored rows and refreshes the snapshots that depend on the current time without rerunning the migrations or the volume fill.
+The restorer pauses default-volume merges while it loads the fixture, checks the active-part row count and refreshes snapshots.
+Merges can compact physical rows without losing logical data.
+The restorer resumes merges before publishing readiness.
+The restore uses ClickHouse's own refresh pause while loading tables and leaves the running service's startup pause off.
+Tests that reset the database can then create enabled refresh views.
+A successful `SYSTEM WAIT VIEW` does not show that a disabled view ran; the test helper checks that the view is enabled, and consumers check the resulting rows.
+The startup file carries the seeded timeline changes without the build server's write times, so the restored server timestamps those rows itself.
+After that extraction, the fixture builder rejects values at or after its start time in timestamp and date fields stored in active `events` parts from the MergeTree engine family.
+It compares `DateTime` and `DateTime64` to the start second, and `Date` and `Date32` to that UTC day, including values in nullable fields, arrays and tuples.
+For the GitHub aggregate states, the builder checks the winning timestamp in `last_report`.
+It compares the stored `last_leaving` state with two states weighted at the fence, using distinct flags: a winning stored weight at or after the fence prevents at least one of those flags from winning.
+Only `github_rate_stream_hours.first_previous_read_at` treats its exact `2105-12-31` representation of a missing previous read as non-time; the original nullable input is still scanned like any stored clock.
+It refuses stored types with declared timestamp fields it cannot inspect.
+It ignores views, aliases, and values synthesized for columns absent from a part.
+It cannot detect timestamps stored as text, numbers, or dynamically typed values, or values older than the cutoff.
+Before export, the builder checks the `events` database engine, UUID and Keeper path in the running server's system catalogues.
+It also checks the table UUID prefix.
+The database check does not certify which spellings the SQL rewriter recognizes or validate other Keeper state.
+Compare the output tree's paths and file digests from independent cache-cold builds when you change how this fixture is made; a successful restore alone cannot detect bytes that vary across nodes.

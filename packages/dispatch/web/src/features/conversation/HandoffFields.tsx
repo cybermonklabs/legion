@@ -1,7 +1,7 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
-import { api } from "../../api/client";
+import { api, ApiError } from "../../api/client";
 import { ScrollingText } from "../../components/ScrollingText";
 import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
 import { textPrimaryOnSurface } from "../../theme/classes";
@@ -20,14 +20,22 @@ const handoffPre = `mt-1 max-h-64 overflow-auto rounded-md p-2 text-xs whitespac
 export const handoffQuery = (handoffId: string) =>
   queryOptions({
     queryKey: ["handoff", handoffId],
-    queryFn: () => api.getHandoff(handoffId),
-    staleTime: Number.POSITIVE_INFINITY,
+    queryFn: async () => {
+      try {
+        return await api.getHandoff(handoffId);
+      } catch (error) {
+        // Replace the cached body on refusal. A transient failure can keep the last response.
+        if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return null;
+        throw error;
+      }
+    },
+    staleTime: (query) => (query.state.data === null ? 0 : Number.POSITIVE_INFINITY),
   });
 
 export function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): ReactNode {
   const handoff = useQuery(handoffQuery(handoffId));
   const fields = useMemo(
-    () => (handoff.data === undefined ? undefined : handoffFields(handoff.data.body)),
+    () => (handoff.data == null ? undefined : handoffFields(handoff.data.body)),
     [handoff.data]
   );
   if (handoff.isPending) {
@@ -37,7 +45,7 @@ export function HandoffFields({ handoffId, id }: { handoffId: string; id: string
       </p>
     );
   }
-  if (handoff.data === undefined) {
+  if (handoff.data == null) {
     return (
       <p className={`mt-2 text-sm ${dangerText}`} id={id}>
         Could not load the handoff.

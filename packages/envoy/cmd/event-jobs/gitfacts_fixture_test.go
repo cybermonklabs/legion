@@ -197,14 +197,12 @@ func reviewOf(number, id uint64, action, state, commit, author string, submitted
 }
 
 type fakeGitStore struct {
-	t              *testing.T
-	listed         []listedRepository
-	apps           []reviewApp
-	items          []storedItem
-	roots          []pullRoot
-	rootsAvailable bool
-	refuse         string
-	lacks          []string
+	t      *testing.T
+	listed []listedRepository
+	apps   []reviewApp
+	items  []storedItem
+	refuse string
+	lacks  []string
 
 	quorumRead bool
 	sent       []string
@@ -212,7 +210,6 @@ type fakeGitStore struct {
 	mergeRows  []gitMergeRow
 	runRows    []gitPRRunRow
 	conflicts  []gitConflictRow
-	pairs      []gitPairConflictRow
 	fixes      []gitReturnFixRow
 	approved   []gitApprovalRow
 	runs       []gitRunRow
@@ -380,10 +377,6 @@ func (f *fakeGitStore) approvals(_ context.Context, repository string) ([]stored
 	return rows, nil
 }
 
-func (f *fakeGitStore) pullRoots(_ context.Context, _, _ string) ([]pullRoot, bool, error) {
-	return f.roots, f.rootsAvailable, nil
-}
-
 func (f *fakeGitStore) insert(_ context.Context, table string, body []byte) error {
 	f.sent = append(f.sent, table)
 	if table == f.refuse {
@@ -406,8 +399,6 @@ func (f *fakeGitStore) insert(_ context.Context, table string, body []byte) erro
 			err = decodeAppend(line, &f.runRows)
 		case "git_conflicts":
 			err = decodeAppend(line, &f.conflicts)
-		case "git_pair_conflicts":
-			err = decodeAppend(line, &f.pairs)
 		case "git_return_fixes":
 			err = decodeAppend(line, &f.fixes)
 		case "git_approvals":
@@ -494,12 +485,12 @@ func (f *fakeGitStore) runsAt(stamp string) map[uint64]gitPRRunRow {
 }
 
 type factsFixture struct {
-	t         *testing.T
-	remote    *survivalRemote
-	github    *factsGitHub
-	store     *fakeGitStore
-	workDir   string
-	pairLimit int
+	t       *testing.T
+	remote  *survivalRemote
+	github  *factsGitHub
+	store   *fakeGitStore
+	workDir string
+	git     string
 }
 
 func newFactsFixture(t *testing.T) *factsFixture {
@@ -509,8 +500,8 @@ func newFactsFixture(t *testing.T) *factsFixture {
 }
 
 func (x *factsFixture) job(now time.Time) *gitFactsJob {
-	return &gitFactsJob{store: x.store, github: x.github.client(), gitBase: x.remote.base, git: "git",
-		gitEnv: gitTestEnvironment(x.t), workDir: x.workDir, backfillPRs: map[string][]uint64{}, now: func() time.Time { return now }, pairLimit: x.pairLimit}
+	return &gitFactsJob{store: x.store, github: x.github.client(), gitBase: x.remote.base, git: cmp.Or(x.git, "git"),
+		gitEnv: gitTestEnvironment(x.t), workDir: x.workDir, backfillPRs: map[string][]uint64{}, now: func() time.Time { return now }}
 }
 
 func (x *factsFixture) run(days float64) string {

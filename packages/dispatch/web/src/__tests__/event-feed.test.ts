@@ -54,6 +54,8 @@ import {
   issueSummaryQuery,
   messageQuery,
 } from "../features/refs/reference-target";
+import { replyRow } from "../features/threads/replies-fixture";
+import { issueUnreadRepliesQuery, useWaitingCount } from "../features/threads/waiting-rows";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -2107,15 +2109,95 @@ test("a priority.updated of a deleted priority refreshes a listing's first page 
   }).toEqual({ holds: true, spares: false });
 });
 
-test("a project access change refreshes only that project's access panel", () => {
+test("restoring access refreshes unread replies and only the changed project's access panel", () => {
   const queryClient = new QueryClient();
   const changed = ["project-access", "PROJ"];
   const unchanged = ["project-access", "OTHER"];
   queryClient.setQueryData(changed, { owner: "previous@example.com" });
   queryClient.setQueryData(unchanged, { owner: "other@example.com" });
+  const count = myRepliesCountQuery().queryKey;
+  const replies = issueUnreadRepliesQuery("PROJ-1").queryKey;
+  queryClient.setQueryData(count, 0);
+  queryClient.setQueryData(replies, {
+    as_of: "2026-10-12T00:00:00Z",
+    limit: 200,
+    offset: 0,
+    rows: [],
+    total: 0,
+  });
   refreshQueries(queryClient, eventRefreshTargets(eventsByType["project.access_changed"], "alice"));
   expect(queryClient.getQueryState(changed)?.isInvalidated).toBe(true);
   expect(queryClient.getQueryState(unchanged)?.isInvalidated).toBe(false);
+  expect(queryClient.getQueryState(count)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(replies)?.isInvalidated).toBe(true);
+});
+
+test("an open issue restores its Waiting count when the reader regains access", async () => {
+  const client = new QueryClient();
+  const key = "PROJ-1";
+  const unread = replyRow("newly-visible", { issue: { key, title: "Private issue" } });
+  let visible = false;
+  const read = spyOn(api, "listMyReplies").mockImplementation(async ({ limit }) => ({
+    as_of: "2026-10-12T00:00:00Z",
+    limit: limit ?? 200,
+    offset: 0,
+    rows: visible ? [unread] : [],
+    total: visible ? 1 : 0,
+  }));
+  const hook = renderHook(() => useWaitingCount(key, "PROJ"), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children),
+  });
+  try {
+    await waitFor(() => expect(hook.result.current).toBe(0));
+    expect(client.getQueryData(issueUnreadRepliesQuery(key).queryKey)).toBeUndefined();
+    visible = true;
+    act(() =>
+      refreshQueries(client, eventRefreshTargets(eventsByType["project.access_changed"], "alice"))
+    );
+    await waitFor(() => expect(hook.result.current).toBe(1));
+    visible = false;
+    act(() =>
+      refreshQueries(client, eventRefreshTargets(eventsByType["access_group.changed"], "alice"))
+    );
+    await waitFor(() => expect(hook.result.current).toBe(0));
+  } finally {
+    hook.unmount();
+    client.clear();
+    read.mockRestore();
+  }
+});
+
+test("a warm shell zero cannot hide an issue's newly visible Waiting rows", async () => {
+  const client = new QueryClient();
+  const counts = myRepliesCountQuery().queryKey;
+  const scope = issueUnreadRepliesQuery("CORE-1").queryKey;
+  const one = {
+    as_of: "2026-10-12T00:00:00Z",
+    limit: 200,
+    offset: 0,
+    rows: [replyRow("first")],
+    total: 1,
+  };
+  client.setQueryData(counts, 0);
+  const read = spyOn(api, "listMyReplies").mockResolvedValue(one);
+  const hook = renderHook(() => useWaitingCount("CORE-1", "CORE"), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children),
+  });
+  try {
+    await waitFor(() => expect(hook.result.current).toBe(1));
+    expect(client.getQueryData<number>(counts)).toBe(0);
+    act(() => {
+      client.setQueryData(counts, 0);
+      client.setQueryData(scope, { ...one, rows: [...one.rows, replyRow("second")], total: 2 });
+    });
+    await waitFor(() => expect(hook.result.current).toBe(2));
+  } finally {
+    hook.unmount();
+    client.clear();
+    read.mockRestore();
+  }
 });
 
 test("a project.controller_changed refreshes no reads and needs no artifact", () => {
@@ -2133,8 +2215,11 @@ test.each(["merge_bot.group_recorded", "merge_window.stack_lending_changed"] as 
   }
 );
 
-test("an access_group.changed refreshes none of this page's reads and needs no owner", () => {
-  expect(refreshedReads(eventsByType["access_group.changed"])).toEqual([]);
+test("a group membership change refreshes the unread reply family", () => {
+  expect(refreshedReads(eventsByType["access_group.changed"]).sort()).toEqual([
+    "inboxThreads",
+    "replies",
+  ]);
 });
 
 test("a github_repository.invalidated refreshes no reads and needs no artifact", () => {
@@ -2179,6 +2264,12 @@ test("a controller feed copy refreshes no reads and requests no reload", () => {
   const incoming = eventsByType["controller.feed"];
   expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
   expect(reloadsOnLive(incoming)).toEqual([]);
+});
+
+test("a live accepted run report refreshes its issue without a reload", () => {
+  const incoming = eventsByType["workflow.report.accepted"];
+  expect(reloadsOnLive(incoming)).toEqual([]);
+  expect(refreshedReads(incoming)).not.toContain("unrelatedDetail");
 });
 
 test.each(["step.recorded", "plan.recorded"] as const)(
@@ -2458,6 +2549,10 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { login: "alice", thread_id: "c1" },
     { issue_key: null }
   ),
+  "workflow.report.accepted": event("workflow.report.accepted", {
+    run: "run-1",
+    receipt: "receipt-1",
+  }),
 };
 
 const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {

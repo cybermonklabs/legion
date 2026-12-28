@@ -112,7 +112,7 @@ export function ThreadsView({
     }
     if (handoffId !== undefined) return;
     const opener = handoffOpener.current;
-    handoffOpener.current = undefined;
+    // Forward can return to the same detail without a second press on its link.
     if (opener?.link.isConnected !== true) return;
     const page = document.scrollingElement;
     if (page !== null) page.scrollTop += opener.link.getBoundingClientRect().top - opener.top;
@@ -215,7 +215,10 @@ export function ThreadsView({
               onOpen={(link) => {
                 handoffOpener.current = { link, top: link.getBoundingClientRect().top };
               }}
-              onToggle={setHandoffsOpen}
+              onToggle={(expanded) => {
+                if (!expanded) handoffOpener.current = undefined;
+                setHandoffsOpen(expanded);
+              }}
               open={handoffsOpen}
             />
           ) : null}
