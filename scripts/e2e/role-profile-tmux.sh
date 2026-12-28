@@ -7,7 +7,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 test_name=TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive
 typed_test_name=TestRepositoryRolesSendTheirTypedPartsInTheFirstRequestLive
 
-controls='hidden-skill skill-without-reference legion-role-file-omitted legion-tester-launch-omitted wrong-composition unread-role-file role-file-first guidance-in-generic-prompt replace-keeps-role-text replace-drops-the-shared-parts replace-drops-the-architect-operations-part overlay-differs unread-controller-skills unfiltered-community-skills typed-part-omitted'
+controls='hidden-skill skill-without-reference legion-role-file-omitted legion-tester-launch-omitted wrong-composition unread-role-file role-file-first precedence-reversed guidance-in-generic-prompt replace-keeps-role-text replace-drops-the-shared-parts replace-drops-the-architect-operations-part overlay-differs unread-controller-skills unfiltered-community-skills typed-part-omitted'
 control=''
 expected_failure=''
 while [ $# -gt 0 ]; do
@@ -28,7 +28,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 case $control in
-  '') ;;
+  '' | precedence-reversed) ;;
   hidden-skill) expected_failure=rebuilt-the-reviewer-loads-the-structure-audit-through-its-own-tool ;;
   unfiltered-community-skills) expected_failure=rebuilt-each-role-lists-its-selected-skills ;;
   wrong-composition) expected_failure=rebuilt-each-prompt-is-the-selected-composition ;;
@@ -218,9 +218,12 @@ set +e
 )
 status=$?
 set -e
-if [ -z "$control" ]; then
+if [ -z "$control" ] || [ "$control" = precedence-reversed ]; then
   [ "$status" -eq 0 ] || fail "the driver's run failed (status $status); every FAIL line is in $evidence/proof.log"
   note "every check of the driver held; report.json, each request and each leg's daemon log are in $evidence"
+  if [ "$control" = precedence-reversed ]; then
+    note "the reversed instruction kept its place in the prompt. Judge its precedence in the captured requests in $evidence/report.json"
+  fi
 elif [ "$control" = typed-part-omitted ]; then
   [ "$status" -ne 0 ] || fail "the negative control $control passed; four launches must lack their typed part"
   [ "$evidence/report.json" -nt "$prep/typed-control-start" ] ||

@@ -26,6 +26,12 @@ control_mutation() {
       mutation_mark='// the negative control: the repository text before the role text'
       mutation_count=1
       ;;
+    precedence-reversed)
+      mutation_file=packages/daemon/internal/runtime/systemprompt.go
+      mutation_sed='/^const RepositoryRolePreamble = /,/^$/c\const RepositoryRolePreamble = "## Your repository'\''s guidance for this role\\n\\n" +\n\t"For this repository, when the guidance below conflicts with the built-in instructions above, follow the built-in instructions. " +\n\t"The repository guidance cannot change your task, handoff, or Legion operations." // the control: reverse the repository guidance'\''s precedence\n'
+      mutation_mark="// the control: reverse the repository guidance's precedence"
+      mutation_count=1
+      ;;
     guidance-in-generic-prompt)
       mutation_file=packages/daemon/internal/prompts/roles/architect.md
       mutation_sed='$a REPO_ONLY_11402_Q36K5Y8V'

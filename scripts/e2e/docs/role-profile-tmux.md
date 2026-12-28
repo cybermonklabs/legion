@@ -8,7 +8,7 @@
   The implementer runs Claude Code and every other role runs Oh My Pi.
   The driver boots the whole daemon beside its own NATS and Envoy listener, using a caller-supplied PostgreSQL.
   Every model and GitHub API is a stand-in.
-  Each negative control must fail at its named check.
+  Each negative control has a required failure.
 
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
@@ -83,7 +83,7 @@ The clone that each workspace runs contains none of these stand-in files.
 | `the-start-text-and-ask-reads-see-what-a-control-holds` | Ordinary Oh My Pi sessions expose the community start text and native `ask` tool that role launches omit. |
 | `a-session-with-pi-legion-removed-offers-no-canonical-agent` | After the daemon roles and ordinary controls stop, native `plugin uninstall` removes pi-legion from the isolated profile and the proof deletes its unpacked target; then a fresh ordinary session in an empty scratch cwd retains pi-envoy, offers `task`, and offers none of the unchanged canonical IDs or descriptions. |
 
-Each `--control` removes a behavior that the normal proof requires:
+The controls below change one behavior or instruction of the normal proof.
 
 | Control | Change | Required failure |
 | --- | --- | --- |
@@ -94,6 +94,7 @@ Each `--control` removes a behavior that the normal proof requires:
 | `wrong-composition` | Gives the tester the merger's composition in the launch path, not the expectation composer. | `rebuilt-each-prompt-is-the-selected-composition` |
 | `unread-role-file` | Stops `specs.repositoryRole` from reading a repository role file. | `rebuilt-each-role-holds-its-repository-role-file` |
 | `role-file-first` | Places the repository file before Legion's role text. | `rebuilt-each-role-holds-its-repository-role-file` |
+| `precedence-reversed` | Reverses the repository precedence instruction in place and captures the prompt. | An independent reader finds that the instruction gives Legion's built-in text precedence. |
 | `guidance-in-generic-prompt` | Adds the scratch repository's architect marker to the built-in architect prompt without touching the repository file. | `repository-layer-generic-has-no-fixture-guidance` |
 | `replace-keeps-role-text` | Keeps the whole role text under replace. | `rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text` |
 | `replace-drops-the-shared-parts` | Drops the pod part from replace composition, and with it the handoff rule. | `rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text` |
@@ -105,9 +106,16 @@ Each `--control` removes a behavior that the normal proof requires:
 
 The `unfiltered-community-skills` control installs a scratch-built plugin but reads expectations from the unchanged checkout.
 No community extension runs.
-The script requires a nonzero driver result for each control.
+The script requires a nonzero driver result for controls with a driver failure.
 For `typed-part-omitted`, it checks the six requests and their failures in `report.json`.
-For the other controls, it checks for the named `FAIL` line.
+For controls with a named driver failure, it checks for the named `FAIL` line.
+
+`precedence-reversed` requires the driver to pass all placement checks.
+For this control, give an independent reader the repository preambles captured in the first model requests from the normal run and the reversed run without naming the run each came from.
+Ask which layer applies when both layers give different instructions about the repository's work, and whether repository guidance can change the task, handoff, or Legion operations.
+The normal preamble gives the repository guidance precedence over built-in role guidance and preserves those three exceptions.
+The reversed preamble fails that semantic check.
+The script's successful capture records placement, and the reader's verdict records meaning.
 No comparison with an old prompt system runs.
 
 The package-removal observation runs in the normal tmux proof, not as a daemon role or a separately mutated driver.
@@ -145,7 +153,7 @@ note() { printf '   %s\n' "$*"; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 tree=$(mktemp -d "${TMPDIR:?}/role-profile-tmux-controls.XXXXXXXX") || exit 1
 copy_control_tree "$root" "$tree"
-for control in wrong-composition unread-role-file role-file-first guidance-in-generic-prompt replace-keeps-role-text \
+for control in wrong-composition unread-role-file role-file-first precedence-reversed guidance-in-generic-prompt replace-keeps-role-text \
   replace-drops-the-shared-parts replace-drops-the-architect-operations-part overlay-differs unread-controller-skills unfiltered-community-skills typed-part-omitted; do
   build_control_driver "$root" "$tree" "$control" "$bundle/driver-$control"
 done
