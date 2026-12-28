@@ -505,7 +505,7 @@ function mergeTranscript(
   return { holders, observedTakes, sends, staleAt, timeline };
 }
 
-function keepMessage(message: ThreadMessageLike): ThreadMessageLike {
+export function keepMessage(message: ThreadMessageLike): ThreadMessageLike {
   return message;
 }
 
