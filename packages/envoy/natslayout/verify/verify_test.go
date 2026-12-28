@@ -645,7 +645,7 @@ func verifierRows() []verifierRow {
 		}, RuleClosedListCaptured, "notifications.envoy.deliver.>", false},
 		{"catchup-store-account-undeclared", firstHold, func(t *testing.T, in *Input) {
 			dropAccount(t, &in.Layout, natslayout.CatchupStoreAccount)
-		}, RulePlacementAccount, "catchup-store/service", false},
+		}, RulePlacementAccount, "catchup-store/catchup-store", false},
 		{"role-occupant-account-undeclared", firstHold, func(t *testing.T, in *Input) {
 			dropAccount(t, &in.Layout, natslayout.RoleAccount)
 		}, RulePlacementAccount, "role-storage/role-storage", false},

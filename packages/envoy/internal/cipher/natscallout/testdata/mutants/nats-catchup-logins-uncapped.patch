@@ -1,0 +1,21 @@
+# nats-catchup-logins-uncapped: the logins of the read service and of the role service last as long as every other service's, so a connection of either outlives the 10 minutes of its login.
+# package: ./internal/cipher/natscallout/
+# must fail: TestOneTokenOfTheReadServiceGetsEachOfItsTwoLogins/a_token_of_an_hour
+# must fail: TestEveryAdmittedUserExpiresWithin900Seconds/service_catchup-store
+# must fail: TestEveryAdmittedUserExpiresWithin900Seconds/service_catchup-answer
+# must fail: TestTheHubEndsEachLoginOfTheReadServiceAfterItsLifeAndTakesItsTokenAgain
+# must fail: TestEveryAdmittedUserExpiresWithin900Seconds/service_role-service
+# must fail: TestEveryAdmittedUserExpiresWithin900Seconds/service_role-storage
+# must fail: TestOnlyTheRoleServicesUserAndAccountGetItsGrant
+# must fail: TestTheRoleServicesStorageIsAnsweredWithItsGrantInItsOwnAccount
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -253,7 +253,7 @@
+ func longestLogin(kind config.NATSServiceKind) time.Duration {
+ 	switch kind {
+ 	case config.NATSCatchupStore, config.NATSCatchupAnswer, config.NATSRoleService, config.NATSRoleStorage:
+-		return natsgrant.MailLoginLife
++		return longestServiceToken
+ 	default:
+ 		return longestServiceToken
+ 	}

@@ -39,6 +39,8 @@ const (
 	NATSTopology          NATSServiceKind = natsgrant.KindTopology
 	NATSConsumerAge       NATSServiceKind = natsgrant.KindConsumerAge
 	NATSConsumerDrill     NATSServiceKind = natsgrant.KindConsumerDrill
+	NATSCatchupStore      NATSServiceKind = natsgrant.KindCatchupStore
+	NATSCatchupAnswer     NATSServiceKind = natsgrant.KindCatchupAnswer
 	NATSCaptureRead       NATSServiceKind = natsgrant.KindCaptureRead
 	NATSRoleService       NATSServiceKind = natsgrant.KindRoleService
 	NATSRoleStorage       NATSServiceKind = natsgrant.KindRoleStorage
@@ -47,6 +49,7 @@ const (
 var natsServiceMachines = map[NATSServiceKind]bool{
 	NATSDispatch: true, NATSListener: true, NATSWebhookListener: true, NATSEdgeListener: true,
 	NATSIntakeReceiver: false, NATSDaemon: false, NATSMeasure: false, NATSJSRead: false,
+	NATSCatchupStore: false, NATSCatchupAnswer: false,
 	NATSProofFrontier: false, NATSStepDown: false, NATSOSSVFind: false, NATSOSSVFindConsumers: false,
 	NATSOperator: false, NATSProbe: false, NATSTopology: false, NATSConsumerAge: false,
 	NATSConsumerDrill: false, NATSCaptureRead: false, NATSRoleService: false,
@@ -56,7 +59,7 @@ var natsServiceMachines = map[NATSServiceKind]bool{
 func NATSServiceKinds() []NATSServiceKind { return slices.Sorted(maps.Keys(natsServiceMachines)) }
 
 func (kind NATSServiceKind) RequiresKubernetes() bool {
-	return kind == NATSProofFrontier || kind == NATSCaptureRead
+	return kind == NATSProofFrontier || kind == NATSCaptureRead || kind == NATSCatchupStore || kind == NATSCatchupAnswer
 }
 
 func onlyOne(kind NATSServiceKind) bool {
@@ -84,6 +87,10 @@ func (s NATSService) User() string {
 	switch s.Kind {
 	case NATSStepDown:
 		return natscred.StepDownUser
+	case NATSCatchupStore:
+		return natscred.CatchupStoreUser
+	case NATSCatchupAnswer:
+		return natscred.CatchupAnswerUser
 	case NATSCaptureRead:
 		return string(NATSCaptureRead)
 	case NATSRoleService:
@@ -154,7 +161,7 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 
 func parseNATSService(text string, identities boot.Settings) (NATSService, error) {
 	form := func() error {
-		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, role-service, role-storage, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
+		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, catchup-store, catchup-answer, role-service, role-storage, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
 	}
 	withAccount, names, named := cutIssuerNames(text)
 	head, account, ok := strings.Cut(withAccount, "=")
@@ -204,6 +211,8 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q scopes the role service to exchange projects; it passes on every project's role sends, so write *", NATSServicesVariable, text)
 		case NATSMeasure:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the measurement job to its exchange projects, which its grant cannot be held to: it reads a KV bucket and no project's messages, so write *", NATSServicesVariable, text)
+		case NATSCatchupStore, NATSCatchupAnswer:
+			return NATSService{}, fmt.Errorf("%s entry %q scopes the read service to exchange projects; it serves every project's sessions, so write *", NATSServicesVariable, text)
 		case NATSJSRead:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the JetStream reader to its exchange projects, which its grant cannot be held to: its stream reads list every project's subjects, so write *", NATSServicesVariable, text)
 		case NATSStepDown:

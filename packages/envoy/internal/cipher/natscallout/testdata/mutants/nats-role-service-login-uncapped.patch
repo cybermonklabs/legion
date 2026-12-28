@@ -4,12 +4,12 @@
 # must fail: TestOnlyTheRoleServicesUserAndAccountGetItsGrant
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -557,7 +557,7 @@
- 		return decideOperator(ctx, deps, *entry, req.User, layout, caller.Expiry)
- 	}
- 	expires := caller.Expiry
--	handsOutMail := entry.Kind == config.NATSRoleService || entry.Kind == config.NATSRoleStorage
-+	handsOutMail := entry.Kind == config.NATSRoleStorage
- 	if longest := began.Add(natsgrant.MailLoginLife); handsOutMail && expires.After(longest) {
- 		expires = longest
- 	}
+@@ -252,7 +252,7 @@
+ 
+ func longestLogin(kind config.NATSServiceKind) time.Duration {
+ 	switch kind {
+-	case config.NATSCatchupStore, config.NATSCatchupAnswer, config.NATSRoleService, config.NATSRoleStorage:
++	case config.NATSCatchupStore, config.NATSCatchupAnswer, config.NATSRoleStorage:
+ 		return natsgrant.MailLoginLife
+ 	default:
+ 		return longestServiceToken

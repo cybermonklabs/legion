@@ -92,6 +92,10 @@ func ConsumerRepairs() []string {
 	}
 }
 
+func Presence() []string {
+	return append(KVRead(native.PresenceBucket), kvSubjects+native.PresenceBucket+".*.*")
+}
+
 // Listener is the grant envoy-listener needs as machine machineID: the listener grant
 // (listenerGrant), then the merge-state bucket's purge, which retires a record's earlier
 // generations without leaving a tombstone in that unexpiring bucket (internal/mergestate), and which
@@ -102,11 +106,15 @@ func ConsumerRepairs() []string {
 // connects as Dispatch's user, so Dispatch holds that read too.
 // Then come the session consumers' selection bucket's leader read and key writes (KVRecordStore of
 // consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
-// creates, then the repair claims' calls (ConsumerRepairs), and last the listener's one call to the
-// role service, the read of the successors of a role's holder (native.RoleChainSubject) under its own
-// machine id in the listener's spelling. ListenerHost, WebhookListener and WebhookListenerHost hold
-// these calls too, and Host and Dispatch hold no call of the successors. Edge narrows the selection
-// writes (edgeSelectionWrites), holds no repair-bucket create and takes out the read of the names.
+// creates, then the repair claims' calls (ConsumerRepairs), then those of the sessions' presence
+// records (Presence), of which Host holds none and Dispatch the two reads alone: the role service
+// judges a role's holder by its record, so a user a host's sessions share may write none, and a
+// listener under either set registers no session. Then come the direct Send receipts' two subjects,
+// and last the listener's one call to the role service, the read of the successors of a role's holder
+// (native.RoleChainSubject) under its own machine id in the listener's spelling, of which Host and
+// Dispatch hold none. ListenerHost, WebhookListener and WebhookListenerHost hold these calls too. Edge
+// narrows the selection writes (edgeSelectionWrites), holds no repair-bucket create and takes out the
+// read of the names.
 // A hub that renders this set for its own listener gives that listener consumer delivery.
 // A listener connecting as a host or Dispatch user has none, and has no session of its own registered
 // at all: every registration it cannot give a consumer is refused by name and writes nothing.
@@ -122,6 +130,7 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, migrationNames)
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
+	grant.Publish = append(grant.Publish, Presence()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
 	grant.Publish = append(grant.Publish, roleCall(native.RoleChainSubject(native.RoleChainCallerListener, bus.ListenerSpelling(machineID)))...)
 	return built(grant)
@@ -238,9 +247,10 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // known-session bucket (the edge's known-session store runs the chunk-marker pass too), the session
 // consumers' calls, the session consumers' selection bucket's leader read (KVRecordStore of
 // consumernames.SessionBucket), which the fixed naming mode's read of the cutover marker and the
-// fresh mode's selection records take, and which holds no direct get, and the repair claims' calls
+// fresh mode's selection records take, and which holds no direct get, the repair claims' calls
 // but the repairs bucket's create (ConsumerRepairs), so an edge listener reads and writes the
-// claims in a bucket a full listener made. Its writes to the selection bucket are narrowed
+// claims in a bucket a full listener made, and the presence records' calls (Presence), for the
+// sessions registered at the edge. Its writes to the selection bucket are narrowed
 // (edgeSelectionWrites): a session's record, under a key of one token, and its own durable's record
 // alone, so it writes neither the sentinel (consumernames.SentinelKey) nor another listener's
 // durable record. A shared listener's sweep ends the bucket's replay mode, which rewrites the
@@ -333,6 +343,8 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //     consumer a session's messages come from in the fresh naming mode, and its repair claims'
 //     writes (ConsumerRepairs) write every session's claims: no reach past the consumer calls
 //     above, which already create, update and delete any session's consumer.
+//   - Its presence writes (Presence) write and delete every session's record, by which the role
+//     service judges a role's holder: a key names a session and no project.
 func Edge(machineID string, projects []string) (Permissions, error) {
 	if !MachineIDToken(machineID) {
 		return Permissions{}, fmt.Errorf("natsgrant: the edge's machine id %q is empty or holds a wildcard, a space or a control character", machineID)
@@ -526,11 +538,14 @@ func DispatchReservedDurables() []string {
 // owning one, lists the consumers of a stream that still carries the role lanes (envoy-dispatch's
 // own start owns no stream; this user reads no consumer but Dispatch's durables and its listener's,
 // so that start is refused the read of the first other consumer it lists, and returns the
-// refusal), the control store's two leader reads (DispatchControlReads), allows with no deny beside
-// them, so a hub takes them by a reload and no deny digest changes, and last the read of the held
-// roles from the role service (native.RoleHoldersSubject) under its own machine id in the listener's
-// spelling. Subscribe: every session's agent stream frames, the document-room subjects, and every
-// subject under Dispatch's reply prefix (DispatchReplyPrefix).
+// refusal), the sessions' presence records' two leader reads (KVRead) and batched direct get, which
+// lists every session without a consumer, since a create under a free name would cover fan-out's
+// reader of that bucket too, then the control store's two leader reads (DispatchControlReads), and
+// last the read of the held roles from the role service (native.RoleHoldersSubject) under its own
+// machine id in the listener's spelling. The presence and control reads are allows with no deny beside
+// them, so a hub takes them by a reload and no deny digest changes. Subscribe: every session's agent
+// stream frames, the document-room subjects, and every subject under Dispatch's reply prefix
+// (DispatchReplyPrefix).
 //
 // The topology declares dispatch-ci on ENVOY_CI_COPIES and dispatch-ci-receipts on
 // ENVOY_CI_RECEIPTS, and Dispatch's CI intake only binds them, so the grant holds no create of
@@ -625,6 +640,8 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
+	publish = append(publish, KVRead(native.PresenceBucket)...)
+	publish = append(publish, jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket)
 	publish = append(publish, DispatchControlReads()...)
 	publish = append(publish, roleCall(native.RoleHoldersSubject(bus.ListenerSpelling(machineID)))...)
 	return built(Permissions{

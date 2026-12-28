@@ -174,6 +174,10 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.ConsumerAge()
 	case config.NATSConsumerDrill:
 		return natsgrant.ConsumerDrill()
+	case config.NATSCatchupStore:
+		return natsgrant.CatchupStore()
+	case config.NATSCatchupAnswer:
+		return natsgrant.CatchupAnswer()
 	case config.NATSCaptureRead:
 		return natsgrant.CaptureRead()
 	case config.NATSRoleService:
@@ -243,6 +247,15 @@ func familiesOf(kind config.NATSServiceKind) natsgrant.FamilyGrant {
 		return natsgrant.FamilyGrantListener
 	default:
 		return natsgrant.FamilyGrantNone
+	}
+}
+
+func longestLogin(kind config.NATSServiceKind) time.Duration {
+	switch kind {
+	case config.NATSCatchupStore, config.NATSCatchupAnswer, config.NATSRoleService, config.NATSRoleStorage:
+		return natsgrant.MailLoginLife
+	default:
+		return longestServiceToken
 	}
 }
 
@@ -557,8 +570,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		return decideOperator(ctx, deps, *entry, req.User, layout, caller.Expiry)
 	}
 	expires := caller.Expiry
-	handsOutMail := entry.Kind == config.NATSRoleService || entry.Kind == config.NATSRoleStorage
-	if longest := began.Add(natsgrant.MailLoginLife); handsOutMail && expires.After(longest) {
+	if longest := began.Add(longestLogin(entry.Kind)); expires.After(longest) {
 		expires = longest
 	}
 	decision, err := decideServiceEntry(ctx, deps, *entry, req.User, layout, expires)
