@@ -154,8 +154,6 @@ func TestNativeReceiptClientRetainsAnswersAndAttemptCounts(t *testing.T) {
 	}
 }
 
-// askedCostTransport answers a GraphQL query as GitHub does: with data.rateLimit.cost only when the
-// query asks for rateLimit { cost }.
 type askedCostTransport struct{ cost int64 }
 
 func (f askedCostTransport) RoundTrip(request *http.Request) (*http.Response, error) {

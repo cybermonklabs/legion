@@ -315,8 +315,6 @@ func readGraphQLLimitEvidence(body []byte, keepWording bool) graphQLLimitEvidenc
 		Errors  []graphQLErrorEntry `json:"errors"`
 	}
 	if json.Unmarshal(body, &envelope) != nil {
-		// An answer cut off mid-envelope can still carry whole entries of its top-level errors
-		// array, where GitHub's refusal is, so it must not read as no refusal.
 		envelope.Errors = cutOffGraphQLErrors(body)
 		if len(envelope.Errors) == 0 {
 			return graphQLLimitEvidence{}
@@ -356,9 +354,6 @@ type graphQLErrorEntry struct {
 	Message string `json:"message"`
 }
 
-// cutOffGraphQLErrors answers the whole entries of a cut-off answer's top-level errors array. It
-// reads the answer from its first byte, so an errors member of the data it carries is not read as
-// its own, and it stops at the first entry the answer does not hold whole.
 func cutOffGraphQLErrors(body []byte) []graphQLErrorEntry {
 	reader := json.NewDecoder(bytes.NewReader(body))
 	if open, err := reader.Token(); err != nil || open != json.Delim('{') {
