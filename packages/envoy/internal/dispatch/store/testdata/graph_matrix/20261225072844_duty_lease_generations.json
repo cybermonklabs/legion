@@ -1,0 +1,4 @@
+{
+  "basis": "One create table statement, duty_lease_generations, with no foreign key, index statement or write: no table is touched or first-locked.",
+  "mode": "transactional"
+}

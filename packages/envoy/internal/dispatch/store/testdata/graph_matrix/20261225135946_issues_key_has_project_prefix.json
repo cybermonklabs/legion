@@ -1,0 +1,7 @@
+{
+  "basis": "create trigger issues_key_has_project_prefix … on public.issues, then alter table public.issues enable always trigger: issues is the touch, taken by the first lock. The function body is not executed, and the DO block only selects from public.issues.",
+  "mode": "transactional",
+  "allowed": ["issues"],
+  "required": ["issues"],
+  "first": ["issues"]
+}

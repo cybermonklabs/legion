@@ -1,0 +1,7 @@
+{
+  "basis": "One alter table pull_request_heads, which adds six columns with no default: pull_request_heads is the touch, taken by the first lock.",
+  "mode": "transactional",
+  "allowed": ["pull_request_heads"],
+  "required": ["pull_request_heads"],
+  "first": ["pull_request_heads"]
+}

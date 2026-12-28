@@ -1,0 +1,4 @@
+{
+  "basis": "One create table statement, search_builtin_ranking, with no foreign key, index statement or write: no table is touched or first-locked.",
+  "mode": "transactional"
+}

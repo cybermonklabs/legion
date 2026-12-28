@@ -28,7 +28,9 @@ LEGION_E2E_NATS_BIN, the postgres service's server in LEGION_TEST_PG_DSN, and th
 and tmux, so it too builds nothing and reaches no network.
 """
 
+load("//bazel:dispatch_release_recipe.bzl", "dispatch_release_recipe")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
+load("//packages/envoy/scripts:defs.bzl", "dispatch_release_archive")
 load(":composed-readers.bzl", "composed_readers")
 
 _DRIVER = "//packages/daemon/internal/daemon:rig_binary"
@@ -191,7 +193,7 @@ def live_proofs():
             part = part,
             tools = ["gh", "git", "tmux"],
         )
-    composed_readers()
+    composed_readers(dispatch_release_recipe("dispatch_composed_source"))
     daemon_proof_test(
         script = "composed-workflows.sh",
         size = "medium",
@@ -239,8 +241,19 @@ def live_proofs():
         services = ["postgres"],
         tools = ["jq", "postgresql", "tmux"],
     )
-    owner_archive = "@dispatch_owner_source//:source.tar"
-    owner_install = "@dispatch_owner_source//:node_modules.tar"
+    owner_recipe = dispatch_release_recipe("dispatch_owner_source")
+    dispatch_release_archive(
+        name = "owner_source_archive",
+        archive = "@dispatch_owner_source//:source.tar",
+        recipe = owner_recipe,
+    )
+    dispatch_release_archive(
+        name = "owner_node_modules_archive",
+        archive = "@dispatch_owner_source//:node_modules.tar",
+        recipe = owner_recipe,
+    )
+    owner_archive = ":owner_source_archive"
+    owner_install = ":owner_node_modules_archive"
     daemon_proof_test(
         script = "owner-steps-client.sh",
         size = "medium",

@@ -395,7 +395,6 @@
 ["TestParseRefusesAFootnoteDefinitionInsideAnother"]	300
 ["TestParseRefusesALineTheBrowserReadsAsBlockHTML"]	300
 ["TestParseRefusesAListWithNoRoomForItsItem"]	300
-["TestParseRefusesAMebibyteOfQuotesInBoundedTime"]	300
 ["TestParseRefusesAReferenceMatchingItsDefinitionOnlyAsWritten"]	300
 ["TestParseRefusesARowHoldingMoreCellsThanItsTable"]	300
 ["TestParseRefusesAnUnsupportedDirectiveInTheDeepestQuoteForWhatItIs"]	300

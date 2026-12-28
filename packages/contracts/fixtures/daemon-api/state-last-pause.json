@@ -64,7 +64,6 @@
   "issues": {},
   "pendingStatusWrites": [],
   "heldOutboxRows": [],
-  "strandedClaims": [],
   "wakesWaiting": [],
   "claimsToRefresh": 0,
   "lastPause": {
@@ -287,10 +286,6 @@
             "ephemeral_storage_request": "1Gi"
           }
         },
-        "idle_release": {
-          "idle_minutes": 10,
-          "backstop_minutes": 60
-        },
         "memory_guard": {
           "issue_pods": {
             "enabled": true,
@@ -353,10 +348,6 @@
     "dispatch_url": "https://dispatch.internal.example",
     "projects": {
       "LEGION": {
-        "slack_channels": [
-          "C0123ABCD",
-          "C0123ABCE"
-        ],
         "memory": {
           "config_files": []
         },
@@ -372,7 +363,6 @@
         "deploys": []
       },
       "WIDGETS": {
-        "slack_channels": [],
         "memory": {
           "config_files": []
         },

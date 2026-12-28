@@ -1,0 +1,4 @@
+{
+  "basis": "One create or replace function, public.comment_list_mark_scope, whose body is not executed: no table is touched or first-locked.",
+  "mode": "transactional"
+}

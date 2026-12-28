@@ -492,6 +492,8 @@ type rig struct {
 	argvs        [][]string
 }
 
+const rigShell = "/bin/sh"
+
 func newRig(t *testing.T, adjust ...func(*Options)) *rig {
 	t.Helper()
 	r := &rig{t: t, clock: clocktest.New(time.Now()), tmuxPath: requireTmux(t)}
@@ -518,11 +520,11 @@ func newRig(t *testing.T, adjust ...func(*Options)) *rig {
 		t.Fatal(err)
 	}
 	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(entry, "TMUX_TMPDIR=") && !strings.HasPrefix(entry, "HOME=") {
+		if !strings.HasPrefix(entry, "TMUX_TMPDIR=") && !strings.HasPrefix(entry, "HOME=") && !strings.HasPrefix(entry, "SHELL=") {
 			r.environ = append(r.environ, entry)
 		}
 	}
-	r.environ = append(r.environ, "TMUX_TMPDIR="+dir, "HOME="+home, "LEGION_STANDIN_PLUGIN_CONTRACT="+strconv.Itoa(api.DaemonAPIVersion()))
+	r.environ = append(r.environ, "TMUX_TMPDIR="+dir, "HOME="+home, "SHELL="+rigShell, "LEGION_STANDIN_PLUGIN_CONTRACT="+strconv.Itoa(api.DaemonAPIVersion()))
 	watchdog := armOrphanWatchdog(t, r.tmuxPath, "legion-"+r.project, r.environ)
 	r.daemon = newFakeDaemon()
 	r.stream = newStreamStub(t, filepath.Join(dir, "stream.sock"), r.daemon)
@@ -1080,8 +1082,8 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	}
 
 	before := len(r.recorded())
-	if err := r.rt.Suspend(ctx, loc); err != nil {
-		t.Fatalf("Suspend: %v", err)
+	if err := r.rt.Stop(ctx, loc); err != nil {
+		t.Fatalf("Stop: %v", err)
 	}
 	if hasKillPane(r.recorded()[before:]) {
 		t.Errorf("a graceful stop killed the pane")
@@ -1399,9 +1401,9 @@ func TestRealTmuxUncertainOnABrokenSocket(t *testing.T) {
 	if probeErr != nil || obs.Kind != runtime.Uncertain || !strings.Contains(obs.Detail, "cannot verify pane %1: list-panes -t %1 timed out") {
 		t.Errorf("Probe on a hung server = %+v, %v; want uncertain naming the timeout", obs, probeErr)
 	}
-	hung.returning(t, r, "the suspend on the hung server", func() { suspendErr = r.rt.Suspend(ctx, loc) })
+	hung.returning(t, r, "the suspend on the hung server", func() { suspendErr = r.rt.Stop(ctx, loc) })
 	if suspendErr == nil || !strings.Contains(suspendErr.Error(), "cannot verify pane %1") {
-		t.Errorf("Suspend on a hung server = %v, want a refusal", suspendErr)
+		t.Errorf("Stop on a hung server = %v, want a refusal", suspendErr)
 	}
 	hung.returning(t, r, "the release on the hung server", func() { releaseErr = r.rt.Release(ctx, runtime.Known{Claim: loc.Claim, Locator: &loc}) })
 	if releaseErr == nil || !strings.Contains(releaseErr.Error(), "cannot verify pane %1") {
@@ -1501,7 +1503,7 @@ func TestRealTmuxScrubSetsCurrentValuesAndRemovesStaleNames(t *testing.T) {
 		}
 	})
 	forked := []string{
-		"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMUX_TMPDIR=" + r.dir,
+		"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMUX_TMPDIR=" + r.dir, "SHELL=" + rigShell,
 		"ERRANDS_HOME=" + stale, "ERRANDS_SCRATCH=/opt/errands/scratch", "ERRANDS_TOKEN=planted",
 	}
 	session := rt.Socket()
@@ -1739,8 +1741,8 @@ func TestRealTmuxNeverKillsAPaneThatIsNotTheRecordedProcess(t *testing.T) {
 				t.Errorf("Probe = %+v, want not_recorded_process: %s", obs, tc.detail)
 			}
 			before := len(r.recorded())
-			if err := r.rt.Suspend(ctx, tc.loc); err != nil {
-				t.Errorf("Suspend: %v", err)
+			if err := r.rt.Stop(ctx, tc.loc); err != nil {
+				t.Errorf("Stop: %v", err)
 			}
 			if err := r.rt.Release(ctx, runtime.Known{Claim: tc.loc.Claim, Locator: &tc.loc}); err != nil {
 				t.Errorf("Release: %v", err)
@@ -2130,7 +2132,7 @@ func TestRealTmuxAReleasedClaimsPaneIsTheSweeps(t *testing.T) {
 	if err := r.rt.Release(ctx, runtime.Known{Claim: worker.Claim, Locator: &worker}); err == nil {
 		t.Fatal("the worker's release succeeded with no pane lookup")
 	}
-	if err := r.rt.Suspend(ctx, root); err == nil {
+	if err := r.rt.Stop(ctx, root); err == nil {
 		t.Fatal("the root's suspend succeeded with no pane lookup")
 	}
 	r.rt.run = run

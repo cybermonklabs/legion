@@ -1,0 +1,4 @@
+{
+  "basis": "One create or replace function, ci_check_map_heads_owe, whose body is not executed: no table is touched or first-locked.",
+  "mode": "transactional"
+}

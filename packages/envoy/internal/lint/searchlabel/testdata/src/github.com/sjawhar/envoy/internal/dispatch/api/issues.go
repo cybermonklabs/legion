@@ -7,7 +7,7 @@ func (tx) Exec(sql string, args ...any) {}
 // move moves an issue to another project with the text of the control's planted update, in
 // capitals across lines, written with escapes so the line it starts on can hold its row.
 func move(t tx, key string) {
-	t.Exec("\n\t\tUPDATE issues\n\t\t   SET project_key = $2, updated_at = now()\n\t\t WHERE key = $1", key, "OTHER") // want `^searchlabel: internal/dispatch/api/issues\.go: move moves an item search_items holds, or its owner, to another owner: " update issues set project_key = \$2, updated_at = now\(\) where key = \$1"\. a search scoped to a project tests the item's project label first, so a move that leaves the label behind hides the item from its new project's searches\. Relabel the moved items' rows of search_items in the move's transaction, then name the writer in searchlabel\.Allowed with the reason$`
+	t.Exec("\n\t\tUPDATE issues\n\t\t   SET project_key = $2, updated_at = now()\n\t\t WHERE key = $1", key, "OTHER") // want `^searchlabel: internal/dispatch/api/issues\.go: move moves an item search_items holds, or its owner, to another owner: " update issues set project_key = \$2, updated_at = now\(\) where key = \$1"\. a search scoped to a project tests the item's project label first, so a move that leaves the label behind hides the item from its new project's searches\. Write a row of search_items_queue for each moved item in the move's transaction, which the worker takes under the search items lock and relabels from: a relabel of search_items in the move would write it in a person's write, outside that lock\. Then name the writer in searchlabel\.Allowed with the reason$`
 }
 
 // moves holds a move of each table's owner columns, each with no entry.

@@ -133,7 +133,7 @@ check() {
   work="$TEST_TMPDIR/proof-sdk-offline"
   fetched="$work/fetched"
   mkdir -p "$fetched"
-  tar -xf "$archive" -C "$fetched"
+  zstd -dc -- "$archive" | tar -xf - -C "$fetched"
   fetch_log=$fetched/proxy.log
   echo "The cold install of the fetch, behind the proxy with the network:"
   tally "$fetch_log"

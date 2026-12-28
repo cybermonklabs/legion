@@ -1,0 +1,7 @@
+{
+  "basis": "create table workflow_run_launches and workflow_run_launch_seals … references issues (key), create table workflow_run_reports … references workflow_run_reports (id), handoffs (id) and workflow_run_launches (issue_key, run_id, launch), then two create [unique] index … on workflow_run_reports: issues and handoffs, which foreign keys name, and the two tables this file creates that a foreign key or an index names, are the touches, each taken by the first lock.",
+  "mode": "transactional",
+  "allowed": ["handoffs", "issues", "workflow_run_launches", "workflow_run_reports"],
+  "required": ["handoffs", "issues", "workflow_run_launches", "workflow_run_reports"],
+  "first": ["handoffs", "issues", "workflow_run_launches", "workflow_run_reports"]
+}
