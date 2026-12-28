@@ -1746,3 +1746,64 @@ func TestTheAskersIceboxThenDoneEndsARequestLeftOpen(t *testing.T) {
 		})
 	}
 }
+
+// If this test fails because it is brittle, delete it.
+func TestARequestAfterAPersonClosedAnOpenChangeStartsANewOne(t *testing.T) {
+	t.Parallel()
+	openChange := func(t *testing.T, pool *pgxpool.Pool, key string) {
+		t.Helper()
+		if _, err := pool.Exec(context.Background(), `update issues set next_change = generation where key = $1`, key); err != nil {
+			t.Fatalf("record the open change of %s: %v", key, err)
+		}
+	}
+	t.Run("a person's todo on a closed root", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 4)
+		mnwClosedRoot(t, pool, true, false)
+		openChange(t, pool, mnwRoot)
+		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
+		mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
+	})
+	t.Run("the boot listing's todo on a closed root", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 4)
+		mnwClosedRoot(t, pool, true, false)
+		openChange(t, pool, mnwRoot)
+		mnwListed(t, pool, admission, dispatch.IssueSummary{Key: mnwRoot, Title: mnwRoot, Status: "todo", Rank: "B", HandedOver: true,
+			LastSeq: mnwSeq + 1, ResolvedRepo: "acme/widgets"})
+		mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
+	})
+	t.Run("a person's todo on a closed child of a live tree", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 4)
+		mnwPlacements()[2].seed(t, pool, false)
+		openChange(t, pool, mnwChild)
+		mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "person"))
+		mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), record.RequesterPerson)
+	})
+	for _, end := range []string{"done"} {
+		t.Run(fmt.Sprintf("a person's %s on a root's open change, then todo", end), func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := quiet(t, 4)
+			mnwClosedRoot(t, pool, true, false)
+			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
+			mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
+			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", end, mnwSeq+2, "person"))
+			if got := issue(t, pool, mnwRoot); got.Phase != phase.Done || !got.Lingers() {
+				t.Fatalf("%s after the person's %s stands in %s, lingering %t; want done and lingering", mnwRoot, end, got.Phase, got.Lingers())
+			}
+			mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+3, "person"))
+			got := issue(t, pool, mnwRoot)
+			if got.Generation != 3 || got.NextChange != 3 || got.NextChanges != 2 || got.Phase == phase.Done || got.Phase == phase.Verifying || got.Lingers() {
+				t.Fatalf("%s after the later todo stands at generation %d in %s with status %s, change %d of %d, lingering %t; want its second change 3 started and its linger ended",
+					mnwRoot, got.Generation, got.Phase, got.Status, got.NextChange, got.NextChanges, got.Lingers())
+			}
+			if requests := mnwRequests(t, pool, mnwRoot); len(requests) != 2 || requests[1].carriedBy != 3 || requests[1].role != record.RequesterPerson {
+				t.Fatalf("the requests of %s = %+v, want the later one a person's, carried by generation 3", mnwRoot, requests)
+			}
+			if got.NextChangeStart != mnwStartMerge {
+				t.Fatalf("%s's second change starts from %+v, want %+v", mnwRoot, got.NextChangeStart, mnwStartMerge)
+			}
+		})
+	}
+}

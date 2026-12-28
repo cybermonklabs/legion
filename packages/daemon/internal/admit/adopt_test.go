@@ -521,6 +521,45 @@ func TestAChildOfAnAncestryHeldRootWaitsWithIt(t *testing.T) {
 	}
 }
 
+func TestARootThatRanKeepsQueueingUnderAnUnreleasedChild(t *testing.T) {
+	t.Parallel()
+	const tree, parent, root = "LEGION-168", "LEGION-169", "LEGION-214"
+	for _, tc := range []struct {
+		name string
+		seed func(t *testing.T, pool *pgxpool.Pool) record.Issue
+	}{
+		{name: "a tree lifecycle under its key", seed: func(t *testing.T, pool *pgxpool.Pool) record.Issue {
+			ran := queuedRoot(root, "", "B", 1)
+			putIssue(t, pool, ran)
+			if _, err := pool.Exec(context.Background(), `insert into tree_lifecycles (project, tree, epoch, authority) values ('legion', $1, 1, 'workflow')`, root); err != nil {
+				t.Fatalf("seed lifecycle: %v", err)
+			}
+			return ran
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			seedOpenTree(t, pool, tree)
+			seeded := tc.seed(t, pool)
+
+			apply(t, pool, admission, "reparented", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
+				Title: root, Parent: parent, Rank: "B", HandedOver: handed, Ancestry: []string{parent, tree}}, admission.engine)
+			got := issue(t, pool, root)
+			if got.Tree != root || got.Generation != seeded.Generation || got.Status != "in_progress" || len(got.Ancestry) != 0 {
+				t.Fatalf("%s = %#v, want it promoted as its own root at generation %d with no Dispatch chain", root, got, seeded.Generation)
+			}
+			if got.Parent == nil || *got.Parent != parent {
+				t.Fatalf("%s = %#v, want its parent recorded as %s", root, got, parent)
+			}
+			assertSlots(t, pool, []record.Slot{{Issue: tree, Index: 0, AdmittedAt: fixedNow}, {Issue: root, Index: 1, AdmittedAt: fixedNow}})
+			if starts := architectStarts(t, pool, root); starts != 1 {
+				t.Fatalf("%s has %d architect starts queued, want one once it took the slot", root, starts)
+			}
+		})
+	}
+}
+
 func TestAnAnsweredRootIsNotHeldByTheChainItQueuedUnder(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
