@@ -2084,6 +2084,136 @@ func TestAMarkerOlderThanTheLookbackIsBackfilledAgain(t *testing.T) {
 	}
 }
 
+func TestALateRecordWriteNamingAnEntryNoSweepReadsLosesNoDelivery(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		stalls  refusingCall
+		wakes   refusingCall
+		limited bool
+	}{
+		{
+			name:    "a sweep deletes the entry, then the record names it",
+			stalls:  refusingCall{call: "Update", prefix: "guid."},
+			limited: true,
+		},
+		{
+			name:    "a sweep reads the record, the record names the entry, then the sweep deletes it",
+			stalls:  refusingCall{call: "Update", prefix: "guid."},
+			wakes:   refusingCall{call: "Delete", prefix: redeliver.PendingPrefix},
+			limited: true,
+		},
+		{
+			name:   "the entry is older than the window the sweep leaves the next one",
+			stalls: refusingCall{call: "Put", prefix: redeliver.PendingPrefix},
+			wakes:  refusingCall{call: "Update", prefix: "guid."},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			failed := h.dueFromTheIndexAlone()
+			before := requestsOf(h.requests(), failed.ID)
+
+			stalled, release, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			wake := sync.OnceFunc(func() { close(release) })
+			defer wake()
+			former, _ := h.sweeperOver(tc.stalls.running(h.state.Legacy(), sync.OnceFunc(func() {
+				close(stalled)
+				<-release
+			})))
+			former.GitHub = diesInRedeliver{GitHub: h.client}
+			claimEnd := h.clock.Now().Add(claimDeadline)
+			go func() {
+				defer close(ended)
+				if _, err := former.Sweep(context.Background(), redeliver.Options{}); err != nil {
+					t.Errorf("the former holder's sweep: %v", err)
+				}
+			}()
+			testwait.Receive(t, "the former holder to stall inside its claim of guid-retry", stalled)
+			finishFormer := func() {
+				wake()
+				testwait.Receive(t, "the former holder to end after it woke", ended)
+			}
+
+			h.clock.Advance(10 * time.Minute)
+			if tc.limited {
+				if _, err := h.limits.Strike(context.Background(), "redelivery", stagedAhead, githubrate.CauseOwnBackoff); err != nil {
+					t.Fatalf("record the limit that ends the successor's sweep early: %v", err)
+				}
+			}
+			successor, _ := h.sweeperOver(tc.wakes.running(h.state.Legacy(), finishFormer))
+			if _, err := successor.Sweep(context.Background(), redeliver.Options{}); err != nil {
+				t.Fatalf("the successor's sweep: %v", err)
+			}
+			finishFormer()
+			if got, want := h.pendingOf("guid-retry"), redeliver.PendingKey(claimEnd, "guid-retry"); got != want {
+				t.Fatalf("the record of guid-retry names the index entry %q, want the late write's %q: the write did not land, so this measures nothing", got, want)
+			}
+			if got := requestsOf(h.requests(), failed.ID) - before; got != 0 {
+				t.Fatalf("guid-retry was requested %d times before the later sweeps, so this measures nothing", got)
+			}
+
+			ratelimittest.PassLimits(t, h.database)
+			for _, wait := range []time.Duration{redeliver.Interval, redeliver.Lookback, redeliver.Interval} {
+				h.clock.Advance(wait)
+				h.sweep(redeliver.Options{})
+			}
+			if got := requestsOf(h.requests(), failed.ID) - before; got != 1 {
+				t.Fatalf("the sweeps of the %s after the late write requested guid-retry %d times, want once; its record names %q and the bucket holds %v",
+					redeliver.Lookback+2*redeliver.Interval, got, h.pendingOf("guid-retry"), h.keys())
+			}
+		})
+	}
+}
+
+func TestABackfillPutsBackTheMissingEntryOfALiveClaimAndLeavesItsRecord(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	now := h.clock.Now().UTC()
+	if _, err := h.state.Put("cursor", fmt.Appendf(nil, `{"at":%q,"indexed":true}`, now.Format(time.RFC3339))); err != nil {
+		t.Fatalf("write this build's cursor: %v", err)
+	}
+	failed := h.fail("guid-claimed", http.StatusServiceUnavailable, 2*time.Hour)
+	named := redeliver.PendingKey(now.Add(claimDeadline), "guid-claimed")
+	claimed, err := json.Marshal(map[string]any{
+		"attempts": 1, "refusals": 0, "last_attempt_at": now.Add(-2 * time.Hour),
+		"next_attempt_at": now.Add(-time.Hour), "first_delivered_at": failed.DeliveredAt,
+		"delivery": failed, "in_flight": true, "claimed_at": now, "pending": named,
+	})
+	if err != nil {
+		t.Fatalf("encode the claimed record: %v", err)
+	}
+	claimRevision, err := h.state.Create("guid.guid-claimed", claimed)
+	if err != nil {
+		t.Fatalf("write the claimed record: %v", err)
+	}
+
+	h.sweep(redeliver.Options{})
+	if got := h.requests(); len(got) != 0 {
+		t.Fatalf("the sweep asked GitHub for a delivery a live claim holds: %v", got)
+	}
+	entry, err := h.state.Get("guid.guid-claimed")
+	if err != nil {
+		t.Fatalf("read the claimed record after the back-fill: %v", err)
+	}
+	if entry.Revision() != claimRevision {
+		t.Fatalf("the back-fill moved the claimed record from revision %d to %d: the claimant's outcome write is refused over that, and the delivery is asked for again", claimRevision, entry.Revision())
+	}
+	if held := h.keys(); !slices.Contains(held, named) {
+		t.Fatalf("the back-fill did not put back %s, the entry the claimed record names, so nothing brings the delivery back: %v", named, held)
+	}
+
+	h.clock.Advance(claimDeadline + time.Minute)
+	report := h.sweep(redeliver.Options{})
+	if report.Listed != 0 {
+		t.Fatalf("the sweep past the claim listed %d failed attempts, so the index is not what found the delivery", report.Listed)
+	}
+	if got, want := h.requests(), []int64{failed.ID}; !slices.Equal(got, want) {
+		t.Fatalf("redelivery requests %v past the claim, want %v", got, want)
+	}
+}
+
 func TestTheSweepSummaryCountsEveryOutcome(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
