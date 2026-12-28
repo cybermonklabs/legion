@@ -6,19 +6,21 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type failingReads struct {
 	Pool
-	err   error
-	fails int64
-	reads atomic.Int64
+	err    error
+	fails  int64
+	passAt int64
+	pass   func(cause error)
+	reads  atomic.Int64
 }
 
 func (f *failingReads) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
@@ -35,32 +37,48 @@ type failingTx struct {
 }
 
 func (t failingTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	if t.reads.reads.Add(1) <= t.reads.fails {
-		return failedRow{t.reads.err}
+	read := t.reads.reads.Add(1)
+	row := pgx.Row(failedRow{t.reads.err})
+	if read > t.reads.fails {
+		row = t.Tx.QueryRow(ctx, sql, args...)
 	}
-	return t.Tx.QueryRow(ctx, sql, args...)
+	if read == t.reads.passAt {
+		return lastRow{Row: row, pass: t.reads.pass}
+	}
+	return row
 }
 
 type failedRow struct{ err error }
 
 func (r failedRow) Scan(...any) error { return r.err }
 
-//nolint:paralleltest // its third-try rows need the marker's third read, 750 ms in, answered inside the row's 2 s context, a wall-clock bound the load of tests beside it can cross.
+type lastRow struct {
+	pgx.Row
+	pass func(cause error)
+}
+
+func (r lastRow) Scan(dest ...any) error {
+	defer r.pass(nil)
+	return r.Row.Scan(dest...)
+}
+
 func TestFixedNamesNeverStartOnACutoverMarkerTheyDidNotRead(t *testing.T) {
+	t.Parallel()
 	unreachable := errors.New("failed to connect to `host=127.0.0.1 user=legion database=legion`: dial error (dial tcp 127.0.0.1:5432: connect: connection refused)")
 	refused := &pgconn.PgError{Code: "42501", Message: "permission denied for table intake_consumers"}
 	for _, tc := range []struct {
 		name   string
 		err    error
 		fails  int64
+		passAt int64
 		marker string
 		want   string
 	}{
-		{name: "no table", err: &pgconn.PgError{Code: "42P01", Message: `relation "intake_consumers" does not exist`}, fails: 1 << 30},
-		{name: "a refused read", err: refused, fails: 1 << 30, want: "read the cutover marker"},
-		{name: "a read that answers on its third try, a marker done", err: unreachable, fails: 2, marker: consumernames.CutoverDone, want: "consumer_names"},
-		{name: "a read that answers on its third try, no marker", err: unreachable, fails: 2},
-		{name: "a read that never answers", err: context.DeadlineExceeded, fails: 1 << 30, want: "read the cutover marker"},
+		{name: "no table", err: &pgconn.PgError{Code: "42P01", Message: `relation "intake_consumers" does not exist`}, fails: 1 << 30, passAt: 2},
+		{name: "a refused read", err: refused, fails: 1 << 30, passAt: 2, want: "read the cutover marker"},
+		{name: "a read that answers on its third try, a marker done", err: unreachable, fails: 2, passAt: 4, marker: consumernames.CutoverDone, want: "consumer_names"},
+		{name: "a read that answers on its third try, no marker", err: unreachable, fails: 2, passAt: 4},
+		{name: "a read that never answers", err: context.DeadlineExceeded, fails: 1 << 30, passAt: 2, want: "read the cutover marker"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -68,9 +86,9 @@ func TestFixedNamesNeverStartOnACutoverMarkerTheyDidNotRead(t *testing.T) {
 			if tc.marker != "" {
 				cutover(t, pool, tc.marker)
 			}
-			reads := &failingReads{Pool: pool, err: tc.err, fails: tc.fails}
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			ctx, pass, cancel := testwait.StandInDeadline(testwait.Context(t))
 			defer cancel()
+			reads := &failingReads{Pool: pool, err: tc.err, fails: tc.fails, passAt: tc.passAt, pass: pass}
 			err := refuseConvertedStore(ctx, reads, consumerSpec(&lockedBuffer{}).Project)
 			switch {
 			case tc.want == "" && err != nil:
@@ -91,8 +109,8 @@ func TestFixedNamesNeverStartOnACutoverMarkerTheyDidNotRead(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // its control needs the marker's one read answered inside the row's 1 s context, a wall-clock bound the load of tests beside it can cross.
 func TestFixedNamesNeverOpenOverAMalformedSentinel(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		malformed bool
@@ -101,13 +119,15 @@ func TestFixedNamesNeverOpenOverAMalformedSentinel(t *testing.T) {
 		{name: "control: no sentinel row"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			pool := migratedPool(t)
 			if tc.malformed {
 				plantSentinel(t, pool, consumernames.StoreState{Family: familyOf(t, "OTHER"), Cutover: consumernames.CutoverRolledBack})
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			ctx, pass, cancel := testwait.StandInDeadline(testwait.Context(t))
 			defer cancel()
-			err := refuseConvertedStore(ctx, pool, consumerSpec(&lockedBuffer{}).Project)
+			reads := &failingReads{Pool: pool, passAt: 2, pass: pass}
+			err := refuseConvertedStore(ctx, reads, consumerSpec(&lockedBuffer{}).Project)
 			if !tc.malformed {
 				if err != nil {
 					t.Fatalf("refuseConvertedStore with no sentinel = %v, want the fixed names opened", err)
