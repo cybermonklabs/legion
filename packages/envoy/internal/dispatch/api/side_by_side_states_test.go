@@ -41,19 +41,19 @@ type sideBySideState struct {
 }
 
 var sideBySideStates = []sideBySideState{
-	{name: sidebyside.StateDeletedDocument, ready: deletedDocument, needs: func(mount callerMount) string {
+	{name: sidebyside.StateDeletedDocument, ready: deletedDocumentState, needs: func(mount callerMount) string {
 		if !strings.Contains(mount.pattern, "/artifacts/{") {
 			return noDocument
 		}
 		return ""
 	}},
-	{name: sidebyside.StateSharedPrefix, ready: twinRecord, needs: func(mount callerMount) string {
+	{name: sidebyside.StateSharedPrefix, ready: twinRecordState, needs: func(mount callerMount) string {
 		if recordKind(mount.pattern) == "" {
 			return "its path names no document, ask, comment or message by its id"
 		}
 		return ""
 	}},
-	{name: sidebyside.StateDeletedPost, ready: deletedPost, needs: func(mount callerMount) string {
+	{name: sidebyside.StateDeletedPost, ready: deletedPostState, needs: func(mount callerMount) string {
 		switch kind := recordKind(mount.pattern); {
 		case kind != "comments" && kind != "messages":
 			return "its path names no comment or message"
@@ -62,7 +62,7 @@ var sideBySideStates = []sideBySideState{
 		}
 		return ""
 	}},
-	{name: sidebyside.StateClosedIssue, ready: closedIssue, needs: func(mount callerMount) string {
+	{name: sidebyside.StateClosedIssue, ready: closedIssueState, needs: func(mount callerMount) string {
 		switch {
 		case !strings.Contains(mount.pattern, "/issues/{key}") && recordKind(mount.pattern) == "":
 			return "its path names no issue and no record of one"
@@ -140,10 +140,10 @@ func renamed(t *testing.T, mount callerMount, built callerBuilt, change func(nam
 
 const noDocument = "its path names no document of an issue or a project"
 
-// deletedDocument makes a document beside the one the request names, in its issue or its project, and
+// deletedDocumentState makes a document beside the one the request names, in its issue or its project, and
 // marks it deleted. No route of this build marks one: its delete removes only a document that holds
 // nothing (markDeleted).
-func deletedDocument(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
+func deletedDocumentState(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
 	t.Helper()
 	named := mount.pathValues(built.send.target)
 	owner := ""
@@ -181,10 +181,10 @@ func deletedDocument(t *testing.T, w *callerWorld, mount callerMount, built call
 	return renamed(t, mount, built, func(named map[string]string) { named["id"], named["slug"] = document.ID, document.Slug }), "", nil
 }
 
-// twinRecord writes two copies of the target whose ids begin alike, and names both by that beginning.
+// twinRecordState writes two copies of the target whose ids begin alike, and names both by that beginning.
 // Neither copy is the target: a write's target has another id on each side of the run, and a copy the
 // recorder writes has the same.
-func twinRecord(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
+func twinRecordState(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
 	t.Helper()
 	table, id := recordKind(mount.pattern), mount.pathValues(built.send.target)["id"]
 	if _, err := uuid.Parse(id); err != nil {
@@ -217,8 +217,8 @@ func twinRecord(t *testing.T, w *callerWorld, mount callerMount, built callerBui
 	}
 }
 
-// deletedPost deletes the target as alice, whose the drives' comments and messages are.
-func deletedPost(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
+// deletedPostState deletes the target as alice, whose the drives' comments and messages are.
+func deletedPostState(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
 	t.Helper()
 	target := "/api/v1/" + recordKind(mount.pattern) + "/" + mount.pathValues(built.send.target)["id"]
 	if deleted := dispatchRequest(t, w.handler, http.MethodDelete, target, nil, "alice"); deleted.Code/100 != 2 {
@@ -228,8 +228,8 @@ func deletedPost(t *testing.T, w *callerWorld, mount callerMount, built callerBu
 	return built, "", nil
 }
 
-// closedIssue closes the issue that the path names or that holds the target.
-func closedIssue(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
+// closedIssueState closes the issue that the path names or that holds the target.
+func closedIssueState(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
 	t.Helper()
 	named := mount.pathValues(built.send.target)
 	key := named["key"]
