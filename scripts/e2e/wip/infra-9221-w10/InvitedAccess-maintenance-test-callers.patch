@@ -1,0 +1,26 @@
+diff --git a/packages/envoy/internal/dispatch/api/delivery_sweep_test.go b/packages/envoy/internal/dispatch/api/delivery_sweep_test.go
+index af4769c71a9cebdb98ad3524be10f9def8043cd7..785d620e5002d6f05e3ab70b7ed2ecca3da805c6 100644
+--- a/packages/envoy/internal/dispatch/api/delivery_sweep_test.go
++++ b/packages/envoy/internal/dispatch/api/delivery_sweep_test.go
+@@ -979,7 +979,7 @@ func TestTheDeliveryResumeRunsUnderALeaseOfItsOwn(t *testing.T) {
+ 	ticks.Advance(time.Second)
+ 	next := ticks.Now().Add(MaintenanceSweepInterval)
+ 	runSweep(t, func(ctx context.Context) {
+-		runMaintenanceSweepOn(ctx, ticks, second.Pool, MaintenanceSweepInterval, maintenanceLeases)
++		runMaintenanceSweepOn(ctx, ticks, second.Pool, MaintenanceSweepInterval, maintenanceLeases, nil)
+ 	})
+ 	for range 2 {
+ 		rig.exec(seedExpiredSweepKeys, 1)
+diff --git a/packages/envoy/internal/dispatch/api/request_keys_precision_test.go b/packages/envoy/internal/dispatch/api/request_keys_precision_test.go
+index 0ca04aadff3185554c87a5d4f19628ca2e4c12c5..0ac5d871fc476c3047e179c46c4e4d1df0e42289 100644
+--- a/packages/envoy/internal/dispatch/api/request_keys_precision_test.go
++++ b/packages/envoy/internal/dispatch/api/request_keys_precision_test.go
+@@ -130,7 +130,7 @@ func TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow(t *testing.T) {
+ 	done := make(chan struct{})
+ 	go func() {
+ 		defer close(done)
+-		runMaintenanceSweepOn(ctx, fake, rig.database.Pool, MaintenanceSweepInterval, leases)
++		runMaintenanceSweepOn(ctx, fake, rig.database.Pool, MaintenanceSweepInterval, leases, nil)
+ 	}()
+ 	fake.AwaitArmedAt(t, "the maintenance loop's first tick", first)
+ 	fake.Set(first)
