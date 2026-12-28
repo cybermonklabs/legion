@@ -194,12 +194,13 @@ type privateProjectsView struct {
 }
 
 type privateProjects struct {
-	conn   func() *nats.Conn
-	logger *logging.Logger
-	now    func() time.Time
-	stale  time.Duration
-	static bool
-	view   atomic.Pointer[privateProjectsView]
+	conn         func() *nats.Conn
+	logger       *logging.Logger
+	now          func() time.Time
+	stale        time.Duration
+	static       bool
+	operatorMade bool
+	view         atomic.Pointer[privateProjectsView]
 
 	mu            sync.Mutex
 	kv            bus.KeyValue
@@ -220,12 +221,13 @@ func newPrivateProjects(conn func() *nats.Conn, logger *logging.Logger) *private
 	return &privateProjects{conn: conn, logger: logger, now: time.Now, stale: privateProjectsStale}
 }
 
-func privateProjectsFor(cfg config.Service, conn func() *nats.Conn, logger *logging.Logger, lookup func(string) (string, bool)) *privateProjects {
+func privateProjectsFor(cfg config.Service, client *bus.Client, logger *logging.Logger, lookup func(string) (string, bool)) *privateProjects {
 	if len(cfg.EdgeProjects) != 0 || cfg.NoSessionConsumerGrant {
 		return nil
 	}
-	private := newPrivateProjects(conn, logger)
+	private := newPrivateProjects(client.Connection, logger)
 	private.static = bus.ConnectsAsStaticUser(lookup)
+	private.operatorMade = client.StreamsOperatorMade()
 	return private
 }
 
@@ -297,7 +299,7 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	case err == nil:
 		p.seenSynced = true
 		p.recordRead(projects, "")
-	case !p.seenSynced && (bus.BucketMissing(err) || errors.Is(err, errPrivateProjectsUnsynced)):
+	case !p.seenSynced && !p.operatorMade && (bus.BucketMissing(err) || errors.Is(err, errPrivateProjectsUnsynced)):
 		if bus.BucketMissing(err) {
 			p.kv, p.kvConn, p.haveListed = bus.KeyValue{}, nil, false
 		}
@@ -305,7 +307,7 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	case bus.BucketMissing(err):
 		p.kv, p.kvConn, p.haveListed = bus.KeyValue{}, nil, false
 		p.view.Store(nil)
-		p.failed(fmt.Errorf("the bucket is missing after a synced listing: %w", err))
+		p.failed(err)
 	case errors.Is(err, errPrivateProjectsUnsynced):
 		p.view.Store(nil)
 		p.failed(err)
@@ -493,10 +495,10 @@ func (h *privateHold) unseen(scope sessionScope) error {
 	return err
 }
 
-func (h *privateHold) holdsRole(key string) bool {
+func (h *privateHold) holds(key string) (bool, error) {
 	project, _ := contracts.ParseRoleClaimKey(key)
 	refused, err := h.refuses(project)
-	return err != nil || !refused
+	return !refused, err
 }
 
 func (h *privateHold) roleRefusal(role string) *edgeRefusal {
@@ -560,7 +562,7 @@ func (h *privateHold) refusedTopics(sessionID string, topics []string) ([]string
 		}
 		out, err := h.topicRefused(sessionID, topic)
 		if err != nil {
-			return nil, "", err
+			return nil, "", fmt.Errorf("judge topic %s: %w", store.DiagnosticName(topic), err)
 		}
 		if out {
 			refused = append(refused, topic)

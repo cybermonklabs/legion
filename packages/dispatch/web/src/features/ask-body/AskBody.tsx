@@ -870,7 +870,7 @@ export function AskBody({
       {inBlock ? (
         rest
       ) : (
-        <div className="flex gap-x-2 [&>[data-ask-bullet]]:mt-[calc((var(--copy-box)_-_1.5rem)/2)]">
+        <div className="flex gap-x-2 @max-[15rem]/ask-body:gap-x-1 @max-[15rem]/ask-body:[&>[data-ask-bullet]]:w-2">
           <KindBullet colour={pageKindBullet.question} mark="data-ask-bullet" />
           <div className="min-w-0 flex-1">{rest}</div>
         </div>

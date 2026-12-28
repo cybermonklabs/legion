@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -78,28 +80,46 @@ func (h *afterTheIssueCheck) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ p
 
 func TestACommentOnAnIssueMadeAfterItsCheckAnswersAsForAMissingOne(t *testing.T) {
 	t.Parallel()
+	const outsider, unlistedDaemon, listedDaemon = "outsider@example.com", "a-daemon-of-an-outsider", "a-daemon-of-the-owner"
 	hook := &afterTheIssueCheck{}
 	rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
+	seedMember(t, rig.database, rig.deps, outsider, "full", "")
 	rig.makePrivate(t)
-	body := map[string]any{"body": "a guess"}
+	rig.broker.Says(listedDaemon, liveDaemonTokenOf(rig.caller.jkt, privateTestProject))
+	unlisted := liveDaemonTokenOf(rig.caller.jkt, privateTestProject)
+	unlisted.Person, unlisted.Scope = outsider, ""
+	rig.broker.Says(unlistedDaemon, unlisted)
+	comment := map[string]any{"body": "a guess"}
+	notice := map[string]any{"body": "A notice.\n\n<!-- legion-outbox:7 -->", "actor": model.Actor{Kind: "session", ID: "legion-daemon:" + privateTestProject}}
+	comments := []string{"/api/v1/issues/%s/comments", "/api/v2/issues/%s/comments"}
+	type sender func(t *testing.T, path string) *httptest.ResponseRecorder
+	with := func(token string, body any) sender {
+		return func(t *testing.T, path string) *httptest.ResponseRecorder {
+			return rig.send(t, token, http.MethodPost, path, body)
+		}
+	}
+	owner := func(t *testing.T, path string) *httptest.ResponseRecorder {
+		return rig.asPerson(t, http.MethodPost, path, comment)
+	}
 	issues := 0
 	for _, caller := range []struct {
-		name   string
-		status int
-		send   func(t *testing.T, path string) *httptest.ResponseRecorder
+		name       string
+		paths      []string
+		status     int
+		send, sees sender
 	}{
-		{"a person who does not see the project", http.StatusNotFound, func(t *testing.T, path string) *httptest.ResponseRecorder {
-			return rig.serve(withPerson(brokerRequest(t, http.MethodPost, path, body, "", ""), "outsider@example.com"))
-		}},
-		{"a credential naming the project, of a person who does not see it", http.StatusForbidden, func(t *testing.T, path string) *httptest.ResponseRecorder {
-			return rig.send(t, namingToken, http.MethodPost, path, body)
-		}},
+		{"a person who does not see the project", comments, http.StatusNotFound, func(t *testing.T, path string) *httptest.ResponseRecorder {
+			return rig.serve(withPerson(brokerRequest(t, http.MethodPost, path, comment, "", ""), outsider))
+		}, owner},
+		{"a credential naming the project, of a person who does not see it", comments, http.StatusForbidden, with(namingToken, comment), owner},
+		{"the project's daemon, of a person who does not see it", []string{"/api/v2/issues/%s/notice-comments"}, http.StatusForbidden,
+			with(unlistedDaemon, notice), with(listedDaemon, notice)},
 	} {
-		for _, version := range []string{"v1", "v2"} {
-			t.Run(caller.name+", "+version, func(t *testing.T) {
+		for _, route := range caller.paths {
+			t.Run(caller.name+", "+strings.ReplaceAll(route, "%s", "{key}"), func(t *testing.T) {
 				issues++
 				key := fmt.Sprintf("%s-%d", privateTestProject, issues)
-				path := "/api/" + version + "/issues/" + key + "/comments"
+				path := fmt.Sprintf(route, key)
 				missing := caller.send(t, path)
 				requireTaken(t, "a comment on an issue that does not exist", missing, caller.status)
 				made := ""
@@ -113,15 +133,37 @@ func TestACommentOnAnIssueMadeAfterItsCheckAnswersAsForAMissingOne(t *testing.T)
 					t.Errorf("a comment on an issue made after its check answers %d %s, and one on a missing issue %d %s, want one answer",
 						raced.Code, raced.Body.String(), missing.Code, missing.Body.String())
 				}
-				var comments int
-				if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from comments where issue_key = $1`, key).Scan(&comments); err != nil {
+				var held int
+				if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from comments where issue_key = $1`, key).Scan(&held); err != nil {
 					t.Fatalf("count the comments of %s: %v", key, err)
 				}
-				if comments != 0 {
-					t.Errorf("%s holds %d comments of a caller who does not see it, want none", key, comments)
+				if held != 0 {
+					t.Errorf("%s holds %d comments of a caller who does not see it, want none", key, held)
 				}
-				requireTaken(t, "a comment of a person who sees the issue", rig.asPerson(t, http.MethodPost, path, body), http.StatusCreated)
+				requireTaken(t, "a comment of a caller who sees the issue", caller.sees(t, path), http.StatusCreated)
 			})
 		}
 	}
+}
+
+func TestEveryRouteThatCreatesACommentOnAnIssueChecksWhoSeesIt(t *testing.T) {
+	t.Parallel()
+	s := &server{}
+	walked := 0
+	for _, route := range s.routes() {
+		if route.Method != http.MethodPost || !strings.Contains(route.Pattern, "/issues/{key}/") {
+			continue
+		}
+		if _, comment := route.Shape.Response.(commentWriteResponse); !comment {
+			continue
+		}
+		walked++
+		if !s.heldByTheHiddenTargetCheck(route) {
+			t.Errorf("%s %s creates an issue comment without the hidden-target check", route.Method, route.Pattern)
+		}
+	}
+	if walked < 3 {
+		t.Fatalf("walked %d issue comment create routes, want at least the three existing routes", walked)
+	}
+	t.Logf("checked the hidden-target gate of %d issue comment create routes", walked)
 }
