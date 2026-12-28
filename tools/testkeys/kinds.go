@@ -222,7 +222,8 @@ func exported(root, from, label string) (file, why string) {
 		}
 	}
 	for _, s := range statements {
-		if s.parts[0] != "exports_files" || partAt(s.parts, 1) != "(" || partAt(s.parts, 2) != "[" {
+		// Each call of exports_files is a whole statement here, as the loop above refuses any other.
+		if s.parts[0] != "exports_files" || partAt(s.parts, 2) != "[" {
 			continue
 		}
 		end := closing(s.parts, 2)
