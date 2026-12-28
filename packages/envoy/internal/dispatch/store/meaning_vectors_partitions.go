@@ -18,6 +18,11 @@ const meaningVectorProjectHasPartition = `exists (
 		  where h.inhparent='public.meaning_vectors'::regclass and n.nspname='public'
 		    and c.relname=public.meaning_vectors_partition_name(p.key))`
 
+// meaningVectorPartitionMustGo says that no name may hold the key of the project p and that its partition still stands. It
+// asks for the table by its name, because a move that stopped halfway leaves it detached.
+const meaningVectorPartitionMustGo = projectKeyUnnamed + ` and exists (select from pg_class c
+		where c.relnamespace = 'public'::regnamespace and c.relname = public.meaning_vectors_partition_name(p.key))`
+
 // unprotectedMeaningVectorPartitions reads the text of no policy but those of meaning_vectors and the partitions it
 // judges, since pg_get_expr locks the table of the policy that it reads.
 var unprotectedMeaningVectorPartitions = `with root as materialized (
@@ -42,13 +47,50 @@ var unprotectedMeaningVectorPartitions = `with root as materialized (
 	    except select polname, polcmd, polpermissive, polroles, shown, taken from rules where polrelid = root.oid)
 	order by part.relname`
 
-// EnsureMeaningVectorPartitions gives each project whose key a name may hold (projectKeyUnnamed) a partition of
-// meaning_vectors, and each partition the row security of meaning_vectors: Postgres applies a table's policies only to a
-// statement that names that table.
+// EnsureMeaningVectorPartitions first takes away the partition of each project whose key no name may hold
+// (projectKeyUnnamed), then gives each other project a partition of meaning_vectors, and each partition the row security of
+// meaning_vectors: Postgres applies a table's policies only to a statement that names that table.
 // A partition that a release before this one made, also beside this one in a rollout, gets it on the next pass, and so
 // does each partition after a migration changes the policies of meaning_vectors. The read login holds no right on a
 // partition, so naming one before that pass gives it nothing.
 func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
+	if err := s.dropHiddenMeaningVectorPartitions(ctx); err != nil {
+		return err
+	}
+	if err := s.attachMissingMeaningVectorPartitions(ctx); err != nil {
+		return err
+	}
+	return s.protectMeaningVectorPartitions(ctx)
+}
+
+// dropHiddenMeaningVectorPartitions ends each move that a call of DropMeaningVectorPartition left halfway, and makes each
+// that nobody began. A partition that another transaction holds waits for the next pass and holds up no other.
+func (s *Store) dropHiddenMeaningVectorPartitions(ctx context.Context) error {
+	rows, err := s.Pool.Query(ctx, `select p.key from public.projects p where `+meaningVectorPartitionMustGo+` order by p.key`)
+	if err != nil {
+		return fmt.Errorf("list the meaning vector partitions of hidden projects: %w", err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("list the meaning vector partitions of hidden projects: %w", err)
+	}
+	for _, key := range keys {
+		err := s.DropMeaningVectorPartition(ctx, key)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		switch {
+		case err == nil:
+		case errors.Is(err, ErrMeaningVectorPartitionsBusy), errors.Is(err, ErrProjectKeyNamed):
+			slog.Info("dispatch: meaning vector partition removal stopped; a later pass goes on from there", "project", key, "error", err)
+		default:
+			slog.Error("dispatch: meaning vector partition removal failed", "project", key, "error", err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) attachMissingMeaningVectorPartitions(ctx context.Context) error {
 	rows, err := s.Pool.Query(ctx, `select p.key, public.meaning_vectors_partition_name(p.key)
 		from public.projects p
 		where not `+meaningVectorProjectHasPartition+` and not `+projectKeyUnnamed+`
@@ -90,7 +132,7 @@ func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
 			}
 		}
 	}
-	return s.protectMeaningVectorPartitions(ctx)
+	return nil
 }
 
 func (s *Store) protectMeaningVectorPartitions(ctx context.Context) error {
