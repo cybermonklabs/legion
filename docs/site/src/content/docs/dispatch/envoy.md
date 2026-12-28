@@ -1197,12 +1197,16 @@ back on `_INBOX.>`. The stored-message get (`STREAM.MSG.GET`) is how `legion sta
 stored time of a consumer's oldest waiting message where the daemon does not hold that message
 itself, and how the daemon confirms
 its Dispatch consumer has nothing waiting before admission releases the roots it held for that
-consumer to catch up; it only reads, one message at a time. A daemon whose user lacks it still
+consumer to catch up. It is also how the daemon finds the last message on that consumer's subjects
+at a listing, which is as far as the consumer has to come before those roots are released. It only
+reads, one message at a time. A daemon whose user lacks it still
 runs. NATS does not answer a request it refuses, so the daemon's state shows such a consumer
 as `unavailable: read the oldest waiting message: context deadline exceeded`, its
 waiting count still shown and the other consumers unchanged; a reconcile reads the Dispatch
 consumer as not idle and holds the roots its listing shows behind their log, the hold poller
-releases them on the consumer's own count, and the daemon's log names the refused subject. A daemon
+releases them on the consumer's own count, and the daemon's log names the refused subject. Such a
+daemon waits for the last message of the whole stream instead, so one new Dispatch event that keeps
+failing can hold those roots until the daemon applies it or gives it up. A daemon
 with `scoped_nats_intake` sends no such get: it confirms the Dispatch consumer through a short-lived
 probe consumer, its hold poller holds the roots until a probe answers, and its state gives the age
 of a consumer's oldest waiting message only where the daemon holds that message.

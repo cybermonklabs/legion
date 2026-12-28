@@ -353,13 +353,18 @@ func TestAFillPassesOverACommentWithNoIssueDocumentOrProject(t *testing.T) {
 		insertCommentEvent(t, database, "comment.edited", nil, map[string]any{"id": post, "body": "Look at the nightly build."}),
 		insertCommentEvent(t, database, "comment.deleted", nil, map[string]any{"id": post, "body": ""}),
 	}
+	ofProject := insertCommentEvent(t, database, "comment.created", nil, map[string]any{"id": uuid.NewString(), "body": "The project has its own comment."})
+	if _, err := database.Pool.Exec(ctx, `update events set project_key = $2 where id = $1`, ofProject, textversionstest.Project); err != nil {
+		t.Fatalf("give the comment's event a project: %v", err)
+	}
 	after := textversionstest.WriteIssue(t, database, broker, 2)
+	want := slices.Concat(before, []textversionstest.Written{{ID: ofProject, Versions: 1}}, after)
 
 	for _, read := range []string{"the first read", "the re-read"} {
 		if err := FillToHorizon(ctx, database, horizon, versions.HeadForm); err != nil {
 			t.Fatalf("%s answered %v; want it to pass over the comments with no owner", read, err)
 		}
-		textversionstest.RequireOnlyRowsOf(t, database, append(slices.Clone(before), after...))
+		textversionstest.RequireOnlyRowsOf(t, database, want)
 		if rows := textversionstest.RowsOf(t, database, ownerless...); rows != 0 {
 			t.Fatalf("after %s the comments with no owner have %d rows, want none", read, rows)
 		}
