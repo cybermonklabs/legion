@@ -1,20 +1,15 @@
 package api
 
 import (
-	"context"
 	"errors"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -51,8 +46,8 @@ func TestAStatusWriteThatMayHaveLandedClaimsNeitherARefusalNorNoWrite(t *testing
 			s.err = &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: dispatch.IdempotencyKeyReused, Message: "the key names another request"}
 		}, status: http.StatusBadGateway, code: dispatch.IdempotencyKeyReused, cause: "the key names another request"},
 		{name: "a fresh refusal of the write sent again under its standing row's key", set: func(s *statusRecorder) {
-			s.err = &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ParentStatusConflict, Message: "the parent's status forbids it"}
-		}, status: http.StatusBadGateway, code: dispatch.ParentStatusConflict, cause: "the parent's status forbids it", standing: true},
+			s.err = &dispatch.Error{Status: http.StatusConflict, Code: "PARENT_STATUS_CONFLICT", Message: "the parent's status forbids it"}
+		}, status: http.StatusBadGateway, code: "PARENT_STATUS_CONFLICT", cause: "the parent's status forbids it", standing: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, statuses := statusHarness(t)
@@ -87,13 +82,10 @@ func TestAStatusWriteThatMayHaveLandedClaimsNeitherARefusalNorNoWrite(t *testing
 	}
 }
 
-const writeBackUnsettledLine = "api: an acceptance's fact did not take, and Dispatch did not settle the write of its status back, which may have landed; the act's set-back stands for the outbox"
-
 func TestTheOtherAnswersOfTheDaemonsOwnStatusWritesClaimOnlyWhatTheDaemonKnows(t *testing.T) {
 	t.Parallel()
 	failedAfterCommit := &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "the server failed after its commit"}
 	starting := &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is starting"}
-	heldAcceptance := record.OwnWriteAsker{Issue: "LEGION-208", ReadingSeq: 7, Status: "backlog", Operation: "legion:outbox:7"}
 	committed := &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyCommitted, Message: "the request under this key already ran"}
 	unsettledRoute := func(route string, answer *dispatch.Error) func(t *testing.T) (*harness, *httptest.ResponseRecorder, map[string]string) {
 		return func(t *testing.T) (*harness, *httptest.ResponseRecorder, map[string]string) {
@@ -141,45 +133,6 @@ func TestTheOtherAnswersOfTheDaemonsOwnStatusWritesClaimOnlyWhatTheDaemonKnows(t
 		}, status: http.StatusBadGateway, code: "UNAVAILABLE",
 			says: []string{"the Dispatch read of " + statusChild + " before its status write to todo failed, so nothing was written: UNAVAILABLE: Dispatch is starting"},
 			line: statusNotWrittenLine, cause: "Dispatch is starting", notLines: []string{statusWriteUnsettled, statusWrittenLine}},
-		{name: "a sign_off whose fact fails and whose write back a 5xx answers", run: func(t *testing.T) (*harness, *httptest.ResponseRecorder, map[string]string) {
-			h, facts, statuses := loggedAcceptanceHarness(t, nil)
-			facts.err = errors.New("the apply of the fact failed")
-			statuses.writeBackErr = failedAfterCommit
-			answer := signOffOf(t, h)
-			setBackQueued(t, h, "LEGION-208", "retro", "needs_review", 7)
-			return h, answer, map[string]string{"issue": "LEGION-208", "act": "sign_off", "wrote": "retro", "back": "needs_review"}
-		}, status: http.StatusInternalServerError, code: "FACT_APPLY_FAILED",
-			says: []string{"Dispatch may still show LEGION-208 retro, which the daemon does not record: Dispatch did not settle the write of needs_review back " +
-				"(INTERNAL: the server failed after its commit), so it may have landed; the set-back stands, and the outbox writes needs_review back where Dispatch still shows retro"},
-			line: writeBackUnsettledLine, cause: "the server failed after its commit",
-			notLines: []string{"api: an acceptance's fact did not take, and the status it wrote in Dispatch could not be written back"}},
-		{name: "a sign_off whose reading another write holds, and whose fence of it cannot be posted", run: func(t *testing.T) (*harness, *httptest.ResponseRecorder, map[string]string) {
-			h, _, statuses := loggedAcceptanceHarness(t, func(fake *statusRecorder) dispatch.Client { return &retryingWriteFence{Client: fake, err: starting} })
-			standingAsker(t, h, heldAcceptance)
-			answer := signOffOf(t, h)
-			if len(statuses.acceptanceCalls) != 0 {
-				t.Fatalf("Dispatch was sent the acceptance writes %+v, want none", statuses.acceptanceCalls)
-			}
-			return h, answer, nil
-		}, status: http.StatusBadGateway, code: "DISPATCH_FAILED",
-			says: []string{"another status write holds the reading of LEGION-208 that the retro write of its sign_off is due at, and the daemon could not post the comment that fences that write, " +
-				"so nothing was written or recorded", "UNAVAILABLE: Dispatch is starting", "retry sign_off"}},
-		{name: "a sign_off whose reading another write holds, and whose read after its fence fails", run: func(t *testing.T) (*harness, *httptest.ResponseRecorder, map[string]string) {
-			h, _, statuses := loggedAcceptanceHarness(t, nil)
-			standingAsker(t, h, heldAcceptance)
-			statuses.beforeRead = func(context.Context, string) {
-				if len(statuses.taken) > 0 {
-					statuses.readFails = map[string]error{"LEGION-208": starting}
-				}
-			}
-			answer := signOffOf(t, h)
-			if want := []string{"PostComment LEGION-208"}; !slices.Equal(statuses.taken, want) || len(statuses.acceptanceCalls) != 0 {
-				t.Fatalf("Dispatch took %q and was sent the acceptance writes %+v, want the held write's fence alone", statuses.taken, statuses.acceptanceCalls)
-			}
-			return h, answer, nil
-		}, status: http.StatusBadGateway, code: "DISPATCH_FAILED",
-			says: []string{"the Dispatch read of LEGION-208 after another status write held the reading that the retro write of its sign_off was due at failed, " +
-				"so nothing was written or recorded", "UNAVAILABLE: Dispatch is starting", "retry sign_off"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, recorder, named := tc.run(t)
@@ -224,25 +177,4 @@ func (c statusCall) line(code string) map[string]string {
 	named := c.named()
 	named["code"] = code
 	return named
-}
-
-func loggedAcceptanceHarness(t *testing.T, over func(*statusRecorder) dispatch.Client) (*harness, *factRecorder, *statusRecorder) {
-	t.Helper()
-	h, facts, statuses := newAcceptanceHarness(t, nil, nil)
-	var served dispatch.Client = statuses
-	if over != nil {
-		served = over(statuses)
-	}
-	h.handler = NewServer("127.0.0.1", 8437, Options{
-		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
-		Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(), Handlers: []intake.Handler{facts}, Dispatch: served,
-		AcceptanceRetryWait: time.Millisecond, Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
-	}).Handler
-	return h, facts, statuses
-}
-
-func signOffOf(t *testing.T, h *harness) *httptest.ResponseRecorder {
-	t.Helper()
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	return h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil)
 }

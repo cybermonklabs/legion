@@ -8,6 +8,9 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -18,7 +21,7 @@ import (
 
 func TestADaemonOnTheBrokerWritesItsStepsHandoffRecordAsItself(t *testing.T) {
 	t.Parallel()
-	r := newStepRecordsRig(t, 1)
+	r := newStepRecordsRig(t, 1, bindNoReportLaunch)
 	r.plan()
 	var planner *stepClaimant
 	for _, c := range r.claims {
@@ -74,4 +77,26 @@ func TestADaemonOnTheBrokerWritesItsStepsHandoffRecordAsItself(t *testing.T) {
 			t.Errorf("%s: POST the plan handoff = %d %s, want 403 HANDOFF_FORBIDDEN", name, response.StatusCode, answer)
 		}
 	}
+}
+
+func bindNoReportLaunch(r *stepRecordsRig) {
+	t := r.t
+	t.Helper()
+	upstream, err := url.Parse(r.cfg.DispatchURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(upstream)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodPut && strings.Contains(req.URL.Path, "/runs/") && strings.Contains(req.URL.Path, "/launches/") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"code":"NOT_FOUND","error":"this rig binds no report launch"}`)
+			return
+		}
+		proxy.ServeHTTP(w, req)
+	}))
+	t.Cleanup(front.Close)
+	r.dispatch.acceptProofsAt(front.URL)
+	r.cfg.DispatchURL = front.URL
 }

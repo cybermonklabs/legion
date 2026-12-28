@@ -771,7 +771,7 @@ func TestAReplacedOpenCheckClosesNotRunNamingTheMergeThatReplacedIt(t *testing.T
 	}
 	rig, rows, retires := merge(t, true)
 	_, twin, _ := merge(t, false)
-	if len(rows) == 0 || !slices.Equal(rows, twin) {
+	if !slices.Equal(rows, twin) {
 		t.Fatalf("rows the rerun's merge queued = %q, want those of a twin with no earlier check %q: the replaced check's close queues none of its own", rows, twin)
 	}
 	if got := superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look")[retires:]; len(got) != 1 || got[0].Role != claim.RoleTester ||
@@ -851,6 +851,7 @@ func ranAgainLeaves() []ranAgainLeave {
 				if result := rig.apply("close-root", intake.CloseRoot{Issue: "LEGION-208", Reason: "moot"}); result.Refusal != nil {
 					t.Fatalf("close_root of the re-admitted root = %+v, want it accepted", result.Refusal)
 				}
+				closeAskedThenClosed(t, rig.pool, rig.apply, "LEGION-208")
 			},
 		},
 	)

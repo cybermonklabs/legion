@@ -896,7 +896,12 @@ export function createLegionTool(deps: {
         "A held root also qualifies if no worker began a turn, no branch contains unmerged work and no pull request is open. " +
         "On `CLOSE_BRANCHES_UNREAD`, retry after GitHub can show whether the branches have work. " +
         "If the root's work already merged, finish its checks instead of calling `close_root`. " +
-        "On `CLOSE_CHECKS_NOT_PASSING`, record each named check's pass or change the Verification document before retrying.\n" +
+        "`close_root` asks Dispatch's verified close for the issue, a root or a child, and writes no status itself. " +
+        "Dispatch closes the issue only on its own basis: no open child, no open attributed pull request, protected delivery, " +
+        "passing checks, no open defect and no open ask on the issue. Legion takes the close from Dispatch's event. " +
+        "When Dispatch refuses, you get a `close-refused` notice with Dispatch's code and reason (`CLOSE_CHILD_OPEN`, " +
+        "`CLOSE_PULL_REQUEST_OPEN`, `CLOSE_DELIVERY_MISSING`, `CLOSE_CHECK_FAILED`, `CLOSE_CHECK_PENDING`, `CLOSE_DEFECT_OPEN` or " +
+        "`CLOSE_ASK_OPEN`). Do what it names, then call `close_root` again.\n" +
         "- Resolve holds in order before accepting or closing:\n" +
         "  1. Finish issues below yours that are still in the workflow.\n" +
         "  2. Finish or end open Dispatch children, including children running as their own trees.\n" +
@@ -912,9 +917,8 @@ export function createLegionTool(deps: {
         "If the pull request has not merged and the held step is after `implementer`, the task returns to its first step after `implementer`. " +
         "That step can use a custom role. Otherwise, the task goes back to the held start. " +
         "Read the parent's record again. A merged parent may still need sign-off. Follow the architect's acceptance procedure.\n\n" +
-        "- `close_root` writes `done`. When acceptance writes `retro`, or a root close writes `done`, Legion records the operation after Dispatch takes the status. " +
-        "On `SIGNOFF_CHILD_OPEN`, resolve the named children. On `ISSUE_CHANGED`, read the issue again before deciding whether to retry. " +
-        "If Dispatch does not take the status, Legion does not record the operation.\n" +
+        "- `sign_off` and `close_root` write no status: Legion records the acceptance, and Dispatch decides the close. " +
+        "On `SIGNOFF_CHILD_OPEN`, resolve the named children.\n" +
         "\n#### Children\n\n" +
         "- To end a child you own before its work merges, write the status in Dispatch. " +
         "Use `dispatch issue-update --issue <KEY> --status done --reason '<why>'` for finished work, a fold or work no longer needed. " +
@@ -927,11 +931,7 @@ export function createLegionTool(deps: {
         "Close it with your own GitHub App (`gh pr close`) before writing `done`, or immediately after if you already wrote `done`.\n" +
         "- When the child leaves the workflow, Legion stops other workers but keeps any open retro and the merged child's production check. " +
         "Legion keeps their current turns and pods they still need. The notice to a kept worker ends its phase work and tells a retro worker that the retro follows.\n" +
-        "- Legion sets back an agent's exit write (`done`, `backlog`, `icebox` or `triage`) during `verifying` or an active next change. " +
-        "It also intercepts an agent's `done` after the child's work merged in this run. " +
-        "The owning architect's `done` can move a stopped, merged child to `verifying` instead of closing it. " +
-        "Finish the checks or involve a person. " +
-        "Repeat a reversed write only after the stated cause clears and you decide that the move still fits.\n" +
+        "- An agent's exit write (`done`, `backlog`, `icebox` or `triage`) stands and takes the issue out of the workflow; Legion writes no status back.\n" +
         "- Write `backlog` or `icebox` on a person's instruction, or start a restart with `backlog` then `rerun_child`. " +
         "Comment on the child with the reason. Leave children already at `done` unchanged.\n" +
         "- After a write, read the child with `dispatch read --issue <KEY>`. For a recorded child, also wait until `read_record` shows the move. " +

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -820,4 +821,32 @@ func obsoleteHoldsExecutableDigest(t *testing.T, executable string) string {
 		t.Fatal("obsolete-holds executable has no digest")
 	}
 	return digest
+}
+
+type finishFailure struct {
+	mu     sync.Mutex
+	row    int64
+	failed int
+}
+
+func (f *finishFailure) failOnce(row int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.row = row
+}
+
+func (f *finishFailure) fails(row record.OutboxRow) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.row == 0 || row.ID != f.row || f.failed > 0 {
+		return nil
+	}
+	f.failed++
+	return errors.New("the test fails this finish once (overrides.failOutboxFinish)")
+}
+
+func (f *finishFailure) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.failed
 }

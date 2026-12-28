@@ -756,3 +756,12 @@ func TestASettlementTellsTheCompletedNumberedImplementerOfItsTask(t *testing.T) 
 		return err
 	})
 }
+
+func recordedStatus(t *testing.T, pool *pgxpool.Pool, key string) string {
+	t.Helper()
+	var status string
+	if err := pool.QueryRow(t.Context(), "select status from issues where key = $1", key).Scan(&status); err != nil {
+		t.Fatalf("read the status of %s: %v", key, err)
+	}
+	return status
+}

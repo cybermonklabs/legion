@@ -266,6 +266,13 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 					expectPolicyAnswer(t, route, caller, body, http.StatusForbidden, apicode.RunReportForbidden)
 				}
 				expectPolicyAnswer(t, route, provenDaemon, body, http.StatusNotFound, apicode.RunReportMissing)
+			case callerIssueCloser:
+				for _, caller := range []authProbe{cookie, personal, personOnly, withP0} {
+					expectAdmitted(t, route, caller)
+				}
+				for _, caller := range []authProbe{bearer, provenWorker} {
+					expectPolicyAnswer(t, route, caller, routeProbeBody(route), http.StatusForbidden, rule.refusalCode())
+				}
 			case callerTaskRelease:
 				var body string
 				switch route.Pattern {

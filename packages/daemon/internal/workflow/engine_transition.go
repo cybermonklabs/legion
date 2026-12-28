@@ -184,7 +184,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		return err
 	}
 	if written.Phase == phase.Done {
-		return e.leave(ctx, tx, written, "done", "Legion (its tasks finished)")
+		return e.leaveClosed(ctx, tx, written, "Legion (its tasks finished)")
 	}
 	if w.State.StepsPassed() {
 		return e.startReady(ctx, tx, written, s.plan, trigger, fmt.Sprintf("task %s passed its last step", w.Task))

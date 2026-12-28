@@ -29,7 +29,7 @@ func TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive(t *testing.T)
 		child.Phase, child.Status, child.DispatchStatus, child.LastDispatchSeq, mirror.Status, mirror.Seq)
 	r.parentKeeps(before, mark, "the late testing echo interrupted the parent after the child's close")
 	r.releaseClose()
-	testwait.Eventually(t, "the child's done write to reach Dispatch", func() bool { return r.board.wrote(r.child, "done") })
+	testwait.Eventually(t, "the child's close to reach Dispatch", func() bool { return r.board.askedClose(r.child) })
 	r.publishIssue(r.child, "done", r.key, true)
 	testwait.Eventually(t, "the close echo to reach the child's record and mirror", func() bool {
 		child, mirror := r.childAndMirror(r.child)
@@ -71,16 +71,16 @@ func closeUnderTestingEcho(t *testing.T, held bool) (*parentWaitsCloseLive, pare
 	if held {
 		testwait.Eventually(t, "the checks close to commit with its done write held", func() bool {
 			child, _ := r.childAndMirror(r.child)
-			return child != nil && child.Phase == phase.Done && child.Status == "done"
+			return child != nil && child.Phase == phase.Done && child.ClosedOnChecksAt != nil
 		})
-		if r.board.wrote(r.child, "done") {
-			t.Fatalf("the held done write of %s reached Dispatch: %+v", r.child, r.board.writes())
+		if r.board.askedClose(r.child) {
+			t.Fatalf("the held close of %s reached Dispatch: %+v", r.child, r.board.closeRequestsOf(r.child))
 		}
 	} else {
 		testwait.Receive(t, "the checks close to commit before its done write", r.closeBlocked)
 	}
 	child, mirror = r.childAndMirror(r.child)
-	if child == nil || child.Phase != phase.Done || child.Status != "done" || child.DispatchStatus != "retro" ||
+	if child == nil || child.Phase != phase.Done || child.ClosedOnChecksAt == nil || child.DispatchStatus != "retro" ||
 		mirror.Status != "testing" || !child.Behind(mirror.Seq) {
 		t.Fatalf("the close did not precede its testing echo: child %+v, mirror %+v", child, mirror)
 	}
