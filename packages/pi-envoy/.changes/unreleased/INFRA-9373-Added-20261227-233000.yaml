@@ -1,12 +1,10 @@
 kind: Added
 body: |-
-  When Dispatch stores no try of the answer to a side question in a person's direct post, or of the
-  outcome of a command in one, a notice in the session names the post, holds the answer's whole text
-  and gives the `dispatch comment --reply-to` command that sends it again. Before, only the log said
-  so. After a write that may have landed, the notice says to read the conversation first. It starts
-  no turn, and a session that ended gets none. A notice that comes during a turn, this one or one
-  about Envoy's inbound, now reaches the session as soon as it is idle after that turn, where it
-  waited for the next heartbeat.
+  When a person's direct post arrives as a comment and Dispatch stores no try of the answer to its side
+  question, or of the outcome of its command, a notice in the session names the post, holds the
+  answer's whole text and gives the `dispatch comment --reply-to` command that sends it again. Before,
+  only the log said so, as it still does for a direct message. After a write that may have landed, the
+  notice says to read the conversation first. It starts no turn, and a session that ended gets none.
 time: 2026-12-27T23:30:00Z
 custom:
   Issue: INFRA-9373

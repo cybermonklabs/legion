@@ -1009,8 +1009,6 @@ export function jitteredDelay(ms: number): number {
   return ms * (1 - JITTER + Math.random() * 2 * JITTER);
 }
 
-/** The longest that the waits of `NO_ROUTE_RETRY_DELAYS_MS` take together, each jittered to its
- *  longest: what a caller's own deadline adds so that every attempt fits in it. */
 export const NO_ROUTE_RETRY_LONGEST_MS =
   NO_ROUTE_RETRY_DELAYS_MS.reduce((total, delay) => total + delay, 0) * (1 + JITTER);
 

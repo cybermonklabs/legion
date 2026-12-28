@@ -528,7 +528,6 @@ async function checkManagedLifecycle(
             }
             return Response.json(answer, { headers: { "Idempotency-Replayed": "?1" } })
           }
-          // Dispatch keeps a request's key for a time only, and then knows just that the message is taken.
           if (lostAccept && original !== undefined) return alreadyAccepted()
           accepted.push(body)
           if (acceptCrash || lostAccept) {
@@ -539,7 +538,6 @@ async function checkManagedLifecycle(
         }
         case retryRoute: {
           retryPosts.push(await request.json())
-          // Dispatch takes a message once in all, so it refuses each later attempt.
           return alreadyAccepted()
         }
         default:
@@ -1516,7 +1514,6 @@ if (["reply", "refusal", "capacity"].includes(${JSON.stringify(fault)})) {
       const kept = await Promise.all(names.map((name) => Bun.file(join(receipts, name)).json()))
       return kept.filter(({ deliveryKey }) => deliveryKey !== undefined)
     }
-    /** Sends an attempt until it is answered done, as the listener does, and looks for its one card. */
     const handledAsCard = async (seq: number, attempt: number) => {
       let copies = 1
       const reply = () => `_INBOX.managed-${seq}-${copies}`

@@ -109,7 +109,7 @@ const RetainedAccept = /* @__PURE__ */ lazySchema("RetainedAccept", () =>
   })
 );
 
-const acceptDidNotLand: Readonly<Record<string, true>> = {
+const refusalGivesNoTurn: Readonly<Record<string, true>> = {
   ACCEPT_ALREADY_ACCEPTED: true,
   ACCEPT_FAILED: true,
   ACCEPT_NOT_ASIDE_OR_STEER: true,
@@ -123,12 +123,12 @@ const acceptDidNotLand: Readonly<Record<string, true>> = {
   COMMENT_HAS_NO_OWNER: true,
 };
 
-function takeDidNotLand(error: unknown, requestIsNew: boolean): boolean {
+function givesNoTurn(error: unknown, requestIsNew: boolean): boolean {
   return (
     (requestIsNew && error instanceof DispatchNoRouteError) ||
     (error instanceof DispatchServiceError &&
       error.fromDispatch &&
-      Object.hasOwn(acceptDidNotLand, error.code))
+      Object.hasOwn(refusalGivesNoTurn, error.code))
   );
 }
 
@@ -156,9 +156,10 @@ function turnFromAccept(accepted: unknown): AcceptedUserTurn | undefined {
  * accepted; `"withdrawn"` when Dispatch refused the take because a Stop of this session withdrew
  * the attempt first, so the session dropped the post and shows it neither as a turn nor as a card;
  * and undefined for any other refusal or failure, after which the frame arrives as a card. A
- * retained request is forgotten only when Dispatch surely stored no take of it. No route proves
- * that for the delivery that made the request alone: a take sent for an earlier delivery of the
- * frame can be stored though its answer was lost.
+ * retained request is forgotten only when Dispatch's answer proves that it gives this session no
+ * turn, which is so too where an earlier accept took the attempt. No route proves that for the
+ * delivery that made the request alone: a take sent for an earlier delivery of the frame can be
+ * stored though its answer was lost.
  */
 export async function acceptUserTurn(
   options: UserTurnAcceptOptions
@@ -254,7 +255,7 @@ export async function acceptUserTurn(
       return "withdrawn";
     }
     if (request !== undefined) {
-      if (!takeDidNotLand(error, requestIsNew)) throw error;
+      if (!givesNoTurn(error, requestIsNew)) throw error;
       await options.retained?.forget(delivery);
     }
     options.warn(

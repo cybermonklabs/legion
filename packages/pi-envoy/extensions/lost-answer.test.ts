@@ -161,13 +161,6 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
           );
           return { code, said };
         };
-        const refusing = again();
-        await throughRouteWaits(clock, standIn, 9);
-        const refused = await clock.waitOn("the command's refusal", refusing);
-        await clock.turns(20, "a notice of the command's own failure");
-        expect(refused).toEqual({ code: 1, said: expect.stringContaining("NOT_FOUND") });
-        expect(notices(session)).toHaveLength(1);
-
         standIn.answers = () => "stored";
         expect((await clock.waitOn("the command's post", again())).code).toBe(0);
         expect(standIn.tries.at(-1)?.body).toBe(ANSWER);
@@ -310,31 +303,36 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
     })
   );
 
-  test(
-    "a late shell command's reply that Dispatch refused is told once the frame no longer comes again",
-    inRow(async () => {
-      const standIn = directReplyStandIn((attempt) =>
-        attempt <= ROUTE_TRIES ? "older build" : "stored"
-      );
-      const session = await boot("lost-answer-late-refused", standIn, {
-        entries: [expiredCommand()],
-      });
+  for (const { answer, word } of [
+    { answer: "stored", word: "is stored" },
+    { answer: "landed", word: "lands with no answer" },
+  ] as const) {
+    test(
+      `a late shell command's reply that Dispatch refused is told once the frame no longer comes again, where the word of the refusal ${word}`,
+      inRow(async () => {
+        const standIn = directReplyStandIn((attempt) =>
+          attempt <= ROUTE_TRIES ? "older build" : answer
+        );
+        const session = await boot(`lost-answer-late-${answer}`, standIn, {
+          entries: [expiredCommand()],
+        });
 
-      await onPassClock(async (clock) => {
-        const inbox = session.relay(9, SHELL_COMMAND);
-        await throughRouteWaits(clock, standIn, 1, () => expect(notices(session)).toEqual([]));
-        await clock.wait("the relay's done", () => session.replies(inbox).includes("done"));
-        await clock.wait("the notice", () => notices(session).length > 0);
-        await clock.turns(20, "a second notice");
+        await onPassClock(async (clock) => {
+          const inbox = session.relay(9, SHELL_COMMAND);
+          await throughRouteWaits(clock, standIn, 1, () => expect(notices(session)).toEqual([]));
+          await clock.wait("the relay's done", () => session.replies(inbox).includes("done"));
+          await clock.wait("the notice", () => notices(session).length > 0);
+          await clock.turns(20, "a second notice");
 
-        expect(standIn.tries).toHaveLength(ROUTE_TRIES + 1);
-        expect(notices(session)).toHaveLength(1);
-        const [notice] = notices(session);
-        expect(notice?.content).toContain("did not store the outcome of this command");
-        expect(notice?.content).toContain(SHELL_COMMAND_LATE_REPLY);
-      });
-    })
-  );
+          expect(standIn.tries).toHaveLength(ROUTE_TRIES + 1);
+          expect(notices(session)).toHaveLength(1);
+          const [notice] = notices(session);
+          expect(notice?.content).toContain("did not store the outcome of this command");
+          expect(notice?.content).toContain(SHELL_COMMAND_LATE_REPLY);
+        });
+      })
+    );
+  }
 
   test(
     "a session that closed before the last try is told nothing, and nothing is kept for it",

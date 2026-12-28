@@ -218,15 +218,12 @@ export interface AcceptedCommentDelivery {
   readonly accepted_at?: string;
 }
 
-/** What `directReply` sends: the session's answer to one attempt of a post of its direct
- *  conversation. */
 export interface DirectReplyInput {
   readonly actor: Actor;
   readonly attempt: number;
   readonly body: string;
 }
 
-/** The members a caller reads of Dispatch's answer to `directReply`. */
 export interface DirectReplyRead {
   readonly id: string;
   readonly body: string;

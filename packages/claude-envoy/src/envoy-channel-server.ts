@@ -1404,6 +1404,7 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
 }
 
 const REDIAL_FLUSH_RETRY_MS = 250
+const UNREAD_TRANSCRIPT_RETRY_MS = 1_000
 
 const START_CLOSED = "the NATS connection closed before its subscriptions reached the server"
 
@@ -1715,9 +1716,19 @@ function installChannelSetup<Host extends object, Mod>(
   }) ?? { turnStopLifetime: undefined, turnStop: undefined }
   const showNotice = (content: string, addressed?: string): Promise<void> =>
     vars.shuttingDown ? Promise.resolve() : delivery.notice(content, addressed)
+  const noticeOnceRead = async (notice: string, addressed: string): Promise<void> => {
+    for (;;) {
+      try {
+        return await delivery.notice(notice, addressed)
+      } catch (error) {
+        if (!(error instanceof StartupDeferral)) throw error
+      }
+      await new Promise((resolve) => setTimeout(resolve, UNREAD_TRANSCRIPT_RETRY_MS))
+    }
+  }
   const tell: TellSession = (notice, addressed) => {
     if (vars.shuttingDown || addressed !== identity.id) return
-    const telling = options.notifier.note?.(notice) ?? delivery.notice(notice, addressed)
+    const telling = options.notifier.note?.(notice) ?? noticeOnceRead(notice, addressed)
     telling.catch((error: unknown) => {
       sessionStderr(
         `envoy-channel: the session was not told of an answer that Dispatch did not store — ${messageFor(error)}\n`,
