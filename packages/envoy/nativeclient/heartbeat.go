@@ -53,11 +53,11 @@ func (l *link) heartbeat(end bool) (Pending, string, error) {
 func beaten(ctx context.Context, pending Pending, id string) (answer native.HeartbeatAnswer, unanswered bool) {
 	raw, err := pending.Answer(ctx)
 	if err != nil {
-		return answer, true
+		return native.HeartbeatAnswer{}, true
 	}
 	answer, err = native.DecodeHeartbeatAnswer(raw)
 	if err != nil || answer.RequestID != id {
-		return answer, true
+		return native.HeartbeatAnswer{}, true
 	}
 	return answer, answer.Refusal != nil && answer.Refusal.Code == native.HeartbeatRefusalUnavailable
 }
@@ -78,11 +78,10 @@ func (s *Session) beat(ctx context.Context, l *link, sent chan<- struct{}) {
 			close(sent)
 			sent = nil
 		}
-		wait := s.quickWait(tries)
 		again := err != nil
 		var answer native.HeartbeatAnswer
 		if err == nil {
-			try, cancel := s.clock.WithTimeout(ctx, wait)
+			try, cancel := s.clock.WithTimeout(ctx, s.times.HeartbeatAnswer)
 			answer, again = beaten(try, pending, id)
 			cancel()
 		}
@@ -90,6 +89,10 @@ func (s *Session) beat(ctx context.Context, l *link, sent chan<- struct{}) {
 			break
 		}
 		if again {
+			pause := s.quickWait(tries)
+			if r := answer.Refusal; r != nil {
+				pause = max(pause, min(waitOf(r.RetryAfterMs).wait, s.times.HeartbeatMost))
+			}
 			tries++
 			if missing.IsZero() {
 				missing = at
@@ -99,7 +102,7 @@ func (s *Session) beat(ctx context.Context, l *link, sent chan<- struct{}) {
 				s.log.Error("the session's heartbeat has no answer", "since", missing)
 				s.cfg.Host.Tell(Word{Kind: WordStill, Since: missing})
 			}
-			_ = s.clock.Sleep(ctx, at.Add(wait).Sub(s.clock.Now()))
+			_ = s.clock.Sleep(ctx, pause)
 			continue
 		}
 		if told {

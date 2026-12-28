@@ -34,9 +34,10 @@ type Times struct {
 	LossWithin time.Duration
 	// Still is after how long a role that does not move is told and logged.
 	Still time.Duration
-	// Heartbeat is the period of the session's heartbeat, and HeartbeatMost the longest wait before one
-	// without an answer goes again.
-	Heartbeat, HeartbeatMost time.Duration
+	// Heartbeat is the period of the session's heartbeat, HeartbeatAnswer how long one waits for its
+	// answer, and HeartbeatMost the longest pause before one that was not taken goes again. The last two
+	// together part two heartbeats at most while none is taken, and the read service counts on 40 seconds.
+	Heartbeat, HeartbeatAnswer, HeartbeatMost time.Duration
 	// Dial bounds one whole dial.
 	Dial time.Duration
 	// End is how long an end, or a release, waits for the host's answers and their receipts, and
@@ -50,7 +51,7 @@ func DefaultTimes() Times {
 		Repeat: 5 * time.Second, RepeatMost: 5 * time.Minute, PauseLeast: time.Second,
 		ClaimMost: time.Minute, ClaimQuiet: time.Minute, ClaimLate: 11 * time.Minute, ReadAnew: time.Minute,
 		LossWithin: 5 * time.Second, Still: 2 * time.Minute,
-		Heartbeat: 90 * time.Second, HeartbeatMost: 30 * time.Second,
+		Heartbeat: 90 * time.Second, HeartbeatAnswer: 10 * time.Second, HeartbeatMost: 30 * time.Second,
 		Dial: 20 * time.Second, End: 10 * time.Second, Farewell: 5 * time.Second,
 	}
 }
@@ -60,8 +61,8 @@ func (t Times) withDefaults() Times {
 	for _, f := range []struct{ own, standard *time.Duration }{
 		{&t.Repeat, &d.Repeat}, {&t.RepeatMost, &d.RepeatMost}, {&t.PauseLeast, &d.PauseLeast}, {&t.ClaimMost, &d.ClaimMost},
 		{&t.ClaimQuiet, &d.ClaimQuiet}, {&t.ClaimLate, &d.ClaimLate}, {&t.ReadAnew, &d.ReadAnew}, {&t.LossWithin, &d.LossWithin},
-		{&t.Still, &d.Still}, {&t.Heartbeat, &d.Heartbeat}, {&t.HeartbeatMost, &d.HeartbeatMost}, {&t.Dial, &d.Dial},
-		{&t.End, &d.End}, {&t.Farewell, &d.Farewell},
+		{&t.Still, &d.Still}, {&t.Heartbeat, &d.Heartbeat}, {&t.HeartbeatAnswer, &d.HeartbeatAnswer},
+		{&t.HeartbeatMost, &d.HeartbeatMost}, {&t.Dial, &d.Dial}, {&t.End, &d.End}, {&t.Farewell, &d.Farewell},
 	} {
 		*f.own = cmp.Or(*f.own, *f.standard)
 	}

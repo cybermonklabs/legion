@@ -494,6 +494,14 @@ func TestCase_P7(t *testing.T) {
 	})
 }
 
+// pushUnavailable refuses the heartbeat q for now and names the wait.
+func pushUnavailable(q request, wait time.Duration) *treatment {
+	return &treatment{answer: must(native.EncodeHeartbeatAnswer(native.HeartbeatAnswer{
+		RequestID: q.beat.RequestID,
+		Refusal:   &native.HeartbeatRefusal{Code: native.HeartbeatRefusalUnavailable, RetryAfterMs: uint64(wait.Milliseconds())},
+	}))}
+}
+
 func TestCase_P8(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {
@@ -502,10 +510,7 @@ func TestCase_P8(t *testing.T) {
 	}{
 		{"no answer", func(request) *treatment { return &treatment{loseRequest: true} }},
 		{"unavailable for longer than half a minute", func(q request) *treatment {
-			return &treatment{answer: must(native.EncodeHeartbeatAnswer(native.HeartbeatAnswer{
-				RequestID: q.beat.RequestID,
-				Refusal:   &native.HeartbeatRefusal{Code: native.HeartbeatRefusalUnavailable, RetryAfterMs: 600_000},
-			}))}
+			return pushUnavailable(q, 10*time.Minute)
 		}},
 	} {
 		t.Run(run.name, func(t *testing.T) {
@@ -557,10 +562,10 @@ func TestCase_P8(t *testing.T) {
 				var longest time.Duration
 				for i := 1; i < len(beats); i++ {
 					wait := beats[i].At.Sub(beats[i-1].At)
-					pushWithin(t, fmt.Sprintf("wait %d of the heartbeat", i), wait, time.Second, 30*time.Second)
+					pushWithin(t, fmt.Sprintf("wait %d of the heartbeat", i), wait, time.Second, 40*time.Second)
 					longest = max(longest, wait)
 				}
-				if len(beats) < 100 || longest <= 8*time.Second {
+				if len(beats) < 90 || longest <= 18*time.Second {
 					t.Errorf("%d heartbeats went in the hour and their longest wait is %s, want one that has grown", len(beats), longest)
 				}
 				pushHeard(t, r, nativeclient.Role{}, nativeclient.WordStill)
@@ -690,7 +695,7 @@ func TestCase_P11(t *testing.T) {
 				}
 				least, most := 5*time.Second, 6250*time.Millisecond
 				if c.verb == native.HeartbeatVerb {
-					least, most = time.Second, 30*time.Second
+					least, most = 11*time.Second, 40*time.Second
 				} else if sent[1].Body != sent[0].Body {
 					t.Errorf("the repeat says %s, want what the lost request said: %s", sent[1].Body, sent[0].Body)
 				}
@@ -799,6 +804,55 @@ func TestCase_P12(t *testing.T) {
 				}
 				if n := r.svc.unread(reviewer); n != hidden {
 					t.Errorf("%d messages are unread, want the %d hidden ones", n, hidden)
+				}
+			})
+		})
+	}
+}
+
+func TestCase_P13(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name        string
+		answer      func(q request) *treatment
+		least, most time.Duration // between two heartbeats
+		grows       bool          // the wait does not stay at least
+	}{
+		{"each answer is late", func(q request) *treatment {
+			late := pushUnavailable(q, time.Millisecond)
+			late.delay = 29 * time.Second
+			return late
+		}, 11 * time.Second, 40 * time.Second, true},
+		{"the service names a longer wait than the longest", func(q request) *treatment {
+			return pushUnavailable(q, time.Minute)
+		}, 30 * time.Second, 30*time.Second + 2*lag, false},
+		{"the service names a shorter wait than the drawn one", func(q request) *treatment {
+			return pushUnavailable(q, time.Millisecond)
+		}, time.Second, 30*time.Second + 2*lag, true},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.svc.treat = func(q request, _ int) *treatment {
+					if q.Verb == native.HeartbeatVerb {
+						return run.answer(q)
+					}
+					return nil
+				}
+				r.start(t)
+				after(time.Hour)
+				beats := r.svc.sent(native.HeartbeatVerb, nativeclient.Role{})
+				if len(beats) < 80 {
+					t.Fatalf("%d heartbeats went out in an hour, want one every 40 seconds at least", len(beats))
+				}
+				var longest time.Duration
+				for i := 1; i < len(beats); i++ {
+					wait := beats[i].At.Sub(beats[i-1].At)
+					pushWithin(t, fmt.Sprintf("heartbeat %d goes after", i+1), wait, run.least, run.most)
+					longest = max(longest, wait)
+				}
+				if run.grows && longest < run.least+10*time.Second {
+					t.Errorf("the longest wait is %s, want one that has grown", longest)
 				}
 			})
 		})

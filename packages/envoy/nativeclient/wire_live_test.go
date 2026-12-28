@@ -88,7 +88,8 @@ func newWire(t *testing.T, signIns ...native.TokenAnswer) *wire {
 	w.config.Rights = w.under[0]
 	w.config.Times = nativeclient.Times{
 		Repeat: 200 * time.Millisecond, RepeatMost: time.Second, PauseLeast: 50 * time.Millisecond, ClaimMost: 300 * time.Millisecond,
-		Heartbeat: 300 * time.Millisecond, HeartbeatMost: 200 * time.Millisecond, End: 2 * time.Second, Farewell: 2 * time.Second,
+		Heartbeat: 300 * time.Millisecond, HeartbeatAnswer: 200 * time.Millisecond, HeartbeatMost: 200 * time.Millisecond,
+		End: 2 * time.Second, Farewell: 2 * time.Second,
 	}
 	w.reach(w.server.URL())
 	return w
