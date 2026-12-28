@@ -829,6 +829,11 @@ func (q *taskIssueQueue) recoverTaskChildTodo(ctx context.Context, snapshot disp
 //   - each issue.stopped notice another issue's stop wrote on it, as a delivered notice applies, so
 //     a readmission after the stop outdates it at the issue's own sequence (settleStopReached).
 func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+	if q.work.records == nil {
+		// A runtime without an issue record (as reconcile's committed-fold read checks) has no cursor
+		// to recover a missed stop from.
+		return nil
+	}
 	local, err := store.ReadOnly(ctx, q.work.pool, "read the issue before recovering a stop it missed", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
 		return q.work.records.Issue(ctx, tx, snapshot.Issue)
 	})
