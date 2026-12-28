@@ -230,7 +230,7 @@ func stampLatestVersionRenderer(t *testing.T, service *Service, artifactID strin
 // serviceTree is the tree service holds of artifactID.
 func serviceTree(service *Service, artifactID string) (tree *pmdoc.Node, err error) {
 	err = joinedWrite(service, func(ctx context.Context) (err error) {
-		tree, err = service.docTree(ctx, artifactID, pmdoc.CurrentSchemaContext())
+		tree, err = currentDocTreeOf(ctx, service, artifactID)
 		return err
 	})
 	return tree, err

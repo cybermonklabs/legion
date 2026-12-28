@@ -339,10 +339,15 @@ readonly -a copySkipped=(
   # The version strip's schema rows, through the capture seams afterCaptureAuthorsTake and
   # afterCaptureFork, which the base does not hold.
   packages/envoy/internal/dispatch/docs/version_strip_schema_test.go
-  # The head's calls of refuseBlockPointers, storableVersionTree and indexRenderedVersion, through
-  # pmdoc.WholeDocument, withSchemaContext and block offsets; writeBaseAdapters writes the base's
-  # own calls in its place.
+  # The head's calls of refuseBlockPointers, storableVersionTree, indexRenderedVersion,
+  # treeOfUnshared, weighRendering, documentBlocks, docTree, storedTree and currentToken, through
+  # pmdoc.WholeDocument, block offsets and the operation's SchemaContext; writeBaseAdapters writes
+  # the base's own calls in its place.
   packages/envoy/internal/dispatch/docs/edit_cost_signatures_test.go
+  # The head's calls of the installed manifest's parse, read, render, read-back and block-schema
+  # methods, which the base declares as package functions, and the head's ValidDocument with its
+  # SchemaContext; writeBaseAdapters writes the base's own calls in its place.
+  packages/envoy/internal/dispatch/pmdoc/edit_cost_signatures_test.go
   # AuthoredText.Without, which the base's authored text does not hold.
   packages/envoy/internal/dispatch/pmdoc/authored_test.go
   # touchedTopLevel's rename of a block a whole-read operation re-minted, which the base does not hold.
@@ -446,8 +451,8 @@ restoreBaseEvidence() {
 # base's own function as the base declares it, so the base runs its own behaviour; each file is
 # listed in out/compatibility-at-base.txt.
 writeBaseAdapters() {
-  local prefix=packages/envoy/internal/dispatch/docs
-  cat > "$SRC/base/$prefix/edit_cost_signatures_test.go" <<'GO'
+  local docs=packages/envoy/internal/dispatch/docs pmdoc=packages/envoy/internal/dispatch/pmdoc
+  cat > "$SRC/base/$docs/edit_cost_signatures_test.go" <<'GO'
 package docs
 
 import (
@@ -455,6 +460,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -472,8 +478,97 @@ func indexVersionWithoutTree(ctx context.Context, tx pgx.Tx, service *Service, a
 	_, _, err := service.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, nil, nil, nil)
 	return err
 }
+
+func currentTreeOfUnshared(doc *crdt.Doc) (pmdoc.ValidDocument, error) {
+	return treeOfUnshared(doc)
+}
+
+func currentWeighRendering(before, after string) error {
+	return weighRendering(before, after)
+}
+
+func currentDocumentBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock, error) {
+	return documentBlocks(tree)
+}
+
+func currentDocTreeOf(ctx context.Context, service *Service, artifactID string) (*pmdoc.Node, error) {
+	return service.docTree(ctx, artifactID)
+}
+
+func currentStoredTreeOf(ctx context.Context, service *Service, artifactID string) (*pmdoc.Node, error) {
+	return service.storedTree(ctx, artifactID)
+}
+
+func currentTokenOf(ctx context.Context, service *Service, artifactID string) (string, error) {
+	return service.currentToken(ctx, artifactID)
+}
 GO
-  printf 'job.sh:writeBaseAdapters -> %s\n' "$prefix/edit_cost_signatures_test.go" >> "$OUT/compatibility-at-base.txt"
+  cat > "$SRC/base/$pmdoc/edit_cost_signatures_test.go" <<'GO'
+package pmdoc
+
+import (
+	"github.com/reearth/ygo/crdt"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/parser"
+)
+
+func currentParseMarkdown(reader markdownReader, markdown string, at origin, leading leadingMark, readFrontmatter bool, within string, budget *WriteBudget, read func(doc *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets)) (*Node, error) {
+	return parseMarkdown(reader, markdown, at, leading, readFrontmatter, within, budget, read)
+}
+
+func currentReadMarkdown(reader markdownReader, source []byte, unclosedFrontmatter bool, budget *WriteBudget, server int) (ast.Node, *parseCount, parser.Context, error) {
+	return reader.read(source, unclosedFrontmatter, budget, server)
+}
+
+func currentParseSource(reader markdownReader, source []byte, unclosedFrontmatter bool, budget *WriteBudget, at origin) (ast.Node, error) {
+	return reader.parse(source, unclosedFrontmatter, budget, at)
+}
+
+func currentReadElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs bool) (*Node, error) {
+	return readElement(e, readText, depth, copyAttrs)
+}
+
+func currentRender(doc *Node, spanCells int) (*renderer, error) {
+	return render(doc, spanCells)
+}
+
+func currentAgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
+	return AgreeWithReadBack(before, doc, first, last, halves)
+}
+
+func currentStaleSpreads(before *Node) (map[string]bool, bool) {
+	return staleSpreads(before)
+}
+
+func currentDecodeNodeAttrs(nodeType string, raw map[string]any, live, own bool) Attrs {
+	return decodeNodeAttrs(nodeType, raw, live, own)
+}
+
+func currentTypedBlock(name string) (BlockTypeSchema, bool) {
+	return typedBlock(name)
+}
+
+func currentTypedBlockNames() []string {
+	return typedBlockNames()
+}
+
+func currentDefaultAttributes(typ BlockTypeSchema) BlockValues {
+	return defaultAttributes(typ)
+}
+
+func currentWithWrittenDefaults(typ BlockTypeSchema, attrs BlockValues) BlockValues {
+	return withWrittenDefaults(typ, attrs)
+}
+
+func currentValidDocument(tree *Node) ValidDocument {
+	return ValidDocument{doc: tree}
+}
+
+func validDocumentLike(_ ValidDocument, tree *Node) ValidDocument {
+	return ValidDocument{doc: tree}
+}
+GO
+  printf 'job.sh:writeBaseAdapters -> %s\n' "$docs/edit_cost_signatures_test.go" "$pmdoc/edit_cost_signatures_test.go" >> "$OUT/compatibility-at-base.txt"
   say "base: wrote the base's own calls of the head's signature helpers (out/compatibility-at-base.txt)"
   put "$OUT/compatibility-at-base.txt"
 }

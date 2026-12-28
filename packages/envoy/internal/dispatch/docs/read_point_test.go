@@ -435,7 +435,7 @@ func TestABrowserEditParkedBeforeTheWriteStaysOutOfItsVersion(t *testing.T) {
 					}
 					// The joined read between the two operations: it answers the write's state,
 					// the read point's with the write's updates, which holds nothing parked.
-					token, err := service.currentToken(ctx, artifactID, pmdoc.CurrentSchemaContext())
+					token, err := currentTokenOf(ctx, service, artifactID)
 					if err != nil {
 						return fmt.Errorf("the joined token read: %w", err)
 					}
@@ -1037,7 +1037,7 @@ func TestAParkedBrowserEditBetweenTwoOperationsStaysOutOfTheVersion(t *testing.T
 					t.Fatal("the room parked nothing of the browser's update, so no parked edit stands between the operations")
 				}
 				// The joined read between the two operations.
-				token, err := service.currentToken(ctx, artifactID, pmdoc.CurrentSchemaContext())
+				token, err := currentTokenOf(ctx, service, artifactID)
 				if err != nil {
 					return fmt.Errorf("the joined token read: %w", err)
 				}
@@ -1097,7 +1097,7 @@ func TestAParkedBrowserEditBetweenTwoOperationsStaysOutOfTheVersion(t *testing.T
 			}
 			readPointParkedOnTheWrite(t, service, artifactID, "Alpha paragraph holds", joinedLiveWrite(ctx, artifactID),
 				func(txn *crdt.Transaction, run *crdt.YXmlText) { run.Insert(txn, 1, parkedText, nil) })
-			token, err := service.currentToken(ctx, artifactID, pmdoc.CurrentSchemaContext())
+			token, err := currentTokenOf(ctx, service, artifactID)
 			if err != nil {
 				return fmt.Errorf("the joined token read: %w", err)
 			}
@@ -1176,7 +1176,7 @@ func TestSuccessiveFormattedOperationsStoreTheBasesText(t *testing.T) {
 		if err := readPointApply(ctx, service, artifactID, first); err != nil {
 			return fmt.Errorf("the first operation: %w", err)
 		}
-		token, err := service.currentToken(ctx, artifactID, pmdoc.CurrentSchemaContext())
+		token, err := currentTokenOf(ctx, service, artifactID)
 		if err != nil {
 			return fmt.Errorf("the joined token read: %w", err)
 		}

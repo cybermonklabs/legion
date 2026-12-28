@@ -331,7 +331,7 @@ func wholeReadBlockInTransaction(doc *crdt.Doc, fragment *crdt.YXmlFragment, ind
 	}
 	var refused error
 	doc.Transact(func(*crdt.Transaction) {
-		_, refused = active.Load().readElement(element, readTextInTransaction, 1, true)
+		_, refused = currentReadElement(element, readTextInTransaction, 1, true)
 	})
 	return whole.Node().Children[index], refused != nil, nil
 }
@@ -579,7 +579,7 @@ func serverWholePath(stored func(*Layout, *Node) string, agentSplice func(string
 // block, is read from no block's bytes and stands in no group.
 func renderingBlocks(markdown string, layout *Layout) ([][]*Node, error) {
 	var starts []int
-	tree, err := active.Load().parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
+	tree, err := currentParseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
 		starts = startsInMarkdown(sourceStarts(doc, root, rest), offsets)
 	})
 
@@ -605,11 +605,11 @@ func renderingBlocks(markdown string, layout *Layout) ([][]*Node, error) {
 }
 
 func wholeAgreeWithReadBack(before *Node, _ *Layout, doc *Node, first, last int, halves bool) *Node {
-	return CurrentSchemaContext().AgreeWithReadBack(before, doc, first, last, halves)
+	return currentAgreeWithReadBack(before, doc, first, last, halves)
 }
 
 func wholeStaleSpreads(before *Node, _ *Layout) (map[string]bool, bool) {
-	return active.Load().staleSpreads(before, nil)
+	return currentStaleSpreads(before)
 }
 
 // ownCopy is doc's tree deep-copied: the document each whole operation below runs on, so that the
@@ -618,7 +618,7 @@ func wholeStaleSpreads(before *Node, _ *Layout) (map[string]bool, bool) {
 // node it shares with its input changes the input tree; the whole operation it is compared with
 // reads a copy of that tree taken before the call and answers what the document held.
 func ownCopy(doc ValidDocument) ValidDocument {
-	return ValidDocument{doc: cloneNode(doc.Node())}
+	return validDocumentLike(doc, cloneNode(doc.Node()))
 }
 
 func wholePathCopySplice(doc ValidDocument, r Range, with *Node) (*Node, error) {
@@ -681,12 +681,12 @@ func blockReadBackPadding(block *Node) (spanless, written int) {
 // spans, counted on a read-back's budget (readBackBudget) whether or not the parse passes its limit,
 // or -1 where doc does not render.
 func renderingPadding(doc *Node, spanCells int) int {
-	r, err := active.Load().render(doc, spanCells)
+	r, err := currentRender(doc, spanCells)
 	if err != nil {
 		return -1
 	}
 	budget := readBackBudget()
-	_, _ = active.Load().parseMarkdown(blockReader, r.b.String(), fromStart, dropLeadingMark, true, "", budget, nil)
+	_, _ = currentParseMarkdown(blockReader, r.b.String(), fromStart, dropLeadingMark, true, "", budget, nil)
 	return budget.cells
 }
 
@@ -708,7 +708,7 @@ func wholeParseMeasure(markdown string) parseMeasure {
 	budget := NewWriteBudget()
 	source := []byte(markdown)
 	_, rest, unclosed := parseFrontmatterBlock(source)
-	root, count, pc, err := blockReader.readWithManifest(active.Load(), source[rest:], unclosed, budget, 0)
+	root, count, pc, err := currentReadMarkdown(blockReader, source[rest:], unclosed, budget, 0)
 	measure := parseMeasure{nodes: budget.elements.nodes, padding: budget.cells}
 	if err != nil || count == nil || count.passed() {
 		return measure

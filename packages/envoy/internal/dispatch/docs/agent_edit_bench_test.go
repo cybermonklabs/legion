@@ -283,7 +283,7 @@ func (f *agentEditFixture) renderLoaded(ctx context.Context, artifactID string, 
 	if coldLoadRendering != nil {
 		return coldLoadRendering(ctx, f.service, artifactID, fork)
 	}
-	valid, err := treeOfUnshared(fork, pmdoc.CurrentSchemaContext())
+	valid, err := currentTreeOfUnshared(fork)
 	if err != nil {
 		return "", err
 	}

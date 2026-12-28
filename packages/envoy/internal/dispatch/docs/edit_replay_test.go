@@ -390,7 +390,7 @@ func (r *replayRun) holdVersionDigest(t *testing.T, number int, row replayRow, s
 // from.
 func (r *replayRun) postEditTokenJSON(t *testing.T, artifactID, shape, edit, room string) string {
 	t.Helper()
-	tree, err := r.service.storedTree(context.Background(), artifactID, pmdoc.CurrentSchemaContext())
+	tree, err := currentStoredTreeOf(context.Background(), r.service, artifactID)
 	if err != nil {
 		t.Fatalf("read the document %s left by %s %s %s: %v", artifactID, shape, edit, room, err)
 	}

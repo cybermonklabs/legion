@@ -636,7 +636,7 @@ func equalityNeedsLayout(method string) bool {
 
 func equalityWholeTouchedBlock(markdown string, layout *Layout, index int) ([]*Node, error) {
 	var starts []int
-	tree, err := active.Load().parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
+	tree, err := currentParseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
 		starts = startsInMarkdown(sourceStarts(doc, root, rest), offsets)
 	})
 
@@ -808,7 +808,7 @@ func executeEquality(t testing.TB, input equalityInput, probe blockPrimitives, c
 			if strings.HasPrefix(input.Method, "PathCopy") && index == 0 {
 				immutableInput, immutableBefore = decoded, readerDump(decoded)
 			}
-			args[index] = reflect.ValueOf(ValidDocument{doc: decoded})
+			args[index] = reflect.ValueOf(currentValidDocument(decoded))
 		case reflect.TypeFor[[]*Node]():
 			var blobIDs []string
 			if err := json.Unmarshal(raw, &blobIDs); err != nil {
@@ -1022,8 +1022,8 @@ func equalityProducerRead(t testing.TB, input equalityInput, cache *equalityRepl
 
 func equalityReadNormalForm(node *Node) *Node {
 	out := cloneNode(node)
-	if typ, typed := active.Load().typedBlock(out.Type); typed {
-		out.Attrs.Block = active.Load().withWrittenDefaults(typ, out.Attrs.Block)
+	if typ, typed := currentTypedBlock(out.Type); typed {
+		out.Attrs.Block = currentWithWrittenDefaults(typ, out.Attrs.Block)
 	}
 	switch core := out.Attrs.Core.(type) {
 	case CodeBlockAttrs:
