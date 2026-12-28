@@ -1,0 +1,67 @@
+cb-totals	api	TestSearchCountsItsMatchesUpToAThousandOnBothVersions	a 1,001-match test
+cb-totals	api	TestTheCountCapCountsOnlyRowsItsReaderMayRead	a 1,001-match test
+cb-totals	api	TestSearchPagesTheFusedOrderAndCountsEveryMatch	named
+cb-totals	api	TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut	named
+cb-totals	api	TestAPastTimeSearchFindsNoPostDeletedAfterTheCut	named
+cb-totals	api	TestAPastTimeMeaningSearchSkipsAWindowOfAnotherModel	named
+cb-create	api	TestCreateIssueDuplicateRefusesANearCopyOfAnOpenIssue	unchanged
+cb-create	api	TestCreateIssueDuplicateRefusesANearCopyWhileTheWorkAfterTheCommitIsStopped	test (1)
+cb-create	api	TestCreateIssueDuplicateRefusesAnIssueEditedIntoANearCopyWhileTheWorkAfterTheCommitIsStopped	test (2)
+cb-create	api	TestCreateIssueDuplicateLetsInACopyOfAnIssueClosedWhileTheWorkAfterTheCommitIsStopped	test (3)
+cb-create	api	TestANearCopyInAListedProjectWithinTheBoundIsRefused	test (4)
+cb-hidden-rows	api	TestRowsAReaderMayNotReadChangeNoneOfItsAnswers	the twin walk, the keyword readers (a, f, h)
+cb-hidden-rows	api	TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswers	the twin walk, the full searches
+cb-hidden-rows	api	TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers	the twin walk, the meaning lists
+cb-hidden-rows	api	TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswers	the twin walk, the check, the answerer, the gate, the pick and the replays (g)
+cb-hidden-rows	api	TestHiddenRowsTakeNoPlaceInAKindsKeywordDepth	the depth fixture (b)
+cb-hidden-rows	api	TestHiddenRowsChangeNoCountPastAKindsKeywordDepth	the depth fixture past the depth
+cb-hidden-rows	api	TestTheCountCapCountsOnlyRowsItsReaderMayRead	the cap fixture (b)
+cb-hidden-rows	api	TestTheNearCopyGateLeavesOutANearCopyInAProjectItsCreatorMayNotRead	the gate, a near copy in another project (c)
+cb-hidden-rows	api	TestACopyIntoAProjectItsCreatorMayNotReadNamesNoNearCopy	the gate, a create into a project its creator may not read
+cb-hidden-rows	api	TestAKeyedRepeatLeavesOutEachOfferItsCallerMayNoLongerRead	the replay of each keyed route (d)
+cb-hidden-rows	api	TestAKeyedRepeatOfACreateLeavesOutEachNearCopyItNamed	the replay of a create
+cb-hidden-rows	api	TestAKeyedRepeatOfARefusalLeavesOutEachNearCopyItsCallerMayNoLongerRead	the replay of a kept 409
+cb-hidden-rows	api	TestAKeyedRepeatOfAnUncheckedCreateNamesNoNearCopyItsCallerMayNoLongerRead	the replay of a create let in unchecked
+cb-hidden-rows	api	TestAKeptAnswerLessItsUnreadableNamesKeepsEveryOtherByte	the replay's other bytes
+cb-hidden-rows	api	TestRelatedTermsAreTheKeptCountsLessTheCheckedIssuesRows	the pick's counts, a project created after the migration (n)
+cb-hidden-rows	api	TestRelatedTermsReadNothingOfAProjectTheReaderMayNotRead	the pick's counts, a project the reader may not read
+cb-hidden-rows	api	TestRelatedTermsCountAListedProjectLiveAndTheSameOnceTheWalkFillsIt	the pick's counts, a listed project
+cb-hidden-rows	api	TestALongQueueNamesNoHiddenItem	the long queue (j)
+cb-hidden-rows	api	TestAHiddenRowChangesNoReadersMeaningResults	the meaning twin of the document and comment arms
+cb-hidden-rows	api	TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk	the walked slices (e)
+cb-hidden-rows	api	TestHiddenVectorsChangeNoFilteredDocumentMeaningResult	the walked slices, a filtered document search (w)
+cb-hidden-rows	api	TestHiddenVectorsChangeNoFilteredCommentMeaningResult	the walked slices, a filtered comment search (w)
+cb-hidden-rows	api	TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow	the switch off (a)
+cb-hidden-rows	api	TestAStatusCommentHasNoCopyInTheMeaningVectors	a comment that Dispatch's status rule wrote
+cb-hidden-rows	api	TestAKindReservableForItsAuthorIsNamedInEachIndexThatHoldsIt	the refusal names each graph and the word counts (u)
+cb-hidden-rows	api	TestTheServerDoesNotStartWhereAMessageCanBeReservedForItsAuthor	the refusal at the server's start (u)
+cb-hidden-rows	access	TestEachItemClausePassesAProjectRowByItsProjectAlone	the five item clauses (v)
+cb-hidden-rows	api	TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead	an existing test the check names
+cb-hidden-rows	api	TestBM25ReadRejectsPrivateCandidates	an existing test the check names
+cb-hidden-rows	api	TestBM25PrivateCrowdTakesNoCandidatePlace	an existing test the check names
+cb-hidden-rows	api	TestBM25NamedKeyChecksAccess	an existing test the check names
+cb-hidden-rows	api	TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor	an existing test the check names
+cb-degraded	api	TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter	reason/cause answers, records, counter and cancellation
+cb-degraded	api	TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss	count paths, completeness, indexes, deleted rows and graph states
+cb-degraded	api	TestFilteredSliceUsesRemainingDeadlineShare	remaining deadline, queue waiting, active connections and A_f
+cb-degraded	api	TestFilteredPassAndExactReadTimeoutsRecover	real pass/code timeouts, omission and transaction recovery
+cb-degraded	api	TestFilteredSlicesShareOnePreparationPass	one preparation per kind, P charged once and queued service
+cb-degraded	api	TestFilteredFallbackCannotRefreshItsAllowance	nonrenewable retries/fallbacks, exhausted share and complete fallback marks
+cb-degraded	api	TestFilteredSearchAdmissionCoversBothKindsAndReleases	one logical-search place through normal/cancel/error cleanup
+cb-prewarm	api	TestThePrewarmStartsOnceTheFillIsDoneWithTheArmsOff	(1)
+cb-prewarm	api	TestAGraphLargerThanOnePassBecomesWalkable	(2)
+cb-prewarm	api	TestThePrewarmPassReportsEachSessionsBytesTimeAndScope	(3)
+cb-prewarm	api	TestAColdGraphsWalkEndsAtItsShare	(4)
+cb-prewarm	api	TestTheWorstSearchRecordRowFitsNineThousandBytes	(5)
+cb-keyword-upkeep	api	TestTheTermStatisticsRefreshReadsAndWritesNothingOnceAnInputIsGone	missing-input refresh
+cb-keyword-upkeep	api	TestADocumentsRemovalLeavesItsQueuedTermChangeToTheRefreshsSweep	document removal
+cb-create-steps	api	TestADroppedCrossProjectLegIsRecordedWithItsReasonAndTime	cross-project record
+cb-keyword-upkeep	api	TestOnePassDrainsAQueueDeeperThanOneBatch	2000-write queue
+cb-create-steps	api	TestAWritesRelatedCheckAnswersByKeywordsAtItsDeadlineWhileTheEmbedderIsLate	injected-clock late embedder
+cb-keyword-upkeep	api	TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen	fixed as-of search
+cb-index-swap	store	TestTheWordIndexTakesItsNewDefinitionUnderItsOwnName	(1), (3)
+cb-graph-build	store	TestMeaningGraphNeedIsCountTimesBytesWithMargin	(1), sized settings
+cb-graph-build	store	TestMeaningGraphSchedulerKeepsItsBudgets	(1)
+cb-graph-build	store	TestOnlyGraphBuildsGetSizedMemoryOrWorkers	(2)
+cb-graph-build	pgmigrate	TestALockingPinsItsTimeoutOnTheMigration	(3), kept migration trigger
+cb-graph-build	pgmigrate	TestOnlyGraphBuildsGetSizedMemoryOrWorkers	(3), shipped refusal

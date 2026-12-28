@@ -1,0 +1,7 @@
+--- a/packages/envoy/internal/dispatch/api/search_record.go
++++ b/packages/envoy/internal/dispatch/api/search_record.go
+@@ -434,3 +434,3 @@
+ 	if reason == t.noted && t.notedCause != "" &&
+-		slices.Index(SearchRecordDegradedCauses, t.notedCause) <= slices.Index(SearchRecordDegradedCauses, cause) {
++		slices.Index(SearchRecordDegradedCauses, t.notedCause) >= slices.Index(SearchRecordDegradedCauses, cause) {
+ 		return
