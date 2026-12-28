@@ -166,6 +166,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/notify:testdata/publish/403-reserved-key.json",  # keep
     "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
     "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
+    "//packages/daemon/internal/store:testdata/migrations-at-6ca8f1c4.txt",  # keep
     "//packages/daemon/internal/store:testdata/rollback-to-6ca8f1c4.txt",  # keep
     "//packages/daemon/internal/supervise:all_files",  # keep
     "//packages/daemon/internal/workflow:all_files",  # keep

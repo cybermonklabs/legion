@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -136,7 +137,30 @@ func listedRollback(value any) ([]listedStep, bool) {
 	return steps, true
 }
 
-const firstMigrationAbove6ca8f1c4 = 20261223231252
+func versionsOf6ca8f1c4(t *testing.T) []int64 {
+	t.Helper()
+	text, err := os.ReadFile("../store/testdata/migrations-at-6ca8f1c4.txt")
+	if err != nil {
+		t.Fatalf("read the migrations of 6ca8f1c4: %v", err)
+	}
+	var versions []int64
+	for _, line := range strings.Split(string(text), "\n") {
+		name, isUp := strings.CutSuffix(path.Base(line), ".up.sql")
+		if strings.HasPrefix(line, "#") || !isUp {
+			continue
+		}
+		prefix, _, _ := strings.Cut(name, "_")
+		version, err := strconv.ParseInt(prefix, 10, 64)
+		if err != nil {
+			t.Fatalf("../store/testdata/migrations-at-6ca8f1c4.txt lists %q, whose name starts with no version", line)
+		}
+		versions = append(versions, version)
+	}
+	if len(versions) == 0 {
+		t.Fatal("../store/testdata/migrations-at-6ca8f1c4.txt lists no migration, so this test compares nothing")
+	}
+	return versions
+}
 
 func rollbackActionsTo6ca8f1c4(t *testing.T) map[int64]store.RollbackAction {
 	t.Helper()
@@ -169,13 +193,14 @@ func expectedRollback(t *testing.T, newestFirst []string) []listedStep {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	actions := rollbackActionsTo6ca8f1c4(t)
+	held := versionsOf6ca8f1c4(t)
 	var steps []listedStep
 	for _, recorded := range newestFirst {
 		version, err := strconv.ParseInt(recorded, 10, 64)
 		if err != nil {
 			t.Fatalf("read the recorded version %q: %v", recorded, err)
 		}
-		if version < firstMigrationAbove6ca8f1c4 {
+		if slices.Contains(held, version) {
 			continue
 		}
 		at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return int64(migration.Version) == version })

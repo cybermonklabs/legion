@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,8 +14,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
-
-const firstVersionAbove6ca8f1c4 = 20261223231252
 
 const emergencyPortVersion = 20261225192954
 
@@ -83,19 +82,30 @@ func recordedNewestFirst(t *testing.T, st *Store) []int64 {
 	return versions
 }
 
-func embeddedVersionsBelow(t *testing.T, version int) []int64 {
+func versionsOf6ca8f1c4(t *testing.T) []int64 {
 	t.Helper()
-	all, err := migrations.All()
+	text, err := os.ReadFile("testdata/migrations-at-6ca8f1c4.txt")
 	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
+		t.Fatalf("read the migrations of 6ca8f1c4: %v", err)
 	}
-	var below []int64
-	for _, migration := range all {
-		if migration.Version < version {
-			below = append(below, int64(migration.Version))
+	var versions []int64
+	for _, line := range strings.Split(string(text), "\n") {
+		name, isUp := strings.CutSuffix(path.Base(line), ".up.sql")
+		if strings.HasPrefix(line, "#") || !isUp {
+			continue
 		}
+		prefix, _, _ := strings.Cut(name, "_")
+		version, err := strconv.ParseInt(prefix, 10, 64)
+		if err != nil {
+			t.Fatalf("testdata/migrations-at-6ca8f1c4.txt lists %q, whose name starts with no version", line)
+		}
+		versions = append(versions, version)
 	}
-	return below
+	if len(versions) == 0 {
+		t.Fatal("testdata/migrations-at-6ca8f1c4.txt lists no migration, so a test that reads it compares nothing")
+	}
+	slices.Sort(versions)
+	return versions
 }
 
 func plannedRollback(t *testing.T, st *Store, target RollbackTarget) []RollbackStep {
@@ -149,17 +159,15 @@ func assertStepsReadTheirHeaders(t *testing.T, steps []RollbackStep) {
 	}
 }
 
-// The versions of 6ca8f1c4 are the embedded versions below the first migration that release
-// lacks: every one of them, and no other. A release this build has no list for has no versions.
-func TestTheVersionsOf6ca8f1c4AreTheEmbeddedVersionsBelowTheFirstItLacks(t *testing.T) {
+// The versions of 6ca8f1c4 are the versions of the migrations its tree lists, as
+// testdata/migrations-at-6ca8f1c4.txt holds them: every one of them, and no other. The rig checks
+// that file against the tree with git. A release this build has no list for has no versions.
+func TestTheVersionsOf6ca8f1c4AreTheVersionsItsTreeLists(t *testing.T) {
 	t.Parallel()
-	want := embeddedVersionsBelow(t, firstVersionAbove6ca8f1c4)
-	if len(want) == 0 {
-		t.Fatalf("no embedded migration stands below %d, so this test compares nothing", firstVersionAbove6ca8f1c4)
-	}
+	want := versionsOf6ca8f1c4(t)
 	got := RollbackTargetVersions(RollbackTo6ca8f1c4)
 	if !slices.Equal(got, want) {
-		t.Fatalf("6ca8f1c4 holds %d versions; the embedded versions below %d are %d", len(got), firstVersionAbove6ca8f1c4, len(want))
+		t.Fatalf("6ca8f1c4 holds %d versions; its tree lists %d", len(got), len(want))
 	}
 	got[0] = -1
 	if again := RollbackTargetVersions(RollbackTo6ca8f1c4); !slices.Equal(again, want) {
