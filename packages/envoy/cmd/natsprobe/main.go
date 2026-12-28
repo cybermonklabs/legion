@@ -77,7 +77,7 @@ func run(c clock.Clock, flushed func(error), args []string, getenv func(string) 
 		return exitFailed
 	}
 	refusals := make(chan error, 8)
-	nc, err := nats.Connect(strings.Join(urls, ","), option, nats.Name("natsprobe"), nats.Timeout(connectTimeout), nats.NoReconnect(),
+	nc, err := natsconn.Connect(strings.Join(urls, ","), option, nats.Name("natsprobe"), nats.Timeout(connectTimeout), nats.NoReconnect(),
 		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
 			select {
 			case refusals <- err:

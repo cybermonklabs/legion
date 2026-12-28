@@ -383,7 +383,7 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 		t.Fatalf("the requirement's second constrained_by answers the far end %+v, want her constraint at author", pointed.To)
 	}
 	run := decodeBody[askedRun](t, created("her run of the command bar", dispatchRequest(t, rig.handler, http.MethodPost,
-		"/api/v1/going/requests", map[string]any{"words": hiddenRunWords}, alice), http.StatusCreated))
+		"/api/v2/going-requests", map[string]any{"words": hiddenRunWords}, alice), http.StatusCreated))
 	runWindowAhead(t, rig.database, run.ID)
 	comment := decodeBody[writtenRecord](t, created("a comment under her run's header", requestForRun(t, rig.handler, http.MethodPost,
 		"/api/v1/issues/"+rig.issue+"/comments", map[string]any{"body": runCommentBody}, alice, run.ID), http.StatusCreated)).ID
@@ -705,11 +705,13 @@ func TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse(t *testing.T) {
 		}) {
 			t.Errorf("%s's search for %q answers %+v, want the comment %s: a search that finds nothing proves nothing", reads.name, runCommentWord, control, comment)
 		}
+		words := runCommentWord
 		for _, node := range hidden {
-			found := decodeBody[displaymodel.SearchResponse](t, reads.ok("/api/v1/search?q="+url.QueryEscape(node.word)))
-			if found.Total != 0 || len(found.Results) != 0 {
-				t.Errorf("%s's search for %q, the word of %s, answers total %d and %+v, want no hit and zero", reads.name, node.word, node.name, found.Total, found.Results)
-			}
+			words += " " + node.word
+		}
+		if found := decodeBody[displaymodel.SearchResponse](t, reads.ok("/api/v1/search?q="+url.QueryEscape(words))); found.Total != control.Total || len(found.Results) != len(control.Results) {
+			t.Errorf("%s's search for any word of %q answers total %d and %+v, want the %d hits of %q alone: a question of plain words matches an item that holds any of them",
+				reads.name, words, found.Total, found.Results, control.Total, runCommentWord)
 		}
 	}
 

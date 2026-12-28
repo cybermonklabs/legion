@@ -11,7 +11,7 @@ import { isVersionBlockId } from "@legion/proof-editor/display";
 import { createContext, type ReactNode, useContext, useLayoutEffect, useState } from "react";
 
 import { dispatchOrigins, hereHref } from "../../api/origins";
-import { StatusGlyph } from "../../components/StatusGlyph";
+import { StatusGlyph } from "../../components/list/status";
 import { borderDefault } from "../../theme/shell-classes";
 import { isDocumentBlock } from "./block-reference";
 import type { TextExtent } from "./code-ranges";

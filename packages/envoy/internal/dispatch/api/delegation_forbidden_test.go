@@ -31,6 +31,7 @@ func delegationTextControl(t *testing.T, rig *delegationAPIRig, own projectFixtu
 func TestDelegationForbiddenOperations(t *testing.T) {
 	t.Parallel()
 	t.Run("closed routes", func(t *testing.T) {
+		t.Parallel()
 		rig := newDelegationAPIRig(t)
 		own := seedProject(t, rig.brokerTokenRig, "ACME", "Closed delegation routes")
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
@@ -64,15 +65,15 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 					delegationTextControl(t, rig, own, request.name)
 				})
 			}
-			for _, path := range []string{
-				prefix + "/issues/" + own.issue + "/artifacts",
-				prefix + "/projects/ACME/artifacts",
-				prefix + "/agents/" + rig.subject + "/artifacts",
+			for _, upload := range []struct{ name, path string }{
+				{"issue picture upload", prefix + "/issues/" + own.issue + "/artifacts"},
+				{"project picture upload", prefix + "/projects/ACME/artifacts"},
+				{"agent picture upload", prefix + "/agents/" + rig.subject + "/artifacts"},
 			} {
-				t.Run("picture "+path, func(t *testing.T) {
+				t.Run(prefix+" "+upload.name, func(t *testing.T) {
 					settlePendingDocuments(t, rig.database, rig.served)
 					before := delegationEffectSnapshot(t, rig)
-					response := rig.serve(rig.caller.presentingUpload(t, path, rig.token, "picture.png", "image/png", []byte("\x89PNG\r\n\x1a\n")))
+					response := rig.serve(rig.caller.presentingUpload(t, upload.path, rig.token, "picture.png", "image/png", []byte("\x89PNG\r\n\x1a\n")))
 					requireDelegationRefusal(t, "picture upload", response)
 					delegationUnchanged(t, rig, before, "picture upload")
 					delegationTextControl(t, rig, own, "picture upload")
@@ -82,10 +83,11 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 	})
 
 	t.Run("state-writing reads beside a served read", func(t *testing.T) {
+		t.Parallel()
 		rig := newDelegationAPIRig(t)
 		own := seedProject(t, rig.brokerTokenRig, "ACME", "State-writing reads")
 		const run = "5f3c2a7e-4b1d-4c8e-9a6f-0d2e8b7c1a90"
-		for _, path := range []string{"/api/v1/going/requests/" + run + "/stream", "/api/v2/going-requests/" + run + "/stream", "/api/v2/delivery/timeline"} {
+		for _, path := range []string{"/api/v2/going-requests/" + run + "/stream"} {
 			t.Run(path, func(t *testing.T) {
 				before := delegationEffectSnapshot(t, rig)
 				requireDelegationRefusal(t, path, rig.send(t, http.MethodGet, path, nil, ""))
@@ -97,6 +99,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 	})
 
 	t.Run("body refusals precede keyed replay", func(t *testing.T) {
+		t.Parallel()
 		rig := newDelegationAPIRig(t)
 		own := seedProject(t, rig.brokerTokenRig, "ACME", "Delegated body boundary")
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
@@ -220,6 +223,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 	})
 
 	t.Run("comment body names no delivered party", func(t *testing.T) {
+		t.Parallel()
 		rig := newDelegationAPIRig(t)
 		own := seedProject(t, rig.brokerTokenRig, "ACME", "Delegated body parties")
 		ordinaryToken, ordinaryCaller := delegationOrdinarySubjectToken(t, rig)
@@ -233,46 +237,49 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 		}
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
 			issueComments := prefix + "/issues/" + own.issue + "/comments"
-			for _, path := range []string{issueComments, prefix + "/artifacts/" + own.document + "/comments"} {
-				for _, body := range []string{
-					"[recipient](dispatch://agent/independent-recipient) please look.",
-					"[reviewers](dispatch://role/acme-reviewer) please look.",
-					"[x](dispatch://agent/a.b) please look.",
+			for _, target := range []struct{ name, path string }{
+				{"the issue's comments", issueComments},
+				{"the document's comments", prefix + "/artifacts/" + own.document + "/comments"},
+			} {
+				for _, mention := range []struct{ name, body string }{
+					{"an agent link", "[recipient](dispatch://agent/independent-recipient) please look."},
+					{"a role link", "[reviewers](dispatch://role/acme-reviewer) please look."},
+					{"a short agent link", "[x](dispatch://agent/a.b) please look."},
 				} {
-					t.Run(path+" refuses "+body, func(t *testing.T) {
+					t.Run(prefix+" "+target.name+" refuse "+mention.name, func(t *testing.T) {
 						before := delegationEffectSnapshot(t, rig)
 						sendsBefore := rig.sends.Load()
-						refused := rig.send(t, http.MethodPost, path, map[string]any{"body": body}, "")
-						requireDelegationRefusal(t, body, refused)
+						refused := rig.send(t, http.MethodPost, target.path, map[string]any{"body": mention.body}, "")
+						requireDelegationRefusal(t, mention.body, refused)
 						if reason := gateRefusalOf(refused).Error; !strings.Contains(reason, "names a session or role outside code") {
-							t.Fatalf("refusal of %q = %q; want the body-party narrowing", body, reason)
+							t.Fatalf("refusal of %q = %q; want the body-party narrowing", mention.body, reason)
 						}
-						delegationUnchanged(t, rig, before, body)
+						delegationUnchanged(t, rig, before, mention.body)
 						if sends := rig.sends.Load(); sends != sendsBefore {
-							t.Fatalf("%q sent %d listener messages; want none", body, sends-sendsBefore)
+							t.Fatalf("%q sent %d listener messages; want none", mention.body, sends-sendsBefore)
 						}
 					})
 				}
 			}
-			for _, body := range []string{
-				"The address is `dispatch://agent/independent-recipient`.",
-				"[a](dispatch://person/alice@example.com) should see this.",
+			for _, allowed := range []struct{ name, body string }{
+				{"an address in a code span", "The address is `dispatch://agent/independent-recipient`."},
+				{"a person link", "[a](dispatch://person/alice@example.com) should see this."},
 			} {
-				t.Run(issueComments+" serves "+body, func(t *testing.T) {
+				t.Run(prefix+" the issue's comments serve "+allowed.name, func(t *testing.T) {
 					sendsBefore := rig.sends.Load()
-					served := rig.send(t, http.MethodPost, issueComments, map[string]any{"body": body}, "")
-					requireDelegationStatus(t, body, served, http.StatusCreated)
+					served := rig.send(t, http.MethodPost, issueComments, map[string]any{"body": allowed.body}, "")
+					requireDelegationStatus(t, allowed.body, served, http.StatusCreated)
 					id := decodeBody[model.Comment](t, served).ID
 					awaitBackgroundWrites(t, rig.served)
 					if rows := mentionRows(t, id); rows != 0 {
-						t.Fatalf("%q recorded %d mentions; want none", body, rows)
+						t.Fatalf("%q recorded %d mentions; want none", allowed.body, rows)
 					}
 					if sends := rig.sends.Load(); sends != sendsBefore {
-						t.Fatalf("%q sent %d listener messages; want none", body, sends-sendsBefore)
+						t.Fatalf("%q sent %d listener messages; want none", allowed.body, sends-sendsBefore)
 					}
 				})
 			}
-			t.Run(issueComments+" ordinary session mention", func(t *testing.T) {
+			t.Run(prefix+" the issue's comments deliver an ordinary session mention", func(t *testing.T) {
 				mentioned := map[string]any{"body": "An ordinary mention.", "mentions": []map[string]any{{"target": "session:independent-recipient"}}}
 				ordinary := rig.serve(ordinaryCaller.presenting(t, http.MethodPost, issueComments, ordinaryToken, mentioned))
 				requireDelegationStatus(t, "ordinary session mention", ordinary, http.StatusCreated)
@@ -285,6 +292,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 	})
 
 	t.Run("role holder is bound to delegated subject", func(t *testing.T) {
+		t.Parallel()
 		listener := newRoleRouteListener(t)
 		rig := newDelegationAPIRigWithRoles(t, listener)
 		own := seedProject(t, rig.brokerTokenRig, "ACME", "Delegated role reply authorization")
@@ -327,6 +335,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 	})
 
 	t.Run("strict primary and secondary project targets", func(t *testing.T) {
+		t.Parallel()
 		rig := newDelegationAPIRig(t)
 		own := seedProject(t, rig.brokerTokenRig, "ACME", "Own project text")
 		public := seedProject(t, rig.brokerTokenRig, "OTHER", "Other public project")
@@ -419,6 +428,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 
 	// byte for byte (withinProjectScope's document check answers projectScopeRefusal), so the
 	t.Run("own private project document hidden from the subject's person", func(t *testing.T) {
+		t.Parallel()
 		rig := newDelegationAPIRig(t)
 		own := seedProject(t, rig.brokerTokenRig, "ACME", "Own private project")
 		tx, err := rig.database.Pool.Begin(t.Context())

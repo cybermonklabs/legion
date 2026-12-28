@@ -86,9 +86,7 @@ func TestThePrioritiesReadCarriesEachReferenceItsDescriptionCites(t *testing.T) 
 func TestThePrioritiesReadResolvesItsDescriptionsReferencesInStatementsPerKind(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
-	options, database := tracedIssueReadOptions(t, counter)
-	// An unfinished fill can add a progress read independently of the references.
-	fillPriorityMembers(t, database)
+	options, _ := tracedIssueReadOptions(t, counter)
 	handler, _, _, _ := newRegisteredTestServer(t, options)
 	cited := createInteractionIssue(t, handler, "CORE", "The cited issue", "A spec.\n")
 	var asks, comments, issues []string

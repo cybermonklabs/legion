@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -33,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sync/errgroup"
 )
@@ -244,12 +246,6 @@ func (s *rankArchives) build(a *rankArchive) error {
 	return g.Wait()
 }
 
-func (p *deliveryRankProof) oldBoard() *rankBoardRig {
-	return p.withBoard(startScratchDispatchOn(p.t, scratchDispatchOptions{
-		root: p.baseRoot, binary: p.baseDispatch, natsURL: p.broker, log: p.dispatchLog,
-	}))
-}
-
 func (p *deliveryRankProof) startBase(r *rankProject) func() {
 	return p.startLegion(r, p.base)
 }
@@ -257,7 +253,8 @@ func (p *deliveryRankProof) startBase(r *rankProject) func() {
 func (p *deliveryRankProof) startLegion(r *rankProject, build rankDaemonBuild) func() {
 	t := p.t
 	archivedDatabase(r)
-	home := shortTempDir(t)
+	tmuxServer := "legion-" + strings.ToLower(r.cfg.Project)
+	home := testtmp.Dir(t, filepath.Join("tmux-"+strconv.Itoa(os.Getuid()), tmuxServer))
 	wrapper, standinLog := standinOMP(t, home, build.contract, build.standin)
 
 	gitRoot := filepath.Join(home, "git")
@@ -335,7 +332,7 @@ github_apps:
 	stop := func() {
 		once.Do(func() {
 			stopLegion(t, cmd, exited)
-			cleanup := exec.Command(tmuxPath, "-L", "legion-"+strings.ToLower(r.cfg.Project), "kill-server")
+			cleanup := exec.Command(tmuxPath, "-L", tmuxServer, "kill-server")
 			cleanup.Env = env
 			_ = cleanup.Run()
 		})

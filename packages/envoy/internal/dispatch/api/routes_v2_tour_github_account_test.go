@@ -27,6 +27,9 @@ func (i *onePrincipalIdentity) Login(r *http.Request) (string, error) {
 }
 
 func (i *onePrincipalIdentity) Principal(_ *http.Request, email string) (auth.Principal, bool, error) {
+	if reader, linked := tourGitHubReaders[email]; linked {
+		return reader.principal, true, nil
+	}
 	if email != i.login {
 		return auth.Principal{}, false, nil
 	}
@@ -43,7 +46,10 @@ func githubAccountTourSteps() []tourStep {
 		},
 	}, {
 		Method: http.MethodDelete, Pattern: "/me/github-account", Status: http.StatusOK,
-		Setup: func(*testing.T, *routeTour) tourRequest {
+		Setup: func(t *testing.T, tour *routeTour) tourRequest {
+			if signedIn := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v2/me", nil, tourPrincipalLogin); signedIn.Code != http.StatusOK {
+				t.Fatalf("sign %s in: %d %s", tourPrincipalLogin, signedIn.Code, signedIn.Body.String())
+			}
 			return tourRequest{As: tourVerifiedPerson()}
 		},
 	}}

@@ -56,7 +56,7 @@ type checkStatesSettler struct {
 	docs              docs.API
 	evidence          cievents.Reader
 	stagedCI          bool
-	legacyCI          delivery.CIRecords
+	ciRecords         delivery.CIRecords
 	currentHeadExpiry bool
 	dispatch          cievents.DispatchChecks
 	heads             *delivery.Attributor
@@ -107,7 +107,7 @@ func (r *refusedIssues) list() []string {
 func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSchedule, hooks checkStatesHooks) *checkStatesSettler {
 	settler := &checkStatesSettler{
 		events: deps.Events, docs: deps.Docs, evidence: deps.ciEvidence(), dispatch: deps.DispatchChecks, heads: deps.Attributor, leases: leases,
-		stagedCI: deps.StagedCI, legacyCI: deps.CIRecords,
+		stagedCI: deps.StagedCI, ciRecords: deps.CIRecords,
 		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry,
 		schedule:          schedule, hooks: hooks, buildCommit: deps.BuildCommit,
 	}
@@ -310,7 +310,8 @@ func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 
 const checkStateIssueBasisOwed = `basis_owed is not null or verification_serial <> serial`
 
-// Older builds can consume ordinary marks, so repair finds unstamped sets and per-issue stamps independently.
+const checkStateRetryWaiting = `retry.failures > 0 and retry.due_at > now()`
+
 func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
 	rows, err := c.pool.Query(ctx, `
 		select issue_key from (
@@ -326,7 +327,10 @@ func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
 			union all
 			select issue_key, null from check_state_serials where parent_verification_owed is not null and not issue_key = any($2)
 		) owed
-		group by issue_key order by min(first) nulls last, issue_key limit $1`, c.schedule.batch, c.refused.list())
+		group by issue_key
+		having min(first) is not null or not exists (select 1 from check_states_owed retry
+			where retry.issue_key = owed.issue_key and `+checkStateRetryWaiting+`)
+		order by min(first) nulls last, issue_key limit $1`, c.schedule.batch, c.refused.list())
 	if err != nil {
 		return nil, fmt.Errorf("read the issues whose check states are owed: %w", err)
 	}
@@ -350,7 +354,7 @@ func (c *checkStatesSettler) nextDue(ctx context.Context) (time.Duration, bool, 
 }
 
 func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, failed, owed bool) {
-	ran = duty.Exclusive(ctx, nil, c.leases, checkStatesLeasePrefix+issue, time.Time{}, 0, func(ctx context.Context) {
+	ran = duty.ExclusiveFenced(ctx, nil, c.leases, checkStatesLeasePrefix+issue, time.Time{}, 0, func(ctx context.Context) {
 		for range c.schedule.rounds {
 			more, err := c.settleRound(ctx, issue)
 			if err != nil {
@@ -400,7 +404,7 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 	}
 	var published []model.Event
 	if !exists {
-		if _, err := c.pool.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks); err != nil {
+		if _, err := duty.ExecFenced(ctx, c.pool, `delete from check_states_owed where id = any($1)`, marks); err != nil {
 			return false, fmt.Errorf("delete the marks of %s, which no longer exists: %w", issue, err)
 		}
 	} else {
@@ -408,11 +412,20 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		if err != nil {
 			return false, err
 		}
+		if computed.ciReadErr != nil && ctx.Err() == nil {
+			slog.Warn("dispatch: check states CI read failed", "issue", issue, "error", computed.ciReadErr)
+		}
 		computed.basisOwed = basisOwed
 		computed.parentBasisOwed = parentBasisOwed
 		computed.legacySerialMoved = legacySerialMoved
 		if c.hooks.afterCompute != nil {
 			c.hooks.afterCompute(issue)
+		}
+		if err := c.recordCIExpiry(ctx, &computed); err != nil {
+			return false, err
+		}
+		if err := c.askWholeReads(ctx, computed.wholeReads); err != nil {
+			return false, err
 		}
 		published, err = c.publish(ctx, issue, marks, failures, computed)
 		if refusal := (*checkStateRefusal)(nil); errors.As(err, &refusal) {
@@ -431,7 +444,7 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 }
 
 func (c *checkStatesSettler) dropRefused(ctx context.Context, issue string, marks []int64, refusal *checkStateRefusal) (more bool, err error) {
-	if _, err := c.pool.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks); err != nil {
+	if _, err := duty.ExecFenced(ctx, c.pool, `delete from check_states_owed where id = any($1)`, marks); err != nil {
 		return false, fmt.Errorf("delete the marks of %s, whose check states Postgres refused: %w", issue, err)
 	}
 	c.refused.hold(issue)
@@ -463,11 +476,13 @@ func dueMarksOf(ctx context.Context, pool *store.Pool, issue string) ([]int64, i
 func holdsCheckStatesToPublish(ctx context.Context, q queryer, issue string) (bool, error) {
 	var held bool
 	if err := q.QueryRow(ctx, `
-		select exists (select 1 from check_states where issue_key = $1 and event_seq = 0)
+		select not exists (select 1 from check_states_owed retry
+			where retry.issue_key = $1 and `+checkStateRetryWaiting+`) and (
+			exists (select 1 from check_states where issue_key = $1 and event_seq = 0)
 			or exists (select 1 from check_state_sets where issue_key = $1 and event_seq = 0)
 			or exists (select 1 from check_state_sets where issue_key = $1 and verification_serial is null)
 			or exists (select 1 from check_state_serials where issue_key = $1 and
-				((`+checkStateIssueBasisOwed+`) or parent_verification_owed is not null))`, issue).Scan(&held); err != nil {
+				((`+checkStateIssueBasisOwed+`) or parent_verification_owed is not null)))`, issue).Scan(&held); err != nil {
 		return false, fmt.Errorf("read whether %s has check states to publish: %w", issue, err)
 	}
 	return held, nil
@@ -492,6 +507,8 @@ type checkStateAt struct {
 	check, state, reason, ciCase string
 	version                      int
 	roles, results               []string
+	failedCIRunIDs               []int64
+	deferred                     bool
 }
 
 type checkStatesComputed struct {
@@ -501,7 +518,20 @@ type checkStatesComputed struct {
 	legacySerialMoved bool
 	heads             []headStates
 	retry             bool
+	ciReadErr         error
+	expiries          []checkStateExpiry
+	wholeReads        []checkStateWholeReads
 	expiresAt         time.Time
+}
+
+type checkStateWholeReads struct {
+	repo, head string
+	reads      ciWholeReads
+}
+
+type checkStateExpiry struct {
+	repo, head string
+	byPR       map[checkStatePRRow]prExpiry
 }
 
 type checkStateSubject struct {
@@ -524,19 +554,29 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			return computed, err
 		}
 	}
-	heads, err := c.heads.HeadsAttributedTo(ctx, c.pool, issue, delivery.HeadAnswers{})
+	heads, err := c.heads.HeadsAttributedTo(ctx, c.pool, issue, delivery.HeadAnswers{}, nil, nil)
 	if err != nil {
 		return computed, err
 	}
-	subjects, err := c.subjectsOf(ctx, heads)
+	subjects, err := checkStateSubjects(ctx, c.pool, heads)
 	if err != nil {
 		return computed, err
 	}
-	placement := checkStatesPlacement{ownRepo: c.ownRepository(ctx, issue), heads: heads}
+	ownRepo, err := c.ownRepository(ctx, issue)
+	if err != nil {
+		return computed, err
+	}
+	placement := checkStatesPlacement{ownRepo: ownRepo, heads: heads}
 	for _, head := range heads {
 		placement.bases = append(placement.bases, checkStateBasis{repo: strings.ToLower(head.Repo), head: head.HeadSHA})
 	}
 
+	var words checkWordsMemo
+	for index := range checks {
+		if err := words.annotate(ctx, c.pool, &checks[index]); err != nil {
+			return computed, err
+		}
+	}
 	type subjectCI struct {
 		checks, ciChecks []displaymodel.CheckBlock
 		cis              map[string]checkStateCI
@@ -555,13 +595,11 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 				continue
 			}
 			reads[index].checks = append(reads[index].checks, check)
-			if _, valid := checkapply.RepoScope(check.CIRepo); valid {
+			if _, valid := checkapply.RepoScope(check.CIRepo); valid && validCICheck(check, hasOrdinaryResult(check.Results)) {
 				reads[index].ciChecks = append(reads[index].ciChecks, check)
 			}
 		}
-		if key := refs.RepoKey(subject.repo); !slices.Contains(mapRepos, key) && slices.ContainsFunc(reads[index].ciChecks, func(check displaymodel.CheckBlock) bool {
-			return validCICheck(check, len(check.Results) > 0)
-		}) {
+		if key := refs.RepoKey(subject.repo); len(reads[index].ciChecks) > 0 && !slices.Contains(mapRepos, key) {
 			mapRepos = append(mapRepos, key)
 		}
 	}
@@ -572,45 +610,61 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	}
 	var ciMaps map[string]cichecks.Map
 	mapFailed := modeErr
-	if event && modeErr == nil {
+	if modeErr == nil {
 		ciMaps, mapFailed = cichecks.ReadHeads(ctx, c.pool, mapRepos)
 	}
-	derived := map[string]map[string][]displaymodel.CheckResult{}
+	type ciBasis struct {
+		check, commit string
+	}
+	derived := make(map[ciBasis][]displaymodel.CheckResult)
+	var unread map[ciBasis]bool
 	for index, subject := range subjects {
+		if len(reads[index].ciChecks) == 0 {
+			continue
+		}
 		head := checkStateHead{repo: subject.repo, sha: subject.head, checks: reads[index].ciChecks,
-			pullRequests: subject.pullRequests, ciMap: ciMaps[refs.RepoKey(subject.repo)], mapFailed: mapFailed}
+			pullRequests: subject.pullRequests, ciMap: ciMaps[refs.RepoKey(subject.repo)],
+			keepExpired: !subject.current, resultStore: c.pool}
 		var cis map[string]checkStateCI
-		var err error
-		if event || modeErr != nil {
+		err := mapFailed
+		switch {
+		case mapFailed != nil:
+		case event:
 			cis, err = checkStatesCIAt(ctx, c.evidence, c.dispatch, head)
-		} else {
-			var expires map[int]legacyHeadExpiry
-			cis, expires, err = legacyCheckStatesCI(ctx, c.legacyCI, head)
-			if expiryErr := c.recordLegacyCIExpiry(ctx, &computed, head, expires); err == nil {
-				err = expiryErr
+		default:
+			var expiry ciExpiry
+			var whole ciWholeReads
+			cis, expiry, whole, err = checkStatesListenerCIAt(ctx, c.ciRecords, head)
+			if len(expiry.byPR) > 0 {
+				computed.expiries = append(computed.expiries, checkStateExpiry{repo: subject.repo, head: subject.head, byPR: expiry.byPR})
+			}
+			if len(whole.ask) > 0 || len(whole.clear) > 0 {
+				computed.wholeReads = append(computed.wholeReads, checkStateWholeReads{repo: subject.repo, head: subject.head, reads: whole})
 			}
 		}
-		if err != nil {
+		if !ciReadSettles(err) {
 			computed.retry = true
+			if computed.ciReadErr == nil {
+				computed.ciReadErr = err
+			}
+			if unread == nil {
+				unread = make(map[ciBasis]bool)
+			}
+			for _, check := range head.checks {
+				unread[ciBasis{check.BlockID, subject.head}] = true
+			}
+			continue
 		}
 		reads[index].cis = cis
 		for block, read := range cis {
 			if read.result == nil {
 				continue
 			}
-			if derived[block] == nil {
-				derived[block] = map[string][]displaymodel.CheckResult{}
-			}
-			derived[block][subject.head] = append(derived[block][subject.head], placedDerived(*read.result))
+			key := ciBasis{block, subject.head}
+			derived[key] = append(derived[key], placedDerived(*read.result))
 		}
 	}
 
-	var words checkWordsMemo
-	for index := range checks {
-		if err := words.annotate(ctx, c.pool, &checks[index]); err != nil {
-			return computed, err
-		}
-	}
 	open := placement.place(checks, nil)
 	for index, subject := range subjects {
 		placed := open
@@ -624,10 +678,14 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			}
 		}
 		for _, scoped := range reads[index].checks {
-			check := placed[scoped.BlockID]
-			read, proved := reads[index].cis[check.BlockID]
-			head.checks = append(head.checks, check.BlockID)
-			head.states = append(head.states, stateAtSubject(check, subject, read, proved, derived[check.BlockID][subject.head]))
+			key := ciBasis{scoped.BlockID, subject.head}
+			head.checks = append(head.checks, key.check)
+			if unread[key] {
+				head.states = append(head.states, checkStateAt{check: key.check, deferred: true})
+				continue
+			}
+			read, proved := reads[index].cis[key.check]
+			head.states = append(head.states, stateAtSubject(placed[key.check], subject, read, proved, derived[key]))
 		}
 		computed.heads = append(computed.heads, head)
 	}
@@ -651,13 +709,20 @@ func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, re
 	}
 	number := subject.pullRequests[0].number
 	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: subject.repo, Commit: subject.head, PullRequest: &number}
-	state := subjectState(own, basis, conflicted, ci)
+	state := subjectState(own, basis, subject.repo, read.fallback, conflicted, ci)
 	at := checkStateAt{
 		check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
 		roles: nonNilStrings(state.Roles), results: nonNilStrings(state.Results),
 	}
 	if ci != nil {
 		at.ciCase = ci.Case
+	}
+	if len(read.failedJobs.IDs) > 0 {
+		at.failedCIRunIDs = read.failedJobs.IDs
+		at.ciCase = read.failedJobs.Conclusion
+		if !cicase.Ended(at.ciCase) {
+			at.ciCase = ciCaseFailure
+		}
 	}
 	return at
 }
@@ -715,19 +780,22 @@ func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact mod
 	return checks, doc, nil
 }
 
-func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) string {
+func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) (string, error) {
 	repo, err := refs.IssueRepository(ctx, c.pool, issue)
-	if err != nil || repo == nil {
-		return ""
+	switch {
+	case errors.Is(err, refs.ErrIssueRepoTooDeep), err == nil && repo == nil:
+		return "", nil
+	case err != nil:
+		return "", err
 	}
-	return strings.ToLower(*repo)
+	return strings.ToLower(*repo), nil
 }
 
-func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
+func checkStateSubjects(ctx context.Context, q queryer, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
 	type subjectKey struct{ repo, head string }
 	grouped := map[subjectKey]*checkStateSubject{}
 	var order []subjectKey
-	add := func(repo, head, branch, rowRepo string, number int, isFormer bool) {
+	add := func(repo, head string, pr checkStatePullRequest) {
 		key := subjectKey{strings.ToLower(repo), head}
 		subject, held := grouped[key]
 		if !held {
@@ -735,26 +803,26 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 			grouped[key] = subject
 			order = append(order, key)
 		}
-		if slices.ContainsFunc(subject.pullRequests, func(pr checkStatePullRequest) bool {
-			return pr.number == number && strings.EqualFold(pr.rowRepo, rowRepo)
+		if slices.ContainsFunc(subject.pullRequests, func(held checkStatePullRequest) bool {
+			return held.number == pr.number && strings.EqualFold(held.rowRepo, pr.rowRepo)
 		}) {
 			return
 		}
-		subject.pullRequests = append(subject.pullRequests, checkStatePullRequest{number: number, branch: branch, isFormer: isFormer, rowRepo: rowRepo})
-		subject.current = subject.current || !isFormer
+		subject.pullRequests = append(subject.pullRequests, pr)
+		subject.current = subject.current || !pr.isFormer
 	}
 	var repos, branches, rowRepos []string
 	var numbers []int
 	for _, head := range heads {
 		if head.Open {
 			branch, rowRepo := head.ApplicabilityBranch(), head.RowRepo()
-			add(head.Repo, head.HeadSHA, branch, rowRepo, head.Number, false)
+			add(head.Repo, head.HeadSHA, checkStatePullRequest{number: head.Number, branch: branch, rowRepo: rowRepo, wholeRead: head.CIReadWholeSHA})
 			repos, numbers = append(repos, head.Repo), append(numbers, head.Number)
 			branches, rowRepos = append(branches, branch), append(rowRepos, rowRepo)
 		}
 	}
 	if len(repos) > 0 {
-		rows, err := c.pool.Query(ctx, `
+		rows, err := q.Query(ctx, `
 			with pulls as (
 				select p.repo, p.number, p.branch, p.row_repo, check_states_repo_spellings(p.row_repo) as spellings
 				from unnest($1::text[], $2::int[], $3::text[], $4::text[]) as p (repo, number, branch, row_repo)
@@ -783,7 +851,7 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 			return nil, fmt.Errorf("read the former heads of the open pull requests: %w", err)
 		}
 		for _, f := range formers {
-			add(f.repo, f.head, f.branch, f.rowRepo, f.number, true)
+			add(f.repo, f.head, checkStatePullRequest{number: f.number, branch: f.branch, rowRepo: f.rowRepo, isFormer: true})
 		}
 	}
 	slices.SortFunc(order, func(a, b subjectKey) int {
@@ -862,6 +930,69 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 	return placed
 }
 
+func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *checkStatesComputed) error {
+	for _, subject := range computed.expiries {
+		for row, pr := range subject.byPR {
+			givenUp := false
+			if !pr.isFormer && !pr.latest.IsZero() {
+				answers, err := duty.CollectFenced(ctx, c.pool, pgx.RowTo[bool], `
+					update pull_request_heads
+					set ci_record_expires_at = case when ci_record_expires_at <= now() then ci_record_expires_at
+						else greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3) end
+					where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open'
+					returning coalesce(ci_gave_up_sha = head_sha, false)`, row.repo, row.number, pr.latest, subject.head)
+				if err != nil {
+					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", row.repo, row.number, subject.head, err)
+				}
+				givenUp = slices.Contains(answers, true)
+			}
+			if pr.earliest.IsZero() || (!pr.isFormer && !pr.multiKey && !givenUp && !c.currentHeadExpiry) {
+				continue
+			}
+			if computed.expiresAt.IsZero() || pr.earliest.Before(computed.expiresAt) {
+				computed.expiresAt = pr.earliest
+			}
+		}
+	}
+	return nil
+}
+
+func (c *checkStatesSettler) writeFenced(ctx context.Context, write func(tx pgx.Tx) error) error {
+	tx, err := duty.BeginFenced(ctx, c.pool, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := write(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (c *checkStatesSettler) askWholeReads(ctx context.Context, wholeReads []checkStateWholeReads) error {
+	var asks []delivery.CIWholeRead
+	for _, subject := range wholeReads {
+		for _, row := range subject.reads.ask {
+			asks = append(asks, delivery.CIWholeRead{Repo: row.repo, Number: row.number, SHA: subject.head})
+		}
+	}
+	if len(asks) > 0 {
+		if err := c.writeFenced(ctx, func(tx pgx.Tx) error { return delivery.RequestCIWholeReads(ctx, tx, asks) }); err != nil {
+			return err
+		}
+	}
+	for _, subject := range wholeReads {
+		for _, row := range subject.reads.clear {
+			if err := c.writeFenced(ctx, func(tx pgx.Tx) error {
+				return delivery.ClearCIWholeRead(ctx, tx, row.repo, row.number, subject.head)
+			}); err != nil {
+				return fmt.Errorf("clear the request for a whole read of %s#%d at %s: %w", row.repo, row.number, subject.head, err)
+			}
+		}
+	}
+	return nil
+}
+
 type checkStateKey struct {
 	repo, head, check string
 }
@@ -871,11 +1002,14 @@ type checkSetKey struct {
 }
 
 type publishedCheckState struct {
-	state    string
-	reason   string
-	roles    []string
-	ciCase   string
-	eventSeq int64
+	state          string
+	reason         string
+	roles          []string
+	results        []string
+	ciCase         string
+	failedCIRunIDs []int64
+	eventSeq       int64
+	eventHeld      bool
 }
 
 type publishedCheckSet struct {
@@ -884,9 +1018,25 @@ type publishedCheckSet struct {
 	unstamped bool
 }
 
+func (p publishedCheckState) sameVerdict(state checkStateAt) bool {
+	return p.state == state.state && p.reason == state.reason && p.ciCase == state.ciCase && sameStringSet(p.roles, state.roles)
+}
+
 func (p publishedCheckState) sameState(state checkStateAt) bool {
-	return p.state == state.state && p.reason == state.reason && p.ciCase == state.ciCase &&
-		sameStringSet(p.roles, state.roles)
+	return p.sameVerdict(state) && slices.Equal(p.failedCIRunIDs, state.failedCIRunIDs)
+}
+
+// published reports whether the event that p names already says state. A reset of the event log
+// takes that event, and with it the references to compare, so the verdict alone decides then:
+// otherwise the settle after a reset would publish every state again.
+func (p publishedCheckState) published(state checkStateAt) bool {
+	if p.eventSeq == 0 {
+		return false
+	}
+	if !p.eventHeld {
+		return p.sameVerdict(state)
+	}
+	return p.sameState(state) && sameStringSet(p.results, state.results)
 }
 
 func noResultYet(state checkStateAt) bool {
@@ -895,9 +1045,17 @@ func noResultYet(state checkStateAt) bool {
 		state.ciCase != cichecks.CaseAmbiguous
 }
 
-func readyByRemoval(head headStates, before []string, published map[checkStateKey]publishedCheckState) bool {
+func removalWakesFollowers(head headStates, before []string, published map[checkStateKey]publishedCheckState) bool {
 	for _, state := range head.states {
-		if state.state != model.PassStandsYes {
+		verdict := state.state
+		if state.deferred {
+			row := published[checkStateKey{head.repo, head.head, state.check}]
+			if row.eventSeq == 0 {
+				return false
+			}
+			verdict = row.state
+		}
+		if verdict != model.PassStandsYes {
 			return false
 		}
 	}
@@ -913,7 +1071,7 @@ func readyByRemoval(head headStates, before []string, published map[checkStateKe
 }
 
 func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) ([]model.Event, error) {
-	tx, err := c.pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, c.pool, pgx.TxOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("begin the settle of %s: %w", issue, err)
 	}
@@ -947,29 +1105,37 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	}
 	kept, keptSets := map[checkStateKey]bool{}, map[checkSetKey]bool{}
 	var stampLegacy bool
+	var deferredBacklog bool
 	for _, head := range computed.heads {
 		var setEventSeq int64
+		var deferred bool
 		set := checkSetKey{head.repo, head.head}
 		setRow, setHeld := sets[set]
 		sameSet := setHeld && sameStringSet(setRow.checks, head.checks)
-		madeReady := setHeld && !sameSet && readyByRemoval(head, setRow.checks, published)
+		wakeForRemoval := setHeld && !sameSet && removalWakesFollowers(head, setRow.checks, published)
 		for _, state := range head.states {
 			key := checkStateKey{head.repo, head.head, state.check}
 			kept[key] = true
 			row, held := published[key]
-			if held && row.eventSeq != 0 && row.sameState(state) {
+			if state.deferred {
+				deferred = true
+				deferredBacklog = deferredBacklog || held && row.eventSeq == 0
+				continue
+			}
+			if held && row.published(state) {
 				continue
 			}
 			backlog := held && row.eventSeq == 0 && row.sameState(state) && c.backlog.heldState(issue, key, row)
 			nothingYet := noResultYet(state) &&
 				(!held || row.state == model.PassStandsNo && row.reason == model.PassSubjectReasonNoResult)
-			addedYes := setHeld && !held && state.state == model.PassStandsYes
+			addedYes := setHeld && !held && state.state == model.PassStandsYes && !slices.Contains(setRow.checks, state.check)
 			check, version, answer := state.check, state.version, state.state
 			seq, err := appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
 				PullRequests: head.pullRequests, Checks: head.checks, Check: &check, CheckVersion: &version,
 				State: &answer, Reason: state.reason, Roles: state.roles, Results: state.results, CICase: state.ciCase,
-				Quiet: !madeReady && (backlog || nothingYet || addedYes),
+				FailedCIRunIDs: state.failedCIRunIDs,
+				Quiet:          !wakeForRemoval && (backlog || nothingYet || addedYes),
 			})
 			if err != nil {
 				return nil, err
@@ -985,8 +1151,12 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			continue
 		}
 		if setEventSeq == 0 {
+			if deferred && (!setHeld || sameSet) {
+				deferredBacklog = deferredBacklog || setHeld
+				continue
+			}
 			backlog := sameSet && setRow.eventSeq == 0 && c.backlog.heldSet(issue, set, setRow.checks)
-			notReady := setHeld && !sameSet && !madeReady
+			notReady := setHeld && !sameSet && !wakeForRemoval
 			if setEventSeq, err = appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
 				PullRequests: head.pullRequests, Checks: head.checks, Quiet: backlog || notReady,
@@ -1024,8 +1194,6 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		}
 	}
 	if len(events) > 0 || stampLegacy || computed.legacySerialMoved || computed.basisOwed != nil || computed.parentBasisOwed != nil {
-		// A review or gate change may have committed after compute started.
-		// Clear the stamp only if it is still the one the computation saw.
 		if _, err := tx.Exec(ctx, `
 			insert into check_state_serials as held (issue_key, serial, verification_serial) values ($1, $2, $2)
 			on conflict (issue_key) do update set serial = excluded.serial,
@@ -1061,7 +1229,9 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit the settle of %s: %w", issue, err)
 	}
-	c.backlog.drop(issue)
+	if !deferredBacklog {
+		c.backlog.drop(issue)
+	}
 	return events, nil
 }
 
@@ -1078,8 +1248,11 @@ func (c *checkStatesSettler) retryAfter(failures int64) time.Duration {
 
 func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[checkStateKey]publishedCheckState, map[checkSetKey]publishedCheckSet, error) {
 	rows, err := tx.Query(ctx, `
-		select repo, head_sha, check_block_id, state, reason, roles, ci_case, event_seq
-		from check_states where issue_key = $1`, issue)
+		select s.repo, s.head_sha, s.check_block_id, s.state, s.reason, s.roles, s.ci_case, s.event_seq,
+			e.id is not null, e.payload->'results', e.payload->'failed_ci_run_ids'
+		from check_states s
+		left join events e on e.issue_key = s.issue_key and e.seq = s.event_seq and e.type = $2
+		where s.issue_key = $1`, issue, model.CheckStateChangedEventType)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the published check states of %s: %w", issue, err)
 	}
@@ -1087,7 +1260,8 @@ func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[che
 	for rows.Next() {
 		var key checkStateKey
 		var row publishedCheckState
-		if err := rows.Scan(&key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase, &row.eventSeq); err != nil {
+		if err := rows.Scan(&key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase, &row.eventSeq,
+			&row.eventHeld, &row.results, &row.failedCIRunIDs); err != nil {
 			rows.Close()
 			return nil, nil, fmt.Errorf("read the published check states of %s: %w", issue, err)
 		}

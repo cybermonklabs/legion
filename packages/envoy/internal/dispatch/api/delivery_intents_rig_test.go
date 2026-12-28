@@ -319,6 +319,17 @@ func awaitIntentsSettled(t *testing.T, database *store.Store, posts ...string) [
 	})
 }
 
+func awaitEveryIntentSettled(t *testing.T, database *store.Store) {
+	t.Helper()
+	testwait.Until(t, "the relay to settle every delivery intent", func() (int, bool) {
+		var pending int
+		if err := database.Pool.QueryRow(context.Background(), `select count(*) from delivery_intents where state = 'pending'`).Scan(&pending); err != nil {
+			t.Fatalf("count the pending delivery intents: %v", err)
+		}
+		return pending, pending == 0
+	})
+}
+
 func awaitIntentOfMessage(t *testing.T, database *store.Store, body string) (string, []model.DeliveryIntent) {
 	t.Helper()
 	intents := testwait.Until(t, fmt.Sprintf("the message %q to commit its delivery intent", body), func() ([]model.DeliveryIntent, bool) {
@@ -440,10 +451,13 @@ func relayUntilStopped(t *testing.T, deps Deps) func() {
 			Intents: relayOf(deps),
 		}).Run(ctx)
 	}()
-	stop := sync.OnceFunc(func() {
-		cancel()
-		testwait.Receive(t, "the relay-only outbox beside the test to stop once cancelled", stopped)
-	})
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(func() {
+			cancel()
+			testwait.Receive(t, "the relay-only outbox beside the test to stop once cancelled", stopped)
+		})
+	}
 	testcleanup.Add(t, stop)
 	return stop
 }

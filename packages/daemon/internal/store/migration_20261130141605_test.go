@@ -11,7 +11,7 @@ const deploymentRolesVersion = 20261130141605
 func runWayBack(t *testing.T, store *Store, sql string) error {
 	t.Helper()
 	ctx := context.Background()
-	conn, release, err := store.PG().Acquire(ctx)
+	conn, release, err := store.PG().AcquireUngated(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the way back: %v", err)
 	}
@@ -88,9 +88,7 @@ func TestTheStoreTakesADeploymentRoleAndTheStepPhase(t *testing.T) {
 	mustExec("a parent that waits on its open children", waitingParent("LEGION-207", "testing", ""))
 
 	refusedBy("the claim of checker before the migration", claimOf("legion-legion-legion-208-checker", "LEGION-208", "checker"), "claims_role_check")
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the deployment's roles: %v", err)
-	}
+	migrateThrough(t, store, unownedReleaseRemovedVersion-1)
 
 	mustExec("the claim of checker", claimOf("legion-legion-legion-208-checker", "LEGION-208", "checker"))
 	mustExec("the phases row of checker", phasesRowOf("LEGION-208", "checker"))

@@ -23,6 +23,7 @@ func heldStatus(owner, repo, sha, state, createdAt string) contracts.StatusObser
 // changes nothing, and a commit the store holds no record of takes the status nowhere: the store
 // makes no record.
 func TestAStatusDeliveryFoldsOntoEveryRecordOfItsCommit(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
