@@ -241,9 +241,11 @@ func TestTheFrontsAgeIsServedWhereTheServerCannotLoadItsMessage(t *testing.T) {
 					t.Fatalf("UNKNOWN: the walk stands at %+v before the damage, want it through %d", place, last)
 				}
 			}
+			streamID, conn := rig.streamID(t), rig.harness.client.Conn
 			if row.damaged {
+				reconnects := conn.Stats().Reconnects
 				damageStored(t, server, bus.Stream, []byte(payload))
-				testwait.Eventually(t, "the listener to reconnect", rig.harness.client.Conn.IsConnected)
+				testwait.Eventually(t, "the listener to reconnect", func() bool { return conn.Stats().Reconnects > reconnects && conn.IsConnected() })
 			}
 			js := rig.harness.client.JS()
 			info, err := js.StreamInfo(bus.Stream)
@@ -278,7 +280,7 @@ func TestTheFrontsAgeIsServedWhereTheServerCannotLoadItsMessage(t *testing.T) {
 				}
 				fake.Advance(10 * time.Minute)
 			}
-			lines := linesIn(rig.harness.logs.String(), expiryUnloadableLine, map[string]any{"level": "ERROR", "stream_id": rig.streamID(t), "stream_seq": float64(kept)})
+			lines := linesIn(rig.harness.logs.String(), expiryUnloadableLine, map[string]any{"level": "ERROR", "stream_id": streamID, "stream_seq": float64(kept)})
 			if want := map[bool]int{true: 1}[row.damaged]; len(lines) != want {
 				t.Fatalf("the listener named the message in %d ERROR lines, want %d: %v", len(lines), want, lines)
 			}
