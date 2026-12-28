@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -250,7 +251,7 @@ func TestBothVersionAPIsReadFilledMixedStampHistoryByExactNumber(t *testing.T) {
 	noFillClearMaps(t, database, plan.ID)
 	noFillCheckMissing(t, database, plan.ID, versionCount, qualified)
 	ctx := testwait.Context(t)
-	if _, err := store.FillTaskRunStarts(ctx, database.Pool); err != nil {
+	if _, err := (&store.TaskRunStartsFiller{}).Fill(ctx, database.Pool, time.Now, time.Time{}); err != nil {
 		t.Fatalf("fill the mixed-stamp history: %v", err)
 	}
 	var filled, distinctBodies, stamps int
