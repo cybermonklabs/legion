@@ -474,7 +474,7 @@ func TestTheP0RefusalOfAWriteUnderAParentNotYetCreatedComesAtOnce(t *testing.T) 
 			body := maps.Clone(write.body)
 			body["parent"], body["actor"] = unborn, sessionActor()
 			request := brokerRequest(t, http.MethodPatch, "/api/v1/issues/"+key, body, "Bearer agent-token", "")
-			response := answeredWhileHeld(t, rig.database, rig.served.deps, unborn, request, write.name+" of "+key+" with priority 0 and parent "+unborn)
+			response := answeredWhileHeld(t, rig.served.deps, unborn, request, write.name+" of "+key+" with priority 0 and parent "+unborn)
 			requireP0Refusal(t, response)
 			requireP0IssueKept(t, rig.database, key, before)
 		})
@@ -509,7 +509,7 @@ func TestACloseUnderAParentNotYetCreatedKeepsItsRefusalsAndSettlementBeforeThePa
 			child := rig.issue(t, nil, root, "triage")
 			unborn := nextIssueKey(t, rig.database, brokerTestProject)
 			before := childStatusSnapshotOf(t, rig, root, child)
-			response := answeredWhileHeld(t, rig.database, rig.served.deps, unborn,
+			response := answeredWhileHeld(t, rig.served.deps, unborn,
 				closing.send(t, "/api/v1/issues/"+child, map[string]any{"status": "done", "parent": unborn}), "the close of "+child)
 			if code := decodeBody[refusalAnswer](t, response).Code; response.Code != closing.status || code != closing.code {
 				t.Fatalf("%s: the close of %s under %s: status=%d body=%s, want %d %s",
@@ -528,7 +528,7 @@ func TestACloseUnderAParentNotYetCreatedKeepsItsRefusalsAndSettlementBeforeThePa
 		}
 		versions := uploadedVersionCount(t, rig.database, child.PrimaryArtifactID)
 		unborn := nextIssueKey(t, rig.database, brokerTestProject)
-		response := answeredWhileHeld(t, rig.database, rig.served.deps, unborn, withPerson(brokerRequest(t, http.MethodPatch, "/api/v1/issues/"+child.Key,
+		response := answeredWhileHeld(t, rig.served.deps, unborn, withPerson(brokerRequest(t, http.MethodPatch, "/api/v1/issues/"+child.Key,
 			map[string]any{"status": "done", "parent": unborn}, "", ""), brokerTestPerson), "a person's close of "+child.Key)
 		if code := decodeBody[refusalAnswer](t, response).Code; response.Code != http.StatusBadRequest || code != "PARENT_INPUT" {
 			t.Fatalf("a person's close of %s under %s: status=%d body=%s, want 400 PARENT_INPUT", child.Key, unborn, response.Code, response.Body.String())
