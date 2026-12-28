@@ -124,6 +124,9 @@ The listener's `TestMain` requests lazy templates so parts that open no database
 The multi-process target and the live-server targets (`_LIVE_TESTS` in `cmd/dispatch/BUILD.bazel`) set `DISPATCH_TEST_LAZY_TEMPLATES=filled`, so `cmd/dispatch`'s `TestMain` makes Open's template before the first test and leaves each filled template to the first test that asks: every shard opens a database, and its serial tests run first, so without it the first of them would pay for the template inside its own 60-second case cap.
 The reference excerpt comparisons clone a solo starting schema by the executable's content, so identical builds share migration work, not test writes.
 
+Under Bazel's `postgres_dispatch` service (`DISPATCH_TEST_BAZEL_TEMPLATE=1`) the server already holds the template ([how it is made](bazel-test-services.md)), so what follows about a process that makes or drops a server template does not apply.
+There a run that finds no template of its own digest, closed to connections, fails before its first test, a lazy suite too, and never makes one; `go test -list` skips the check.
+
 A process that finds the template uses it at once.
 A process that does not find it takes the build lock, an exclusive advisory lock, in the server's `postgres` database, whatever database the URL names.
 It then looks again, so two processes that start together make the template once.
