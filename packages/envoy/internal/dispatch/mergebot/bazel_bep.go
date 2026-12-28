@@ -71,7 +71,17 @@ type BazelFailureStream struct {
 	BuildTestsOnly bool
 	Started        time.Time
 	ExitCode       int
+	BuildFailed    bool
 	File           *FailedTargetsFile
+	tests          map[configuredBazelTest]bazelTestEvidence
+}
+
+// MatchesTestSummary checks the event outcome before configurations are folded into labels.
+func (s BazelFailureStream) MatchesTestSummary(label, configuration, status string) bool {
+	var id configuredBazelTest
+	id.Label, id.Configuration.ID = label, configuration
+	id, valid := id.normalized()
+	return valid && status != "" && s.tests[id].summary == status
 }
 
 func (s *BazelFailureStream) repoEnv(option string) {
@@ -191,14 +201,15 @@ func ReadBazelFailureStream(r io.Reader) (BazelFailureStream, error) {
 		return stream, runner.ErrIncompleteBazelBEP
 	}
 	file := &FailedTargetsFile{Version: FailedTargetsVersion, TargetsOnly: true}
-	failedToBuild := run.ExitCode == 1 && buildFailure
-	if failedToBuild && (run.Command == "build" || run.Command == "test") {
+	stream.BuildFailed = run.ExitCode == 1 && buildFailure
+	stream.tests = tests
+	if stream.BuildFailed && (run.Command == "build" || run.Command == "test") {
 		for _, target := range failedBuilds {
 			file.Targets = append(file.Targets, target)
 		}
 	}
 	// A compile error can determine the invocation's exit code even when a test also failed.
-	if run.Command == "test" && (run.ExitCode == 3 || failedToBuild) {
+	if run.Command == "test" && (run.ExitCode == 3 || stream.BuildFailed) {
 		file.Targets = appendBazelFailedTests(file.Targets, tests)
 	}
 	if len(file.Targets) == 0 {

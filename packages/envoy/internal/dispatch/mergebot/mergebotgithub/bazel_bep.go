@@ -19,11 +19,12 @@ import (
 const bepZipLimit = 128 << 20
 
 type bazelPhase struct {
-	Phase  string
-	Text   string
-	Label  string
-	Kind   string
-	Status string
+	Phase         string
+	Text          string
+	Label         string
+	Configuration string
+	Kind          string
+	Status        string
 }
 
 type bazelSummary struct {
@@ -40,6 +41,7 @@ type bazelSummary struct {
 	EventsRead    *bool        `json:"events_read"`
 	FirstError    *bazelPhase  `json:"first_error"`
 	FailedTargets []bazelPhase `json:"failed_targets"`
+	TestSummaries []bazelPhase `json:"test_summaries"`
 
 	present bool
 	valid   bool
@@ -56,6 +58,26 @@ func (s bazelSummary) phasesMatch(phase string, prepared bool) bool {
 	}
 	for _, target := range s.FailedTargets {
 		if !matches(target) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s bazelSummary) completed() bool {
+	return s.valid && s.Termination == "exited" && s.EventFile == "complete" && s.ExitCode != nil &&
+		(s.EventsRead == nil || *s.EventsRead)
+}
+
+func (s bazelSummary) matchesTests(stream mergebot.BazelFailureStream) bool {
+	for _, test := range s.TestSummaries {
+		if !stream.MatchesTestSummary(test.Label, test.Configuration, test.Status) {
+			return false
+		}
+	}
+	for _, target := range s.FailedTargets {
+		if target.Kind == "test_failure" && ((target.Status != "FAILED" && target.Status != "TIMEOUT") ||
+			!stream.MatchesTestSummary(target.Label, target.Configuration, target.Status)) {
 			return false
 		}
 	}
@@ -228,7 +250,7 @@ func (a bazelArchive) uncertainty(head string, staging bool) string {
 		if !s.present {
 			continue
 		}
-		if !s.valid || s.Termination != "exited" || s.EventFile != "complete" || s.ExitCode == nil || s.EventsRead != nil && !*s.EventsRead {
+		if !s.completed() {
 			return "the Bazel summary is incomplete or invalid"
 		}
 		if !s.bound {
@@ -251,6 +273,9 @@ func (a bazelArchive) uncertainty(head string, staging bool) string {
 		}
 		if *s.ExitCode != stream.ExitCode {
 			return "the Bazel summary does not confirm the command result"
+		}
+		if !s.matchesTests(*stream) {
+			return "the Bazel summary contradicts the test outcomes in its event stream"
 		}
 	}
 	if a.buildSummary.present && (a.buildSummary.Command != "build" || a.canonical.present && a.canonical.Command != "test") {
@@ -333,7 +358,7 @@ func (a bazelArchive) failedTargets(testedSHA string, staging bool) (*mergebot.F
 		}
 	}
 	for _, summary := range []*bazelSummary{&a.prepSummary, &a.canonical, &a.buildSummary} {
-		if !summary.bound || summary.Termination != "interrupted" && summary.Termination != "timed_out" {
+		if !summary.bound {
 			continue
 		}
 		stream, phase := a.phase(summary)
@@ -348,7 +373,18 @@ func (a bazelArchive) failedTargets(testedSHA string, staging bool) (*mergebot.F
 			stream.BaseSHA != "" && stream.BaseSHA != summary.BaseSHA {
 			continue
 		}
-		stream.File = summary.stoppedFile(phase)
+		switch summary.Termination {
+		case "interrupted", "timed_out":
+			stream.File = summary.stoppedFile(phase)
+		case "exited":
+			if stream.File == nil && stream.BuildFailed && !a.baseUnbound && stream.BaseSHA != "" &&
+				summary.completed() && *summary.ExitCode == stream.ExitCode &&
+				summary.FirstError != nil && summary.FirstError.Phase == phase && summary.FirstError.Text != "" {
+				stream.File = &mergebot.FailedTargetsFile{
+					Version: mergebot.FailedTargetsVersion, TargetsOnly: true, Infrastructure: summary.FirstError.Text,
+				}
+			}
+		}
 	}
 	// Tied or missing timestamps retain the historical build-first order.
 	first, second := a.build.File, a.tests.File
