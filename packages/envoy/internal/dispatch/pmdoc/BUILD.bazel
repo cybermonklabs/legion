@@ -766,6 +766,19 @@ filegroup(
 )
 
 # keep
+# What web/src/__tests__/pmdoc-fixtures.ts reads by path for packages/dispatch's layout shards.
+filegroup(
+    name = "reads_dispatch_harness",
+    srcs = [
+        "testdata/fixtures.json",
+        "testdata/task-form-live.json",
+        "testdata/task-form-near.json",
+        "testdata/task-form-paste.json",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+# keep
 filegroup(
     name = "reads_pi_legion",
     srcs = glob(
