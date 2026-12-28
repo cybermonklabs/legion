@@ -1,0 +1,13 @@
+# nats-session-path-login-pool-stays-unprepared: a connection from before the tables were made is never prepared, so the first sign-in on it takes six trips.
+# package: ./internal/cipher/logindb/
+# must fail: TestAPoolKeepsAConnectionFromBeforeTheTablesAreMade
+--- a/packages/envoy/internal/cipher/logindb/logindb.go
++++ b/packages/envoy/internal/cipher/logindb/logindb.go
+@@ -148,7 +148,6 @@
+ 		for _, conn := range pool.AcquireAllIdle(ctx) {
+ 			preparing.Go(func() {
+ 				defer conn.Release()
+-				_ = pool.prepare(ctx, conn.Conn())
+ 			})
+ 		}
+ 	}

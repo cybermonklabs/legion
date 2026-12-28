@@ -235,6 +235,7 @@ func TestAnOutageOfTheOneDatabaseShowsInTheCountOfTheTokensReads(t *testing.T) {
 			s.requireCounted(t, "the refused sign-in", counted, map[string]float64{"token no_answer": 1})
 			through.route(database)
 			p.awaitAdmitted(t, token)
+			p.requireCountOfAnsweredReads(t, token, map[string]float64{"token ok": 1, "path ok": 2})
 		})
 	}
 }

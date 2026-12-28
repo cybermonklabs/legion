@@ -3,12 +3,12 @@
 # must fail: TestASignInTakesOneTripForEachStatement
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -105,7 +105,7 @@
+@@ -115,7 +115,7 @@
  	config.MaxConns, config.MinConns, config.MinIdleConns = int32(size), int32(size), 0
  	config.MaxConnLifetimeJitter = max(config.MaxConnLifetimeJitter, config.MaxConnLifetime)
  	config.ShouldPing = func(_ context.Context, params pgxpool.ShouldPingParams) bool {
 -		return params.IdleDuration > time.Second && params.Conn.PgConn().CheckConn() != nil
 +		return params.IdleDuration > time.Second
  	}
+ 	config.BeforeClose = closeUnanswered
  	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
- 		readying, cancel := context.WithTimeout(ctx, readyingLimit)
