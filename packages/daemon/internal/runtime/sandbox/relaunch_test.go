@@ -2775,3 +2775,62 @@ func TestADiskReplacementKeepsTheSuccessorCreatedByItsOwnSandbox(t *testing.T) {
 		t.Fatalf("the disk replacement did not land on a new Sandbox and its pod: locator=%+v Sandbox=%+v pod=%+v deletes=%+v err=%v", loc, s, pod, wrote, err)
 	}
 }
+
+func TestADiskReplacementOverNoPodOfItsOwnSendsItsSuspensionAgainAfterAConflict(t *testing.T) {
+	t.Parallel()
+	const earlier = types.UID("uid-pod-earlier")
+	const decided = types.UID("uid-sandbox-superseded")
+	name := SandboxName(workerToken)
+	labels := claimLabels(claim.RoleTester)
+	released := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(released) }) }
+	t.Cleanup(release)
+	g := newRig(t, []k8sruntime.Object{
+		withSupersededDisk(t, sandboxObject(t, name, string(decided), modeRunning, labels)),
+		podObject(name, string(earlier), "uid-sandbox-earlier", labels, runningStatus()),
+	}, withTestBootTimeout(), withHeldPodEvents(released, func(event watch.Event) bool {
+		pod, ok := event.Object.(*corev1.Pod)
+		return ok && event.Type == watch.Deleted && pod.UID == earlier
+	}))
+	g.suspendDelay.Store(int64(50 * time.Millisecond))
+	g.eventually("the pod store to hold pod "+string(earlier)+" of an earlier Sandbox", func() bool {
+		pod := g.r.storedPod(name)
+		return pod != nil && pod.UID == earlier
+	})
+	g.setHold(true)
+	if err := g.kube.Tracker().Delete(podsGVR, testNamespace, name); err != nil {
+		t.Fatal(err)
+	}
+	var refused atomic.Bool
+	var sent atomic.Int32
+	g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		patch := a.(k8stesting.PatchAction)
+		if patch.GetName() != name || !modePatchedBody(string(patch.GetPatch()), modeSuspended) {
+			return false, nil, nil
+		}
+		sent.Add(1)
+		if refused.CompareAndSwap(false, true) {
+			return true, nil, apierrors.NewConflict(sandboxGVR.GroupResource(), name, errors.New("the object has been modified"))
+		}
+		return false, nil, nil
+	})
+	g.dyn.PrependReactor("delete", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		if a.(k8stesting.DeleteAction).GetName() == name {
+			release()
+			g.hold.Store(false)
+		}
+		return false, nil, nil
+	})
+	g.launcher(workerToken)
+	loc, err := g.r.Spawn(g.ctx, workerSpec(t))
+	if err != nil || loc.Sandbox == nil {
+		t.Fatalf("the disk replacement over no pod of its own, with pod %s of an earlier Sandbox in its pod store, was refused after a conflict on its suspension: %v; want its suspension sent again on a new read, since no pod stands, as it judged", earlier, err)
+	}
+	if !refused.Load() || sent.Load() != 2 {
+		t.Fatalf("the disk replacement sent %d suspensions (the first refused: %t), want two: the refused one, and one sent again on a new read", sent.Load(), refused.Load())
+	}
+	if s, pod := g.sandbox(name), g.pod(name); s == nil || s.UID == decided || pod == nil || !ownedBy(pod, s.UID) || loc.Sandbox.PodUID != string(pod.UID) {
+		t.Fatalf("the disk replacement did not land on a new Sandbox and its pod: locator=%+v Sandbox=%+v pod=%+v", loc, s, pod)
+	}
+}
