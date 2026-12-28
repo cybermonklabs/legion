@@ -15,21 +15,12 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { answerBoardReads, installBoardViewport } from "../../__tests__/board-reads";
 import { controlBar } from "../../__tests__/chips-line";
-import { afterFrameAndTasks } from "../../__tests__/frames";
-import { focusedName } from "../../__tests__/held-press";
-import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
-import {
-  membersQuery,
-  projectArchitectureSourcesQuery,
-  projectAsksWaitingCountQuery,
-  projectsQuery,
-} from "../../api/queries";
+import { membersQuery, projectAsksWaitingCountQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import type { ArchitectureSource, IssueSummary } from "../../api/types";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { ProjectPage } from "./ProjectPage";
@@ -632,43 +623,6 @@ test("on Issues, Navigation says the source read is pending, or failed with a Re
     expect(screen.queryByText("Could not check for an architecture.")).not.toBeInTheDocument();
   } finally {
     failed.restore();
-  }
-});
-
-test("a project page keeps the focus, and itself, when a later read of the projects gets no answer", async () => {
-  const stopFixup = emulateChromiumFocusFixup();
-  const page = renderPage("/projects/CORE/documents");
-  try {
-    const tab = await screen.findByRole("tab", { name: "Documents" });
-    act(() => tab.focus());
-    page.listProjects.mockRejectedValue(noAnswer());
-    await act(() => page.queryClient.invalidateQueries({ queryKey: projectsQuery().queryKey }));
-    await afterFrameAndTasks();
-    expectKept("this project", tab, "Documents");
-  } finally {
-    page.restore();
-    stopFixup();
-  }
-});
-
-test("the Architecture tab keeps the focus, and itself, when a later read of its sources gets no answer", async () => {
-  const stopFixup = emulateChromiumFocusFixup();
-  const page = renderPage("/projects/CORE/architecture", undefined, "alice", 0, [coreSource]);
-  try {
-    const tab = await screen.findByRole("tab", { name: "Architecture" });
-    act(() => tab.focus());
-    page.listProjectArchitectureSources.mockRejectedValue(noAnswer());
-    await act(() =>
-      page.queryClient.invalidateQueries({
-        queryKey: projectArchitectureSourcesQuery("CORE").queryKey,
-      })
-    );
-    await afterFrameAndTasks();
-    expect(page.listProjectArchitectureSources).toHaveBeenCalledTimes(2);
-    expect(focusedName(tab, "Architecture")).toBe("Architecture");
-  } finally {
-    page.restore();
-    stopFixup();
   }
 });
 

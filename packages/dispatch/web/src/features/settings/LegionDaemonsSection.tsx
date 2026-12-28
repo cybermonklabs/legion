@@ -5,7 +5,7 @@ import { api, apiErrorMessage } from "../../api/client";
 import { legionDaemonQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { LegionSetting } from "../../api/types";
-import { heldField, heldOrDisabled, heldPress } from "../../components/held-press";
+import { heldField, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -210,7 +210,7 @@ export function LegionDaemonsSection(): ReactNode {
         </div>
       ) : null}
       {legion.daemons !== undefined && legion.projects !== undefined ? (
-        <div>
+        <>
           <TableShell
             className="mt-6"
             holdsControls={human && legion.daemons.length > 0}
@@ -290,7 +290,7 @@ export function LegionDaemonsSection(): ReactNode {
                 />
               </label>
               <button
-                {...heldOrDisabled(writing, false)}
+                aria-disabled={writing || undefined}
                 className={settingsSubmitButton}
                 type="submit"
               >
@@ -308,7 +308,7 @@ export function LegionDaemonsSection(): ReactNode {
               />
             </div>
           ) : null}
-        </div>
+        </>
       ) : null}
     </section>
   );

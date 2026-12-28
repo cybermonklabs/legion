@@ -18,13 +18,11 @@ import {
   useNavigationType,
 } from "react-router-dom";
 
-import { useErrorReplaces } from "../../api/page-error";
-import { issueCoverageQuery, issueQuery, userStateQuery } from "../../api/queries";
+import { issueCoverageQuery, issueQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { QueryError } from "../../components/QueryError";
-import { RefreshFailed } from "../../components/RefreshFailed";
 import { tabButtonId } from "../../components/Tabs";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
 import { usePageAddress } from "../../lib/page-address";
@@ -300,8 +298,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   useEffect(() => {
     loadTrigger.current = firstLoadTrigger(pathname, { pushed });
   }, [pathname]);
-  const issueReplaced = useErrorReplaces(issueQuery(route.key).queryKey)(issue);
-  const stateReplaced = useErrorReplaces(userStateQuery().queryKey)(state);
   const answered = issue.data !== undefined || issue.isError;
   // biome-ignore lint/correctness/useExhaustiveDependencies: the answer, the issue and the tab are the triggers; the address is read as it stands, since a replaced one keeps the record
   useEffect(() => {
@@ -315,8 +311,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     if (answered) loadTrigger.current = undefined;
   }, [answered, pathname]);
   usePageReadsPending(
-    !issueReplaced &&
-      !stateReplaced &&
+    !issue.isError &&
+      !state.isError &&
       (issue.isPending || state.isPending || artifactPending) &&
       activeTab in drawn
   );
@@ -464,12 +460,10 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   );
 
   useDocumentTitle(
-    issue.data === undefined || issueReplaced
-      ? "Dispatch"
-      : `${issue.data.key} · ${issue.data.title} · Dispatch`
+    issue.data === undefined ? "Dispatch" : `${issue.data.key} · ${issue.data.title} · Dispatch`
   );
 
-  if (issueReplaced || stateReplaced) {
+  if (issue.isError || state.isError) {
     return (
       <IssueLoadError
         elementTiming={PAGE_ERROR}
@@ -524,11 +518,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
 
   return (
     <section ref={page}>
-      <RefreshFailed
-        className="mb-3"
-        reads={landing?.kind === "turn" ? [issue, state, landing.read] : [issue, state]}
-        what="this issue"
-      />
       <IssueHeader
         documentArtifact={spec}
         isClosed={isClosed}

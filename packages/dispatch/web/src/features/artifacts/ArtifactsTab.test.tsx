@@ -7,9 +7,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { controlBar } from "../../__tests__/chips-line";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { statesOf } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
@@ -30,7 +28,6 @@ import type {
   IssueReferences,
   ReferenceLink,
 } from "../../api/types";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
@@ -403,40 +400,6 @@ test("a staged file's Upload and Cancel hand the focus to the bar's Upload as th
     listArtifacts.mockRestore();
     getIssueReferences.mockRestore();
     ownerArtifactText.mockRestore();
-    uploadArtifact.mockRestore();
-  }
-});
-
-test("Upload keeps the focus, and the page, when the read after it gets no answer", async () => {
-  const user = userEvent.setup();
-  const { getIssueReferences, listArtifacts, view } = renderTab([artifact]);
-  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(madeResponse());
-  const stopFixup = emulateChromiumFocusFixup();
-  try {
-    await screen.findByTestId("artifact-diagram-png");
-    await user.upload(
-      screen.getByLabelText("Upload artifact"),
-      new File(["png"], "photo.png", { type: "image/png" })
-    );
-    await screen.findByRole("textbox", { name: "Summary (optional)" });
-    const pressed = screen.getByRole("button", { name: "Upload" });
-    listArtifacts.mockRejectedValue(noAnswer());
-    act(() => pressed.focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
-    await screen.findByText("Could not refresh the artifacts. Showing what was last loaded.");
-    await afterFrameAndTasks();
-    expect(pressed).not.toBeInTheDocument();
-    expectKept(
-      "the artifacts",
-      within(bar()).getByRole("button", { name: "Upload" }),
-      "the bar's Upload"
-    );
-  } finally {
-    view.unmount();
-    stopFixup();
-    listArtifacts.mockRestore();
-    getIssueReferences.mockRestore();
     uploadArtifact.mockRestore();
   }
 });

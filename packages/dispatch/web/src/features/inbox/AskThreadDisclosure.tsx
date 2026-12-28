@@ -1,8 +1,5 @@
 import { hashKey } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useId, useRef, useState } from "react";
-import { useErrorReplaces } from "../../api/page-error";
-import { askThreadQuery } from "../../api/queries";
-import { RefreshFailed } from "../../components/RefreshFailed";
 
 import { linkHoverText, linkText } from "../../theme/shell-classes";
 import { quoteWaiting } from "../threads/quote-reply";
@@ -62,8 +59,7 @@ export function AskThreadDisclosure({
     toggle,
   });
   const unsentReply = useUnsentReply(ask);
-  const replaced = useErrorReplaces(askThreadQuery(ask.id).queryKey)(thread);
-  if (replaced) {
+  if (thread.isError) {
     const message =
       thread.error instanceof Error ? thread.error.message : "Unable to load replies.";
     return (
@@ -140,7 +136,6 @@ export function AskThreadDisclosure({
       ref={recoveryPlace}
       region={region}
     >
-      <RefreshFailed className="mt-3" reads={[thread]} what="the replies" />
       {composerFirst(order) ? (
         <>
           {composer}

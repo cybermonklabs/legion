@@ -3,11 +3,7 @@ import { act, cleanup, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
-import { afterFrameAndTasks } from "../../__tests__/frames";
-import { expectKept, noAnswer } from "../../__tests__/kept-page";
-import { answerIssueComments } from "../../__tests__/send-answers";
 import type { AskRead } from "../../api/types";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { framesByHand } from "../issue-page/outline-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -15,7 +11,6 @@ import { useKeymapScope } from "../shell/keymap";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { AskCard } from "./AskCard";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
-import { postedComment } from "./inbox-fixture";
 
 installAskCardApiMocks();
 beforeAll(warmMarkdownRenderer);
@@ -379,33 +374,5 @@ test("a quiet recovered quote holds only its turn list through intake", async ()
   } finally {
     act(cleanup);
     frames.restore();
-  }
-});
-
-test("Reply keeps the focus, and the replies, when the read after it gets no answer", async () => {
-  const user = userEvent.setup();
-  const ask = answeredAsk();
-  answerIssueComments().mockResolvedValue(postedComment("CORE-1", ask.id, "Raise it."));
-  const stopFixup = emulateChromiumFocusFixup();
-  const { view } = renderCard(
-    <AskCard
-      ask={ask}
-      getAskThread={() => Promise.reject(noAnswer())}
-      initialThread={thread(ask)}
-      thread="collapsed"
-    />
-  );
-  try {
-    await user.click(await view.findByRole("button", { name: "Write a reply" }));
-    const box = await view.findByRole("textbox", { name: "Reply" });
-    act(() => box.focus());
-    await user.paste("Raise it.");
-    await user.keyboard("{Control>}{Enter}{/Control}");
-    await view.findByText("Could not refresh the replies. Showing what was last loaded.");
-    await afterFrameAndTasks();
-    expectKept("the replies", box, "Reply");
-  } finally {
-    act(cleanup);
-    stopFixup();
   }
 });

@@ -1,14 +1,12 @@
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
-import { queryOptions, type UseQueryResult, useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
-import { useErrorReplaces } from "../../api/page-error";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, ArtifactText, AuthenticatedUser } from "../../api/types";
+import type { Artifact, AuthenticatedUser } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { RefreshFailed } from "../../components/RefreshFailed";
 import { quoteAccentBorder } from "../../theme/classes";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import type { AskAnswered } from "../ask-body/ask-writes";
@@ -161,7 +159,6 @@ interface DocumentAtBlock {
   readonly failed: boolean;
   readonly isClosed: boolean;
   readonly onUnavailable: () => void;
-  readonly reads: readonly [UseQueryResult<Artifact>, UseQueryResult<ArtifactText>];
   readonly ready: boolean;
   readonly scroller: RefObject<HTMLDivElement | null>;
   readonly sectionBar: SectionBar | undefined;
@@ -199,13 +196,10 @@ function useDocumentAtBlock({
   });
   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
   const textQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: settled });
-  const artifactReplaced = useErrorReplaces(artifactQueryOptions(artifactId).queryKey);
-  const textReplaced = useErrorReplaces(liveTextQueryOptions(artifactId).queryKey);
 
   const artifact = artifactQuery.data;
   const [unavailable, setUnavailable] = useState<string | undefined>(undefined);
-  const failed =
-    artifactReplaced(artifactQuery) || textReplaced(textQuery) || unavailable === artifactId;
+  const failed = artifactQuery.isError || textQuery.isError || unavailable === artifactId;
   const showsDocument = !failed && artifact !== undefined;
 
   useEffect(() => {
@@ -289,7 +283,6 @@ function useDocumentAtBlock({
     failed,
     isClosed: issue.data !== undefined && issue.data.closed_at !== null,
     onUnavailable: () => setUnavailable(artifactId),
-    reads: [artifactQuery, textQuery],
     ready: settled && artifact !== undefined && user !== undefined && textQuery.data !== undefined,
     scroller,
     sectionBar,
@@ -394,12 +387,7 @@ export function DocumentPane({
           user={user}
         />
       );
-    return (
-      <>
-        <RefreshFailed className="mb-3" reads={document.reads} what="this document" />
-        {paneBody === undefined ? drawn : <div data-inbox-pane-body={paneBody}>{drawn}</div>}
-      </>
-    );
+    return paneBody === undefined ? drawn : <div data-inbox-pane-body={paneBody}>{drawn}</div>;
   };
 
   return (

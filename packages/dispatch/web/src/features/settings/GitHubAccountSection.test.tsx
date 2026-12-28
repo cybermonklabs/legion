@@ -1,13 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 import type { GitHubAccountStatus } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { disarm } from "../../__tests__/armed-press";
 import { holdNotifications } from "../../__tests__/commits";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { ApiError, api } from "../../api/client";
 import type { AuthenticatedUser } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -133,32 +132,6 @@ test("Disconnect GitHub that may have been made reads the account again and hand
     await afterFrameAndTasks();
     await afterFrameAndTasks();
     expect(document.activeElement).toBe(screen.queryByRole("button", { name: "Connect GitHub" }));
-  } finally {
-    page.done();
-    stopFocusFixup();
-    disconnect.mockRestore();
-  }
-});
-
-test("Disconnect GitHub keeps the focus, and the page, when the read after it gets no answer", async () => {
-  const user = userEvent.setup();
-  const stopFocusFixup = emulateChromiumFocusFixup();
-  const answer = Promise.withResolvers<GitHubAccountStatus>();
-  const read = Promise.withResolvers<GitHubAccountStatus>();
-  const disconnect = spyOn(api, "disconnectGitHubAccount").mockReturnValue(answer.promise);
-  const page = renderSection(read.promise);
-  try {
-    const pressed = await screen.findByRole("button", { name: "Disconnect GitHub" });
-    act(() => pressed.focus());
-    await user.keyboard("{Enter}");
-    expect(disconnect).toHaveBeenCalledTimes(1);
-    await act(async () => answer.reject(new SendStoppedError()));
-    await waitFor(() => expect(page.getGitHubAccount).toHaveBeenCalledTimes(2));
-    await act(async () => read.reject(noAnswer()));
-    await screen.findByText("Could not refresh the GitHub account. Showing what was last loaded.");
-    await afterFrameAndTasks();
-    expectKept("the GitHub account", pressed, "Disconnect GitHub");
-    expect(screen.getByText("alice-gh")).toBeInTheDocument();
   } finally {
     page.done();
     stopFocusFixup();

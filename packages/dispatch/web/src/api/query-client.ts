@@ -9,10 +9,8 @@ import {
   hashKey,
   notifyManager,
   type Query,
-  type QueryCache,
   type QueryCacheNotifyEvent,
   QueryClient,
-  type QueryClientConfig,
   type QueryFunction,
   type QueryKey,
   type QueryObserverOptions,
@@ -25,14 +23,12 @@ import {
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import {
   ApiError,
-  endedUnanswered,
   isEventHeadUnavailable,
   isNotOfferedYet,
   isRetryableQueryError,
   isSearchTimeout,
 } from "./client";
 import { firstAttemptFunction } from "./first-attempt-function";
-import { otherReadsOf } from "./other-reads";
 import type { DispatchEvent } from "./types";
 
 export const QUERY_RETRY_DELAY_MS = 500;
@@ -124,12 +120,6 @@ export class DispatchQueryClient extends QueryClient {
   readonly #attempts = new Set<(queryHash: string) => void>();
   readonly #followUps = new Map<string, Promise<boolean>>();
   readonly #told = new WeakSet<object>();
-
-  constructor(config?: QueryClientConfig) {
-    super(config);
-    const cache = this.getQueryCache();
-    cache.subscribe((event) => noteRefusal(cache, event));
-  }
 
   readonly onAttempt = (listener: (queryHash: string) => void): (() => void) => {
     this.#attempts.add(listener);
@@ -278,37 +268,6 @@ export class DispatchQueryClient extends QueryClient {
     });
     return promise;
   }
-}
-
-const refusals = new WeakMap<Query, "seen" | "stands">();
-
-function noteRefusal(cache: QueryCache, event: QueryCacheNotifyEvent): void {
-  if (event.type !== "updated") return;
-  const { action, query } = event;
-  if (action.type === "success") {
-    if (action.manual !== true) refusals.delete(query);
-    return;
-  }
-  if (
-    (action.type !== "failed" && action.type !== "error") ||
-    action.error instanceof CancelledError
-  )
-    return;
-  if (!endedUnanswered(action.error) && !refusals.has(query)) refusals.set(query, "seen");
-  if (action.type !== "error" || !refusals.has(query)) return;
-  refusals.set(query, "stands");
-  for (const other of otherReadsOf(cache, query)) refusals.set(other, "stands");
-}
-
-/**
- * Whether a read of `queryKey`, or another read of the same item (`otherReadsOf`), ended after
- * Dispatch refused it, and no read of `queryKey` has succeeded since. The query itself does not
- * say: it keeps its data, names only its newest error, and a write that merges its answer into the
- * data clears that.
- */
-export function refusalStands(client: QueryClient, queryKey: QueryKey): boolean {
-  const query = client.getQueryCache().get(hashKey(queryKey));
-  return query !== undefined && refusals.get(query) === "stands";
 }
 
 const waitingForPaused = new WeakSet<QueryClient>();

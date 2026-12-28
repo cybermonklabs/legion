@@ -3,14 +3,12 @@ import type { ReactNode } from "react";
 
 import { api, apiErrorMessage } from "../../api/client";
 import { githubAccountQuery } from "../../api/github-account";
-import { useErrorReplaces } from "../../api/page-error";
 import { whoAmIQuery } from "../../api/queries";
 import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import { RefreshFailed } from "../../components/RefreshFailed";
 import { addressPath, copyAddress } from "../../lib/page-address";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { invalidateGitHubSnippets } from "../refs/github-snippets";
@@ -30,7 +28,6 @@ export function GitHubAccountSection(): ReactNode {
   const principalKey = user.data?.principal_key;
   const query = githubAccountQuery(principalKey);
   const account = useQuery(query);
-  const replaced = useErrorReplaces(query.queryKey);
   const [, holdThroughRead] = useReadBound(query.queryKey);
   const disconnect = useKeyedWrite({
     inline: true,
@@ -60,7 +57,7 @@ export function GitHubAccountSection(): ReactNode {
         <a className="font-medium underline" href={signInAgainAddress()}>
           Sign in again
         </a>
-      ) : replaced(account) ? (
+      ) : account.isError ? (
         <QueryError
           message={apiErrorMessage(account.error, "Couldn't read the GitHub account.")}
           onRetry={() => void account.refetch()}
@@ -68,7 +65,6 @@ export function GitHubAccountSection(): ReactNode {
         />
       ) : status === undefined ? null : (
         <div className="mt-3 space-y-3">
-          <RefreshFailed reads={[account]} what="the GitHub account" />
           {status.github_login === null ? null : (
             <p className={`break-words text-sm ${textSecondaryOnCanvas}`}>{status.github_login}</p>
           )}

@@ -15,7 +15,6 @@ import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
-import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -657,44 +656,12 @@ test("a refused Refresh goes to the shell's pending writes, and the button is re
   }
 });
 
-test.each([
-  ["accepted", () => Promise.resolve(undefined as never)],
-  [
-    "refused",
-    () =>
-      Promise.reject(new ApiError(409, { code: "SOURCE_ACCESS", error: "GitHub is unreachable" })),
-  ],
-] as const)(
-  "a Refresh Dispatch %s keeps the focus, and the page, when the read after it gets no answer",
-  async (_answer, sync) => {
-    const user = userEvent.setup();
-    const pane = renderPane(fixture(), "", { inMain: true });
-    pane.syncArchitectureSource.mockImplementation(sync);
-    const stopFixup = emulateChromiumFocusFixup();
-    try {
-      const name = "Refresh legion/legion";
-      const refresh = await screen.findByRole("button", { name });
-      pane.getArchitecture.mockRejectedValue(noAnswer());
-      act(() => refresh.focus());
-      await user.keyboard("{Enter}");
-      expect(pane.syncArchitectureSource).toHaveBeenCalledTimes(1);
-      await screen.findByText("Could not refresh the architecture. Showing what was last loaded.");
-      await afterFrameAndTasks();
-      expectKept("the architecture", refresh, name);
-    } finally {
-      stopFixup();
-      pane.restore();
-    }
-  }
-);
-
-test("guard: a Refresh Dispatch refused leaves the focus on the body when the tree read after it is refused too", async () => {
+test("Refresh whose tree read fails hands the focus to the error's Retry", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture(), "", { inMain: true });
+  const answer = Promise.withResolvers<never>();
   const read = Promise.withResolvers<ArchitectureTree>();
-  pane.syncArchitectureSource.mockRejectedValue(
-    new ApiError(409, { code: "SOURCE_ACCESS", error: "GitHub is unreachable" })
-  );
+  pane.syncArchitectureSource.mockReturnValue(answer.promise);
   const stopFixup = emulateChromiumFocusFixup();
   try {
     const refresh = await screen.findByRole("button", { name: "Refresh legion/legion" });
@@ -702,13 +669,13 @@ test("guard: a Refresh Dispatch refused leaves the focus on the body when the tr
     act(() => refresh.focus());
     await user.keyboard("{Enter}");
     expect(pane.syncArchitectureSource).toHaveBeenCalledTimes(1);
+    await act(async () => answer.resolve(undefined as never));
     await afterFrameAndTasks();
     await afterFrameAndTasks();
-    expect(pane.getArchitecture).toHaveBeenCalledTimes(2);
-    await act(async () => read.reject(new ApiError(403, { error: "the read was refused" })));
+    await act(async () => read.reject(new ApiError(503, { error: "the read failed" })));
     await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.queryByRole("button", { name: "Retry" }));
     expect(screen.getByText("Could not load the architecture.")).toBeTruthy();
-    expect(document.activeElement).toBe(document.body);
   } finally {
     read.resolve(fixture());
     stopFixup();
@@ -716,7 +683,7 @@ test("guard: a Refresh Dispatch refused leaves the focus on the body when the tr
   }
 });
 
-test("Refresh hands the focus to the error's Retry when Dispatch refuses the tree read after it and an earlier one was paused at its landing", async () => {
+test("Refresh hands the focus to the error's Retry when an earlier read of the tree was paused at its landing", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture(), "", {
     inMain: true,
@@ -738,7 +705,7 @@ test("Refresh hands the focus to the error's Retry when Dispatch refuses the tre
 
     resumeReads();
     await waitFor(() => expect(pane.getArchitecture).toHaveBeenCalledTimes(3));
-    await act(async () => read.reject(new ApiError(403, { error: "the read was refused" })));
+    await act(async () => read.reject(new ApiError(503, { error: "the read failed" })));
     await waitFor(() => expect(refresh).not.toBeInTheDocument());
     await afterFrameAndTasks();
     expect(document.activeElement).toBe(screen.queryByRole("button", { name: "Retry" }));
@@ -748,6 +715,34 @@ test("Refresh hands the focus to the error's Retry when Dispatch refuses the tre
     stopFixup();
     pane.restore();
     pane.queryClient.clear();
+  }
+});
+
+test("guard: a Refresh Dispatch refused leaves the focus on the body when the tree read after it fails", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(fixture(), "", { inMain: true });
+  const read = Promise.withResolvers<ArchitectureTree>();
+  pane.syncArchitectureSource.mockRejectedValue(
+    new ApiError(409, { code: "SOURCE_ACCESS", error: "GitHub is unreachable" })
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const refresh = await screen.findByRole("button", { name: "Refresh legion/legion" });
+    pane.getArchitecture.mockReturnValue(read.promise);
+    act(() => refresh.focus());
+    await user.keyboard("{Enter}");
+    expect(pane.syncArchitectureSource).toHaveBeenCalledTimes(1);
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(pane.getArchitecture).toHaveBeenCalledTimes(2);
+    await act(async () => read.reject(new ApiError(503, { error: "the read failed" })));
+    await afterFrameAndTasks();
+    expect(screen.getByText("Could not load the architecture.")).toBeTruthy();
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    read.resolve(fixture());
+    stopFixup();
+    pane.restore();
   }
 });
 

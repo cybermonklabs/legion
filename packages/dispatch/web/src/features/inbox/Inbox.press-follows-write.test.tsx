@@ -5,7 +5,6 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { pickNamed } from "../../__tests__/list-picks";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { keptBeforeReload, reloadWith } from "../../__tests__/reloaded-write";
@@ -523,42 +522,6 @@ test("a Priority pick that may have been made takes its row, so the last row a l
       focused: focusedTarget(),
       rows: rowIds(),
     }).toEqual({ column: null, focused: "inbox-list", rows: [] });
-  } finally {
-    unmount();
-    stopFixup();
-    narrow();
-    patch.mockRestore();
-    getIssue.mockRestore();
-    getAsk.mockRestore();
-    getInbox.mockRestore();
-  }
-});
-
-test("a Priority pick keeps the focus, and the page, when the read after it gets no answer", async () => {
-  const user = userEvent.setup();
-  const narrow = widenToReadingPane();
-  const x = inboxIssue("ask-a", "CORE-1", "Which approach?", { priority: 1 });
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([x]);
-  const getAsk = mockAskReads([x]);
-  const getIssue = mockIssueReads();
-  const patch = answerIssuePatches().mockResolvedValue({
-    ...narrowIssueOf(x, "alice"),
-    priority: 2,
-  });
-  const stopFixup = emulateChromiumFocusFixup();
-  const { unmount } = renderInbox("/");
-  try {
-    const pane = await screen.findByTestId("inbox-pane");
-    const priority = within(pane).getByRole("button", { name: pickNamed("Priority of CORE-1") });
-    act(() => priority.focus());
-    getInbox.mockRejectedValue(noAnswer());
-    await user.keyboard("{Enter}");
-    await user.keyboard("P2");
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
-    await screen.findByText("Could not refresh your inbox. Showing what was last loaded.");
-    await afterFrameAndTasks();
-    expectKept("your inbox", priority, "Priority");
   } finally {
     unmount();
     stopFixup();

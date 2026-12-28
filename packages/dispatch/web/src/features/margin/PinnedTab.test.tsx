@@ -7,12 +7,10 @@ import { MemoryRouter } from "react-router-dom";
 
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { noAnswer } from "../../__tests__/kept-page";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { whoAmIQuery } from "../../api/queries";
-import { DispatchQueryClient } from "../../api/query-client";
 import type { Comment, DispatchEvent, MessageWithTrees } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -390,11 +388,11 @@ const pinnedMessage: MessageWithTrees = {
 };
 
 function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]) {
-  let failure: ApiError | undefined;
+  let failing = false;
   const refusing =
     <T,>(answer: T) =>
     async (): Promise<T> => {
-      if (failure !== undefined) throw failure;
+      if (failing) throw new Error("the margin's read failed");
       return answer;
     };
   const stubs = [
@@ -412,7 +410,7 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
     spyOn(api, "getMessage").mockImplementation(refusing({ message: pinnedMessage, replies: [] })),
     spyOn(api, "getIssueEvents").mockImplementation(refusing([...events])),
   ];
-  const client = new DispatchQueryClient({
+  const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
@@ -449,12 +447,7 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
     deliver: feed.deliver,
     fail: () => {
       feed.start();
-      failure = noAnswer();
-    },
-    readAgain: async (ending: ApiError | undefined) => {
-      failure = ending;
-      await act(() => client.refetchQueries());
-      return view.container.querySelectorAll("article").length;
+      failing = true;
     },
     restore: () => {
       view.unmount();
@@ -491,22 +484,6 @@ test("a pinned comment's and message's cards whose refetch fails read as edited,
         expect.stringMatching(/^Deleted by alice.*alice · [^·]+$/),
       ])
     );
-  } finally {
-    tab.restore();
-  }
-});
-
-test("a refused read takes the pinned items off the margin until a read succeeds, and a read with no answer keeps them", async () => {
-  const tab = openPinnedTab(
-    [`comment:${PINNED_COMMENT}`, `message:${PINNED_MESSAGE}`, `event:${messageEvent.id}`],
-    [messageEvent]
-  );
-  try {
-    await waitFor(() => expect(tab.cards()).toHaveLength(3));
-    expect(await tab.readAgain(noAnswer())).toBe(3);
-    expect(await tab.readAgain(new ApiError(404, { error: "Issue not found" }))).toBe(0);
-    expect(await tab.readAgain(noAnswer())).toBe(0);
-    expect(await tab.readAgain(undefined)).toBe(3);
   } finally {
     tab.restore();
   }

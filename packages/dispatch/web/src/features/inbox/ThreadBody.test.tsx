@@ -4,12 +4,10 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { afterFrameAndTasks, holdFrames, nextFrame } from "../../__tests__/frames";
+import { holdFrames, nextFrame } from "../../__tests__/frames";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
-import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
-import { answerIssueComments } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
 import { ApiError, api } from "../../api/client";
 import { agentMessagesQuery, inboxThreadsQuery, issueQuery } from "../../api/queries";
@@ -25,7 +23,6 @@ import type {
 } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
@@ -1626,104 +1623,3 @@ test("the agent-turn Markdown keeps the ellipsis rule on a retained edit", async
   await waitFor(() => expect(anchor.nextSibling?.textContent).toBe(" After."));
   expect(view.getByRole("link", { name: /…$/ })).toBe(anchor);
 });
-
-test.each<[body: string, what: string, name: string, draw: () => () => unknown]>([
-  [
-    "a comment thread",
-    "this thread",
-    "Reply",
-    () => {
-      spy("getIssue", { closed_at: null });
-      const read = serveCommentThread([comment("comment-1", "The retry budget is too small.")]);
-      answerIssueComments().mockResolvedValue(
-        comment("own-reply", "Raise it to five.", { reply_to: "comment-1" })
-      );
-      renderCard(commentRow({ unread: false, unread_count: 0 }));
-      return () => read.mockRejectedValue(noAnswer());
-    },
-  ],
-  [
-    "a message thread",
-    "this thread",
-    "Reply",
-    () => {
-      const onIssue = { issue_key: "CORE-1", target: null };
-      spy("getIssue", { closed_at: null });
-      const read = spyOn(api, "listIssueMessages").mockResolvedValue([
-        { message: message("message-1", "Have a look at the build", onIssue), replies: [] },
-      ]);
-      restores.push(read);
-      spy(
-        "createMessage",
-        message("own-reply", "Raise it to five.", { ...onIssue, in_reply_to: "message-1" })
-      );
-      renderCard(
-        commentRow({
-          kind: "message",
-          ref: "/issues/CORE-1?message=message-1",
-          thread_id: "message-1",
-          unread: false,
-          unread_count: 0,
-        })
-      );
-      return () => read.mockRejectedValue(noAnswer());
-    },
-  ],
-  [
-    "an ask thread",
-    "this thread",
-    "Reply",
-    () => {
-      const { ask, read: answered } = askWithReply();
-      const read = spyOn(api, "getAsk").mockResolvedValue(answered);
-      restores.push(read);
-      spy("getIssueSubscribers", []);
-      answerIssueComments().mockResolvedValue(
-        comment("own-reply", "Raise it to five.", { ask_id: ask.id })
-      );
-      renderCard(
-        commentRow({
-          kind: "ask",
-          ref: `/issues/CORE-1?ask=${ask.id}`,
-          thread_id: ask.id,
-          unread: false,
-          unread_count: 0,
-        })
-      );
-      return () => read.mockRejectedValue(noAnswer());
-    },
-  ],
-  [
-    "an Agent conversation",
-    "this conversation",
-    "Comment",
-    () => {
-      listed([session]);
-      const read = spyOn(api, "listAgentMessages").mockResolvedValue([
-        { message: message("message-1", "Have a look at the build"), replies: [] },
-      ]);
-      restores.push(read);
-      spy(
-        "createAgentMessage",
-        message("own-reply", "Raise it to five.", { in_reply_to: "message-1" })
-      );
-      renderCard(plannerAgentRow({ unread: false, unread_count: 0, unread_reply_ids: [] }));
-      return () => read.mockRejectedValue(noAnswer());
-    },
-  ],
-])(
-  "the reply box of %s keeps the focus, and the page, when the read after its send gets no answer",
-  async (_body, what, name, draw) => {
-    const user = userEvent.setup();
-    restores.push({ mockRestore: emulateChromiumFocusFixup() });
-    const failReads = draw();
-    const box = await screen.findByRole("textbox", { name });
-    act(() => box.focus());
-    await user.paste("Raise it to five.");
-    failReads();
-    await user.keyboard("{Control>}{Enter}{/Control}");
-    await screen.findByText(`Could not refresh ${what}. Showing what was last loaded.`);
-    await afterFrameAndTasks();
-    expectKept(what, box, name);
-  }
-);

@@ -5,7 +5,6 @@ import { useLocation } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
-import { errorReplaces, useErrorReplaces } from "../../api/page-error";
 import { issueCommentsKey, userStateQuery } from "../../api/queries";
 import type {
   Actor,
@@ -398,15 +397,13 @@ export function useMarginItems(
     },
     ...freshness,
   });
-  const commentRows = useErrorReplaces(commentsQueryKey)(comments) ? undefined : comments.data;
   const userState = useQuery({ ...userStateQuery(), enabled: owner?.kind === "issue" });
   const dismissed =
     owner?.kind === "issue" ? (userState.data?.[owner.key]?.dismissed ?? NO_PINS) : NO_PINS;
   const pinnedIds = pinnedEventIds(dismissed);
-  const pinnedKey = ["events", issueKey, "margin-pinned", pinnedIds];
   const pinned = useQuery({
     enabled: owner?.kind === "issue" && tab === "pinned" && pinnedIds.length > 0,
-    queryKey: pinnedKey,
+    queryKey: ["events", issueKey, "margin-pinned", pinnedIds],
     queryFn: () => {
       if (owner?.kind !== "issue") {
         throw new Error("Pinned margin events require an issue owner.");
@@ -414,7 +411,6 @@ export function useMarginItems(
       return fetchPinnedEvents(api.getIssueEvents.bind(api), owner.key, pinnedIds);
     },
   });
-  const pinnedReplaced = useErrorReplaces(pinnedKey)(pinned);
   const showsDecisions =
     owner?.kind === "issue" && visibleArtifact?.primary === true && documentShown;
   const answeredAsks = useAnsweredAsks(owner, visibleArtifact?.id, {
@@ -428,10 +424,9 @@ export function useMarginItems(
     () => pinnedMarkers.filter((marker) => marker.kind === "message").map((marker) => marker.id),
     [pinnedMarkers]
   );
-  const pinnedMessagesKey = ["issue-messages", issueKey, "margin-pinned", pinnedMessageIds];
   const pinnedMessages = useQuery({
     enabled: owner?.kind === "issue" && tab === "pinned" && pinnedMessageIds.length > 0,
-    queryKey: pinnedMessagesKey,
+    queryKey: ["issue-messages", issueKey, "margin-pinned", pinnedMessageIds],
     queryFn: () => {
       if (owner?.kind !== "issue") {
         throw new Error("Pinned margin messages require an issue owner.");
@@ -439,27 +434,18 @@ export function useMarginItems(
       return Promise.all(pinnedMessageIds.map((id) => api.getMessage(owner.key, id)));
     },
   });
-  const pinnedMessageRows = useErrorReplaces(pinnedMessagesKey)(pinnedMessages)
-    ? undefined
-    : pinnedMessages.data;
   const scopedComments = useMemo(
-    () => new Map((commentRows ?? []).map((comment) => [comment.id, comment])),
-    [commentRows]
+    () => new Map((comments.data ?? []).map((comment) => [comment.id, comment])),
+    [comments.data]
   );
-  const pinnedCommentQueries =
-    issueKey !== undefined && tab === "pinned" && !(comments.isPending && comments.isFetching)
-      ? pinnedMarkers
-          .filter(({ id, kind }) => kind === "comment" && !scopedComments.has(id))
-          .map(({ id }) => commentQuery(id))
-      : [];
   const pinnedCommentReads = useQueries({
-    queries: pinnedCommentQueries,
-    combine: (reads) =>
-      reads.map((read, at) =>
-        errorReplaces(queryClient, pinnedCommentQueries[at]?.queryKey ?? [], read)
-          ? undefined
-          : read.data?.comment
-      ),
+    queries:
+      issueKey !== undefined && tab === "pinned" && !(comments.isPending && comments.isFetching)
+        ? pinnedMarkers
+            .filter(({ id, kind }) => kind === "comment" && !scopedComments.has(id))
+            .map(({ id }) => commentQuery(id))
+        : [],
+    combine: (reads) => reads.map(({ data }) => data?.comment),
   });
   const pinnedCards = useMemo<PinnedConversationCard[]>(() => {
     const asks = new Map(answeredAsks.all.map((ask) => [ask.id, ask]));
@@ -469,7 +455,7 @@ export function useMarginItems(
         pinnedComments.set(comment.id, comment);
       }
     }
-    const messages = new Map((pinnedMessageRows ?? []).map((read) => [read.message.id, read]));
+    const messages = new Map((pinnedMessages.data ?? []).map((read) => [read.message.id, read]));
     return pinnedMarkers.flatMap(({ id, kind }) => {
       const record =
         kind === "ask"
@@ -503,13 +489,13 @@ export function useMarginItems(
     issueKey,
     pinnedCommentReads,
     pinnedMarkers,
-    pinnedMessageRows,
+    pinnedMessages.data,
     scopedComments,
   ]);
   const everyOpenAsk = owner?.kind === "document" || issueClosed === false;
   const takenOut = useAsksTakenOut();
   const listedAt = answeredAsks.updatedAt;
-  const askComments = owner?.kind === "document" ? commentRows : undefined;
+  const askComments = owner?.kind === "document" ? comments.data : undefined;
   const needsYou = useMemo<Ask[]>(() => {
     const shown = (ask: Ask) => ask.state === "open" && isInBlock(ask.anchor, blockFilterId);
     if (!everyOpenAsk) return answeredAsks.asks.filter(shown);
@@ -541,12 +527,12 @@ export function useMarginItems(
   const allThreads = useMemo(() => {
     const visibleComments =
       ownerKind === "document"
-        ? (commentRows ?? [])
-        : anchoredThreadComments(commentRows ?? [], visibleArtifact?.id);
+        ? (comments.data ?? [])
+        : anchoredThreadComments(comments.data ?? [], visibleArtifact?.id);
     return commentThreads(withoutAskThreadReplies(visibleComments)).filter((thread) =>
       isInBlock(thread.anchor, blockFilterId)
     );
-  }, [blockFilterId, commentRows, ownerKind, visibleArtifact?.id]);
+  }, [blockFilterId, comments.data, ownerKind, visibleArtifact?.id]);
   const compareThreads = useCallback(
     (left: Thread, right: Thread) =>
       byPlacementThenNewest(
@@ -705,7 +691,7 @@ export function useMarginItems(
     commentsError: comments.isError,
     commentsFetching: comments.isFetching,
     commentsPending: readsComments && comments.isPending,
-    commentRecords: commentRows ?? [],
+    commentRecords: comments.data ?? [],
     decisions,
     editComment: (async (id, save) => {
       const saved = await save();
@@ -718,7 +704,7 @@ export function useMarginItems(
     mutateItem,
     openAskCount,
     pendingActionIds,
-    pinned: pinnedIds.length === 0 || pinnedReplaced ? [] : (pinned.data ?? []),
+    pinned: pinnedIds.length === 0 ? [] : (pinned.data ?? []),
     pinnedConversations: pinnedCards,
     pinnedIds,
     resolvedThreads,

@@ -14,7 +14,6 @@ import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/d
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
-import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__tests__/send-answers";
@@ -1130,30 +1129,6 @@ test("on a phone the item keeps its waiting state while an edited approval is re
     verification.resolve(verificationDocument());
     answerAsk.mockRestore();
     getArtifactVersion.mockRestore();
-  }
-});
-
-test("on a phone Approve keeps the focus, and the page, when the read after it gets no answer", async () => {
-  const user = userEvent.setup();
-  answerAskAnswers().mockResolvedValue({} as Ask);
-  defaultGetArtifactVersion.mockResolvedValue(versionText(4, "# Spec\n"));
-  const stopFixup = emulateChromiumFocusFixup();
-  const { menu, view } = renderPhonePane({
-    ask: approvalAsk(),
-    seed: (client) => seedPhoneSpec(client, "awaiting"),
-  });
-  try {
-    await within(approvalItem()).findByRole("button", { name: "Awaiting approval" });
-    const approve = within(menu).getByRole("button", { name: "Approve" });
-    act(() => approve.focus());
-    getArtifact.mockRejectedValue(noAnswer());
-    await user.keyboard("{Enter}");
-    await screen.findByText("Could not refresh this document. Showing what was last loaded.");
-    await afterFrameAndTasks();
-    expectKept("this document", approve, "Approve");
-  } finally {
-    view.unmount();
-    stopFixup();
   }
 });
 

@@ -18,7 +18,6 @@ import {
 } from "../../__tests__/draft-matrix-fixture";
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
-import { noAnswer } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import { documentSurfaceHandlers } from "../../__tests__/proof-document";
@@ -27,7 +26,6 @@ import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-
 import { sentRequest, stopSend, stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
 import { issueDocumentAsksQuery } from "../../api/queries";
-import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask, AskRead, Comment, IssueAskRow, IssueDetails } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { SendMovedError } from "../conversation/send-request";
@@ -2563,8 +2561,8 @@ function documentComment(id: string, body: string, replyTo: string | null = null
   };
 }
 
-function renderDocumentMargin(comments: Comment[], asks: Ask[] = []) {
-  const queryClient = new DispatchQueryClient({
+function renderDocumentMargin(comments: Comment[]) {
+  const queryClient = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -2575,7 +2573,7 @@ function renderDocumentMargin(comments: Comment[], asks: Ask[] = []) {
     ["artifact-ref", `${documentArtifact.project}/${documentArtifact.slug}`],
     documentArtifact
   );
-  queryClient.setQueryData(["artifact", documentArtifact.id, "asks"], asks);
+  queryClient.setQueryData(["artifact", documentArtifact.id, "asks"], []);
   queryClient.setQueryData(["artifact", documentArtifact.id, "comments"], comments);
   const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue(comments);
   const getCommentBody = spyOn(api, "getCommentBody").mockImplementation(async (id) => ({
@@ -2587,7 +2585,7 @@ function renderDocumentMargin(comments: Comment[], asks: Ask[] = []) {
     },
     etag: '"0"',
   }));
-  const listArtifactAsks = spyOn(api, "listArtifactAsks").mockResolvedValue(asks);
+  const listArtifactAsks = spyOn(api, "listArtifactAsks").mockResolvedValue([]);
   const view = render(
     <MemoryRouter
       initialEntries={[
@@ -2959,60 +2957,6 @@ for (const action of ["Accept", "Reject", "Resolve"] as const) {
     }
   });
 }
-
-test("on a phone a refused read closes the open thread, and a read with no answer keeps it", async () => {
-  const user = userEvent.setup();
-  const restoreWidth = stubViewport(PHONE_WIDTH);
-  const root = documentComment("root-phone", "A comment to review");
-  const margin = renderDocumentMargin([root]);
-  const threadShown = async () => {
-    await act(() =>
-      margin.queryClient.refetchQueries({ queryKey: ["artifact", documentArtifact.id, "comments"] })
-    );
-    return screen.queryByRole("dialog", { name: "Thread" }) !== null;
-  };
-  try {
-    await expandThreadCard(user, await screen.findByTestId(`margin-comment-${root.id}`));
-    await screen.findByRole("dialog", { name: "Thread" });
-    margin.listArtifactComments.mockRejectedValue(noAnswer());
-    expect(await threadShown()).toBe(true);
-    margin.listArtifactComments.mockRejectedValue(new ApiError(404, { error: "Not found" }));
-    expect(await threadShown()).toBe(false);
-    margin.listArtifactComments.mockRejectedValue(noAnswer());
-    expect(await threadShown()).toBe(false);
-  } finally {
-    margin.restore();
-    restoreWidth();
-  }
-});
-
-test("a refused read takes the open questions off the margin until a read succeeds, and a read with no answer keeps them", async () => {
-  const restoreWidth = stubViewport(1280);
-  const open: Ask = { ...anchoredAsk, issue_key: null };
-  const getAsk = answerAskThreads(open);
-  const margin = renderDocumentMargin([], [open]);
-  const asked = async () => {
-    await act(() =>
-      margin.queryClient.refetchQueries({ queryKey: ["artifact", documentArtifact.id, "asks"] })
-    );
-    return screen.queryByTestId(`ask-${open.id}`) !== null;
-  };
-  try {
-    await screen.findByTestId(`ask-${open.id}`);
-    margin.listArtifactAsks.mockRejectedValue(noAnswer());
-    expect(await asked()).toBe(true);
-    margin.listArtifactAsks.mockRejectedValue(new ApiError(404, { error: "Document not found" }));
-    expect(await asked()).toBe(false);
-    margin.listArtifactAsks.mockRejectedValue(noAnswer());
-    expect(await asked()).toBe(false);
-    margin.listArtifactAsks.mockResolvedValue([open]);
-    expect(await asked()).toBe(true);
-  } finally {
-    margin.restore();
-    getAsk.mockRestore();
-    restoreWidth();
-  }
-});
 
 for (const name of ["Send", "Ask"] as const) {
   test(`${name} hands the focus on once its write lands`, async () => {

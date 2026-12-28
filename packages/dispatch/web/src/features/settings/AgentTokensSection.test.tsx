@@ -21,7 +21,6 @@ import { holdNotifications } from "../../__tests__/commits";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
-import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import { installResizeObserver } from "../../__tests__/scroll-box";
@@ -2860,43 +2859,6 @@ test("a list read asked before a scope change answered does not put back the sco
     expect(page.listAgentTokens).toHaveBeenCalledTimes(3);
   } finally {
     page.restore();
-    setAgentTokenScopes.mockRestore();
-  }
-});
-
-test("Save keeps the focus, and the page, when the read after it gets no answer", async () => {
-  const user = userEvent.setup();
-  const stopFocusFixup = emulateChromiumFocusFixup();
-  const personOnly: AgentToken = { ...token, scopes: ["person"] };
-  const both: AgentToken = { ...personOnly, scopes: ["person", "approve"] };
-  const page = await renderWithListReadOut([personOnly]);
-  const answer = Promise.withResolvers<AgentToken>();
-  const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockReturnValue(answer.promise);
-  page.listAgentTokens.mockRejectedValue(noAnswer());
-
-  try {
-    const edit = screen.getByRole("button", { name: "Edit architect" });
-    const dialog = await openEdit(user, "architect");
-    await user.click(box("Approve and control credentials", "architect"));
-    const save = within(dialog).getByRole("button", { name: "Save" });
-    act(() => save.focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() =>
-      expect(setAgentTokenScopes).toHaveBeenCalledWith(
-        personOnly.id,
-        ["person", "approve"],
-        keyedAttempt
-      )
-    );
-    await act(async () => answer.resolve(both));
-    await screen.findByText("Could not refresh the agent tokens. Showing what was last loaded.");
-    expect(dialog).not.toBeInTheDocument();
-    expect(scopeLabels("architect")).toEqual(["Act as you", "Approve"]);
-    await afterFrameAndTasks();
-    expectKept("the agent tokens", edit, "Edit architect");
-  } finally {
-    page.restore();
-    stopFocusFixup();
     setAgentTokenScopes.mockRestore();
   }
 });

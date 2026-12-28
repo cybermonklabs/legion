@@ -2,9 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 
-import { useErrorReplaces } from "../../api/page-error";
 import { issueQuery } from "../../api/queries";
-import { RefreshFailed } from "../../components/RefreshFailed";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
@@ -47,34 +45,29 @@ export function IssueOutlinePage(): ReactNode {
 }
 
 /**
- * The page of one issue. A read that Dispatch refuses draws the failed state whether or not an
- * issue is held, and so does any failed read while none is held; then comes the loading line, and
- * only a loaded issue mounts the slots. A background refetch keeps the issue, so the slots stay
- * mounted through it, and through one that ends with no answer.
+ * The page of one issue. A failed read draws the failed state whether or not an issue is held,
+ * then, while no issue is held, the loading line, and only a loaded issue mounts the slots. A
+ * background refetch keeps the issue, so the slots stay mounted through it.
  *
  * The words of the failed, missing and loading states are copied from today's `IssueDetail` in
  * `features/issue/IssuePage.tsx`, because R33 of INFRA-1196 changes no file today's page uses
  * but by adding. The copy goes with INFRA-1196's last step, which removes today's page.
  */
 function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
-  const read = issueQuery(route.key, true);
-  const issue = useQuery(read);
+  const issue = useQuery(issueQuery(route.key, true));
   // While the page is mounted, the shell's Details drawer draws its head in the page's words and
   // lands an address on its cards by the page's rule.
   useDrawerPage(issue.data);
-  const issueReplaced = useErrorReplaces(read.queryKey)(issue);
 
   // The title bar holds no markup, so an issue's key and title go in as the characters they
   // are; the reading list's `issue-outline-page-title` (`DISPATCH_READING_SURFACES`) says why.
   useDocumentTitle(
-    issue.data === undefined || issueReplaced
-      ? "Dispatch"
-      : `${issue.data.key} · ${issue.data.title} · Dispatch`
+    issue.data === undefined ? "Dispatch" : `${issue.data.key} · ${issue.data.title} · Dispatch`
   );
 
   // The shell gives the page's column no padding of its own (`app.tsx`), so what the page draws
   // in place of its slots takes the inset its header would.
-  if (issueReplaced) {
+  if (issue.isError) {
     return (
       <IssueLoadError
         className={`pt-2 ${PAGE_INSET}`}
@@ -101,7 +94,6 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   const props: SlotProps = { issue: issue.data, route };
   return (
     <ProvidersSlot {...props}>
-      <RefreshFailed className={`pt-2 ${PAGE_INSET}`} reads={[issue]} what="this issue" />
       <HeaderSlot {...props} />
       <ViewRowSlot {...props} />
       <div className="flex min-w-0 items-start">

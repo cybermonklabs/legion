@@ -2,8 +2,6 @@ import { expect } from "bun:test";
 import { focusManager, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { act, waitFor } from "@testing-library/react";
 
-import { NetworkError } from "../api/client";
-
 /**
  * Reads `queryKey` in a hidden tab with a first attempt that fails, so the read waits to retry until
  * `resumeReads`. Reads of other keys still run, as they do in a hidden tab: a page taken offline
@@ -23,7 +21,7 @@ export async function pauseRead(client: QueryClient, queryKey: QueryKey): Promis
         ...own,
         queryFn: (context) => {
           attempts += 1;
-          if (attempts === 1) throw new NetworkError("/", new Error("the first attempt failed"));
+          if (attempts === 1) throw new Error("the first attempt failed");
           return queryFn(context);
         },
         retry: 1,

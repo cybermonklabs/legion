@@ -9,14 +9,12 @@ import {
   useLayoutEffect,
   useRef,
 } from "react";
-import { useErrorReplaces } from "../../api/page-error";
 import { prioritiesQuery } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { focusLost, landWhole } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { armBarFor } from "../../components/narrow-bar";
 import { QueryError } from "../../components/QueryError";
-import { RefreshFailed } from "../../components/RefreshFailed";
 import { Tabs, tabButtonId } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import {
@@ -127,19 +125,17 @@ export function PrioritiesPage(): ReactNode {
   }, [tab, priorities.isPending]);
   useKeymapScope("project");
   const titles = usePriorityTitles(priorities.data?.priorities);
-  const replaced = useErrorReplaces(prioritiesQuery().queryKey);
   const canWrite = useIsHuman();
   const owedLandings = useRef(0);
   const landingDrops = useRef(0);
   const hasPriorities = (priorities.data?.priorities?.length ?? 0) > 0;
   const pendingLanding = useRef<AbortController | null>(null);
-  const drawn = priorities.data !== undefined && !replaced(priorities);
   const cancelLanding = useCallback(() => {
     pendingLanding.current?.abort();
     pendingLanding.current = null;
   }, []);
   useLayoutEffect(() => {
-    if (tab !== "order" || !drawn || !hasPriorities || !canWrite) {
+    if (tab !== "order" || !priorities.isSuccess || !hasPriorities || !canWrite) {
       cancelLanding();
       return;
     }
@@ -150,7 +146,7 @@ export function PrioritiesPage(): ReactNode {
     document.addEventListener("keydown", cancelLanding, options);
     document.addEventListener("pointerdown", cancelLanding, options);
     return cancelLanding;
-  }, [tab, drawn, hasPriorities, canWrite, cancelLanding]);
+  }, [tab, priorities.isSuccess, hasPriorities, canWrite, cancelLanding]);
   const onOrderReady = useCallback(
     (table: HTMLElement) => {
       if (pendingLanding.current === null) return;
@@ -162,7 +158,7 @@ export function PrioritiesPage(): ReactNode {
     [cancelLanding]
   );
   if (priorities.isPending) return <LoadingSkeleton label="Loading priorities" />;
-  if (replaced(priorities))
+  if (priorities.isError)
     return (
       <QueryError
         error={priorities.error}
@@ -208,7 +204,6 @@ export function PrioritiesPage(): ReactNode {
           />
         </div>
       </header>
-      <RefreshFailed className="mt-3" reads={[priorities]} what="the priorities" />
       {panel(
         "order",
         rows.length === 0 ? (

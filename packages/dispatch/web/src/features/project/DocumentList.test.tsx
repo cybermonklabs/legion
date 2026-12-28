@@ -1,18 +1,15 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the form's own submit, and for the change a file dialog opened by a key makes, which user-event has no form for
+// biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the form's own submit
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
-import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { Artifact, ArtifactUploadResponse } from "../../api/types";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DocumentList } from "./DocumentList";
 
@@ -305,32 +302,5 @@ test("Create pressed again with the title a stopped create carried goes under a 
     listProjectArtifacts.mockRestore();
     uploadArtifact.mockRestore();
     realClock();
-  }
-});
-
-test("Choose file keeps the focus, and the page, when the read after it gets no answer", async () => {
-  const user = userEvent.setup();
-  const { listProjectArtifacts, view } = renderList([document()]);
-  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(uploadResponse());
-  const stopFixup = emulateChromiumFocusFixup();
-  try {
-    const choose = await screen.findByRole("button", { name: /Choose file/ });
-    const input = screen.getByLabelText("Upload artifact");
-    const files = [new File(["png"], "photo.png", { type: "image/png" })];
-    input.addEventListener("click", () => fireEvent.change(input, { target: { files } }), {
-      once: true,
-    });
-    listProjectArtifacts.mockRejectedValue(noAnswer());
-    act(() => choose.focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
-    await screen.findByText("Could not refresh the documents. Showing what was last loaded.");
-    await afterFrameAndTasks();
-    expectKept("the documents", choose, "Choose file");
-  } finally {
-    view.unmount();
-    stopFixup();
-    listProjectArtifacts.mockRestore();
-    uploadArtifact.mockRestore();
   }
 });

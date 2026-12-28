@@ -2,14 +2,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { ApiError, api } from "../../api/client";
-import { useErrorReplaces } from "../../api/page-error";
 import { meQuery, projectsQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { useRelativeTimeTick } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
-import { RefreshFailed } from "../../components/RefreshFailed";
 import { ScrollingText } from "../../components/ScrollingText";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -131,7 +129,6 @@ export function AgentTokensSection(): ReactNode {
   useRelativeTimeTick();
   const now = Date.now();
   const tokens = useQuery({ queryKey: agentTokensQueryKey, queryFn: () => api.listAgentTokens() });
-  const tokensReplaced = useErrorReplaces(agentTokensQueryKey)(tokens);
   const me = useQuery(meQuery());
   const projects = useQuery(projectsQuery());
   const projectKeys = projects.data?.map(({ key }) => key);
@@ -440,7 +437,7 @@ export function AgentTokensSection(): ReactNode {
       {tokens.isPending ? (
         <p className={`mt-6 ${textMutedOnCanvas}`}>Loading agent tokens…</p>
       ) : null}
-      {tokensReplaced ? (
+      {tokens.isError ? (
         <div className="mt-6">
           <QueryError
             message="Couldn't load agent tokens."
@@ -449,12 +446,7 @@ export function AgentTokensSection(): ReactNode {
           />
         </div>
       ) : null}
-      {tokensReplaced || tokens.data === undefined ? null : (
-        <>
-          <RefreshFailed className="mt-6" reads={[tokens]} what="the agent tokens" />
-          <TokenList actions={actions} now={now} tokens={tokens.data} />
-        </>
-      )}
+      {tokens.isSuccess ? <TokenList actions={actions} now={now} tokens={tokens.data} /> : null}
 
       {signInServed ? (
         <div className={`mt-6 rounded-xl border p-4 ${borderDefault}`}>

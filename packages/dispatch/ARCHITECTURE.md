@@ -46,20 +46,11 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
 
-- A page's failed read: `useErrorReplaces` (`api/page-error.ts`).
-  A page keeps what it shows through a later read that ended with no answer (no network, a time limit, a 429 or a 5xx), under one `RefreshFailed` line with Retry, so the landing of a reader's own write takes no control away.
-  Every other answer of Dispatch takes the page away, and with it the item's name in the browser tab and the item's questions and pinned posts in the margin, since the reader may have lost access.
-  The refusal is remembered with the query from its first refused attempt until a read succeeds, because the query keeps its data and names only its newest error, so an outage after a refusal would otherwise bring the page back.
-  Where the app reads one item under two keys, as an issue in its short and its whole form, a refusal of either read stands for both (`api/other-reads.ts`), since a page can hold the item under the key that got no answer.
-  A read that only adds to a page keeps its data silently (`standsFailed` in `features/refs/reference-target.ts`).
-
 - Focus: a control that cannot act is held (`components/held-press.ts`), not disabled, which would drop the reader's focus; a press that removes a control hands focus on through `components/focus-place.ts`.
   The press follows its write (`pressFollowsWrite` in `features/writes/write-store.ts`): it stays live while the write is out, however late, then through the read that draws an ending that leaves open whether the write was made, up to a bound counted from the write's end, and it moves the focus only from where it put it; a refusal that is Dispatch's verdict, or a control held with nothing to do, keeps no press live.
   A keyed write is pending, and keeps its press, until each read that its `onSuccess`, `onSettled` or `reread` returns has answered, a paused read included (`useKeyedWrite` in `features/writes/useKeyedWrite.ts`).
   TanStack Query answers a plain `invalidateQueries` at once while an earlier read of the same key is paused, by a hidden tab or a lost network, so the hook runs those callbacks inside `waitingForPausedReads` (`api/query-client.ts`); a read that a callback starts after its first `await`, or outside a keyed write, waits by `invalidateWaitingForPaused` itself.
   A callback returns its read where what that read draws can take the pressed control away, as the error of a settings section does when the refresh after its own save fails.
-  Such an error stands where one element stood, never a fragment: the press finds the place of a lost control by the nodes beside what was removed, and beside a fragment none is left, so the focus would go past Retry to the next section.
-  Where the write's own live event reads the key again, the callback returns `rereadWithEvent` (`api/read-bound.ts`), so the press also hands the focus on when that read succeeds and takes Retry away.
   A reader who moves the focus out of the press's places leaves the press: it moves the focus no more, even once the focus comes back, since a focus moved back by a key or a script grants it nothing (`leftPress` in `components/focus-place.ts`).
   An action that starts a write arms through `armAcceptedPress` or `armAcceptedHandOff` (`components/focus-place.ts`), so one that the control accepts after the reader left starts a press of its own; an action that starts no write, and a focus that only comes back, do not.
   A native label press belongs to its associated held control, except when the reader presses an independently interactive descendant of the label.
