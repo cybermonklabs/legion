@@ -1079,7 +1079,7 @@ describe("codex queue", () => {
 })
 
 test.each([false, true])(
-  "a side question keeps its read-only profile (managed=%s)",
+  "a side question keeps its read-only profile (managed=%j)",
   async (managed) => {
     const calls = join(directory, `side-calls-${managed}`)
     const executable = join(directory, `side-codex-${managed}`)
