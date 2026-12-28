@@ -1,10 +1,16 @@
 import { expect, test } from "bun:test";
 
-import type { IssueSteps, StepRecord } from "../../api/types";
+import type { Artifact, IssueSteps, StepRecord } from "../../api/types";
 import planBeforeAnyRun from "./fixtures/plan-before-any-run.json";
 import { taskNeedsLine } from "./StepsTab";
 import { defaultRuns, stepRecord as record } from "./step-record-fixture";
-import { type AnsweredState, type StepTaskRows, stepTasks, stepVariant } from "./steps-model";
+import {
+  type AnsweredState,
+  planRuns,
+  type StepTaskRows,
+  stepTasks,
+  stepVariant,
+} from "./steps-model";
 
 test("stepTasks keeps the server's order and names each run's step, state and times", () => {
   const tasks = stepTasks({
@@ -294,4 +300,123 @@ test("stepTasks draws the plan before any run: each task, its needs, every step 
     "Needs a, c",
     "Needs d",
   ]);
+});
+
+const planArtifact: Artifact = {
+  created_at: "2026-11-16T09:00:00Z",
+  created_by: { id: "alice", kind: "user" },
+  id: "current-plan",
+  issue_key: "CORE-1",
+  kind: "doc",
+  name: "plan.md",
+  primary: false,
+  project: "CORE",
+  ref_key: "CORE-1/plan-md",
+  role: "plan",
+  session_id: null,
+  slug: "plan-md",
+  versions: [],
+};
+const currentPlan = { artifact_id: planArtifact.id, version: 2 };
+const oldPlan = { artifact_id: "old-plan", version: 1 };
+const implementer = "implementer:docs";
+
+function planAnswer(state: AnsweredState, steps: StepRecord[]): IssueSteps {
+  return {
+    issue: "CORE-1",
+    tasks: [
+      {
+        document: currentPlan,
+        needs: [],
+        planned: [{ name: implementer, state, step: 1 }],
+        steps,
+        task: "docs",
+      },
+    ],
+  };
+}
+
+function docsRun(fields: Partial<StepRecord> & Pick<StepRecord, "id">): StepRecord {
+  return record({ step: 1, task: "docs", ...fields });
+}
+
+test("planRuns keeps the current role state when a later plan reuses the task and step", () => {
+  const answer = planAnswer("passed", [
+    docsRun({ id: "old-unbound", result: "failed" }),
+    docsRun({
+      id: "old-document",
+      plan_document: oldPlan,
+      result: "failed",
+      started_at: "2026-11-16T09:01:00Z",
+    }),
+    docsRun({ generation: 2, id: "started-before-registration", result: "failed" }),
+    docsRun({
+      generation: 2,
+      id: "earlier-version",
+      plan_document: { artifact_id: currentPlan.artifact_id, version: 1 },
+      started_at: "2026-11-16T09:01:00Z",
+    }),
+    docsRun({
+      generation: 2,
+      id: "current-version",
+      plan_document: currentPlan,
+      started_at: "2026-11-16T09:02:00Z",
+    }),
+  ]);
+  const view = planRuns(answer, planArtifact, new Set(["docs"]));
+
+  expect(view.current.get("docs")).toMatchObject({
+    needs: [],
+    planned: [{ name: implementer, state: "passed", step: 1 }],
+    rows: [{ id: "earlier-version", planVersion: 1 }, { id: "current-version" }],
+    runsElsewhere: true,
+  });
+  expect(view.current.get("docs")?.rows[1]?.planVersion).toBeUndefined();
+  expect(view.other).toMatchObject([
+    {
+      planned: [],
+      rows: [
+        { id: "old-unbound" },
+        { id: "old-document", planVersion: 1 },
+        { id: "started-before-registration" },
+      ],
+      task: "docs",
+    },
+  ]);
+  expect(view.other[0]?.rows[0]?.planVersion).toBeUndefined();
+  expect(view.other[0]?.rows[2]?.planVersion).toBeUndefined();
+});
+
+test("planRuns keeps a role not started when the configured generation has no runs yet", () => {
+  const answer = planAnswer("not started", [
+    docsRun({
+      id: "old-version",
+      plan_document: { artifact_id: currentPlan.artifact_id, version: 1 },
+    }),
+    docsRun({ generation: 2, id: "unbound" }),
+  ]);
+  const view = planRuns(answer, planArtifact, new Set(["docs"]));
+
+  expect(view.current.get("docs")).toMatchObject({
+    planned: [{ name: implementer, state: "not started", step: 1 }],
+    rows: [{ id: "old-version", planVersion: 1 }],
+  });
+  expect(view.other).toMatchObject([{ rows: [{ id: "unbound" }], task: "docs" }]);
+});
+
+test("planRuns hides a state supplied only by the current generation's unbound run", () => {
+  const answer = planAnswer("passed", [
+    docsRun({
+      id: "older-bound-run",
+      plan_document: { artifact_id: currentPlan.artifact_id, version: 1 },
+    }),
+    docsRun({ generation: 2, id: "current-unbound-run" }),
+  ]);
+  const view = planRuns(answer, planArtifact, new Set(["docs"]));
+
+  expect(view.current.get("docs")).toMatchObject({
+    planned: [{ name: implementer, state: null, step: 1 }],
+    rows: [{ id: "older-bound-run", planVersion: 1 }],
+  });
+  expect(view.other).toMatchObject([{ rows: [{ id: "current-unbound-run" }], task: "docs" }]);
 });

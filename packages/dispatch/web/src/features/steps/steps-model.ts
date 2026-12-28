@@ -1,6 +1,6 @@
 import { answeredText, setModelText } from "@legion/contracts/step-answers";
 
-import type { IssueSteps, StepRecord } from "../../api/types";
+import type { Artifact, IssueSteps, StepRecord } from "../../api/types";
 
 type AnsweredStep = NonNullable<NonNullable<IssueSteps["tasks"]>[number]["planned"]>[number];
 
@@ -37,16 +37,22 @@ export type StepRow = StepEnd & {
   started: string | null;
   ended: string | null;
   commits: StepCommits | null;
+  planVersion?: number;
   fixOf: string | null;
 };
 
-export type PlannedStep = { step: number; name: string } & ({ state: "not started" } | ShownState);
+export type PlannedStep = { step: number; name: string } & (
+  | { state: "not started" }
+  | { state: null }
+  | ShownState
+);
 
 export interface StepTaskRows {
   task: string;
   needs: string[] | null;
   planned: PlannedStep[];
   rows: StepRow[];
+  runsElsewhere?: boolean;
 }
 
 const KIND_LABELS: Readonly<Record<Exclude<StepRecord["kind"], "step">, string>> = {
@@ -115,6 +121,85 @@ export function stepTasks(steps: IssueSteps): StepTaskRows[] {
     rows: (task.steps ?? []).map(stepRow),
     task: task.task,
   }));
+}
+
+/** A run joins its task by document. A documented run also proves its generation has a
+ * registered plan. This bounds the current plan's generation from below, since a later
+ * plan can have no runs. Each generation has one plan node and its versions share a
+ * document. When a run could belong to the current generation, its binding controls
+ * whether the latest state of its step and role can be shown on the card. */
+export function planRuns(
+  steps: IssueSteps | undefined,
+  artifact: Artifact | undefined,
+  cards: ReadonlySet<string>
+) {
+  const tasks = steps?.tasks ?? [];
+  let documentedRun: StepRecord | undefined;
+  for (const task of tasks) {
+    for (const run of task.steps ?? []) {
+      if (
+        run.plan_document &&
+        (documentedRun === undefined || run.generation > documentedRun.generation)
+      ) {
+        documentedRun = run;
+      }
+    }
+  }
+  const documentedGeneration = documentedRun?.generation ?? 0;
+  const documentedArtifact = documentedRun?.plan_document?.artifact_id;
+  const current = new Map<string, StepTaskRows>();
+  const other: StepTaskRows[] = [];
+  for (const task of tasks) {
+    const hasCard = artifact !== undefined && cards.has(task.task);
+    const planned = hasCard && (!task.document || task.document.artifact_id === artifact.id);
+    const version = planned ? task.document?.version : undefined;
+    const firstPossibleGeneration =
+      task.document?.artifact_id === documentedArtifact
+        ? documentedGeneration
+        : documentedGeneration + 1;
+    const group = (includePlan: boolean): StepTaskRows => ({
+      needs: includePlan ? (task.needs ?? null) : null,
+      planned: includePlan ? (task.planned ?? []).map(plannedStep) : [],
+      rows: [],
+      task: task.task,
+    });
+    const joined = group(planned);
+    const separate = group(!planned);
+    const unboundRoles = new Set<string>();
+    for (const record of task.steps ?? []) {
+      const document = record.plan_document;
+      const matches = hasCard && record.task === task.task && document?.artifact_id === artifact.id;
+      const row = stepRow(record);
+      if (document && (!matches || document.version !== version)) {
+        row.planVersion = document.version;
+      }
+      (matches ? joined : separate).rows.push(row);
+      if (
+        record.kind === "step" &&
+        record.task === task.task &&
+        record.generation >= firstPossibleGeneration
+      ) {
+        const role = `${record.step}:${record.role}`;
+        if (matches) unboundRoles.delete(role);
+        else if (!document) unboundRoles.add(role);
+      }
+    }
+    joined.planned = joined.planned.map((step) => {
+      if (step.state === "not started") return step;
+      const role = step.name.split(":", 1)[0];
+      return task.document && !unboundRoles.has(`${step.step}:${role}`)
+        ? step
+        : { name: step.name, state: null, step: step.step };
+    });
+    if (hasCard) {
+      if (separate.rows.length > 0) joined.runsElsewhere = true;
+      current.set(task.task, joined);
+    }
+    if (separate.rows.length > 0 || (!planned && (separate.planned.length > 0 || !hasCard))) {
+      other.push(separate);
+    }
+  }
+  return { current, other };
 }
 
 export function stepVariant(steps: IssueSteps): string | null {

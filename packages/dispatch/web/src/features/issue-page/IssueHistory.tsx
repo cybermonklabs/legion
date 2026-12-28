@@ -277,7 +277,6 @@ export function IssueHistory({
     }));
   const anchor = useRef<ViewportAnchor>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const addressedHandoff = addressed?.kind === "handoff" ? addressed : undefined;
   const addressedHere = addressed === undefined ? undefined : keptPlace;
   const landed = useHistoryLandings({
     activityFollowing,
@@ -290,11 +289,7 @@ export function IssueHistory({
   });
   useEffect(() => {
     if (listDrawn && landed()) {
-      bodies.band.landed(
-        addressedHandoff !== undefined && addressedHere !== undefined
-          ? addressedHandoff.id
-          : undefined
-      );
+      bodies.band.landed(addressedHere === undefined ? undefined : addressed?.id);
     }
   });
   const anchorRoot = useRef<HTMLElement | null>(null);
@@ -488,12 +483,7 @@ export function IssueHistory({
         {CONTROL_LABELS.history}
       </h2>
       {nextPageFailed ? null : failed}
-      <HistoryTasks
-        handoffId={addressedHandoff?.id}
-        handoffs={handoffs}
-        heading={heading}
-        runs={runs}
-      />
+      <HistoryTasks handoffId={addressed?.id} handoffs={handoffs} heading={heading} runs={runs} />
       {!listDrawn && !logFailed ? (
         <p className={`text-xs ${pageQuietText}`} {...pageChrome}>
           {ANSWER_LINES.loading_history}
@@ -520,7 +510,7 @@ export function IssueHistory({
                     const drawnId = drawnIds.get(entry.id) ?? entry.id;
                     return (
                       <Entry
-                        addressed={addressedHandoff === undefined ? undefined : addressedHere?.id}
+                        addressed={addressedHere?.id}
                         bodies={bodies.value}
                         drawnId={drawnId}
                         fold={fold}

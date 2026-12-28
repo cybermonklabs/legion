@@ -259,11 +259,9 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     outlineItemRoute(route, search, addressed) !== undefined;
   const [turn, setTurn] = useState<AddressedTurn | undefined>(undefined);
   const item = namesItem && turn?.following === following ? turn : undefined;
-  const handoff: Extract<AddressedHistory, { kind: "handoff" }> | undefined =
+  const handoff: AddressedHistory | undefined =
     route?.kind === "handoff" ? { following, id: route.handoffId, kind: "handoff" } : undefined;
-  const inHistory: AddressedHistory | undefined =
-    handoff ?? (route?.kind === "steps" ? { following, kind: "steps" } : undefined);
-  const opensHistory = route?.kind === "activity" || inHistory !== undefined || item !== undefined;
+  const opensHistory = route?.kind === "activity" || handoff !== undefined || item !== undefined;
   const opensCollaborators = route?.kind === "collaborators";
   const opensPanel = opensCollaborators || opensHistory;
   const drawer = useMarginDrawer();
@@ -402,7 +400,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
           ) : null}
           <IssueHistory
             activityFollowing={route?.kind === "activity" ? following : undefined}
-            addressed={inHistory}
+            addressed={handoff}
             fold={fold}
             issue={issue}
             item={item}
