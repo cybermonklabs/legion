@@ -1765,7 +1765,7 @@ export function encodeInboundCard(
   record: InboundCardRecord,
   payload: string | undefined,
   bound: number,
-  targetedPost: DispatchEventCard["targetedPost"] = {}
+  targetedPost: DispatchEventCard["targetedPost"]
 ): InboundCardText {
   const payloadValue = record.dispatch ?? record.message;
   let card: string | undefined;
@@ -1812,7 +1812,7 @@ export function renderInbound(
     inboundCardRecord(envelope, context, parseIssues, dispatch),
     envelope.payload,
     inboundCardBound(raw, wholeBody?.body),
-    event?.targetedPost
+    event?.targetedPost ?? {}
   );
 
   return {

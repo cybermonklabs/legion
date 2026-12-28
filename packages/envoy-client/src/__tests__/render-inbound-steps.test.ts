@@ -1416,7 +1416,7 @@ describe("encodeInboundCard", () => {
   test("a card within its bound is the record laid out, with no reason to show the payload as text", () => {
     const message = { kind: "notice", items: [1, 2, 3] };
 
-    const text = encodeInboundCard({ ...head, message }, JSON.stringify(message), 4_096);
+    const text = encodeInboundCard({ ...head, message }, JSON.stringify(message), 4_096, {});
 
     expect(decode(text.card)).toEqual({ envoy: { ...head, message } });
     expect(text).not.toHaveProperty("payloadShownAsText");
@@ -1426,7 +1426,7 @@ describe("encodeInboundCard", () => {
     const message = { kind: "notice", items: Array.from({ length: 40 }, (_, index) => index) };
     const payload = JSON.stringify(message);
 
-    const text = encodeInboundCard({ ...head, summary: "notice", message }, payload, 96);
+    const text = encodeInboundCard({ ...head, summary: "notice", message }, payload, 96, {});
 
     expect(text.payloadShownAsText).toBe("its layout is larger than the 96 bytes a card holds");
     expect(decode(text.card)).toEqual({ envoy: { ...head, summary: "notice", message: payload } });
@@ -1436,7 +1436,8 @@ describe("encodeInboundCard", () => {
     const text = encodeInboundCard(
       { ...head, message: parseFrameJSON(objectChainPastTheEncoder) },
       objectChainPastTheEncoder,
-      inboundCardBound(objectChainPastTheEncoder, undefined)
+      inboundCardBound(objectChainPastTheEncoder, undefined),
+      {}
     );
 
     expect(text.payloadShownAsText).toBeString();
@@ -1449,7 +1450,8 @@ describe("encodeInboundCard", () => {
       encodeInboundCard(
         { ...head, message: parseFrameJSON(objectChainPastTheEncoder) },
         undefined,
-        INBOUND_CARD_MAX_BYTES
+        INBOUND_CARD_MAX_BYTES,
+        {}
       )
     ).toThrow();
   });
@@ -1457,7 +1459,7 @@ describe("encodeInboundCard", () => {
   test("a message that is text is not held to the bound", () => {
     const words = "A line of a long review.\n".repeat(20);
 
-    const text = encodeInboundCard({ ...head, message: words }, words, 96);
+    const text = encodeInboundCard({ ...head, message: words }, words, 96, {});
 
     expect(text).not.toHaveProperty("payloadShownAsText");
     expect(decode(text.card)).toEqual({ envoy: { ...head, message: words } });
@@ -1467,7 +1469,7 @@ describe("encodeInboundCard", () => {
     const deep = parseFrameJSON(`${'{"a":'.repeat(300)}1${"}".repeat(300)}`);
     const dispatch = { owner: "DSP-1", type: "widget.noted", actor: person, payload: deep };
 
-    const text = encodeInboundCard({ ...head, dispatch }, "the frame's payload", 8_192);
+    const text = encodeInboundCard({ ...head, dispatch }, "the frame's payload", 8_192, {});
 
     expect(text.payloadShownAsText).toBe("its layout is larger than the 8192 bytes a card holds");
     expect(decode(text.card)).toEqual({ envoy: { ...head, dispatch: JSON.stringify(dispatch) } });
