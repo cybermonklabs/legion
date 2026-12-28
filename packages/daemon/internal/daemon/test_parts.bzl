@@ -57,13 +57,17 @@ _PROJECT_MOVE = [
     "TestAProjectMovesToAnotherClusterAndBack",
 ]
 
-_MSGID_CLOSURE = [
-    "TestMsgIDClosureControlFirstCallerWins",
-    "TestMsgIDClosureRefusedCallersLeaveNoFrame",
-    "TestMsgIDClosureRestartAcksOriginalSequence",
-]
+# INFRA-9380's msgid closure proof, one part per test: each test starts a broker, a JetStream
+# server and two listener processes for each of its four cases, and the three tests
+# together outlast one small test's 60 s on a slow node. The test_suite daemon_msgid_closure_test
+# runs the three.
+_MSGID_CLOSURE = {
+    "daemon_msgid_closure_control_test": "TestMsgIDClosureControlFirstCallerWins",
+    "daemon_msgid_closure_refusal_test": "TestMsgIDClosureRefusedCallersLeaveNoFrame",
+    "daemon_msgid_closure_restart_test": "TestMsgIDClosureRestartAcksOriginalSequence",
+}
 
-PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + _MSGID_CLOSURE
+PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + sorted(_MSGID_CLOSURE.values())
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
@@ -107,20 +111,25 @@ def daemon_test_parts(daemon_test_env):
         ],
     )
 
-    go_test_part(
+    for name, test in _MSGID_CLOSURE.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            of = "daemon_test",
+            args = [
+                "-test.run",
+                anchored([test]),
+            ],
+            deadline = 60,
+            env = daemon_test_env,
+            services = ["postgres"],
+            shared = True,
+            tags = ["x86_64"],
+            tools = ["jj"],
+        )
+    native.test_suite(
         name = "daemon_msgid_closure_test",
-        size = "small",
-        of = "daemon_test",
-        args = [
-            "-test.run",
-            anchored(_MSGID_CLOSURE),
-        ],
-        deadline = 60,
-        env = daemon_test_env,
-        services = ["postgres"],
-        shared = True,
-        tags = ["x86_64"],
-        tools = ["jj"],
+        tests = [":" + name for name in sorted(_MSGID_CLOSURE)],
     )
 
     go_test_part(

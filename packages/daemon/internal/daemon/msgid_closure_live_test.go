@@ -271,6 +271,8 @@ type msgidRig struct {
 	project string
 	// holder is the live session that holds each role the rig sends to; holdRole sets it.
 	holder string
+	// listeners counts the listeners the rig has started; it numbers their machine IDs.
+	listeners int
 }
 
 func newMsgidRig(t *testing.T) *msgidRig {
@@ -317,7 +319,10 @@ type msgidListener struct {
 
 // listener starts a listener process on the rig's stream under policy, behind a front whose URL is
 // the listener's ENVOY_PUBLIC_URL. For the no_identity caller it takes no shared bearer, so a request
-// without a credential reaches its routes, as on an open loopback listener.
+// without a credential reaches its routes, as on an open loopback listener. Each listener has a
+// machine ID of its own, as each production listener does: a listener binds the durable named by
+// its machine ID (bus.ListenerDurable) and is healthy only once it holds it, so a second live
+// process with the same machine ID would wait on the first's durable and never come up.
 func (r *msgidRig) listener(policy string, caller msgidCaller) *msgidListener {
 	r.t.Helper()
 	front := newMsgidFront(r.t)
@@ -330,7 +335,9 @@ func (r *msgidRig) listener(policy string, caller msgidCaller) *msgidListener {
 	if caller == msgidNoIdentity {
 		env = append(env, "ENVOY_API_TOKEN=")
 	}
-	l := testenvoy.Start(r.t, r.binary, r.natsURL, testenvoy.Options{MachineID: "msgid-" + policy, Env: env})
+	r.listeners++
+	machine := fmt.Sprintf("msgid-%s-%d", policy, r.listeners)
+	l := testenvoy.Start(r.t, r.binary, r.natsURL, testenvoy.Options{MachineID: machine, Env: env})
 	target, err := url.Parse(l.BaseURL())
 	if err != nil {
 		r.t.Fatal(err)
@@ -338,7 +345,7 @@ func (r *msgidRig) listener(policy string, caller msgidCaller) *msgidListener {
 	front.target.Store(target)
 	r.t.Cleanup(func() {
 		if r.t.Failed() {
-			r.t.Logf("the %s listener's output:\n%s", policy, l.Output())
+			r.t.Logf("the %s listener's output:\n%s", machine, l.Output())
 		}
 	})
 	bearer := l.Token()
