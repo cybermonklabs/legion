@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/app/humadoc/against.go b/packages/envoy/internal/dispatch/app/humadoc/against.go
+index d8eb62e..b770299 100644
+--- a/packages/envoy/internal/dispatch/app/humadoc/against.go
++++ b/packages/envoy/internal/dispatch/app/humadoc/against.go
+@@ -67,7 +67,7 @@ func Against(base, head []byte, places []string) ([]string, error) {
+ 		for _, method := range names(was.Paths[path], is.Paths[path]) {
+ 			name, before, after, held := strings.ToUpper(method)+" "+path, was.Paths[path][method], is.Paths[path][method], len(differences)
+ 			compare(name, before, after, routing.OperationDiff)
+-			if keepsBytes && len(differences) == held && !bytes.Equal(compact(before), compact(after)) {
++			if keepsBytes && held < 0 && !bytes.Equal(compact(before), compact(after)) {
+ 				differences = append(differences, name+": its bytes differ, and its values do not")
+ 			}
+ 		}

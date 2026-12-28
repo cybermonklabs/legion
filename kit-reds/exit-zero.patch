@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/cmd/dispatch/openapi_against.go b/packages/envoy/cmd/dispatch/openapi_against.go
+index 16ac8d6..8540b1a 100644
+--- a/packages/envoy/cmd/dispatch/openapi_against.go
++++ b/packages/envoy/cmd/dispatch/openapi_against.go
+@@ -39,7 +39,7 @@ func compareOpenAPIDocuments(base string, head []string, stdout, stderr io.Write
+ 	}
+ 	if len(differences) > 0 {
+ 		fmt.Fprintf(stderr, "openapi: %d differences from %s\n", len(differences), base)
+-		return 1
++		return 0
+ 	}
+ 	fmt.Fprintf(stdout, "No difference from %s.\n", base)
+ 	return 0

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/platform/routing/registry.go b/packages/envoy/internal/dispatch/platform/routing/registry.go
+index 8fdd8a9..2f12bc7 100644
+--- a/packages/envoy/internal/dispatch/platform/routing/registry.go
++++ b/packages/envoy/internal/dispatch/platform/routing/registry.go
+@@ -196,7 +196,6 @@ func followFields(schema *huma.Schema, t reflect.Type) {
+ 		}
+ 		if _, given := field.Tag.Lookup("format"); !given && pointsToNumber(field.Type) {
+ 			plain := *member
+-			plain.Format = ""
+ 			member = &plain
+ 		}
+ 		kind := field.Type.Kind()
