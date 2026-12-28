@@ -319,7 +319,9 @@ func stepOf(steps []RollbackStep, version int64) (RollbackStep, bool) {
 
 // The plan reads the inventory and the way backs it is given: a version of that inventory with a
 // way back is taken back with it, though this build embeds no migration of that version, and the
-// versions of 6ca8f1c4 stay as they were; without that entry the same version is unknown.
+// versions of 6ca8f1c4 stay as they were; without that entry the same version is unknown. It
+// calls the core with the inventory and its way-back reader as arguments, the shape pull request
+// #14008's archived rollback entries need, so it can give an entry this build does not embed.
 func TestARollbackPlanReadsTheInventoryItIsGiven(t *testing.T) {
 	t.Parallel()
 	target := RollbackTargetVersions(RollbackTo6ca8f1c4)
@@ -350,7 +352,9 @@ func TestARollbackPlanReadsTheInventoryItIsGiven(t *testing.T) {
 
 // A version the target declares retained gets no step: the plan keeps its ID, so its schema_version
 // row stays, though the inventory holds a way back for it. Retention the departing build's
-// inventory alone declares is not the target's, so the same version is taken back.
+// inventory alone declares is not the target's, so the same version is taken back. It calls the
+// core with the target's retained set as an argument, the set a target declares beside its
+// versions, so it can give a retained set though 6ca8f1c4 retains none, which it checks as well.
 func TestARollbackPlanKeepsOnlyTheVersionsTheTargetRetains(t *testing.T) {
 	t.Parallel()
 	target := RollbackTargetVersions(RollbackTo6ca8f1c4)
