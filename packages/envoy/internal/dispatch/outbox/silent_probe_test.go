@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -25,6 +26,8 @@ type heldProbe struct {
 	held          atomic.Bool
 	asked, answer chan struct{}
 	answered      bool
+	changed       chan struct{}
+	disconnected  bool
 }
 
 func newHeldProbe() *heldProbe {
@@ -44,6 +47,25 @@ func (p *heldProbe) Probe(timeout time.Duration) error {
 		return nil
 	}
 	return p.silentConnection.Probe(timeout)
+}
+
+func (p *heldProbe) ConnectionChanged() <-chan struct{} { return p.changed }
+
+func (p *heldProbe) Connected() bool { return !p.disconnected }
+
+type heldProbes struct {
+	silentConnection
+	asked chan chan error
+}
+
+func (p *heldProbes) WindowUntil(deadline func() time.Time) bus.Sender {
+	return deadlineWindow{Sender: p, deadline: deadline}
+}
+
+func (p *heldProbes) Probe(time.Duration) error {
+	answer := make(chan error)
+	p.asked <- answer
+	return <-answer
 }
 
 type failsNextAcquire struct {
@@ -148,6 +170,78 @@ func TestAScanAnotherBatchsFailureEndsNamesNoNATSLostWhereItsProbeSucceeds(t *te
 	requireEndOnceAnotherBatchFails(t, publisher, scanEnd{failed: true})
 }
 
+// TestAScanAnotherBatchsFailureEndsNamesNoNATSLostOnceItsConnectionIsReplaced ends a scan in the same
+// way and changes the client's connection before the late probe of the old one fails. The scan names
+// NATS lost only while the client has no connection again.
+func TestAScanAnotherBatchsFailureEndsNamesNoNATSLostOnceItsConnectionIsReplaced(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		client       string
+		disconnected bool
+		want         scanEnd
+	}{
+		{"connected again", false, scanEnd{failed: true}},
+		{"still disconnected", true, scanEnd{natsLost: true, failed: true}},
+	} {
+		t.Run(row.client, func(t *testing.T) {
+			t.Parallel()
+			publisher := newHeldProbe()
+			publisher.changed, publisher.disconnected = make(chan struct{}), row.disconnected
+			requireEndOnceAnotherBatchFails(t, publisher, row.want)
+		})
+	}
+}
+
+// TestAScanNamesNATSLostWhicheverOfItsLateProbesFails ends a scan while the probes of two batches are
+// out, and then fails one of them and answers the other.
+func TestAScanNamesNATSLostWhicheverOfItsLateProbesFails(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		fails string
+		ended int
+	}{
+		{"the first batch to end", 0},
+		{"the last batch to end", 1},
+	} {
+		t.Run(row.fails, func(t *testing.T) {
+			t.Parallel()
+			ctx := poolguard.WithTransactionTracking(testwait.Context(t))
+			database := messageToSend(t)
+			var firstEvent int64
+			if err := database.Pool.QueryRow(ctx, `select max(id) from events`).Scan(&firstEvent); err != nil {
+				t.Fatalf("read the first batch's event: %v", err)
+			}
+			publisher := &heldProbes{asked: make(chan chan error)}
+			tracer := &failsNextAcquire{second: make(chan struct{})}
+			outbox := holding(t, Deps{Store: tracedStore(t, database, tracer), Publisher: publisher})
+			scanned := make(chan scanEnd, 1)
+			go func() { scanned <- outbox.scan(ctx, unfenced{}) }()
+			first := testwait.Receive(t, "the first batch to probe its silent connection", publisher.asked)
+			seedSecondIssue(t, database, "T-2")
+			appendMessage(t, database, "T-2")
+			outbox.wake <- struct{}{}
+			second := testwait.Receive(t, "the second batch to probe its silent connection", publisher.asked)
+
+			tracer.armed.Store(true)
+			outbox.wake <- struct{}{}
+			testwait.Until(t, "both batches to record with their probes unanswered", func() (int, bool) {
+				records := len(tracer.matching(batchRecord))
+				return records, records == 2
+			})
+			ended := []chan error{first, second}
+			if !slices.Contains(tracer.matching(batchRecord)[0].args[2].([]int64), firstEvent) {
+				slices.Reverse(ended)
+			}
+			ended[row.ended] <- publisher.silentConnection.Probe(0)
+			close(ended[1-row.ended])
+
+			if got, want := testwait.Receive(t, "the scan to return", scanned), (scanEnd{natsLost: true, failed: true}); got != want {
+				t.Fatalf("the scan ended %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 func requireEndOnceAnotherBatchFails(t *testing.T, publisher *heldProbe, want scanEnd) {
 	t.Helper()
 	ctx := poolguard.WithTransactionTracking(testwait.Context(t))
@@ -159,6 +253,9 @@ func requireEndOnceAnotherBatchFails(t *testing.T, publisher *heldProbe, want sc
 	tracer.armed.Store(true)
 	outbox.wake <- struct{}{}
 	testwait.Receive(t, "the first batch to ask for the connection of its record with its probe unanswered", tracer.second)
+	if publisher.changed != nil {
+		close(publisher.changed)
+	}
 	answer()
 
 	if got := testwait.Receive(t, "the scan to return", scanned); got != want {
