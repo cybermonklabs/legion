@@ -84,3 +84,30 @@ func TestTheControllerCanParkAndResumeAVerifyingChild(t *testing.T) {
 		})
 	}
 }
+
+func TestAReconciledReadLeavesAParkedVerifyingRootParked(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"backlog", "icebox"} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			mergedRoot(t, rig)
+			rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-root", waitRootMerge)))
+			rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: status, Title: waitRoot,
+				Rank: "U", DaemonActor: true, Requester: claim.RoleController, StatusMoveSeq: 2})
+			rig.stands(waitRoot, phase.Verifying, status)
+			reads := rig.rows(waitRoot, "close_read")
+
+			rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 3, Type: "issue.updated", Status: "todo", Title: waitRoot, Rank: "U", StatusChanged: true})
+
+			rig.stands(waitRoot, phase.Verifying, status)
+			if got := rig.issue(waitRoot); got.DispatchStatus != "todo" || got.LastDispatchSeq != 3 {
+				t.Fatalf("%s after the todo that carries no actor reads Dispatch at %s, sequence %d, want todo at sequence 3: the event is taken, the park is kept",
+					waitRoot, got.DispatchStatus, got.LastDispatchSeq)
+			}
+			if got := rig.rows(waitRoot, "close_read"); got != reads {
+				t.Fatalf("%s's close_read rows after a todo that carries no person = %d, want %d: a parked root resumes only on a person's own move", waitRoot, got, reads)
+			}
+		})
+	}
+}

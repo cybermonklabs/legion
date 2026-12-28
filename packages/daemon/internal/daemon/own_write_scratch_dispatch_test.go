@@ -1,13 +1,11 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -20,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -103,6 +100,16 @@ func ownWriteRowsIn(t *testing.T, pool *store.Pool, issue string) []string {
 		t.Fatalf("read the rows of %s: %v", issue, err)
 	}
 	return held
+}
+
+func ownWriteRowText(reading int64, status string, requester claim.Role, person string) string {
+	quoted := func(value string) string {
+		if value == "" {
+			return `""`
+		}
+		return value
+	}
+	return fmt.Sprintf("(%d,%s,%s,%s)", reading, status, quoted(string(requester)), quoted(person))
 }
 
 func appliedSeqIn(t *testing.T, pool *store.Pool, issue string) int64 {
@@ -385,27 +392,15 @@ func TestABootListingKeepsTheAskerOfAnUnpublishedCommittedWrite(t *testing.T) {
 		return err
 	})
 	r.gate(mnwRoot)
-	grants := credential.New(nil)
-	grant, err := grants.MintController("ses-controller-before-crash", 1)
-	if err != nil {
-		t.Fatal(err)
+	write := record.OwnWriteAsker{Issue: mnwRoot, ReadingSeq: closedSeq, Status: "todo",
+		Requester: claim.RoleController, Operation: "legion:set_status:" + mnwRoot + ":before-restart"}
+	recordOwnWriteIn(t, r.pool, write)
+	written, err := client.SetStatusAtKeyed(r.ctx, dispatch.Issue{Key: mnwRoot, LastSeq: closedSeq}, write.Status, write.Operation)
+	if err == nil {
+		err = store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return r.records.LandOwnWriteAsker(ctx, tx, write, written.LastSeq)
+		})
 	}
-	handler := api.NewServer("127.0.0.1", 0, api.Options{Project: mnwToken, DispatchProject: mnwProject,
-		Pool: r.pool, Record: r.records, Handlers: r.handlers, Grants: grants, Dispatch: client, Log: quietLogger(),
-		PrepareRepository: func(_ context.Context, fact intake.DispatchIssue) (intake.DispatchIssue, error) {
-			return fact, &intake.RetryLater{After: time.Second, Waiting: true, Err: errors.New("stop before the committed write's own fact")}
-		},
-	}).Handler
-	body, err := json.Marshal(api.IssueStatusRequest{GrantID: grant.ID, Issue: mnwRoot, Status: "todo", ExpectedSequence: closedSeq})
-	if err != nil {
-		t.Fatal(err)
-	}
-	answer := httptest.NewRecorder()
-	handler.ServeHTTP(answer, httptest.NewRequest(http.MethodPost, "/legion/v1/issues/status", bytes.NewReader(body)))
-	if answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), "STATUS_APPLY_BACKOFF") {
-		t.Fatalf("the committed write stopped before local application = %d %s, want STATUS_APPLY_BACKOFF", answer.Code, answer.Body)
-	}
-	written, err := client.IssueRow(r.ctx, mnwRoot)
 	if err != nil || written.Status != "todo" || written.LastSeq <= closedSeq {
 		t.Fatalf("Dispatch after the controller's write = %+v, %v, want a committed todo past %d", written, err, closedSeq)
 	}
@@ -478,100 +473,99 @@ func TestABootListingKeepsTheAskerOfAnUnpublishedCommittedWrite(t *testing.T) {
 	}
 }
 
-func TestARefusedRouteFencesAFinishedWriteAtItsReadingAgainstScratchDispatch(t *testing.T) {
+const ownWriteWaitLine = "waits for the daemon's status write of it at sequence"
+
+func TestAPersonsStopMadeWhileTheDaemonWasDownAppliesAfterTheBootOverAnOwnWriteThatNeverLanded(t *testing.T) {
 	t.Parallel()
-	for _, unsent := range []bool{false, true} {
-		name := "the route lost its connection before sending"
-		if unsent {
-			name = "a restart left a recorded write unsent"
+	for _, unlanded := range []bool{false, true} {
+		name := "with no status write of the daemon's own"
+		if unlanded {
+			name = "after a status write of the daemon's own never landed"
 		}
 		t.Run(name, func(t *testing.T) {
-			d, client, rootSeq := causalDispatch(t)
-			r := newCausalRig(t, d, client, rootSeq, isolatedOutboxPool(t))
-			reading, err := client.IssueRow(r.ctx, mnwChild)
-			if err != nil {
-				t.Fatal(err)
+			t.Parallel()
+			r := newPersonHandoverRig(t, 1)
+			r.boot()
+			root := r.create(asSession, "Ledger export retries", map[string]any{"labels": []string{"legion"}})
+			r.admit(root.Key)
+			r.d.stop()
+			rebindHeldPorts(t, &r.cfg)
+			reading := r.issue(root.Key).LastSeq
+			if unlanded {
+				recordOwnWriteIn(t, r.pool, record.OwnWriteAsker{Issue: root.Key, ReadingSeq: reading, Status: "backlog", Requester: claim.RoleController,
+					Operation: "legion:set_status:" + root.Key + ":never-landed"})
 			}
-			var first *causalRouteCall
-			operation := "legion:set_status:" + mnwChild + ":recorded-before-restart"
-			if unsent {
-				recordOwnWriteIn(t, r.pool, record.OwnWriteAsker{Issue: mnwChild, ReadingSeq: reading.LastSeq, Status: "todo",
-					Requester: claim.RoleController, Operation: operation})
-			} else {
-				first = r.beginCausalRoute(t, claim.RoleController, causalLostUnsent)
-				if !first.finished || len(first.remote.keys) != 1 || first.own != nil || first.echo != nil || first.request != nil {
-					t.Fatalf("the unsent route = %+v, want a finished route with one attempted key and no committed fact or request", first)
-				}
-				operation = first.remote.keys[0]
+			r.comment(root.Key, "Hold this until the ledger freeze ends.")
+			moved := r.setStatus(root.Key, "backlog")
+			if moved.LastSeq != reading+2 {
+				t.Fatalf("the person's backlog of %s is at sequence %d, want %d: the comment and then the move after the reading at %d", root.Key, moved.LastSeq, reading+2, reading)
 			}
-			before := ownWriteRowsIn(t, r.pool, mnwChild)
-			if want := []string{fmt.Sprintf(`(%d,todo,controller,"")`, reading.LastSeq)}; !slices.Equal(before, want) {
-				t.Fatalf("the pending write's rows = %q, want only the controller's, %q", before, want)
+			r.boot()
+			stopped := testwait.Holds(testwait.Bounded(t, 60*time.Second, 30*time.Second), 50*time.Millisecond, func() bool {
+				return r.record(root.Key).StoppedBy == root.Key
+			})
+			if !stopped {
+				t.Fatalf("the record of %s after the boot is stopped by %q, want %s: the person's backlog at sequence %d did not apply; the own writes %q; %d log lines wait for the daemon's status write",
+					root.Key, r.record(root.Key).StoppedBy, root.Key, moved.LastSeq, ownWriteRowsIn(t, r.pool, root.Key), strings.Count(r.logs.String(), ownWriteWaitLine))
 			}
-			for range 2 {
-				shown, err := client.IssueRow(r.ctx, mnwChild)
-				if err != nil || shown.LastSeq != reading.LastSeq || shown.Status != reading.Status {
-					t.Fatalf("the unchanged reading = %+v, %v, want %+v", shown, err, reading)
-				}
+			if left := ownWriteRowsIn(t, r.pool, root.Key); len(left) != 0 {
+				t.Fatalf("the own writes of %s after its stop applied = %q, want none", root.Key, left)
 			}
-			if events := loggedEventsAfter(t, client, mnwChild, reading.LastSeq); len(events) != 0 {
-				t.Fatalf("the unsent write left events %+v, want none", events)
-			}
+		})
+	}
+}
 
-			refused := r.beginCausalRoute(t, record.RequesterPerson, causalLanded)
-			if !refused.finished || len(refused.remote.keys) != 0 || refused.own != nil || refused.echo != nil || refused.request != nil {
-				t.Fatalf("the competing route = %+v, want 409 with no status request, own fact, event or request", refused)
-			}
-			if after := ownWriteRowsIn(t, r.pool, mnwChild); !slices.Equal(after, before) {
-				t.Fatalf("the rows after the refusal = %q, want the first writer's as they stood, %q", after, before)
-			}
-			var heldOperation string
-			var landed int64
-			if err := r.pool.QueryRow(r.ctx, `select operation, landed_seq from own_write_askers where issue = $1 and reading_seq = $2`,
-				mnwChild, reading.LastSeq).Scan(&heldOperation, &landed); err != nil || heldOperation != operation || landed != 0 {
-				t.Fatalf("the held operation after the refusal = %q, landed %d, %v; want %q still unsettled", heldOperation, landed, err, operation)
-			}
-			var requests int
-			if err := r.pool.QueryRow(r.ctx, `select count(*) from defects where issue = $1 and kind = 'request'`, mnwChild).Scan(&requests); err != nil {
-				t.Fatal(err)
-			}
-			if requests != 0 {
-				t.Fatalf("the refused route recorded %d requests, want none", requests)
-			}
-			afterFence, err := client.IssueRow(r.ctx, mnwChild)
-			if err != nil || afterFence.LastSeq != reading.LastSeq+1 || afterFence.Status != reading.Status {
-				t.Fatalf("Dispatch after the refused route = %+v, %v, want the status unchanged and its sequence past %d by one fence comment",
-					afterFence, err, reading.LastSeq)
-			}
-			if events := loggedEventsAfter(t, client, mnwChild, reading.LastSeq); len(events) != 1 || events[0].kind != "comment.created" ||
-				len(issueFactsOf(events)) != 0 {
-				t.Fatalf("the refused route's events = %+v, want only the fence comment, no invented status event", events)
-			}
-			_, err = client.SetStatusAtKeyed(r.ctx, reading, "todo", operation)
-			var refusal *dispatch.Error
-			if !errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED" || dispatch.VerdictOf(err) != dispatch.Refused {
-				t.Fatalf("the earlier status request after the fence = %v, want ISSUE_CHANGED: it can no longer land", err)
-			}
-			if events := loggedEventsAfter(t, client, mnwChild, afterFence.LastSeq); len(events) != 0 {
-				t.Fatalf("the fenced earlier write left events %+v, want none", events)
-			}
+func TestAPersonsStopMadeWhileTheDaemonRunsAppliesOverAnOwnWriteThatNeverLanded(t *testing.T) {
+	t.Parallel()
+	personsMoveWhileTheDaemonRunsOverAnOwnWriteThatNeverLanded(t, "backlog", func(issue record.Issue) bool {
+		return issue.StoppedBy == issue.Key
+	})
+}
 
-			fresh := r.beginCausalRoute(t, record.RequesterPerson, causalLanded)
-			if fresh.readingSeq != afterFence.LastSeq || fresh.own == nil || fresh.echo == nil || fresh.request == nil {
-				t.Fatalf("the fresh route = %+v, want its committed request past the fence at %d", fresh, afterFence.LastSeq)
+func TestAPersonsDoneMadeWhileTheDaemonRunsAppliesOverAnOwnWriteThatNeverLanded(t *testing.T) {
+	t.Parallel()
+	personsMoveWhileTheDaemonRunsOverAnOwnWriteThatNeverLanded(t, record.DoneStatus, func(issue record.Issue) bool {
+		return issue.Status == record.DoneStatus
+	})
+}
+
+func personsMoveWhileTheDaemonRunsOverAnOwnWriteThatNeverLanded(t *testing.T, status string, applied func(record.Issue) bool) {
+	for _, unlanded := range []bool{false, true} {
+		name := "with no status write of the daemon's own"
+		if unlanded {
+			name = "after a status write of the daemon's own never landed"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newPersonHandoverRig(t, 1)
+			r.boot()
+			root := r.create(asSession, "Ledger export retries", map[string]any{"labels": []string{"legion"}})
+			r.admit(root.Key)
+			testwait.Eventually(t, "Dispatch to log the launch and the registration of the architect of "+root.Key, func() bool {
+				logged := map[string]bool{}
+				for _, event := range r.issueEvents(root.Key) {
+					logged[event.Type] = true
+				}
+				return logged["workflow.task.changed"] && logged["issue.role_holders_changed"]
+			})
+			reading := r.issue(root.Key).LastSeq
+			if unlanded {
+				recordOwnWriteIn(t, r.pool, record.OwnWriteAsker{Issue: root.Key, ReadingSeq: reading, Status: "backlog", Requester: claim.RoleController,
+					Operation: "legion:set_status:" + root.Key + ":never-landed"})
 			}
-			fresh.releaseOnce.Do(func() { close(fresh.release) })
-			answer := testwait.Receive(t, "the fresh route past the fence to apply its own fact", fresh.done)
-			fresh.finished, fresh.ownApplied = true, true
-			if answer.Code != http.StatusOK {
-				t.Fatalf("the fresh route = %d %s, want 200", answer.Code, answer.Body)
+			r.comment(root.Key, "Hold this until the ledger freeze ends.")
+			moved := r.setStatus(root.Key, status)
+			if moved.LastSeq < reading+2 {
+				t.Fatalf("the person's %s of %s is at sequence %d, want %d or later: the comment and then the move after the reading at %d", status, root.Key, moved.LastSeq, reading+2, reading)
 			}
-			r.consumerApply(t, *fresh.echo)
-			fresh.echoApplied = true
-			if left := ownWriteRowsIn(t, r.pool, mnwChild); len(left) != 0 {
-				t.Fatalf("the rows after the fresh write's fact and event = %q, want none", left)
+			done := testwait.Holds(testwait.Bounded(t, 60*time.Second, 30*time.Second), 50*time.Millisecond, func() bool {
+				return applied(r.record(root.Key))
+			})
+			if !done {
+				held := r.record(root.Key)
+				t.Fatalf("the record of %s while the daemon runs is at %s, stopped by %q: the person's %s at sequence %d did not apply; the own writes %q; %d log lines wait for the daemon's status write",
+					root.Key, held.Status, held.StoppedBy, status, moved.LastSeq, ownWriteRowsIn(t, r.pool, root.Key), strings.Count(r.logs.String(), ownWriteWaitLine))
 			}
-			r.assertCausalRequests(t, [2]*causalRouteCall{first, fresh}, []causalRouteAction{{write: 1, kind: "own"}, {write: 1, kind: "echo"}})
 		})
 	}
 }

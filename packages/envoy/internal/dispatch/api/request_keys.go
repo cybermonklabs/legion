@@ -1633,12 +1633,18 @@ func (a *keyedAnswer) deliver() {
 	_ = deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), a.body.Bytes(), a.recipients)
 }
 
+// requestKeyExpired is the SQL test that a key is past its lifetime and no longer kept. A checked
+// admission receipt outlives the lifetime while the issue it admitted stays open and in progress,
+// at whatever revision: a later event on the issue, such as the eligibility notice a reopened
+// blocker writes (R68), moves its revision but leaves the grant committed, and an exact retry of
+// the admission request is no fresh decision, so it gets the stored receipt (R52). A changed
+// request under the key is refused as reused while the receipt is kept. Once the issue leaves
+// in_progress or closes, the receipt expires with the lifetime, and a repeat is decided afresh.
 func requestKeyExpired(lifetime string) string {
 	return `request_keys.created_at < now() - make_interval(secs => ` + lifetime + `)
 		and not exists (
 			select 1 from issues i
 			where i.key = request_keys.recovery->>'admission_issue'
-			  and i.last_seq::text = request_keys.recovery->>'admission_revision'
 			  and i.status = 'in_progress' and i.closed_at is null
 		)`
 }

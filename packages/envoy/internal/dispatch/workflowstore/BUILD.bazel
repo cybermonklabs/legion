@@ -23,6 +23,7 @@ go_library(
         "task_generated_roles.go",
         "task_import.go",
         "task_merge_evidence.go",
+        "task_merger_return.go",
         "task_plan.go",
         "task_production_key.go",
         "task_pull_evidence.go",

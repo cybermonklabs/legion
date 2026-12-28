@@ -27,8 +27,6 @@ type childResultJoin struct {
 	repo, base, head string
 	team             string
 	childAttempt     string
-	childBinding     string
-	childWorker      tourCaller
 	childReceipt     string
 	joinReceipt      string
 }
@@ -49,10 +47,9 @@ func newChildResultJoin(t *testing.T) childResultJoin {
 	f := r.settlement()
 	writeHead(t, tour.database, settlementRepo, settlementPull, taskWorkflowHead, "open", r.parent.issue.Key)
 	r.childAttempt = r.take(t, r.child, "work")
-	r.childWorker = r.child.worker(t, "session-child-work")
-	r.childBinding = r.child.confirm(t, r.childAttempt, r.team, r.childWorker)
+	childWorker := r.child.worker(t, "session-child-work")
 	r.childReceipt = decodeBody[report.Receipt](t, wantStatus(t, "the child's task reports its ready result",
-		r.child.submit(t, r.childAttempt, r.childBinding, r.childWorker,
+		r.child.submit(t, r.childAttempt, r.child.confirm(t, r.childAttempt, r.team, childWorker), childWorker,
 			report.Facts{Summary: "Finished the child's work", Commit: taskWorkflowHead, Body: "{}"}), http.StatusOK)).ID
 	joined := r.take(t, r.parent, "join")
 	joiner := r.parent.worker(t, "session-joiner")
@@ -126,17 +123,37 @@ func (r childResultJoin) decideAdmitted(t *testing.T, gate *GateReader) taskGate
 	return evidence
 }
 
-// correctChild returns the child's result and corrects it at another revision.
+// correctChild replaces the child's ready result with a new result at another revision, as the
+// task path does. A task receipt is never returned (workflowstore.SetRunReportDisposition), and a
+// launch holds one current receipt, so the child's task gets a new attempt: its plan now makes
+// work need a prerequisite task's ready result, which the first attempt was not granted on. That
+// attempt's dependency basis is no longer current (DependencyBasisCurrent), work is ready again,
+// and the new attempt reports at lifecycleNextHead.
 func (r childResultJoin) correctChild(t *testing.T) {
 	t.Helper()
-	wantStatus(t, "the child's daemon returns its result", r.child.call(t, http.MethodPut,
-		"/runs/"+r.childAttempt+"/report-returns/"+r.childReceipt, r.child.daemon,
-		map[string]any{"reason": "The child's result needs a correction"}), http.StatusOK)
-	corrected := decodeBody[report.Receipt](t, wantStatus(t, "the child's task corrects its result", r.child.call(t, http.MethodPut,
-		"/runs/"+r.childAttempt+"/report", r.childWorker, report.Submission{Launch: 1, BindingID: r.childBinding, AfterReceipt: r.childReceipt,
-			Facts: report.Facts{Summary: "Finished the child's work, corrected", Commit: lifecycleNextHead, Body: "{}"}}), http.StatusOK))
-	if corrected.ID == "" || corrected.ID == r.childReceipt || corrected.Commit != lifecycleNextHead {
-		t.Fatalf("the child's correction answered %+v; want a new receipt at %s", corrected, lifecycleNextHead)
+	prerequisite := newDependencyPlanIssue(t, r.tour, "seed")
+	seed := graphTask("seed")
+	seed["repository"] = "example/producer"
+	wantStatus(t, "select the prerequisite's task", r.tour.serve(prerequisite.selection(t, uuid.NewString(), 2, seed)), http.StatusOK)
+	seeded := r.take(t, prerequisite, "seed")
+	seeder := prerequisite.worker(t, "session-child-seed")
+	wantStatus(t, "the prerequisite's task reports its ready result", prerequisite.submit(t, seeded,
+		prerequisite.confirm(t, seeded, r.team, seeder), seeder,
+		report.Facts{Summary: "Produced the child's prerequisite", Commit: taskWorkflowHead, Body: "{}"}), http.StatusOK)
+	work := graphTask("work", prerequisite.need("seed"))
+	work["repository"] = "example/producer"
+	wantStatus(t, "the child's task now needs the prerequisite's result", r.tour.serve(r.child.selection(t, uuid.NewString(), 3, work)),
+		http.StatusOK)
+	attempt := r.take(t, r.child, "work")
+	if attempt == r.childAttempt {
+		t.Fatalf("the child's task was taken again as its first attempt %s; want a new attempt", attempt)
+	}
+	worker := r.child.worker(t, "session-child-work-corrected")
+	corrected := decodeBody[report.Receipt](t, wantStatus(t, "the child's task corrects its result", r.child.submit(t, attempt,
+		r.child.confirm(t, attempt, r.team, worker), worker,
+		report.Facts{Summary: "Finished the child's work, corrected", Commit: lifecycleNextHead, Body: "{}"}), http.StatusOK))
+	if corrected.ID == "" || corrected.ID == r.childReceipt || corrected.Run != attempt || corrected.Commit != lifecycleNextHead {
+		t.Fatalf("the child's correction answered %+v; want a new receipt of %s at %s", corrected, attempt, lifecycleNextHead)
 	}
 }
 

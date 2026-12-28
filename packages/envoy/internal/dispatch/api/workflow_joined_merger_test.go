@@ -767,6 +767,9 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				second := recordPass("An independent rerun passed.")
 				readSink("with the replacement Verification pass", nil)
 				assertCarries("with the replacement Verification pass", joinHead, tc.wantCarries, wantReceipts)
+				// The sink's checks hold its merger until the check settler publishes them (R14). The
+				// server runs the settler on each owed mark; this fixture runs it here.
+				settle("publish the replacement Verification pass")
 				assertMergers("with the replacement Verification pass", 1)
 				clearMarks("before retracting the replacement pass")
 				retract(second)
@@ -915,6 +918,12 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				if transport.comparisons(currentBase, runnerHead) != currentRunnerBaseComparisons {
 					t.Fatal("the gate used the advanced main commit as the basis for the earlier runner report")
 				}
+			}
+			if !settleWithoutBot && verificationArtifact != "" {
+				// The sink's Verification check holds its merger until the check settler, which the
+				// server runs on the marks the recorded pass left, publishes the pass (R14).
+				assertMergers("before the check settler publishes the Verification pass", 0)
+				settle("publish the Verification pass of the joined sink")
 			}
 			assertCarries("after joined verification", joinHead, tc.wantCarries, wantReceipts)
 			assertMergers("after joined verification", wantMergers)
@@ -1171,6 +1180,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				if err != nil || !result.Read || !result.AcceptancePassed || len(result.Failing) != 0 {
 					t.Fatalf("gate at the forward merge with the original runner still current: %+v, err=%v", result, err)
 				}
+				settle("publish the checks of the forward merge")
 				assertMergers("before the runner is replaced", 1)
 
 				ci.webhook(repo, runnerHead, runnerCIJob, runnerCIRun+1, "completed", "failure", ciRunCompletedAt)
@@ -1280,6 +1290,12 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 					slices.Sort(forwardedReceipts)
 					wantTotal += len(forwardedReceipts)
 					assertCarries("after verifying the forward merge", next, wantTotal, forwardedReceipts)
+					if originalManual != "" {
+						// R27 keeps the Verification pass at the reviewed head across the merge of main,
+						// but the check holds the merger until the settler publishes its scope here.
+						assertMergers("at the forward merge before its checks are published", 0)
+						settle("publish the checks of the forward merge")
+					}
 					assertMergers("after verifying the forward merge", 1)
 				} else {
 					assertCarries("after refusing the ordinary commit", next, tc.wantCarries, nil)
@@ -1328,6 +1344,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 							t.Fatalf("%s: gate at %s returned %+v, err=%v, want original acceptance and failing=%v", stage, next, current, err, failing)
 						}
 						assertCarries(stage, next, wantTotal, active)
+						settle(stage)
 						assertMergers(stage, mergers)
 						if readiness := checkReadiness(current); readiness.Ready != (mergers == 1) ||
 							mergers == 0 && readiness.Reason != mergebot.LeftOutIssueResultsNotPassed {

@@ -1,6 +1,3 @@
--- Follow docs/kubernetes/the-ways-back-a-rollback-runs.md to project accepted task
--- receipts before starting the earlier release.
---
 -- It carries no way back. Keep the staged work and receipts because Dispatch may
 -- have committed an import or report before the local daemon received its reply.
 

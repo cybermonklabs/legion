@@ -502,7 +502,8 @@ func ReadTaskLaunch(ctx context.Context, tx pgx.Tx, issue, attempt string, numbe
 	var l RunLaunch
 	err := tx.QueryRow(ctx, `select `+launchColumns+`, agent_key, placement from workflow_run_launches
 		where issue_key = $1 and run_id = $2 and launch = $3`, issue, attempt, number).
-		Scan(&l.Run, &l.Session, &l.BindingID, &l.Number, &l.Start, &l.Retired, &l.EndResult, &l.ReadinessRevision, &l.AgentKey, &l.Placement)
+		Scan(&l.Run, &l.Session, &l.BindingID, &l.Number, &l.Start, &l.Retired, &l.EndResult, &l.ReadinessRevision,
+			&l.DurableReports, &l.AgentKey, &l.Placement)
 	return l, err
 }
 
@@ -611,6 +612,9 @@ func (w *TaskWorkflow) ReviewComparisonSubject(a *TaskAttempt, placement *report
 
 func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *TaskAttempt, launch RunLaunch, evidence *report.ReviewComparison, supportsComparison bool) (report.Confirmation, error) {
 	confirmation := report.Confirmation{Placement: launch.Placement}
+	if launch.DurableReports {
+		confirmation.ReportWriteRoute = report.DurableWriteRoute
+	}
 	if !w.LaunchAllowed(a) {
 		return report.Confirmation{}, ErrTaskStale
 	}
@@ -655,12 +659,12 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 			}
 		}
 		err = tx.QueryRow(ctx, `insert into workflow_run_launches
-			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, readiness_revision, review_base, review_comparison)
+			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, readiness_revision, review_base, review_comparison, durable_reports)
 			values ($1, $2::uuid, $3, $2::uuid::text, 'task', 0, 1, $4, $5, $6, $7, $8,
-				nullif(coalesce($9::text, (select base_sha from merge_window_repositories where repo = lower($7::jsonb->>'repository'))), ''), $10)
+				nullif(coalesce($9::text, (select base_sha from merge_window_repositories where repo = lower($7::jsonb->>'repository'))), ''), $10, $11)
 			returning coalesce(review_base, '')`,
 			w.Issue, a.ID, launch.Number, launch.Session, launch.BindingID, launch.AgentKey, launch.Placement, launch.ReadinessRevision,
-			pullBase, comparison).Scan(&confirmation.ReviewBase)
+			pullBase, comparison, launch.DurableReports).Scan(&confirmation.ReviewBase)
 		confirmation.ReviewComparison = comparison
 		return confirmation, err
 	}
@@ -671,7 +675,7 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 	if err != nil {
 		return report.Confirmation{}, err
 	}
-	if stored.BindingID != launch.BindingID || *stored.Placement != *launch.Placement ||
+	if stored.BindingID != launch.BindingID || *stored.Placement != *launch.Placement || stored.DurableReports != launch.DurableReports ||
 		stored.Session != "" && launch.Session != "" && stored.Session != launch.Session ||
 		stored.AgentKey != "" && launch.AgentKey != "" && stored.AgentKey != launch.AgentKey {
 		return report.Confirmation{}, ErrTaskStale

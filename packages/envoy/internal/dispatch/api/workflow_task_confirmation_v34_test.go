@@ -76,3 +76,64 @@ func TestTaskConfirmationRetriesAtALaterReadyRevisionWithoutTakingAgain(t *testi
 		t.Fatalf("want one confirmed launch of the original grant for %s, got %+v", worker.Token, launches)
 	}
 }
+
+func TestFirstTaskLaunchKeepsItsConfirmedReportRoute(t *testing.T) {
+	const marked = "?report_write_route=reports"
+	const repository = "acme/widgets"
+	for _, first := range []struct{ name, query, route string }{
+		{"confirmed durable", marked, "reports"},
+		{"earlier binding", "", ""},
+	} {
+		t.Run(first.name, func(t *testing.T) {
+			rig := newTaskWorkflowRig(t)
+			setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), repository)
+			rig.setPlan(t, map[string]any{"id": "work", "role": "implementer", "merges": false})
+			team := uuid.NewString()
+			attempt := rig.take(t, "work", team)
+			worker := rig.worker(t, "session-0123456789abcdef")
+			path := "/runs/" + attempt + "/launches/1"
+			binding := report.Binding{TeamRun: team, BindingID: uuid.NewString(),
+				ReadinessRevision: rig.launchRevision(t, attempt), Repository: repository, Revision: taskWorkflowHead}
+			readSession := func() string {
+				t.Helper()
+				attempts := rig.snapshot(t).Attempts
+				if len(attempts) != 1 || attempts[0].ID != attempt || len(attempts[0].Launches) != 1 {
+					t.Fatalf("expected one launch in the selected task attempt, got %+v", attempts)
+				}
+				if got := attempts[0].Launches[0].ReportWriteRoute; got != first.route {
+					t.Fatalf("snapshot carried route %q for the held launch, want %q", got, first.route)
+				}
+				return attempts[0].Launches[0].Session
+			}
+			confirm := func(query, stage string) {
+				t.Helper()
+				answer := wantStatus(t, stage, rig.call(t, http.MethodPut, path+query, rig.daemon, binding), http.StatusOK)
+				got := decodeBody[struct {
+					ReportWriteRoute string `json:"report_write_route"`
+				}](t, answer)
+				if got.ReportWriteRoute != first.route {
+					t.Fatalf("%s returned route %q, want %q", stage, got.ReportWriteRoute, first.route)
+				}
+			}
+			confirm(first.query, "confirm the launch before a worker is known")
+			if got := readSession(); got != "" {
+				t.Fatalf("the initial confirmation unexpectedly bound %q", got)
+			}
+			binding.Session = worker.Token
+			changed := marked
+			if first.query != "" {
+				changed = ""
+			}
+			wantStatus(t, "refuse a different route while binding the worker",
+				rig.call(t, http.MethodPut, path+changed, rig.daemon, binding), http.StatusConflict)
+			if got := readSession(); got != "" {
+				t.Fatalf("the refused change filled the worker session %q", got)
+			}
+			confirm(first.query, "bind the worker under the original route")
+			confirm(first.query, "replay the exact worker binding")
+			if got := readSession(); got != worker.Token {
+				t.Fatalf("the exact binding recorded %q, want %q", got, worker.Token)
+			}
+		})
+	}
+}

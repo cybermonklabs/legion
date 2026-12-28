@@ -26,7 +26,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -1813,41 +1812,4 @@ func TestRegisterPlanWithholdsTokenShapedConfiguredModels(t *testing.T) {
 		}
 	}
 	assertNoPositionalRegistration(t, h, facts, typedPlanIssue)
-}
-
-func TestRegisterPlanAfterAChildReleaseUsesTheNewOwner(t *testing.T) {
-	t.Parallel()
-	a := newAdoptionHarness(t, 1)
-	d := &authoredPlanDispatch{statusRecorder: a.statuses, snapshots: make(map[string]*dispatch.WorkflowPlan)}
-	d.TaskPlanClient = dispatch.New("http://dispatch.test", DaemonAPIVersion(), d)
-	d.documents = map[string]string{childDoc: adoptionChild}
-	d.approvals = map[string]dispatch.Approval{childDoc: {State: "none", LatestVersion: 1, Slug: "plan-md"}}
-	d.plans = make(map[string]dispatch.DocumentVersion)
-	d.giveAuthoredPlan(childDoc, 1, authoredPlanBlock("work", "implementer"))
-	a.serveWith(Options{
-		Steps: config.DesignGateRootIssues.Steps(), Supervisor: a.supervisor, BootTokens: a.tokens,
-		Project: testProject, DispatchProject: testDispatchProject, OperatorToken: testOperatorToken,
-		Controller: a.store, Grants: credential.New(nil), Pool: a.store.Pool(), Record: a.records,
-		Handlers: a.rankHandlers, Dispatch: d, Deployment: plan.Deployment{Roles: plan.BuiltinRoles()},
-	})
-	a.observe(adoptionChild, 1, "todo", "", true)
-	if queued := a.record(adoptionChild); queued.Tree != adoptionChild || queued.Generation != 1 {
-		t.Fatalf("queued child = %+v, want its original tree and generation", queued)
-	}
-	a.shows(adoptionChild, "todo", adoptionTree, 2, true)
-	grant := a.architect.grant(t)
-	refusedSaying(t, registerPlan(a.harness, grant, adoptionChild, childDoc, 1), http.StatusForbidden,
-		"ISSUE_OUTSIDE_TREE", "issue is outside the architect tree")
-	if len(d.requests) != 0 || d.snapshots[adoptionChild] != nil {
-		t.Fatal("a parent that had not taken local custody reached the Dispatch writer")
-	}
-	if answer := a.release(adoptionChild); answer.Code != http.StatusOK {
-		t.Fatalf("release of %s = %d %s", adoptionChild, answer.Code, answer.Body)
-	}
-	a.assertJoinedAndWaiting(adoptionChild, 2)
-	requireRegisteredPlan(t, registerPlan(a.harness, grant, adoptionChild, childDoc, 1), 1, "work")
-	selected := requireSelectedVersion(t, d, adoptionChild, childDoc, 1)
-	if len(d.requests) != 1 || selected.Generation != 2 || len(selected.Tasks) != 1 || selected.Tasks[0].ID != "work" {
-		t.Fatalf("release admitted %+v and selected %+v via %d writes, want one write for generation 2", a.record(adoptionChild), selected, len(d.requests))
-	}
 }

@@ -115,7 +115,10 @@ func TestANextChangeWaitsForTheOpenRetroBesideTheMergeOfTheRunBefore(t *testing.
 		t.Fatalf("the run_retros row of run 1 in verifying = %+v, want the retro beside the merge open", row)
 	}
 
-	r.at(time.Hour + time.Minute)
+	mustTake(t, "the merger's completion", r.apply("merger-complete:"+key, intake.HandoffComplete{Issue: key,
+		Role: claim.RoleMerger, Claim: claim.Token(treeRoleToken(t, key, claim.RoleMerger)), Generation: 1,
+		Summary: "merged", Commit: headOne}))
+	r.at(time.Minute)
 	r.readChecks("read-the-fail:"+key, key, 1, failing("c-after", "merge-42"))
 	if held := issueRecord(t, r.pool, key); held.Generation != 1 || held.NextChange != 0 {
 		t.Fatalf("%s after the read of the failed check = generation %d, next change %d; want generation 1 and no next change while the retro's run is open",

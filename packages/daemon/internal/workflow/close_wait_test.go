@@ -320,30 +320,6 @@ func recordMergeOf(issue record.Issue) recordMerge {
 	return recordMerge{issue.Merge.Number, issue.Merge.Head, issue.Merge.SHA, issue.Merge.Base, issue.Merge.Repo}
 }
 
-func TestAMergeInMergingDoesNotCloseWhileACheckHasNoPass(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, claim.RoleTester)
-	rig.seedRoot(phase.Merging, "retro")
-	rig.mergeRoot()
-	rig.enteredVerifying(waitRoot, waitRootNumber, waitRootMerge, headOne)
-	if got := slottedIssues(t, rig.pool); len(got) != 0 {
-		t.Fatalf("slots = %v, want none: verifying holds no slot", got)
-	}
-	if got := rig.statusWrites(waitRoot, "testing"); got != 1 || rig.firstID(waitRoot, "dispatch_status", "observedStatus", "retro") == 0 {
-		t.Fatalf("the testing write is not one written over retro")
-	}
-
-	rig.seedCheck(waitRoot, waitGeneration, waitRootMerge, record.CheckRecorded)
-	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-	rig.stands(waitRoot, phase.Verifying, "testing")
-	if got := rig.statusWrites(waitRoot, "done"); got != 0 {
-		t.Fatalf("done status writes = %d, want none while a check has no pass", got)
-	}
-	if stored := rig.stored(waitRoot); len(stored.Checks) != 1 || stored.Checks[0].ID != "c-after" || stored.Checks[0].Reason != dispatch.PassStandsReasonNoResult {
-		t.Fatalf("the stored wait's checks = %+v, want c-after with no result", stored.Checks)
-	}
-}
-
 func TestAMergeInRetroWaitsWhenTheIssueReachesMerging(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)

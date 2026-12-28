@@ -562,7 +562,6 @@ func TestAMergeReasonDequeueOfANativeMergersPullRequestReadsNothingAndAppliesARe
 	f := newNativeMergerWake(t, true)
 	recordOutboxWrites(t, f.out.pool)
 	engine := workflow.New(f.out.records, nativeWakeEngineConfig(f.out.project), quietLogger(), workflowtest.Core)
-	engine.UseTaskSynchronize()
 	dequeued := func(id, reason string, merge *intake.PullRequestMerged) {
 		t.Helper()
 		applyFact(t, f.out.pool, "github", id+"-"+f.key, intake.PullRequestDequeued{Repo: startedAgainRepo,

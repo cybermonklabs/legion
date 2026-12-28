@@ -12,19 +12,16 @@ import (
 )
 
 // A phase worker's claim that the task path holds no launch of is a session an earlier release left.
-// When it turns ready under task synchronization, the engine queues no legacy start for it: that start
-// would serve a step the task workflow does not stand at. The ready is answered with its reason. The
-// same ready without task synchronization queues the start, which shows the count can see one.
+// When it turns ready, the engine queues no legacy start for it: that start would serve a step the
+// task workflow does not stand at. The ready is answered with its reason.
 func TestUnderTaskSynchronizationAReadyPhaseWorkerQueuesNoLegacyStart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name         string
-		synchronized bool
-		starts       int
-		reasons      []string
+		name    string
+		starts  int
+		reasons []string
 	}{
-		{name: "without task synchronization", starts: 1, reasons: []string{}},
-		{name: "under task synchronization", synchronized: true, starts: 0, reasons: []string{ReadyNoTaskTaskSynchronized}},
+		{name: "under task synchronization", starts: 0, reasons: []string{ReadyNoTaskTaskSynchronized}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -34,9 +31,6 @@ func TestUnderTaskSynchronizationAReadyPhaseWorkerQueuesNoLegacyStart(t *testing
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
 			seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, "")
 			engine, logged := loggingEngine()
-			if tc.synchronized {
-				engine.UseTaskSynchronize()
-			}
 
 			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready",
 				intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2}, engine, admissionStub{}); err != nil {

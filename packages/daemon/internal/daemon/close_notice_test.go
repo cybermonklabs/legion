@@ -75,7 +75,7 @@ func (r *newsPathRig) openRetroBesideTheMerge(key string, agent claim.Token) {
 		if err := r.records.MarkRetroStarted(r.ctx, tx, key, 1, started); err != nil {
 			return err
 		}
-		return r.records.OpenRetroAfterClose(r.ctx, tx, key, 1, r.root, started, started.Add(workflow.RetroAfterCloseBound), agent, 0)
+		return r.records.OpenRetroAfterClose(r.ctx, tx, key, 1, r.root, started, agent, 0)
 	})
 	if run := r.runRetroOf(key); run == nil || !run.RetroBesideMerge || !run.Open() || run.Agent != agent {
 		r.t.Fatalf("the run of %s = %+v, want its retro open beside the merge by %s: the case's own premise", key, run, agent)

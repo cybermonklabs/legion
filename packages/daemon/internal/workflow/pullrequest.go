@@ -358,7 +358,7 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	if err != nil || pr == nil || pr.State == record.PullRequestMerged {
 		return intake.Result{}, err
 	}
-	taskObservation := e.taskSynchronize && askMergeState && fact.ReadHeadSHA == ""
+	taskObservation := askMergeState && fact.ReadHeadSHA == ""
 	if taskObservation {
 		runs, err := factRunsOf(ctx)
 		if err != nil {

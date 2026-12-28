@@ -91,10 +91,10 @@ func appliedFactKinds(t *testing.T) []string {
 			PullRequestChecks PullRequestClosed PullRequestDequeued PullRequestLinkReadDone
 			PullRequestMergeStateUnread PullRequestMergeability PullRequestMerged PullRequestMissing
 			PullRequestOpened PullRequestReview PullRequestReviewRequests PullRequestDraft PullRequestSynchronized Push
-			ReparentRead RestartPhase RetroBoundEnded RetroReport SessionLost
+			ReparentRead RestartPhase RetroReport SessionLost
 			SessionStoreFault SignOff TaskJoined TaskStopped VolumeNearFull WaitDeclared WaitDue GoalCheckDue WaitNews`,
 		"admit.go": `
-			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
+			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue Handover
 			LingerDeadline MergeRead OwedPass P0BoundChanged SignalDeadline TaskConfirmed`,
 	}
 	for file, baseline := range baselines {
@@ -458,10 +458,10 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.SessionLost{}, intake.SessionStoreFault{}, intake.ClaimWriteRefused{}, intake.MemoryGuardKill{}, intake.VolumeNearFull{},
 		intake.RestartPhase{}, intake.SignOff{}, intake.DaemonBooted{}, intake.OwnersAcceptanceRepair{},
 		intake.ProjectResumed{},
-		intake.CheckReport{}, intake.CheckLookEnded{}, intake.CheckWakeDue{}, intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{},
+		intake.CheckReport{}, intake.CheckLookEnded{}, intake.CheckWakeDue{}, intake.CheckBound{}, intake.RetroReport{},
 		intake.ListenerWake{},
 		intake.OlderPluginTask{},
-		intake.ControllerTick{}, intake.SignalDeadline{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{},
+		intake.ControllerTick{}, intake.SignalDeadline{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{},
 		intake.LingerDeadline{}, intake.OwedPass{},
 		intake.TaskConfirmed{},
 		intake.Handover{}, intake.CloseRoot{}, intake.ControllerMemoryGuardKill{}, intake.PendingBasisRead{},

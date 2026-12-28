@@ -439,11 +439,11 @@ func (l *Listener) register(nc net.Conn, token claim.Token, generation uint64, h
 	conn.recordTaskScopeEnd = l.recordTaskScopeEnd
 	l.registrations++
 	conn.seq, conn.generation, conn.modelTotals = l.registrations, generation, hello.ModelTotals
-	if err := conn.writer.WriteFrame(shimwire.HelloAck{RecordTaskScopeEnd: l.recordTaskScopeEnd != nil}); err != nil {
+	if err := conn.writer.WriteFrame(shimwire.HelloAck{RecordTaskScopeEnd: l.recordTaskScopeEnd != nil, TurnEndAcks: true}); err != nil {
 		return nil, "connection closed before hello_ack"
 	}
 	l.conns[token] = conn
-	l.events.push(Hello{Claim: token, Generation: generation, AgentSecrets: identity})
+	l.events.push(Hello{Claim: token, Generation: generation, AgentSecrets: identity, TurnEnds: hello.TurnEnds})
 	close(l.registered)
 	l.registered = make(chan struct{})
 	return conn, ""

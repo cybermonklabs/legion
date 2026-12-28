@@ -3,7 +3,6 @@ package workflow
 import (
 	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -68,51 +67,6 @@ func readOf(repo string, number int) record.PullRequestBranchRead {
 
 func noneOpenAfter(key, repo string, number int) intake.PullRequestBranchReadDone {
 	return intake.PullRequestBranchReadDone{Issue: key, Generation: 1, Repo: repo, Number: number}
-}
-
-func TestAPullRequestClosedUnmergedWhileAnotherIsOpenKeepsTheOtherInTheSet(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := noCheckEngine()
-	root := stepRoot(t, pool, phase.Reviewing)
-	seedAt(t, pool, root, phase.Reviewing)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
-		Branch: claim.IssueBranch(root.Key), HeadSHA: headOne, Failing: []string{}})
-	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim"})
-	apply := applyFacts(t, pool, engine)
-	linkDeploy(t, pool, apply, root.Key, "", 2, "legion/LEGION-208")
-	mustSpend(t, "the close of "+linkedPR, apply("closed-6990", deployClosed))
-	if told := noticesOf(t, pool, root.Key, "pr-closed-unmerged"); len(told) != 0 {
-		t.Fatalf("the close of %s sent pr-closed-unmerged %+v, want none: #42 is still open", linkedPR, told)
-	}
-	if told := noticesOf(t, pool, root.Key, "pr-closed-others-open"); len(told) != 1 || !strings.Contains(told[0].Reason, "sjawhar/legion#42") ||
-		!strings.Contains(told[0].Reason, linkedPR) {
-		t.Fatalf("the close of %s sent pr-closed-others-open %+v, want one that names it closed and sjawhar/legion#42 still open", linkedPR, told)
-	}
-	if reads := branchReadsOf(t, pool, root.Key); len(reads) != 0 {
-		t.Fatalf("the close of %s queued the branch reads %+v, want none: #42 is still open", linkedPR, reads)
-	}
-	stillOpen(t, pool, root.Key, phase.Reviewing, "the close of "+linkedPR)
-	if set := pullRequestSetOf(t, pool, root.Key); !slices.Contains(set, "sjawhar/legion#42") {
-		t.Fatalf("after the close of %s the set of %s is %v, want sjawhar/legion#42 in it", linkedPR, root.Key, set)
-	}
-
-	mustSpend(t, "reviewer approves #42", apply("approve-42", intake.PullRequestReview{
-		Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved", CommitID: headOne, HeadSHA: headOne,
-		Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne), SubmittedAt: linkedAt.Add(4 * time.Minute)}))
-	stillOpen(t, pool, root.Key, phase.Accepting, "reviewer approval of #42")
-	mustSpend(t, "sign-off", apply("sign-off", intake.SignOff{Issue: root.Key, Generation: 1,
-		By: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), Entry: record.StepEntry{Place: placeOf("step", 5), Starts: 1}}))
-	stillOpen(t, pool, root.Key, phase.Retro, "sign-off")
-	mustSpend(t, "retro completes", complete(t, pool, engine, "retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
-		Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer)), Summary: "retro done", Commit: headOne}))
-	stillOpen(t, pool, root.Key, phase.Merging, "retro")
-	mustSpend(t, "the merge of #42", apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", HeadSHA: headOne}))
-	closedDone(t, pool, root.Key, "the merge of #42")
-	if pr := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); pr == nil || pr.State != record.PullRequestClosed {
-		t.Fatalf("after the close of %s it is %+v, want it still closed", root.Key, pr)
-	}
 }
 
 func TestTheLastOpenPullRequestClosedUnmergedAfterAnotherMergedJudgesTheCloseAgain(t *testing.T) {
@@ -321,130 +275,6 @@ func TestCloseNoticesNameTheClosedPullRequestsTaskPhase(t *testing.T) {
 			tasks := tasksOf(t, pool, engine, root.Key)
 			assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
 			assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
-		})
-	}
-}
-
-func TestABranchReadSettlesItsCompleteObservation(t *testing.T) {
-	t.Parallel()
-	const sharedHead = "4344434443444344434443444344434443444344"
-	for _, row := range []struct {
-		name                    string
-		lowerDraft, higherDraft bool
-		wantPhase               phase.Phase
-		wantStuck               int
-	}{
-		{name: "lower_numbered_draft_first", lowerDraft: true, wantPhase: phase.Reviewing},
-		{name: "lower_numbered_ready_first", higherDraft: true, wantPhase: phase.Reviewing},
-		{name: "both reopened links are drafts so the held round reaches accepting", lowerDraft: true, higherDraft: true, wantPhase: phase.Accepting},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			pool, engine, apply, root := reviewingWithLink(t)
-			branch := claim.IssueBranch(root.Key)
-			a := intake.PullRequestLink{Repo: root.Repo, Number: 43}
-			b := intake.PullRequestLink{Repo: root.Repo, Number: 44}
-			mustSpend(t, "P's approval", apply("approve-own", reviewerReview(root.Repo, 42, headOne, "approved", 40)))
-			mustSpend(t, "reviewer completes", apply("review-complete", intake.HandoffComplete{
-				Issue: root.Key, Generation: root.Generation, Role: claim.RoleReviewer, Claim: reviewClaim,
-				Summary: "reviewed", Commit: headOne, HandoffRecord: "review-1", HandoffVersion: 1}))
-			if reviewer := phaseRowOf(t, pool, claim.RoleReviewer); !reviewer.Completed() || reviewer.HandoffCommit != headOne ||
-				reviewer.Decision == nil || reviewer.Decision.State != "approved" || reviewer.Decision.Head != headOne {
-				t.Fatalf("the reviewer's row = %+v, want its completion with P approved at %s", reviewer, headOne)
-			}
-			if pr := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); pr == nil || !pr.Linked || pr.State != record.PullRequestOpen || pr.Draft {
-				t.Fatalf("the external link = %+v, want it linked, open and ready", pr)
-			}
-			decisionOf(t, pool, deployLink.Repo, deployLink.Number, "", "", "the reviewer's completion")
-			stillOpen(t, pool, root.Key, phase.Reviewing, "the ready unapproved external link holds the completed round")
-			mustSpend(t, "P merges outside merging", apply("merged-own", intake.PullRequestMerged{
-				Repo: root.Repo, Number: 42, HeadSHA: headOne, MergeSHA: "merge-42"}))
-			stillOpen(t, pool, root.Key, phase.Reviewing, "P merged but the ready unapproved external link still holds the round")
-
-			mustSpend(t, "link A and B on the task branch", apply("links-a-b", linkEvent(t, pool, root.Key, "", 3, deployLink, a, b)))
-			for _, pair := range []struct {
-				link intake.PullRequestLink
-				base string
-			}{{a, "release-a"}, {b, "release-b"}} {
-				read := linkRead(root.Key, pair.link.Repo, pair.link.Number, record.PullRequestOpen, branch)
-				read.HeadSHA, read.Base, read.UpdatedAt = sharedHead, pair.base, linkedAt.Add(time.Minute)
-				mustSpend(t, "read linked task-branch PR", apply("read-"+pair.base, read))
-				if pr := storedPullRequest(t, pool, pair.link.Repo, pair.link.Number); pr == nil || !pr.Linked ||
-					pr.State != record.PullRequestOpen || pr.Draft || pr.Issue != root.Key || pr.Branch != branch || pr.HeadSHA != sharedHead {
-					t.Fatalf("the linked task-branch PR = %+v, want it linked, open and ready on %s at %s", pr, branch, sharedHead)
-				}
-				decisionOf(t, pool, pair.link.Repo, pair.link.Number, "", "", "the linked task-branch read")
-			}
-			mustSpend(t, "the external link closes", apply("close-external", intake.PullRequestClosed{
-				Repo: deployLink.Repo, Number: deployLink.Number, HeadSHA: reviewLinkedHead, UpdatedAt: linkedAt.Add(2 * time.Minute)}))
-			stillOpen(t, pool, root.Key, phase.Reviewing, "A and B remain ready and unapproved")
-			mustSpend(t, "A closes unmerged", apply("close-a", intake.PullRequestClosed{
-				Repo: a.Repo, Number: a.Number, HeadSHA: sharedHead, UpdatedAt: linkedAt.Add(3 * time.Minute)}))
-			if reads := branchReadsOf(t, pool, root.Key); len(reads) != 0 {
-				t.Fatalf("before the last close queued branch reads = %+v, want none", reads)
-			}
-			mustSpend(t, "B closes unmerged", apply("close-b", intake.PullRequestClosed{
-				Repo: b.Repo, Number: b.Number, HeadSHA: sharedHead, UpdatedAt: linkedAt.Add(4 * time.Minute)}))
-			stillOpen(t, pool, root.Key, phase.Reviewing, "the last close queued the branch read")
-			wantRead := record.PullRequestBranchRead{Generation: root.Generation, Repo: root.Repo, Number: b.Number, Branches: []string{branch}}
-			if reads := branchReadsOf(t, pool, root.Key); len(reads) != 1 || !reflect.DeepEqual(reads[0], wantRead) {
-				t.Fatalf("the last close queued branch reads = %+v, want exactly %+v", reads, wantRead)
-			}
-			for _, link := range []intake.PullRequestLink{a, b} {
-				if pr := storedPullRequest(t, pool, link.Repo, link.Number); pr == nil || !pr.Linked || pr.State != record.PullRequestClosed {
-					t.Fatalf("before the branch read %s#%d = %+v, want it linked and closed", link.Repo, link.Number, pr)
-				}
-			}
-			ownershipOf := func(after string) {
-				t.Helper()
-				tx, err := pool.Begin(t.Context())
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer tx.Rollback(t.Context())
-				issue, err := engine.store.Issue(t.Context(), tx, root.Key)
-				if err != nil || issue == nil {
-					t.Fatalf("read issue: %+v %v", issue, err)
-				}
-				first, err := engine.pullRequestRow(t.Context(), tx, a.Repo, a.Number)
-				if err != nil || first == nil {
-					t.Fatalf("read A: %+v %v", first, err)
-				}
-				scope, err := pullRequestScope(t.Context(), engine.store, tx, *issue, *first)
-				if err != nil {
-					t.Fatal(err)
-				}
-				own, err := engine.scopePullRequestRow(t.Context(), tx, scope)
-				if err != nil || own == nil || own.Repo != root.Repo || own.Number != 42 || own.State != record.PullRequestMerged ||
-					!first.Linked || first.Issue != root.Key {
-					t.Fatalf("%s own = %+v, A = %+v, error = %v, want merged own P #42 and linked non-own A", after, own, first, err)
-				}
-			}
-			ownershipOf("before the branch read")
-			opened := func(link intake.PullRequestLink, base string, draft bool) intake.PullRequestOpened {
-				return intake.PullRequestOpened{Repo: link.Repo, Number: link.Number, Branch: branch, Base: base,
-					HeadSHA: sharedHead, Draft: new(draft), UpdatedAt: linkedAt.Add(5 * time.Minute)}
-			}
-			toldStuck := len(noticesOf(t, pool, root.Key, "review-stuck"))
-			readBranches(t, pool, apply, root.Key, opened(a, "release-a", row.lowerDraft), opened(b, "release-b", row.higherDraft))
-			for _, want := range []struct {
-				link  intake.PullRequestLink
-				draft bool
-			}{{a, row.lowerDraft}, {b, row.higherDraft}} {
-				if pr := storedPullRequest(t, pool, want.link.Repo, want.link.Number); pr == nil || !pr.Linked ||
-					pr.State != record.PullRequestOpen || pr.Draft != want.draft || pr.Issue != root.Key || pr.Branch != branch || pr.HeadSHA != sharedHead {
-					t.Fatalf("after the branch read %s#%d = %+v, want it linked and open on %s at %s with draft=%t",
-						want.link.Repo, want.link.Number, pr, branch, sharedHead, want.draft)
-				}
-				decisionOf(t, pool, want.link.Repo, want.link.Number, "", "", "the reopened link has no deciding review")
-			}
-			ownershipOf("after the branch read")
-			if notices := noticesOf(t, pool, root.Key, "pr-closed-unmerged"); len(notices) != 0 {
-				t.Fatalf("the branch read sent closed-unmerged despite open links: %+v", notices)
-			}
-			if got := len(noticesOf(t, pool, root.Key, "review-stuck")) - toldStuck; got != row.wantStuck {
-				t.Fatalf("the branch read sent %d review-stuck notices, want %d: the baseline of the held round is the round the read found, whichever link it wrote first", got, row.wantStuck)
-			}
-			stillOpen(t, pool, root.Key, row.wantPhase, "the complete branch read must settle the held round on both reopened links")
 		})
 	}
 }

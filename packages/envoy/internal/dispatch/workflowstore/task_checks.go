@@ -333,12 +333,18 @@ func (w *TaskWorkflow) reviewReadyForSuccessor(a *TaskAttempt) bool {
 }
 
 // joiningPull returns the joined pull request that carries the review a made on pull to the merge
-// instead of pull, or nil. That is so when pull belongs only to joined inputs and never merges
-// itself (it has no MergeProducer), and the pull request of a separately merging task that joins an
-// input a attests holds a's report. The joined pull request's own readiness and checks gate that
-// merge, so a forward merge into pull, or its close before the joined merge, neither holds a's
-// successor nor keeps a's checks unread.
+// instead of pull, or nil: the joined pull request of joinedPull, when it holds a's report. The
+// joined pull request's own readiness gates that merge, so a forward merge into pull, or its close
+// before the joined merge, does not hold a's successor.
 func (w *TaskWorkflow) joiningPull(a *TaskAttempt, pull *TaskPull) *TaskPull {
+	return w.joinedPull(a, pull, true)
+}
+
+// joinedPull returns the pull request of a separately merging task that joins an input a attests,
+// or nil. That is so only when pull belongs only to joined inputs and never merges itself (it has
+// no MergeProducer). With holding, the joined pull request must also hold a's report
+// (pullHoldsReport): its head is the reviewed commit, or the gate carried a's receipt to it.
+func (w *TaskWorkflow) joinedPull(a *TaskAttempt, pull *TaskPull, holding bool) *TaskPull {
 	if w.MergeProducer(pull.Repository, pull.Number) != nil {
 		return nil
 	}
@@ -346,7 +352,7 @@ func (w *TaskWorkflow) joiningPull(a *TaskAttempt, pull *TaskPull) *TaskPull {
 		source := &w.Attempts[i]
 		joined := w.ReportedPull(source)
 		if joined == nil || joined == pull || w.MergeProducer(joined.Repository, joined.Number) != source ||
-			!w.pullHoldsReport(joined, a.Report) {
+			holding && !w.pullHoldsReport(joined, a.Report) {
 			continue
 		}
 		contributors := w.MergeContributors(source)
@@ -413,24 +419,30 @@ func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a 
 	}
 	var reads []ReviewCheckReadiness
 	for _, pull := range pulls {
-		at := head
-		// A review a joined pull request carries reads its checks there, at that pull request's head:
-		// the input's own pull request never merges, so its forward merge or close leaves the review
-		// to the joined one. Without such a pull request the review keeps reading its own.
-		if joined := w.joiningPull(a, pull); joined != nil {
-			pull, at = joined, joined.Head
+		// A review of an input that a separately merging task's pull request joins reads its own CI
+		// at the reviewed commit, and names the joined pull request, whatever state the input's own
+		// pull request is in: that pull request never merges, so its forward merge or close leaves
+		// the review to the joined one. The joined head is usually a join commit on the reviewed
+		// commit, and the gate carries only a standing pass, so the review settles on its own CI.
+		// That credits the joined merge with nothing: the gate's joined containment proof
+		// (MergeEvidenceReads.JoinedContains) still decides whether the joined head keeps the
+		// reviewed commit, and so whether the joined merge carries the review. Without such a pull
+		// request the review keeps reading its own.
+		joined := w.joinedPull(a, pull, false)
+		if joined != nil {
+			pull = joined
 		}
 		if slices.ContainsFunc(reads, func(read ReviewCheckReadiness) bool {
 			return read.Number == pull.Number && strings.EqualFold(read.Repository, pull.Repository)
 		}) {
 			continue
 		}
-		read := ReviewCheckReadiness{Repository: pull.Repository, Number: pull.Number, Head: at}
+		read := ReviewCheckReadiness{Repository: pull.Repository, Number: pull.Number, Head: head}
 		switch {
-		case pull.Head != at || pull.State == "closed":
+		case pull.State == "closed" || joined == nil && pull.Head != head:
 			read.Reason = "pull_not_current"
 		case pull.State == "open" || pull.State == "merged":
-			held, err := evidence(ctx, q, pull.Repository, at)
+			held, err := evidence(ctx, q, pull.Repository, head)
 			if err != nil {
 				return nil, err
 			}
@@ -522,7 +534,8 @@ func (w *TaskWorkflow) SettleReviewChecks(ctx context.Context, tx pgx.Tx, eviden
 }
 
 func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *TaskAttempt) error {
-	if !PlanTask(source.Definition).ProducesWork() || source.Report == nil || source.Decision != report.TaskPass || !w.Open || source.Delivered {
+	if !PlanTask(source.Definition).ProducesWork() || source.Report == nil || source.Decision != report.TaskPass || !w.Open || source.Delivered ||
+		w.mergerHolds(source) {
 		return nil
 	}
 	slot := w.Slot(source.TaskKey)

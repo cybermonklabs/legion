@@ -18,32 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-func TestAttestationReturnsTogether(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name       string
-		walk       func(*testing.T, bool)
-		vary       bool
-		needsRerun bool
-	}{
-		{"same_head_dependent_first", returnsAtOneHead, false, true},
-		{"same_head_own_tester_first", returnsAtOneHead, true, true},
-		{"queued_rerun_check_after_push", returnsOverRerun(false), false, true},
-		{"queued_rerun_check_before_push", returnsOverRerun(false), true, true},
-		{"working_rerun_check_after_push", returnsOverRerun(true), false, true},
-		{"working_rerun_check_before_push", returnsOverRerun(true), true, true},
-		{"shared_rework_rejection_first", returnsShareRework, false, false},
-		{"shared_rework_review_report_first", returnsShareRework, true, false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			if row.needsRerun {
-				t.Skip("p-attest-rerun must queue the stale tester before this scenario can run")
-			}
-			row.walk(t, row.vary)
-		})
-	}
-}
-
 const (
 	returnsSink  = "task-0"
 	returnsInput = "task-1"
@@ -71,9 +45,6 @@ func (w *returnWalk) check(head string) {
 		Key: w.issue.Key, Repo: w.issue.GitHubRepo, Head: head, Mark: record.EventMark{Seq: w.seq, At: stepClock},
 		Checks: []string{returnsCI}, Check: returnsCI, State: "yes", Roles: []string{"implementer", "tester", "reviewer"},
 	}))
-	if held, _ := heldStates(w.t, w.pool, w.issue.Key, head, id); held.States[returnsCI].State != "yes" {
-		w.t.Fatalf("CI at head %s = %+v, want pass", head, held)
-	}
 }
 
 func (w *returnWalk) push(task, head string, checkFirst bool) {

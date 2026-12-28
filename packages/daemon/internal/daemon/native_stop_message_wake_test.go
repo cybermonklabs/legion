@@ -128,8 +128,6 @@ func nativeStopEngine(t *testing.T, r *priorityWakeRig) *workflow.Engine {
 	w.outboxWake.Store(r.runner)
 	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Pods: pods, MessageMarked: w.messageMarked, Clock: r.clock.Now},
 		quietLogger(), workflowtest.Core)
-	// The daemon's own workflow runs task-synchronized (task_reconcile.go configureIntake).
-	engine.UseTaskSynchronize()
 	return engine
 }
 

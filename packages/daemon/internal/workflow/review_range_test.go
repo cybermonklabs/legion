@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func reviewerRow(t *testing.T, pool *pgxpool.Pool) record.PhaseRow {
@@ -453,22 +452,6 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 		if start := onlyReviewerStart(t, pool); !strings.HasSuffix(task, want) ||
 			!start.ResendEntry || start.Entry != run.Entry.Entry || reviewerEntry(t, pool).Ref != run.Ref {
 			t.Fatalf("the retry queued %+v; want its original review entry %d with text ending %q", start, run.Entry.Entry, want)
-		}
-	})
-	t.Run("a ready worker's catch-up", func(t *testing.T) {
-		pool, engine, _ := reviewRoundTwo(t)
-		entry := reviewerEntry(t, pool)
-		outboxRan(t, pool)
-		token := seedPhaseWorker(t, pool, "LEGION-208", claim.RoleReviewer, "")
-		if _, err := pool.Exec(context.Background(), "update claims set given_entry = $1 where token = $2", entry.Entry.Entry, string(token)); err != nil {
-			t.Fatalf("give the reviewer's claim its entry: %v", err)
-		}
-		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "supervise:reviewer:2:ready",
-			intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleReviewer, Launch: 2}, engine, admissionStub{}); err != nil {
-			t.Fatalf("apply the ready: %v", err)
-		}
-		if task, want := onlyReviewerStart(t, pool).Task, reviewedPartOf(headOne); !strings.HasSuffix(task, want) {
-			t.Fatalf("the catch-up's task = %q, want it to end with %q", task, want)
 		}
 	})
 	t.Run("the boot's resume", func(t *testing.T) {

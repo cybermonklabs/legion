@@ -33,6 +33,7 @@ type ProductionCheck struct {
 	ClosedAt         *time.Time
 	Outcome          CheckOutcome
 	FailedLooks      int
+	RetryNotBefore   *time.Time
 	RelookSeq        int64
 	ResultFloor      int64
 	Generation       uint64

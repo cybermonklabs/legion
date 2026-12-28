@@ -768,7 +768,6 @@ func newDequeueRig(t *testing.T) *dequeueRig {
 	rig.o.workflowTokens = &workflowTokenRecorder{}
 	rig.o.githubAPI = rig.github.url
 	rig.o.mergeStateRetry = dequeueRetry
-	rig.o.entrySweep = time.Hour
 	return rig
 }
 

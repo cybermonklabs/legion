@@ -195,6 +195,7 @@ type AttemptLaunch struct {
 	ExecutionModel    *string           `json:"execution_model" required:"true"`
 	EndedAt           *time.Time        `json:"ended_at" required:"true"`
 	RoleType          string            `json:"role_type,omitempty"`
+	ReportWriteRoute  string            `json:"report_write_route,omitempty" enum:"reports"`
 	ReviewBase        string            `json:"-"`
 	ReviewComparison  *ReviewComparison `json:"-"`
 }

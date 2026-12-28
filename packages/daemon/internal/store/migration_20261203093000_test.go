@@ -100,7 +100,7 @@ func TestTheAgentMessageKindsWayBackLetsARollbackPastTheRunRetrosRollForward(t *
 		   ('LEGION-9876', 7, 'one', 'LEGION-9876', '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z', '2026-12-02T10:00:00Z',
 		    'legion-legion-legion-9876-implementer', 0, '2026-12-01T11:00:00Z', 'passed', 'report'),
 		   ('LEGION-9876', 7, 'two', 'LEGION-9876', '2026-12-01T12:00:00Z', '2026-12-01T12:00:00Z', '2026-12-02T12:00:00Z',
-		    'legion-legion-legion-9876-implementer-2', 0, '2026-12-02T12:00:00Z', 'stopped', 'bound')`)
+		    'legion-legion-legion-9876-implementer-2', 0, '2026-12-02T12:00:00Z', 'stopped', 'agent_gone')`)
 	for _, kind := range []string{"agent_message", "notice"} {
 		if err := queueRowOfKind(store, kind); err != nil {
 			t.Fatalf("queue %s before the rollback: %v", kind, err)
@@ -138,7 +138,7 @@ func TestTheAgentMessageKindsWayBackLetsARollbackPastTheRunRetrosRollForward(t *
 			return err
 		}
 		if len(retros) != 2 || retros[0].Task != "one" || retros[0].EndedBy != record.RetroEndReport ||
-			retros[1].Task != "two" || retros[1].EndedBy != record.RetroEndBound {
+			retros[1].Task != "two" || retros[1].EndedBy != record.RetroEndAgentGone {
 			t.Fatalf("archived retros after the roll-forward = %+v; want both tasks with their distinct outcomes", retros)
 		}
 		if !retros[0].StartedAt.IsZero() || !retros[1].StartedAt.IsZero() {

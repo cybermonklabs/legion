@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func parentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
@@ -215,41 +215,53 @@ func TestTwoMergingTasksReportTheirOwnRetros(t *testing.T) {
 	}
 }
 
-func TestRetroBoundEndsOnlyItsOwnTask(t *testing.T) {
+func TestAFailedClaimEndsOnlyItsOwnTasksRetro(t *testing.T) {
 	t.Parallel()
 	r, root, mark, _ := twoMergingRetros(t)
 	key := root.Key
-	rows := rowsSince(t, r.pool, key, string(record.OutboxKindRetroBound), mark)
-	if len(rows) != 2 {
-		t.Fatalf("queued bounds = %d; want one for each retro", len(rows))
+	if bounds := rowsSince(t, r.pool, key, "retro_bound", mark); len(bounds) != 0 {
+		t.Fatalf("queued retro bounds = %d; want none: no clock ends a retro", len(bounds))
 	}
-	facts := make([]intake.RetroBoundEnded, len(rows))
-	for i, row := range rows {
-		var bound record.RetroBound
-		if err := json.Unmarshal(row.payload, &bound); err != nil {
-			t.Fatal(err)
-		}
-		facts[i] = intake.RetroBoundEnded{Issue: key, Generation: bound.Generation, Task: bound.Task}
+	failed := func(agent claim.Agent) intake.ClaimFailed {
+		return intake.ClaimFailed{Issue: key, Role: claim.RoleImplementer, Claim: agentClaim(t, key, agent),
+			Reason: "the pod ended", Cause: supervise.CauseDied}
 	}
 
-	r.at(RetroAfterCloseBound)
-	mustTake(t, "a's retro bound", r.apply("a-bound", facts[0]))
+	r.at(25 * time.Hour)
+	if _, ends, _ := retroStepsSince(t, r.pool, key, mark); len(ends) != 0 {
+		t.Fatalf("a day after the retros opened, ends %+v; want both retros still open", ends)
+	}
+	mustTake(t, "a's agent's failed claim", r.apply("a-failed", failed("implementer")))
 	_, ends, ratings := retroStepsSince(t, r.pool, key, mark)
 	if len(ends) != 1 || ends[0].Task != "a" || ends[0].Result == nil || *ends[0].Result != string(ResultStopped) || len(ratings) != 0 {
-		t.Fatalf("a's retro bound published ends %+v and ratings %+v; want only a stopped", ends, ratings)
+		t.Fatalf("a's agent's failed claim published ends %+v and ratings %+v; want only a stopped", ends, ratings)
+	}
+	if retro := retroOfTaskNow(t, r, key, root.Generation, "a"); retro == nil || retro.Open() || retro.EndedBy != record.RetroEndAgentGone {
+		t.Fatalf("a's retro after its agent's failed claim = %+v; want it ended with its agent gone", retro)
 	}
 
-	r.at(RetroAfterCloseBound + time.Minute)
-	mustTake(t, "a's replayed bound", r.apply("a-bound-again", facts[0]))
+	r.at(25*time.Hour + time.Minute)
+	mustTake(t, "a's agent's failed claim again", r.apply("a-failed-again", failed("implementer")))
 	if _, replayEnds, _ := retroStepsSince(t, r.pool, key, mark); len(replayEnds) != 1 {
-		t.Fatalf("a's replayed bound ended another retro: %+v", replayEnds)
+		t.Fatalf("a's agent's second failed claim ended another retro: %+v", replayEnds)
 	}
-	mustTake(t, "b's retro bound", r.apply("b-bound", facts[1]))
+	mustTake(t, "b's agent's failed claim", r.apply("b-failed", failed("implementer-2")))
 	_, ends, ratings = retroStepsSince(t, r.pool, key, mark)
 	if len(ends) != 2 || ends[1].Task != "b" || ends[1].Result == nil || *ends[1].Result != string(ResultStopped) || len(ratings) != 0 {
-		t.Fatalf("after both bounds, ends %+v and ratings %+v; want b stopped after a with no rating", ends, ratings)
+		t.Fatalf("after both failed claims, ends %+v and ratings %+v; want b stopped after a with no rating", ends, ratings)
 	}
 	issueStandsIn(t, r.pool, key, phase.Merging)
+}
+
+func retroOfTaskNow(t *testing.T, r *retroRig, key string, generation uint64, task string) *record.RunRetro {
+	t.Helper()
+	var retro *record.RunRetro
+	factTx(t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		retro, err = r.engine.store.RetroOfTask(ctx, tx, record.TaskRetroKey{Issue: key, Generation: generation, Task: task})
+		return err
+	})
+	return retro
 }
 
 func TestRestartDropsOnlyItsTasksRetroDelivery(t *testing.T) {
@@ -262,14 +274,6 @@ func TestRestartDropsOnlyItsTasksRetroDelivery(t *testing.T) {
 	starts := retroStartsOf(supervisesSince(t, r.pool, root.Key, mark))
 	if len(starts) != 1 || starts[0].PlanTask != "b" {
 		t.Fatalf("queued starts after a's restart = %+v; want b's start still queued", starts)
-	}
-	bounds := rowsSince(t, r.pool, root.Key, string(record.OutboxKindRetroBound), mark)
-	if len(bounds) != 1 {
-		t.Fatalf("queued bounds after a's restart = %d; want b's bound still queued", len(bounds))
-	}
-	var bound record.RetroBound
-	if err := json.Unmarshal(bounds[0].payload, &bound); err != nil || bound.Task != "b" {
-		t.Fatalf("queued bound after a's restart = %s (%v); want b's bound", bounds[0].payload, err)
 	}
 	_, ends, _ := retroStepsSince(t, r.pool, root.Key, mark)
 	if len(ends) != 1 || ends[0].Task != "a" || ends[0].Result == nil || *ends[0].Result != string(ResultStopped) {

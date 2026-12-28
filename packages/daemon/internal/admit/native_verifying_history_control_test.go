@@ -29,7 +29,6 @@ func TestNativeVerifyingRootKeepsOrdinaryAdmissionAfterItsHistoryIsRead(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := quiet(t, 1)
-			admission.engine.UseTaskSynchronize()
 			const root = "LEGION-896"
 			putIssue(t, pool, record.Issue{
 				Key: root, Tree: root, Project: testProject, Title: "verifying", Rank: "A", HandedOver: true,

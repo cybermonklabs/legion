@@ -40,6 +40,9 @@ func TestTaskLaunchDeliversSelectedBriefAndExactEvidence(t *testing.T) {
 		]
 	}`
 	got := deliverTaskBriefForTest(t, input, claim.RoleImplementer)
+	if !strings.Contains(got, `"report_write_route":"reports"`) {
+		t.Fatalf("worker's brief omitted the confirmed durable report route:\n%s", got)
+	}
 	for _, want := range []string{
 		"Repair the retry loop.\n\nRetain the timeout paragraph.", "skill://test-driven-development", "docs/retry.md",
 		"Preserve caller-visible outcomes.", "acme/widgets#17", "2222222222222222222222222222222222222222",

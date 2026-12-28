@@ -332,9 +332,6 @@ func TestARowThatSpeaksForNoClaimOfARoleRefusesAClaim(t *testing.T) {
 		{"a controller notice of a claim's refused writes", func(named claim.Token) OutboxPayload {
 			return ControllerNotice{Kind: ClaimWriteRefusedNotice, Role: claim.RoleTester, Claim: named, Reason: "the claim's writes are refused"}
 		}},
-		{"a controller notice of a stalled tree", func(named claim.Token) OutboxPayload {
-			return ControllerNotice{Kind: TreeStalledNotice, Claim: named, Reason: "LEGION-208's tree has stopped"}
-		}},
 		{"a workspace check the pod's launcher reads", func(named claim.Token) OutboxPayload {
 			return IssueWorkspaceCheck{Tree: "LEGION-208", Generation: 1, TreeGeneration: 1, Launcher: true, Claim: named}
 		}},

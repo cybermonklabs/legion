@@ -46,7 +46,6 @@ type Issue struct {
 	ReleasedForWaitAt     *time.Time
 	SlotBinding           *SlotBinding `json:"-"`
 	MovedAt               time.Time
-	TreeStalledToldAt     *time.Time
 	ViewOf                string
 	ChildrenWait          *ChildrenWait
 	ChildrenWaitedAt      *time.Time

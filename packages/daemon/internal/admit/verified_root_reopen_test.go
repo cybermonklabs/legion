@@ -14,7 +14,6 @@ func TestNativeVerifiedRootWaitsForTheStoredReopenRatherThanItsRosterRow(t *test
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	admission.engine.UseTaskSynchronize()
 	const root = "LEGION-CLOSED"
 	putIssue(t, pool, record.Issue{
 		Key: root, Tree: root, Project: testProject, Title: "verified", Rank: "A", HandedOver: true,

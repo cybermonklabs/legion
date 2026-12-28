@@ -139,7 +139,9 @@ func TestTaskLaunchDoesNotSpawnUntilDispatchConfirms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: saved.Launch, Placement: confirmed.Placement}}
+	snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{
+		Number: saved.Launch, Placement: confirmed.Placement, ReportWriteRoute: confirmed.ReportWriteRoute,
+	}}
 	restarted := newIssueRig(t)
 	restarted.sup.store, restarted.sup.deps.Store = st, st
 	restarted.sup.deps.Specs = custodyPlacementSpecs{}
@@ -153,6 +155,27 @@ func TestTaskLaunchDoesNotSpawnUntilDispatchConfirms(t *testing.T) {
 	admitted, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "build", custodyTestAttempt)
 	if err != nil || !found || admitted.BindingID != saved.BindingID || admitted.ProcessGeneration == 0 {
 		t.Fatalf("custody after confirmed launch = %+v, %t, %v, want the same binding with a real process", admitted, found, err)
+	}
+
+	before := client.confirmations
+	for range 4 {
+		if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if client.confirmations != before {
+		t.Fatalf("reconciling a confirmed launch without a ready session sent %d more confirmation PUTs, want none", client.confirmations-before)
+	}
+
+	snapshot.Attempts[0].Launches[0].ReportWriteRoute = ""
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatal(err)
+	}
+	if client.confirmations != before+1 {
+		t.Fatalf("reconciling an earlier launch without a report route sent %d confirmation PUTs, want one", client.confirmations-before)
+	}
+	if launches := restarted.rt.CallsOf("Spawn"); len(launches) != 1 {
+		t.Fatalf("reconciling a held launch started more processes: %+v", launches)
 	}
 }
 
@@ -277,6 +300,7 @@ func (c *taskConfirmationTestClient) ConfirmTaskLaunch(_ context.Context, issue,
 		return report.Confirmation{}, &dispatch.Error{Status: http.StatusConflict}
 	}
 	c.confirmations++
-	return report.Confirmation{ReviewBase: c.reviewBase, Placement: &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue,
-		Repository: binding.Repository, PullRequest: binding.PullRequest, Revision: binding.Revision}}, nil
+	return report.Confirmation{ReportWriteRoute: "reports", ReviewBase: c.reviewBase,
+		Placement: &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue,
+			Repository: binding.Repository, PullRequest: binding.PullRequest, Revision: binding.Revision}}, nil
 }

@@ -320,10 +320,7 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 		Steps: config.DesignGateRootIssues.Steps()}, log, w.workflowCore)
 	admission := admit.New(records, engine, len(shapes), upgradeProject, log)
 	w.engine, w.admission, w.handlers = engine, admission, []intake.Handler{engine, admission}
-	if owed, err := w.owesEntryWork(ctx); err != nil || owed {
-		t.Fatalf("the entry sweep gate over migrated positional testers = %t, %v, want no work to enqueue", owed, err)
-	}
-	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now())
+	applyFactPass(t, pool, upgradeRoot, "upgrade-pass", w.handlers...)
 	for _, shape := range shapes {
 		stage, err := store.ReadTaskWorkflowImport(ctx, pool, shape.key)
 		if err != nil || stage.ID == "" || stage.Imported {
@@ -461,7 +458,7 @@ func upgradeOwedStartGivesItsEntry(t *testing.T, st *store.Store, issue record.I
 		t.Fatalf("read the entry the record holds %s's tester as given: %v", issue.Key, err)
 	}
 	if given != 1 {
-		t.Fatalf("the claim of %s was given entry %d once the start it owed ran, want 1: a claim at its role's entry is holding that entry's work, and the sweep sends it nothing",
+		t.Fatalf("the claim of %s was given entry %d once the start it owed ran, want 1: a claim at its role's entry is holding that entry's work, and a pass sends it nothing",
 			issue.Key, given)
 	}
 }

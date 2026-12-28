@@ -68,7 +68,7 @@ func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fa
 					}
 				}
 			}
-			return all, nil
+			return withoutTaskWorkers(ctx, tx, all)
 		})
 		switch {
 		case err != nil:
@@ -78,6 +78,30 @@ func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fa
 		}
 	}
 	return withAppliedFact(ctx, fact, reads, pending)
+}
+
+// withoutTaskWorkers drops the workers whose model the task launch record carries: a claim that
+// holds a task launch and no open step run. The supervisor records such a worker's model on its
+// launch from the worker's own answer (supervise.TaskModelAnswer), so no fact waits on its shim.
+func withoutTaskWorkers(ctx context.Context, tx pgx.Tx, agents []claim.Token) ([]claim.Token, error) {
+	if len(agents) == 0 {
+		return agents, nil
+	}
+	names := make([]string, len(agents))
+	for i, agent := range agents {
+		names[i] = string(agent)
+	}
+	rows, err := tx.Query(ctx, `select distinct l.claim_token from task_agent_launches l
+		where l.claim_token = any($1::text[])
+		  and not exists (select 1 from step_starts s where s.claim = l.claim_token and s.run = 'open')`, names)
+	if err != nil {
+		return nil, err
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(agents, func(agent claim.Token) bool { return slices.Contains(held, string(agent)) }), nil
 }
 
 func (e *Engine) factIssues(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([]string, error) {

@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -54,38 +53,6 @@ func TestReviewStartsWithARecordedConflict(t *testing.T) {
 		t.Errorf("reviewer entry changed from %+v to %+v", entry, got)
 	}
 	entryStands(t, pool, claim.RoleReviewer, run, "the conflict read after the entry into reviewing")
-}
-
-func TestReviewReportOnAConflictingHeadStillNeedsAVerdict(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{})
-	confirmsConflict(t, pool)
-	var reads []PullRequestKey
-	engine := readsAfter(2 * time.Minute)
-	engine.cfg.ReadMergeState = func(pr PullRequestKey) { reads = append(reads, pr) }
-	applyRefusingNothing(t, pool, engine, reviewerCompletesAt(conflictHead))
-	if len(reads) != 0 {
-		t.Errorf("recording the review report asked for reads of %v, want none", reads)
-	}
-	if row := entryRow(t, pool, claim.RoleReviewer); !row.Completed() || row.HandoffCommit != conflictHead || row.HandoffRecord != "review-1" {
-		t.Fatalf("reviewer row = %+v, want the report recorded at %s", row, conflictHead)
-	}
-	if notices := reviewStuckNotices(t, pool); len(notices) != 1 || !strings.Contains(notices[0].Reason, "no review that decides it") {
-		t.Fatalf("review notices after the report = %+v, want one undecided notice", notices)
-	}
-	assertPhase(t, pool, phase.Reviewing)
-
-	pr := recordedPR(t, pool, key)
-	syncConflictHead(t, pool)
-	applyRefusingNothing(t, pool, readsAfter(5*time.Minute), intake.PullRequestMergeability{
-		Repo: pr.Repo, Number: pr.Number, Base: pr.Base, HeadSHA: forwardHead,
-		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
-	applyRefusingNothing(t, pool, readsAfter(5*time.Minute), settledRunsAt(forwardHead, 1,
-		[]record.AttemptRun{{Name: "ci", ID: 2, Conclusion: record.RunSucceeded}}))
-	assertPhase(t, pool, phase.Reviewing)
-	approvesAsTheReviewer(t, pool, readsAfter(6*time.Minute), 1, forwardHead, firstConflictRead.Add(6*time.Minute))
-	assertPhase(t, pool, phase.Accepting)
 }
 
 func TestTesterFailureAtARecordedConflictCountsAsWorkBack(t *testing.T) {

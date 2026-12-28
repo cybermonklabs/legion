@@ -175,8 +175,7 @@ func TestARetainedRetroStartStandsOnlyForTheTaskOfItsClaimsRun(t *testing.T) {
 				if err := records.MarkRetroStarted(ctx, tx, rig.issue.Key, 1, started); err != nil {
 					return err
 				}
-				return records.OpenRetroAfterClose(ctx, tx, rig.issue.Key, 1, rig.issue.Tree, started,
-					started.Add(workflow.RetroAfterCloseBound), agent, entry)
+				return records.OpenRetroAfterClose(ctx, tx, rig.issue.Key, 1, rig.issue.Tree, started, agent, entry)
 			}); err != nil {
 				t.Fatalf("open the retro of run 1 on b's entry %d: %v", entry, err)
 			}

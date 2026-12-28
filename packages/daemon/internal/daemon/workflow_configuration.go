@@ -21,9 +21,6 @@ import (
 )
 
 func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispatch.HTTPClient) error {
-	// The task workflow owns the daemon's engine from its build, not from the NATS connect: a fact
-	// applied before connect must not take an old-flow branch (task_synchronize_boot_test.go).
-	w.engine.UseTaskSynchronize()
 	deployment := cfg.Deployment()
 	project := cfg.Projects[cfg.Project]
 	var defaults []taskgraph.Role
@@ -35,7 +32,10 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 		})
 	}
 	w.taskReady = make(chan struct{})
-	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+		if err := w.recordEventPriorities(ctx, snapshot, hint); err != nil {
+			return err
+		}
 		return w.applyTaskSnapshot(ctx, snapshot, client, defaults)
 	})
 	if err != nil {
@@ -67,7 +67,10 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 	queue.ready = w.taskReady
 	queue.bootPass = w.bootRecord
 	w.taskIssues = queue
-	w.admission.UseTaskReader(w.readAdmittedTask)
+	w.admission.UseTaskReader(func(issue string) {
+		w.readAdmittedTask(issue)
+		w.wakeAdmittedArchitect(issue)
+	})
 	w.admission.UseTaskAdmission(client.WorkflowSnapshot, w.wakeIssueReconcile)
 	w.admission.UseTaskWorkReadiness(w.taskWorkNeedsSlot)
 	w.admission.UseTaskWaitOwnership(w.ownsStandingAdmissionWait)
@@ -142,8 +145,6 @@ func workflowAdmission(records record.Store, engine *workflow.Engine, cfg config
 	admission := admit.New(records, engine, cfg.AdmissionCap, cfg.Project, log)
 	admission.UseClock(clock)
 	admission.UseExperiments(cfg.ExperimentsDeclared())
-	admission.UseStalledTreeNotice(cfg.StalledTreeNotice)
-	admission.UseWorkerSilence(cfg.WorkerSilence, cfg.WorkerBackground)
 	admission.UseP0Bound(cfg.AdmissionP0Bound)
 	return admission
 }

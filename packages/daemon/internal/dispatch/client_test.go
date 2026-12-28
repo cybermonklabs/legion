@@ -24,11 +24,79 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const dispatchToken = "dispatch-test-token"
+
+func TestConfirmTaskLaunchRequiresMarkedReportBinding(t *testing.T) {
+	const launchPath = "/api/v2/issues/LEGION-208/runs/da744dc4-98bb-43b1-88a5-ae2606370011/launches/1"
+	const durableCatalogue = `{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`
+	binding := report.Binding{TeamRun: "d4fadf1f-93d1-42ba-ae2b-e3d77b14beb7",
+		BindingID: "4639ffd5-d7d4-4a0f-864d-136ef2fc4c3c", ReadinessRevision: 7}
+	for _, tc := range []struct {
+		name       string
+		catalogue  string
+		bindStatus int
+		answer     string
+		durable    bool
+	}{
+		{"prior catalogue refuses before binding", `{"paths":{"/api/v2/issues/{key}/runs/{run}/report":{"put":{}}}}`, 0, "", false},
+		{"mixed replica refuses the marked bind", durableCatalogue, http.StatusBadRequest, "", false},
+		{"an unmarked answer cannot deliver the launch", durableCatalogue, http.StatusOK, `{"placement":{"workspace":"issue","place_key":"LEGION-208"}}`, false},
+		{"durable producer confirms the first launch", durableCatalogue, http.StatusOK, `{"placement":{"workspace":"issue","place_key":"LEGION-208"},"report_write_route":"reports"}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := make(chan string, 3)
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assertBearer(t, r)
+				calls <- r.Method + " " + r.URL.RequestURI()
+				switch r.Method {
+				case http.MethodGet:
+					writeJSON(t, w, json.RawMessage(tc.catalogue))
+				case http.MethodPut:
+					if r.URL.Path != launchPath || r.URL.RawQuery != "report_write_route=reports" {
+						t.Errorf("confirmation PUT = %s, want the marked task launch path", r.URL)
+					}
+					var got report.Binding
+					if err := json.NewDecoder(r.Body).Decode(&got); err != nil || got != binding {
+						t.Errorf("confirmation submitted %+v, %v, want the exact reserved binding %+v", got, err, binding)
+					}
+					if tc.bindStatus == http.StatusOK {
+						writeJSON(t, w, json.RawMessage(tc.answer))
+						return
+					}
+					w.WriteHeader(http.StatusBadRequest)
+					writeJSON(t, w, json.RawMessage(`{"code":"QUERY_KEY_UNKNOWN","error":"unknown query key"}`))
+				}
+			})
+			server := httptest.NewServer(handler)
+			defer server.Close()
+			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+			got, err := client.ConfirmTaskLaunch(t.Context(), "LEGION-208", "da744dc4-98bb-43b1-88a5-ae2606370011", 1, binding)
+			wantCalls := []string{"GET /api/v2/openapi"}
+			if tc.bindStatus != 0 {
+				wantCalls = append(wantCalls, "PUT "+launchPath+"?report_write_route=reports")
+			}
+			var sent []string
+			for len(calls) > 0 {
+				sent = append(sent, <-calls)
+			}
+			if !slices.Equal(sent, wantCalls) {
+				t.Fatalf("task launch sent %q, want %q", sent, wantCalls)
+			}
+			if tc.durable {
+				if err != nil || got.Placement == nil || got.Placement.PlaceKey != "LEGION-208" || got.ReportWriteRoute != "reports" {
+					t.Fatalf("durable confirmation = %+v (%v)", got, err)
+				}
+			} else if err == nil || got.Placement != nil {
+				t.Fatalf("incompatible confirmation = %+v (%v), want refusal before delivery", got, err)
+			}
+		})
+	}
+}
 
 func TestRankOrderReadsDispatchsCommittedOrderOfTheProject(t *testing.T) {
 	for _, tc := range []struct {

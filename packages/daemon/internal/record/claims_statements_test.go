@@ -231,10 +231,6 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, err := s.IssueClaims(ctx, tx, "legion", "LEGION-7")
 			return err
 		}),
-		recordOne("internal/record Postgres.ProjectClaims 1", scansOf(issueScan(10)), func(ctx context.Context, tx pgx.Tx) error {
-			_, err := s.ProjectClaims(ctx, tx, "legion", []string{"LEGION-7", "LEGION-8"})
-			return err
-		}),
 		recordOne("internal/record Postgres.RecentClaimIssues 1",
 			scansOf(pgplan.Scan{Index: "claims_issue_lifecycle", Rows: pgplan.FixtureLegion},
 				pgplan.Scan{Index: "claims_tree", Key: []string{"tree"}, Rows: pgplan.FixtureLegion}), func(ctx context.Context, tx pgx.Tx) error {
@@ -406,48 +402,6 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	if want := recordInventory(t); !slices.Equal(keys, want) {
 		t.Errorf("the plan rows hold the lines\n%v\nwant the inventory's internal/record lines\n%v", keys, want)
 	}
-}
-
-func TestProjectClaimsSelectsRequestedIssuesAndProject(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := migratedStore(t)
-	if _, err := st.Pool().Exec(ctx, pgplan.ClaimsFixture); err != nil {
-		t.Fatalf("seed claims: %v", err)
-	}
-	inTx(t, st, func(tx pgx.Tx) {
-		_, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-			launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-			values ('other-41', 'other', 'LEGION-41', 'LEGION-41', 'tester', 0, '', '', 'idle', 0, 0, 0, 0);
-			update claims set step_at = '2026-01-02 03:04:05+00', turn_started_at = '2026-01-02 03:00:00+00'
-			where token = 'legion-legion-legion-41-implementer'`)
-		must(t, err)
-		got, err := NewStore().ProjectClaims(ctx, tx, "legion", []string{"LEGION-41", "LEGION-42"})
-		must(t, err)
-		slices.SortFunc(got, func(a, b TreeClaim) int { return strings.Compare(string(a.Token), string(b.Token)) })
-		want := []TreeClaim{
-			{Token: "legion-legion-legion-41-implementer", Issue: "LEGION-41", State: supervise.StateWorking},
-			{Token: "legion-legion-legion-41-implementer-2", Issue: "LEGION-41", State: supervise.StateIdle},
-			{Token: "legion-legion-legion-42-architect", Issue: "LEGION-42", State: supervise.StateIdle},
-		}
-		step := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-		turn := time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
-		if len(got) != len(want) {
-			t.Fatalf("ProjectClaims = %+v, want three claims %+v", got, want)
-		}
-		if !got[0].StepAt.Equal(step) || !got[0].TurnStartedAt.Equal(turn) {
-			t.Fatalf("ProjectClaims step times = %s, %s; want %s, %s", got[0].StepAt, got[0].TurnStartedAt, step, turn)
-		}
-		got[0].StepAt, got[0].TurnStartedAt = time.Time{}, time.Time{}
-		if !slices.Equal(got, want) {
-			t.Fatalf("ProjectClaims = %+v, want %+v", got, want)
-		}
-		empty, err := NewStore().ProjectClaims(ctx, tx, "legion", nil)
-		must(t, err)
-		if len(empty) != 0 {
-			t.Fatalf("ProjectClaims with no issues = %+v, want none", empty)
-		}
-	})
 }
 
 func TestKeptReadsAndClaimsRespectTheHoldingClaimsTree(t *testing.T) {

@@ -15,12 +15,12 @@ const (
 func Vocabulary() []Fact {
 	return []Fact{
 		BackwardMove{}, BasePush{}, BasisChangesRead{}, CatchUpApplied{}, CheckBound{}, CheckLookEnded{},
-		CheckReport{}, CheckWakeDue{}, ChildAdoption{}, ClaimFailed{}, ClaimLaunched{}, ClaimReady{},
+		CheckReport{}, CheckWakeDue{}, CheckWakeRescheduled{}, ChildAdoption{}, ClaimFailed{}, ClaimLaunched{}, ClaimReady{},
 		ClaimWriteRefused{}, CloseChecksRead{}, CloseRoot{}, ConflictConfirmDone{}, ControllerMemoryGuardKill{},
 		ControllerTick{}, DaemonBooted{}, DefectReport{}, DefectWithdrawal{},
 		DispatchApprovalMoved{}, DispatchArtifact{}, DispatchAskClosed{}, DispatchAskOpened{}, DispatchAskReply{},
 		DispatchAskRestored{}, DispatchCheckState{}, DispatchClaim{}, DispatchConsumerPosition{}, DispatchIssue{},
-		DispatchResultChanged{}, EntrySweep{}, ForeignIssue{}, ForwardMergeComputed{}, GateAboveDispatch{},
+		DispatchResultChanged{}, ForeignIssue{}, ForwardMergeComputed{}, GateAboveDispatch{},
 		GateRegistered{}, GateRequestFound{}, GoalCheckDue{}, HandoffComplete{}, Handover{}, LingerDeadline{}, LingerExpired{},
 		ListenerWake{}, MemoryGuardKill{}, MergeQueueReadDone{}, MergeRead{}, MergeSnapshotRead{}, MergeUnread{},
 		OlderPluginTask{}, OwedPass{}, OwnersAcceptanceRepair{}, P0BoundChanged{}, PendingBasisRead{}, PlanGiven{},
@@ -29,7 +29,7 @@ func Vocabulary() []Fact {
 		PullRequestMergeStateUnread{}, PullRequestMergeability{}, PullRequestMerged{}, PullRequestMissing{},
 		PullRequestOpened{}, PullRequestReview{}, PullRequestReviewRequests{}, PullRequestStreamRead{},
 		PullRequestSynchronized{}, PullRequestUnwatched{}, Push{}, RankDecisionRead{}, RankExpired{}, RankOrder{},
-		ReparentRead{}, RestartPhase{}, RetroBoundEnded{}, RetroReport{},
+		ReparentRead{}, RestartPhase{}, RetroReport{},
 		SessionLost{}, SessionStoreFault{}, SignOff{}, SignalDeadline{}, TaskConfirmed{}, TaskJoined{},
 		TaskStopped{}, VolumeNearFull{}, WaitDeclared{}, WaitDue{}, WaitNews{},
 	}
@@ -40,6 +40,7 @@ var owned = []engine.Owned{
 
 	engine.Own[BackwardMove](OwnerWorkflow, engine.RetryUnspent),
 	engine.Own[CheckReport](OwnerWorkflow, engine.RetryUnspent),
+	engine.Own[CheckWakeRescheduled](OwnerWorkflow, engine.RetryUnspent),
 	engine.Own[CloseRoot](OwnerWorkflow, engine.RetryUnspent),
 	engine.Own[GateRegistered](OwnerWorkflow, engine.RetryUnspent),
 	engine.Own[HandoffComplete](OwnerWorkflow, engine.RetryUnspent),
@@ -93,7 +94,6 @@ var owned = []engine.Owned{
 	engine.Own[DispatchCheckState](OwnerWorkflow, engine.Final),
 	engine.Own[DispatchIssue](OwnerWorkflow, engine.Final),
 	engine.Own[DispatchResultChanged](OwnerWorkflow, engine.Final),
-	engine.Own[EntrySweep](OwnerWorkflow, engine.Final),
 	engine.Own[ForwardMergeComputed](OwnerWorkflow, engine.Final),
 	engine.Own[GateAboveDispatch](OwnerWorkflow, engine.Final),
 	engine.Own[GateRequestFound](OwnerWorkflow, engine.Final),
@@ -125,7 +125,6 @@ var owned = []engine.Owned{
 	engine.Own[Push](OwnerWorkflow, engine.Final),
 	engine.Own[ReparentRead](OwnerWorkflow, engine.Final),
 	engine.Own[RestartPhase](OwnerWorkflow, engine.Final),
-	engine.Own[RetroBoundEnded](OwnerWorkflow, engine.Final),
 	engine.Own[SessionLost](OwnerWorkflow, engine.Final),
 	engine.Own[SessionStoreFault](OwnerWorkflow, engine.Final),
 	engine.Own[VolumeNearFull](OwnerWorkflow, engine.Final),

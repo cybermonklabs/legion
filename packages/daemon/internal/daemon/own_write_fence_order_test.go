@@ -1,13 +1,9 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -15,10 +11,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -53,12 +48,10 @@ type fenceOrderAnswer struct {
 type fenceOrderCaller struct {
 	dispatch.Client
 	before, after *fenceOrderGate
-	entered       chan string
 	answered      chan fenceOrderAnswer
 }
 
 func (d *fenceOrderCaller) SetStatusAtKeyed(ctx context.Context, reading dispatch.Issue, status, key string) (dispatch.Issue, error) {
-	d.entered <- key
 	if err := d.before.hold(ctx); err != nil {
 		return dispatch.Issue{}, err
 	}
@@ -109,100 +102,6 @@ func (d *fenceOrderWriter) SetStatusAt(ctx context.Context, read dispatch.Issue,
 	return d.Client.SetStatusAt(ctx, read, status)
 }
 
-type fenceOrderActive struct {
-	dispatch.Client
-	before  *fenceOrderGate
-	entered chan struct{}
-	once    sync.Once
-}
-
-func (d *fenceOrderActive) hold(ctx context.Context) error {
-	var err error
-	d.once.Do(func() {
-		d.entered <- struct{}{}
-		err = d.before.hold(ctx)
-	})
-	return err
-}
-
-func (d *fenceOrderActive) SetStatusAt(ctx context.Context, read dispatch.Issue, status string) (dispatch.Issue, error) {
-	if err := d.hold(ctx); err != nil {
-		return dispatch.Issue{}, err
-	}
-	return d.Client.SetStatusAt(ctx, read, status)
-}
-
-type fenceOrderHTTP struct {
-	done   chan *httptest.ResponseRecorder
-	answer *httptest.ResponseRecorder
-}
-
-func startFenceOrderHTTP(t *testing.T, handler http.Handler, path string, fields map[string]any) *fenceOrderHTTP {
-	t.Helper()
-	body, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatal(err)
-	}
-	call := &fenceOrderHTTP{done: make(chan *httptest.ResponseRecorder, 1)}
-	t.Cleanup(func() { call.finish(t) })
-	go func() {
-		answer := httptest.NewRecorder()
-		handler.ServeHTTP(answer, httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, bytes.NewReader(body)))
-		call.done <- answer
-	}()
-	return call
-}
-
-func (c *fenceOrderHTTP) finish(t *testing.T) *httptest.ResponseRecorder {
-	t.Helper()
-	if c.answer == nil {
-		c.answer = testwait.Receive(t, "the fence-order route to finish", c.done)
-	}
-	return c.answer
-}
-
-func receiveBeforeAnswer[G any](t *testing.T, what string, gate <-chan G, call *fenceOrderHTTP) G {
-	t.Helper()
-	type first struct {
-		gate   G
-		answer *httptest.ResponseRecorder
-	}
-	raced := make(chan first, 1)
-	go func() {
-		select {
-		case got := <-gate:
-			raced <- first{gate: got}
-		case answer := <-call.done:
-			call.done <- answer
-			raced <- first{answer: answer}
-		}
-	}()
-	got := testwait.Receive(t, what, raced)
-	if got.answer != nil {
-		call.answer = got.answer
-		t.Fatalf("%s: the route answered first, %d %s", what, got.answer.Code, got.answer.Body)
-	}
-	return got.gate
-}
-
-func fenceOrderAPI(r *causalRig, client dispatch.Client) http.Handler {
-	return api.NewServer("127.0.0.1", 0, api.Options{Project: mnwToken, DispatchProject: mnwProject,
-		Steps: config.DesignGateRootIssues.Steps(), Supervisor: r.sup, Grants: r.grants, Pool: r.pool, Record: r.records,
-		Handlers: r.handlers, Dispatch: client, Acceptance: r.engine, PrepareRepository: r.w.prepareObserved, Log: quietLogger(),
-	}).Handler
-}
-
-func startFenceOrderStatus(t *testing.T, r *causalRig, client dispatch.Client, sequence int64) *fenceOrderHTTP {
-	t.Helper()
-	grant, err := r.grants.MintController("ses-fence-order-controller", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return startFenceOrderHTTP(t, fenceOrderAPI(r, client), "/legion/v1/issues/status", map[string]any{
-		"grantId": grant.ID, "issue": mnwChild, "status": "todo", "expectedSequence": sequence,
-	})
-}
-
 func enqueueFenceOrderStatus(t *testing.T, r *causalRig, observed string) int64 {
 	t.Helper()
 	var id int64
@@ -243,13 +142,29 @@ func runFenceOrder(t *testing.T, statusFirst bool) {
 	}
 	requestsBefore := fenceOrderRequests(t, r)
 	original := &fenceOrderCaller{Client: r.client, before: newFenceOrderGate(), after: newFenceOrderGate(),
-		entered: make(chan string, 1), answered: make(chan fenceOrderAnswer, 1)}
+		answered: make(chan fenceOrderAnswer, 1)}
 	defer original.before.open()
 	defer original.after.open()
-	call := startFenceOrderStatus(t, r, original, reading.LastSeq)
-	operation := receiveBeforeAnswer[string](t, "the original route to reserve its reading before sending", original.entered, call)
+	write := record.OwnWriteAsker{Issue: mnwChild, ReadingSeq: reading.LastSeq, Status: "todo",
+		Requester: claim.RoleController, Operation: "legion:set_status:" + mnwChild + ":in-flight"}
+	operation := write.Operation
+	originalDone := make(chan error, 1)
+	t.Cleanup(func() {
+		if originalDone != nil {
+			testwait.Receive(t, "the pending write to finish during cleanup", originalDone)
+		}
+	})
+	go func(done chan<- error) {
+		done <- intake.WriteOwnStatus(r.ctx, r.pool, r.records, intake.OwnWrite{Asker: write,
+			Send: func(row record.OwnWriteAsker, _ bool) (bool, error) {
+				_, err := original.SetStatusAtKeyed(r.ctx, reading, row.Status, row.Operation)
+				return dispatch.VerdictOf(err) == dispatch.Refused, err
+			},
+		})
+	}(originalDone)
+	testwait.Receive(t, "the pending write to reserve its reading before sending", original.before.reached)
 	if !r.pool.InFlight().Active(operation) {
-		t.Fatal("the original route is not locally in flight at its reserved reading")
+		t.Fatal("the pending write is not locally in flight at its reserved reading")
 	}
 	standing := ownWriteRowsIn(t, r.pool, mnwChild)
 	if want := []string{fmt.Sprintf(`(%d,todo,controller,"")`, reading.LastSeq)}; !slices.Equal(standing, want) {
@@ -316,13 +231,15 @@ func runFenceOrder(t *testing.T, statusFirst bool) {
 		}
 	}
 	original.after.open()
-	answer := call.finish(t)
-	wantCode := http.StatusConflict
+	writeErr := testwait.Receive(t, "the original write to finish", originalDone)
+	originalDone = nil
+	wantVerdict := dispatch.Refused
 	if statusFirst {
-		wantCode = http.StatusBadGateway
+		wantVerdict = dispatch.Unsettled
 	}
-	if answer.Code != wantCode || r.pool.InFlight().Active(operation) {
-		t.Fatalf("the original route = %d %s, in flight %v; want %d and its registration released", answer.Code, answer.Body, r.pool.InFlight().Active(operation), wantCode)
+	if verdict := dispatch.VerdictOf(writeErr); verdict != wantVerdict || r.pool.InFlight().Active(operation) {
+		t.Fatalf("the original write = %v (verdict %v), in flight %v; want verdict %v and its registration released",
+			writeErr, verdict, r.pool.InFlight().Active(operation), wantVerdict)
 	}
 	events := loggedEventsAfter(t, r.client, mnwChild, reading.LastSeq)
 	statusEvents := issueFactsOf(events)
@@ -364,67 +281,8 @@ func runFenceOrder(t *testing.T, statusFirst bool) {
 	}
 }
 
-func TestAnOutboxFenceOrdersAnInFlightRouteAgainstScratchDispatch(t *testing.T) {
+func TestAnOutboxFenceOrdersAnInFlightStatusWriteAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	t.Run("status-commits-before-fence", func(t *testing.T) { runFenceOrder(t, true) })
 	t.Run("fence-commits-before-status", func(t *testing.T) { runFenceOrder(t, false) })
-}
-
-func TestARefusedRouteLeavesAnActiveOutboxWriterUnfencedAgainstScratchDispatch(t *testing.T) {
-	t.Parallel()
-	r := newFenceOrderRig(t)
-	reading, err := r.client.IssueRow(r.ctx, mnwChild)
-	if err != nil {
-		t.Fatal(err)
-	}
-	requestsBefore := fenceOrderRequests(t, r)
-	active := &fenceOrderActive{Client: r.client, before: newFenceOrderGate(), entered: make(chan struct{}, 1)}
-	defer active.before.open()
-	id := enqueueFenceOrderStatus(t, r, reading.Status)
-	operation := fmt.Sprintf("legion:outbox:%d", id)
-	r.runner.dispatch = active
-	outboxDone := make(chan error, 1)
-	t.Cleanup(func() {
-		if outboxDone != nil {
-			testwait.Receive(t, "the active outbox turn to finish during cleanup", outboxDone)
-		}
-	})
-	go func() { outboxDone <- r.runner.RunOnce(r.ctx) }()
-	testwait.Receive(t, "the daemon writer to reserve its reading and reach its unsent request", active.entered)
-	standing := ownWriteRowsIn(t, r.pool, mnwChild)
-	if want := []string{fmt.Sprintf(`(%d,todo,"","")`, reading.LastSeq)}; !slices.Equal(standing, want) {
-		t.Fatalf("the active outbox reservation = %q, want %q", standing, want)
-	}
-	refused := r.beginCausalRoute(t, record.RequesterPerson, causalLanded)
-	if !refused.finished || len(refused.remote.keys) != 0 || refused.own != nil || refused.echo != nil || refused.request != nil {
-		t.Fatalf("the refused route = %+v, want 409 with no status request, own fact, event or request", refused)
-	}
-	if after, err := r.client.IssueRow(r.ctx, mnwChild); err != nil || after.LastSeq != reading.LastSeq || after.Status != reading.Status {
-		t.Fatalf("the refused route fenced the active outbox writer: %+v, %v; want %+v", after, err, reading)
-	}
-	if events := loggedEventsAfter(t, r.client, mnwChild, reading.LastSeq); len(events) != 0 {
-		t.Fatalf("the refused route left events %+v while the outbox writer was active, want none", events)
-	}
-	if got := ownWriteRowsIn(t, r.pool, mnwChild); !slices.Equal(got, standing) {
-		t.Fatalf("the refused route changed the active outbox reservation from %q to %q", standing, got)
-	}
-	if got := fenceOrderRequests(t, r); !slices.Equal(got, requestsBefore) {
-		t.Fatalf("the refused route changed requests from %q to %q", requestsBefore, got)
-	}
-	if !r.pool.InFlight().Active(operation) {
-		t.Fatalf("the outbox writer's operation %q is not locally in flight", operation)
-	}
-	active.before.open()
-	if err := testwait.Receive(t, "the unfenced outbox turn to finish", outboxDone); err != nil {
-		t.Fatal(err)
-	}
-	outboxDone = nil
-	if r.pool.InFlight().Active(operation) {
-		t.Fatalf("the finished outbox operation %q is still registered in flight", operation)
-	}
-	events := loggedEventsAfter(t, r.client, mnwChild, reading.LastSeq)
-	facts := issueFactsOf(events)
-	if len(events) != 1 || len(facts) != 1 || !facts[0].DaemonActor || facts[0].Status != "todo" || facts[0].Seq != reading.LastSeq+1 {
-		t.Fatalf("the released outbox writer's events = %+v, want its one real todo write at the original reading and no fence", events)
-	}
 }

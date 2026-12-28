@@ -162,6 +162,12 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		lostCreate = s.UID
 	}
 	pod := r.storedPod(s.Name)
+	if spec.WaitForPodRound && !taskPod {
+		pod, err = r.pinnedIssuePod(bounded, s)
+		if err != nil {
+			return fail("read the issue pod for its pinned production start", err)
+		}
+	}
 	if taskPod && (pod == nil || string(pod.UID) != spec.TaskPodUID || !r.livePod(s, pod) || beforeLaunchers(pod)) {
 		return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
 	}
@@ -399,6 +405,18 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
 		}
 		if spec.WaitForPodRound && covered {
+			currentSandbox, err := r.pinnedIssueSandbox(bounded, s)
+			if err != nil {
+				return fail("keep the judged issue sandbox", err)
+			}
+			currentPod, err := r.pinnedIssuePod(bounded, currentSandbox)
+			if err != nil {
+				return fail("keep the judged issue pod", err)
+			}
+			if currentSandbox.ResourceVersion != s.ResourceVersion || !sameJudgedPod(pod, currentPod) {
+				return fail("keep the judged issue pod and sandbox", runtime.ErrTaskPodHeld)
+			}
+			s, pod = currentSandbox, currentPod
 			standing := r.podLiveness(pod, s.UID, false, ownsKeptVolume(s))
 			if standing.live && !standing.stuck && !beforeLaunchers(pod) {
 				return fail("keep the live issue pod for its update round", &runtime.AwaitingPodRound{
@@ -610,11 +628,15 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
 		}
 	} else if spec.WaitForPodRound {
-		current, err := r.apiPod(starting, s.Name)
+		currentSandbox, err := r.pinnedIssueSandbox(starting, s)
 		if err != nil {
-			return fail("read the selected issue pod", errors.Join(runtime.ErrTaskPodHeld, err))
+			return fail("read the selected issue sandbox", err)
 		}
-		if current == nil || string(current.UID) != loc.Sandbox.PodUID || !r.livePod(s, current) {
+		current, err := r.pinnedIssuePod(starting, currentSandbox)
+		if err != nil {
+			return fail("read the selected issue pod", err)
+		}
+		if current == nil || string(current.UID) != loc.Sandbox.PodUID || !r.livePod(currentSandbox, current) {
 			return fail("keep the selected issue pod", runtime.ErrTaskPodHeld)
 		}
 	}
@@ -662,6 +684,35 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	r.launchedDispatchToken(loc, carried)
 	r.join(loc)
 	return loc, nil
+}
+
+func (r *Runtime) pinnedIssueSandbox(ctx context.Context, expected *sandbox) (*sandbox, error) {
+	current, err := r.readSandbox(ctx, expected.Name)
+	if err != nil {
+		return nil, errors.Join(runtime.ErrTaskPodHeld, err)
+	}
+	if current == nil || current.UID != expected.UID || current.DeletionTimestamp != nil {
+		return nil, runtime.ErrTaskPodHeld
+	}
+	return current, nil
+}
+
+func (r *Runtime) pinnedIssuePod(ctx context.Context, s *sandbox) (*corev1.Pod, error) {
+	pod, err := r.apiPod(ctx, s.Name)
+	if err != nil {
+		return nil, errors.Join(runtime.ErrTaskPodHeld, err)
+	}
+	if pod != nil && (!ownedBy(pod, s.UID) || pod.DeletionTimestamp != nil) {
+		return nil, runtime.ErrTaskPodHeld
+	}
+	return pod, nil
+}
+
+func sameJudgedPod(judged, current *corev1.Pod) bool {
+	if judged == nil || current == nil {
+		return judged == current
+	}
+	return judged.UID == current.UID && judged.ResourceVersion == current.ResourceVersion
 }
 
 func prepareTaskPodStart(ctx context.Context, spec runtime.SpawnSpec, loc runtime.Locator) error {
@@ -1158,6 +1209,15 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 				{Op: "add", Path: labelPatchPath(labelTree), Value: tree},
 			}
 			if s.mode() != modeSuspended {
+				if l.spec.WaitForPodRound {
+					pod, err := r.pinnedIssuePod(ctx, s)
+					if err != nil {
+						return nil, err
+					}
+					if pod != nil && !terminal(pod) {
+						return nil, r.awaitingPodRound(&l, pod, "the sandbox still holds the previous tree's pod")
+					}
+				}
 				running, err := r.store.IssueRunsElsewhere(ctx, r.project, l.spec.Issue, l.spec.Tree)
 				if err != nil {
 					return nil, fmt.Errorf("sandbox %s, made for tree %s: %w", l.name, s.Labels[labelTree], err)

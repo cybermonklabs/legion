@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -41,8 +42,18 @@ func TestCarrierAuthoredPlanCancellationStoresItsReasonInDispatch(t *testing.T) 
 	if status, body := put("drop", reason); status != http.StatusOK {
 		t.Fatalf("identical replay returned %d %s", status, body)
 	}
-	if status, body := put("drop", "Different reason."); status != http.StatusConflict || !strings.Contains(string(body), "different cancellation write") {
-		t.Fatalf("changed replay returned %d %s", status, body)
+	status, body := put("drop", "Different reason.")
+	var refusal struct {
+		Code    string `json:"code"`
+		Reasons []struct {
+			Task   string `json:"task"`
+			Reason string `json:"reason"`
+		} `json:"reasons"`
+	}
+	if err := json.Unmarshal(body, &refusal); status != http.StatusConflict || err != nil || refusal.Code != "PLAN_REFUSED" ||
+		len(refusal.Reasons) != 1 || refusal.Reasons[0].Task != "" ||
+		refusal.Reasons[0].Reason != "this plan version already recorded a different disposition write" {
+		t.Fatalf("changed replay returned %d %s, want 409 PLAN_REFUSED for the different disposition write", status, body)
 	}
 	var snapshot dispatch.WorkflowSnapshot
 	dispatchCallAs(t, rig.baseURL, http.MethodGet, "/api/v2/issues/"+issue.Key+"/workflow", nil, &snapshot, asPerson)

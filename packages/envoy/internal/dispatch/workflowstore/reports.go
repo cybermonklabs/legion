@@ -67,17 +67,19 @@ type RunLaunch struct {
 	Run, Session, BindingID string
 	Number, Start           int64
 	Retired                 bool
+	DurableReports          bool
 	AgentKey                string
 	Placement               *report.Placement
 	EndResult               string
 	ReadinessRevision       int64
 }
 
-const launchColumns = `run_id::text, session, binding_id::text, launch, start_no, retired, coalesce(end_result, ''), coalesce(readiness_revision, 0)`
+const launchColumns = `run_id::text, session, binding_id::text, launch, start_no, retired, coalesce(end_result, ''), coalesce(readiness_revision, 0), durable_reports`
 
 func scanRunLaunch(row pgx.Row) (RunLaunch, error) {
 	var launch RunLaunch
-	err := row.Scan(&launch.Run, &launch.Session, &launch.BindingID, &launch.Number, &launch.Start, &launch.Retired, &launch.EndResult, &launch.ReadinessRevision, &launch.Placement)
+	err := row.Scan(&launch.Run, &launch.Session, &launch.BindingID, &launch.Number, &launch.Start, &launch.Retired,
+		&launch.EndResult, &launch.ReadinessRevision, &launch.DurableReports, &launch.Placement)
 	return launch, err
 }
 
@@ -103,9 +105,9 @@ func (run ReportRun) BindLaunch(ctx context.Context, tx pgx.Tx, launch RunLaunch
 		}
 	}
 	_, err := tx.Exec(ctx, `
-		insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-	`, run.Issue, run.ID, launch.Number, run.Task, run.Kind, run.Place, launch.Start, launch.Session, launch.BindingID)
+		insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, durable_reports)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+	`, run.Issue, run.ID, launch.Number, run.Task, run.Kind, run.Place, launch.Start, launch.Session, launch.BindingID, launch.DurableReports)
 	return err
 }
 

@@ -461,14 +461,19 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	var modelChecked bool
 	var launchSpec taskLaunchSpec
 	heldSession := launch.Session
+	confirmedReportRoute := false
 	for _, prior := range attempt.Launches {
-		if prior.Number == launch.Launch && !prior.Retired && prior.Session != "" {
+		if prior.Number != launch.Launch || prior.Retired {
+			continue
+		}
+		confirmedReportRoute = prior.Placement != nil && prior.ReportWriteRoute == report.DurableWriteRoute
+		if prior.Session != "" {
 			if heldSession != "" && heldSession != prior.Session {
 				return nil
 			}
 			heldSession = prior.Session
-			break
 		}
+		break
 	}
 	readyProcess := c.Locator != nil && c.ProcessEndedAt().IsZero() && (c.State == supervise.StateReady || c.State == supervise.StateIdle)
 	endedProcess := c.State == supervise.StateQueued && !c.ProcessEndedAt().IsZero()
@@ -509,6 +514,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return nil
 	}
 	if recoverNotice != nil && replaceSession != "" {
+		return nil
+	}
+	awaitingProcessSession := launch.ProcessGeneration != 0 ||
+		replaceSession == "" && !restartReview && c.Locator != nil && c.ProcessEndedAt().IsZero()
+	if binding.Session == "" && awaitingProcessSession && confirmedReportRoute {
 		return nil
 	}
 	confirmed, err := client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, binding)
@@ -553,7 +563,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		return m.Handle(ctx, delivery)
 	}
-	if launch.ProcessGeneration != 0 || replaceSession == "" && !restartReview && c.Locator != nil && c.ProcessEndedAt().IsZero() {
+	if awaitingProcessSession {
 		return nil
 	}
 	if !modelChecked {
@@ -597,7 +607,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 		if current.Placement == nil || *current.Placement != *confirmed.Placement || current.ReviewBase != confirmed.ReviewBase ||
-			!report.SameReviewComparison(current.ReviewComparison, confirmed.ReviewComparison) {
+			current.ReportWriteRoute != confirmed.ReportWriteRoute || !report.SameReviewComparison(current.ReviewComparison, confirmed.ReviewComparison) {
 			return store.ErrTaskCustodyChanged
 		}
 		return launchAllowed(ctx)
@@ -641,9 +651,13 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		launch.RecoveryNotice = c.Pending.ID
 	}
+	var startBinding string
+	if productionInPod && !outsideTask {
+		startBinding = launch.BindingID
+	}
 	starting := withTaskLaunch(ctx, launchSpec)
 	if recoverNotice == nil {
-		err = m.StartTaskProcess(starting, prepare)
+		err = m.StartTaskProcess(starting, startBinding, prepare)
 	} else {
 		if prepare != nil {
 			prepare = func(ctx context.Context, generation uint64, _ string) error {
@@ -653,7 +667,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return w.bootStore.BindTaskProcess(ctx, launch, generation)
 			}
 		}
-		err = m.StartTaskProcessWithRecoveryNotice(starting, recoverNotice, confirm, prepare)
+		err = m.StartTaskProcessWithRecoveryNotice(starting, startBinding, recoverNotice, confirm, prepare)
 	}
 	if errors.Is(err, runtime.ErrTaskPodHeld) {
 		if productionInPod && !outsideTask && w.taskIssues != nil {

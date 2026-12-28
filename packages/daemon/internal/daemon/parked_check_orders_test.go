@@ -140,7 +140,6 @@ func newParkOrderRig(t *testing.T) *parkOrderRig {
 	}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, child.Key, record.SuperviseRequest{Op: "start", Tree: child.Tree, Role: check.Role, Generation: child.Generation,
 		CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, LookID: check.LookID, Task: "Production check of " + child.Key + ". Look 2."}, time.Now()))
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, child.Key, record.CheckLook{Look: check.Looks, OpenedAt: check.OpenedAt}, time.Now().Add(workflow.CheckLookBound)))
 	r.drain()
 	machine, found := r.sup.Machine(r.token)
 	if !found {

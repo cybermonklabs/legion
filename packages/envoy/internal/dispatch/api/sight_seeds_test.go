@@ -139,9 +139,20 @@ var sightWalkSeeds []func(t *testing.T, tour *routeTour, f *sightFixture)
 type sightRunReport struct {
 	worker, outsider tourCaller
 	receipt          report.Receipt
+	launch           sightLaunch
 }
 
-const sightReportTask = "report-work"
+// sightLaunch is a confirmed launch whose attempt holds no report. A launch whose attempt holds a
+// report is no longer current (authorizeTaskLaunch), so the launch row reads this one.
+type sightLaunch struct {
+	run    string
+	worker tourCaller
+}
+
+const (
+	sightReportTask = "report-work"
+	sightLaunchTask = "launch-work"
+)
 
 func init() { sightWalkSeeds = append(sightWalkSeeds, seedHiddenRunReport) }
 
@@ -155,7 +166,7 @@ func seedHiddenRunReport(t *testing.T, tour *routeTour, f *sightFixture) {
 	wantStatus(t, "select a task plan after HIDDEN's legacy plan", rig.call(t, http.MethodPut,
 		"/plans/"+uuid.NewString(), rig.daemon, map[string]any{
 			"source": "default", "generation": 2,
-			"tasks": []map[string]any{{"id": sightReportTask, "role": "implementer"}},
+			"tasks": []map[string]any{{"id": sightReportTask, "role": "implementer"}, {"id": sightLaunchTask, "role": "implementer"}},
 		}), http.StatusOK)
 	team := uuid.NewString()
 	run := rig.take(t, sightReportTask, team)
@@ -168,24 +179,28 @@ func seedHiddenRunReport(t *testing.T, tour *routeTour, f *sightFixture) {
 		accepted.Session != worker.Token || accepted.Status != report.Accepted || !reflect.DeepEqual(accepted.Facts, facts) {
 		t.Fatalf("HIDDEN's report submission returned %+v, want the bound task's accepted receipt with %+v", accepted, facts)
 	}
+	launch := sightLaunch{run: rig.take(t, sightLaunchTask, team), worker: rig.worker(t, "session-of-HIDDEN-launch")}
+	rig.confirm(t, launch.run, team, launch.worker)
 
 	const outsiderSession = "session-of-outsider-report"
 	caller := newBrokerCaller(t)
 	answer := liveNamedToken(caller.jkt)
 	answer.Person, answer.Session, answer.Projects = sightOutsider, outsiderSession, []string{f.hidden.key}
 	tour.brokerSays(outsiderSession, answer)
-	f.runReport = sightRunReport{worker: worker, outsider: tourCaller{Token: outsiderSession, Broker: caller}, receipt: accepted}
+	f.runReport = sightRunReport{worker: worker, outsider: tourCaller{Token: outsiderSession, Broker: caller}, receipt: accepted, launch: launch}
 }
 
 func (f *sightFixture) witnessRunReportRead(t *testing.T, tour *routeTour, route apiRoute) (matched, witnessed bool) {
 	t.Helper()
 	const run = "/api/v2/issues/{key}/runs/{run}"
 	seed := f.runReport
+	worker := seed.worker
 	request := tourRequest{Path: map[string]string{"run": seed.receipt.Run}}
 	switch route.Pattern {
 	case run + "/launches/{number}":
-		request.Path["number"] = "1"
-		request.Query = url.Values{"task": {sightReportTask}}
+		worker = seed.launch.worker
+		request.Path["run"], request.Path["number"] = seed.launch.run, "1"
+		request.Query = url.Values{"task": {sightLaunchTask}}
 	case run + "/report":
 	case run + "/reports/{receipt}":
 		request.Path["receipt"] = seed.receipt.ID
@@ -197,8 +212,8 @@ func (f *sightFixture) witnessRunReportRead(t *testing.T, tour *routeTour, route
 		request.Path["key"], request.As = issue, caller
 		return tour.send(t, route, request, "")
 	}
-	visible := read(f.hidden.issue, seed.worker)
-	empty := read(f.empty.issue, seed.worker)
+	visible := read(f.hidden.issue, worker)
+	empty := read(f.empty.issue, worker)
 	hidden := read(f.hidden.issue, seed.outsider)
 	missing := read(sightHidden+"-1999999999", seed.outsider)
 	if !refusedByTheGate(route, hidden) || hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() ||

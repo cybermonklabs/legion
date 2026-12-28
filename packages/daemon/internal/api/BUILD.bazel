@@ -93,14 +93,12 @@ go_test(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/core/daemon",
-        "//packages/daemon/internal/core/workflow",
         "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/credential",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/dispatch/dispatchtest",
         "//packages/daemon/internal/fixtureenv",
-        "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghbranch",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
@@ -121,11 +119,9 @@ go_test(
         "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/fake",
-        "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/stateevent",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/migrations",
-        "//packages/daemon/internal/stream",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/testgolden",
         "//packages/daemon/internal/testlog",
@@ -180,16 +176,6 @@ go_test_part(
     tags = ["x86_64"],
     tools = ["jj"],
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
-)
-
-# keep
-exports_files(
-    [
-        "state_golden_test.go",
-    ],
-    visibility = [
-        "//packages/daemon/internal/daemon:__pkg__",
-    ],
 )
 
 # keep

@@ -46,7 +46,7 @@ func (w *workflowRuntime) settleTaskDelivery(ctx context.Context, snapshot dispa
 	p := c.Pending
 	if p != nil && p.TaskLaunch != nil && *p.TaskLaunch == launch.TaskLaunch &&
 		(c.State != supervise.StateWorking || p.ConfirmedAt.IsZero()) {
-		return m.DropTaskDelivery(ctx, launch.TaskLaunch)
+		return m.DropSettledTaskDelivery(ctx, launch.TaskLaunch)
 	}
 	return nil
 }

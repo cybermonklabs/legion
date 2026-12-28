@@ -7,8 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -88,47 +86,4 @@ func TestADoneCloseKeepsAnEarlierStopsMarkAndReleasesNoProcess(t *testing.T) {
 				root, row.Op, child, row.Role)
 		}
 	}
-}
-
-func TestALegacyResumeClearsOnlyTheIssuesOwnAuthorizedStop(t *testing.T) {
-	t.Parallel()
-	const root, child = "LEGION-208", "LEGION-209"
-	pool := migratedPool(t)
-	engine := readsAfter(3 * time.Minute)
-	liveRootOf(t, pool, root, 0)
-	parent := root
-	seedAt(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: root, Parent: &parent, Project: "LEGION", Title: child, Phase: phase.Admitted, Generation: 1,
-		Status: "todo", DispatchStatus: "todo", Rank: "V", LastDispatchSeq: 1, HandedOver: true}, phase.Admitted)
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		_, err := record.NewStore().MarkStopped(t.Context(), tx, []string{root, child}, root)
-		return err
-	})
-	apply := func(key string, patch func(*intake.DispatchIssue)) {
-		t.Helper()
-		onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			seq := issue.LastDispatchSeq + 1
-			fact := intake.DispatchIssue{Key: key, Type: "issue.updated", Seq: seq,
-				Status: "todo", StatusMoveSeq: seq, StatusChanged: true,
-				Title: issue.Title, Parent: intake.ParentKey(issue.Parent), Rank: issue.Rank, HandedOver: true, ResolvedRepo: issue.Repo}
-			patch(&fact)
-			_, err := engine.dispatchIssue(ctx, tx, fact)
-			return err
-		})
-	}
-	assert := func(key, by string) {
-		t.Helper()
-		if got := issueRecord(t, pool, key).StoppedBy; got != by {
-			t.Fatalf("%s was held by %q, want %q", key, got, by)
-		}
-	}
-	apply(child, func(f *intake.DispatchIssue) { f.Observed = true })
-	assert(child, root)
-	apply(root, func(f *intake.DispatchIssue) { f.DaemonActor, f.Requester = true, claim.RoleController })
-	assert(root, root)
-	apply(root, func(f *intake.DispatchIssue) { f.PersonActor = "a person" })
-	assert(root, "")
-	assert(child, root)
-	apply(child, func(f *intake.DispatchIssue) { f.DaemonActor, f.Requester = true, claim.RoleController })
-	assert(child, "")
 }

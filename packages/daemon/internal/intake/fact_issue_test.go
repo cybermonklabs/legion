@@ -51,7 +51,6 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"CheckLookEnded":            CheckLookEnded{Issue: issue},
 		"CheckBound":                CheckBound{Issue: issue},
 		"RetroReport":               RetroReport{Issue: issue},
-		"RetroBoundEnded":           RetroBoundEnded{Issue: issue},
 		"TaskJoined":                TaskJoined{Issue: issue},
 		"OlderPluginTask":           OlderPluginTask{Issue: issue},
 	}
@@ -65,7 +64,6 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"RankExpired":                 RankExpired{},
 		"ControllerTick":              ControllerTick{},
 		"ControllerMemoryGuardKill":   ControllerMemoryGuardKill{},
-		"EntrySweep":                  EntrySweep{},
 		"OwedPass":                    OwedPass{},
 		"ProjectResumed":              ProjectResumed{},
 		"SignalDeadline":              SignalDeadline{},

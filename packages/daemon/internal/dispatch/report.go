@@ -2,6 +2,10 @@ package dispatch
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -28,8 +32,34 @@ func workflowLaunchPath(issue, run string, launch uint64) string {
 	return workflowRunPath(issue, run) + "/launches/" + strconv.FormatUint(launch, 10)
 }
 
+const durableReportRoute = "/api/v2/issues/{key}/runs/{run}/reports"
+const durableReportLaunchQuery = "?report_write_route=" + report.DurableWriteRoute
+
+func (c *HTTPClient) requireDurableReportRoute(ctx context.Context) error {
+	var catalogue struct {
+		Paths map[string]struct {
+			Put *struct{} `json:"put"`
+		} `json:"paths"`
+	}
+	if err := c.request(ctx, http.MethodGet, "/api/v2/openapi", nil, &catalogue); err != nil {
+		return fmt.Errorf("could not confirm Dispatch supports durable run reports: %v", err)
+	}
+	if catalogue.Paths[durableReportRoute].Put == nil {
+		return errors.New("Dispatch does not advertise durable run reports")
+	}
+	return nil
+}
+
 func (c *HTTPClient) BindReportLaunch(ctx context.Context, issue, run string, launch uint64, write report.Binding) error {
-	return c.request(ctx, http.MethodPut, workflowLaunchPath(issue, run, launch), write, nil)
+	if err := c.requireDurableReportRoute(ctx); err != nil {
+		return err
+	}
+	path := workflowLaunchPath(issue, run, launch) + durableReportLaunchQuery
+	err := c.request(ctx, http.MethodPut, path, write, nil)
+	if NoRoute(err) || NoRouteAtV2(err) {
+		return fmt.Errorf("Dispatch could not confirm the durable report binding: %v", err)
+	}
+	return err
 }
 
 func (c *HTTPClient) RetireReportLaunch(ctx context.Context, issue, run string, launch uint64) (report.Retirement, error) {
@@ -56,8 +86,22 @@ func (c *HTTPClient) RunReportReceipt(ctx context.Context, issue, run, id string
 
 func (c *HTTPClient) SubmitRunReport(ctx context.Context, issue, run string, write report.Submission) (report.Receipt, error) {
 	var receipt report.Receipt
-	err := c.request(ctx, http.MethodPut, workflowRunPath(issue, run)+"/report", write, &receipt)
+	key, err := ForwardReportKey(issue, run, write)
+	if err != nil {
+		return receipt, err
+	}
+	err = c.requestKeyed(ctx, http.MethodPut, workflowRunPath(issue, run)+"/reports", key, write, &receipt)
 	return receipt, err
+}
+
+func ForwardReportKey(issue, run string, write report.Submission) (string, error) {
+	path := workflowRunPath(issue, run) + "/reports"
+	payload, err := json.Marshal(write)
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(append([]byte(path+"\n"), payload...))
+	return fmt.Sprintf("forward-report-%x", digest), nil
 }
 
 func (c *HTTPClient) ApplyRunReport(ctx context.Context, issue, run, receipt string) error {

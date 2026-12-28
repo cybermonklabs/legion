@@ -509,7 +509,7 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 
 	t.Run("the Legion board's card of M0c", func(t *testing.T) {
 		handler, database, seed := seeded(t)
-		nameLegionDaemon(t, handler, "ACME", "http://legion-acme.internal:13370")
+		nameLegionDaemon(t, handler, "ACME", "http://legion-acme.invalid:13370")
 		now := time.Now().UTC()
 		seedLegionObservation(t, database, "ACME", seed.m0c, legion.FieldPhase, `"`+legion.PhaseImplementing+`"`, now.Add(-time.Hour))
 		seedLegionRead(t, database, "ACME", now, "")

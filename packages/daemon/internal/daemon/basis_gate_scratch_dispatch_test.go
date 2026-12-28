@@ -3,9 +3,6 @@ package daemon
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,9 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -87,6 +82,15 @@ func (a routeAnswer) refused(t *testing.T, what string, status int, code string)
 		t.Fatalf("%s: %v", what, a.err)
 	}
 	return refusedAs(t, what, a.status, a.body, status, code)
+}
+
+func refusedAs(t *testing.T, what string, status int, body []byte, wantStatus int, wantCode string) string {
+	t.Helper()
+	var failure api.Failure
+	if err := json.Unmarshal(body, &failure); err != nil || status != wantStatus || failure.Code != wantCode {
+		t.Fatalf("%s = %d %s, want %d %s", what, status, body, wantStatus, wantCode)
+	}
+	return failure.Error
 }
 
 func sendHeld(t *testing.T, d *daemon, path string, body any) <-chan routeAnswer {
@@ -471,12 +475,6 @@ func (h *callHold) hook(ctx context.Context, key string) {
 	}
 }
 
-func (h *callHold) statusWriteHook(ctx context.Context, route, issue string) {
-	h.hook(ctx, statusWriteKey(route, issue))
-}
-
-func statusWriteKey(route, issue string) string { return route + " " + issue }
-
 type outboxHold struct {
 	mu       sync.Mutex
 	held     map[string]map[record.OutboxKind]bool
@@ -557,130 +555,6 @@ func insertParagraph(text string) map[string]string {
 
 func insertAtEnd(markdown string) map[string]string {
 	return map[string]string{"op": "insert", "after": "end", "markdown": markdown}
-}
-
-func TestBasisGateOpensOnAnAncestorApproval(t *testing.T) {
-	t.Parallel()
-	pause, held := &callHold{}, &outboxHold{}
-	r := newPersonHandoverRig(t, 8)
-	r.tune = func(o *overrides) {
-		o.gateRegistrationRead = pause.hook
-		o.holdOutbox = held.holds
-	}
-	r.boot()
-	recordOutboxWrites(t, r.pool)
-	labelled := map[string]any{"labels": []string{"legion"}}
-	parentOf := func(title string, extra string) map[string]any {
-		return map[string]any{"labels": []string{"legion"}, "spec": requirementsMarkdown(title, "p1", "p2", "p3") + extra}
-	}
-	reason := basisReasonOf(400)
-
-	root := r.create(asSession, "Ledger export rewrite", labelled)
-	rootGrant := r.admit(root.Key)
-
-	parent := r.create(asSession, "Quarterly billing overhaul", parentOf("Billing", ""))
-	linked := r.approve(parent.PrimaryArtifactID)
-	parentGrant := r.admit(parent.Key)
-
-	r.linkUnder(root, parent, true, linked.Version)
-	p2 := specBlock(parent.Key, "p2")
-	r.writeDocument(root.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{p2}}))
-
-	stale := r.editDocument(parent.PrimaryArtifactID, insertParagraph("A later paragraph nobody approved."))
-	r.quiet(root.Key, parent.Key)
-	notices := len(r.daemonPosts(root.Key))
-	status, refusal := r.gateCall(basisCall(rootGrant(), root, 1, parent.PrimaryArtifactID, stale, reason))
-	if status != http.StatusConflict || refusal.Code != "BASIS_NOT_APPROVED" ||
-		!strings.Contains(refusal.Error, fmt.Sprintf("an approval of version %d by user:smoke, older than its latest version %d", stale-1, stale)) {
-		t.Fatalf("R's registration on P's unapproved version %d = %d %+v, want 409 BASIS_NOT_APPROVED naming the older approval", stale, status, refusal)
-	}
-	state, body := settled(t, r.d, "answer its state after the refusal", func(api.State) bool { return true })
-	if step := stepOf(state, root.Key); step.Status != api.GatedStepUnregistered || state.Issues[root.Key].Phase != phase.Admitted {
-		t.Fatalf("after the refusal %s stands at %s with its spec step %+v, want admitted and unregistered\nstate %s", root.Key, state.Issues[root.Key].Phase, step, body)
-	}
-	if facts, now := r.gateFacts(root.Key), len(r.daemonPosts(root.Key)); facts != 0 || now != notices {
-		t.Fatalf("the refusal applied %d gate facts and left %d notices on %s (was %d), want none and no new notice", facts, now, root.Key, notices)
-	}
-	t.Logf("the negative control: %s's registration on %s's unapproved version %d was refused %s: %s", root.Key, parent.Key, stale, refusal.Code, refusal.Error)
-	approval := r.approve(parent.PrimaryArtifactID)
-
-	r.registerApprovedGate(parent.Key, parent.PrimaryArtifactID, approval.Version, parentGrant)
-
-	held.hold(root.Key, record.OutboxKindGateSeed)
-	reached, release := pause.arm(t, root.Key)
-	answered := sendHeld(t, r.d, "/legion/v1/gates/register", basisCall(rootGrant(), root, 1, parent.PrimaryArtifactID, approval.Version, reason))
-	heldAfterReads(t, reached, answered)
-	state, body = settled(t, r.d, "answer its state while the registration is held", func(api.State) bool { return true })
-	if step := stepOf(state, root.Key); step.Status != api.GatedStepUnregistered || r.gateFacts(root.Key) != 0 {
-		t.Fatalf("while the registration is held after its reads, %s's spec step = %+v with %d gate facts, want unregistered and none\nstate %s",
-			root.Key, step, r.gateFacts(root.Key), body)
-	}
-	release()
-	answer := releasedAnswer(t, answered)
-	if answer.err != nil || answer.status != http.StatusOK {
-		t.Fatalf("R's registration on P's approved version %d = %d %s (%v), want 200", approval.Version, answer.status, answer.body, answer.err)
-	}
-
-	r.readAncestorOpening(ancestorOpening{root: root, parent: parent, rootVersion: 1, approval: approval, reason: reason, parentLive: true,
-		whileOpen: func() {
-			if seeds := r.outboxCount(root.Key, record.OutboxKindGateSeed); seeds == 0 {
-				t.Fatalf("no gate seed of %s is held in the outbox; the opening was to be read before the seed ran", root.Key)
-			}
-			held.release(root.Key)
-			testwait.Eventually(t, "the held gate seed of "+root.Key+" to run", func() bool {
-				return r.outboxCount(root.Key, record.OutboxKindGateSeed) == 0
-			})
-			settled(t, r.d, "keep the spec step of "+root.Key+" open on the basis after its gate seed ran", func(s api.State) bool {
-				return stepOf(s, root.Key).Status == api.GatedStepOpenOnBasis
-			})
-			t.Logf("%s's gate seed ran after the opening and left the step open on %s's approval", root.Key, parent.Key)
-		}})
-
-	carriedRoot := r.create(asSession, "Harbor crane scheduler", labelled)
-	carriedGrant := r.admit(carriedRoot.Key)
-	carriedParent := r.create(asSession, "Shipping manifest platform", parentOf("Shipping", personHandoverBlock))
-	ask := r.blockAsk(carriedParent.Key, "wave")
-	before := r.approve(carriedParent.PrimaryArtifactID)
-	r.answerBlock(ask, personHandoverAnswer)
-	carried := r.carriedReview(carriedParent.PrimaryArtifactID, before.Version)
-	carriedParentGrant := r.admit(carriedParent.Key)
-	r.linkUnder(carriedRoot, carriedParent, true, carried.Version)
-	r.writeDocument(carriedRoot.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(carriedParent.Key, "p2")}}))
-	r.registerApprovedGate(carriedParent.Key, carriedParent.PrimaryArtifactID, carried.Version, carriedParentGrant)
-	r.registerBasis(carriedGrant(), carriedRoot, 1, carriedParent, carried.Version, reason)
-	t.Logf("Dispatch carried the person's approval of version %d of %s to version %d, and %s registered on it", before.Version, carriedParent.Key, carried.Version, carriedRoot.Key)
-	r.readAncestorOpening(ancestorOpening{root: carriedRoot, parent: carriedParent, rootVersion: 1, approval: carried, reason: reason, parentLive: true})
-
-	backlogRoot := r.create(asSession, "Glacier telemetry probe", labelled)
-	backlogGrant := r.admit(backlogRoot.Key)
-	backlogParent := r.create(asSession, "Arctic sensor network", parentOf("Sensors", ""))
-	backlogApproval := r.approve(backlogParent.PrimaryArtifactID)
-	r.applied(r.newestEvent(backlogParent.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == backlogApproval.Version }))
-	r.setStatus(backlogParent.Key, "backlog")
-	r.linkUnder(backlogRoot, backlogParent, false, 0)
-	r.writeDocument(backlogRoot.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(backlogParent.Key, "p2")}}))
-	r.registerBasis(backlogGrant(), backlogRoot, 1, backlogParent, backlogApproval.Version, reason)
-	r.readAncestorOpening(ancestorOpening{root: backlogRoot, parent: backlogParent, rootVersion: 1, approval: backlogApproval, reason: reason})
-
-	olderRoot := r.create(asSession, "Violin tuning assistant", labelled)
-	olderGrant := r.admit(olderRoot.Key)
-	second := r.editDocument(olderRoot.PrimaryArtifactID, insertParagraph("The assistant listens before it tunes."))
-	if approved := r.approve(olderRoot.PrimaryArtifactID); approved.Version != second {
-		t.Fatalf("the person approved %s's spec at version %d, want %d", olderRoot.Key, approved.Version, second)
-	}
-	r.editDocument(olderRoot.PrimaryArtifactID, insertParagraph("It tunes one string at a time."))
-	fourth := r.editDocument(olderRoot.PrimaryArtifactID, insertParagraph("It stops when the string holds."))
-	olderParent := r.create(asSession, "Orchestra rehearsal planner", parentOf("Rehearsals", ""))
-	olderApproval := r.approve(olderParent.PrimaryArtifactID)
-	olderParentGrant := r.admit(olderParent.Key)
-	r.linkUnder(olderRoot, olderParent, true, olderApproval.Version)
-	r.writeDocument(olderRoot.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(olderParent.Key, "p2")}}))
-	r.registerApprovedGate(olderParent.Key, olderParent.PrimaryArtifactID, olderApproval.Version, olderParentGrant)
-	r.registerBasis(olderGrant(), olderRoot, fourth, olderParent, olderApproval.Version, reason)
-	r.readAncestorOpening(ancestorOpening{root: olderRoot, parent: olderParent, rootVersion: fourth, approval: olderApproval, reason: reason, parentLive: true,
-		ownApproval: second})
-	t.Logf("%s, holding the person's approval of version %d and at version %d, opened at %d on %s's approval, and no reader names version %d",
-		olderRoot.Key, second, fourth, fourth, olderParent.Key, second)
 }
 
 type rootSnapshot struct {
@@ -1073,256 +947,4 @@ func (r *personHandoverRig) architectCall(path string, body map[string]any) (int
 		}
 	}
 	return status, failure
-}
-
-func TestRegistrationIsRefusedOnceAnotherProjectsDaemonAcceptsTheAncestor(t *testing.T) {
-	t.Parallel()
-	legion, other := crossProjectRigs(t, 2)
-	legion.boot()
-	other.boot()
-
-	parent := other.create(asSession, "Quarterly billing overhaul",
-		map[string]any{"labels": []string{"legion"}, "spec": requirementsMarkdown("Billing", "o1", "o2")})
-	approval := other.approve(parent.PrimaryArtifactID)
-	parentGrant := other.admit(parent.Key)
-	other.moveRecord(parent.Key, phase.Accepting)
-
-	root := legion.create(asSession, "Ledger export rewrite", map[string]any{"labels": []string{"legion"}})
-	rootGrant := legion.admit(root.Key)
-	legion.mustLinkAcross(root.Key, parent.Key)
-	legion.writeDocument(root.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(parent.Key, "o1")}}))
-	legion.mustLinkAcross(root.Key, "")
-	if shown := legion.issue(root.Key); shown.Parent != nil {
-		t.Fatalf("%s stands under %s in Dispatch, want no parent before the sign-off", root.Key, *shown.Parent)
-	}
-
-	if status, refusal := other.architectCall("/legion/v1/signoff", map[string]any{"grantId": parentGrant(), "issue": parent.Key}); status != http.StatusOK {
-		t.Fatalf("the sign-off of %s = %d %+v, want 200", parent.Key, status, refusal)
-	}
-	testwait.Eventually(t, "OTHR's daemon to record "+parent.Key+" in retro", func() bool {
-		return other.record(parent.Key).Phase == phase.Retro
-	})
-	legion.mustLinkAcross(root.Key, parent.Key)
-	answer := <-sendHeld(t, legion.d, "/legion/v1/gates/register", basisCall(rootGrant(), root, 1, parent.PrimaryArtifactID, approval.Version, basisReasonOf(400)))
-	if answer.err != nil {
-		t.Fatalf("the registration of %s on %s failed: %v", root.Key, parent.Key, answer.err)
-	}
-	var failure api.Failure
-	if answer.status != http.StatusOK {
-		if err := json.Unmarshal(answer.body, &failure); err != nil {
-			t.Fatalf("decode the refusal %d %s: %v", answer.status, answer.body, err)
-		}
-	}
-	if answer.status != http.StatusConflict || failure.Code != "BASIS_ACCEPTED" || !strings.Contains(failure.Error, parent.Key) {
-		t.Fatalf("%s's registration on %s once OTHR's daemon recorded its acceptance = %d %s, want 409 BASIS_ACCEPTED naming %s",
-			root.Key, parent.Key, answer.status, answer.body, parent.Key)
-	}
-	if facts, gates := legion.gateFacts(root.Key), legion.gates(root.Key); facts != 0 || len(gates) != 0 {
-		t.Fatalf("the refused registration left %d gate facts and the gate rows %+v on %s, want none", facts, gates, root.Key)
-	}
-	t.Logf("once OTHR's daemon accepted %s, %s's registration on it was refused %s: %s", parent.Key, root.Key, failure.Code, failure.Error)
-}
-
-func TestPendingBasisOnAnotherProjectOpensAtTheTick(t *testing.T) {
-	t.Parallel()
-	ticks := make(chan time.Time)
-	natsURL := testnats.URL(t)
-	r := newProjectRigOn(t, startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), natsURL, "LEGION", "acme/widgets", 2)
-	r.tune = func(o *overrides) { o.controllerTicks = ticks }
-	r.boot()
-	scratchProject(t, r.baseURL, "OTHR", "acme/gadgets")
-
-	ancestor := r.create(asSession, "Quarterly billing overhaul",
-		map[string]any{"project": "OTHR", "labels": []string{"legion"}, "spec": requirementsMarkdown("Billing", "o1", "o2")})
-	ask := r.requestApproval(ancestor.PrimaryArtifactID, "The billing overhaul is ready for review.")
-	root := r.create(asSession, "Ledger export rewrite", map[string]any{"labels": []string{"legion"}})
-	grant := r.admit(root.Key)
-	r.mustLinkAcross(root.Key, ancestor.Key)
-	r.writeDocument(root.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(ancestor.Key, "o1")}}))
-	r.registerBasis(grant(), root, 1, ancestor, 1, basisReasonOf(400))
-	settled(t, r.d, root.Key+" to wait on "+ask, func(s api.State) bool {
-		step := stepOf(s, root.Key)
-		return step.Status == api.GatedStepPendingOnBasis && step.Basis != nil && step.Basis.Issue == ancestor.Key && step.Basis.AskID == ask
-	})
-
-	r.waitPendingBasisSeeds(root.Key, "registration")
-
-	ticked := controllerTicks(t, r.pool)
-	approval := r.approve(ancestor.PrimaryArtifactID)
-	r.patch(root.Key, asSession, map[string]any{"title": "Ledger export rewrite, phase one"})
-	r.quiet(root.Key)
-	r.waitPendingBasisSeeds(root.Key, "the approval")
-	if step := stepOf(r.d.state(), root.Key); step.Status != api.GatedStepPendingOnBasis || controllerTicks(t, r.pool) != ticked {
-		t.Fatalf("after the person's approval of %s and before a tick, the spec step of %s = %+v (ticks %d, were %d), want it pending",
-			ancestor.Key, root.Key, step, controllerTicks(t, r.pool), ticked)
-	}
-
-	r.controllerTick(ticks)
-	settled(t, r.d, "open the spec step of "+root.Key+" on "+ancestor.Key+"'s approval at the tick", func(s api.State) bool {
-		step := stepOf(s, root.Key)
-		return step.Status == api.GatedStepOpenOnBasis && step.Basis != nil && step.Basis.Issue == ancestor.Key && step.Basis.Version == approval.Version
-	})
-	if message := r.oneBasisMessage(root.Key); !strings.Contains(message, "- The ancestor is "+ancestor.Key+".") {
-		t.Fatalf("the gate-opened comment on %s does not name %s:\n%s", root.Key, ancestor.Key, message)
-	}
-	t.Logf("%s's step opened at the tick on %s's approval of version %d", root.Key, ancestor.Key, approval.Version)
-
-	r.dispatchRowsDone(root.Key)
-	r.requestChanges(ancestor.PrimaryArtifactID, "Name the rollback path.")
-	r.patch(root.Key, asSession, map[string]any{"title": "Ledger export rewrite, phase two"})
-	r.quiet(root.Key)
-	if told := r.notices(root.Key, "basis-changes-requested"); len(told) != 0 {
-		t.Fatalf("%s's architect was told %+v before a tick read the changes request, want nothing", root.Key, told)
-	}
-	r.controllerTick(ticks)
-	testwait.Eventually(t, "the changes request on "+ancestor.Key+" to reach the architect of "+root.Key, func() bool {
-		return len(r.notices(root.Key, "basis-changes-requested")) > 0
-	})
-	told := r.notices(root.Key, "basis-changes-requested")
-	if len(told) != 1 || told[0].Ref != "dispatch://"+ancestor.Key+"/spec" || told[0].Version != approval.Version ||
-		!strings.Contains(told[0].Reason, `"Name the rollback path."`) || !strings.Contains(told[0].Reason, "The step stays open.") {
-		t.Fatalf("the basis-changes-requested notices to %s's architect = %+v, want one naming %s's version %d and the reason", root.Key, told, ancestor.Key, approval.Version)
-	}
-	r.dispatchRowsDone(root.Key)
-	if step := stepOf(r.d.state(), root.Key); step.Status != api.GatedStepOpenOnBasis {
-		t.Fatalf("the spec step of %s after the changes request = %+v, want it still open on %s's approval", root.Key, step, ancestor.Key)
-	}
-	var keyed int
-	if err := r.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1`, ancestor.Key).Scan(&keyed); err != nil || keyed != 0 {
-		t.Fatalf("outbox rows keyed by %s = %d, %v; want none", ancestor.Key, keyed, err)
-	}
-	for _, line := range loggedLines(t, r.logs.String(), `"issue":"`+ancestor.Key+`"`) {
-		if _, outboxRow := line["row"]; outboxRow {
-			t.Fatalf("the outbox ran a row keyed by %s: %v", ancestor.Key, line)
-		}
-	}
-	t.Logf("the changes request on %s reached %s's architect at the next tick and nothing was keyed by %s: %s", ancestor.Key, root.Key, ancestor.Key, told[0].Reason)
-}
-
-func TestGrandchildCanOpenItsOwnGateAfterParentApproval(t *testing.T) {
-	t.Parallel()
-	r := newPersonHandoverRig(t, 2)
-	r.boot()
-
-	farther := r.create(asSession, "Archive access", map[string]any{"labels": []string{"legion"},
-		"spec": ":::requirement{#read-entry}\nRead every archive entry.\n:::\n"})
-	r.admit(farther.Key)
-	r.ready(farther.Key)
-	fartherVersion := r.approve(farther.PrimaryArtifactID).Version
-	fartherRef := specBlock(farther.Key, "read-entry")
-	nearer := r.create(asPerson, "Title extraction", map[string]any{"labels": []string{"legion"}, "parent": farther.Key,
-		"spec": fmt.Sprintf(":::requirement{#read-title}\nRead the title of an archive entry. [Parent requirement](%s)\n:::\n", fartherRef)})
-
-	// The live daemon publishes the architect via the proven role-holder route. A shared agent
-	// credential cannot publish a binding that authorizes a parent review.
-	owner := r.architects[farther.Key].session
-	testwait.Eventually(t, "Dispatch to list the daemon's architect of "+farther.Key, func() bool {
-		return slices.ContainsFunc(scratchRoleHolders(t, r.baseURL, r.scratch.token, farther.Key), func(h dispatch.RoleHolder) bool {
-			return h.Role == "architect" && h.Session == owner && h.Claim == string(r.architectToken(farther.Key))
-		})
-	})
-	asArchitect := func(session, path string, input any) (int, []byte) {
-		t.Helper()
-		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		token := sharedScratchBroker().mint(session, r.cfg.Project, false, keyThumbprint(t, key))
-		client := &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
-		return dispatchAnswerWithClient(t, client, r.baseURL, http.MethodPost, path, input, func(req *http.Request) {
-			req.Header.Set("Authorization", "DPoP "+token)
-		})
-	}
-	status, answer := asArchitect(owner, "/api/v2/issues/"+nearer.Key+"/parent-approvals", map[string]any{
-		"spec_version": 1, "divides": map[string]string{"read-title": fartherRef},
-	})
-	if status != http.StatusCreated {
-		t.Fatalf("parent approval of %s = %d %s, want 201", nearer.Key, status, answer)
-	}
-	board := dispatch.New(r.baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(r.scratch.token, nil))
-	nearApproval, err := board.Approval(t.Context(), nearer.PrimaryArtifactID)
-	if err != nil || !nearApproval.Stands() || nearApproval.LatestVersion != 1 || nearApproval.Kind == nil ||
-		*nearApproval.Kind != "parent_owner" || nearApproval.By.Kind != "session" || nearApproval.By.ID != owner {
-		t.Fatalf("Dispatch approval of %s = %+v, %v; want v1 approved by parent architect %s (parent_owner)", nearer.Key, nearApproval, err, owner)
-	}
-
-	// A Dispatch grandchild can have a gate of its own when it already ran as a Legion root.
-	root := r.create(asSession, "Reader interface", map[string]any{"labels": []string{"legion"}})
-	grant := r.admit(root.Key)
-	r.ready(root.Key)
-	r.patch(root.Key, asPerson, map[string]any{"parent": nearer.Key, "assignee": "smoke"})
-	r.quiet(root.Key)
-	if a, b, stored := r.issue(root.Key), r.issue(nearer.Key), r.record(root.Key); a.Parent == nil || *a.Parent != nearer.Key ||
-		b.Parent == nil || *b.Parent != farther.Key || stored.Tree != root.Key || stored.Parent == nil || *stored.Parent != nearer.Key {
-		t.Fatalf("Dispatch grandchild/parent = %+v / %+v, daemon issue = %+v; want %s under %s under %s in its own Legion tree",
-			a, b, stored, root.Key, nearer.Key, farther.Key)
-	}
-	verification := r.writeDocument(root.Key, "verification.md", checksMarkdown(verificationCheck{id: "read", serves: []string{fartherRef}}))
-	for _, check := range []struct {
-		ancestor scratchIssue
-		version  int
-		code     string
-	}{
-		{farther, fartherVersion, "BASIS_NOT_NEAREST"},
-		{nearer, 1, "BASIS_NOT_BY_PERSON"},
-	} {
-		status, failure := r.gateCall(basisCall(grant(), root, 1, check.ancestor.PrimaryArtifactID, check.version, "The check covers archive access."))
-		if status != http.StatusConflict || failure.Code != check.code {
-			t.Fatalf("registration on %s = %d %+v, want 409 %s", check.ancestor.Key, status, failure, check.code)
-		}
-	}
-	if gates := r.gates(root.Key); len(gates) != 0 {
-		t.Fatalf("the refused basis registrations left gate rows: %+v", gates)
-	}
-
-	status, answer = asArchitect(r.architects[root.Key].session, "/api/v1/artifacts/"+root.PrimaryArtifactID+"/approval-requests", map[string]any{
-		"summary": "The reader interface is ready.", "include_verification": true,
-	})
-	var opened struct {
-		Ask *struct {
-			ID              string `json:"id"`
-			State           string `json:"state"`
-			WaitingOnPerson string `json:"waiting_on_person"`
-		} `json:"ask"`
-	}
-	if status != http.StatusCreated || json.Unmarshal(answer, &opened) != nil || opened.Ask == nil || opened.Ask.ID == "" ||
-		opened.Ask.State != "open" || opened.Ask.WaitingOnPerson != "smoke" {
-		t.Fatalf("own approval request of %s = %d %s, want 201 and an open request for smoke", root.Key, status, answer)
-	}
-	ask := opened.Ask.ID
-	for _, document := range []string{root.PrimaryArtifactID, verification} {
-		shown, err := board.Approval(t.Context(), document)
-		if err != nil || shown.State != "awaiting" || shown.AskID != ask || shown.WaitingOn != "human" {
-			t.Fatalf("Dispatch approval of %s = %+v, %v; want waiting on the person at ask %s", document, shown, err, ask)
-		}
-	}
-
-	if status, failure := r.gateCall(plainCall(grant(), root, 1)); status != http.StatusOK {
-		t.Fatalf("own gate registration of %s = %d %+v, want 200", root.Key, status, failure)
-	}
-	// Drain the registration's seed before the answer so the approval event must open the gate.
-	r.dispatchRowsDone(root.Key)
-	gate := r.gates(root.Key)[record.DesignStepSpec]
-	if step := stepOf(r.d.state(), root.Key); step.Status != api.GatedStepWaiting || gate.ArtifactID != root.PrimaryArtifactID ||
-		gate.LatestVersion != 1 || gate.Basis != nil || gate.EverOpened || record.GateOpen(gate) {
-		t.Fatalf("before the person's answer, spec step = %+v, row = %+v; want version 1 registered and closed without a basis", step, gate)
-	}
-	t.Logf("the two ancestor registrations were refused; %s is closed on its own version 1 while ask %s waits on smoke", root.Key, ask)
-
-	dispatchCallAs(t, r.baseURL, http.MethodPost, "/api/v1/asks/"+ask+"/answer",
-		map[string]any{"selected": []string{"Approve"}, "expected_edited_at": nil}, nil, asPerson)
-	r.applied(r.newestEvent(root.Key, "artifact.approved", func(event scratchEvent) bool {
-		var review struct {
-			ArtifactID string `json:"artifact_id"`
-			Version    int    `json:"version"`
-		}
-		return event.Actor == (scratchActor{Kind: "user", ID: "smoke"}) && json.Unmarshal(event.Payload, &review) == nil &&
-			review.ArtifactID == root.PrimaryArtifactID && review.Version == 1
-	}))
-	gate = r.gates(root.Key)[record.DesignStepSpec]
-	if step := stepOf(r.d.state(), root.Key); step.Status != api.GatedStepApproved || gate.ArtifactID != root.PrimaryArtifactID ||
-		gate.Basis != nil || !record.GateOpen(gate) || gate.ApprovedVersion == nil || *gate.ApprovedVersion != 1 {
-		t.Fatalf("after the person's answer, spec step = %+v, row = %+v; want open at own version 1, without a basis", step, gate)
-	}
-	t.Logf("the person's answer to ask %s opened %s's own gate without another registration", ask, root.Key)
 }

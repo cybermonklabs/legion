@@ -30,7 +30,6 @@ const (
 	OutboxKindWorkspaceRemove          OutboxKind = "workspace_remove"
 	OutboxKindTaskAttestationRead      OutboxKind = "task_attestation_read"
 	OutboxKindCheckWake                OutboxKind = "check_wake"
-	OutboxKindCheckLook                OutboxKind = "check_look"
 	OutboxKindCheckBound               OutboxKind = "check_bound"
 	OutboxKindWaitDue                  OutboxKind = "wait_due"
 	OutboxKindRoleMessage              OutboxKind = "role_message"
@@ -65,7 +64,6 @@ const (
 	OutboxKindCloseWaitPublish         OutboxKind = "close_wait_publish"
 	OutboxKindMergeRead                OutboxKind = "merge_read"
 	OutboxKindForwardMergeRead         OutboxKind = "forward_merge_read"
-	OutboxKindRetroBound               OutboxKind = "retro_bound"
 	OutboxKindPullRequestLinkRead      OutboxKind = "pull_request_link_read"
 	OutboxKindPullRequestBranchRead    OutboxKind = "pull_request_branch_read"
 	OutboxKindAgentMessage             OutboxKind = "agent_message"
@@ -90,7 +88,7 @@ const (
 )
 
 var laneKinds = map[OutboxLane][]OutboxKind{
-	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindTaskAttestationRead, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
+	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindTaskAttestationRead, OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindWaitDue},
 	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
 	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage, OutboxKindReportReturn},
 	LaneClaim:        {OutboxKindClaimRelease},
@@ -132,7 +130,7 @@ func HeldByProjectRelease(payload OutboxPayload, releaseRound string) bool {
 	switch payload.OutboxKind() {
 	case OutboxKindNotice, OutboxKindRoleMessage, OutboxKindAgentMessage, OutboxKindReportReturn, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm,
-		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindWaitDue, OutboxKindIssueBundle:
+		OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindWaitDue, OutboxKindIssueBundle:
 		return true
 	}
 	return false
@@ -180,7 +178,6 @@ var pauseHolds = []pauseHold{
 	{kind: OutboxKindAgentMessage},
 	{kind: OutboxKindReportReturn},
 	{kind: OutboxKindCheckWake},
-	{kind: OutboxKindCheckLook},
 	{kind: OutboxKindCheckBound},
 	{kind: OutboxKindWaitDue},
 	{kind: OutboxKindGoalCheckDue},
@@ -217,7 +214,7 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "held",
 	"pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
-	"design-approved", "design-changes-requested", "carried-gate-opened", DesignGateOverdueNotice,
+	"design-approved", "design-changes-requested", "carried-gate-opened",
 	"basis-ended", "basis-changes-requested",
 	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
 	"catch-up", "checks-red", "review-stuck", "close-refused", VolumeNearFullNotice,
@@ -238,7 +235,6 @@ var validNoticeKinds = []NoticeKind{
 	OwnerStepNotice, VerificationBranchEntryNotice,
 }
 
-const DesignGateOverdueNotice NoticeKind = "design-gate-overdue"
 const RefreshHeldNotice NoticeKind = "refresh-held"
 const VerificationBranchEntryNotice NoticeKind = "verification-branch-entry"
 
@@ -252,7 +248,6 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	ParkedDecisionNotice:           ClassWake,
 	ProjectPausedNotice:            ClassWake,
 	ProjectResumedNotice:           ClassWake,
-	TreeStalledNotice:              ClassWake,
 	PodWaitHeldNotice:              ClassWake,
 	ArchitectStalledNotice:         ClassWake,
 	IntakeGaveUpNotice:             ClassWake,
@@ -485,12 +480,6 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
-	case OutboxKindCheckLook:
-		value := CheckLook{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
 	case OutboxKindCheckBound:
 		value := CheckBound{}
 		if err := decoder.Decode(&value); err != nil {
@@ -504,12 +493,6 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		}
 		if value.ID == "" {
 			return nil, fmt.Errorf("decode outbox row %d: a wait timer needs its declaration id", row.ID)
-		}
-		payload = value
-	case OutboxKindRetroBound:
-		value := RetroBound{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
 	case OutboxKindGoalCheckDue:

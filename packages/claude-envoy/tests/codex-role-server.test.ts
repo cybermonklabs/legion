@@ -413,7 +413,7 @@ test.each(["pod", "pane"] as const)(
       body,
       status: "accepted",
     }
-    const reportPath = `/api/v2/issues/LEGION-208/runs/${run}/report`
+    const reportPath = `/api/v2/issues/LEGION-208/runs/${run}/reports`
     const calls: string[] = []
     let submitted: unknown
     const server = Bun.serve({
@@ -519,6 +519,7 @@ test.each(["pod", "pane"] as const)(
           run,
           launch,
           binding_id: binding,
+          report_write_route: "reports",
           after_receipt: afterReceipt,
           phase: "implementing",
         },

@@ -48,10 +48,14 @@ func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject st
 	if err := treelock.Ensure(ctx, tx); err != nil {
 		return 0, fmt.Errorf("take the project barrier for the composed fact: %w", err)
 	}
-	project, err := c.project(ctx, tx, subject)
+	issue, err := c.Core.issue(ctx, tx, subject)
 	if err != nil {
 		return 0, err
 	}
+	if err := treelock.RequireTrees(ctx, tx, issue.Tree); err != nil {
+		return 0, fmt.Errorf("fence the issue's tree before locking its project obligation table: %w", err)
+	}
+	project := issue.Project
 	var held bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from core_obligation_tables where core = $1 and project = $2)`, Name, project).Scan(&held); err != nil {
 		return 0, fmt.Errorf("read the project obligation table: %w", err)

@@ -274,12 +274,13 @@ type WorkflowInput struct {
 }
 
 type WorkflowLaunch struct {
-	Number    uint64            `json:"number"`
-	Session   string            `json:"session,omitempty"`
-	Retired   bool              `json:"retired"`
-	Agent     string            `json:"agent_key,omitempty"`
-	Placement *report.Placement `json:"placement,omitempty"`
-	EndedAt   *time.Time        `json:"ended_at,omitempty"`
+	Number           uint64            `json:"number"`
+	Session          string            `json:"session,omitempty"`
+	Retired          bool              `json:"retired"`
+	Agent            string            `json:"agent_key,omitempty"`
+	Placement        *report.Placement `json:"placement,omitempty"`
+	EndedAt          *time.Time        `json:"ended_at,omitempty"`
+	ReportWriteRoute string            `json:"report_write_route,omitempty"`
 }
 
 type WorkflowFailureRound struct {
@@ -542,12 +543,20 @@ func (c *HTTPClient) PutTaskLaunchExecution(ctx context.Context, issue, attempt 
 
 func (c *HTTPClient) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, launch uint64, binding report.Binding) (report.Confirmation, error) {
 	var result report.Confirmation
-	path := workflowLaunchPath(issue, attempt, launch)
-	err := c.request(ctx, http.MethodPut, path, binding, &result)
-	if err == nil && result.Placement == nil {
-		err = fmt.Errorf("Dispatch confirmed no placement for %s attempt %s launch %d", issue, attempt, launch)
+	if err := c.requireDurableReportRoute(ctx); err != nil {
+		return result, err
 	}
-	return result, err
+	path := workflowLaunchPath(issue, attempt, launch) + durableReportLaunchQuery
+	if err := c.request(ctx, http.MethodPut, path, binding, &result); err != nil {
+		return report.Confirmation{}, err
+	}
+	if result.ReportWriteRoute != report.DurableWriteRoute {
+		return report.Confirmation{}, fmt.Errorf("Dispatch did not confirm the durable report binding for %s attempt %s launch %d", issue, attempt, launch)
+	}
+	if result.Placement == nil {
+		return report.Confirmation{}, fmt.Errorf("Dispatch confirmed no placement for %s attempt %s launch %d", issue, attempt, launch)
+	}
+	return result, nil
 }
 
 func (c *HTTPClient) TaskLaunchEligible(ctx context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (bool, error) {

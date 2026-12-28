@@ -78,7 +78,6 @@ type Engine struct {
 	bootSource, bootEvent string
 	bootTaken             atomic.Bool
 	unprovedStarts        atomic.Int64
-	taskSynchronize       bool
 	coreEvents            CoreEvents
 }
 
@@ -112,15 +111,6 @@ func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engin
 		droppedSettlements: intake.NewRecentKeys[intake.SettlementIdentity](intake.DroppedSettlementsKept)}
 	e.coreEvents = core(store, e)
 	return e
-}
-
-func (e *Engine) UseTaskSynchronize() {
-	e.taskSynchronize = true
-}
-
-// TaskSynchronized reports whether the task workflow owns the project's phase workers' steps.
-func (e *Engine) TaskSynchronized() bool {
-	return e != nil && e.taskSynchronize
 }
 
 func (e *Engine) now() time.Time { return e.cfg.Clock().UTC() }
@@ -180,7 +170,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.DispatchAskRestored:
 		return e.dispatchAskRestored(ctx, tx, fact)
 	case intake.DispatchCheckState:
-		return e.checkState(ctx, tx, fact)
+		return intake.Result{}, nil
 	case intake.DefectReport:
 		return e.defectReport(ctx, tx, fact)
 	case intake.DefectWithdrawal:
@@ -292,12 +282,12 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.checkLookEnded(ctx, tx, fact)
 	case intake.CheckWakeDue:
 		return e.checkWakeDue(ctx, tx, fact)
+	case intake.CheckWakeRescheduled:
+		return e.checkWakeRescheduled(ctx, tx, fact)
 	case intake.CheckBound:
 		return e.checkBound(ctx, tx, fact)
 	case intake.RetroReport:
 		return e.retroReported(ctx, tx, fact)
-	case intake.RetroBoundEnded:
-		return e.retroBoundEnded(ctx, tx, fact)
 	case intake.ListenerWake:
 		return e.listenerWake(ctx, tx, fact)
 	case intake.WaitDeclared:

@@ -48,15 +48,17 @@ func (rig taskWorkflowRig) confirmAuthor(t *testing.T, attempt, team string, wor
 // TestTaskCarryRefusesADecidingReportThatChangedAfterTheDecision decides a joined delivery whose
 // review passed at the pull request's head, so the review's receipt decides the merge but is not
 // carried. Between the decision and its write, the review's pass changes at the same head: a
-// correction gives it a new receipt, or a cancellation retires its launch. The write under the
-// issue lock must refuse with RUN_REPORT_CONFLICT and record no carried head. A fresh decision
-// after the change is accepted again, and its write records the carry.
+// cancellation retires its launch. The write under the issue lock must refuse with
+// RUN_REPORT_CONFLICT and record no carried head. A fresh decision after the change is accepted
+// again, and its write records the carry. A task receipt is never returned
+// (workflowstore.SetRunReportDisposition) and a launch holds one current receipt, so the task
+// path has no correction that gives the review a new receipt at the same head.
 //
 // Red control: lockMergeEvidence skips MergeEvidenceStands (rc11-carry-skips-locked-recheck.patch).
-// The carried receipt is the joined task's, which still stands, so both refusals then record a
-// carried head and both rows fail.
+// The carried receipt is the joined task's, which still stands, so the refusal then records a
+// carried head and the row fails.
 func TestTaskCarryRefusesADecidingReportThatChangedAfterTheDecision(t *testing.T) {
-	for _, change := range []string{"same_head_correction", "same_head_cancellation"} {
+	for _, change := range []string{"same_head_cancellation"} {
 		t.Run(change, func(t *testing.T) {
 			f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"))
 			h := mergewindowtest.NewHarness(t, f.database)
@@ -72,10 +74,8 @@ func TestTaskCarryRefusesADecidingReportThatChangedAfterTheDecision(t *testing.T
 			reviewer := f.worker(t, "session-reviewer")
 			binding := f.confirmAt(t, review, reviewer, head)
 			passed := f.reportReview(t, review, binding, reviewer, "pass")
-			if change == "same_head_cancellation" {
-				wantStatus(t, "apply the review's pass", f.call(t, http.MethodPut,
-					"/runs/"+review+"/report-applications/"+passed.ID, f.daemon, nil), http.StatusOK)
-			}
+			wantStatus(t, "apply the review's pass", f.call(t, http.MethodPut,
+				"/runs/"+review+"/report-applications/"+passed.ID, f.daemon, nil), http.StatusOK)
 			writeTaskCarryHead(t, f, repo, head, "")
 			gate := NewGateReader(f.served.deps, nil)
 			decide := func(when string, receipt string) taskGateResult {
@@ -102,24 +102,8 @@ func TestTaskCarryRefusesADecidingReportThatChangedAfterTheDecision(t *testing.T
 				return countRows(t, f.database, `select count(*) from workflow_task_carried_heads where issue_key = $1`, f.issue.Key)
 			}
 			evidence := decide("before the change", passed.ID)
-			current := passed.ID
-			switch change {
-			case "same_head_correction":
-				wantStatus(t, "the daemon returns the review's pass", f.call(t, http.MethodPut,
-					"/runs/"+review+"/report-returns/"+passed.ID, f.daemon, map[string]any{"reason": "The review body needs a correction"}), http.StatusOK)
-				corrected := decodeBody[report.Receipt](t, wantStatus(t, "the reviewer corrects its pass at the same head",
-					f.call(t, http.MethodPut, "/runs/"+review+"/report", reviewer, report.Submission{
-						Launch: 1, BindingID: binding, AfterReceipt: passed.ID,
-						Facts: report.Facts{Summary: "Review pass, corrected", Verdict: "pass", Commit: head, Body: "{}"},
-					}), http.StatusOK))
-				if corrected.ID == "" || corrected.ID == passed.ID || corrected.Commit != head {
-					t.Fatalf("the correction answered %+v; want a new receipt at %s", corrected, head)
-				}
-				current = corrected.ID
-			case "same_head_cancellation":
-				wantStatus(t, "cancel the review's launch", f.call(t, http.MethodDelete,
-					"/runs/"+review+"/launches/1?cancel=true", f.daemon, nil), http.StatusOK)
-			}
+			wantStatus(t, "cancel the review's launch", f.call(t, http.MethodDelete,
+				"/runs/"+review+"/launches/1?cancel=true", f.daemon, nil), http.StatusOK)
 			err := gate.recordTaskCarry(t.Context(), f.issue.Key, repo, settlementPull, base, head, evidence, true)
 			var refusal *apiError
 			if !errors.Is(err, errReportStale) || !errors.As(err, &refusal) || refusal.code.Name() != "RUN_REPORT_CONFLICT" {
@@ -128,7 +112,7 @@ func TestTaskCarryRefusesADecidingReportThatChangedAfterTheDecision(t *testing.T
 			if got := carriedHeads(); got != 0 {
 				t.Fatalf("the refused carry after the %s left %d carried heads, want none", change, got)
 			}
-			fresh := decide("after the change", current)
+			fresh := decide("after the change", passed.ID)
 			if err := gate.recordTaskCarry(t.Context(), f.issue.Key, repo, settlementPull, base, head, fresh, true); err != nil {
 				t.Fatalf("the carry of a fresh decision after the %s: %v", change, err)
 			}

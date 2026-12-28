@@ -40,9 +40,10 @@ type reportTaskIdentity struct {
 }
 
 type reportTaskContext struct {
-	Phase       phase.Phase        `json:"phase"`
-	Branch      string             `json:"branch,omitempty"`
-	PullRequest *reportTaskRequest `json:"pull_request,omitempty"`
+	Phase            phase.Phase        `json:"phase"`
+	Branch           string             `json:"branch,omitempty"`
+	PullRequest      *reportTaskRequest `json:"pull_request,omitempty"`
+	ReportWriteRoute string             `json:"report_write_route,omitempty"`
 }
 
 type reportTaskRequest struct {

@@ -95,11 +95,14 @@ type Placement struct {
 	PullRequest int    `json:"pull_request,omitempty"`
 }
 
+const DurableWriteRoute = "reports"
+
 type Confirmation struct {
 	Placement        *Placement        `json:"placement,omitempty"`
 	ReviewBase       string            `json:"review_base,omitempty"`
 	ReviewComparison *ReviewComparison `json:"review_comparison,omitempty"`
 	PrecedingReview  *Receipt          `json:"preceding_review,omitempty"`
+	ReportWriteRoute string            `json:"report_write_route,omitempty" enum:"reports"`
 }
 
 const (

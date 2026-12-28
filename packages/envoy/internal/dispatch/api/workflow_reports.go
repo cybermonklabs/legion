@@ -33,6 +33,10 @@ type runReportReturnInput struct {
 	Reason string `json:"reason" required:"true"`
 }
 
+type runLaunchBindingQuery struct {
+	ReportWriteRoute *string `query:"report_write_route" enum:"reports"`
+}
+
 type runLaunchRetirementQuery struct {
 	Cancel          bool   `query:"cancel"`
 	Downgrade       bool   `query:"downgrade"`
@@ -251,13 +255,15 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 		return nil, errorf(apicode.RunReportInput, "a launch requires a session ID and positive start ordinal")
 	}
 	ctx := r.Context()
-	launch := workflowstore.RunLaunch{Run: write.run, Session: input.Session, BindingID: id, Number: number, Start: input.Start}
+	launch := workflowstore.RunLaunch{Run: write.run, Session: input.Session, BindingID: id, Number: number, Start: input.Start,
+		DurableReports: v2Query[runLaunchBindingQuery](r).ReportWriteRoute != nil}
 	bound, err := workflowstore.ReadRunLaunch(ctx, write.tx, write.issue, write.run, number)
 	if err == nil {
 		if bound.Placement != nil {
 			return nil, errReportMissing
 		}
-		if bound.Session == launch.Session && bound.BindingID == launch.BindingID && bound.Start == launch.Start {
+		if bound.Session == launch.Session && bound.BindingID == launch.BindingID && bound.Start == launch.Start &&
+			bound.DurableReports == launch.DurableReports {
 			return struct{}{}, nil
 		}
 		return nil, errReportStale
@@ -319,10 +325,10 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 }
 
 func (s *server) deleteRunLaunch(w http.ResponseWriter, r *http.Request) {
-	s.mutateRunReport(w, r, true, retireReportLaunch)
+	s.mutateRunReport(w, r, true, s.retireReportLaunch)
 }
 
-func retireReportLaunch(write *runReportWrite) (any, error) {
+func (s *server) retireReportLaunch(write *runReportWrite) (any, error) {
 	number, err := runReportLaunchNumber(write.request)
 	if err != nil {
 		return nil, err
@@ -390,8 +396,43 @@ func retireReportLaunch(write *runReportWrite) (any, error) {
 		if err := workflowstore.RetireRunLaunch(ctx, write.tx, write.issue, write.run, number, query.Result); err != nil {
 			return nil, err
 		}
+		if launch.Placement != nil {
+			if err := s.releaseMergerCI(write); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return report.Retirement{Result: query.Result, Retired: query.Downgrade}, nil
+}
+
+// releaseMergerCI starts the CI fix that a generated merger's launch held, once that launch is
+// retired without a report: no merger is left to handle the failure (R7a).
+func (s *server) releaseMergerCI(write *runReportWrite) error {
+	ctx := write.request.Context()
+	var key string
+	err := write.tx.QueryRow(ctx, `select task_key from workflow_task_attempts where issue_key = $1 and id = $2::uuid`,
+		write.issue, write.run).Scan(&key)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !workflowstore.GeneratedMerger(key) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	workflow, err := workflowstore.ReadTaskWorkflow(taskDependencyContext(ctx, write.writer.callerProject), write.tx, write.issue)
+	if err != nil {
+		return err
+	}
+	task, err := workflow.ReleaseMergerCI(ctx, write.tx, write.run)
+	if err != nil || task == "" {
+		return err
+	}
+	event, err := s.appendEvent(ctx, write.tx, issueOwner(write.issue).event(
+		report.TaskChangedEvent, write.writer.actor, report.TaskChanged{Task: task}))
+	if err != nil {
+		return err
+	}
+	write.events = append(write.events, event)
+	return nil
 }
 
 func (write *runReportWrite) returnObsoleteReport(launch workflowstore.RunLaunch, id string) error {

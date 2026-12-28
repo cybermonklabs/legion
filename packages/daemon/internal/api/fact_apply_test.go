@@ -142,7 +142,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/controller/secret":            {none: "the controller's secret; " + noFact},
 		"POST /legion/v1/controller/notice":            {none: "reads a published controller notice; " + noFact},
 		"POST /legion/v1/controller/github-credential": {none: "the controller's GitHub credential; " + noFact},
-		"POST /legion/v1/issues/status":                {none: controller},
+		"POST /legion/v1/issues/status":                {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/issues/pod-update":            {none: "it applies no fact: it posts the update round of the issue's pod to that issue's claims' machines (Options.RequestPodUpdate), and " + controller},
 		"POST /legion/v1/claims/compact":               {none: controller},
 		"POST /legion/v1/claims/fresh-session":         {none: controller},
@@ -154,11 +154,11 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/project/resume":               {none: controller},
 		"POST /legion/v1/project/p0-bound":             {none: controller},
 		"POST /legion/v1/project/p0-bound/clear":       {none: controller},
-		"POST /legion/v1/waves/release": {none: "its own status writes name children not in the workflow yet, which no run is on, so they wait for nothing; " +
-			"its adoption of children recorded in other trees names no one issue (intake.IssueOf), so apply asks RunsAStep, the read TestTheRecordNamesTheAgentOfARunThatIsNotEnded holds, and this table drives no adoption"},
-		"POST /legion/v1/roots/close":    {none: "its root has started no phase: admitted and awaiting a person run no step (workflow's Walk.PlaceOf)"},
-		"POST /legion/v1/children/rerun": {none: "its child is out of the workflow, at phase done, which runs no step"},
-		"POST /legion/v1/reviews/assign": {none: "it applies no fact: it records the architect's review assignment in its own table (record.ReviewAssignment), which no workflow decision reads"},
+		"POST " + checkRescheduleRoute:                 {none: controller},
+		"POST /legion/v1/waves/release":                {none: "a removed route's refusal; " + noFact},
+		"POST /legion/v1/roots/close":                  {none: "its root has started no phase: admitted and awaiting a person run no step (workflow's Walk.PlaceOf)"},
+		"POST /legion/v1/children/rerun":               {none: "a removed route's refusal; " + noFact},
+		"POST /legion/v1/reviews/assign":               {none: "it applies no fact: it records the architect's review assignment in its own table (record.ReviewAssignment), which no workflow decision reads"},
 		"POST /legion/v1/reviews/submit": {none: "its fact, intake.PullRequestReview, names no one issue (intake.IssueOf), so apply asks RunsAStep, the read " +
 			"TestTheRecordNamesTheAgentOfARunThatIsNotEnded holds; a submitted review ends no step: the reviewer's completion ends it"},
 		"POST /legion/v1/intake/replay": {none: controller + "; a replay applies the stored message of a far side's event, " +
@@ -259,6 +259,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"GET " + ProjectReleaseRoute:                             {none: noRequester},
 		"POST /legion/v1/operator/project/p0-bound":              {none: noRequester},
 		"POST /legion/v1/operator/project/p0-bound/clear":        {none: noRequester},
+		"POST " + OperatorCheckRescheduleRoute:                   {none: noRequester},
 
 		"POST /legion/v1/issues/pod-release-confirmation":          {none: "it applies no fact: it records a person's confirmation in the store's own table, and " + controller},
 		"GET /legion/v1/issues/pod-release-records":                {none: "a read of an issue's pod release records; " + noFact},

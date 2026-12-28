@@ -1139,11 +1139,11 @@ func TestClaimOwedNamesTheSameWorkByOneWorkIDAndItsReplacementByAnother(t *testi
 		}
 
 		if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := record.NewStore().EndRetroAfterClose(ctx, tx, key, run, retroStepStartedAt.Add(workflow.RetroAfterCloseBound),
-				record.RetroOutcomeStopped, record.RetroEndBound)
+			_, _, err := record.NewStore().EndRetroAfterClose(ctx, tx, key, run, retroStepStartedAt.Add(time.Hour),
+				record.RetroOutcomeStopped, record.RetroEndAgentGone)
 			return err
 		}); err != nil {
-			t.Fatalf("end the retro after the close of %s at its bound: %v", key, err)
+			t.Fatalf("end the retro after the close of %s with its agent gone: %v", key, err)
 		}
 		implementer.owesNoWorkID(t)
 	})

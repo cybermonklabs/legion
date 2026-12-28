@@ -22,9 +22,9 @@ import (
 // of the core or of the steps. Dispatch takes the new head from its pull_request_heads row and
 // decides the stale passes there (api/gate_task_ordinary_head.go).
 //
-// Each control applies the same fact as an ordinary issue's (no task synchronize, no TaskIssue):
-// the daemon then raises the event into its core, and the same table read sees a core table
-// change, so the read can see a step change.
+// The control applies the same merge as an ordinary issue's (no TaskIssue): the daemon then raises
+// the event into its core, and the same table read sees a core table change, so the read can see a
+// step change. A synchronize that reads no head is always the task observation.
 //
 // Red controls (approval-commit dir): rc-d1-synchronize-raises-the-event removes the synchronize's
 // early return (the synchronize row fails); rc-d2-settle-takes-the-observed-issue settles the
@@ -44,7 +44,6 @@ func TestATaskFormPullRequestObservationLeavesItsStepsToDispatch(t *testing.T) {
 		fact     intake.Fact
 		state    record.PullRequestState
 	}{
-		{name: "control_ordinary_synchronize", fact: recoverySync(headOne, headTwo, at), state: record.PullRequestOpen},
 		{name: "task_form_synchronize", taskForm: true, fact: recoverySync(headOne, headTwo, at), state: record.PullRequestOpen},
 		{name: "control_ordinary_merge", fact: merge(""), state: record.PullRequestMerged},
 		{name: "task_form_merge", taskForm: true, fact: merge("LEGION-208"), state: record.PullRequestMerged},
@@ -59,9 +58,6 @@ func TestATaskFormPullRequestObservationLeavesItsStepsToDispatch(t *testing.T) {
 				Issue: root.Key, State: record.PullRequestOpen, HeadSHA: headOne, HeadUpdatedAt: lateApplied})
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			engine.cfg.ReadMergeState = func(PullRequestKey) {}
-			if tc.taskForm {
-				engine.UseTaskSynchronize()
-			}
 			before := testdb.TableRows(t, pool)
 			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", t.Name(), tc.fact, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply %T: %v", tc.fact, err)

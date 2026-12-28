@@ -199,7 +199,7 @@ func TestARetroHandoffForTaskBDoesNotReportTaskA(t *testing.T) {
 		for i, task := range []string{"a", "b"} {
 			retro := record.TaskRetroKey{Issue: key, Generation: generation, Task: task}
 			if err := records.OpenTaskRetro(ctx, tx, retro, key, retroStepStartedAt,
-				retroStepStartedAt.Add(time.Minute), retroStepStartedAt.Add(time.Hour), implementer.token, int64(i+1)); err != nil {
+				retroStepStartedAt.Add(time.Minute), implementer.token, int64(i+1)); err != nil {
 				return err
 			}
 		}

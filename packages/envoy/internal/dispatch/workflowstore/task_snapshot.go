@@ -543,13 +543,19 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 	issue := w.Issue
 	if err := readTaskRows(ctx, q, issue, `
 		select run_id::text, launch, session, retired, agent_key, placement,
-		       coalesce(end_result, ''), coalesce(readiness_revision, 0), execution_model, ended_at, coalesce(review_base, ''), review_comparison
+		       coalesce(end_result, ''), coalesce(readiness_revision, 0), execution_model, ended_at,
+		       coalesce(review_base, ''), review_comparison, durable_reports
 		from workflow_run_launches where issue_key = $1 order by run_id, launch`, func(row pgx.Rows) error {
 		var id string
 		var launch AttemptLaunch
+		var durableReports bool
 		if err := row.Scan(&id, &launch.Number, &launch.Session, &launch.Retired, &launch.Agent, &launch.Placement,
-			&launch.EndResult, &launch.ReadinessRevision, &launch.ExecutionModel, &launch.EndedAt, &launch.ReviewBase, &launch.ReviewComparison); err != nil {
+			&launch.EndResult, &launch.ReadinessRevision, &launch.ExecutionModel, &launch.EndedAt,
+			&launch.ReviewBase, &launch.ReviewComparison, &durableReports); err != nil {
 			return err
+		}
+		if durableReports {
+			launch.ReportWriteRoute = report.DurableWriteRoute
 		}
 		if a := w.Attempt(id); a != nil {
 			launch.RoleType = w.byAttempt[a.ID].launchRoleTypes[launch.Number]

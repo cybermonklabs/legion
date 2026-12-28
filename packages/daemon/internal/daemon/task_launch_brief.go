@@ -91,7 +91,7 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 		at = phase.Reviewing
 	}
 	identity := reportTaskIdentity{Run: launch.Attempt, Launch: launch.Launch, BindingID: launch.BindingID,
-		reportTaskContext: reportTaskContext{Phase: at}}
+		reportTaskContext: reportTaskContext{Phase: at, ReportWriteRoute: confirmed.ReportWriteRoute}}
 	if attempt.TeamIssue != "" && attempt.TeamIssue != launch.Issue {
 		identity.Issue = launch.Issue
 	}

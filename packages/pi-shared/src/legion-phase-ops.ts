@@ -40,7 +40,11 @@ import {
   stepCopy,
   taskReportStepCopy,
 } from "./handoff-record";
-import { type TaskReportIdentity, TaskReportStore } from "./task-report-store";
+import {
+  TASK_REPORT_CONFIRMATION_REQUIRED,
+  type TaskReportIdentity,
+  TaskReportStore,
+} from "./task-report-store";
 
 export interface ClaimCapability {
   readonly sessionID: string;
@@ -254,6 +258,7 @@ export const PhaseOpArguments = z.discriminatedUnion(
             binding_id: z
               .string()
               .check(z.uuid({ error: "Copy task_report.binding_id from the current task." })),
+            report_write_route: z.enum(["reports"]).optional(),
             after_receipt: z
               .string()
               .check(
@@ -420,7 +425,8 @@ export const PHASE_OP_SENTENCES = {
     "A backward move does not count as a review round. " +
     "For a retained merge assignment, return only unmerged work with an irreconcilable conflict or a required check that fails on the change alone. " +
     "Give both conflicting intents or the failing check's evidence in `reason`. " +
-    "For a bound merge task, send the evidence directly to the assigned worker who can act. Do not use this positional return.\n\n",
+    "For a bound merge task, send conflict evidence directly to the assigned worker who can act. " +
+    "Return a required check that fails on the change alone with the bound task report that handoff_complete describes. Do not use this positional return.\n\n",
   reportDefect:
     "report_defect records a defect on an open issue under the daemon's phase or retro authority. It does not end your step. " +
     "A `Task report identity:` line does not grant that authority. If you have only a bound retro or merge task, send incidental defect evidence to the architect. " +
@@ -538,8 +544,10 @@ export function legionToolDescription(host: {
     "Send it before a direct merge or submission to another route, or when queued. This records no merge. " +
     "After GitHub confirms the merge, call `handoff_complete` with `summary` and `merged_pull_request`. " +
     "Copy `repo` (owner/name), `number`, `head` and `merge_commit` from GitHub. " +
-    "For a bound merge task, include its copied `task_report` only for the assigned pull request's matching protected merge and finalization in Dispatch. " +
-    "The bound report takes no failed verdict or return. Send refusals directly to the assigned worker who can act. " +
+    "For a bound merge task, include its copied `task_report` with `merged_pull_request` only for the assigned pull request's matching protected merge and finalization in Dispatch. " +
+    "The bound report takes no `return_to`. It takes `verdict: fail` only to return the merged work for a required check that fails on the change alone. " +
+    "For that return, send a `summary` that names the failed check and each distinct defect, a `report` whose `head` is the assigned head, and at most the merged task in `failed_tasks`. " +
+    "Send other refusals directly to the assigned worker who can act. " +
     "If a tester must identify a failed input, the merger sends the protected merge refusal and its cause directly to that tester first. " +
     "Use Envoy. The message records no refusal in Dispatch's workflow. The tester's report determines the named return. " +
     "Notify the architect only if it has a decision or no assigned worker can act. " +
@@ -954,6 +962,8 @@ async function completeTaskReport(
   ) {
     throw new Error("A merger task report carries only summary, task_report and merged_pull_request.");
   }
+  const route = task.report_write_route;
+  if (route !== "reports") throw new Error(TASK_REPORT_CONFIRMATION_REQUIRED);
   const issue = task.issue ?? runtime.claim.issue;
   const identity: TaskReportIdentity = [
     sessionID,
@@ -964,7 +974,17 @@ async function completeTaskReport(
     task.after_receipt ?? null,
   ];
   const store = new TaskReportStore(runtime.env ?? process.env, sessionID);
-  let pending = store.find(identity);
+  const callerInput = JSON.stringify({
+    summary: args.summary,
+    verdict: args.verdict,
+    report: args.report,
+    return_to: args.return_to,
+    failed_tasks: args.failed_tasks,
+    plan_rating: args.plan_rating,
+    plan_reason: args.plan_reason,
+    merged_pull_request: merged,
+  });
+  let pending = store.find(identity, callerInput);
   const submission = {
     launch: task.launch,
     binding_id: task.binding_id,
@@ -972,7 +992,7 @@ async function completeTaskReport(
     summary: args.summary,
   };
   if (pending === undefined && merged !== undefined) {
-    pending = store.save(identity, {
+    pending = store.save(identity, route, callerInput, {
       ...submission,
       commit: merged.head,
       pull_request: {
@@ -983,7 +1003,7 @@ async function completeTaskReport(
     });
   } else if (pending === undefined && retro) {
     const { plan_rating: rating, plan_reason: reason } = args;
-    pending = store.save(identity, {
+    pending = store.save(identity, route, callerInput, {
       ...submission,
       ...(rating === undefined || reason === undefined ? {} : { rating, rating_reason: reason }),
     });
@@ -1004,7 +1024,7 @@ async function completeTaskReport(
     );
     const pull = reportPullRequest.safeParse(JSON.parse(args.report ?? "{}"));
     const pullRequest = pull.success ? pull.data.pull_request : undefined;
-    pending = store.save(identity, {
+    pending = store.save(identity, route, callerInput, {
       ...submission,
       ...(args.verdict === undefined ? {} : { verdict: args.verdict }),
       ...(commit === undefined ? {} : { commit }),
@@ -1014,11 +1034,11 @@ async function completeTaskReport(
       ...(pullRequest === undefined ? {} : { pull_request: pullRequest }),
     });
   }
-  const dispatch = await runtime.dispatch?.();
-  if (dispatch === undefined) {
+  const receipt = await store.send(pending, runtime.dispatch, runtime.restart?.signal);
+  if (receipt === undefined) {
     throw new Error("Dispatch is not configured for this session. The task report is saved for replay.");
   }
-  return store.send(pending, dispatch, runtime.restart?.signal);
+  return receipt;
 }
 
 async function completeHandoff(

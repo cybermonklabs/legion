@@ -220,6 +220,8 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 	}()
 }
 
+const stallBackstopNotice = "worker-stalled"
+
 func (s *supervision) promptAnswersReached(ctx context.Context, c supervise.Claim, reason string) (bool, error) {
 	if c.Issue == "" || s.plan.enqueue == nil {
 		s.log.Warn("supervise: a pending task keeps failing with an answer, and this daemon has no owner of its issue to tell",

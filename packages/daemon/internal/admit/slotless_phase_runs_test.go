@@ -274,7 +274,7 @@ func TestTheRepairReachesAWorkerInASlotlessPhase(t *testing.T) {
 		}
 	}
 
-	tick(t, pool, quiet(t, len(rows)), "tick")
+	applyFactPass(t, pool, quiet(t, len(rows)), "fact")
 
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {

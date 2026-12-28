@@ -1,9 +1,11 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -13,7 +15,9 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -529,9 +533,11 @@ func readerCloseRecord(record issueCloseRecord, sees func(string) bool) issueClo
 }
 
 type verifiedCloseCheckRead struct {
-	inputs      closeCheckInputs
-	comparisons closeCheckComparisons
-	checks      []displaymodel.CheckBlock
+	inputs       closeCheckInputs
+	comparisons  closeCheckComparisons
+	exactCommits map[[3]string]delivery.BranchAnswer
+	deploys      map[string]closeDeployRead
+	checks       []displaymodel.CheckBlock
 }
 
 func (s *server) readVerifiedCloseChecks(ctx context.Context, issueKey string) (*verifiedCloseCheckRead, error) {
@@ -604,7 +610,113 @@ func (s *server) readVerifiedCloseChecks(ctx context.Context, issueKey string) (
 	}
 	read.checks = checks
 	read.comparisons = closeCheckComparisonsOf(reader)
+	read.comparisons.deploys = nil
+	read.exactCommits = reader.exactCommits
+	read.deploys = checkedDeployReads(checks, reader.deploys)
 	return read, nil
+}
+
+func (read *verifiedCloseCheckRead) readsExactBranches() bool {
+	return read != nil && len(read.exactCommits) != 0
+}
+
+func (s *server) confirmVerifiedCloseExactBranches(ctx context.Context, read *verifiedCloseCheckRead) error {
+	ctx, cancel := s.clock().WithTimeout(ctx, githubapp.RequestTimeout)
+	defer cancel()
+	if githubrate.CallerOf(ctx) == GitHubCaller {
+		ctx = githubrate.WithCaller(ctx, ResultsCaller)
+	}
+	for key, before := range read.exactCommits {
+		after := delivery.BranchUnknown
+		if contains, err := s.exactResultCommitOnBranch(ctx, key[0], key[1], key[2]); err == nil {
+			after = delivery.BranchDoesNotCarry
+			if contains {
+				after = delivery.BranchCarries
+			}
+		}
+		if after != before {
+			return errStaleCloseChecks
+		}
+	}
+	return nil
+}
+
+type closeDeployRead struct {
+	before   []displaymodel.Deploy
+	programs []string
+	implicit bool
+}
+
+func (read closeDeployRead) selectPrograms(rows []displaymodel.Deploy) []displaymodel.Deploy {
+	if read.implicit {
+		return rows
+	}
+	return slices.DeleteFunc(rows, func(deploy displaymodel.Deploy) bool {
+		return !slices.Contains(read.programs, deploy.Program)
+	})
+}
+
+// The close owns the reader's deployment snapshot after comparison is complete.
+func checkedDeployReads(checks []displaymodel.CheckBlock, answers map[string]currentDeploysAnswer) map[string]closeDeployRead {
+	if len(answers) == 0 {
+		return nil
+	}
+	reads := make(map[string]closeDeployRead, len(answers))
+	for _, check := range checks {
+		if !readsTheLiveDeploy(check) {
+			continue
+		}
+		repo := cmp.Or(ciRepoScope(check), check.Repo)
+		answer, ok := answers[repo]
+		if !ok || answer.err != nil {
+			continue
+		}
+		read := reads[repo]
+		switch {
+		case check.Program == "":
+			read.implicit = true
+			read.programs = nil
+		case !read.implicit && !slices.Contains(read.programs, check.Program):
+			read.programs = append(read.programs, check.Program)
+		}
+		reads[repo] = read
+	}
+	for repo, read := range reads {
+		slices.Sort(read.programs)
+		read.before = read.selectPrograms(answers[repo].deploys)
+		reads[repo] = read
+	}
+	return reads
+}
+
+// Acquire writer exclusion first, then pin the observed rows in the same order
+// as deploy fan-out: deployment rows before issue owners.
+func (read *verifiedCloseCheckRead) lockDeployInputs(ctx context.Context, tx pgx.Tx) error {
+	if read == nil {
+		return nil
+	}
+	var ids []int64
+	for _, repo := range slices.Sorted(maps.Keys(read.deploys)) {
+		answer := read.deploys[repo]
+		if err := delivery.LockCheckedDeploys(ctx, tx, repo, answer.programs); err != nil {
+			return err
+		}
+		for _, deploy := range answer.before {
+			ids = append(ids, deploy.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if err := store.ExecLockWait(ctx, tx, `select id from deploys where id = any($1) order by id for share`, ids); err != nil {
+		return err
+	}
+	// Fan-out skips locked rows. Wake it after this transaction releases any
+	// pinned rows that still need to announce their deployment.
+	_, err := tx.Exec(ctx, `select pg_notify($1, '') where exists (
+		select from deploys where id = any($2) and fanned_out_at is null
+	)`, delivery.DeployFanOutChannel, ids)
+	return err
 }
 
 func (s *server) verifiedCloseBlockers(ctx context.Context, q queryer, issue model.Issue, read *verifiedCloseCheckRead, sees func(string) bool) ([]closeBlock, error) {
@@ -617,6 +729,17 @@ func (s *server) verifiedCloseBlockers(ctx context.Context, q queryer, issue mod
 	}
 	if !read.inputs.equal(inputs) {
 		return nil, errStaleCloseChecks
+	}
+	for repo, before := range read.deploys {
+		current, err := delivery.CurrentDeploys(ctx, q, repo)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.EqualFunc(before.before, before.selectPrograms(current), func(a, b displaymodel.Deploy) bool {
+			return a.ID == b.ID && a.Commit == b.Commit && a.DeployedAt.Equal(b.DeployedAt)
+		}) {
+			return nil, errStaleCloseChecks
+		}
 	}
 	if err := s.confirmCloseCheckComparisons(ctx, q, read.comparisons); err != nil {
 		return nil, err

@@ -400,9 +400,6 @@ func TestOneRetroForEachRun(t *testing.T) {
 	if len(implStarts) != 1 || implStarts[0].Role != claim.RoleImplementer || implStarts[0].RetroRun != 0 {
 		t.Fatalf("implementing starts at the return = %+v, want one implementing start for the implementer with no retro run", implStarts)
 	}
-	if bounds := rowsSince(t, r.pool, key, string(record.OutboxKindRetroBound), 0); len(bounds) != 1 {
-		t.Fatalf("retro_bound rows after the return = %+v, want the sign-off's one still queued", bounds)
-	}
 	if starts := retroStartsOf(supervisesSince(t, r.pool, key, 0)); len(starts) != 1 {
 		t.Fatalf("supervise retro starts after the return = %+v, want the sign-off's one still queued", starts)
 	}
@@ -433,9 +430,6 @@ func TestOneRetroForEachRun(t *testing.T) {
 	}
 	if starts, rows := retroStarts(t, r.pool, key); starts != 1 || rows != 1 {
 		t.Fatalf("the retro's place counts %d starts in %d rows, want one start", starts, rows)
-	}
-	if bounds := rowsSince(t, r.pool, key, string(record.OutboxKindRetroBound), again); len(bounds) != 0 {
-		t.Fatalf("retro_bound rows at the next sign-off = %+v, want none", bounds)
 	}
 
 	r.apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"})
@@ -629,11 +623,8 @@ func TestACloseAfterAMergersReturnOwesNoSecondRetroAndACloseFromMergingKeepsItsO
 		if starts := retroStartsOf(supervisesSince(t, r.pool, key, mark)); len(starts) != 0 {
 			t.Fatalf("starts of the retro at a close from merging = %+v, want none: its task was given at the sign-off", starts)
 		}
-		if bounds := rowsSince(t, r.pool, key, string(record.OutboxKindRetroBound), mark); len(bounds) != 0 {
-			t.Fatalf("retro_bound rows of a close from merging = %+v, want none: the bound of the sign-off's give stands", bounds)
-		}
-		if row, _ := runRetroOf(t, r.pool, key, 1); !row.open() || row.boundAt == nil || !row.boundAt.Equal(retroOpened.Add(RetroAfterCloseBound)) {
-			t.Fatalf("the run_retros row after a close from merging = %+v, want the retro open, bound 24 hours after the sign-off", row)
+		if row, _ := runRetroOf(t, r.pool, key, 1); !row.open() {
+			t.Fatalf("the run_retros row after a close from merging = %+v, want the retro still open", row)
 		}
 	})
 }

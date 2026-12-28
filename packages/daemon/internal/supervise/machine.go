@@ -74,6 +74,7 @@ type Claim struct {
 	Issue                        string
 	Role                         claim.Role
 	Generation                   uint64
+	NativeTaskStartBinding       string `json:"-"`
 	TreeEpoch                    uint64
 	WakePlace                    *wakepace.SavedPlace `json:"-"`
 	Session                      string
@@ -212,6 +213,13 @@ type StepRecord struct {
 	ArgsHash      string
 	StartedAt     time.Time
 	EndedAt       time.Time
+}
+
+func (s StepRecord) LastStep() time.Time {
+	if s.At.Before(s.TurnStartedAt) {
+		return s.TurnStartedAt
+	}
+	return s.At
 }
 
 const (
@@ -440,7 +448,6 @@ type Deps struct {
 	SessionStoreFault       func(c Claim, detail string)
 	SessionGone             func(session string)
 	RoleHolder              func(ctx context.Context, role string) (holder, state string, err error)
-	StallBackstopped        func(c Claim, stop StallBackstopStop)
 	ProviderErrorRunReached func(c Claim, reason string)
 	PromptAnswersReached    func(ctx context.Context, c Claim, reason string) (bool, error)
 	ClaimWriteRefused       func(WriteRefusal)
@@ -566,7 +573,6 @@ type Machine struct {
 	markedThrough         uint64
 	prompts               sentPrompts
 	openCalls             map[string]openCall
-	steppedAt             time.Time
 	answer                atomic.Pointer[sessionAnswer]
 	sessionFrom           uint64
 	lostCause             SessionLoss
@@ -593,13 +599,16 @@ type Machine struct {
 	turnOutcomeDecided    func()
 	sendAsked             func()
 	askFirst              bool
-	unansweredAsks        int
+	restoredTurn          bool
+	unnumberedShim        bool
+	unansweredTurnAsks    int
 	staleRelaunch         *heldPluginRefresh
 	floorHeld             string
 	turnRepoint           *runtime.Observation
 	busyTurn              bool
 	turnsDelivery         string
 	turnStartRead         bool
+	turnEndTaken          takenTurnEnd
 	cutTurnOf             string
 	replaced              string
 	carried               sentences
@@ -744,8 +753,9 @@ func (m *Machine) build(c Claim, event string) {
 	m.shimCopy = restoredShimCopy(c)
 	m.completedTask = ""
 	m.workAdvance = WorkAdvance{}
-	m.askFirst, m.unansweredAsks, m.asked, m.askConfirmed, m.askRetired = false, 0, askedTask{}, "", nil
+	m.askFirst, m.asked, m.askConfirmed, m.askRetired = false, askedTask{}, "", nil
 	m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, nil, false
+	m.restoredTurn, m.unansweredTurnAsks = false, 0
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath = false, runtime.Observation{}
@@ -781,7 +791,7 @@ func (m *Machine) build(c Claim, event string) {
 	case StateReady, StateIdle:
 		m.askFirst = c.Pending != nil && c.Pending.ConfirmedAt.IsZero() && !c.openRoundHoldsTask()
 	case StateWorking:
-		m.askFirst = true
+		m.restoredTurn = true
 	}
 	m.publish()
 }
@@ -966,6 +976,14 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if pass, err := m.fence(ctx, ev); !pass {
 		return err
 	}
+	if end, ok := ev.(StreamTurnEnd); ok && end.Number != 0 {
+		sentBy := m.turnEndGeneration(end)
+		defer func() {
+			if err == nil && m.refusal == nil {
+				m.takeTurnEnd(ctx, sentBy, end.Number)
+			}
+		}()
+	}
 	if hello, ok := ev.(StreamHello); ok && hello.AgentSecrets != nil && m.claim.Locator != nil && m.deps.Secrets != nil {
 		identity := *hello.AgentSecrets
 		if e := m.claim.Enrollment; e != nil && e.Incarnation == m.claim.Locator.Incarnation {
@@ -1076,18 +1094,18 @@ func prepareTaskProcess(ctx context.Context, spec runtime.SpawnSpec) error {
 	return nil
 }
 
-func (m *Machine) StartTaskProcess(ctx context.Context, prepare func(context.Context, uint64, string) error) error {
-	return m.startTaskProcess(ctx, nil, nil, prepare)
+func (m *Machine) StartTaskProcess(ctx context.Context, startBinding string, prepare func(context.Context, uint64, string) error) error {
+	return m.startTaskProcess(ctx, startBinding, nil, nil, prepare)
 }
 
 // StartTaskProcessWithRecoveryNotice confirms the replacement before clearing its predecessor's process end.
-func (m *Machine) StartTaskProcessWithRecoveryNotice(ctx context.Context, matches func(Claim) bool,
+func (m *Machine) StartTaskProcessWithRecoveryNotice(ctx context.Context, startBinding string, matches func(Claim) bool,
 	confirm func(context.Context, string) error, prepare func(context.Context, uint64, string) error,
 ) error {
-	return m.startTaskProcess(ctx, matches, confirm, prepare)
+	return m.startTaskProcess(ctx, startBinding, matches, confirm, prepare)
 }
 
-func (m *Machine) startTaskProcess(ctx context.Context, matches func(Claim) bool,
+func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, matches func(Claim) bool,
 	confirm func(context.Context, string) error, prepare func(context.Context, uint64, string) error,
 ) error {
 	m.mu.Lock()
@@ -1159,7 +1177,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, matches func(Claim) bool
 		m.forgetSession("the shared slot ended its outside task process")
 	}
 	m.awaitRecord(m.letGo(ctx, noEnd))
-	boot, err := m.writeTry(starting, launchTry{charged: charged}, waited)
+	boot, err := m.writeTry(starting, launchTry{charged: charged, nativeTaskStartBinding: startBinding}, waited)
 	if err != nil {
 		return err
 	}
@@ -1387,6 +1405,30 @@ func retriesParkedLaunch(ev Event, dropped *wake) bool {
 }
 
 func (m *Machine) ReleaseUnfinishedLaunch(ctx context.Context) (bool, error) {
+	return m.releaseUnfinishedLaunch(ctx, nil)
+}
+
+// ReleaseUnfinishedLaunchAt requeues only the generation whose process lookup finished.
+func (m *Machine) ReleaseUnfinishedLaunchAt(ctx context.Context, generation uint64) (bool, error) {
+	return m.releaseUnfinishedLaunch(ctx, func(context.Context) (bool, error) {
+		return m.claim.Generation == generation, nil
+	})
+}
+
+// ReleaseUnboundTaskStart requeues its exact native generation if its reservation is still unbound.
+func (m *Machine) ReleaseUnboundTaskStart(ctx context.Context, generation uint64, binding string,
+	unbound func(context.Context) (bool, error),
+) (bool, error) {
+	return m.releaseUnfinishedLaunch(ctx, func(ctx context.Context) (bool, error) {
+		c := m.claim
+		if c.State != StateLaunching || c.Generation != generation || binding == "" || c.NativeTaskStartBinding != binding {
+			return false, nil
+		}
+		return unbound(ctx)
+	})
+}
+
+func (m *Machine) releaseUnfinishedLaunch(ctx context.Context, check func(context.Context) (bool, error)) (bool, error) {
 	m.mu.Lock()
 	defer m.unlock()
 	m.section = "ReleaseUnfinishedLaunch"
@@ -1398,6 +1440,11 @@ func (m *Machine) ReleaseUnfinishedLaunch(ctx context.Context) (bool, error) {
 	}
 	if until, waits := m.writesWait(); waits {
 		return false, writesHeldUntil(until)
+	}
+	if check != nil {
+		if unbound, err := check(ctx); !unbound || err != nil {
+			return false, err
+		}
 	}
 	restored := m.claim.State
 	m.claim.State = StateQueued
@@ -2002,6 +2049,20 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			m.dropStale("StreamTurnStart", "delivery", ev.DeliveryID, pendingID(pending))
 			return false, nil
 		}
+	case StreamTurnEnd:
+		sentBy := m.turnEndGeneration(ev)
+		if m.turnEndTaken.took(sentBy, ev.Number) {
+			m.log.Info("supervise: the shim sent again a turn end this claim's machine has taken; it ends no later turn",
+				"turnEnd", ev.Number, "state", m.claim.State)
+			m.ackTurnEnd(ctx, sentBy, ev.Number)
+			return false, nil
+		}
+		if ev.Number != 0 && sentBy < m.claim.Generation {
+			m.log.Info("supervise: a turn end of a run this claim has left ends no turn of the run it runs now",
+				"turnEnd", ev.Number, "sentBy", sentBy, "generation", m.claim.Generation, "state", m.claim.State)
+			m.ackTurnEnd(ctx, sentBy, ev.Number)
+			return false, nil
+		}
 	case StreamPromptResult:
 		earlier := ev.Generation != 0 && ev.Generation != m.claim.Generation
 		if pending == nil || pending.ID != ev.DeliveryID || m.replaced == ev.DeliveryID || earlier {
@@ -2358,6 +2419,7 @@ type launchTry struct {
 	intent                                                 *pluginIntent
 	charged, exempt, requested, waiting, stopFirst, review bool
 	credentialWaits                                        int
+	nativeTaskStartBinding                                 string
 }
 
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
@@ -2574,6 +2636,7 @@ func (m *Machine) writeTry(starting context.Context, l launchTry, waited bool) (
 	m.claim.State = StateLaunching
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
+	m.claim.NativeTaskStartBinding = l.nativeTaskStartBinding
 	m.claim.CapabilityHash = nil
 	if !m.claim.StartOwedSince.IsZero() {
 		m.claim.StartOwedGeneration = m.claim.Generation
@@ -3566,6 +3629,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	}
 	m.staleRelaunch, m.turnRepoint = nil, nil
 	m.busyTurn = false
+	m.restoredTurn, m.unnumberedShim, m.unansweredTurnAsks = false, false, 0
 	if m.claim.RecordedSessionBackend() == runtime.BackendCodex {
 		m.askConfirmed, m.askRetired = "", nil
 	}
@@ -4083,9 +4147,6 @@ func (m *Machine) registered(ctx context.Context) {
 }
 
 func (m *Machine) putStep(ctx context.Context, step StepRecord) error {
-	if stepped := step.LastStep(); stepped.After(m.steppedAt) {
-		m.steppedAt = stepped
-	}
 	known, err := m.deps.Store.PutClaimStep(ctx, m.claim.Token, step)
 	if err != nil {
 		return err
@@ -4251,11 +4312,7 @@ func claimOf(ev Event) claim.Token {
 		return ev.Claim
 	case ReportSettled:
 		return ev.Claim
-	case StallBackstop:
-		return ev.Claim
 	case ReviewHeadMoved:
-		return ev.Claim
-	case TurnPastBound:
 		return ev.Claim
 	case PodUpdateOpen:
 		return ev.Claim

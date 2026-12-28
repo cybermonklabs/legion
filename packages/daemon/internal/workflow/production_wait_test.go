@@ -71,7 +71,7 @@ func (r *waitRig) lastLook(issue string) {
 	r.t.Helper()
 	if check := r.check(issue); check.LookOpen {
 		r.now = r.now.Add(CheckLookBound)
-		r.fact(intake.CheckLookEnded{Issue: issue, Look: check.Looks, Cause: "look bound", OpenedAt: check.OpenedAt})
+		r.fact(intake.CheckReport{Issue: issue, Look: check.Looks, OpenedAt: check.OpenedAt, Verdict: "pending", Summary: "the requirement is still unobserved"})
 	}
 	r.now = r.check(issue).BoundAt.Add(time.Second)
 	r.fact(intake.CheckBound{Issue: issue})
@@ -316,15 +316,6 @@ func TestALookThatEndsWithNoReportShowsItsNextLook(t *testing.T) {
 			t.Fatalf("the stored wait's production check = %+v, want its next look at the check's wake %v", stored.Production, check.WakeAt)
 		}
 	}
-	t.Run("the look's bound", func(t *testing.T) {
-		rig := newWaitRig(t, claim.RoleTester)
-		mergedRoot(t, rig)
-		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-		check := rig.check(waitRoot)
-		rig.now = rig.now.Add(CheckLookBound)
-		rig.fact(intake.CheckLookEnded{Issue: waitRoot, Look: check.Looks, Cause: "look bound", OpenedAt: check.OpenedAt})
-		shows(t, rig)
-	})
 	t.Run("its claim fails in the look", func(t *testing.T) {
 		rig := newWaitRig(t, claim.RoleTester)
 		mergedRoot(t, rig)
@@ -539,7 +530,7 @@ func TestANextChangeStartingWhileALookIsOpenClosesTheCheckAsNotRun(t *testing.T)
 	}
 	rig.started(waitRoot, waitGeneration+1, 1)
 	rig.now = rig.now.Add(CheckLookBound)
-	rig.fact(intake.CheckLookEnded{Issue: waitRoot, Look: 1, Cause: "look bound", OpenedAt: opened.OpenedAt})
+	rig.fact(intake.CheckReport{Issue: waitRoot, Look: 1, OpenedAt: opened.OpenedAt, Verdict: "pending", Summary: "production runs yesterday's build"})
 	rig.now = opened.BoundAt.Add(time.Second)
 	rig.fact(intake.CheckBound{Issue: waitRoot})
 	if got := len(rig.lookStarts(waitRoot)); got != 1 {
