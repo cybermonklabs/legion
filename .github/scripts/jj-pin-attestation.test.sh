@@ -394,8 +394,12 @@ hide() {
         paragraph-separator) line+=" # note"$'\xe2\x80\xa9'"${old[$i]}" ;;
         repeated) tail+=("${old[$i]}") ;;
         quoted) tail+=("    \"$esc${key:1}\":${old[$i]#*:}") ;;
-        folded | double-quoted)
+        folded)
           tail+=("      ${line#    }")
+          line=${old[$i]}
+          ;;
+        double-quoted)
+          tail+=("$line")
           line=${old[$i]}
           ;;
       esac
@@ -422,6 +426,12 @@ hide_rows() {
 refused() {
   check "$1: exits 1" "$(is "$status" 1)"
   check "$1: and names what it refuses" "$(contains "$out" "^::error::ci-tools: $2$")"
+  check "$1: and gh asked nothing" "$(is "$gh_calls" "")"
+}
+
+unchanged() {
+  check "$1: exits 0" "$(is "$status" 0)"
+  check "$1: and says the jj pin did not change" "$(contains "$out" "^jj-pin-attestation: the jj pin did not change from the change base's, so no archive and no attestation is read$")"
   check "$1: and gh asked nothing" "$(is "$gh_calls" "")"
 }
 
@@ -765,19 +775,19 @@ refused "an explicit tag" "jj: line [0-9]* of .* holds the explicit tag tag:yaml
 
 echo "case: repeated keys whose last lines hold the old pin read, to the line reader as to Bazel's fetch, as the old pin, so nothing moved is read"
 hide field-names repeated
-check "exits 0" "$(is "$status" 0)"
-check "and says the jj pin did not change" "$(contains "$out" "^jj-pin-attestation: the jj pin did not change from the change base's, so no archive and no attestation is read$")"
-check "and gh asked nothing" "$(is "$gh_calls" "")"
+unchanged "the old pin on the last lines of repeated keys"
+
+echo "case: a new pin only on lines indented past four spaces, which the line reader passes over as Bazel's fetch does, reads as the old pin, so nothing moved is read"
+hide_rows field-names notes
+unchanged "the new pin in a block scalar of a row before the old pin's"
+hide field-names folded
+unchanged "the new pin in a folded scalar of the old pin's row"
 
 echo "case: a manifest whose rows Bazel's line reader reads otherwise than YAML fails before any read, so no fetch takes a pin the check does not read"
 hide_rows field-names repeated
 refused "the old pin as a second row of its name" "jj: line [0-9]* of .* starts a second row named 'jj': Bazel's line reader (bazel/ci_tools.bzl) takes the first row of a name, and this file the last"
 hide_rows field-names quoted
 refused "the old pin as a second row of its name, quoted" "jj: line [0-9]* of .* starts a row where $bazel_reads the field 'name' as \"'jj'\" and YAML reads the field 'name' as 'jj'"
-hide_rows field-names notes
-refused "the new pin in a block scalar of a row before the old pin's" "jj: line [0-9]* of .* starts a row where $bazel_reads the field 'name' as 'jj' and YAML reads the field 'name' as 'notes-jj'"
-hide field-names folded
-refused "the new pin in a folded scalar of the old pin's row" "jj: line [0-9]* of .* starts a row where $bazel_reads the field 'version' as '2.98.0' and YAML reads the field 'version' as '0.45.1-sami.20260910-043938'"
 hide field-names double-quoted
 refused "the new pin in a double-quoted value of the old pin's row" "jj: line [0-9]* of .* starts a row where $bazel_reads the field 'version' as '2.98.0' and YAML reads the field 'version' as '0.45.1-sami.20260910-043938'"
 rerun field-names '$s|$|\n  - name: tail\n    note: "x\n  - name: ghost\n    y"|'
