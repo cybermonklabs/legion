@@ -98,8 +98,7 @@ func (in *Intake) markGrant(ctx context.Context, installationID int64, account s
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	claimed, err := claimEffect(ctx, tx, effectGitHubAuthority)
-	if err != nil || !claimed {
+	if _, err := claimEffect(ctx, tx, effectGitHubAuthority); err != nil {
 		return 0, err
 	}
 	marked, err := in.pushes.MarkReached(ctx, tx, installationID, account, "")
