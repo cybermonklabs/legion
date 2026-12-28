@@ -3,8 +3,11 @@ set -euo pipefail
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 python3 - "$script_dir/ci-failed-targets.py" <<'PY'
+from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -27,7 +30,7 @@ def finish(name, code):
 
 
 class FailedTargets(unittest.TestCase):
-    def record(self, command, termination, exit_code, events=(), tail=b'', missing=False, reports=None):
+    def record(self, command, termination, exit_code, events=(), tail=b'', missing=False, reports=None, stopped_at=None, earlier=None):
         with tempfile.TemporaryDirectory() as directory:
             bep = Path(directory) / 'bep.json'
             out = Path(directory) / 'failed-targets.json'
@@ -37,6 +40,9 @@ class FailedTargets(unittest.TestCase):
                     if xml is not None:
                         (Path(directory) / xml[0]).write_text(xml[1])
                 index.write_text(json.dumps({uri: xml[0] for uri, xml in reports.items() if xml is not None}))
+            before = Path(directory) / 'earlier.json'
+            if earlier is not None:
+                before.write_text(json.dumps(earlier))
             if not missing:
                 bep.write_bytes(b''.join(json.dumps(e).encode() + b'\n' for e in events) + tail)
             result = subprocess.run([
@@ -45,6 +51,8 @@ class FailedTargets(unittest.TestCase):
                 '--producer', 'fixture', '--run-id', 'unit-1',
                 *(['--xml-index', str(index)] if reports is not None else []),
                 *(['--exit-code', str(exit_code)] if exit_code is not None else []),
+                *(['--stopped-at', str(stopped_at)] if stopped_at is not None else []),
+                *(['--earlier', str(before)] if earlier is not None else []),
             ], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             record = json.loads(out.read_text())
@@ -62,7 +70,7 @@ class FailedTargets(unittest.TestCase):
         self.assertEqual(record['event_file'], 'complete')
         self.assertEqual(record['tests_judged'], 2)
         self.assertEqual(record['failed_targets'], [
-            {'label': '//demo:failed', 'configuration': None, 'kind': 'test_failure', 'status': 'FAILED'},
+            {'label': '//demo:failed', 'configuration': None, 'kind': 'test_failure', 'status': 'FAILED', 'phase': 'test'},
         ])
         self.assertEqual(record['unjudged_targets'][0]['status'], 'TOOL_HALTED_BEFORE_TESTING')
 
@@ -73,7 +81,7 @@ class FailedTargets(unittest.TestCase):
         self.assertEqual(record['event_file'], 'complete')
         self.assertEqual(record['tests_judged'], 0)
         self.assertEqual(record['failed_targets'], [
-            {'label': '//demo:broken', 'configuration': None, 'kind': 'build_failure', 'status': 'FAILED_TO_BUILD'},
+            {'label': '//demo:broken', 'configuration': None, 'kind': 'build_failure', 'status': 'FAILED_TO_BUILD', 'phase': 'build'},
         ])
         self.assertEqual(record['unjudged_targets'], [
             {'label': '//demo:unrun', 'configuration': None, 'status': 'ABORTED:INCOMPLETE'},
@@ -85,6 +93,71 @@ class FailedTargets(unittest.TestCase):
         self.assertEqual(record['event_file'], 'incomplete')
         self.assertEqual(record['tests_judged'], 0)
         self.assertEqual(record['failed_targets'], [])
+
+    def test_a_stopped_command_counts_the_events_before_its_stop(self):
+        failed = event('testSummary', {'overallStatus': 'TIMEOUT'}, '//demo:failed')
+        teardown = event('testSummary', {'overallStatus': 'FAILED'}, '//demo:teardown-artifact')
+        before = [start('test'), failed]
+        size = sum(len(json.dumps(e)) + 1 for e in before)
+        for termination, exit_code, stopped_at, labels in (
+            ('interrupted', None, size, ['//demo:failed']),
+            ('timed_out', 124, size, ['//demo:failed']),
+            ('interrupted', 8, size + 9, ['//demo:failed']),
+            ('interrupted', None, size - 1, []),
+            ('interrupted', None, None, []),
+        ):
+            with self.subTest(termination=termination, stopped_at=stopped_at):
+                events = [*before, teardown, finish('INTERRUPTED', 8)]
+                record = self.record('test', termination, exit_code, events, stopped_at=stopped_at)
+                self.assertEqual([row['label'] for row in record['failed_targets']], labels)
+                self.assertEqual((record['event_file'], record['events_read']), ('incomplete', stopped_at is not None))
+                self.assertEqual(record['tests_judged'], len(labels) or None)
+
+    def test_a_file_without_a_whole_first_event_was_not_read(self):
+        for name, termination, exit_code, tail, stopped_at in (
+            ('empty, stopped', 'interrupted', None, b'', 0),
+            ('empty, exited', 'exited', 3, b'', None),
+            ('first line is not JSON', 'exited', 3, b'{"id":\n', None),
+        ):
+            with self.subTest(name):
+                record = self.record('test', termination, exit_code, tail=tail, stopped_at=stopped_at)
+                self.assertEqual((record['event_file'], record['events_read'], record['failed_targets']), ('incomplete', False, []))
+
+    def test_the_first_error_keeps_the_action_message_of_a_long_command(self):
+        for command, want in (('go', 'ERROR: compile failed\ngo\nx.go:1:1: planted'), ('go ' * 5000, None)):
+            with self.subTest(length=len(command)):
+                printed = [f'INFO: earlier\nERROR: compile failed\n{command}\n', 'x.go:1:1: planted\nERROR: a later one\n']
+                events = [start('build'), *(event('progress', {'stderr': text}) for text in printed), finish('BUILD_FAILURE', 1)]
+                error = self.record('build', 'exited', 1, events)['first_error']
+                self.assertEqual(error['phase'], 'build')
+                self.assertTrue(error['text'].startswith('ERROR: compile failed\n'))
+                self.assertTrue(error['text'].endswith('x.go:1:1: planted'))
+                self.assertLess(len(error['text']), 4100)
+                if want:
+                    self.assertEqual(error['text'], want)
+
+    def test_the_first_error_ends_where_bazel_goes_on(self):
+        for printed, want in (
+            ([('ERROR: compile failed\ntsc\n', 'x.ts(1,1): planted\n'), ('[1,016 / 1,017] Compiling y\n', ''), ('INFO: done\n', 'summary\n')],
+             'ERROR: compile failed\ntsc\nx.ts(1,1): planted'),
+            ([('ERROR: build interrupted\n', ''), ('ERROR: Build did NOT complete successfully\nFAILED: \n', '')], None),
+            ([('ERROR: No test targets were found, yet testing was requested\n', '')], None),
+        ):
+            with self.subTest(want=want):
+                events = [start('test'), *(event('progress', {'stderr': err, 'stdout': out}) for err, out in printed), finish('BUILD_FAILURE', 1)]
+                error = self.record('test', 'exited', 1, events)['first_error']
+                self.assertEqual(error and error['text'], want)
+
+    def test_an_earlier_failure_is_added_once(self):
+        row = {'configuration': None, 'kind': 'build_failure', 'status': 'FAILED_TO_BUILD', 'phase': 'test-build'}
+        error = {'phase': 'test-build', 'text': 'ERROR: planted'}
+        earlier = {'failed_targets': [{'label': '//demo:once', **row}, {'label': '//demo:both', **row}], 'first_error': error}
+        both = event('completed', {}, '//demo:both')
+        both['id']['targetCompleted']['configuration'] = {'id': 'of-the-tests'}
+        record = self.record('test', 'exited', 1, [start('test'), both, finish('BUILD_FAILURE', 1)], earlier=earlier)
+        self.assertEqual([(row['phase'], row['label']) for row in record['failed_targets']],
+                         [('test-build', '//demo:once'), ('test', '//demo:both')])
+        self.assertEqual(record['first_error'], error)
 
     def test_timeout_without_a_file_is_not_a_clean_pass(self):
         record = self.record('build', 'timed_out', 124, missing=True)
@@ -154,6 +227,92 @@ class FailedTargets(unittest.TestCase):
                          ['cfg', 2, 1, 3, True])
         self.assertEqual(attempt['xml_path'], 'saved-retry.xml')
         self.assertEqual(attempt['outputs']['test.xml'], 'file:///renamed.xml')
+
+
+@unittest.skipUnless(sys.platform == 'linux', 'uses the Linux CI timeout')
+class BazelBudget(unittest.TestCase):
+    PULL_REQUEST = ('test-build', 'test', 'build')
+    EVENTS = {'test-build': 'test-build', 'test': 'bep', 'build': 'build'}
+    RECORDS = {'test-build': 'ci-failed-targets-test-build', 'test': 'ci-failed-targets', 'build': 'ci-failed-targets-build'}
+
+    def run_phases(self, phases, stopped, behavior, seconds=5):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            records = root / 'bazel-bep'
+            bazel = root / 'bazel'
+            bazel.write_text('#!/usr/bin/env bash\n'
+                             '[[ $ci_bazel_phase == "$BAZEL_PROBE_STOPPED" ]] || exit 0\n'
+                             'echo "Bazel locale=$LC_ALL"; echo "Bazel stderr" >&2\n'
+                             'case $BAZEL_PROBE_BEHAVIOR in\n'
+                             '  term) trap "exit 8" TERM; sleep infinity & wait ;;\n'
+                             '  kill) trap "" TERM; exec sleep infinity ;;\n'
+                             '  terminated) trap "" TERM; sleep 1; kill -TERM $PPID; exec sleep infinity ;;\n'
+                             '  unrelated) echo "timeout: sending signal KILL to command" >&2; kill -KILL $$ ;;\n'
+                             'esac\n')
+            bazel.chmod(0o755)
+            wrapper = Path(writer).with_name('ci-build-and-test.sh')
+            env = dict(os.environ, PATH=f'{root}:{os.environ["PATH"]}', RUNNER_TEMP=str(root), BEP_DIR=str(records),
+                       TESTED_SHA='a' * 40, BAZEL_PROBE_STOPPED=stopped, BAZEL_PROBE_BEHAVIOR=behavior, LC_ALL='POSIX')
+            run = subprocess.run(['bash', '-c', 'source "$1"; ci_bazel_prepare "$2"; shift 2\n'
+                                  'for phase; do ci_bazel_phase=$phase ci_bazel_run "${phase#test-}" || exit; done',
+                                  'step', str(wrapper), str(seconds), *phases], env=env, text=True, capture_output=True, timeout=30)
+            command = 'test' if stopped == 'test' else 'build'
+            broken = event('completed', {}, '//demo:broken')
+            events = [json.dumps(e) + '\n' for e in (start(command), broken, event('completed', {}, '//demo:clean-up'))]
+            (records / f'{self.EVENTS[stopped]}.json').write_text(''.join(events))
+            (root / f'ci-build-and-test/{self.EVENTS[stopped]}.size').write_text(str(len(''.join(events[:2]))))
+            subprocess.run(['bash', str(wrapper), 'record', 'fixture', behavior], env=env, check=True)
+            name = 'ci-failed-targets' if stopped == phases[0] == 'build' else self.RECORDS[stopped]
+            written = {path.stem: json.loads(path.read_text()) for path in records.glob('ci-failed-targets*.json')}
+            result = written.pop(name)
+            self.assertLessEqual({other['termination'] for other in written.values()}, {'exited', 'not_started'})
+            return run, result
+
+    def assert_stopped(self, stopped, run, result, termination, exit_code):
+        self.assertIn('Bazel locale=POSIX', run.stdout)
+        self.assertIn('Bazel stderr', run.stderr)
+        self.assertEqual((run.returncode, result['command'], result['termination'], result['exit_code']),
+                         (exit_code, 'test' if stopped == 'test' else 'build', termination, exit_code))
+        self.assertEqual([row['label'] for row in result['failed_targets']], ['//demo:broken'])
+
+    def test_the_deadline_in_any_command_records_timeout_even_if_the_client_needs_kill(self):
+        stops = [(phases, stopped, expected, *behavior)
+                 for phases, stopped, expected in (
+                     (('build', 'test'), 'build', 'with no tests judged'),
+                     (self.PULL_REQUEST, 'test-build', 'with no tests judged'),
+                     (self.PULL_REQUEST, 'test', None),
+                     (self.PULL_REQUEST, 'build', 'after the tests had ended'))
+                 for behavior in (('term', 124, 5), ('kill', 137, 10))]
+        with ThreadPoolExecutor(len(stops)) as pool:
+            runs = [pool.submit(self.run_phases, phases, stopped, behavior) for phases, stopped, _, behavior, *_ in stops]
+        for (phases, stopped, expected, behavior, exit_code, minimum_elapsed), done in zip(stops, runs):
+            with self.subTest(phases=phases, stopped=stopped, behavior=behavior):
+                run, result = done.result()
+                self.assert_stopped(stopped, run, result, 'timed_out', exit_code)
+                message = re.search(r'::error::Bazel build budget expired (.+) \(budget: 5 s, elapsed: (\d+) s\)', run.stderr)
+                self.assertEqual(message and message[1], expected, run.stderr)
+                if message:
+                    self.assertGreaterEqual(int(message[2]), minimum_elapsed)
+
+    def test_an_unrelated_kill_keeps_interrupted_even_with_bazel_output_about_signals(self):
+        for stopped in self.PULL_REQUEST:
+            with self.subTest(stopped=stopped):
+                run, result = self.run_phases(self.PULL_REQUEST, stopped, 'unrelated')
+                self.assert_stopped(stopped, run, result, 'interrupted', 137)
+                self.assertIn('timeout: sending signal KILL to command', run.stderr)
+                self.assertNotIn('budget expired', run.stderr)
+
+    def test_a_timeout_that_something_else_stops_keeps_interrupted_though_it_kills_the_client(self):
+        run, result = self.run_phases(self.PULL_REQUEST, 'build', 'terminated', seconds=30)
+        self.assert_stopped('build', run, result, 'interrupted', 137)
+        self.assertIn('timeout: sending signal KILL to command', run.stderr)
+        self.assertNotIn('budget expired', run.stderr)
+
+    def test_a_command_with_no_time_left_does_not_start(self):
+        run, result = self.run_phases(('build', 'test'), 'build', 'term', seconds=0)
+        self.assertEqual((run.returncode, run.stdout), (124, ''))
+        self.assertIn('budget expired with no tests judged (budget: 0 s', run.stderr)
+        self.assertEqual((result['command'], result['termination'], result['exit_code']), (None, 'not_started', None))
 
 
 unittest.main()

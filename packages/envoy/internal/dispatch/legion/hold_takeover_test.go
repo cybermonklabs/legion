@@ -2,6 +2,7 @@ package legion
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -452,10 +454,8 @@ func TestAReadCutShortByAStopKeepsItsStart(t *testing.T) {
 
 func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *testing.T) {
 	t.Parallel()
-	const readWindow = 5 * time.Second
-	const finishedWithin = 3 * time.Second
 	rig := newIntakeRig(t)
-	rig.windowed(readWindow)
+	rig.windowed(testwait.UntilGiveUp(t))
 	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
 	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
 	rig.start()
@@ -465,7 +465,7 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	daemon.stalls(stall)
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "merging")))
 	holder := rig.lastStreamSeq()
-	if !rig.runUntil(func() bool { return len(rig.logRecords(heldLine)) >= 2 }, 2*time.Minute, 2*time.Minute) {
+	if !rig.runUntil(func() bool { return len(rig.logRecords(heldLine)) >= 2 }, 2*time.Minute, testwait.UntilGiveUp(t)) {
 		t.Fatalf("the message went back %d times, want 2 before the write", len(rig.logRecords(heldLine)))
 	}
 	if delay, _ := rig.logRecords(heldLine)[1]["delay"].(float64); time.Duration(delay) != holdAtLeast {
@@ -481,7 +481,7 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	}
 	named.lagsNext(lag)
 	answer := named.holds(t)
-	wroteAt := time.Now()
+	atWrite := rig.heldValues(holder, "delivery")
 	if _, err := PutSettings(context.Background(), rig.database.Pool, "INFRA", named.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
 		t.Fatalf("point INFRA at another daemon: %v", err)
 	}
@@ -491,42 +491,51 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 		return fmt.Sprintf("the new daemon served %d reads, %d messages wait on INFRA's runner", served, waiting), served == 1 && waiting == 1
 	})
 	answer()
-	finishedThrough := func(seq uint64) func() bool {
-		return func() bool {
-			info := rig.consumerInfo()
-			return info.AckFloor.Stream >= seq && info.NumAckPending == 0 && info.NumPending == 0
+	testwait.Until(t, "the old daemon's held message to be finished, or to go back to the stream once more", func() (string, bool) {
+		info, err := rig.durableInfoOn(rig.reading)
+		if err != nil {
+			return err.Error(), false
 		}
-	}
-	rig.waitFor(time.Minute, finishedThrough(holder), func() string {
-		return fmt.Sprintf("the old daemon's held message is not finished a minute after the write: %+v", rig.consumerInfo())
+		return fmt.Sprintf("%+v", info), rig.finishedThrough(holder)() || len(rig.logRecords(heldLine)) > len(atWrite)
 	})
-	if took := time.Since(wroteAt); took >= readWindow+time.Second {
-		t.Errorf("the old daemon's held message was finished %s after the write naming another daemon, want less than %s, the write's starting read of %s and a second: it waited behind more than that read, or made one",
-			took.Round(time.Millisecond), readWindow+time.Second, readWindow)
+	if got := rig.heldValues(holder, "delivery"); !slices.Equal(got, atWrite) {
+		t.Fatalf("the old daemon's held message went back to the stream from deliveries %v after the write naming another daemon, want none: R3 finishes it at its next redelivery",
+			got[len(atWrite):])
 	}
 	if served := named.served(); served != 1 {
 		t.Errorf("the daemon the setting names served %d reads by the time the old daemon's message was finished, want 1, the write's own starting read: the old daemon's message made a read", served)
 	}
 
-	rig.waitFor(time.Minute, func() bool { return cursorOf(t, rig.database, "INFRA").readOwed }, func() string {
-		return fmt.Sprintf("the new daemon's starting read has not failed a minute after the write: INFRA's cursor is %s", cursorOf(t, rig.database, "INFRA"))
+	testwait.Until(t, "the new daemon's starting read to fail, owing INFRA's read for retry", func() (string, bool) {
+		c, err := cursorOn(rig.reading, rig.database, "INFRA")
+		if errors.Is(err, pgx.ErrNoRows) {
+			t.Fatal(err)
+		}
+		if err != nil {
+			return err.Error(), false
+		}
+		return c.String(), c.readOwed
 	})
 	if c := cursorOf(t, rig.database, "INFRA"); !slices.Equal(c.readReasons, []string{ReadReasonRetry}) || c.stateID != nil || c.readHolder != nil {
 		t.Fatalf("INFRA's cursor after the new daemon's failed starting read is %s, want the read owed for retry, no store and no holder", c)
 	}
 	rig.clock.advance(ReadRetryAfter + time.Second)
 	before := named.served()
+	deferredBefore, madeBefore := rig.clock.deferrals()
 	reads := len(wholeReadsOf(t, rig.database, "INFRA"))
 	owed := named.holds(t)
-	published := time.Now()
 	rig.publish("INFRA", change(13, "INFRA-1", moved("phase", "testing")))
 	later := rig.lastStreamSeq()
-	rig.waitFor(time.Minute, finishedThrough(later), func() string {
-		return fmt.Sprintf("the later message of the old daemon's store is not finished: %+v", rig.consumerInfo())
+	testwait.Until(t, "the later message of the old daemon's store to be finished, or to go back to the stream", func() (string, bool) {
+		handedBack := slices.ContainsFunc(rig.logRecords(heldLine), func(line map[string]any) bool { return line["streamSeq"] == float64(later) })
+		info, err := rig.durableInfoOn(rig.reading)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("%+v", info), rig.finishedThrough(later)() || handedBack
 	})
-	if took := time.Since(published); took >= finishedWithin {
-		t.Errorf("the later message of the old daemon's store was finished %s after its publish, want less than %s: it waited behind a read, or made one, of %s",
-			took.Round(time.Millisecond), finishedWithin, readWindow)
+	if slices.ContainsFunc(rig.logRecords(heldLine), func(line map[string]any) bool { return line["streamSeq"] == float64(later) }) {
+		t.Fatalf("the later message of the old daemon's store went back to the stream before it was finished, want it acknowledged at its first delivery: it waited on a read, or held one")
 	}
 	if recorded := wholeReadsOf(t, rig.database, "INFRA"); len(recorded) != reads {
 		t.Errorf("INFRA's whole reads once the later message of the old daemon's store was acknowledged are %v, %d of them since its publish, want none while the read it calls for is held at the new daemon's gate: it waited for that read, or made it",
@@ -534,11 +543,18 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	}
 	named.awaitServed(t, "the read the later message calls for to reach the new daemon, held at its gate", before+1)
 	owed()
-	testwait.Until(t, "the owed read the later message called for to be recorded", func() (int, bool) {
-		recorded := len(wholeReadsOf(t, rig.database, "INFRA"))
-		return recorded, recorded > reads
+	testwait.Until(t, "the owed read the later message called for to be recorded", func() (string, bool) {
+		recorded, err := wholeReadsOn(rig.reading, rig.database, "INFRA")
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprint(len(recorded)), len(recorded) > reads
 	})
 	rig.drained("INFRA")
+	if deferred, made := rig.clock.deferrals(); deferred != deferredBefore || made != madeBefore {
+		t.Errorf("the intake deferred %d calls and made %d of them by then, want %d and %d, as before the later message of the old daemon's store: a deferred call makes a read of its own",
+			deferred, made, deferredBefore, madeBefore)
+	}
 	if served := named.served(); served != before+1 {
 		t.Errorf("the daemon the setting names served %d reads after the later message of the old daemon's store, want %d: that message called for more than the one owed read", served, before+1)
 	}

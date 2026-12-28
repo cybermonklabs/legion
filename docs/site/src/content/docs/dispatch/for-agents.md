@@ -507,6 +507,11 @@ A person can also message you from the Agents page:
   answer is posted back as your reply, so you write no `dispatch message` for it.
   One that arrives late, or comes back from the stream, starts no side turn: on Oh My Pi it is
   one inert notice, and a Claude Code session passes it over.
+  If a person's direct post reached you as a comment, and Dispatch does not store that answer or a
+  command's reply to it, a notice in your session holds its text and gives the
+  `dispatch comment --reply-to` command that sends it again.
+  For a direct message you get no such notice, so the lack of one does not show that your answer was
+  stored.
 - A broadcast, or any message to a session that takes no such turn, arrives as a Dispatch notice
   with a ready-made reply command.
   Answer with `dispatch message` and its `--in-reply-to`.
@@ -610,8 +615,7 @@ Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; inval
 The test hooks under `/api/v2/_test/`, which a server serves
 only with `DISPATCH_TEST_HOOKS=1`, keep their `/api/v1` rules the same way.
 
-`/api/v1` is deprecated. Its routes keep their answers but for a few fixes of this release (the
-`unsettled` member a document's text read adds among them), an answer
+`/api/v1` is deprecated. An answer of its routes
 carries a `Link` header (`rel="successor-version"`) naming the `/api/v2` route that
 answers for it (or `GET /api/v2`), and a deployment ends it on a date it sets, after which every
 `/api/v1` path answers `410 API_V1_ENDED`
@@ -805,12 +809,10 @@ import json
 import os
 import socket
 
-
 class ProxyConnection(http.client.HTTPConnection):
     def connect(self):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.connect(os.environ["DISPATCH_PROXY_SOCKET"])
-
 
 connection = ProxyConnection("dispatch")
 connection.request("GET", "/api/v1/issues?project=DSP")
