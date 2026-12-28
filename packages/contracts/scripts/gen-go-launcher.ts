@@ -6,7 +6,7 @@ interface Definition {
   readonly const?: string | number | boolean;
   readonly enum?: readonly string[];
   readonly oneOf?: readonly Definition[];
-  readonly type?: "object" | "array" | "string" | "integer" | "number";
+  readonly type?: "object" | "array" | "string" | "integer" | "number" | "boolean";
   readonly format?: "date-time";
   readonly minimum?: number;
   readonly items?: Definition;
@@ -87,7 +87,7 @@ function goType(schema: LauncherSchema, prop: Definition, required: boolean): st
     const type = definition["x-go-type"] ?? name;
     return required || definition.type !== "object" ? type : `*${type}`;
   }
-  if (typeof prop.const === "boolean") return "bool";
+  if (typeof prop.const === "boolean" || (prop.type === "boolean" && required)) return "bool";
   if (prop.type === "array" && prop.items) return `[]${goType(schema, prop.items, true)}`;
   if (prop.type === "integer") return prop.minimum === undefined ? "int" : "uint64";
   if (prop.type === "string") return prop.format === "date-time" ? "time.Time" : "string";
@@ -255,6 +255,8 @@ ${fieldsOf(prop)
         : "z.string()";
     case "number":
       return "z.number()";
+    case "boolean":
+      return "z.boolean()";
     case "integer":
       return `z.number().int()${prop.minimum === undefined ? "" : `.min(${prop.minimum})`}`;
     default:

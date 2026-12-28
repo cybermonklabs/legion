@@ -82,7 +82,10 @@ func DecodeRequest(data []byte) (Request, error) {
 // a turn, and does not write it into the conversation a second time.
 //
 // When a person stopped the turn that had the message, the plugin keeps the message for the next
-// turn and does not ask for one.
+// turn and does not ask for one. A program can end a turn that is stopped very early without ever
+// showing its message. Then only the answer stopped tells the plugin that the turn was for this
+// message. The launcher saves that a person stopped the turn, so the answer is the same after a
+// restart. A message that comes only after the stop gets a turn as always.
 type TurnRequest struct {
 	// New for each request.
 	ID string `json:"id"`
@@ -91,7 +94,9 @@ type TurnRequest struct {
 	// The ID that Envoy gave the message. It is the same in each repeat, and after a restart of the
 	// plugin.
 	Message string `json:"message"`
-	// The whole message in order, with each block that is not text. Plain text is one text block.
+	// The whole message in order, with each block that is not text. Plain text is one text block. For
+	// a kind of block that the program does not take, the launcher puts a text in its place that names
+	// what is missing.
 	Blocks   []acp.ContentBlock `json:"blocks"`
 	Existing *ExistingMessage   `json:"existing,omitempty"`
 }
@@ -123,18 +128,19 @@ func (v TurnRequest) MarshalJSON() ([]byte, error) {
 	}{1, "turn", fields(v)})
 }
 
-// Says that the program's conversation already shows the message. The launcher then starts a turn
+// Says that the program's conversation already shows the message, and where, as far as the plugin
+// knows: after a restart, it can know the row and not the turn. The launcher then starts a turn
 // that only points to it, and never adds its text again. The launcher also finds this out from the
 // message's ID, because after a crash the plugin can have lost what it knew.
 type ExistingMessage struct {
 	// The turn that shows the message.
-	Turn string `json:"turn"`
+	Turn string `json:"turn,omitempty"`
 	// The ID of the row that shows it, where the program's conversation has such IDs.
 	Row string `json:"row,omitempty"`
 }
 
 var existingMessageMembers = []member{
-	{key: "turn", required: true},
+	{key: "turn"},
 	{key: "row"},
 }
 
@@ -179,7 +185,9 @@ func (v ConversationRequest) MarshalJSON() ([]byte, error) {
 	}{1, "conversation", fields(v)})
 }
 
-// Asks to stop this turn. It ends no other turn, and no ! command of a person.
+// Asks to stop this turn. It ends no other turn, and no ! command of a person. The launcher saves
+// the stop before it sends it to the program. A turn with a saved stop ends as stopped, also when
+// the launcher or the program ends before the stop is confirmed.
 type StopRequest struct {
 	// New for each request.
 	ID string `json:"id"`
@@ -405,7 +413,8 @@ const (
 // Another turn runs, and nothing was written. The plugin looks again whether that turn still runs,
 // and gives the message to it in its own way. When that turn has ended in the meantime, or ends
 // without a proof that the model read the message, the plugin sends turn again, with existing when
-// the conversation shows the message.
+// the conversation shows the message. When a person stopped that turn, the plugin does not ask
+// again: it keeps the message for the next turn.
 type TurnBusy struct {
 	// The request that this answers.
 	ID string `json:"id"`
@@ -445,7 +454,7 @@ type TurnRefused struct {
 var turnRefusedMembers = []member{
 	{key: "id", required: true},
 	{key: "state", required: true, values: []any{"refused"}},
-	{key: "code", required: true, values: []any{"not-open", "other-conversation", "closing"}},
+	{key: "code", required: true, values: []any{"not-open", "other-conversation", "closing", "stopped"}},
 }
 
 // UnmarshalJSON refuses an object that lacks a required field, or has a value that the contract
@@ -467,13 +476,16 @@ func (v TurnRefused) MarshalJSON() ([]byte, error) {
 // Why the launcher starts no turn. At not-open, the conversation is not open yet, and the plugin
 // asks again. At other-conversation, the agent has left the conversation, and the plugin reads the
 // new one from conversation. At closing, the agent is being ended: the plugin does not confirm the
-// message, and Envoy keeps it.
+// message, and Envoy keeps it. At stopped, a person stopped the turn that was started for this
+// message, or that ran when it was asked for, before a model read the message, and no turn has
+// started since: the plugin does not confirm the message, and keeps it for the next turn.
 type Refusal string
 
 const (
 	RefusalNotOpen           Refusal = "not-open"
 	RefusalOtherConversation Refusal = "other-conversation"
 	RefusalClosing           Refusal = "closing"
+	RefusalStopped           Refusal = "stopped"
 )
 
 // An answer to conversation.
@@ -495,7 +507,9 @@ func DecodeConversationAnswer(data []byte) (ConversationAnswer, error) {
 }
 
 // The conversation as it is now. The launcher keeps the ends of the turns of this launch on the
-// disk, so no end is lost with a connection.
+// disk, so no end is lost with a connection. The controller, and an agent between two tasks, have
+// no launch: for them it keeps the ends of the turns since their program started. The launcher
+// never uses the ID of a turn again for this agent, also not after a restart.
 type ConversationOpen struct {
 	// The request that this answers.
 	ID string `json:"id"`
@@ -559,8 +573,8 @@ func (v *EndedTurn) UnmarshalJSON(data []byte) error {
 
 // How a turn ended: it completed, a person stopped it, it failed with an error, or it was
 // interrupted. It was interrupted when the daemon cancelled it, or when the program or the launcher
-// ended. After stopped, the plugin keeps a message of that turn for the next turn. After each other
-// reason, it asks for a turn for a message that no model read.
+// ended and no stop was saved. After stopped, the plugin keeps a message of that turn for the next
+// turn. After each other reason, it asks for a turn for a message that no model read.
 type EndReason string
 
 const (
@@ -659,8 +673,9 @@ func DecodeAgentAnswer(data []byte) (AgentAnswer, error) {
 	)
 }
 
-// Which agent this is. The attempt, launch and binding_id come together, and are absent while the
-// agent has no launch of a task.
+// Which agent this is. The task_issue, attempt, launch and binding_id come together, and are absent
+// while the agent has no launch of a task. They are those of the last may-start that the agent got
+// since it was started, so a late report on older work cannot end a newer attempt.
 type AgentIdentity struct {
 	// The request that this answers.
 	ID string `json:"id"`
@@ -670,6 +685,9 @@ type AgentIdentity struct {
 	Role string `json:"role"`
 	// The ID of the agent's session.
 	Session string `json:"session"`
+	// The key of the issue of the task. It can be another one than issue, because a team can take a
+	// task of another issue. It is the issue of a saved request, and the one in the path of a report.
+	TaskIssue string `json:"task_issue,omitempty"`
 	// The ID of this try at the task, a UUID. It is the run in the path of a report to Dispatch.
 	Attempt string `json:"attempt,omitempty"`
 	// The number of this start of the agent for the attempt, from 1.
@@ -686,6 +704,7 @@ var agentIdentityMembers = []member{
 	{key: "issue"},
 	{key: "role", required: true},
 	{key: "session", required: true},
+	{key: "task_issue"},
 	{key: "attempt"},
 	{key: "launch", least: 1},
 	{key: "binding_id"},
@@ -735,8 +754,9 @@ func DecodeStartTaskAnswer(data []byte) (StartTaskAnswer, error) {
 // read, Dispatch records that it gave the task to this launch. may-start alone is no such record:
 // until Dispatch has the read, the daemon sends its message again. The record does not prove that
 // the text arrived. When the answer to the read is lost, the command reads again and gets the same
-// text. Dispatch has no route for this read yet. Until it has one, the command stops after
-// may-start with an error that says so.
+// text. When the command is gone too, the turn ends without a report, the daemon asks for it, and
+// the agent asks for start-task again. Dispatch has no route for this read yet. Until it has one,
+// the command stops after may-start with an error that says so.
 type MayStart struct {
 	// The request that this answers.
 	ID string `json:"id"`
@@ -933,9 +953,9 @@ const SavedAnswerSuffix = ".answer.json"
 // first declaration at any time. The file holds no credential.
 //
 // Whoever sends the request holds a lock on the file. Under the lock, it first looks whether the
-// answer is there already, and it writes the answer before it lets the lock go. After the answer,
-// the launcher gives it to the daemon, and deletes both files when the daemon has saved it. A
-// refusal goes to the architect with its reason.
+// file is still there and whether the answer is there already, and it writes the answer before it
+// lets the lock go. After the answer, the launcher gives it to the daemon, and deletes both files
+// when the daemon has saved it. A refusal goes to the architect with its reason.
 //
 // Each SavedRequest is a SavedReport or SavedWait.
 type SavedRequest interface{ isSavedRequest() }
@@ -952,21 +972,22 @@ func DecodeSavedRequest(data []byte) (SavedRequest, error) {
 	)
 }
 
-// A saved report. The dispatch command sends it to Dispatch. The launcher later runs dispatch
-// resend with the file, when an agent ends, when the launcher starts, and before the disk goes.
-// That sends only a report, only to the report endpoint, and only for the attempt, launch and
-// binding_id in the file. The launcher gives it the right to send for that attempt, whatever the
-// agent, or a new one, works on now.
+// A saved report. The dispatch command sends it to Dispatch. After it, the launcher runs dispatch
+// resend with the file: at each end of a turn, before it passes start-task on, when an agent ends,
+// when the launcher starts, and before the disk goes. While there is no final answer, it tries
+// again after a growing delay, also when the agent is idle. That command sends only a report, only
+// to the report endpoint, and only for the attempt, launch and binding_id in the file. The launcher
+// gives it the right to send for that attempt, whatever the agent, or a new one, works on now.
 type SavedReport struct {
 	// A UUID, made once. It is the Idempotency-Key of the request.
 	Key string `json:"key"`
 	// The HTTP method of the request to Dispatch.
 	Method string `json:"method"`
-	// The path of the request to Dispatch.
+	// The path of the request to Dispatch. It has the same issue and attempt as this file.
 	Path string `json:"path"`
 	// The exact text of the request's body, so a repeat has the same bytes.
 	Body string `json:"body"`
-	// The key of the issue that the report is for.
+	// The key of the issue of the task, as task_issue in the answer to agent.
 	Issue string `json:"issue"`
 	// The attempt that the report is for.
 	Attempt string `json:"attempt"`
@@ -1020,7 +1041,7 @@ type SavedWait struct {
 	Key string `json:"key"`
 	// The exact JSON text of a WaitBody, so a repeat has the same bytes.
 	Body string `json:"body"`
-	// The key of the issue that the wait is for.
+	// The key of the issue of the task, as task_issue in the answer to agent.
 	Issue string `json:"issue"`
 	// The attempt that waits.
 	Attempt string `json:"attempt"`
@@ -1064,17 +1085,22 @@ func (v SavedWait) MarshalJSON() ([]byte, error) {
 	}{1, "wait", fields(v)})
 }
 
-// What the agent says of a wait. The daemon adds the rest of the declaration.
+// What the agent says of a wait. The daemon declares waiting_on and wake_at in Dispatch with the
+// other fields of a declaration, and keeps own_job itself.
 type WaitBody struct {
 	// What the agent waits for.
 	WaitingOn string `json:"waiting_on"`
 	// When the agent wants to go on, whatever became of it.
 	WakeAt time.Time `json:"wake_at"`
+	// Whether the agent waits for a job of its own in this pod. Such a wait keeps the pod awake, holds
+	// a planned replacement of the pod back for a limited time, and ends when the pod is replaced.
+	OwnJob bool `json:"own_job"`
 }
 
 var waitBodyMembers = []member{
 	{key: "waiting_on", required: true},
 	{key: "wake_at", required: true},
+	{key: "own_job", required: true},
 }
 
 // UnmarshalJSON refuses an object that lacks a required field, or has a value that the contract

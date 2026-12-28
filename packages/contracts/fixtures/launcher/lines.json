@@ -42,6 +42,34 @@
       }
     },
     {
+      "name": "a turn for a message whose row the plugin knows, and not its turn",
+      "reader": "Request",
+      "is": "TurnRequest",
+      "line": {
+        "v": 1,
+        "id": "r-3",
+        "kind": "turn",
+        "conversation": "7a0c1b52-6a0e-4a86-8d5c-1f0c6d1f3e11",
+        "message": "01JG5XWQ0V7T1N3H8Y2M4K6P9R",
+        "blocks": [{ "type": "text", "text": "A task waits for you." }],
+        "existing": { "row": "5f0d8a52-0b57-4b0c-9a39-6a5f3cf6f0c2" }
+      }
+    },
+    {
+      "name": "a turn for a message that the conversation shows at a place that the plugin does not know",
+      "reader": "Request",
+      "is": "TurnRequest",
+      "line": {
+        "v": 1,
+        "id": "r-3",
+        "kind": "turn",
+        "conversation": "7a0c1b52-6a0e-4a86-8d5c-1f0c6d1f3e11",
+        "message": "01JG5XWQ0V7T1N3H8Y2M4K6P9R",
+        "blocks": [{ "type": "text", "text": "A task waits for you." }],
+        "existing": {}
+      }
+    },
+    {
       "name": "a turn with each content block of ACP and each of their fields",
       "reader": "Request",
       "is": "TurnRequest",
@@ -196,6 +224,12 @@
       "line": { "id": "r-1", "state": "refused", "code": "closing" }
     },
     {
+      "name": "a person stopped the turn of the message before a model read it",
+      "reader": "TurnAnswer",
+      "is": "TurnRefused",
+      "line": { "id": "r-1", "state": "refused", "code": "stopped" }
+    },
+    {
       "name": "a turn in a version that the launcher does not know",
       "reader": "TurnAnswer",
       "is": "VersionRefused",
@@ -311,7 +345,7 @@
       "line": { "id": "r-7", "state": "refused", "code": "version", "supported": [1] }
     },
     {
-      "name": "an agent with a task",
+      "name": "an agent with a task of another issue than its own",
       "reader": "AgentAnswer",
       "is": "AgentIdentity",
       "line": {
@@ -320,6 +354,7 @@
         "issue": "LEGION-208",
         "role": "implementer",
         "session": "f2a7a0a4-6c55-4f0e-8a3a-0f3b9f0e2d61",
+        "task_issue": "LEGION-311",
         "attempt": "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
         "launch": 2,
         "binding_id": "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0",
@@ -443,7 +478,7 @@
         "v": 1,
         "key": "0b9f3c0e-52f5-4f0b-8f5a-2d8f6a3b7c10",
         "kind": "wait",
-        "body": "{\"waiting_on\":\"the check result\",\"wake_at\":\"2026-12-28T08:00:00Z\"}",
+        "body": "{\"waiting_on\":\"the check result\",\"wake_at\":\"2026-12-28T08:00:00Z\",\"own_job\":false}",
         "issue": "LEGION-208",
         "attempt": "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
         "launch": 2,
@@ -453,16 +488,24 @@
       }
     },
     {
-      "name": "the body of a declared wait",
+      "name": "the body of a wait for something outside the pod",
       "reader": "WaitBody",
       "is": "WaitBody",
-      "line": { "waiting_on": "the check result", "wake_at": "2026-12-28T08:00:00Z" }
+      "line": {
+        "waiting_on": "the check result",
+        "wake_at": "2026-12-28T08:00:00Z",
+        "own_job": false
+      }
     },
     {
-      "name": "the body of a declared wait, with a time in another zone",
+      "name": "the body of a wait for the agent's own job, with a time in another zone",
       "reader": "WaitBody",
       "is": "WaitBody",
-      "line": { "waiting_on": "the check result", "wake_at": "2026-12-28T10:00:00+02:00" }
+      "line": {
+        "waiting_on": "the benchmark",
+        "wake_at": "2026-12-28T10:00:00+02:00",
+        "own_job": true
+      }
     },
     {
       "name": "the file of a final answer",
@@ -672,6 +715,11 @@
       "line": { "id": "r-1", "state": "started", "turn": "turn-7", "proof": "shown" }
     },
     {
+      "name": "refused with a code that nobody defined",
+      "reader": "TurnAnswer",
+      "line": { "id": "r-1", "state": "refused", "code": "asleep" }
+    },
+    {
       "name": "busy with no turn",
       "reader": "TurnAnswer",
       "line": { "id": "r-1", "state": "busy" }
@@ -739,7 +787,21 @@
     {
       "name": "a time to wake at with no seconds, which Go cannot read",
       "reader": "WaitBody",
-      "line": { "waiting_on": "the check result", "wake_at": "2026-12-28T08:00Z" }
+      "line": { "waiting_on": "the check result", "wake_at": "2026-12-28T08:00Z", "own_job": false }
+    },
+    {
+      "name": "a wait that does not say whether it is for the agent's own job",
+      "reader": "WaitBody",
+      "line": { "waiting_on": "the benchmark", "wake_at": "2026-12-28T08:00:00Z" }
+    },
+    {
+      "name": "a wait that says as a text whether it is for the agent's own job",
+      "reader": "WaitBody",
+      "line": {
+        "waiting_on": "the benchmark",
+        "wake_at": "2026-12-28T08:00:00Z",
+        "own_job": "true"
+      }
     },
     {
       "name": "a saved time that is not RFC 3339",

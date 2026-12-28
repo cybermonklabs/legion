@@ -35,7 +35,7 @@
       ]
     },
     "TurnRequest": {
-      "description": "Asks for a turn with this message. The check that no turn runs, and the start, are one step.\n\nThe launcher saves message on the disk before it starts the turn. When the same message comes again, it looks that up before it looks whether another turn runs. It answers started only when it can show that it started a turn for the message, or that a model request contained it. That the conversation shows the message is no proof of this: the launcher then still owes the message a turn, and does not write it into the conversation a second time.\n\nWhen a person stopped the turn that had the message, the plugin keeps the message for the next turn and does not ask for one.",
+      "description": "Asks for a turn with this message. The check that no turn runs, and the start, are one step.\n\nThe launcher saves message on the disk before it starts the turn. When the same message comes again, it looks that up before it looks whether another turn runs. It answers started only when it can show that it started a turn for the message, or that a model request contained it. That the conversation shows the message is no proof of this: the launcher then still owes the message a turn, and does not write it into the conversation a second time.\n\nWhen a person stopped the turn that had the message, the plugin keeps the message for the next turn and does not ask for one. A program can end a turn that is stopped very early without ever showing its message. Then only the answer stopped tells the plugin that the turn was for this message. The launcher saves that a person stopped the turn, so the answer is the same after a restart. A message that comes only after the stop gets a turn as always.",
       "type": "object",
       "required": ["v", "id", "kind", "conversation", "message", "blocks"],
       "properties": {
@@ -51,7 +51,7 @@
           "type": "string"
         },
         "blocks": {
-          "description": "The whole message in order, with each block that is not text. Plain text is one text block.",
+          "description": "The whole message in order, with each block that is not text. Plain text is one text block. For a kind of block that the program does not take, the launcher puts a text in its place that names what is missing.",
           "type": "array",
           "items": { "$ref": "#/$defs/ContentBlock" }
         },
@@ -59,9 +59,8 @@
       }
     },
     "ExistingMessage": {
-      "description": "Says that the program's conversation already shows the message. The launcher then starts a turn that only points to it, and never adds its text again. The launcher also finds this out from the message's ID, because after a crash the plugin can have lost what it knew.",
+      "description": "Says that the program's conversation already shows the message, and where, as far as the plugin knows: after a restart, it can know the row and not the turn. The launcher then starts a turn that only points to it, and never adds its text again. The launcher also finds this out from the message's ID, because after a crash the plugin can have lost what it knew.",
       "type": "object",
-      "required": ["turn"],
       "properties": {
         "turn": { "description": "The turn that shows the message.", "type": "string" },
         "row": {
@@ -85,7 +84,7 @@
       }
     },
     "StopRequest": {
-      "description": "Asks to stop this turn. It ends no other turn, and no ! command of a person.",
+      "description": "Asks to stop this turn. It ends no other turn, and no ! command of a person. The launcher saves the stop before it sends it to the program. A turn with a saved stop ends as stopped, also when the launcher or the program ends before the stop is confirmed.",
       "type": "object",
       "required": ["v", "id", "kind", "conversation", "turn"],
       "properties": {
@@ -167,7 +166,7 @@
       "enum": ["turn", "read"]
     },
     "TurnBusy": {
-      "description": "Another turn runs, and nothing was written. The plugin looks again whether that turn still runs, and gives the message to it in its own way. When that turn has ended in the meantime, or ends without a proof that the model read the message, the plugin sends turn again, with existing when the conversation shows the message.",
+      "description": "Another turn runs, and nothing was written. The plugin looks again whether that turn still runs, and gives the message to it in its own way. When that turn has ended in the meantime, or ends without a proof that the model read the message, the plugin sends turn again, with existing when the conversation shows the message. When a person stopped that turn, the plugin does not ask again: it keeps the message for the next turn.",
       "type": "object",
       "required": ["id", "state", "turn"],
       "properties": {
@@ -187,8 +186,8 @@
       }
     },
     "Refusal": {
-      "description": "Why the launcher starts no turn. At not-open, the conversation is not open yet, and the plugin asks again. At other-conversation, the agent has left the conversation, and the plugin reads the new one from conversation. At closing, the agent is being ended: the plugin does not confirm the message, and Envoy keeps it.",
-      "enum": ["not-open", "other-conversation", "closing"]
+      "description": "Why the launcher starts no turn. At not-open, the conversation is not open yet, and the plugin asks again. At other-conversation, the agent has left the conversation, and the plugin reads the new one from conversation. At closing, the agent is being ended: the plugin does not confirm the message, and Envoy keeps it. At stopped, a person stopped the turn that was started for this message, or that ran when it was asked for, before a model read the message, and no turn has started since: the plugin does not confirm the message, and keeps it for the next turn.",
+      "enum": ["not-open", "other-conversation", "closing", "stopped"]
     },
     "ConversationAnswer": {
       "description": "An answer to conversation.",
@@ -199,7 +198,7 @@
       ]
     },
     "ConversationOpen": {
-      "description": "The conversation as it is now. The launcher keeps the ends of the turns of this launch on the disk, so no end is lost with a connection.",
+      "description": "The conversation as it is now. The launcher keeps the ends of the turns of this launch on the disk, so no end is lost with a connection. The controller, and an agent between two tasks, have no launch: for them it keeps the ends of the turns since their program started. The launcher never uses the ID of a turn again for this agent, also not after a restart.",
       "type": "object",
       "required": ["id", "state", "conversation", "cwd"],
       "properties": {
@@ -228,7 +227,7 @@
       }
     },
     "EndReason": {
-      "description": "How a turn ended: it completed, a person stopped it, it failed with an error, or it was interrupted. It was interrupted when the daemon cancelled it, or when the program or the launcher ended. After stopped, the plugin keeps a message of that turn for the next turn. After each other reason, it asks for a turn for a message that no model read.",
+      "description": "How a turn ended: it completed, a person stopped it, it failed with an error, or it was interrupted. It was interrupted when the daemon cancelled it, or when the program or the launcher ended and no stop was saved. After stopped, the plugin keeps a message of that turn for the next turn. After each other reason, it asks for a turn for a message that no model read.",
       "enum": ["completed", "stopped", "failed", "interrupted"]
     },
     "ConversationNotOpen": {
@@ -262,7 +261,7 @@
       "oneOf": [{ "$ref": "#/$defs/AgentIdentity" }, { "$ref": "#/$defs/VersionRefused" }]
     },
     "AgentIdentity": {
-      "description": "Which agent this is. The attempt, launch and binding_id come together, and are absent while the agent has no launch of a task.",
+      "description": "Which agent this is. The task_issue, attempt, launch and binding_id come together, and are absent while the agent has no launch of a task. They are those of the last may-start that the agent got since it was started, so a late report on older work cannot end a newer attempt.",
       "type": "object",
       "required": ["id", "state", "role", "session", "saved"],
       "properties": {
@@ -274,6 +273,10 @@
         },
         "role": { "description": "The agent's role.", "type": "string" },
         "session": { "description": "The ID of the agent's session.", "type": "string" },
+        "task_issue": {
+          "description": "The key of the issue of the task. It can be another one than issue, because a team can take a task of another issue. It is the issue of a saved request, and the one in the path of a report.",
+          "type": "string"
+        },
         "attempt": {
           "description": "The ID of this try at the task, a UUID. It is the run in the path of a report to Dispatch.",
           "type": "string"
@@ -303,7 +306,7 @@
       ]
     },
     "MayStart": {
-      "description": "The agent may start this task. The daemon has checked that the project is not paused, Dispatch has checked that the task and this launch of the agent are the current ones, and the daemon has looked at the pause once more. The command now reads the task from Dispatch for this attempt and launch, with the agent's login, and not for the ones of an earlier answer to agent. With that read, Dispatch records that it gave the task to this launch. may-start alone is no such record: until Dispatch has the read, the daemon sends its message again. The record does not prove that the text arrived. When the answer to the read is lost, the command reads again and gets the same text. Dispatch has no route for this read yet. Until it has one, the command stops after may-start with an error that says so.",
+      "description": "The agent may start this task. The daemon has checked that the project is not paused, Dispatch has checked that the task and this launch of the agent are the current ones, and the daemon has looked at the pause once more. The command now reads the task from Dispatch for this attempt and launch, with the agent's login, and not for the ones of an earlier answer to agent. With that read, Dispatch records that it gave the task to this launch. may-start alone is no such record: until Dispatch has the read, the daemon sends its message again. The record does not prove that the text arrived. When the answer to the read is lost, the command reads again and gets the same text. When the command is gone too, the turn ends without a report, the daemon asks for it, and the agent asks for start-task again. Dispatch has no route for this read yet. Until it has one, the command stops after may-start with an error that says so.",
       "type": "object",
       "required": ["id", "state", "issue", "task", "attempt", "launch", "binding_id"],
       "properties": {
@@ -383,11 +386,11 @@
       "const": ".answer.json"
     },
     "SavedRequest": {
-      "description": "A report or a declared wait, as the dispatch command saves it before it is sent. The same bytes go out with the same key until there is a final answer, also after the key's 24 hours in Dispatch, because Dispatch gives an identical report the same receipt and an identical wait the first declaration at any time. The file holds no credential.\n\nWhoever sends the request holds a lock on the file. Under the lock, it first looks whether the answer is there already, and it writes the answer before it lets the lock go. After the answer, the launcher gives it to the daemon, and deletes both files when the daemon has saved it. A refusal goes to the architect with its reason.",
+      "description": "A report or a declared wait, as the dispatch command saves it before it is sent. The same bytes go out with the same key until there is a final answer, also after the key's 24 hours in Dispatch, because Dispatch gives an identical report the same receipt and an identical wait the first declaration at any time. The file holds no credential.\n\nWhoever sends the request holds a lock on the file. Under the lock, it first looks whether the file is still there and whether the answer is there already, and it writes the answer before it lets the lock go. After the answer, the launcher gives it to the daemon, and deletes both files when the daemon has saved it. A refusal goes to the architect with its reason.",
       "oneOf": [{ "$ref": "#/$defs/SavedReport" }, { "$ref": "#/$defs/SavedWait" }]
     },
     "SavedReport": {
-      "description": "A saved report. The dispatch command sends it to Dispatch. The launcher later runs dispatch resend with the file, when an agent ends, when the launcher starts, and before the disk goes. That sends only a report, only to the report endpoint, and only for the attempt, launch and binding_id in the file. The launcher gives it the right to send for that attempt, whatever the agent, or a new one, works on now.",
+      "description": "A saved report. The dispatch command sends it to Dispatch. After it, the launcher runs dispatch resend with the file: at each end of a turn, before it passes start-task on, when an agent ends, when the launcher starts, and before the disk goes. While there is no final answer, it tries again after a growing delay, also when the agent is idle. That command sends only a report, only to the report endpoint, and only for the attempt, launch and binding_id in the file. The launcher gives it the right to send for that attempt, whatever the agent, or a new one, works on now.",
       "type": "object",
       "required": [
         "v",
@@ -414,13 +417,16 @@
           "description": "The HTTP method of the request to Dispatch.",
           "type": "string"
         },
-        "path": { "description": "The path of the request to Dispatch.", "type": "string" },
+        "path": {
+          "description": "The path of the request to Dispatch. It has the same issue and attempt as this file.",
+          "type": "string"
+        },
         "body": {
           "description": "The exact text of the request's body, so a repeat has the same bytes.",
           "type": "string"
         },
         "issue": {
-          "description": "The key of the issue that the report is for.",
+          "description": "The key of the issue of the task, as task_issue in the answer to agent.",
           "type": "string"
         },
         "attempt": { "description": "The attempt that the report is for.", "type": "string" },
@@ -464,7 +470,10 @@
           "description": "The exact JSON text of a WaitBody, so a repeat has the same bytes.",
           "type": "string"
         },
-        "issue": { "description": "The key of the issue that the wait is for.", "type": "string" },
+        "issue": {
+          "description": "The key of the issue of the task, as task_issue in the answer to agent.",
+          "type": "string"
+        },
         "attempt": { "description": "The attempt that waits.", "type": "string" },
         "launch": {
           "description": "The launch that declared the wait, from 1.",
@@ -484,15 +493,19 @@
       }
     },
     "WaitBody": {
-      "description": "What the agent says of a wait. The daemon adds the rest of the declaration.",
+      "description": "What the agent says of a wait. The daemon declares waiting_on and wake_at in Dispatch with the other fields of a declaration, and keeps own_job itself.",
       "type": "object",
-      "required": ["waiting_on", "wake_at"],
+      "required": ["waiting_on", "wake_at", "own_job"],
       "properties": {
         "waiting_on": { "description": "What the agent waits for.", "type": "string" },
         "wake_at": {
           "description": "When the agent wants to go on, whatever became of it.",
           "type": "string",
           "format": "date-time"
+        },
+        "own_job": {
+          "description": "Whether the agent waits for a job of its own in this pod. Such a wait keeps the pod awake, holds a planned replacement of the pod back for a limited time, and ends when the pod is replaced.",
+          "type": "boolean"
         }
       }
     },
