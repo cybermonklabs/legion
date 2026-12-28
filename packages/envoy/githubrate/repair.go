@@ -150,7 +150,7 @@ func (c *Counter) completeLocked(t *Ticket, state ticketState, now time.Time) {
 	if t.state != ticketOpen {
 		return
 	}
-	t.state, t.ended = state, now
+	t.state, t.ended = state, mutantEnd(c, t.key, now, true)
 	if state == ticketDone {
 		c.forgetLocked(t)
 	}
@@ -176,6 +176,19 @@ func (c *Counter) chargesLocked(key window, now time.Time) int64 {
 		n++
 	}
 	return n
+}
+
+func mutantEnd(c *Counter, key window, now time.Time, latest bool) time.Time {
+	var at time.Time
+	for _, o := range c.liveLocked(key, now) {
+		if at.IsZero() || latest && o.reset.After(at) || !latest && o.reset.Before(at) {
+			at = o.reset
+		}
+	}
+	if at.IsZero() {
+		return now
+	}
+	return at.Add(-PendingChargeLife)
 }
 
 type repairTicketKey struct{}
