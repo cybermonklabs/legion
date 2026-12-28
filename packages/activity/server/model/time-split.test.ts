@@ -2513,7 +2513,7 @@ test("the agent_wait seconds a subscription read before a cut call gives may inc
   expectIdentities(before);
   expect(members(before)).toEqual({ agent_wait: 30_000 });
   expect(before.values.agent_wait).toBe(30_000);
-  expect(before.cutAgentWaitMs).toBe(25_000);
+  expect(before.cutSubscriptionWaitMs).toBe(25_000);
   expect(before.cutCallMs).toBe(0);
   expect(before.mayInclude.map((m) => m.member)).toEqual(["agent_wait"]);
   const idleNote = splitSession(input([wait], { ...cutAt5, envoyCalls: [] }), window);
@@ -2532,16 +2532,41 @@ test("the agent_wait seconds a subscription read before a cut call gives may inc
     window
   );
   expect(members(resubscribed)).toEqual({ agent_wait: 25_000, idle: 5_000 });
-  expect(resubscribed.cutAgentWaitMs).toBe(10_000);
+  expect(resubscribed.cutSubscriptionWaitMs).toBe(10_000);
   expect(resubscribed.cutCallMs).toBe(0);
   const after = splitSession(
     input([wait], { ...cutAt5, envoyCalls: [{ at: at(8), op: "subscribe", topics: [issue] }] }),
     window
   );
   expect(members(after)).toEqual({ cause_unknown: 8_000, agent_wait: 22_000 });
-  expect(after.cutAgentWaitMs).toBe(0);
+  expect(after.cutSubscriptionWaitMs).toBe(0);
   expect(after.cutCallMs).toBe(3_000);
   expect(after.mayInclude.map((m) => m.member)).toEqual(["cause_unknown"]);
+});
+
+test("the ci_wait and merge_queue_wait seconds a pull request subscription read before a cut call gives may include idle time; none with no cut call or a subscription read after it", () => {
+  const wait = iv("parked", at(0), at(30));
+  const pullRequests = new Map([
+    [62, { queue: [{ from: at(15), to: at(30) }], ci: [{ from: at(0), to: at(15) }], closed: [] }],
+  ]);
+  const base = { kind: "worker" as const, legion: endedArchitect, pullRequests };
+  const cut = { cutCalls: [{ at: at(5), tool: "eval" as const }] };
+  const subscribe = (s: number) => [{ at: at(s), op: "subscribe" as const, topics: [prTopic(62)] }];
+  const before = splitSession(input([wait], { ...base, ...cut, envoyCalls: subscribe(0) }), window);
+  expectIdentities(before);
+  expect(members(before)).toEqual({ ci_wait: 15_000, merge_queue_wait: 15_000 });
+  expect(before.mayInclude.map((m) => m.member).sort()).toEqual(["ci_wait", "merge_queue_wait"]);
+  expect(before.cutSubscriptionWaitMs).toBe(25_000);
+  const noCut = splitSession(input([wait], { ...base, envoyCalls: subscribe(0) }), window);
+  expect(members(noCut)).toEqual({ ci_wait: 15_000, merge_queue_wait: 15_000 });
+  expect(noCut.mayInclude).toEqual([]);
+  expect(noCut.cutSubscriptionWaitMs).toBe(0);
+  const after = splitSession(input([wait], { ...base, ...cut, envoyCalls: subscribe(8) }), window);
+  expect(after.values.ci_wait).toBe(7_000);
+  expect(after.values.merge_queue_wait).toBe(15_000);
+  expect(after.mayInclude.map((m) => m.member)).not.toContain("ci_wait");
+  expect(after.mayInclude.map((m) => m.member)).not.toContain("merge_queue_wait");
+  expect(after.cutSubscriptionWaitMs).toBe(0);
 });
 
 test("a session with no cut call carries neither note", () => {
@@ -2554,7 +2579,7 @@ test("a session with no cut call carries neither note", () => {
       window
     );
     expect(split.cutCallMs).toBe(0);
-    expect(split.cutAgentWaitMs).toBe(0);
+    expect(split.cutSubscriptionWaitMs).toBe(0);
     expect(split.mayInclude).toEqual([]);
   }
 });

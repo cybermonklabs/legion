@@ -66,8 +66,8 @@ export type EnvoyCall = {
  * call sets the state of every topic (an unsubscribe of all topics), or to the session's end; a
  * read subscribe or unsubscribe of named topics does not end it. Over that span, the `idle` and
  * `cause_unknown` seconds that pass the subscription rule may include waits on agents, and the
- * `agent_wait` seconds that only subscriptions read at or before the cut call give may include
- * idle time, since the call may have ended them.
+ * `agent_wait`, `ci_wait` and `merge_queue_wait` seconds that only subscriptions read at or before
+ * the cut call give may include idle time, since the call may have ended them.
  */
 export type CutCall = { at: number; tool: "eval" | "write" };
 /** A `declare_wait` that Legion accepted. */
@@ -180,8 +180,9 @@ export type TimeSplit = {
   mayInclude: readonly { member: Member; reason: string }[];
   /** The known `idle` and `cause_unknown` milliseconds that a cut call's note covers. */
   cutCallMs: number;
-  /** The known `agent_wait` milliseconds from a read subscription that a cut call's note covers. */
-  cutAgentWaitMs: number;
+  /** The known `agent_wait`, `ci_wait` and `merge_queue_wait` milliseconds from a read
+   * subscription that a cut call's note covers. */
+  cutSubscriptionWaitMs: number;
   /** Each call class with time in the window, sorted by class. */
   tools: readonly ToolTime[];
   /** Null, or the reason the calls were not read: then `tools` is empty. */
@@ -324,17 +325,21 @@ const cutNote: Readonly<Record<CutCall["tool"], Note>> = {
     members: cutMembers,
   },
 };
-const agentWait: ReadonlySet<Member> = new Set(["agent_wait"]);
+const subscriptionWaits: ReadonlySet<Member> = new Set([
+  "agent_wait",
+  "ci_wait",
+  "merge_queue_wait",
+]);
 const cutEndNote: Readonly<Record<CutCall["tool"], Note>> = {
   eval: {
     rank: 7,
     text: "idle time (an eval cell cut at 4,000 characters may have ended an Envoy subscription)",
-    members: agentWait,
+    members: subscriptionWaits,
   },
   write: {
     rank: 7,
     text: "idle time (a write cut at 4,000 characters before its path may have ended an Envoy subscription)",
-    members: agentWait,
+    members: subscriptionWaits,
   },
 };
 type Named = Cause & { notes: readonly Note[] };
@@ -1108,7 +1113,7 @@ function unreadSplit(input: SessionInput, window: Span, reason: string): TimeSpl
     unknownMembers: levelTwoMembers.map((member) => ({ member, reason })),
     mayInclude: [],
     cutCallMs: 0,
-    cutAgentWaitMs: 0,
+    cutSubscriptionWaitMs: 0,
     ...toolTime(input.toolCalls, slices, window, 0, reason),
   };
 }
@@ -1183,12 +1188,12 @@ export function splitSession(input: SessionInput, window: Span): TimeSplit {
   const cutNotes = new Set(Object.values(cutNote));
   const cutEndNotes = new Set(Object.values(cutEndNote));
   let cutCallMs = 0;
-  let cutAgentWaitMs = 0;
+  let cutSubscriptionWaitMs = 0;
   for (const s of split) {
     if (session.unknown.has(s.member)) continue;
     const notes = s.notes.filter((n) => n.members === undefined || n.members.has(s.member));
     if (notes.some((n) => cutNotes.has(n))) cutCallMs += s.endMs - s.startMs;
-    if (notes.some((n) => cutEndNotes.has(n))) cutAgentWaitMs += s.endMs - s.startMs;
+    if (notes.some((n) => cutEndNotes.has(n))) cutSubscriptionWaitMs += s.endMs - s.startMs;
     for (const n of notes) {
       const texts = passed.get(s.member) ?? new Map<string, number>();
       texts.set(n.text, n.rank);
@@ -1213,7 +1218,7 @@ export function splitSession(input: SessionInput, window: Span): TimeSplit {
     unknownMembers: [...session.unknown].map(([member, reason]) => ({ member, reason })),
     mayInclude,
     cutCallMs,
-    cutAgentWaitMs,
+    cutSubscriptionWaitMs,
     ...toolTime(
       input.toolCalls,
       split,
