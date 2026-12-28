@@ -1,0 +1,24 @@
+{
+  "one_shot_worker_drivers": {
+    "worker-6a91a48ec2e9.sh": "6a91a48ec2e941bef9d1cf63529b84d4e38d2b779c168309a54c5440265b13d3",
+    "worker-d348ee72c913.sh": "d348ee72c91352d1d07108524d0656ed4e5db0f27223dc0754acdc0853c37711"
+  },
+  "recording_input_sha256": "b7b3e09fc8d170d404a460d0eefd1cf80fe18b258f7886afbcb20bebcc963e5a",
+  "required_recordings": 60,
+  "tested_source": [
+    {
+      "commit": "d21da12162e8af829c45bfbf68071434bbfe39bc",
+      "parent": "a6073e0c046dd61476de78362e0de831ac331987",
+      "patch_sha256": "afab4b6bd73abb8e40bf9f90dfb4f348526d6296f28a6766ee2695f8b9cd94a5",
+      "subject": "fix(dispatch): restore shared card reads, replies and compact controls",
+      "tree": "db2b51700eabbab647188d02478e34d67afc0565"
+    },
+    {
+      "commit": "b10c3caa6fdb9af4c3b6c5154cb943fdeee94427",
+      "parent": "a6073e0c046dd61476de78362e0de831ac331987",
+      "patch_sha256": "fe571fde1388ad161bf283df6e79d41d22007fb742dc906e119b74b5873761b0",
+      "subject": "fix(dispatch): restore shared card reads, replies and compact controls",
+      "tree": "8cd4a5f777bb5748cee5b23c210840c483482c28"
+    }
+  ]
+}
