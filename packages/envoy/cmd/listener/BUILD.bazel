@@ -240,7 +240,7 @@ go_binary(
 )
 
 _PROMPT_DEFS = [
-    ("main.promptReconnectBuild", "1"),
+    ("main.publishBusCallLinesBuild", "1"),
     ("main.durableBindIntervalBuild", "100ms"),
     ("main.discoveryRetrySpacingBuild", "10ms"),
     ("main.discoveryRetryFirstBuild", "20ms"),
@@ -852,6 +852,7 @@ go_test(
         "production_terms_rows_test.go",
         "production_terms_test.go",
         "profile_server_test.go",
+        "prompt_reconnect_test.go",
         "proxy_port_test.go",
         "publish_in_process_reconnect_test.go",
         "publish_in_process_test.go",
@@ -1222,6 +1223,7 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
         "//packages/envoy/roleholder",
+        "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/topology",
         "@com_authelia_provider_oauth2//handler/rfc9449",

@@ -116,8 +116,12 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 	return 0
 }
 
+func dialOptions() []bus.DialOption {
+	return []bus.DialOption{bus.WithInboxPrefix(bus.IntakeReceiverInbox), bus.WithRemoteNATSAuthorization(true), bus.WithConnectInBackground()}
+}
+
 func open(parent context.Context, values receiver.Values, server *receiver.Server, registry *metrics.Registry, logger *slog.Logger) error {
-	conn, err := bus.Dial(name, values.NATSURLs, values.Lookup, bus.WithInboxPrefix(bus.IntakeReceiverInbox), bus.WithRemoteNATSAuthorization(true), bus.WithConnectInBackground())
+	conn, err := bus.Dial(name, values.NATSURLs, values.Lookup, dialOptions()...)
 	if err != nil {
 		return err
 	}
