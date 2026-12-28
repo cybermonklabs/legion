@@ -60,7 +60,6 @@ function couldNotRead({ ci_unread, pass_stands }: CheckStateReads): boolean {
 }
 
 function checkState(check: CheckStateReads, standing: readonly CheckResult[]): CheckState {
-  if (couldNotRead(check)) return "unreadable";
   if (!(check.results ?? []).some(countsForSomething)) return "no-result";
   if (check.pass_stands === undefined) return "unreadable";
   if (check.pass_stands.answer === "yes") return "passed";
@@ -82,14 +81,12 @@ export interface CheckStanding {
 }
 
 export function checkStanding(check: CheckStateReads): CheckStanding {
+  if (couldNotRead(check)) return { state: "unreadable" };
   if (readsTheLiveDeploy(check) && check.pass_stands?.reason !== "no_result") {
     return liveStanding(check);
   }
   const standing = newestFirst(standingResults(check));
-  const here =
-    check.pass_stands === undefined || couldNotRead(check)
-      ? undefined
-      : standing.find(standsAtBasis);
+  const here = check.pass_stands === undefined ? undefined : standing.find(standsAtBasis);
   if (here !== undefined) {
     return { stands: here, state: here.verdict === "pass" ? "passed" : "failed" };
   }
@@ -107,7 +104,7 @@ function readsTheLiveDeploy(check: CheckStateReads): boolean {
 
 function liveStanding(check: CheckStateReads): CheckStanding {
   const answer = check.pass_stands;
-  if (answer === undefined || couldNotRead(check)) return { state: "unreadable" };
+  if (answer === undefined) return { state: "unreadable" };
   if (answer.answer === "unknown") return { state: "unmarked" };
   const named = answer.results?.[0];
   const stands = (check.results ?? []).find((result) => result.id === named);

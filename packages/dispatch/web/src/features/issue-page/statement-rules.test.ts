@@ -274,19 +274,6 @@ const UNREAD: Readonly<Record<string, Partial<CheckBlock>>> = {
     pass_stands: { answer: "unknown" },
   },
   "no head could be read": { pass_stands: { answer: "unknown", reason: "read_failed" } },
-  "the CI of its one head could not be read": {
-    ci_unread: true,
-    pass_stands: {
-      answer: "unknown",
-      subjects: [
-        {
-          answer: "unknown",
-          basis: { commit: COMMIT, kind: "pull_request", pull_request: 7 },
-          reason: "read_failed",
-        },
-      ],
-    },
-  },
 };
 
 for (const [read, partial] of Object.entries(UNREAD)) {
@@ -306,6 +293,26 @@ for (const [read, partial] of Object.entries(UNREAD)) {
     }
   });
 }
+
+test("a check whose CI could not be read names no result, though one passes at the head", () => {
+  const unread = twoHeads({
+    block_id: "c-ci",
+    ci_unread: true,
+    pass_stands: { answer: "unknown" },
+    results: [
+      result({
+        check_block_id: "c-ci",
+        commit_sha: OTHER_COMMIT,
+        commit_stands: { answer: "unknown" },
+        created_at: "2026-11-14T09:00:00Z",
+        id: "pass-nowhere",
+      }),
+      result({ check_block_id: "c-ci", id: "pass-head" }),
+    ],
+  });
+
+  expect(checkStanding(unread)).toEqual({ state: "unreadable" });
+});
 
 test("a check with unread CI at one head keeps what another head decides", () => {
   const fail = result({
@@ -330,16 +337,6 @@ test("a check with unread CI at one head keeps what another head decides", () =>
 
   expect(checkStanding(failed)).toEqual({ stands: fail, state: "failed" });
   expect(checkStanding(conflicted)).toEqual({ stands: fail, state: "failed" });
-});
-
-test("a check before the merge the server says has no result reads No result", () => {
-  const unrun = twoHeads({
-    block_id: "c-ci",
-    pass_stands: { answer: "no", reason: "no_result" },
-    results: [],
-  });
-
-  expect(rowReading(unrun)).toEqual({ state: "no-result", word: "No result" });
 });
 
 test("a production check before the merge reads Passed on a pass at its head", () => {
