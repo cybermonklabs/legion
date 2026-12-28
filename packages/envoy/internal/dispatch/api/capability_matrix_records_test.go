@@ -1230,7 +1230,7 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 		targets: map[string]string{"issue": matrixRecordsPrivate + "-1"},
 		policy:  map[string]any{"on": "dispatch://" + matrixRecordsPrivate + "-1/artifact/verification-md", "kind": "trade-off"},
 		want:    matrixRecordsWant(wantTargetNotReadable(), map[string]matrixWant{"browser": wantAllowed(), "project-scoped": wantDenied("PROJECT_SCOPE")}),
-		unseen:  new(wantAllowed())},
+		unseen:  &matrixWant{verdict: "at-call", reason: "TARGET_NOT_READABLE", status: http.StatusCreated}},
 	{tool: "dispatch_lens", state: "unknown-kind",
 		targets: map[string]string{"issue": matrixRecord(matrixLenses)}, policy: map[string]any{"on": matrixLensSpec, "kind": "matrix-no-such-kind"},
 		want: matrixRecordsWant(wantDenied("INVALID_POINTER"))},
