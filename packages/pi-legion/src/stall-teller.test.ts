@@ -1455,7 +1455,6 @@ test("a broker-backed stall notice recovers from an inactive token while fixed c
     ]) {
       let attempts = 0;
       const fixedRig = tellerRig({
-        waits: "at-once",
         publisher: createStallPublisher({
           loadSettings: async () => ({
             enabled: true,

@@ -794,6 +794,7 @@ A fixed bearer, an absent credential, a generic 401 and a 403 stay final.
 It stops once the listener stores or keeps the notice, gives a final refusal, the claim ends or changes, an overdue notice becomes obsolete, or the next attempt would start more than four minutes after the first.
 A wait that would cross four minutes ends the notice; the cap is not extended.
 The phase reminder leaves every 429 and a recovered inactive-token 401 pending: it saves a not-before time for its report key (`reportNotBefore`) in its record, which Oh My Pi's transcript entry and Claude Code's state file both restore, delays no worker reminder, and publishes under the same key at the first reminder at or after that time.
+A reminder that comes while that key's publication has no answer publishes nothing, since a second attempt could go out inside the `Retry-After` that answer names.
 The 429 of the broker token check, `too many access tokens checked from this address`, whose log line's reason is `rate_limited`, names its wait only in its `Retry-After` header.
 
 ## Delivery and traffic series

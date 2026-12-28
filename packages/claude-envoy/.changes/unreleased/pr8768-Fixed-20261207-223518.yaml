@@ -10,7 +10,7 @@ body: |-
     under the same key, until an acceptance settles it or a complete refusal decides it. A 429
     keeps the run's key and a not-before time (`reportNotBefore`, saved in the pane's phase-stall
     file and restored with it): a reminder that comes while the notice's publication has no answer,
-    or before that time, publishes nothing, so no attempt under the key goes out inside a
+    or before that time, publishes nothing, so no attempt under the key goes out inside a 429's
     `Retry-After`; replies for a settled or retired key are ignored before mutating state or
     logging, reminders to the worker are not delayed, and the notice is published again at the
     first reminder at or after that time. A
