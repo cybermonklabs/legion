@@ -13,7 +13,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
 	"github.com/sjawhar/legion/tools/testkeys/internal/store"
@@ -383,6 +385,17 @@ func TestADamagedOrForeignRecordMakesTheRunAnalyseAgain(t *testing.T) {
 					Summary: &summary.Summary{Format: summary.Format, Path: "example.com/fixture/other"}}))
 			},
 		},
+		{
+			name: "a record of the package with a shape other than its files give",
+			write: func(st store.Store, key string, was []byte) {
+				var rec record
+				if err := decode(was, &envelope{Record: &rec}); err != nil {
+					t.Fatal(err)
+				}
+				rec.Shape = store.Key("another shape")
+				_ = st.Put(context.Background(), key, written(t, key, rec))
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -390,7 +403,11 @@ func TestADamagedOrForeignRecordMakesTheRunAnalyseAgain(t *testing.T) {
 			e := engine()
 			first := c.run(e)
 			keys := recordKeys(t, e, c)
-			tc.write(e.Store, keys["example.com/fixture/lib"], nil)
+			was, _, err := e.Store.Get(context.Background(), keys["example.com/fixture/lib"])
+			if err != nil || was == nil {
+				t.Fatalf("the store holds no record of lib: %v", err)
+			}
+			tc.write(e.Store, keys["example.com/fixture/lib"], was)
 			kept := c.run(e)
 			if got := analysed(kept); !slices.Contains(got, "example.com/fixture/lib") {
 				t.Errorf("after the record of lib was damaged the run analysed %v, want lib among them", got)
@@ -440,7 +457,6 @@ func TestAnOlderRecordOfThePackageUnderItsNewKeyIsNotBelieved(t *testing.T) {
 // it is now would compute it.
 func recordKeys(t *testing.T, e *Engine, c *checkout) map[string]string {
 	t.Helper()
-	ctx := context.Background()
 	bin := c.load(golist.Options{Tags: c.tags})
 	r := &run{e: e, bin: bin, own: map[string]bool{}, headers: map[string]string{}, variant: variantOf(bin)}
 	if err := r.read(); err != nil {
@@ -449,7 +465,7 @@ func recordKeys(t *testing.T, e *Engine, c *checkout) map[string]string {
 	fset := token.NewFileSet()
 	out := map[string]string{}
 	for _, st := range r.states {
-		r.lookUp(ctx, fset, st)
+		r.keyOf(fset, st)
 		if st.pkg.Own {
 			out[st.pkg.ID] = st.key
 		}
@@ -487,4 +503,46 @@ func TestTheAnalysedListNamesEveryPackageTheRunRead(t *testing.T) {
 	if got := slices.Sorted(maps.Keys(names)); len(got) == 0 {
 		t.Error("the run named no analysed package")
 	}
+}
+
+// heldReads holds every read until the test lets them all go, and then holds nothing.
+type heldReads struct {
+	held    atomic.Int64
+	release chan struct{}
+}
+
+func (h *heldReads) Get(context.Context, string) ([]byte, bool, error) {
+	h.held.Add(1)
+	<-h.release
+	return nil, false, nil
+}
+
+func (h *heldReads) Put(context.Context, string, []byte) error { return nil }
+
+// A record's key comes from files alone, the package's own and those of what it imports, so a run
+// asks for every record at once, StoreCalls at a time, and no read waits for the answer about the
+// package below it. Here each package imports the one before it.
+func TestARunAsksForTheRecordsOfItsPackagesAtOnce(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{}
+	for i := range StoreCalls + 1 {
+		src := fmt.Sprintf("package p%d\n\nfunc N() int { return 0 }\n", i)
+		if i > 0 {
+			src = fmt.Sprintf("package p%d\n\nimport \"example.com/fixture/chain/p%d\"\n\nfunc N() int { return p%[2]d.N() + 1 }\n", i, i-1)
+		}
+		files[fmt.Sprintf("chain/p%d/p%[1]d.go", i)] = src
+	}
+	files[fmt.Sprintf("chain/p%d/p%[1]d_test.go", StoreCalls)] = fmt.Sprintf("package p%d\n\nimport \"testing\"\n\nfunc TestN(t *testing.T) { _ = N() }\n", StoreCalls)
+	c := newCheckout(t, files)
+	c.pkg = fmt.Sprintf("./chain/p%d", StoreCalls)
+	bin := c.load(golist.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		st := &heldReads{release: make(chan struct{})}
+		go (&Engine{Store: st, Analyser: "test", NeedGraph: true}).Run(context.Background(), bin)
+		synctest.Wait()
+		if got := st.held.Load(); got != StoreCalls {
+			t.Errorf("with no read answered the store holds %d reads, want %d", got, StoreCalls)
+		}
+		close(st.release)
+	})
 }

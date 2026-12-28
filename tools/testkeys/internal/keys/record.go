@@ -93,8 +93,9 @@ func decode(b []byte, v any) error {
 	return json.Unmarshal(raw, v)
 }
 
-func soundRecord(rec *record, path string) bool {
-	return rec.Format == packageFormat && rec.Shape != "" && rec.Summary != nil &&
+// soundRecord reports whether rec is the summary of the package at path whose files have shape.
+func soundRecord(rec *record, path, shape string) bool {
+	return rec.Format == packageFormat && rec.Shape == shape && rec.Summary != nil &&
 		rec.Summary.Format == summary.Format && rec.Summary.Path == path
 }
 

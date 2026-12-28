@@ -31,6 +31,11 @@ const (
 	checkBodies
 )
 
+// StoreCalls is how many store calls a run makes at once where each waits on the network: the
+// reads of the summaries and of the export data. ci compares the keys after the run with as many,
+// storeWorkers, whose comment has the reason for twelve.
+const StoreCalls = 12
+
 type pkgState struct {
 	pkg     *golist.Package
 	deps    []*pkgState
@@ -118,20 +123,37 @@ func (r *run) each(keep func(*pkgState) bool, f func(*pkgState)) {
 	wg.Wait()
 }
 
+// asking calls f on each of states, StoreCalls at a time, for work that waits on the store.
+func asking(states []*pkgState, f func(*pkgState)) {
+	sem := make(chan struct{}, StoreCalls)
+	var wg sync.WaitGroup
+	for _, st := range states {
+		sem <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-sem }()
+			f(st)
+		})
+	}
+	wg.Wait()
+}
+
 // summaries gives each of the repository's own packages its summary: from the store where the
 // store holds one made from the package's files and the shapes of its imports, and from its
-// source where it does not. A package the run does not analyse is neither parsed nor type-checked:
-// its shape comes from its record, and the types its importers need come from its export data. So
-// a commit parses or type-checks the packages it changes and those that depend on them, and no
-// others. Reading a file to hash it is not analysis: every package is hashed on every run.
+// source where it does not. The run parses each of them for its shape, which is in the keys of
+// its importers, so it knows every key before it asks the store and asks for all of them at once:
+// the reads do not wait one for another down the imports. A package whose summary the store
+// holds is not type-checked, and the types its importers need come from its export data. So a
+// commit type-checks the packages it changes and those that depend on them, and no others.
+// Reading a file to hash it, or parsing it for its shape, is not analysis.
 func (r *run) summaries(ctx context.Context) ([]*summary.Summary, error) {
 	fset := token.NewFileSet()
-	r.each(func(*pkgState) bool { return true }, func(st *pkgState) { r.lookUp(ctx, fset, st) })
+	r.each(func(*pkgState) bool { return true }, func(st *pkgState) { r.keyOf(fset, st) })
 	for _, st := range r.states {
 		if st.err != nil {
 			return nil, st.err
 		}
 	}
+	r.lookUp(ctx)
 	r.plan(ctx)
 	r.each(func(st *pkgState) bool { return st.check != checkNothing }, func(st *pkgState) { r.typeCheck(ctx, fset, st) })
 	var out []*summary.Summary
@@ -142,7 +164,7 @@ func (r *run) summaries(ctx context.Context) ([]*summary.Summary, error) {
 		if st.pkg.Own {
 			out = append(out, st.sum)
 		}
-		if st.parsed {
+		if st.check != checkNothing {
 			r.analysed = append(r.analysed, st.pkg.ID)
 		} else if st.pkg.Own {
 			r.stats.FromStore++
@@ -151,7 +173,9 @@ func (r *run) summaries(ctx context.Context) ([]*summary.Summary, error) {
 	return out, nil
 }
 
-func (r *run) lookUp(ctx context.Context, fset *token.FileSet, st *pkgState) {
+// keyOf names the record of a package by its files and the shapes of its imports, and gives the
+// package its own shape, made from its files where it is one of our own.
+func (r *run) keyOf(fset *token.FileSet, st *pkgState) {
 	key := []string{packageFormat, r.e.Analyser, r.variant, st.inputs}
 	parts := []string{"shape/v2", r.variant, st.pkg.ID, st.pkg.Path, st.pkg.Name, st.pkg.GoVersion, st.pkg.Module}
 	for _, d := range st.deps {
@@ -159,17 +183,29 @@ func (r *run) lookUp(ctx context.Context, fset *token.FileSet, st *pkgState) {
 	}
 	st.key = store.Key(key...)
 	if st.pkg.Own {
-		var rec record
-		if r.readRecord(ctx, st.key, &rec) && soundRecord(&rec, st.pkg.Path) {
-			st.shape, st.sum = rec.Shape, rec.Summary
-			return
-		}
 		if st.parse(fset, st.files); st.err != nil {
 			return
 		}
 		parts = append(parts, summary.Shape(fset, st.files))
 	}
 	st.shape = store.Key(parts...)
+}
+
+// lookUp takes the summary of each of our own packages from the store where it holds one, under
+// the package's key and of the package's shape.
+func (r *run) lookUp(ctx context.Context) {
+	var own []*pkgState
+	for _, st := range r.states {
+		if st.pkg.Own {
+			own = append(own, st)
+		}
+	}
+	asking(own, func(st *pkgState) {
+		var rec record
+		if r.readRecord(ctx, st.key, &rec) && soundRecord(&rec, st.pkg.Path, st.shape) {
+			st.sum = rec.Summary
+		}
+	})
 }
 
 // plan marks what the run type-checks: with function bodies, each of the repository's own packages
@@ -190,16 +226,7 @@ func (r *run) plan(ctx context.Context) {
 			asked[st] = true
 			return skip
 		})
-		sem := make(chan struct{}, runtime.GOMAXPROCS(0))
-		var wg sync.WaitGroup
-		for _, st := range imports {
-			sem <- struct{}{}
-			wg.Go(func() {
-				defer func() { <-sem }()
-				st.exports = r.storedExports(ctx, st)
-			})
-		}
-		wg.Wait()
+		asking(imports, func(st *pkgState) { st.exports = r.storedExports(ctx, st) })
 		var next []*pkgState
 		for _, st := range imports {
 			if st.exports == nil {

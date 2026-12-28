@@ -557,8 +557,9 @@ func readJUnit(path string) (map[string]string, error) {
 // computes, and the count is not bounded by the processors. Twelve took the gain that counted
 // when the step had five minutes, and six jobs then ask the bucket for 72 requests at once, where
 // twenty-four workers would ask for 144. Pull request #14525 has the measurements. With twelve,
-// comparing 384 tests took 4 to 10 seconds of the report's 90 in pull request #13900's runs.
-const storeWorkers = 12
+// comparing 384 tests took 4 to 10 seconds of the report's 90 in pull request #13900's runs. The
+// analysis before it asks as many at once, and never at the same time as compare.
+const storeWorkers = keys.StoreCalls
 
 // compared is what the store said about one test, as the table counts it. Each worker fills its
 // own, and compare folds them in the order of the tests, so the report does not turn on which
