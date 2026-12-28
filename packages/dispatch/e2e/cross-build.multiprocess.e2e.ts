@@ -2193,7 +2193,6 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
   const stored = " Typed and stored.";
   const context = await splitContext(browser, "a", "a");
   try {
-    await stopProcess("b");
     await expectLiveFleet(["a"]);
     const storedUpdates = () =>
       sql(`select count(*) from doc_updates where artifact_id = '${document.id}'`);
