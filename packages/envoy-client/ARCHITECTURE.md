@@ -40,13 +40,15 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - One function, `sendDispatchAnswer` (`src/host/dispatch-answer.ts`), sends the answer to a side question and the outcome of a command on every host with records.
   While Dispatch does not answer, or does not accept the session's sign-in, it sends the same text again until the session ends, and the message's frame stays open.
   Each try is one request: the function gives `post` the options of a client that sends no second one, since the client's own tries would come on top of the waits.
+  Two second requests are left to the client: one with a renewed sign-in, and one while Dispatch still works on a request with the same key.
   Dispatch's `reply` routes answer a repeat for the same attempt with the first reply that they stored, so sending again posts nothing twice there.
   Where Dispatch refuses the answer for good, the agent gets a notice with the text, and the host records the outcome only once a kill cannot lose that notice.
+  If an earlier try may have stored the answer, the notice says so and tells the agent to read the conversation first.
   Claude Code and Codex take a notice before it is on disk, so there the record waits for the notice's own row in the conversation.
   Oh My Pi writes a notice's row after it took the notice too, so there the plugin first saves the notice as an entry of the journal that also holds the record.
-  A notice names the attempt that it is about, so a restart finds its row and shows it no second time.
+  A notice names the attempt that it is about and its recipient, so a restart finds its row and shows it no second time.
   The notice that an answer waits for the sign-in goes out beside the tries, since a session can take it only after a long turn, or not at all, and the answer must still go.
-  A host keeps no retry and no notice of its own for these answers: once the outcome is on record, a repeat of the frame sends nothing.
+  A host needs no retry and no notice of its own for these answers: once the outcome is on record, a repeat of the frame sends nothing.
 
 - Handled identities stay for the conversation's lifetime without count eviction.
   One function, `repeats` (`src/host/identity.ts`), decides everywhere whether a copy is a message that the host already holds: against the records, a delivery in work, a line whose record a crash lost, a line of an earlier release, and Claude Code's inbox.
@@ -69,11 +71,14 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - Record projection validates an append batch before exposing any of it.
   Adapters commit the bytes before publishing the prepared projection.
   Optional unknown records remain byte-for-byte intact, and unsupported required records or unreadable initialized storage stop handling rather than become an empty history.
-  Startup imports completed legacy effects and replaces follows at each detected older-writer takeover.
+  A new value in a kind that an older build knows stops that build, also with `required: false`, so a session would take no mail after a rollback.
+  So a build that adds an outcome, a mode or a follow operation gives that record the next `format`, and `required: false` where an older build may go on without it.
+  The older build then keeps the record's bytes and knows nothing of it: it can show that message again.
+  `computeLegacyTakeover` makes the records of completed legacy effects and replaces the follows at each detected older-writer takeover, and its records have new ids each time.
   Every other save of the follows holds one process's own changes, since the server and a hook of one session each know only their own.
   A relay position holds only the follow times that its own process knows, so a topic that is still followed keeps its earlier time where a later position does not name it, and a topic that was left keeps its time until the next position, since a start finds by it a topic whose end was never saved.
 
-- A topic that a role left keeps its relay filter open until a frame stored past its saved end time arrives and every owed older frame completes.
+- A follow that was ended, as a host ends the topics of a role that it no longer holds, keeps its relay filter open until a frame stored past its saved end time arrives and every owed older frame completes.
   `adoptFollows` restores listener-only topics with follow time 0 so backlog before the start is not hidden, and `setFollowed` never cancels an end or drops an undrained topic; only an actual follow calls `resumeFollows`.
   An end holds for the main conversation alone: a host with subagents says with `isForSubagent` that later mail is for one of them, or the relay would answer it `done` before the host sees it.
   Same-stream `consumer_start` clears only refused debts below that start, never frames still in the host; stream recreation clears old debts and requires new-stream time evidence.
