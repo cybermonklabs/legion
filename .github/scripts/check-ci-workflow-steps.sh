@@ -29,10 +29,10 @@ CI_ARTIFACT, PART_ARTIFACT = "bazel-bep", "bazel-bep-${{ matrix.part }}"
 LINT_REPOSITORY = "bazel/go/lint_repository.bzl"
 BUILD = "Build and test"
 LINT_PASS = (
-    """grep -qxE '//\\.\\.\\.|(@@?)?{}' "$selected" || match=$?\nif [[ $match == 1 ]]; then validate=true later=; fi\n""",
+    """grep -qxE '//\\.\\.\\.|(@@?)?{}' "$selected" || match=$?\nif [[ $match == 1 ]]; then validate=true later=; fi\nbuild_lints=$validate\nif grep -qxF '//...' "$selected"; then build_lints=true; fi\n""",
     """\nif [[ $validate == false ]]; then phases+=(lint); fi\nresult=0\nfor phase in "${{phases[@]}}"; do\n""",
     """\n  elif [[ $phase == lint ]]; then\n""",
-    """\n    ci_lint_every_package "$result" "${{bazel_flags[@]}}" || status=$?\n""",
+    """\n    ci_lint_every_package "$result" "$build_lints" "${{bazel_flags[@]}}" || status=$?\n""",
     """\n  if [[ $result == 0 ]]; then result=$status; fi\n""",
     """\ndone\nexit "$result"\n""",
 )
@@ -144,7 +144,8 @@ if (
     len(runs) != 1
     or not all(part.format(lint_programs[0]) in runs[0] for part in LINT_PASS)
     or runs[0].count("--run_validations") != 3
-    or runs[0].count('"--run_validations=$validate"') != 3
+    or runs[0].count('"--run_validations=$validate"') != 2
+    or runs[0].count('"--run_validations=$build_lints"') != 1
 ):
     problems.append(f"{CI}'s step {BUILD} does not lint every package where the selection names {lint_programs[0]}")
 proxies = declared_proxies()

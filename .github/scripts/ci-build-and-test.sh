@@ -33,44 +33,53 @@ ci_bazel_run() {
 ci_lint_targets="let unlinted = kind('^(filegroup|sh_test|sh_binary|genrule|alias|int_flag|go_srcs|_go_sleep_test|_runfile_kinds|_case_script|_test_inputs|bun_build|bun_output) rule\$', //...) \
 in //... except \$unlinted + same_pkg_direct_rdeps(attr(tags, '\bmanual\b', kind('^_?(go|lean)_', //...)))"
 
-# ci_lint_every_package <status> <bazel flag>...: run the validations of every package and the tests that
-# read lint findings (the tag lint-findings, bazel/go/vet.bzl), after commands that ended with
-# <status>, and say how much of the lint ran. Return <status>, or the lint's own exit where <status> is 0.
-# An exit of 0 counts only with every target linted, and Bazel exits 4 where no test has the tag.
+# ci_lint_every_package <status> <built> <bazel flag>...: lint every package after commands that ended with
+# <status>, and say how much of the lint ran. <built> is true where the build before it was of //..., whose
+# events in build.json say how its validations ended; else this runs the validations of every package. Then
+# the tests that read lint findings (the tag lint-findings, bazel/go/vet.bzl). Return <status>, or the
+# lint's own exit where <status> is 0. An exit of 0 counts only with every target linted, and Bazel exits 4
+# where no test has the tag.
 ci_lint_every_package() {
-  local before=$1 lint=0 tests=0 counted=0 every=$state/lint flag
+  local before=$1 built=$2 lint=0 tests=0 counted=0 every=$state/lint events=$BEP_DIR/build.json flag
   local -a loading=(--lockfile_mode=error) settings=(--config=test-env)
   # Time to stop Bazel and to count, within the step's limit.
   local ci_bazel_deadline=$((ci_bazel_deadline - 30))
-  shift
+  shift 2
   # The record describes the lint only where the build and the tests passed.
   if [[ $before != 0 ]]; then every+=-after-failure; fi
-  mkdir -p "$every" "$every-targets" "$every-tests"
-  # Bazel keeps its analysis only for a build with the test settings of the commands before it.
-  while IFS= read -r flag; do settings+=("$flag"); done < <(sed -n 's/^test \(--test_env=LEGION_TEST_SANDBOX=.*\)/\1/p' "$HOME/.bazelrc")
-  settings+=(--config=ci-test-env)
-  # The settings of the build that loading reads and a query takes, so that Bazel keeps what it loaded. The
-  # workspace's lines for --config=ci are for builds, so --lockfile_mode stands above.
-  for flag in "$@"; do
-    if [[ $flag == --config=* || $flag == --repo_env=* || $flag == --repository_cache=* ]]; then loading+=("$flag"); fi
-  done
-  state=$every-targets ci_bazel_run query "${loading[@]}" "$ci_lint_targets" \
-    > "$RUNNER_TEMP/lint-targets.txt" || lint=$?
-  # Two commands: a test command also builds the default outputs of each target it names.
-  # A query that was cut off leaves the build no time, and the build's record then says that none started.
-  if [[ $lint == 0 || $lint == 124 ]]; then
-    lint=0
-    state=$every ci_bazel_run build "$@" "--target_pattern_file=$RUNNER_TEMP/lint-targets.txt" --build_tag_filters=-manual \
-      "${settings[@]}" --run_validations --output_groups=_validation \
-      --build_event_json_file="$BEP_DIR/lint.json" \
-      --execution_log_compact_file="$BEP_DIR/lint-exec.binpb.zst" || lint=$?
+  mkdir -p "$every-tests"
+  if [[ $built != true ]]; then
+    events=$BEP_DIR/lint.json
+    mkdir -p "$every" "$every-targets"
+    # Bazel keeps its analysis only for a build with the test settings of the commands before it.
+    while IFS= read -r flag; do settings+=("$flag"); done < <(sed -n 's/^test \(--test_env=LEGION_TEST_SANDBOX=.*\)/\1/p' "$HOME/.bazelrc")
+    settings+=(--config=ci-test-env)
+    # The settings of the build that loading reads and a query takes, so that Bazel keeps what it loaded. The
+    # workspace's lines for --config=ci are for builds, so --lockfile_mode stands above.
+    for flag in "$@"; do
+      if [[ $flag == --config=* || $flag == --repo_env=* || $flag == --repository_cache=* ]]; then loading+=("$flag"); fi
+    done
+    state=$every-targets ci_bazel_run query "${loading[@]}" "$ci_lint_targets" \
+      > "$RUNNER_TEMP/lint-targets.txt" || lint=$?
+    # Two commands: a test command also builds the default outputs of each target it names.
+    # A query that was cut off leaves the build no time, and the build's record then says that none started.
+    if [[ $lint == 0 || $lint == 124 ]]; then
+      lint=0
+      state=$every ci_bazel_run build "$@" "--target_pattern_file=$RUNNER_TEMP/lint-targets.txt" --build_tag_filters=-manual \
+        "${settings[@]}" --run_validations --output_groups=_validation \
+        --build_event_json_file="$events" \
+        --execution_log_compact_file="$BEP_DIR/lint-exec.binpb.zst" || lint=$?
+    fi
   fi
   state=$every-tests ci_bazel_run test "$@" //... --build_tests_only --test_tag_filters=lint-findings \
     --build_event_json_file="$BEP_DIR/lint-tests.json" \
     --execution_log_compact_file="$BEP_DIR/lint-tests-exec.binpb.zst" || tests=$?
-  python3 "$script_dir/ci-lint-count.py" "$BEP_DIR/lint.json" "$lint" "$BEP_DIR/lint-tests.json" "$tests" || counted=$?
+  python3 "$script_dir/ci-lint-count.py" "$events" "$lint" "$BEP_DIR/lint-tests.json" "$tests" || counted=$?
   # Where the count alone fails, the record gives its exit as the lint's.
-  if [[ $counted != 0 && $lint == 0 && $tests == 0 ]]; then printf '%s\n' "$counted" > "$every/build.exit"; fi
+  if [[ $counted != 0 && $lint == 0 && $tests == 0 ]]; then
+    if [[ $built == true ]]; then flag=$every-tests/test.exit; else flag=$every/build.exit; fi
+    printf '%s\n' "$counted" > "$flag"
+  fi
   if [[ $before != 0 ]]; then return "$before"; fi
   return "$counted"
 }

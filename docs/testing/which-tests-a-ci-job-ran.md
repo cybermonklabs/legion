@@ -44,9 +44,10 @@ An interrupted or timed-out client cannot attest its file, so no event in it cou
 The record of a build reports `tests_judged: 0`.
 On a pull request it lists each target that the build did not finish after its first failure as `ABORTED:INCOMPLETE`.
 
-In the `ci` job, a change of the lint program, or a selection of `//...`, adds a lint of every package as the last phase, with the event file `lint.json`.
+In the `ci` job, a change of the lint program adds a lint of every package as the last phase, with the event file `lint.json`.
 Failed tests do not stop it, and a failed build does.
 The tests that read lint findings, such as `//packages/envoy:go_vet_linux`, then run after it, with the event file `lint-tests.json`.
+A build of `//...` lints every package itself, so its last phase only runs those tests.
 Where the build and the tests passed and the lint did not, `ci-failed-targets.json` describes the lint, `bep.json` holds the events of the part that failed, and `tests.json` holds those of the tests.
 The job log says how many targets the lint reached, how many validations ran and how many of its tests passed.
 

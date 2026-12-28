@@ -169,7 +169,7 @@ func ciOptions(files map[string]string, command string) (options [][2]string, un
 			}
 		}
 		// The lint of every package takes the flags too, and builds nothing that a test reads.
-		if used := strings.Count(text, `"${bazel_flags[@]}"`); used-strings.Count(text, `ci_lint_every_package "$result" "${bazel_flags[@]}"`) != len(ciCommands) || len(lists) != 1 || len(calls) != 1 || strings.Count(text, "bazel_flags") != used+1 || strings.Contains(text, "patterns+=") {
+		if used := strings.Count(text, `"${bazel_flags[@]}"`); used-strings.Count(text, `ci_lint_every_package "$result" "$build_lints" "${bazel_flags[@]}"`) != len(ciCommands) || len(lists) != 1 || len(calls) != 1 || strings.Count(text, "bazel_flags") != used+1 || strings.Contains(text, "patterns+=") {
 			unread = append(unread, file+": the options of its bazel "+command+" command")
 		}
 	}

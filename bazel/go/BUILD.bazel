@@ -6,6 +6,7 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")
 load("//packages/envoy/internal/lint:analyzers.bzl", "CODE_RULES")
 load(":module_proxy.bzl", "go_import_skeleton")
 load(":nogo_config.bzl", "nogo_config")
+load(":own_build_tags.bzl", "OWN_BUILD_TAGS")
 load(":sdk_command.bzl", "go_sdk_command")
 load(":vet.bzl", "VET_ANALYZERS", "go_vet_suite_test")
 
@@ -118,6 +119,16 @@ nogo(
 nogo_config(
     name = "nogo_settings",
     envoy = CODE_RULES,
+)
+
+# keep
+tool_harness_test(
+    name = "own_build_tags_test",
+    size = "small",
+    src = "own-build-tags-test.py",
+    args = OWN_BUILD_TAGS,
+    tags = ["block-network"],
+    tools = ["go"],
 )
 
 go_vet_suite_test(

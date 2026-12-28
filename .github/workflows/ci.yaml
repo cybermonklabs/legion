@@ -478,14 +478,17 @@ jobs:
             exit 1
           fi
           # No Go package's hash holds the lint program (bazel/go/lint_repository.bzl), so a change to it
-          # selects //bazel/go:nogo and not the packages it checks. The lint of every package is then the
-          # last phase of this step, and the others leave to it their findings, except those that a
-          # nogo_receipt reads, and the tests that read findings. An exit of grep other than 1, which
+          # selects //bazel/go:nogo and not the packages it checks. The last phase of this step then lints
+          # every package, and the others leave to it their findings, except those that a nogo_receipt
+          # reads, and the tests that read findings. A build of //... lints every package itself, in the one
+          # analysis that it needs, so that phase only runs those tests. An exit of grep other than 1, which
           # says that no line matches, lints too.
           # A part of main-cache.yaml that shares //... names whole packages, and lints them as it builds them.
           validate=false later=,-lint-findings match=0
           grep -qxE '//\.\.\.|(@@?)?//bazel/go:nogo' "$selected" || match=$?
           if [[ $match == 1 ]]; then validate=true later=; fi
+          build_lints=$validate
+          if grep -qxF '//...' "$selected"; then build_lints=true; fi
           # Affected labels can include native Arm tests not runnable on this x86 runner.
           # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
           # Preserve the invocation syntax read by the deadline inventory.
@@ -506,21 +509,20 @@ jobs:
             status=0
             if [[ $phase == test-build ]]; then
               # This build has no event file, because bazel test builds a failed part again and reports it.
-              ci_bazel_phase=test-build bazel build "${bazel_flags[@]}" "$patterns" --build_tests_only \
-                "--run_validations=$validate" "--test_tag_filters=-manual$later" \
-                --test_size_filters=small --config=test-env "${sandbox_line#test }" --config=ci-test-env || status=$?
+              ci_bazel_phase=test-build bazel build "${bazel_flags[@]}" "$patterns" --build_tests_only "--run_validations=$validate" \
+                "--test_tag_filters=-manual$later" --test_size_filters=small --config=test-env "${sandbox_line#test }" --config=ci-test-env || status=$?
               # An older ci-build-and-test.sh records this build as `build`. Its status must not stand for the last build's.
               rm -f -- "$RUNNER_TEMP/ci-build-and-test/build.exit"
             elif [[ $phase == build ]]; then
               bazel build "${bazel_flags[@]}" "$patterns" "--build_tag_filters=-manual$later" "--keep_going=$keep_going" \
-                "--run_validations=$validate" \
+                "--run_validations=$build_lints" \
                 --config=test-env "${sandbox_line#test }" --config=ci-test-env \
                 --build_event_json_file="$BEP_DIR/build.json" \
                 --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" || status=$?
             elif [[ $phase == lint ]]; then
               # The scripts above are the base's on a pull request, and one from before the lint phase has none.
               if ! declare -F ci_lint_every_package > /dev/null; then source .github/scripts/ci-build-and-test.sh; fi
-              ci_lint_every_package "$result" "${bazel_flags[@]}" || status=$?
+              ci_lint_every_package "$result" "$build_lints" "${bazel_flags[@]}" || status=$?
             else
               # Tests that start together share this runner's four processors, so fewer jobs than a build.
               bazel test "${bazel_flags[@]}" "$patterns" --jobs=8 --build_tests_only \

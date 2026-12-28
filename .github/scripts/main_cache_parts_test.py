@@ -147,13 +147,14 @@ class MainCacheWorkflowTest(unittest.TestCase):
         bazel = cls.bin / "bazel"
         bazel.write_text(
             "#!/usr/bin/env bash\n"
-            'status=$BAZEL_BUILD_EXIT events=/dev/null small=\n[[ $1 == build ]] || status=$BAZEL_TEST_EXIT\n'
+            'status=$BAZEL_BUILD_EXIT events=/dev/null small=\n[[ $1 != test ]] || status=$BAZEL_TEST_EXIT\n'
             'started="{\\"id\\":{\\"started\\":{}},\\"started\\":{\\"command\\":\\"$1\\"}}"\n'
             'finished="{\\"id\\":{\\"buildFinished\\":{}},\\"finished\\":{\\"exitCode\\":{\\"name\\":\\"EXIT\\",\\"code\\":$status}},\\"lastMessage\\":true}"\n'
             'for arg in "$@"; do case $arg in\n'
             '--target_pattern_file=*) cp "${arg#*=}" "$BAZEL_SAW/$PART.$1" ;;\n'
             '--build_event_json_file=*) events=${arg#*=} ;;\n'
             '--jobs=*) jobs=${arg#*=} ;;\n--test_size_filters=*) small=${arg#*=} ;;\n'
+            '--run_validations=*) echo "$1 ${arg#*=}" >> "$BAZEL_SAW/lints" ;;\n'
             'esac; done\necho "$1 $small $jobs" >> "$BAZEL_SAW/calls"\n'
             '[[ $1 != build || ! $small ]] || status=$BAZEL_TEST_BUILD_EXIT\n[[ $status != crashed ]] || exit 37\necho "$started" > "$events"\n'
             'saved=$RUNNER_TEMP/bazel-bep/ci-failed-targets.json\n'
@@ -274,22 +275,32 @@ class MainCacheWorkflowTest(unittest.TestCase):
     def test_a_changed_lint_program_has_every_package_linted_last(self):
         selection, _ = self.select("//bazel/go:nogo")
         pull_request, push = ["build small 64", "test small 8", "build  64"], ["build  64", "test small 8"]
-        lint = ["query  ", "build  64", "test  64"]
+        lint, findings = ["query  ", "build  64", "test  64"], ["test  64"]
         # The stand-in names no target, so a lint that ran fails the step where nothing before it did.
-        for event, test_exit, build_exit, want, calls in (
-            ("pull_request", 0, 0, 1, pull_request + lint),
-            ("push", 0, 0, 1, push + lint),
-            ("pull_request", 3, 0, 3, pull_request + lint),
-            ("push", 3, 0, 3, push + lint),
-            ("pull_request", 0, 1, 1, pull_request),
-            ("push", 0, 1, 1, push[:1]),
-            ("pull_request", 8, 0, 8, pull_request[:2]),
+        for label, event, test_exit, build_exit, want, calls in (
+            ("//bazel/go:nogo", "pull_request", 0, 0, 1, pull_request + lint),
+            ("//bazel/go:nogo", "push", 0, 0, 1, push + lint),
+            ("//bazel/go:nogo", "pull_request", 3, 0, 3, pull_request + lint),
+            ("//bazel/go:nogo", "push", 3, 0, 3, push + lint),
+            ("//bazel/go:nogo", "pull_request", 0, 1, 1, pull_request),
+            ("//bazel/go:nogo", "push", 0, 1, 1, push[:1]),
+            ("//bazel/go:nogo", "pull_request", 8, 0, 8, pull_request[:2]),
+            # The build of //... lints every package, so only the tests of findings are left.
+            ("//...", "pull_request", 0, 0, 1, pull_request + findings),
+            ("//...", "push", 0, 0, 1, push + findings),
         ):
-            with self.subTest(event=event, test_exit=test_exit, build_exit=build_exit):
+            with self.subTest(label=label, event=event, test_exit=test_exit, build_exit=build_exit):
                 _, machine = self.take(selection, "rest", test_exit, build_exit, event)
-                self.assertEqual(self.step("main-cache", "Build and test", machine).returncode, want)
-                self.assertEqual((self.saw / "calls").read_text().splitlines(), calls)
-                (self.saw / "calls").unlink()
+                temp = Path(machine["RUNNER_TEMP"])
+                (temp / "affected-targets.txt").write_text(f"{label}\n")
+                ended = self.step("main-cache", "Build and test", machine).returncode
+                temp.rename(self.work / f"ended-{len(list(self.work.iterdir()))}")
+                saw, lints = ((self.saw / name).read_text().splitlines() for name in ("calls", "lints"))
+                for name in ("calls", "lints"):
+                    (self.saw / name).unlink()
+                self.assertEqual((ended, saw), (want, calls))
+                # The commands before the lint validate nothing, but the build of //... does.
+                self.assertEqual({line for line in lints if line.endswith("true")}, {"build true"} if label == "//..." else set())
 
     def test_the_step_fails_with_either_phase_and_each_phase_keeps_its_record(self):
         selection, _ = self.select()

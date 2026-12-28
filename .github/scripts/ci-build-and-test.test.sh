@@ -91,7 +91,8 @@ chmod +x "$work/bin/bazel"
 
 # run <name> <seconds> <variable>...: the tests, the build and the lint of one job, which has that many
 # seconds left when the lint starts, and then its record. `status` is the step's exit, `out` what it
-# printed. The lint keeps 30 of those seconds for its end, so 40 cut it off after 10.
+# printed. The lint keeps 30 of those seconds for its end, so 40 cut it off after 10. BUILT=true says that
+# the build was of //....
 run() {
   local name=$1 seconds=$2
   shift 2
@@ -111,7 +112,7 @@ run() {
     bazel build --jobs=1 "--build_event_json_file=$BEP_DIR/build.json"
     # A slow machine takes longer to get here, and must not take that from the lint of these cases.
     ci_bazel_deadline=$((SECONDS + $2))
-    ci_lint_every_package "$status" --config=ci --repo_env=BASE=1 --repository_cache=/cache --jobs=1 || status=$?
+    ci_lint_every_package "$status" "${BUILT:-false}" --config=ci --repo_env=BASE=1 --repository_cache=/cache --jobs=1 || status=$?
     exit "$status"' _ "$script_dir/ci-build-and-test.sh" "$seconds" 2>&1) || status=$?
   env RUNNER_TEMP="$root" BEP_DIR="$root/bep" TESTED_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
     bash "$script_dir/ci-build-and-test.sh" record producer run
@@ -144,6 +145,21 @@ check "runs the validations of every package" \
 check "runs the tests of findings" \
   "$(contains "$(sed -n 5p "$root/calls")" 'test --config=ci --repo_env=BASE=1 --repository_cache=/cache --jobs=1 //... --build_tests_only --test_tag_filters=lint-findings')"
 check "records the tests before it" "$(is "$(events)|$(recorded command)|$(recorded tests_judged)|$(recorded failed_targets)" 'test|"test"|1|[]')"
+
+echo "case: a build of //..., which linted every package"
+run built 60 BUILT=true
+check "passes" "$(is "$status" 0)"
+check "counts the build's validations" \
+  "$(contains "$out" "$complete, 0 of them with a finding or a failure below; 2 validations ran, 0 of them with findings; 1 of the 1 tests of findings that ran passed (exits 0 and 0)")"
+check "runs only the tests of findings" "$(is "$(cut -d' ' -f1 "$root/calls" | tr '\n' ' ')" "test build test ")"
+check "records the tests before it" "$(is "$(events)|$(recorded command)|$(recorded tests_judged)" 'test|"test"|1')"
+run built-vet 60 BUILT=true VET=failed
+check "fails with the tests of findings" "$(is "$status" 3)"
+check "records the test" "$(is "$(events)|$(recorded command)|$(recorded exit_code)" 'vet|"test"|3')"
+run built-partial 60 BUILT=true BUILD=partial
+check "fails where the build left targets out" "$(is "$status" 1)"
+check "says how much ran" "$(contains "$out" "$partial left something out: 0 of 3 targets ended")"
+check "records the count's exit as the lint's" "$(is "$(events)|$(recorded command)|$(recorded exit_code)" 'vet|"test"|1')"
 
 echo "case: a finding where every test passed"
 run finding 60 LINT=finding
