@@ -522,6 +522,8 @@ Retry only the newest push-triggered release after this cutover with `gh run rer
 A rerun uses its original workflow and source; the versioned publisher rechecks its reserved tag and newer public releases before writing.
 Before planning, an automatic run inside `release-production` ends without reserving anything if a non-completed main-push run of the same workflow is at a strict descendant.
 An unreadable run list or commit comparison fails that run.
+Each signer publishes in a queue of its own, so a slow publisher holds up neither planning nor the other signers.
+A publisher whose source a newer public release supersedes skips its writes, succeeds, and names that release in the run summary.
 Manual chosen-commit builds use neither production planning nor the production lock.
 
 In a pod, each call writes JSON lines to the `roles` container's log behind its role's prefix, and none of them to the caller.
