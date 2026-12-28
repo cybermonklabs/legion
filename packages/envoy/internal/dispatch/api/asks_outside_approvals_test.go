@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -190,6 +192,75 @@ func TestAJointApprovalRequestJoinsTheNewerOfTwoOpenRequests(t *testing.T) {
 			}
 			if asks := outsideAsksOf(t, rig.handler, issue.Key, "open"); len(asks) != 2 {
 				t.Fatalf("the open asks after the joint request: %s, want the two", asJSON(t, asks))
+			}
+		})
+	}
+}
+
+func TestAnApprovalRequestedAgainStatesWhatItAsksAboutAndTellsItsFollowers(t *testing.T) {
+	t.Parallel()
+	rig := newOutsideRig(t)
+	session := outsideSession("session-asks-again")
+	for _, names := range [][]string{{"spec.md"}, {"spec.md", "verification.md"}} {
+		t.Run(fmt.Sprint(names), func(t *testing.T) {
+			cited := createOutsideIssue(t, rig.handler, "AGAIN", fmt.Sprintf("Cited with %d", len(names)), "Cited.\n")
+			issue := createOutsideIssue(t, rig.handler, "AGAIN", fmt.Sprintf("Asks about %d", len(names)), "A spec.\n")
+			documents := map[string]string{"spec.md": issue.Spec}
+			body := map[string]any{}
+			if len(names) > 1 {
+				documents["verification.md"] = uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n").Artifact.ID
+				body["include_verification"] = true
+			}
+			request := func() string {
+				t.Helper()
+				return decodeBody[outsideApprovalAnswer](t, session.must(t, rig.handler, http.MethodPost, approvalRequestsAt("v2", issue.Spec), body, http.StatusCreated)).Ask.ID
+			}
+			ask := request()
+			for _, name := range names {
+				uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, name, "# Revised\n\nTwo.\n")
+				rig.settle(t, documents[name])
+			}
+
+			body["summary"] = "It now follows dispatch://" + cited.Key + "."
+			if again := request(); again != ask {
+				t.Fatalf("the second request opened the ask %s, want the open one, %s, asked again", again, ask)
+			}
+
+			type editedEvent struct {
+				ID      int64  `json:"id"`
+				Type    string `json:"type"`
+				Payload struct {
+					Quiet    bool `json:"quiet"`
+					Approval struct {
+						RequestedVersion int                       `json:"requested_version"`
+						Documents        []outsideApprovalDocument `json:"documents"`
+					} `json:"approval"`
+				} `json:"payload"`
+			}
+			events := outsideRead[[]editedEvent](t, rig.handler, "/api/v1/issues/"+issue.Key+"/events?limit=200")
+			events = slices.DeleteFunc(events, func(event editedEvent) bool {
+				return event.Type != "ask.edited"
+			})
+			edited := events[len(events)-1]
+			if edited.Payload.Quiet {
+				t.Errorf("the ask.edited of the second request is quiet, so nobody is told of its new summary")
+			}
+			if edited.Payload.Approval.RequestedVersion != 2 || len(edited.Payload.Approval.Documents) != len(names) {
+				t.Errorf("the ask.edited of the second request states %s, want version 2 of %v", asJSON(t, edited.Payload.Approval), names)
+			}
+			for _, document := range edited.Payload.Approval.Documents {
+				if document.Version != 2 || document.RequestedVersion != 2 {
+					t.Errorf("the ask.edited of the second request asks about version %d of %s, which is at %d, want 2 and 2", document.RequestedVersion, document.Name, document.Version)
+				}
+			}
+			var mentions []string
+			for _, edge := range graphEdges(t, rig.handler, url.Values{"to": {"dispatch://" + cited.Key}}).Edges {
+				if edge.Node.Kind == "block" && strings.HasPrefix(edge.Node.ID, "ask/"+ask+"#") {
+					mentions = append(mentions, fmt.Sprintf("%s at %s", edge.Kind, asJSON(t, edge.SourceSeq)))
+				}
+			}
+			if want := []string{fmt.Sprintf("mentions at %d", edited.ID)}; !slices.Equal(mentions, want) {
+				t.Errorf("the issue that the new summary names is linked from the ask by %q, want %q, the ask.edited", mentions, want)
 			}
 		})
 	}

@@ -1,5 +1,6 @@
 // Package asking holds what touches an ask and another subject at once. A use case opens the
-// transaction, takes the owner's lock and calls each subject, and names no table.
+// transaction and takes the owner's lock, or runs under its caller's where the change is a part of a
+// larger one. It calls each subject, and names no table.
 package asking
 
 import (
@@ -39,6 +40,9 @@ type Server interface {
 	// RefuseDeleted refuses a write to an ask whose document was deleted. document may be nil.
 	RefuseDeleted(document *asks.Document) error
 
+	// RefuseDeletedScope refuses a write to an ask that belongs to a deleted document or quotes one.
+	RefuseDeletedScope(ctx context.Context, tx store.Tx, ask asks.Ask) error
+
 	// Quote anchors a new ask on the text that it quotes.
 	Quote(ctx context.Context, tx store.Tx, ledger *docs.Ledger, owner Owner, quote *model.AnchorInput, askID string, who model.Actor) (Quoted, error)
 
@@ -63,6 +67,9 @@ const (
 	ToChange AskWrite = iota
 	// ToReword is ToChange for the words of an ask.
 	ToReword
+	// ToRewordInRun is ToReword for a run of a model, which a deleted document refuses. The run
+	// judges by the ask whether its issue closed.
+	ToRewordInRun
 	// ToFollow is a change of a follower, which neither refuses.
 	ToFollow
 )

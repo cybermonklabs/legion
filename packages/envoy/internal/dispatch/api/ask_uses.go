@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
@@ -51,6 +52,10 @@ func (s askServer) HoldAsk(ctx context.Context, tx pgx.Tx, askID string, write a
 	if !opened {
 		return store.OwnerLock{}, missingAskOpenedEvent(id)
 	}
+	if write == asking.ToRewordInRun {
+		lock, _, _, err := holdOwner(ctx, tx, owner, refusesDeleted)
+		return lock, err
+	}
 	if write == asking.ToReword && blockArtifact != nil {
 		s.pauseContentWrite(ctx, *blockArtifact)
 	}
@@ -71,6 +76,10 @@ func (s askServer) RefuseDeleted(document *asks.Document) error {
 		return fmt.Errorf("decode the actor that deleted the artifact: %w", err)
 	}
 	return artifactDeletedError(artifact)
+}
+
+func (s askServer) RefuseDeletedScope(ctx context.Context, tx pgx.Tx, ask asks.Ask) error {
+	return refuseDeletedAskDocument(ctx, tx, refs.AskScopeOf(ask, ""))
 }
 
 func (s askServer) Quote(

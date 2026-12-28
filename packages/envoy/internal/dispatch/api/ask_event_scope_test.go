@@ -423,7 +423,7 @@ var askScopeScenarios = map[string]askScopeScenario{
 	"a version that moves a project document's approval request":            {producer: "docs/approval_ask.go moveApprovalAsk", key: "the project document's approval request"},
 	"a hand-back of a project document's approval request":                  {producer: "usecases/approval.go RequestApproval", key: "the project document's approval request"},
 	"a carried approval that answers a project document's approval request": {producer: "docs/approval_carry.go carryNewestApproval", key: "the project document's approval request"},
-	"the issue's close": {producer: "usecases/issue.go WithdrawOfIssue", key: "the issue's close and reopen", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"the issue's close": {producer: "usecases/issue.go Withdrawal.Write", key: "the issue's close and reopen", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		block, _, _ := f.shapeBlock(t)
 		both, _, _ := f.shapeBoth(t)
 		asks := map[byte]scopedAsk{

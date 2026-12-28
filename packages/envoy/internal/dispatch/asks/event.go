@@ -34,7 +34,8 @@ func (e *Event) Causes(facts *graphstore.Uncaused) {
 }
 
 // Append adds the event to b, with the marks that name it as the cause of what the write
-// changed. written receives the stored event.
+// changed. written receives the stored event. The event counts as appended from then on, also
+// where nobody sends b.
 func (e *Event) Append(b *store.WriteBatch, broker *events.Broker, written func(model.Event)) error {
 	if e.appended {
 		return fmt.Errorf("%w: %s of ask %s", errEventAppendedTwice, e.Event.Type, e.askID)

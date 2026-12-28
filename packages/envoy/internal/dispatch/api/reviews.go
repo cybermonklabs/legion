@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -610,8 +609,8 @@ func (s *server) holdRequestedDocuments(
 	}
 	requested := asking.Requested{
 		Lock: lock, Owner: asking.Owner{IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID}, Documents: documents,
+		Project: artifact.Project,
 	}
-	requested.Project, requested.Parties = graphstore.SessionScope(artifact.Project, deref(artifact.SessionID))
 	var spec *string
 	batch := &pgx.Batch{}
 	applyApproval := queueApprovals(ctx, batch, []*model.Artifact{&artifact}, newestListedVersion)

@@ -53,7 +53,7 @@ func Reopened() Change {
 	return Change{State: StateOpen}
 }
 
-func Restored(state string, answer *model.AskAnswer) Change {
+func restored(state string, answer *model.AskAnswer) Change {
 	return Change{State: state, Answer: answer}
 }
 
@@ -78,13 +78,13 @@ func SettleAtOnce(ctx context.Context, tx pgx.Tx, askID string, change Change) (
 	if err != nil {
 		return model.Ask{}, err
 	}
-	if err := store.RunWrite(ctx, tx, settled.Queue); err != nil {
+	if err := store.RunWrite(ctx, tx, settled.queue); err != nil {
 		return model.Ask{}, err
 	}
 	return settled.Ask, nil
 }
 
-type Settled struct {
+type settlement struct {
 	Ask        model.Ask
 	Held       graphstore.Uncaused
 	askID      string
@@ -94,15 +94,15 @@ type Settled struct {
 	leaves     heldAnswer
 }
 
-func readAndPlanSettle(ctx context.Context, q store.Queryer, askID string, change Change) (Settled, error) {
+func readAndPlanSettle(ctx context.Context, q store.Queryer, askID string, change Change) (settlement, error) {
 	held, err := readHeldAnswer(ctx, q, askID, false)
 	if err != nil {
-		return Settled{}, err
+		return settlement{}, err
 	}
 	return planSettle(askID, change, held)
 }
 
-func planSettleAfter(earlier Settled, change Change) (Settled, error) {
+func planSettleAfter(earlier settlement, change Change) (settlement, error) {
 	return planSettle(earlier.askID, change, earlier.leaves)
 }
 
@@ -121,12 +121,12 @@ func queueHeldAnswer(b *pgx.Batch, askID string) *heldAnswerRead {
 	return read
 }
 
-func (r *heldAnswerRead) planSettle(change Change) (Settled, error) {
+func (r *heldAnswerRead) planSettle(change Change) (settlement, error) {
 	return planSettle(r.askID, change, r.held)
 }
 
-func planSettle(askID string, change Change, held heldAnswer) (Settled, error) {
-	settled := Settled{
+func planSettle(askID string, change Change, held heldAnswer) (settlement, error) {
+	settled := settlement{
 		Ask:    model.Ask{ID: askID, State: change.State, Answer: change.Answer, Resolution: change.Resolution},
 		askID:  askID,
 		change: change,
@@ -142,7 +142,7 @@ func planSettle(askID string, change Change, held heldAnswer) (Settled, error) {
 		var nodes []graphstore.Node
 		var err error
 		if nodes, tuples, err = answerFacts(askID, change, held); err != nil {
-			return Settled{}, err
+			return settlement{}, err
 		}
 		for index := range tuples {
 			tuples[index].Changes = true
@@ -155,12 +155,12 @@ func planSettle(askID string, change Change, held heldAnswer) (Settled, error) {
 	}
 	var err error
 	if settled.answer, err = encodeAnswer(change.Answer); err != nil {
-		return Settled{}, err
+		return settlement{}, err
 	}
 	if change.Resolution != nil {
 		encoded, err := json.Marshal(change.Resolution)
 		if err != nil {
-			return Settled{}, fmt.Errorf("encode the resolution of ask %s: %w", askID, err)
+			return settlement{}, fmt.Errorf("encode the resolution of ask %s: %w", askID, err)
 		}
 		settled.resolution = encoded
 	}
@@ -195,7 +195,7 @@ func leftBy(held heldAnswer, ask model.Ask, tuples []graphstore.Tuple) heldAnswe
 	return left
 }
 
-func (s Settled) Queue(b *store.WriteBatch) error {
+func (s settlement) queue(b *store.WriteBatch) error {
 	graphstore.QueueNodes(b, s.Held)
 	if s.change.Held == nil {
 		graphstore.QueueCaused(b, s.Held, s.change.Event)

@@ -10,6 +10,7 @@ go_library(
         "issue.go",
         "open.go",
         "reword.go",
+        "rewriting.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/usecases/asking",
     visibility = ["//packages/envoy:__subpackages__"],

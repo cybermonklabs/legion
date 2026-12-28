@@ -99,7 +99,8 @@ func Read(ctx context.Context, u *Unsent, lock store.OwnerLock, id string) (Stor
 		ask, err = scanKnown(row, append(append(block.targets(), approval.targets()...), &now)...)
 		return err
 	})
-	if err := u.queueReads(b, id); err != nil {
+	keep, err := u.queueReads(b, id)
+	if err != nil {
 		return Stored{}, err
 	}
 	if err := u.writes.Tx().SendBatch(ctx, b).Close(); err != nil {
@@ -111,6 +112,7 @@ func Read(ctx context.Context, u *Unsent, lock store.OwnerLock, id string) (Stor
 	if ask.opened == nil {
 		return Stored{}, missingOpening(ask.ask.ID)
 	}
+	keep()
 	u.writes.SeedNow(now)
 	ask = u.latest(ask)
 	stored := ask.stored()

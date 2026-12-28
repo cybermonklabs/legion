@@ -16,20 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-const ApprovalDocumentsJSONPath = `jsonb_path_query_array(a.approval, '$.documents[*].artifact_id')`
-
 func OpenApprovalAsk(ctx context.Context, tx pgx.Tx, artifactID string) (*model.Ask, error) {
-	return OpenApprovalAskForDocuments(ctx, tx, []string{artifactID})
-}
-
-func OpenApprovalAskForDocuments(ctx context.Context, tx pgx.Tx, artifactIDs []string) (*model.Ask, error) {
 	ask, err := asks.Scan(tx.QueryRow(ctx, `
 		select `+asks.Columns+`
 		from asks a
-		where a.kind = 'approval' and a.state = 'open' and `+ApprovalDocumentsJSONPath+` ?| $1::text[]
+		where a.kind = 'approval' and a.state = 'open' and jsonb_path_query_array(a.approval, '$.documents[*].artifact_id') ?| $1::text[]
 		order by a.created_at desc, a.id desc
 		limit 1
-	`, artifactIDs))
+	`, []string{artifactID}))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

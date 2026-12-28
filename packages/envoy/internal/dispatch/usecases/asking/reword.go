@@ -66,7 +66,7 @@ func (a *Asks) Reword(
 		if err := check(wording.Question, wording.Options); err != nil {
 			return err
 		}
-		reworded.Ask, event, err = a.RewordHeld(joined, ledger, lock, current.Ask, edit, who)
+		reworded.Ask, event, err = a.rewordHeld(joined, ledger, lock, current.Ask, edit, who)
 		reworded.Previous = model.NewAskEditPrevious(current.Ask)
 		return err
 	}); err != nil {
@@ -76,9 +76,7 @@ func (a *Asks) Reword(
 	return reworded, nil
 }
 
-// RewordHeld is Reword in the caller's transaction, for an ask that the caller read under lock
-// and judged.
-func (a *Asks) RewordHeld(ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, ask asks.Ask, edit Edit, who model.Actor) (asks.Ask, *model.Event, error) {
+func (a *Asks) rewordHeld(ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, ask asks.Ask, edit Edit, who model.Actor) (asks.Ask, *model.Event, error) {
 	wording := edit.of(ask)
 	if ask.BlockID != nil {
 		if ask.BlockArtifactID == nil {

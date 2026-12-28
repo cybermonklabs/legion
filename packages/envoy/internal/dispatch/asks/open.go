@@ -36,10 +36,8 @@ type New struct {
 	Approval *model.AskApproval
 	Block    *Block
 
-	// Project and Parties are who may see the ask in the graph. Without a project, its owner
-	// says it.
+	// Project is whose people may see the ask in the graph. Without one, the ask's owner says who.
 	Project string
-	Parties []string
 	// Beside, where set, queues the caller's own rows about the new ask, between the ask's row
 	// and its follower and links.
 	Beside func(Ask) error
@@ -113,7 +111,7 @@ func Open(ctx context.Context, u *Unsent, lock store.OwnerLock, new New) (Ask, *
 		}
 		ask.AnchorArtifact = &artifact
 	}
-	project, parties := new.Project, new.Parties
+	project, parties := new.Project, []string(nil)
 	if project == "" {
 		var err error
 		if project, parties, err = graphstore.ScopeOf(ctx, tx, ask.IssueKey, document); err != nil {

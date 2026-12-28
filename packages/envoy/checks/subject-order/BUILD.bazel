@@ -43,6 +43,7 @@ with_tools_test(
         "depguard.yml",
         "//packages/envoy:go.mod",
         "//packages/envoy:go_tree",
+        "//packages/envoy:tree",
     ],
     test = "//bazel/sh:checkout.sh",
     tools = [

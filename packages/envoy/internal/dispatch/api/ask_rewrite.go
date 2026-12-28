@@ -299,7 +299,7 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 	if side.answer.Text == "" {
 		return
 	}
-	if takes, reason, err := s.refineTakes(ctx, run, applied); err != nil || !takes {
+	if reason, err := s.refineTakes(ctx, run, applied); err != nil || reason != "" {
 		slog.Info("dispatch: a rewrite's refine was not made", "ask", run.askID, "reason", reason, "error", err)
 		return
 	}
@@ -515,135 +515,85 @@ type askRewriteWrite struct {
 	original model.TextWording
 }
 
-type askRewriteRunRow struct {
-	run, state string
-}
+// rewriteNotTaken is why an ask does not take the words of a run, for the person who asked for
+// them, or "" where a newer run of the ask tells it.
+type rewriteNotTaken string
+
+func (reason rewriteNotTaken) Error() string { return string(reason) }
 
 func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, rewrite reviewer.Text, record model.AskRewriteEdit) (askRewriteWrite, string, error) {
-	return s.writeRunRewrite(ctx, run, rewrite, record, func(ask model.Ask, row askRewriteRunRow) (bool, string) {
+	return s.writeRunRewrite(ctx, run, rewrite, record, func(ask model.Ask, state string) error {
 		switch {
-		case row.run != run.run || row.state != model.RewriteRewriting:
-			return false, ""
-		case ask.State != "open":
-			return false, "the question was answered or closed while it was rewritten"
+		case state != model.RewriteRewriting:
+			return rewriteNotTaken("")
+		case ask.State != asks.StateOpen:
+			return rewriteNotTaken("the question was answered or closed while it was rewritten")
 		case !sameAskWording(ask, read):
-			return false, "the asking agent changed the question while it was rewritten"
+			return rewriteNotTaken("the asking agent changed the question while it was rewritten")
 		}
-		return true, ""
+		return nil
 	}, run.stored().QueueRewritten)
 }
 
 func (s *server) applyAskRewriteRefine(ctx context.Context, run askRewriteRun, applied askRewriteWrite, refined reviewer.Text, record model.AskRewriteEdit) (askRewriteWrite, string, error) {
-	return s.writeRunRewrite(ctx, run, refined, record, func(ask model.Ask, row askRewriteRunRow) (bool, string) {
-		return refineTake(run, applied, ask, row)
+	return s.writeRunRewrite(ctx, run, refined, record, func(ask model.Ask, state string) error {
+		if reason := refineNotTaken(applied, ask, state); reason != "" {
+			return rewriteNotTaken(reason)
+		}
+		return nil
 	}, run.stored().QueueRefined)
 }
 
-func refineTake(run askRewriteRun, applied askRewriteWrite, ask model.Ask, row askRewriteRunRow) (bool, string) {
+func refineNotTaken(applied askRewriteWrite, ask model.Ask, state string) string {
 	switch {
-	case row.run != run.run || row.state != model.RewriteRewritten:
-		return false, "another run holds the ask's rewrite"
-	case ask.State != "open":
-		return false, "the question was answered or closed before the refine"
+	case state != model.RewriteRewritten:
+		return "another run holds the ask's rewrite"
+	case ask.State != asks.StateOpen:
+		return "the question was answered or closed before the refine"
 	case ask.EditedAt == nil || *ask.EditedAt != applied.editedAt:
-		return false, "the question was edited after its rewrite"
+		return "the question was edited after its rewrite"
 	}
-	return true, ""
+	return ""
 }
 
-func (s *server) refineTakes(ctx context.Context, run askRewriteRun, applied askRewriteWrite) (bool, string, error) {
+func (s *server) refineTakes(ctx context.Context, run askRewriteRun, applied askRewriteWrite) (reason string, err error) {
 	ask, err := s.loadAsk(ctx, s.deps.Store.Pool, run.askID)
 	if err != nil {
-		return false, "", err
+		return "", err
 	}
-	var row askRewriteRunRow
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select run::text, state from ask_rewrites where ask_id = $1`, run.askID).Scan(
-		&row.run, &row.state); err != nil {
-		return false, "", err
+	state, err := run.stored().State(ctx, s.deps.Store.Pool)
+	if err != nil {
+		return "", err
 	}
-	takes, reason := refineTake(run, applied, ask, row)
-	return takes, reason, nil
+	return refineNotTaken(applied, ask, state), nil
 }
 
 func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite reviewer.Text, record model.AskRewriteEdit,
-	takes func(model.Ask, askRewriteRunRow) (bool, string), mark func(*store.WriteBatch, time.Time)) (askRewriteWrite, string, error) {
-	tx, err := s.begin(ctx)
-	if err != nil {
-		return askRewriteWrite{}, "", err
-	}
-	defer tx.Rollback(ctx)
-	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
-	unlocked, err := s.loadAsk(ctx, tx, run.askID)
-	if err != nil {
-		return askRewriteWrite{}, "", err
-	}
-	refused := func(err error) (askRewriteWrite, string, error) {
-		if reason := s.askRewriteRefusal(err); reason != "" {
+	judge func(ask model.Ask, state string) error, keep func(*store.WriteBatch, time.Time)) (askRewriteWrite, string, error) {
+	rewritten, at, err := s.askUses().RewordInRun(ctx, asking.RunEdit{
+		Run: run.stored(), Edit: rewriteEdit(rewrite, record), Judge: judge, Record: keep,
+	}, reviewerActor)
+	var notTaken rewriteNotTaken
+	var refused *asking.EditRefused
+	switch {
+	case errors.As(err, &notTaken):
+		return askRewriteWrite{}, string(notTaken), nil
+	case errors.As(err, &refused):
+		if reason := s.askRewriteRefusal(refused.Err); reason != "" {
 			return askRewriteWrite{}, reason, nil
 		}
 		return askRewriteWrite{}, "", err
-	}
-	lock, _, _, err := holdOwner(documentCtx, tx, ownerOf(unlocked.IssueKey, unlocked.ArtifactID), refusesDeleted)
-	if err != nil {
-		return refused(err)
-	}
-	stored, err := asks.Read(documentCtx, ledger.Asks, lock, run.askID)
-	if err != nil {
+	case err != nil:
 		return askRewriteWrite{}, "", err
 	}
-	if err := (askServer{s}).RefuseDeleted(stored.Document); err != nil {
-		return refused(err)
-	}
-	ask := stored.Ask
-	if err := refuseDeletedAskDocument(documentCtx, tx, refs.AskScopeOf(ask, "")); err != nil {
-		return refused(err)
-	}
-	var row askRewriteRunRow
-	if err := tx.QueryRow(ctx, `select run::text, state from ask_rewrites where ask_id = $1`, run.askID).Scan(
-		&row.run, &row.state); err != nil {
-		return askRewriteWrite{}, "", err
-	}
-	if write, reason := takes(ask, row); !write {
-		return askRewriteWrite{}, reason, nil
-	}
-	previous := model.NewAskEditPrevious(ask)
-	edit := rewriteEdit(rewrite, record)
-	if ask.BlockArtifactID != nil {
-		deletes, err := docs.DocumentDeletes(documentCtx, tx, *ask.BlockArtifactID)
-		if err != nil {
-			return refused(err)
-		}
-		edit.QuestionMarkdown, edit.Deletes = true, &deletes
-	}
-	rewritten, event, err := s.askUses().RewordHeld(documentCtx, ledger, lock, ask, edit, reviewerActor)
-	if reason := s.askRewriteRefusal(err); reason != "" {
-		return askRewriteWrite{}, reason, nil
-	}
-	if err != nil {
-		return askRewriteWrite{}, "", err
-	}
-	at, err := ledger.Now(ctx)
-	if err != nil {
-		return askRewriteWrite{}, "", err
-	}
-	written := askRewriteWrite{
-		at: at, editedAt: *rewritten.EditedAt,
+	s.publish(ctx, rewritten.Events...)
+	previous := rewritten.Previous
+	s.storeDisplayTrees(ctx, rewritten.Ask.ID, texttrees.AskWrittenTexts(
+		texttrees.AskWrittenTexts(nil, rewritten.Ask.Question, rewritten.Ask.Options), previous.Question, previous.Options)...)
+	return askRewriteWrite{
+		at: at, editedAt: *rewritten.Ask.EditedAt,
 		original: model.TextWording{Body: previous.Question, Options: previous.Options, Multiple: previous.Multiple},
-	}
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		mark(b, at)
-		return nil
-	}); err != nil {
-		return askRewriteWrite{}, "", err
-	}
-	if err := ledger.Commit(ctx); err != nil {
-		return askRewriteWrite{}, "", err
-	}
-	s.publish(ctx, *event)
-	s.storeDisplayTrees(ctx, rewritten.ID, texttrees.AskWrittenTexts(
-		texttrees.AskWrittenTexts(nil, rewritten.Question, rewritten.Options), previous.Question, previous.Options)...)
-	return written, "", nil
+	}, "", nil
 }
 
 func sameAskWording(ask model.Ask, read reviewer.Text) bool {

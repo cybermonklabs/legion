@@ -214,11 +214,11 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 				"issue", issueKey, "open_asks", open, "owes_settlement", owesSettlement)
 			return repair, nil
 		}
-		withdrawal, err := s.askUses().PrepareWithdrawal(documentCtx, ledger, lock, issueKey, closer)
+		ended, err := s.readEndedAsks(documentCtx, tx, issueKey, nil)
 		if err != nil {
 			return repair, err
 		}
-		unindexed, err := s.sweepIssueAskBlocksTx(documentCtx, tx, issueKey, nil, withdrawal.Closing(), closer)
+		withdrawal, unindexed, err := s.askUses().PrepareLateWithdrawal(documentCtx, ledger, lock, issueKey, closer, ended)
 		if err != nil {
 			return repair, err
 		}

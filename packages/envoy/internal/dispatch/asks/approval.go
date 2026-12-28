@@ -59,6 +59,15 @@ func AwaitsHandBack(documents []model.AskApprovalDocument) bool {
 	})
 }
 
+// AskedAgain returns the documents as a request names them that asks about their versions of now.
+func AskedAgain(documents []model.AskApprovalDocument) []model.AskApprovalDocument {
+	asked := slices.Clone(documents)
+	for index := range asked {
+		asked[index].RequestedVersion = asked[index].Version
+	}
+	return asked
+}
+
 func movesVersion(from, to []model.AskApprovalDocument) bool {
 	for _, document := range to {
 		for _, before := range from {
@@ -121,12 +130,8 @@ func HandBack(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, w
 	if err != nil {
 		return Ask{}, nil, err
 	}
-	documents := slices.Clone(current.ask.Approval.Documents)
-	for index := range documents {
-		documents[index].RequestedVersion = documents[index].Version
-	}
 	next := current
-	approval, err := next.setDocuments(documents)
+	approval, err := next.setDocuments(AskedAgain(current.ask.Approval.Documents))
 	if err != nil {
 		return Ask{}, nil, err
 	}

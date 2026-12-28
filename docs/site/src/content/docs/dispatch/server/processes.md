@@ -54,6 +54,10 @@ Fix forward instead; if you must roll back, stop this release first, knowing a w
 A rollback to a build whose keyed layer passes a caller it cannot resolve on to the handler, rather than answering that caller itself, brings the double write back too, for every `dispatch` client that sends a failed write again with no `/healthz` read (`packages/envoy-client/README.md`), for as long as that build serves:
 that build can run a keyed write with no key, so a write whose answer was lost, sent again under its key, can land twice.
 Do not roll Dispatch back past `91be99d7ce57` (the first build with `/api/v2`, cybermonklabs/legion#4274, and the deployment's rollback floor): it includes `b1c42d1d7d`, whose keyed layer answers an unresolved caller itself (cybermonklabs/legion#4350), `dca0357eb`, the first build with the owner lock protocol, and `c9af8be14`, which takes the dependency lock on priority writes; builds from `dca0357eb` to before `c9af8be14` pass the protocol check but take no such dependency lock, so only the floor keeps them out; fix forward instead.
+A rollback to a build before `c1e91541bd` leaves asks and followers whose rows name no node, and the answer of such an ask is not on its node.
+The server still answers from the row, but a decision recorded under such an ask gets no link to it.
+`envoy-dispatch census --store` counts these rows as the `unmarked_rows` of `followed_by` and `ask_answer`.
+Before you roll forward to a build without the pass that marks them, run the last build that has it once: the change log names the release that removed the pass.
 Once `0141_drop_broadcast_idempotency_keys` has applied, a rollback past this release also loses broadcasts:
 the earlier build's broadcast send reads and writes the table `0141` drops, so every broadcast send fails while the rest of that build keeps working.
 A tab opened before the deploy needs a reload:

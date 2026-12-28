@@ -102,8 +102,12 @@ func (r *settlementReconciliation) writeOpenedAskTies(ctx context.Context, tx pg
 		}
 		stated[tie.FromID].Tuples = append(stated[tie.FromID].Tuples, tie)
 	}
-	for ask, facts := range stated {
-		r.openings[ask].Causes(facts)
+	for _, ask := range slices.Sorted(maps.Keys(stated)) {
+		opening, found := r.openings[ask]
+		if !found {
+			return fmt.Errorf("settlement opened ask %s and appended no ask.opened for it", ask)
+		}
+		opening.Causes(stated[ask])
 	}
 	moved := ties.Moved()
 	var all []refs.Target

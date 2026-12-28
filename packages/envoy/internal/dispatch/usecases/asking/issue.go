@@ -3,6 +3,7 @@ package asking
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -25,24 +26,40 @@ func WithdrawnReason(issueKey string) string {
 	return fmt.Sprintf("Withdrawn by the close of %s.", issueKey)
 }
 
-// PrepareWithdrawal reads the open asks of the issue that lock holds.
+// PrepareWithdrawal reads the open asks of the issue that lock holds, and shows them as closed in
+// the issue's documents.
 func (a *Asks) PrepareWithdrawal(ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, issue string, who model.Actor) (*Withdrawal, error) {
-	open, err := asks.OpenOfIssue(ctx, ledger.Asks, lock, issue)
-	if err != nil {
-		return nil, err
-	}
-	return &Withdrawal{asks: a, lock: lock, issue: issue, who: who, open: open}, nil
+	withdrawal, _, err := a.prepareWithdrawal(ctx, ledger, lock, issue, who, nil, false)
+	return withdrawal, err
 }
 
-// Closing returns the asks that the withdrawal closes, as resolved ones, for the blocks of the
-// issue's documents.
-func (w *Withdrawal) Closing() []asks.Ask {
-	closing := make([]asks.Ask, len(w.open))
-	for index, stored := range w.open {
-		closing[index] = stored.Ask
-		closing[index].State = asks.StateResolved
+// PrepareLateWithdrawal is PrepareWithdrawal for an issue that closed before. The documents show
+// ended as closed too, the asks that closed with the issue or before it. It returns the blocks
+// that no settlement had indexed.
+func (a *Asks) PrepareLateWithdrawal(
+	ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, issue string, who model.Actor, ended []asks.Ask,
+) (*Withdrawal, []docs.BlockRef, error) {
+	return a.prepareWithdrawal(ctx, ledger, lock, issue, who, ended, true)
+}
+
+func (a *Asks) prepareWithdrawal(
+	ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, issue string, who model.Actor, ended []asks.Ask, late bool,
+) (*Withdrawal, []docs.BlockRef, error) {
+	open, err := asks.OpenOfIssue(ctx, ledger.Asks, lock, issue)
+	if err != nil {
+		return nil, nil, err
 	}
-	return closing
+	shown := slices.Clone(ended)
+	for _, stored := range open {
+		closing := stored.Ask
+		closing.State = asks.StateResolved
+		shown = append(shown, closing)
+	}
+	unindexed, err := a.Docs.WriteIssueAskStates(ctx, issue, shown, who, late)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &Withdrawal{asks: a, lock: lock, issue: issue, who: who, open: open}, unindexed, nil
 }
 
 // AskIDs returns the ids of the asks that the withdrawal closes.
@@ -87,30 +104,39 @@ func (a *Asks) RestoreOfIssue(ctx context.Context, tx store.Tx, ledger *docs.Led
 		return Restoration{}, err
 	}
 	at := time.Now().UTC()
-	var opening []asks.Ask
-	for _, stored := range withdrawn {
-		if ask := stored.Ask; ask.Approval == nil {
-			ask.State, ask.Answer, ask.Resolution = asks.StateOpen, nil, nil
-			opening = append(opening, ask)
-		}
+	opened := make([]*asks.Event, len(withdrawn))
+	reopen := func(index int) (asks.Ask, error) {
+		ask, event, err := asks.Settle(ctx, ledger.Asks, lock, withdrawn[index].Ask.ID, asks.NowReopened(who, at))
+		opened[index] = event
+		return ask, err
 	}
-	if _, err := a.Docs.WriteIssueAskStates(ctx, issue, opening, who, false); err != nil {
+	var questions []asks.Ask
+	var questionIDs []string
+	for index, stored := range withdrawn {
+		if stored.Ask.Approval != nil {
+			continue
+		}
+		question, err := reopen(index)
+		if err != nil {
+			return Restoration{}, err
+		}
+		questions, questionIDs = append(questions, question), append(questionIDs, question.ID)
+	}
+	// A copy that shows an earlier wording of a question names its source only while the source
+	// is open, so the questions open before the documents are written.
+	if _, err := a.Docs.WriteIssueAskStates(ctx, issue, questions, who, false); err != nil {
 		return Restoration{}, err
 	}
-	openingIDs := make([]string, len(opening))
-	for index, ask := range opening {
-		openingIDs[index] = ask.ID
-	}
-	if err := a.Docs.MarkReopenOwedAskDocuments(ctx, issue, openingIDs); err != nil {
+	if err := a.Docs.MarkReopenOwedAskDocuments(ctx, issue, questionIDs); err != nil {
 		return Restoration{}, err
 	}
 	versions, err := a.Docs.ClosedIssueVersions(ctx, issue)
 	if err != nil {
 		return Restoration{}, err
 	}
-	var opened, left []*asks.Event
+	var left []*asks.Event
 	var restored Restoration
-	for _, stored := range withdrawn {
+	for index, stored := range withdrawn {
 		id := stored.Ask.ID
 		if stored.Ask.Approval != nil {
 			refusal, err := a.Server.RestoreRefusal(ctx, tx, id, docs.FollowedDocuments(stored.Ask.Approval.Documents, versions))
@@ -126,15 +152,16 @@ func (a *Asks) RestoreOfIssue(ctx context.Context, tx store.Tx, ledger *docs.Led
 				restored.LeftResolved = append(restored.LeftResolved, id)
 				continue
 			}
+			if _, err := reopen(index); err != nil {
+				return Restoration{}, err
+			}
 		}
-		_, event, err := asks.Settle(ctx, ledger.Asks, lock, id, asks.NowReopened(who, at))
-		if err != nil {
-			return Restoration{}, err
-		}
-		opened = append(opened, event)
 		restored.Restored = append(restored.Restored, id)
 	}
 	for _, event := range append(opened, left...) {
+		if event == nil {
+			continue
+		}
 		appended, err := a.appendAskEvent(ledger, event)
 		if err != nil {
 			return Restoration{}, err

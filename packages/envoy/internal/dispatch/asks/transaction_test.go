@@ -3,6 +3,7 @@ package asks
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -158,6 +159,26 @@ func eventTypes(t *testing.T, database *store.Store, id string) []string {
 		t.Fatalf("read the events of ask %s: %v", id, err)
 	}
 	return types
+}
+
+func statedAnswer(t *testing.T, database *store.Store, id string) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), NodeAnswerTuples(`$1`), id)
+	if err != nil {
+		t.Fatalf("read the node of ask %s: %v", id, err)
+	}
+	stated, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+		var kind, toKind, to string
+		var asserted bool
+		if err := row.Scan(&kind, &toKind, &to, &asserted); err != nil || !asserted {
+			return "", err
+		}
+		return kind + "=" + to, nil
+	})
+	if err != nil {
+		t.Fatalf("read the node of ask %s: %v", id, err)
+	}
+	return slices.DeleteFunc(stated, func(fact string) bool { return fact == "" })
 }
 
 func written(t *testing.T, database *store.Store) string {

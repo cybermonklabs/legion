@@ -175,7 +175,8 @@ type OwnerLock struct {
 var ErrOwnerNotLocked = errors.New("store: the write needs its owner's lock, taken in its own transaction")
 
 // Covers returns nil where l is the lock of owner in tx. A lock taken in a savepoint covers
-// that savepoint alone, since Postgres gives the lock up when the savepoint is rolled back.
+// that savepoint alone, since Postgres gives the lock up when the savepoint is rolled back. A
+// savepoint that is sent as SQL, and not opened with tx.Begin, is not noticed.
 func (l OwnerLock) Covers(tx pgx.Tx, owner Owner) error {
 	if l.tx == nil || l.tx != tx || l.owner != owner {
 		return ErrOwnerNotLocked

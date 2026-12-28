@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -432,6 +433,25 @@ func TestAWriteNeedsTheLockOfItsAsksOwner(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestAWriteAfterARefusedReadReadsTheAskAgain(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedIssues(t, database)
+	id := seedAsk(t, database, question("Who follows?"))
+	x := beginWithoutLock(t, database)
+	if _, err := Read(ctx, x.unsent, holdOwner(t, x.tx, store.IssueOwner("FLOCK-2")), id); !errors.Is(err, store.ErrOwnerNotLocked) {
+		t.Fatalf("a read under the lock of another owner: %v, want ErrOwnerNotLocked", err)
+	}
+	settleAsk(t, database, id, withdrawn())
+
+	x.lock = holdOwner(t, x.tx, store.IssueOwner("FLOCK-1"))
+	x.wrote(Settle(ctx, x.unsent, x.lock, id, NowReopened(alice, followLockAt)))
+	x.commit()
+	if stated, want := statedAnswer(t, database, id), []string{graphstore.TupleAnswerState + "=" + StateOpen}; !slices.Equal(stated, want) {
+		t.Errorf("the reopened ask's node states %q, want %q: the withdrawal that came after the refused read is taken back", stated, want)
 	}
 }
 

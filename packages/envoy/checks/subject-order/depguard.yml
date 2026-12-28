@@ -16,6 +16,7 @@
 version: "2"
 run:
   tests: true
+  build-tags: [basebuild, e2e, failover, farm, memory, multiprocess, natslive, twobuild]
 linters:
   default: none
   enable: [depguard]

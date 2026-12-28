@@ -150,7 +150,7 @@ func Settle(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, end
 	if err != nil {
 		return Ask{}, nil, err
 	}
-	if err := u.queue(ctx, settled.Queue); err != nil {
+	if err := u.queue(ctx, settled.queue); err != nil {
 		return Ask{}, nil, err
 	}
 	next := current
@@ -202,7 +202,7 @@ func (u *Unsent) restoring(ctx context.Context, id string, ending Ending) (Endin
 	if err != nil {
 		return Ending{}, err
 	}
-	ending.change = by(Restored(prior.State, prior.Answer), ending.change.Who, ending.change.At)
+	ending.change = by(restored(prior.State, prior.Answer), ending.change.Who, ending.change.At)
 	ending.event, ending.marksLinks = "ask.opened", true
 	if prior.State == StateAnswered {
 		ending.event, ending.marksLinks = "ask.answered", false

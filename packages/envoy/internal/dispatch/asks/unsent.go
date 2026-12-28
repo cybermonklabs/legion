@@ -20,7 +20,7 @@ type Unsent struct {
 	writes      *writequeue.Writes
 	origins     text.Origins
 	known       map[string]known
-	settled     map[string]Settled
+	settled     map[string]settlement
 	settleReads map[string]*heldAnswerRead
 	parts       map[string]refs.ItemIndex
 	partReads   map[string]*refs.ItemIndexRead
@@ -85,23 +85,24 @@ func (u *Unsent) remember(ask known) {
 	u.known[ask.ask.ID] = ask
 }
 
-func (u *Unsent) queueReads(b *pgx.Batch, askID string) error {
+func (u *Unsent) queueReads(b *pgx.Batch, askID string) (keep func(), err error) {
 	held := queueHeldAnswer(b, askID)
 	parts, err := refs.QueueWholeItemIndex(b, refs.ItemAsk, askID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if u.settleReads == nil {
-		u.settleReads = make(map[string]*heldAnswerRead, 1)
-		u.partReads = make(map[string]*refs.ItemIndexRead, 1)
-	}
-	u.settleReads[askID], u.partReads[askID] = held, parts
-	return nil
+	return func() {
+		if u.settleReads == nil {
+			u.settleReads = make(map[string]*heldAnswerRead, 1)
+			u.partReads = make(map[string]*refs.ItemIndexRead, 1)
+		}
+		u.settleReads[askID], u.partReads[askID] = held, parts
+	}, nil
 }
 
-func (u *Unsent) planSettle(ctx context.Context, askID string, change Change) (Settled, error) {
+func (u *Unsent) planSettle(ctx context.Context, askID string, change Change) (settlement, error) {
 	tx := u.writes.Tx()
-	var settled Settled
+	var settled settlement
 	var err error
 	if earlier, planned := u.settled[askID]; planned {
 		settled, err = planSettleAfter(earlier, change)
@@ -112,22 +113,23 @@ func (u *Unsent) planSettle(ctx context.Context, askID string, change Change) (S
 		settled, err = readAndPlanSettle(u.writes.ReadContext(ctx), tx, askID, change)
 	}
 	if err != nil {
-		return Settled{}, err
+		return settlement{}, err
 	}
 	if u.settled == nil {
-		u.settled = make(map[string]Settled, 1)
+		u.settled = make(map[string]settlement, 1)
 	}
 	u.settled[askID] = settled
 	return settled, nil
 }
 
-// Settled returns the last settlement planned of the ask.
-func (u *Unsent) Settled(askID string) (Settled, bool) {
+// Settled returns the ask as the last settlement planned of it leaves it: its state, its answer
+// and its resolution.
+func (u *Unsent) Settled(askID string) (Ask, bool) {
 	if !u.held() {
-		return Settled{}, false
+		return Ask{}, false
 	}
 	settled, planned := u.settled[askID]
-	return settled, planned
+	return settled.Ask, planned
 }
 
 // Blocks returns the asks of a document's blocks that the queue changes, by their block.

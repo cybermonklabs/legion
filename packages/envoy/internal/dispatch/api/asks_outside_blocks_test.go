@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -59,6 +60,51 @@ func TestNewQuestionBlocksOpenTheirAsksAfterTheVersionInTheDocumentsOrder(t *tes
 				t.Fatalf("the events of the write = %q, want %q", lines, want)
 			}
 		})
+	}
+}
+
+func TestAQuestionBlockPutBackInOtherWordsHasTheLinksOfANewOne(t *testing.T) {
+	t.Parallel()
+	rig := newOutsideRig(t)
+	session := outsideSession("session-puts-it-back")
+	named := createOutsideIssue(t, rig.handler, "BACK", "The issue that the words name", "Named.\n")
+	reworded := outsideAskBlock("way", "Does dispatch://"+named.Key+" come first?")
+	links := func(t *testing.T, title string, write func(issue outsideIssue)) []string {
+		t.Helper()
+		issue := createOutsideIssue(t, rig.handler, "BACK", title, "A spec.\n")
+		write(issue)
+		asks := outsideAsksOf(t, rig.handler, issue.Key, "open")
+		if len(asks) != 1 || !strings.Contains(asks[0].Question, named.Key) {
+			t.Fatalf("%s: the open asks are %s, want one that names %s", title, asJSON(t, asks), named.Key)
+		}
+		var links []string
+		for _, edge := range graphEdges(t, rig.handler, url.Values{"to": {"dispatch://" + named.Key}}).Edges {
+			if edge.Node.ID == asks[0].ID || strings.HasPrefix(edge.Node.Ref, "dispatch://"+issue.Key+"/") {
+				links = append(links, edge.Kind+" from "+edge.Node.Kind)
+			}
+		}
+		slices.Sort(links)
+		return links
+	}
+	insert := func(issue outsideIssue, block string) {
+		session.must(t, rig.handler, http.MethodPost, "/api/v2/artifacts/"+issue.Spec+"/edits", outsideInsert(block), http.StatusOK)
+		rig.settle(t, issue.Spec)
+	}
+
+	fresh := links(t, "A new block", func(issue outsideIssue) { insert(issue, reworded) })
+	back := links(t, "A block put back", func(issue outsideIssue) {
+		insert(issue, outsideAskBlock("way", "Which way?"))
+		removeBlockAsABrowserDoes(t, rig.documents, issue.Spec, "way")
+		rig.settle(t, issue.Spec)
+		peer := connectBrowserPeer(t, rig.documents, issue.Spec)
+		peer.appendParagraph(t, reworded)
+		peer.barrier(t)
+		peer.closeAndWait(t)
+		rig.settle(t, issue.Spec)
+	})
+
+	if len(fresh) == 0 || !slices.Equal(back, fresh) {
+		t.Fatalf("the question put back in other words links to the issue by %q, want %q, as a new question does", back, fresh)
 	}
 }
 
@@ -392,5 +438,75 @@ func TestAnAskAnchoredInARetiredDocumentIsRefusedAndMarksNothing(t *testing.T) {
 		if versions := len(documentVersions(t, rig.handler, document)); versions != 1 {
 			t.Errorf("the refused asks left the retired document %s at %d versions, want 1", document, versions)
 		}
+	}
+}
+
+func TestAReopenedIssueShowsACopyOfAnEarlierWordingAsBeforeItsClose(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name  string
+		roll  bool
+		shows string
+	}{
+		{name: "one build serves", shows: "copied_from="},
+		{name: "two builds serve", roll: true, shows: `state="open"`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newOutsideRig(t)
+			if test.roll {
+				registerTwoBuilds(t, rig.database)
+			}
+			alice := outsidePerson("alice")
+			issue := createOutsideIssue(t, rig.handler, "EARLIER", "A copy of a reworded question", "A spec.\n\n"+outsideAskBlock("way", "Which way?"))
+			rig.settle(t, issue.Spec)
+			copied := uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "copy.md", "A copy.\n\n"+outsideAskBlock("way", "Which way?")).Artifact.ID
+			rig.settle(t, copied)
+			alice.must(t, rig.handler, http.MethodPost, "/api/v2/artifacts/"+issue.Spec+"/edits",
+				map[string]any{"ops": []map[string]string{{"op": "replace", "find": "Which way?", "with": "Which way now?"}}}, http.StatusOK)
+			rig.settle(t, issue.Spec)
+			shown := func() string {
+				t.Helper()
+				return askDirective(t, liveTree(t, rig.documents, copied), "way")
+			}
+			before := shown()
+			if !strings.Contains(before, test.shows) {
+				t.Fatalf("the copy reads %s before the close, want %s in it", before, test.shows)
+			}
+
+			for _, status := range []string{"done", "todo"} {
+				alice.must(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"status": status}, http.StatusOK)
+			}
+
+			if after := shown(); after != before {
+				t.Errorf("the copy reads %s once its issue opened again, want %s as before the close", after, before)
+			}
+		})
+	}
+}
+
+func TestAReopenedIssueOpensItsRequestInTurnWithItsQuestions(t *testing.T) {
+	t.Parallel()
+	rig := newOutsideRig(t)
+	alice, session := outsidePerson("alice"), outsideSession("session-asks")
+	issue := createOutsideIssue(t, rig.handler, "TURN", "A request between questions", "A spec.\n")
+	request := decodeBody[outsideApprovalAnswer](t, session.must(t, rig.handler, http.MethodPost, approvalRequestsAt("v2", issue.Spec), nil, http.StatusCreated)).Ask.ID
+	asks := []string{request}
+	for slices.Max(asks) == request || slices.Min(asks) == request {
+		asks = append(asks, decodeBody[outsideAsk](t, session.must(t, rig.handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks",
+			map[string]any{"question": fmt.Sprintf("Which way, for the %d time?", len(asks))}, http.StatusCreated)).ID)
+	}
+	slices.Sort(asks)
+	alice.must(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"status": "done"}, http.StatusOK)
+	closed := len(outsideEventsOf(t, rig.handler, issue.Key))
+
+	alice.must(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"status": "todo"}, http.StatusOK)
+
+	var opened []string
+	for _, event := range outsideEventsOfType(outsideEventsOf(t, rig.handler, issue.Key)[closed:], "ask.opened") {
+		opened = append(opened, event.Payload.ID)
+	}
+	if !slices.Equal(opened, asks) {
+		t.Errorf("the reopening opened %v, want %v: the request %s between the questions", opened, asks, request)
 	}
 }

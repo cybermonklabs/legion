@@ -47,9 +47,8 @@ type Requested struct {
 	Documents []model.AskApprovalDocument
 	At        time.Time
 	Spec      string
-	// Project and Parties are who may see the request in the graph.
+	// Project is whose people may see the request in the graph. Without one, its owner says who.
 	Project string
-	Parties []string
 }
 
 // Requesting is what a request for approval came to: the request that is open now, or none
@@ -138,7 +137,7 @@ func (a *Asks) openRequest(ctx context.Context, tx store.Tx, ledger *docs.Ledger
 		IssueKey: requested.Owner.IssueKey, ArtifactID: requested.Owner.ArtifactID, Spec: requested.Spec,
 		Author: who, Kind: "approval", Question: asks.ApprovalQuestion(requested.Documents, summary),
 		Options: ApprovalOptions, Urgency: "high", Approval: approval,
-		Project: requested.Project, Parties: requested.Parties,
+		Project: requested.Project,
 	})
 	if err != nil {
 		return asks.Ask{}, nil, err
@@ -171,7 +170,9 @@ func (a *Asks) renewRequest(ctx context.Context, ledger *docs.Ledger, requested 
 			open.Question)
 	case renewal.waitsOn == "agent":
 		if changed {
-			_, renewed, err := asks.RenewApproval(ctx, ledger.Asks, lock, open.ID, asks.Renewal{Documents: renewal.documents, Summary: renewal.summary}, who)
+			// Readers of the event see the versions that the hand-back below asks about.
+			documents := asks.AskedAgain(renewal.documents)
+			_, renewed, err := asks.RenewApproval(ctx, ledger.Asks, lock, open.ID, asks.Renewal{Documents: documents, Summary: renewal.summary}, who)
 			if err != nil {
 				return asks.Ask{}, nil, err
 			}

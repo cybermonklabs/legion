@@ -154,7 +154,7 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 //     dates the new ask's node and is the default its row's created_at takes, with the spec of the
 //     document's issue, the question map its events name (requestApproval);
 //  15. the open approval ask naming this document, which there is none of
-//     (docs.OpenApprovalAskForDocuments);
+//     (asks.OpenRequest);
 //  16. the person this request reaches, which the answer names (askWaitingOnPerson, the one rule
 //     every read of that person shares), read over the owner before the ask's row is queued;
 //  17. the latest approved review the request carries (docs.LatestApprovedReview); the new ask's

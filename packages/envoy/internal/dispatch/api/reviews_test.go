@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -79,6 +80,36 @@ func askEventCounts(t *testing.T, handler http.Handler, issueKey, askID string) 
 		}
 	}
 	return counts
+}
+
+// requestedVersions returns, for each event of an approval request, the version that the event says
+// is asked about: the request's own, then each document's.
+func requestedVersions(t *testing.T, handler http.Handler, issueKey, askID string) []string {
+	t.Helper()
+	var stated []string
+	for _, event := range issueEvents(t, handler, issueKey) {
+		var payload struct {
+			ID       string `json:"id"`
+			Approval struct {
+				RequestedVersion int `json:"requested_version"`
+				Documents        []struct {
+					RequestedVersion int `json:"requested_version"`
+				} `json:"documents"`
+			} `json:"approval"`
+		}
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			t.Fatalf("decode %s payload: %v", event.Type, err)
+		}
+		if payload.ID != askID {
+			continue
+		}
+		line := fmt.Sprintf("%s %d", event.Type, payload.Approval.RequestedVersion)
+		for _, document := range payload.Approval.Documents {
+			line += fmt.Sprintf(" [%d]", document.RequestedVersion)
+		}
+		stated = append(stated, line)
+	}
+	return stated
 }
 
 func TestApprovalRequestOpensAnAskWhoseAnswerPinsAReviewToTheDocumentVersion(t *testing.T) {

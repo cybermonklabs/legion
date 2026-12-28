@@ -31,12 +31,7 @@ func (s *server) prepareWithdrawal(ctx context.Context, tx pgx.Tx, ledger *docs.
 	if err != nil {
 		return nil, err
 	}
-	withdrawal, err := s.askUses().PrepareWithdrawal(ctx, ledger, lock, issueKey, actor)
-	if err != nil {
-		return nil, err
-	}
-	_, err = s.deps.Docs.WriteIssueAskStates(ctx, issueKey, withdrawal.Closing(), actor, false)
-	return withdrawal, err
+	return s.askUses().PrepareWithdrawal(ctx, ledger, lock, issueKey, actor)
 }
 
 func (s *server) restoreAsks(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, issueKey string, actor model.Actor) (asking.Restoration, error) {
@@ -74,26 +69,21 @@ func (s *server) sweepClosedIssueAsksTx(ctx context.Context, issueKey string, wi
 	for index, ask := range withdrawn {
 		ids[index] = ask.ID
 	}
-	if _, err := s.sweepIssueAskBlocksTx(documentCtx, tx, issueKey, ids, nil, actor); err != nil {
+	ended, err := s.readEndedAsks(documentCtx, tx, issueKey, ids)
+	if err != nil {
+		return err
+	}
+	if _, err := s.deps.Docs.WriteIssueAskStates(documentCtx, issueKey, ended, actor, true); err != nil {
 		return err
 	}
 	return ledger.Commit(ctx)
 }
 
-func (s *server) sweepIssueAskBlocksTx(ctx context.Context, tx pgx.Tx, issueKey string, withdrawnIDs []string, withdrawing []model.Ask, actor model.Actor) ([]docs.BlockRef, error) {
-	current, err := s.readIssueAsks(ctx, tx, `
+func (s *server) readEndedAsks(ctx context.Context, tx pgx.Tx, issueKey string, withdrawnIDs []string) ([]model.Ask, error) {
+	return s.readIssueAsks(ctx, tx, `
 		where a.issue_key = $1 and (a.id = any($2::uuid[]) or (a.state in ('resolved', 'answered') and a.block_id is not null))
 		order by a.id
 	`, issueKey, withdrawnIDs)
-	if err != nil {
-		return nil, err
-	}
-	marked, err := s.deps.Docs.WriteIssueAskStates(ctx, issueKey, append(current, withdrawing...), actor, true)
-	if err != nil {
-		return nil, err
-	}
-	// kept for one release: roll-window-attributes
-	return marked, nil
 }
 
 func (s *server) readIssueAsks(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]model.Ask, error) {

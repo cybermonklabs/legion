@@ -6,8 +6,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
@@ -32,31 +30,16 @@ func TestAReopeningTakesBackTheAnswerQueuedBeforeIt(t *testing.T) {
 		if err != nil {
 			t.Fatalf("plan the ask %s: %v", settlement.leaves, err)
 		}
-		if err := x.writes.Queue(settled.Queue); err != nil {
+		if err := x.writes.Queue(settled.queue); err != nil {
 			t.Fatalf("queue the ask %s: %v", settlement.leaves, err)
 		}
-		if last, planned := x.unsent.Settled(ask); !planned || last.Ask.State != settlement.leaves {
-			t.Fatalf("the transaction leaves the ask %q (%t), want %s", last.Ask.State, planned, settlement.leaves)
+		if last, planned := x.unsent.Settled(ask); !planned || last.State != settlement.leaves {
+			t.Fatalf("the transaction leaves the ask %q (%t), want %s", last.State, planned, settlement.leaves)
 		}
 	}
 	x.commit()
 
-	rows, err := database.Pool.Query(ctx, NodeAnswerTuples(`$1`), ask)
-	if err != nil {
-		t.Fatalf("read the ask's node: %v", err)
-	}
-	stated, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
-		var kind, toKind, to string
-		var asserted bool
-		if err := row.Scan(&kind, &toKind, &to, &asserted); err != nil || !asserted {
-			return "", err
-		}
-		return kind + "=" + to, nil
-	})
-	if err != nil {
-		t.Fatalf("read the ask's node: %v", err)
-	}
-	stated = slices.DeleteFunc(stated, func(fact string) bool { return fact == "" })
+	stated := statedAnswer(t, database, ask)
 	if want := []string{graphstore.TupleAnswerState + "=" + StateOpen}; !slices.Equal(stated, want) {
 		t.Fatalf("the reopened ask's node states %q, want %q: the answer queued before the reopening is taken back", stated, want)
 	}

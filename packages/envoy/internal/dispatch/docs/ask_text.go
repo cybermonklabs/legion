@@ -374,7 +374,7 @@ func askNodeAnswers(ctx context.Context, tx pgx.Tx, ids []string) (map[string]as
 	unsent := unsentAsks(ctx, tx)
 	for _, id := range ids {
 		if settled, planned := unsent.Settled(id); planned {
-			answers[id] = plannedAskNodeAnswer(settled.Ask)
+			answers[id] = plannedAskNodeAnswer(settled)
 		}
 	}
 	return answers, nil

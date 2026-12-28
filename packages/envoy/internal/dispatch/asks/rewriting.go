@@ -56,6 +56,18 @@ func (r Rewriting) Start(ctx context.Context, tx pgx.Tx, start NewRewriting) (ti
 	return startedAt, err
 }
 
+// State returns the state of the run, or "" where a newer run took its place.
+func (r Rewriting) State(ctx context.Context, q store.Queryer) (string, error) {
+	var run, state string
+	if err := q.QueryRow(ctx, `select run::text, state from ask_rewrites where ask_id = $1`, r.AskID).Scan(&run, &state); err != nil {
+		return "", err
+	}
+	if run != r.Run {
+		return "", nil
+	}
+	return state, nil
+}
+
 // Beat says that the run still goes on.
 func (r Rewriting) Beat(ctx context.Context, pool *store.Pool) error {
 	_, err := pool.Exec(ctx, `
