@@ -1,0 +1,39 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// A process that does not end when its standard input closes is sent SIGQUIT before it is killed, so
+// a Go test binary writes the stack of every goroutine to its log, which names the wait it is stuck in.
+func TestAProcessThatDoesNotEndIsAskedForItsStacksBeforeItIsKilled(t *testing.T) {
+	t.Parallel()
+	log := filepath.Join(t.TempDir(), "stuck.log")
+	stuck, err := startProcess("a stuck binary", "/bin/sh", t.TempDir(), log, nil,
+		"-c", `trap 'echo "goroutine 1 [select]:"; exit 2' QUIT; echo trapped; while :; do sleep 0.05; done`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for written, _ := os.ReadFile(log); !strings.Contains(string(written), "trapped"); written, _ = os.ReadFile(log) {
+		select {
+		case <-t.Context().Done():
+			t.Fatal("the stuck binary never set its trap")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	err = stuck.stop(100 * time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "did not end within 100ms") {
+		t.Errorf("stop: %v, want it to say the binary did not end within its bound", err)
+	}
+	written, readErr := os.ReadFile(log)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if !strings.Contains(string(written), "goroutine 1 [select]:") {
+		t.Errorf("the stuck binary's log holds %q, want the stacks it writes on SIGQUIT", written)
+	}
+}
