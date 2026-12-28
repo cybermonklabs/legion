@@ -195,6 +195,9 @@ func (p *Provider) holdingPerson(held oauthstore.LiveSessionHolding) string {
 		if held.Person != "" {
 			return held.Person
 		}
+		if p.isActorPilot(held.Registrar) {
+			return ""
+		}
 		return p.entryPerson(held.Registrar)
 	}
 	if acting, _ := p.exchange.Registry.Policy().Listed(held.Holder); acting.Person != "" {
