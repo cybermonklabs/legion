@@ -195,14 +195,23 @@ func TestAnUnfinishedShutdownPreventsStoreAndConfigMutation(t *testing.T) {
 				t.Fatalf("Restart recorded %d failures, want 2 including CutStream: %q", len(failures), failures)
 			}
 			wantShutdownFailure(t, failures[1:], server)
+			flip := &fatalRecorder{TB: owner}
+			testwait.Returns(t, "FlipStored to refuse store mutation before shutdown completion", func() {
+				server.FlipStored(flip, "UNCUT", []byte("must remain whole"))
+			})
+			failures = owner.recorded()
+			if len(failures) != 3 {
+				t.Fatalf("FlipStored recorded %d failures, want 3 including CutStream and Restart: %q", len(failures), failures)
+			}
+			wantShutdownFailure(t, failures[2:], server)
 			for _, file := range files {
 				data, err := os.ReadFile(file.path)
 				if err != nil || string(data) != string(file.data) {
 					t.Errorf("unfinished shutdown allowed mutation of %s: error %v, contents unchanged %t", file.path, err, string(data) == string(file.data))
 				}
 			}
-			if cut.message != "" || restart.message != "" {
-				t.Fatalf("the refused mutations reached a later fatal: CutStream %q, Restart %q", cut.message, restart.message)
+			if cut.message != "" || restart.message != "" || flip.message != "" {
+				t.Fatalf("the refused mutations reached a later fatal: CutStream %q, Restart %q, FlipStored %q", cut.message, restart.message, flip.message)
 			}
 			if server.running() {
 				t.Fatal("Restart launched before shutdown completion")
@@ -229,7 +238,7 @@ func TestAnUnfinishedShutdownPreventsStoreAndConfigMutation(t *testing.T) {
 			reader.Close()
 			server.Stop(t)
 			owner.run()
-			if failures := owner.recorded(); len(failures) != 2 {
+			if failures := owner.recorded(); len(failures) != 3 {
 				t.Fatalf("cleanup after completion added a failure: %q", failures)
 			}
 		})

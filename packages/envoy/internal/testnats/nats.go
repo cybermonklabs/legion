@@ -1012,10 +1012,13 @@ func (s *Server) CutStream(t testing.TB, stream string, keep func(size int64) in
 }
 
 // FlipStored restarts s with one byte of each body changed in the stream's first message block on s's
-// own disk, so that s can read none of them, or, the second time, with each whole again.
+// own disk, so that s can read none of them, or, the second time, with each whole again. An
+// unfinished shutdown fails t without changing files.
 func (s *Server) FlipStored(t testing.TB, stream string, bodies ...[]byte) {
 	t.Helper()
-	s.Stop(t)
+	if !s.stop(t) {
+		return
+	}
 	path := filepath.Join(s.store, "jetstream", "$G", "streams", stream, "msgs", "1.blk")
 	block, err := os.ReadFile(path)
 	if err != nil {
