@@ -1,0 +1,12 @@
+kind: Added
+body: >-
+  `LegionTurnAskRequest` and `LegionTurnAskResponse` are the two bodies of the claim route
+  `POST /legion/v1/claims/turn-ask`: the claim token, session and secret with `ask`, the stable
+  id of a turn the session would start by itself, answered with `start`. `start: true` lets that
+  turn start now; `start: false` holds it, and the session asks again later. An optional
+  `forget: true` tells the daemon that a turn it let start did not start. The route arrives with
+  its daemon API contract entry 20261228061108 (turn-ask), whose fixture is under
+  `fixtures/daemon-api/contracts/`, and `fixtures/daemon-api/turn-ask.json` is its answer.
+time: 2026-12-28T06:30:52Z
+custom:
+  Issue: INFRA-3570

@@ -3,6 +3,7 @@ import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
 import { type EnvoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { shorterInterval } from "@legion/pi-shared/shorter-interval";
+import { TURN_ASK_REASK_MS } from "@legion/pi-shared/turn-ask";
 
 export const STARTUP_CARD_CAP_MS = 30_000;
 
@@ -53,6 +54,9 @@ export interface CardWakeDeps {
   readonly isOwnSession: (session: string) => boolean;
   readonly startupTurnCapMs?: number | undefined;
   readonly record?: ((step: CardWakeStep) => void) | undefined;
+  readonly askTurn?: ((ask: string) => Promise<boolean> | undefined) | undefined;
+  readonly forgetTurn?: ((ask: string) => void) | undefined;
+  readonly reaskMs?: number | undefined;
 }
 
 export type CardWakeStep =
@@ -134,6 +138,7 @@ export class CardWake {
   readonly #owed = new Set<string>();
   #checkDue: number | undefined;
   #checkGeneration = 0;
+  #heldWake: { readonly ask: string; readonly unread: number } | undefined;
 
   constructor(deps: CardWakeDeps) {
     this.#deps = deps;
@@ -159,6 +164,15 @@ export class CardWake {
       return { deliverAs: "followUp", triggerTurn: false, details };
     }
     return { deliverAs: "aside", triggerTurn: true, details };
+  }
+
+  startsTurn(context: CardWakeContext | undefined): boolean {
+    if (context?.isIdle?.() === false) return false;
+    return !(
+      this.#startupPhase &&
+      context?.isIdle?.() === true &&
+      (context.mode === "rpc" || this.#startTurnHold() !== undefined)
+    );
   }
 
   #handOverOf(idle: boolean | undefined, held: boolean): CardHandOver {
@@ -191,6 +205,7 @@ export class CardWake {
   agentStart(): void {
     this.#run += 1;
     this.#runActive = true;
+    this.#heldWake = undefined;
   }
 
   agentEnd(context: CardWakeContext): void {
@@ -210,6 +225,7 @@ export class CardWake {
     this.#seen = [];
     this.#unseenStartup.clear();
     this.#owed.clear();
+    this.#heldWake = undefined;
   }
 
   #startTurnHold(now = this.#deps.now(), recordRelease = false): number | undefined {
@@ -284,8 +300,36 @@ export class CardWake {
     this.#owed.clear();
     this.#startupPhase = false;
     if (unread === 0) return;
+    this.#wake({ ask: `card-wake:${randomUUID()}`, unread }, context);
+  }
+
+  #wake(wake: { readonly ask: string; readonly unread: number }, context: CardWakeContext): void {
+    const asking = this.#deps.askTurn?.(wake.ask);
+    if (asking === undefined) {
+      this.#sendWake(wake.unread);
+      return;
+    }
+    this.#heldWake = wake;
+    void asking.then((start) => {
+      if (this.#heldWake !== wake) {
+        if (start) this.#deps.forgetTurn?.(wake.ask);
+        return;
+      }
+      if (start && context.isIdle?.() !== false) {
+        this.#heldWake = undefined;
+        this.#sendWake(wake.unread, wake.ask);
+        return;
+      }
+      if (start) this.#deps.forgetTurn?.(wake.ask);
+      context.setTimeout(() => {
+        if (this.#heldWake === wake) this.#wake(wake, context);
+      }, this.#deps.reaskMs ?? TURN_ASK_REASK_MS);
+    });
+  }
+
+  #sendWake(unread: number, ask?: string): void {
     this.#deps.record?.({ woke: unread });
-    this.#deps.sendMessage(
+    const sent = this.#deps.sendMessage(
       {
         customType: "envoy-message",
         content:
@@ -297,5 +341,8 @@ export class CardWake {
       },
       { deliverAs: "nextTurn", triggerTurn: true }
     );
+    if (ask !== undefined) {
+      void Promise.resolve(sent).catch(() => this.#deps.forgetTurn?.(ask));
+    }
   }
 }

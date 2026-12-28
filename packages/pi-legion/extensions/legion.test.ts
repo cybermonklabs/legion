@@ -78,6 +78,7 @@ import { inventory, type Registrations } from "@legion/pi-shared/test/inventory"
 import { builtByImporting, usedBy } from "@legion/pi-shared/test/lazy-schema-checks";
 import { deliveryFor } from "@legion/pi-shared/test/omp-harness";
 import { stageSkills } from "@legion/pi-shared/test/skills-guard";
+import { turnAskFor } from "@legion/pi-shared/turn-ask-gate";
 import { clearUpdateAnswered, hasUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
@@ -822,9 +823,10 @@ async function claimPane(options: {
   globalThis.fetch = (async (input, init) => {
     const url = new URL(input.toString());
     const body = init?.body == null ? undefined : JSON.parse(init.body.toString());
-    requests.push({ path: url.pathname, body });
+    if (url.pathname !== "/legion/v1/claims/turn-ask") requests.push({ path: url.pathname, body });
     const extra = options.extraRoutes?.(url, body, init);
     if (extra !== undefined) return extra;
+    if (url.pathname === "/legion/v1/claims/turn-ask") return Response.json({ start: true });
     if (url.pathname === "/legion/v1/claims/register") {
       return (await options.register?.()) ?? Response.json(registration);
     }
@@ -1663,6 +1665,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       injectedUserTurns: new Map(),
       bootstrappedSession: { file: undefined },
       startupTurn: undefined,
+      turnAsk: undefined,
     });
 
     test("a worker whose process has no Envoy plugin logs one line naming @sjawhar/pi-envoy, the version it needs and none, exits, and claims nothing", async () => {
@@ -1751,6 +1754,41 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
       expect(exits).toEqual([]);
       expect(lines).toEqual([]);
+    });
+
+    test("a claimed worker publishes a turn ask that asks the daemon with its claim and is withdrawn at shutdown, and a person's own session publishes none", async () => {
+      const asks: unknown[] = [];
+      const pane = await bootPane({
+        role: "implementer",
+        extraRoutes: (url, body) => {
+          if (url.pathname !== "/legion/v1/claims/turn-ask") return undefined;
+          asks.push(body);
+          return Response.json({ start: false });
+        },
+      });
+      const gate = turnAskFor("ses_implementer");
+      if (gate === undefined) throw new Error("the claimed worker published no turn ask");
+
+      await expect(gate.askTurn("evt-card")).resolves.toBeFalse();
+      expect(asks).toEqual([
+        {
+          claimToken: pane.claimToken,
+          sessionId: "ses_implementer",
+          secret: pane.registration.secret,
+          ask: "evt-card",
+        },
+      ]);
+      await pane.handlers.get("session_shutdown")?.({}, pane.context);
+      expect(turnAskFor("ses_implementer")).toBeUndefined();
+
+      resetEnvoyPluginInterfaceForTests();
+      for (const name of ["LEGION_DAEMON_URL", "LEGION_ROLE", "LEGION_ISSUE", "LEGION_TREE"]) {
+        delete process.env[name];
+      }
+      const person = await createPi({ bindEnvoy: false });
+      legionExtension(person.pi);
+      await person.handlers.get("session_start")?.({}, sessionContext("ses_person"));
+      expect(envoyPluginInterface().turnAsk).toBeUndefined();
     });
 
     // If this test fails because it is brittle, delete it.

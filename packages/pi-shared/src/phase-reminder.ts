@@ -32,6 +32,7 @@ import {
 import type { PiApi } from "./pi-types";
 import type { SessionActivityPhase } from "./session-activity";
 import type { StallLimits } from "./stall-limits";
+import { TURN_ASK_REASK_MS } from "./turn-ask";
 
 export type EnvoyPublish = (
   input: PublishInput
@@ -66,6 +67,9 @@ export interface PhaseReminderDeps {
   readonly owedBoundMs?: number;
   readonly taskBoundMs?: number;
   readonly now?: () => number;
+  readonly askTurn?: (ask: string) => Promise<boolean> | undefined;
+  readonly forgetTurn?: (ask: string) => void;
+  readonly reaskMs?: number;
 }
 
 export interface PhaseReminder {
@@ -170,6 +174,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
   let reportKey: string | undefined;
   let generation = 0;
   let turnRunning = false;
+  let heldAsk: string | undefined;
   let carrying: { readonly id: string; readonly text: string; readonly seen: boolean } | undefined;
   let turnCarries: string | undefined;
   let standingWake: { readonly id: string; readonly at?: number } | undefined;
@@ -505,7 +510,8 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     text: string,
     counted: RemindingCheck | undefined,
     lastText: string,
-    deliveryId: string | undefined
+    deliveryId: string | undefined,
+    ask?: string
   ): Promise<void> => {
     const before = stall;
     if (counted !== undefined) advance({ kind: "reminded" });
@@ -513,6 +519,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     generation += 1;
     const sentAt = generation;
     const lost = async (error: unknown): Promise<void> => {
+      if (ask !== undefined) deps.forgetTurn?.(ask);
       deps.log.warn(
         deps.claim()?.role === "architect"
           ? "legion: the task Legion records for this architect did not reach it; it comes again later"
@@ -530,6 +537,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       await deps.sendReminder(
         text,
         (error) => {
+          if (ask !== undefined) deps.forgetTurn?.(ask);
           deps.log.warn(
             "legion: the host reports a sent card failed; it may keep the card for a later turn, and the plugin asks again",
             { error: messageFor(error) }
@@ -596,7 +604,30 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       const choice = await dueChoice(lastText, armedAt);
       if (choice === undefined) return;
       if (choice.kind === "send") {
-        await send(choice.text, choice.counted, lastText, choice.deliveryId);
+        const ask =
+          deps.turnPending?.() === true ? undefined : (heldAsk ?? `reminder:${randomUUID()}`);
+        const asking = ask === undefined ? undefined : deps.askTurn?.(ask);
+        if (asking !== undefined && ask !== undefined) {
+          heldAsk = ask;
+          const start = await asking;
+          if (generation !== armedAt || turnRunning) {
+            if (start) deps.forgetTurn?.(ask);
+            return;
+          }
+          if (!start) {
+            armReminder(lastText, deps.reaskMs ?? TURN_ASK_REASK_MS);
+            deps.wakeChanged();
+            return;
+          }
+          heldAsk = undefined;
+        }
+        await send(
+          choice.text,
+          choice.counted,
+          lastText,
+          choice.deliveryId,
+          asking === undefined ? undefined : ask
+        );
         return;
       }
       if (choice.kind === "retry") armReminder(lastText, deps.limits.reminderMs);
@@ -707,6 +738,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     turnStarted: () => {
       generation += 1;
       turnRunning = true;
+      heldAsk = undefined;
       if (carrying?.seen === true) {
         const id = carrying.id;
         carrying = undefined;

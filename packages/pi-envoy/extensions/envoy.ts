@@ -289,6 +289,8 @@ import {
   subagentSessionCheck,
 } from "@legion/pi-shared/subagent-session";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
+import { type AskedTurn, createTurnAsker, TURN_ASK_REFUSAL } from "@legion/pi-shared/turn-ask";
+import { turnAskFor } from "@legion/pi-shared/turn-ask-gate";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger as hostLogger, postmortem, procmgr, VERSION } from "@oh-my-pi/pi-utils";
 import { encode } from "@toon-format/toon";
@@ -1131,6 +1133,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       ...dispatchTurnsAndAsksPart,
       ...inboundDialPart,
       ...dispatchReplyPart,
+      ...cardsPart,
       ...messageTakenPart,
       ...unwrittenFramesPart,
     },
@@ -1942,6 +1945,18 @@ function installCards(
   const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
     later.hostSessionID(...args);
   const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
+  const turnAsker = createTurnAsker({ warn: (line) => logger.warn(`envoy: ${line}`) });
+  const askToStart = (session: string, ask: string): Promise<AskedTurn | "held"> | undefined => {
+    const gate = turnAskFor(session);
+    if (gate === undefined) return undefined;
+    return turnAsker.ask(gate, ask).then((start) => (start ? { gate, ask } : "held"));
+  };
+  const turnNotStarted = (asked: AskedTurn | "held" | undefined): void => {
+    if (asked !== undefined && asked !== "held") turnAsker.notStarted(asked.gate, asked.ask);
+  };
+  const frameTurnAsk = (identity: DedupeIdentity | undefined, frame: ConsumerFrame): string =>
+    identity?.event_id ?? `frame:${frame.streamID}:${frame.streamSeq}`;
+
   const cardWake = new CardWake({
     now: () => Date.now(),
     sendMessage: (message, options) => pi.sendMessage(message, options),
@@ -1949,6 +1964,11 @@ function installCards(
     isOwnSession: (session) => sessionOpen(session),
     startupTurnCapMs: startupTurnCap(process.env, (text) => logger.warn(`envoy: ${text}`)),
     record: cardWakeRecord(process.env),
+    askTurn: (ask) => askToStart(hostSessionID(), ask)?.then((asked) => asked !== "held"),
+    forgetTurn: (ask) => {
+      const gate = turnAskFor(hostSessionID());
+      if (gate !== undefined) turnAsker.notStarted(gate, ask);
+    },
   });
   later.cardWake = cardWake;
 
@@ -1966,6 +1986,19 @@ function installCards(
       }
     },
   });
+
+  let cardStart: AskedTurn | undefined;
+  const startingCard = <T>(asked: AskedTurn | "held" | undefined, hand: () => T): T => {
+    cardStart =
+      asked === "held" || !cardWake.startsTurn(vars.activeSessionContext) ? undefined : asked;
+    if (cardStart === undefined) turnNotStarted(asked);
+    try {
+      return hand();
+    } finally {
+      turnNotStarted(cardStart);
+      cardStart = undefined;
+    }
+  };
 
   const handCard = (
     content: string | readonly ContentBlock[],
@@ -1995,10 +2028,19 @@ function installCards(
       deliverAs === "aside",
       vars.activeSessionContext
     );
-    void pi.sendMessage(
-      { customType: "envoy-message", content, display: true, details: { ...known, ...details } },
-      options
-    );
+    const asked = options.triggerTurn ? cardStart : undefined;
+    if (asked !== undefined) cardStart = undefined;
+    let sending: void | Promise<void>;
+    try {
+      sending = pi.sendMessage(
+        { customType: "envoy-message", content, display: true, details: { ...known, ...details } },
+        options
+      );
+    } catch (error) {
+      turnNotStarted(asked);
+      throw error;
+    }
+    if (asked !== undefined) void Promise.resolve(sending).catch(() => turnNotStarted(asked));
   };
 
   const hostSettled = (): boolean => {
@@ -2019,7 +2061,17 @@ function installCards(
     });
   };
 
-  return { cardWake, cardAges, handCard, hostSettled, cardNotShown };
+  return {
+    cardWake,
+    cardAges,
+    handCard,
+    hostSettled,
+    cardNotShown,
+    askToStart,
+    turnNotStarted,
+    frameTurnAsk,
+    startingCard,
+  };
 }
 
 type CardsPart = ReturnType<typeof installCards>;
@@ -2069,8 +2121,18 @@ function installUnwrittenFrames(
   vars: EnvoyExtensionState,
   later: EnvoyExtensionLater
 ) {
-  const { pi, logger, delivered, typedPictures, handCard, hostSettled, cardNotShown, recordTake } =
-    scope;
+  const {
+    pi,
+    logger,
+    delivered,
+    typedPictures,
+    handCard,
+    hostSettled,
+    cardNotShown,
+    recordTake,
+    askToStart,
+    startingCard,
+  } = scope;
   const matchStreamTurn: EnvoyExtensionLater["matchStreamTurn"] = (...args) =>
     later.matchStreamTurn(...args);
   const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
@@ -2119,6 +2181,23 @@ function installUnwrittenFrames(
     },
   });
   later.unwritten = unwritten;
+  let rehandAsking = false;
+  const handBackWhenAllowed = (): void => {
+    if (rehandAsking) return;
+    const card = unwritten.withdrawnCard();
+    const asking = card === undefined ? undefined : askToStart(hostSessionID(), `rehand:${card}`);
+    if (asking === undefined) {
+      unwritten.handBackWithdrawn();
+      return;
+    }
+    rehandAsking = true;
+    void asking.then((asked) => {
+      rehandAsking = false;
+      if (asked === "held") return;
+      startingCard(asked, () => unwritten.handBackWithdrawn());
+    });
+  };
+
   const sendNotice = (content: string): void => {
     if (!vars.shuttingDown) unwritten.sendNotice(content);
   };
@@ -2143,7 +2222,7 @@ function installUnwrittenFrames(
     return outcome === "closed" ? "failed" : outcome;
   };
 
-  return { unwritten, sendNotice, showReplayCard };
+  return { unwritten, handBackWhenAllowed, sendNotice, showReplayCard };
 }
 
 type UnwrittenFramesPart = ReturnType<typeof installUnwrittenFrames>;
@@ -2222,6 +2301,7 @@ function installPersonTurns(
     DispatchTurnsAndAsksPart &
     InboundDialPart &
     DispatchReplyPart &
+    CardsPart &
     MessageTakenPart &
     UnwrittenFramesPart,
   vars: EnvoyExtensionState,
@@ -2237,6 +2317,7 @@ function installPersonTurns(
     underWay,
     postDispatchReply,
     typedPictures,
+    turnNotStarted,
     recordTake,
     unwritten,
   } = scope;
@@ -2565,7 +2646,8 @@ function installPersonTurns(
     turn: AcceptedUserTurn,
     content: string | readonly ContentBlock[],
     pictureAddresses: readonly string[],
-    input: PendingDispatchInput | undefined
+    input: PendingDispatchInput | undefined,
+    askedTurn: AskedTurn | undefined
   ): void => {
     const images =
       typeof content === "string"
@@ -2601,6 +2683,7 @@ function installPersonTurns(
                 sessionID: replySessionID,
               });
             } else {
+              turnNotStarted(askedTurn);
               dropInjectedUserTurn(noted, turn.messageId);
               typedPictures.withdraw(turn.messageId);
               void unwritten.turnHandled(turn.messageId);
@@ -2617,6 +2700,7 @@ function installPersonTurns(
           },
           (error: unknown) => {
             if (input?.cancellation.signal.aborted) return undefined;
+            turnNotStarted(askedTurn);
             dropInjectedUserTurn(noted, turn.messageId);
             typedPictures.withdraw(turn.messageId);
             void unwritten.turnHandled(turn.messageId);
@@ -3248,12 +3332,14 @@ interface PersonTurnOutcome {
   accepted: AcceptedUserTurnDelivery | undefined;
   withdrawnPost: string | undefined;
   input: PendingDispatchInput | undefined;
+  askedTurn: AskedTurn | undefined;
 }
 
 function* acceptPersonTurn(
   scope: Pick<DispatchTurnsAndAsksPart, "acceptingDispatchAttempts"> &
     Pick<InboundDialPart, "underWay"> &
     Pick<DispatchReplyPart, "postDispatchReply"> &
+    Pick<CardsPart, "askToStart" | "turnNotStarted" | "frameTurnAsk"> &
     Pick<
       PersonTurnsPart,
       | "commandAnswerKey"
@@ -3289,6 +3375,9 @@ function* acceptPersonTurn(
     acceptingDispatchAttempts,
     underWay,
     postDispatchReply,
+    askToStart,
+    turnNotStarted,
+    frameTurnAsk,
     commandAnswerKey,
     returnedShells,
     pendingShellTimeLeft,
@@ -3311,6 +3400,7 @@ function* acceptPersonTurn(
     accepted: undefined,
     withdrawnPost: undefined,
     input: undefined,
+    askedTurn: undefined,
   };
   let resumedCommand: CommandReceipt | undefined;
   let acceptance: Promise<void> | undefined;
@@ -3388,13 +3478,27 @@ function* acceptPersonTurn(
           }
           storedShell = body !== undefined && commandKind(body.body) === "shell";
         }
+        const typedAsking =
+          storedShell || vars.handledDispatchAttempts.has(key)
+            ? undefined
+            : askToStart(session, frameTurnAsk(identity, relayed));
+        const typedAsked = typedAsking === undefined ? undefined : yield* awaited(typedAsking);
+        if (typedAsked === "held" || (typedAsked !== undefined && !relayOpen(owner))) {
+          turnNotStarted(typedAsked);
+          releaseWaitingHandoff({ owner, held });
+          held.release();
+          relayed.nak(typedAsked === "held" ? TURN_ASK_REFUSAL : closedRelayRefusal());
+          return undefined;
+        }
         if (needsReservation && !storedShell) {
           outcome.input = reserve();
           if (outcome.input === undefined) {
+            turnNotStarted(typedAsked);
             yield* awaited(refuseAtBound());
             return undefined;
           }
         }
+        outcome.askedTurn = typedAsked;
         const accepting = acceptForHandoff(owner, rendered, address, key, held, relayed);
         acceptingDispatchAttempts.set(scoped, accepting);
         acceptance = accepting
@@ -3408,6 +3512,10 @@ function* acceptPersonTurn(
             ) {
               claim.releaseReservation();
               outcome.input = undefined;
+              if (outcome.accepted !== undefined) {
+                turnNotStarted(outcome.askedTurn);
+                outcome.askedTurn = undefined;
+              }
             } else if (outcome.input !== undefined && relayOpen(owner)) {
               outcome.input.state = "accepted";
             }
@@ -3807,6 +3915,7 @@ function personTurnPictures(scope: {
 function handPersonTurn(
   scope: Pick<PersonTurnsPart, "returnPendingCommand" | "markCommand" | "runTypedInput"> &
     Pick<DispatchReplyPart, "postDispatchReply"> &
+    Pick<CardsPart, "turnNotStarted"> &
     Pick<DispatchTurnsAndAsksPart, "notedSessionIDs"> &
     Pick<ShownPicturesPart, "markPicturesShown"> &
     Pick<UnwrittenFramesPart, "unwritten"> & {
@@ -3820,6 +3929,7 @@ function handPersonTurn(
       readonly accepted: AcceptedUserTurnDelivery;
       readonly turn: AcceptedUserTurn;
       readonly input: PendingDispatchInput | undefined;
+      readonly personTurn: Pick<PersonTurnOutcome, "askedTurn">;
       readonly commandKey: string | undefined;
       readonly command: CommandReceipt | undefined;
       readonly delivery: Awaited<ReturnType<typeof withDeliveredPictures>> | undefined;
@@ -3836,6 +3946,7 @@ function handPersonTurn(
     markCommand,
     runTypedInput,
     postDispatchReply,
+    turnNotStarted,
     notedSessionIDs,
     markPicturesShown,
     unwritten,
@@ -3849,6 +3960,7 @@ function handPersonTurn(
     accepted,
     turn,
     input,
+    personTurn,
     commandKey,
     command,
     delivery,
@@ -3879,6 +3991,8 @@ function handPersonTurn(
       });
       return;
     }
+    const askedTurn = personTurn.askedTurn;
+    personTurn.askedTurn = undefined;
     const injectionSessionID = vars.sessionID;
     noteInjectedUserTurn(injectionSessionID, turn.body, turn.messageId);
     notedSessionIDs.add(injectionSessionID);
@@ -3886,11 +4000,12 @@ function handPersonTurn(
       pi.sendUserMessage(delivery.content, {
         ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
       })
-    ).catch((error: unknown) =>
+    ).catch((error: unknown) => {
+      turnNotStarted(askedTurn);
       logger.warn(`envoy: Oh My Pi dropped the message ${turn.messageId} before its turn began`, {
         error: messageFor(error),
-      })
-    );
+      });
+    });
     markPicturesShown(shownPictures(injectionSessionID), delivery.shown);
     unwritten.awaitTurn(turn.messageId, {
       sessionID: injectionSessionID,
@@ -3899,6 +4014,8 @@ function handPersonTurn(
       via: "text",
     });
   } else {
+    const askedTurn = personTurn.askedTurn;
+    personTurn.askedTurn = undefined;
     unwritten.awaitTurn(turn.messageId, {
       sessionID: vars.sessionID,
       identity,
@@ -3912,7 +4029,8 @@ function handPersonTurn(
       turn,
       delivery.content,
       delivery.shown,
-      input
+      input,
+      askedTurn
     );
   }
 }
@@ -3955,6 +4073,11 @@ function installDelivery(
     ensureConnection,
     underWay,
     postDispatchReply,
+    cardWake,
+    askToStart,
+    turnNotStarted,
+    frameTurnAsk,
+    startingCard,
     cardNotShown,
     recordTake,
     unwritten,
@@ -4100,6 +4223,9 @@ function installDelivery(
         acceptingDispatchAttempts,
         underWay,
         postDispatchReply,
+        askToStart,
+        turnNotStarted,
+        frameTurnAsk,
         commandAnswerKey,
         returnedShells,
         pendingShellTimeLeft,
@@ -4187,10 +4313,12 @@ function installDelivery(
           outcome.accepted,
           resumedCommand,
           returnBtw,
-          outcome.input
+          outcome.input,
+          outcome
         );
       });
       owner.handoff = handoff.catch(() => undefined);
+      void owner.handoff.then(() => turnNotStarted(outcome.askedTurn));
       relayed.release();
       await handoff;
     } catch (error) {
@@ -4216,7 +4344,8 @@ function installDelivery(
     accepted: AcceptedUserTurnDelivery | undefined,
     resumedCommand: CommandReceipt | undefined,
     returnBtw: (() => boolean) | undefined,
-    input: PendingDispatchInput | undefined
+    input: PendingDispatchInput | undefined,
+    personTurn: Pick<PersonTurnOutcome, "askedTurn">
   ): Promise<void> => {
     const session = owner.sessionID;
     let rendered = initial;
@@ -4378,19 +4507,34 @@ function installDelivery(
             armAskAwarenessForPersonInput,
           }))
             await arming;
+          const reasked = personTurn.askedTurn;
+          personTurn.askedTurn = undefined;
+          const cardAsking =
+            reasked === undefined && cardWake.startsTurn(vars.activeSessionContext)
+              ? askToStart(cardSession(), frameTurnAsk(identity, relayed))
+              : undefined;
+          const cardAsked = cardAsking === undefined ? reasked : await cardAsking;
+          if (cardAsked === "held") {
+            held.release();
+            relayed.nak(TURN_ASK_REFUSAL);
+            return;
+          }
           if (vars.shuttingDown) {
+            turnNotStarted(cardAsked);
             held.release();
             relayed.nak("shutdown");
             return;
           }
           const destination = cardSession();
-          const outcome = unwritten.sendCard(
-            destination,
-            card.content,
-            rendered.delivery?.mode === "aside" ? "aside" : "card",
-            identity,
-            claim,
-            rendered.delivery
+          const outcome = startingCard(cardAsked, () =>
+            unwritten.sendCard(
+              destination,
+              card.content,
+              rendered.delivery?.mode === "aside" ? "aside" : "card",
+              identity,
+              claim,
+              rendered.delivery
+            )
           );
           if (outcome !== "closed") markPicturesShown(shownPictures(destination), card.shown);
         } else {
@@ -4409,6 +4553,7 @@ function installDelivery(
             markCommand,
             runTypedInput,
             postDispatchReply,
+            turnNotStarted,
             notedSessionIDs,
             markPicturesShown,
             unwritten,
@@ -4422,6 +4567,7 @@ function installDelivery(
             accepted,
             turn,
             input,
+            personTurn,
             commandKey,
             command,
             delivery,
@@ -4698,11 +4844,19 @@ function installDelivery(
             writeSessionID: transcriptSessionID,
             followedSubjects,
             showFailureNotice: async (addressed, notice) => {
-              const outcome = showReplayCard(
-                addressed,
-                envoyNoticeText(failureNoticeFields(notice)),
-                notice.envelope,
-                btwEventSeen({ btwEvents, eventID: notice.eventId }) ? "inert" : "card"
+              const btw = btwEventSeen({ btwEvents, eventID: notice.eventId });
+              const asking =
+                !btw && cardWake.startsTurn(vars.activeSessionContext)
+                  ? askToStart(addressed, `failed:${notice.eventId}`)
+                  : undefined;
+              const asked = asking === undefined ? undefined : await asking;
+              const outcome = startingCard(asked, () =>
+                showReplayCard(
+                  addressed,
+                  envoyNoticeText(failureNoticeFields(notice)),
+                  notice.envelope,
+                  btw || asked === "held" ? "inert" : "card"
+                )
               );
               if (outcome === "failed") throw new Error("the session it names is closed");
               return outcome;
@@ -6941,7 +7095,7 @@ function installReconcile(
     restoreLocalSessionState,
     bindDispatchSession,
     heldSessions,
-    unwritten,
+    handBackWhenAllowed,
     followed,
     pendingSubagentRemovals,
     childTopicHeld,
@@ -7000,7 +7154,7 @@ function installReconcile(
       if (vars.shuttingDown) return;
       if (context.sessionManager.getSessionId() === "") return;
       writeHeartbeatTitle(context);
-      unwritten.handBackWithdrawn();
+      handBackWhenAllowed();
       if (healing) {
         const refreshMs = requireEnvoy().settings.heartbeatMs;
         if (refreshing || registrationState.registrationFresherThan(vars.sessionID, refreshMs))

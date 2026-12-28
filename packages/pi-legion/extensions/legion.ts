@@ -66,6 +66,9 @@ import {
 } from "@legion/pi-shared/stall-watchdog";
 import { clearStartupTurn } from "@legion/pi-shared/startup-turn";
 import { subagentSessionCheck } from "@legion/pi-shared/subagent-session";
+import { createTurnAsker } from "@legion/pi-shared/turn-ask";
+import { daemonTurnAsk } from "@legion/pi-shared/turn-ask-daemon";
+import { publishTurnAsk, turnAskFor, withdrawTurnAsk } from "@legion/pi-shared/turn-ask-gate";
 import { markUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
@@ -252,6 +255,9 @@ export default function legionExtension(pi: PiApi): void {
       });
     return noticePublisher;
   };
+  const turnAsker = createTurnAsker({ warn: (line) => logger.warn(`legion: ${line}`) });
+  const paneTurnGate = () =>
+    paneContext === undefined ? undefined : turnAskFor(paneContext.sessionManager.getSessionId());
   const phaseReminder = createPhaseReminder({
     sendReminder: ompReminderSender(pi),
     turnPending: () =>
@@ -270,6 +276,14 @@ export default function legionExtension(pi: PiApi): void {
     project: process.env.LEGION_PROJECT,
     limits,
     log: logger,
+    askTurn: (ask) => {
+      const gate = paneTurnGate();
+      return gate === undefined ? undefined : turnAsker.ask(gate, ask);
+    },
+    forgetTurn: (ask) => {
+      const gate = paneTurnGate();
+      if (gate !== undefined) turnAsker.notStarted(gate, ask);
+    },
   });
 
   const modelFallback = createModelFallback({ log: logger });
@@ -554,6 +568,16 @@ export default function legionExtension(pi: PiApi): void {
         });
       }
       await claimSession.bootstrap(context);
+      const turnAskSession = context.sessionManager.getSessionId();
+      if (claimSession.capability(turnAskSession) !== undefined) {
+        publishTurnAsk(
+          daemonTurnAsk({
+            session: turnAskSession,
+            daemon: roleDaemon,
+            claim: () => claimSession.capability(turnAskSession),
+          })
+        );
+      }
       const armManifest = process.env[systemPromptArmsVariable];
       const bootTokenPath = process.env.LEGION_BOOT_TOKEN_FILE;
       const launch = claimSession.capability(context.sessionManager.getSessionId());
@@ -768,6 +792,7 @@ export default function legionExtension(pi: PiApi): void {
     claimSession.stop();
     controllerSession.stop();
     clearStartupTurn(context.sessionManager.getSessionId());
+    withdrawTurnAsk(context.sessionManager.getSessionId());
     stallWatch?.sessionChanged();
   });
   pi.on("context", async (event) => {

@@ -1617,6 +1617,20 @@ export const LegionClaimTaskResponse = z
 
 export type LegionClaimTask = z.output<typeof LegionClaimTaskResponse>;
 
+export const LegionTurnAskRequest = z.strictObject({
+  claimToken: nonEmptyString,
+  sessionId: nonEmptyString,
+  secret: nonEmptyString,
+  ask: nonEmptyString,
+  forget: z.literal(true).optional(),
+});
+
+export type LegionTurnAskRequestBody = z.output<typeof LegionTurnAskRequest>;
+
+export const LegionTurnAskResponse = z.object({ start: z.boolean() });
+
+export type LegionTurnAsk = z.output<typeof LegionTurnAskResponse>;
+
 const legionRepositorySkillFile = /* @__PURE__ */ lazySchema("legionRepositorySkillFile", () =>
   z.object({
     path: nonEmptyString,
@@ -2535,6 +2549,7 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
   LegionTurnOutcomeResponse: ["refusedRun", "failed"],
   LegionOwedResponse: ["owes", "work", "architect", "wait", "wait.id", "wait.wakeAt"],
   LegionClaimTaskResponse: ["task", "deliveryId"],
+  LegionTurnAskResponse: ["start"],
   LegionWaitResponse: ["wait", "wait.id", "wait.wakeAt"],
   LegionWaitNewsResponse: ["ended", "updateAsk"],
 };

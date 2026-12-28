@@ -29,6 +29,7 @@ import {
   reminderText,
 } from "./phase-stall";
 import { DEFAULT_STALL_LIMITS } from "./stall-limits";
+import { TURN_ASK_REASK_MS } from "./turn-ask";
 
 afterEach(() => {
   jest.useRealTimers();
@@ -220,6 +221,8 @@ function rig(options: {
   readonly buildPublisher?: () => Promise<void>;
   readonly claim?: () => ClaimCapability | undefined;
   readonly now?: () => number;
+  readonly askTurn?: (ask: string) => Promise<boolean> | undefined;
+  readonly forgetTurn?: (ask: string) => void;
 }): Rig {
   const timers: ArmedTimer[] = [];
   const sent: string[] = [];
@@ -275,6 +278,8 @@ function rig(options: {
     ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.turnPending === undefined ? {} : { turnPending: options.turnPending }),
     ...(options.retainsCards === undefined ? {} : { retainsCards: options.retainsCards }),
+    ...(options.askTurn === undefined ? {} : { askTurn: options.askTurn }),
+    ...(options.forgetTurn === undefined ? {} : { forgetTurn: options.forgetTurn }),
   });
   if (options.restore !== undefined) reminder.restore(options.restore);
   return {
@@ -307,6 +312,59 @@ test("a claim the daemon says owes work is reminded of the work the daemon named
   expect(await reminder.settle(said("Still here."))).toBeUndefined();
   await fireLast(timers);
   expect(sent).toEqual([reminderText("Still here.", WORK)]);
+});
+
+test("a reminder that would start a turn asks the daemon, re-arms while the daemon holds it, and is sent once under one ask when released", async () => {
+  const asks: string[] = [];
+  const forgets: string[] = [];
+  let release = false;
+  const { reminder, timers, sent } = rig({
+    askTurn: (ask) => {
+      asks.push(ask);
+      return Promise.resolve(release);
+    },
+    forgetTurn: (ask) => forgets.push(ask),
+  });
+  await reminder.settle(said("Pushed."));
+  expect(await reminder.settle(said("Still here."))).toBeUndefined();
+
+  await fireLast(timers);
+  expect(sent).toEqual([]);
+  expect(timers.at(-1)?.delayMs).toBe(TURN_ASK_REASK_MS);
+  await fireLast(timers);
+  expect(sent).toEqual([]);
+  release = true;
+  await fireLast(timers);
+
+  expect(sent).toEqual([reminderText("Still here.", WORK)]);
+  expect(asks).toHaveLength(3);
+  expect(new Set(asks).size).toBe(1);
+  expect(asks[0]).toStartWith("reminder:");
+  expect(forgets).toEqual([]);
+});
+
+test("a reminder with no turn ask to answer it is sent at once, as with no claim", async () => {
+  const { reminder, timers, sent } = rig({ askTurn: () => undefined });
+  await reminder.settle(said("Pushed."));
+  expect(await reminder.settle(said("Still here."))).toBeUndefined();
+  await fireLast(timers);
+  expect(sent).toEqual([reminderText("Still here.", WORK)]);
+});
+
+test("a reminder the host failed to send after the daemon allowed its turn tells the daemon to forget it", async () => {
+  const forgets: string[] = [];
+  const { reminder, timers } = rig({
+    askTurn: () => Promise.resolve(true),
+    forgetTurn: (ask) => forgets.push(ask),
+    sendReminder: () => {
+      throw new Error("the host refused the reminder");
+    },
+  });
+  await reminder.settle(said("Pushed."));
+  expect(await reminder.settle(said("Still here."))).toBeUndefined();
+  await fireLast(timers);
+  expect(forgets).toHaveLength(1);
+  expect(forgets[0]).toStartWith("reminder:");
 });
 
 // If this test fails because it is brittle, delete it.

@@ -86,6 +86,8 @@ import {
   LegionStallStoppedRequest,
   LegionStateResponse,
   LegionTaskStopRequest,
+  LegionTurnAskRequest,
+  LegionTurnAskResponse,
   LegionTurnOutcomeResponse,
   LegionWaitNewsResponse,
   LegionWaitResponse,
@@ -285,6 +287,7 @@ const schemas: Record<string, z.ZodType> = {
   "turn-outcome.json": LegionTurnOutcomeResponse,
   "owed.json": LegionOwedResponse,
   "claim-task.json": LegionClaimTaskResponse,
+  "turn-ask.json": LegionTurnAskResponse,
   "wait.json": LegionWaitResponse,
   "wait-news.json": LegionWaitNewsResponse,
   "repository-visibility.json": LegionRepositoryVisibilityResponse,
@@ -593,6 +596,7 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "defect-withdraw": [LegionDefectWithdrawResponse],
   owed: [LegionOwedResponse],
   "claim-task": [LegionClaimTaskResponse],
+  "turn-ask": [LegionTurnAskResponse],
   wait: [LegionWaitResponse],
   "wait-news": [LegionWaitNewsResponse],
 };
@@ -1731,6 +1735,16 @@ test("every request the plugin sends parses and names its required fields", () =
         secret: CLAIM_SECRET,
       },
     ],
+    [
+      "turn ask",
+      LegionTurnAskRequest,
+      {
+        claimToken: "legion-legion-legion-208-implementer",
+        sessionId: "ses_implementer_208",
+        secret: CLAIM_SECRET,
+        ask: "evt-208-card",
+      },
+    ],
   ];
 
   for (const [name, schema, request] of requests) {
@@ -1742,6 +1756,29 @@ test("every request the plugin sends parses and names its required fields", () =
       schema.safeParse(missing).success,
       `${name} refuses a missing required field`
     ).toBeFalse();
+  }
+});
+
+test("a turn ask names its ask, and forget is true or absent", () => {
+  const ask = {
+    claimToken: "legion-legion-legion-208-implementer",
+    sessionId: "ses_implementer_208",
+    secret: CLAIM_SECRET,
+    ask: "evt-208-card",
+  };
+  expect(LegionTurnAskRequest.parse(ask)).toEqual(ask);
+  expect(LegionTurnAskRequest.parse({ ...ask, forget: true })).toEqual({ ...ask, forget: true });
+  for (const refused of [
+    { ...ask, ask: "" },
+    { ...ask, forget: false },
+    { ...ask, forget: "evt-208-card" },
+    { ...ask, carried: "evt-208-card" },
+  ]) {
+    expect(LegionTurnAskRequest.safeParse(refused).success, JSON.stringify(refused)).toBeFalse();
+  }
+  expect(LegionTurnAskResponse.parse({ start: false })).toEqual({ start: false });
+  for (const refused of [{}, { start: "true" }]) {
+    expect(LegionTurnAskResponse.safeParse(refused).success, JSON.stringify(refused)).toBeFalse();
   }
 });
 

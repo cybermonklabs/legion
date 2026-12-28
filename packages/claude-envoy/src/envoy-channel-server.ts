@@ -117,6 +117,8 @@ import {
 } from "@legion/pi-shared/dispatch-user-turn"
 import { paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
+import { createTurnAsker, TURN_ASK_REFUSAL, type TurnAskGate } from "@legion/pi-shared/turn-ask"
+import { daemonTurnAsk } from "@legion/pi-shared/turn-ask-daemon"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
@@ -491,6 +493,7 @@ interface ChannelSessionOptionsOf<Notification, Router, Title> {
   readonly stampTitle?: (sessionId: string, title: string) => void
   readonly pluginVersion: string
   readonly pluginName: string
+  readonly turnAsk?: () => TurnAskGate | undefined
 }
 
 type DispatchSessionOptions = ChannelSessionOptionsOf<
@@ -1924,6 +1927,7 @@ function installRelay(
     restoreDelivery,
   } = scope
   const heartbeat: ChannelSessionLater["heartbeat"] = (...args) => later.heartbeat(...args)
+  const turnAsker = createTurnAsker({ warn: warnOnStderr })
 
   const closingRelays = new Map<
     string,
@@ -1975,6 +1979,18 @@ function installRelay(
       frame.done()
       return
     }
+    const turnGate = options.turnAsk?.()
+    const turnAsk = identityOf?.event_id ?? `frame:${frame.streamID}:${frame.streamSeq}`
+    const turnAllowed = turnGate === undefined ? undefined : await turnAsker.ask(turnGate, turnAsk)
+    if (turnAllowed === false || (turnAllowed === true && !relayOpen(owner))) {
+      if (turnAllowed && turnGate !== undefined) turnAsker.notStarted(turnGate, turnAsk)
+      claim.release()
+      frame.nak(turnAllowed ? closedRelayRefusal() : TURN_ASK_REFUSAL)
+      return
+    }
+    const turnNotStarted = (): void => {
+      if (turnAllowed === true && turnGate !== undefined) turnAsker.notStarted(turnGate, turnAsk)
+    }
     const handoff: RelayHandoff = { frame, claim, handed: false, replyOnClose: undefined }
     owner.handoffs.add(handoff)
     let outcome: ChannelDeliveryOutcome | RelaySettlement
@@ -2002,6 +2018,7 @@ function installRelay(
       const result = await queued
       outcome = typeof result === "object" ? await result.settlement : result
     } catch (error) {
+      turnNotStarted()
       if (error instanceof ClosedRelayError) {
         await finishClosedHandoff(handoff, closedRelayRefusal())
         return
@@ -2016,12 +2033,14 @@ function installRelay(
       owner.handoffs.delete(handoff)
     }
     if (outcome === "withdrawn" || outcome === "refused" || outcome === "passed over") {
+      turnNotStarted()
       claim.settle()
       frame.done()
       owner.delivery.persist()
       return
     }
     if (outcome !== true) {
+      turnNotStarted()
       claim.release()
       if (outcome === "nak") frame.nak("other")
       else if (outcome === false && !handoff.handed && !relayOpen(owner))
@@ -3398,6 +3417,14 @@ export async function runEnvoyChannelServer(): Promise<void> {
   let starting = "it reads its settings"
   let claim: LegionClaim | undefined
   const daemon = pane === undefined ? undefined : paneDaemonClient(pane.daemonUrl)
+  const turnAsk = (): TurnAskGate | undefined => {
+    if (daemon === undefined || claim?.capability() === undefined) return undefined
+    return daemonTurnAsk({
+      session: identity.id,
+      daemon: () => daemon,
+      claim: () => claim?.capability(),
+    })
+  }
   const phaseLog = paneReminderLog(logLegionLine)
   const claimBooted = Promise.withResolvers<void>()
   let reportFirstTurn: (() => void) | undefined
@@ -3427,6 +3454,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           publish: client.publish,
           env: process.env,
           log: phaseLog,
+          turnAsk,
         })
   const toolDefinitions = [
     ...channelToolDefinitions(),
@@ -3668,6 +3696,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           pluginVersion: installedPluginVersion(bundlePath) ?? "source",
           pluginName: packageName,
           ...(stamping ? { stampTitle } : {}),
+          turnAsk,
           ...(configuredValue(overrideSessionId) === undefined ? { handoffPid: process.ppid } : {}),
           ...(followSession === undefined ? {} : { followSession }),
           ...(dialled.reportOutagesTo === undefined

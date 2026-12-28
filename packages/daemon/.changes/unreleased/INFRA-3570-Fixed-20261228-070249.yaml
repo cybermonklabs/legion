@@ -1,0 +1,13 @@
+kind: Fixed
+body: >-
+  A launch that displaces a Sandbox no longer cuts a turn another role in the pod starts by itself.
+  A worker asks `POST /legion/v1/claims/turn-ask` (contract entry 20261228061108, turn-ask) before
+  it starts a turn of its own; the daemon answers under the claim's lock and refuses while a pod
+  replacement holds the claim, and a launch waits while a turn it let start has not begun, for at
+  most one minute. `POST /legion/v1/claims/task` answers no resume task (rule D7) while a pod
+  replacement holds the claim. After it holds the other roles, a launch asks each one's agent
+  whether it is in a turn: an agent that streams holds the launch, and a connected agent that does
+  not answer holds it for at most one minute.
+time: 2026-12-28T07:02:49Z
+custom:
+  Issue: INFRA-3570

@@ -1,6 +1,7 @@
 import { logger } from "@oh-my-pi/pi-utils";
 import type { SessionUserTurns } from "./injected-user-turns";
 import type { LegionRoleClaimBridge } from "./role-claim-bridge";
+import type { TurnAskGate } from "./turn-ask";
 
 export const ENVOY_PLUGIN_INTERFACE_VERSION = 12;
 export const ENVOY_PLUGIN_INTERFACE_KEY = Symbol.for("legion.pi-shared.envoy-plugin-interface");
@@ -15,6 +16,7 @@ export interface EnvoyPluginInterface {
   readonly injectedUserTurns: Map<string, SessionUserTurns>;
   readonly bootstrappedSession: { file: string | undefined };
   startupTurn: { readonly session: string; readonly sentAt: number | undefined } | undefined;
+  turnAsk: TurnAskGate | undefined;
 }
 
 type EnvoyPluginInterfaceReading =
@@ -50,6 +52,7 @@ export function envoyPluginInterface(): EnvoyPluginInterface {
     injectedUserTurns: new Map(),
     bootstrappedSession: { file: undefined },
     startupTurn: undefined,
+    turnAsk: undefined,
   };
   store[ENVOY_PLUGIN_INTERFACE_KEY] = created;
   return created;

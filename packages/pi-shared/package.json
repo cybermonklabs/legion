@@ -53,6 +53,18 @@
       "types": "./src/host-agent-registry.ts",
       "bun": "./src/host-agent-registry.ts"
     },
+    "./turn-ask": {
+      "types": "./src/turn-ask.ts",
+      "bun": "./src/turn-ask.ts"
+    },
+    "./turn-ask-gate": {
+      "types": "./src/turn-ask-gate.ts",
+      "bun": "./src/turn-ask-gate.ts"
+    },
+    "./turn-ask-daemon": {
+      "types": "./src/turn-ask-daemon.ts",
+      "bun": "./src/turn-ask-daemon.ts"
+    },
     "./subagent-session": {
       "types": "./src/subagent-session.ts",
       "bun": "./src/subagent-session.ts"

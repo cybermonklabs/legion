@@ -398,6 +398,44 @@ test("task posts the claim's question and reads the task the daemon records thro
   expect(requests).toHaveLength(1);
 });
 
+test("turnAsk posts the claim's turn ask and reads the daemon's start through its contract", async () => {
+  const recorded = legionApi.LegionTurnAskResponse.parse(daemonFixture("turn-ask.json"));
+  expect(recorded).toEqual({ start: true });
+  const { fetch, requests } = daemon(() => Response.json(recorded));
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch,
+  });
+  const question = {
+    claimToken: "legion-legion-legion-208-implementer",
+    sessionId: "ses_implementer_208",
+    secret: CLAIM_SECRET,
+    ask: "evt-208-card",
+  };
+
+  await expect(client.turnAsk(question)).resolves.toEqual({ start: true });
+  await expect(client.turnAsk({ ...question, forget: true })).resolves.toEqual({ start: true });
+  expect(requests).toEqual([
+    { method: "POST", url: "http://daemon.test/legion/v1/claims/turn-ask", body: question },
+    {
+      method: "POST",
+      url: "http://daemon.test/legion/v1/claims/turn-ask",
+      body: { ...question, forget: true },
+    },
+  ]);
+
+  for (const body of [{}, { start: "true" }]) {
+    const refused = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: daemon(() => Response.json(body)).fetch,
+    });
+    await expect(refused.turnAsk(question)).rejects.toBeInstanceOf(LegionDaemonContractError);
+  }
+
+  await expect(client.turnAsk({ ...question, ask: "" })).rejects.toThrow();
+  expect(requests).toHaveLength(2);
+});
+
 test("a ready carrying the capability report is the daemon's golden ReadyRequest, field for field", async () => {
   const fixture = daemonFixture("ready.json");
   const golden: ReadyInput = LegionReadyRequest.parse(fixture);

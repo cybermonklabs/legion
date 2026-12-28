@@ -24,6 +24,7 @@ import {
   sessionActivityRequest,
 } from "@legion/pi-shared/session-activity"
 import { stallLimits } from "@legion/pi-shared/stall-limits"
+import { createTurnAsker, type TurnAskGate } from "@legion/pi-shared/turn-ask"
 import { workspaceRecreated, workspaceRecreatedNotice } from "@legion/pi-shared/workspace-recreated"
 import { z } from "zod"
 import {
@@ -110,6 +111,7 @@ export interface PhaseHookDeps {
   readonly env: Readonly<Record<string, string | undefined>>
   readonly log: PhaseReminderLog
   readonly timerRan?: (run: Promise<void>) => void
+  readonly turnAsk?: () => TurnAskGate | undefined
 }
 
 export function phaseStallFile(configDir: string, sessionID: string): string {
@@ -370,6 +372,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       Math.max(0, due - now()),
     )
   }
+  const turnAsker = createTurnAsker({ warn: (line) => deps.log.warn(`legion: ${line}`) })
   const reminder = createPhaseReminder({
     sendReminder,
     armTimer,
@@ -387,6 +390,14 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     project: configuredValue(deps.env["LEGION_PROJECT"]),
     limits,
     log: deps.log,
+    askTurn: (ask) => {
+      const gate = deps.turnAsk?.()
+      return gate === undefined ? undefined : turnAsker.ask(gate, ask)
+    },
+    forgetTurn: (ask) => {
+      const gate = deps.turnAsk?.()
+      if (gate !== undefined) turnAsker.notStarted(gate, ask)
+    },
   })
   reminder.restore(restored.entry)
 

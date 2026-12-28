@@ -63,6 +63,9 @@ import {
   type LegionState,
   LegionStateResponse,
   LegionTaskStopRequest,
+  type LegionTurnAsk,
+  LegionTurnAskRequest,
+  LegionTurnAskResponse,
   LegionTurnOutcomeRequest,
   LegionTurnOutcomeResponse,
   LegionWaitNewsRequest,
@@ -100,6 +103,7 @@ export type ActivityInput = z.input<typeof LegionActivityRequest>;
 
 export type OwedInput = z.input<typeof LegionOwedRequest>;
 export type TaskInput = z.input<typeof LegionClaimTaskRequest>;
+export type TurnAskInput = z.input<typeof LegionTurnAskRequest>;
 export type WaitNewsInput = z.input<typeof LegionWaitNewsRequest>;
 
 export interface StateReader {
@@ -149,6 +153,10 @@ export interface LegionDaemonClient {
     input: TaskInput,
     options?: { readonly signal?: AbortSignal }
   ) => Promise<LegionClaimTask>;
+  readonly turnAsk: (
+    input: TurnAskInput,
+    options?: { readonly signal?: AbortSignal }
+  ) => Promise<LegionTurnAsk>;
   readonly grant: (
     input: z.input<typeof LegionGrantRequest>
   ) => Promise<z.output<typeof LegionGrantResponse>>;
@@ -749,6 +757,14 @@ export function createLegionDaemonClient(
         "/legion/v1/claims/task",
         LegionClaimTaskRequest,
         LegionClaimTaskResponse,
+        input,
+        options?.signal
+      ),
+    turnAsk: async (input, options) =>
+      post(
+        "/legion/v1/claims/turn-ask",
+        LegionTurnAskRequest,
+        LegionTurnAskResponse,
         input,
         options?.signal
       ),

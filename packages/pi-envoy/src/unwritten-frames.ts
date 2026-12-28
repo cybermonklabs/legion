@@ -255,12 +255,24 @@ export class UnwrittenFrames {
     }
   }
 
-  handBackWithdrawn(): void {
+  withdrawnCard(): string | undefined {
+    if (!this.#host.settled()) return undefined;
+    const sessionID = this.#host.sessionID();
+    for (const card of this.#cards.values()) {
+      if (card.sessionID !== sessionID || card.deliverAs === "inert") continue;
+      if (card.handedAt !== undefined && card.handedAt >= this.#moments) continue;
+      return card.keys[0];
+    }
+    return undefined;
+  }
+
+  handBackWithdrawn(): boolean {
     const since = this.#moments;
     this.#moments += 1;
-    if (!this.#host.settled()) return;
+    if (!this.#host.settled()) return false;
     this.#handNotices();
     const sessionID = this.#host.sessionID();
+    let handed = false;
     for (const card of new Set(this.#cards.values())) {
       if (card.sessionID !== sessionID) continue;
       if (card.handedAt !== undefined && card.handedAt >= since) continue;
@@ -268,6 +280,7 @@ export class UnwrittenFrames {
       this.#awaitWrite(again);
       try {
         this.#host.handCard(card.content, card.deliverAs, card.identity, cardTag(card.delivery));
+        handed ||= card.deliverAs !== "inert";
       } catch (error) {
         this.#stopAwaitingWrite(again);
         this.#awaitWrite(card);
@@ -280,6 +293,7 @@ export class UnwrittenFrames {
       }
       this.releaseTurn(messageID);
     }
+    return handed;
   }
 
   releaseOtherSessions(sessionID: string): void {

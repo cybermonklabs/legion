@@ -14,6 +14,7 @@ import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder"
 import { owedReminder } from "@legion/pi-shared/phase-stall"
 import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity"
 import { answersNever } from "@legion/pi-shared/test/daemon-state"
+import { TURN_ASK_REASK_MS, type TurnAskGate } from "@legion/pi-shared/turn-ask"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { settledInRealTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import pkg from "../package.json" with { type: "json" }
@@ -94,6 +95,7 @@ async function harness(
     readonly unlistedTaskSafetyBoundMs?: number
     readonly now?: () => number
     readonly claimAfterBoot?: boolean
+    readonly turnAsk?: () => TurnAskGate | undefined
   } = {},
 ): Promise<Harness> {
   const directory = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-"))
@@ -192,6 +194,7 @@ async function harness(
       ? {}
       : { unlistedTaskSafetyBoundMs: options.unlistedTaskSafetyBoundMs }),
     ...(options.now === undefined ? {} : { now: options.now }),
+    ...(options.turnAsk === undefined ? {} : { turnAsk: options.turnAsk }),
     timerRan: (run) => {
       const entry: (typeof runs)[number] = { ended: false }
       runs.push(entry)
@@ -296,6 +299,82 @@ test("a turn settling while the daemon says the claim owes work is blocked once,
     })
   } finally {
     await close()
+  }
+})
+
+test("a reminder the daemon holds reaches the inbox once the daemon allows it, asked under one id", async () => {
+  jest.useFakeTimers()
+  const asks: string[] = []
+  const forgets: string[] = []
+  let allow = false
+  const gate: TurnAskGate = {
+    session: SESSION,
+    askTurn: async (ask) => {
+      asks.push(ask)
+      return allow
+    },
+    forgetTurn: async (ask) => {
+      forgets.push(ask)
+    },
+  }
+  const { endpoint, inbox, drained, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    turnAsk: () => gate,
+  })
+  try {
+    expect(
+      await endpoint.handle({
+        event: "Stop",
+        lastAssistantMessage: "I pushed the branch.",
+        stopHookActive: "false",
+      }),
+    ).toEqual({ decision: "block", reason: REMINDER })
+    expect(
+      await endpoint.handle({
+        event: "Stop",
+        lastAssistantMessage: "Still here.",
+        stopHookActive: "true",
+      }),
+    ).toEqual({})
+    jest.advanceTimersByTime(20)
+    await turnsUntil("the held reminder's ask", () => asks.length === 1)
+    await drained()
+    expect(inbox).toEqual([])
+    allow = true
+    jest.advanceTimersByTime(TURN_ASK_REASK_MS)
+    await turnsUntil("the allowed reminder in the inbox", () => inbox.length > 0)
+    await drained()
+    expect(inbox).toEqual([REMINDER])
+    expect(asks).toEqual([expect.stringMatching(/^reminder:/), asks[0]])
+    expect(forgets).toEqual([])
+  } finally {
+    await close()
+    jest.useRealTimers()
+  }
+})
+
+test("a pane with no turn ask sends the reminder with no ask, as before", async () => {
+  jest.useFakeTimers()
+  const { endpoint, inbox, drained, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    turnAsk: () => undefined,
+  })
+  try {
+    await endpoint.handle({ event: "Stop", lastAssistantMessage: "I pushed the branch." })
+    await endpoint.handle({
+      event: "Stop",
+      lastAssistantMessage: "Still here.",
+      stopHookActive: "true",
+    })
+    jest.advanceTimersByTime(20)
+    await turnsUntil("the reminder in the inbox", () => inbox.length > 0)
+    await drained()
+    expect(inbox).toEqual([REMINDER])
+  } finally {
+    await close()
+    jest.useRealTimers()
   }
 })
 
