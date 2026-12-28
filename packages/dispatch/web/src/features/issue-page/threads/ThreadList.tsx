@@ -193,7 +193,9 @@ function useMergedChoice({
     busy: wanted.length > stopped.length,
     failed: on ? routes.flatMap(failedRoute) : [],
     left: drawn ? merged.left : 0,
-    next: wanted.map((route) => ownRead(route.fetching, route.nextFailed ? route.ended : undefined)),
+    next: wanted.map((route) =>
+      ownRead(route.fetching, route.nextFailed ? route.ended : undefined)
+    ),
     ...(stopped.length === 0
       ? {}
       : {

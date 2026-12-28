@@ -271,7 +271,9 @@ for (const [where, landing, name] of PLACES) {
       const next = ["another read of the page", "the answer"] as const;
       expect(await focusOfRetry(status, landing, [...steps, ...next])).toBe(name);
       const refusedBetween = ["another read of the page", "refused", { after: 10_000 }] as const;
-      expect(await focusOfRetry(status, landing, [...steps, ...refusedBetween, ...next])).toBe(name);
+      expect(await focusOfRetry(status, landing, [...steps, ...refusedBetween, ...next])).toBe(
+        name
+      );
     }
   );
 }
@@ -456,15 +458,18 @@ test.each([
   ["whose reads are plain queries", "plain", 3],
   ["whose components stay drawn once the button has gone", "stays", 2],
   ["whose components stay drawn once the button has gone", "stays", 3],
-] as const)("errors %s hand the focus on from one Retry to the next too (%#)", async (_, drawn, count) => {
-  const answerUpwards = async ({ answer }: Errors) => {
-    for (let at = count - 1; at >= 0; at -= 1) {
-      await answer(at);
-      await tick(300, 100);
-    }
-  };
-  expect(await focusAmongErrors(count, count - 1, answerUpwards, { drawn })).toBe("Row");
-});
+] as const)(
+  "errors %s hand the focus on from one Retry to the next too (%#)",
+  async (_, drawn, count) => {
+    const answerUpwards = async ({ answer }: Errors) => {
+      for (let at = count - 1; at >= 0; at -= 1) {
+        await answer(at);
+        await tick(300, 100);
+      }
+    };
+    expect(await focusAmongErrors(count, count - 1, answerUpwards, { drawn })).toBe("Row");
+  }
+);
 
 test("the Retry of a write that has the focus from the Retry below it hands it on to nothing when somebody removes its item", async () => {
   const removed = async ({ answer, remove, retries }: Errors) => {
@@ -477,7 +482,13 @@ test("the Retry of a write that has the focus from the Retry below it hands it o
 });
 
 test.each([
-  ["a draw above pushes it out of the window and the browser moves the scroll by itself", 600, 1_400, 1_673, "Row"],
+  [
+    "a draw above pushes it out of the window and the browser moves the scroll by itself",
+    600,
+    1_400,
+    1_673,
+    "Row",
+  ],
   ["a draw above pushes it out of the window and the scroll stays", 600, 1_400, 891, "Row"],
   ["the reader scrolls it out of the window", 600, -182, 1_673, "the body"],
 ])("a Retry whose neighbour above goes first, when %s", async (_when, top, next, scroll, name) => {

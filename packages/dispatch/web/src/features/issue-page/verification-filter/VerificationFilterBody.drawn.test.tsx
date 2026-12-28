@@ -1719,8 +1719,8 @@ test("a refused read asked again reads as failed, with its Retry running, while 
         "the coverage read asked again does not read as failed, its Retry running, while its request is out"
       ).toEqual({
         failed: {
-        coverage: { error: null, failure: 1, retry: expect.any(Function), retrying: true },
-      },
+          coverage: { error: null, failure: 1, retry: expect.any(Function), retrying: true },
+        },
         state: "failed",
       })
     );

@@ -1449,7 +1449,8 @@ test.each([
 );
 
 const HELD = {
-  loading: /^This request is for a newer version than the text shown here\. That version is loading/,
+  loading:
+    /^This request is for a newer version than the text shown here\. That version is loading/,
   notRefreshed: /^This request is for a newer version than the text shown here, which could not/,
   textFailed: /^The text of this request could not be loaded\./,
   textLoading: /^The text of this request is still loading\./,

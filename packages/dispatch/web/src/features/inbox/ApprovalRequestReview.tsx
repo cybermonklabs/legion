@@ -373,7 +373,8 @@ export function ApprovalRequestReview({
         <p
           className={
             held !== null && PANE_SAYS.has(held)
-              ? "sr-only" : `basis-full min-w-0 text-xs ${textSecondaryOnCanvas}`
+              ? "sr-only"
+              : `basis-full min-w-0 text-xs ${textSecondaryOnCanvas}`
           }
           id={refusalId}
         >

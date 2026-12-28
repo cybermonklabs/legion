@@ -52,7 +52,10 @@ export function useStatementExcerpts(
     failure:
       error === undefined
         ? undefined
-        : { error, onRetry: () => void read.refetch(), reads: [{ error: read.error, fetchStatus: read.fetchStatus, stateNow }],
+        : {
+            error,
+            onRetry: () => void read.refetch(),
+            reads: [{ error: read.error, fetchStatus: read.fetchStatus, stateNow }],
           },
     statementOf,
   };

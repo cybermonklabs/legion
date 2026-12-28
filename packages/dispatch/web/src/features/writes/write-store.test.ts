@@ -1175,24 +1175,23 @@ test("a lapsed session's writes go once another login signs in", async () => {
 const NO_LONGER_THEIRS: Record<
   string,
   (writes: Writes, check: (login: string | undefined) => void) => void
-> =
-  {
-    "its person signs out": (_writes, check) => check(undefined),
-    "a sign-in check names another person": (_writes, check) => check("bob"),
-    "another person signs in": (writes, check) => {
-      check("bob");
-      writes.signedIn("bob");
-    },
-    "the session ends and a sign-in check names another person": (writes, check) => {
-      writes.signedIn(undefined);
-      check("bob");
-    },
-    "the session ends and another person signs in": (writes, check) => {
-      writes.signedIn(undefined);
-      check("bob");
-      writes.signedIn("bob");
-    },
-  };
+> = {
+  "its person signs out": (_writes, check) => check(undefined),
+  "a sign-in check names another person": (_writes, check) => check("bob"),
+  "another person signs in": (writes, check) => {
+    check("bob");
+    writes.signedIn("bob");
+  },
+  "the session ends and a sign-in check names another person": (writes, check) => {
+    writes.signedIn(undefined);
+    check("bob");
+  },
+  "the session ends and another person signs in": (writes, check) => {
+    writes.signedIn(undefined);
+    check("bob");
+    writes.signedIn("bob");
+  },
+};
 
 for (const [order, change] of Object.entries(NO_LONGER_THEIRS)) {
   test(`a page starts and keeps no write once ${order}`, async () => {

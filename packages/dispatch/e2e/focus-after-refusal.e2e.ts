@@ -427,10 +427,10 @@ for (const [how, scroll] of [
         { intervals: [200], message: "the scroll has come to rest" }
       )
       .toBe(true);
-    const read = await page.evaluateHandle(
-      ([x, y]) => document.elementFromPoint(x, y) as Element,
-      [READING_PANE_WIDTH / 2, 250] as const
-    );
+    const read = await page.evaluateHandle(([x, y]) => document.elementFromPoint(x, y) as Element, [
+      READING_PANE_WIDTH / 2,
+      250,
+    ] as const);
     const topOf = () => read.evaluate((node) => Math.round(node.getBoundingClientRect().top));
     const before = await topOf();
     reads.answer();
