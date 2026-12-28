@@ -44,6 +44,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		clk, logger := clock.Real(), slog.Default()
 		streamState := checkStreamAtStart(state.ctx, natsClient, clk, logger)
 		if streamState == streamMissing {
+			state.cancel()
 			natsClient.Close()
 			state.exitBoot()
 		}
