@@ -439,6 +439,7 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 	links = append(links, kept...)
 	for _, pair := range b.pairs {
 		link, already := indexed[pair.key()]
+		link.writer = pair.writer
 		if already && b.publicationSeq != nil && link.sourceSeq == nil {
 			publication, asserted := publications[link.key()]
 			link.sourceSeq = publication.sequence
@@ -599,6 +600,9 @@ func documentRefs(ctx context.Context, q store.Queryer, artifactID string) (map[
 }
 
 func (b *BlockIndexing) assertedLink(link indexedLink, writer model.Actor) graphstore.UncausedTuple {
+	if link.writer != nil {
+		writer = *link.writer
+	}
 	fromKind, address := link.from(b.refKey)
 	return graphstore.UncausedTuple{
 		Tuple: graphstore.Tuple{

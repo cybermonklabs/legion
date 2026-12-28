@@ -218,7 +218,11 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 		}
 	}
 	if row.attempt.commentID == nil {
-		comment, err := p.github.CreateIssueComment(ctx, token, owner, repo, row.number, row.commentBody())
+		body, err := p.closeComment(ctx, row)
+		if err != nil {
+			return err
+		}
+		comment, err := p.github.CreateIssueComment(ctx, token, owner, repo, row.number, body)
 		if err != nil {
 			return p.githubWriteRefusal(ctx, row, "post the close comment", err, false)
 		}

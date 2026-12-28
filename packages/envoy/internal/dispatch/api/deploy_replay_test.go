@@ -867,6 +867,12 @@ func TestARecordedDeployReachesAProjectItsWriterDoesNotSee(t *testing.T) {
 				dispatchRequest(t, rig.served, http.MethodPost, path, older, accessFull), http.StatusConflict)
 			requireEach("a repeat and a refusal", "reaches", 1, 1)
 
+			// The policy judges the event by the stored deploy that its id names, so the control keeps the server's payload.
+			var payload map[string]any
+			if err := rig.database.Pool.QueryRow(t.Context(), `select payload || '{"program": "control"}' from events
+				where project_key = 'ITEMOPEN' and type = 'deploy.written' and payload->>'program' = 'reaches'`).Scan(&payload); err != nil {
+				t.Fatal(err)
+			}
 			requests := storetest.Request(t, rig.database)
 			err := pgx.BeginFunc(store.WithViewer(t.Context(), store.Viewer{Open: true, Sees: []string{"ITEMOPEN"}}), requests.Pool, func(tx pgx.Tx) error {
 				projects, err := events.RepositoryProjects(t.Context(), tx, itemConsumerRepo)
@@ -877,7 +883,7 @@ func TestARecordedDeployReachesAProjectItsWriterDoesNotSee(t *testing.T) {
 					return fmt.Errorf("the request role reads the projects %v of the repository, want ITEMOPEN alone", projects)
 				}
 				_, err = events.NewBroker().AppendOnProjects(t.Context(), tx, projects, model.Event{
-					Type: delivery.DeployWrittenEventType, Actor: model.BrowserActor(accessFull), Payload: map[string]any{"program": "control"},
+					Type: delivery.DeployWrittenEventType, Actor: model.BrowserActor(accessFull), Payload: payload,
 				})
 				return err
 			})

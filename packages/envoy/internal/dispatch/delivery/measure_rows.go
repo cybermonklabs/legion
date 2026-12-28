@@ -222,6 +222,9 @@ func deploysOf(ctx context.Context, q store.Queryer, settings DeliverySettings, 
 }
 
 // earlierPullRequests reads the pull requests that runIDs shipped. everyRunID holds the runs of the whole statement.
+//
+// The offset makes Postgres look up the pull requests of each deploy. It has no statistics of lower(repo), so it expects
+// few pull requests of one repository, and could look up the deploy of every pull request instead.
 func earlierPullRequests(repo, runIDs, everyRunID, before string) string {
 	shippedBy := func(runIDs string) string {
 		return `from (
@@ -229,7 +232,10 @@ func earlierPullRequests(repo, runIDs, everyRunID, before string) string {
 			from unnest(` + runIDs + `::bigint[]) as window_run(run_id)
 			join deploys deploy on deploy.source = 'delivery_run' and deploy.run_id = window_run.run_id
 		) ship
-		join delivery_pull_requests on deploy_id = ship.ship_deploy
+		cross join lateral (
+			select ` + PullRequestColumns + `
+			from delivery_pull_requests where deploy_id = ship.ship_deploy offset 0
+		) delivery_pull_requests
 		where lower(repo) = lower(` + repo + `)`
 	}
 	return shippedBy(runIDs) + ` and merged_at < ` + before + `

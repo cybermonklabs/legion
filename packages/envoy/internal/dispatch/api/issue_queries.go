@@ -1870,6 +1870,19 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		})
 	}
 	_, atCut := asof.CutFrom(ctx)
+	readsEveryPullRequest := false
+	if parts.pullRequest && !atCut {
+		// The batch runs with this same viewer. Where it cannot be read, readVisibleIssuePullRequest refuses.
+		viewer, err := s.requestViewer(ctx)
+		readsEveryPullRequest = err == nil && (viewer.All || viewer.EveryProject)
+	}
+	if readsEveryPullRequest {
+		first.Queue(issuePullRequestStatement, key, nil, nil, true).QueryRow(func(row pgx.Row) error {
+			pullRequest, err := scanIssuePullRequest(row)
+			read.pullRequest = pullRequest
+			return err
+		})
+	}
 	if parts.designGates && !atCut {
 		first.Queue(issueDesignGatesStatement, key, model.GatedStepsKnown).Query(func(rows pgx.Rows) error {
 			scanned, err := scanIssueDesignGates(rows)
@@ -1902,7 +1915,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	if missing {
 		return issueRead{}, pgx.ErrNoRows
 	}
-	if parts.pullRequest && !atCut {
+	if parts.pullRequest && !atCut && !readsEveryPullRequest {
 		pullRequest, err := s.readVisibleIssuePullRequest(ctx, key)
 		if err != nil {
 			return issueRead{}, err
@@ -2195,7 +2208,11 @@ const issuePullRequestStatement = `
 
 func scanIssuePullRequest(row pgx.Row) (*issuePullRequest, error) {
 	var pullRequest issuePullRequest
-	if err := row.Scan(&pullRequest.Repo, &pullRequest.Number, &pullRequest.State, &pullRequest.URL); err != nil {
+	err := row.Scan(&pullRequest.Repo, &pullRequest.Number, &pullRequest.State, &pullRequest.URL)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
 		return nil, err
 	}
 	if pullRequest.URL == "" {
@@ -2232,11 +2249,7 @@ func (s *server) readVisibleIssuePullRequest(ctx context.Context, key string) (*
 			}
 		}
 	}
-	pull, err := scanIssuePullRequest(tx.QueryRow(ctx, issuePullRequestStatement, key, repositories, numbers, everyPull))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	return pull, err
+	return scanIssuePullRequest(tx.QueryRow(ctx, issuePullRequestStatement, key, repositories, numbers, everyPull))
 }
 
 func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, error) {

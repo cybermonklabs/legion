@@ -67,24 +67,19 @@ begin
     perform 1 from public.pull_request_items i where i.repo = v_repo and i.number = p_number for no key update;
     perform 1 from public.delivery_pull_requests d where regexp_replace(lower(d.repo), '\.git$', '') = v_repo and d.number = p_number
         order by d.repo for no key update;
-    -- An item begins with every commit that is stored for it, since the fill passes over a pull request that has its claims.
-    if not exists (select from public.pull_request_items i where i.repo = v_repo and i.number = p_number) then
-        select v_writes || coalesce(jsonb_agg(stored.head), '[]'::jsonb) into v_writes from (
-            select jsonb_build_object('head_sha', h.head_sha, 'head_ref', h.head_ref, 'read_via', h.read_via) as head
-            from public.pull_request_heads h
-            where regexp_replace(lower(h.repo), '\.git$', '') = v_repo and h.number = p_number
-            union all
-            select jsonb_build_object('head_sha', f.head_sha, 'read_via',
-                (select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1))
-            from public.pull_request_former_heads f
-            where regexp_replace(lower(f.repo), '\.git$', '') = v_repo and f.number = p_number
-        ) stored;
-    end if;
     -- A new item takes its claims with its first keys. A later update of them would stamp every row about the pull request.
+    -- A link or an issue can bring the first settlement. It gives the stored rows their claims, and the fill then passes
+    -- over them, so it makes their item too.
     insert into public.pull_request_items (repo, number, item_claim_issue_keys, item_claims_unread, item_own_claimed, item_words_unread)
     select v_repo, p_number, c.issue_keys, c.unread, c.own_claimed, c.words_unread
     from public.pull_request_item_claims(v_repo, p_number) c
-    where exists (select from jsonb_to_recordset(v_writes) w(head_sha text) where w.head_sha is not null)
+    where (exists (select from jsonb_to_recordset(v_writes) w(head_sha text) where w.head_sha is not null)
+            or exists (select from public.pull_request_heads h
+                where regexp_replace(lower(h.repo), '\.git$', '') = v_repo and h.number = p_number)
+            or exists (select from public.pull_request_former_heads f
+                where regexp_replace(lower(f.repo), '\.git$', '') = v_repo and f.number = p_number)
+            or exists (select from public.delivery_pull_requests d
+                where regexp_replace(lower(d.repo), '\.git$', '') = v_repo and d.number = p_number))
         and not exists (select from public.pull_request_items i where i.repo = v_repo and i.number = p_number)
     on conflict do nothing;
     insert into public.pull_request_item_heads (repo, number, head_sha, head_ref, read_via)
@@ -92,6 +87,19 @@ begin
         regexp_replace(lower(coalesce(w.read_via, '')), '\.git$', '')
     from jsonb_to_recordset(v_writes) w(head_sha text, head_ref text, read_via text)
     where w.head_sha <> ''
+    on conflict do nothing;
+    -- The repository that a head is read through holds rows of its former commits too.
+    insert into public.pull_request_item_heads (repo, number, head_sha, head_ref, read_via)
+    select distinct i.repo, i.number, i.head_sha, i.head_ref, through.read_via
+    from public.pull_request_item_heads i
+    cross join (
+        select distinct regexp_replace(lower(h.read_via), '\.git$', '') as read_via
+        from public.pull_request_heads h
+        where regexp_replace(lower(h.repo), '\.git$', '') = v_repo and h.number = p_number and h.read_via <> ''
+    ) through
+    where i.repo = v_repo and i.number = p_number
+        and not exists (select from public.pull_request_item_heads held
+            where held.repo = i.repo and held.number = i.number and held.head_sha = i.head_sha and held.read_via = through.read_via)
     on conflict do nothing;
     update public.pull_request_items i
     set own_issue_keys = array(select distinct k.key from (

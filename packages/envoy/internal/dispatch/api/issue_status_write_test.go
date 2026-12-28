@@ -476,10 +476,14 @@ func (r *markedWriteIDRig) requireOneRow(t *testing.T) {
 }
 
 // TestADaemonsTokenClosesAPrivateProjectsIssueOnlyWhereItNamesTheProject: Legion's daemon closes
-// an issue through this route with a job's token, which names no person.
+// an issue through this route with a job's token, which names no person. No token here names
+// secondPrivateProject, so each close runs for a reader from whom rows are withheld.
 func TestADaemonsTokenClosesAPrivateProjectsIssueOnlyWhereItNamesTheProject(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
+	requireTaken(t, "create "+secondPrivateProject, rig.asPerson(t, http.MethodPost, "/api/v1/projects",
+		map[string]any{"key": secondPrivateProject, "name": secondPrivateProject}), http.StatusCreated)
+	rig.alsoPrivate = []string{secondPrivateProject}
 	named := liveJobNamedToken(rig.caller.jkt)
 	named.Projects = []string{privateTestProject}
 	const namedJob, listingJob, unlistedJob = "a-job-naming-the-project", "a-public-job-listing-it", "a-public-job-listing-nothing"

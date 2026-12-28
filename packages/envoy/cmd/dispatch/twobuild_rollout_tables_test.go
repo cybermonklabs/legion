@@ -19,8 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// rolloutUse is a request of the release before, and the tables of this release's policies that it reaches. Its path, body and
-// holds may name a value that an earlier wave of its round kept, as {issue}.
+// rolloutUse is a request of the release before, and the tables of this release's policies that it reaches. The reads of a
+// document reach none: they join tables of documents, and a new column there can break a statement that names one bare. Its
+// path, body and holds may name a value that an earlier wave of its round kept, as {issue}.
 type rolloutUse struct {
 	tables             string
 	wave               int // the requests of a wave are sent at the same time, after those of the wave before
@@ -47,6 +48,8 @@ func rolloutUses(today time.Time) []rolloutUse {
 		{wave: 1, tables: "workflow_nodes workflow_tuples", method: http.MethodPut, path: "/api/v1/issues/{issue}/plans/{spec}", status: http.StatusOK, daemon: true,
 			body: `{` + rolloutDaemon + `,"generation":1,"source":"default","tasks":[{"id":"default","steps":["planner","implementer","tester","reviewer","acceptance:owner"]}]}`},
 
+		{wave: 1, tables: "graph_nodes refs", method: http.MethodPost, path: "/api/v1/issues/{issue}/artifacts", status: http.StatusCreated,
+			body: `{"name":"notes.md","content":"Uploaded beside dispatch://ROLL-2.\n"}`},
 		{wave: 1, tables: "comment_block_refs", method: http.MethodPost, path: "/api/v1/issues/{issue}/comments", body: both, status: http.StatusCreated},
 		{wave: 1, tables: "message_block_refs", method: http.MethodPost, path: "/api/v1/issues/{issue}/messages", body: both, status: http.StatusCreated},
 		{wave: 1, tables: "ask_block_refs", method: http.MethodPost, path: "/api/v1/issues/{issue}/asks", status: http.StatusCreated,
@@ -56,12 +59,17 @@ func rolloutUses(today time.Time) []rolloutUse {
 		{wave: 1, tables: "merge_window_stack_lending", method: http.MethodPost, path: "/api/v2/projects/ROLL/delivery-rank", status: http.StatusOK,
 			body: `{"returned":[],"starting":["ROLL-1","ROLL-2"]}`},
 
+		{wave: 2, tables: "block_refs refs graph_tuples", method: http.MethodPost, path: "/api/v1/artifacts/{spec}/edits", status: http.StatusOK,
+			body: `{"ops":[{"op":"insert","after":"end","markdown":"Edited after dispatch://ROLL-2.\n"}]}`},
 		{wave: 2, tables: "priority_nodes", method: http.MethodPatch, path: "/api/v1/priorities/p-{spec}", body: `{"title":"Keep every answer of {issue}"}`, status: http.StatusOK},
 		{wave: 2, tables: "priority_tuples priority_members", method: http.MethodPatch, path: "/api/v1/issues/{issue}", body: `{"advances":["p-{spec}"]}`, status: http.StatusOK},
 		{wave: 2, tables: "workflow_nodes workflow_tuples", method: http.MethodPut, path: "/api/v1/issues/{issue}/steps/{ask}", status: http.StatusOK, daemon: true,
 			body: `{` + rolloutDaemon + `,"task":"default","step":2,"kind":"step","role":"implementer","type":"implementation","generation":1,"agent":"legion-implementer","started_at":"2026-12-01T10:00:00Z"}`},
 
 		rolloutGet("events", "/api/v1/issues/{issue}/events", "comment.created"),
+		rolloutGet("", "/api/v1/issues/{issue}/artifacts", "notes.md"),
+		rolloutGet("", "/api/v1/artifacts/{spec}/text", "Edited after"),
+		rolloutGet("", "/api/v1/artifacts/{spec}/blocks", `"id"`),
 		rolloutGet("backlink_counts backlink_marks backlink_pending", "/api/v1/issues/{issue}/asks", "{ask}"),
 		rolloutGet("block_refs refs ask_block_refs comment_block_refs message_block_refs graph_tuples", "/api/v1/references?to=dispatch://ROLL-1", "{issue}"),
 		rolloutGet("refs graph_nodes", "/api/v1/issues/{issue}/references", "ROLL-1"),
@@ -162,11 +170,11 @@ func (r *rolloutRounds) sendOne(t *testing.T, p *dispatchProcess, when string, u
 	path := named.Replace(use.path)
 	answer, err := p.trySend(use.method, path, named.Replace(use.body), header)
 	if err != nil {
-		t.Errorf("%s: %s %s, which names %s: %v", when, use.method, path, use.tables, err)
+		t.Errorf("%s: %s %s, for the tables %q: %v", when, use.method, path, use.tables, err)
 		return ""
 	}
 	if holds := named.Replace(use.holds); answer.status != use.status || !strings.Contains(string(answer.body), holds) {
-		t.Errorf("%s: %s %s, which names %s: %s, want %d and %q in it", when, use.method, path, use.tables, answer, use.status, holds)
+		t.Errorf("%s: %s %s, for the tables %q: %s, want %d and %q in it", when, use.method, path, use.tables, answer, use.status, holds)
 	}
 	return string(answer.body)
 }

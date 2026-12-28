@@ -1,1 +1,2 @@
-drop index concurrently if exists public.merge_bot_staging_cancels_run;
+set local lock_timeout = '500ms';
+drop index public.merge_bot_staging_cancels_run;

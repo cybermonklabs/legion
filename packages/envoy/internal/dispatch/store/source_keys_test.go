@@ -27,9 +27,9 @@ const oldSources = `
 	insert into asks (id, issue_key, artifact_id, author, question) values
 		('9d000000-0000-4000-8000-000000000021', 'KEYCASE-1', null, '{"kind":"user","id":"carol"}', 'on an issue'),
 		('9d000000-0000-4000-8000-000000000022', null, '9d000000-0000-4000-8000-000000000002', '{"kind":"user","id":"carol"}', 'on a document');
-	insert into comments (id, issue_key, author, body, reply_to, replies_to_quote, created_at) values
-		('9d000000-0000-4000-8000-000000000031', 'KEYCASE-2', '{"kind":"user","id":"carol"}', 'quoted words', null, null, '2026-01-01'),
-		('9d000000-0000-4000-8000-000000000032', 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'a reply', '9d000000-0000-4000-8000-000000000031', 'quoted words', '2026-01-02');
+	insert into comments (id, issue_key, artifact_id, author, body) values
+		('9d000000-0000-4000-8000-000000000031', 'KEYCASE-2', null, '{"kind":"user","id":"carol"}', 'on an issue'),
+		('9d000000-0000-4000-8000-000000000032', null, '9d000000-0000-4000-8000-000000000002', '{"kind":"user","id":"carol"}', 'on a document');
 	insert into messages (id, issue_key, target, author, body) values
 		('9d000000-0000-4000-8000-000000000041', 'KEYCASE-1', null, '{"kind":"user","id":"carol"}', 'on an issue'),
 		('9d000000-0000-4000-8000-000000000042', null, 'session:s-reader', '{"kind":"session","id":"s-old","project":"SEEDB"}', 'a direct message');
@@ -78,12 +78,12 @@ func TestASourceGetsTheKeysThatTheKeyFillGivesIt(t *testing.T) {
 	}{
 		{"a question on an issue", "asks", "9d000000-0000-4000-8000-000000000021", []string{"SEEDA"}, false},
 		{"a question on a document", "asks", "9d000000-0000-4000-8000-000000000022", []string{"SEEDB"}, true},
-		{"a comment", "comments", "9d000000-0000-4000-8000-000000000031", []string{"SEEDB"}, false},
-		{"a comment that quotes a comment", "comments", "9d000000-0000-4000-8000-000000000032", []string{"SEEDA", "SEEDB"}, true},
+		{"a comment on an issue", "comments", "9d000000-0000-4000-8000-000000000031", []string{"SEEDB"}, false},
+		{"a comment on a document", "comments", "9d000000-0000-4000-8000-000000000032", []string{"SEEDB"}, true},
 		{"a message on an issue", "messages", "9d000000-0000-4000-8000-000000000041", []string{"SEEDA"}, false},
 		{"a direct message", "messages", "9d000000-0000-4000-8000-000000000042", []string{"SEEDB"}, false},
 		{"a document", "artifacts", "9d000000-0000-4000-8000-000000000001", []string{"SEEDA"}, false},
-		{"a version of a document", "artifact_versions", "9d000000-0000-4000-8000-000000000012", []string{"SEEDB"}, false},
+		{"a version of a document", "artifact_versions", "9d000000-0000-4000-8000-000000000012", []string{"SEEDB"}, true},
 		{"a file of a conversation", "artifacts", "9d000000-0000-4000-8000-000000000003", []string{"SEEDB"}, true},
 		{"the title of a session", "session_titles", "s-old", []string{"SEEDB"}, false},
 		{"a check result", "check_results", "9d000000-0000-4000-8000-000000000051", []string{"SEEDA", "SEEDA"}, true},

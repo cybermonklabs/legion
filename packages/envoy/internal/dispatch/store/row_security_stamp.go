@@ -53,8 +53,12 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if sessions != "" {
-		body.WriteString("t := new;\n" + sessions)
+	values, err := l.stampValueSteps(name)
+	if err != nil {
+		return "", err
+	}
+	if locks := sessions + values; locks != "" {
+		body.WriteString("t := new;\n" + locks)
 	}
 	owner := ""
 	if table.Writer && !table.TargetOnly && table.Owner != "" {

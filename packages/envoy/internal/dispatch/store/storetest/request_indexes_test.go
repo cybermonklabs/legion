@@ -252,6 +252,7 @@ func TestTheIndexCheckGivesAReasonForEachTextThatItSkips(t *testing.T) {
 		{"set local lock_timeout = '1s'", []string{"set"}},
 		{"-- a comment; of its own line\nSET LOCAL lock_timeout = '1;s' -- and one at the end", []string{"set"}},
 		{"savepoint kept; set local statement_timeout = 5;", []string{"savepoint", "set"}},
+		{"fetch forward 500 from listed", []string{"fetch"}},
 		{"/* only */ -- comments", []string{"no command"}},
 		{"-- a comment\nselect 1 -- and one at the end", nil},
 		{"set local statement_timeout = 5; select 1", nil},
@@ -261,6 +262,28 @@ func TestTheIndexCheckGivesAReasonForEachTextThatItSkips(t *testing.T) {
 		if (reason != "") != (len(tc.names) != 0) || slices.ContainsFunc(tc.names, func(name string) bool { return !strings.Contains(reason, name) }) {
 			t.Errorf("the reason to skip %q is %q, want one that names %q, or none", tc.sql, reason, tc.names)
 		}
+	}
+}
+
+func TestTheIndexCheckJudgesACursorWhereItIsDeclared(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t)
+
+	report, err := checkStatements(ctx, conn, []requestStatement{
+		{sql: "declare listed no scroll cursor for select i.key from unnest($1::text[], $2::text[]) p(a, b) join issues i on i.key = coalesce(p.a, p.b)", place: "the declaration"},
+		{sql: "fetch forward 500 from listed", place: "the fetch"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.ContainsFunc(report.faults, func(f IndexFault) bool {
+		return f.Table == "issues" && slices.Equal(f.Without, []string{"key"})
+	}) || slices.ContainsFunc(report.faults, func(f IndexFault) bool { return f.Place != "the declaration" }) {
+		t.Errorf("the check answered %v, want the loss of issues.key at the declaration alone", report.faults)
+	}
+	if len(report.skipped) != 1 || report.skipped[0].first.place != "the fetch" {
+		t.Errorf("the check skipped %v, want the fetch alone", report.skipped)
 	}
 }
 
@@ -380,6 +403,30 @@ func TestTheIndexCheckJudgesWholeReadsAndNeverPassesAnEmptyTable(t *testing.T) {
 	var rows int
 	if err := database.Pool.QueryRow(ctx, "select count(*) from whole_probe").Scan(&rows); err != nil || rows != 0 {
 		t.Errorf("whole_probe holds %d rows after the check, %v, want its work rolled back", rows, err)
+	}
+}
+
+func TestTheIndexCheckReportsACursorOverATableReadWhole(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t, `
+		create table cursor_probe (word text not null check (word <> 'x'), project_key text);
+		create index on cursor_probe (lower(word));
+		alter table cursor_probe enable row level security;
+		create policy viewer on cursor_probe to dispatch_app using (project_key is null and (select dispatch_viewer_open()));
+		grant select on cursor_probe to dispatch_app`)
+
+	report, err := checkStatements(ctx, conn, []requestStatement{
+		{sql: "declare listed no scroll cursor for select word from cursor_probe where lower(word) = $1", place: "the declaration"},
+		{sql: "fetch forward 500 from listed", place: "the fetch"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.ContainsFunc(report.faults, func(f IndexFault) bool {
+		return f.Table == "cursor_probe" && f.Whole && f.Place == "the declaration" && slices.Equal(f.Bitmaps, []string{"off", "on"})
+	}) {
+		t.Errorf("the check answered %v, want cursor_probe read whole at the declaration, with and without bitmap scans", report.faults)
 	}
 }
 

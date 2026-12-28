@@ -62,17 +62,15 @@ func configureRepositoryEvents(classes RowSecurityList) {
 
 	// The types are one edge, since PostgreSQL takes a condition that the branches of an OR share out of it, and under a
 	// join it then searches no index of one branch for that condition.
-	pullRequest := secondProjectOf(rowOf("pull_request_heads", eventOfType(pullRequestEventTypes...)+
-		" and "+numberNamed("number", "t.payload ->> 'number'")+" and lower(p.repo) = lower("+eventRepository+")"))
+	pullRequest := secondProjectOf(lateRowOf("pull_request_items", eventOfType(pullRequestEventTypes...)+
+		" and "+numberNamed("number", "t.payload ->> 'number'")+" and p.repo = lower("+eventRepository+")"))
 	pullRequest.Lookup = eventNamedRow + " = p.number::text"
 
-	lent := listedTargetsOf(lendingPullRequests, arrayLists(lendingPullRequests))
-	for index := range lent {
-		lent[index].On = lendingChanged + " and " + strings.ReplaceAll(lent[index].On, "t.repo", eventRepository)
-	}
+	lent := listedTargetOf(lendingPullRequests, arrayLists(lendingPullRequests))
+	lent.On = lendingChanged + " and " + strings.ReplaceAll(lent.On, "t.repo", eventRepository)
 
 	events := classes["events"]
-	events.Targets = slices.Concat(events.Targets, from{written, recorded}, pullRequestTargetsOf(pullRequest), lent)
+	events.Targets = append(slices.Clone(events.Targets), written, recorded, pullRequest, lent)
 	events.SourceRule, events.Repository = true, eventRepository
 	events.SourceRuleFor = eventOfType(append([]string{"merge_window.stack_lending_changed"}, repositoryCopyKinds...)...)
 	events.EveryProjectWhen = groupRecorded

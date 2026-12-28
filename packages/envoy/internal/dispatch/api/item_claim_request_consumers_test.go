@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -237,6 +238,34 @@ func (f itemConsumerFixture) checkGoingWriter(t *testing.T, login string, want [
 	}
 }
 
+// makePrivateDuringARead makes the hidden project private once a read of the visible issue has read its caller's
+// projects. That read may answer for the access before or after, but for one of them: it holds both the hidden issue that
+// waits for the visible one and the pull request that the hidden project claims, or neither.
+func (f itemConsumerFixture) makePrivateDuringARead(t *testing.T) {
+	t.Helper()
+	requireTaken(t, "have the hidden issue wait for the visible one", f.send(t, http.MethodPatch, "/api/v1/issues/"+f.hidden,
+		map[string]any{"blocked_by": []string{f.visible}}, accessOwner), http.StatusOK)
+	commits := storetest.NewCommitBetweenReads(access.Marker + "VisibleProjectsSQL")
+	handler, _, _ := newTestServer(t, testServerOptions{store: storetest.TracedStore(t, f.database, commits)})
+	commits.Arm(func() { f.makePrivate(t, "ITEMHIDE") })
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+f.visible, nil, accessFull)
+	if !commits.Fired() {
+		t.Fatal("no project turned private while the issue was read")
+	}
+	requireTaken(t, "read the issue while a project turns private", response, http.StatusOK)
+	answer := decodeBody[struct {
+		PullRequest *issuePullRequest `json:"pull_request"`
+		Blocks      []string          `json:"blocks"`
+	}](t, response)
+	if answer.PullRequest == nil {
+		t.Fatalf("the read names no pull request, want #7101 or #7105: %s", response.Body)
+	}
+	if (answer.PullRequest.Number == 7105) != slices.Contains(answer.Blocks, f.hidden) {
+		t.Errorf("one read names #%d and the blocked issues %v, which mixes the access before the project turned private with the access after",
+			answer.PullRequest.Number, answer.Blocks)
+	}
+}
+
 func TestItemClaimRequestConsumersProtectTheirRealAnswersBeforeAndAfterFill(t *testing.T) {
 	requireRelationshipSnapshotDatabase(t)
 	f := newItemConsumerFixture(t)
@@ -247,7 +276,7 @@ func TestItemClaimRequestConsumersProtectTheirRealAnswersBeforeAndAfterFill(t *t
 		f.checkMergeBot(t, accessFull, bothGroups)
 		f.checkGoingWriter(t, accessFull, itemConsumerNumbers)
 	})
-	f.makePrivate(t, "ITEMHIDE")
+	f.makePrivateDuringARead(t)
 	for _, phase := range []string{"before fill", "after fill"} {
 		if phase == "after fill" {
 			if err := f.database.FillKeys(t.Context(), slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {

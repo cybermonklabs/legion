@@ -337,12 +337,11 @@ func keylessColumns() []string {
 			workflow_run_launches workflow_run_reports workflow_tuples`,
 		"subject_project": `artifacts events graph_nodes`,
 		"maker_key":       `search_records`,
-		"target_project_key": `delivery_pull_requests delivery_run_jobs delivery_run_warnings delivery_runs deploys merge_bot_outcomes
-			merge_bot_pull_request_claims merge_bot_staging_left merge_bot_tells merge_window_events merge_window_label_writes
-			pull_request_former_heads pull_request_heads pull_request_link_reads`,
-		"target_project_keys": `branch_commits ci_check_map_heads ci_check_maps commit_holds commit_pull_reads merge_bot_merges
-			merge_bot_run_causes merge_bot_staging_cancels merge_bot_staging_pushes merge_bot_stagings merge_bot_tree_checks
-			merge_window_stack_lending`,
+		"target_project_keys": `branch_commits ci_check_map_heads ci_check_maps commit_holds commit_pull_reads delivery_pull_requests
+			delivery_run_jobs delivery_run_warnings delivery_runs deploys merge_bot_merges merge_bot_outcomes merge_bot_pull_request_claims
+			merge_bot_run_causes merge_bot_staging_cancels merge_bot_staging_left merge_bot_staging_pushes merge_bot_stagings merge_bot_tells
+			merge_bot_tree_checks merge_window_events merge_window_label_writes merge_window_stack_lending pull_request_former_heads
+			pull_request_heads pull_request_link_reads`,
 	} {
 		for _, table := range strings.Fields(tables) {
 			keys = append(keys, table+"."+column)
@@ -609,9 +608,19 @@ func finishKeyFill(t *testing.T, builds *twoBuilds) {
 	}
 }
 
+// requirePreviousBuildKeepsItsAnswers compares what the previous build answers on this release's schema with what it answered
+// on its own. Its servers go on after the migrations have run, until the new ones have taken their place.
+func requirePreviousBuildKeepsItsAnswers(t *testing.T, builds *twoBuilds, manifest, reading versionManifest) {
+	t.Helper()
+	if lines, _ := manifest.differences(reading, oneBuild); len(lines) > 0 {
+		t.Errorf("on this release's schema the %s answers %d of its %d reads otherwise than on its own:\n%s",
+			builds.previousName(), len(lines), len(manifest.reads), strings.Join(lines, "\n"))
+	}
+}
+
 // requireEachReadAnswersAsThePreviousBuild has the previous build write rows of every kind and answer each read, at its
-// own schema. Then it migrates the database, fills the keys if filled says so, and compares the current build's answers.
-// The caller sends the reads of both.
+// own schema. Then it migrates the database, fills the keys if filled says so, and compares the answers of both builds
+// there. The caller sends the reads of both.
 // The previous build's versions of a document have a test of their own.
 func requireEachReadAnswersAsThePreviousBuild(t *testing.T, caller readCaller, filled bool) {
 	t.Helper()
@@ -630,13 +639,14 @@ func requireEachReadAnswersAsThePreviousBuild(t *testing.T, caller readCaller, f
 	if answer := manifest.answers[openAsks.key()]; !strings.Contains(string(answer.body), world.ask) {
 		t.Fatalf("the previous build does not list the project's open question: %d %s", answer.status, abbreviatedBody(answer.body))
 	}
-	stopProcess(t, previous)
 
 	keys := keysToCome(t, builds, keylessColumns()...)
 	migrateWithoutFill(t, builds)
 	if filled {
 		finishKeyFill(t, builds)
 	}
+	requirePreviousBuildKeepsItsAnswers(t, builds, manifest, readEvery(reads, readWithoutClocks(t, previous, caller.header)))
+	stopProcess(t, previous)
 	current := builds.startCurrent(t, env)
 	if filled {
 		testwait.Until(t, "every key fill to have ended", func() (string, bool) {

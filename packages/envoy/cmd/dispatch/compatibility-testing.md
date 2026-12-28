@@ -24,7 +24,7 @@ Add a request that reaches the table to `rolloutUses`, or say in `rolloutReasons
 
 ## Every read over the previous release's rows
 
-The tests whose names begin with `TestEachRead` have the previous release write rows and answer each `GET` route, migrate the database, and compare this source's answers.
+The tests whose names begin with `TestEachRead` have the previous release write rows and answer each `GET` route, migrate the database, and compare the answers that the previous release and this source then give.
 While the key fill is paused, those rows lack the keys that row security reads.
 
 A route that both builds serve needs a row of the world in `twobuild_key_fill_reads_test.go`, or a reason in `unreadRoutes`.

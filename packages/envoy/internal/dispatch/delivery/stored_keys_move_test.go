@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -94,11 +96,14 @@ from (values
 ) copied(place, type, on_issue, payload);
 `
 
+func rowsAbout(number int, commit string) string {
+	return strings.NewReplacer("<number>", strconv.Itoa(number), "<commit>", commit,
+		"<group>", "00000000-0000-4000-8000-0000000000aa", "<staging>", "00000000-0000-4000-8000-0000000000bb").Replace(rowsAboutPullRequest)
+}
+
 func (m *everyMove) storeRowsAbout(number int) {
 	m.t.Helper()
-	rows := strings.NewReplacer("<number>", strconv.Itoa(number), "<commit>", firstSourceHead(number),
-		"<group>", "00000000-0000-4000-8000-0000000000aa", "<staging>", "00000000-0000-4000-8000-0000000000bb").Replace(rowsAboutPullRequest)
-	if _, err := m.pool.Exec(m.ctx, rows); err != nil {
+	if _, err := m.pool.Exec(m.ctx, rowsAbout(number, firstSourceHead(number))); err != nil {
 		m.t.Fatalf("store the rows about #%d: %v", number, err)
 	}
 }
@@ -416,6 +421,10 @@ func TestAWriteThatMovesNoClaimReadsNoRowBelowThePullRequest(t *testing.T) {
 		if _, err := tx.Exec(m.ctx, change, args...); err != nil {
 			t.Fatal(err)
 		}
+		// PostgreSQL counts here too what the connection's last transaction did, until it has flushed that.
+		if _, err := tx.Exec(m.ctx, `select pg_stat_force_next_flush()`); err != nil {
+			t.Fatal(err)
+		}
 		if err := tx.QueryRow(m.ctx, `select coalesce(sum(seq_scan + coalesce(idx_scan, 0)), 0), coalesce(sum(n_tup_upd), 0)
 			from pg_stat_xact_user_tables where relname = any($1)`, below).Scan(&reads, &writes); err != nil {
 			t.Fatal(err)
@@ -435,6 +444,56 @@ func TestAWriteThatMovesNoClaimReadsNoRowBelowThePullRequest(t *testing.T) {
 	}
 }
 
+// A row about a pull request reads its item or its commit alone. So a statement stamps it once, whatever else of the pull
+// request changes with it. Only a row that follows the pull request in several ways is stamped once for each.
+func TestAWriteStampsEachRowAboutThePullRequestOnce(t *testing.T) {
+	t.Parallel()
+	m, _, _ := newKeyedPullRequest(t, true, "")
+	sources := []string{"pull_request_heads", "pull_request_items", "pull_request_item_heads", "delivery_pull_requests"}
+	for _, write := range []struct {
+		name, change string
+		value        any
+		repeated     map[string]int
+	}{
+		{"a move to another project", `update pull_request_heads set issue_key = $1 where repo = 'acme/gadgets' and number = $2`, movedToProject, map[string]int{}},
+		{"a push that moves nothing", `update pull_request_heads set head_sha = $1 where repo = 'acme/gadgets' and number = $2`, pushedCommit, map[string]int{}},
+	} {
+		tx, err := m.pool.Begin(m.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := LockPullRequestHead(m.ctx, tx, gadgetsRepo, keyedPullRequest); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(m.ctx, write.change, write.value, keyedPullRequest); err != nil {
+			t.Fatal(err)
+		}
+		repeated, stamped := map[string]int{}, 0
+		for _, name := range sourceRuledTables() {
+			if slices.Contains(sources, name) {
+				continue
+			}
+			var rows, stamps int
+			if err := tx.QueryRow(m.ctx, `select (select count(*) from `+name+`), n_tup_upd from pg_stat_xact_user_tables where relname = $1`, name).Scan(&rows, &stamps); err != nil {
+				t.Fatalf("count the stamps of %s: %v", name, err)
+			}
+			stamped += stamps
+			if stamps > rows {
+				repeated[name] = stamps / rows
+			}
+		}
+		if err := tx.Rollback(m.ctx); err != nil {
+			t.Fatal(err)
+		}
+		if !maps.Equal(repeated, write.repeated) {
+			t.Errorf("%s stamps a row this often: %v, want %v and every other row once", write.name, repeated, write.repeated)
+		}
+		if stamped == 0 {
+			t.Errorf("%s stamps no row, so the count sees nothing", write.name)
+		}
+	}
+}
+
 const formerCommit, pushedCommit = "0987654321098765432109876543210987654321", "1234567890123456789012345678901234567890"
 
 func executing(sql string, args ...any) func(m *everyMove) {
@@ -447,9 +506,15 @@ func executing(sql string, args ...any) func(m *everyMove) {
 }
 
 var (
-	closing    = executing(`update pull_request_heads set state = 'closed', event_at = now() where repo = $1 and number = $2`, gadgetsRepo, keyedPullRequest)
-	settling   = executing(`select settle_pull_request_item_claim_marks($1, $2)`, gadgetsRepo, keyedPullRequest)
-	startFill  = executing(`insert into key_fills (table_name, started_at) values ('pull_request_heads_item_claims', now())`)
+	closing   = executing(`update pull_request_heads set state = 'closed', event_at = now() where repo = $1 and number = $2`, gadgetsRepo, keyedPullRequest)
+	settling  = executing(`select settle_pull_request_item_claim_marks($1, $2)`, gadgetsRepo, keyedPullRequest)
+	startFill = executing(`insert into key_fills (table_name, started_at) values ('pull_request_heads_item_claims', now())`)
+	queueing  = func(m *everyMove) {
+		m.t.Helper()
+		if err := QueueObservedPullRequest(m.ctx, m.pool, gadgetsRepo, keyedPullRequest); err != nil {
+			m.t.Fatalf("queue the pull request for a read of its words: %v", err)
+		}
+	}
 	fillClaims = executing(`select fill_pull_request_item_claims(repo, number) from pull_request_heads where item_claim_issue_keys is null`)
 )
 
@@ -457,40 +522,82 @@ var (
 type recordingPart struct{ function, condition string }
 
 var (
-	storedCommits = recordingPart{
-		"settle_pull_request_item_claim_marks(text,integer,jsonb)", "not exists (select from public.pull_request_items i where i.repo = v_repo and i.number = p_number) then",
-	}
+	storedCommits     = recordingPart{"pull_request_items_item_heads()", "stored.head_sha <> ''"}
+	forkedCommits     = recordingPart{"settle_pull_request_item_claim_marks(text,integer,jsonb)", "h.read_via <> ''"}
 	replacedHead      = recordingPart{"pull_request_heads_item_claims()", "o.head_sha <> ''"}
 	deletedFormerHead = recordingPart{"pull_request_former_heads_item_heads()", "f.head_sha <> '' and not exists"}
 )
 
+const forkOfGadgets = "acme/gadgets-fork"
+
+func committing(sql string, _ []any) bool { return sql == "commit" }
+
+var pushingCommit = crossingWriter{"the push", func(ctx context.Context, pool *store.Pool) error {
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if err := LockPullRequestHead(ctx, tx, gadgetsRepo, keyedPullRequest); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update pull_request_heads set head_sha = $3, event_at = now() where repo = $1 and number = $2`,
+			gadgetsRepo, keyedPullRequest, pushedCommit)
+		return err
+	})
+}}
+
+// crossing pushes to the pull request and queues it for a read of its words in two transactions at once. The one that
+// comes second waits until the other has written and only has to commit.
+func crossing(queuedFirst bool) func(m *everyMove) {
+	return func(m *everyMove) {
+		m.t.Helper()
+		queue := crossingWriter{"the queued read", func(ctx context.Context, pool *store.Pool) error {
+			return QueueObservedPullRequest(ctx, pool, gadgetsRepo, keyedPullRequest)
+		}}
+		if queuedFirst {
+			runCrossing(m.t, m.pool, queue, committing, pushingCommit)
+		} else {
+			runCrossing(m.t, m.pool, pushingCommit, committing, queue)
+		}
+	}
+}
+
+// headItHad stands in firstWrites for the commit that the pull request had as its head.
+const headItHad = "the head"
+
 // firstWrites are the ways in which a pull request of the release before is written first. Without the parts in needs, the
-// write loses the commit lost, or the head that the pull request had where lost is empty.
+// write loses the commits lost.
 var firstWrites = []struct {
 	name  string
 	run   func(m *everyMove)
 	needs []recordingPart
-	lost  string
+	lost  []string
 }{
 	{
 		"its delivery row", executing(`update delivery_pull_requests set url = url || '/files' where repo = $1 and number = $2`, gadgetsRepo, keyedPullRequest),
-		[]recordingPart{storedCommits}, formerCommit,
+		[]recordingPart{storedCommits}, []string{headItHad, formerCommit},
 	},
-	{"its link", func(m *everyMove) { m.linkMoves(m.issues.bystander) }, []recordingPart{storedCommits, deletedFormerHead}, formerCommit},
+	{"its link", func(m *everyMove) { m.linkMoves(m.issues.bystander) }, []recordingPart{storedCommits}, []string{headItHad, formerCommit}},
+	{"a queued read of its words", queueing, []recordingPart{storedCommits}, []string{headItHad, formerCommit}},
+	{"a push while the queued read commits", crossing(true), []recordingPart{storedCommits}, []string{headItHad, formerCommit}},
+	{"a queued read while a push commits", crossing(false), []recordingPart{storedCommits}, []string{formerCommit}},
+	{"a fork that its head is read through later", func(m *everyMove) {
+		fillClaims(m)
+		executing(`update pull_request_heads set read_via = $3 where repo = $1 and number = $2`, gadgetsRepo, keyedPullRequest, forkOfGadgets)(m)
+		executing(`update ci_check_runs set repo = $1`, forkOfGadgets)(m)
+		executing(`update ci_workflow_jobs set repo = $1`, forkOfGadgets)(m)
+	}, []recordingPart{forkedCommits}, []string{formerCommit}},
 	{
 		"the end of its head row after a rename", executing(`delete from pull_request_heads where repo = $1 and number = $2`, gadgetsRepo, keyedPullRequest),
-		[]recordingPart{deletedFormerHead}, formerCommit,
+		[]recordingPart{deletedFormerHead}, []string{formerCommit},
 	},
 	{
 		"a push that no former head records", executing(`update pull_request_heads set head_sha = $3, event_at = now() where repo = $1 and number = $2`, gadgetsRepo, keyedPullRequest, pushedCommit),
-		[]recordingPart{replacedHead}, "",
+		[]recordingPart{replacedHead}, []string{headItHad},
 	},
-	{"its closing", closing, []recordingPart{deletedFormerHead}, formerCommit},
+	{"its closing", closing, []recordingPart{deletedFormerHead}, []string{formerCommit}},
 }
 
 // commitsAnOutsiderReads runs steps on a pull request of the release before, whose commits no item holds yet, closes it,
-// and returns its head and former head, and which of the two have a check or a job that an outsider to a project that
-// claims the pull request reads. A closed pull request keeps its former commits in its item alone.
+// and returns its first head, and which of its commits have a check or a job that an outsider to a project that claims the
+// pull request reads. A closed pull request keeps its former commits in its item alone.
 func commitsAnOutsiderReads(t *testing.T, steps ...func(m *everyMove)) (head string, read []string) {
 	t.Helper()
 	m, database, _ := newKeyedPullRequest(t, false, movedToProject)
@@ -519,7 +626,11 @@ func commitsAnOutsiderReads(t *testing.T, steps ...func(m *everyMove)) (head str
 	if !reads("a commit of no pull request") {
 		t.Fatal("an outsider reads no row of a commit that no pull request names, so the reads show nothing")
 	}
-	for _, commit := range []string{head, formerCommit} {
+	commits := []string{head, formerCommit}
+	if now := readHead(t, m.ctx, m.pool, gadgetsRepo, keyedPullRequest).HeadSHA; now != head {
+		commits = append(commits, now)
+	}
+	for _, commit := range commits {
 		if reads(commit) {
 			read = append(read, commit)
 		}
@@ -554,12 +665,12 @@ func TestNoCommitIsLostWhileTheFillRuns(t *testing.T) {
 				}
 			}
 			head, read := commitsAnOutsiderReads(t, without, write.run, settling, startFill, fillClaims)
-			want := write.lost
-			if want == "" {
-				want = head
+			want := slices.Clone(write.lost)
+			if at := slices.Index(want, headItHad); at >= 0 {
+				want[at] = head
 			}
-			if !slices.Equal(read, []string{want}) {
-				t.Errorf("without what the write needs, an outsider reads the rows of the commits %v, want those of %s alone", read, want)
+			if !slices.Equal(read, want) {
+				t.Errorf("without what the write needs, an outsider reads the rows of the commits %v, want those of %v alone", read, want)
 			}
 		})
 	}

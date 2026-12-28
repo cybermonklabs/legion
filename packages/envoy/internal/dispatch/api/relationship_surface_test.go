@@ -624,6 +624,11 @@ func TestBacklinkCountsRespectEveryReader(t *testing.T) {
 	t.Parallel()
 	tour, ask, issue, hiddenIssue := relationshipCountFixture(t)
 	ownerReads := relationshipDeclaredOwnerReads(t, tour.database)
+	const limited = "count-limited@example.com"
+	readers := []struct {
+		login string
+		want  int
+	}{{"alice", 2}, {"bob", 1}, {limited, 1}}
 	for _, consumer := range []struct{ name, path, pattern string }{
 		{"ask", "/api/v2/asks/" + ask, "/api/v2/asks/{id}"},
 		{"issue asks", "/api/v1/issues/" + issue + "/asks", "/api/v1/issues/{key}/asks"},
@@ -645,10 +650,7 @@ func TestBacklinkCountsRespectEveryReader(t *testing.T) {
 			if route.Pattern == "" {
 				t.Fatalf("no mounted route for %s", consumer.path)
 			}
-			for _, reader := range []struct {
-				login string
-				want  int
-			}{{"alice", 2}, {"bob", 1}, {"count-limited@example.com", 1}} {
+			for _, reader := range readers {
 				observation := &relationshipSQLObservation{}
 				response := tour.serve(relationshipObservedRequest(newDispatchRequest(t, http.MethodGet, consumer.path, nil, reader.login), observation))
 				observation.requireDeclared(t, route, ownerReads, reader.login, false)
@@ -685,6 +687,44 @@ func TestBacklinkCountsRespectEveryReader(t *testing.T) {
 			}
 		})
 	}
+
+	type place struct{ path, member string }
+	counts := []place{
+		{"/api/v1/issues/" + issue, "referenced_by_count"},
+		{"/api/v2/issues/" + issue + "?include=referenced_by_count", "referenced_by_count"},
+	}
+	every := append(slices.Clone(counts),
+		place{"/api/v1/issues/" + issue + "/references?counts=only", "referenced_by_count"},
+		place{"/api/v2/issues/" + issue + "/references?relation=linked_from", "total"},
+		place{"/api/v2/references?to=" + url.QueryEscape("dispatch://"+issue), "total"},
+	)
+	requireIssueCounts := func(when string, places []place, want map[string]int) {
+		t.Run("the issue's own count "+when, func(t *testing.T) {
+			for _, place := range places {
+				for _, reader := range readers {
+					response := dispatchRequest(t, tour.handler, http.MethodGet, place.path, nil, reader.login)
+					var answer map[string]json.RawMessage
+					var count *int
+					if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &answer) != nil ||
+						json.Unmarshal(answer[place.member], &count) != nil || count == nil {
+						t.Fatalf("%s as %s gives no %s: %d %s", place.path, reader.login, place.member, response.Code, response.Body.String())
+					}
+					if *count != want[reader.login] {
+						t.Errorf("%s as %s gives %s %d, want %d", place.path, reader.login, place.member, *count, want[reader.login])
+					}
+				}
+			}
+		})
+	}
+	requireIssueCounts("while a source is private", every, map[string]int{"alice": 2, "bob": 1, limited: 1})
+	seedExec(t, tour.database, "public count source", `update projects set visibility = 'public' where key = 'COUNTSEC'`)
+	requireIssueCounts("while every source is public", every, map[string]int{"alice": 2, "bob": 2, limited: 1})
+	seedExec(t, tour.database, "private count source", `update projects set visibility = 'private' where key = 'COUNTSEC'`)
+	for _, table := range []string{"refs", "comment_block_refs", "comment_blocks"} {
+		seedExec(t, tour.database, "take the policies off "+table, `alter table `+table+` disable row level security`)
+	}
+	// The other places write the policy's rule into their own statements too, so they stay closed without it.
+	requireIssueCounts("without the policies", counts, map[string]int{"alice": 2, "bob": 2, limited: 2})
 }
 
 func relationshipCountFixture(t *testing.T) (*routeTour, string, string, string) {
@@ -699,10 +739,15 @@ func relationshipCountFixture(t *testing.T) (*routeTour, string, string, string)
 		t.Fatalf("open the counted ask: %d %s", opened.Code, opened.Body.String())
 	}
 	ask := decodeBody[writtenRecord](t, opened).ID
-	for _, source := range []string{issue, hidden} {
-		response := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+source+"/comments", map[string]any{"body": "See dispatch://" + issue + "/ask/" + ask}, "alice")
+	beside := createdIssue(t, "create visible count source", dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "COUNT", "title": "Visible count source"}, "alice")).Key
+	toIssue := "dispatch://" + issue
+	toAsk := toIssue + "/ask/" + ask
+	for _, source := range []struct{ issue, body string }{
+		{issue, "See " + toAsk}, {beside, "See " + toIssue}, {hidden, "See " + toAsk + " on " + toIssue},
+	} {
+		response := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+source.issue+"/comments", map[string]any{"body": source.body}, "alice")
 		if response.Code != http.StatusCreated {
-			t.Fatalf("cite counted ask: %d %s", response.Code, response.Body.String())
+			t.Fatalf("comment on %s: %d %s", source.issue, response.Code, response.Body.String())
 		}
 	}
 	seedMember(t, tour.database, tour.served.deps, "count-limited@example.com", "restricted", "COUNT")

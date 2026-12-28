@@ -297,7 +297,7 @@ func TestACommitReadThroughAForkTakesItsPullRequestsClaims(t *testing.T) {
 	require("after the pull request moves to another issue", "BETA")
 }
 
-func TestAnUnfilledHeadLeavesItsRowsUnknownUnlessTheyRequireEveryProject(t *testing.T) {
+func TestAnUnfilledItemLeavesItsRowsUnknownUnlessTheyRequireEveryProject(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
@@ -307,11 +307,28 @@ func TestAnUnfilledHeadLeavesItsRowsUnknownUnlessTheyRequireEveryProject(t *test
 	seedItemRows(t, database, "acme/widgets", 6, "read")
 	seedItemRows(t, database, "acme/widgets", 7, "waiting")
 	settleItems(t, database)
-	changeRow(t, database, `alter table pull_request_heads disable trigger user; update pull_request_heads set target_project_keys = null;
-		alter table pull_request_heads enable trigger user`)
-	changeRow(t, database, `update pull_request_reviews set number = number; update ci_workflow_runs set head_sha = head_sha; update delivery_runs set pr_number = pr_number`)
-	requireItemTargets(t, database.Pool, "beside an unfilled head", 6)
+	empty := func(table, rows string) {
+		t.Helper()
+		changeRow(t, database, fmt.Sprintf(`alter table %[1]s disable trigger user; update %[1]s set target_project_keys = null where %[2]s;
+			alter table %[1]s enable trigger user`, table, rows))
+	}
+	stampAgain := func() {
+		t.Helper()
+		changeRow(t, database, `update pull_request_reviews set number = number; update ci_workflow_runs set head_sha = head_sha; update delivery_runs set pr_number = pr_number`)
+	}
+	empty("pull_request_heads", "true")
+	stampAgain()
+	requireItemTargets(t, database.Pool, "beside an unfilled head", 6, "SEEDA")
 	requireItemTargets(t, database.Pool, "unread beside an unfilled head", 7, "*", "SEEDA")
+
+	empty("pull_request_items", "number = 6")
+	empty("pull_request_item_heads", "number = 6")
+	stampAgain()
+	requireItemTargets(t, database.Pool, "of an unfilled item", 6)
+	changeRow(t, database, `insert into merge_window_stack_lending (repo, lower_pr, lower_issue, lender_pr, lender_issue, stack_number, stack_trunk, pass_at) values
+		('acme/widgets', 6, 'NONE-1', 7, 'NONE-2', 1, 'main', now()), ('acme/widgets', 6, 'NONE-1', 8, 'NONE-2', 2, 'main', now())`)
+	contentWant(t, database, `select string_agg(concat_ws(' ', lender_pr, coalesce(target_project_keys::text, 'unknown')), ', ' order by lender_pr) from merge_window_stack_lending`,
+		"7 {*,SEEDA}, 8 unknown")
 }
 
 func TestTreeCheckMembersOfAnyShapeKeepTheirPullRequests(t *testing.T) {
