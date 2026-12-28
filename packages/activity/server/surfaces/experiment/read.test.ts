@@ -498,7 +498,7 @@ describe("hosts whose calls were not read", () => {
           host,
           sessionId,
           usd: memberUsd,
-          tools: index === 3 && sessionId === measured[1] ? [{ class: "bash", ms: 1000 }] : [],
+          tools: index >= 2 && sessionId === measured[1] ? [{ class: "bash", ms: 1000 }] : [],
         });
         expect(reasonKind(session?.usdReason)).toBe(memberUsd === null ? "string" : null);
         if (index === 2 && host === "box-2") {

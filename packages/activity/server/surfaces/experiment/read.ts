@@ -183,6 +183,42 @@ function hasModelCallSql(member: string, lower: "$from" | "$costFrom") {
     AND c.session_id = ${member}.session_id AND c.hour >= ${lower} AND c.hour < $to)`;
 }
 
+/** The cause for each selected session missing a required model call. */
+export function* readMissingCallGaps(db: Database, ids: string, bindings: Bindings) {
+  // A tool call can follow its model turn across the window edge. Look one hour back for it.
+  // When both call records are absent, only complete message evidence of inactivity proves $0.
+  for (const { host, sessionId, role, ...facts } of db
+    .query<
+      {
+        host: string;
+        sessionId: string;
+        role: string;
+        tools: number;
+        idle: number;
+        messages: number;
+      },
+      Bindings
+    >(
+      `${ids}, calls AS MATERIALIZED (
+         SELECT i.host, i.session_id, i.role,
+           EXISTS (SELECT 1 FROM experiment_tool_hours t WHERE t.host = i.host
+             AND t.session_id = i.session_id AND t.hour >= $from AND t.hour < $to) AS tools,
+           ${hasModelCallSql("i", "$costFrom")} AS modelBefore,
+           ${hasModelCallSql("i", "$from")} AS model
+         FROM ids i
+       )
+       SELECT i.host, i.session_id AS sessionId, i.role, i.tools,
+         CASE WHEN NOT i.tools THEN ${idleModelCostSql(db, "i")} ELSE 0 END AS idle,
+         CASE WHEN NOT i.tools THEN ${messagesInWindowSql(db, "i")} ELSE 0 END AS messages
+       FROM calls i
+       WHERE (i.tools AND NOT i.modelBefore) OR (NOT i.tools AND NOT i.model)`
+    )
+    .all(bindings)) {
+    const gap = callGapKind(facts);
+    if (gap !== null) yield { host, sessionId, role, gap };
+  }
+}
+
 function costGap(
   { unpriced, uncosted, unrecorded, messagesWithoutCalls }: CallGap,
   scope: "window" | "role" | "session" | "others"
@@ -519,37 +555,11 @@ export function readExperiment(
       roleUsd.set(row.role, (roleUsd.get(row.role) ?? 0) + row.usd);
       if (row.unpriced > 0) addGap(row.host, row.sessionId, row.role, "unpriced", row.unpriced);
     }
-    // A tool call can follow its model turn across the window edge. Look one hour back for it.
-    // When both call records are absent, only complete message evidence of inactivity proves $0.
-    for (const row of db
-      .query<
-        {
-          host: string;
-          sessionId: string;
-          role: string;
-          tools: number;
-          idle: number;
-          messages: number;
-        },
-        Bindings
-      >(
-        `${ids}, calls AS MATERIALIZED (
-           SELECT i.host, i.session_id, i.role,
-             EXISTS (SELECT 1 FROM experiment_tool_hours t WHERE t.host = i.host
-               AND t.session_id = i.session_id AND t.hour >= $from AND t.hour < $to) AS tools,
-             ${hasModelCallSql("i", "$costFrom")} AS modelBefore,
-             ${hasModelCallSql("i", "$from")} AS model
-           FROM ids i
-         )
-         SELECT i.host, i.session_id AS sessionId, i.role, i.tools,
-           CASE WHEN NOT i.tools THEN ${idleModelCostSql(db, "i")} ELSE 0 END AS idle,
-           CASE WHEN NOT i.tools THEN ${messagesInWindowSql(db, "i")} ELSE 0 END AS messages
-         FROM calls i
-         WHERE (i.tools AND NOT i.modelBefore) OR (NOT i.tools AND NOT i.model)`
-      )
-      .all({ ...bindings, costFrom: read.from - hourMs })) {
-      const gap = callGapKind(row);
-      if (gap !== null) addGap(row.host, row.sessionId, row.role, gap);
+    for (const { host, sessionId, role, gap } of readMissingCallGaps(db, ids, {
+      ...bindings,
+      costFrom: read.from - hourMs,
+    })) {
+      addGap(host, sessionId, role, gap);
     }
   }
   const globalRefusal = callsRead.state === "costed" ? null : callsReadReason(callsRead);
@@ -648,9 +658,11 @@ export function readExperiment(
     .sort((a, b) => b.measured - a.measured || a.role.role.localeCompare(b.role.role))
     .map(({ role }) => role);
 
-  // The listed sessions' own classes of tool call, in one read.
-  const listed = roleList.flatMap((role) => role.top);
-  if (costed.state === "costed" && listed.length > 0) {
+  // Read the listed sessions' own classes in one query for the hosts whose calls are read.
+  const listed = roleList
+    .flatMap((role) => role.top)
+    .filter((session) => !unread.has(session.host));
+  if (callsRead.state === "costed" && listed.length > 0) {
     const byListed = new Map<string, { class: string; ms: number }[]>();
     for (const row of db
       .query<{ host: string; sessionId: string; class: string; ms: number }, Bindings>(

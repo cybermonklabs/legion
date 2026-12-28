@@ -429,6 +429,27 @@ function measuredPair() {
   return model;
 }
 
+test("an unread host does not hide tool time for sessions on a host whose calls were read", async () => {
+  using model = measuredPair();
+  toolHour(model, uncounted, day.from + hour);
+  const covered = await item(model, fullWindow);
+  expect(covered.status).toBe(200);
+  expect(sessionOf(covered.body, "measured")?.tools).toEqual([{ class: "bash", ms: 1000 }]);
+  expect(sessionOf(covered.body, "uncounted")?.tools).toEqual([{ class: "bash", ms: 1000 }]);
+
+  model.db.run("DELETE FROM experiment_read_hosts WHERE host = 'box-2'");
+  const unread = await item(model, fullWindow);
+  expect(unread.status).toBe(200);
+  expect(unread.body.tools).toMatchObject({ state: "notRead", hosts: ["box-2"] });
+  expect(sessionOf(unread.body, "measured")).toMatchObject({
+    usd: 11,
+    usdReason: null,
+    tools: [{ class: "bash", ms: 1000 }],
+  });
+  expect(sessionOf(unread.body, "uncounted")).toMatchObject({ usd: null, tools: [] });
+  expect(sessionOf(unread.body, "uncounted")?.usdReason).toContain("box-2");
+});
+
 test("the call-gap producer distinguishes tool-only, proven idle, messages and no message read", () => {
   expect(
     [
@@ -447,9 +468,24 @@ test("only a committed message read proving inactivity gives a call-free member 
     if (published !== false) await publishMessages(model, published);
     const { status, body } = await item(model, fullWindow);
     expect(status).toBe(200);
+    const { members, bindings } = experimentScopeSql(
+      model.db,
+      body.receipt.generation,
+      { kind: "experiments", ids: ["linux-exp-a"] },
+      day.from,
+      day.to
+    );
+    const gaps = [
+      ...experimentRead.readMissingCallGaps(
+        model.db,
+        `WITH ${members}, ids AS (SELECT host, session_id, role FROM scoped_experiment_members)`,
+        { ...bindings, costFrom: day.from - hour }
+      ),
+    ];
     const reviewer = roleOf(body, "reviewer");
     const session = sessionOf(body, "uncounted");
     return {
+      gaps,
       amounts: [body.cost?.usd, body.perProof.usd, reviewer?.usd, session?.usd],
       reasons: [
         body.cost?.usdReason,
@@ -462,7 +498,13 @@ test("only a committed message read proving inactivity gives a call-free member 
   const idle = await measure([]);
   const messages = await measure([committedMessage]);
   const unrecorded = await measure(false);
-  expect(idle).toEqual({ amounts: [11, 11, 0, 0], reasons: [null, null, null, null] });
+  expect(idle).toEqual({ gaps: [], amounts: [11, 11, 0, 0], reasons: [null, null, null, null] });
+  expect(messages.gaps).toEqual([
+    { host: "box-2", sessionId: "uncounted", role: "reviewer", gap: "messagesWithoutCalls" },
+  ]);
+  expect(unrecorded.gaps).toEqual([
+    { host: "box-2", sessionId: "uncounted", role: "reviewer", gap: "unrecorded" },
+  ]);
   for (const answer of [messages, unrecorded]) {
     expect(answer.amounts).toEqual([null, null, null, null]);
     expect(answer.reasons).toEqual(Array.from({ length: 4 }, () => expect.stringMatching(/\S/)));
