@@ -510,3 +510,58 @@ func TestARunCutsBeforeASubjectOnlyASinglePublishTakes(t *testing.T) {
 	}
 	scene.assertPublishedWithoutAttempts(t, written)
 }
+
+// A lane of unsubscribe requests goes to the owner's topics as fast batches and to the session each
+// names by a send of its own: a session's subject never enters a batch, where the stream would count
+// a resend as stored. An event that may have been sent before goes alone on its topics too, although
+// the outbox reads its type anew.
+func TestAnUnsubscribeRequestGoesToItsSessionAloneBesideTheLanesBatches(t *testing.T) {
+	t.Parallel()
+	scene := newLaneScene(t)
+	requests := make([]model.Event, 20)
+	for index := range requests {
+		actor := model.Actor{Kind: "session", ID: "planner"}
+		requests[index] = unsubscribeEvent("subscription.remove_requested", actor, map[string]any{"request": index})
+		requests[index].IssueKey = new("T-1")
+	}
+	written := appendEvents(t, scene.database, scene.broker, requests...)
+	scene.outbox.deps.prior.startTurn(written[4].ID)
+	scene.scan(t).await(t)
+
+	topics := []string{
+		contracts.LegacyDispatchIssueSubject("T-1", "subscription.removed"),
+		contracts.DispatchIssueSubject("TT", "T-1", "subscription.removed"),
+	}
+	session := contracts.LegacyAgentSubject("planner")
+	alone, batched := map[string][]string{}, map[string][]string{}
+	calls, singles := scene.publisher.snapshot()
+	for _, call := range calls {
+		for _, item := range call.items {
+			batched[item.Topic] = append(batched[item.Topic], item.SourceEventID)
+		}
+	}
+	for _, item := range singles {
+		alone[item.Topic] = append(alone[item.Topic], item.SourceEventID)
+	}
+	ids := make([]string, len(written))
+	for index, event := range written {
+		ids[index] = fmt.Sprint(event.ID)
+	}
+	if len(batched[session]) != 0 || !slices.Equal(alone[session], ids) {
+		t.Errorf("the session's requests went alone as %q and in a batch as %q, want all of %q alone", alone[session], batched[session], ids)
+	}
+	for _, topic := range topics {
+		if !slices.Equal(alone[topic], ids[:5]) || !slices.Equal(batched[topic], ids[5:]) {
+			t.Errorf("%s got %q alone and %q in a batch, want the five that may have been sent before alone and the rest in a batch", topic, alone[topic], batched[topic])
+		}
+	}
+	stored := map[string][]string{}
+	for _, message := range streamMessages(t, scene.conn) {
+		stored[message.Subject] = append(stored[message.Subject], fmt.Sprint(envelopeEventID(t, message.Data)))
+	}
+	for _, subject := range append(topics, session) {
+		if !slices.Equal(stored[subject], ids) {
+			t.Errorf("the stream holds %q on %s, want each request once in order: %q", stored[subject], subject, ids)
+		}
+	}
+}
