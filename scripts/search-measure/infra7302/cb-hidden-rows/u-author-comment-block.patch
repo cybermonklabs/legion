@@ -8,4 +8,4 @@
 +	graphstore.AdmitAuthorOnly(append(authorOnlyKinds(), "comment_block")...)
  }
  
- // registryRefusal is why init refuses registry, nil where it refuses nothing: an entry written as
+ func registryRefusal(registry map[string]nodeKind) error {
