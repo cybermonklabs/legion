@@ -192,7 +192,7 @@ export function ActivityPills({
       tabIndex={-1}
     >
       {drawn ? (
-        <div className="flex flex-wrap items-center gap-2 @3xl/pills:flex-nowrap">
+        <div className="flex flex-wrap items-center gap-1 @3xl/pills:flex-nowrap @3xl/pills:gap-2">
           {todo.shown === undefined ? null : (
             <ActivityPill name="To-do" returnTo={place} state={todo} words={todoWords(todo.shown)}>
               <TodoList plan={todo.shown} />

@@ -321,6 +321,7 @@ test("from 768 px the two pills keep one row and a long to-do is cut, and below 
     const narrow = await boxes();
     expect(narrow.first.width).toBeLessThan(wide.first.width / 2);
     expect(narrow.second.y).toBe(narrow.first.y);
+    expect(wide.second.width).toBe(narrow.second.width);
   } finally {
     await context.close();
   }
