@@ -104,7 +104,13 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		state.flowReasons = workflow.flowReadingReasons
 		state.flowVersion = workflow.flowSnapshotVersion
 	}
+	var workerStream http.Handler
+	tlsEnabled := cfg.APITLSRequested()
+	if tlsEnabled {
+		workerStream = s.stream
+	}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
+		WorkerStream:            workerStream,
 		State:                   state,
 		ConsumerLag:             consumerLag,
 		Intake:                  giveUps,
@@ -180,7 +186,13 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	serverStarted := make(chan struct{})
 	group.Go(func() error {
 		close(serverStarted)
-		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		var err error
+		if tlsEnabled {
+			err = server.ServeTLS(listener, cfg.TLSCertFile, cfg.TLSKeyFile)
+		} else {
+			err = server.Serve(listener)
+		}
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return fmt.Errorf("serve the API on %s: %w", server.Addr, err)
 		}
 		return nil
