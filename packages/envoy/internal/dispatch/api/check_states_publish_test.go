@@ -1109,6 +1109,37 @@ func TestAHeadWhoseCICannotBeReadSilencesNoOtherHead(t *testing.T) {
 	wantPublished(t, "after it", rig, "k3", ciJobRepository, eachHeadH1, stateAt{state: "yes", ciCase: "success", roles: []string{ciResultRole}})
 }
 
+func TestAReplacedHeadKeepsItsStateWhileCICannotBeRead(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesBlock("k3", ciCheckOrdinary+` ci_check="`+checkStatesJob+`"`, "CI builds the server at the head."))
+	heads := []string{eachHeadH1, eachHeadH2}
+	writeHeadOf(t, rig.database, ciJobRepository, 70, rig.issue, prEventOf("opened", eachHeadH1, 0))
+	writeHeadOf(t, rig.database, ciJobRepository, 70, rig.issue, pushOf(eachHeadH1, eachHeadH2, 10))
+	for index, head := range heads {
+		rig.ci.webhook(ciJobRepository, head, checkStatesJob, int64(901+index), "completed", "success", ciRunCompletedAt)
+	}
+	wantEventSet(t, "k3 at the replaced and the current head", settleOwed(t, rig), stateWant{"k3", eachHeadH1, "yes", ""}, stateWant{"k3", eachHeadH2, "yes", ""})
+
+	evidence := rig.settler.evidence
+	rig.settler.evidence = unreadCI{Reader: evidence}
+	oweNow := func() {
+		rig.owe(t, rig.issue)
+		rig.exec(t, `update check_states_owed set due_at = now() where issue_key = $1`, rig.issue)
+	}
+	for range 2 {
+		oweNow()
+		wantEvents(t, "a settle that cannot read CI", settleOwed(t, rig))
+		for _, head := range heads {
+			wantPublished(t, "a settle that cannot read CI", rig, "k3", ciJobRepository, head, stateAt{state: "yes", ciCase: "success", roles: []string{ciResultRole}})
+		}
+	}
+
+	rig.settler.evidence = evidence
+	rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 903, "completed", "failure", ciTime(t, ciRunCompletedAt).Add(5*time.Minute).Format(time.RFC3339))
+	oweNow()
+	wantEvents(t, "the settle that reads CI again", settleOwed(t, rig), stateWant{"k3", eachHeadH1, "no", "fail"})
+}
+
 func TestABacklogWaitsWhileAProcessOfAnotherBuildLives(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
