@@ -1,11 +1,12 @@
 An end is written although its key has changed since it was read.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -263,7 +263,6 @@
-   pure def endStep(x: World, t: str, op: Op): World = {
-     if (op.at == 1) (if (x.marks.get(op.s).st == "stands") go(x, t, { ...op, mark: x.marks.get(op.s) }) else drop(x, t))
-     else if (op.at == 2) (if (t == "O" or x.records.get(op.s).st == "running") go(x, t, op) else drop(x, t))
--    else if (op.mark.rev != x.marks.get(op.s).rev) drop(x, t)
-     else { val y = putEnded(x, op.s, op.mark, op.verdict)
-       drop(if (t == "O") y else take(y, t, "mark"), t) }
-   }
+@@ -222,7 +222,7 @@
+       else go(x, p, { ...op, was: r.id, gen: r.gen, verdict: "again" })
+     } else if (op.at == 2) {
+       val isReached = op.n == x.ids.get("marks")
+-      if (not(isReached) or op.mark.rev != x.marks.get(op.s).rev)
++      if (not(isReached) or (op.verdict != "end" and op.mark.rev != x.marks.get(op.s).rev))
+         drop(if (isReached and op.verdict == "again" and op.mark.st == "missing" and r.id == op.was) wake(x, op.s) else x, p)
+       else if (op.verdict == "end") afterMark(putEnded(x, op.s, op.mark, "resumed"), p, op)
+       else if (op.verdict == "first") afterMark(putStands(x, op.s, op.id, op.gen), p, op)

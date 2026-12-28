@@ -2085,12 +2085,6 @@
           "tests": ["lostWakeNeverReadBackTest"]
         },
         {
-          "name": "owner-forgets-its-answers",
-          "patch": "tests/models/suspended-marks/faults/owner-forgets-its-answers.patch",
-          "violates": "startsAfterLoss",
-          "tests": ["newAnswerCountsAsTheOldOneTest"]
-        },
-        {
           "name": "place-names-no-mailbox",
           "patch": "tests/models/suspended-marks/faults/place-names-no-mailbox.patch",
           "violates": "frozenMissedNothing",
@@ -2143,13 +2137,19 @@
           "patch": "tests/models/suspended-marks/faults/renewal-ignores-an-unknown-mark.patch",
           "violates": "listStays",
           "tests": ["renewalIgnoresAnUnknownMarkTest"]
+        },
+        {
+          "name": "owner-forgets-its-answers",
+          "patch": "tests/models/suspended-marks/faults/owner-forgets-its-answers.patch",
+          "violates": "startsAfterLoss",
+          "tests": ["newAnswerCountsAsTheOldOneTest"]
         }
       ],
       "depths": {
         "ci": {
           "limit": "55s",
           "simulate": {
-            "seed": "0x9512",
+            "seed": "0x9518",
             "samples": 300,
             "sharded_samples": 1500,
             "steps": 40
@@ -2228,7 +2228,7 @@
     {
       "id": "suspended-marks-small",
       "kind": "quint",
-      "protocol": "This instance of the suspended-marks model is searched whole: one session, two suspends, an owner's process and its successor, one message and one loss of the store of marks.",
+      "protocol": "This instance of the suspended-marks model is searched whole: one session, any number of suspends, an owner's process and its successor, one message, and one loss of the store of marks or of the last mark in it.",
       "owner": "INFRA-9512",
       "dir": "tests/models/suspended-marks",
       "code": ["packages/envoy/listenerwire/native/marks.go", "packages/envoy/marks"],
@@ -2243,8 +2243,9 @@
           "kind": "hold"
         },
         {
-          "name": "frozenTwice",
-          "kind": "witness"
+          "name": "frozenBesideAnOldEnd",
+          "kind": "witness",
+          "depths": ["deep"]
         },
         {
           "name": "frozenAfterTheLoss",
@@ -2252,6 +2253,24 @@
         }
       ],
       "faults": [
+        {
+          "name": "mark-read-before-complete",
+          "patch": "tests/models/suspended-marks/faults/mark-read-before-complete.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["markReadBeforeCompleteTest"]
+        },
+        {
+          "name": "silence-read-before-the-mark",
+          "patch": "tests/models/suspended-marks/faults/silence-read-before-the-mark.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["silenceReadBeforeTheMarkTest"]
+        },
+        {
+          "name": "old-end-hits-the-next-mark",
+          "patch": "tests/models/suspended-marks/faults/old-end-hits-the-next-mark.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["endAfterAQuietLossTest"]
+        },
         {
           "name": "answer-without-the-id",
           "patch": "tests/models/suspended-marks/faults/answer-without-the-id.patch",
@@ -2283,34 +2302,28 @@
           "tests": ["freezeByAnOldProcessTest"]
         },
         {
-          "name": "owner-never-reads-all",
-          "patch": "tests/models/suspended-marks/faults/owner-never-reads-all.patch",
+          "name": "owner-only-hears-its-reader",
+          "patch": "tests/models/suspended-marks/faults/owner-only-hears-its-reader.patch",
           "violates": "holdsAtEachStep",
-          "tests": ["ownerNeverReadsAllTest"]
+          "tests": ["ownerOnlyHearsItsReaderTest"]
         },
         {
-          "name": "mark-read-before-complete",
-          "patch": "tests/models/suspended-marks/faults/mark-read-before-complete.patch",
+          "name": "older-end-is-left",
+          "patch": "tests/models/suspended-marks/faults/older-end-is-left.patch",
           "violates": "holdsAtEachStep",
-          "tests": ["markReadBeforeCompleteTest"]
+          "tests": ["olderEndIsLeftTest"]
         },
         {
-          "name": "silence-read-before-the-mark",
-          "patch": "tests/models/suspended-marks/faults/silence-read-before-the-mark.patch",
+          "name": "end-is-not-noted",
+          "patch": "tests/models/suspended-marks/faults/end-is-not-noted.patch",
           "violates": "holdsAtEachStep",
-          "tests": ["silenceReadBeforeTheMarkTest"]
+          "tests": ["endIsNotNotedTest"]
         },
         {
           "name": "complete-before-the-marks",
           "patch": "tests/models/suspended-marks/faults/complete-before-the-marks.patch",
           "violates": "holdsAtEachStep",
           "tests": ["completeBeforeTheMarksTest"]
-        },
-        {
-          "name": "old-end-hits-the-next-mark",
-          "patch": "tests/models/suspended-marks/faults/old-end-hits-the-next-mark.patch",
-          "violates": "holdsAtEachStep",
-          "tests": ["endAfterAQuietLossTest"]
         },
         {
           "name": "starting-agent-is-not-marked-again",
@@ -2338,7 +2351,7 @@
             {
               "name": "checks",
               "part": "witness",
-              "members": ["frozenTwice", "frozenAfterTheLoss"]
+              "members": ["frozenAfterTheLoss"]
             },
             {
               "name": "mark-faults",
@@ -2357,9 +2370,11 @@
               "name": "loss-faults",
               "part": "scripted",
               "members": [
-                "owner-never-reads-all",
                 "mark-read-before-complete",
                 "silence-read-before-the-mark",
+                "owner-only-hears-its-reader",
+                "older-end-is-left",
+                "end-is-not-noted",
                 "complete-before-the-marks",
                 "starting-agent-is-not-marked-again"
               ]
