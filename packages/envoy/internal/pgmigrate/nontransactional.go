@@ -136,9 +136,8 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // statement_timeout at the migration's declared bound, l's StatementTimeout, or
 // IndexBuildStatementTimeout, in that order (buildStatementTimeout), so it is bounded whatever
 // the session starts with, the role's default in Dispatch's database or none.
-// A build runs with indexBuildSettings instead, each stated with its reason there or at
-// IndexBuildMaintenanceWorkMem, statement_timeout and transaction_timeout at
-// 0 among them, so neither a bound nor the role's default ends it; a drop builds nothing and leaves
+// A build runs with indexBuildSettings instead, statement_timeout and transaction_timeout at 0
+// among them, so neither a bound nor the role's default ends it; a drop builds nothing and leaves
 // the others as the session has them. Each takes its value whatever the session, a connection
 // option or a database default set. Each setting it sets is read first and given its value back on
 // return, so a caller that pinned the session before it (PinSession) has the pinned values on
