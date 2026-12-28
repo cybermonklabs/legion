@@ -39,6 +39,7 @@ jobs:
       PI_LEGION_STATE: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state }}
       PI_DISPATCH_STATE: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_dispatch.state }}
       CLAUDE_STATE: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.state }}
+      CODEX_STATE: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).codex_envoy.state }}
       LEGION_STATE: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.state }}
       WORKER_IMAGE: ${{ fromJSON(inputs.builds).worker_image.outputs.image }}
       WORKER_DIGEST: ${{ fromJSON(inputs.builds).worker_image.outputs.digest }}
@@ -155,7 +156,7 @@ jobs:
           name: claude-envoy-tarball
           path: ${{ runner.temp }}/packages/claude-envoy-tarball
       - id: codex_package
-        if: ${{ !cancelled() && steps.validated.outcome == 'success' && steps.source.outcome == 'success' && steps.source.outputs.claude == 'true' && fromJSON(inputs.builds).claude_envoy_build.result == 'success' && env.CLAUDE_STATE == 'reserved' }}
+        if: ${{ !cancelled() && steps.validated.outcome == 'success' && steps.source.outcome == 'success' && steps.source.outputs.codex == 'true' && fromJSON(inputs.builds).codex_envoy_build.result == 'success' && env.CODEX_STATE == 'reserved' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: codex-envoy-tarball
@@ -180,12 +181,20 @@ jobs:
           path: ${{ runner.temp }}/notes/pi-dispatch-notes
       - id: download_claude_notes
         if: >-
-          !cancelled() && (steps.claude_package.outcome == 'success' || steps.codex_package.outcome == 'success') &&
+          !cancelled() && steps.claude_package.outcome == 'success' &&
           fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.notes == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: claude-envoy-notes
           path: ${{ runner.temp }}/notes/claude-envoy-notes
+      - id: download_codex_notes
+        if: >-
+          !cancelled() && steps.codex_package.outcome == 'success' &&
+          fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).codex_envoy.notes == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: codex-envoy-notes
+          path: ${{ runner.temp }}/notes/codex-envoy-notes
       - name: Publish Pi Envoy
         id: pi_envoy
         if: >-
@@ -276,6 +285,12 @@ jobs:
         with:
           artifact: claude-envoy-notes
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
+      - id: codex_notes
+        if: ${{ !cancelled() && steps.download_codex_notes.outcome == 'success' }}
+        uses: ./.github/actions/private-names-release-notes
+        with:
+          artifact: codex-envoy-notes
+          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
       - name: Publish Claude Envoy to npm
         id: claude
         if: >-
@@ -286,14 +301,14 @@ jobs:
       - name: Publish Codex Envoy to npm
         id: codex
         if: >-
-          !cancelled() && steps.source.outcome == 'success' && steps.source.outputs.claude == 'true' &&
+          !cancelled() && steps.source.outcome == 'success' && steps.source.outputs.codex == 'true' &&
           steps.npm.outcome == 'success' && steps.codex_names.outcome == 'success' &&
-          (fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_envoy.notes != 'true' || steps.claude_notes.outcome == 'success')
-        run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/codex-envoy "$CLAUDE" "$RUNNER_TEMP"/packages/codex-envoy-tarball/*.tgz'
-      - name: Publish the Claude and Codex Envoy release
+          (fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).codex_envoy.notes != 'true' || steps.codex_notes.outcome == 'success')
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/codex-envoy "$CODEX" "$RUNNER_TEMP"/packages/codex-envoy-tarball/*.tgz'
+      - name: Publish the Claude Envoy release
         if: >-
           !cancelled() && steps.source.outcome == 'success' && steps.source.outputs.claude == 'true' &&
-          steps.claude.outcome == 'success' && steps.codex.outcome == 'success'
+          steps.claude.outcome == 'success'
         env: *release_token
         run: |
           mkdir -p "$RUNNER_TEMP/notes/claude-envoy-notes"

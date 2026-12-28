@@ -319,6 +319,47 @@ jobs:
           path: packages/claude-envoy/*.tgz
           if-no-files-found: error
 
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
+
+
+  codex_envoy_build:
+    needs: plan_and_reserve
+    if: >-
+      always() && !cancelled() && github.event_name == 'push' &&
+      needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.codex_envoy_state == 'reserved' &&
+      needs.plan_and_reserve.outputs.planned == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - run: '[ "$GITHUB_REF" = refs/heads/main ]'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-bun
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Set release version
+        env:
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).codex_envoy.version }}
+        run: .github/scripts/release-claude-envoy-version.sh
+
+      - name: Point the manifest at the publishing repository
+        run: .github/scripts/release-claude-envoy-manifest-repository.sh
+
+      - name: Build, check and pack the plugin
+        run: bun run verify-build "$RUNNER_TEMP/claude-envoy-built.tar"
+        working-directory: packages/claude-envoy
+
+      - name: Put the checked build into the checkout
+        run: .github/scripts/release-push.sh extract-built "$RUNNER_TEMP/claude-envoy-built.tar"
+
       - name: Build and pack the Codex plugin
         run: |
           bun scripts/build.ts --codex-out "$RUNNER_TEMP/codex-envoy" --dist dist
@@ -328,7 +369,7 @@ jobs:
 
       - name: Check the packed Codex tarball names the publishing repository and the release, and holds the build and the skills
         env:
-          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).claude_envoy.version }}
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).codex_envoy.version }}
         run: .github/scripts/release-codex-envoy-check-packed.sh
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -339,7 +380,6 @@ jobs:
 
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
-
 
 
 
@@ -621,7 +661,7 @@ jobs:
           build-args: |
             LEGION_COMMIT=${{ env.RELEASE_SHA }}
       - &upload_archive
-        uses: &upload_archive_action actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        uses: &upload_archive_action actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: &upload_archive_inputs
           name: ${{ env.OCI_ARTIFACT }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
@@ -1060,7 +1100,7 @@ jobs:
 
 
   publish:
-    needs: [plan_and_reserve, legion_build, pi_envoy_build, pi_legion_build, pi_dispatch_build, claude_envoy_build, worker_image]
+    needs: [plan_and_reserve, legion_build, pi_envoy_build, pi_legion_build, pi_dispatch_build, claude_envoy_build, codex_envoy_build, worker_image]
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
       needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.planned == 'true' &&

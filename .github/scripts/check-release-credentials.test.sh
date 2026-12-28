@@ -205,7 +205,7 @@ jobs:
           persist-credentials: false
       - run: echo hello
   publish:
-    needs: [plan_and_reserve, legion_build, pi_envoy_build, pi_legion_build, pi_dispatch_build, claude_envoy_build, worker_image, pi_legion_publish]
+    needs: [plan_and_reserve, legion_build, pi_envoy_build, pi_legion_build, pi_dispatch_build, claude_envoy_build, codex_envoy_build, worker_image, pi_legion_publish]
     if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.pi_legion_publish.result == 'success'
     uses: ./.github/workflows/worker-image.yaml
     permissions:
@@ -310,6 +310,12 @@ jobs:
   claude_envoy_build:
     needs: plan_and_reserve
     if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.claude_envoy_state == 'reserved'
+    runs-on: ubuntu-24.04
+    permissions: *read_only
+    steps: *plain_build
+  codex_envoy_build:
+    needs: plan_and_reserve
+    if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.codex_envoy_state == 'reserved'
     runs-on: ubuntu-24.04
     permissions: *read_only
     steps: *plain_build
@@ -613,8 +619,9 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" pi-legion-v --tag "pi-legion-v$PI_LEGION"
           "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" pi-dispatch-v --tag "pi-dispatch-v$PI_DISPATCH"
           "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" claude-envoy-v --tag "claude-envoy-v$CLAUDE"
+          "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" codex-envoy-v --tag "codex-envoy-v$CODEX"
           "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" legion-v --tag "legion-v$LEGION"
-          printf 'current=true\npi_envoy=true\npi_legion=true\npi_dispatch=true\nclaude=true\n' >> "$GITHUB_OUTPUT"
+          printf 'current=true\npi_envoy=true\npi_legion=true\npi_dispatch=true\nclaude=true\ncodex=true\n' >> "$GITHUB_OUTPUT"
       - name: Publish Pi Envoy
         if: steps.source.outcome == 'success' && steps.source.outputs.pi_envoy == 'true'
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/pi-envoy "$PI_ENVOY" package.tgz'
@@ -625,8 +632,8 @@ jobs:
         if: steps.source.outcome == 'success' && steps.source.outputs.claude == 'true'
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/claude-envoy "$CLAUDE" package.tgz'
       - name: Publish Codex Envoy
-        if: steps.source.outcome == 'success' && steps.source.outputs.claude == 'true'
-        run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/codex-envoy "$CLAUDE" package.tgz'
+        if: steps.source.outcome == 'success' && steps.source.outputs.codex == 'true'
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/codex-envoy "$CODEX" package.tgz'
       - uses: actions/attest-build-provenance@3d3c42e5aac5ba805825da76410c181273ba90b1
         if: steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         with:
@@ -2292,9 +2299,9 @@ for workflow in "$WORKER" "$LISTENER" "$INFRA"; do
   done
 done
 
-echo "case: one Claude guard protects both npm packages"
+echo "case: one Claude guard protects Codex npm package"
 root=$(fixture codex-source-gate)
-mutate "$root/$WORKER" "steps.source.outputs.claude == 'true'" "steps.source.outputs.pi_envoy == 'true'" 2
+mutate "$root/$WORKER" "steps.source.outputs.codex == 'true'" "steps.source.outputs.pi_envoy == 'true'" 1
 run_check "$root"
 check "refuses a Codex write behind another family's guard" "$(is "$status" 1)"
 check "names the Codex publication" "$(contains "$out" "^::error::$WORKER:[0-9]*: job 'publish' step 'Publish Codex Envoy'")"

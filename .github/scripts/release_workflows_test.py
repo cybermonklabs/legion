@@ -27,6 +27,7 @@ FAMILIES = {
     "pi_legion": ("pi-legion-v", "44.5.6", "43.4.5", True, True),
     "pi_dispatch": ("pi-dispatch-v", "77.8.9", "76.7.8", True, True),
     "claude_envoy": ("claude-envoy-v", "55.6.7", "54.5.6", True, True),
+    "codex_envoy": ("codex-envoy-v", "56.7.8", "55.6.7", True, True),
     "envoy_infra": ("envoy-infra-v", "66.7.8", "65.6.7", False, False),
 }
 IMAGE_DIGEST = "sha256:" + "9" * 64
@@ -35,8 +36,9 @@ PROVIDER_IDENTITY = "f" * 64
 PROVIDER_TAG = f"envoy-infra-aws-v{PROVIDER_VERSION}"
 WORKER_IMAGE = "ghcr.io/example/project-worker"
 LISTENER_IMAGE = "example.invalid/listener"
-CLAUDE_GROUPS = ("claude_npm", "codex_npm", "claude_release")
-PLUGIN_GROUPS = ("pi_envoy", "pi_legion", "pi_dispatch", *CLAUDE_GROUPS)
+CLAUDE_GROUPS = ("claude_npm", "claude_release")
+CODEX_GROUPS = ("codex_npm", "codex_release")
+PLUGIN_GROUPS = ("pi_envoy", "pi_legion", "pi_dispatch", *CLAUDE_GROUPS, *CODEX_GROUPS)
 LEGION_GROUPS = ("worker_version", "legion_release")
 ENVOY_GROUPS = ("listener", "listener_version")
 
@@ -53,6 +55,11 @@ def load_version_args():
 
 def version_args(family):
     entry = load_version_args()[family]
+    if entry.get("content_decision"):
+        args = [item for name in entry["npm"] for item in ("--npm", name)]
+        if entry.get("pre_build"):
+            args.extend(["--pre-build", entry["pre_build"]])
+        return args
     return [
         *(item for name in entry["npm"] for item in ("--npm", name)),
         *(item for path in entry["patch_paths"] for item in ("--patch-path", path)),
@@ -634,8 +641,9 @@ def expected_effects(sha):
         "pi_legion": [("npm", "@sjawhar/pi-legion", "44.5.6"), ("release", "pi-legion-v44.5.6")],
         "pi_dispatch": [("npm", "@sjawhar/pi-dispatch", "77.8.9"), ("release", "pi-dispatch-v77.8.9")],
         "claude_npm": [("npm", "@sjawhar/claude-envoy", "55.6.7")],
-        "codex_npm": [("npm", "@sjawhar/codex-envoy", "55.6.7")],
+        "codex_npm": [("npm", "@sjawhar/codex-envoy", "56.7.8")],
         "claude_release": [("release", "claude-envoy-v55.6.7")],
+        "codex_release": [("release", "codex-envoy-v56.7.8")],
         "worker": [("image", f"{WORKER_IMAGE}:sha-{sha[:12]}")],
         "worker_version": [("image", f"{WORKER_IMAGE}:11.2.3")],
         "legion_release": [("release", "legion-v11.2.3")],
@@ -1523,7 +1531,8 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
             *(("legion", target, "11.2.3", "33.4.5", "44.5.6") for target in targets), ("legion-smoke", "linux/amd64", "11.2.3", "33.4.5", "44.5.6"),
             ("release-pi-envoy-version.sh", "33.4.5"), ("release-pi-legion-version.sh", "44.5.6"), ("release-pi-dispatch-manifest.sh", "77.8.9"),
             ("release-claude-envoy-version.sh", "55.6.7"), ("release-claude-envoy-check-packed.sh", "55.6.7"),
-            ("release-codex-envoy-check-packed.sh", "55.6.7"), ("agent-secrets", "legion-envoy-v22.3.4"), ("envoy-infra", "66.7.8"),
+            ("release-claude-envoy-version.sh", "56.7.8"), ("release-codex-envoy-check-packed.sh", "56.7.8"),
+            ("agent-secrets", "legion-envoy-v22.3.4"), ("envoy-infra", "66.7.8"),
         ]))
         [worker] = run.ledger("worker-input")
         self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6", "org.opencontainers.image.version=11.2.3"} <= set(worker))
@@ -1779,6 +1788,55 @@ esac
                 else:
                     self.assertNotEqual(result.returncode, 0, result)
                     self.assertEqual(written, [view])
+
+    def test_unchanged_pack_decision_skips_release_and_mutation_outside_pack_stays_unchanged(self):
+        """An unchanged content decision produces skip=true through production planning.
+        A changed content decision with no changie fragments bumps the patch version."""
+        workspace = self.work / "plan-workspace"
+        workspace.mkdir()
+        origin = workspace / "origin.git"
+        repo = workspace / "repo"
+        git_env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
+        subprocess.run(["git", "init", "--bare", "--initial-branch=main", str(origin)],
+                        capture_output=True, check=True, env=git_env)
+        subprocess.run(["git", "clone", str(origin), str(repo)],
+                        capture_output=True, check=True, env=git_env)
+        pkg = repo / "packages" / "claude-envoy"
+        pkg.mkdir(parents=True)
+        shutil.copy(SCRIPTS.parent.parent / "packages" / "claude-envoy" / "package.json", pkg / "package.json")
+        changie_dir = pkg / ".changes" / "unreleased"
+        changie_dir.mkdir(parents=True)
+        shutil.copy(SCRIPTS.parent.parent / "packages" / "claude-envoy" / ".changie.yaml", pkg / ".changie.yaml")
+        subprocess.run(["git", "-C", str(repo), "add", "."], capture_output=True, check=True, env=git_env)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=test", "-c", "user.email=test@test",
+                         "commit", "-m", "init"], capture_output=True, check=True, env=git_env)
+        subprocess.run(["git", "-C", str(repo), "push"], capture_output=True, check=True, env=git_env)
+        notes = workspace / "notes.md"
+        # Stub gh so release-plan.sh does not call the real GitHub API.
+        bin_dir = workspace / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "gh").write_text("#!/usr/bin/env bash\nexit 1\n")
+        (bin_dir / "gh").chmod(0o755)
+        for decision in ("unchanged", "changed"):
+            with self.subTest(decision=decision):
+                notes.unlink(missing_ok=True)
+                result = subprocess.run(
+                    ["bash", str(SCRIPTS / "release-plan.sh"),
+                     "claude-envoy-v", "packages/claude-envoy", str(notes),
+                     "--npm", "@sjawhar/claude-envoy",
+                     "--content-decision", decision],
+                    capture_output=True, text=True, cwd=str(repo),
+                    env=git_env | {"GITHUB_REPOSITORY": "example/project",
+                                   "PATH": f"{bin_dir}:{os.environ['PATH']}"})
+                output = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+                if decision == "unchanged":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(output.get("skip"), "true", f"expected skip=true, got: {result.stdout}")
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertNotEqual(output.get("skip"), "true", f"expected release, got: {result.stdout}")
+                    self.assertRegex(output.get("version", ""), r'^\d+\.\d+\.\d+$',
+                                     f"expected semver version, got: {result.stdout}")
 
 
 if __name__ == "__main__":

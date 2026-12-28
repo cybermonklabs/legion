@@ -13,12 +13,16 @@ else
   [[ $prefix =~ ^[A-Za-z0-9._-]+$ && $notes == /* ]]
 fi
 
+content_decision=''
+pre_build_script=''
 bump_args=()
 npm_packages=()
 while [ "$#" -gt 0 ]; do
   case $1 in
     --npm) npm_packages+=("${2:?npm package name}"); shift 2 ;;
     --patch-path) bump_args+=("$1" "${2:?patch path}"); shift 2 ;;
+    --content-decision) content_decision=${2:?changed or unchanged}; shift 2 ;;
+    --pre-build) pre_build_script=${2:?pre-build script}; shift 2 ;;
     --) shift; break ;;
     *) echo "Unknown option $1 before -- in release-plan.sh" >&2; exit 2 ;;
   esac
@@ -129,7 +133,20 @@ while IFS= read -r -d '' path; do
   }
   git show "HEAD:$path" > "$work/.changes/unreleased/${path##*/}"
 done < "$work/fragments"
-
+# Auto-detect content decision for npm families: when npm names are provided
+# without paths and without an explicit --content-decision, compare packed
+# contents against the previously published tarball.
+if [ -z "$content_decision" ] && [ ${#npm_packages[@]} -gt 0 ] && [ "$#" -eq 0 ]; then
+  pre_build_args=()
+  if [ -n "$pre_build_script" ]; then
+    pre_build_args=(--pre-build "$pre_build_script")
+  fi
+  content_decision=$("$root/release-pack-decision.sh" "${pre_build_args[@]}" "$package" "$previous" "${npm_packages[@]}") || {
+    printf 'release-plan.sh: pack comparison failed for %s; cannot establish prior content\n' "$package" >&2
+    exit 1
+  }
+fi
+if [ "$content_decision" = unchanged ]; then skip_release false; fi
 version=''
 if [ -s "$work/fragments" ] || [ "$#" -gt 0 ]; then
   if [ -s "$work/fragments" ]; then
@@ -145,6 +162,9 @@ if [ -s "$work/fragments" ] || [ "$#" -gt 0 ]; then
       version=$(printf '%s\n' "$version" "$bumped" | sort -V | tail -n 1)
     fi
   fi
+fi
+if [ -z "$version" ] && [ "$content_decision" = changed ]; then
+  version=${previous%.*}.$((${previous##*.} + 1))
 fi
 if [ -z "$version" ]; then skip_release false; fi
 [[ $version =~ $semver ]]

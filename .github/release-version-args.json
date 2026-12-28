@@ -96,6 +96,7 @@
     ],
     "paths": [
       "plugins/pi-dispatch/",
+      "packages/pi-shared/",
       "packages/envoy-client/",
       "packages/contracts/",
       "packages/cipher-client/",
@@ -113,7 +114,35 @@
     ]
   },
   "claude_envoy": {
-    "npm": ["@sjawhar/claude-envoy", "@sjawhar/codex-envoy"],
+    "npm": ["@sjawhar/claude-envoy"],
+    "content_decision": true,
+    "pre_build": ".github/scripts/release-pack-prebuild-claude.sh",
+    "patch_paths": [
+      "packages/pi-shared/",
+      "packages/envoy-client/",
+      "packages/contracts/",
+      "packages/cipher-client/",
+      "packages/pi-legion/agents/",
+      "skills/",
+      "scripts/third-party-notices.ts",
+      "patches/"
+    ],
+    "paths": [
+      "packages/claude-envoy/",
+      "packages/pi-shared/",
+      "packages/envoy-client/",
+      "packages/contracts/",
+      "packages/cipher-client/",
+      "packages/pi-legion/agents/",
+      "skills/",
+      "scripts/third-party-notices.ts",
+      "patches/"
+    ]
+  },
+  "codex_envoy": {
+    "npm": ["@sjawhar/codex-envoy"],
+    "content_decision": true,
+    "pre_build": ".github/scripts/release-pack-prebuild-codex.sh",
     "patch_paths": [
       "packages/pi-shared/",
       "packages/envoy-client/",

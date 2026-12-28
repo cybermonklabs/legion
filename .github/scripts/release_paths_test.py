@@ -31,9 +31,10 @@ def go_packages(family):
 def plugin_packages(family):
     """The family's own package and each workspace package it depends on, through the others too."""
     manifests = {}
-    for file in ROOT.glob("packages/*/package.json"):
-        manifest = json.loads(file.read_text())
-        manifests[manifest["name"]] = (file.parent.relative_to(ROOT).as_posix(), manifest)
+    for pattern in ("packages/*/package.json", "packages/*/*/package.json", "plugins/*/package.json"):
+        for file in ROOT.glob(pattern):
+            manifest = json.loads(file.read_text())
+            manifests[manifest["name"]] = (file.parent.relative_to(ROOT).as_posix(), manifest)
     found, waiting = {}, ["@sjawhar/" + family.replace("_", "-")]
     while waiting:
         name = waiting.pop()
@@ -67,8 +68,9 @@ class ReleasePathsTest(unittest.TestCase):
                 self.assertEqual({package for package in go_packages(family) if package.rpartition("/")[0] == f"{module}/cmd"}, built)
 
     def test_plugin_families_cover_every_workspace_package_they_are_built_from(self):
-        for family in ("pi_envoy", "pi_legion", "claude_envoy"):
+        for family in ("pi_envoy", "pi_legion", "pi_dispatch", "claude_envoy", "codex_envoy"):
             with self.subTest(family=family):
                 packages = plugin_packages(family)
-                self.assertIn("packages/pi-shared", packages)
+                if family != "codex_envoy":
+                    self.assertIn("packages/pi-shared", packages)
                 self.assertEqual(sorted(package for package in packages if not covered(package + "/", FAMILIES[family]["paths"])), [])

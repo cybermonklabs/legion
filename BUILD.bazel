@@ -647,10 +647,12 @@ tool_harness_test(
         ".github/scripts/release-create.sh",
         ".github/scripts/release-current-source.sh",
         ".github/scripts/release-npm-package-exists.sh",
+        ".github/scripts/release-pack-decision.sh",
+        ".github/scripts/release-pack-prebuild-claude.sh",
+        ".github/scripts/release-pack-prebuild-codex.sh",
         ".github/scripts/release-plan.sh",
         ".github/scripts/release-plan-envoy-infra.sh",
         ".github/scripts/release-push.sh",
-        ".github/scripts/release-version-args.jq",
         ".github/scripts/release_workflows_test.py",
         ".github/workflows/aws-provider.yaml",
         ".github/workflows/release.yaml",
@@ -709,6 +711,33 @@ tool_harness_test(
         "git",
         "jq",
         "pyyaml",
+        "tar",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "release_pack_content_test",
+    size = "large",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "release_pack_content_test",
+    ],
+    data = [
+        ".github/release-version-args.json",
+        ".github/scripts/release-pack-decision.sh",
+        ".github/scripts/release-pack-prebuild-claude.sh",
+        ".github/scripts/release-pack-prebuild-codex.sh",
+        ".github/scripts/release_pack_content_test.py",
+    ],
+    tags = ["no-sandbox"],
+    tools = [
+        "@bun",
+        "bash",
+        "git",
+        "jq",
+        "sed",
         "tar",
     ],
 )
