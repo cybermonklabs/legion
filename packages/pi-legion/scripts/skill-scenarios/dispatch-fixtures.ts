@@ -17,7 +17,12 @@ import {
   openDispatchBlocks,
   type ParsedText,
 } from "./dispatch-blocks";
-import { type ParserBuildForms, SOURCE_FILES, selectParserBuild } from "./dispatch-blocks-glue";
+import {
+  askGlueForm,
+  type ParserBuildForms,
+  SOURCE_FILES,
+  selectParserBuild,
+} from "./dispatch-blocks-glue";
 import { artifactSlug } from "./dispatch-model";
 import type { CapturedRead } from "./owner-cases-contracts";
 import type { ParserBuildCheck } from "./parser-build";
@@ -28,6 +33,7 @@ import type { ReplayWrites, WriteOutcome } from "./replay-writes";
 import type { DispatchCodeRefusal } from "./scored-runs-contracts";
 import {
   checkoutServed,
+  REPOSITORY_BUILD,
   type RepositoryBuilds,
   repositoryBuilds,
   type ServedBuilds,
@@ -68,7 +74,11 @@ function prebuiltRepository(): RepositoryBuilds | undefined {
 export function repositoryAskOracleNodes(directory: string): string {
   return (
     prebuiltRepository()?.askOracleNodes ??
-    buildAskOracle(ENVOY_MODULE, path.join(directory, "ask-oracle"), "nodes")
+    buildAskOracle(
+      ENVOY_MODULE,
+      path.join(directory, "ask-oracle"),
+      askGlueForm(ENVOY_MODULE, REPOSITORY_BUILD)
+    )
   );
 }
 

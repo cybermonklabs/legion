@@ -9,6 +9,7 @@ import {
 import path from "node:path";
 import { ASK_ORACLE_ARGS, type AskOracleForm, askOracleSources } from "./ask-oracle";
 import { dispatchBlocksBuild } from "./dispatch-blocks";
+import { askGlueForm } from "./dispatch-blocks-glue";
 import { REPOSITORY_BUILD, repositoryBuilds, servedBuilds } from "./served-checkout";
 
 const READ_PACKAGES = ["api", "docs", "pmdoc", "model"].map((name) =>
@@ -82,7 +83,7 @@ for (const pair of served) {
   if (repository) {
     const builds = repositoryBuilds(out);
     planParser(module, REPOSITORY_BUILD, builds.parser);
-    planAskOracle(builds.askOracleNodes, "nodes");
+    planAskOracle(builds.askOracleNodes, askGlueForm(module, REPOSITORY_BUILD));
     continue;
   }
   const builds = servedBuilds(out, commit);

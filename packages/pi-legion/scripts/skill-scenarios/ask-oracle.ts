@@ -8,11 +8,17 @@ import { PARSER_BUILD } from "./test-limit";
 
 export type AskOracleForm = keyof typeof ASK_GLUE.forms;
 
+const SET_ASK_STATE: Readonly<Record<AskOracleForm, string>> = {
+  attributes: "setAskServerAttributes(node, ask, copied, false)",
+  nodes: "keptAskState(ask, copied)(node)",
+  schemaNodes: "keptAskState(pmdoc.CurrentSchemaContext(), ask, copied)(node)",
+};
+
 export const ASK_ORACLE_ARGS = ["-trimpath", "-buildvcs=false", "./cmd/ask-oracle"] as const;
 
 /** The Go files the ask oracle adds to the module, each by its path from the module. */
 export function askOracleSources(form: AskOracleForm): Readonly<Record<string, string>> {
-  const nodes = form === "nodes";
+  const nodes = form !== "attributes";
   return {
     "internal/dispatch/docs/skill_scenarios_ask_oracle.go": `package docs
 import (
@@ -24,7 +30,7 @@ func SkillScenariosAskOracle(markdown, id, copied string, ask model.Ask) (map[st
   if err != nil { return nil, err }
   pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
     if node.Type == "ask" && ${nodes ? "node.ID()" : "node.Attrs[pmdoc.BlockIDAttr]"} == id {
-      ${nodes ? "keptAskState(ask, copied)(node)" : "setAskServerAttributes(node, ask, copied, false)"}
+      ${SET_ASK_STATE[form]}
     }
     return true
   })

@@ -1,10 +1,6 @@
 package docs
 
-import (
-	"fmt"
-
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-)
+import "github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 
 const SkillScenariosDocsGlue = "SeedRendering and ReplacementRendering"
 
@@ -25,8 +21,9 @@ func skillScenariosCheckText(prior, tree *pmdoc.Node) error {
 	case func(tree, prior *pmdoc.Node) []introducedCICheck:
 		return refuseCICheckText(introduced(tree, prior))
 	case func(nodes []*pmdoc.Node, prior *pmdoc.Node) []introducedCICheck:
-		return refuseCICheckText(introduced(checkBlockNodes(tree), prior))
-	default:
-		return fmt.Errorf("the docs glue knows no shape of introducedCIChecks %T", introducedCIChecks)
+		if nodes, ok := any(checkBlockNodes).(func(*pmdoc.Node) []*pmdoc.Node); ok {
+			return refuseCICheckText(introduced(nodes(tree), prior))
+		}
 	}
+	return skillScenariosCheckSparseText(prior, tree, introducedCIChecks)
 }

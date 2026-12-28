@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The skill-scenarios parser (`dispatch-blocks`) and the captured-ask oracle build against a
+  Dispatch docs package whose `keptAskState` takes the schema context, whose edits read and
+  write `pmdoc.SparseDocument` trees with a `readBack` that takes the live write, and which
+  renders a replacement with `pmdoc.RenderWithLayout` in place of `renderTreeWithLayout`.
+  The parser's glue selects a form for each of those from the package's declarations, and
+  a commit it already built against keeps the forms it had.
+time: 2026-12-28T08:52:59Z
+custom:
+    Issue: pr8985

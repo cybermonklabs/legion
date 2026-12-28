@@ -11,6 +11,10 @@ func skillScenariosReadBack(batch editBatch, outcome EditOutcome, written pmdoc.
 	return outcome, nil
 }
 
+func skillScenariosWrittenNode(written pmdoc.ValidDocument) (*pmdoc.Node, error) {
+	return written.Node(), nil
+}
+
 func SkillScenariosWritten(outcome EditOutcome) (string, bool) {
 	return outcome.Written, true
 }

@@ -5,6 +5,7 @@ import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
+import { buildAskOracle } from "./ask-oracle";
 import { caseBlockSchema } from "./block-schema";
 import { gitEnvironment } from "./case-patch";
 import {
@@ -18,9 +19,14 @@ import {
 import { BUILD_ENVIRONMENT } from "./dispatch-blocks-environment";
 import {
   ADMITTED_CALLER_GLUE,
+  ASK_GLUE,
   admittedCallerGlue,
+  askGlue,
+  askGlueForm,
   DOCUMENT_TEXT_GLUE,
   documentTextGlue,
+  EDITED_TREE_GLUE,
+  editedTreeGlue,
   LAYOUT_GLUE,
   layoutGlue,
   PREPARED_UPLOAD_GLUE,
@@ -569,6 +575,18 @@ const LAYOUT_DECLARATIONS = {
 function layoutModule(...names: (keyof typeof LAYOUT_DECLARATIONS)[]): string {
   return plantedModule({
     "internal/pgx/pgx.go": ["package pgx", "", "type Tx interface{}"],
+    "internal/dispatch/pmdoc/layout.go": [
+      "package pmdoc",
+      "",
+      'import "errors"',
+      "",
+      "func RenderWithLayout(tree *Node) (string, []BlockOffset, *Layout, error) {",
+      '\tif tree.Type == "bad" {',
+      '\t\treturn "", nil, nil, errors.New("RenderWithLayout refused bad")',
+      "\t}",
+      '\treturn "RenderWithLayout " + tree.Type, []BlockOffset{{}}, &Layout{}, nil',
+      "}",
+    ],
     "internal/dispatch/docs/tree.go": [
       "package docs",
       "",
@@ -586,17 +604,25 @@ function layoutModule(...names: (keyof typeof LAYOUT_DECLARATIONS)[]): string {
       "type introducedCICheck struct{}",
       "",
       'func renderTree(tree *pmdoc.Node) (string, error) { return "renderTree " + tree.Type, nil }',
+      "",
+      "var counted []string",
+      "",
+      "func countDocumentRender(markdown string) { counted = append(counted, markdown) }",
+      "",
+      'func renderTreeError(err error) error { return fmt.Errorf("renderTreeError: %w", err) }',
       ...names.map((name) => LAYOUT_DECLARATIONS[name]),
     ],
     "internal/dispatch/docs/probe.go": [
       "package docs",
       "",
       `import (\n\t"errors"\n\n\t"${DISPATCH}/model"\n\t"${DISPATCH}/pmdoc"\n)`,
+      ...ERROR_TEXT_HELPER,
       "",
       "func Probe() []any {",
       '\trendered, err := skillScenariosReplaceRender(&pmdoc.Node{Type: "doc"})',
       '\trefused := skillScenariosPreconditionRefusal(&batchTree{}, []model.EditOp{{Op: "insert"}}, errors.New("stale"))',
-      "\treturn []any{rendered, err == nil, refused.Error(), SkillScenariosCheckBlockRule}",
+      '\t_, bad := skillScenariosReplaceRender(&pmdoc.Node{Type: "bad"})',
+      "\treturn []any{rendered, err == nil, refused.Error(), SkillScenariosCheckBlockRule, text(bad), counted}",
       "}",
     ],
   });
@@ -604,7 +630,7 @@ function layoutModule(...names: (keyof typeof LAYOUT_DECLARATIONS)[]): string {
 
 test("the layout glue selects buildable forms and refuses a mix", () => {
   const commit = "b".repeat(40);
-  const { declared, undeclared } = LAYOUT_GLUE.forms;
+  const { declared, pmdocLayout, undeclared } = LAYOUT_GLUE.forms;
   const withTrees = layoutModule(
     "renderTreeWithLayout",
     "adviseRemovedPreconditionBlock",
@@ -615,30 +641,51 @@ test("the layout glue selects buildable forms and refuses a mix", () => {
     "adviseRemovedPreconditionBlock",
     "refuseIntroducedCIChecks"
   );
+  const withoutHelper = layoutModule("adviseRemovedPreconditionBlock", "refuseIntroducedCIChecks");
   const none = layoutModule();
-  expect([withTrees, withIntroduced, none].map((module) => layoutGlue(module, commit))).toEqual([
-    declared.source,
-    declared.source,
-    undeclared.source,
-  ]);
+  expect(
+    [withTrees, withIntroduced, withoutHelper, none].map((module) => layoutGlue(module, commit))
+  ).toEqual([declared.source, declared.source, pmdocLayout.source, undeclared.source]);
+  const docs = (module: string) => path.join(module, "internal", "dispatch", "docs");
   const mix = layoutModule("renderTreeWithLayout", "adviseRemovedPreconditionBlock");
   expect(() => layoutGlue(mix, commit)).toThrow(
-    `dispatch-blocks.go does not build against ${mix} at ${commit}: no one form of its layout glue matches what ${path.join(mix, "internal", "dispatch", "docs")} declares of renderTreeWithLayout, adviseRemovedPreconditionBlock, refuseCICheckBlocks: ${LAYOUT_DECLARATIONS.renderTreeWithLayout}; ${LAYOUT_DECLARATIONS.adviseRemovedPreconditionBlock}`
+    `dispatch-blocks.go does not build against ${mix} at ${commit}: no one form of its layout glue matches what ${docs(mix)} declares of renderTreeWithLayout, adviseRemovedPreconditionBlock, refuseCICheckBlocks: ${LAYOUT_DECLARATIONS.renderTreeWithLayout}; ${LAYOUT_DECLARATIONS.adviseRemovedPreconditionBlock}`
+  );
+  const adviceOnly = layoutModule("adviseRemovedPreconditionBlock");
+  expect(() => layoutGlue(adviceOnly, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${adviceOnly} at ${commit}: no one form of its layout glue matches what ${docs(adviceOnly)} declares of renderTreeWithLayout, adviseRemovedPreconditionBlock, refuseCICheckBlocks: ${LAYOUT_DECLARATIONS.adviseRemovedPreconditionBlock}`
   );
   const probe = (module: string, source: string) =>
     runProbe(probedModule(module, [[LAYOUT_GLUE.placed, source]], "docs"));
   for (const [module, answered] of [
-    [withTrees, ["renderTreeWithLayout doc", true, "advised 1 ops: stale", true]],
-    [withIntroduced, ["renderTreeWithLayout doc", true, "advised 1 ops: stale", true]],
-    [none, ["renderTree doc", true, "stale", false]],
+    [withTrees, ["renderTreeWithLayout doc", true, "advised 1 ops: stale", true, "", null]],
+    [withIntroduced, ["renderTreeWithLayout doc", true, "advised 1 ops: stale", true, "", null]],
+    [
+      withoutHelper,
+      [
+        "RenderWithLayout doc",
+        true,
+        "advised 1 ops: stale",
+        true,
+        "renderTreeError: RenderWithLayout refused bad",
+        ["RenderWithLayout doc", ""],
+      ],
+    ],
+    [none, ["renderTree doc", true, "stale", false, "", null]],
   ] as const) {
     const called = probe(module, layoutGlue(module, commit));
     expect(called.exitCode, called.stderr).toBe(0);
     expect(JSON.parse(called.stdout)).toEqual(answered);
   }
-  const mismatched = probe(layoutModule(), declared.source);
-  expect(mismatched.exitCode).not.toBe(0);
-  expect(mismatched.stderr).toContain("undefined: renderTreeWithLayout");
+  for (const form of [declared.source, pmdocLayout.source]) {
+    const mismatched = probe(layoutModule(), form);
+    expect(mismatched.exitCode).not.toBe(0);
+    expect(mismatched.stderr).toContain(
+      form === declared.source
+        ? "undefined: renderTreeWithLayout"
+        : "undefined: adviseRemovedPreconditionBlock"
+    );
+  }
 });
 
 const READ_BACK_DECLARATIONS = {
@@ -646,20 +693,47 @@ const READ_BACK_DECLARATIONS = {
     'func (b editBatch) readBack(written pmdoc.ValidDocument) (string, error) { return "read back " + written.Text, nil }',
   "editBatch.readBackOffsets":
     'func (b editBatch) readBack(written *pmdoc.Node, markdown string, offsets []pmdoc.BlockOffset) string { reads++; return fmt.Sprintf("read back %s / %s / %d", written.Type, markdown, len(offsets)) }',
+  "editBatch.readBackSparse":
+    'func (b editBatch) readBack(write *liveWrite, written pmdoc.ValidSparseDocument) (string, error) { whole, err := written.Whole(); return fmt.Sprintf("read back %s outside a room: %t", whole.Text, write == nil), err }',
   "EditOutcome.Written": "Written string",
 } as const;
 
 function readBackModule(...names: (keyof typeof READ_BACK_DECLARATIONS)[]): string {
+  const offsets = names.includes("editBatch.readBackOffsets");
+  const sparse = names.includes("editBatch.readBackSparse");
+  const probed = sparse
+    ? [
+        '\toutcome, err := skillScenariosReadBack(editBatch{}, EditOutcome{Changed: true}, pmdoc.ValidSparseDocument{Text: "text"})',
+        "\twritten, answered := SkillScenariosWritten(outcome)",
+        "\t_, failure := skillScenariosReadBack(editBatch{}, EditOutcome{}, pmdoc.ValidSparseDocument{StandIn: true})",
+        '\tnode, nodeErr := skillScenariosWrittenNode(pmdoc.ValidSparseDocument{Text: "text"})',
+        "\t_, partial := skillScenariosWrittenNode(pmdoc.ValidSparseDocument{StandIn: true})",
+        "\treturn []any{written, answered, text(err), text(failure), node.Type, text(nodeErr), text(partial)}",
+      ]
+    : [
+        '\toutcome, err := skillScenariosReadBack(editBatch{}, EditOutcome{Changed: true}, pmdoc.ValidDocument{Text: "text"})',
+        "\twritten, answered := SkillScenariosWritten(outcome)",
+        '\tnode, nodeErr := skillScenariosWrittenNode(pmdoc.ValidDocument{Text: "text"})',
+        ...(offsets
+          ? [
+              '\tfailed, failure := skillScenariosReadBack(editBatch{}, EditOutcome{Written: "old"}, pmdoc.ValidDocument{Text: "bad"})',
+              "\treturn []any{written, answered, err == nil, failed.Written, text(failure), reads, node.Type, nodeErr == nil}",
+            ]
+          : ["\treturn []any{written, answered, err == nil, node.Type, nodeErr == nil}"]),
+      ];
   return plantedModule({
     "internal/dispatch/docs/edits.go": [
       "package docs",
       "",
       `import "${DISPATCH}/pmdoc"`,
-      ...(names.includes("editBatch.readBackOffsets") ? ['import "fmt"', 'import "errors"'] : []),
+      ...(offsets || sparse ? ['import "fmt"'] : []),
+      ...(offsets ? ['import "errors"'] : []),
       "",
       "var _ pmdoc.ValidDocument",
       "",
       "type editBatch struct{}",
+      "",
+      "type liveWrite struct{}",
       "",
       "type EditOutcome struct {",
       "\tChanged bool",
@@ -670,7 +744,7 @@ function readBackModule(...names: (keyof typeof READ_BACK_DECLARATIONS)[]): stri
       ...(names.includes("editBatch.readBack")
         ? [READ_BACK_DECLARATIONS["editBatch.readBack"]]
         : []),
-      ...(names.includes("editBatch.readBackOffsets")
+      ...(offsets
         ? [
             "var reads int",
             READ_BACK_DECLARATIONS["editBatch.readBackOffsets"],
@@ -680,6 +754,7 @@ function readBackModule(...names: (keyof typeof READ_BACK_DECLARATIONS)[]): stri
             "}",
           ]
         : []),
+      ...(sparse ? [READ_BACK_DECLARATIONS["editBatch.readBackSparse"]] : []),
     ],
     "internal/dispatch/docs/probe.go": [
       "package docs",
@@ -688,35 +763,42 @@ function readBackModule(...names: (keyof typeof READ_BACK_DECLARATIONS)[]): stri
       ...ERROR_TEXT_HELPER,
       "",
       "func Probe() []any {",
-      '\toutcome, err := skillScenariosReadBack(editBatch{}, EditOutcome{Changed: true}, pmdoc.ValidDocument{Text: "text"})',
-      "\twritten, answered := SkillScenariosWritten(outcome)",
-      ...(names.includes("editBatch.readBackOffsets")
-        ? [
-            '\tfailed, failure := skillScenariosReadBack(editBatch{}, EditOutcome{Written: "old"}, pmdoc.ValidDocument{Text: "bad"})',
-            "\treturn []any{written, answered, err == nil, failed.Written, text(failure), reads}",
-          ]
-        : []),
-      ...(names.includes("editBatch.readBackOffsets")
-        ? []
-        : ["\treturn []any{written, answered, err == nil}"]),
+      ...probed,
       "}",
     ],
     "internal/dispatch/pmdoc/read_back.go": [
       "package pmdoc",
+      "",
+      'import "errors"',
+      "",
       "func (d ValidDocument) Node() *Node { return &Node{Type: d.Text} }",
+      "",
+      "type ValidSparseDocument struct {",
+      "\tText    string",
+      "\tStandIn bool",
+      "}",
+      "",
+      "func (d ValidSparseDocument) Whole() (ValidDocument, error) {",
+      "\tif d.StandIn {",
+      '\t\treturn ValidDocument{}, errors.New("the document holds a stand-in")',
+      "\t}",
+      "\treturn ValidDocument{Text: d.Text}, nil",
+      "}",
     ],
   });
 }
 
 test("the read-back glue selects buildable forms and refuses a mix", () => {
   const commit = "c".repeat(40);
-  const { declared, rendered, undeclared } = READ_BACK_GLUE.forms;
+  const { declared, rendered, sparse, undeclared } = READ_BACK_GLUE.forms;
   const both = readBackModule("editBatch.readBack", "EditOutcome.Written");
   const native = readBackModule("editBatch.readBackOffsets", "EditOutcome.Written");
+  const sparsely = readBackModule("editBatch.readBackSparse", "EditOutcome.Written");
   const none = readBackModule();
-  expect([both, native, none].map((module) => readBackGlue(module, commit))).toEqual([
+  expect([both, native, sparsely, none].map((module) => readBackGlue(module, commit))).toEqual([
     declared.source,
     rendered.source,
+    sparse.source,
     undeclared.source,
   ]);
   const unrelated = readBackModule();
@@ -741,12 +823,22 @@ test("the read-back glue selects buildable forms and refuses a mix", () => {
   expect(() => readBackGlue(memberOnly, commit)).toThrow(
     `dispatch-blocks.go does not build against ${memberOnly} at ${commit}: no one form of its read-back glue matches what ${docs(memberOnly)} declares of editBatch.readBack, EditOutcome.Written: Written string`
   );
+  const sparseOnly = readBackModule("editBatch.readBackSparse");
+  expect(() => readBackGlue(sparseOnly, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${sparseOnly} at ${commit}: no one form of its read-back glue matches what ${docs(sparseOnly)} declares of editBatch.readBack, EditOutcome.Written: ${READ_BACK_DECLARATIONS["editBatch.readBackSparse"]}`
+  );
   const mixed = readBackModule(
     "editBatch.readBack",
     "editBatch.readBackOffsets",
     "EditOutcome.Written"
   );
   expect(() => readBackGlue(mixed, commit)).toThrow("no one form of its read-back glue");
+  const sparseMixed = readBackModule(
+    "editBatch.readBack",
+    "editBatch.readBackSparse",
+    "EditOutcome.Written"
+  );
+  expect(() => readBackGlue(sparseMixed, commit)).toThrow("no one form of its read-back glue");
   const unknown = readBackModule("EditOutcome.Written");
   writeFileSync(
     path.join(docs(unknown), "unknown.go"),
@@ -755,10 +847,10 @@ test("the read-back glue selects buildable forms and refuses a mix", () => {
   expect(() => readBackGlue(unknown, commit)).toThrow("no one form of its read-back glue");
   const probe = (module: string, source: string) =>
     runProbe(probedModule(module, [[READ_BACK_GLUE.placed, source]], "docs"));
-  for (const module of [both, native, none]) {
+  for (const module of [both, native, sparsely, none]) {
     const called = probe(module, readBackGlue(module, commit));
     expect(called.exitCode, called.stderr).toBe(0);
-    if (module === none) expect(JSON.parse(called.stdout)).toEqual(["", false, true]);
+    if (module === none) expect(JSON.parse(called.stdout)).toEqual(["", false, true, "text", true]);
     else if (module === native)
       expect(JSON.parse(called.stdout)).toEqual([
         "read back text / rendered text / 1",
@@ -767,16 +859,377 @@ test("the read-back glue selects buildable forms and refuses a mix", () => {
         "",
         "render refused",
         1,
+        "text",
+        true,
+      ]);
+    else if (module === sparsely)
+      expect(JSON.parse(called.stdout)).toEqual([
+        "read back text outside a room: true",
+        true,
+        "",
+        "the document holds a stand-in",
+        "text",
+        "",
+        "the document holds a stand-in",
       ]);
     else {
       const answered = JSON.parse(called.stdout);
       expect(answered[0]).toStartWith("read back ");
       expect(answered[1]).toBe(true);
+      expect(answered.slice(3)).toEqual(["text", true]);
     }
   }
-  const mismatched = probe(readBackModule(), declared.source);
+  for (const form of [declared.source, sparse.source]) {
+    const mismatched = probe(readBackModule(), form);
+    expect(mismatched.exitCode).not.toBe(0);
+    expect(mismatched.stderr).toContain("readBack");
+  }
+});
+
+const ASK_STATE_DECLARATIONS = {
+  setAskServerAttributes:
+    'func setAskServerAttributes(node *pmdoc.Node, ask model.Ask, copied string, withholdAnswer bool) (changed, answered bool) { node.Type = "attributes " + ask.State + " " + copied; return true, false }',
+  keptAskState:
+    'func keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool { return func(node *pmdoc.Node) bool { node.Type = "kept " + ask.State + " " + copied; return true } }',
+  schemaKeptAskState:
+    'func keptAskState(schema pmdoc.SchemaContext, ask model.Ask, copied string) func(*pmdoc.Node) bool { return func(node *pmdoc.Node) bool { node.Type = fmt.Sprintf("kept at %d %s %s", schema.Version, ask.State, copied); return true } }',
+  servedAskTree:
+    'func servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) { served := *tree; served.Type = "served"; return &served, !kept }',
+} as const;
+
+function askStateModule(...names: (keyof typeof ASK_STATE_DECLARATIONS)[]): string {
+  const imports = `import (\n\t"fmt"\n\t"strings"\n\n\t"${DISPATCH}/model"\n\t"${DISPATCH}/pmdoc"\n)`;
+  return plantedModule({
+    "internal/dispatch/pmdoc/pmdoc.go": [
+      "package pmdoc",
+      "",
+      "type Node struct {",
+      "\tType     string",
+      "\tBlock    string",
+      "\tChildren []*Node",
+      "}",
+      "",
+      "type SchemaContext struct{ Version int }",
+      "",
+      "func CurrentSchemaContext() SchemaContext { return SchemaContext{Version: 7} }",
+      "",
+      "func (n *Node) ID() string { return n.Block }",
+      "",
+      "func ParseRendering(markdown string) (*Node, error) {",
+      '\treturn &Node{Type: "doc", Children: []*Node{{Type: "ask", Block: markdown}}}, nil',
+      "}",
+      "",
+      "func Walk(tree *Node, visit func(*Node) bool) {",
+      "\tif !visit(tree) {",
+      "\t\treturn",
+      "\t}",
+      "\tfor _, child := range tree.Children {",
+      "\t\tWalk(child, visit)",
+      "\t}",
+      "}",
+    ],
+    "internal/dispatch/model/ask.go": [
+      "package model",
+      "",
+      "type Ask struct {",
+      '\tID    string `json:"id"`',
+      '\tState string `json:"state"`',
+      "}",
+      "",
+      'type ArtifactBlock struct{ ID string `json:"id"` }',
+    ],
+    "internal/dispatch/docs/asks.go": [
+      "package docs",
+      "",
+      imports,
+      "",
+      "var _ = fmt.Sprintf",
+      "",
+      "func documentBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock, error) {",
+      "\tvar types []string",
+      "\tvar blocks []model.ArtifactBlock",
+      "\tfor _, child := range tree.Children {",
+      "\t\ttypes = append(types, child.Type)",
+      "\t\tblocks = append(blocks, model.ArtifactBlock{ID: child.Block})",
+      "\t}",
+      '\treturn tree.Type + ": " + strings.Join(types, ", "), blocks, nil',
+      "}",
+      ...names.map((name) => ASK_STATE_DECLARATIONS[name]),
+    ],
+    "internal/dispatch/docs/probe.go": [
+      "package docs",
+      "",
+      `import (\n\t"${DISPATCH}/model"\n\t"${DISPATCH}/pmdoc"\n)`,
+      "",
+      "func Probe() []any {",
+      '\tnode := &pmdoc.Node{Type: "ask"}',
+      '\tskillScenariosSetCapturedAsk(node, model.Ask{State: "answered"}, "copied")',
+      "\tserved, changed := skillScenariosServedAskTree(node)",
+      "\treturn []any{node.Type, served.Type, changed, SkillScenariosSeparateAsks}",
+      "}",
+    ],
+  });
+}
+
+test(
+  "the ask-state glue selects buildable forms, its ask oracle builds for each node form, and it refuses a mix",
+  ...rowWithLimit(() => {
+    const commit = "d".repeat(40);
+    const { attributes, nodes, schemaNodes } = ASK_GLUE.forms;
+    const attributed = askStateModule("setAskServerAttributes");
+    const kept = askStateModule("keptAskState", "servedAskTree");
+    const schemaKept = askStateModule("schemaKeptAskState", "servedAskTree");
+    expect(
+      [attributed, kept, schemaKept].map((module) => [
+        askGlueForm(module, commit),
+        askGlue(module, commit),
+      ])
+    ).toEqual([
+      ["attributes", attributes.source],
+      ["nodes", nodes.source],
+      ["schemaNodes", schemaNodes.source],
+    ]);
+    const docs = (module: string) => path.join(module, "internal", "dispatch", "docs");
+    const unserved = askStateModule("schemaKeptAskState");
+    expect(() => askGlue(unserved, commit)).toThrow(
+      `dispatch-blocks.go does not build against ${unserved} at ${commit}: no one form of its ask-state glue matches what ${docs(unserved)} declares: ${ASK_STATE_DECLARATIONS.schemaKeptAskState}`
+    );
+    const both = askStateModule("keptAskState", "schemaKeptAskState", "servedAskTree");
+    expect(() => askGlueForm(both, commit)).toThrow(
+      `dispatch-blocks.go does not build against ${both} at ${commit}: no one form of its ask-state glue matches what ${docs(both)} declares: ${ASK_STATE_DECLARATIONS.keptAskState}; ${ASK_STATE_DECLARATIONS.schemaKeptAskState}; ${ASK_STATE_DECLARATIONS.servedAskTree}`
+    );
+    const none = askStateModule();
+    expect(() => askGlue(none, commit)).toThrow(
+      `no one form of its ask-state glue matches what ${docs(none)} declares: it declares none`
+    );
+    const probe = (module: string, source: string) =>
+      runProbe(probedModule(module, [[ASK_GLUE.placed, source]], "docs"));
+    for (const [module, answered] of [
+      [
+        attributed,
+        ["attributes answered copied", "attributes answered copied", false, false],
+      ],
+      [kept, ["kept answered copied", "served", true, true]],
+      [schemaKept, ["kept at 7 answered copied", "served", true, true]],
+    ] as const) {
+      const called = probe(module, askGlue(module, commit));
+      expect(called.exitCode, called.stderr).toBe(0);
+      expect(JSON.parse(called.stdout)).toEqual(answered);
+    }
+    for (const [module, state] of [
+      [kept, "kept answered copied"],
+      [schemaKept, "kept at 7 answered copied"],
+    ] as const) {
+      const oracle = buildAskOracle(
+        module,
+        path.join(fresh(), "ask-oracle"),
+        askGlueForm(module, commit)
+      );
+      const answer = Bun.spawnSync([oracle], {
+        stdin: new TextEncoder().encode(
+          JSON.stringify({ Markdown: "q1", ID: "q1", Copied: "copied", Ask: { state: "answered" } })
+        ),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect([answer.exitCode, answer.stderr.toString()]).toEqual([0, ""]);
+      expect(JSON.parse(answer.stdout.toString())).toEqual({
+        markdown: `doc: ${state}`,
+        blocks: [{ id: "q1" }],
+        read: { markdown: `served: ${state}`, blocks: [{ id: "q1" }] },
+      });
+    }
+    const mismatched = probe(askStateModule("keptAskState", "servedAskTree"), schemaNodes.source);
+    expect(mismatched.exitCode).not.toBe(0);
+    expect(mismatched.stderr).toContain("keptAskState");
+  }, PARSER_BUILD)
+);
+
+const EDITED_TREE_DECLARATIONS = {
+  nodes: [
+    "type editBatch struct {",
+    "\ttree *pmdoc.Node",
+    "}",
+    "",
+    "type batchTree struct {",
+    "\tnode *pmdoc.Node",
+    "}",
+    "",
+    "func validateEditedAskBlocks(before, after *pmdoc.Node) error {",
+    '\tif after.Type == "refused stamped" {',
+    '\t\treturn errors.New("an ask changed after " + before.Type)',
+    "\t}",
+    "\treturn nil",
+    "}",
+  ],
+  sparse: [
+    "type editBatch struct {",
+    "\ttree *pmdoc.SparseDocument",
+    "}",
+    "",
+    "type batchTree struct {",
+    "\tdoc *pmdoc.SparseDocument",
+    "}",
+    "",
+    "func validateEditedAskBlocks(before, after *pmdoc.SparseDocument) error {",
+    '\tif after.Doc.Type == "refused stamped" {',
+    '\t\treturn errors.New("an ask changed after " + before.Doc.Type)',
+    "\t}",
+    "\treturn nil",
+    "}",
+    "",
+    "type introducedCICheck struct{ block string }",
+    "",
+    "func checkBlockNodes(tree *pmdoc.SparseDocument) []*pmdoc.Node { return []*pmdoc.Node{tree.Doc} }",
+    "",
+    "func introducedCIChecks(nodes []*pmdoc.Node, prior *pmdoc.SparseDocument) []introducedCICheck {",
+    '\treturn []introducedCICheck{{block: nodes[0].Type + " over " + prior.Doc.Type}}',
+    "}",
+    "",
+    "func refuseCICheckText(introduced []introducedCICheck) error {",
+    '\treturn errors.New("check block " + introduced[0].block)',
+    "}",
+  ],
+  mixed: [
+    "type editBatch struct {",
+    "\ttree *pmdoc.Node",
+    "}",
+    "",
+    "type batchTree struct {",
+    "\tdoc *pmdoc.SparseDocument",
+    "}",
+    "",
+    "func validateEditedAskBlocks(before, after *pmdoc.SparseDocument) error { return nil }",
+  ],
+  bare: [],
+} as const;
+
+const EDITED_TREE_PROBES = {
+  nodes: [
+    "func Probe() []any {",
+    '\tkept, refused := &pmdoc.Node{Type: "kept"}, &pmdoc.Node{Type: "refused"}',
+    '\terr := skillScenariosEditedTree(&batchTree{node: &pmdoc.Node{Type: "before"}}, editBatch{tree: kept})',
+    '\trefusal := skillScenariosEditedTree(&batchTree{node: &pmdoc.Node{Type: "before"}}, editBatch{tree: refused})',
+    "\tvar invalid *ErrInvalidAskBlock",
+    "\tunknown := skillScenariosCheckSparseText(kept, refused, func(int) {})",
+    "\treturn []any{kept.Type, text(err), text(refusal), errors.As(refusal, &invalid), text(unknown)}",
+    "}",
+  ],
+  sparse: [
+    "func Probe() []any {",
+    '\tkept, refused := &pmdoc.Node{Type: "kept"}, &pmdoc.Node{Type: "refused"}',
+    '\tstart := &batchTree{doc: &pmdoc.SparseDocument{Doc: &pmdoc.Node{Type: "before"}}}',
+    "\terr := skillScenariosEditedTree(start, editBatch{tree: &pmdoc.SparseDocument{Doc: kept}})",
+    "\trefusal := skillScenariosEditedTree(start, editBatch{tree: &pmdoc.SparseDocument{Doc: refused}})",
+    "\tpartial := skillScenariosEditedTree(start, editBatch{tree: &pmdoc.SparseDocument{StandIn: true}})",
+    "\tvar invalid *ErrInvalidAskBlock",
+    '\tchecked := skillScenariosCheckSparseText(&pmdoc.Node{Type: "prior"}, &pmdoc.Node{Type: "written"}, nil)',
+    "\treturn []any{kept.Type, text(err), text(refusal), errors.As(refusal, &invalid), text(partial), errors.As(partial, &invalid), text(checked)}",
+    "}",
+  ],
+} as const;
+
+function editedTreeModule(declares: keyof typeof EDITED_TREE_DECLARATIONS): string {
+  const imports = `import (\n\t"errors"\n\n\t"${DISPATCH}/pmdoc"\n)`;
+  return plantedModule({
+    "internal/dispatch/pmdoc/sparse.go": [
+      "package pmdoc",
+      "",
+      'import "errors"',
+      "",
+      'func EnsureBlockIDs(tree *Node) bool { tree.Type += " stamped"; return true }',
+      "",
+      "func WholeDocument(doc *Node) *SparseDocument { return &SparseDocument{Doc: doc} }",
+      "",
+      "type SparseDocument struct {",
+      "\tDoc     *Node",
+      "\tStandIn bool",
+      "}",
+      "",
+      "func (d *SparseDocument) Whole() (*Node, error) {",
+      "\tif d.StandIn {",
+      '\t\treturn nil, errors.New("the document holds a stand-in")',
+      "\t}",
+      "\treturn d.Doc, nil",
+      "}",
+    ],
+    "internal/dispatch/docs/edits.go": [
+      "package docs",
+      "",
+      imports,
+      "",
+      "type ErrInvalidAskBlock struct{ Reason error }",
+      "",
+      'func (e *ErrInvalidAskBlock) Error() string { return "invalid ask block: " + e.Reason.Error() }',
+      "",
+      ...EDITED_TREE_DECLARATIONS[declares],
+    ],
+    ...(declares === "nodes" || declares === "sparse"
+      ? {
+          "internal/dispatch/docs/probe.go": [
+            "package docs",
+            "",
+            imports,
+            ...ERROR_TEXT_HELPER,
+            "",
+            ...EDITED_TREE_PROBES[declares],
+          ],
+        }
+      : {}),
+  });
+}
+
+test("the edited-tree glue selects buildable forms and refuses a mix", () => {
+  const commit = "e".repeat(40);
+  const { nodes, sparse } = EDITED_TREE_GLUE.forms;
+  const whole = editedTreeModule("nodes");
+  const sparsely = editedTreeModule("sparse");
+  const bare = editedTreeModule("bare");
+  expect([whole, sparsely, bare].map((module) => editedTreeGlue(module, commit))).toEqual([
+    nodes.source,
+    sparse.source,
+    nodes.source,
+  ]);
+  const mixed = editedTreeModule("mixed");
+  expect(() => editedTreeGlue(mixed, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${mixed} at ${commit}: no one form of its edited-tree glue matches what ${path.join(mixed, "internal", "dispatch", "docs")} declares of editBatch.tree, batchTree.doc, validateEditedAskBlocks: doc *pmdoc.SparseDocument; func validateEditedAskBlocks(before, after *pmdoc.SparseDocument) error { return nil }`
+  );
+  const probe = (module: string, source: string) =>
+    runProbe(probedModule(module, [[EDITED_TREE_GLUE.placed, source]], "docs"));
+  for (const [module, answered] of [
+    [
+      whole,
+      [
+        "kept stamped",
+        "",
+        "invalid ask block: an ask changed after before",
+        true,
+        "the docs glue knows no shape of introducedCIChecks func(int)",
+      ],
+    ],
+    [
+      sparsely,
+      [
+        "kept stamped",
+        "",
+        "invalid ask block: an ask changed after before",
+        true,
+        "the document holds a stand-in",
+        false,
+        "check block written over prior",
+      ],
+    ],
+  ] as const) {
+    const called = probe(module, editedTreeGlue(module, commit));
+    expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toEqual(answered);
+  }
+  const mismatched = probe(editedTreeModule("sparse"), nodes.source);
   expect(mismatched.exitCode).not.toBe(0);
-  expect(mismatched.stderr).toContain("readBack");
+  expect(mismatched.stderr).toContain("start.node undefined");
+  const refused = probe(bare, editedTreeGlue(bare, commit));
+  expect(refused.exitCode).not.toBe(0);
+  expect(refused.stderr).toContain("undefined: batchTree");
 });
 
 const DOCUMENT_TEXT_DECLARATIONS = {

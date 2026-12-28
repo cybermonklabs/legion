@@ -244,6 +244,9 @@ export function versionBlocksGlue(
 
 const ASK_DECLARATIONS = /^func (?:setAskServerAttributes|keptAskState|servedAskTree)\(.*$/gm;
 
+const SERVED_ASK_TREE =
+  /^func servedAskTree\(\w+ \*pmdoc\.Node, \w+ bool\) \(\*pmdoc\.Node, bool\)/;
+
 export const ASK_GLUE = {
   reads: "docs",
   placed: "internal/dispatch/docs/skill_scenarios_asks.go",
@@ -264,7 +267,15 @@ export const ASK_GLUE = {
       source: "dispatch-blocks-docs-with-node-asks.go",
       declares: {
         keptAskState: /^func keptAskState\(\w+ model\.Ask, \w+ string\) func\(\*pmdoc\.Node\) bool/,
-        servedAskTree: /^func servedAskTree\(\w+ \*pmdoc\.Node, \w+ bool\) \(\*pmdoc\.Node, bool\)/,
+        servedAskTree: SERVED_ASK_TREE,
+      },
+    },
+    schemaNodes: {
+      source: "dispatch-blocks-docs-with-schema-node-asks.go",
+      declares: {
+        keptAskState:
+          /^func keptAskState\(\w+ pmdoc\.SchemaContext, \w+ model\.Ask, \w+ string\) func\(\*pmdoc\.Node\) bool/,
+        servedAskTree: SERVED_ASK_TREE,
       },
     },
   },
@@ -284,6 +295,14 @@ export function askGlue(
   docs: readonly GoCode[] = goSources(docsPackage(module))
 ): AskGlue {
   return formSource(ASK_GLUE, module, commit, docs);
+}
+
+export function askGlueForm(
+  module: string,
+  commit: string,
+  docs: readonly GoCode[] = goSources(docsPackage(module))
+): keyof typeof ASK_GLUE.forms {
+  return chosenForm(ASK_GLUE, module, commit, docs);
 }
 
 const VALIDATE_WRITTEN_ASK_BLOCKS = /^func validateWrittenAskBlocks\(\w+ \*pmdoc\.Node\) error/;
@@ -314,6 +333,12 @@ export const WRITTEN_ASK_GLUE = {
   refusal: namedRefusal("written-ask glue"),
 } as const satisfies Glue;
 
+const ADVISE_REMOVED_PRECONDITION_BLOCK =
+  /^func adviseRemovedPreconditionBlock\(\w+ \*batchTree, \w+ \[\]model\.EditOp, \w+ error\) error/;
+
+const REFUSE_CI_CHECK_BLOCKS =
+  /^func refuseCICheckBlocks\(\w+ context\.Context, \w+ pgx\.Tx, \w+ string, (?:\w+, \w+ \*pmdoc\.Node|\w+ \[\]introducedCICheck)\) error/;
+
 export const LAYOUT_GLUE = {
   reads: "docs",
   placed: "internal/dispatch/docs/skill_scenarios_layout.go",
@@ -328,10 +353,15 @@ export const LAYOUT_GLUE = {
       declares: {
         renderTreeWithLayout:
           /^func renderTreeWithLayout\(\w+ \*pmdoc\.Node\) \(string, \[\]pmdoc\.BlockOffset, \*pmdoc\.Layout, error\)/,
-        adviseRemovedPreconditionBlock:
-          /^func adviseRemovedPreconditionBlock\(\w+ \*batchTree, \w+ \[\]model\.EditOp, \w+ error\) error/,
-        refuseCICheckBlocks:
-          /^func refuseCICheckBlocks\(\w+ context\.Context, \w+ pgx\.Tx, \w+ string, (?:\w+, \w+ \*pmdoc\.Node|\w+ \[\]introducedCICheck)\) error/,
+        adviseRemovedPreconditionBlock: ADVISE_REMOVED_PRECONDITION_BLOCK,
+        refuseCICheckBlocks: REFUSE_CI_CHECK_BLOCKS,
+      },
+    },
+    pmdocLayout: {
+      source: "dispatch-blocks-docs-with-pmdoc-layout.go",
+      declares: {
+        adviseRemovedPreconditionBlock: ADVISE_REMOVED_PRECONDITION_BLOCK,
+        refuseCICheckBlocks: REFUSE_CI_CHECK_BLOCKS,
       },
     },
     undeclared: { source: "dispatch-blocks-docs-without-layout.go", declares: {} },
@@ -363,9 +393,45 @@ export const READ_BACK_GLUE = {
         "EditOutcome.Written": /^Written\s+string\b/,
       },
     },
+    sparse: {
+      source: "dispatch-blocks-docs-with-sparse-read-back.go",
+      declares: {
+        "editBatch.readBack":
+          /^func \(\w+ editBatch\) readBack\(\w+ \*liveWrite, \w+ pmdoc\.ValidSparseDocument\) \(string, error\)/,
+        "EditOutcome.Written": /^Written\s+string\b/,
+      },
+    },
     undeclared: { source: "dispatch-blocks-docs-without-read-back.go", declares: {} },
   },
   refusal: namedRefusal("read-back glue"),
+} as const satisfies Glue;
+
+function ofSparseDocuments(declared: Declared): Declared {
+  return (files) =>
+    declared(files).filter(({ code }) => /\*pmdoc\.SparseDocument\b/.test(code));
+}
+
+export const EDITED_TREE_GLUE = {
+  reads: "docs",
+  placed: "internal/dispatch/docs/skill_scenarios_edited_tree.go",
+  declarations: {
+    "editBatch.tree": ofSparseDocuments(declaredMember("editBatch", "tree")),
+    "batchTree.doc": declaredMember("batchTree", "doc"),
+    validateEditedAskBlocks: ofSparseDocuments(declaredFunction("validateEditedAskBlocks")),
+  },
+  forms: {
+    nodes: { source: "dispatch-blocks-docs-with-node-edits.go", declares: {} },
+    sparse: {
+      source: "dispatch-blocks-docs-with-sparse-edits.go",
+      declares: {
+        "editBatch.tree": /^tree\s+\*pmdoc\.SparseDocument\b/,
+        "batchTree.doc": /^doc\s+\*pmdoc\.SparseDocument\b/,
+        validateEditedAskBlocks:
+          /^func validateEditedAskBlocks\(\w+, \w+ \*pmdoc\.SparseDocument\) error/,
+      },
+    },
+  },
+  refusal: namedRefusal("edited-tree glue"),
 } as const satisfies Glue;
 
 export const SCHEMA_GLUE = {
@@ -583,6 +649,7 @@ export const COVERAGE_GLUE = {
 type WrittenAskGlue = SourceOf<typeof WRITTEN_ASK_GLUE>;
 type LayoutGlue = SourceOf<typeof LAYOUT_GLUE>;
 type ReadBackGlue = SourceOf<typeof READ_BACK_GLUE>;
+type EditedTreeGlue = SourceOf<typeof EDITED_TREE_GLUE>;
 type SchemaGlue = SourceOf<typeof SCHEMA_GLUE>;
 type InputGlue = SourceOf<typeof INPUT_GLUE>;
 type JsonBodyGlue = SourceOf<typeof JSON_BODY_GLUE>;
@@ -616,6 +683,14 @@ export function readBackGlue(
   docs: readonly GoCode[] = goSources(docsPackage(module))
 ): ReadBackGlue {
   return formSource(READ_BACK_GLUE, module, commit, docs);
+}
+
+export function editedTreeGlue(
+  module: string,
+  commit: string,
+  docs: readonly GoCode[] = goSources(docsPackage(module))
+): EditedTreeGlue {
+  return formSource(EDITED_TREE_GLUE, module, commit, docs);
 }
 
 export function schemaGlue(
@@ -705,6 +780,7 @@ const CHOSEN_GLUES: readonly Glue[] = [
   WRITTEN_ASK_GLUE,
   LAYOUT_GLUE,
   READ_BACK_GLUE,
+  EDITED_TREE_GLUE,
   SCHEMA_GLUE,
   INPUT_GLUE,
   JSON_BODY_GLUE,
@@ -727,6 +803,7 @@ export type ParserBuildForms = {
   writtenAskGlue: WrittenAskGlue;
   layoutGlue: LayoutGlue;
   readBackGlue: ReadBackGlue;
+  editedTreeGlue: EditedTreeGlue;
   schemaGlue: SchemaGlue;
   inputGlue: InputGlue;
   jsonBodyGlue: JsonBodyGlue;
@@ -764,6 +841,7 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
       writtenAskGlue: writtenAskGlue(module, commit, code.docs),
       layoutGlue: layoutGlue(module, commit, code.docs),
       readBackGlue: readBackGlue(module, commit, code.docs),
+      editedTreeGlue: editedTreeGlue(module, commit, code.docs),
       schemaGlue: schemaGlue(module, commit, code.pmdoc),
       inputGlue: inputGlue(module, commit, code.api),
       jsonBodyGlue: jsonBodyGlue(module, commit, code.api),
@@ -795,6 +873,7 @@ export function parserOverlay(module: string, forms: ParserBuildForms): Record<s
     placed(WRITTEN_ASK_GLUE.placed, forms.writtenAskGlue),
     placed(LAYOUT_GLUE.placed, forms.layoutGlue),
     placed(READ_BACK_GLUE.placed, forms.readBackGlue),
+    placed(EDITED_TREE_GLUE.placed, forms.editedTreeGlue),
     placed(SCHEMA_GLUE.placed, forms.schemaGlue),
     placed(INPUT_GLUE.placed, forms.inputGlue),
     placed(JSON_BODY_GLUE.placed, forms.jsonBodyGlue),
