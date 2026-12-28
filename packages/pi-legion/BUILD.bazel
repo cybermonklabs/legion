@@ -78,6 +78,8 @@ _IDS_BEFORE = "git update-ref HEAD \"$(git -c user.name=copy -c user.email=copy@
 
 _JUDGE_DOCKER_TESTS = ["scripts/skill-scenarios/rig-judge-omp.test.ts"]
 
+_JUDGE_POLICY_TESTS = ["scripts/skill-scenarios/rig-judge-policy.test.ts"]
+
 _VISIBLE_WORLD_TESTS = ["scripts/skill-scenarios/visible-world.test.ts"]
 
 _CONTROLLER_P0_TESTS = ["scripts/skill-scenarios/controller-p0-run.test.ts"]
@@ -93,7 +95,7 @@ _REPLAY_TESTS = [
 
 _GO_TESTS = glob(
     ["scripts/skill-scenarios/**/*.test.ts"],
-    exclude = _JUDGE_DOCKER_TESTS + _VISIBLE_WORLD_TESTS + _CONTROLLER_P0_TESTS + _CONTROLLER_P0_INPUTS_TESTS + _CONTROLLER_P0_API_FIELDS_TESTS + _REPLAY_TESTS,
+    exclude = _JUDGE_DOCKER_TESTS + _JUDGE_POLICY_TESTS + _VISIBLE_WORLD_TESTS + _CONTROLLER_P0_TESTS + _CONTROLLER_P0_INPUTS_TESTS + _CONTROLLER_P0_API_FIELDS_TESTS + _REPLAY_TESTS,
 ) + [
     "extensions/controller-start-omp-handover-live.test.ts",
     "extensions/controller-start-omp-handover.test.ts",
@@ -508,6 +510,45 @@ bun_test(
     tags = [
         "block-network",
         "requires-userns",
+        "x86_64",
+    ],
+    tools = _PLUGIN_TOOLS + [
+        "git",
+        "jq",
+    ],
+)
+
+bun_test(
+    name = "bun_test_judge_policy",
+    size = "small",
+    srcs = _JUDGE_POLICY_TESTS,
+    before = _LANES_BEFORE + "\n",
+    bun_args = _JUDGE_POLICY_TESTS,
+    data = [
+        ".env.test",
+        "bunfig.toml",
+        "scripts/skill-scenarios/owner-cases.sh",
+        "scripts/skill-scenarios/rig.sh",
+        "scripts/skill-scenarios/rig-world.json",
+        "scripts/skill-scenarios/rpc.sh",
+        "scripts/skill-scenarios/test-limit.ts",
+        "test-timeout-preload.ts",
+        "test/omp-logs.ts",
+        "//:.bun-version",
+        "//:.omp-pin",
+        "//packages/cipher-client:srcs",
+        "//packages/contracts:reads_judge_policy",
+        "//packages/envoy/scripts:reads_pi_legion",
+        "//packages/test-fixtures:package.json",
+        "//packages/test-fixtures:reads_judge_policy",
+        "//scripts/e2e/lib:reads_judge_policy",
+        "//skills:reads_judge_policy",
+    ],
+    deadline = 60,
+    git_index = "objects",
+    script = None,
+    tags = [
+        "block-network",
         "x86_64",
     ],
     tools = _PLUGIN_TOOLS + [

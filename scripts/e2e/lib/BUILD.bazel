@@ -364,6 +364,24 @@ filegroup(
 )
 
 filegroup(
+    name = "reads_judge_policy",
+    testonly = True,
+    srcs = [
+        "install-key-file-model-route.sh",
+        "loopback-dsn.sh",
+        "model-endpoint.sh",
+        "omp-home.sh",
+        "port-file.sh",
+        "process-tree.sh",
+        "report-port.sh",
+        "rig.sh",
+        "row-waits.ts",
+        "until-true.ts",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+filegroup(
     name = "reads_verification_results",
     srcs = [
         "held-port.py",
