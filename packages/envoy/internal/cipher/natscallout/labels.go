@@ -32,20 +32,29 @@ func NewLabel(key []byte) (func(kind, id string) string, error) {
 type record struct{ kind, id string }
 
 func (d Deps) labels(records ...record) ([]string, error) {
-	if d.Label == nil {
-		return nil, nil
-	}
-	label, read := d.Label()
-	if !read {
+	labels, unread := d.labelsWhereRead(records...)
+	if unread != "" {
+		d.Metrics.CountRead(ReadLabelKey, unread)
 		return nil, refuse(labelLoginDatabase, "the login's database has not been read since the auth service started")
 	}
-	labels := make([]string, 0, len(records))
+	return labels, nil
+}
+
+func (d Deps) labelsWhereRead(records ...record) (labels []string, unread ReadResult) {
+	if d.Label == nil {
+		return nil, ""
+	}
+	label, unread := d.Label()
+	if label == nil {
+		return nil, unread
+	}
+	labels = make([]string, 0, len(records))
 	for _, behind := range records {
 		if behind.id != "" {
 			labels = append(labels, label(behind.kind, behind.id))
 		}
 	}
-	return labels, nil
+	return labels, ""
 }
 
 func (d Deps) sessionLabels(answer oauthwire.Introspection, link string) ([]string, error) {

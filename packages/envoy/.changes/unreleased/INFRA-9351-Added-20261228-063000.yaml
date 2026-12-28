@@ -7,6 +7,8 @@ body: |-
   hub admits the operator alone. `envoy-broker versions` judges the list of migrations of both. Set the
   address before the stack has a hold's row or a path to keep, and do not roll the broker back below
   this release once it is set: an older one reads its own database.
+  `broker_nats_callout_reads_total` counts each database read that a sign-in or a token's mail path
+  needs, by `read` and `result`, so an alarm can name the database that does not answer.
 time: 2026-12-28T06:30:00Z
 custom:
     Issue: INFRA-9351

@@ -169,12 +169,16 @@ func TestTheAuthServiceStartsWhileTheLoginsDatabaseIsAway(t *testing.T) {
 	p.refused(t, before, "with its token from before")
 	p.releasedToken(t, s.brokers[0])
 	s.requireSecretReleased(t, "example-host")
+	counted := s.reads(t)
 	if err := service(loginDaemon); err == nil {
 		t.Error("the hub admitted the daemon while the login's database is away, want the operator alone")
 	}
+	s.requireCounted(t, "the refused daemon", counted, map[string]float64{"label_key no_answer": 1})
+	counted = s.reads(t)
 	if err := service(pathOperator); err != nil {
 		t.Errorf("the hub refused the operator while the login's database is away: %v", err)
 	}
+	s.requireCounted(t, "the admitted operator", counted, map[string]float64{})
 
 	through.route(database)
 	back := time.Now()

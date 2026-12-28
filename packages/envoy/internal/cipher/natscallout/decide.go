@@ -27,8 +27,8 @@ import (
 )
 
 // Deps is what a decision asks. Without Paths a session gets natsgrant.Session, and without Label a
-// connection gets no label. While Label answers false, the key of the labels has not been read, and
-// only the operator is admitted: a connection without its labels could not be found and ended.
+// connection gets no label. While Label answers no label but how the last read of the key ended, only
+// the operator is admitted: a connection without its labels could not be found and ended.
 // NativeGrant is the grant of a session on sessionpath.Native, and without it such a session is
 // refused.
 type Deps struct {
@@ -36,7 +36,7 @@ type Deps struct {
 	ServiceToken     func(ctx context.Context, raw string) (identity.Caller, error)
 	Paths            func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error)
 	NativeGrant      func(session string) (natsgrant.Permissions, error)
-	Label            func() (label func(kind, id string) string, read bool)
+	Label            func() (label func(kind, id string) string, unread ReadResult)
 	Now              func() time.Time
 	Clock            clock.Clock
 	Log              *slog.Logger
@@ -538,17 +538,18 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		}
 		return Decision{}, refuse(labelServiceNotListed, reason)
 	}
-	labels, unread := deps.labels(record{"service", caller.Account.Address}, record{"pod", caller.Pod})
+	records := []record{{"service", caller.Account.Address}, {"pod", caller.Pod}}
 	if entry.Kind == config.NATSOperator {
 		decision, err := decideOperator(ctx, deps, *entry, req.User, layout, caller.Expiry)
 		if err != nil {
 			return Decision{}, err
 		}
-		decision.Labels = labels
+		decision.Labels, _ = deps.labelsWhereRead(records...)
 		return decision, nil
 	}
-	if unread != nil {
-		return Decision{}, unread
+	labels, err := deps.labels(records...)
+	if err != nil {
+		return Decision{}, err
 	}
 	decision, err := decideServiceEntry(ctx, deps, *entry, req.User, layout, caller.Expiry)
 	if err != nil {

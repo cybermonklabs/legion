@@ -1,0 +1,17 @@
+# nats-callout-reads-with-no-time-left: a read for which the sign-in had no time left counts as a database that did not answer.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAReadCountsOnlyWhereItSaysSomethingOfTheDatabase/no_time_left_for_it
+--- a/packages/envoy/internal/cipher/natscallout/metrics.go
++++ b/packages/envoy/internal/cipher/natscallout/metrics.go
+@@ -98,10 +98,9 @@
+ // where ctx had ended before it began, or where it failed since the caller left: neither says
+ // anything about the database.
+ func (m *Metrics) Reading(ctx context.Context, read Read) (ended func(answered ReadResult, err error)) {
+-	late := ctx.Err() != nil
+ 	return func(answered ReadResult, err error) {
+ 		switch {
+-		case late, err != nil && errors.Is(ctx.Err(), context.Canceled):
++		case err != nil && errors.Is(ctx.Err(), context.Canceled):
+ 		case err != nil:
+ 			m.CountRead(read, NoAnswer)
+ 		default:

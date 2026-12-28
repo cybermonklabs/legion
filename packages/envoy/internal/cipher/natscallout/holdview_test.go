@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -113,11 +114,20 @@ func TestTheHoldViewMapsEveryReading(t *testing.T) {
 		answer holdAnswer
 		phase  natsgrant.OperatorPhase
 		known  bool
+		counts string
 	}
 	known := func(gen uint64, phase natsgrant.OperatorPhase) step {
-		return step{rowOf(signer.reading(t, gen, phase, "h-1")), phase, true}
+		return step{rowOf(signer.reading(t, gen, phase, "h-1")), phase, true, "ok"}
 	}
-	unknown := func(answer holdAnswer) step { return step{answer: answer} }
+	unknown := func(answer holdAnswer) step {
+		switch {
+		case answer.err != nil:
+			return step{answer: answer, counts: "no_answer"}
+		case answer == holdAnswer{}:
+			return step{answer: answer, counts: "no_row"}
+		}
+		return step{answer: answer, counts: "bad_row"}
+	}
 	for _, row := range []struct {
 		name  string
 		steps []step
@@ -140,6 +150,7 @@ func TestTheHoldViewMapsEveryReading(t *testing.T) {
 			registry := metrics.New()
 			stub := &holdStub{}
 			view := NewHoldView(stub.read, signer.HoldKeys, nil, NewMetrics(registry))
+			counted := map[string]int{}
 			for index, step := range row.steps {
 				stub.set(step.answer)
 				phase, known := view.State(t.Context())
@@ -150,6 +161,12 @@ func TestTheHoldViewMapsEveryReading(t *testing.T) {
 					gauge = "1"
 				}
 				require.Equal(t, gauge, holdUnknownGauge(t, registry), "reading %d: broker_nats_callout_hold_unknown", index+1)
+				counted["stop_record "+step.counts]++
+				want := map[string]string{}
+				for pair, count := range counted {
+					want[pair] = strconv.Itoa(count)
+				}
+				require.Equal(t, want, countedReads(t, registry), "reading %d: broker_nats_callout_reads_total", index+1)
 			}
 			require.Equal(t, len(row.steps), stub.called(), "the view did not read the row at every State")
 		})

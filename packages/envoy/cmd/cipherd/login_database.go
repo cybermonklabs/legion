@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync/atomic"
@@ -29,19 +30,21 @@ const (
 
 type loginDatabase struct {
 	*store.Store
-	schema string
-	own    bool
-	label  atomic.Pointer[func(kind, id string) string]
-	ready  chan struct{}
+	schema  string
+	own     bool
+	metrics *natscallout.Metrics
+	label   atomic.Pointer[func(kind, id string) string]
+	unread  atomic.Pointer[natscallout.ReadResult]
+	ready   chan struct{}
 }
 
-func openLoginDatabase(ctx context.Context, cfg config.Config, broker *store.Store) (*loginDatabase, error) {
+func openLoginDatabase(ctx context.Context, cfg config.Config, broker *store.Store, metrics *natscallout.Metrics) (*loginDatabase, error) {
 	if cfg.NATS.LoginDatabaseURL == "" {
 		schema, err := migratedSchema(ctx, broker)
 		if err != nil {
 			return nil, err
 		}
-		return &loginDatabase{Store: broker, schema: schema, ready: make(chan struct{})}, nil
+		return &loginDatabase{Store: broker, schema: schema, metrics: metrics, ready: make(chan struct{})}, nil
 	}
 	opts, err := signInOptions(ctx, cfg.NATS.LoginDatabaseIAM)
 	if err != nil {
@@ -51,7 +54,7 @@ func openLoginDatabase(ctx context.Context, cfg config.Config, broker *store.Sto
 	if err != nil {
 		return nil, fmt.Errorf("the NATS login's database: %w", err)
 	}
-	return &loginDatabase{Store: st, schema: schema, own: true, ready: make(chan struct{})}, nil
+	return &loginDatabase{Store: st, schema: schema, own: true, metrics: metrics, ready: make(chan struct{})}, nil
 }
 
 func (l *loginDatabase) close() {
@@ -110,26 +113,35 @@ func (l *loginDatabase) keepPreparing(ctx context.Context, refused chan<- error)
 }
 
 func (l *loginDatabase) prepare(ctx context.Context) error {
+	unread := natscallout.NoAnswer
+	defer func() { l.unread.Store(&unread) }()
 	if err := logindb.Migrate(ctx, l.Store); err != nil {
 		return err
 	}
 	var key []byte
 	if err := l.Pool.QueryRow(ctx, `select key from `+pgx.Identifier{l.schema, "connection_label_key"}.Sanitize()).Scan(&key); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			unread = natscallout.NoRow
+		}
 		return fmt.Errorf("read the key of the connections' labels: %w", err)
 	}
 	label, err := natscallout.NewLabel(key)
 	if err != nil {
+		unread = natscallout.BadRow
 		return err
 	}
 	l.label.Store(&label)
+	l.metrics.CountRead(natscallout.ReadLabelKey, natscallout.ReadOK)
 	close(l.ready)
 	return nil
 }
 
-func (l *loginDatabase) connectionLabel() (func(kind, id string) string, bool) {
-	label := l.label.Load()
-	if label == nil {
-		return nil, false
+func (l *loginDatabase) connectionLabel() (func(kind, id string) string, natscallout.ReadResult) {
+	if label := l.label.Load(); label != nil {
+		return *label, ""
 	}
-	return *label, true
+	if unread := l.unread.Load(); unread != nil {
+		return nil, *unread
+	}
+	return nil, natscallout.NoAnswer
 }

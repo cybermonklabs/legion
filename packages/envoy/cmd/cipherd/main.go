@@ -257,7 +257,12 @@ func main() {
 	st, err := openStore(ctx, cfg)
 	fatal(err)
 	fatal(st.Migrate(ctx))
-	login, err := openLoginDatabase(ctx, cfg, st)
+	registry := metrics.New()
+	var natsMetrics *natscallout.Metrics
+	if cfg.NATS.Enabled() {
+		natsMetrics = natscallout.NewMetrics(registry)
+	}
+	login, err := openLoginDatabase(ctx, cfg, st, natsMetrics)
 	fatal(err)
 	defer login.close()
 	fatal(login.start(ctx))
@@ -279,7 +284,6 @@ func main() {
 	secretStore := opened.Store
 	slog.Info("secret store", "store", storeBackend.Name(), "credentials", opened.Credentials)
 	fatal(personContainersRefusal(cfg.PersonContainers, storeBackend.Name(), opened.Writer, profiles.Kinds()))
-	registry := metrics.New()
 	logUnusableStoredSessions(ctx, st.Pool, login, registry, slog.Default())
 	projectClient := projectAccessClient(cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile, cfg.ProjectAccessTestFailureTTL)
 	var projectRepositories api.ProjectRepositoriesReader
@@ -442,7 +446,7 @@ func main() {
 	pathPool, err := openPool(login.Store, "the sessions' mail paths", sessionPathPoolSize)
 	fatal(err)
 	defer pathPool.Close()
-	paths := newSessionPaths(pathPool, login.schema, cfg.NATS.SessionPaths)
+	paths := newSessionPaths(pathPool, login.schema, cfg.NATS.SessionPaths, natsMetrics)
 	paths.log()
 	provider, err := oauth.New(oauth.Config{
 		DeviceLifetime:  machineLoginPendingTTL,
@@ -611,9 +615,9 @@ func main() {
 			"clickhouse", cfg.NATS.ClickHouseIssuer != "", "legion_projects", cfg.NATS.Protected.Projects(),
 			"listener_machine_ids", cfg.NATS.Protected.ListenerMachineIDs())
 		deps := natscallout.Deps{
-			Introspect: natsIntrospect(provider), ServiceToken: natsTokens.Verify,
+			Introspect: natsIntrospect(provider, natsMetrics), ServiceToken: natsTokens.Verify,
 			Paths: paths.atTheHub, NativeGrant: nativeGrant(), Label: login.connectionLabel,
-			Log: slog.Default(), Metrics: natscallout.NewMetrics(registry),
+			Log: slog.Default(), Metrics: natsMetrics,
 			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
 		}
 		if cfg.NATS.HoldRead {
@@ -1749,9 +1753,16 @@ func logIntrospectors(cfg config.Config) {
 // as the reader config.NATSAuthReader(), so a token whose BROKER_EXCHANGE_INTROSPECTORS entry binds
 // it to accounts that leave nats out is answered not live, and refused at the hub, as it is to a
 // listed caller its entry does not name. A token bound to none is read as before.
-func natsIntrospect(provider *oauth.Provider) func(context.Context, string) (oauthwire.Introspection, error) {
+func natsIntrospect(provider *oauth.Provider, metrics *natscallout.Metrics) func(context.Context, string) (oauthwire.Introspection, error) {
 	return func(ctx context.Context, token string) (oauthwire.Introspection, error) {
-		return provider.IntrospectAs(ctx, token, config.NATSAuthReader())
+		reading := metrics.Reading(ctx, natscallout.ReadToken)
+		return provider.IntrospectReading(ctx, token, config.NATSAuthReader(), func(err error) {
+			if errors.Is(err, oauth.ErrStoredClaimMalformed) {
+				reading(natscallout.BadRow, nil)
+				return
+			}
+			reading(natscallout.ReadOK, err)
+		})
 	}
 }
 
@@ -2100,7 +2111,7 @@ func versions(ctx context.Context, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%s: %v\n", versionsCommand, err)
 		return 2
 	}
-	login, err := openLoginDatabase(ctx, cfg, st)
+	login, err := openLoginDatabase(ctx, cfg, st, nil)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", versionsCommand, err)
 		return 2

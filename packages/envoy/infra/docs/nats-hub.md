@@ -534,6 +534,8 @@ stand in. Unset, they stand in the broker's own database, and rows that are ther
   operator alone, `login_database_unread` in `broker_nats_callout_decisions_total`, and tries again
   every 2 seconds. A start waits 5 seconds for it, so that a rollout does not take logins from the older
   pods too soon.
+- **Which database is away** is in `broker_nats_callout_reads_total`: `no_answer` under `stop_record`,
+  `path` or `label_key` is the login's own database, and under `token` the broker's.
 - **A database that records other migrations** than this release has, as one that a later or another
   build wrote to, stops the start as the broker's own does.
 

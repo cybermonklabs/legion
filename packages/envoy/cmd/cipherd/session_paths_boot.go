@@ -59,22 +59,43 @@ func refuseSessionPathSettings(paths config.NATSSessionPaths, granted bool) erro
 }
 
 type sessionPaths struct {
-	store sessionpath.Store
-	rules sessionpath.Rules
-	text  string
+	store   sessionpath.Store
+	rules   sessionpath.Rules
+	text    string
+	metrics *natscallout.Metrics
 }
 
-func newSessionPaths(pool *pgxpool.Pool, schema string, settings config.NATSSessionPaths) sessionPaths {
-	return sessionPaths{store: sessionpath.Store{Pool: pool, Schema: schema}, rules: settings.Rules, text: settings.Install}
+func newSessionPaths(pool *pgxpool.Pool, schema string, settings config.NATSSessionPaths, metrics *natscallout.Metrics) sessionPaths {
+	return sessionPaths{store: sessionpath.Store{Pool: pool, Schema: schema}, rules: settings.Rules, text: settings.Install, metrics: metrics}
+}
+
+func (p sessionPaths) reading(ctx context.Context) func(sessionpath.Path, error) {
+	ended := p.metrics.Reading(ctx, natscallout.ReadPath)
+	return func(path sessionpath.Path, err error) {
+		result := natscallout.ReadOK
+		if path != "" && !path.Known() {
+			result = natscallout.BadRow
+		}
+		ended(result, err)
+	}
 }
 
 func (p sessionPaths) inTokens() oauth.PathSettings {
 	return oauth.PathSettings{
 		Tell: func(ctx context.Context, r sessionpath.TokenRequest) (sessionpath.Told, error) {
-			return p.store.Tell(ctx, p.rules, r)
+			reading := p.reading(ctx)
+			told, err := p.store.Tell(ctx, p.rules, r)
+			reading(told.Path, err)
+			return told, err
 		},
 		Stored: func(ctx context.Context, l sessionpath.Login) (sessionpath.Standing, error) {
-			return p.store.Stored(ctx, p.rules, l)
+			if p.rules.Offer == sessionpath.Restoring {
+				return p.store.Stored(ctx, p.rules, l)
+			}
+			reading := p.reading(ctx)
+			standing, err := p.store.Stored(ctx, p.rules, l)
+			reading("", err)
+			return standing, err
 		},
 		Install: p.text,
 	}
@@ -89,7 +110,13 @@ func (p sessionPaths) routes(cfg config.Config, tokens natscallout.PlatformToken
 }
 
 func (p sessionPaths) atTheHub(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
-	return p.store.Admit(ctx, p.rules, login)
+	if p.rules.Offer == sessionpath.Restoring {
+		return p.store.Admit(ctx, p.rules, login)
+	}
+	reading := p.reading(ctx)
+	admission, refused, err := p.store.Admit(ctx, p.rules, login)
+	reading(admission.Path, err)
+	return admission, refused, err
 }
 
 func (p sessionPaths) log() {

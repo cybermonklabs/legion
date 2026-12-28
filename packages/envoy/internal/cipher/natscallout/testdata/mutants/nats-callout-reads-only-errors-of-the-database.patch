@@ -1,0 +1,22 @@
+# nats-callout-reads-only-errors-of-the-database: a database that hangs until the time is used up is not counted.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAReadCountsOnlyWhereItSaysSomethingOfTheDatabase/the_time_used_up_in_it
+--- a/packages/envoy/internal/cipher/natscallout/metrics.go
++++ b/packages/envoy/internal/cipher/natscallout/metrics.go
+@@ -2,7 +2,6 @@
+ 
+ import (
+ 	"context"
+-	"errors"
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/metrics"
+@@ -101,7 +100,7 @@
+ 	late := ctx.Err() != nil
+ 	return func(answered ReadResult, err error) {
+ 		switch {
+-		case late, err != nil && errors.Is(ctx.Err(), context.Canceled):
++		case late, err != nil && ctx.Err() != nil:
+ 		case err != nil:
+ 			m.CountRead(read, NoAnswer)
+ 		default:

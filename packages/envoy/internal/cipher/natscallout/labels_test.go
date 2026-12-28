@@ -32,8 +32,8 @@ func labelKey(first byte) []byte {
 	return key
 }
 
-func readLabel(label func(kind, id string) string) func() (func(kind, id string) string, bool) {
-	return func() (func(kind, id string) string, bool) { return label, true }
+func readLabel(label func(kind, id string) string) func() (func(kind, id string) string, ReadResult) {
+	return func() (func(kind, id string) string, ReadResult) { return label, true }
 }
 
 func newLabel(t testing.TB, key []byte) func(kind, id string) string {
