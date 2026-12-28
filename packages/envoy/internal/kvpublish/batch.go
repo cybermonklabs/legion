@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"maps"
 	"strconv"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nuid"
+
+	"github.com/sjawhar/envoy/internal/serverheader"
 )
 
 const (
@@ -35,18 +38,64 @@ var ErrBatchTooLarge = errors.New("the batch is too large")
 // Condition holds while the last sequence of Subject in the message's stream is Last, or while
 // Subject has no message where Last is 0. Subject may hold wildcards, and may be another key of the
 // stream than the message's own. The server holds a write back for one that is under way only where
-// both name the same Subject, so every writer of a session names the same wildcard.
+// both name the same Subject, so every writer of a session names the same wildcard. The server does not
+// say when Subject is outside the stream: no message is there, so a Condition with Last 0 always holds.
 type Condition struct {
 	Subject string
 	Last    uint64
 }
 
-// Message is one message of a Batch. A nil Condition is none.
+// Message is one message of a Batch. Its Header holds none of the headers that the server acts on
+// (serverheader.Names): Batch alone sets them, from the other fields. The stream keeps them with a
+// message, so the writer of a copy takes them off first.
+//
+// A nil Condition is none.
+//
+// Purge removes every earlier message of Subject and leaves this one as the marker, as nats.go's
+// KeyValue.Purge does. It takes no Data, and no earlier message of the batch is on Subject.
+//
+// TTL is how long the stream keeps the message, in whole seconds from one on, and 0 is for as long as
+// it keeps any. A stream that does not allow a TTL or a purge refuses the whole write.
 type Message struct {
 	Subject   string
 	Header    nats.Header
 	Data      []byte
 	Condition *Condition
+	Purge     bool
+	TTL       time.Duration
+}
+
+func (m Message) headers() (nats.Header, error) {
+	for name := range serverheader.Names() {
+		if _, held := m.Header[name]; held {
+			return nil, fmt.Errorf("%w: %s", serverheader.ErrNamed, name)
+		}
+	}
+	header := maps.Clone(m.Header)
+	if header == nil {
+		header = nats.Header{}
+	}
+	if m.Condition != nil {
+		if !validSubject(m.Condition.Subject, true) {
+			return nil, fmt.Errorf("its condition is on %q: %w", m.Condition.Subject, nats.ErrBadSubject)
+		}
+		header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(m.Condition.Last, 10))
+		header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, m.Condition.Subject)
+	}
+	if m.Purge {
+		if len(m.Data) > 0 {
+			return nil, fmt.Errorf("a purge takes no data, and this one has %d bytes", len(m.Data))
+		}
+		header.Set(operationHeader, purgeOperation)
+		header.Set(jetstream.MsgRollup, jetstream.MsgRollupSubject)
+	}
+	if m.TTL != 0 {
+		if m.TTL < time.Second || m.TTL%time.Second != 0 {
+			return nil, fmt.Errorf("a TTL is of whole seconds from one on, and this one is %s", m.TTL)
+		}
+		header.Set(jetstream.MsgTTLHeader, m.TTL.String())
+	}
+	return header, nil
 }
 
 // Batch stores messages on their one stream, all of them or none, and answers the sequence of the
@@ -59,16 +108,19 @@ type Message struct {
 // on a wildcard or on another key: Batch refuses one on a subject that an earlier message of the
 // batch is on, which the server never takes.
 //
-// A write whose answer did not come is an outage (IsOutage): it may be stored, and its caller reads
-// before it goes on. A refusal stored nothing. It is a WrongLast, an ErrWriteUnderWay or the server's
-// own jetstream.APIError, or it comes before the first message is sent:
+// A write whose answer did not come, or cannot be read, is an outage (IsOutage): it may be stored, and
+// its caller reads before it goes on. A refusal stored nothing. It is a WrongLast, an ErrWriteUnderWay
+// or the server's own jetstream.APIError, or it comes before the first message is sent:
 //
-//   - for the batch: it has no message, it has a Condition on a subject that an earlier message is
-//     on, or it is an ErrBatchTooLarge;
-//   - for one of its messages: a serverheader.ErrNamed, a nats.ErrBadSubject for a subject that is
-//     empty or holds a space, a tab or a line break, a nats.ErrBadHeaderMsg for a header's key that
-//     the client does not take, or a nats.ErrMaxPayload for headers and data past the server's
-//     payload limit.
+//   - for the batch: it has no message, it has a Condition on a subject that an earlier message is on
+//     or a Purge of one, or it is an ErrBatchTooLarge;
+//   - for one of its messages: its Purge or its TTL is none that a Message takes, or it is a
+//     serverheader.ErrNamed, a nats.ErrBadSubject for its subject or its Condition's, a
+//     nats.ErrBadHeaderMsg for a header's key that the client does not take, or a nats.ErrMaxPayload
+//     for headers and data past the server's payload limit.
+//
+// A subject is a nats.ErrBadSubject where it is empty, has an empty token or holds a space, a tab or a
+// line break. A Condition's may have wildcards as tokens, > at its end alone, and a message's has none.
 func Batch(ctx context.Context, conn *nats.Conn, messages ...Message) (uint64, error) {
 	if len(messages) == 0 {
 		return 0, errors.New("a batch of no messages")
@@ -76,40 +128,68 @@ func Batch(ctx context.Context, conn *nats.Conn, messages ...Message) (uint64, e
 	if len(messages) > MaxBatchMessages {
 		return 0, fmt.Errorf("%w: %d messages, and at most %d go in one", ErrBatchTooLarge, len(messages), MaxBatchMessages)
 	}
-	batch := ""
-	if len(messages) > 1 {
-		batch = nuid.Next()
-	}
-	size := 0
 	msgs := make([]*nats.Msg, len(messages))
 	written := make(map[string]struct{}, len(messages))
 	for i, message := range messages {
-		header := maps.Clone(message.Header)
-		if header == nil {
-			header = nats.Header{}
+		header, err := message.headers()
+		if err != nil {
+			return 0, fmt.Errorf("publish to %q: %w", message.Subject, err)
 		}
-		if condition := message.Condition; condition != nil {
-			if _, before := written[condition.Subject]; before {
-				return 0, fmt.Errorf("publish to %s: its condition is on %s, which an earlier message of the batch is on", message.Subject, condition.Subject)
+		if message.Condition != nil {
+			if _, before := written[message.Condition.Subject]; before {
+				return 0, fmt.Errorf("publish to %s: its condition is on %s, which an earlier message of the batch is on", message.Subject, message.Condition.Subject)
 			}
-			header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(condition.Last, 10))
-			header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, condition.Subject)
+		}
+		if _, before := written[message.Subject]; before && message.Purge {
+			return 0, fmt.Errorf("publish to %s: a purge, and an earlier message of the batch is on the same subject", message.Subject)
 		}
 		written[message.Subject] = struct{}{}
-		if batch != "" {
-			header.Set(batchIDHeader, batch)
-			header.Set(batchSequenceHeader, strconv.Itoa(i+1))
-			if i == len(messages)-1 {
-				header.Set(batchCommitHeader, "1")
-			}
-		}
 		msgs[i] = &nats.Msg{Subject: message.Subject, Header: header, Data: message.Data}
-		size += msgs[i].Size()
 	}
-	if batch != "" && size > MaxBatchBytes {
+	if len(msgs) == 1 {
+		return publish(ctx, conn, msgs[0])
+	}
+	batch, size := nuid.Next(), 0
+	msgs[len(msgs)-1].Header.Set(batchCommitHeader, "1")
+	for i, msg := range msgs {
+		msg.Header.Set(batchIDHeader, batch)
+		msg.Header.Set(batchSequenceHeader, strconv.Itoa(i+1))
+		size += msg.Size()
+	}
+	if size > MaxBatchBytes {
 		return 0, fmt.Errorf("%w: %d bytes, and at most %d go in one", ErrBatchTooLarge, size, MaxBatchBytes)
 	}
-	return publish(ctx, conn, msgs...)
+	return publishBatch(ctx, conn, batch, msgs)
+}
+
+func publishBatch(ctx context.Context, conn *nats.Conn, batch string, msgs []*nats.Msg) (uint64, error) {
+	if err := checkSend(conn, msgs...); err != nil {
+		return 0, err
+	}
+	ctx, cancel := bounded(ctx)
+	defer cancel()
+	before := conn.LastError()
+	first, last := msgs[0], msgs[len(msgs)-1]
+	opened, err := conn.RequestMsgWithContext(ctx, first)
+	if err != nil {
+		return 0, unanswered(conn, before, first.Subject, msgs, err)
+	}
+	if len(opened.Data) > 0 {
+		if _, err := acknowledged(first.Subject, opened.Data, batch, len(msgs)); err != nil {
+			return 0, err
+		}
+		return 0, unreadable(first.Subject, opened.Data)
+	}
+	for _, msg := range msgs[1 : len(msgs)-1] {
+		if err := conn.PublishMsg(msg); err != nil {
+			return 0, unanswered(conn, before, msg.Subject, msgs, err)
+		}
+	}
+	committed, err := conn.RequestMsgWithContext(ctx, last)
+	if err != nil {
+		return 0, unanswered(conn, before, last.Subject, msgs, err)
+	}
+	return acknowledged(last.Subject, committed.Data, batch, len(msgs))
 }
 
 // WrongLast is the refusal of a write whose condition does not hold. Last is the sequence that the

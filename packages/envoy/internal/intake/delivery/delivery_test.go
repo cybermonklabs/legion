@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
+	"github.com/sjawhar/envoy/internal/serverheader"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -167,9 +168,6 @@ func TestADeliveryThatWouldNotReadBackWholeIsRefused(t *testing.T) {
 			{"a size that is not the body's", inline, func(d *delivery.Delivery) { d.Size++ }},
 			{"a hook a header would trim", inline, func(d *delivery.Delivery) { d.Hook = hook + " " }},
 			{"an event a header would change", inline, func(d *delivery.Delivery) { d.Event = "issue\ncomment" }},
-			{"a hook that holds the name of a NATS header", inline, func(d *delivery.Delivery) { d.Hook = "a-Nats-Msg-Id-b" }},
-			{"a target type that holds the name of a NATS header", inline, func(d *delivery.Delivery) { d.TargetType = "a-Nats-Msg-Id-b" }},
-			{"an event that holds the name of a NATS header", inline, func(d *delivery.Delivery) { d.Event = "a-Nats-Msg-Id-b" }},
 			{"a hook above what a header block holds", inline, func(d *delivery.Delivery) { d.Hook = strings.Repeat("5", 64<<10) }},
 			{"an inline body named as an object", inline, func(d *delivery.Delivery) {
 				d.Object = delivery.ObjectName(intaketest.Identity(t, *d), d.Attempt)
@@ -183,6 +181,17 @@ func TestADeliveryThatWouldNotReadBackWholeIsRefused(t *testing.T) {
 			row.change(&d)
 			_, err := d.Message()
 			require.Error(t, err, row.name)
+		}
+		for name, change := range map[string]func(*delivery.Delivery){
+			"hook":        func(d *delivery.Delivery) { d.Hook = "a-Nats-Msg-Id-b" },
+			"target type": func(d *delivery.Delivery) { d.TargetType = "a-Nats-Msg-Id-b" },
+			"event":       func(d *delivery.Delivery) { d.Event = "a-Nats-Msg-Id-b" },
+		} {
+			d := inline()
+			change(&d)
+			_, err := d.Message()
+			require.ErrorIs(t, err, serverheader.ErrNamed, "the name of a NATS header in the %s", name)
+			require.ErrorContains(t, err, "the "+name+" ")
 		}
 	})
 
@@ -209,6 +218,7 @@ func TestADeliveryThatWouldNotReadBackWholeIsRefused(t *testing.T) {
 			{"content with no sender's id", func(msg *natsgo.Msg) { msg.Data = []byte("no sender's id") }},
 			{"content whose sender's id runs past its end", func(msg *natsgo.Msg) { msg.Data = []byte("99:" + id) }},
 			{"a message with no headers", func(msg *natsgo.Msg) { msg.Header = nil }},
+			{"an event a header would change", func(msg *natsgo.Msg) { msg.Header.Set("Envoy-Intake-Event", "issue\ncomment") }},
 		} {
 			msg, err := d.Message()
 			require.NoError(t, err)
@@ -216,6 +226,20 @@ func TestADeliveryThatWouldNotReadBackWholeIsRefused(t *testing.T) {
 			_, err = delivery.Read(testnats.Context(t), msg, nil)
 			require.ErrorIs(t, err, delivery.ErrUnreadable, row.name)
 		}
+	})
+
+	t.Run("a delivery that is stored already with the name of a NATS header reads whole", func(t *testing.T) {
+		t.Parallel()
+		d := inline()
+		msg, err := d.Message()
+		require.NoError(t, err)
+		d.Hook, d.TargetType, d.Event = "hook-Nats-Msg-Id-1", "type-Nats-Msg-Id-1", "event-Nats-Msg-Id-1"
+		msg.Header.Set("Envoy-Intake-Hook", d.Hook)
+		msg.Header.Set("X-GitHub-Hook-Installation-Target-Type", d.TargetType)
+		msg.Header.Set("Envoy-Intake-Event", d.Event)
+		got, err := delivery.Read(testnats.Context(t), msg, nil)
+		require.NoError(t, err)
+		requireSame(t, d, got)
 	})
 
 	t.Run("the processor's read of an object the body store does not hold", func(t *testing.T) {

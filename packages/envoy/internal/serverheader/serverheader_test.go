@@ -14,6 +14,9 @@ const keepHeader = "Envoy-Keep-Key"
 
 func TestTheListIsTheHeadersAClientCanSetByTheServersOwnNames(t *testing.T) {
 	t.Parallel()
+	if natsserver.VERSION != "2.15.4" {
+		t.Errorf("nats-server is %s, and the list was read from 2.15.4: compare the headers that it acts on with the list, then name it here and in the package's comment", natsserver.VERSION)
+	}
 	want := []string{
 		natsserver.JSMsgId, natsserver.JSExpectedStream, natsserver.JSExpectedLastSeq, natsserver.JSExpectedLastSubjSeq,
 		natsserver.JSExpectedLastSubjSeqSubj, natsserver.JSExpectedLastMsgId, natsserver.JSMsgRollup, natsserver.JSMessageTTL,
@@ -21,8 +24,9 @@ func TestTheListIsTheHeadersAClientCanSetByTheServersOwnNames(t *testing.T) {
 		natsserver.JSBatchSeq, natsserver.JSBatchCommit, natsserver.JSSchedulePattern, natsserver.JSScheduleTimeZone,
 		natsserver.JSScheduleTTL, natsserver.JSScheduleRollup, natsserver.JSScheduleTarget, natsserver.JSScheduleSource,
 		natsserver.JSScheduleNext, natsserver.JSScheduler, natsserver.JSRequiredApiLevel, natsserver.KVOperation,
+		natsserver.ClientInfoHdr, natsserver.MsgTraceDest, natsserver.MsgTraceOnly,
 	}
-	got := slices.Clone(names[:])
+	got := slices.Collect(Names())
 	slices.Sort(want)
 	slices.Sort(got)
 	if !slices.Equal(got, want) {

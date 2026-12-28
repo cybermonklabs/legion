@@ -1,15 +1,18 @@
 // Package serverheader knows the headers that the NATS server acts on, and holds the rule for a
 // message that carries one: no other header's key, and no header's value, may hold the name of one.
+//
+// The list is every header that nats-server v2.15.4 acts on in a message that a client publishes and
+// that the client can set. Another version of the server is read for its own before the list serves
+// it, so the list's test names the version.
 package serverheader
 
 import (
 	"errors"
+	"iter"
 	"slices"
 	"strings"
 )
 
-// names is every header that nats-server v2.15.4 reads from a message it stores and that a client
-// can set: server/stream.go, and Nats-Required-Api-Level of server/jetstream_api.go.
 var names = [...]string{
 	"Nats-Msg-Id",
 	"Nats-Expected-Stream",
@@ -35,10 +38,17 @@ var names = [...]string{
 	"Nats-Scheduler",
 	"Nats-Required-Api-Level",
 	"KV-Operation",
+	"Nats-Request-Info",
+	"Nats-Trace-Dest",
+	"Nats-Trace-Only",
 }
 
-// ErrNamed is the refusal of a message whose headers Check does not take. The same message is
-// refused however often it is sent.
+// Names is every header that the NATS server acts on and that a client can set, spelled as the server
+// knows it. A header spelled otherwise is none of the server's.
+func Names() iter.Seq[string] { return slices.Values(names[:]) }
+
+// ErrNamed is the refusal of a message whose headers Check, or a stricter writer, does not take. The
+// same message is refused however often it is sent.
 var ErrNamed = errors.New("a header's key or value may not hold the name of a header that the NATS server acts on")
 
 // Named reports whether text holds the name of a header that the NATS server acts on. Upper and

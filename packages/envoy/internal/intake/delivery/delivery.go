@@ -235,12 +235,14 @@ func (d *Delivery) check(prepare bool) (Identity, error) {
 		return Identity{}, errors.New("the delivery has no received time")
 	case d.Size != int64(len(d.Body)):
 		return Identity{}, fmt.Errorf("the size %d is not the body's %d bytes", d.Size, len(d.Body))
-	case !HeaderKeeps(d.Hook):
-		return Identity{}, fmt.Errorf("the hook %q is no value a header keeps as it is", d.Hook)
-	case !HeaderKeeps(d.TargetType):
-		return Identity{}, fmt.Errorf("the target type %q is no value a header keeps as it is", d.TargetType)
-	case !HeaderKeeps(d.Event):
-		return Identity{}, fmt.Errorf("the event %q is no value a header keeps as it is", d.Event)
+	}
+	for _, field := range [...]struct{ name, value string }{{"hook", d.Hook}, {"target type", d.TargetType}, {"event", d.Event}} {
+		if !readsBack(field.value) {
+			return Identity{}, fmt.Errorf("the %s %q is no value a header keeps as it is", field.name, field.value)
+		}
+		if serverheader.Named(field.value) {
+			return Identity{}, fmt.Errorf("the %s %q: %w", field.name, field.value, serverheader.ErrNamed)
+		}
 	}
 	if d.Size <= InlineLimit {
 		if d.Object != "" {
@@ -294,11 +296,12 @@ func lowerHex(s string) bool {
 	return true
 }
 
-// HeaderKeeps reports whether a stored delivery's header may hold v: v reads back as it was
-// written, and does not hold the name of a header that the NATS server acts on.
-func HeaderKeeps(v string) bool {
-	return v == textproto.TrimString(v) && !strings.ContainsAny(v, "\r\n") && !serverheader.Named(v)
-}
+// HeaderKeeps reports whether a new delivery's header may hold v: v reads back as it was written, and
+// does not hold the name of a header that the NATS server acts on. Read takes a stored delivery whose
+// header holds such a name.
+func HeaderKeeps(v string) bool { return readsBack(v) && !serverheader.Named(v) }
+
+func readsBack(v string) bool { return v == textproto.TrimString(v) && !strings.ContainsAny(v, "\r\n") }
 
 var ErrHeaderBlock = errors.New("the header block is too large")
 
@@ -338,7 +341,7 @@ func parse(msg *nats.Msg) (Delivery, Identity, []byte, error) {
 		return Delivery{}, Identity{}, nil, errors.New("its message exceeds the stored message cap")
 	}
 	for _, name := range []string{hookHeader, targetTypeHeader, eventHeader} {
-		if !HeaderKeeps(msg.Header.Get(name)) {
+		if !readsBack(msg.Header.Get(name)) {
 			return Delivery{}, Identity{}, nil, fmt.Errorf("its %s header would not read back whole", name)
 		}
 	}

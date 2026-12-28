@@ -283,6 +283,10 @@ The three share one module, which pins their dependency versions, and one image;
   A missing header or line permits nothing: a reader judges such a copy by the subject it is stored on, so a Dispatch direct message of no project that is handed over without either reaches no successor that a project rule limits.
   No reader takes an origin that is malformed or holds a wildcard (`bus.ConcreteSubject`), so the publish route refuses such a role topic, the send route refuses a target that is no session id, and no path copies a role message that a client published by hand on such a subject, which nats-server allows for a literal `*` or `>`: the role lane, the durable path and the relay end it.
 
+- A message that carries a header the NATS server acts on, such as `Nats-Msg-Id`, holds the name of one in no other header's key and in no header's value.
+  `internal/serverheader` holds the closed list of those names, read from the server's version that its test names, and `kvpublish` and the webhook intake receiver refuse such a message before they send it.
+  A caller of `kvpublish.Batch` gives none of those headers itself: a condition, a purge and a TTL are fields of its message.
+
 - A message stored on the broker's lane or the notice lane reaches a session only under its writer's id form (`native.LaneMessageIDAllowed`), read with JetStream's header syntax and judged by the subject it is stored under.
   Its raw header block must be one JetStream itself reads as written: canonical CRLF lines up to its first empty line and nothing after it, one `Nats-Msg-Id`, and no header a direct get adds.
   `ENVOY_NOTIFICATIONS` keeps each `Nats-Msg-Id` for its whole retention, so the stream applies each key once and a replay aimed at a lane stores nothing.
@@ -353,6 +357,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
+  `kvpublish.Batch` stores several messages of one stream there, all of them or none, under conditions on the last message of a subject: at most 1,000 messages and 4 MiB of subjects, headers and data, since the server keeps an open batch of a replicated stream in memory and sets no limit in bytes.
+  A write that may have left the process counts as one that may be stored, unless the server's answer says what became of it.
 
 - `publish` stores the daemon's state lane and agent-input family in the notification stream, over the daemon's own connection and grant.
   A publication id ends in a nonce that the daemon stores in its outbox row before the first publish, so a duplicate answer is always the row's own earlier publish.
