@@ -23,22 +23,20 @@ var touchedTablePatterns = []struct {
 	pattern   *regexp.Regexp
 	writes    rowWrite
 	skipFirst []string
+	only      bool
 }{
-	{regexp.MustCompile(`(?is)\bcreate\s+(?:unique\s+)?index\s+(?:concurrently\s+)?(?:(?:if\s+not\s+exists\s+)?[\w."]+\s+)?on\s+(?:only\s+)?([\w."]+)`), 0, nil},
-	{regexp.MustCompile(`(?is)\bdrop\s+table\s+(?:if\s+exists\s+)?([\w."]+(?:\s*,\s*[\w."]+)*)`), dropsTable, nil},
-	{regexp.MustCompile(`(?is)\btruncate\s+(?:table\s+)?(?:only\s+)?([\w."]+(?:\s*,\s*[\w."]+)*)`), 0, []string{"on", "or"}},
-	{regexp.MustCompile(`(?is)\bcreate\s+(?:or\s+replace\s+)?(?:constraint\s+)?trigger\s+[\w."]+.*?\bon\s+([\w."]+)`), 0, nil},
-	{regexp.MustCompile(`(?is)\bdrop\s+trigger\s+(?:if\s+exists\s+)?[\w."]+\s+on\s+([\w."]+)`), 0, nil},
-	{regexp.MustCompile(`(?is)\bupdate\s+(?:only\s+)?([\w."]+)(?:\s+(?:as\s+)?[\w"]+)?\s+set\b`), writesRows, nil},
-	{regexp.MustCompile(`(?is)\bdelete\s+from\s+(?:only\s+)?([\w."]+)`), writesRows, nil},
-	{regexp.MustCompile(`(?is)\binsert\s+into\s+([\w."]+)`), writesRows, nil},
-	{regexp.MustCompile(`(?is)\block\s+(?:table\s+)?((?:only\s+)?[\w."]+(?:\s*,\s*(?:only\s+)?[\w."]+)*)`), 0, nil},
-	{regexp.MustCompile(`(?is)\breferences\s+(?:only\s+)?([\w."]+)`), 0, nil},
+	{pattern: regexp.MustCompile(`(?is)\bcreate\s+(?:unique\s+)?index\s+(?:concurrently\s+)?(?:(?:if\s+not\s+exists\s+)?[\w."]+\s+)?on\s+(?:only\s+)?([\w."]+)`)},
+	{pattern: regexp.MustCompile(`(?is)\bdrop\s+table\s+(?:if\s+exists\s+)?([\w."]+(?:\s*,\s*[\w."]+)*)`), writes: dropsTable},
+	{pattern: regexp.MustCompile(`(?is)\btruncate\s+(?:table\s+)?((?:only\s+)?[\w."]+(?:\s*,\s*(?:only\s+)?[\w."]+)*)`), skipFirst: []string{"on", "or"}},
+	{pattern: regexp.MustCompile(`(?is)\bcreate\s+(?:or\s+replace\s+)?(?:constraint\s+)?trigger\s+[\w."]+.*?\bon\s+([\w."]+)`)},
+	{pattern: regexp.MustCompile(`(?is)\bdrop\s+trigger\s+(?:if\s+exists\s+)?[\w."]+\s+on\s+([\w."]+)`)},
+	{pattern: regexp.MustCompile(`(?is)\bupdate\s+(?:only\s+)?([\w."]+)(?:\s+(?:as\s+)?[\w"]+)?\s+set\b`), writes: writesRows},
+	{pattern: regexp.MustCompile(`(?is)\bdelete\s+from\s+(?:only\s+)?([\w."]+)`), writes: writesRows},
+	{pattern: regexp.MustCompile(`(?is)\binsert\s+into\s+([\w."]+)`), writes: writesRows},
+	{pattern: regexp.MustCompile(`(?is)\block\s+(?:table\s+)?((?:only\s+)?[\w."]+(?:\s*,\s*(?:only\s+)?[\w."]+)*)`)},
+	{pattern: regexp.MustCompile(`(?is)\breferences\s+(?:only\s+)?([\w."]+)`)},
+	{pattern: regexp.MustCompile(`(?is)\b(?:create|alter|drop)\s+policy\s+(?:if\s+exists\s+)?[\w."]+\s+on\s+([\w."]+)`), only: true},
 }
-
-// touchedPolicyPattern finds the tables whose policies a statement changes. That locks a partitioned table without its
-// partitions.
-var touchedPolicyPattern = regexp.MustCompile(`(?is)\b(?:create|alter|drop)\s+policy\s+(?:if\s+exists\s+)?[\w."]+\s+on\s+([\w."]+)`)
 
 func alterTableTouch(sql string, tokens []sqlToken) touch {
 	r := headReader{sql: sql, tokens: tokens}
@@ -123,12 +121,9 @@ func matchedTouches(sql string) (string, []touch) {
 	out := readMigration(sql, &scrubbed, nil, false)
 	code := scrubbed.String()
 	for _, form := range touchedTablePatterns {
-		for _, name := range matchedNames(code, form.pattern, form.skipFirst) {
-			out = append(out, touch{name: name, writes: form.writes})
+		for _, match := range matchedNames(code, form.pattern, form.skipFirst) {
+			out = append(out, touch{name: match.name, writes: form.writes, only: match.only || form.only})
 		}
-	}
-	for _, name := range matchedNames(code, touchedPolicyPattern, nil) {
-		out = append(out, touch{name: name, only: true})
 	}
 	return code, out
 }
@@ -136,24 +131,27 @@ func matchedTouches(sql string) (string, []touch) {
 func indexMatches(code string) []string {
 	var out []string
 	for _, pattern := range touchedIndexPatterns {
-		out = append(out, matchedNames(code, pattern, nil)...)
+		for _, match := range matchedNames(code, pattern, nil) {
+			out = append(out, match.name)
+		}
 	}
 	return out
 }
 
 var onlyBeforeName = regexp.MustCompile(`(?i)^only\s+`)
 
-func matchedNames(code string, pattern *regexp.Regexp, skipFirst []string) []string {
-	var names []string
+func matchedNames(code string, pattern *regexp.Regexp, skipFirst []string) []touch {
+	var names []touch
 	for _, match := range pattern.FindAllStringSubmatch(code, -1) {
 		raws := strings.Split(match[1], ",")
 		if len(skipFirst) != 0 && slices.Contains(skipFirst, strings.ToLower(strings.TrimSpace(raws[0]))) {
 			continue
 		}
 		for _, raw := range raws {
-			name := normalizeMatchedName(onlyBeforeName.ReplaceAllString(strings.TrimSpace(raw), ""))
-			if name != "" {
-				names = append(names, name)
+			raw = strings.TrimSpace(raw)
+			bare := onlyBeforeName.ReplaceAllString(raw, "")
+			if name := normalizeMatchedName(bare); name != "" {
+				names = append(names, touch{name: name, only: bare != raw})
 			}
 		}
 	}

@@ -276,8 +276,9 @@ const (
 
 const LockTimeoutRetryBudget = 3 * time.Minute
 
-// LockRefusedRetryPause is the pause after an attempt whose NOWAIT was refused. Nothing queued behind that attempt, so
-// the next one may come soon; an attempt that waited for its lock held up every later write and pauses longer.
+// LockRefusedRetryPause is the pause after an attempt whose NOWAIT was refused and that the lock watch never saw waiting.
+// Nothing queued behind it, so the next one may come soon; an attempt that waited for a lock held up every later write
+// and pauses longer.
 const LockRefusedRetryPause = 200 * time.Millisecond
 
 const deadlineCancelTimeout = 1 * time.Second
@@ -380,21 +381,23 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 		if err == nil || !timedOut(err) {
 			return err
 		}
-		pause := waitedPause
-		if refusedAtOnce(err) {
-			pause = LockRefusedRetryPause
-		} else {
-			waitedPause = nextPause(waitedPause)
-		}
 		spent := run.spend(c.Now().Sub(began))
-		bound := l.timeoutSetting()
+		bound, waited := l.timeoutSetting(), !refusedAtOnce(err)
 		var lockTimeout *LockTimeoutError
 		if errors.As(err, &lockTimeout) {
 			bound = millisecondsSetting(lockTimeout.Timeout)
+			waited = waited || lockTimeout.Wait != nil
+		}
+		pause := LockRefusedRetryPause
+		if waited {
+			pause, waitedPause = waitedPause, nextPause(waitedPause)
 		}
 		lost := what + " gave up waiting for a lock"
-		if lostDeadlock(err) {
+		switch {
+		case lostDeadlock(err):
 			lost = what + " lost a deadlock"
+		case refusedAtOnce(err):
+			lost = what + " was refused a lock"
 		}
 		giveUp := func(why string) error {
 			slog.Warn("pgmigrate: "+lost+" on its last attempt; "+why+", so the runner fails", key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget, "lock_timeout", bound, "reason", err.Error())
@@ -695,7 +698,7 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 	if deadlineCut {
 		timedOut.RunDeadline, timedOut.RetryBudget = true, l.retryBudget()
 	}
-	if wait != nil {
+	if wait != nil && !refusedAtOnce(err) {
 		c, d, holders := l.clock(), l.deadline(), wait.Holders
 		timedOut.diagnose = func(ctx context.Context) []string {
 			if outlives {

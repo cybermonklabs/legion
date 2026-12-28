@@ -48,6 +48,7 @@ func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
 		"truncate t; create trigger x after truncate on t for each statement execute function f();":                                 {"t"},
 		"create trigger x after truncate on public.t for each statement execute function f();":                                      {"t"},
 		"create trigger y after truncate or insert on t for each statement execute function f();":                                   {"t"},
+		"truncate only orders, only o, on_hold;":                                                                                    {"o", "on_hold", "orders"},
 		"truncate orders, o, on_hold;":                                                                                              {"o", "on_hold", "orders"},
 		"do $$ begin if true then execute $q$alter table only things enable row level security;$q$; end if; end $$;":                {"things"},
 		"do $$ begin execute format($q$alter table only %I enable row level security;$q$, 'things'); end $$;":                       nil,
@@ -60,7 +61,7 @@ func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
 	}
 }
 
-func TestFirstLockNamesRestrictsOnlyToRowSecurity(t *testing.T) {
+func TestFirstLockNamesKeepsOnlyWhereEachStatementLocksTheParentAlone(t *testing.T) {
 	t.Parallel()
 	const enable = `alter table only parent enable row level security;`
 	const recursive = `alter table parent add column note text;`
@@ -85,6 +86,10 @@ func TestFirstLockNamesRestrictsOnlyToRowSecurity(t *testing.T) {
 		{`alter table only parent validate constraint fk;`, "parent", false},
 		{enable + `create policy viewer on parent using (true);`, "parent", true},
 		{recursive + `drop policy viewer on parent;`, "parent", false},
+		{`lock table only parent in share row exclusive mode nowait; create policy viewer on parent using (true);`, "parent", true},
+		{`lock table parent in share row exclusive mode nowait; create policy viewer on parent using (true);`, "parent", false},
+		{`truncate only parent;`, "parent", true},
+		{`truncate parent;`, "parent", false},
 		{enable + recursive, "parent", false},
 		{recursive + enable, "parent", false},
 		{`DO $$ BEGIN IF true THEN ALTER TABLE parent ADD COLUMN note text; END IF; END $$;`, "parent", false},

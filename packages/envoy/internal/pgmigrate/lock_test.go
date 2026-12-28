@@ -1253,7 +1253,8 @@ func TestARefusedLockIsTriedAgainSoonAndAWaitThatRanOutLater(t *testing.T) {
 	t.Parallel()
 	refused := &pgconn.PgError{Code: lockNotAvailable, Message: `could not obtain lock on relation "held"`}
 	waited := &pgconn.PgError{Code: lockNotAvailable, Message: "canceling statement due to lock timeout"}
-	ends := []error{refused, refused, waited, refused, &pgconn.PgError{Code: deadlockDetected}, refused, nil}
+	refusedAfterAWait := &LockTimeoutError{Err: refused, Wait: &LockWait{}}
+	ends := []error{refused, refused, waited, &LockTimeoutError{Err: refused}, &pgconn.PgError{Code: deadlockDetected}, refused, refusedAfterAWait, refused, nil}
 	fake := clocktest.New(time.Unix(0, 0).UTC())
 	done := make(chan error, 1)
 	go func() {
@@ -1265,7 +1266,7 @@ func TestARefusedLockIsTriedAgainSoonAndAWaitThatRanOutLater(t *testing.T) {
 	}()
 	pauses, err := driveRetry(t, fake, done)
 	short := LockRefusedRetryPause
-	if want := []time.Duration{short, short, 2 * time.Second, short, 4 * time.Second, short}; err != nil || !slices.Equal(pauses, want) {
+	if want := []time.Duration{short, short, 2 * time.Second, short, 4 * time.Second, short, 8 * time.Second, short}; err != nil || !slices.Equal(pauses, want) {
 		t.Errorf("the retry paused %v and returned %v, want the pauses %v and no error", pauses, err, want)
 	}
 }
@@ -1325,6 +1326,76 @@ func TestAMigrationThatLosesADeadlockRunsAgain(t *testing.T) {
 	}
 }
 
+// TestARefusedLockNamesNoHolderOfAnEarlierWait lets the migration wait for first until the lock watch has read that wait,
+// and get it, before it is refused second. The session that held first is then not the one to end.
+func TestARefusedLockNamesNoHolderOfAnEarlierWait(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	url := testpg.URL(t)
+	runner, observer := connect(t, ctx, url), connect(t, ctx, url)
+	if _, err := observer.Exec(ctx, "create table first (id integer); create table second (id integer)"); err != nil {
+		t.Fatal(err)
+	}
+	write := func(table string) (uint32, pgx.Tx) {
+		t.Helper()
+		conn := connect(t, ctx, url)
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, "insert into "+table+" values (1)"); err != nil {
+			t.Fatal(err)
+		}
+		return conn.PgConn().PID(), tx
+	}
+	firstPID, firstWrite := write("first")
+	write("second")
+	observed := make(chan error, 1)
+	tracer := &watchQueryTracer{onEnd: func(sql string, err error) {
+		if sql == lockWaitQuery {
+			select {
+			case observed <- err:
+			default:
+			}
+		}
+	}}
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	locking := Locking{Timeout: time.Hour, Clock: fake, WatchConn: preOpenedWatchConn(t, ctx, url, 3, tracer)}
+	done := goUntilCleanup(t, ctx, func(ctx context.Context) error {
+		return pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
+			return locking.Exec(ctx, tx, Migration{Version: 1, Name: "0001_both.up.sql", SQL: `
+				lock table first in share row exclusive mode;
+				lock table second in share row exclusive mode nowait;`}, nil)
+		})
+	})
+	testwait.Until(t, "the migration to wait for first", func() (string, bool) {
+		var waiting bool
+		if err := observer.QueryRow(ctx, `select exists (select from pg_locks where pid = $1 and relation = 'first'::regclass
+			and mode = 'ShareRowExclusiveLock' and not granted and waitstart is not null)`, runner.PgConn().PID()).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return "not seen in pg_locks", waiting
+	})
+	reading := fake.Now().Add(watchInterval(time.Hour))
+	fake.AwaitArmedAt(t, "the watch's first reading", reading)
+	fake.Set(reading)
+	if err := testwait.Receive(t, "the watch to read the wait for first", observed); err != nil {
+		t.Fatalf("read the wait for first: %v", err)
+	}
+	if err := firstWrite.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	err := testwait.Receive(t, "the migration to be refused second", done)
+	var refused *LockTimeoutError
+	if !errors.As(err, &refused) || refused.Wait == nil {
+		t.Fatalf("the migration = %v, want a *LockTimeoutError that holds the wait for first", err)
+	}
+	DiagnoseLockTimeout(ctx, err)
+	if pid := fmt.Sprintf("pid %d", firstPID); len(refused.Diagnoses) != 0 || strings.Contains(err.Error(), pid) {
+		t.Errorf("the refusal names %s, which held first and has let it go: %v", pid, err)
+	}
+}
+
 // TestALockStatementWithNowaitWaitsForAVacuumOnEachOfItsTables holds the second table as a vacuum does. NOWAIT alone
 // would refuse every attempt; the first lock waits, long enough for Postgres to cancel a routine autovacuum.
 func TestALockStatementWithNowaitWaitsForAVacuumOnEachOfItsTables(t *testing.T) {
@@ -1348,9 +1419,17 @@ func TestALockStatementWithNowaitWaitsForAVacuumOnEachOfItsTables(t *testing.T) 
 	}
 	fake := clocktest.New(time.Unix(0, 0).UTC())
 	done, _ := retryExec(t, ctx, Locking{Timeout: time.Hour, Clock: fake}, runner, Migration{Version: 1, Name: "0001_both.up.sql", SQL: `
-		lock table public.first, public.second in share row exclusive mode nowait;
-		alter table second add column seen integer;`})
+		lock table only public.first, only public.second in share row exclusive mode nowait;
+		alter table first add column seen integer;`})
+	pause := LockTimeoutRetryPause
+	tryAgainAfterALostFirstLock := func() {
+		if slices.ContainsFunc(fake.Armed(), fake.Now().Add(pause).Equal) {
+			fake.Advance(pause)
+			pause = nextPause(pause)
+		}
+	}
 	testwait.Until(t, "the first lock to wait for the vacuum on second", func() (string, bool) {
+		tryAgainAfterALostFirstLock()
 		var waiting bool
 		if err := observer.QueryRow(ctx, `select exists (select from pg_locks where pid = $1 and relation = 'second'::regclass
 			and mode = 'ShareUpdateExclusiveLock' and not granted)`, runner.PgConn().PID()).Scan(&waiting); err != nil {
@@ -1361,9 +1440,18 @@ func TestALockStatementWithNowaitWaitsForAVacuumOnEachOfItsTables(t *testing.T) 
 	if err := vacuum.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := testwait.Receive(t, "the migration to end after the vacuum", done); err != nil {
-		t.Fatalf("the migration beside a vacuum that ended = %v, want it applied at its first attempt", err)
-	}
+	testwait.Until(t, "the migration to end after the vacuum", func() (string, bool) {
+		tryAgainAfterALostFirstLock()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("the migration beside a vacuum that ended = %v, want it applied", err)
+			}
+			return "", true
+		default:
+			return "not ended", false
+		}
+	})
 }
 
 func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *testing.T) {
