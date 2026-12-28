@@ -1023,27 +1023,29 @@ type Policy struct {
 	AnswerHoldsSecret       bool
 	NoSession               bool
 	Versions                Versions
-	OfINFRA979              bool
-	Resource                string
-	Kind                    ResourceKind
-	Key                     string
-	TimeFields              []string
-	Position                PositionField
-	CrossProject            bool
-	OwnProjectOnly          bool
-	CacheControl            string
-	List                    ListBounds
-	Refusals                []apicode.Refusal
-	CLI                     []CLIBinding
-	NoCommand               string
-	DataChecks              []DataCheck
-	Freshness               Freshness
-	Deadline                Deadline
-	StatusChangeForm        bool
-	AnswersLatency          bool
-	RefusesCut              bool
-	RefusesClosedOwner      bool
-	AbsentFields            []absent.Field
+	// Undecoded says the server's decoder does not read this operation's request; its module's
+	// input reader does (Binding.WithInputReader).
+	Undecoded          bool
+	Resource           string
+	Kind               ResourceKind
+	Key                string
+	TimeFields         []string
+	Position           PositionField
+	CrossProject       bool
+	OwnProjectOnly     bool
+	CacheControl       string
+	List               ListBounds
+	Refusals           []apicode.Refusal
+	CLI                []CLIBinding
+	NoCommand          string
+	DataChecks         []DataCheck
+	Freshness          Freshness
+	Deadline           Deadline
+	StatusChangeForm   bool
+	AnswersLatency     bool
+	RefusesCut         bool
+	RefusesClosedOwner bool
+	AbsentFields       []absent.Field
 }
 
 // Freshness is how fresh a route's answer must be. Its zero value is every route's today.

@@ -61,7 +61,7 @@ func (row routeRow) policy() Policy {
 		CreatesCredential: row.CreatesCredential, CreatesCredentialStates: row.CreatesCredentialStates,
 		VariesOnAsks: row.VariesOnAsks, BodyLimit: row.BodyLimit, NoRequestKey: row.NoRequestKey, NoSession: row.NoSession,
 		Resumes: row.Resumes, AnswerHoldsSecret: row.AnswerHoldsSecret, Versions: row.Versions,
-		OfINFRA979: row.OfINFRA979, Resource: row.Resource, Kind: row.Kind, Key: row.Key,
+		Undecoded: row.OfINFRA979, Resource: row.Resource, Kind: row.Kind, Key: row.Key,
 		TimeFields: row.TimeFields, Position: row.Position, CrossProject: row.CrossProject,
 		List: row.List, Refusals: row.Refusals, CLI: row.CLI, NoCommand: row.NoCommand,
 		DataChecks: row.DataChecks, Freshness: row.Freshness, Deadline: row.Deadline,
@@ -111,7 +111,7 @@ func routeFromPolicy(facts routing.OperationFacts) apiRoute {
 	method, pattern, p, answers := facts.Huma.Method, facts.Huma.Path, facts.Policy, facts.Answers
 	row := routeRow{
 		Method: method, Pattern: pattern, Caller: p.Caller, Sight: p.Sight, VariesOnAsks: p.VariesOnAsks,
-		Versions: p.Versions, OfINFRA979: p.OfINFRA979, Resource: p.Resource, Kind: p.Kind,
+		Versions: p.Versions, OfINFRA979: p.Undecoded, Resource: p.Resource, Kind: p.Kind,
 		Key: p.Key, TimeFields: p.TimeFields, Position: p.Position, CrossProject: p.CrossProject,
 		Query: facts.Query, Body: facts.Body, Refusals: p.Refusals, List: p.List,
 		AdminsReach: p.AdminsReach, AccessAccountsReach: p.AccessAccountsReach, PrivacyStoresReach: p.PrivacyStoresReach,
