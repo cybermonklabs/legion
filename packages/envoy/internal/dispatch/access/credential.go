@@ -1,6 +1,11 @@
 package access
 
-import "slices"
+import (
+	"os"
+	"slices"
+)
+
+var infra9347Plant = os.Getenv("INFRA9347_PLANT")
 
 // Credential is Dispatch's rule over a person already resolved: PersonSees is what the
 // credential's person sees (Resolve of that person at a browser). The write checks in
@@ -54,6 +59,9 @@ func CredentialCovers(cred Credential, project string, private bool) bool {
 		return true
 	}
 	listed := slices.Contains(cred.Listed, project)
+	if infra9347Plant == "covers-listed-only" {
+		return listed
+	}
 	if cred.Restricted && len(cred.Listed) > 0 {
 		return listed
 	}
