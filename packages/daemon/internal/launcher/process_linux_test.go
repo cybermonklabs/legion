@@ -15,14 +15,16 @@ import (
 )
 
 // requireNamespaceParents skips where the kernel cannot name a user namespace's parent. gVisor answers
-// NS_GET_PARENT with ENOTTY, so the launcher cannot end the processes left in a user namespace it holds
-// there. Any other answer, an error such as EPERM included, lets the case run and judge that itself.
-// In GitHub Actions the ENOTTY answer fails the case instead (skipOutsideCI).
+// NS_GET_PARENT with ENOTTY, and each case that calls this walks a user namespace's parents: through
+// the launcher's sweep of the processes left in a user namespace it holds, or through its own reading
+// of its roles' user namespaces. Any other answer, an error such as EPERM included, lets the case run
+// and judge that itself, as does a /proc/self/ns/user this cannot open. In GitHub Actions the ENOTTY
+// answer fails the case instead (skipOutsideCI).
 func requireNamespaceParents(t *testing.T) {
 	t.Helper()
 	own, err := os.Open("/proc/self/ns/user")
 	if err != nil {
-		t.Fatal(err)
+		return
 	}
 	defer func() { _ = own.Close() }()
 	parent, err := namespaceParent(own)
@@ -30,7 +32,7 @@ func requireNamespaceParents(t *testing.T) {
 		_ = parent.Close()
 	}
 	if errors.Is(err, unix.ENOTTY) {
-		skipOutsideCI(t, "this kernel cannot name a user namespace's parent (NS_GET_PARENT: %v), as under gVisor, so the launcher cannot end the processes left in a user namespace it holds", err)
+		skipOutsideCI(t, "this kernel cannot name a user namespace's parent (NS_GET_PARENT: %v), as under gVisor, and this case walks a user namespace's parents", err)
 	}
 }
 
