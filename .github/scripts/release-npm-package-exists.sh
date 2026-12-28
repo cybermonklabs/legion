@@ -1,19 +1,4 @@
 #!/usr/bin/env bash
-# Whether an npm package exists on the registry, read by the publish job before it publishes a
-# version of a package whose first version is published by hand: npm configures a trusted
-# publisher only for a package that exists (npm docs, "npm trust"), and the publish job publishes
-# with provenance through one, so it cannot publish a package's first version.
-#
-# Who runs it, and what it takes:
-#
-#   .github/scripts/release-npm-package-exists.sh <npm package>
-#
-# It prints true when the registry answers with <npm package>'s name, and false when npm answers
-# E404 for it. Any other answer prints nothing and fails the script, with npm's own words on
-# stderr, so a registry it could not read never reads as a package that is absent.
-#
-# Run from anywhere: .github/scripts/release-npm-package-exists.sh @sjawhar/pi-dispatch
-# CI runs it in worker-image.yaml's publish job, at the step "Publish Pi Dispatch".
 set -euo pipefail
 
 if [ $# -ne 1 ] || [ -z "$1" ]; then
