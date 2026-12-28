@@ -23920,6 +23920,7 @@ describe("envoy OMP extension", () => {
         Object.assign(host.parent.pi, {
           agents: {
             ensureLive: async (id: string) => {
+              if (scout.session !== null) return;
               revived.push(id);
               scout.status = "running";
               scout.session = liveSession("ses_child");

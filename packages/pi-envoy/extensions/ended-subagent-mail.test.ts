@@ -44,6 +44,8 @@ const TOPIC = `notifications.agent.${ADDRESS}`;
 const RELAY = `notifications.envoy.deliver.${PARENT}`;
 const WORKER_CHANNEL = "legion.pi-envoy.envoy-session";
 const LOST_HISTORY = "the stored state or loaded entries do not retain the required history";
+const REVIVAL_LOST =
+  'Agent "Scout" was replaced or became terminal while its persisted session was reviving.';
 
 const LISTENER_WINDOW = 1024;
 const EDGE_WINDOW = 16;
@@ -263,6 +265,7 @@ async function startParent(
   const wakes: string[] = [];
   const intervals: (() => void)[] = [];
   const state = {
+    revival: undefined as Promise<void> | undefined,
     wake: async (): Promise<void> => {
       throw new Error(LOST_HISTORY);
     },
@@ -292,6 +295,8 @@ async function startParent(
     ...fixture.pi,
     agents: {
       ensureLive: async (id: string) => {
+        if (state.revival !== undefined) return await state.revival;
+        if (testAgentRoster().some((ref) => ref.id === id && ref.session !== null)) return;
         wakes.push(id);
         await state.wake();
       },
@@ -501,6 +506,23 @@ async function parkedSubagent(clock: PassClock, listener: MailListener, files: F
   return parent;
 }
 
+async function returningSubagent(
+  clock: PassClock,
+  listener: MailListener,
+  files: Files,
+  restarted: boolean
+) {
+  let parent = await parkedSubagent(clock, listener, files);
+  if (restarted) {
+    const left = await parent.end("killed");
+    testAgentRoster().splice(0);
+    parent = await startParent(clock, listener, files, left);
+  }
+  const revival = Promise.withResolvers<void>();
+  parent.state.revival = revival.promise;
+  return { parent, revival, back: await parent.startChild() };
+}
+
 const otherSession = (files: Files): SessionContext => ({
   ...sessionContext("ses_other"),
   sessionManager: {
@@ -616,6 +638,81 @@ describe("mail for a task subagent that has ended", () => {
       await clock.steps(120_000, 1_000);
       expect(parent.cards).toEqual([]);
       expect(listener.registered()).toBe(true);
+    })
+  );
+
+  for (const restarted of [false, true]) {
+    const parentWas = restarted ? "its parent restarted" : "its parent ran on";
+
+    test(
+      `messages for a subagent that is attached before its revival ends are written once each, in order, when it ends (${parentWas})`,
+      row(async (clock, files) => {
+        const listener = mailListener(LISTENER_WINDOW);
+        const { parent, revival, back } = await returningSubagent(
+          clock,
+          listener,
+          files,
+          restarted
+        );
+        const texts = ["question 1", "question 2", "question 3"];
+        for (const text of texts) listener.send("ses_peer", text);
+        await clock.steps(20_000, 500);
+        expect(back.got).toEqual([]);
+        expect(settledSeqs(listener)).toEqual([]);
+
+        parent.state.revival = undefined;
+        revival.resolve();
+        await clock.steps(120_000, 1_000);
+        expect(back.got).toEqual(texts.map((text) => expect.stringContaining(text)));
+        expect(settledSeqs(listener)).toEqual([1, 2, 3]);
+        expect(parent.wakes).toEqual([]);
+        expect(parent.cards).toEqual([]);
+        expect(listener.registered()).toBe(true);
+      })
+    );
+
+    test(
+      `a message for a subagent whose revival fails after it attached is not written to it, and is answered done only once the parent has it (${parentWas})`,
+      row(async (clock, files) => {
+        const listener = mailListener(LISTENER_WINDOW);
+        const { parent, revival, back } = await returningSubagent(
+          clock,
+          listener,
+          files,
+          restarted
+        );
+        listener.send("ses_peer", "are you there?");
+        await clock.steps(5_000, 500);
+        expect(back.got).toEqual([]);
+
+        parent.state.revival = undefined;
+        revival.reject(new Error(REVIVAL_LOST));
+        await clock.hold("the refusal", () => listener.events.includes("nak 1"));
+        expect(back.got).toEqual([]);
+        expect(settledSeqs(listener)).toEqual([]);
+
+        await back.end("finished");
+        await clock.steps(180_000, 1_000);
+        expect(back.got).toEqual([]);
+        expect(parent.texts()).toEqual(["are you there?"]);
+        expect(settledSeqs(listener)).toEqual([1]);
+        expect(listener.events.indexOf("done 1")).toBeGreaterThan(listener.events.indexOf("card"));
+      })
+    );
+  }
+
+  test(
+    "a live subagent at work is written to at once",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await startParent(clock, listener, files);
+      const child = await parent.startChild({ write: () => new Promise<void>(() => undefined) });
+      expect(await child.address()).toBe(ADDRESS);
+      for (const count of [1, 2]) {
+        listener.send("ses_peer", `question ${count}`);
+        await clock.hold(`message ${count}`, () => child.got.length === count);
+      }
+      expect(parent.wakes).toEqual([]);
     })
   );
 

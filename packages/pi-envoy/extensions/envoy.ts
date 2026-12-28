@@ -4883,9 +4883,11 @@ function installDelivery(
       message,
       subagent: route && {
         wake: async () => {
-          if (route.target !== undefined || route.agentID === undefined) return;
+          if (route.agentID === undefined) return;
           const parentSessionFile = vars.activeSessionContext?.sessionManager.getSessionFile();
           if (parentSessionFile === undefined) return;
+          // A subagent attaches before its revival ends. A message written by then starts a turn that
+          // the revival waits for, and Oh My Pi closes the subagent because it no longer runs.
           await pi.agents?.ensureLive(route.agentID, { parentSessionFile });
           if (route.target === undefined && relayOpen(owner)) {
             reattachWorkerDirectReplyTarget(route.childID, recordOwner);
