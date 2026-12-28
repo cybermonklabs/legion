@@ -10,13 +10,12 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Twin answers a store on a copy of database as it stands now: a database of the test's own made
-// by a file copy of database's files (cloneStatement), dropped after t ends, as Open's clone is.
+// by a file copy of database's files (createDatabase), dropped after t ends, as Open's clone is.
 // pgvector draws each HNSW element's level at random, so only a copy of a graph's files holds the
 // same graph: a test that compares a database with one that took other writes from the same state
 // (the meaning arms' twin, the store README's "The hidden-owner rule and its test") copies it with
@@ -49,21 +48,19 @@ func Twin(t testing.TB, database *store.Store, pools ...*store.Pool) *store.Stor
 		if sessions != "" {
 			return sessions, false
 		}
-		err = adminExec(t, cloneStatement(copyName, name), nil)
+		copyErr, settingsErr := createDatabase(t, copyName, name, &cloneTiming{})
 		var pgError *pgconn.PgError
-		if errors.As(err, &pgError) && pgError.Code == "55006" {
+		if errors.As(copyErr, &pgError) && pgError.Code == "55006" {
 			return pgError.Message, false
 		}
-		if err != nil {
-			t.Fatalf("copy %s: %v", name, err)
+		if copyErr != nil {
+			t.Fatalf("copy %s: %v", name, copyErr)
+		}
+		if settingsErr != nil {
+			t.Fatal(settingsErr)
 		}
 		return "", true
 	})
-	testcleanup.Add(t, func() { dropDatabase(copyName) })
-	end, bounded := testdb.ConnectEnd(t)
-	if err := productionSettings(end, bounded, copyName, "the copy "+copyName, nil); err != nil {
-		t.Fatal(err)
-	}
 	t.Logf("storetest: %s copied from %s", copyName, name)
 	copied, err := store.Open(ctx, testdb.WithConnectDeadline(t, databaseURL(shared.server, copyName)))
 	if err != nil {
