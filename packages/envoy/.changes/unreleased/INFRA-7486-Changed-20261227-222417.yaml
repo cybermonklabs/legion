@@ -2,11 +2,14 @@ kind: Changed
 body: |-
   depguard holds the order of Dispatch's subjects: checks/subject-order/depguard.yml says, for each
   subject, which subjects' packages it may not import, and that a package of no subject that
-  imports none today keeps importing none. //packages/envoy/checks/subject-order:subject_order_test runs golangci-lint with only
-  depguard over internal/dispatch, in place of check_tree. It holds the rules of access, issues,
-  asks, conversations, documents, checks and delivery, which pass today; each other subject's
-  rule comes with its pull request. cmd/dispatch-modules, its baseline, internal/dispatch/tables
-  and the lint markers are deleted.
+  imports none today keeps importing none. It holds the rules of access, issues, asks,
+  conversations, documents, checks and delivery, which pass today; each other subject's rule
+  comes with its pull request. The same file holds the wire families' rule (only the standard
+  library and dispatchwire, never net/http) and lib's rules (no pgx, no net/http, and from the
+  Envoy module only lib's own packages and what lib's note depends on outside Dispatch).
+  //packages/envoy/checks/subject-order:subject_order_test runs golangci-lint with only depguard
+  over every tree of Dispatch's code, in place of check_tree. cmd/dispatch-modules, its baseline,
+  internal/dispatch/tables and the lint markers are deleted.
 time: 2026-12-27T22:24:17.000000000Z
 custom:
   Issue: INFRA-7486

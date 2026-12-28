@@ -5,6 +5,9 @@
 # subpackages can belong to no subject and import none, and a lower subject may import those.
 # list-mode lax: a rule allows what it does not deny, so an allow line is an exception to its
 # deny list rather than a list of the only imports allowed.
+# Beside the order: the wire families import only the standard library and dispatchwire, never
+# net/http (strict: only what allow lists passes); lib imports no pgx and no net/http, and from
+# the Envoy module only its own packages and what lib's note depends on outside Dispatch.
 version: "2"
 run:
   tests: false
@@ -573,8 +576,6 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/identity/", desc: "a package of no subject stands below access"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/auth$", desc: "a package of no subject stands below access"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/auth/", desc: "a package of no subject stands below access"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/store/peoplestore$", desc: "a package of no subject stands below access"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/store/peoplestore/", desc: "a package of no subject stands below access"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubapp$", desc: "a package of no subject stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubapp/", desc: "a package of no subject stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubreads$", desc: "a package of no subject stands below github"}
@@ -639,6 +640,171 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "a package of no subject stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan$", desc: "a package of no subject stands below going"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan/", desc: "a package of no subject stands below going"}
+        wire:
+          list-mode: strict
+          files:
+            - "**/dispatchwire/agents/**"
+            - "**/dispatchwire/events/agents.go"
+            - "**/dispatchwire/architecture/**"
+            - "**/dispatchwire/events/architecture.go"
+            - "**/dispatchwire/asks/**"
+            - "**/dispatchwire/events/asks.go"
+            - "**/dispatchwire/checks/**"
+            - "**/dispatchwire/events/checks.go"
+            - "**/dispatchwire/deploys/**"
+            - "**/dispatchwire/events/deploys.go"
+            - "**/dispatchwire/documents/**"
+            - "**/dispatchwire/events/documents.go"
+            - "**/dispatchwire/github/**"
+            - "**/dispatchwire/events/github.go"
+            - "**/dispatchwire/going/**"
+            - "**/dispatchwire/events/going.go"
+            - "**/dispatchwire/graph/**"
+            - "**/dispatchwire/events/graph.go"
+            - "**/dispatchwire/identity/**"
+            - "**/dispatchwire/events/identity.go"
+            - "**/dispatchwire/issues/**"
+            - "**/dispatchwire/events/issues.go"
+            - "**/dispatchwire/legion/**"
+            - "**/dispatchwire/events/legion.go"
+            - "**/dispatchwire/live/**"
+            - "**/dispatchwire/posts/**"
+            - "**/dispatchwire/events/posts.go"
+            - "**/dispatchwire/priorities/**"
+            - "**/dispatchwire/events/priorities.go"
+            - "**/dispatchwire/projects/**"
+            - "**/dispatchwire/events/projects.go"
+            - "**/dispatchwire/search/**"
+            - "**/dispatchwire/events/search.go"
+            - "!$test"
+          allow:
+            - "$gostd"
+            - "github.com/sjawhar/envoy/dispatchwire$"
+            - "github.com/sjawhar/envoy/dispatchwire/"
+          deny:
+            - {pkg: "net/http$", desc: "a wire family imports no net/http"}
+            - {pkg: "net/http/", desc: "a wire family imports no net/http"}
+        lib:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/text/**"
+            - "**/internal/dispatch/filetext/**"
+            - "**/internal/dispatch/blockwire/**"
+            - "**/internal/dispatch/itemblocks/**"
+            - "**/internal/dispatch/rank/**"
+            - "**/internal/dispatch/bytelru/**"
+            - "**/internal/dispatch/githubauthority/**"
+            - "**/internal/dispatch/memorybudget/**"
+            - "**/internal/dispatch/retry/**"
+            - "**/internal/dispatch/modelpace/**"
+            - "**/internal/dispatch/modelrun/**"
+            - "**/internal/dispatch/prompttags/**"
+            - "**/internal/dispatch/writingcheck/plainwords/**"
+            - "**/dispatchwire/*.go"
+            - "**/dispatchwire/blocks/**"
+            - "**/dispatchwire/doctree/**"
+            - "**/dispatchwire/events/**"
+            - "**/dispatchwire/report/**"
+            - "**/dispatchbody/lineending/**"
+            - "**/internal/dispatch/pmdoc/**"
+            - "!**/dispatchwire/events/agents.go"
+            - "!**/dispatchwire/events/architecture.go"
+            - "!**/dispatchwire/events/asks.go"
+            - "!**/dispatchwire/events/checks.go"
+            - "!**/dispatchwire/events/deploys.go"
+            - "!**/dispatchwire/events/documents.go"
+            - "!**/dispatchwire/events/github.go"
+            - "!**/dispatchwire/events/going.go"
+            - "!**/dispatchwire/events/graph.go"
+            - "!**/dispatchwire/events/identity.go"
+            - "!**/dispatchwire/events/issues.go"
+            - "!**/dispatchwire/events/legion.go"
+            - "!**/dispatchwire/events/posts.go"
+            - "!**/dispatchwire/events/priorities.go"
+            - "!**/dispatchwire/events/projects.go"
+            - "!**/dispatchwire/events/search.go"
+            - "!**/internal/dispatch/pmdoc/schemanodes/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/jackc/pgx/", desc: "lib imports no pgx"}
+            - {pkg: "net/http$", desc: "lib imports no net/http"}
+            - {pkg: "net/http/", desc: "lib imports no net/http"}
+        lib-envoy:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/text/**"
+            - "**/internal/dispatch/filetext/**"
+            - "**/internal/dispatch/blockwire/**"
+            - "**/internal/dispatch/itemblocks/**"
+            - "**/internal/dispatch/rank/**"
+            - "**/internal/dispatch/bytelru/**"
+            - "**/internal/dispatch/githubauthority/**"
+            - "**/internal/dispatch/memorybudget/**"
+            - "**/internal/dispatch/retry/**"
+            - "**/internal/dispatch/modelpace/**"
+            - "**/internal/dispatch/modelrun/**"
+            - "**/internal/dispatch/prompttags/**"
+            - "**/internal/dispatch/writingcheck/plainwords/**"
+            - "**/dispatchwire/*.go"
+            - "**/dispatchwire/blocks/**"
+            - "**/dispatchwire/doctree/**"
+            - "**/dispatchwire/events/**"
+            - "**/dispatchwire/report/**"
+            - "**/dispatchbody/lineending/**"
+            - "**/internal/dispatch/pmdoc/**"
+            - "!**/dispatchwire/events/agents.go"
+            - "!**/dispatchwire/events/architecture.go"
+            - "!**/dispatchwire/events/asks.go"
+            - "!**/dispatchwire/events/checks.go"
+            - "!**/dispatchwire/events/deploys.go"
+            - "!**/dispatchwire/events/documents.go"
+            - "!**/dispatchwire/events/github.go"
+            - "!**/dispatchwire/events/going.go"
+            - "!**/dispatchwire/events/graph.go"
+            - "!**/dispatchwire/events/identity.go"
+            - "!**/dispatchwire/events/issues.go"
+            - "!**/dispatchwire/events/legion.go"
+            - "!**/dispatchwire/events/posts.go"
+            - "!**/dispatchwire/events/priorities.go"
+            - "!**/dispatchwire/events/projects.go"
+            - "!**/dispatchwire/events/search.go"
+            - "!**/internal/dispatch/pmdoc/schemanodes/**"
+            - "!$test"
+          allow:
+            - "github.com/sjawhar/envoy/attributiontext$"
+            - "github.com/sjawhar/envoy/clock$"
+            - "github.com/sjawhar/envoy/dispatchbody/lineending$"
+            - "github.com/sjawhar/envoy/dispatchwire/report$"
+            - "github.com/sjawhar/envoy/internal/contracts$"
+            - "github.com/sjawhar/envoy/internal/dispatch/blockwire$"
+            - "github.com/sjawhar/envoy/internal/dispatch/bytelru$"
+            - "github.com/sjawhar/envoy/internal/dispatch/filetext$"
+            - "github.com/sjawhar/envoy/internal/dispatch/githubauthority$"
+            - "github.com/sjawhar/envoy/internal/dispatch/itemblocks$"
+            - "github.com/sjawhar/envoy/internal/dispatch/memorybudget$"
+            - "github.com/sjawhar/envoy/internal/dispatch/modelpace$"
+            - "github.com/sjawhar/envoy/internal/dispatch/modelrun$"
+            - "github.com/sjawhar/envoy/internal/dispatch/pmdoc$"
+            - "github.com/sjawhar/envoy/internal/dispatch/pmdoc/genbytealg$"
+            - "github.com/sjawhar/envoy/internal/dispatch/pmdoc/genbytealg/cmd$"
+            - "github.com/sjawhar/envoy/internal/dispatch/pmdoc/genviews$"
+            - "github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies$"
+            - "github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest$"
+            - "github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted$"
+            - "github.com/sjawhar/envoy/internal/dispatch/prompttags$"
+            - "github.com/sjawhar/envoy/internal/dispatch/rank$"
+            - "github.com/sjawhar/envoy/internal/dispatch/retry$"
+            - "github.com/sjawhar/envoy/internal/dispatch/text$"
+            - "github.com/sjawhar/envoy/internal/dispatch/text/fencecases$"
+            - "github.com/sjawhar/envoy/internal/dispatch/text/mentions$"
+            - "github.com/sjawhar/envoy/internal/dispatch/text/nuljson$"
+            - "github.com/sjawhar/envoy/internal/dispatch/text/units16cases$"
+            - "github.com/sjawhar/envoy/internal/dispatch/writingcheck/plainwords$"
+            - "github.com/sjawhar/envoy/internal/prtext$"
+            - "github.com/sjawhar/envoy/internal/weborigin$"
+            - "github.com/sjawhar/envoy/listenerwire/native$"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/", desc: "lib imports from the Envoy module only its own packages and what lib's note depends on outside Dispatch"}
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0
