@@ -2672,6 +2672,7 @@ test.each([
           `${title} · Queued: ${title} is stopped; it gets the message if it runs again within 72 hours`
         )
       );
+      await waitFor(() => expect(known).toHaveBeenCalled());
     } finally {
       view.unmount();
       stub.restore();
@@ -3003,7 +3004,7 @@ test("a reply's targeted-message retry checks the thread's current role holder a
 
 for (const location of ["root", "reply"] as const) {
   for (const control of ["Retry", "Use BTW instead", "Use Send instead"] as const) {
-    test(`${control} hands the focus on once its write lands`, async () => {
+    test(`${control} on the ${location} hands the focus on once its write lands`, async () => {
       const user = userEvent.setup();
       const stopFocusFixup = emulateChromiumFocusFixup();
       const id = location === "root" ? "delivery-root" : "delivery-reply";
