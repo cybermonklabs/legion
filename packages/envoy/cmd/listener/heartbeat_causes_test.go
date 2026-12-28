@@ -155,9 +155,20 @@ func (r *anotherTaskRow) next(t *testing.T, cause string, rewritten bool, settle
 	} else {
 		r.window.requireCounted(t, "the second listener's rewrites after "+cause, 0)
 	}
+	controlled := strings.Contains(cause, "repair whose consumer")
+	let := func() {}
+	if controlled {
+		let = stopRestarts(t, r.causeCase)
+	}
 	r.register(t, r.s, "A's heartbeat after "+cause, wantFullPath)
 	requireOnNewestRow(t, r.causeCase, r.s, "after A's full registration that followed "+cause)
+	if controlled {
+		r.held = holdRestartRead(t, r.causeCase, r.s, let)
+	}
 	if settle != nil {
+		if r.held != nil {
+			r.held.release(t, "the row waits for the relay's pull")
+		}
 		settle()
 	}
 	r.register(t, r.s, "A's heartbeat after the full registration that followed "+cause, wantUnchangedPath)

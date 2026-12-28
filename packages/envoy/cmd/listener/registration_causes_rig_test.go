@@ -319,6 +319,7 @@ type causeCase struct {
 	a        *causeRig
 	wire     *causeWire
 	lastFrom int
+	held     *heldRestartRead
 }
 
 func newCauseCase(t *testing.T, cfg causeRigConfig) *causeCase {
@@ -350,6 +351,9 @@ func (c *causeCase) registerBody(t *testing.T, s *causeSession, body causeBody, 
 	encoded := s.encoded(t, body)
 	rig := c.a
 	answer, from := registerOnWire(t, c.wire, rig.sessionConsumerRig, rig.met, s, what, want, func() *httptest.ResponseRecorder {
+		if c.held != nil {
+			c.held.release(t, "the window of \""+what+"\" is open")
+		}
 		route, recorded := rig.deps.clock.(*causeRouteClock)
 		if !recorded {
 			return rig.send(http.MethodPost, "/v1/interests/subscribe", encoded, s.caller)
