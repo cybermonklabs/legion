@@ -98,7 +98,7 @@ func Named(dialled []string) []string {
 // its list for TLS.
 func AsksForTLS(server string) bool {
 	scheme, _, named := strings.Cut(server, "://")
-	return named && strings.EqualFold(scheme, "tls")
+	return named && (strings.EqualFold(scheme, "tls") || strings.EqualFold(scheme, "wss"))
 }
 
 func UserinfoPastHost(parsed *url.URL) bool {

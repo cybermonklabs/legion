@@ -1,0 +1,14 @@
+# nats-session-path-client-plain-beside-wss: a list with a wss server is dialled one by one without TLS, so the token goes out in plain text.
+# package: ./natscred/
+# must fail: TestAWebsocketServerThatAsksForTLSLeavesNoPlainGreeting
+--- a/packages/envoy/natsurl/natsurl.go
++++ b/packages/envoy/natsurl/natsurl.go
+@@ -98,7 +98,7 @@
+ // its list for TLS.
+ func AsksForTLS(server string) bool {
+ 	scheme, _, named := strings.Cut(server, "://")
+-	return named && (strings.EqualFold(scheme, "tls") || strings.EqualFold(scheme, "wss"))
++	return named && strings.EqualFold(scheme, "tls")
+ }
+ 
+ func UserinfoPastHost(parsed *url.URL) bool {

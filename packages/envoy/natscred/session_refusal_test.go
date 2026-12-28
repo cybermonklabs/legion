@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsurl"
@@ -242,10 +243,7 @@ func TestARefusedFirstConnectionAsksForATokenAtItsSecondRefusal(t *testing.T) {
 
 func TestEachServersRefusalCountsAtTheFirstConnection(t *testing.T) {
 	nothing := func(string) (string, bool) { return "", false }
-	closed, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	down := "nats://" + closed.Addr().String()
-	require.NoError(t, closed.Close())
+	down := "nats://" + testport.Refused(t)
 	for name, list := range map[string]func(hub, other string) []string{
 		"refuses-then-down": func(hub, _ string) []string { return []string{hub, down} },
 		"down-then-refuses": func(hub, _ string) []string { return []string{down, hub} },
@@ -289,6 +287,48 @@ func TestAServerThatAsksForTLSKeepsTheTokenOffEveryPlainOne(t *testing.T) {
 	}
 	require.Empty(t, hub.seen(), "the tokens that went out without TLS")
 	require.Error(t, err)
+}
+
+func TestAWebsocketServerThatAsksForTLSLeavesNoPlainGreeting(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	var firstBytes sync.Map
+	var greeted sync.WaitGroup
+	var greetings atomic.Int64
+	greeted.Go(func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			greeted.Go(func() {
+				defer client.Close()
+				if first, err := bufio.NewReader(client).ReadByte(); err == nil {
+					greetings.Add(1)
+					firstBytes.Store(first, true)
+				}
+			})
+		}
+	})
+	hub := newSessionHub(t)
+	between := clocktest.New(time.Now())
+	between.MoveAtEachArm(t)
+	option, keeper := natscred.Session(hub.client)
+	nc, err := bus.Dial("example-session", []string{"ws://" + listener.Addr().String(), "wss://" + listener.Addr().String()},
+		func(string) (string, bool) { return "", false }, bus.WithCredential(option, keeper), bus.WithDialClock(between))
+	if nc != nil {
+		nc.Close()
+	}
+	require.Error(t, err)
+	require.NoError(t, listener.Close())
+	greeted.Wait()
+	const tlsHandshake = byte(0x16)
+	firstBytes.Delete(tlsHandshake)
+	firstBytes.Range(func(first, _ any) bool {
+		t.Errorf("a server of the list was greeted in plain text, with %q first", first)
+		return true
+	})
+	require.GreaterOrEqual(t, greetings.Load(), int64(2), "the servers greeted, of two in the list")
 }
 
 func relayTo(t *testing.T, server string) string {
