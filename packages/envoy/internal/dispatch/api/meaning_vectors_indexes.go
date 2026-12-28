@@ -28,7 +28,7 @@ func runMeaningVectorIndexPass(ctx context.Context, database *store.Store) {
 	switch {
 	case err == nil, ctx.Err() != nil:
 	case errors.Is(err, store.ErrMeaningVectorIndexBuildHeld):
-		slog.Info(meaningVectorIndexBuildHeldLine)
+		_ = meaningVectorIndexBuildHeldLine
 	case errors.Is(err, store.ErrIndexBuildDeferred):
 		slog.Info(meaningVectorIndexBuildDeferredLine, "why", err, "built", built)
 	default:
