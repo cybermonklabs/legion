@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -22,29 +23,45 @@ const (
 	quotedUUIDSize = len(`"00000000-0000-0000-0000-000000000000"`)
 )
 
-var postMembers = [...][]byte{[]byte(`"in_reply_to"`), []byte(`"reply_id"`), []byte(`"broadcast_id"`)}
+// postMembers are the members that name a post. A reply_id stands in the delivery to an agent, so it also says that the
+// agent wrote the post.
+var postMembers = [...]struct {
+	name    []byte
+	isReply bool
+}{
+	{name: []byte(`"in_reply_to"`)},
+	{name: []byte(`"reply_id"`), isReply: true},
+	{name: []byte(`"broadcast_id"`)},
+}
 
 type namedPost struct {
 	id         string
+	isReply    bool
 	start, end int
+}
+
+// postSight is whether a caller reads a post, and who wrote it where they do.
+type postSight struct {
+	reads  bool
+	writer contracts.DispatchWorkflowActor
 }
 
 func namedPosts(encoded []byte) []namedPost {
 	var named []namedPost
-	for _, name := range postMembers {
+	for _, member := range postMembers {
 		for at := 0; ; {
-			found := bytes.Index(encoded[at:], name)
+			found := bytes.Index(encoded[at:], member.name)
 			if found < 0 {
 				break
 			}
 			start := at + found
-			at = start + len(name)
+			at = start + len(member.name)
 			if start > 0 && encoded[start-1] == '\\' {
 				continue
 			}
-			value, member := bytes.CutPrefix(bytes.TrimLeft(encoded[at:], jsonSpace), []byte(":"))
+			value, isMember := bytes.CutPrefix(bytes.TrimLeft(encoded[at:], jsonSpace), []byte(":"))
 			value = bytes.TrimLeft(value, jsonSpace)
-			if !member || len(value) < quotedUUIDSize || value[0] != '"' || value[quotedUUIDSize-1] != '"' {
+			if !isMember || len(value) < quotedUUIDSize || value[0] != '"' || value[quotedUUIDSize-1] != '"' {
 				continue
 			}
 			id, err := uuid.ParseBytes(value[1 : quotedUUIDSize-1])
@@ -52,18 +69,31 @@ func namedPosts(encoded []byte) []namedPost {
 				continue
 			}
 			at = len(encoded) - len(value) + quotedUUIDSize
-			named = append(named, namedPost{id: id.String(), start: at - quotedUUIDSize, end: at})
+			named = append(named, namedPost{id: id.String(), isReply: member.isReply, start: at - quotedUUIDSize, end: at})
 		}
 	}
 	slices.SortFunc(named, func(a, b namedPost) int { return cmp.Compare(a.start, b.start) })
 	return named
 }
 
-func blankPosts(encoded []byte, named []namedPost, readable map[string]bool) ([]byte, bool) {
+// replyWriters are the writers that blankPosts judges.
+func replyWriters(named []namedPost, posts map[string]postSight) []contracts.DispatchWorkflowActor {
+	var writers []contracts.DispatchWorkflowActor
+	for _, post := range named {
+		if sight := posts[post.id]; post.isReply && sight.reads {
+			writers = append(writers, sight.writer)
+		}
+	}
+	return writers
+}
+
+// blankPosts gives null for a post that the caller does not read, and for the reply to a delivery whose writer hides from
+// them: null is what a delivery without a reply holds.
+func blankPosts(encoded []byte, named []namedPost, posts map[string]postSight, hides func(contracts.DispatchWorkflowActor) bool) ([]byte, bool) {
 	var shown []byte
 	at := 0
 	for _, post := range named {
-		if readable[post.id] {
+		if sight := posts[post.id]; sight.reads && !(post.isReply && hides(sight.writer)) {
 			continue
 		}
 		shown = append(append(shown, encoded[at:post.start]...), "null"...)
@@ -75,44 +105,54 @@ func blankPosts(encoded []byte, named []namedPost, readable map[string]bool) ([]
 	return append(shown, encoded[at:]...), true
 }
 
-func (s *server) hideNamedPosts(ctx context.Context, encoded []byte) ([]byte, bool, error) {
+// hideNamedPosts puts texts through blankPosts for ctx's reader, and says whether it changed one.
+func hideNamedPosts(ctx context.Context, q store.Queryer, texts [][]byte) (bool, error) {
 	viewer, held := viewerFrom(ctx)
 	if !held || viewerSeesEveryRow(viewer) {
-		return encoded, false, nil
+		return false, nil
 	}
-	named := namedPosts(encoded)
-	if len(named) == 0 {
-		return encoded, false, nil
+	named := make([][]namedPost, len(texts))
+	for index, text := range texts {
+		named[index] = namedPosts(text)
 	}
-	ids := make([]string, len(named))
-	for index, post := range named {
-		ids[index] = post.id
+	every := slices.Concat(named...)
+	if len(every) == 0 {
+		return false, nil
 	}
-	readable, err := s.readablePosts(ctx, viewer, ids)
+	posts, err := readablePosts(ctx, q, viewer, every)
 	if err != nil {
-		return nil, false, err
+		return false, err
 	}
-	shown, blanked := blankPosts(encoded, named, readable)
-	return shown, blanked, nil
+	hides, err := hiddenAgents(ctx, q, viewer, replyWriters(every, posts))
+	if err != nil {
+		return false, err
+	}
+	changed := false
+	for index := range texts {
+		var blanked bool
+		texts[index], blanked = blankPosts(texts[index], named[index], posts, hides)
+		changed = changed || blanked
+	}
+	return changed, nil
 }
 
 type askedPostsKey struct{}
 
 type askedPosts struct {
-	mu       sync.Mutex
-	sees     []string
-	open     bool
-	readable map[string]bool
+	mu    sync.Mutex
+	sees  []string
+	open  bool
+	posts map[string]postSight
 }
 
 const readablePostsStatement = `
-	select id::text from messages where id = any($1::uuid[])
+	select id::text, author from messages where id = any($1::uuid[])
 	union all
-	select id::text from comments where id = any($1::uuid[])
+	select id::text, author from comments where id = any($1::uuid[])
 	union all
-	select id::text from broadcasts where id = any($1::uuid[])`
+	select id::text, author from broadcasts where id = any($1::uuid[])`
 
-func (s *server) readablePosts(ctx context.Context, viewer model.Viewer, ids []string) (map[string]bool, error) {
+func readablePosts(ctx context.Context, q store.Queryer, viewer model.Viewer, named []namedPost) (map[string]postSight, error) {
 	asked, _ := ctx.Value(askedPostsKey{}).(*askedPosts)
 	if asked == nil {
 		asked = &askedPosts{}
@@ -120,35 +160,40 @@ func (s *server) readablePosts(ctx context.Context, viewer model.Viewer, ids []s
 	asked.mu.Lock()
 	defer asked.mu.Unlock()
 	if asked.open != viewer.Open || !slices.Equal(asked.sees, viewer.Sees) {
-		asked.sees, asked.open, asked.readable = viewer.Sees, viewer.Open, nil
+		asked.sees, asked.open, asked.posts = viewer.Sees, viewer.Open, nil
+	}
+	var ids []string
+	for _, post := range named {
+		if _, known := asked.posts[post.id]; !known {
+			ids = append(ids, post.id)
+		}
 	}
 	slices.Sort(ids)
-	ids = slices.DeleteFunc(slices.Compact(ids), func(id string) bool {
-		_, known := asked.readable[id]
-		return known
-	})
+	ids = slices.Compact(ids)
 	if len(ids) == 0 {
-		return asked.readable, nil
+		return asked.posts, nil
 	}
 	ctx = store.WithViewer(asof.WithoutCut(ctx), store.Viewer{
 		Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open,
 	})
-	rows, err := s.deps.Store.Pool.Query(ctx, readablePostsStatement, ids)
+	rows, err := q.Query(ctx, readablePostsStatement, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read which named posts the caller sees: %w", err)
 	}
-	read, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read which named posts the caller sees: %w", err)
-	}
-	readable := make(map[string]bool, len(asked.readable)+len(ids))
-	maps.Copy(readable, asked.readable)
+	posts := make(map[string]postSight, len(asked.posts)+len(ids))
+	maps.Copy(posts, asked.posts)
 	for _, id := range ids {
-		readable[id] = false
+		posts[id] = postSight{}
 	}
-	for _, id := range read {
-		readable[id] = true
+	var id string
+	var writer model.Actor
+	if _, err := pgx.ForEachRow(rows, []any{&id, &writer}, func() error {
+		posts[id] = postSight{reads: true, writer: workflowActor(writer)}
+		writer = model.Actor{}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read which named posts the caller sees: %w", err)
 	}
-	asked.readable = readable
-	return readable, nil
+	asked.posts = posts
+	return posts, nil
 }

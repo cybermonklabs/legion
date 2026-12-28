@@ -251,14 +251,14 @@ func TestADeliveryIsReadWithoutItsHiddenAnswer(t *testing.T) {
 
 	viewer := model.Viewer{Open: true, Person: asker, Sees: []string{brokerTestProject}, AnyPrivate: true}
 	since := statements.mark()
-	readable, err := rig.served.readablePosts(t.Context(), viewer,
-		[]string{shownComment, hiddenComment, questions["v1"], answers["v1"]})
+	readable, err := readablePosts(t.Context(), rig.database.Pool, viewer,
+		[]namedPost{{id: shownComment}, {id: hiddenComment}, {id: questions["v1"]}, {id: answers["v1"]}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for id, want := range map[string]bool{shownComment: true, hiddenComment: false, questions["v1"]: true, answers["v1"]: false} {
-		if readable[id] != want {
-			t.Errorf("post %s reads as visible=%t, want %t", id, readable[id], want)
+		if readable[id].reads != want {
+			t.Errorf("post %s reads as visible=%t, want %t", id, readable[id].reads, want)
 		}
 	}
 	if asked := statements.countSQL(since, readablePostsStatement); asked != 1 {

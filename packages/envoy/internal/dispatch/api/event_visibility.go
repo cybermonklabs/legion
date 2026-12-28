@@ -104,7 +104,7 @@ type eventReader struct {
 	seesEveryWriter        bool
 	seesAgent              func(session string) bool
 	pullRequests           map[stepPullRequestKey]bool
-	posts                  map[string]bool
+	posts                  map[string]postSight
 	hides                  func(contracts.DispatchWorkflowActor) bool
 }
 
@@ -123,7 +123,8 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 		Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open,
 	})
 	people := namedPeopleFilter{ctx: ctx, q: s.deps.Store.Pool, viewer: viewer}
-	var sessions, holders, posts, askIDs []string
+	var sessions, holders, askIDs []string
+	var posts []namedPost
 	var agents []contracts.DispatchWorkflowActor
 	var stepPullRequests []stepPullRequestKey
 	seenStepPRs := map[stepPullRequestKey]bool{}
@@ -153,9 +154,7 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 		if agents, err = appendEventAgents(agents, event, raw, named); err != nil {
 			return eventReader{}, fmt.Errorf("decode event %d: %w", event.ID, err)
 		}
-		for _, post := range namedPosts(raw) {
-			posts = append(posts, post.id)
-		}
+		posts = append(posts, namedPosts(raw)...)
 		if pr, ok, err := stepRecordedPullRequest(event); err != nil {
 			return eventReader{}, fmt.Errorf("decode event %d: %w", event.ID, err)
 		} else if ok && !seenStepPRs[pr] {
@@ -183,16 +182,17 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 			}
 		}
 	}
+	if len(posts) > 0 {
+		if reader.posts, err = readablePosts(ctx, s.deps.Store.Pool, viewer, posts); err != nil {
+			return eventReader{}, err
+		}
+		agents = append(agents, replyWriters(posts, reader.posts)...)
+	}
 	if reader.hides, err = hiddenAgents(ctx, s.deps.Store.Pool, viewer, agents); err != nil {
 		return eventReader{}, err
 	}
 	if len(stepPullRequests) > 0 {
 		if reader.pullRequests, err = s.visibleStepPullRequests(ctx, stepPullRequests); err != nil {
-			return eventReader{}, err
-		}
-	}
-	if len(posts) > 0 {
-		if reader.posts, err = s.readablePosts(ctx, viewer, posts); err != nil {
 			return eventReader{}, err
 		}
 	}
@@ -371,7 +371,7 @@ func projectEventRelationships(event *model.Event, reader eventReader) (bool, er
 	if projected != nil {
 		payload, changed = projected, true
 	}
-	if shown, blanked := blankPosts(payload, namedPosts(payload), reader.posts); blanked {
+	if shown, blanked := blankPosts(payload, namedPosts(payload), reader.posts, reader.hides); blanked {
 		payload, changed = shown, true
 	}
 	agents, err := contracts.FindDispatchAgents(payload)

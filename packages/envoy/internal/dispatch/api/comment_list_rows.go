@@ -461,6 +461,9 @@ func newCommentListRows(ctx context.Context, q queryer, comments []model.Comment
 	if err := hideAgents(ctx, q, texts); err != nil {
 		return nil, fmt.Errorf("encode the list answer: %w", err)
 	}
+	if _, err := hideNamedPosts(ctx, q, texts); err != nil {
+		return nil, fmt.Errorf("encode the list answer: %w", err)
+	}
 	rows := make([]*commentListRow, len(reads))
 	for index, encoded := range texts {
 		read := scopes[comments[index].ID]
