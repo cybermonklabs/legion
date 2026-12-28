@@ -13,7 +13,7 @@ body: |-
   its roles have never run. After a guest VM restart, a failed mount, fill sidecar, checkout or
   Lean seed keeps the pod and its disk, and the restart allowance of the sidecar and the checkout
   counts only restarts since the VM started again. The pod's observation names the failed step
-  and its exit code, or a VM that has not started its containers again within the start bound,
+  and its exit code, or a VM that has not started its containers again within the boot timeout,
   and a launch into it fails at once with that detail instead of waiting for its launcher.
   Neither a repository change during the checkout nor a slow container start replaces such a
   pod. A hung mount no longer extends provisioning, so the launch wait ends at the start bound.
