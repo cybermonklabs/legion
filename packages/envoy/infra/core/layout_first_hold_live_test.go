@@ -19,12 +19,14 @@ import (
 	"github.com/nats-io/nats.go/micro"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
+	"github.com/sjawhar/envoy/natslayout/verify"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -1544,4 +1546,65 @@ func requireCrosses(t *testing.T, sender, receiver *rigClient, subject string) {
 func operatorUserIn(t *testing.T, url, account string) (*rigClient, error) {
 	t.Helper()
 	return service(t, url, natsgrant.KindOperator, natslayout.OperatorUser(account), "")
+}
+
+// nats-server fills in a placeholder that a name holds, so each layout here carries catch-up's
+// session subjects while no name in it is one: a request on a renamed import whose subject holds $1
+// is served as ses_a's, and a message published on an ordinary subject arrives on ses_a's through a
+// prefix that holds $1 and through a mapping that holds $01. The verifier refuses each layout, and
+// the render's check each text; UnverifiedRender asks neither. The receiver of the streams
+// subscribes above the import: nats-server v2.15.4 stops with a nil pointer on a subscription that
+// meets such an import without covering it.
+func TestAPlaceholderInANameCarriesACatchupSession(t *testing.T) {
+	t.Parallel()
+	const all, own = "envoy.catchup.v1.>", "envoy.catchup.v1.ses_a.session."
+	serving, fanout := natslayout.ServingAccount, natslayout.FanoutAccount
+	stream := func(local natslayout.Local) func(*testing.T, *natslayout.Layout) {
+		return func(t *testing.T, l *natslayout.Layout) {
+			layoutStreamImport(t, l, serving, fanout, "ordinary.*", local)
+		}
+	}
+	for _, row := range []struct {
+		name               string
+		change             func(*testing.T, *natslayout.Layout)
+		rule               verify.Rule
+		account, subject   string
+		published, arrives string
+	}{
+		{name: "imported-subject", change: func(t *testing.T, l *natslayout.Layout) {
+			layoutServiceImport(t, l, fanout, serving, "envoy.catchup.v1.*.$1.>", "")
+			importer := layoutAccount(t, l, fanout)
+			importer.ServiceImports = append(importer.ServiceImports, natslayout.ServiceImport{Subject: "envoy.catchup.v1.*.$1.>", From: serving, Alias: "ordinary.*.*.>"})
+		}, rule: verify.RuleNamePlaceholder, account: fanout, subject: "envoy.catchup.v1.*.$1.>", published: "ordinary.ses_a.session.read", arrives: own + "read"},
+		{name: "prefix", change: stream(natslayout.WithPrefix("envoy.catchup.v1.ses_a.$1")),
+			rule: verify.RuleNamePlaceholder, account: serving, subject: "envoy.catchup.v1.ses_a.$1", published: "ordinary.session", arrives: own + "ordinary.session"},
+		{name: "mapping", change: stream(natslayout.MapTo("envoy.catchup.v1.ses_a.$01.read")),
+			rule: verify.RuleImportMapping, account: serving, subject: "envoy.catchup.v1.ses_a.$01.read", published: "ordinary.session", arrives: own + "read"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newRigHub(t, natslayout.StepFirstHold)
+			l := h.layout(t, nil)
+			row.change(t, &l)
+			require.True(t, slices.ContainsFunc(verify.Check(verify.InputFor(l, nil)), func(r verify.Refusal) bool {
+				return r.Rule == row.rule && r.Account == row.account && r.Subject == row.subject
+			}), "the verifier passes %s in %s", row.subject, row.account)
+			text := h.text(t, l)
+			requireDeliveryFault(t, core.DeliveryRefusal(text, deliveryInputsOf(l)), row.rule, string(row.rule), row.account, row.subject)
+
+			everything := natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}
+			receiver := &rigStatic{name: "example-receiver", account: serving, grant: everything}
+			sender := &rigStatic{name: "example-sender", account: fanout, grant: everything}
+			s := startRigServer(t, "layout-placeholder", "", withStatic(t, text, receiver, sender))
+			to := static(t, s.url, receiver.name, receiver.seed)
+			sub, err := to.SubscribeSync(all)
+			require.NoError(t, err)
+			require.NoError(t, to.Flush())
+			from := static(t, s.url, sender.name, sender.seed)
+			require.NoError(t, from.Publish(row.published, []byte("sentinel")))
+			msg, err := sub.NextMsg(testwait.UntilGiveUp(t))
+			require.NoError(t, err, "%s reached no %s", row.published, serving)
+			require.Equal(t, row.arrives, msg.Subject)
+		})
+	}
 }

@@ -6,8 +6,8 @@
 +++ b/packages/envoy/natslayout/verify/rules.go
 @@ -760,7 +760,7 @@
  	}
- 	var forbidden []string
- 	for _, s := range streams {
+ 	forbidden := []string{jsAPI + "CONSUMER.CREATE." + topology.CIEventsStream + ".>", jsAPI + "CONSUMER.DURABLE.CREATE." + topology.CIEventsStream + ".>"}
+ 	for _, s := range append(streams, topology.CIEventsStream) {
 -		forbidden = append(forbidden, jsAPI+"STREAM.CREATE."+s, jsAPI+"STREAM.UPDATE."+s)
 +		forbidden = append(forbidden, jsAPI+"STREAM.CREATE."+s)
  	}

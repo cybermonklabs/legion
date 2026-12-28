@@ -6,8 +6,10 @@ package verify
 
 import (
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/nats-io/nats-server/v2/server"
@@ -69,6 +71,7 @@ const (
 	RuleExportDestination      Rule = "export-destination"
 	RuleControlDirectGet       Rule = "control-direct-get"
 	RuleServiceRelay           Rule = "service-relay"
+	RuleNamePlaceholder        Rule = "name-placeholder"
 )
 
 // Refusal is one fault of a step: the rule it breaks, the account it is in, the subject or
@@ -104,9 +107,10 @@ type Grants map[natslayout.Occupant]natsgrant.Permissions
 
 // Input is what Check judges: the step's layout, the grants of its occupants, the writer sets each
 // planned cut leaves (judged at the containment step in place of Grants for each occupant they
-// name), the subjects each stream captures by its name, the context source's consumer names, each
-// account's consumers by their names, and the kind, as natsgrant names it, of each static user
-// whose grant a kind's builder makes, by the user's name, where a rule reads that kind.
+// name, but a static user that Grants holds, whose grant is the one the hub renders), the subjects
+// each stream captures by its name, the context source's consumer names, each account's consumers
+// by their names, and the kind, as natsgrant names it, of each static user whose grant a kind's
+// builder makes, by the user's name, where a rule reads that kind.
 type Input struct {
 	Layout           natslayout.Layout
 	Grants           Grants
@@ -243,8 +247,12 @@ const (
 )
 
 // Check is every refusal of in, each naming its rule, in the order of the rules; none for a step
-// that passes.
+// that passes. A layout with a placeholder in a name draws NamePlaceholders' refusals alone, since
+// every other rule judges a name as written.
 func Check(in Input) []Refusal {
+	if refusals := NamePlaceholders(in.Layout); len(refusals) > 0 {
+		return refusals
+	}
 	if in.rows == nil {
 		in.rows = readReviewed(in.Layout.Step)
 	}
@@ -297,10 +305,6 @@ func (j *judge) incoming() []arrival {
 		a := &j.l.Accounts[ai]
 		for si := range a.ServiceImports {
 			i := &a.ServiceImports[si]
-			if err := ServiceAliasError(*i); err != nil {
-				j.refuse(RuleImportMapping, a.Name, i.Alias, "the service import of %s from %s: %v", i.Subject, i.From, err)
-				continue
-			}
 			arrivals = append(arrivals, arrival{Account: i.From, From: a.Name, Subject: i.Subject, Service: i})
 		}
 		for si := range a.StreamImports {
@@ -316,18 +320,68 @@ func (j *judge) incoming() []arrival {
 	return arrivals
 }
 
-// ServiceAliasError refuses a service import whose alias holds a placeholder, $<n> or a {{...}}
-// function, and is nil for any other import. nats-server v2.15.4 (accounts.go,
-// addServiceImportWithClaim) reads a placeholder as a wildcard of the subject on which the importing
-// account's requests reach the import, so the alias as written is not that subject.
-func ServiceAliasError(i natslayout.ServiceImport) error {
-	if transformUntokenize(i.Alias) != i.Alias || strings.Contains(i.Alias, "{{") {
-		return fmt.Errorf("its alias %s holds a mapping placeholder", i.Alias)
+// NamePlaceholders is a refusal of each name in l that holds a mapping placeholder (Placeholder),
+// naming the field, and none for a layout whose rules nats-server and this package read alike: every
+// string of l but the destination of a stream import's mapping, which EffectiveImportSubject
+// judges.
+func NamePlaceholders(l natslayout.Layout) []Refusal {
+	var refusals []Refusal
+	var walk func(account, field string, v reflect.Value)
+	walk = func(account, field string, v reflect.Value) {
+		switch v.Kind() {
+		case reflect.String:
+			if token := Placeholder(v.String()); token != "" {
+				refusals = append(refusals, Refusal{Rule: RuleNamePlaceholder, Account: account, Subject: v.String(), Detail: fmt.Sprintf("%s holds %s, which nats-server reads as a mapping placeholder", field, token)})
+			}
+		case reflect.Pointer:
+			if !v.IsNil() {
+				walk(account, field, v.Elem())
+			}
+		case reflect.Slice:
+			for k := range v.Len() {
+				walk(account, field+"["+strconv.Itoa(k)+"]", v.Index(k))
+			}
+		case reflect.Struct:
+			switch held := v.Interface().(type) {
+			case natslayout.Local:
+				walk(account, field+".Prefix", reflect.ValueOf(held.Prefix()))
+				return
+			case natslayout.Account:
+				account = held.Name
+			}
+			for k := range v.NumField() {
+				walk(account, strings.TrimPrefix(field+"."+v.Type().Field(k).Name, "."), v.Field(k))
+			}
+		}
 	}
-	return nil
+	walk("the layout", "", reflect.ValueOf(l))
+	return refusals
 }
 
-var wildcardFunction = regexp.MustCompile(`^{{\s*[wW]ildcard\s*\((.*)\)\s*}}$`)
+// Placeholder is the first token of name that nats-server v2.15.4 reads as a mapping placeholder
+// and not as written, "" for none. Its three readers differ, and any one of them makes a token a
+// placeholder. transformUntokenize takes for a wildcard a token that begins with $ and a digit from
+// 1 to 9, whatever follows ($1x), and one that holds {{wildcard(N)}} (x{{wildcard(1)}}).
+// indexPlaceHolders fills in $ before any integer that strconv.Atoi reads ($0, $01 and $+1), and the
+// {{...}} functions. expandSubjectPlaceholders writes an account's hash for {{account-hash()}} in
+// each export and import.
+func Placeholder(name string) string {
+	for token := range strings.SplitSeq(name, ".") {
+		if strings.Contains(token, "{{") {
+			return token
+		}
+		number, dollar := strings.CutPrefix(token, "$")
+		if !dollar || number == "" {
+			continue
+		}
+		if _, err := strconv.Atoi(number); err == nil || (number[0] >= '1' && number[0] <= '9') {
+			return token
+		}
+	}
+	return ""
+}
+
+var mappingPlaceholder = regexp.MustCompile(`^(\$[1-9]|{{\s*[wW]ildcard\s*\(\s*[1-9]\s*\)\s*}})$`)
 
 // EffectiveImportSubject is the pattern on which i's messages arrive in the importing account, as
 // nats-server v2.15.4 forms it (accounts.go, addStreamImportWithClaim and
@@ -338,7 +392,9 @@ var wildcardFunction = regexp.MustCompile(`^{{\s*[wW]ildcard\s*\((.*)\)\s*}}$`)
 // read as *, as its transformUntokenize reads them. A mapping the strict constructor refuses (a
 // placeholder past the source's wildcards, a source wildcard the destination leaves out, a mapping
 // function other than wildcard, a terminal > on one side alone) is refused here, before any
-// subject is judged by it.
+// subject is judged by it, and so is one with a Placeholder of another form than $N and
+// {{wildcard(N)}} for an N from 1 to 9, since the server's readers differ on it. NamePlaceholders
+// refuses a placeholder in i's other names.
 func EffectiveImportSubject(i natslayout.StreamImport) (string, error) {
 	if prefix := i.Local.Prefix(); prefix != "" {
 		if strings.ContainsAny(prefix, "*> \t") {
@@ -354,7 +410,16 @@ func EffectiveImportSubject(i natslayout.StreamImport) (string, error) {
 	if _, err := server.NewSubjectTransformStrict(i.Subject, numbered); err != nil {
 		return "", fmt.Errorf("the mapping of %s onto %s: %w", i.Subject, to, err)
 	}
-	return transformUntokenize(numbered), nil
+	tokens := strings.Split(numbered, ".")
+	for k, token := range tokens {
+		switch {
+		case mappingPlaceholder.MatchString(token):
+			tokens[k] = "*"
+		case Placeholder(token) != "":
+			return "", fmt.Errorf("the mapping of %s onto %s: nats-server reads %s in one way in the import's subject and in another as a message arrives", i.Subject, to, token)
+		}
+	}
+	return strings.Join(tokens, "."), nil
 }
 
 func transformTokenize(subject string) string {
@@ -364,17 +429,6 @@ func transformTokenize(subject string) string {
 		if token == "*" {
 			n++
 			tokens[k] = fmt.Sprintf("$%d", n)
-		}
-	}
-	return strings.Join(tokens, ".")
-}
-
-func transformUntokenize(subject string) string {
-	tokens := strings.Split(subject, ".")
-	for k, token := range tokens {
-		dollar := len(token) > 1 && token[0] == '$' && token[1] >= '1' && token[1] <= '9'
-		if m := wildcardFunction.FindStringSubmatch(token); dollar || (m != nil && strings.TrimSpace(m[1]) != "") {
-			tokens[k] = "*"
 		}
 	}
 	return strings.Join(tokens, ".")

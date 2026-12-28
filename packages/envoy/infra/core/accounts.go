@@ -190,6 +190,8 @@ const (
 	clauseImportMapping = "import-mapping"
 
 	clauseContextSource = "context-source"
+
+	clauseNamePlaceholder = "name-placeholder"
 )
 
 type deliveryFault struct {
@@ -278,6 +280,9 @@ func deliveryRefusal(text string, in checkInputs) error {
 		return err
 	}
 	c := deliveryCheck{in: in, accounts: textAccounts(parsed), users: users, context: in.holder(contextStream), notifications: in.holder(bus.Stream)}
+	if c.placeholders(parsed); len(c.faults) > 0 {
+		return errors.Join(c.faults...)
+	}
 	for _, a := range c.accounts {
 		c.deliveries(a)
 		c.aliases(a)
@@ -373,11 +378,39 @@ func (c *deliveryCheck) account(name string) (textAccount, bool) {
 	return c.accounts[i], true
 }
 
+func (c *deliveryCheck) placeholders(parsed map[string]any) {
+	accounts, _ := plain(confValue(parsed, "accounts")).(map[string]any)
+	for _, account := range slices.Sorted(maps.Keys(accounts)) {
+		var walk func(field string, value any)
+		walk = func(field string, value any) {
+			switch v := plain(value).(type) {
+			case string:
+				if token := verify.Placeholder(v); token != "" {
+					c.fault(clauseNamePlaceholder, verify.RuleNamePlaceholder, account, v, "its %s holds %s, which nats-server reads as a mapping placeholder", field, token)
+				}
+			case []any:
+				for _, member := range v {
+					walk(field, member)
+				}
+			case map[string]any:
+				_, mapped := v["stream"]
+				for _, key := range slices.Sorted(maps.Keys(v)) {
+					if !mapped || key != "to" {
+						walk(field+" "+key, v[key])
+					}
+				}
+			}
+		}
+		walk("name", account)
+		fields, _ := plain(accounts[account]).(map[string]any)
+		for _, key := range []string{"exports", "imports"} {
+			walk(key, confValue(fields, key))
+		}
+	}
+}
+
 func (c *deliveryCheck) deliveries(a textAccount) {
 	for k, x := range a.services {
-		if err := verify.ServiceAliasError(x); err != nil {
-			c.fault(clauseImportMapping, verify.RuleImportMapping, a.name, x.Alias, "the service import of %s from %s: %v", x.Subject, x.From, err)
-		}
 		for _, y := range a.services[:k] {
 			if natsgrant.SubjectsOverlap(x.LocalSubject(), y.LocalSubject()) && !c.in.listed(a.name, x.LocalSubject(), y.LocalSubject()) {
 				c.fault(clausePairUnlisted, verify.RuleDoubleDelivery, a.name, x.LocalSubject(), "a subject reaches both it and the service import %s", y.LocalSubject())
