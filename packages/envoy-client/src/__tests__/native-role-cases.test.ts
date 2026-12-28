@@ -3,10 +3,10 @@ import {
   encodeRoleCatchupAnswer,
   encodeRoleLeaseRead,
   encodeRoleRequestAuthority,
+  ROLE_AUTHORITY_HEADER,
   roleCallSubject,
   roleServiceReplyPrefix,
   tokenAnswerContextId,
-  ROLE_AUTHORITY_HEADER,
 } from "@legion/contracts/envoy-native";
 import { headers } from "@nats-io/nats-core";
 import { envelopeText } from "../../test/native/envelope-text";

@@ -18,6 +18,7 @@ import {
   encodeRoleEndAnswer,
   encodeRoleLeaseRead,
   encodeRolePush,
+  ROLE_AUTHORITY_HEADER,
   type RoleClaimRequest,
   type RoleLeaseHolder,
   type RoleMailCopy,
@@ -25,7 +26,6 @@ import {
   sessionLiveSubject,
   sessionReplyPrefix,
   tokenAnswerContextId,
-  ROLE_AUTHORITY_HEADER,
 } from "@legion/contracts/envoy-native";
 import { headers, type Msg, type NatsConnection } from "@nats-io/nats-core";
 import { type NativeClock, systemClock } from "../../src/native/clock";
