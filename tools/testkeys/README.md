@@ -190,6 +190,9 @@ The report leaves subtests out: a subtest leaves its state to the tests after it
 The tests of `ci` read what Bazel wrote for nine targets of this repository, and the names of all repositories (`repos.json`), in `testdata/bazel`, and a test that needs another build edits a copy.
 `testdata/bazel/capture.sh` made the files and refreshes them; it says when to run it again, and it needs Bazel, so an agent runs it in a build Job.
 A new option of CI's `bazel test`, in `.bazelrc`, `setup-bazel` or the two workflows that run it, needs no capture: a test reads those files and fails until `ci.go` lists the option.
+A second test fails until `bazel build` has the option too, with the same values in the same order, or until `leavesAnalysis` in `options_test.go` lists it as one that does not change Bazel's analysis.
+The build step takes `LEGION_TEST_SANDBOX` from `~/.bazelrc`, because a pull request's run takes `setup-bazel` from its recorded base, which can be older than the workflow.
+A change to the form of that line in `sandbox-rc.sh` therefore needs a build step that accepts the old form as well.
 
 ## Records
 

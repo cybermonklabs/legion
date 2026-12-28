@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -75,6 +76,17 @@ import (
 
 const apiTestParallelism = 8
 
+type refusalPanics struct{ store.Conn }
+
+func (c refusalPanics) CheckContext(ctx context.Context, method string) error {
+	if err := c.Conn.CheckContext(ctx, method); err != nil {
+		panic(err)
+	}
+	return nil
+}
+
+func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{Conn: inner} }
+
 // TestMain sets the package's default -parallel (apiTestParallelism), sends the default log to
 // a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
 // waits for their databases to drop and drops the templates the binary made for itself (Open's,
@@ -82,16 +94,14 @@ const apiTestParallelism = 8
 // server used by the CI verification route tests. Each merge-window harness's origin is a copy of
 // the one built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
-// run. Once the tests end it removes the counted test binary that the walks of the list of terms
-// share if they built it under go test (removeCountedWalkBuild). Under Bazel the tests run the
-// binary their target declares and leave it in place. DISPATCH_API_ISSUE_LIST_CORPORA names the
-// issue-list corpora made before the tests (eagerIssueListCorpora), whose seeds then spend the
-// target's time and not a case's.
+// run. DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora made before the tests
+// (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's.
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
+	storetest.SetDefaultDecorators(asof.Decorate, panicOnARefusalAtACut)
 	if err := sendDefaultLoggerToFile(); err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
@@ -102,7 +112,6 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, from, filled...)
-	removeCountedWalkBuild()
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
