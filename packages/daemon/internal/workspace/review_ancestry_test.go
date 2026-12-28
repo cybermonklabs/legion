@@ -774,6 +774,39 @@ func TestReviewStopsAGitThatDoesNotEndWithItsInput(t *testing.T) {
 	}
 }
 
+type reviewScriptedGit struct {
+	Runner
+	answer string
+}
+
+func (r reviewScriptedGit) Run(_ context.Context, command Command) (Result, error) {
+	_, err := io.WriteString(command.stdout, r.answer)
+	return Result{}, err
+}
+
+func TestReviewRefusesABrokenAnswerAndIsDoneWithItsQuestions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, answer string }{
+		{"git_ended", ""},
+		{"body_without_its_newline", "id commit 3\nabcX"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &reviewObjectStore{run: reviewScriptedGit{answer: tc.answer}}
+			git, err := store.startGit(t.Context(), "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			questions := []string{"id"}
+			answer, err := git.ask("commit", questions, []int64{3}, 0, CommandTimeout)
+			questions[0] = "the walk's next commit"
+			git.end()
+			if err == nil {
+				t.Errorf("the reader took the answer %q", answer)
+			}
+		})
+	}
+}
+
 func TestReviewMergeBasePrunesHistoryWithEqualCommitDates(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t).at(1)
