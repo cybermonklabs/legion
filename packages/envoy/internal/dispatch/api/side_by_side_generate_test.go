@@ -324,7 +324,7 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerWorld, mount cal
 		case variant.Follows:
 		case spent:
 			rec.setup(valid.kind.id)
-			built = build(t)
+			built, spent = build(t), false
 		default:
 			built.send = built.send.rekeyed()
 		}
@@ -346,7 +346,8 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerWorld, mount cal
 		presented := as.present(t, selected, sending, built.target)
 		rec.sends(as.id)
 		reply := selected.send(t, bound, presented)
-		spent = mount.writes() && !reply.leavesItsTarget()
+		// A request that follows another names the same target, so its refusal leaves a spent one spent.
+		spent = spent || mount.writes() && !reply.leavesItsTarget()
 	}
 	rec.kind = sidebyside.KindSession
 	rec.setup(valid.kind.id)
@@ -517,8 +518,8 @@ func TestTheRecorderSendsEachKindOfRequestARouteDeclares(t *testing.T) {
 		return lines
 	}
 	const edits, asks, comments = "POST /api/v2/artifacts/{id}/edits", "POST /api/v1/issues/{key}/asks", "GET /api/v2/issues/{key}/comments"
-	const comment, runs = "PATCH /api/v2/comments/{id}", "POST /api/v2/going-runs"
-	lines := generated(newCallerWrites(t, callerServer{}, service, iap, callerQuiet), edits, asks, comment, runs)
+	const comment, runs, deletes = "PATCH /api/v2/comments/{id}", "POST /api/v2/going-runs", "DELETE /api/v2/artifacts/{id}"
+	lines := generated(newCallerWrites(t, callerServer{}, service, iap, callerQuiet), edits, asks, comment, runs, deletes)
 	lines = append(lines, generated(newCallerReads(t, callerServer{}, service, iap, callerQuiet), comments)...)
 	statuses := map[string][]int{}
 	kinds := map[string]map[sidebyside.Kind]bool{}
@@ -543,7 +544,7 @@ func TestTheRecorderSendsEachKindOfRequestARouteDeclares(t *testing.T) {
 			t.Errorf("%s: %s %s is answered 429, want no run left queued by the requests before", line.Mount, line.Method, line.Target)
 		}
 	}
-	for _, mount := range []string{edits, asks, comments, comment, runs} {
+	for _, mount := range []string{edits, asks, comments, comment, runs, deletes} {
 		for _, kind := range append(slices.Clone(sidebyside.DeclaredKinds), sidebyside.KindCaller, sidebyside.KindCredential, sidebyside.KindRefusal) {
 			if !kinds[mount][kind] {
 				t.Errorf("%s: the recorder sent no request of the kind %q and named no reason", mount, kind)
@@ -567,10 +568,24 @@ func TestTheRecorderSendsEachKindOfRequestARouteDeclares(t *testing.T) {
 		comment + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateDeletedPost:                      http.StatusConflict,
 		comments + ": " + string(sidebyside.KindHeader) + ": If-None-Match, matching":                             http.StatusNotModified,
 		comments + ": " + string(sidebyside.KindHeader) + ": If-None-Match, stale":                                http.StatusOK,
+		deletes + ": " + string(sidebyside.KindKeyRepeated) + ": first":                                           http.StatusNoContent,
+		deletes + ": " + string(sidebyside.KindHeader) + ": Accept-Encoding: gzip":                                http.StatusNoContent,
 		asks + ": " + string(sidebyside.KindMissingRecord) + ": {key}":                                            http.StatusNotFound,
 	} {
 		if got := statuses[at]; len(got) != 1 || got[0] != want {
 			t.Errorf("%s: answered %v, want %d once", at, got, want)
+		}
+	}
+	for _, line := range lines {
+		taken := false
+		for _, row := range line.Replay {
+			if row.Depth != 1 || row.Op != "DELETE" {
+				continue
+			}
+			taken = taken || row.Table == "comments"
+			if taken && row.Table == "comment_block_state" {
+				t.Errorf("%s: a replay deletes %s after the comment that held it, whose delete takes it on a side", line.Mount, row.Old)
+			}
 		}
 	}
 	for _, line := range lines {

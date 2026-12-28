@@ -264,6 +264,13 @@ func twinRecordState(t *testing.T, w *callerWorld, mount callerMount, built call
 	}
 	return renamed(t, mount, built, func(named map[string]string) { named["id"] = shared }), "", func(t *testing.T) {
 		t.Helper()
+		// The change log holds a cascade's deletes after the delete that made them. A replay of that delete
+		// cascades too, and would then find none of those rows, so they go first.
+		for _, held := range w.strings(t, `select format('delete from %s where %I = any($1::uuid[])', c.conrelid::regclass, a.attname)
+			from pg_constraint c join pg_attribute a on a.attrelid = c.conrelid and a.attnum = c.conkey[1]
+			where c.contype = 'f' and c.confdeltype = 'c' and cardinality(c.conkey) = 1 and c.confrelid = 'public.`+table+`'::regclass order by 1`) {
+			seedExec(t, w.database, "what the copies of "+table+" "+id+" hold taken away", held, twins)
+		}
 		seedExec(t, w.database, "the copies of "+table+" "+id+" taken away", `delete from `+name+` where id = any($1::uuid[])`, twins)
 	}
 }
