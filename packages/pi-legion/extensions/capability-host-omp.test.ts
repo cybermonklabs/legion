@@ -16,7 +16,20 @@ const onActions = process.env.GITHUB_ACTIONS === "true";
 
 const cleanup: Cleanup = [];
 afterEach(async () => {
-  for (const step of cleanup.splice(0).reverse()) await step();
+  const failures: unknown[] = [];
+  for (const step of cleanup.splice(0).reverse()) {
+    try {
+      await step();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, `${failures.length} cleanup steps failed`, {
+      cause: failures[0],
+    });
+  }
 });
 
 async function probeReport(prepare: (workspace: string) => Promise<void>): Promise<unknown> {
@@ -67,11 +80,63 @@ test.skipIf(omp === undefined && !onActions)(
     expect(report).toMatchObject({
       capabilities: {
         extensionPaths: expect.arrayContaining([extension]),
-        row: {
-          name: "repository-extensions",
-          ok: true,
-          detail:
-            "discovered: .omp/extensions/repository-probe.ts, .omp/skills/repository-probe/SKILL.md",
+        rows: {
+          "repository-extensions": {
+            name: "repository-extensions",
+            ok: true,
+            detail:
+              "discovered: .omp/extensions/repository-probe.ts, .omp/skills/repository-probe/SKILL.md",
+          },
+        },
+      },
+    });
+  }
+);
+
+test.skipIf(omp === undefined && !onActions)(
+  "the production host's mcp row names a lazy server lazy, and the row does not fail, though its command does not exist",
+  async () => {
+    const report = await probeReport((workspace) =>
+      writeFile(
+        path.join(workspace, ".mcp.json"),
+        JSON.stringify({
+          mcpServers: { dormant: { command: "legion-test-no-such-mcp-server", lazy: true } },
+        })
+      )
+    );
+
+    expect(report).toMatchObject({
+      capabilities: {
+        rows: { mcp: { name: "mcp", ok: true, detail: "lazy: dormant (.mcp.json)" } },
+      },
+    });
+  }
+);
+
+test.skipIf(omp === undefined && !onActions)(
+  "the production host's mcp row fails for a lazy server whose configuration the host refuses, naming the host's validation error, and names a valid lazy one lazy",
+  async () => {
+    const report = await probeReport((workspace) =>
+      writeFile(
+        path.join(workspace, ".mcp.json"),
+        JSON.stringify({
+          mcpServers: {
+            dormant: { command: "legion-test-no-such-mcp-server", lazy: true },
+            refused: { type: "websocket", url: "http://127.0.0.1:9/mcp", lazy: true },
+          },
+        })
+      )
+    );
+
+    expect(report).toMatchObject({
+      capabilities: {
+        rows: {
+          mcp: {
+            name: "mcp",
+            ok: false,
+            detail:
+              'not connected: refused (Server "refused": stdio server requires "command" field); lazy: dormant (.mcp.json)',
+          },
         },
       },
     });

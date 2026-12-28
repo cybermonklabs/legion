@@ -37,6 +37,8 @@ callout_after_natsd() {
     BROKER_NATS_ISSUER_SEED_FILE="$callout_dir/issuer.seed"
     BROKER_NATS_XKEY_SEED_FILE="$callout_dir/xkey.seed"
     BROKER_NATS_SERVICES="listener/$LISTENER_MACHINE_ID/*=$LISTENER_ACCOUNT dispatch/dev-stack-dispatch/*=$API_ACCOUNT"
+    BROKER_NATS_LEGION_PROJECTS="$EXCHANGE_PROJECT $PRIV_PROJECT"
+    BROKER_NATS_LISTENER_MACHINE_IDS="$LISTENER_MACHINE_ID dev-stack-dispatch"
     BROKER_NATS_K8S_AUDIENCE="$callout_audience"
   )
 }
