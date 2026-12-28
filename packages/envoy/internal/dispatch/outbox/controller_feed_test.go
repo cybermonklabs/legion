@@ -422,7 +422,7 @@ func TestAnUnreadControllerTakeoverCopyReachesALaterHolder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode the repeated expiry notice: %v", err)
 	}
-	again, err := rig.client.JS().Publish(bus.KeptNoticeExpiredSubject(feedRole), data, natsgo.MsgId("another-listener-reports-the-same-feed-expiry"))
+	again, err := rig.client.JS().Publish(bus.KeptExpiredSubject(feedRole), data, natsgo.MsgId("another-listener-reports-the-same-feed-expiry"))
 	if err != nil {
 		t.Fatalf("publish the same notice under a distinct message identity: %v", err)
 	}
