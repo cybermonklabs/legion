@@ -233,7 +233,7 @@ func settledViewOf(pr record.PullRequest) settledView {
 	}
 	runs := make(map[string]int64, len(pr.CheckRuns))
 	for _, run := range pr.CheckRuns {
-		shown[run.Name] = shownAs(run, conclusions[run.Name])
+		shown[run.Name] = shownAs(pr, run, conclusions[run.Name])
 		runs[run.Name] = run.ID
 	}
 	return settledView{head: pr.CheckedHead, shown: shown, runs: runs, statuses: namedStatuses(keptStatuses(pr, pr.CheckedHead)), report: pr.CurrentReport()}
@@ -289,7 +289,7 @@ func headChecks(pr record.PullRequest) string {
 	runs := classify.HeadRuns(pr)
 	shown := make(map[string]string, len(runs))
 	for _, run := range runs {
-		shown[run.Name] = shownAs(run, run.Conclusion)
+		shown[run.Name] = shownAs(pr, run, run.Conclusion)
 	}
 	if len(shown) == 0 {
 		return ""
@@ -302,11 +302,38 @@ func headChecks(pr record.PullRequest) string {
 		namedStatuses(statuses) + skippedClause(shown)
 }
 
-func shownAs(run record.AttemptRun, conclusion record.RunConclusion) string {
+func shownAs(pr record.PullRequest, run record.AttemptRun, conclusion record.RunConclusion) string {
+	word := string(conclusion)
 	if run.GitHubConclusion != "" && run.Conclusion == conclusion {
-		return run.GitHubConclusion
+		word = run.GitHubConclusion
 	}
-	return string(conclusion)
+	return word + replacedNote(pr, run, conclusion)
+}
+
+const (
+	replacedByLater       = ", replaced by a later run"
+	reportedUnderReplaced = ", reported under a replaced run"
+)
+
+func replacedNote(pr record.PullRequest, run record.AttemptRun, conclusion record.RunConclusion) string {
+	report := pr.AcceptedReport()
+	if report == nil || pr.CurrentReport() != nil || conclusion != record.RunFailed && conclusion != record.RunCancelled {
+		return ""
+	}
+	named := record.RunVerdict{ID: run.ID, GitHubConclusion: run.GitHubConclusion}
+	if run.RanNothing() && run.Verdict.ID != 0 {
+		named = run.Verdict
+	}
+	stands := slices.ContainsFunc(report.Hidden, func(held record.CheckRunDetail) bool {
+		return held.Name == run.Name && (held.Group == record.GroupFailed || held.Group == record.GroupCancelled)
+	}) || slices.ContainsFunc(report.NamedOnly, func(outcome record.NamedOutcome) bool { return outcome.Name == run.Name })
+	switch {
+	case stands || !slices.Contains(report.Superseded, named.ID):
+		return ""
+	case named.GitHubConclusion == "":
+		return reportedUnderReplaced
+	}
+	return replacedByLater
 }
 
 func namedConclusions(shown map[string]string) string {
