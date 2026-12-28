@@ -182,6 +182,10 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 				left = append(left, lane)
 			}
 		}
+		if !walked {
+			<-sweep.slots
+			continue
+		}
 		if !handOverSweptRoleOnce(ctx, cfg, sweep, role, taken, left) {
 			return
 		}
