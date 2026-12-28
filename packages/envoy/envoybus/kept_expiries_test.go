@@ -78,5 +78,5 @@ func TestKeptExpiriesReadsOnlyExpiryNoticesFromItsStart(t *testing.T) {
 
 	reader.Close()
 	_, err = reader.Next(ctx, 1)
-	require.Error(t, err, "a read after Close")
+	require.ErrorIs(t, err, nats.ErrConnectionClosed, "a read after Close")
 }
