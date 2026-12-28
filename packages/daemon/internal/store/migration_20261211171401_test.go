@@ -12,6 +12,7 @@ import (
 
 const savedStartPullVersion = 20261211171401
 const savedStartPullRelease = "the release that keeps a saved start's pull-request selection"
+const resumedGoalSpecVersion = 20261228095428
 
 const savedStartRows = `select 'issue ' || (to_jsonb(i) - array['children_wait_pull_known', 'children_wait_pull_repo', 'children_wait_pull_number'])::text
 	from issues i
@@ -34,6 +35,7 @@ func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T)
 	applyVersion(t, st, endedUnmergedVersion)
 	applyVersion(t, st, verifyingOverVersion)
 	applyVersion(t, st, carriedTaskAttestationsVersion)
+	applyVersion(t, st, resumedGoalSpecVersion)
 	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
 		repo, github_repo, default_branch, children_wait_start, children_wait_task, children_wait_reason,
 		children_wait_since, children_wait_owner, children_wait_children)
