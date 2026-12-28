@@ -367,7 +367,7 @@ func TestTheLoaderRefusesAStateThatBreaksTheMergeContract(t *testing.T) {
 				}
 				return tc.write(ctx, tx)
 			})
-			if n := r.count(`select count(*) from plan_tasks where issue = $1 and generation = 7 and task = 'b' and `+tc.planted, issueKey); n != 1 {
+			if n := r.count(`select count(*) from retained_tasks where issue = $1 and generation = 7 and task = 'b' and `+tc.planted, issueKey); n != 1 {
 				t.Fatalf("tasks b stored with %s = %d, want 1: this case proves nothing", tc.planted, n)
 			}
 			var loaded workflow.State
