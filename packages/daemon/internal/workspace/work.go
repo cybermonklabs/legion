@@ -67,6 +67,8 @@ func (r jjRead) withRevset(verb, revset, template string) (string, error) {
 	return r.run(slices.Concat([]string{r.jj, "--config-file", file.Name()}, r.global, []string{verb, "-R", r.dir, "--ignore-working-copy", "-r", alias, "--no-graph", "-T", template})...)
 }
 
+const initialGitImportTemplate = `if(description == "import git refs" && attributes.contains(" git init --colocate ") && stringify(parents.map(|p| p.description()).join(",")) == "add workspace 'default'" && stringify(parents.map(|p| p.parents().map(|g| g.root()).join(",")).join(",")) == "true", id ++ "\n")`
+
 func ownSideHeads(r jjRead, mergedHeads []string) ([]string, error) {
 	listed, err := r.run(r.command("log", "-R", r.dir, "--ignore-working-copy", "-r", lessMerged(sideHeadCandidates, mergedHeads), "--no-graph", "-T", `commit_id ++ "\n"`)...)
 	if err != nil {
@@ -100,7 +102,7 @@ func ownSideHeads(r jjRead, mergedHeads []string) ([]string, error) {
 	}
 	var initialImport string
 	if slices.ContainsFunc(candidates, func(id string) bool { return madeBy[id] == "" }) {
-		imports, err := r.run(r.command("op", "log", "-R", r.dir, "--ignore-working-copy", "--no-graph", "-T", `if(description == "import git refs" && attributes.contains(" git init --colocate ") && stringify(parents.map(|p| p.description()).join(",")) == "add workspace 'default'" && stringify(parents.map(|p| p.parents().map(|g| g.root()).join(",")).join(",")) == "true", id ++ "\n")`)...)
+		imports, err := r.run(r.command("op", "log", "-R", r.dir, "--ignore-working-copy", "--no-graph", "-T", initialGitImportTemplate)...)
 		if err != nil {
 			return nil, fmt.Errorf("read the initial Git import: %w", err)
 		}
