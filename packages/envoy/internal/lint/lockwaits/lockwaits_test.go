@@ -121,8 +121,8 @@ func TestEachSpellingOfATableLockThatWaitsIsALock(t *testing.T) {
 
 // LockFunctionsIn reads a lock function a migration defines, after a nested comment and an E
 // string, one whose body calls another lock function, one whose lock's name is a quoted text that
-// holds a bracket, a comment's dashes or an escaped quote, and one whose key comes from a function
-// with an apostrophe in its quoted name; it reads no function that does more than take a lock, none
+// holds a bracket, a comment's dashes or an escaped quote, and ones whose key comes from a function
+// with an apostrophe in its quoted name or with a U&"..." name; it reads no function that does more than take a lock, none
 // whose language it does not read, and none a later migration redefines to do more.
 func TestTheLockFunctionsOfPlantedMigrationsAreRead(t *testing.T) {
 	t.Parallel()
@@ -144,6 +144,7 @@ create function planted_quoted_lock() returns void language sql as $$ select pg_
 create function planted_dollar_quoted_lock() returns void language sql as $$ select pg_advisory_xact_lock(hashtext($s$-- )$s$)) $$;
 create function planted_escape_quoted_lock() returns void language sql as $$ select pg_advisory_xact_lock(hashtext(E'can\'t (')) $$;
 create function planted_named_key_lock() returns void language sql as $$ select pg_advisory_xact_lock("planted's key"()) $$;
+create function planted_unicode_key_lock() returns void language sql as $$ select pg_advisory_xact_lock(U&"planted\0020key"()) $$;
 create function planted_quoted_work() returns void language sql as $$ select pg_advisory_xact_lock(hashtext('(')), lower(')') $$;
 create function planted_table_lock() returns void language plpgsql as $$ begin lock table issues in exclusive mode; end $$;
 create function planted_work() returns void language plpgsql as $$ begin perform pg_advisory_xact_lock(1); delete from issues; end $$;
@@ -153,7 +154,7 @@ create function planted_redefined() returns void language sql as $$ select pg_ad
 create or replace function planted_redefined() returns void language sql as $$ select pg_advisory_xact_lock(1), 2 $$;
 `}
 	want := []string{"planted_dollar_quoted_lock", "planted_escape_quoted_lock", "planted_lock", "planted_lock_of_locks", "planted_named_key_lock", "planted_nested_lock",
-		"planted_quoted_lock", "planted_table_lock"}
+		"planted_quoted_lock", "planted_table_lock", "planted_unicode_key_lock"}
 	if got := LockFunctionsIn(migrations); !slices.Equal(got, want) {
 		t.Errorf("LockFunctionsIn of the planted migrations = %q, want %q", got, want)
 	}

@@ -241,7 +241,7 @@ func (s *Store) queueOwedFileSearchItem(ctx context.Context) (FileTextBatchResul
 	case errors.Is(err, pgx.ErrNoRows):
 		return FileTextBatchResult{}, nil
 	case err != nil:
-		return FileTextBatchResult{}, fmt.Errorf("queue the search item of a file the search table lacks: %w", err)
+		return FileTextBatchResult{}, fmt.Errorf("queue the item of a file owed its search item: %w", err)
 	}
 	result := FileTextBatchResult{Wrote: []string{id}, TextBytes: size}
 	if size > 0 {
@@ -250,6 +250,7 @@ func (s *Store) queueOwedFileSearchItem(ctx context.Context) (FileTextBatchResul
 	return result, nil
 }
 
+// kept for one release: file-search-roll-repair
 const oweFileSearchItemsMissingQuery = `
 	insert into file_text_search_owed (artifact_id)
 	select f.artifact_id from file_text f
@@ -277,11 +278,8 @@ func (s *Store) OweFileSearchItemsMissing(ctx context.Context) (int64, error) {
 const (
 	fileTextBacklogTurnHold    = 2 * time.Minute
 	fileTextBacklogTurnEndWait = 5 * time.Second
+	fileTextBacklogPausePerMiB = 30 * time.Second
 )
-
-// FileTextBacklogPausePerMiB is how long the shared turn of the backlog lanes stays closed for each
-// MiB of text that the last batch wrote or queued (RunFileTextBacklogTurn).
-const FileTextBacklogPausePerMiB = 30 * time.Second
 
 // RunFileTextBacklogTurn runs one batch of the backlog lane in the turn that the backlog lanes of
 // every process share (file_text_backlog_turn, migration 20261228085507): it takes the turn where its
@@ -298,9 +296,9 @@ const FileTextBacklogPausePerMiB = 30 * time.Second
 //
 // Taking the turn holds it for two minutes, longer than a batch of one file can take
 // (fileReadTimeout, the claim and the write), so no other process's lane runs beside it, and a turn
-// that a stopped process held comes back within minutes. Its end closes the turn for
-// FileTextBacklogPausePerMiB by the batch's text, and writes nothing where the hold has passed and
-// another lane has taken the turn since.
+// that a stopped process held comes back within minutes. Its end closes the turn for 30 s
+// for each MiB of text that the batch wrote or queued, and writes nothing where the hold has passed
+// and another lane has taken the turn since.
 func (s *Store) RunFileTextBacklogTurn(ctx context.Context, objects FileObjectOpener, since time.Time) (FileTextBatchResult, error) {
 	heldUntil, took, err := s.takeFileTextBacklogTurn(ctx)
 	if err != nil || !took {
@@ -312,7 +310,7 @@ func (s *Store) RunFileTextBacklogTurn(ctx context.Context, objects FileObjectOp
 	}
 	endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fileTextBacklogTurnEndWait)
 	defer cancel()
-	pause := time.Duration(result.TextBytes) * FileTextBacklogPausePerMiB / (1 << 20)
+	pause := time.Duration(result.TextBytes) * fileTextBacklogPausePerMiB / (1 << 20)
 	if endErr := s.endFileTextBacklogTurn(endCtx, heldUntil, pause); err == nil {
 		err = endErr
 	}

@@ -18,7 +18,8 @@ import (
 const (
 	fileTextFreshGap   = 250 * time.Millisecond
 	fileTextBacklogGap = searchItemsWorkerGap
-	fileTextRollRetry  = 10 * time.Second
+	// kept for one release: file-search-roll-repair
+	fileTextRollRetry = 10 * time.Second
 )
 
 // FileTextWakes are the wakes of the file text extractor's two lanes, registered on the process's
@@ -61,12 +62,14 @@ type FileTextWakes struct {
 // notifies nothing.
 //
 // It takes no lease of the lease pool. Such a lease holds a connection for the whole pass
-// (duty.Exclusive), and a pass
-// waits on the file store. Each batch claims its rows in one statement for a minute, holds no
-// connection while it reads a file, and writes a result only while the row still owes that version.
-func RunFileTextExtractor(ctx context.Context, database *store.Store, objects files.Store, commit string, wakes FileTextWakes) {
+// (duty.Exclusive), and a pass waits on the file store. Each batch claims its rows in one statement
+// for a minute, holds no connection while it reads a file, and writes a result only while the row
+// still owes that version.
+func RunFileTextExtractor(ctx context.Context, database *store.Store, objects files.Store, commit string, wakes FileTextWakes) { // kept for one release: file-search-roll-repair
+	// kept for one release: file-search-roll-repair
 	extractor := &fileTextExtractor{database: database, open: fileObjectOpener(objects), commit: commit, clock: clock.Real()}
 	var lanes sync.WaitGroup
+	// kept for one release: file-search-roll-repair
 	for _, lane := range []duty.WokenLoop{extractor.fresh(wakes.Fresh), extractor.backlog(ctx, wakes.Backlog, wakes.Membership)} {
 		lanes.Go(func() { duty.RunWoken(ctx, lane) })
 	}
@@ -76,8 +79,9 @@ func RunFileTextExtractor(ctx context.Context, database *store.Store, objects fi
 type fileTextExtractor struct {
 	database *store.Store
 	open     store.FileObjectOpener
-	commit   string
-	clock    clock.Clock
+	// kept for one release: file-search-roll-repair
+	commit string
+	clock  clock.Clock
 
 	mu    sync.Mutex
 	since time.Time
@@ -129,11 +133,14 @@ func (e *fileTextExtractor) fresh(wake <-chan struct{}) duty.WokenLoop {
 	})
 }
 
-func (e *fileTextExtractor) backlog(ctx context.Context, wake, membership <-chan struct{}) duty.WokenLoop {
+func (e *fileTextExtractor) backlog(ctx context.Context, wake, membership <-chan struct{}) duty.WokenLoop { // kept for one release: file-search-roll-repair
+	// kept for one release: file-search-roll-repair
 	var membersChanged atomic.Bool
 	membersChanged.Store(true)
+	// kept for one release: file-search-roll-repair
 	saidHeld := false
 	var wrote []string
+	// kept for one release: file-search-roll-repair
 	return e.loop("backlog", duty.MergeWakes(ctx, wake, duty.FlagOnWake(ctx, membership, &membersChanged)), fileTextBacklogGap, func(ctx context.Context) (time.Time, error) {
 		since, err := e.lanesSince(ctx)
 		if err != nil {

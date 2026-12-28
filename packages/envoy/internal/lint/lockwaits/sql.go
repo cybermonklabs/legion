@@ -138,10 +138,20 @@ func callOnly(statement string) (string, bool) {
 	if match == nil {
 		return "", false
 	}
-	arguments := pgmigrate.Tokens(match[2])
-	for arguments.Next().Kind != pgmigrate.TokenEnd {
+	depth := 0
+	for arguments := pgmigrate.Tokens(match[2]); ; {
+		switch arguments.Next().Kind {
+		case pgmigrate.TokenOpen:
+			depth++
+		case pgmigrate.TokenClose:
+			depth--
+			if depth < 0 {
+				return "", false
+			}
+		case pgmigrate.TokenEnd:
+			return match[1], depth == 0 && arguments.FailAt() < 0
+		}
 	}
-	return match[1], arguments.Complete()
 }
 
 func lockFunctionCall(statement string, lockFunctions map[string]bool) bool {

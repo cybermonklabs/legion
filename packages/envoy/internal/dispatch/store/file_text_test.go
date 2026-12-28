@@ -688,10 +688,12 @@ func TestAFileWhoseBytesCannotBeReadIsReadLessOftenEachTime(t *testing.T) {
 
 // TestAVersionOwedNowIsClaimedBeforeTheBackfill: while the rows the migration owes for files
 // stored before it are still pending, more of them than one batch claims, two versions inserted
-// now by the release before this one are claimed by the extractor's next batch and get their
-// text, though one file comes before every backfilled file in key order and the other after: an
-// upload during the first deploy's backfill waits for one batch, not for the whole backfill. A
-// claim in key order, either way, leaves one of the two owed.
+// after the extractor started, by the release before this one, get their text in the next batch of
+// the fresh lane, though one file comes before every backfilled file in key order and the other
+// after. The batch claims no other row: an upload during the first deploy's backfill waits for none
+// of it.
+//
+// Negative control: a batch that claims whatever is owed reads the backfill's files too.
 func TestAVersionOwedNowIsClaimedBeforeTheBackfill(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -707,14 +709,18 @@ func TestAVersionOwedNowIsClaimedBeforeTheBackfill(t *testing.T) {
 	if err := store.migrate(ctx, migrationsThrough(t, fileTextTriggerVersion)); err != nil {
 		t.Fatalf("migrate through %d: %v", fileTextTriggerVersion, err)
 	}
+	since, err := store.FileTextLaneStart(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	const first, last = "00000000-0000-4000-8000-000000000000", "ffffffff-ffff-4fff-bfff-ffffffffffff"
 	for _, id := range []string{first, last} {
 		seedFileTextFileWithID(t, store, id, "new-"+id[:1]+".txt")
 		storeFileVersion(t, store, objects, id, 1, []byte("a version the previous build stored during the backfill\n"), true)
 	}
 
-	if claimed := extractFileTexts(t, store, objects); claimed != fileTextBatch {
-		t.Fatalf("the first batch claimed %d rows, want a full batch of %d of the %d owed", claimed, fileTextBatch, backfill+2)
+	if result, err := store.ExtractFileTexts(ctx, openerOf(objects), FileTextLane{Since: since}); err != nil || result.Claimed != 2 {
+		t.Fatalf("the fresh lane's batch claimed %d rows (%v), want the 2 owed since it started", result.Claimed, err)
 	}
 	requireFileText(t, store, "the version owed after the migration, first in key order", first, 1, "text", "a version the previous build stored during the backfill\n")
 	requireFileText(t, store, "the version owed after the migration, last in key order", last, 1, "text", "a version the previous build stored during the backfill\n")
@@ -722,22 +728,22 @@ func TestAVersionOwedNowIsClaimedBeforeTheBackfill(t *testing.T) {
 	if err := store.Pool.QueryRow(ctx, `select count(*) from file_text where state = 'pending'`).Scan(&pending); err != nil {
 		t.Fatal(err)
 	}
-	if pending != backfill+2-fileTextBatch {
-		t.Fatalf("%d rows are still owed after the first batch, want %d", pending, backfill+2-fileTextBatch)
+	if pending != backfill {
+		t.Fatalf("%d rows are still owed after the fresh lane's batch, want the backfill's %d", pending, backfill)
 	}
 }
 
 // TestTheBackfillReadsTheNewestFilesFirst: the migration owes each file stored before it at the
-// time its latest version was created, so the extractor's first batch over more files than one
-// batch claims takes the newest of them and leaves the oldest owed, whatever their key order: here
-// the oldest files come first in key order, and a backfill owed all at one time would take them.
+// time its latest version was created, so the backlog lane reads the newest first, one a batch,
+// whatever their key order: here the oldest files come first in key order, and a backfill owed all
+// at one time would read them first.
 func TestTheBackfillReadsTheNewestFilesFirst(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, fileTextTableVersion-1)
 	objects := filestest.NewMemory()
 	seedFileTextIssue(t, store)
-	backfill := fileTextBatch + 4
+	const backfill = 4
 	ids := make([]string, backfill)
 	for index := range backfill {
 		// Key order is age order: the first id is the oldest file, created backfill hours ago.
@@ -750,15 +756,21 @@ func TestTheBackfillReadsTheNewestFilesFirst(t *testing.T) {
 		t.Fatalf("migrate through %d: %v", fileTextTriggerVersion, err)
 	}
 
-	if claimed := extractFileTexts(t, store, objects); claimed != fileTextBatch {
-		t.Fatalf("the first batch claimed %d rows, want a full batch of %d of the %d owed", claimed, fileTextBatch, backfill)
+	since, err := store.FileTextLaneStart(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	oldest := backfill - fileTextBatch
-	for index, id := range ids {
-		row, _ := readFileTextRow(t, store, id)
-		if read := row.state != "pending"; read != (index >= oldest) {
-			t.Errorf("file %d of %d by age (oldest first) is %s after the first batch, want the %d oldest still pending", index+1, backfill, row.state, oldest)
+	var read []string
+	for range backfill {
+		result, err := store.ExtractFileTexts(ctx, openerOf(objects), FileTextLane{Since: since, Backlog: true})
+		if err != nil {
+			t.Fatal(err)
 		}
+		read = append(read, result.Wrote...)
+	}
+	slices.Reverse(ids)
+	if !slices.Equal(read, ids) {
+		t.Errorf("the backlog lane read %v over %d batches, want one file a batch, the newest first: %v", read, backfill, ids)
 	}
 }
 
