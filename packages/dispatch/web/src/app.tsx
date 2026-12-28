@@ -984,7 +984,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           className="pointer-events-none fixed right-[calc(var(--page-end,0px)_+_1rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100%_-_var(--page-start,0px)_-_var(--page-end,0px)_-_2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
           ref={statusCornerRef}
         >
-          <PendingWritesIndicator />
+          <PendingWritesIndicator key={user.login} login={user.login} />
           <DraftsNotKept />
           {connection === "stuck" ? (
             <LiveUpdatesStopped />
