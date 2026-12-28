@@ -302,8 +302,15 @@ func TestAReplicaSaysWhatItsBucketLacks(t *testing.T) {
 	_, err = js.UpdateStream(&stream)
 	require.NoError(t, err)
 	r.awaitReadyz(t, http.StatusOK, `"status":"healthy"`, recordAgain)
+
+	stream.AllowDirect = false
+	_, err = js.UpdateStream(&stream)
+	require.NoError(t, err)
+	r.awaitReadyz(t, http.StatusServiceUnavailable, "its allow_direct is off", recordAgain)
+	require.NoError(t, js.DeleteStream(presenceStream))
+	r.awaitReadyz(t, http.StatusServiceUnavailable, "it does not exist, or has no leader", recordAgain)
 	for _, lacks := range []string{"it does not exist, or has no leader", "its allow_direct is off"} {
-		require.Equal(t, 1, strings.Count(r.logs.String(), lacks), "the log says it once for each time that it begins:\n%s", r.logs)
+		require.Equal(t, 2, strings.Count(r.logs.String(), lacks), "the log says it once for each time that it begins:\n%s", r.logs)
 	}
 }
 
