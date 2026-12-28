@@ -22,6 +22,7 @@ import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
+import { storedRow } from "../tests/claude-stored-rows"
 import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "../tests/dispatch-frames"
 import {
   CLAUDE_THINKING_HIDDEN,
@@ -267,6 +268,30 @@ test("queue-only card is not a completed row", async () => {
   )
   await view.restore()
   expect(view.replayed().map(({ id }) => id)).toEqual(["u:initial", "e:completed"])
+})
+
+test("a card that Claude Code holds back for the next request appears once, with that request", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const transcript = join(project, `${SESSION}.jsonl`)
+  const held = "envoy:\n  from: sender-session\n  id: held-mail\n  message: Read this once."
+  const line = (kind: "held" | "card", uuid: string, parentUuid: string) =>
+    `${JSON.stringify({
+      ...storedRow("2.1.358", kind, { sessionId: SESSION, uuid, text: held }),
+      parentUuid,
+    })}\n`
+  await writeFile(
+    transcript,
+    `${JSON.stringify(user("initial", null, "same input"))}\n${line("held", "held", "initial")}`,
+  )
+  const view = liveView(configDir)
+  await view.restore()
+  expect(view.replayed().map(({ id }) => id)).toEqual(["u:initial"])
+
+  await appendFile(transcript, line("card", "sent", "held"))
+  await view.restore()
+  expect(view.replayed().map(({ id }) => id)).toEqual(["u:initial", "e:sent"])
 })
 
 test("native response blocks group by message ID, tool results attach, and only the active chain appears", async () => {

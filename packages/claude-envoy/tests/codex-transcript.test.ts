@@ -730,7 +730,7 @@ describe("the sender of a row this plugin delivered", () => {
 
       expect(transcriptReader(inboxDeliveries(inbox))(line)).toEqual([row])
     },
-    150_000,
+    60_000,
   )
 
   describe("a card codex queue was handed past its bound", () => {

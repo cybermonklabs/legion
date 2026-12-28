@@ -206,7 +206,6 @@ _RECORD_TURN_TESTS = [
 ]
 
 _CODEX_RECORD_DELIVERY_TESTS = [
-    "tests/codex-daemon-records.test.ts",
     "tests/codex-record-delivery.test.ts",
 ]
 

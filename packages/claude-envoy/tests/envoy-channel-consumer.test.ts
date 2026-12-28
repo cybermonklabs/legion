@@ -1,5 +1,6 @@
 import { expect, it, setSystemTime, spyOn } from "bun:test"
 import { once } from "node:events"
+import { appendFile, mkdir } from "node:fs/promises"
 import { createServer, type Socket } from "node:net"
 import { join } from "node:path"
 import { BUS_UNANSWERED_PREFIX, legacyAgentSubject } from "@legion/contracts"
@@ -18,6 +19,7 @@ import {
 } from "@legion/envoy-client/transport"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import type { ModCallArguments } from "../hooks/mod-protocol"
 import type { ClaudeRecordRuntime } from "../src/claude-record-delivery"
 import { claudeTurnStopParts, startChannelSession } from "../src/envoy-channel-server"
 import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
@@ -45,6 +47,7 @@ import {
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
+import { storedRow } from "./claude-stored-rows"
 import { isolatePaneEnvironment } from "./pane-environment"
 
 isolatePaneEnvironment()
@@ -60,6 +63,7 @@ const inboxDirectory = temporaryDirectories(inboxPrefix, {
 const SESSION = "ses_claude"
 const DIRECT = legacyAgentSubject(SESSION)
 const STREAM = "stream-1"
+const ACCEPTED = "2026-09-30T00:00:01Z"
 
 const CONSUMER = consumerDelivery(SESSION, { streamID: STREAM })
 
@@ -551,6 +555,182 @@ test("a Send whose take Dispatch refuses because a Stop of this session withdrew
     expect(warnings).toEqual([takeWithdrawn(messageId)])
   } finally {
     await session.shutdown()
+  }
+})
+
+test("a Send that waits for the running turn holds back no later frame, is answered done once it entered, and enters again as the person's own where the session closed before", async (optionsOn) => {
+  const directory = scratchState()
+  const accepts: string[] = []
+  const messageId = "55555555-5555-4555-8555-555555555555"
+  const actor = { id: "alice", kind: "user" }
+  const send = (id: string) =>
+    JSON.stringify({
+      event_id: `evt-${id}`,
+      source: "dispatch",
+      source_event_id: `source-${id}`,
+      topic: DIRECT,
+      issued_at: 1_760_000_000_000,
+      payload_summary: "Not that file.",
+      payload: JSON.stringify({
+        event: {
+          actor,
+          issue_key: null,
+          type: "message.created",
+          payload: {
+            id,
+            author: actor,
+            body: "Not that file.",
+            created_at: "2026-09-30T00:00:00Z",
+            deliveries: [],
+            in_reply_to: null,
+            issue_key: null,
+            target: `session:${SESSION}`,
+          },
+        },
+        delivery: { attempt: 1, mode: "steer" },
+      }),
+    })
+  const open = async () => {
+    const nats = new FakeNats()
+    const notifier = new FakeNotifier()
+    const written: ModCallArguments["session.message"][] = []
+    const claude = modSession({
+      link: {
+        connected: () => true,
+        request: async (call, args) => {
+          if (call !== "session.message") return {} as never
+          written.push(args as ModCallArguments["session.message"])
+          return { as: "prompt", waits: true } as never
+        },
+      },
+      warn: () => undefined,
+    })
+    const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+    const session = await startChannelSession(
+      optionsOn(new SessionIdentity(SESSION, process.cwd()), directory, {
+        connection: nats,
+        notifier,
+        client,
+        router: (
+          state: UserTurnState,
+          reply: UserTurnRouterOptions["reply"],
+          taken: UserTurnRouterOptions["taken"],
+          _tell: TellSession,
+          records?: ClaudeRecordRuntime,
+        ) =>
+          createUserTurnRouter({
+            ...(records === undefined ? {} : { records }),
+            state,
+            reply,
+            taken,
+            sessionId: () => SESSION,
+            dispatch: async () =>
+              ({
+                acceptMessageDelivery: async (id: string) => {
+                  accepts.push(id)
+                  return { message_id: id, body: "Not that file.", delivery: "steer" }
+                },
+                getMessageThread: async (id: string) => ({
+                  message: {
+                    id,
+                    body: "Not that file.",
+                    deliveries: accepts.includes(id)
+                      ? [{ attempt: 1, session_id: SESSION, state: "sent", accepted_at: ACCEPTED }]
+                      : [],
+                  },
+                }),
+              }) as unknown as DispatchClient,
+            session: claude,
+            refreshSettings: () => undefined,
+            effortPicked: () => undefined,
+            warn: () => undefined,
+          }),
+      }),
+    )
+    const enter = async (id: string): Promise<void> => {
+      const uuid = crypto.randomUUID()
+      const token = written.find(
+        ({ message }) => message.kind === "person" && message.messageId === id,
+      )?.attributionToken
+      if (token !== undefined) {
+        await claude.attributeRow({
+          token,
+          uuid,
+          door: "delivery",
+          submitted: true,
+          phase: "before-next",
+        })
+        const project = join(directory, "projects", "workspace")
+        const row = storedRow("2.1.358", "post", {
+          sessionId: SESSION,
+          uuid,
+          text: "Not that file.",
+        })
+        await mkdir(project, { recursive: true })
+        await appendFile(join(project, `${SESSION}.jsonl`), `${JSON.stringify(row)}\n`)
+      }
+      session.observe({
+        kind: "append",
+        uuid,
+        door: "delivery",
+        origin: { kind: "plugin", name: "claude-envoy", asUser: true },
+        message: {
+          type: "attachment",
+          role: "user",
+          content: [{ type: "text", text: "Not that file." }],
+        },
+        wrote: "message",
+        dispatchMessageId: id,
+      })
+    }
+    return { enter, nats, notifier, session, written }
+  }
+  const other = "66666666-6666-4666-8666-666666666666"
+
+  const first = await open()
+  try {
+    first.nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw: send(other), reply: "_INBOX.a" })
+    first.nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq: 2,
+      raw: send(messageId),
+      reply: "_INBOX.b",
+    })
+    first.nats.emitRelay(SESSION, {
+      subject: DIRECT,
+      seq: 3,
+      raw: peerMessage("later").raw,
+      reply: "_INBOX.c",
+    })
+    expect(await first.nats.settled("_INBOX.c")).toBe("done")
+    expect(first.nats.repliesOn("_INBOX.a")).toEqual(["received"])
+
+    await first.enter(other)
+    expect(await first.nats.settled("_INBOX.a")).toBe("done")
+    expect(first.nats.repliesOn("_INBOX.b")).toEqual(["received"])
+  } finally {
+    await first.session.shutdown()
+  }
+  expect(first.nats.repliesOn("_INBOX.b").at(-1)).toBe("nak")
+
+  const again = { subject: DIRECT, seq: 2, raw: send(messageId), delivered: 2 }
+  const second = await open()
+  try {
+    second.nats.emitRelay(SESSION, { ...again, reply: "_INBOX.b2" })
+    await waitFor(async () => second.written.length === 1, "the second write of the Send")
+    expect(second.written).toMatchObject([
+      { message: { kind: "person", messageId, text: "Not that file." } },
+    ])
+    expect(second.nats.repliesOn("_INBOX.b2")).toEqual(["received"])
+    await second.enter(messageId)
+    expect(await second.nats.settled("_INBOX.b2")).toBe("done")
+    second.nats.emitRelay(SESSION, { ...again, reply: "_INBOX.b3" })
+    expect(await second.nats.settled("_INBOX.b3")).toBe("done")
+    expect(second.written).toHaveLength(1)
+    expect(second.notifier.notifications).toEqual([])
+    expect(accepts).toEqual([other, messageId])
+  } finally {
+    await second.session.shutdown()
   }
 })
 

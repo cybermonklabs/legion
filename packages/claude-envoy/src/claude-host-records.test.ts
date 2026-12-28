@@ -19,6 +19,7 @@ import {
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { unreadRowPrompt } from "../hooks/mod-protocol"
 import { blockedPaths } from "../tests/blocked-paths"
+import { storedRow } from "../tests/claude-stored-rows"
 import { createClaudeHostRecords } from "./claude-host-records"
 import type { ClaudeKeeper, ClaudeKeeperSaved } from "./claude-keeper"
 import { takeOverClaudeRecords } from "./claude-record-takeover"
@@ -507,6 +508,37 @@ test("two attempts of one message that one prompt quotes each take their own row
       pointer("pointer-2"),
   )
   for (const attempt of [1, 2]) {
+    const row = await records.findRow(binding, personMessage("a", attempt))
+    if (row.kind !== "found") throw new Error(JSON.stringify(row))
+    expect(row.value.person?.uuid).toBe(`row-${attempt}`)
+  }
+})
+
+test("two equal notes whose lines follow the prompt that quotes them each take their own row", async () => {
+  const words = "ship it"
+  const paths = await setup()
+  const records = createClaudeHostRecords({ binding, ...paths, now: () => SAVED_AT })
+  for (const attempt of [1, 2]) {
+    await records.recordPersonAttempt(personMessage("a", attempt), words)
+  }
+  const { sessionId } = binding
+  const attempts = [2, 1]
+  const prompt = unreadRowPrompt(
+    attempts.map((attempt) => ({ kind: "person", text: words, messageId: "a", attempt })),
+  )
+  const lines = [
+    storedRow("2.1.358", "prompt", { sessionId, uuid: "pointer", text: prompt, at: SAVED_AT }),
+    ...attempts.map((attempt) =>
+      storedRow("2.1.332", "post", {
+        sessionId,
+        uuid: `row-${attempt}`,
+        text: words,
+        at: SAVED_AT + 1,
+      }),
+    ),
+  ]
+  await writeFile(paths.transcriptPath, lines.map((line) => `${JSON.stringify(line)}\n`).join(""))
+  for (const attempt of attempts) {
     const row = await records.findRow(binding, personMessage("a", attempt))
     if (row.kind !== "found") throw new Error(JSON.stringify(row))
     expect(row.value.person?.uuid).toBe(`row-${attempt}`)

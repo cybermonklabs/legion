@@ -16,6 +16,14 @@ import {
 import { join } from "node:path"
 import type { RowReference } from "@legion/envoy-client/host/records"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { unreadRowPrompt } from "../hooks/mod-protocol"
+import {
+  QUOTING_VERSIONS,
+  STORED_VERSIONS,
+  type StoredKind,
+  type StoredVersion,
+  storedRow,
+} from "../tests/claude-stored-rows"
 import {
   type ClaudeRecordRows,
   createClaudeRecordRows,
@@ -72,6 +80,61 @@ test("queue-only and non-conversation rows never supply a card", () => {
   expect(
     parseClaudeRecordRow(user("root", `quoted:\n${card}`), binding.sessionId)?.card,
   ).toBeUndefined()
+})
+
+const stored = (version: StoredVersion, kind: StoredKind, text: string) =>
+  storedRow(version, kind, { sessionId: binding.sessionId, uuid: "row", text, at: 100 })
+const MARK = "a".repeat(24)
+const marked = card.replace("envoy:\n", `envoy:\n  mark: ${MARK}\n`)
+
+test.each(STORED_VERSIONS)(
+  "a line that Claude Code %s stored for this plugin gives its words, and another plugin's line that quotes them gives none",
+  (version) => {
+    const line = stored(version, "card", marked)
+    expect(parseClaudeRecordRow(line, binding.sessionId)).toMatchObject({
+      uuid: "row",
+      text: marked,
+      marks: [MARK],
+      noteAt: 100,
+    })
+    const unmarked = parseClaudeRecordRow(stored(version, "card", card), binding.sessionId)
+    expect(unmarked?.card?.identity.eventId).toBe("retained-mail")
+    const other = JSON.stringify(line).replaceAll('"claude-envoy"', '"another-plugin"')
+    expect(parseClaudeRecordRow(JSON.parse(other), binding.sessionId)).toBeUndefined()
+  },
+)
+
+test.each([
+  ["2.1.311", { noteAt: 100 }],
+  ["2.1.332", { noteAt: 100, isPost: true }],
+  ["2.1.358", { isPost: true }],
+] as const)(
+  "a person's message during a turn of Claude Code %s gives their own words",
+  (version, kind) => {
+    const row = parseClaudeRecordRow(stored(version, "post", "ship it"), binding.sessionId)
+    const { noteAt, isPost, text } = row ?? {}
+    expect({ noteAt, isPost, text }).toEqual({
+      noteAt: undefined,
+      isPost: undefined,
+      text: "ship it",
+      ...kind,
+    })
+  },
+)
+
+test.each(QUOTING_VERSIONS)(
+  "a prompt that quotes an unread message in Claude Code %s names the message",
+  (version) => {
+    const quote = { messageId: "m1", attempt: 2, text: "ship it" }
+    const line = stored(version, "prompt", unreadRowPrompt([{ kind: "person", ...quote }]))
+    expect(parseClaudeRecordRow(line, binding.sessionId)?.quotes).toEqual([quote])
+  },
+)
+
+test("a card that Claude Code holds back until the next request gives no row", () => {
+  const line = stored("2.1.358", "held", marked)
+  expect(JSON.stringify(line)).toContain(MARK)
+  expect(parseClaudeRecordRow(line, binding.sessionId)).toBeUndefined()
 })
 
 test("completed queued command uses rendered words and source UUID", () => {

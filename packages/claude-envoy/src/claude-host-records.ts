@@ -36,13 +36,14 @@ import {
   type ClaudeKeeperFailure,
   createClaudeKeeper,
 } from "./claude-keeper"
-import { type ClaudeRecordRow, createClaudeRecordRows } from "./claude-record-rows"
+import { type ClaudeRecordRow, createClaudeRecordRows, isRowOf } from "./claude-record-rows"
 import { findClaudeTranscript, isNativeClaudeSessionId } from "./claude-session"
 import {
   createHostFileRecords,
   type HostFileRecords,
   type HostFileSteps,
 } from "./host-file-records"
+import type { DeliveredRow, WaitingPost } from "./user-turn-state"
 
 export interface ClaudeHostRecordsOptions {
   readonly binding: Binding
@@ -68,6 +69,11 @@ export interface ClaudeHostRecords extends HostFileRecords {
   findChangedRow(identity: HandledIdentity): Promise<HostRead<RowReference>>
   /** The row under `uuid`, unless it is the card of another message. */
   findNamedRow(identity: HandledIdentity, uuid: string): Promise<HostRead<RowReference>>
+  /** The rows that these waiting posts of an earlier release got, and which that release did not note. */
+  listEnteredRows(
+    waiting: readonly WaitingPost[],
+    noted: ReadonlySet<string>,
+  ): Promise<HostRead<readonly DeliveredRow[]>>
   /**
    * The rows that show a message. `olderPosts` gives the post in each row that an earlier release named.
    * Such a row, or one that these records name, is a card only where it prints the ID of its post.
@@ -96,8 +102,15 @@ export function awaitsRow({ uuid, runId, queueOutcome }: PersonRowAttribution): 
 function quotedNotes(rows: readonly ClaudeRecordRow[]): ReadonlyMap<string, QuotedMessage> {
   const quoted = new Map<string, QuotedMessage>()
   const notes: ClaudeRecordRow[] = []
+  const awaited: QuotedMessage[] = []
   for (const row of rows) {
-    if (row.noteAt !== undefined && row.marks === undefined) notes.push(row)
+    if (row.noteAt !== undefined && row.marks === undefined) {
+      notes.push(row)
+      const digest = awaited.length === 0 ? undefined : personContentDigest(row.text)
+      const at = awaited.findIndex(({ text }) => personContentDigest(text) === digest)
+      for (const quote of at < 0 ? [] : awaited.splice(at, 1)) quoted.set(row.uuid, quote)
+    }
+    const unwritten: QuotedMessage[] = []
     for (const quote of row.quotes?.toReversed() ?? []) {
       const digest = personContentDigest(quote.text)
       const note = notes.findLast(({ uuid, text }) => {
@@ -108,8 +121,10 @@ function quotedNotes(rows: readonly ClaudeRecordRow[]): ReadonlyMap<string, Quot
           personContentDigest(text) === digest
         )
       })
-      if (note !== undefined) quoted.set(note.uuid, quote)
+      if (note === undefined) unwritten.unshift(quote)
+      else quoted.set(note.uuid, quote)
     }
+    awaited.push(...unwritten)
   }
   return quoted
 }
@@ -304,7 +319,7 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
         : (view.personAttributions.get(key) ?? view.personRows.get(key)?.person)
     if (key === undefined || person === undefined) return {}
     if (awaitsRow(person)) return { person, exact: unnamedNoteRow(view, rows, key) }
-    const carrying = rows.filter((row) => row.inputUuid === person.uuid)
+    const carrying = rows.filter((row) => isRowOf(row, person.uuid))
     const exact = carrying.find((row) => holdsWords(row, person))
     return { person, exact, changed: exact === undefined ? carrying[0] : undefined }
   }
@@ -365,7 +380,8 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
       if (view.kind === "found") {
         const shown = personRow(view.value, snapshot.value.rows, identity, asOf)
         if (shown !== undefined) {
-          const named = { ...shown.person, uuid: shown.row.inputUuid }
+          const { person: saved, row } = shown
+          const named = { ...saved, uuid: awaitsRow(saved) ? row.inputUuid : saved.uuid }
           if (awaitsRow(shown.person)) {
             const saved = await savePerson(shown.identity, { ...named, queueOutcome: "queued" })
             if (saved.kind !== "committed") return saved
@@ -416,7 +432,7 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
         if (
           present === undefined ||
           (row.person !== undefined &&
-            (present.inputUuid !== row.person.uuid || !holdsWords(present, row.person)))
+            (!isRowOf(present, row.person.uuid) || !holdsWords(present, row.person)))
         ) {
           return { kind: "absent" }
         }
@@ -596,11 +612,26 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
     async findNamedRow(identity, uuid) {
       const snapshot = await scanner.read()
       if (snapshot.kind !== "found") return snapshot
-      const row = snapshot.value.rows.find(({ inputUuid }) => inputUuid === uuid)
+      const row = snapshot.value.rows.find((each) => isRowOf(each, uuid))
       return row === undefined ||
         (row.card !== undefined && !repeats(heldAs(row.card.identity, STILL_HELD), identity, now()))
         ? { kind: "absent" }
         : { kind: "found", value: row.reference }
+    },
+    async listEnteredRows(waiting, noted) {
+      const snapshot = await scanner.read()
+      if (snapshot.kind !== "found") return snapshot
+      const open = snapshot.value.rows.filter(
+        (row) => row.isPost === true && !noted.has(row.uuid) && !noted.has(row.inputUuid),
+      )
+      const entered: DeliveredRow[] = []
+      for (const { message_id, body } of waiting) {
+        const digest = personContentDigest(body)
+        const at = open.findIndex(({ text }) => personContentDigest(text) === digest)
+        const [row] = at === -1 ? [] : open.splice(at, 1)
+        if (row !== undefined) entered.push({ row: row.uuid, message_id })
+      }
+      return { kind: "found", value: entered }
     },
     async listLegacyRows(olderPosts) {
       const snapshot = await scanner.read()
@@ -622,7 +653,7 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
             "attribution" in record.payload ? record.payload.attribution : record.payload.row.person
           if (attribution === undefined) continue
           const candidate = snapshot.value.rows.find(
-            (row) => row.inputUuid === attribution.uuid && holdsWords(row, attribution),
+            (row) => isRowOf(row, attribution.uuid) && holdsWords(row, attribution),
           )
           if (
             candidate !== undefined &&
