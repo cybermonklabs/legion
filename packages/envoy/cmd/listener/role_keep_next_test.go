@@ -779,3 +779,73 @@ func TestAnEndWriteWhoseAnswerIsLostIsFoundWithNoSearchFromTheOldCursor(t *testi
 		}
 	}
 }
+
+type pausedWalk struct {
+	*bus.Client
+	searches       int
+	paused, resume chan struct{}
+}
+
+func (w *pausedWalk) NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
+	if w.searches++; w.searches == 2 {
+		w.paused <- struct{}{}
+		<-w.resume
+	}
+	return w.Client.NextStoredMessage(ctx, subject, seq)
+}
+
+func TestAClaimWaitsBehindOneSearchOfASweepNotBehindItsWalk(t *testing.T) {
+	t.Parallel()
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET."+bus.Stream)
+	client := setupPublishTestClientOn(t, relay.URL(), append(listenerStreamOptions(listenerSettings(t, nil, nil)), bus.WithClock(clocktest.New(time.Now())))...)
+	harness := newListenerDeliveryHarnessOn(t, client)
+	lane := keptLane{role: "kept-in-turn"}
+	keepEndedOnOtherRoles(t, client, lane.role+"-before", 3)
+	first := keepUnendedOn(t, client, lane)
+	keepUnendedOn(t, client, lane)
+	ctx := testwait.Context(t)
+	end, _, err := client.NewestKeptPosition(ctx)
+	if err != nil {
+		t.Fatalf("read the newest kept message: %v", err)
+	}
+	claim := func(ctx context.Context) (uint64, error) {
+		stored, _, err := nextKeptCopyOn(ctx, harness.config, lane, 0, bus.KeptSearch{})
+		return stored.Sequence, err
+	}
+	sweep := &pausedWalk{Client: client, paused: make(chan struct{}, 1), resume: make(chan struct{})}
+	held := make(chan struct{})
+	answer, resume := sync.OnceFunc(func() { close(held) }), sync.OnceFunc(func() { close(sweep.resume) })
+	defer answer()
+	defer resume()
+	type ended struct {
+		walk keptCopyWalk
+		err  error
+	}
+	walked := make(chan ended, 1)
+	relay.HoldNext(held)
+	go func() {
+		walk, err := walkKeptCopies(ctx, sweep, 0, end)
+		walked <- ended{walk, err}
+	}()
+	testwait.Until(t, "the walk's first search to reach the relay", func() (int, bool) {
+		sent := relay.Sent()
+		return sent, sent == 1
+	})
+
+	waits, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if found, err := claim(waits); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("with the walk's search unanswered the claim found the copy at %d (%v), want it to wait until its context ended", found, err)
+	}
+
+	answer()
+	testwait.Receive(t, "the walk to come to its second search", sweep.paused)
+	if found, err := claim(ctx); err != nil || found != first {
+		t.Errorf("between two searches of the walk the claim found the copy at %d (%v), want its first, at %d", found, err, first)
+	}
+
+	resume()
+	if got := testwait.Receive(t, "the walk to end", walked); got.err != nil || got.walk.copies != 5 {
+		t.Errorf("the walk read %d copies (%v), want all five", got.walk.copies, got.err)
+	}
+}

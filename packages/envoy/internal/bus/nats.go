@@ -50,6 +50,7 @@ type connectOpts struct {
 	streamMessageTTL            bool
 	interestRetention           bool
 	retentionDurable            bool
+	keptSearchesInTurn          bool
 	keepInterval                time.Duration
 	keepClock                   clock.Clock
 	pullClock                   clock.Clock
@@ -221,6 +222,13 @@ func WithKeptBuckets(buckets ...string) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keptBuckets = buckets })
 }
 
+// WithKeptSearchesInTurn makes the client send one search for the next message under
+// KeptTopicPrefix at a time: nats-server holds every publish back while it searches. A caller waits
+// for its turn as long as its context lasts, so it does not fit reads that share a short deadline.
+func WithKeptSearchesInTurn() ConnectOption {
+	return clientOption(func(o *connectOpts) { o.keptSearchesInTurn = true })
+}
+
 func WithEnvironment(lookup func(string) (string, bool)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.environment = lookup })
 }
@@ -377,6 +385,7 @@ type Client struct {
 	afterPublishTransport       func(topic string, jetStream bool)
 	closedHook                  func()
 	closeSettleBound            time.Duration
+	keptSearch                  chan struct{}
 	mu                          sync.Mutex
 
 	eventWork         sync.WaitGroup
@@ -646,6 +655,9 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		closeSettleBound:            opts.closeSettleBound,
 		stopCh:                      make(chan struct{}),
 		logger:                      opts.logger,
+	}
+	if opts.keptSearchesInTurn {
+		c.keptSearch = make(chan struct{}, 1)
 	}
 	if opts.publishRefusalsUnlogged {
 		c.connectionSettings = allOf(c.connectionSettings, unloggedPublishRefusals(c.onAsyncError))

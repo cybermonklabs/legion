@@ -177,7 +177,11 @@ type keptCopyWalk struct {
 	leader bus.StreamLeader
 }
 
-func walkKeptCopies(ctx context.Context, client *bus.Client, from uint64, end bus.KeptPosition) (keptCopyWalk, error) {
+type keptSearcher interface {
+	NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error)
+}
+
+func walkKeptCopies(ctx context.Context, client keptSearcher, from uint64, end bus.KeptPosition) (keptCopyWalk, error) {
 	var walk keptCopyWalk
 	filter := bus.KeptTopicPrefix + ">"
 	if end.Sequence == 0 || end.Sequence < from {
