@@ -291,6 +291,7 @@ go_test(
         "edit_cost_alloc_test.go",
         "edit_cost_equality_test.go",
         "edit_cost_probe_test.go",
+        "edit_cost_signatures_test.go",
         "edit_cost_test.go",
         "edit_quote_finder_test.go",
         "editor_node_names_test.go",
