@@ -777,6 +777,8 @@ class SizeRatchetTest(unittest.TestCase):
             finding = f"{LABEL}: unlisted test budget (medium, moderate, 180)"
             self.assertTrue(any(finding in problem for problem in result.errors), result.errors)
             self.assertEqual(result.warnings, [])
+            self.assertEqual(result.base, os.environ["LEGION_BASE_SHA"])
+            self.assertIs(result.base_graph, base)
             query.assert_called_once()
 
     def test_multiline_base_read_failure_marks_each_line_unknown(self):
