@@ -393,6 +393,7 @@ type embedQueryReading struct {
 	Unmeasured string          `json:"unmeasured,omitempty"`
 	Production *delayQuantiles `json:"production,omitempty"`
 	Drawn      *delayQuantiles `json:"drawn,omitempty"`
+	Pairs      bool            `json:"pairs,omitempty"`
 }
 
 type delayQuantiles struct {
@@ -419,25 +420,14 @@ func readEmbedQueryReading(step, delaysFile string, ws, we time.Time) (embedQuer
 	if delaysFile == "" {
 		return embedQueryReading{Unmeasured: "judge-input was given no -embed-query-delays, production's query answer times the stub embedder draws from"}, nil
 	}
-	b, err := os.ReadFile(delaysFile)
+	production, pairs, err := readQueryDelays("-embed-query-delays", delaysFile)
 	if err != nil {
-		return embedQueryReading{}, fmt.Errorf("-embed-query-delays: %w", err)
-	}
-	var production []int64
-	for i, line := range strings.Split(string(b), "\n") {
-		if line = strings.TrimSpace(line); line == "" {
-			continue
-		}
-		us, err := strconv.ParseInt(line, 10, 64)
-		if err != nil || us < 0 {
-			return embedQueryReading{}, fmt.Errorf("-embed-query-delays %s line %d is %q, not a whole number of microseconds", delaysFile, i+1, line)
-		}
-		production = append(production, us)
+		return embedQueryReading{}, err
 	}
 	if len(production) == 0 {
 		return embedQueryReading{Unmeasured: fmt.Sprintf("-embed-query-delays %s holds no answer time", delaysFile)}, nil
 	}
-	r := embedQueryReading{Production: quantilesOf(production)}
+	r := embedQueryReading{Production: quantilesOf(production), Pairs: pairs}
 	logPath := filepath.Join(step, stubEmbedLogFile)
 	f, err := os.Open(logPath)
 	if errors.Is(err, os.ErrNotExist) {

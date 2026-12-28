@@ -11,8 +11,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -283,6 +285,60 @@ func TestStubEmbedDealsEachQueryDelayOnceBeforeItRepeatsOne(t *testing.T) {
 	}
 }
 
+// TestStubEmbedAnswersBothCallsOfASearchAfterOneTime: a server that sends each search's text twice
+// takes the first answer, and production's time of a pair is already that one.
+func TestStubEmbedAnswersBothCallsOfASearchAfterOneTime(t *testing.T) {
+	drawn := regexp.MustCompile(`query delay (\d+)us`)
+	delaysOf := func(pairs bool, texts ...string) []string {
+		t.Helper()
+		endpoint, client, logged := serveStubEmbed(t, stubEmbedOptions{key: "stub-key", queryPairs: pairs,
+			queryDelays: []time.Duration{time.Millisecond, 2 * time.Millisecond, 3 * time.Millisecond, 4 * time.Millisecond}})
+		azure := azureClientFor(t, endpoint, "stub-key", client)
+		var calls sync.WaitGroup
+		for _, text := range texts {
+			calls.Go(func() {
+				if _, err := azure.Embed(context.Background(), []string{text}, embed.InputQuery); err != nil {
+					t.Errorf("the query call was refused: %v", err)
+				}
+			})
+		}
+		calls.Wait()
+		var out []string
+		for _, m := range drawn.FindAllStringSubmatch(logged.String(), -1) {
+			out = append(out, m[1])
+		}
+		slices.Sort(out)
+		if len(out) != len(texts) {
+			t.Fatalf("%d query calls logged the delays %v, want one each", len(texts), out)
+		}
+		return out
+	}
+	if got := delaysOf(true, "the words of a search", "the words of a search"); got[0] != got[1] {
+		t.Errorf("two calls of one text waited %v us, want one time for both", got)
+	}
+	if got := delaysOf(true, "the words of a search", "the words of another"); got[0] == got[1] {
+		t.Errorf("two calls of two texts at once waited %v us, want a time each", got)
+	}
+	if got := delaysOf(false, "the words of a search", "the words of a search"); got[0] == got[1] {
+		t.Errorf("with single calls' times, two calls of one text waited %v us, want a time each", got)
+	}
+}
+
+func TestStubEmbedDrawsAgainForATextAskedLater(t *testing.T) {
+	s := &stubEmbedder{queryDelays: []time.Duration{time.Millisecond, 2 * time.Millisecond}, queryPairs: true}
+	start := time.Now()
+	first := s.queryDelayOf("one", start)
+	if again := s.queryDelayOf("one", start.Add(stubEmbedPairWindow-1)); again != first {
+		t.Errorf("a call within the window waited %v, want the first's %v", again, first)
+	}
+	if later := s.queryDelayOf("one", start.Add(stubEmbedPairWindow)); later == first {
+		t.Errorf("a search with the same text after the window waited %v again, want a time of its own", later)
+	}
+	if len(s.queryRecent) != 1 {
+		t.Errorf("the stub keeps %d texts, want the one within its window", len(s.queryRecent))
+	}
+}
+
 func TestStubEmbedAnswersAQueryCallAtOnceWithNoTimesGiven(t *testing.T) {
 	endpoint, client, logged := serveStubEmbed(t, stubEmbedOptions{key: "stub-key"})
 	azure := azureClientFor(t, endpoint, "stub-key", client)
@@ -312,6 +368,13 @@ func TestStubEmbedReadsItsQueryDelaysFromAFile(t *testing.T) {
 	if want := []time.Duration{412 * time.Millisecond, 1250 * time.Microsecond, 0}; !slices.Equal(opts.queryDelays, want) {
 		t.Errorf("the stub read %v, want %v", opts.queryDelays, want)
 	}
+	if opts.queryPairs {
+		t.Error("the stub read single calls' times as those of pairs")
+	}
+	pairs := queryDelaysOfPairs + "\n" + strings.Repeat("412000\n", queryDelaysPairsLeast)
+	if opts, err := stubEmbedArgs([]string{"-key-file", keyFile, "-query-delays", write("pairs", pairs)}); err != nil || !opts.queryPairs || len(opts.queryDelays) != queryDelaysPairsLeast {
+		t.Errorf("a file of pairs read as %d times, of pairs %t (%v)", len(opts.queryDelays), opts.queryPairs, err)
+	}
 	if opts, err := stubEmbedArgs([]string{"-key-file", keyFile}); err != nil || opts.queryDelays != nil {
 		t.Errorf("with no -query-delays the stub read %v (%v), want none", opts.queryDelays, err)
 	}
@@ -321,6 +384,8 @@ func TestStubEmbedReadsItsQueryDelaysFromAFile(t *testing.T) {
 		{write("fraction", "41.2\n"), `line 1: "41.2"`},
 		{write("negative", "-5\n"), `line 1: "-5"`},
 		{write("empty", "\n\n"), "holds no time"},
+		{write("few-pairs", queryDelaysOfPairs+"\n412000\n"), "1 times of pairs"},
+		{write("late-pairs", "412000\n"+queryDelaysOfPairs+"\n"), "line 2"},
 	} {
 		_, err := stubEmbedArgs([]string{"-key-file", keyFile, "-query-delays", bad.path})
 		if err == nil || !strings.Contains(err.Error(), "-query-delays") || !strings.Contains(err.Error(), bad.path) ||

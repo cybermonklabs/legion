@@ -154,6 +154,8 @@ The `/loadgen/served` counters and `-describe` output distinguish `embed` querie
 
 `-query-delays <file>` adds a delay from the file to each successful query call, independently of those answer times: it deals the file's delays in a random order, each once before any repeats, so a short window keeps the file's quantiles.
 The file holds one whole number of microseconds, 0 or more, per nonblank line: the non-null `embed_us` values of `GET /api/v2/search-records` for the measured window.
+Where a server sends each search's text in two calls at once and takes the first answer, `embed_us` is the time of that answer: put `pairs` on the file's first line, over the times of at least 1,000 searches.
+The calls of one text that arrive within 250 ms of its first then wait one draw, and the judge's reading records `pairs`; without that line each call draws its own.
 Read every page of the window, since the route returns at most 500 records per page; `jq -r '.items[].embed_us // empty'` extracts each page's values.
 A missing or unreadable file, an invalid or negative value, and a file with no times are refused before the stub takes its port.
 Each drawn call's log line ends `, query delay <n>us`, including when its caller cancels during that delay.

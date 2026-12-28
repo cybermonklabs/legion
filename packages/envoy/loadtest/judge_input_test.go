@@ -107,6 +107,9 @@ func TestJudgeInputReadsTheVoidReadings(t *testing.T) {
 	if e.Unmeasured != "" || e.Production == nil || e.Drawn == nil {
 		t.Fatalf("the embed reading is %+v, want both times", e)
 	}
+	if e.Pairs {
+		t.Error("the times of single calls are recorded as those of pairs")
+	}
 	if *e.Production != (delayQuantiles{Count: 10, P50Us: 5000, P95Us: 10000, P99Us: 10000}) {
 		t.Errorf("production is %+v, want 10 times at 5000, 10000, 10000 µs", *e.Production)
 	}
@@ -122,6 +125,14 @@ func TestJudgeInputReadsTheVoidReadings(t *testing.T) {
 	}
 	if b := pods[1]; !strings.Contains(b.Unmeasured, "CPU limit") {
 		t.Errorf("dispatch-b is %+v, want unmeasured for its missing CPU limit", b)
+	}
+
+	pairs := credentialFileAt(t, "pairs", queryDelaysOfPairs+"\n"+strings.Repeat("5000\n", queryDelaysPairsLeast))
+	if err := runJudgeInput([]string{"-step", dir, "-embed-query-delays", pairs}); err != nil {
+		t.Fatalf("judge-input with the times of pairs: %v", err)
+	}
+	if e := readAssembledInputFile(t, dir).Void.EmbedQuery; !e.Pairs || e.Production == nil || e.Production.Count != queryDelaysPairsLeast {
+		t.Errorf("the times of pairs read as %+v, want them recorded as those of pairs", e)
 	}
 
 	if err := runJudgeInput([]string{"-step", dir}); err != nil {

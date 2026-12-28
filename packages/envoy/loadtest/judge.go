@@ -1265,7 +1265,11 @@ func voidMeasures(v *voidReadings) []measure {
 		production, drawn := q.of(e.Production), q.of(e.Drawn)
 		m := atMostMeasure(id, math.Abs(float64(drawn)/float64(production)-1), voidEmbedLimit, unitRatio)
 		m.Gated = false
-		m.Reason = fmt.Sprintf("drawn %d µs over %d query calls, production %d µs over %d answers", drawn, e.Drawn.Count, production, e.Production.Count)
+		calls := "single calls"
+		if e.Pairs {
+			calls = "pairs of calls"
+		}
+		m.Reason = fmt.Sprintf("drawn %d µs over %d query calls, production %d µs over %d answers to %s", drawn, e.Drawn.Count, production, e.Production.Count, calls)
 		out = append(out, m)
 	}
 	if len(v.DispatchCPU) == 0 {
