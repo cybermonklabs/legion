@@ -110,7 +110,7 @@ func watched(starts int, window time.Duration) time.Duration {
 }
 
 func targets() []target {
-	words := map[string]string{webhookListener: "TheWebhookListener", dispatchListener: "TheListenerBesideDispatch", dispatchServer: "Dispatch"}
+	words := map[string]string{webhookListener: "TheWebhookListener", dispatchListener: "TheListenerBesideDispatch", dispatchWorker: "DispatchsWorker", dispatchAPI: "DispatchsAPI"}
 	grants := map[string]string{grantRelease: "", grantReduced: "UnderTheReducedGrant"}
 	var all []target
 	for _, p := range processes() {
@@ -122,7 +122,9 @@ func targets() []target {
 			add("WritesNoStoreOnThe"+strings.ToUpper(hub[:1])+hub[1:]+"Hub", fmt.Sprintf("writesNoStoreOnAFilledHub(t, %q, %q)", p.name, hub), watched(2, window), database || hub == hubFirst)
 		}
 		add("NamesAStoreOnTheEmptyHub", fmt.Sprintf("namesAStoreOnTheEmptyHub(t, %q)", p.name), watched(1, servingWait), database)
-		add("WritesAStoreWithTheVariableUnset", fmt.Sprintf("writesAStoreWithTheVariableUnset(t, %q)", p.name), watched(1, window), database)
+		if p.makes != "" {
+			add("WritesAStoreWithTheVariableUnset", fmt.Sprintf("writesAStoreWithTheVariableUnset(t, %q)", p.name), watched(1, window), database)
+		}
 		if len(p.testSettings) > 0 {
 			add("HidesNoStoreByItsTestSettings", fmt.Sprintf("hidesNoStoreByItsTestSettings(t, %q)", p.name), watched(3, window), database)
 		}

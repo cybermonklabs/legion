@@ -38,6 +38,7 @@ var (
 	ciCopyReference    = event{"ci-copy-reference", (*cluster).ciCopyReference}
 	ciVerificationRead = event{"ci-verification-read", (*cluster).ciVerificationRead}
 	issueOutbox        = event{"issue-outbox", (*cluster).issueOutbox}
+	roleComment        = event{"role-comment", (*cluster).roleComment}
 	roleRoutedOutbox   = event{"role-routed-outbox", (*cluster).roleRoutedOutbox}
 )
 
@@ -142,8 +143,9 @@ func newIssue(t testing.TB, s *started, project, fields string) (key string, ste
 	return issue.Key, steps, nil
 }
 
-func (c *cluster) ciVerificationRead(t testing.TB, _ *launch, s *started) ([]string, error) {
+func (c *cluster) ciVerificationRead(t testing.TB, l *launch, s *started) ([]string, error) {
 	t.Helper()
+	s = l.front(s)
 	const owner, repo = "storeaudit", "ci-verification"
 	key, steps, err := newIssue(t, s, "CIREAD", `"title":"CI verification","spec":"A head is read.","repo":"`+owner+"/"+repo+`"`)
 	if err != nil {
@@ -158,8 +160,9 @@ func (c *cluster) ciVerificationRead(t testing.TB, _ *launch, s *started) ([]str
 	return steps, nil
 }
 
-func (c *cluster) issueOutbox(t testing.TB, _ *launch, s *started) ([]string, error) {
+func (c *cluster) issueOutbox(t testing.TB, l *launch, s *started) ([]string, error) {
 	t.Helper()
+	s = l.front(s)
 	const project = "OUTBOX"
 	queued := time.Now()
 	key, steps, err := newIssue(t, s, project, `"title":"An event to publish","spec":"The outbox publishes it."`)
@@ -180,23 +183,38 @@ func (c *cluster) issueOutbox(t testing.TB, _ *launch, s *started) ([]string, er
 	return append(steps, bus.Stream+" holds "+subject), nil
 }
 
-func (c *cluster) roleRoutedOutbox(t testing.TB, l *launch, s *started) ([]string, error) {
+func (c *cluster) roleComment(t testing.TB, l *launch, s *started) ([]string, error) {
 	t.Helper()
-	claimed, steps, err := c.claimRole(t)
+	_, _, steps, err := c.commentToRole(t, l, s)
+	return steps, err
+}
+
+func (c *cluster) commentToRole(t testing.TB, l *launch, s *started) (key string, claimed bool, steps []string, err error) {
+	t.Helper()
+	claimed, steps, err = c.claimRole(t)
 	if err != nil {
-		return steps, err
+		return "", claimed, steps, err
 	}
 	l.listener.claimed.Store(claimed)
-	before := l.listener.taken.Load()
-	key, created, err := newIssue(t, s, "AUDIT", `"title":"Role mention","spec":"A role is mentioned."`)
+	key, created, err := newIssue(t, l.front(s), "AUDIT", `"title":"Role mention","spec":"A role is mentioned."`)
 	steps = append(steps, created...)
 	if err != nil {
-		return steps, err
+		return "", claimed, steps, err
 	}
-	status, body := s.call(t, http.MethodPost, "/api/v1/issues/"+key+"/comments", `{"body":"Please read this.","mentions":[{"target":"role:`+auditRole+`"}]}`, dispatchPerson, eventSettle)
+	status, body := l.front(s).call(t, http.MethodPost, "/api/v1/issues/"+key+"/comments", `{"body":"Please read this.","mentions":[{"target":"role:`+auditRole+`"}]}`, dispatchPerson, eventSettle)
 	steps = append(steps, fmt.Sprintf("comment to role:%s: %d", auditRole, status))
-	if status != http.StatusCreated && status != http.StatusOK {
-		return steps, fmt.Errorf("the comment was answered %d: %s", status, body)
+	if status != http.StatusCreated {
+		return "", claimed, steps, fmt.Errorf("the comment was answered %d, not 201: %s", status, body)
+	}
+	return key, claimed, steps, nil
+}
+
+func (c *cluster) roleRoutedOutbox(t testing.TB, l *launch, s *started) ([]string, error) {
+	t.Helper()
+	before := l.listener.taken.Load()
+	key, claimed, steps, err := c.commentToRole(t, l, s)
+	if err != nil {
+		return steps, err
 	}
 	settled, err := outboxSettled(t, l.env["DATABASE_URL"], key, claimed)
 	steps = append(steps, settled)

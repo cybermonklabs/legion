@@ -18,7 +18,8 @@ import (
 const (
 	webhookListener  = "webhook-listener"
 	dispatchListener = "dispatch-listener"
-	dispatchServer   = "dispatch"
+	dispatchWorker   = "dispatch-worker"
+	dispatchAPI      = "dispatch-api"
 
 	listenerProgram = "envoy-listener"
 	dispatchProgram = "envoy-dispatch"
@@ -42,6 +43,7 @@ type process struct {
 	makes          string
 	readsUnheld    string
 	leavesUnnamed  string
+	besideAPI      bool
 	grant          func(machine string) natsgrant.Permissions
 	privateGrant   func() []string
 }
@@ -59,6 +61,10 @@ type pass struct {
 func processes() []process {
 	const notifications = bus.Stream + "/"
 	registry := pass{done: "legion agent registry opened"}
+	return append(listeners(registry, notifications), dispatchHalves(notifications)...)
+}
+
+func listeners(registry pass, notifications string) []process {
 	return []process{
 		{
 			name: webhookListener, program: listenerProgram,
@@ -104,16 +110,23 @@ func processes() []process {
 			grant:        natsgrant.Dispatch,
 			privateGrant: natsgrant.PrivateProjectsWrite,
 		},
-		{
-			name: dispatchServer, program: dispatchProgram,
+	}
+}
+
+func dispatchHalves(notifications string) []process {
+	half := func(name, roles string) process {
+		return process{
+			name: name, program: dispatchProgram,
 			kind: "dispatch", machine: "dispatch", serviceAccount: "system:serviceaccount:dispatch:dispatch",
-			servingPoint: "/healthz", readiness: probe{"/healthz", 3 * time.Second},
+			servingPoint: "/readyz", readiness: probe{"/readyz", 2 * time.Second},
 			settings: map[string]string{
 				bus.StreamsOperatorMadeEnvVar:      "1",
 				"DISPATCH_APP_CLIENT_ID":           appClientID,
 				"DISPATCH_APP_PEM_B64":             perLaunch,
 				"DISPATCH_MERGE_WINDOW_REPOS":      "storeaudit/merge-window",
 				"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://127.0.0.1:9",
+				"DISPATCH_MIGRATE_STEP":            "on",
+				"DISPATCH_ROLES":                   roles,
 				"ENVOY_NATS_REPLICAS":              "3",
 				"HOME":                             perLaunch,
 			},
@@ -121,28 +134,33 @@ func processes() []process {
 				"DISPATCH_TEST_CI_RECONCILE_AT_START": "1",
 				"DISPATCH_TEST_HOOKS":                 "1",
 				"DISPATCH_TEST_RECONCILE_AT_START":    "1",
-				"DISPATCH_TEST_REDELIVERY_INTERVAL":   "10s",
+				"DISPATCH_TEST_REDELIVERY_INTERVAL":   "2s",
 			},
-			events: []event{reconnect, ciVerificationRead, issueOutbox, roleRoutedOutbox},
-			durables: []string{
-				notifications + consumernames.DispatchDeliveryDurable,
-				notifications + consumernames.DispatchJobDurable,
-				notifications + bus.DispatchLegionStateDurable,
-				notifications + cievidence.NotificationsDurable,
-				topology.CICopiesStream + "/" + cievidence.CopiesDurable,
-				topology.CIReceiptsStream + "/" + cievidence.ReceiptsDurable,
-			},
-			passes: []pass{
-				{done: "dispatch: the private-projects bucket holds the private projects"},
-				{done: "webhook redelivery sweep", failed: "webhook redelivery sweep failed", paced: true},
-			},
-			stores:        9,
-			makes:         "KV_" + bus.WebhookRedeliveryBucket,
 			leavesUnnamed: "KV_" + bus.RoleClaimBucket,
 			grant:         natsgrant.Dispatch,
 			privateGrant:  natsgrant.PrivateProjectsWrite,
-		},
+		}
 	}
+	worker := half(dispatchWorker, "worker")
+	worker.events = []event{reconnect, issueOutbox, roleRoutedOutbox}
+	worker.durables = []string{
+		notifications + consumernames.DispatchDeliveryDurable,
+		notifications + consumernames.DispatchJobDurable,
+		notifications + bus.DispatchLegionStateDurable,
+		notifications + cievidence.NotificationsDurable,
+		topology.CICopiesStream + "/" + cievidence.CopiesDurable,
+		topology.CIReceiptsStream + "/" + cievidence.ReceiptsDurable,
+	}
+	worker.passes = []pass{
+		{done: "dispatch: the private-projects bucket holds the private projects"},
+		{done: "webhook redelivery sweep", failed: "webhook redelivery sweep failed", paced: true},
+	}
+	worker.stores, worker.makes = 9, "KV_"+bus.WebhookRedeliveryBucket
+	worker.besideAPI = true
+	api := half(dispatchAPI, "api,rooms")
+	api.events = []event{reconnect, ciVerificationRead, roleComment}
+	api.stores = 4
+	return []process{worker, api}
 }
 
 func sessionListener() process {

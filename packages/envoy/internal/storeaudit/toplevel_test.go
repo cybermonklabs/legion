@@ -132,66 +132,106 @@ func TestTheListenerBesideDispatchNamesItsMissingStore08(t *testing.T) {
 	namesItsMissingStore(t, "dispatch-listener", 8)
 }
 
-func TestDispatchWritesNoStoreOnTheFirstHub(t *testing.T) {
-	writesNoStoreOnAFilledHub(t, "dispatch", "first")
+func TestDispatchsWorkerWritesNoStoreOnTheFirstHub(t *testing.T) {
+	writesNoStoreOnAFilledHub(t, "dispatch-worker", "first")
 }
 
-func TestDispatchWritesNoStoreOnTheAppliedHub(t *testing.T) {
-	writesNoStoreOnAFilledHub(t, "dispatch", "applied")
+func TestDispatchsWorkerWritesNoStoreOnTheAppliedHub(t *testing.T) {
+	writesNoStoreOnAFilledHub(t, "dispatch-worker", "applied")
 }
 
-func TestDispatchNamesAStoreOnTheEmptyHub(t *testing.T) {
-	namesAStoreOnTheEmptyHub(t, "dispatch")
+func TestDispatchsWorkerNamesAStoreOnTheEmptyHub(t *testing.T) {
+	namesAStoreOnTheEmptyHub(t, "dispatch-worker")
 }
 
-func TestDispatchWritesAStoreWithTheVariableUnset(t *testing.T) {
-	writesAStoreWithTheVariableUnset(t, "dispatch")
+func TestDispatchsWorkerWritesAStoreWithTheVariableUnset(t *testing.T) {
+	writesAStoreWithTheVariableUnset(t, "dispatch-worker")
 }
 
-func TestDispatchHidesNoStoreByItsTestSettings(t *testing.T) {
-	hidesNoStoreByItsTestSettings(t, "dispatch")
+func TestDispatchsWorkerHidesNoStoreByItsTestSettings(t *testing.T) {
+	hidesNoStoreByItsTestSettings(t, "dispatch-worker")
 }
 
-func TestDispatchServesOnTheStartHub(t *testing.T) {
-	servesOnTheStartHub(t, "dispatch", "release")
+func TestDispatchsWorkerServesOnTheStartHub(t *testing.T) {
+	servesOnTheStartHub(t, "dispatch-worker", "release")
 }
 
-func TestDispatchServesOnTheStartHubUnderTheReducedGrant(t *testing.T) {
-	servesOnTheStartHub(t, "dispatch", "reduced")
+func TestDispatchsWorkerServesOnTheStartHubUnderTheReducedGrant(t *testing.T) {
+	servesOnTheStartHub(t, "dispatch-worker", "reduced")
 }
 
-func TestDispatchNamesItsMissingStore01(t *testing.T) {
-	namesItsMissingStore(t, "dispatch", 1)
+func TestDispatchsWorkerNamesItsMissingStore01(t *testing.T) {
+	namesItsMissingStore(t, "dispatch-worker", 1)
 }
 
-func TestDispatchNamesItsMissingStore02(t *testing.T) {
-	namesItsMissingStore(t, "dispatch", 2)
+func TestDispatchsWorkerNamesItsMissingStore02(t *testing.T) {
+	namesItsMissingStore(t, "dispatch-worker", 2)
 }
 
-func TestDispatchNamesItsMissingStore03(t *testing.T) {
-	namesItsMissingStore(t, "dispatch", 3)
+func TestDispatchsWorkerNamesItsMissingStore03(t *testing.T) {
+	namesItsMissingStore(t, "dispatch-worker", 3)
 }
 
-func TestDispatchNamesItsMissingStore04(t *testing.T) {
-	namesItsMissingStore(t, "dispatch", 4)
+func TestDispatchsWorkerNamesItsMissingStore04(t *testing.T) {
+	namesItsMissingStore(t, "dispatch-worker", 4)
 }
 
-func TestDispatchNamesItsMissingStore05(t *testing.T) {
-	namesItsMissingStore(t, "dispatch", 5)
+func TestDispatchsWorkerNamesItsMissingStore05(t *testing.T) {
+	namesItsMissingStore(t, "dispatch-worker", 5)
 }
 
-func TestDispatchNamesItsMissingStore06(t *testing.T) {
-	namesItsMissingStore(t, "dispatch", 6)
+func TestDispatchsWorkerNamesItsMissingStore06(t *testing.T) {
+	namesItsMissingStore(t, "dispatch-worker", 6)
 }
 
-func TestDispatchNamesItsMissingStore07(t *testing.T) {
-	namesItsMissingStore(t, "dispatch", 7)
+func TestDispatchsWorkerNamesItsMissingStore07(t *testing.T) {
+	namesItsMissingStore(t, "dispatch-worker", 7)
 }
 
-func TestDispatchNamesItsMissingStore08(t *testing.T) {
-	namesItsMissingStore(t, "dispatch", 8)
+func TestDispatchsWorkerNamesItsMissingStore08(t *testing.T) {
+	namesItsMissingStore(t, "dispatch-worker", 8)
 }
 
-func TestDispatchNamesItsMissingStore09(t *testing.T) {
-	namesItsMissingStore(t, "dispatch", 9)
+func TestDispatchsWorkerNamesItsMissingStore09(t *testing.T) {
+	namesItsMissingStore(t, "dispatch-worker", 9)
+}
+
+func TestDispatchsAPIWritesNoStoreOnTheFirstHub(t *testing.T) {
+	writesNoStoreOnAFilledHub(t, "dispatch-api", "first")
+}
+
+func TestDispatchsAPIWritesNoStoreOnTheAppliedHub(t *testing.T) {
+	writesNoStoreOnAFilledHub(t, "dispatch-api", "applied")
+}
+
+func TestDispatchsAPINamesAStoreOnTheEmptyHub(t *testing.T) {
+	namesAStoreOnTheEmptyHub(t, "dispatch-api")
+}
+
+func TestDispatchsAPIHidesNoStoreByItsTestSettings(t *testing.T) {
+	hidesNoStoreByItsTestSettings(t, "dispatch-api")
+}
+
+func TestDispatchsAPIServesOnTheStartHub(t *testing.T) {
+	servesOnTheStartHub(t, "dispatch-api", "release")
+}
+
+func TestDispatchsAPIServesOnTheStartHubUnderTheReducedGrant(t *testing.T) {
+	servesOnTheStartHub(t, "dispatch-api", "reduced")
+}
+
+func TestDispatchsAPINamesItsMissingStore01(t *testing.T) {
+	namesItsMissingStore(t, "dispatch-api", 1)
+}
+
+func TestDispatchsAPINamesItsMissingStore02(t *testing.T) {
+	namesItsMissingStore(t, "dispatch-api", 2)
+}
+
+func TestDispatchsAPINamesItsMissingStore03(t *testing.T) {
+	namesItsMissingStore(t, "dispatch-api", 3)
+}
+
+func TestDispatchsAPINamesItsMissingStore04(t *testing.T) {
+	namesItsMissingStore(t, "dispatch-api", 4)
 }

@@ -30,6 +30,7 @@ type launch struct {
 	env      map[string]string
 	tokens   string
 	listener *listenerAPI
+	api      *started
 }
 
 func (c *cluster) launch(t testing.TB, p process, tokens string, paced bool) *launch {
@@ -72,10 +73,78 @@ func (c *cluster) launch(t testing.TB, p process, tokens string, paced bool) *la
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 		"DISPATCH_LISTEN_HOST":             "127.0.0.1",
+		"DISPATCH_SIGNING_KEY":             rand.Text(),
+		"DISPATCH_WEB_DIST":                dashboard(t),
 		"ENVOY_ACCOUNT_TOKEN_FILE":         token,
 		"ENVOY_URL":                        l.listener.server.URL,
 	})
+	l.migrate(t)
+	if p.besideAPI {
+		l.startAPI(t)
+	}
 	return l
+}
+
+func dashboard(t testing.TB) string {
+	t.Helper()
+	dist := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dist, "assets"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"index.html":       `<script type="module" src="/assets/main.js"></script>`,
+		"assets/main.js":   "console.log('storeaudit');",
+		"assets/style.css": "body {margin: 0}",
+	} {
+		if err := os.WriteFile(filepath.Join(dist, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dist
+}
+
+func environ(env map[string]string) []string {
+	var vars []string
+	for _, key := range slices.Sorted(maps.Keys(env)) {
+		vars = append(vars, key+"="+env[key])
+	}
+	return vars
+}
+
+func (l *launch) migrate(t testing.TB) {
+	t.Helper()
+	cmd := exec.CommandContext(testwait.Context(t), l.binary, "migrate")
+	cmd.Dir, cmd.Env = l.env["HOME"], environ(l.env)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v\n%s", cmd, err, out)
+	}
+}
+
+func (l *launch) startAPI(t testing.TB) {
+	t.Helper()
+	env := maps.Clone(l.env)
+	for _, setting := range []string{
+		"DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_MERGE_WINDOW_WORKER_URL", "DISPATCH_TEST_CI_RECONCILE_AT_START",
+		"DISPATCH_TEST_RECONCILE_AT_START", "DISPATCH_TEST_REDELIVERY_INTERVAL", "NATS_URLS",
+	} {
+		delete(env, setting)
+	}
+	env["DISPATCH_NATS_DISABLED"], env["DISPATCH_ROLES"], env["HOME"] = "1", "api", t.TempDir()
+	l.api = startProgram(t, l.process.name+"'s API process", l.binary, "DISPATCH_LISTEN_FD", env)
+	testwait.UntilPolling(t, poll, "the API process beside "+l.process.name+" to serve", func() (string, bool) {
+		if l.api.exited() {
+			t.Fatalf("the API process beside %s ended before it served:\n%s", l.process.name, l.api.Output.String())
+		}
+		status, answer := l.api.call(t, http.MethodGet, "/readyz", "", nil, 2*time.Second)
+		return answer, status == http.StatusOK
+	})
+}
+
+func (l *launch) front(s *started) *started {
+	if l.api != nil {
+		return l.api
+	}
+	return s
 }
 
 func (c *cluster) startCallout(t testing.TB, grants string, launches ...*launch) {
@@ -111,19 +180,20 @@ type started struct {
 
 func (l *launch) start(t testing.TB, name string) *started {
 	t.Helper()
-	held := cmdtest.HoldPort(t)
-	cmd := exec.Command(l.binary)
 	socket := "ENVOY_LISTEN_FD"
 	if l.process.program == dispatchProgram {
 		socket = "DISPATCH_LISTEN_FD"
-		cmd.Env = append(cmd.Env, "DISPATCH_PORT="+strconv.Itoa(held.Port))
 	}
-	for _, key := range slices.Sorted(maps.Keys(l.env)) {
-		cmd.Env = append(cmd.Env, key+"="+l.env[key])
-	}
-	cmd.Dir = l.env["HOME"]
+	return startProgram(t, name, l.binary, socket, l.env)
+}
+
+func startProgram(t testing.TB, name, binary, socket string, env map[string]string) *started {
+	t.Helper()
+	held := cmdtest.HoldPort(t)
+	cmd := exec.Command(binary)
+	cmd.Dir, cmd.Env = env["HOME"], append(environ(env), "DISPATCH_PORT="+strconv.Itoa(held.Port))
 	held.Pass(cmd, socket)
-	t.Logf("$ %s\n  %s", l.binary, strings.Join(cmd.Env, "\n  "))
+	t.Logf("$ %s\n  %s", binary, strings.Join(cmd.Env, "\n  "))
 	s := &started{port: held.Port, began: time.Now()}
 	s.Process = cmdtest.Start(t, name, cmd)
 	return s
