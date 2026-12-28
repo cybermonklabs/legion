@@ -46,6 +46,7 @@ import { codexSpillDirectory, fitArgument, spilledEnding } from "../src/codex/co
 import { historyRequest, replayRequest } from "./agent-stream-harness"
 import { FakeNats } from "./channel-session-harness"
 import { producer, startCodexAgentStream, transcriptReader } from "./codex-kinds-host"
+import { codexFixtureCommand } from "./codex-launch-fixture"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const SESSION = "codex-conversation-kinds"
@@ -2669,10 +2670,16 @@ async function headContext(): Promise<{
       }),
     )
     await waiting(2)
-    const hook = Bun.spawn(
+    const launch = codexFixtureCommand(
+      pluginData,
       [process.execPath, join(import.meta.dir, "..", "hooks", "codex-tool-hook.ts")],
+      { ...NO_TRANSPILER_CACHE, PATH: process.env["PATH"] ?? "", HOME: pluginData, PLUGIN_DATA: pluginData },
+      [BOTH_SESSION],
+    )
+    const hook = Bun.spawn(
+      [launch.command, ...launch.args],
       {
-        env: { ...NO_TRANSPILER_CACHE, PATH: process.env["PATH"] ?? "", PLUGIN_DATA: pluginData },
+        env: launch.env,
         stdin: new TextEncoder().encode(
           JSON.stringify({
             hook_event_name: "PostToolUse",
@@ -2690,9 +2697,10 @@ async function headContext(): Promise<{
       hook.exited,
     ])
     if (exited !== 0 || errors !== "") throw new Error(`the hook failed: ${errors}`)
+    const context = JSON.parse(printed).hookSpecificOutput.additionalContext
     await Promise.all(writes)
     return {
-      context: JSON.parse(printed).hookSpecificOutput.additionalContext,
+      context,
       deliveries: inboxDeliveries(pluginData, BOTH_SESSION),
       inbox,
     }

@@ -115,6 +115,8 @@ export async function startFakeMod(
             unread: [],
           }
         )
+      case "tool.approval":
+        return (await answers["tool.approval"]?.(request.args)) ?? "unavailable"
       case "session.withdraw":
         return (await answers["session.withdraw"]?.(request.args)) ?? { armed: false }
       case "session.withdraw-cancel":

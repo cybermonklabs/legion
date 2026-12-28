@@ -1,9 +1,13 @@
 import {
+  AGENT_STREAM_PROTOCOL,
+  type AgentStreamApprovalAck,
+  type AgentStreamApprovalDecision,
   type AgentStreamControlMessage,
   type AgentStreamHistoryRequest,
   type AgentStreamInterrupt,
   type AgentStreamInterruptAnswer,
   agentStreamControlSubject,
+  parseAgentStreamApprovalDecision,
   parseAgentStreamControlMessage,
   parseAgentStreamHistoryRequest,
   parseAgentStreamInterrupt,
@@ -32,6 +36,7 @@ export interface ControlSubscriptionOptions {
     forSession: string,
   ) => Promise<string | undefined>
   readonly interrupt?: (request: AgentStreamInterrupt) => Promise<AgentStreamInterruptAnswer>
+  readonly approval?: (decision: AgentStreamApprovalDecision) => Promise<AgentStreamApprovalAck>
 }
 
 export interface ControlSubscription {
@@ -76,6 +81,15 @@ export function controlSubscription(options: ControlSubscriptionOptions): Contro
           if (typeof parsed !== "object" || parsed === null) continue
           const request = parsed as AgentStreamControlMessage | AgentStreamInterrupt
           const reply = message.reply
+          if (options.approval !== undefined && reply !== undefined && reply !== "") {
+            const decision = parseAgentStreamApprovalDecision(parsed, forSession)
+            if (decision !== null) {
+              void options.approval(decision)
+                .then((outcome) => send(reply, JSON.stringify({ v: AGENT_STREAM_PROTOCOL, outcome })))
+                .catch(warnControl)
+              continue
+            }
+          }
           if (request.type === "interrupt") {
             if (options.interrupt === undefined || reply === undefined || reply === "") continue
             const interrupt = parseAgentStreamInterrupt(parsed)

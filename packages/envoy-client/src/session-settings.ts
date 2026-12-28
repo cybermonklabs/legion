@@ -1,3 +1,4 @@
+import { isAbsolute, join } from "node:path";
 import type { BrokerSessionName } from "./broker-credential";
 import { bindCodexCredential, type CodexRoleEnvironment, codexRoleBroker } from "./codex-pane";
 import {
@@ -20,6 +21,31 @@ import {
 } from "./envoy-config";
 import { type EnvoyEnvironment, type EnvoySettings, envoySettings } from "./envoy-settings";
 import { messageFor } from "./errors";
+
+type WorkerEnvironment = Readonly<Record<string, string | undefined>> & CodexRoleEnvironment & {
+  readonly LEGION_CODEX_QUEUE_REMOTE?: string | undefined;
+};
+
+// A plugin starts before the bridge receives thread/start. At that point it
+// can record the rollout, but it cannot register the thread or use tools.
+export function codexWorkerLaunch(env: WorkerEnvironment): boolean {
+  const generation = Number(env.LEGION_GENERATION);
+  return (
+    Number.isSafeInteger(generation) && generation > 0 &&
+    env.CODEX_HOME !== undefined && isAbsolute(env.CODEX_HOME) &&
+    env.LEGION_CODEX_THREAD_FILE === join(env.CODEX_HOME, `thread-${generation}.json`) &&
+    env.LEGION_CODEX_QUEUE_REMOTE?.startsWith("unix:///") === true
+  );
+}
+
+export async function codexWorkerAdmitted(
+  env: WorkerEnvironment,
+  thread: string | undefined
+): Promise<boolean> {
+  if (!thread || !codexWorkerLaunch(env)) return false;
+  const broker = await codexRoleBroker(env, thread);
+  return !("error" in broker) && broker.thread === thread;
+}
 
 export type SessionConfigFile =
   | { readonly path: string; readonly error: null }

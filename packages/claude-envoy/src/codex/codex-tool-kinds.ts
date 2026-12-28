@@ -754,15 +754,24 @@ function listedImages(images: unknown, message: unknown): AgentStreamHostImage[]
   }))
 }
 
-export function codexToolDescriber(work: CodexCallWork): AgentStreamToolDescriber {
+export function codexToolDescriber(
+  work: CodexCallWork,
+  managed = false,
+): AgentStreamToolDescriber {
   return {
-    call: (call, message, _streaming, turnEnded) =>
-      codexCallFields(
+    call: (call, message, _streaming, turnEnded) => {
+      const fields = codexCallFields(
         call.name,
         call.arguments,
         record(message)?.["tool"] as CodexCallFacts,
         turnEnded,
-      ),
+      )
+      if (managed && fields.kind === "question") {
+        const { title, view, ...rest } = fields
+        return { ...rest, kind: "other" }
+      }
+      return fields
+    },
     images: (message) =>
       record(message)?.["role"] === "user"
         ? listedImages(record(message)?.["images"], message)

@@ -682,6 +682,8 @@ function terminalStop(
   input: {
     readonly mark?: () => StopQueueMark
     readonly key?: TmuxPaneInput["key"]
+    readonly pendingApproval?: (turn: string) => string | null | undefined
+    readonly refused?: boolean
     readonly interactive?: boolean
     readonly connected?: boolean
     readonly verify?: TmuxPaneInput["verify"]
@@ -701,6 +703,7 @@ function terminalStop(
   const logs: string[] = []
   let state = { interactive: input.interactive ?? true, idle: false, turnId: TURN, unread: [] }
   const mod: ModStopSession = {
+    ...(input.pendingApproval === undefined ? {} : { pendingApproval: input.pendingApproval }),
     connected: () => input.connected ?? true,
     stopState: async () => {
       await input.readState?.()
@@ -710,7 +713,7 @@ function terminalStop(
       arms.push(args)
       if (args.turnId !== state.turnId) return false
       armed.resolve(args)
-      return true
+      return !input.refused
     },
     cancelStop: async (token, timeoutMs) => {
       cancellations.push(token)
@@ -849,6 +852,61 @@ test("a stale turn gets no Esc, including a turn that ends during pane verificat
   raced.move("another-turn")
   resume.resolve()
   expect(await stop).toEqual({ outcome: "nothing" })
+})
+
+test("a managed Stop with no initial request never falls back to Escape when a dialog opens", async () => {
+  let current: string | null = null
+  const terminal = terminalStop({
+    pendingApproval: () => current,
+    mark: () => ({
+      async ids() {
+        current = "late"
+        return []
+      },
+      finish: () => [],
+    }),
+    refused: true,
+  })
+  expect(await terminal.stop.stopTurn(TURN)).toEqual({ outcome: "nothing" })
+  expect<string | null>(current).toBe("late")
+  expect(await terminal.armed).toMatchObject({ turnId: TURN, requestId: null })
+  expect(terminal.keys).toEqual([])
+  expect(terminal.cancellations).toEqual([(await terminal.armed).token])
+})
+
+test("a managed Stop fences the native dialog before verification and never retries a refusal with Esc", async () => {
+  let current = "original"
+  const terminal = terminalStop({
+    pendingApproval: () => current,
+    refused: true,
+    mark: () => ({
+      async ids() {
+        current = "replacement"
+        return []
+      },
+      finish: () => [],
+    }),
+  })
+  expect(await terminal.stop.stopTurn(TURN)).toEqual({ outcome: "nothing" })
+  expect(current).toBe("replacement")
+  expect(await terminal.armed).toMatchObject({ turnId: TURN, requestId: "original" })
+  expect(terminal.keys).toEqual([])
+  expect(terminal.cancellations).toEqual([(await terminal.armed).token])
+})
+
+test("a managed Stop reports success only after the token's aborted completion", async () => {
+  const terminal = terminalStop({ pendingApproval: () => "pending" })
+  const stop = terminal.stop.stopTurn(TURN)
+  const { token } = await terminal.armed
+  let answered = false
+  void stop.then(() => {
+    answered = true
+  })
+  await settled()
+  expect(answered).toBe(false)
+  expect(terminal.keys).toEqual([])
+  terminal.complete({ stopReason: "aborted", stop: { token, withdrawn: [messageId(10)] } })
+  expect(await stop).toEqual({ outcome: "stopped", withdrawn: [messageId(10)] })
 })
 
 test("a tmux stop joins another press, sends one Esc, and waits for the exact aborted completion", async () => {

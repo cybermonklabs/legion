@@ -80,6 +80,7 @@ export interface ClaudeStreamMessage {
   readonly tag?: string
   readonly delivered?: AgentStreamDeliveredMessage
   readonly toolCallId?: string
+  readonly toolResultIndex?: number
   readonly toolName?: string
   readonly isError?: boolean
   readonly resultView?: AgentStreamToolResultView
@@ -563,7 +564,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     if (door === "prompt" && isPane && isPaneSeededRename(claudeRowText(message.content))) return
     if (door === "tool-result") {
       if (foreignMeta) return
-      for (const block of message.content) {
+      for (const [index, block] of message.content.entries()) {
         const toolCallId = block["tool_use_id"]
         if (typeof toolCallId !== "string") continue
         const images = claudeImages({ uuid }, toolCallId, block["content"])
@@ -573,6 +574,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
           role: "toolResult",
           timestamp: at,
           toolCallId,
+          toolResultIndex: index,
           ...(origin.tool === undefined ? {} : { toolName: origin.tool }),
           ...(images === undefined ? {} : { images }),
         }

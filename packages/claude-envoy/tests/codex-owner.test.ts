@@ -3,6 +3,7 @@ import * as fs from "node:fs"
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -14,6 +15,7 @@ import {
 import * as fsPromises from "node:fs/promises"
 import { readdir } from "node:fs/promises"
 import { join, resolve } from "node:path"
+import { codexControlOwner } from "@legion/envoy-client/codex-dispatch"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
@@ -21,6 +23,7 @@ import type { Subprocess } from "bun"
 import {
   acceptingCodexOwner,
   currentOwner,
+  deadlineProbe,
   hasSeparateStandby,
   hasStandbyServer,
   markCodexServerStopping,
@@ -41,6 +44,7 @@ import {
   watchRecord,
   writeCodexSessionRecord,
 } from "../src/codex/codex-session-record"
+import { processReads } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -117,6 +121,50 @@ describe("the owner of a codex process's Envoy session", () => {
     await unregisterServer(owners, owner)
     expect(await readdir(owners)).toEqual([])
   })
+
+  test.skipIf(process.platform !== "linux")(
+    "the plugin and relay agree after PID reuse without an observed gap",
+    async () => {
+      const data = join(root, "reuse")
+      const dist = join(data, "runtime", "fixture", "dist")
+      const owners = join(data, "codex-servers", String(process.pid))
+      const socket = join(data, "decision.sock")
+      const entry = join(dist, "envoy-channel.js")
+      mkdirSync(dist, { recursive: true })
+      writeFileSync(entry, `
+        Bun.serve({ unix: ${JSON.stringify(socket)}, fetch: () => new Response() })
+        console.log("listening")
+      `)
+      const channel = Bun.spawn([process.execPath, entry, "--host", "codex"], { stdout: "pipe" })
+      const pid = channel.pid
+      const proc = processReads.proc
+      const hook = deadlineProbe(() => 0)
+      try {
+        expect(await lineReader(channel.stdout)("channel listener")).toBe("listening")
+        const started = processStarted(pid)
+        if (!started || started === "0") throw new Error("missing live channel start")
+        // Only the first observation supplies the old start. The real child
+        // answers every signal probe, so no ESRCH can flush a cached identity.
+        mkdirSync(join(data, String(pid)))
+        writeFileSync(join(data, String(pid), "stat"), `${pid} (old) S ${"0 ".repeat(19)}`)
+        const previous = await registerServer(owners, pid, "0")
+        processReads.proc = data
+        expect(await currentOwner(owners)).toEqual(previous)
+        expect(await currentOwner(owners, hook)).toEqual(previous)
+        processReads.proc = proc
+        const replacement = await registerServer(owners, pid, started)
+        const inbox = join(data, "codex-inbox", "thread")
+        const relay = await codexControlOwner(process.pid, pid, socket, inbox)
+        expect(relay?.startsWith(`${replacement.seq}:${started}:`)).toBe(true)
+        expect(await currentOwner(owners)).toEqual(replacement)
+        expect(await currentOwner(owners, hook)).toEqual(replacement)
+      } finally {
+        processReads.proc = proc
+        channel.kill()
+        await channel.exited
+      }
+    },
+  )
 
   test("is the live server that published first, whatever the clock says", async () => {
     const directory = join(root, "a")

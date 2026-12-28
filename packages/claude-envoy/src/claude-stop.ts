@@ -206,12 +206,12 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
     const remaining = (): number => Math.max(1, deadline - Date.now())
     const completion = Promise.withResolvers<ClaudeStopOutcome>()
     let armRequested = false
-    let keyAttempted = false
+    let interruptAttempted = false
     let ended = false
     const unwatch = mod.watchStopEvents((event) => {
       if (event.kind !== "turn-complete" || event.turnId !== turn) return
       ended = true
-      if (!keyAttempted || event.stopReason !== "aborted" || event.stop?.token !== token) {
+      if (!interruptAttempted || event.stopReason !== "aborted" || event.stop?.token !== token) {
         completion.resolve({ outcome: "nothing" })
       } else {
         completion.resolve(withdrawalOutcome(event.stop))
@@ -230,7 +230,19 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
       // before the arm does.
       if (!interactive) throw new Error("the Claude Code session is not interactive")
       if (current?.running !== true || current.turn !== turn || ended) return { outcome: "nothing" }
+      const requestId = mod.pendingApproval?.(turn)
       const waiting = (await marked.ids?.()) ?? []
+      if (requestId !== undefined) {
+        await pane.verify()
+        if (!stillCurrent()) return { outcome: "nothing" }
+        armRequested = true
+        interruptAttempted = true
+        const accepted = await mod.armStop(
+          { turnId: turn, token, deadline, waiting, requestId },
+          remaining(),
+        )
+        return accepted ? await completion.promise : { outcome: "nothing" }
+      }
       const sent = await pane.key(
         "Escape",
         {
@@ -242,7 +254,7 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
           },
           current: stillCurrent,
           beforeWrite: () => {
-            keyAttempted = true
+            interruptAttempted = true
           },
         },
         signal,

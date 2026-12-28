@@ -952,6 +952,41 @@ describe("under Codex's shared app server", () => {
     ).toEqual([[A, instanceOfA]])
   })
 
+  test("a sole idle standby retries an ended registration before leaving the live app", async () => {
+    const run = await startSharedAppServer(0, { standby: true, failFirstDeregister: true })
+    const instance = "a".repeat(32)
+    await run.record(A, "alpha")
+    await run.leaveRegistration(A, instance)
+    await run.end(A)
+    run.startStandby()
+    await run.until("the failed DELETE", () => run.deregistrations.length > 0)
+    await run.until("the standby to finish", () => run.serversInOrder().length === 0)
+    expect(run.app.exitCode).toBeNull()
+    expect(run.deregistrations).toEqual([
+      { session: A, instance },
+      { session: A, instance },
+    ])
+  })
+
+  test("a sole standby leaving a live thread hands it to a successor without a hook", async () => {
+    const run = await startSharedAppServer(0, { standby: true })
+    await run.record(A, "alpha")
+    run.startStandby()
+    await run.until("the standby to serve the thread", () => run.live(A))
+    const [first] = run.serversInOrder()
+    if (!first || !isSeparateStandby(first)) throw new Error("missing first standby")
+    const before = run.registrations.length
+    process.kill(first, "SIGTERM")
+    await run.until("the first standby to leave", () => !run.serversInOrder().includes(first))
+    const next = await acceptingCodexOwner(run.serversDirectory)
+    expect(next?.standby).toBe(true)
+    expect(next?.pid).not.toBe(first)
+    await run.until("the successor to register the same thread", () =>
+      run.registrations.slice(before).some((entry) => entry.session === A),
+    )
+    expect(run.deregistrations).toEqual([])
+  })
+
   test("a first prompt recorded after an idle standby's empty scan is registered by its successor", async () => {
     const clearing = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()

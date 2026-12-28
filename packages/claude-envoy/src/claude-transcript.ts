@@ -399,7 +399,7 @@ type NativeMessage = {
       readonly row: NativeRow
       readonly toolCallId: string
       readonly toolName: string | undefined
-      readonly index: number
+      readonly toolResultIndex: number
     }
   | {
       readonly role: "event"
@@ -841,7 +841,7 @@ function transcriptMessages(
       } else {
         for (const { index, toolCallId } of append.results) {
           messages.push({
-            index,
+            toolResultIndex: index,
             role: "toolResult",
             row,
             timestamp,
@@ -966,7 +966,7 @@ function indexedBodies(
     let { event } = lastAppend
     let resultView: AgentStreamToolResultView | undefined
     if (message.role === "toolResult") {
-      const block = event.message.content[message.index]
+      const block = event.message.content[message.toolResultIndex]
       if (block === undefined || block["tool_use_id"] !== message.toolCallId) {
         throw new Error("an indexed tool result could not be read")
       }
@@ -990,7 +990,12 @@ function indexedBodies(
       tagOf(row.uuid),
       message.role === "toolResult" ? undefined : message.sender,
     )) {
-      return resultView === undefined || body.role !== "toolResult" ? body : { ...body, resultView }
+      if (body.role !== "toolResult" || message.role !== "toolResult") return body
+      return {
+        ...body,
+        toolResultIndex: message.toolResultIndex,
+        ...(resultView === undefined ? {} : { resultView }),
+      }
     }
     throw new Error("an indexed append no longer produces a message")
   }

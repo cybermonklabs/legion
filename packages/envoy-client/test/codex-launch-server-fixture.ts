@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { codexLaunchForPid } from "../src/codex-dispatch";
 
 export const ORIGINAL_THREAD = "11111111-1111-7111-8111-111111111111";
 const NEW_THREAD = "22222222-2222-7222-8222-222222222222";
@@ -83,6 +84,10 @@ function backend(args: readonly string[]) {
       async message(ws, raw) {
         const request = JSON.parse(String(raw)) as Packet;
         evidence(request);
+        if (request.method === "initialize") {
+          const launch = codexLaunchForPid(process.pid, process.env);
+          evidence({ standbyRegistration: launch?.standbyRegistration });
+        }
         if (request.id === undefined) return;
         const params = request.params ?? {};
         const thread = params.threadId ?? ORIGINAL_THREAD;
@@ -111,6 +116,17 @@ function backend(args: readonly string[]) {
                     kind: params.kind,
                     agentThreadId: params.agentThreadId,
                   },
+                },
+              })
+            );
+            break;
+          case "fixture/completed":
+            ws.send(
+              JSON.stringify({
+                method: "item/completed",
+                params: {
+                  threadId: thread,
+                  item: { type: "userMessage", id: params.itemId, clientId: params.clientId },
                 },
               })
             );
@@ -268,7 +284,7 @@ async function terminal(args: readonly string[]) {
       evidence({ subagent: { admittedParent, completed, unknownParent, refusedParent } });
       return;
     }
-    if (scenario !== "queue") {
+    if (scenario !== "queue" && scenario !== "consumed") {
       const run = async (threadId: string, marker?: string) =>
         (await call("fixture/probe", { threadId, marker })).result;
       const initial = await run(ORIGINAL_THREAD);
@@ -283,7 +299,9 @@ async function terminal(args: readonly string[]) {
       evidence({ initial, copiedMarker, refused, original, afterClearing: await run(NEW_THREAD) });
       return;
     }
-    const directory = join(process.cwd(), "codex-inbox", ORIGINAL_THREAD);
+    const directory = join(
+      process.cwd(), ".codex", "plugins", "data", "codex-envoy-legion-plugins", "codex-inbox", ORIGINAL_THREAD
+    );
     const file = "000000000000001-1234abcd.json";
     mkdirSync(join(directory, "waiting"), { recursive: true });
     writeFileSync(join(directory, "waiting", file), "{}", { mode: 0o600 });
@@ -296,6 +314,12 @@ async function terminal(args: readonly string[]) {
     });
     await call("fixture/idle", { threadId: ORIGINAL_THREAD });
     const stored = await queued;
+    const unrelatedId = Bun.randomUUIDv7();
+    await call("fixture/completed", {
+      threadId: ORIGINAL_THREAD,
+      itemId: scenario === "consumed" ? unrelatedId : QUEUED_MESSAGE_ID,
+      clientId: scenario === "consumed" ? QUEUED_MESSAGE_ID : unrelatedId,
+    });
     await call("thread/unsubscribe", { threadId: ORIGINAL_THREAD });
     await call("fixture/policy", { policy: "feature" });
     await call("thread/resume", { threadId: ORIGINAL_THREAD });

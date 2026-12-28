@@ -22,6 +22,7 @@ import {
   sharedCodexRecordFile,
 } from "../src/codex/codex-session-record"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import { codexShellFixture, simulatedCodexLaunch } from "./codex-launch-fixture"
 import { A, B, sharedCodexFixture } from "./codex-shared-fixture"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -356,11 +357,12 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
       '"$2" --preload "$7" "$3" session-start < resume.json > resume.out',
       "echo $$ > pid",
     ].join("; ")
+    const shell = codexShellFixture(root, [A])
     const hooks = Bun.spawn(
       [
-        "sh",
+        shell.command,
         "-c",
-        script,
+        shell.script(script),
         "app-server",
         root,
         process.execPath,
@@ -372,6 +374,7 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
       ],
       {
         env: {
+          ...shell.env,
           PATH: process.env["PATH"] ?? "",
           HOME: root,
           PLUGIN_DATA: state,
@@ -443,10 +446,12 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
       '"$2" "$3" session-start < fork.json > fork.out',
       "echo $$ > pid",
     ].join("; ")
+    const shell = codexShellFixture(root, [B])
     const hook = Bun.spawn(
-      ["sh", "-c", script, "app-server", root, process.execPath, hookEntry, sessions],
+      [shell.command, "-c", shell.script(script), "app-server", root, process.execPath, hookEntry, sessions],
       {
         env: {
+          ...shell.env,
           PATH: process.env["PATH"] ?? "",
           HOME: root,
           PLUGIN_DATA: state,
@@ -486,6 +491,7 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
       preload,
       `
         import { spyOn } from "bun:test"
+        ${simulatedCodexLaunch(root, process.pid, [A])}
         import * as records from ${JSON.stringify(resolve(import.meta.dir, "../src/codex/codex-session-record.ts"))}
         spyOn(records, "codexProcessId").mockReturnValue(${process.pid})
         spyOn(records, "sharedAppServer").mockReturnValue(true)
@@ -533,6 +539,7 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
       preload,
       `
         import { spyOn } from "bun:test"
+        ${simulatedCodexLaunch(root, process.pid, [A])}
         import { mkdirSync } from "node:fs"
         import * as fs from "node:fs/promises"
         import * as records from ${JSON.stringify(resolve(import.meta.dir, "../src/codex/codex-session-record.ts"))}
@@ -595,6 +602,7 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
       preload,
       `
         import { spyOn } from "bun:test"
+        ${simulatedCodexLaunch(root, process.pid, [A])}
         import * as fs from "node:fs/promises"
         import { holdDeadlines } from ${heldDeadlines}
         import * as records from ${JSON.stringify(resolve(import.meta.dir, "../src/codex/codex-session-record.ts"))}
@@ -653,7 +661,7 @@ describe("shared-record reclamation after runtime shutdown", () => {
     const threads = join(run.root, "state", "codex-sessions", String(run.app.pid))
     const baseline = readdirSync(threads).sort()
     for (let cycle = 0; cycle < 2; cycle++) {
-      const thread = `churn-${cycle}`
+      const thread = crypto.randomUUID()
       await run.record(thread, `work-${cycle}`)
       await run.until(`churn thread ${cycle} registered`, () => run.live(thread))
       await run.end(thread)

@@ -12,6 +12,8 @@ import type { ActiveDispatchConfig, DispatchConfigResolution } from "../dispatch
 import type { SectionOff } from "../envoy-config";
 import type { EnabledEnvoySettings, EnvoySettings } from "../envoy-settings";
 import {
+  codexWorkerAdmitted,
+  codexWorkerLaunch,
   handedConfigFile,
   sessionConfigFile,
   sessionDispatchSettings,
@@ -189,6 +191,19 @@ async function nativePod() {
   };
   return { broker, dispatch, env, home, file, receipt };
 }
+
+test("only the native parent's private launch and current receipt can admit a worker", async () => {
+  const { env, home, receipt } = await nativePod();
+  const worker = { ...env, LEGION_CODEX_QUEUE_REMOTE: `unix://${home}/queue.sock` };
+  expect(codexWorkerLaunch(env)).toBe(false);
+  expect(await codexWorkerAdmitted(env, nativeThread)).toBe(false);
+  expect(await codexWorkerAdmitted(worker, nativeThread)).toBe(true);
+  expect(await codexWorkerAdmitted(worker, crypto.randomUUID())).toBe(false);
+  expect(await codexWorkerAdmitted({ ...worker, LEGION_GENERATION: "6" }, nativeThread)).toBe(false);
+  expect(await codexWorkerAdmitted({ ...worker, DISPATCH_TOKEN_BROKER: "0" }, nativeThread)).toBe(false);
+  renameSync(receipt, `${receipt}.gone`);
+  expect(await codexWorkerAdmitted(worker, nativeThread)).toBe(false);
+});
 
 test("the native Kubernetes Codex thread trades its projected identity for Dispatch, Envoy and NATS", async () => {
   const { broker, env, home, file } = await nativePod();

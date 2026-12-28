@@ -1,3 +1,9 @@
+import type {
+  AgentStreamApprovalAck,
+  AgentStreamApprovalDecision,
+  AgentStreamToolApproval,
+} from "@legion/contracts"
+
 export const MOD_HEALTH_MARKER = "claude-envoy-mod"
 
 export const MOD_POLL_HOLD_MS = 5_000
@@ -17,6 +23,8 @@ export const MOD_ROUTE_EVENTS = "/events"
 export const MOD_ROUTE_RESULTS = "/results"
 
 export const MOD_ROUTE_REQUESTS = "/requests"
+
+export const MOD_ROUTE_DIALOG = "/tool-approval"
 
 export const MOD_SOCKET_PATH_MAX_BYTES = 100
 
@@ -236,12 +244,35 @@ export interface ModWithdrawal {
   readonly error?: string
 }
 
+export interface ModApprovalEvent {
+  readonly kind: "tool-approval"
+  readonly sessionId: string
+  readonly approval: AgentStreamToolApproval
+}
+
+export type ModDialogCommand =
+  | { readonly kind: "watch" }
+  | {
+      readonly kind: "decide"
+      readonly sessionId: string
+      readonly decision: AgentStreamApprovalDecision
+    }
+  | {
+      readonly kind: "stop"
+      readonly sessionId: string
+      readonly turnId: string
+      readonly requestId: string | null
+      readonly deadline: number
+    }
+
 export type ModEvent =
+  | ModApprovalEvent
   | {
       readonly kind: "hello"
       readonly sessionId: string
       readonly claudeVersion: string
       readonly interactive: boolean
+      readonly managedPane?: true
     }
   | { readonly kind: "session-id"; readonly sessionId: string }
   | { readonly kind: "session-end"; readonly reason: ModSessionEndReason }
@@ -418,8 +449,12 @@ export interface ModCallArguments {
     readonly message: ModUnreadMessage | ModStatusMessage
   }
   "session.state": undefined
+  "tool.approval": { readonly sessionId: string; readonly decision: AgentStreamApprovalDecision }
   "session.withdraw": {
     readonly turnId: string
+    // null means the managed controller must still have no open dialog.
+    // Omission is reserved for an unmanaged terminal.
+    readonly requestId?: string | null
     readonly token: string
     readonly deadline: number
     readonly waiting: readonly string[]
@@ -457,6 +492,7 @@ export interface ModCallResults {
       }
     | { readonly deny: string; readonly as: "row" | "prompt"; readonly uuid?: undefined }
   "session.state": ModSessionState
+  "tool.approval": AgentStreamApprovalAck
   "session.withdraw": { readonly armed: boolean }
   "session.withdraw-cancel": { readonly cancelled: boolean; readonly stop?: ModWithdrawal }
   "composer.prepare": { readonly deny?: string }

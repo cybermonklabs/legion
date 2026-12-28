@@ -886,7 +886,7 @@ describe("the sender of a row this plugin delivered", () => {
     ])
   })
 
-  test("main's record of a queued Send names the Send by its position, and not the earlier hand-run line of the same words", () => {
+  test("a byte offset without a client ID cannot turn a hand-run queue into a Dispatch Send", () => {
     const state = join(directory, "main-records")
     mkdirSync(join(state, "turns", "thread-1.queued"), { recursive: true })
     const handRun = userMessageLine("hand-run", "Words W", queueClientId(QUEUED_AT + 10))
@@ -915,16 +915,7 @@ describe("the sender of a row this plugin delivered", () => {
 
     expect(events.filter((event) => event.kind === "user" || event.kind === "event")).toEqual([
       { at, content: "Words W", id: "hand-run", kind: "event", origin: QUEUED_SENDER_NOT_RECORDED },
-      {
-        at,
-        attachments: [],
-        dispatchMessageId: "send-w",
-        id: "send",
-        kind: "user",
-        take: { messageId: "send-w", sessionId: "thread-1" },
-        text: "Words W",
-        texts: ["Words W"],
-      },
+      { at, content: "Words W", id: "send", kind: "event", origin: QUEUED_SENDER_NOT_RECORDED },
     ])
   })
 
