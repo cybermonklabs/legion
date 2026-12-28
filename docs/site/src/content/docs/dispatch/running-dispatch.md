@@ -882,9 +882,14 @@ primary limit, and GitHub names the counter in a refusal too: about 6 + 2N core 
 each such installation from each server, N being the App's installations. A secondary limit is
 different: GitHub asks a client to send nothing while one holds, and may ban an integration that
 goes on. So once GitHub answers one of this server's calls with an installation's token with a
-secondary limit, the server sends that installation's reading nothing for the full wait GitHub
-names: `Retry-After`, else until `x-ratelimit-reset` when the answer has no requests remaining,
-else one minute. The line carries the hold as its `error`. While `github_rate_limits` keeps a hold
+refusal whose hold ends at no reset, the server sends that installation's reading nothing until the
+hold ends. The hold is the one the shared refusal rule reads for each answer (githubrate's
+`HoldOf`): the latest of the `Retry-After` of any 4xx but a 401, a permission's refusal among them;
+the wait of a secondary limit, of a 429 the rule cannot classify and of a primary limit with no
+`x-ratelimit-reset` (`Retry-After`, else one minute); and one minute for a 403 or a 422 the rule
+cannot classify whose message mentions a rate limit. A hold that ends at the reset of an answer
+with no requests remaining is the primary limit's and holds no reading. The line carries the hold
+as its `error`. While `github_rate_limits` keeps a hold
 on every transport of the installation, the reading sends nothing with the installation's token
 either, and its line carries that hold as its `error`: a secondary limit another server met, or a
 limit a release before migration `20261222194400` recorded, whose kind no server can tell. A

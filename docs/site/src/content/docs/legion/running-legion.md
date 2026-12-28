@@ -464,12 +464,16 @@ or a refused list keeps the resets the installation's last readings read, a fail
 where it read the core counter before it failed, so the pass before them still runs; an
 installation the list no longer holds is forgotten with them. A reading that fails in a counter's
 last minute still counts as that minute's reading, so a failing installation is read once there
-rather than pass after pass. An installation that a secondary limit holds, because GitHub
-answered one of the daemon's calls with that installation's token with one, is sent nothing for
-the full wait GitHub names: `Retry-After`, else until `x-ratelimit-reset` when the answer has no
-requests remaining, else one minute.
-Its line carries the hold as its `error`. A primary limit holds no reading, since its refusal still
-names the spent counter. A line's `error` holds at most 1,024 bytes: a longer one, such as a refusal carrying
+rather than pass after pass. An installation is sent nothing while GitHub's answer to one of the
+daemon's calls with that installation's token holds it with a hold that ends at no reset. The hold
+is the one the shared refusal rule reads for each answer (githubrate's `HoldOf`): the latest of the
+`Retry-After` of any 4xx but a 401, a permission's refusal among them; the wait of a secondary
+limit, of a 429 the rule cannot classify and of a primary limit with no `x-ratelimit-reset`
+(`Retry-After`, else one minute); and one minute for a 403 or a 422 the rule cannot classify whose
+message mentions a rate limit.
+Its line carries the hold as its `error`. A primary limit, a hold that ends at the reset of an
+answer with no requests remaining, holds no reading, since its refusal still names the spent
+counter. A line's `error` holds at most 1,024 bytes: a longer one, such as a refusal carrying
 GitHub's whole body, is cut at a whole character and ends with the length it was cut from. Each
 pass lists every App before it reads any installation, then reads the installations of every App
 in a counter's last minute first, the soonest reset first, then the rest.
@@ -498,9 +502,9 @@ App's list no longer holds, gets one last message with `leaving: true`. Each mes
 installation's live rate windows as the daemon's own answers from GitHub named them, the daemon's
 calls since that scope's last message by caller kind (each kind of the rate reading's list above,
 `other` among them, and `token_mint`, each with no calls where it made none), rate resource and
-status class (`2xx`, `304`, `3xx`, `4xx`, `5xx`, or `error` for no answer), and each secondary
-limit the daemon met since then as a hold of
-cause `secondary_limit`. It makes no call to GitHub. Its subjects are
+status class (`2xx`, `304`, `3xx`, `4xx`, `5xx`, or `error` for no answer), and each hold the
+daemon met since then: of cause `primary_limit` where it ends at the reset of an answer with no
+requests remaining, else of cause `secondary_limit`. It makes no call to GitHub. Its subjects are
 `notifications.envoy.github_rate.<account>._` for an installation,
 `notifications.envoy.github_rate._app.<app id>` for an App and
 `notifications.envoy.github_rate._none.legion-daemon` for the daemon's own scope. Its `program` and
