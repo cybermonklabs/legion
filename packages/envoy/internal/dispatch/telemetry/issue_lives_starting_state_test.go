@@ -1,7 +1,6 @@
 package telemetry_test
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -205,9 +204,7 @@ func TestTheMigrationStoresAgainTheTimelinesOfDoneStartingStates(t *testing.T) {
 		t.Errorf("control: with no snapshot, events.first_starts:\n got %s\nwant %s", got, beforeStarts)
 	}
 
-	if _, err := telemetry.Migrate(t.Context(), schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }); err != nil {
-		t.Fatalf("apply the migration %d: %v", startingStateVersion, err)
-	}
+	migrateThrough(t, store, startingStateVersion)
 	refreshTimeline(t, store)
 	if got := timelineRows(t, store, startingFinishedQuery); got != startingFinished {
 		t.Errorf("events.issues_finished after the migration and one refresh:\n got %s\nwant %s", got, startingFinished)

@@ -2406,7 +2406,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   });
 
   test("control: a cleared write clears its own word in its own file, and nothing else", () => {
-    const file = "scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh";
+    const file = "scripts/e2e/lib/cleared-here.sh";
     const elsewhere = "scripts/e2e/lib/elsewhere.sh";
     const listed = '"DATABASE_URL=$base"';
     const other = '"DATABASE_URL=$database_url"';
@@ -2421,23 +2421,28 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       });
       return answer;
     };
-    expect(read(file, listed)).toEqual({ found: [`${file}:3: ${listed}`], met: true });
-    expect(read(elsewhere, listed)).toEqual({
-      found: [`${elsewhere}:2: DATABASE_URL (through $@)`, `${elsewhere}:3: ${listed}`],
-      met: false,
-    });
-    expect(read(file, other)).toEqual({
-      found: [`${file}:2: DATABASE_URL (through $@)`, `${file}:3: ${other}`],
-      met: false,
-    });
-    expect(read(file, listed, 'base="TOKEN=$t"')).toEqual({
-      found: [
-        `${file}:3: TOKEN (through $@)`,
-        `${file}:4: ${listed}`,
-        `${file}:4: TOKEN (through $base)`,
-      ],
-      met: true,
-    });
+    cleared = new Set([`${file}: ${listed}`]);
+    try {
+      expect(read(file, listed)).toEqual({ found: [`${file}:3: ${listed}`], met: true });
+      expect(read(elsewhere, listed)).toEqual({
+        found: [`${elsewhere}:2: DATABASE_URL (through $@)`, `${elsewhere}:3: ${listed}`],
+        met: false,
+      });
+      expect(read(file, other)).toEqual({
+        found: [`${file}:2: DATABASE_URL (through $@)`, `${file}:3: ${other}`],
+        met: false,
+      });
+      expect(read(file, listed, 'base="TOKEN=$t"')).toEqual({
+        found: [
+          `${file}:3: TOKEN (through $@)`,
+          `${file}:4: ${listed}`,
+          `${file}:4: TOKEN (through $base)`,
+        ],
+        met: true,
+      });
+    } finally {
+      cleared = undefined;
+    }
   });
 
   // Each refusal is a named exception with a checked reason: either no secret-named setting
@@ -2463,12 +2468,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The runner-steps test gives the client --env NAME=x for each name the runner sets in a step, and expects a refusal. Every value is the letter x.",
-        refused: [
-          'scripts/e2e/lib/daemon-go-job-script-runner-steps.test.sh:75: refused "$name=x": a setting whose name is a variable, known only at run time',
-        ],
-      },
-      {
         why: "await_start runs the readiness command after its first four arguments. The one shell among its callers' commands is the bash -c in results-many-heads.sh's start_stack. Its text reads a listener's /healthz at the URL it is given.",
         refused: [
           'scripts/e2e/lib/rig.sh:254: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
@@ -2481,7 +2480,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "Each bash -c names its library in an argument. daemon-go-job.sh's daemon_go_fetch_jj, jj_digest and jj_version use the checkout's .github/scripts/ci-tools.sh under $root. Only CI_TOOLS_MANIFEST comes from the tested tree. daemon_go_nats_copy, nats_recipe and the bucket test use lib/daemon-go-job-run.sh. The scan reads both files.",
+        why: "Each bash -c names its library in an argument. daemon-go-job.sh's daemon_go_fetch_jj, jj_digest and jj_version use the checkout's .github/scripts/ci-tools.sh under $root. Only CI_TOOLS_MANIFEST comes from the tested tree. daemon_go_nats_copy and nats_recipe use lib/daemon-go-job-run.sh. The scan reads both files.",
         refused: [
           ...[399, 526, 529].map(
             (line) =>
@@ -2491,15 +2490,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
             (line) =>
               `scripts/e2e/daemon-go-job.sh:${line}: . "$1": a source in text another shell runs, whose file this reader cannot name`
           ),
-          'scripts/e2e/lib/daemon-go-job-bucket.test.sh:162: . "$1": a source in text another shell runs, whose file this reader cannot name',
         ],
-      },
-      {
-        why: "tar-pin.sh prints each container's release name from its image's /etc/os-release, which holds assignments and starts nothing.",
-        refused: [112, 152].map(
-          (line) =>
-            `scripts/e2e/tar-pin.sh:${line}: . /etc/os-release: a source in text another shell runs, whose file this reader cannot name`
-        ),
       },
       {
         why: "process-tree.sh's procs_naming assigns local batch fixed single-quoted shell text. Its xargs bash -pc command takes procs_naming as argv[0], then -e patterns and environment-file paths as positional inputs, not shell source. NAMING_MOVED holds the fixed local moved awk program or nothing. No caller text is interpolated into shell or awk source. These settings hold programs, not credentials.",
@@ -2584,19 +2575,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "checkpoint's callers in hnsw-freeze.sh's run_stage, build, control and top-level commands pass closed evidence files and their names. They hold stage records, identities, hashes and proof results. checkpoint constructs name from cf-$mode and that evidence name, then launches RT_STORE put with only PATH and TMPDIR in its environment. The $1 and $name words are file/name inputs, not shell source or secret-named settings. These exceptions cover only that forwarding site.",
-        refused: [
-          'scripts/e2e/lib/hnsw-freeze.sh:44: ""$1"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
-          'scripts/e2e/lib/hnsw-freeze.sh:44: ""$name"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
-        ],
-      },
-      {
-        why: "run_stage in hnsw-freeze.sh shifts its label and log before forwarding the remaining arguments. Its callers in cleanup, build, control and the scenarios and seed branches run go build/clean, rm, freeze-test, or the local fetch_baseline/archive_baseline functions. Those literal commands take build options, scratch/evidence paths, proof modes and commit identities, not secret-named settings. DATABASE_URL stays in the environment. This exception covers the forwarding site, not arbitrary shell programs.",
-        refused: [
-          'scripts/e2e/lib/hnsw-freeze.sh:72: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
-        ],
-      },
-      {
         why: "plan-pointer-drive.sh's run_attempt gives start_process bash and packages/dispatch/e2e/run-server.sh, with DATABASE_URL and its other settings as prefix environment assignments. start_process in rig.sh runs these words after shifting the service name. The reader retains bash in the combined arguments but does not bind its script operand. No secret-named setting is in these command arguments.",
         refused: [
           'scripts/e2e/lib/rig.sh:438: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
@@ -2609,7 +2587,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The command strings run readiness checks, record process pids, enter role namespaces, mount or shut down NFS clients, fetch repository refs, compare package versions, or write and remove scratch files. share-volumes-kind.sh's token is a written-by-pod timestamp, not a credential. In github-apps.sh, app_token_mint_key gives app_token_mint_command the review_app_key_command supplied by the operator. Its sh -c runs that provider command and captures its private-key output in a private file. require_app_inputs rejects pasted PEM and base64 keys as command text. The harness does not interpolate the key into that text; the exception does not prove arbitrary operator-supplied commands credential-free. The claim token in claude-backend-tmux.sh's claims-list readiness check is not a NAME= setting. This rule does not cover credentials in other argument forms.",
+        why: "The command strings run readiness checks, record process pids, enter role namespaces, mount or shut down NFS clients, fetch repository refs, compare package versions, or write and remove scratch files. share-volumes-kind.sh's token is a written-by-pod timestamp, not a credential. In github-apps.sh, app_token_mint_key gives app_token_mint_command the review_app_key_command supplied by the operator. Its sh -c runs that provider command and captures its private-key output in a private file. require_app_inputs rejects pasted PEM and base64 keys as command text. The harness does not interpolate the key into that text; the exception does not prove arbitrary operator-supplied commands credential-free. The claim token in claude-backend-tmux.sh's claims-list readiness check is not a NAME= setting. pane-rig.sh's string starts the pane rig's daemon in the outer tmux session; pane_rig_launch_daemon builds it only from fixed words and quoted paths, and it holds no secret. This rule does not cover credentials in other argument forms.",
         refused: [
           "scripts/e2e/claude-backend-tmux.sh:879: sh \"'$work/legion' state --json --config '$work/legion.yaml' | jq -e --arg issue '$issue' '.admission.active == [\\$issue]' >/dev/null\": a command string that is not literal text, which this reader does not read",
           "scripts/e2e/claude-backend-tmux.sh:1019: sh \"'$work/legion' claims list --json --config '$work/legion.yaml' --operator-token-file '$work/operator-token' |\n    jq -e --arg token '$token' --argjson gen '$generation' '.claims[] | select(.token == \\$token) | .generation > \\$gen' >/dev/null\": a command string that is not literal text, which this reader does not read",
@@ -2623,6 +2601,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           ),
           'scripts/e2e/issue-pod-start-kind.sh:159: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/lib/github-apps.sh:489: sh "$command": a command string that is not literal text, which this reader does not read',
+          'scripts/e2e/lib/pane-rig.sh:336: /bin/sh "$command": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/multi-repo-acceptance.sh:263: trap "rm -f $quoted_tmp; cleanup; exit 130": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/multi-repo-acceptance.sh:265: trap "rm -f $quoted_tmp; cleanup; exit 143": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/multi-repo-acceptance.sh:554: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
@@ -2639,7 +2618,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
               line +
               ': trap "rm -f \\"$tmp\\"": a command string that is not literal text, which this reader does not read'
           ),
-          'scripts/e2e/tar-pin.sh:134: sh "$dpkg_answer": a command string that is not literal text, which this reader does not read',
         ],
       },
       {
@@ -2715,7 +2693,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/lib/install-model-gateway.sh:327: "$reason": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"',
           'scripts/e2e/lib/install-model-gateway.sh:329: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"',
           'scripts/e2e/nats-callout-sessions.sh:236: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2}" "$*" "${!pid_var}" "${!instance_var}"',
-          'scripts/e2e/tar-pin.sh:87: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2}" "$*" "${!pid_var}" "${!instance_var}"',
         ],
       },
       {
@@ -2914,13 +2891,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The tar pin's ARG values are TAR_VERSION and two SHA-256 digests; problems reports malformed ARG NAME= lines, not a secret setting.",
-        refused: [
-          'scripts/e2e/lib/tar-pin-verdict.sh:84: "${values[i]}": an array whose words come at run time, from ${line#"ARG ${names[i]}="}',
-          'scripts/e2e/lib/tar-pin-verdict.sh:90: "$problems": an array whose words come at run time, from "; it holds ${counts[i]} ARG ${names[i]}= lines, where a pin holds one" ${line#"ARG ${names[i]}="}',
-        ],
-      },
-      {
         why: "The indirect value in multi-repo-acceptance.sh's repository-input loop is an owner/name checked against repo_shape_re. printf %q quotes it only for fail's diagnostic message. It is not a credential.",
         refused: [
           'scripts/e2e/multi-repo-acceptance.sh:163: "$(printf \'%q\' \\"${!name}\\")": a substitution whose words come at run time, from "${!name}"',
@@ -2930,7 +2900,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         why: "The fail functions' $* joins diagnostic messages. The names CLEAN_SESSION_STOP_PG_DSN, LEGION_TEST_PG_DSN and ENVOY_SESSION_STATES_PG_DSN are the variable names that require_loopback_env and require_loopback_dsn take, not their DSN values.",
         refused: [
           'scripts/e2e/nats-callout-sessions.sh:236: "$*": a join by IFS\'s first character after a secret-named name (CLEAN_SESSION_STOP_PG_DSN LEGION_TEST_PG_DSN ENVOY_SESSION_STATES_PG_DSN), which may supply its `=`',
-          'scripts/e2e/tar-pin.sh:87: "$*": a join by IFS\'s first character after a secret-named name (CLEAN_SESSION_STOP_PG_DSN LEGION_TEST_PG_DSN ENVOY_SESSION_STATES_PG_DSN), which may supply its `=`',
         ],
       },
       {
@@ -2963,12 +2932,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         why: "kept is a nameref to head_dirs or base_dirs in plan-pointer-drive.sh's summary loop, the run's kept directories.",
         refused: [
           'scripts/e2e/plan-pointer-drive.sh:554: "${kept[@]}": an array whose words come at run time, from $kept',
-        ],
-      },
-      {
-        why: "read_to runs one read of the run's own, a function named at each of its calls in capture. None is a shell.",
-        refused: [
-          'scripts/e2e/workflow-production.sh:328: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
       },
     ];
