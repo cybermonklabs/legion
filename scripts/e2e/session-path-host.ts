@@ -7,6 +7,7 @@ import { projectedToken } from "../../packages/cipher-client/src/projected-token
 import { type BrokerToken, BrokerTokenClient } from "../../packages/cipher-client/src/token-client";
 import { PATH_TRY_AGAIN } from "../../packages/cipher-client/src/wire";
 import {
+  brokerRedialDelays,
   connectNats,
   NATS_DIAL_PLAN,
   natsConnectionOptions,
@@ -136,7 +137,10 @@ await broker.ready({ waitForReady: true });
 const credential = { kind: "broker", broker } as const;
 const connection = await connectNats(
   connect,
-  natsConnectionOptions({ servers: [config.hub], name: "session-path-host", credential }),
+  {
+    ...natsConnectionOptions({ servers: [config.hub], name: "session-path-host", credential }),
+    reconnectDelayHandler: brokerRedialDelays(broker, () => 0),
+  },
   NATS_DIAL_PLAN,
   {
     credential,
