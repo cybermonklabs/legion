@@ -55,9 +55,6 @@ func streamEpochAnswer(stream string, data []byte) (int64, error) {
 		}
 		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, answer.Error)
 	}
-	if err := answeredByLeader(answer.Cluster); err != nil {
-		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)
-	}
 	if epoch := StreamEpoch(answer.Created); epoch > 0 {
 		return epoch, nil
 	}
