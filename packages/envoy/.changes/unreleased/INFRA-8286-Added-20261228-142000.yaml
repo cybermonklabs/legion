@@ -2,7 +2,7 @@ kind: Added
 body: |-
   Dispatch writes the traffic measurement's event lines on standard error, each one JSON object in
   Cloud Logging's form: `envoy.role_send` for each of its outbox's sends to a role,
-  `envoy.durable_ack` for each acknowledgement, nak, term and give-up on its durables,
+  `envoy.durable_ack` for each acknowledgement, nak and give-up on its durables,
   `envoy.jetstream_api_error` for each JetStream API error answer it handles, and `envoy.mark`
   every 60 seconds. On `dispatch-ci` it writes `nak` for each hand-back; `give_up` and no `ack` for
   the acknowledgement of a message it will never apply (parked as poison or undecodable, or refused
