@@ -230,8 +230,15 @@ func TestTheModelIsToldThatASearchWasIncomplete(t *testing.T) {
 			t.Parallel()
 			search := row.reads()
 			search.incomplete = true
-			if got, want := given(t, search), row.want(given(t, row.reads())); got != want {
+			got, complete := given(t, search), given(t, row.reads())
+			if want := row.want(complete); got != want {
 				t.Errorf("an incomplete search gives the model:\n%s\nwant:\n%s", got, want)
+			}
+			found, starts := strings.CutPrefix(complete, asked+"\n\n")
+			found, ends := strings.CutSuffix(found, going.BlockNoneGuide)
+			_, listed, _ := strings.Cut(found, ":\n")
+			if !starts || !ends || strings.TrimSpace(listed) == "" || complete == got {
+				t.Errorf("a complete search gives the model:\n%s\nwant the question, the heading of the items with text under it, the block guide, and no note of an incomplete search", complete)
 			}
 		})
 	}
