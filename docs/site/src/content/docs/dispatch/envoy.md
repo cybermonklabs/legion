@@ -640,12 +640,14 @@ With a role publish that asks for a keep time (`keep_for`, below), it is one of 
 If a Dispatch copy expires, the listener stores an expiry notice for Dispatch instead of a dead letter.
 A failed keep is not a `404` in these cases. A keep that is too large is the `413`, also for a
 message that the stream already knows and whose copy was handed over or has ended: the answer says both. A keep of a
-message that the stream already knows, when the listener cannot read the copy or, for a reason other
+message that the stream already knows, when the listener cannot read the copy or how far the role has read, or, for a reason other
 than its size, cannot keep a new one after that copy has ended, is the `503` with `Retry-After: 1` that says so: send it again under
-the same key. A keep that may
+the same key. An unread copy raises no exception, because it can still wait for the role's next
+holder, and costs the sender one. A keep that may
 have stored the copy, because its publish was not acknowledged or an earlier attempt of it is still
 in process, is the `503` with code `maybe_stored`, also when a later attempt of it was denied: send
-it again under the same key. The last is a keep while
+it again under the same key. A keep whose error does not say whether anything was stored is the
+`503` with `Retry-After: 1` and without that code. The last is a keep while
 the stream does not capture the role's kept lane `notifications.envoy.kept.role.<role>`, as during a
 hub move's quiesce. When a read of its subjects made for the request confirms that, the listener sends nothing and answers the `503` with `Retry-After: 1` that says the message was not
 sent and may be sent again later. When no such read confirms it, because the subjects the listener
@@ -663,7 +665,7 @@ again by a later walk, and a repeated wake report by the next sweep. A keep made
 has no connection to NATS, and gets none back within those two seconds, sends nothing whatever the
 stream captures: the role publish is the `404` above, with its exception, and a send that Dispatch
 marks with a role is the `503` with `Retry-After: 1` that says the message bus did not answer. Each
-costs the sender one, for the role's wake report. When a publish repeats a message that is already kept and the listener cannot read the kept copy, or how far the role has read, the answer is a `503` with `Retry-After: 1` and no exception, because the copy can still wait for the role's next holder; it costs the sender one too. If the holder does not take
+costs the sender one, for the role's wake report. If the holder does not take
 the message's delivery mode, the refusal is
 `403`; and if four seconds pass and the stream can hold no forward of the message, it is
 `504` naming the holder, with the reason `delivery_failed`, and that message is not kept: send it
