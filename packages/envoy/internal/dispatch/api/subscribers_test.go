@@ -38,7 +38,8 @@ type fakeListener struct {
 	calls           []unsubscribeCall
 	failUnsubscribe bool
 	requests        []string
-	// refuseList, when set, answers a list read (its path: /v1/interests/ or /v1/sessions) in
+	// refuseList, when set, sees each list read first, by its path (/v1/interests/ or /v1/sessions).
+	// It answers the read itself and returns true, or returns false to leave it to the listener.
 	refuseList func(w http.ResponseWriter, path string) bool
 	// lacks, when set, says which subjects' reads of one session's interests answer 404.
 	lacks func(subject string) bool
