@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// rulesBothWays judges each frame by the live rules and by what the expiry walk keeps of it, which a session is told by
-// once the message itself is gone.
 type rulesBothWays struct {
 	sessionID string
 	sessions  *session.SessionRegistry

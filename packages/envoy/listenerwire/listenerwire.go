@@ -310,14 +310,11 @@ type SubscribeRequest struct {
 }
 
 type SubscribeDelivery struct {
-	Consumer bool             `json:"consumer,omitempty"`
-	Epoch    string           `json:"epoch,omitempty"`
-	Resume   *SubscribeResume `json:"resume,omitempty"`
-	// ConfirmsGap says the client saves each keyed gap notice before it confirms it. Every
-	// registration replaces it, so an older client on the session's id ends the repeats.
-	ConfirmsGap bool `json:"confirms_gap,omitempty"`
-	// ConfirmedGap is the key of the notice the client has saved.
-	ConfirmedGap *GapKey `json:"confirmed_gap,omitempty"`
+	Consumer     bool             `json:"consumer,omitempty"`
+	Epoch        string           `json:"epoch,omitempty"`
+	Resume       *SubscribeResume `json:"resume,omitempty"`
+	ConfirmsGap  bool             `json:"confirms_gap,omitempty"`
+	ConfirmedGap *GapKey          `json:"confirmed_gap,omitempty"`
 }
 
 type SubscribeResume struct {

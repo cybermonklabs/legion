@@ -98,8 +98,6 @@ func (e *KnownExpiry) take(read func(ExpiryCandidate) bool) {
 	})
 }
 
-// open returns the open set of facts, and opens it after a sequence where it is closed. What an open set is accounted
-// for through stays so: no event takes its place back, or mail that a search has read counts once more.
 func (e *KnownExpiry) open(streamID string, facts ExpiryAccessFacts, after uint64) *ExpiryOpenSet {
 	for i := range e.Open {
 		if e.Open[i].StreamID == streamID && e.Open[i].AccessFacts.Equal(facts) {
