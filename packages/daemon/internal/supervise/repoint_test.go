@@ -234,6 +234,10 @@ func TestAStaleRoleProfileMidTurnRelaunchesOnlyAfterTheTurnEnds(t *testing.T) {
 
 			h.must(staleAfterTurn(h, detail))
 			h.must(staleAfterTurn(h, detail))
+			// No timer ends the hold: a week on the clock fires every timer the claim holds, and
+			// the next reading of the moved address still waits for the turn.
+			h.advance(7 * 24 * time.Hour)
+			h.must(staleAfterTurn(h, detail))
 
 			h.wantState(StateWorking)
 			h.wantCalls("Resume", 0)

@@ -295,14 +295,16 @@ func (m *movedAddressRig) awaitHold() {
 	}
 }
 
-// awaitRedialled waits for the launcher and the worker shim of the moved stream to reach the
-// restarted daemon through the stand-in Service on the first daemon's port.
+// awaitRedialled waits for two connections through the stand-in Service on the first daemon's
+// port, the launcher's and the worker shim's redials of the moved stream. The count alone cannot
+// tell the clients apart: the turn's end and the reported exit the tests wait for next show each
+// client reached the restarted daemon.
 func (m *movedAddressRig) awaitRedialled() {
 	if m.kind != movedWorkerStream {
 		return
 	}
-	idleRigEventually(m.t, "the launcher and the worker shim of "+m.issue.key+" redialling the first daemon's stream port", func() bool {
-		return m.old.accepted.Load() >= 2
+	idleRigEventually(m.t, "two connections of "+m.issue.key+" carried from the first daemon's stream port", func() bool {
+		return m.old.carried.Load() >= 2
 	})
 }
 
@@ -420,7 +422,7 @@ func movedAddressIdle(t *testing.T, kind movedAddressKind) {
 type movedRoute struct {
 	listener net.Listener
 	target   string
-	accepted atomic.Int64
+	carried  atomic.Int64
 
 	mu     sync.Mutex
 	conns  []net.Conn
@@ -452,7 +454,6 @@ func (r *movedRoute) serve() {
 		if err != nil {
 			return
 		}
-		r.accepted.Add(1)
 		upstream, err := net.Dial("tcp", r.target)
 		if err != nil {
 			_ = conn.Close()
@@ -461,6 +462,7 @@ func (r *movedRoute) serve() {
 		if !r.carry(conn, upstream) {
 			return
 		}
+		r.carried.Add(1)
 		go movedPipe(upstream, conn)
 		go movedPipe(conn, upstream)
 	}

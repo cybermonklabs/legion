@@ -465,6 +465,33 @@ func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 			detail:  []string{movedAddress{connectFlag, movedStreamURL, testOptions().StreamURL}.String()},
 		},
 		{
+			row:       "9 a moved worker stream with no container status whose launcher has not reached this daemon waits for the turn",
+			objects:   withPod(modeRunning, nil, recorded, sandboxUID, corev1.PodStatus{Phase: corev1.PodRunning}, launchedUnder(moveStream)),
+			want:      runtime.StaleAddress,
+			afterTurn: true,
+			detail:    []string{"has not reached this daemon", "it has no status for container " + workerContainer},
+		},
+		{
+			row:      "8 a moved worker stream with no container status whose launcher reports the recorded generation exited is gone",
+			objects:  withPod(modeRunning, nil, recorded, sandboxUID, corev1.PodStatus{Phase: corev1.PodRunning}, launchedUnder(moveStream)),
+			launcher: exited,
+			want:     runtime.Gone,
+			detail:   []string{"reports generation 1 exited"},
+		},
+		{
+			row:     "9 a moved worker stream whose launcher has not reached this daemon, beside an unreadable record, is replaced at once",
+			objects: withRecord(withPod(modeRunning, nil, recorded, sandboxUID, running, launchedUnder(moveStream)), "{not json"),
+			want:    runtime.StaleAddress,
+			detail:  []string{movedAddress{connectFlag, movedStreamURL, testOptions().StreamURL}.String(), "the address record " + addressesAnnotation(claim.RoleTester) + " is unreadable"},
+		},
+		{
+			row:       "9 a moved worker stream whose launcher has not reached this daemon, beside a generation's moved daemon URL, waits for the turn",
+			objects:   withRecord(withPod(modeRunning, nil, recorded, sandboxUID, running, launchedUnder(moveStream)), recordUnder(movedDaemon, 1)),
+			want:      runtime.StaleAddress,
+			afterTurn: true,
+			detail:    []string{"has not reached this daemon", movedAddress{connectFlag, movedStreamURL, testOptions().StreamURL}.String()},
+		},
+		{
 			row:       "9 a moved worker stream beside a generation's moved daemon URL names both and waits for the turn",
 			objects:   withRecord(withPod(modeRunning, nil, recorded, sandboxUID, running, launchedUnder(moveStream)), recordUnder(movedDaemon, 1)),
 			launcher:  alive,

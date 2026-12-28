@@ -130,6 +130,109 @@ func TestARoleWhoseLauncherDialsAMovedStreamWaitsForItsTurnUntilItsGenerationEnd
 	}
 }
 
+// An exit the launcher reported is evidence of that exit after the launcher's route is gone; loss
+// of contact alone proves none, and a later launcher's hello leaves only what it reports.
+func TestAnExitReportedBeforeAMovedStreamsLauncherLostContactEndsTheGeneration(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		what      string
+		reported  func(loc runtime.Locator) shimwire.LauncherState
+		want      runtime.ObservationKind
+		afterTurn bool
+		detail    string
+	}{
+		{what: "the recorded generation exited",
+			reported: func(loc runtime.Locator) shimwire.LauncherState {
+				return shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: loc.Sandbox.Generation, Code: 143, Signal: "terminated"}}
+			},
+			want: runtime.Gone, detail: "then its launcher lost contact with this daemon"},
+		{what: "the recorded generation ran",
+			reported: func(loc runtime.Locator) shimwire.LauncherState {
+				return shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: loc.Sandbox.Generation, PID: 42}}
+			},
+			want: runtime.StaleAddress, afterTurn: true, detail: "has not reached this daemon"},
+		{what: "an earlier generation exited",
+			reported: func(loc runtime.Locator) shimwire.LauncherState {
+				return shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: loc.Sandbox.Generation - 1, Code: 0}}
+			},
+			want: runtime.StaleAddress, afterTurn: true, detail: "has not reached this daemon"},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			t.Parallel()
+			g, loc := movedStreamRig(t)
+			if loc.Sandbox.Generation < 1 {
+				t.Fatalf("the recorded generation is %d, want one with an earlier generation below it", loc.Sandbox.Generation)
+			}
+			g.reportLauncher(workerToken, tc.reported(loc))
+			g.r.launchers.mu.Lock()
+			session := g.r.launchers.sessions[workerToken]
+			g.r.launchers.mu.Unlock()
+			session.close()
+			obs := g.observed(loc)
+			if obs.Kind != tc.want || obs.AfterTurn != tc.afterTurn || !strings.Contains(obs.Detail, tc.detail) {
+				t.Fatalf("after its launcher reported and lost contact: observed %s with AfterTurn=%t (%s), want %s with AfterTurn=%t naming %q",
+					obs.Kind, obs.AfterTurn, obs.Detail, tc.want, tc.afterTurn, tc.detail)
+			}
+			g.r.launchers.accept(workerToken, launcherIssue(workerToken), g.keptSince(workerToken),
+				shimwire.LauncherHello{LauncherID: "test-later-" + string(workerToken), PodUID: loc.Sandbox.PodUID})
+			if obs := g.observed(loc); obs.Kind != runtime.StaleAddress || !obs.AfterTurn {
+				t.Fatalf("after a later launcher's hello, before its report: observed %s with AfterTurn=%t (%s), want the hold for the turn",
+					obs.Kind, obs.AfterTurn, obs.Detail)
+			}
+		})
+	}
+}
+
+// A move no turn waits for, in the record of the generation the claim runs, replaces it at once
+// even while its launcher has not reached this daemon; a move every turn waits for does not.
+func TestAMovedStreamBesideAGenerationsMoveNoTurnWaitsForIsReplacedAtOnceWhileItsLauncherIsUnreached(t *testing.T) {
+	t.Parallel()
+	brokered := func(o *Options) {
+		o.AgentSecrets = &AgentSecrets{URL: testBrokerURL, Audience: "agent-secrets", TokenExpiry: time.Hour, ExchangeAudience: testExchangeAudience}
+		o.DispatchURL, o.Dispatch = brokerDispatchFor(o.AgentSecrets)
+	}
+	stream := movedAddress{connectFlag, movedStreamURL, testOptions().StreamURL}.String()
+	for name, tc := range map[string]struct {
+		launched  func(*Options)
+		afterTurn bool
+		detail    string
+	}{
+		"its Dispatch URL moved": {
+			launched: func(o *Options) { o.DispatchURL = "https://dispatch-old.internal.example" },
+			detail:   movedAddress{"DISPATCH_URL", "https://dispatch-old.internal.example", testDispatchURL}.String(),
+		},
+		"its daemon URL moved": {
+			launched:  func(o *Options) { o.DaemonURL = movedDaemonURL },
+			afterTurn: true,
+			detail:    "has not reached this daemon",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			launched := addressRuntime(t, func(o *Options) { moveStream(o); tc.launched(o) })
+			labels := claimLabels(claim.RoleTester)
+			sandboxName := SandboxName(workerToken)
+			loc := sandboxLocator(workerToken, recorded)
+			pod := podObject(sandboxName, recorded, sandboxUID, labels, corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{
+				Name: workerContainer, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+			}}})
+			pod.Spec = podOf(t, launched, workerSpec(t))
+			record, err := launched.recordFor(claim.RoleTester, loc.Sandbox.Generation, launched.enrollsIn(&pod.Spec, claim.RoleTester), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := sandboxObject(t, sandboxName, sandboxUID, modeRunning, labels)
+			s.SetAnnotations(map[string]string{addressesAnnotation(claim.RoleTester): record})
+			g := newRig(t, []k8sruntime.Object{s, pod}, withoutController(), withOptions(brokered))
+			obs := g.observed(loc)
+			if obs.Kind != runtime.StaleAddress || obs.AfterTurn != tc.afterTurn || !strings.Contains(obs.Detail, stream) || !strings.Contains(obs.Detail, tc.detail) {
+				t.Fatalf("observed %s with AfterTurn=%t (%s), want %s with AfterTurn=%t naming %q and %q",
+					obs.Kind, obs.AfterTurn, obs.Detail, runtime.StaleAddress, tc.afterTurn, stream, tc.detail)
+			}
+		})
+	}
+}
+
 func wantMovedStreamRefusal(t *testing.T, g *rig, loc runtime.Locator, call string, err error, took time.Duration) {
 	t.Helper()
 	moved := movedAddress{connectFlag, movedStreamURL, testOptions().StreamURL}.String()
