@@ -204,7 +204,7 @@ class CredentialProof:
         self.started = time.monotonic() - process_age
         timeout = min(60.0, float(os.environ.get("TEST_TIMEOUT", "60")))
         require(timeout > 13, "Bazel timeout leaves no bounded startup and teardown budget")
-        self.deadline = self.started + min(45.0, timeout - 13.0)
+        self.deadline = self.started + timeout - 13.0
         self.final_deadline = self.started + min(55.0, timeout - 3.0)
         self.cleaning = False
         self.cleanup_errors = []

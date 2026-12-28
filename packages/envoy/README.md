@@ -87,11 +87,12 @@ Run the Go commands from `packages/envoy`:
 
 ```bash
 go build ./cmd/dispatch ./cmd/listener
-go test -timeout 20m ./...
-go test -count=1 -run '^TestName$' ./internal/bus/
+go test -tags testhooks -timeout 20m ./...
+go test -tags testhooks -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
+go vet -tags testhooks ./...
 go vet ./...
-bazel test //packages/envoy/checks/subject-order:subject_order_test
+bazel test //packages/envoy/checks/subject-order:all
 bash scripts/code-rules-vet.sh
 ```
 
@@ -101,11 +102,18 @@ Take the program from the row's `primary` tarball and check its sha256 against t
 
 Bazel's `dispatchboundary` Go analyzer checks Dispatch's imports of Envoy internals and raw bus handles when it compiles each package.
 `checks/subject-order/depguard.yml` holds the order of Dispatch's subjects, the wire families' imports, lib's, and the independent evaluation's, which golangci-lint's depguard checks over every tree of Dispatch's code, generated files included.
-CI runs it as `//packages/envoy/checks/subject-order:subject_order_test`, with golangci-lint at the version `.github/ci-tools.yaml` pins.
+CI runs it as `//packages/envoy/checks/subject-order:subject_order_test`, and over the files that build under `testhooks` as `subject_order_testhooks_test`, with golangci-lint at the version `.github/ci-tools.yaml` pins.
 
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
 run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the
 repository root).
+
+Run the module's tests with `-tags testhooks`:
+a run without the tag leaves out the tests in files constrained by `testhooks`, and still prints `ok`.
+The untagged `go vet ./...` checks the build that production runs.
+
+A test split out of `<name>_test.go` because it uses a hook goes in `<name>_hooks_test.go`, under `//go:build testhooks` or the origin file's constraint `&& testhooks`.
+A file that uses a hook in most of its lines keeps its name under the tag instead, so that a change of it on `main` merges, and what the untagged build needs of it goes in a file named for what that holds.
 
 Plain `go vet ./...` runs none of the code rules under `internal/lint`.
 `bash scripts/code-rules-vet.sh` uses the caller's Go caches: Go's vet key includes the analyzer binary's content, and the script adds the content of files the build leaves out because some analyzers read them too.
@@ -595,7 +603,7 @@ A token sees no private project unless it names it, whatever its project scope.
   Its payload requires the strings `commit` and `started_at` and permits only two other keys, `emits` and `emits_fields`; each list may be absent, null or an array.
   Each `emits` entry is a nonempty string, and each `emits_fields` entry matches the existing ECMAScript regex `/^[^:\s]+:[^:\s]+$/` in `DispatchServerStartedPayloadSchema`.
   Any other such payload is one no read can place.
-  A frame the readers cannot place in a project - a repeated, case-variant or `"__proto__"` key, a topic or role mark no read can tell, a Dispatch payload that is no event and no announcement, a project and issue key that disagree, or an event naming neither that is no person's message in the session's own conversation - is acknowledged undelivered under `reason="ambiguous_key"`, `"prototype_key"`, `"frame_unread"` or `"dispatch_project_unread"` while some private project is one the token does not name, and delivered once none is.
+  A frame the readers cannot place in a project - a repeated, case-variant or `"__proto__"` key, a topic or role mark no read can tell, a Dispatch payload that is no event and no announcement, a project and issue key that disagree, or an event naming neither, unless it is a person's message in the session's own conversation or a direct post to the session (a comment with no issue and no document), each on the session's own agent subject or its own Dispatch form - is acknowledged undelivered under `reason="ambiguous_key"`, `"prototype_key"`, `"frame_unread"` or `"dispatch_project_unread"` while some private project is one the token does not name, and delivered once none is.
   While the list cannot be read, a frame of any project the token does not name, and one the readers cannot place, is given back to the consumer unacknowledged and uncounted, and judged again at its redelivery.
   A message stored on the broker's lane or the notice lane reaches its session only under its writer's id, judged by its raw header block as stored and before the private rule, on every listener: the relay and the durable path acknowledge every other undelivered, the takeover pass copies none, and an edge relay socket answers a notice of one done, each counted in `envoy_lane_messages_refused_total{reason, path}`, `reason` one of `lane_header_block`, `lane_direct_get` and `lane_message_id`, and `path` one of `relay`, `durable`, `handover` and `socket_notice` (`internal/bus/lane_rule.go`, `cmd/listener/lane_rule.go`).
   The relay and the durable path read a lane message again by its sequence for that block, and give back one whose read fails to be judged at its redelivery.

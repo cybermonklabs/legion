@@ -215,15 +215,14 @@ func writeBusUnavailable(w http.ResponseWriter, err error) int {
 		reason := strings.TrimPrefix(err.Error(), errLateFrameUnsettled.Error()+": ")
 		return writeRetryableStoredError(w, fmt.Sprintf("%s: %s", lateFrameUnsettledPrefix, reason), true)
 	case errors.Is(err, errStoredCopyUnread):
-		return writeRetryableStoredError(w, storedCopyUnreadablePrefix+": try the same request again", mayHaveStored(err))
+		return writeRetryableStoredError(w, storedCopyUnreadablePrefix+": try the same request again", leavesStoreUnsettled(err))
 	}
-	inProcess := earlierAttemptInProcess(err)
-	if errors.Is(err, bus.ErrPublishDenied) && !inProcess {
+	inProcess, lookupFailed := earlierAttemptInProcess(err), errors.Is(err, errKeyedLookupFailed)
+	stored, full := mayHaveStored(err) && !lookupFailed, errors.Is(err, bus.ErrStreamFull)
+	if errors.Is(err, bus.ErrPublishDenied) && !stored && !inProcess {
 		writeJSONError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", listenerwire.PublishDeniedPrefix, err))
 		return http.StatusForbidden
 	}
-	lookupFailed := errors.Is(err, errKeyedLookupFailed)
-	stored, full := mayHaveStored(err) && !lookupFailed, errors.Is(err, bus.ErrStreamFull)
 	prefix := busUnansweredPrefix
 	switch {
 	case full:
