@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `messageDeliveryFields` declares `write_receipt` (`WRITE_RECEIPTS`: `pending` or `written`) and
+  `write_receipt_at`, both optional and nullable; null or absent means no receipt was promised and
+  says nothing of whether the session has the message. The event `message.written` and its payload,
+  `MessageWrittenEventPayloadSchema`, carry an attempt's new receipt. The OpenAPI documents describe
+  the accept's `write_receipt: "required"` promise, the `written` state of
+  `PUT /api/v2/messages/{id}/deliveries/{attempt}/state`, and the codes `WRITE_RECEIPT_INPUT` and
+  `WRITE_RECEIPT_UNACCEPTED`.
+time: 2026-12-28T22:17:54Z
+custom:
+    Issue: INFRA-10057

@@ -60,6 +60,7 @@ import type {
   MessageDeliveryEventPayload,
   MessageEventPayload,
   MessageWithdrawnEventPayload,
+  MessageWrittenEventPayload,
 } from "./dispatch-api-messages";
 import type {
   RoleUndeliveredEventPayload,
@@ -544,6 +545,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "message.withdrawn";
       readonly payload: MessageWithdrawnEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "message.written";
+      readonly payload: MessageWrittenEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "role.undelivered";

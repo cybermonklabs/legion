@@ -189,7 +189,11 @@ const POST_WRITE_TYPES = [
   "message.edited",
 ] as const;
 
-const POST_WRITES: ReadonlySet<string> = new Set([...POST_WRITE_TYPES, "message.withdrawn"]);
+const POST_WRITES: ReadonlySet<string> = new Set([
+  ...POST_WRITE_TYPES,
+  "message.withdrawn",
+  "message.written",
+]);
 
 export const HISTORY_EXCLUDED_TYPES = POST_WRITE_TYPES.join(",");
 

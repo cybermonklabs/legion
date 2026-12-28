@@ -523,6 +523,7 @@ var DispatchEventTypes = []string{
 	"message.delivery",
 	"message.edited",
 	"message.withdrawn",
+	"message.written",
 	"plan.recorded",
 	"priority.updated",
 	"project.access_changed",

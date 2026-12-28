@@ -294,6 +294,8 @@ func agentEventSessionID(e model.Event) (string, error) {
 		target = payload.Target
 	case model.MessageWithdrawnEventPayload:
 		target = payload.Target
+	case model.MessageWrittenEventPayload:
+		target = payload.Target
 	case model.UserAgentStateEventPayload:
 		target = "session:" + payload.SessionID
 	}

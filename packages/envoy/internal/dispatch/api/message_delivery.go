@@ -159,6 +159,7 @@ type acceptDeliveryInput struct {
 	EnvoyStoredAt           json.RawMessage `json:"envoy_stored_at,omitempty"`
 	PluginReceiptToAcceptMS json.RawMessage `json:"plugin_receipt_to_accept_ms,omitempty"`
 	FirstHandling           string          `json:"first_handling,omitempty"`
+	WriteReceipt            string          `json:"write_receipt,omitempty" enum:"required"`
 }
 
 const maxPluginReceiptToAcceptMS = 60_000
@@ -198,8 +199,13 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	promise, err := writeReceiptPromise(input.WriteReceipt)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	storedAt, elapsedMs := input.logTiming()
-	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs, input.FirstHandling)
+	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs, acceptReceipt{token: input.FirstHandling, promise: promise})
 }
 
 func messageIntentNamesSession(ctx context.Context, tx pgx.Tx, message model.Message, attempt int, session string) (bool, error) {
@@ -235,9 +241,10 @@ type acceptReceipt struct {
 	token      string
 	receivedAt time.Time
 	eventID    string
+	promise    bool
 }
 
-func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor, storedAt time.Time, elapsedMs float64, token string) {
+func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor, storedAt time.Time, elapsedMs float64, receipt acceptReceipt) {
 	number, err := strconv.Atoi(r.PathValue("attempt"))
 	if err != nil || number < 1 || !fitsIntegerColumn(number) {
 		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
@@ -249,7 +256,7 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		writeError(w, r, apicode.MessageNotFound, "message not found")
 		return
 	}
-	s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{token: token})
+	s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, receipt)
 }
 
 func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, actor model.Actor, message model.Message, number int, storedAt time.Time, elapsedMs float64, receipt acceptReceipt) {
@@ -370,7 +377,7 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 				stale()
 				return
 			}
-			s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{receivedAt: at, eventID: eventID})
+			s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{receivedAt: at, eventID: eventID, promise: receipt.promise})
 			return
 		}
 		if envelopeID != nil && *envelopeID != receipt.eventID {
@@ -383,11 +390,12 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 		receivedAt = &receipt.receivedAt
 	}
 	accepted, err := scanMessageDelivery(tx.QueryRow(ctx, `
-		update message_deliveries set accepted_at = now(), accepted_as = $3, session_id = $4
+		update message_deliveries set accepted_at = now(), accepted_as = $3, session_id = $4,
+			`+model.WriteReceiptStepSQL("case when $6::boolean then '"+model.WriteReceiptPending+"' end")+`
 		where message_id = $1 and attempt = $2
 		  and ($5::timestamptz is null or $5::timestamptz between clock_timestamp() - interval '1 minute' and clock_timestamp())
 		returning `+messageDeliveryColumns,
-		message.ID, number, acceptedAsUserTurn, actor.ID, receivedAt,
+		message.ID, number, acceptedAsUserTurn, actor.ID, receivedAt, receipt.promise,
 	))
 	if !fresh && errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.AcceptStale, fmt.Sprintf("attempt %d was requested more than a minute ago", number))
@@ -1076,7 +1084,7 @@ func (s *server) insertSessionReply(
 	return reply, event, nil
 }
 
-const messageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, withdrawn_at`
+const messageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, withdrawn_at, write_receipt, write_receipt_at`
 
 func scanMessageDelivery(row pgx.Row, extra ...any) (model.MessageDelivery, error) {
 	var delivery model.MessageDelivery
@@ -1085,6 +1093,7 @@ func scanMessageDelivery(row pgx.Row, extra ...any) (model.MessageDelivery, erro
 		&delivery.MessageID, &delivery.Attempt, &delivery.Delivery, &delivery.SessionID, &delivery.EnvelopeID,
 		&delivery.Duplicate, &delivery.State, &delivery.Error, &delivery.ReplyID, &delivery.CreatedAt,
 		&requestedBy, &delivery.AcceptedAt, &delivery.AcceptedAs, &delivery.WithdrawnAt,
+		&delivery.WriteReceipt, &delivery.WriteReceiptAt,
 	}
 	if err := row.Scan(append(fields, extra...)...); err != nil {
 		return model.MessageDelivery{}, err

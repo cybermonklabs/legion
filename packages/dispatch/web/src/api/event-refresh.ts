@@ -680,6 +680,7 @@ function isMessageEvent(event: DispatchEvent): boolean {
     event.type === "message.delivery" ||
     event.type === "message.accepted" ||
     event.type === "message.withdrawn" ||
+    event.type === "message.written" ||
     event.type === "message.answered" ||
     event.type === "message.edited" ||
     event.type === "message.deleted"
@@ -991,6 +992,7 @@ export const QUESTION_MAP_RULES: Record<
   "message.delivery": "none",
   "message.edited": "none",
   "message.withdrawn": "none",
+  "message.written": "none",
   "plan.recorded": "none",
   "priority.updated": "none",
   "project.access_changed": "access",

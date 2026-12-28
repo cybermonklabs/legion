@@ -3,6 +3,7 @@ import {
   DELIVERY_ATTEMPT_STATES,
   DELIVERY_CAPABILITIES,
   SETTLED_DELIVERY_STATES,
+  WRITE_RECEIPTS,
 } from "./dispatch-api-constants";
 import { ActorSchema, InboundActorSchema } from "./dispatch-api-core";
 import {
@@ -31,6 +32,8 @@ export const messageDeliveryFields = /* @__PURE__ */ lazySchema("messageDelivery
   withdrawn_at: z.string().nullable().optional(),
   first_tried_at: z.string().optional(),
   stopped_at: z.string().optional(),
+  write_receipt: z.enum(WRITE_RECEIPTS).nullable().optional(),
+  write_receipt_at: z.string().nullable().optional(),
 }));
 
 export const MessageDeliverySchema = /* @__PURE__ */ lazySchema("MessageDeliverySchema", () =>
@@ -170,3 +173,20 @@ export const MessageWithdrawnEventPayloadSchema = /* @__PURE__ */ lazySchema(
 );
 
 export type MessageWithdrawnEventPayload = z.output<typeof MessageWithdrawnEventPayloadSchema>;
+
+export const MessageWrittenEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "MessageWrittenEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        message_id: z.string(),
+        attempt: z.number().int().positive(),
+        session_id: z.string(),
+        target: z.string(),
+        write_receipt: z.enum(WRITE_RECEIPTS),
+        write_receipt_at: z.string(),
+      })
+      .readonly()
+);
+
+export type MessageWrittenEventPayload = z.output<typeof MessageWrittenEventPayloadSchema>;
