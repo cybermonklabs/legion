@@ -37,7 +37,8 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 - A claimed role in the memory arm looks up Oh My Pi's enabled `reflect` tool before the first task reaches the model.
   The daemon carries the arm in the launch attributes, and the tool uses the session's configured memory bank.
-  Oh My Pi records the attempt's outcome with the task. The plugin sends recalled text as conversation data while the session has the memory arm.
+  Oh My Pi records the attempt's outcome with the task.
+  The plugin sends recalled text as conversation data while the session has the memory arm.
 
 ## Decisions
 
