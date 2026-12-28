@@ -8,13 +8,15 @@ import { type Browser, expect, type Page } from "@playwright/test";
 import { readRegistryForPhase } from "../acceptance/production-read";
 import {
   isUpdateVersion,
-  type RegistryEvidence,
-  type RegistryPhase,
   record,
-  registryEvidenceFresh,
   type ScenarioDocument,
   UnknownEvidence,
 } from "../acceptance/production-read-evidence";
+import {
+  type RegistryEvidence,
+  type RegistryPhase,
+  registryEvidenceFresh,
+} from "../acceptance/production-registry-evidence";
 import { openBearerContext } from "../bearer-browser";
 import { documentFrame } from "../document-frames";
 import { connectedDot, documentEditor } from "../editor";

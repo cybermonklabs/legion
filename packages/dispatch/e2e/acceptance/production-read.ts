@@ -16,20 +16,11 @@ import {
   privateDirectory,
   putJson,
   type Receipt,
-  type RegistryEvidence,
-  type RegistryPhase,
-  type RegistryRead,
-  type RegistryRequest,
   type Request,
   readOrigin,
   readPrivateFile,
   readReceipt,
   record,
-  registryEvidenceFresh,
-  registryPhase,
-  registryRead,
-  registryRequest,
-  registrySql,
   requestFor,
   requestIn,
   requireEvidence,
@@ -45,6 +36,18 @@ import {
   exportPsqlOptions,
 } from "./production-read-fence";
 import { productionReadIssue } from "./production-read-issue";
+import { withoutReadCredentials } from "./production-read-receipt";
+import {
+  type RegistryEvidence,
+  type RegistryPhase,
+  type RegistryRead,
+  type RegistryRequest,
+  registryEvidenceFresh,
+  registryPhase,
+  registryRead,
+  registryRequest,
+  registrySql,
+} from "./production-registry-evidence";
 import { type ProductionRoute, productionRouteIn } from "./production-route";
 
 const waitMs = 15 * 60_000;
@@ -71,16 +74,7 @@ async function coordination(origin: string, issue: string): Promise<Coordination
     origin === route.origin,
     "the recorded origin does not match the approved production route"
   );
-  const env: NodeJS.ProcessEnv = { ...process.env, DISPATCH_URL: route.origin };
-  for (const name of [
-    "DISPATCH_CHECK_BEARER",
-    "DISPATCH_TOKEN",
-    "DISPATCH_TOKEN_FILE",
-    "DISPATCH_CHECK_REGISTRY_DATABASE_URL",
-    "DATABASE_URL",
-  ]) {
-    delete env[name];
-  }
+  const env = { ...withoutReadCredentials(process.env), DISPATCH_URL: route.origin };
   return { issue, route, env };
 }
 
@@ -286,18 +280,7 @@ async function readLocal(request: Request | RegistryRequest, sql: Buffer): Promi
   }
   const clean = splitDatabaseUrl(url);
   const env = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([key]) =>
-        !key.startsWith("PG") &&
-        ![
-          "DATABASE_URL",
-          "DISPATCH_CHECK_DATABASE_URL",
-          "DISPATCH_CHECK_REGISTRY_DATABASE_URL",
-          "DISPATCH_CHECK_BEARER",
-          "DISPATCH_TOKEN",
-          "DISPATCH_TOKEN_FILE",
-        ].includes(key)
-    )
+    Object.entries(withoutReadCredentials(process.env)).filter(([key]) => !key.startsWith("PG"))
   );
   const run = spawnSync("psql", [...exportPsqlArgs, "-d", clean.url], {
     env: {

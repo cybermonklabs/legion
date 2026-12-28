@@ -3,7 +3,6 @@ import { FRAGMENT_NAME } from "@legion/proof-editor/roots";
 import { Y } from "@legion/proof-editor/sync-wire";
 import {
   checkedOutput,
-  deploymentEvidence,
   type ExportFence,
   lifecycleChecks,
   type Marker,
@@ -22,9 +21,9 @@ import {
   scenarioIn,
   UnknownEvidence,
   type UpdateRange,
-  verifyDeploymentReleaseInputs,
 } from "./production-read-evidence";
 import { splitPsqlOutput } from "./production-read-fence";
+import { verifyServedRelease } from "./production-registry-evidence";
 
 type Verdict = "PASS" | "FAIL" | "UNKNOWN" | "NORESULT";
 interface DocumentReading {
@@ -398,8 +397,7 @@ async function main() {
       "the recorded scenario mode differs from the decoder mode"
     );
     if (scenario.mode === "deployment") {
-      deploymentEvidence(scenario.deployment, scenario.project, scenario.mode, process.cwd());
-      verifyDeploymentReleaseInputs(scenario.deployment, process.env, process.cwd());
+      verifyServedRelease(scenario.deployment, process.env, process.cwd());
     }
     const {
       request,

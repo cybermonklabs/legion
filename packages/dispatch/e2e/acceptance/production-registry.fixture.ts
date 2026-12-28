@@ -1,13 +1,11 @@
+import { digest, namesFor, type Receipt } from "./production-read-receipt";
 import {
-  digest,
-  namesFor,
-  type Receipt,
   type RegistryEvidence,
   type RegistryPhase,
   type RegistryRead,
   registryRead,
   registryRequest,
-} from "./production-read-evidence";
+} from "./production-registry-evidence";
 
 export function fixtureRegistryEvidence(
   runId: string,
