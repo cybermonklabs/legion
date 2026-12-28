@@ -85,6 +85,25 @@ function IssueKey({ issue }: { readonly issue: string }): ReactNode {
   );
 }
 
+const MARK_PATHS = { done: "m3 8 3 3 7-7", failed: "m4 4 8 8m0-8-8 8" } as const;
+
+function MarkIcon({ kind }: { readonly kind: keyof typeof MARK_PATHS }): ReactNode {
+  return (
+    <svg
+      aria-hidden="true"
+      className="size-3.5"
+      fill="none"
+      stroke="currentColor"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeWidth={2}
+      viewBox="0 0 16 16"
+    >
+      <path d={MARK_PATHS[kind]} />
+    </svg>
+  );
+}
+
 function StepLabel({ label }: { readonly label: string }): ReactNode {
   const pieces = label.split(ISSUE_KEY);
   return pieces.map((piece, at) => (at % 2 === 1 ? <IssueKey issue={piece} key={at} /> : piece));
@@ -98,7 +117,7 @@ function PartView({ part, tone }: { readonly part: Part; readonly tone?: string 
     case "label":
       return (
         <span
-          className={`rounded-full px-2 text-xs font-medium ${badgeLow.bg} ${badgeLow.text} ${tone ?? ""}`}
+          className={`inline-block rounded-full px-2 text-xs font-medium ${badgeLow.bg} ${badgeLow.text} ${tone ?? ""}`}
         >
           {part.name}
         </span>
@@ -132,7 +151,8 @@ function Parts({
   readonly tone?: string;
 }): ReactNode {
   return parts.map((part, at) => (
-    <span className="inline-flex min-w-0 flex-wrap items-baseline gap-1" key={at}>
+    <span key={at}>
+      {at === 0 ? null : " "}
       <PartView part={part} tone={tone} />
     </span>
   ));
@@ -162,10 +182,10 @@ function ChangeLine({ change }: { readonly change: ValueChange }): ReactNode {
 }
 
 const MARKS: Readonly<
-  Record<string, { readonly glyph: string; readonly tone: string; readonly words: string }>
+  Record<string, { readonly glyph: ReactNode; readonly tone: string; readonly words: string }>
 > = {
-  done: { glyph: "✓", tone: successText, words: "Done" },
-  failed: { glyph: "✕", tone: dangerText, words: "Failed" },
+  done: { glyph: <MarkIcon kind="done" />, tone: successText, words: "Done" },
+  failed: { glyph: <MarkIcon kind="failed" />, tone: dangerText, words: "Failed" },
   "not-done": { glyph: "–", tone: textMutedOnSurface, words: "Not done" },
   pending: { glyph: "…", tone: textMutedOnSurface, words: "Waiting" },
   skipped: { glyph: "–", tone: textMutedOnSurface, words: "Skipped" },
@@ -180,7 +200,7 @@ function RowMark({ row, ended }: { readonly ended: boolean; readonly row: PlanRo
   const mark = MARKS[markOf(row, ended)] ?? MARKS.pending;
   if (mark === undefined) return null;
   return (
-    <span className={`inline-flex w-4 shrink-0 justify-center ${mark.tone}`}>
+    <span className={`inline-flex h-5 w-4 shrink-0 items-center justify-center ${mark.tone}`}>
       <span aria-hidden="true">{mark.glyph}</span>
       <span className="sr-only">{mark.words}</span>
     </span>
@@ -235,24 +255,24 @@ function PlanRowItem({
             <span className={`shrink-0 ${textMutedOnSurface}`}>{row.row + 1}.</span>
           </>
         )}
-        <span
-          className={`flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1 gap-y-1 ${reviewing ? "pt-1.5 md:pt-1" : ""} ${textPrimaryOnSurface}`}
+        <p
+          className={`min-w-0 flex-1 break-words ${reviewing ? "pt-1.5 md:pt-1" : ""} ${textPrimaryOnSurface}`}
         >
           <Parts parts={view.sentence} />
           {view.needs.map((need) => (
             <span
-              className={`rounded-full px-2 text-xs ${surfaceMutedBg} ${textMutedOnSurface}`}
+              className={`ml-2 inline-block rounded-full px-2 text-xs ${surfaceMutedBg} ${textMutedOnSurface}`}
               key={need}
             >
               after {need + 1}
             </span>
           ))}
           {model.changed.has(row.row) ? (
-            <span className={`text-xs font-medium ${inlineWarningText}`}>
+            <span className={`ml-2 inline-block text-xs font-medium ${inlineWarningText}`}>
               Changed since the plan
             </span>
           ) : null}
-        </span>
+        </p>
       </div>
       {reviewing && view.newTitle !== undefined ? (
         <div className="pl-6">
@@ -431,9 +451,9 @@ export function RunView({
       {model.steps.length === 0 ? null : (
         <ul className={`flex flex-col gap-1 text-sm ${textSecondaryOnSurface}`}>
           {model.steps.map((step, at) => (
-            <li className="flex min-w-0 items-baseline gap-2" key={at}>
-              <span aria-hidden="true" className={successText}>
-                ✓
+            <li className="flex min-w-0 items-start gap-2" key={at}>
+              <span className={`inline-flex h-5 shrink-0 items-center ${successText}`}>
+                <MarkIcon kind="done" />
               </span>
               <span className="min-w-0 break-words">
                 <StepLabel label={step} />
