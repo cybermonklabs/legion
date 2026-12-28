@@ -1250,9 +1250,9 @@ type Part interface {
 	PartOf() http.ResponseWriter
 }
 
-// RefusalHolder is a writer that holds back the answer it wraps, such as a keyed write's answer
-// before the key settles: NoteRefusal hands it the refusal's name and walks no further, and it
-// names the refusal on the request's line once its answer goes out.
+// RefusalHolder is a writer that holds back the answer it wraps: NoteRefusal hands it the
+// refusal's name and walks no further, and it names the refusal on the request's line once its
+// answer goes out.
 type RefusalHolder interface {
 	HoldRefusal(name string)
 }
