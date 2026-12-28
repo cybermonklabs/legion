@@ -707,8 +707,8 @@ func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 // no for not_completed. While a holder before -- a subscriber bound to the durable that
 // acknowledges every message and marks nothing -- holds the durable, the run's success is written
 // into the record with no mark (the marks of this build's batch are deleted), and k3 stays
-// published no. Once the holder lets go, this build's intake takes the durable over, which marks
-// ACME-1 before it binds the durable (cievents.MarkOpenHeadsOwed), and the settle publishes k3 at H1 yes,
+// published no. Once the holder lets go, this build's intake takes the durable over, and the marking its
+// bind starts (cievents.MarkOpenHeadsOwed) marks ACME-1, and the settle publishes k3 at H1 yes,
 // with roles [ci] and ci_case success. The CI intake marks so too after its bind (a delivery test).
 // It fails at a settler that appends no check.state_changed, and where the take-over marks none.
 func TestARecordWriteTheBuildBeforeLeftUnmarkedIsPublishedAfterTheTakeOver(t *testing.T) {
