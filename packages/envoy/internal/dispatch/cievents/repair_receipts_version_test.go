@@ -303,19 +303,22 @@ func TestARetainedCopyPastTheLossRangeCostsNoGitHubRead(t *testing.T) {
 		return string(body)
 	}
 	rig.receipt("late-6", "ci/late", 6, created, 701, true)
-	storeCopy := func(delivery string, want uint64) {
+	// The copy stream denies deleting one message, so late-6's copy is the only one under its
+	// subject, and a purge of that subject removes it alone; the unrelated copy 7 is a status copy
+	// of the same repository under another conclusion, inside the same retained-copy check.
+	storeCopy := func(delivery, conclusion string, want uint64) {
 		t.Helper()
 		data, err := json.Marshal(contracts.Envelope{Source: "github", SourceEventID: delivery, Payload: "{}",
-			Topic: contracts.GithubCICopySubject("octo-org", "octo-repo", "status", "failure"), DedupeKey: contracts.GithubCICopyDedupeKey(delivery)})
+			Topic: contracts.GithubCICopySubject("octo-org", "octo-repo", "status", conclusion), DedupeKey: contracts.GithubCICopyDedupeKey(delivery)})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if ack, err := rig.js.Publish(cievidence.CopiesSubjectPrefix+"octo-org.octo-repo.status.failure", data); err != nil || ack.Sequence != want {
+		if ack, err := rig.js.Publish(cievidence.CopiesSubjectPrefix+"octo-org.octo-repo.status."+conclusion, data); err != nil || ack.Sequence != want {
 			t.Fatalf("store the copy of %s at %d: %v, %v", delivery, want, ack, err)
 		}
 	}
-	storeCopy("unrelated-7", 7)
-	storeCopy("late-6", 8)
+	storeCopy("unrelated-7", "success", 7)
+	storeCopy("late-6", "failure", 8)
 	debt := rig.debt("late-6").receiptDebt
 
 	if err := rig.step.readExpiredReceipt(ctx, debt, false); err != nil {
@@ -329,7 +332,8 @@ func TestARetainedCopyPastTheLossRangeCostsNoGitHubRead(t *testing.T) {
 		t.Fatalf("the receipt of late-6 was claimed (%+v) while the stream retains its copy 8; want it left to the copy intake", r)
 	}
 
-	if err := rig.js.DeleteMsg(cievidence.CopiesStream, 8); err != nil {
+	if err := rig.js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{
+		Subject: cievidence.CopiesSubjectPrefix + "octo-org.octo-repo.status.failure"}); err != nil {
 		t.Fatalf("purge copy 8: %v", err)
 	}
 	if err := rig.step.readExpiredReceipt(ctx, debt, false); err != nil {
