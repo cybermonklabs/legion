@@ -42,14 +42,13 @@ func (t *Taken) PassedBy(position int64) {
 	t.ids = slices.DeleteFunc(t.ids, func(id int64) bool { return id <= position })
 }
 
-// IDs is the ids held, for a statement that leaves them out (id <> all($n)). It is never nil, which
-// such a statement would read as null and answer no row.
-func (t *Taken) IDs() []int64 {
-	if t.ids == nil {
-		return []int64{}
-	}
-	return t.ids
-}
+// IDs is the ids held, for a statement that leaves them out:
+//
+//	id not in (select unnest($n::bigint[]))
+//
+// Postgres hashes that list in every plan. Written id <> all($n), the generic plan of a prepared
+// statement compares each row with each id, so a read above a long open write takes seconds.
+func (t *Taken) IDs() []int64 { return t.ids }
 
 // Newest is the newest event taken and its created_at, both zero where none was.
 func (t *Taken) Newest() (int64, time.Time) { return t.newest, t.newestAt }

@@ -131,7 +131,7 @@ func (h *deliveryHub) eventPage(ctx context.Context, log *hubEventLog) ([]model.
 	rows, err := h.server.deps.Store.Pool.Query(ctx, `
 		select id, created_at, type, issue_key, actor, case when type like 'issue.%' then payload end
 		from events
-		where id > $1 and id <> all($2::bigint[])
+		where id > $1 and id not in (select unnest($2::bigint[]))
 		  and ($3::bigint = 0 or exists (select from events newest where newest.id = $3 and newest.created_at = $4))
 		order by id
 		limit $5

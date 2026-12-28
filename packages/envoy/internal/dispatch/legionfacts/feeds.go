@@ -119,7 +119,7 @@ const untakenProbeMode = pgx.QueryExecModeExec
 
 func untakenEventAbove(ctx context.Context, q store.Queryer, position int64, taken []int64) (bool, error) {
 	var untaken bool
-	if err := q.QueryRow(ctx, `select exists (select from events where id > $1 and id <> all($2::bigint[]))`, untakenProbeMode, position, taken).Scan(&untaken); err != nil {
+	if err := q.QueryRow(ctx, `select exists (select from events where id > $1 and id not in (select unnest($2::bigint[])))`, untakenProbeMode, position, taken).Scan(&untaken); err != nil {
 		return false, fmt.Errorf("read whether an event above %d is untaken: %w", position, err)
 	}
 	return untaken, nil
@@ -135,7 +135,7 @@ func readEventPage(ctx context.Context, q store.Queryer, after int64, taken []in
 		            then coalesce(event.actor -> 'origin' ->> 'session_title', '') else '' end
 		from events event
 		left join issues issue on issue.key = event.issue_key
-		where event.id > $1 and event.id <> all($2::bigint[])
+		where event.id > $1 and event.id not in (select unnest($2::bigint[]))
 		order by event.id
 		limit $3
 	`, after, taken, limit)
@@ -231,7 +231,7 @@ const titleBeforeQuery = `
 		select event.actor -> 'origin' ->> 'session_title'
 		from events event
 		where event.actor ->> 'kind' = 'session' and event.actor ->> 'id' = session.id
-		  and (event.id <= $2 or event.id = any($3::bigint[])) and coalesce(event.actor -> 'origin' ->> 'session_title', '') <> ''
+		  and (event.id <= $2 or event.id in (select unnest($3::bigint[]))) and coalesce(event.actor -> 'origin' ->> 'session_title', '') <> ''
 		order by event.created_at desc, event.id
 		limit 1)
 	from unnest($1::text[]) as session(id)`

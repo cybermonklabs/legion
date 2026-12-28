@@ -12,9 +12,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -280,6 +284,50 @@ func TestAHubReadsOnPastTheLargestFourByteEventID(t *testing.T) {
 			t.Fatalf("the %s event has the id %d, want one above %d", which, appended.ID, math.MaxInt32)
 		}
 		rig.waitForEventCursor(t, appended.ID, "the "+which+" event above the largest four-byte id")
+	}
+}
+
+// TestAHubPageAboveManyTakenEventsIsReadInTime reads above 40,000 events that the hub took while a
+// write below them stayed open. It reads under the generic plan that Postgres settles on for a
+// prepared statement, which a first call does not show.
+func TestAHubPageAboveManyTakenEventsIsReadInTime(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seed := func(count int) []model.Event {
+		t.Helper()
+		rows, err := database.Pool.Query(t.Context(), `
+			insert into events (seq, type, actor, payload, notify)
+			select 0, 'test.seeded', '{"kind":"system","id":"test"}', '{}', false from generate_series(1, $1::int)
+			returning id, created_at`, count)
+		if err != nil {
+			t.Fatalf("seed %d events: %v", count, err)
+		}
+		seeded, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (event model.Event, err error) {
+			return event, row.Scan(&event.ID, &event.CreatedAt)
+		})
+		if err != nil {
+			t.Fatalf("seed %d events: %v", count, err)
+		}
+		return seeded
+	}
+	var log hubEventLog
+	for _, event := range seed(40_000) {
+		log.taken.Take(event.ID, event.CreatedAt)
+	}
+	log.position = log.taken.IDs()[0] - 1
+	untaken := seed(3)
+	limited := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["plan_cache_mode"] = "force_generic_plan"
+		config.ConnConfig.RuntimeParams["statement_timeout"] = "2s"
+	})
+	hub := newDeliveryHub(directServer(Deps{Store: limited}), t.Context(), nil)
+	page, err := hub.eventPage(t.Context(), &log)
+	if err != nil {
+		t.Fatalf("read the page above %d taken events: %v", len(log.taken.IDs()), err)
+	}
+	same := func(read, want model.Event) bool { return read.ID == want.ID }
+	if !slices.EqualFunc(page, untaken, same) {
+		t.Errorf("the page above the taken events holds %d events, want the %d untaken", len(page), len(untaken))
 	}
 }
 

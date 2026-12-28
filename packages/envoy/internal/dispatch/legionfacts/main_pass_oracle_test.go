@@ -161,7 +161,7 @@ var rewrittenReads = []rewrittenRead{
 		            then coalesce(event.actor -> 'origin' ->> 'session_title', '') else '' end
 		from events event
 		left join issues issue on issue.key = event.issue_key
-		where event.id > $1 and event.id <> all($2::bigint[])
+		where event.id > $1 and event.id not in (select unnest($2::bigint[]))
 		order by event.id
 		limit $3
 	`)},
@@ -170,7 +170,7 @@ var rewrittenReads = []rewrittenRead{
 			select event.actor -> 'origin' ->> 'session_title'
 			from events event
 			where event.actor ->> 'kind' = 'session' and event.actor ->> 'id' = session.id
-			  and (event.id <= $2 or event.id = any($3::bigint[])) and coalesce(event.actor -> 'origin' ->> 'session_title', '') <> ''
+			  and (event.id <= $2 or event.id in (select unnest($3::bigint[]))) and coalesce(event.actor -> 'origin' ->> 'session_title', '') <> ''
 			order by event.created_at desc, event.id
 			limit 1)
 		from unnest($1::text[]) as session(id)
