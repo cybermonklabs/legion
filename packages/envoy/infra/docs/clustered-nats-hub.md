@@ -100,8 +100,8 @@ settings; certificate contents are watched by the chart's reloader.
 While enabling WebSocket, a container that restarts after the ConfigMap changes but before its pod
 is replaced can fail to start because the old pod has not mounted the certificate Secret yet.
 
-A hub server has 60 minutes to start: its startup probe reads nats-server's `/healthz` every 10
-seconds and allows 360 failures. A server with a large store needs that time, and one that the
+A hub server has 90 minutes to start: its startup probe reads nats-server's `/healthz` every 10
+seconds and allows 540 failures. A server with a large store needs that time, and one that the
 kubelet restarts sooner has to begin again. The Kubernetes provider waits for a StatefulSet for 10
 minutes unless its `customTimeouts` say otherwise, so a deploy can end in an error while a server
 is still starting.

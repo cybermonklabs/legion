@@ -7309,7 +7309,7 @@
                     }
                   },
                   "startupProbe": {
-                    "failureThreshold": 360,
+                    "failureThreshold": 540,
                     "periodSeconds": 10
                   }
                 },
@@ -8811,7 +8811,7 @@
                     }
                   },
                   "startupProbe": {
-                    "failureThreshold": 360,
+                    "failureThreshold": 540,
                     "periodSeconds": 10
                   }
                 },
@@ -11183,7 +11183,7 @@
                     }
                   },
                   "startupProbe": {
-                    "failureThreshold": 360,
+                    "failureThreshold": 540,
                     "periodSeconds": 10
                   }
                 },

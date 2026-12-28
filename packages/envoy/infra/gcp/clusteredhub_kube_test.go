@@ -133,7 +133,7 @@ func wantChartValues(t *testing.T, authConf string) map[string]any {
 		"configMap": map[string]any{"merge": map[string]any{"data": map[string]any{"auth.conf": authConf}}},
 		"container": map[string]any{
 			"startupProbe": map[string]any{
-				"periodSeconds": 10.0, "failureThreshold": 360.0,
+				"periodSeconds": 10.0, "failureThreshold": 540.0,
 			},
 			"image":     map[string]any{"fullImageName": natsImage},
 			"resources": appResources("1", "2Gi"),
