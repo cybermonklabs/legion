@@ -1788,12 +1788,14 @@ func TestCallerPartitionNamesWhatItsPartsMissOrRepeat(t *testing.T) {
 	})
 }
 
-// callerShared holds what every part reads and no part changes: the mounts, the request each mount
-// is sent, and the rows of testdata/caller_answers_base.json. The first part of a process to ask
-// builds them once, and a part that asks while they are built waits for them. callerVary.fresh
-// sends the same requests. Each part still sends its mounts to a world of its own.
+// callerShared holds what every part reads and no part changes: the mounts, the builder of each
+// mount's request, and the rows of testdata/caller_answers_base.json. The first part of a process
+// to ask builds them once, and a part that asks while they are built waits for them.
+// callerVary.fresh builds its requests with the same builders. Each part still builds its requests
+// in, and sends its mounts to, a world of its own.
 var callerShared struct {
 	once     sync.Once
+	builder  string
 	mounts   []callerMount
 	requests map[string]callerRequest
 	want     map[callerRow]callerAnswer
@@ -1802,13 +1804,17 @@ var callerShared struct {
 func sharedCallerParts(t *testing.T) ([]callerMount, map[string]callerRequest, map[callerRow]callerAnswer) {
 	t.Helper()
 	callerShared.once.Do(func() {
+		callerShared.builder = t.Name()
 		mounts := callerMounts(t)
 		requests := callerRequests(t, mounts)
 		want := readCallerAnswers(t).byRow(t)
+		if t.Failed() {
+			return
+		}
 		callerShared.mounts, callerShared.requests, callerShared.want = mounts, requests, want
 	})
 	if callerShared.want == nil {
-		t.Fatal("the mounts, requests and table rows the parts share were not built: the test that built them first failed, and its failure says why")
+		t.Fatalf("the mounts, request builders and table rows the parts share were not built: %s built them first and failed, and its failure says why", callerShared.builder)
 	}
 	return callerShared.mounts, callerShared.requests, callerShared.want
 }
