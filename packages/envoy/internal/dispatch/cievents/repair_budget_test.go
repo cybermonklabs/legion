@@ -531,7 +531,8 @@ func TestAColdReceiptCountsItsAppRequestsUnderKeyZero(t *testing.T) {
 	})
 }
 
-// Shape B reads 350 objects from one page of 1,400 receipts, and a larger backlog changes neither.
+// Shape B reads 350 objects from one page of 1,400 receipts, and a larger backlog changes neither;
+// the pass line counts the page's 1,400 receipts as scanned.
 func TestShapeBReadsThreeHundredFiftyObjectsFromOnePage(t *testing.T) {
 	for _, receipts := range []int{1400, 2800} {
 		t.Run(strconv.Itoa(receipts), func(t *testing.T) {
@@ -540,6 +541,10 @@ func TestShapeBReadsThreeHundredFiftyObjectsFromOnePage(t *testing.T) {
 			rig.pass()
 			if n := len(rig.github.reads()); n != 350 {
 				t.Fatalf("a pass of shape 350/1,400 over %d receipts read %d objects, want 350", receipts, n)
+			}
+			passes := rig.logged("dispatch ci loss recovery: pass")
+			if len(passes) != 1 || passes[0]["scanned"] != float64(1400) {
+				t.Fatalf("the pass lines are %v, want one with scanned 1400", passes)
 			}
 		})
 	}
