@@ -68,7 +68,7 @@ func (c *Counter) seeLocked(key window, bucket Bucket, now time.Time) {
 		if o.reset.Unix() != bucket.Reset.Unix() {
 			continue
 		}
-		if bucket.Used >= o.used {
+		if o.at = now; bucket.Used >= o.used {
 			o.used, o.limit, o.at = bucket.Used, bucket.Limit, now
 		}
 		return
