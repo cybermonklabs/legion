@@ -262,35 +262,34 @@ func applyWhileMomentary(ctx context.Context, c waitClock, stderr io.Writer, bou
 		}
 		return slices.DeleteFunc(changes, func(change reconcile.Change) bool { return slices.Contains(tentative, change) }), err
 	}
-	supersede := func(change reconcile.Change) {
-		i := slices.IndexFunc(tentative, func(held reconcile.Change) bool {
+	list := func(change reconcile.Change, possiblyMade bool) {
+		at := len(changes)
+		if i := slices.IndexFunc(tentative, func(held reconcile.Change) bool {
 			return held.Stream == change.Stream && held.Consumer == change.Consumer && held.Field == change.Field
-		})
-		if i < 0 {
+		}); i >= 0 {
+			at = slices.Index(changes, tentative[i])
+			changes = slices.Delete(changes, at, at+1)
+			tentative = slices.Delete(tentative, i, i+1)
+		}
+		if slices.Contains(changes, change) {
 			return
 		}
-		held := tentative[i]
-		tentative = slices.Delete(tentative, i, i+1)
-		changes = slices.DeleteFunc(changes, func(listed reconcile.Change) bool { return listed == held })
+		changes = slices.Insert(changes, at, change)
+		if possiblyMade {
+			tentative = append(tentative, change)
+		}
 	}
 	var end time.Time
 	var momentary error
 	for {
 		made, err := apply(ctx)
 		for _, change := range made {
-			supersede(change)
-			if !slices.Contains(changes, change) {
-				changes = append(changes, change)
-			}
+			list(change, false)
 		}
 		var unanswered *reconcile.UnansweredWrite
 		if errors.As(err, &unanswered) {
 			for _, change := range unanswered.Changes {
-				supersede(change)
-				if !slices.Contains(changes, change) {
-					changes = append(changes, change)
-					tentative = append(tentative, change)
-				}
+				list(change, true)
 			}
 		}
 		if !reconcile.IsMomentary(err) {
