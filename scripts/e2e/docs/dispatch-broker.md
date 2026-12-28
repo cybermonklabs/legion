@@ -21,9 +21,8 @@ For `scripts/red-at-base.sh`, the script prints `== <test>` for each test the mo
 
 The script needs `bun`, `go`, `psql`, `python3` and `tmux` on `PATH`, and fails before it starts anything when one is missing.
 
-`bazel test //scripts:dispatch_broker_test` runs the daemon, controller and tmux-pane cases in separate tests.
+`bazel test //scripts:dispatch_broker_test` runs the daemon, role, controller and tmux-pane cases in separate tests.
 The broker clients and Dispatch command arrive as built bundles, and the tests use their declared PostgreSQL and JetStream services.
-Run the script directly to include `TestARoleWritesEveryKindWithItsOwnToken`.
 
 [`require_loopback_env`](./lib/loopback-dsn.md#libloopback-dsnsh) reads `LEGION_TEST_PG_DSN` by its variable name.
 The test child receives `BROKER_TEST_DATABASE_URL` and inherits `LEGION_TEST_PG_DSN` in its environment.
