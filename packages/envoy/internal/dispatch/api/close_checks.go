@@ -393,9 +393,16 @@ func (s *server) closeRunOf(ctx context.Context, reader *comparisonReader) (*clo
 
 const closePreRunStatements = mergeLandings + 2
 
+func (s *server) closePreRunLimit() int {
+	if s.closePreRunBound > 0 {
+		return s.closePreRunBound
+	}
+	return closePreRunStatements
+}
+
 func (s *server) prepareCloseRun(ctx context.Context, q queryer, key string, read *closeCheckRead) error {
 	run := read.run
-	for range closePreRunStatements {
+	for range s.closePreRunLimit() {
 		snapshot, err := delivery.ReadCloseFacts(ctx, q, key, run.queries(read.edit, read.copies))
 		if err != nil {
 			return err
