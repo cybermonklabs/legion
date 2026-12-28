@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { NodeSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { comment } from "proof-sdk-upstream/src/editor/plugins/marks";
@@ -24,6 +23,7 @@ import {
   giveInlineId,
   holdersOf,
   idOf,
+  imagesIn,
   inlineHtml,
   paragraph,
   peerUpdate,
@@ -74,14 +74,6 @@ function markedInBlock(view: EditorView, text: string, nth: number, id: string):
 
 function png(): File {
   return new window.File(["png"], "shot.png", { type: "image/png" });
-}
-
-function imagesIn(doc: ProseMirrorNode): number {
-  let found = 0;
-  doc.descendants((node) => {
-    if (node.type.name === "image") found += 1;
-  });
-  return found;
 }
 
 function acceptFiles(handle: ProofEditorHandle): number[] {
@@ -237,7 +229,7 @@ describe("a drop", () => {
           withFiles ? [png()] : []
         );
 
-        expect(imagesIn(view.state.doc)).toBe(0);
+        expect(imagesIn(view.state.doc)).toEqual([]);
         expect(blocks(view.state.doc)).toEqual([
           ...BLOCKS,
           ["paragraph", "Beta gamma."],
@@ -385,7 +377,7 @@ describe("a drop", () => {
 
       expect(drop.defaultPrevented).toBe(true);
       expect(calls).toEqual([1]);
-      expect(imagesIn(view.state.doc)).toBe(1);
+      expect(imagesIn(view.state.doc)).toHaveLength(1);
       expect(blocks(view.state.doc).map(([, text]) => text)).toEqual(["Alpha.", "Delta.", "End."]);
 
       caretAtTheEnd(view);
@@ -597,7 +589,7 @@ describe("the ids, marks and landing of a drag or a drop", () => {
 
       expect(drop.defaultPrevented).toBe(true);
       expect(calls).toEqual([]);
-      expect(imagesIn(view.state.doc)).toBe(1);
+      expect(imagesIn(view.state.doc)).toHaveLength(1);
       expect(view.state.doc.childCount).toBe(3);
       expect(view.state.doc.child(0).childCount).toBe(1);
       expect(view.state.doc.child(2).firstChild?.type.name).toBe("image");

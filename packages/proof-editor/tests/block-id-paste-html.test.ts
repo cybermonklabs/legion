@@ -16,6 +16,7 @@ import {
   DOCUMENT,
   drawnHolders,
   everyBlock,
+  expectEachIdOnce,
   holdersOf,
   idOf,
   inlineHtml,
@@ -33,9 +34,11 @@ import {
   cutSelection,
   drag,
   endOfText,
+  inputOf,
   pasteClipboard,
   pasteEvent,
   pasteHtml,
+  pastePreferringText,
   placeCaret,
   pointerBelow,
   serializedSelection,
@@ -121,6 +124,93 @@ describe("a paste of HTML", () => {
       });
     });
   }
+
+  for (const [named, html, text, words] of [
+    [
+      "a Google Docs copy",
+      '<meta charset="utf-8"><b style="font-weight:normal;" id="docs-internal-guid-1"><p dir="ltr">Docs words.</p><p dir="ltr" data-block-id="foreign"><span>More words.</span></p></b>',
+      "Docs words.\n\nMore words.",
+      "More words.",
+    ],
+    [
+      "a table with no header row",
+      '<table><tbody><tr><td data-block-id="foreign"><p data-block-id="foreign-p">X1</p></td><td>X2</td></tr><tr><td>Y1</td><td>Y2</td></tr></tbody></table>',
+      "X1\tX2\nY1\tY2",
+      "Y2",
+    ],
+    [
+      "rows with no table",
+      '<tr data-block-id="foreign"><td data-block-id="foreign-p">X1</td><td>X2</td></tr>',
+      "X1\tX2",
+      "X2",
+    ],
+  ] as const) {
+    test(`a paste of ${named} gives its blocks new ids`, async () => {
+      await withEditor(DOCUMENT, ({ view }) => {
+        const ids = BLOCKS.slice(0, 3).map(([, line]) => idOf(view.state.doc, line));
+        caretAtEndOf(view, "End.");
+        withHTMLElementGlobal(() => pasteEvent(view, { html, text }));
+
+        expect(view.state.doc.textContent).toContain(words);
+        expect(holdersOf(view.state.doc, "foreign")).toEqual([]);
+        expect(holdersOf(view.state.doc, "foreign-p")).toEqual([]);
+        expect(BLOCKS.slice(0, 3).map(([, line]) => idOf(view.state.doc, line))).toEqual(ids);
+        expectEachIdOnce(view.state.doc);
+      });
+    });
+  }
+
+  test("a paste of VS Code source gives the code block it makes a new id", async () => {
+    await withEditor(DOCUMENT, ({ view }) => {
+      caretAtEndOf(view, "End.");
+      const clipboardData = new window.DataTransfer();
+      clipboardData.setData("text/plain", "const x = 1;");
+      clipboardData.setData("text/html", '<div data-block-id="foreign">const x = 1;</div>');
+      clipboardData.setData("vscode-editor-data", JSON.stringify({ mode: "typescript" }));
+      withHTMLElementGlobal(() =>
+        view.dispatchEvent(
+          new window.ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData })
+        )
+      );
+
+      expect(blocks(view.state.doc).map(([type]) => type)).toContain("code_block");
+      expect(holdersOf(view.state.doc, "foreign")).toEqual([]);
+      expectEachIdOnce(view.state.doc);
+    });
+  });
+
+  test("a paste of both formats into a code block pastes its text and leaves the code block its id", async () => {
+    await withEditor("```\ncode\n```\n\nEnd.\n", ({ view }) => {
+      const code = idOf(view.state.doc, "code");
+      caretAtEndOf(view, "code");
+      pasteEvent(view, { html: '<p data-block-id="foreign">X</p>', text: "X" });
+
+      expect(blocks(view.state.doc)).toEqual([
+        ["code_block", "codeX"],
+        ["paragraph", "End."],
+      ]);
+      expect(idOf(view.state.doc, "codeX")).toBe(code);
+      expect(holdersOf(view.state.doc, "foreign")).toEqual([]);
+    });
+  });
+
+  test("a Shift paste of HTML alone reads the HTML and gives its block a new id", async () => {
+    await withEditor(DOCUMENT, ({ view }) => {
+      caretAtEndOf(view, "End.");
+      inputOf(view).shiftKey = true;
+      inputOf(view).lastKeyCode = 86;
+      pastePreferringText(view, {
+        html: '<p>Shifted.</p><p data-block-id="foreign">More.</p>',
+      });
+
+      expect(blocks(view.state.doc).slice(-2)).toEqual([
+        ["paragraph", "End.Shifted."],
+        ["paragraph", "More."],
+      ]);
+      expect(holdersOf(view.state.doc, "foreign")).toEqual([]);
+      expectEachIdOnce(view.state.doc);
+    });
+  });
 
   test("a paste of an inline HTML node that names a block's id leaves that id on the block alone", async () => {
     await withEditor(DOCUMENT, ({ view }) => {

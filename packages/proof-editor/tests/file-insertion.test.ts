@@ -6,10 +6,19 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { yDocToProsemirrorJSON, yUndoPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 import type { FileInsertion, PendingPicture, ProofEditorHandle } from "../src/lib";
-import { endTheComposition, inputOf, offerToTheDomHandlers } from "./block-id-paste-fixture";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { pressKey, withMarksEditor } from "./marks-editor";
-import { DOM_GLOBALS, drag, endOfText, pasteHtml, placeCaret, withDomGlobals } from "./paste";
+import {
+  DOM_GLOBALS,
+  drag,
+  endOfText,
+  endTheComposition,
+  inputOf,
+  offerToTheDomHandlers,
+  pasteHtml,
+  placeCaret,
+  withDomGlobals,
+} from "./paste";
 import { endOfParagraph, SHARED_UNDO, withTwoEditors } from "./two-editors";
 
 const STORED = "dispatch://EXAMPLE-1/artifact/shot-png@v1";

@@ -138,6 +138,7 @@ describe("a cut's paste and the edits between", () => {
         ["paragraph", "Delta."],
       ]);
       expect(idOf(view.state.doc, "Delta.")).toBe(delta);
+      expect(holdersOf(view.state.doc, delta)).toEqual(["Delta."]);
       expect(markedText(view.state.doc, deltaMark)).toBe("Delta.");
 
       caretAtTheEnd(view);

@@ -333,6 +333,16 @@ describe("focus by a block's id", () => {
       }
     });
   });
+
+  test("focusBlock on a destroyed editor answers false and throws nothing", async () => {
+    await withEditor(`${Q}\n`, async ({ handle, view }) => {
+      const id = idOf(view.state.doc, Q);
+      await handle.destroy();
+
+      expect(view.isDestroyed).toBe(true);
+      expect(handle.focusBlock(id)).toBe(false);
+    });
+  });
 });
 
 describe("a display drawn with a block whose id an inline node also holds", () => {

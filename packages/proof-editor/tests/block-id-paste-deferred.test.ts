@@ -18,12 +18,9 @@ import {
   DIRECTIVE,
   DOCUMENT,
   dragByHandle,
-  endTheComposition,
   everyBlock,
   holdersOf,
   idOf,
-  inputOf,
-  offerToTheDomHandlers,
   paragraph,
   selectBlock,
   selectWords,
@@ -37,6 +34,9 @@ import {
   clipboardPasteEvent,
   cutSelection,
   endOfText,
+  endTheComposition,
+  inputOf,
+  offerToTheDomHandlers,
   pasteEvent,
   placeCaret,
   selectCells,
@@ -494,9 +494,9 @@ describe("a paste the editor puts off", () => {
       caretAtEndOf(view, "End.");
       const before = view.state.doc;
       view.dispatchEvent(new window.Event("paste"));
-      const hidden = view.dom.parentNode?.lastElementChild as HTMLElement | null | undefined;
-      expect(hidden?.tagName).toBe("DIV");
-      if (hidden) hidden.innerHTML = clipboard.html;
+      const hidden = theCatch(view);
+      expect(hidden.tagName).toBe("DIV");
+      hidden.innerHTML = clipboard.html;
       await until("the captured paste lands", () => !view.state.doc.eq(before));
 
       expect(blocks(view.state.doc)).toEqual([
@@ -520,11 +520,11 @@ describe("a paste the editor puts off", () => {
       const clipboard = cutSelection(view);
       caretAtEndOf(view, "End.");
       view.dispatchEvent(new window.Event("paste"));
-      const hidden = view.dom.parentNode?.lastElementChild as HTMLElement | null | undefined;
+      const hidden = theCatch(view);
       view.pasteHTML(clipboard.html, new window.ClipboardEvent("paste"));
       expect(blocks(view.state.doc).at(-1)).toEqual(["paragraph", "Beta gamma."]);
       expect(idOf(view.state.doc, "Beta gamma.")).not.toBe(beta);
-      if (hidden) hidden.innerHTML = closedSlice(view, [paragraph(view, "Other.")]).html;
+      hidden.innerHTML = closedSlice(view, [paragraph(view, "Other.")]).html;
       await until("the captured paste lands", () => view.state.doc.textContent.includes("Other."));
       expect(holdersOf(view.state.doc, beta)).toEqual([]);
     });
@@ -546,12 +546,9 @@ describe("a paste the editor puts off", () => {
       inputOf(view).shiftKey = true;
       const before = view.state.doc;
       view.dispatchEvent(new window.Event("paste"));
-      const hidden = view.dom.parentNode?.lastElementChild as
-        | HTMLTextAreaElement
-        | null
-        | undefined;
-      expect(hidden?.tagName).toBe("TEXTAREA");
-      if (hidden) hidden.value = DIRECTIVE;
+      const hidden = theCatch(view);
+      expect(hidden.tagName).toBe("TEXTAREA");
+      (hidden as HTMLTextAreaElement).value = DIRECTIVE;
       await until("the captured paste lands", () => !view.state.doc.eq(before));
 
       expect(blocks(view.state.doc)).toEqual([...BLOCKS, ["callout", "Shifted."]]);

@@ -8,13 +8,12 @@ import {
   DIRECTIVE,
   DOCUMENT,
   idOf,
-  inputOf,
   selectBlock,
   withEditor,
 } from "./block-id-paste-fixture";
 import { blocks } from "./block-schema-fixture";
 import { markedText } from "./mark-text";
-import { cutSelection, pasteEvent, withHTMLElementGlobal } from "./paste";
+import { cutSelection, inputOf, pasteEvent, withHTMLElementGlobal } from "./paste";
 
 describe("a paste during a composition on Android", () => {
   test("a paste of a cut during a composition goes in at once and moves the cut's block with its id and comment", async () => {

@@ -1,17 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { blockOf, caretAtEndOf, everyBlock, withEditor } from "./block-id-paste-fixture";
+import { blockOf, caretAtEndOf, everyBlock, imagesIn, withEditor } from "./block-id-paste-fixture";
 import { drag, pointerBelow, withHTMLElementGlobal } from "./paste";
-
-function imagesIn(doc: ProseMirrorNode): number[] {
-  const holders: number[] = [];
-  doc.forEach((block, _offset, index) => {
-    block.descendants((node) => {
-      if (node.type.name === "image") holders.push(index);
-    });
-  });
-  return holders;
-}
 
 describe("a drop of the editor's own drag that stored a node", () => {
   test("a drag of an image away from the caret moves the image its dragstart stored, and the paragraphs it left and passed keep their ids", async () => {

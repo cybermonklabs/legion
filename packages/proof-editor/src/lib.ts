@@ -74,6 +74,7 @@ import { relaxAskContentCheck } from "./ask-content";
 import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
 import { authoredTrackerPlugin } from "./authored-tracker";
 import { autolinkHandlers } from "./autolink-address";
+import { findBlock } from "./block-pointers";
 import {
   assertCreatable,
   type BlockSchema,
@@ -422,15 +423,9 @@ function cssEscapeAttrValue(value: string): string {
 }
 
 function drawnBlock(view: EditorView, blockId: string): HTMLElement | null {
-  let drawn: HTMLElement | null = null;
-  view.state.doc.descendants((node, pos) => {
-    if (drawn !== null) return false;
-    if (blockIdOf(node) !== blockId) return true;
-    const dom = view.nodeDOM(pos);
-    if (dom?.nodeType === 1) drawn = dom as HTMLElement;
-    return false;
-  });
-  return drawn;
+  const found = findBlock(view.state.doc, blockId);
+  const dom = found === null ? null : view.nodeDOM(found.pos);
+  return dom?.nodeType === 1 ? (dom as HTMLElement) : null;
 }
 
 function installSelfHealingParser(ctx: Ctx): void {
@@ -826,6 +821,7 @@ async function theConstruction(
       return true;
     },
     focusBlock(blockId: string, { reveal = true }: { reveal?: boolean } = {}): boolean {
+      if (view.isDestroyed) return false;
       const element = drawnBlock(view, blockId);
       if (element === null) return false;
       if (reveal) revealFoldsAt(view, element);

@@ -3,11 +3,7 @@ import { Fragment, Slice } from "@milkdown/kit/prose/model";
 import { AllSelection, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { comment } from "proof-sdk-upstream/src/editor/plugins/marks";
-import { prosemirrorToYXmlFragment } from "y-prosemirror";
-import * as Y from "yjs";
 import { holdEditsToBlock } from "../src/block-edit-hold";
-import { createProofEditor } from "../src/lib";
-import { createHeadlessProof } from "../src/lib-headless.js";
 import {
   ASK,
   BLOCKS,
@@ -23,7 +19,6 @@ import {
   holdersOf,
   idOf,
   idOfType,
-  inputOf,
   markHolders,
   peerUpdate,
   selectBlock,
@@ -34,7 +29,6 @@ import {
   withEditor,
 } from "./block-id-paste-fixture";
 import { blocks, serverBlockSchema } from "./block-schema-fixture";
-import { withDomWindow } from "./dom-window";
 import { markedText } from "./mark-text";
 import { withMarksEditor } from "./marks-editor";
 import {
@@ -42,48 +36,11 @@ import {
   cutSelection,
   endOfText,
   pasteEvent,
-  pastePreferringText,
   placeCaret,
   serializedSelection,
   withHTMLElementGlobal,
 } from "./paste";
-
-async function withTwoEditors(
-  markdown: string,
-  run: (first: EditorView, second: EditorView) => void
-): Promise<void> {
-  const ydoc = new Y.Doc();
-  const { parseMarkdown } = await createHeadlessProof({ blockSchema: serverBlockSchema });
-  prosemirrorToYXmlFragment(parseMarkdown(markdown), ydoc.getXmlFragment("prosemirror"));
-  try {
-    await withDomWindow(async (window) => {
-      const open = () =>
-        createProofEditor(
-          window.document.body.appendChild(
-            window.document.createElement("div")
-          ) as unknown as HTMLElement,
-          {
-            blockSchema: serverBlockSchema,
-            heatMapMode: "hidden",
-            onMarkClick: () => {},
-            onMarkHover: () => {},
-            user: { color: "#0369a1", name: "alice" },
-            ydoc,
-          }
-        );
-      const first = await open();
-      const second = await open();
-      try {
-        run(first.view, second.view);
-      } finally {
-        await second.destroy();
-        await first.destroy();
-      }
-    });
-  } finally {
-    ydoc.destroy();
-  }
-}
+import { withTwoEditors } from "./two-editors";
 
 describe("the copy a cut writes and the record of what it moved", () => {
   test("a cut with no cut event, of the tail of one of two holders of an id and all of the other, pasted over the document once the first is gone, gives that id to no block, since the first still held it after the cut", async () => {
@@ -407,24 +364,30 @@ describe("a cut's record and the open cut", () => {
   }
 
   test("a cut in one editor, pasted in a second editor of the same document, gives the paste a new id and no comment, and leaves the first editor's cut its move", async () => {
-    await withTwoEditors(DOCUMENT, (first, second) => {
-      const beta = idOf(first.state.doc, "Beta gamma.");
-      const at = startOfWords(first.state.doc, "Beta");
-      const { id } = comment(first, "Beta", BY, "", { from: at, to: at + 4 });
-      selectBlock(first, "Beta gamma.");
-      const cut = cutSelection(first);
-      expect(holdersOf(second.state.doc, beta)).toEqual([]);
-      caretAtEndOf(second, "End.");
-      pasteEvent(second, cut);
-      expect(blocks(second.state.doc).at(-1)).toEqual(["paragraph", "Beta gamma."]);
-      expect(holdersOf(second.state.doc, beta)).toEqual([]);
-      expect(markedText(second.state.doc, id)).toBe("");
+    await withTwoEditors(
+      DOCUMENT,
+      ({ alice: first, bob: second, sync }) => {
+        const beta = idOf(first.state.doc, "Beta gamma.");
+        const at = startOfWords(first.state.doc, "Beta");
+        const { id } = comment(first, "Beta", BY, "", { from: at, to: at + 4 });
+        selectBlock(first, "Beta gamma.");
+        const cut = cutSelection(first);
+        sync();
+        expect(holdersOf(second.state.doc, beta)).toEqual([]);
+        caretAtEndOf(second, "End.");
+        pasteEvent(second, cut);
+        expect(blocks(second.state.doc).at(-1)).toEqual(["paragraph", "Beta gamma."]);
+        expect(holdersOf(second.state.doc, beta)).toEqual([]);
+        expect(markedText(second.state.doc, id)).toBe("");
+        sync();
 
-      caretAtTheEnd(first);
-      pasteEvent(first, cut);
-      expect(idOf(first.state.doc, "Beta gamma.", 1)).toBe(beta);
-      expect(markedText(first.state.doc, id)).toBe("Beta");
-    });
+        caretAtTheEnd(first);
+        pasteEvent(first, cut);
+        expect(idOf(first.state.doc, "Beta gamma.", 1)).toBe(beta);
+        expect(markedText(first.state.doc, id)).toBe("Beta");
+      },
+      { blockSchema: serverBlockSchema }
+    );
   });
 
   test("a cut, then a drag of another block by its handle that ends with no drop, leaves the cut its move", async () => {
@@ -610,7 +573,7 @@ describe("a cut pasted after an undo restored its blocks", () => {
   }
 });
 
-describe("repeated pastes, marks and the parse of foreign clipboards", () => {
+describe("repeated pastes of a cut, and a cut of a whole table", () => {
   test("a cut pasted as plain text keeps its written id, and its HTML pasted next gives a new id and no comment", async () => {
     await withEditor(`${DOCUMENT}\n${CALLOUT}`, ({ view }) => {
       const { pos } = blockOf(view.state.doc, "Mine.");
@@ -686,93 +649,6 @@ describe("repeated pastes, marks and the parse of foreign clipboards", () => {
       expect(everyBlock(view.state.doc).filter((block) => !outside.includes(block.text))).toEqual(
         table
       );
-    });
-  });
-
-  for (const [named, html, text, words] of [
-    [
-      "a Google Docs copy",
-      '<meta charset="utf-8"><b style="font-weight:normal;" id="docs-internal-guid-1"><p dir="ltr">Docs words.</p><p dir="ltr" data-block-id="foreign"><span>More words.</span></p></b>',
-      "Docs words.\n\nMore words.",
-      "More words.",
-    ],
-    [
-      "a table with no header row",
-      '<table><tbody><tr><td data-block-id="foreign"><p data-block-id="foreign-p">X1</p></td><td>X2</td></tr><tr><td>Y1</td><td>Y2</td></tr></tbody></table>',
-      "X1\tX2\nY1\tY2",
-      "Y2",
-    ],
-    [
-      "rows with no table",
-      '<tr data-block-id="foreign"><td data-block-id="foreign-p">X1</td><td>X2</td></tr>',
-      "X1\tX2",
-      "X2",
-    ],
-  ] as const) {
-    test(`a paste of ${named} gives its blocks new ids`, async () => {
-      await withEditor(DOCUMENT, ({ view }) => {
-        const ids = BLOCKS.slice(0, 3).map(([, line]) => idOf(view.state.doc, line));
-        caretAtEndOf(view, "End.");
-        withHTMLElementGlobal(() => pasteEvent(view, { html, text }));
-
-        expect(view.state.doc.textContent).toContain(words);
-        expect(holdersOf(view.state.doc, "foreign")).toEqual([]);
-        expect(holdersOf(view.state.doc, "foreign-p")).toEqual([]);
-        expect(BLOCKS.slice(0, 3).map(([, line]) => idOf(view.state.doc, line))).toEqual(ids);
-        expectEachIdOnce(view.state.doc);
-      });
-    });
-  }
-
-  test("a paste of VS Code source gives the code block it makes a new id", async () => {
-    await withEditor(DOCUMENT, ({ view }) => {
-      caretAtEndOf(view, "End.");
-      const clipboardData = new window.DataTransfer();
-      clipboardData.setData("text/plain", "const x = 1;");
-      clipboardData.setData("text/html", '<div data-block-id="foreign">const x = 1;</div>');
-      clipboardData.setData("vscode-editor-data", JSON.stringify({ mode: "typescript" }));
-      withHTMLElementGlobal(() =>
-        view.dispatchEvent(
-          new window.ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData })
-        )
-      );
-
-      expect(blocks(view.state.doc).map(([type]) => type)).toContain("code_block");
-      expect(holdersOf(view.state.doc, "foreign")).toEqual([]);
-      expectEachIdOnce(view.state.doc);
-    });
-  });
-
-  test("a paste of both formats into a code block pastes its text and leaves the code block its id", async () => {
-    await withEditor("```\ncode\n```\n\nEnd.\n", ({ view }) => {
-      const code = idOf(view.state.doc, "code");
-      caretAtEndOf(view, "code");
-      pasteEvent(view, { html: '<p data-block-id="foreign">X</p>', text: "X" });
-
-      expect(blocks(view.state.doc)).toEqual([
-        ["code_block", "codeX"],
-        ["paragraph", "End."],
-      ]);
-      expect(idOf(view.state.doc, "codeX")).toBe(code);
-      expect(holdersOf(view.state.doc, "foreign")).toEqual([]);
-    });
-  });
-
-  test("a Shift paste of HTML alone reads the HTML and gives its block a new id", async () => {
-    await withEditor(DOCUMENT, ({ view }) => {
-      caretAtEndOf(view, "End.");
-      inputOf(view).shiftKey = true;
-      inputOf(view).lastKeyCode = 86;
-      pastePreferringText(view, {
-        html: '<p>Shifted.</p><p data-block-id="foreign">More.</p>',
-      });
-
-      expect(blocks(view.state.doc).slice(-2)).toEqual([
-        ["paragraph", "End.Shifted."],
-        ["paragraph", "More."],
-      ]);
-      expect(holdersOf(view.state.doc, "foreign")).toEqual([]);
-      expectEachIdOnce(view.state.doc);
     });
   });
 });

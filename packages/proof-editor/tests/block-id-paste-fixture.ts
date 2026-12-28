@@ -1,5 +1,4 @@
 import { expect } from "bun:test";
-import { until } from "@legion/test-fixtures/wait";
 import { GapCursor } from "@milkdown/kit/prose/gapcursor";
 import { Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
 import { NodeSelection, TextSelection } from "@milkdown/kit/prose/state";
@@ -243,29 +242,14 @@ export function paragraph(
   return schema.nodes.paragraph.create({ blockId }, schema.text(text));
 }
 
-export function inputOf(view: EditorView): {
-  composing: boolean;
-  lastKeyCode: number | null;
-  shiftKey: boolean;
-} {
-  const withInput = view as unknown as {
-    input: { composing: boolean; lastKeyCode: number | null; shiftKey: boolean };
-  };
-  return withInput.input;
-}
-
-export function offerToTheDomHandlers(view: EditorView, event: ClipboardEvent): void {
-  view.someProp("handleDOMEvents", (handlers) => {
-    const paste = handlers.paste;
-    return paste ? paste(view, event) || event.defaultPrevented : false;
+export function imagesIn(doc: ProseMirrorNode): number[] {
+  const holders: number[] = [];
+  doc.forEach((block, _offset, index) => {
+    block.descendants((node) => {
+      if (node.type.name === "image") holders.push(index);
+    });
   });
-}
-
-export async function endTheComposition(view: EditorView): Promise<void> {
-  const before = view.state.doc;
-  view.dispatchEvent(new window.Event("compositionend"));
-  inputOf(view).composing = false;
-  await until("the paste put off for the composition lands", () => !view.state.doc.eq(before));
+  return holders;
 }
 
 export function peerUpdate(ydoc: Y.Doc, change: (fragment: Y.XmlFragment) => void): void {

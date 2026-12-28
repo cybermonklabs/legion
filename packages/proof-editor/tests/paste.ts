@@ -1,3 +1,4 @@
+import { until } from "@legion/test-fixtures/wait";
 import { type Node as ProseMirrorNode, type ResolvedPos, Slice } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import { CellSelection, cellAround } from "@milkdown/kit/prose/tables";
@@ -135,6 +136,31 @@ export function pastePreferringText(view: EditorView, clipboard: Clipboard): voi
       view.state.tr.replaceSelection(slice).setMeta("paste", true).setMeta("uiEvent", "paste")
     );
   }
+}
+
+export function inputOf(view: EditorView): {
+  composing: boolean;
+  lastKeyCode: number | null;
+  shiftKey: boolean;
+} {
+  const withInput = view as unknown as {
+    input: { composing: boolean; lastKeyCode: number | null; shiftKey: boolean };
+  };
+  return withInput.input;
+}
+
+export function offerToTheDomHandlers(view: EditorView, event: ClipboardEvent): void {
+  view.someProp("handleDOMEvents", (handlers) => {
+    const paste = handlers.paste;
+    return paste ? paste(view, event) || event.defaultPrevented : false;
+  });
+}
+
+export async function endTheComposition(view: EditorView): Promise<void> {
+  const before = view.state.doc;
+  view.dispatchEvent(new window.Event("compositionend"));
+  inputOf(view).composing = false;
+  await until("the paste put off for the composition lands", () => !view.state.doc.eq(before));
 }
 
 let pointers = 0;
