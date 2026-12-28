@@ -621,22 +621,6 @@ func TestALaterRunEndIsReadAfterAnEarlierBackstop(t *testing.T) {
 	r.wantReasons(h, "backstop", "backstop", "backstop", "run_ended", "run_ended")
 }
 
-// A listener that starts again past a covered record's due asks no read at once: it takes the plan's
-// schedule from the due on, as the listener before it asked it.
-func TestAListenerThatStartsAgainPastADueKeepsThePlansSchedule(t *testing.T) {
-	t.Parallel()
-	r := newPlanRig(t)
-	h := planHead("96")
-	r.put(actionsCheckRun(h, "ci", 9961, "900", "in_progress", "", planTime(0)))
-	r.deliverRun(h, "900", 1, "in_progress", "", planTime(-time.Minute), planTime(0))
-	r.wantNoAsk(h, planAt(heldAfter), "at the held line")
-	r.wantAsk(h, planAt(119*time.Minute), "the backstop")
-	r.restart()
-	r.wantNoAsk(h, planAt(125*time.Minute), "the restarted listener, 6 minutes after the first ask")
-	r.wantAsk(h, planAt(139*time.Minute), "20 minutes after the first ask, as the listener before would ask")
-	r.wantReasons(h, "backstop", "backstop")
-}
-
 // A run end that reaches the record late, past its 2 minutes, asks at once; the next ask waits the
 // doubled wait from then.
 func TestALateRunEndAsksAtOnce(t *testing.T) {
@@ -676,9 +660,12 @@ func TestALostSuiteEndIsReadOnTheRunsPlan(t *testing.T) {
 
 // A head with two jobs in one GitHub Actions suite, whose job B's check_run deliveries GitHub never
 // sent, holds once job A and the suite complete for a suite short of its runs: the suite counts 2
-// and the record holds A alone. It is read once, 2 minutes after the run ended. The read writes B
-// as Dispatch's whole read of the head does, the head is then ready, and the listener asks Dispatch
-// to verify its settlement. A head the read leaves short asks no second read.
+// and the record holds A alone. It is read once, 2 minutes after its workflow run ended as the
+// workflow_run delivery names that end, though the suite's own completion came a minute later. The
+// read writes B as Dispatch's whole read of the head does, the head is then ready, the listener asks
+// Dispatch to verify its settlement, and Dispatch's mark of that read publishes the settlement at
+// the pass that comes between the mark and Dispatch's delete of the verify request. A head the read
+// leaves short asks no second read.
 func TestAShortSuiteIsReadOnceAtItsRunsEndAndItsReadLetsTheHeadSettle(t *testing.T) {
 	t.Parallel()
 	r := newPlanRig(t, WithVerify(true))
@@ -691,10 +678,10 @@ func TestAShortSuiteIsReadOnceAtItsRunsEndAndItsReadLetsTheHeadSettle(t *testing
 	for _, x := range []head{h, left} {
 		r.put(actionsCheckRun(x, "a", 9701, "900", "completed", "success", planTime(20*time.Minute)))
 		r.deliverRun(x, "900", 1, "completed", "success", planTime(-time.Minute), planTime(20*time.Minute))
-		r.put(completedSuite(x, "900", 2, planTime(20*time.Minute)))
+		r.put(completedSuite(x, "900", 2, planTime(21*time.Minute)))
 	}
 	r.wantNoAsk(h, planAt(22*time.Minute)-1, "a millisecond before 2 minutes after the run's end")
-	r.wantAsk(h, planAt(22*time.Minute), "2 minutes after the run's end")
+	r.wantAsk(h, planAt(22*time.Minute), "2 minutes after the run's end, a minute before 2 minutes after the suite's completion")
 	r.wantAsk(left, planAt(22*time.Minute), "2 minutes after the run's end")
 	writer := dispatchWriter(t, r.conn, WithWriterClock(stampsOn(t, r.fake)))
 	read := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
@@ -705,22 +692,69 @@ func TestAShortSuiteIsReadOnceAtItsRunsEndAndItsReadLetsTheHeadSettle(t *testing
 		t.Fatalf("write the runs Dispatch's read of %s listed: %v", h.key(), err)
 	}
 	awaitRowAtStored(t, r.store, h)
-	for at := 23 * time.Minute; ; at += time.Minute {
+	at := 23 * time.Minute
+	var verify uint64
+	for ; ; at += time.Minute {
 		r.pass(planAt(at))
-		if _, err := r.store.kv().Get(verifyKey(h.owner, h.repo, h.number, h.sha)); err == nil {
+		if entry, err := r.store.kv().Get(verifyKey(h.owner, h.repo, h.number, h.sha)); err == nil {
+			verify = entry.Revision()
 			break
 		}
 		if at >= time.Hour {
 			t.Fatalf("no verify request of %s by %v after the read wrote job B, want the listener to ask Dispatch to verify the settlement:\n%s", h.key(), at, r.logs.String())
 		}
 	}
+	// The store stamps its claims on the fake clock, which the passes above did not move: it moves to
+	// the next pass, so the claim the listener refreshes there is live when it publishes.
+	r.fake.Advance(planStart.Add(at + time.Minute).Sub(r.fake.Now()))
+	published := r.pub.count()
+	if _, err := writer.MarkVerified(t.Context(), read, verify, streamOf(t, writer)); err != nil {
+		t.Fatalf("mark %s verified at the request's revision %d: %v", h.key(), verify, err)
+	}
+	awaitRowAtStored(t, r.store, h)
+	r.pass(planAt(at + time.Minute))
+	if r.pub.count() == published {
+		t.Fatalf("Dispatch's mark of its read of %s published no settlement, want the head's:\n%s", h.key(), r.logs.String())
+	}
+	var settled Summary
+	if err := json.Unmarshal([]byte(r.pub.last().Payload), &settled); err != nil || settled.SHA != h.sha || settled.Passed.Count != 2 {
+		t.Fatalf("the settlement published is %+v (%v), want %s's with jobs A and B passed", settled, err, h.key())
+	}
 	r.wantNoAsk(left, planAt(3*time.Hour), "an hour past the doubling asks, the read having left the suite short")
 	r.wantReasons(h, "suite_short")
 	r.wantReasons(left, "suite_short")
 }
 
-// A listener that starts again past a due of a covered record's plan, where the bucket holds no read
-// request at or after that due, pending or answered, asks at once: no listener asked across the due.
+// A listener that starts again past a covered record's due, while the request asked at that due
+// still waits, leaves that request as it is: it was written at the due, so Dispatch's read of it
+// starts after the due. The restarted listener's asks go on from its own first ask.
+func TestAListenerThatStartsAgainPastADueKeepsARequestAskedAtIt(t *testing.T) {
+	t.Parallel()
+	r := newPlanRig(t)
+	h := planHead("96")
+	r.put(actionsCheckRun(h, "ci", 9961, "900", "in_progress", "", planTime(0)))
+	r.deliverRun(h, "900", 1, "in_progress", "", planTime(-time.Minute), planTime(0))
+	r.wantNoAsk(h, planAt(heldAfter), "at the held line")
+	r.pass(planAt(119 * time.Minute))
+	asked, held := readRequestOf(t, r.store, h)
+	if !held {
+		t.Fatalf("no read request of %s at the backstop:\n%s", h.key(), r.logs.String())
+	}
+	r.restart()
+	r.pass(planAt(125 * time.Minute))
+	if still, held := readRequestOf(t, r.store, h); !held || still.Revision() != asked.Revision() {
+		t.Fatalf("the restarted listener left the request asked at the backstop as %v, want it at revision %d:\n%s", still, asked.Revision(), r.logs.String())
+	}
+	if err := (&Writer{store: r.store}).DoneReading(t.Context(), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}, asked.Revision()); err != nil {
+		t.Fatalf("answer the read request: %v", err)
+	}
+	r.wantNoAsk(h, planAt(145*time.Minute)-1, "a millisecond before 20 minutes after the restarted listener's first ask")
+	r.wantAsk(h, planAt(145*time.Minute), "20 minutes after the restarted listener's first ask")
+	r.wantReasons(h, "backstop", "backstop", "backstop")
+}
+
+// A listener that starts again past a due of a covered record's plan, where no request asked at or
+// after that due waits in the bucket, asks at once: no read that began after the due is known.
 func TestAListenerThatStartsAgainPastADueNoRequestFollowedAsksAtOnce(t *testing.T) {
 	t.Parallel()
 	r := newPlanRig(t)
@@ -734,4 +768,191 @@ func TestAListenerThatStartsAgainPastADueNoRequestFollowedAsksAtOnce(t *testing.
 	r.wantNoAsk(h, planAt(33*time.Minute)-1, "a millisecond before 20 minutes after that ask")
 	r.wantAsk(h, planAt(33*time.Minute), "20 minutes after the restart's ask")
 	r.wantReasons(h, "run_ended", "run_ended")
+}
+
+// A short suite and a missing one whose runs ended at the same time each keep their due: a read at
+// that time that leaves both gaps, as one GitHub's listings lag behind would, leaves the missing
+// suite its asks after it, while the short one asks no more. The control is the missing suite's run
+// ending a second later, so that the plan's two dues are apart.
+func TestAShortAndAMissingSuiteDueAtOneTimeKeepTheMissingOnesAsks(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		h    head
+		lag  time.Duration
+	}{
+		{"at one time", planHead("60"), 0},
+		{"a second apart", planHead("61"), time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPlanRig(t)
+			h := row.h
+			r.put(actionsCheckRun(h, "a", 9601, "900", "completed", "success", planTime(20*time.Minute)))
+			r.deliverRun(h, "900", 1, "completed", "success", planTime(-time.Minute), planTime(20*time.Minute))
+			r.put(completedSuite(h, "900", 2, planTime(20*time.Minute)))
+			r.put(actionsCheckRun(h, "c", 9603, "901", "completed", "success", planTime(20*time.Minute)))
+			r.deliverRun(h, "901", 1, "completed", "success", planTime(-time.Minute), planTime(20*time.Minute+row.lag))
+			due := 22*time.Minute + row.lag
+			r.wantAsk(h, planAt(due), "2 minutes after the later run's end")
+			r.wantNoAsk(h, planAt(due+20*time.Minute)-1, "a millisecond before 20 minutes after that ask")
+			r.wantAsk(h, planAt(due+20*time.Minute), "20 minutes after that ask, for the missing suite")
+		})
+	}
+}
+
+// A due is served only by a read that starts at or after it. A request the listener asked at the
+// held line, still waiting when a run end's due comes, may be one Dispatch is reading from before
+// the due: the ask at the due writes the request again, so Dispatch's answer of the old one
+// (DoneReading at its revision) leaves the new one, which Dispatch's next listing reads after the
+// due. The control is the old request answered before the due: the ask at the due writes a new one.
+func TestARequestAskedBeforeADueIsAskedAgainAtTheDue(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name           string
+		h              head
+		answeredBefore bool
+	}{
+		{"answered after the due", planHead("62"), false},
+		{"answered before the due", planHead("66"), true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPlanRig(t)
+			h := row.h
+			read := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
+			writer := &Writer{store: r.store}
+			r.put(actionsCheckRun(h, "ci", 9621, "900", "in_progress", "", planTime(0)))
+			r.pass(planAt(heldAfter))
+			old, held := readRequestOf(t, r.store, h)
+			if !held {
+				t.Fatalf("no read request of %s at the held line:\n%s", h.key(), r.logs.String())
+			}
+			r.deliverRun(h, "900", 1, "completed", "success", planTime(-time.Minute), planTime(20*time.Minute))
+			if row.answeredBefore {
+				if err := writer.DoneReading(t.Context(), read, old.Revision()); err != nil {
+					t.Fatalf("answer the held line's request: %v", err)
+				}
+			}
+			r.pass(planAt(22 * time.Minute))
+			asked, held := readRequestOf(t, r.store, h)
+			if !held || asked.Revision() == old.Revision() {
+				t.Fatalf("at the run end's due the read request of %s is %v, want one written after the held line's at revision %d:\n%s", h.key(), asked, old.Revision(), r.logs.String())
+			}
+			if err := writer.DoneReading(t.Context(), read, old.Revision()); err != nil {
+				t.Fatalf("answer the held line's request: %v", err)
+			}
+			if still, held := readRequestOf(t, r.store, h); !held || still.Revision() != asked.Revision() {
+				t.Fatalf("Dispatch's answer of the held line's request left %v, want the request asked at the due at revision %d", still, asked.Revision())
+			}
+		})
+	}
+}
+
+// A listener that starts again past a due asks at once though Dispatch answered an older request
+// after the due while no listener ran: that read may have begun before the due. The control is that
+// request answered before the due.
+func TestAListenerThatStartsAgainPastADueAsksThoughAnOlderRequestWasAnsweredAfterIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name           string
+		h              head
+		answeredBefore bool
+	}{
+		{"answered after the due", planHead("63"), false},
+		{"answered before the due", planHead("67"), true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPlanRig(t)
+			h := row.h
+			read := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
+			r.put(actionsCheckRun(h, "ci", 9631, "900", "in_progress", "", planTime(0)))
+			r.pass(planAt(heldAfter))
+			old, held := readRequestOf(t, r.store, h)
+			if !held {
+				t.Fatalf("no read request of %s at the held line:\n%s", h.key(), r.logs.String())
+			}
+			answer := func() {
+				if err := (&Writer{store: r.store}).DoneReading(t.Context(), read, old.Revision()); err != nil {
+					t.Fatalf("answer the held line's request: %v", err)
+				}
+			}
+			if row.answeredBefore {
+				answer()
+			}
+			r.restart()
+			r.deliverRun(h, "900", 1, "completed", "success", planTime(-time.Minute), planTime(20*time.Minute))
+			if !row.answeredBefore {
+				answer()
+			}
+			r.wantAsk(h, planAt(24*time.Minute), "the restarted listener, 2 minutes past the run end's due")
+		})
+	}
+}
+
+// A listener that starts again past two dues of a plan, while the request asked at the first still
+// waits, writes it again: that request serves the first due alone, and a read must begin after the
+// second.
+func TestAListenerThatStartsAgainPastASecondDueAsksAgainOverTheFirstDuesRequest(t *testing.T) {
+	t.Parallel()
+	r := newPlanRig(t)
+	h := planHead("64")
+	r.put(actionsCheckRun(h, "ci", 9641, "900", "in_progress", "", planTime(0)))
+	r.put(actionsCheckRun(h, "lint", 9642, "901", "in_progress", "", planTime(0)))
+	r.deliverRun(h, "900", 1, "completed", "success", planTime(-time.Minute), planTime(20*time.Minute))
+	r.deliverRun(h, "901", 1, "in_progress", "", planTime(0), planTime(0))
+	r.pass(planAt(22 * time.Minute))
+	first, held := readRequestOf(t, r.store, h)
+	if !held {
+		t.Fatalf("no read request of %s at the first run end's due:\n%s", h.key(), r.logs.String())
+	}
+	r.restart()
+	r.deliverRun(h, "901", 1, "completed", "success", planTime(0), planTime(30*time.Minute))
+	r.pass(planAt(34 * time.Minute))
+	if again, held := readRequestOf(t, r.store, h); !held || again.Revision() == first.Revision() {
+		t.Fatalf("past the second run end's due the read request of %s is %v, want one written after the first due's at revision %d:\n%s", h.key(), again, first.Revision(), r.logs.String())
+	}
+}
+
+// A short suite's attempt is read once, whatever moves its due. The suite's completion reached the
+// record before its workflow run's, so its due comes 2 minutes after the suite's completion; the
+// workflow run's completion, which names an end a minute later, moves the due past that ask, and the
+// attempt is not read again. The control is the run's completion coming before the first ask: the
+// one ask comes at the moved due.
+func TestAShortSuitesAttemptIsReadOnceThoughItsRunsCompletionMovesItsDue(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		h         head
+		runBefore bool
+	}{
+		{"the run's completion after the ask", planHead("65"), false},
+		{"the run's completion before the ask", planHead("80"), true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPlanRig(t)
+			h := row.h
+			r.put(actionsCheckRun(h, "a", 9651, "900", "in_progress", "", planTime(0)))
+			r.deliverRun(h, "900", 1, "in_progress", "", planTime(-time.Minute), planTime(0))
+			r.put(actionsCheckRun(h, "a", 9651, "900", "completed", "success", planTime(19*time.Minute)))
+			r.put(completedSuite(h, "900", 2, planTime(20*time.Minute)))
+			complete := func() {
+				r.deliverRun(h, "900", 1, "completed", "success", planTime(-time.Minute), planTime(21*time.Minute))
+			}
+			if row.runBefore {
+				complete()
+				r.wantNoAsk(h, planAt(23*time.Minute)-1, "a millisecond before 2 minutes after the run's end")
+				r.wantAsk(h, planAt(23*time.Minute), "2 minutes after the run's end")
+			} else {
+				r.wantNoAsk(h, planAt(22*time.Minute)-1, "a millisecond before 2 minutes after the suite's completion")
+				r.wantAsk(h, planAt(22*time.Minute), "2 minutes after the suite's completion")
+				complete()
+			}
+			r.wantNoAsk(h, planAt(23*time.Minute), "2 minutes after the run's end")
+			r.wantNoAsk(h, planAt(3*time.Hour), "hours after the ask")
+			r.wantReasons(h, "suite_short")
+		})
+	}
 }
