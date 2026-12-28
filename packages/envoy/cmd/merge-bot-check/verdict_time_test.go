@@ -55,6 +55,12 @@ func TestVerdictTimeFromFile(t *testing.T) {
 		{"write-before-tamper-in-one-second", 0, "PASS: verdict-time"},
 		{"write-before-tamper-unjournalled", 3, "#12's held decision at 2026-12-07T10:00:06.3Z cannot be ordered"},
 		{"queue-move-no-row", 0, "events on 2026-12-07: 11 from GitHub, 7 from Dispatch"},
+		{"label-unrelated-removal-in-its-second", 1, "#12 changed to free at 2026-12-07T17:20:05.2Z, and no merge-window:held unlabeled by App 5341240 follows it"},
+		{"label-unrelated-addition-in-its-second", 1, "#12 changed to free at 2026-12-07T17:20:05.2Z, and no merge-window:held unlabeled by App 5341240 follows it"},
+		{"label-journal-empty-unrepaired", 1, "#12 stayed held at 2026-12-07T17:10:02Z while merge-window:held did not match it"},
+		{"label-journal-failed-unrepaired", 1, "#12 stayed held at 2026-12-07T17:10:02Z while merge-window:held did not match it"},
+		{"label-journal-time-after-tamper", 1, "#12 stayed held at 2026-12-07T00:00:00.7Z while merge-window:held did not match it"},
+		{"peer-gap-placed-write-after-unplaced", 1, "App 5341240's merge-window:held labeled at 2026-12-07T14:00:01.6Z came before its next decision"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
