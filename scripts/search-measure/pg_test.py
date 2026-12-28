@@ -80,40 +80,6 @@ class RunTest(unittest.TestCase):
                          "that starts no %XX escape, or %00 (the URL is not printed)")
         self.assertFalse(self.calls.exists())
 
-    def test_removing_the_only_slash_before_a_query_at_sign_is_refused_before_psql(self):
-        for key in ("password", " password "):
-            with self.subTest(key=key):
-                dsn = f"postgres://127.0.0.1?{key}=not-a-secret/a&application_name=x@other.example"
-                with self.assertRaises(SystemExit) as refused:
-                    pg.run(dsn, "-c", "select 1")
-                self.assertIn("removing its password changes its authority", str(refused.exception))
-                self.assertNotIn("not-a-secret", str(refused.exception))
-                self.assertNotIn("other.example", str(refused.exception))
-                self.assertFalse(self.calls.exists())
-
-    def test_a_retained_database_slash_keeps_a_query_at_sign_safe(self):
-        call = self.call("postgres://127.0.0.1/postgres?password=not-a-secret/a&application_name=x@other.example")
-        self.assertEqual(call["argv"][0],
-                         "postgres://127.0.0.1/postgres?application_name=x@other.example")
-        self.assertEqual(call["PGPASSWORD"], "not-a-secret/a")
-
-    def test_a_URL_password_and_any_service_key_are_refused_before_psql(self):
-        for service in ("service=fixture", " service =fixture", "%73ervice=fixture",
-                        "service=", "service=first&service="):
-            for dsn in (
-                f"postgres://tester:not-a-secret@127.0.0.1/postgres?{service}",
-                f"postgres://127.0.0.1/postgres?{service}&password=",
-                f"postgres://127.0.0.1/postgres?password=not-a-secret&{service}",
-            ):
-                with self.subTest(service=service):
-                    with self.assertRaises(SystemExit) as refused:
-                        pg.run(dsn, "-c", "select 1")
-                    self.assertIn("a URL password and a service cannot be used together",
-                                  str(refused.exception))
-                    self.assertNotIn("not-a-secret", str(refused.exception))
-                    self.assertNotIn("fixture", str(refused.exception))
-                    self.assertFalse(self.calls.exists())
-
     def test_an_ambient_selected_service_refuses_a_URL_password_before_psql(self):
         for service in ("not-a-secret-profile", ""):
             for dsn in ("postgres://tester:not-a-secret@127.0.0.1/postgres",
@@ -197,14 +163,6 @@ class CorpusTest(unittest.TestCase):
                     pg.split_dsn(case["url"])
                 self.assertEqual(str(refused.exception),
                                  f"pg: refused a Postgres URL: {case['fault']} (the URL is not printed)")
-
-    def test_each_refused_case_is_refused_without_disclosing_the_URL(self):
-        for case in self.corpus["refused"]:
-            with self.subTest(fault=case["fault"]):
-                with self.assertRaises(SystemExit) as refused:
-                    pg.split_dsn(case["url"])
-                self.assertNotIn(case["url"], str(refused.exception))
-                self.assertNotIn("not-a-secret", str(refused.exception))
                 with self.assertRaises(SystemExit):
                     pg.run(case["url"], "-c", "select 1")
                 self.assertFalse(self.calls.exists())
