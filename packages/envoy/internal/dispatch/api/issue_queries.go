@@ -116,10 +116,10 @@ func listingSource(namesAdvances bool) issueListingSource {
 }
 
 func issueSummaryQuery(pinned, paged, readAdvances bool, source issueListingSource, limited bool) string {
-	return orderedIssueListingQuery(issueListFilters, issuePriorityFilterTermsOver(issueListProjectFilter, limited), issueListFiltersParameters, pinned, paged, readAdvances, source, issueListOrder, "", limited)
+	return orderedIssueListingQuery(issueListFilters, issueListProjectFilter, issueListFiltersParameters, pinned, paged, readAdvances, source, issueListOrder, "", limited)
 }
 
-func orderedIssueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances bool, source issueListingSource, order, pageFilters string, limited bool) string {
+func orderedIssueListingQuery(filters, projectFilter string, parameters int, pinned, paged, readAdvances bool, source issueListingSource, order, pageFilters string, limited bool) string {
 	param := nextParameters(parameters)
 	pinnedJoin := ""
 	if pinned {
@@ -129,8 +129,8 @@ func orderedIssueListingQuery(filters, priorityTerms string, parameters int, pin
 	if paged {
 		seed = listingPageSeed
 	}
-	projectFilter, _, _ := strings.Cut(strings.TrimPrefix(filters, "where "), "\n")
-	reads := listingReadsOf(source, seed, strings.TrimSpace(projectFilter), limited)
+	reads := listingReadsOf(source, seed, projectFilter, limited)
+	priorityTerms := issuePriorityFilterTermsOver(projectFilter, limited)
 	if limited {
 		filters = replaceTerm(filters, issueListParentFilter, issueListParentFilterLimited)
 		if pageFilters != "" {

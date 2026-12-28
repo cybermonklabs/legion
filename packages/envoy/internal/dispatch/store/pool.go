@@ -655,7 +655,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // The check states settler (api's runCheckStates) is one caller too, with leases of a name per
 // issue rather than one name: each settle of an issue holds that issue's lease
 // (check-states:<issue>) on a connection of this pool while its computation reads through the
-// shared pool, which a connection of the shared pool held that long could not do
+// system pool, which a connection of the system pool held that long could not do
 // (poolguard.ErrNestedAcquire). Its passes run one at a time on its one goroutine, the pass after
 // each LISTEN of the process's hub that settles a mark whose notification no process received
 // among them, so one connection serves it.
@@ -713,9 +713,10 @@ const LeasePoolSize = 47
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass
 // (duty.Exclusive): the lease is a session-level advisory lock, so it lives on one connection for
-// the length of the pass and dies with it; a connection of the shared pool held that long would
-// be one fewer for every request, and a pass that then read through the shared pool - which is
-// what a pass does - would be a caller holding two of its connections (poolguard.ErrNestedAcquire). The
+// the length of the pass and dies with it; a connection of the system pool held that long would be
+// one fewer for the server's own work and the owner operations of every request, and a pass that
+// then read through the system pool - which is what a pass does - would be a caller holding two of
+// its connections (poolguard.ErrNestedAcquire). The
 // intakes - the delivery intakes and the Legion state intake - and the keyword fill take and renew
 // their holds here too (duty.Hold), so a renewal never waits behind a request for a shared
 // connection, and the keyword fill writes its batches here beside its hold.

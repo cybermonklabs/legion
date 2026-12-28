@@ -737,11 +737,11 @@ var compatibilityPartCounts = map[string][2]int{
 	"artifacts": {18, 9},
 	"asks":      {8, 4},
 	"comments":  {8, 4},
-	"issues":    {24, 12},
-	"me":        {6, 4},
+	"issues":    {36, 18},
+	"me":        {10, 6},
 	"messages":  {4, 2},
 	"projects":  {4, 2},
-	"other":     {4, 2},
+	"other":     {6, 4},
 }
 
 var compatibilityPrefixes = [2]string{
@@ -1495,4 +1495,116 @@ func TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicProjects2(t *
 
 func TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicOther2(t *testing.T) {
 	compatibilityRun(t, true, "other", 2)
+}
+
+func TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues25(t *testing.T) {
+	compatibilityRun(t, false, "issues", 25)
+}
+
+func TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues26(t *testing.T) {
+	compatibilityRun(t, false, "issues", 26)
+}
+
+func TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues27(t *testing.T) {
+	compatibilityRun(t, false, "issues", 27)
+}
+
+func TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues28(t *testing.T) {
+	compatibilityRun(t, false, "issues", 28)
+}
+
+func TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues29(t *testing.T) {
+	compatibilityRun(t, false, "issues", 29)
+}
+
+func TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues30(t *testing.T) {
+	compatibilityRun(t, false, "issues", 30)
+}
+
+func TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues31(t *testing.T) {
+	compatibilityRun(t, false, "issues", 31)
+}
+
+func TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues32(t *testing.T) {
+	compatibilityRun(t, false, "issues", 32)
+}
+
+func TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues33(t *testing.T) {
+	compatibilityRun(t, false, "issues", 33)
+}
+
+func TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues34(t *testing.T) {
+	compatibilityRun(t, false, "issues", 34)
+}
+
+func TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues35(t *testing.T) {
+	compatibilityRun(t, false, "issues", 35)
+}
+
+func TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerIssues36(t *testing.T) {
+	compatibilityRun(t, false, "issues", 36)
+}
+
+func TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues13(t *testing.T) {
+	compatibilityRun(t, true, "issues", 13)
+}
+
+func TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues14(t *testing.T) {
+	compatibilityRun(t, true, "issues", 14)
+}
+
+func TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues15(t *testing.T) {
+	compatibilityRun(t, true, "issues", 15)
+}
+
+func TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues16(t *testing.T) {
+	compatibilityRun(t, true, "issues", 16)
+}
+
+func TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues17(t *testing.T) {
+	compatibilityRun(t, true, "issues", 17)
+}
+
+func TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicIssues18(t *testing.T) {
+	compatibilityRun(t, true, "issues", 18)
+}
+
+func TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMe7(t *testing.T) {
+	compatibilityRun(t, false, "me", 7)
+}
+
+func TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMe8(t *testing.T) {
+	compatibilityRun(t, false, "me", 8)
+}
+
+func TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMe9(t *testing.T) {
+	compatibilityRun(t, false, "me", 9)
+}
+
+func TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerMe10(t *testing.T) {
+	compatibilityRun(t, false, "me", 10)
+}
+
+func TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicMe5(t *testing.T) {
+	compatibilityRun(t, true, "me", 5)
+}
+
+func TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicMe6(t *testing.T) {
+	compatibilityRun(t, true, "me", 6)
+}
+
+func TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerOther5(t *testing.T) {
+	compatibilityRun(t, false, "other", 5)
+}
+
+func TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCallerOther6(t *testing.T) {
+	compatibilityRun(t, false, "other", 6)
+}
+
+func TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicOther3(t *testing.T) {
+	compatibilityRun(t, true, "other", 3)
+}
+
+func TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublicOther4(t *testing.T) {
+	compatibilityRun(t, true, "other", 4)
 }

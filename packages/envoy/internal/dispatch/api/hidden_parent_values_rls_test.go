@@ -30,29 +30,44 @@ var hiddenRowsCounted = map[string]string{
 
 func TestV1ReadsKeepValuesBelowAHiddenParent(t *testing.T) {
 	t.Parallel()
-	compareReadsBelowAHiddenParent(t, false)
+	compareReadsBelowAHiddenParent(t, false, 0)
+}
+
+func TestV1ReadsKeepValuesBelowAHiddenParentPart2(t *testing.T) {
+	t.Parallel()
+	compareReadsBelowAHiddenParent(t, false, 1)
 }
 
 func TestV2ReadsKeepValuesBelowAHiddenParent(t *testing.T) {
 	t.Parallel()
-	compareReadsBelowAHiddenParent(t, true)
+	compareReadsBelowAHiddenParent(t, true, 0)
 }
 
-func compareReadsBelowAHiddenParent(t *testing.T, v2 bool) {
-	in := func(pattern string) bool { return strings.HasPrefix(pattern, "/api/v2/") == v2 }
+func TestV2ReadsKeepValuesBelowAHiddenParentPart2(t *testing.T) {
+	t.Parallel()
+	compareReadsBelowAHiddenParent(t, true, 1)
+}
+
+func compareReadsBelowAHiddenParent(t *testing.T, v2 bool, part int) {
 	world := newWorldBelowAnotherProject(t)
 	pair := newAllPublicPair(t, world)
 	drives := maps.Clone(readRowDrives)
 	maps.Copy(drives, getWriteDrives)
 	senders := []driveSend{world.brokerSend("a session's token", world.writer), personalSend("a person's token", world.personalWriter)}
+	var names []string
+	for _, route := range pair.request.served.routes() {
+		name := route.Method + " " + route.Pattern
+		if _, driven := drives[name]; driven && route.Method == http.MethodGet && strings.HasPrefix(route.Pattern, "/api/v2/") == v2 {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	half := len(names) / 2
+	names = [][]string{names[:half], names[half:]}[part]
 	compare := func(report func(route, path string, got, want any)) (answered int, inherited map[string]bool) {
 		inherited = map[string]bool{}
-		for _, route := range pair.request.served.routes() {
-			name := route.Method + " " + route.Pattern
-			drive, driven := drives[name]
-			if route.Method != http.MethodGet || !driven || !in(route.Pattern) {
-				continue
-			}
+		for _, name := range names {
+			drive := drives[name]
 			for _, sender := range senders {
 				target := world.fill(t, drive.target)
 				owner := pair.owner.serve(t, sender.request(t, target))
@@ -76,7 +91,7 @@ func compareReadsBelowAHiddenParent(t *testing.T, v2 bool) {
 				if strings.Contains(owner.Body.String(), `"resolved_priority":1`) {
 					inherited[name] = true
 				}
-				if strings.HasSuffix(route.Pattern, "/priorities") && !strings.Contains(owner.Body.String(), parkedBelowTheHidden) {
+				if strings.HasSuffix(name, "/priorities") && !strings.Contains(owner.Body.String(), parkedBelowTheHidden) {
 					t.Errorf("%s holds no parked issue as the owner, so it compared none: %s", name, cutBody(owner.Body.String()))
 				}
 				for _, member := range drive.volatile {
@@ -105,7 +120,7 @@ func compareReadsBelowAHiddenParent(t *testing.T, v2 bool) {
 		"GET /api/v1/projects/{key}/architecture", "GET /api/v2/issues", "GET /api/v2/me/inbox", "GET /api/v2/me/threads",
 		"GET /api/v2/projects/{key}/issues", "GET /api/v2/projects/{key}/legion/board",
 	} {
-		if in(strings.TrimPrefix(route, "GET ")) && !inherited[route] {
+		if slices.Contains(names, route) && !inherited[route] {
 			t.Errorf("%s answers no inherited priority as the owner, so it compared none", route)
 		}
 	}

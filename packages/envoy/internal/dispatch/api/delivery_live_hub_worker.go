@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func (h *deliveryHub) work(g *hubGeneration) {
@@ -191,7 +190,7 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		view.from, view.at, view.expiry = read.from, read.at, read.expiry
 		view.issues, view.ancestors, view.sessions = read.issues, read.ancestors, read.sessions
 		sending := time.Now()
-		if spec.kind == legionBoardView {
+		if spec.checksReaders() {
 			sent = h.sendCheckedLocked(g, view, checks, now)
 		} else {
 			sent = h.sendLocked(g, view)
@@ -267,7 +266,7 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	if spec.reader != nil {
 		ctx = h.server.requestContext(socketReaderContext(ctx, *spec.reader))
 	} else {
-		ctx = withHeldViewer(ctx, *model.ServerViewer)
+		ctx = asServer(ctx)
 	}
 	now := h.clock.Now()
 	started = time.Now()

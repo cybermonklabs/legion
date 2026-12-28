@@ -37,6 +37,31 @@ func newSnapshotSearchRig(t *testing.T, hook *afterTheViewerRead, meaning bool) 
 // that it is a row the search would show, and reads what its caller sees twice: the gate's read
 // and its transaction's. Each version's search runs by keywords on a server with no embedder and by
 // meaning on one with an embedder, so both transactions beginSearchScan opens for a search are read.
+func TestASearchWhoseGrantsNeverSettleLeavesOneRecord(t *testing.T) {
+	t.Parallel()
+	hook := &afterTheViewerRead{}
+	rig, _, _ := newSnapshotSearchRig(t, hook, false)
+	hook.act = func() {
+		seedExec(t, rig.database, "turn the project's visibility", `update projects set visibility = case visibility when 'private' then 'public' else 'private' end where key = $1`, privateTestProject)
+		hook.armed.Store(true)
+	}
+	hook.armed.Store(true)
+	path := "/api/v2/search-results?" + url.Values{"q": {snapshotSearchWord}}.Encode()
+	response := rig.serve(withPerson(brokerRequest(t, http.MethodGet, path, nil, "", ""), snapshotReader))
+	hook.armed.Store(false)
+	if response.Code != http.StatusInternalServerError {
+		t.Fatalf("a search whose caller's grants change in every attempt: %d %s, want 500", response.Code, response.Body)
+	}
+	awaitQuietDatabase(t, rig.database, false)
+	var records int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from search_records`).Scan(&records); err != nil {
+		t.Fatal(err)
+	}
+	if records != 1 {
+		t.Errorf("the search left %d records, want one for its one answer", records)
+	}
+}
+
 func TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	t.Parallel()
 	query := "?" + url.Values{"q": {snapshotSearchWord}}.Encode()

@@ -33,10 +33,6 @@ func recordLostReader(ctx context.Context, asked, reason string) {
 	lostReaders.asked[asked+": "+reason] = true
 }
 
-func asServer(ctx context.Context) context.Context {
-	return withHeldViewer(ctx, *model.ServerViewer)
-}
-
 func askedWithNoReader() []string {
 	lostReaders.Lock()
 	defer lostReaders.Unlock()

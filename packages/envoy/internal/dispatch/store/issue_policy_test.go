@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
@@ -55,19 +56,38 @@ func TestAWorkersRequestPoolHoldsRowSecurity(t *testing.T) {
 func TestAViewersNameIsReadAsWrittenWhateverTheDatabaseQuotes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	system := openTestStore(t)
+	const setting = "standard_conforming_strings"
+	system := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams[strings.ToUpper(setting)] = "off"
+	})
 	seedIssuePolicy(t, system)
 	execFixture(t, ctx, system, "let a backslash escape in this database", `do $$ begin execute format('alter database %I set standard_conforming_strings = off', current_database()); end $$`)
 	request, err := openRequestPool(ctx, system.Pool, asRequestRole, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
+	for param := range request.Config().ConnConfig.RuntimeParams {
+		if param != setting && strings.EqualFold(param, setting) {
+			t.Errorf("the request pool also asks for %s, so chance decides whether a backslash escapes", param)
+		}
+	}
 	const name = `back\slash' or 'x`
 	viewer := WithViewer(ctx, Viewer{Person: name, Sees: []string{"PUB"}})
 	policyIssueKeys(t, viewer, request, []string{"PUB-1"})
+	const read = `select current_setting('dispatch.viewer_person')`
 	var person string
-	if err := request.QueryRow(viewer, `select current_setting('dispatch.viewer_person')`).Scan(&person); err != nil || person != name {
+	if err := request.QueryRow(viewer, read).Scan(&person); err != nil || person != name {
 		t.Errorf("the statement's viewer is %q, %v; want %q", person, err, name)
+	}
+	for _, level := range []pgx.TxIsoLevel{pgx.ReadCommitted, pgx.RepeatableRead} {
+		tx, err := request.BeginTx(viewer, pgx.TxOptions{IsoLevel: level})
+		if err == nil {
+			err = tx.QueryRow(viewer, read).Scan(&person)
+			_ = tx.Rollback(ctx)
+		}
+		if err != nil || person != name {
+			t.Errorf("the viewer of a %s transaction is %q, %v; want %q", level, person, err, name)
+		}
 	}
 }
 

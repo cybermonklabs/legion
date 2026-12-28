@@ -231,10 +231,7 @@ func (s *server) seenWriteEvents(ctx context.Context, ids []int64) ([]int64, err
 }
 
 func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
-	answer := &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: ids}
-	if answer.EventIDs == nil {
-		answer.EventIDs = []int64{}
-	}
+	answer := &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: []int64{}}
 	if len(ids) == 0 {
 		return answer
 	}

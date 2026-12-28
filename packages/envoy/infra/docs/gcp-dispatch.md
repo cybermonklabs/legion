@@ -313,6 +313,9 @@ REVOKE CONNECT, TEMPORARY ON DATABASE <database> FROM PUBLIC;
 GRANT CONNECT ON DATABASE <database> TO <service login>, <read login>, <export login>;
 ```
 
+`REVOKE` stops new connections only.
+So end the ones that any other login already holds to each of these databases (`pg_stat_activity` lists them, `pg_terminate_backend` ends one) before a second database holds these roles.
+
 That instance should also load the extension `pg_textsearch` in `shared_preload_libraries`, so that
 Dispatch ranks keyword search with BM25. Dispatch creates the extension at its boot. On a server
 that does not load it, Dispatch ranks with PostgreSQL's built-in text search and logs why. A

@@ -190,13 +190,13 @@ That section also owns the shared retry budget and selective lock-watch semantic
 The vacuum after a baseline sets `statement_timeout`, and `transaction_timeout` on a server that has it, to 0 on a session that the key's release resets (`vacuumRewritten` in `store.go`).
 The [operating-limits reference](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) owns registered values; [`pgmigrate/lock.go`](../../pgmigrate/lock.go) owns other bounds, including `MigrationStatementTimeout`.
 
-The runner takes the exclusive lock for `20261223223505_document_block_position` on `document_blocks` with `NOWAIT`.
-If a transaction holds the table, the attempt rolls back without queuing an exclusive lock and retries within the migration budget.
-The recorded SQL and schema stay unchanged.
-
 `20261225194950_issue_row_security` needs the exclusive lock on `issues`, which waits for each open read of the table.
 It sets its own `lock_timeout` of three seconds, so a later read waits behind a try for no longer than that.
 The runner's first lock comes before it, for up to two seconds, and has a routine autovacuum of `issues` cancelled.
+
+The runner takes the exclusive lock for `20261223223505_document_block_position` on `document_blocks` with `NOWAIT`.
+If a transaction holds the table, the attempt rolls back without queuing an exclusive lock and retries within the migration budget.
+The recorded SQL and schema stay unchanged.
 
 The Dispatch server starts serving before building the optional indexes that `deferredIndexVersion` names.
 Until each is valid, the reads it serves use a narrower index or scan their table.
