@@ -3,6 +3,8 @@ package record
 import (
 	"fmt"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 func repoOrIssues(repo, issueRepo string) string {
@@ -70,10 +72,18 @@ type PullRequestLinkRead struct {
 func (PullRequestLinkRead) OutboxKind() OutboxKind { return OutboxKindPullRequestLinkRead }
 
 type PullRequestBranchRead struct {
-	Generation uint64   `json:"generation"`
-	Repo       string   `json:"repo"`
-	Number     int      `json:"number"`
-	Branches   []string `json:"branches"`
+	Generation uint64                  `json:"generation"`
+	Repo       string                  `json:"repo"`
+	Number     int                     `json:"number"`
+	Branches   []string                `json:"branches"`
+	Retained   *RetainedReviewPullRead `json:"retained,omitempty"`
 }
 
 func (PullRequestBranchRead) OutboxKind() OutboxKind { return OutboxKindPullRequestBranchRead }
+
+type RetainedReviewPullRead struct {
+	Task    string                `json:"task"`
+	Claim   claim.Token           `json:"claim"`
+	Entry   int64                 `json:"entry"`
+	Receipt RetainedReviewReceipt `json:"receipt"`
+}

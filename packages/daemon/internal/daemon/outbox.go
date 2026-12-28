@@ -105,6 +105,7 @@ type outbox struct {
 	readLinkedPullRequest   func(ctx context.Context, issue, repo string, number int) (linkRead, error)
 	linkHead                func(repo string, number int, answered, branch string)
 	openPullRequestsOn      func(ctx context.Context, repo, branch string) ([]githubrest.PullRequest, error)
+	readRetainedReviewPull  func(context.Context, string, record.PullRequestBranchRead) error
 	heardSpelling           func(repo string) string
 	streamAt                func(ctx context.Context) (intake.StreamPoint, error)
 	podEnded                func(context.Context, []string)

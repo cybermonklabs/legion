@@ -602,6 +602,14 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				value.Repo, value.Number)
 		}
 	case PullRequestBranchRead:
+		if retained := value.Retained; retained != nil {
+			if value.Generation == 0 || value.Repo == "" || value.Number != 0 || len(value.Branches) != 1 || value.Branches[0] == "" ||
+				retained.Task == "" || retained.Claim == "" || retained.Entry <= 0 ||
+				retained.Receipt.ComparisonID == "" || retained.Receipt.Result != RetainedReviewChanged {
+				return fmt.Errorf("a retained review's branch read names one branch and the reviewing attempt's changed receipt")
+			}
+			return nil
+		}
 		if value.Generation == 0 || value.Repo == "" || value.Number < 1 || len(value.Branches) == 0 || slices.Contains(value.Branches, "") {
 			return fmt.Errorf("a branch read names the generation, the pull request that closed and each branch it reads; it names generation %d, %q#%d and %q",
 				value.Generation, value.Repo, value.Number, value.Branches)

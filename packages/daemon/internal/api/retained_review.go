@@ -51,7 +51,6 @@ func (s *server) reportRetainedReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var refusal *intake.Refusal
-	var task string
 	err := store.TransactScoped(r.Context(), s.pool, "keep a retained input review", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := s.records.Issue(ctx, tx, grant.Issue)
 		if err != nil {
@@ -76,7 +75,6 @@ func (s *server) reportRetainedReview(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		refusal, err = s.keepRetainedReview(ctx, tx, *issue, run, req.RetainedReviewReceipt)
-		task = run.Ref.Task().String()
 		return err
 	})
 	if err != nil {
@@ -88,9 +86,6 @@ func (s *server) reportRetainedReview(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	if req.Result == record.RetainedReviewChanged && s.queueTaskPullRequest != nil {
-		s.queueTaskPullRequest(grant.Issue, task)
-	}
 	s.writeAnswer(w, r, AnswerRetainedReview, http.StatusOK, EmptyResponse{})
 }
 
@@ -99,10 +94,6 @@ func (s *server) keepRetainedReview(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil {
 		return nil, err
 	}
-	target, ok := record.RetainedReviewOf(issue, stored, run)
-	if !ok || target != reported.RetainedReviewTarget {
-		return retainedReviewRefusal(), nil
-	}
 	current, found, err := s.records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, run.Claim)
 	if err != nil {
 		return nil, err
@@ -110,10 +101,26 @@ func (s *server) keepRetainedReview(ctx context.Context, tx pgx.Tx, issue record
 	if !found || current.Ref != run.Ref || current.Entry.Entry != run.Entry.Entry || current.Mark != record.RunOpen {
 		return retainedReviewRefusal(), nil
 	}
+	kept, err := s.records.RetainedReview(ctx, tx, current.Ref)
+	if err != nil {
+		return nil, err
+	}
+	same := kept != nil && *kept == reported
+	replayChanged := same && reported.Result == record.RetainedReviewChanged
+	target, ok := record.RetainedReviewOf(issue, stored, current)
+	if replayChanged {
+		target, ok = record.RetainedReviewAttemptOf(issue, stored, current)
+	}
+	if !ok || target != reported.RetainedReviewTarget {
+		return retainedReviewRefusal(), nil
+	}
 	task, _ := stored.TaskOf(run.Ref.Task().String())
 	input, found := stored.TaskOf(task.Needs[0])
 	if !found || input.PassedHead != target.InputHead || !input.State.StepsPassed() {
 		return retainedReviewRefusal(), nil
+	}
+	if replayChanged {
+		return nil, nil
 	}
 	pull, err := s.records.PullRequestRowOfTask(ctx, tx, task.ID)
 	if err != nil {
@@ -122,17 +129,27 @@ func (s *server) keepRetainedReview(ctx context.Context, tx pgx.Tx, issue record
 	if pull != nil {
 		return retainedReviewRefusal(), nil
 	}
-	kept, err := s.records.RetainedReview(ctx, tx, run.Ref)
-	if err != nil {
-		return nil, err
-	}
-	if kept != nil && *kept == reported {
+	if same {
 		return nil, nil
 	}
 	if result := target.ResultOf(kept); result == record.RetainedReviewEqual || result == record.RetainedReviewChanged {
 		return retainedReviewRefusal(), nil
 	}
-	return nil, s.records.KeepRetainedReview(ctx, tx, run, reported)
+	if err := s.records.KeepRetainedReview(ctx, tx, current, reported); err != nil || reported.Result != record.RetainedReviewChanged {
+		return nil, err
+	}
+	row, err := record.NewOutboxRow(issue.Key, record.PullRequestBranchRead{
+		Generation: issue.Generation,
+		Repo:       issue.GitHubRepo,
+		Branches:   []string{task.BranchOf(issue.Key)},
+		Retained: &record.RetainedReviewPullRead{
+			Task: task.Task, Claim: current.Claim, Entry: current.Entry.Entry, Receipt: reported,
+		},
+	}, s.now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	return nil, s.records.Enqueue(ctx, tx, row)
 }
 
 func validRetainedReview(r record.RetainedReviewReceipt) bool {

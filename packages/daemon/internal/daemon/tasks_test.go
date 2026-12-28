@@ -6,6 +6,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
@@ -1014,8 +1017,8 @@ func (r *tasksRig) reportChangedRetainedInput(c *stepClaimant, step taskStep, in
 func TestASavedReviewerUsesItsRetainedInput(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, ahead, path, result           string
-		checkStale, retry, stray, premature bool
+		name, ahead, path, result                       string
+		checkStale, retry, stray, premature, failedRead bool
 	}{
 		{name: "one-ahead-empty", ahead: "1", result: "equal", checkStale: true},
 		{name: "zero-ahead-exact-base", ahead: "0", result: "equal"},
@@ -1023,6 +1026,7 @@ func TestASavedReviewerUsesItsRetainedInput(t *testing.T) {
 		{name: "unreadable-then-retry", ahead: "1", result: "equal", retry: true},
 		{name: "equal-after-stray-push", ahead: "1", result: "equal", stray: true},
 		{name: "premature-open-then-changed", ahead: "1", path: "a.txt", result: "changed", premature: true},
+		{name: "premature-open-then-transient-read-failure", ahead: "1", path: "a.txt", result: "changed", premature: true, failedRead: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1067,6 +1071,26 @@ func TestASavedReviewerUsesItsRetainedInput(t *testing.T) {
 			beforePushes := pushCount()
 			if r.repo.Head(t, branch) != "" || len(r.repo.PullRequests()) != 0 {
 				t.Fatal("the saved reviewer fixture already has a remote task branch or pull request")
+			}
+			var watchReads atomic.Bool
+			var branchLists, boundReads atomic.Int32
+			if tc.premature {
+				recordOutboxWrites(t, r.st.Pool())
+				pullsPath := "/repos/" + liveRepo + "/pulls"
+				r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+					if watchReads.Load() && req.Method == http.MethodGet {
+						switch {
+						case req.URL.Path == pullsPath && req.URL.Query().Get("head") == r.issueRepo().Owner()+":"+branch && req.URL.Query().Get("state") == "open":
+							if branchLists.Add(1) == 1 && tc.failedRead {
+								http.Error(w, "the first branch listing after the retained receipt is unavailable", http.StatusServiceUnavailable)
+								return
+							}
+						case strings.HasPrefix(req.URL.Path, pullsPath+"/") && !strings.Contains(strings.TrimPrefix(req.URL.Path, pullsPath+"/"), "/"):
+							boundReads.Add(1)
+						}
+					}
+					r.serveGitHub(w, req)
+				}})
 			}
 
 			r.boot()
@@ -1323,12 +1347,27 @@ func TestASavedReviewerUsesItsRetainedInput(t *testing.T) {
 				if head := r.pushTaskBranch(c, step); head != input {
 					t.Fatalf("premature pull branch head = %q, want %q", head, input)
 				}
-				number, opened := r.openTaskPullIfMissing(c, step)
-				if !opened || number == 0 {
-					t.Fatal("GitHub did not create the premature pull request")
+				requestBody, err := json.Marshal(map[string]string{
+					"title": r.key + ": " + step.task, "head": branch, "base": baseRef, "body": "Dispatch: " + r.key,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				collaborator := httptest.NewRequest(http.MethodPost, "/repos/"+liveRepo+"/pulls", bytes.NewReader(requestBody))
+				collaborator.Header.Set("Authorization", strings.Join([]string{"Bearer", "independent-collaborator"}, " "))
+				opened := httptest.NewRecorder()
+				if !r.repo.Handler(opened, collaborator) || opened.Code != http.StatusCreated {
+					t.Fatalf("independent collaborator opening the premature pull = %d %s", opened.Code, opened.Body)
+				}
+				number := r.openPullOf(branch)
+				if number == 0 {
+					t.Fatal("GitHub did not create the collaborator's premature pull request")
+				}
+				if err := r.announceOpened(opened.Body.Bytes()); err != nil {
+					t.Fatal(err)
 				}
 				r.waitProcessed(fmt.Sprintf("%s-pr-%d-opened", r.cfg.Project, number))
-				t.Logf("GitHub opened pull #%d at %s and the daemon processed its event before the comparison", number, input)
+				t.Logf("the independent collaborator opened pull #%d at %s and the daemon processed its event before the comparison", number, input)
 				if got := readRun(); got != initial {
 					t.Errorf("premature GitHub open bound the saved reviewer run: got %+v, want %+v", got, initial)
 				}
@@ -1353,12 +1392,90 @@ func TestASavedReviewerUsesItsRetainedInput(t *testing.T) {
 				if t.Failed() {
 					return
 				}
-				requirePost(id, input, base, result, http.StatusOK)
-				testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the same GitHub pull to bind after the changed comparison", func() bool {
+				const kind = record.OutboxKindPullRequestBranchRead
+				if got := outboxWrites(t, r.st.Pool(), r.key, kind); got != 0 {
+					t.Fatalf("branch read inserts before the receipt = %d, want none", got)
+				}
+				watchReads.Store(true)
+				status, firstAnswer := post(id, input, base, result)
+				if status != http.StatusOK {
+					t.Fatalf("first changed receipt = %d %s, want 200", status, firstAnswer)
+				}
+				wantLists := int32(1)
+				if tc.failedRead {
+					wantLists = 2
+					testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the first branch listing after the receipt to receive HTTP 503", func() bool {
+						return branchLists.Load() >= 1
+					})
+					t.Logf("GitHub returned 503 on the first branch listing after the changed receipt for #%d", number)
+				}
+				defer func() {
+					t.Logf("post-receipt GitHub calls: %d branch listings, %d numbered reads", branchLists.Load(), boundReads.Load())
+				}()
+				testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the same GitHub pull to bind after the changed comparison without another event or receipt", func() bool {
 					return readRun().pull == number
 				})
+				if got := branchLists.Load(); got != wantLists {
+					t.Fatalf("post-receipt branch listings = %d, want %d", got, wantLists)
+				}
 				requireRun("open", "", liveRepo, number)
 				t.Logf("the changed receipt bound the same pull #%d without another opened event", number)
+				if !tc.failedRead {
+					testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the first task pull read to find the bound number", func() bool {
+						return boundReads.Load() > 0
+					})
+					rowVersion := func() string {
+						t.Helper()
+						var version string
+						err := r.st.Pool().QueryRow(t.Context(), `select xmin::text from step_starts
+							where issue = $1 and generation = 1 and task = 'join' and kind = 'step' and place = 2 and starts = 1
+							and retained_input_review->>'comparisonId' = $2 and retained_input_review->>'result' = 'changed'`, r.key, id).Scan(&version)
+						if err != nil {
+							t.Fatal(err)
+						}
+						return version
+					}
+					originalVersion, originalBoundReads := rowVersion(), boundReads.Load()
+					originalLaunches := launchesOfToken(r.rt, reviewer)
+					status, replayAnswer := post(id, input, base, result)
+					if status != http.StatusOK || !bytes.Equal(replayAnswer, firstAnswer) {
+						t.Fatalf("identical changed receipt after binding pull #%d returned %d %s, want 200 with the first answer %s", number, status, replayAnswer, firstAnswer)
+					}
+					status, refusal := post(id, input, base, "equal")
+					requireRefusal(status, string(refusal), "RETAINED_REVIEW_NOT_CURRENT")
+					status, refusal = post(id+"-stale", input, base, result)
+					requireRefusal(status, string(refusal), "RETAINED_REVIEW_NOT_CURRENT")
+					deadline := time.NewTimer(2 * time.Second)
+					defer deadline.Stop()
+					check := time.NewTicker(25 * time.Millisecond)
+					defer check.Stop()
+				awaitNoRepeat:
+					for {
+						select {
+						case <-check.C:
+							if got := branchLists.Load(); got != wantLists {
+								t.Fatalf("identical receipt queued a branch listing after binding: got %d listings, want %d", got, wantLists)
+							}
+							if got := boundReads.Load(); got != originalBoundReads {
+								t.Fatalf("identical receipt queued a redundant read of bound pull #%d: got %d numbered reads, want %d (branch listings stayed at %d)", number, got, originalBoundReads, wantLists)
+							}
+						case <-deadline.C:
+							break awaitNoRepeat
+						}
+					}
+					if got := rowVersion(); got != originalVersion {
+						t.Fatalf("receipt replay rewrote the open review row: row version changed from %s to %s", originalVersion, got)
+					}
+					if got := launchesOfToken(r.rt, reviewer); got != originalLaunches {
+						t.Fatalf("receipt replay started another reviewer: launches = %d, want %d", got, originalLaunches)
+					}
+					requireRun("open", "", liveRepo, number)
+					t.Logf("identical receipt replay returned 200 %s without a repeat listing, numbered read, receipt write or reviewer launch", replayAnswer)
+				}
+				if got := outboxWrites(t, r.st.Pool(), r.key, kind); got != 1 {
+					t.Fatalf("branch read inserts after the receipt and its retry or replay = %d, want one", got)
+				}
+				t.Log("the receipt and its retry or replay left exactly one branch read insert")
 				answer := r.d.submitReview(api.ReviewSubmitRequest{
 					GrantID: c.grant(), Head: input, Event: record.ReviewApprove, Body: "The retained input is present.",
 				})

@@ -17,6 +17,12 @@ import (
 )
 
 func (r *outbox) pullRequestBranchRead(ctx context.Context, row record.OutboxRow, payload record.PullRequestBranchRead) error {
+	if payload.Retained != nil {
+		if r.readRetainedReviewPull == nil {
+			return errors.New("branch read executor has no retained review pull request reader")
+		}
+		return r.readRetainedReviewPull(ctx, row.Issue, payload)
+	}
 	if r.openPullRequestsOn == nil || r.heardSpelling == nil || r.mergeStateWait == nil {
 		return errors.New("branch read executor has no read of a branch's open pull requests from GitHub")
 	}

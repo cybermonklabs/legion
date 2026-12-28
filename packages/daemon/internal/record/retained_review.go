@@ -32,6 +32,14 @@ type RetainedReviewReceipt struct {
 }
 
 func RetainedReviewOf(issue Issue, p *StoredPlan, run Run) (RetainedReviewTarget, bool) {
+	if run.PullRequest != nil {
+		return RetainedReviewTarget{}, false
+	}
+	return RetainedReviewAttemptOf(issue, p, run)
+}
+
+// RetainedReviewAttemptOf identifies the open attempt even after its pull request binds.
+func RetainedReviewAttemptOf(issue Issue, p *StoredPlan, run Run) (RetainedReviewTarget, bool) {
 	if p == nil || !p.TaskAttestations || !p.PreparationBarred(run.Ref.Task().String(), run.Ref.Place().TaskPlace()) {
 		return RetainedReviewTarget{}, false
 	}
@@ -39,13 +47,20 @@ func RetainedReviewOf(issue Issue, p *StoredPlan, run Run) (RetainedReviewTarget
 	if !found {
 		return RetainedReviewTarget{}, false
 	}
-	return task.RetainedReviewOf(issue, run)
+	return task.retainedReviewAttemptOf(issue, run)
 }
 
 func (t PlanTask) RetainedReviewOf(issue Issue, run Run) (RetainedReviewTarget, bool) {
+	if run.PullRequest != nil {
+		return RetainedReviewTarget{}, false
+	}
+	return t.retainedReviewAttemptOf(issue, run)
+}
+
+func (t PlanTask) retainedReviewAttemptOf(issue Issue, run Run) (RetainedReviewTarget, bool) {
 	if len(t.Needs) != 1 || t.State != TaskRunning || t.JoinAttempt == 0 || run.Ref.Generation() != issue.Generation ||
 		run.Ref.Place() != t.Place.StepPlace(t.Task) || run.Ref.Kind() != PlaceStep || run.Ref.Position() <= 1 ||
-		run.Mark != RunOpen || run.Role != claim.RoleReviewer || run.PullRequest != nil || run.Entry.GivenPull.Number != 0 ||
+		run.Mark != RunOpen || run.Role != claim.RoleReviewer || run.Entry.GivenPull.Number != 0 ||
 		issue.DefaultBranch == "" {
 		return RetainedReviewTarget{}, false
 	}

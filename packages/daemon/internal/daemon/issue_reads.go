@@ -114,11 +114,118 @@ func (w *workflowRuntime) startReadOwed(ctx context.Context, tx pgx.Tx, pr recor
 	return true, nil
 }
 
+type retainedReviewPullTarget struct {
+	issue   record.Issue
+	task    record.PlanTask
+	run     record.Run
+	receipt record.RetainedReviewReceipt
+}
+
+func (w *workflowRuntime) retainedReviewPullTarget(ctx context.Context, tx pgx.Tx, key string, payload record.PullRequestBranchRead) (*retainedReviewPullTarget, error) {
+	request := payload.Retained
+	if request == nil || len(payload.Branches) != 1 {
+		return nil, nil
+	}
+	issue, err := w.records.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return nil, err
+	}
+	if issue.Generation != payload.Generation || record.Stopped(*issue) || !strings.EqualFold(issue.GitHubRepo, payload.Repo) {
+		return nil, nil
+	}
+	plan, err := w.records.Plan(ctx, tx, key, issue.Generation)
+	if err != nil || plan == nil {
+		return nil, err
+	}
+	task, found := plan.TaskOf(request.Task)
+	if !found || task.BranchOf(key) != payload.Branches[0] {
+		return nil, nil
+	}
+	run, found, err := w.records.LatestRun(ctx, tx, key, task.Place.StepPlace(task.Task))
+	if err != nil || !found {
+		return nil, err
+	}
+	if run.Ref.Task() != task.ID || run.Claim != request.Claim || run.Entry.Entry != request.Entry {
+		return nil, nil
+	}
+	target, ok := record.RetainedReviewOf(*issue, plan, run)
+	if !ok || target.ResultOf(&request.Receipt) != record.RetainedReviewChanged {
+		return nil, nil
+	}
+	input, found := plan.TaskOf(task.Needs[0])
+	if !found || input.PassedHead != target.InputHead || !input.State.StepsPassed() {
+		return nil, nil
+	}
+	receipt, err := w.records.RetainedReview(ctx, tx, run.Ref)
+	if err != nil || receipt == nil || *receipt != request.Receipt {
+		return nil, err
+	}
+	return &retainedReviewPullTarget{issue: *issue, task: task, run: run, receipt: *receipt}, nil
+}
+
+var errRetainedReviewPullStale = errors.New("the retained review's pull read no longer names its open attempt")
+
+type retainedReviewOpenFence struct {
+	workflow *workflowRuntime
+	key      string
+	payload  record.PullRequestBranchRead
+}
+
+func (f retainedReviewOpenFence) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	if _, opened := fact.(intake.PullRequestOpened); !opened {
+		return intake.Result{}, nil
+	}
+	retained, err := f.workflow.retainedReviewPullTarget(ctx, tx, f.key, f.payload)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if retained == nil {
+		return intake.Result{}, errRetainedReviewPullStale
+	}
+	return intake.Result{}, nil
+}
+
+func (w *workflowRuntime) readRetainedReviewPullRequest(ctx context.Context, key string, payload record.PullRequestBranchRead) error {
+	ctx = githubrate.WithCaller(ctx, callerPullRequestReads)
+	var retained *retainedReviewPullTarget
+	var prs []record.PullRequest
+	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		retained, err = w.retainedReviewPullTarget(ctx, tx, key, payload)
+		if err != nil || retained == nil {
+			return err
+		}
+		prs, err = w.records.TaskPullRequestRows(ctx, tx, key)
+		return err
+	})
+	if err != nil || retained == nil {
+		return err
+	}
+	recorded := issueRecords{
+		issue: &retained.issue, task: retained.task.Task, branch: retained.task.BranchOf(key),
+		judged: true, ran: true, prs: prs,
+	}
+	fence := retainedReviewOpenFence{workflow: w, key: key, payload: payload}
+	pull, err := w.discoverIssuePullRequest(ctx, recorded, append([]intake.Handler{fence}, w.handlers...))
+	if errors.Is(err, errRetainedReviewPullStale) {
+		return nil
+	}
+	if err != nil || pull == nil {
+		return err
+	}
+	_, err = w.readRecordedPullRequest(ctx, *pull)
+	return err
+}
+
 func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string) (*record.PullRequest, error) {
 	recorded, err := issueRecord(ctx, w.pool, w.records, key, task)
 	if err != nil || recorded.issue == nil || !recorded.judged {
 		return nil, err
 	}
+	return w.discoverIssuePullRequest(ctx, recorded, w.handlers)
+}
+
+func (w *workflowRuntime) discoverIssuePullRequest(ctx context.Context, recorded issueRecords, handlers []intake.Handler) (*record.PullRequest, error) {
 	issue, pr := recorded.issue, recorded.pullRequest()
 	if pr != nil && pr.State == record.PullRequestOpen {
 		return pr, nil
@@ -126,7 +233,7 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string
 	if issue.GitHubRepo == "" {
 		return nil, nil
 	}
-	branch := recorded.branch
+	key, branch := issue.Key, recorded.branch
 
 	at, err := w.streamAt(ctx)
 	if err != nil {
@@ -154,7 +261,7 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string
 		fact.Reopened = recorded.numbered(repo, pull.Number) != nil
 		fact.StreamAt = at
 		eventID := fmt.Sprintf("opened-read:%s:%s:%s#%d:%d", w.dispatchProject, w.bootID, repo, pull.Number, time.Now().UnixNano())
-		if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID, fact, w.handlers...); err != nil {
+		if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID, fact, handlers...); err != nil {
 			return nil, fmt.Errorf("apply the open pull request %s#%d read from GitHub: %w", repo, pull.Number, err)
 		}
 	}
