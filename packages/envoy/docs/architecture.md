@@ -1620,7 +1620,12 @@ Nothing else counts: not a stretch below the stream's first sequence, not a lane
 not a named copy the stream no longer answers. So a drain whose read would start below the read
 floor or below the stream's first sequence gives up from past its cursor to below the floor or the
 next copy the sweep named, a named copy the stream no longer holds is given up at its sequence, and
-a copy found past a stretch no evidence covers is handled only after a notice of that stretch. Each
+a copy found past a stretch no evidence covers is handled only after a notice of that stretch. A
+drain that cannot read its index, the last pass of its listener or the sweep's record
+(`bus.ErrUnreadableSubject` at the index's end or at the record), reads the lane by subject as a
+drain with no index does, but gives up nothing below the read floor: that index may name a copy
+there that the stream still reads, so the walk fails, and a later walk reads the copy at its
+sequence once the index reads again. Each
 notice names its `reason`: `below_floor`, `below_base` or `missing`. A stretch the coverage shows
 holds no copy gets no notice; the cursor moves past it alone (`listener kept role drain passed a
 stretch it could not read that the sweep proves holds no copy of the lane, with no notice`). A named
@@ -1847,10 +1852,18 @@ sequence a duplicate names (`readKeptRoleAt`, under the kept prefix) takes the m
 whichever of the role's lanes holds it: a repeat whose copy is still kept names that copy's
 `kept_until` whatever keep time it asks, and a repeat whose copy ended stores a new copy under the
 `:after:<seq>` rule on the lane of the keep time it asks. A repeat whose copy the stream lists but
-cannot read is taken as ended and stores a second copy, so an unreadable older copy gives a
-duplicate, never a loss; the holder keeps one, since both forwards carry the event's message id on
-its subject. The copy carries the keep time and the send's own dedupe key
-(`publish.<idempotency_key>` for a publish, the send's key for a send) in
+cannot read has these outcomes. When that copy is the newest message under the kept prefix, the
+read answers `bus.ErrUnreadableSubject` and the repeat fails, to be sent again. When the copy is
+older,
+the repeat takes it as ended and stores a second copy, so an unreadable older copy gives a
+duplicate, never a loss. A key that names its event (`bus.KeyNamesTheMessage`: a minted key, a
+Dispatch envelope, a GitHub or Slack key that names its delivery, a Legion outbox key) gives both
+copies' forwards one message id on the holder's subject, which the stream keeps to one. A key the
+caller chose that names no event gets a new event id on each send, and a forward's message id is
+its event id on the holder's subject: when the older copy reads again and a listener without the
+first forward in its key caches forwards the second copy, the holder gets both. The copy carries
+the keep time and the send's own dedupe key (`publish.<idempotency_key>` for a publish, the send's
+key for a send) in
 the NATS headers `Envoy-Keep-For` and `Envoy-Keep-Key` (`bus.KeptKeepForHeader`,
 `bus.KeptKeepKeyHeader`, read into `bus.StoredMessage.Keep` by `bus.KeepOf`), which only the
 listener writes, and only after it proved Dispatch's principal, so every reader of the copy
@@ -1868,8 +1881,9 @@ lanes are walked, so no lane holds another back. A copy
 that waits for a live holder, and a keep-time lane another walk holds a claim on, end that lane's
 part, the second left to that walk and the sweep. Copies of one lane reach the holder in stream
 order, and two lanes carry no order between them. The sweep reads
-the default lanes and the keep-time lanes with one filter from its one position, keys each lane by
-role and keep time, and holds that position at the lowest copy any lane still holds unfinished; a
+the default lanes and the keep-time lanes with one filter, keys each lane by
+role and keep time, keeps each copy a lane still holds unfinished in its held state by sequence, and
+starts its next walk after the sequence its last completed pass read through; a
 lane's copies wake their role while 20 minutes of their own keep are left. A copy's kind is its
 owner's: unless it is already an outbox or a Dispatch post copy, a copy with a keep time whose
 source is `dispatch`, which only Dispatch's principal can send, is `bus.KeptCopyDispatchKept`

@@ -43,6 +43,7 @@ type keptIndexView struct {
 	copies    []uint64
 	open      keptOpenRange
 	inMemory  bool
+	unread    error
 }
 
 type keptCover struct {
@@ -383,11 +384,12 @@ type keptNext struct {
 }
 
 func keptLaneView(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, stream string, last uint64) (keptIndexView, error) {
+	var unread error
 	index := cfg.keptIndex.view(lane)
 	if index.ready && index.stream == stream && last >= index.through {
 		stands, err := storedAtStands(ctx, cfg.client, index.through, index.throughAt)
 		if errors.Is(err, bus.ErrUnreadableSubject) {
-			stands, err = false, nil
+			unread, err = err, nil
 		}
 		if err != nil || stands {
 			return index, err
@@ -395,10 +397,10 @@ func keptLaneView(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane k
 	}
 	state, found, err := recordedSweep(ctx, cfg.client, stream, last)
 	if errors.Is(err, bus.ErrUnreadableSubject) {
-		return keptIndexView{}, nil
+		return keptIndexView{unread: err}, nil
 	}
 	if err != nil || !found {
-		return keptIndexView{}, err
+		return keptIndexView{unread: unread}, err
 	}
 	view := state.held.view(lane, stream, state.base, state.through, state.throughAt)
 	if state.relist && len(view.copies) == 0 && view.open.from == 0 {
@@ -436,7 +438,12 @@ func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane k
 		if err := cfg.keptReads.wait(ctx); err != nil {
 			return keptNext{}, err
 		}
-		return drainLaneRead(ctx, cfg, stream, lane, swept, after+1, nil)
+		next, err := drainLaneRead(ctx, cfg, stream, lane, swept, after+1, nil)
+		var gap *keptGap
+		if index.unread != nil && errors.As(err, &gap) && gap.reason == bus.KeptGivenUpBelowFloor {
+			return keptNext{}, fmt.Errorf("read role %s's kept lane from %d, below the read floor %d, while the index that may name a copy there cannot be read: %w", lane.role, after+1, gap.floor.seq, index.unread)
+		}
+		return next, err
 	}
 	if index.open.from != 0 && after < index.open.through {
 		if start := max(after+1, index.open.from); len(named) == 0 || start < named[0] {
