@@ -798,7 +798,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// the command's own, and the client that sent it, which the grant does not name: any
 		// process of the session reaches the host under a live grant that binds it.
 		if unswapped != "" {
-			fields = append(fields, "credential", unswapped, "user_agent", r.UserAgent())
+			fields = append(fields, "credential", unswapped)
 		}
 		// The slot's installation, from the value generation's Installations, else from the
 		// GitHubScopes the account binding read (requests.AirlockSecret).
