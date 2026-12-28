@@ -1,26 +1,33 @@
 package bus_test
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatscallout"
 )
 
 func TestABackgroundConnectionBacksOffFromAServerThatKeepsRefusingIt(t *testing.T) {
 	t.Parallel()
-	stranger, _ := testnats.User(t)
-	_, admitted := testnats.User(t)
+	const account = "system:serviceaccount:example-ns:example-service"
+	hub := testnatscallout.Start(t, "dispatch/example-dispatch/*="+account,
+		func(context.Context, string) (string, bool, time.Time, time.Time, error) {
+			return "", false, time.Time{}, time.Time{}, errors.New("the hub admits no login")
+		})
+	_, tokenFile := testnatscallout.ServiceToken(t, account, time.Now())
 	type redial struct {
 		pass int
 		wait time.Duration
 	}
 	redials := make(chan redial, 64)
-	conn, err := bus.Dial("refused-redial-test", []string{testnats.StartNkeyAuthorized(t, admitted)}, testnats.SeedOnly(stranger),
+	conn, err := bus.Dial("refused-redial-test", []string{hub.URL()},
+		func(name string) (string, bool) { return tokenFile, name == bus.ServiceTokenFileEnvVar },
 		bus.WithConnectInBackground(), bus.WithRedialWait(func(pass int, wait time.Duration) time.Duration {
 			select {
 			case redials <- redial{pass, wait}:

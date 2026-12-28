@@ -22,6 +22,23 @@ const (
 	tokenLife     = 50 * time.Minute
 )
 
+// ServiceToken is an unsigned service token of account that outlives any test, issued at issued, and
+// the file that holds it.
+func ServiceToken(t testing.TB, account string, issued time.Time) (token, file string) {
+	t.Helper()
+	payload, err := json.Marshal(map[string]any{"sub": account, "iat": issued.Unix(), "exp": issued.Add(tokenLife).Unix()})
+	if err != nil {
+		t.Fatalf("testnatscallout: write the service's token: %v", err)
+	}
+	encode := base64.RawURLEncoding.EncodeToString
+	token = encode([]byte(`{"alg":"none"}`)) + "." + encode(payload) + ".unsigned"
+	file = filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(file, []byte(token), 0o600); err != nil {
+		t.Fatalf("testnatscallout: write the service's token: %v", err)
+	}
+	return token, file
+}
+
 // EndingLogins is a hub that lists one service and ends each of its logins two seconds after it
 // admits it, as the auth service ends one at its bound. The service's token outlives the test, so
 // only the server ends the connection and natscred's keeper never renews it.
@@ -37,16 +54,8 @@ type EndingLogins struct {
 func StartEndingLogins(t testing.TB, entry string) *EndingLogins {
 	t.Helper()
 	issued := time.Now().Truncate(time.Second)
-	payload, err := json.Marshal(map[string]any{"sub": endingAccount, "iat": issued.Unix(), "exp": issued.Add(tokenLife).Unix()})
-	if err != nil {
-		t.Fatalf("testnatscallout: write the service's token: %v", err)
-	}
-	encode := base64.RawURLEncoding.EncodeToString
-	token := encode([]byte(`{"alg":"none"}`)) + "." + encode(payload) + ".unsigned"
-	ending := &EndingLogins{TokenFile: filepath.Join(t.TempDir(), "token")}
-	if err := os.WriteFile(ending.TokenFile, []byte(token), 0o600); err != nil {
-		t.Fatalf("testnatscallout: write the service's token: %v", err)
-	}
+	token, file := ServiceToken(t, endingAccount, issued)
+	ending := &EndingLogins{TokenFile: file}
 	ending.Hub = Start(t, entry+"="+endingAccount, func(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
 		if raw != token {
 			return "", false, time.Time{}, time.Time{}, errors.New("not the token of the hub's one service")
@@ -63,6 +72,21 @@ func (e *EndingLogins) Environment(name string) (string, bool) {
 		return e.TokenFile, true
 	}
 	return "", false
+}
+
+// Holds reports whether the hub has an open connection of that name, for a program that does not
+// show its own.
+func (e *EndingLogins) Holds(name string) bool {
+	connections, err := e.server.Connz()
+	if err != nil {
+		return false
+	}
+	for _, connection := range connections.Conns {
+		if connection.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // RequireBackAfterTwoCuts fails the test unless the program is connected again after each of the

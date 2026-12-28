@@ -38,29 +38,29 @@ func TestAListenersConnectionIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name, entry string
-		dial        func(t *testing.T, cfg config.Service, edge *edgeGrant, start *natsStart) (dialled, error)
+		dial        func(hub *testnatscallout.EndingLogins, cfg config.Service, edge *edgeGrant, start *natsStart) (dialled, error)
 	}{
-		{"the stream's client", shared, func(_ *testing.T, cfg config.Service, _ *edgeGrant, start *natsStart) (dialled, error) {
+		{"the stream's client", shared, func(_ *testnatscallout.EndingLogins, cfg config.Service, _ *edgeGrant, start *natsStart) (dialled, error) {
 			return ofClient(connectListenerBus(cfg, nil, listenerTryInstance, start))
 		}},
-		{"the session consumers", shared, func(_ *testing.T, cfg config.Service, _ *edgeGrant, start *natsStart) (dialled, error) {
+		{"the session consumers", shared, func(hub *testnatscallout.EndingLogins, cfg config.Service, _ *edgeGrant, start *natsStart) (dialled, error) {
 			delivery, err := startSessionDelivery(cfg, bus.SessionConsumerInactiveThreshold, nil, logger, nil, start)
 			if err != nil {
 				return dialled{}, err
 			}
-			return dialled{delivery.consumers.Connected, delivery.close}, nil
+			return dialled{func() bool { return hub.Holds("envoy-session-consumers") }, delivery.close}, nil
 		}},
-		{"the role lane", shared, func(_ *testing.T, cfg config.Service, _ *edgeGrant, start *natsStart) (dialled, error) {
+		{"the role lane", shared, func(_ *testnatscallout.EndingLogins, cfg config.Service, _ *edgeGrant, start *natsStart) (dialled, error) {
 			lane, err := startRoleLane(cfg, nil, func(*nats.Msg) {}, nil, metrics.New(), logger, start)
 			if err != nil {
 				return dialled{}, err
 			}
 			return dialled{lane.client.Connected, func() { lane.stopWatch(); lane.client.Close() }}, nil
 		}},
-		{"an edge's client", edgeOnly, func(_ *testing.T, cfg config.Service, edge *edgeGrant, start *natsStart) (dialled, error) {
+		{"an edge's client", edgeOnly, func(_ *testnatscallout.EndingLogins, cfg config.Service, edge *edgeGrant, start *natsStart) (dialled, error) {
 			return ofClient(connectListenerBus(cfg, edge, listenerTryInstance, start))
 		}},
-		{"an edge's session sockets", edgeOnly, func(_ *testing.T, cfg config.Service, edge *edgeGrant, start *natsStart) (dialled, error) {
+		{"an edge's session sockets", edgeOnly, func(_ *testnatscallout.EndingLogins, cfg config.Service, edge *edgeGrant, start *natsStart) (dialled, error) {
 			return ofClient(connectRelaySockets(cfg, edge, start.extra))
 		}},
 	} {
@@ -74,7 +74,7 @@ func TestAListenersConnectionIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 			connection := testwait.Until(t, "a start that its first login outlasts", func() (dialled, bool) {
 				start := newNATSStart(listenerCredentialWait)
 				start.extra = plainWaitOfAnHour(hub.Environment)
-				connection, err := row.dial(t, cfg, edge, start)
+				connection, err := row.dial(hub, cfg, edge, start)
 				if err != nil {
 					t.Logf("start again: %v", err)
 				}
