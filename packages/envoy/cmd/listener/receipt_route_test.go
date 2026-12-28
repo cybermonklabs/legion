@@ -97,7 +97,7 @@ func TestADaemonsRolePublishToALiveHolderOwesItsReceiptInTheForward(t *testing.T
 			if row.owes {
 				want = bus.KeptReceipt{ID: receiptKeyPrefix + row.role + "." + msgID, Key: row.key, Role: row.role}
 			}
-			if got := bus.KeepOf(forward.Header).Receipt; got != want {
+			if got := bus.KeepOf(forward.Subject, forward.Header).Receipt; got != want {
 				t.Fatalf("the forward to %s owes the receipt %+v (headers %v), want %+v", row.holder, got, forward.Header, want)
 			}
 		})
@@ -159,7 +159,7 @@ func checkKeptDaemonOutboxReceiptDoesNotNameAWorkerSender(t *testing.T) {
 			if err := json.Unmarshal(stored.Data, &frame); err != nil || frame.Source != "agent" || frame.SourceSession != "" {
 				t.Fatalf("the worker did not receive the original anonymous frame: %+v (%v)", frame, err)
 			}
-			receipt := bus.KeepOf(stored.Header).Receipt
+			receipt := bus.KeepOf(stored.Subject, stored.Header).Receipt
 			if receipt.Project != row.project || (receipt.ID != "") != (row.project != "") {
 				t.Fatalf("receipt header %+v; want only the proved project %q", receipt, row.project)
 			}

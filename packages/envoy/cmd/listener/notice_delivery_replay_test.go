@@ -368,7 +368,7 @@ func noticeReplayKeepEnd(t *testing.T, rig *copiesRig, stored storedEnvelope, co
 	if err != nil {
 		t.Fatalf("read stored event %s at sequence %d: %v", stored.item.EventID, stored.seq, err)
 	}
-	if got := raw.Time.Add(bus.KeepOf(raw.Header).For); !got.Equal(until) {
+	if got := raw.Time.Add(bus.KeepOf(raw.Subject, raw.Header).For); !got.Equal(until) {
 		t.Fatalf("event %s has stream keep end %s, want model window ending at %s", stored.item.EventID, got, until)
 	}
 	return base, until
