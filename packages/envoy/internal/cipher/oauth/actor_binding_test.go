@@ -90,7 +90,7 @@ func TestPilotRegistersNoPaneSession(t *testing.T) {
 	if !errors.Is(err, oauth.ErrMachineRefused) || !strings.Contains(err.Error(), pilot) {
 		t.Fatalf("the pilot's pane registration = %+v, %v; want oauth.ErrMachineRefused naming %s", stored, err, pilot)
 	}
-	if bound, err := f.store.PaneSessionRegistered(t.Context(), pilot, "pilot-pane"); err != nil || bound != "" {
+	if bound, _, err := f.store.PaneSessionRegistered(t.Context(), pilot, "pilot-pane"); err != nil || bound != "" {
 		t.Fatalf("the pilot's refused registration left a live row bound to %q (%v); want none", bound, err)
 	}
 	stored, err = f.provider.RegisterPaneSession(t.Context(), kubernetes.Principal(daemonAccount), "pilot-pane", jkt, 1)
@@ -112,7 +112,7 @@ func TestPilotPaneRowTradesNothing(t *testing.T) {
 		{"ordinary registrar", kubernetes.Principal(daemonAccount), "daemon-pane", true},
 	} {
 		key := newKey(t)
-		if _, err := f.store.RegisterPaneSession(t.Context(), row.machine, row.session, thumbprint(t, key), 1); err != nil {
+		if _, err := f.store.RegisterPaneSession(t.Context(), oauthstore.PaneRegistrant{Machine: row.machine, Person: person}, row.session, thumbprint(t, key), 1); err != nil {
 			t.Fatalf("%s: write the pane registration row: %v", row.name, err)
 		}
 		status, body := f.exchange(t, exchangeForm(row.machine, oauthwire.SubjectTokenTypePaneSession, row.session), key)

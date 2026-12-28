@@ -481,7 +481,7 @@ test("project list rows and board cards set an issue's priority in place", async
     ]);
 
     const unsetCard = page.getByRole("article", { name: `${unset.key} Unprioritized card` });
-    await expect(priorityBadge(unsetCard, "Priority")).toBeVisible();
+    await expect(priorityBadge(unsetCard, "No priority")).toBeVisible();
     const unsetPatch = page.waitForRequest(
       (request) =>
         request.method() === "PATCH" &&

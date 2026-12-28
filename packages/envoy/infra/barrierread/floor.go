@@ -8,17 +8,10 @@ import (
 	"time"
 )
 
-// fullCommit is a full commit id as GitHub names one: 40 lower-case hex digits. GitHub's compare
-// resolves any ref, so a branch or tag name, `main` among them, would compare as wherever it points
-// now, not as a commit an image was built from.
 var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// digestPinned is an image id that names its image by digest, as the kubelet reports the image a
-// container runs, in printable ASCII, since a refusal prints it.
 var digestPinned = regexp.MustCompile(`^[!-?A-~]+@sha256:[0-9a-f]{64}$`)
 
-// authService is what the floor rule reads of the auth service: its Deployment, the Deployment's
-// ReplicaSets, and the pods its selector selects.
 type authService struct {
 	namespace, name string
 	deployment      Deployment
@@ -26,7 +19,6 @@ type authService struct {
 	pods            []Pod
 }
 
-// readAuth reads the auth service that deployment names as <namespace>/<name>.
 func readAuth(ctx context.Context, src Source, deployment string) (authService, error) {
 	namespace, name, ok := strings.Cut(deployment, "/")
 	if !ok || namespace == "" || name == "" || strings.Contains(name, "/") {
@@ -50,11 +42,6 @@ func readAuth(ctx context.Context, src Source, deployment string) (authService, 
 	return auth, nil
 }
 
-// checkFloor is the floor rule both reads hold the auth service to, and returns when its rollout
-// ended. The floor is a full commit of main; the rollout has ended; and the image every running
-// auth pod runs, from its containers' image ids, never the Deployment's reference, names one
-// revision on every platform, a full commit, the same for every pod, which GitHub compares as at or
-// after the floor. It trusts the floor beyond that.
 func checkFloor(ctx context.Context, rel Release, floor string, auth authService) (time.Time, error) {
 	if floor == "" {
 		return time.Time{}, &Refusal{Rule: RuleNoAuthFloor,
@@ -102,7 +89,6 @@ func checkFloor(ctx context.Context, rel Release, floor string, auth authService
 	return ended, nil
 }
 
-// podRevision is the one revision every image the pod runs names, on every platform of it.
 func podRevision(ctx context.Context, rel Release, pod Pod) (string, error) {
 	if len(pod.ImageIDs) == 0 {
 		return "", &Refusal{Rule: RuleAuthPodNamesNoImage, Pods: []string{pod.Name}, message: fmt.Sprintf("the auth pod %s names no image it runs", pod.Name)}
@@ -148,9 +134,6 @@ func podRevision(ctx context.Context, rel Release, pod Pod) (string, error) {
 	return revision, nil
 }
 
-// atOrAfterFloor refuses commit, which what names, by rule, unless GitHub compares it as ahead of
-// the floor or identical to it. The refusal names object, the release tag of a render release's
-// commit, "" for the auth service's revision.
 func atOrAfterFloor(ctx context.Context, rel Release, floor, commit string, rule Rule, object, what string) error {
 	status, err := rel.Compare(ctx, floor, commit)
 	if err != nil {
@@ -174,15 +157,8 @@ func describe(status CompareStatus) string {
 	return fmt.Sprintf("compared as %q with", status)
 }
 
-// progressingDone is the reason of a Deployment's Progressing condition once its new ReplicaSet is
-// available.
 const progressingDone = "NewReplicaSetAvailable"
 
-// rolloutEnd is when the auth service's rollout ended: once its controller has observed its
-// generation, its Progressing condition is True with reason NewReplicaSetAvailable, and no pod of
-// another ReplicaSet is listed but one whose containers have ended, it ended at that condition's
-// lastUpdateTime, which moves at the rollout's end while its lastTransitionTime stays put, plus the
-// longest termination grace period of its templates, within which the last old pod stopped.
 func rolloutEnd(auth authService) (time.Time, error) {
 	d := auth.deployment
 	if d.ObservedGeneration < d.Generation {
