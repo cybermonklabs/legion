@@ -94,6 +94,8 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 		at("api/callers.go", 72, "api.refusesInTheLatePart", "a bare write: update callers set refused = true"),
 		at("api/callers.go", 77, "the function literal at internal/dispatch/api/callers.go:76 in api.server.gateDaemonWriter", "a bare write: update callers set judged = true"),
 		at("api/callers.go", 121, "api.server.putUngated", "a bare write: update ungated set written = true"),
+		at("api/raw_leases.go", 14, "api.server.postRawLease", "a bare write: update raw_lease set written = true"),
+		at("api/raw_leases.go", 15, "api.server.postRawLease", "a transaction on github.com/sjawhar/envoy/internal/dispatch/store.RawLeasePool, which the commit step never joins"),
 		at("api/coordination.go", 16, "api.server.postCoordination", "a bare write: insert into going_requests (id) values ('business-write')"),
 		at("duty/hold.go", 29, "duty.Hold.Lapse", "a bare write: update duty_holds set expired = true"),
 		at("duty/hold.go", 33, "duty.Hold.SetToken", "a bare write: update duty_holds set token = 'changed'"),
