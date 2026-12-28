@@ -21,6 +21,8 @@ import (
 
 var githubRateCase = filepath.Join("testdata", "one-record", "github-rate")
 
+const createGithubRateView = "CREATE MATERIALIZED VIEW events.github_rate_mv TO events.github_rate DEFINER = CURRENT_USER SQL SECURITY DEFINER AS "
+
 func githubRateDuplicateAndRetiredSubject(t *testing.T, store *telemetrytest.Store) {
 	loaded, err := telemetrytest.LoadCase(githubRateCase)
 	if err != nil {
@@ -114,8 +116,7 @@ func githubRateDuplicateAndRetiredSubject(t *testing.T, store *telemetrytest.Sto
 			t.Fatalf("control: the view's query holds %s %d times, want once:\n%s", rule, n, query)
 		}
 	}
-	const create = "CREATE MATERIALIZED VIEW events.github_rate_mv TO events.github_rate DEFINER = CURRENT_USER SQL SECURITY DEFINER AS "
-	for _, statement := range []string{"DROP VIEW events.github_rate_mv SYNC", create + retiredRule.Replace(query)} {
+	for _, statement := range []string{"DROP VIEW events.github_rate_mv SYNC", createGithubRateView + retiredRule.Replace(query)} {
 		if err := admin.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("control: %s: %v", statement, err)
 		}
@@ -132,7 +133,7 @@ func githubRateDuplicateAndRetiredSubject(t *testing.T, store *telemetrytest.Sto
 	} else {
 		t.Logf("control: the view set to the retired lane makes a row of %s", retiredID)
 	}
-	for _, statement := range []string{"DROP VIEW events.github_rate_mv SYNC", create + query, "SYSTEM START MERGES events.github_rate"} {
+	for _, statement := range []string{"DROP VIEW events.github_rate_mv SYNC", createGithubRateView + query, "SYSTEM START MERGES events.github_rate"} {
 		if err := admin.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
@@ -256,7 +257,7 @@ func TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed(t *testing.T) {
 	}
 	for _, statement := range []string{
 		"DROP VIEW events.github_rate_mv SYNC",
-		"CREATE MATERIALIZED VIEW events.github_rate_mv TO events.github_rate DEFINER = CURRENT_USER SQL SECURITY DEFINER AS " + strings.Replace(query, githubRateTimeRule, "'.*'", 1),
+		createGithubRateView + strings.Replace(query, githubRateTimeRule, "'.*'", 1),
 		"TRUNCATE TABLE events.github_rate SYNC",
 	} {
 		if err := admin.Exec(t.Context(), statement); err != nil {
@@ -270,6 +271,11 @@ func TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed(t *testing.T) {
 		t.Errorf("control: the view read best effort stores the unix-seconds string as %q, want the time %s with nothing malformed, so the check could fail", got, inForm)
 	} else {
 		t.Logf("control: the view read best effort stores the unix-seconds string as the time %s and names nothing malformed", inForm)
+	}
+	for _, statement := range []string{"DROP VIEW events.github_rate_mv SYNC", createGithubRateView + query} {
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("put events.github_rate_mv back: %s: %v", statement, err)
+		}
 	}
 }
 

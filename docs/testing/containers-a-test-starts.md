@@ -23,8 +23,9 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
   Two-replica tests give the reader both IPv4 loopback endpoints.
   Two-replica tests use the service controller to stop or kill either ClickHouse process and start it again on the same data.
   ClickHouse Keeper stays up during those faults.
-  Only the first test of a target gets the store that Bazel prepared; each later one drops it and runs every migration again, unless it sets `KeepStore`, which keeps the schema and empties the typed tables and `events.bus`.
+  Only the first test of a target gets the store that Bazel prepared; each later one drops it and runs every migration again, unless it sets `KeepSchema`, which keeps the schema and empties every table that holds rows.
   The one-record cases run in two targets, because together they take most of one target's limit on a slow machine: `TestOneRecord` alone in `telemetry_containers_one_record_test`, and `TestOneRecordPart2` to `TestOneRecordPart4` in `telemetry_containers_github_rate_contract_test`.
+  `TestOneRecord` may take 300 seconds and each of the other three tests 60, the default for one test, so do not join those three.
   They are in that target for its limit, not its subject: its own test needs two of the 300 seconds, and a new target may have only 60 for the store's start and its tests together.
   The standalone rig (`packages/envoy/scripts/telemetry-rig.sh`) runs both, and the other targets that take recorded events.
 

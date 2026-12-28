@@ -618,6 +618,18 @@ _PART_CASE_CAPS = {
     ]
 }
 
+[
+    fail("%s names %s, which is no part of this package" % (table, name))
+    for table, names, parts in [
+        ("_PART_BUDGETS", _PART_BUDGETS, CONTAINER_PARTS),
+        ("_RUNS_ALONE", _RUNS_ALONE, CONTAINER_PARTS),
+        ("_CLICKHOUSE_SERVICE", _CLICKHOUSE_SERVICE, CONTAINER_PARTS),
+        ("_PART_CASE_CAPS", _PART_CASE_CAPS, CONTAINER_PARTS | TWO_REPLICA_PARTS),
+    ]
+    for name in names
+    if name not in parts
+]
+
 _CONTAINER_BINARY = "telemetry_containers_acceptance_edges_test"
 
 # keep
