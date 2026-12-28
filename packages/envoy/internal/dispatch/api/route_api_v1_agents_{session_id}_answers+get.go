@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -33,8 +34,9 @@ var _ = declareRoute(routeDecl{
 		"A cursor the event log no longer holds (its event gone, or its id naming another event once the log was reset, or the log after it older than 7 days), or one more than 250 events behind the log's horizon, is also 409 ANSWERS_CURSOR_STALE. " +
 		"After an incompatible-cursor refusal, read the whole list with no after and replace the cached items and cursor rather than merging them. An older server refuses this build's cursor with 400 INVALID_QUERY; requests that alternate between builds during a rollout can require repeated full-list replacements. " +
 		"The agent host's readSessionAnswers requests max_chars and a full list, not an incremental cursor.",
-	Handler:   (*server).listSessionAnswers,
-	Successor: successorIs(http.MethodGet, "/agents/{session_id}/answers"),
+	Handler:        (*server).listSessionAnswers,
+	AnswersLatency: true,
+	Successor:      successorIs(http.MethodGet, "/agents/{session_id}/answers"),
 	Read: readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the window counts from the cut: since defaults to 72 hours before the cut, a since more than 7 days before the cut is 400 INVALID_QUERY, and a since after the cut answers no items. Each item has its words at the cut. " +
 		"A recipient that a write recorded at its commit counts where its event was written by the cut; any other recipient counts only where its event's published_at is at or before the cut, whenever it was recorded. " +
 		"A delivery that a post's own write committed counts where it was committed by the cut and had by the cut no receipt, or none but those of attempts that a Retry of the message in another mode replaced, whatever it ended in; a delivery the listener took counts where its receipt is at or before the cut, and a delivery that any other Retry or an older build opened counts only so; with command_outcomes=true, an accepted command whose attempt had failed by the cut with a recorded outcome or a recognized stopped receipt counts too. " +
@@ -42,5 +44,9 @@ var _ = declareRoute(routeDecl{
 	Shape: routeShape{
 		Status: http.StatusOK, Response: displaymodel.SessionAnswersResponse{}, Params: sessionAnswersQuery{},
 		Also: []routeAnswer{{Status: http.StatusOK, Body: displaymodel.SessionAnswersChanges{}}},
+	},
+	AbsentFields: []asof.AbsentField{
+		{Pointer: "/items/*/ask/question", Reason: asof.ReasonAskWording},
+		{Pointer: "/items/*/ask/question_tree", Reason: asof.ReasonAskWording},
 	},
 })

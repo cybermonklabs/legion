@@ -54,6 +54,8 @@ const accessCaseDefinition = `{"definitions":[{"words":"way","meaning":"The cour
 const (
 	accessCaseDefinitionPost = "POST /api/v2/definitions (the private project's ask by ask_id)"
 	accessCaseDefinitionList = "GET /api/v2/me/definitions"
+	sessionAnswersRoute      = http.MethodGet + " /api/v1/agents/{session_id}/answers"
+	sessionAnswersV2Route    = http.MethodGet + " /api/v2/agents/{session_id}/answers"
 )
 
 const accessCaseQuery = "?limit=x&offset=x&cursor=x&since=x&before=x&after=x&from=x&to=x&state=x&sort=x&include_deleted=x&ids=x&depth=x&version=x&kind=x"
