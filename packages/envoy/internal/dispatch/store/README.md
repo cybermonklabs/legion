@@ -417,7 +417,7 @@ A batch that begins its own transaction (`pgx.Batch.BeginTx`) queues a `begin`, 
 `Bind` tells a read by the first word after the statement's WITH list, so a read that calls a function that writes, such as `nextval`, passes it.
 So every statement under a cut runs in a read-only transaction, and PostgreSQL refuses that write (SQLSTATE `25006`).
 A transaction that `Begin` or `BeginTx` opens under a cut is read-only, whatever access mode its options name.
-A statement of `Query`, `QueryRow` or `Exec`, and a batch of `SendBatch`, run in a read-only transaction of their own on one connection of the shared pool (`Conn.BeginRead`), and the decorator rolls that transaction back when the statement or the batch ends.
+A statement of `Query`, `QueryRow` or `Exec`, and a batch of `SendBatch`, run in a read-only transaction of their own on one connection of the pool that sends it (`Conn.BeginRead`), and the decorator rolls that transaction back when the statement or the batch ends.
 That costs two round trips more for each such statement: the begin and the rollback.
 A statement that `Bind` changes holds the cut in its text, so the decorator sends it with `pgx.QueryExecModeCacheDescribe`, and it leaves no prepared statement on its connection.
 pgx sends a batch in the mode of its connection's configuration, and has no mode for one batch, so the decorator sends the statements of a batch under a cut one at a time, in order: one round trip for each statement, where pgx sends a batch in one.
@@ -427,7 +427,7 @@ Under a cut the pool refuses each connection that it hands out and each copy, be
 The pools that `Outbox` and `TextTrees` hand out, and the delivery relay's, send through the shared pool's decorators.
 Every other pool that `Pool` opens hands out pgx connections that no decorator sees, so it gives none under a cut: it asks `Conn.CheckContext` at each acquire (`refusePrepared`), and a caller whose own bookkeeping needs one takes the cut off its context first (`asof.WithoutCut`).
 Two rows of the table (`PoolTable`) are no pool: the health retirement is an allowance of connections that are closing, and the HNSW freeze's connection is one that `hnswfreeze` dials for its own loop, which runs under no cut.
-`asof.TestEveryPoolRowAtACut` shows the shared, outbox, display tree and relay pools binding, and the rooms, room appends, compaction, horizon, lease, registry, health and GraphQL pools and the listeners refusing; a refusal at a cut in a test of `api` panics (`refusalPanics`), so work that outlives its answer cannot meet one unseen.
+`asof.TestEveryPoolRowAtACut` shows the shared, outbox, display tree and relay pools binding, and the rooms, room appends, compaction, horizon, lease, registry, health and GraphQL pools and the listeners refusing; a connection that `CheckContext` refuses in a test of `api` panics (`refusalPanics`), so work that outlives its answer cannot meet the refusal unseen.
 Under a context with no cut, the decorator passes each statement on as the caller wrote it.
 A table read without a shadow is listed with its reason in `asof.MachineryTables` or `asof.CutReadTables`.
 The machinery tables are read as they stand now.

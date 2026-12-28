@@ -15,6 +15,8 @@ import (
 
 type counterAt func(context.Context) (int, error)
 
+const served = 2
+
 func counting[P interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }](t *testing.T, open func() (P, error)) counterAt {
@@ -28,10 +30,13 @@ func counting[P interface {
 	}
 }
 
-// Each pool of the store's table binds a read at the cut or refuses it: one that answered it with the
-// present would do so in silence. Two events stand in the log, one of them at the cut. A pool that
-// binds counts one, a pool that hands out plain pgx connections gives none, a listener is refused
-// before its dial, which a cancelled context would fail another way, and each counts two with no cut.
+// A pool that answered a read at the cut with the present would do so in silence, so each binds it or
+// refuses it. The rows are the pools and the listeners that store.Pool opens or gives the
+// configuration of. Two events stand in the log, one of them at the cut. The shared pool, the
+// outbox's, the display tree fill's and the delivery relay's count one. Every other pool gives no
+// connection, and a listener is refused before its dial, which a cancelled context would fail
+// another way. With no cut each serves: it counts two events, or, for the health probe and the
+// GitHub lanes, which hand no connection to their caller, answers without an error.
 func TestEveryPoolRowAtACut(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -60,7 +65,7 @@ func TestEveryPoolRowAtACut(t *testing.T) {
 				return 0, err
 			}
 			release()
-			return 2, nil
+			return served, nil
 		}
 	}
 	leases, err := pool.Leases()
@@ -106,7 +111,7 @@ func TestEveryPoolRowAtACut(t *testing.T) {
 		"lease":             {refusal: "Acquire from the lease pool", count: counting(t, lease.Pool)},
 		"registry":          {refusal: "Acquire from the registry pool", count: counting(t, registry)},
 		"health": {refusal: "Acquire from the health pool", count: func(ctx context.Context) (int, error) {
-			return 2, pool.PingHealthWithin(ctx, testwait.Margin())
+			return served, pool.PingHealthWithin(ctx, testwait.Margin())
 		}},
 		"GitHub bulk GraphQL":        {refusal: "Acquire from the GitHub bulk GraphQL pool", count: graphQL(true)},
 		"GitHub targeted GraphQL":    {refusal: "Acquire from the GitHub targeted GraphQL pool", count: graphQL(false)},
@@ -118,7 +123,7 @@ func TestEveryPoolRowAtACut(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			present := func(when string) {
-				if n, err := row.count(t.Context()); err != nil || n != 2 {
+				if n, err := row.count(t.Context()); err != nil || n != served {
 					t.Errorf("%s the pool counts %d events, %v; want 2", when, n, err)
 				}
 			}
