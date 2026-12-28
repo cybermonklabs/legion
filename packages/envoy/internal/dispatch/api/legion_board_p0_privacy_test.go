@@ -19,9 +19,10 @@ import (
 // TestTheNumberOfP0HoldersTellsOfNoHiddenOne reads INFRA's board before and after an issue of VAULT, a private project, takes a
 // slot as P0. For a reader who does not see VAULT the whole header stays as it was: its number of P0 holders counts those that
 // they see, an issue of another project among them, and is not merely left out once a holder is hidden. INFRA's admission block
-// stays as it was too. The hidden issue then gives the slot back. For that reader neither move adds a row to the observations or
+// stays as it was too. The same holds after an issue that they see was raised to P0 and before the daemon has read that. The hidden
+// issue then gives the slot back. For that reader neither move adds a row to the observations or
 // counts in their total, on any page and in a window that starts between; a move of an issue that they see does. alice, who sees
-// VAULT, reads every report and the daemon's own number.
+// VAULT, reads every report, the daemon's own number and the time of its last report.
 func TestTheNumberOfP0HoldersTellsOfNoHiddenOne(t *testing.T) {
 	t.Parallel()
 	const member = "carol@example.com"
@@ -72,7 +73,7 @@ func TestTheNumberOfP0HoldersTellsOfNoHiddenOne(t *testing.T) {
 		}
 		return string(answer.Header), decoded
 	}
-	block := func(login string) (string, *int) {
+	block := func(login string) (string, legion.AdmissionBlock) {
 		t.Helper()
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/legion/admission-blocks", nil, login)
 		requireTaken(t, login+"'s read of the admission blocks", response, http.StatusOK)
@@ -84,10 +85,20 @@ func TestTheNumberOfP0HoldersTellsOfNoHiddenOne(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return string(text), project.Admission.P0Holders
+			return string(text), project
 		}
 		t.Fatalf("%s reads no admission block of INFRA: %s", login, response.Body)
-		return "", nil
+		return "", legion.AdmissionBlock{}
+	}
+	requireDaemonsNumber := func(at time.Time, p0 int) {
+		t.Helper()
+		if text, decoded := header("alice"); decoded.P0Holders == nil || *decoded.P0Holders != p0 {
+			t.Errorf("alice's header is %s, want the daemon's %d P0 holders", text, p0)
+		}
+		text, told := block("alice")
+		if told.Admission.P0Holders == nil || *told.Admission.P0Holders != p0 || told.ObservedAt == nil || !told.ObservedAt.Equal(at) {
+			t.Errorf("alice's admission block is %s, want the daemon's %d P0 holders, observed at %s", text, p0, at)
+		}
 	}
 	readers := []struct {
 		login     string
@@ -102,18 +113,13 @@ func TestTheNumberOfP0HoldersTellsOfNoHiddenOne(t *testing.T) {
 			t.Errorf("%s's header is %s, want %d P0 holders of %d in a slot", reader.login, text, reader.p0, reader.slots)
 		}
 		before[reader.login] = text
-		admission, holders := block(reader.login)
-		if holders == nil || *holders != reader.p0 {
+		admission, told := block(reader.login)
+		if told.Admission.P0Holders == nil || *told.Admission.P0Holders != reader.p0 {
 			t.Errorf("%s's admission block is %s, want %d P0 holders", reader.login, admission, reader.p0)
 		}
 		blockBefore[reader.login] = admission
 	}
-	if text, decoded := header("alice"); decoded.P0Holders == nil || *decoded.P0Holders != 2 {
-		t.Errorf("alice's header is %s, want the daemon's 2 P0 holders", text)
-	}
-	if admission, holders := block("alice"); holders == nil || *holders != 2 {
-		t.Errorf("alice's admission block is %s, want the daemon's 2 P0 holders", admission)
-	}
+	requireDaemonsNumber(now.Add(-3*time.Hour), 2)
 
 	report(now.Add(-2*time.Hour), 3, append(slices.Clone(seen), hidden)...)
 	for _, reader := range readers {
@@ -124,15 +130,33 @@ func TestTheNumberOfP0HoldersTellsOfNoHiddenOne(t *testing.T) {
 			t.Errorf("%s's admission block tells of a hidden holder: %s, want it as before, %s", reader.login, admission, blockBefore[reader.login])
 		}
 	}
-	if text, decoded := header("alice"); decoded.P0Holders == nil || *decoded.P0Holders != 3 {
-		t.Errorf("alice's header is %s, want the daemon's 3 P0 holders", text)
-	}
-	if admission, holders := block("alice"); holders == nil || *holders != 3 || !strings.Contains(admission, hidden) {
-		t.Errorf("alice's admission block is %s, want the daemon's 3 P0 holders and %s", admission, hidden)
+	requireDaemonsNumber(now.Add(-2*time.Hour), 3)
+	if admission, _ := block("alice"); !strings.Contains(admission, hidden) {
+		t.Errorf("alice's admission block is %s, want %s among its holders", admission, hidden)
 	}
 
 	seedLegionObservation(t, database, "INFRA", seen[0], legion.FieldPhase, `"reviewing"`, now.Add(-150*time.Minute))
+	requireTaken(t, "raise an issue in a slot to P0", dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+seen[1], map[string]any{"priority": 0}, "alice"),
+		http.StatusOK)
+	raised, blockRaised := map[string]string{}, map[string]string{}
+	for _, reader := range readers {
+		text, decoded := header(reader.login)
+		admission, told := block(reader.login)
+		if decoded.P0Holders == nil || *decoded.P0Holders != reader.p0+1 || told.Admission.P0Holders == nil || *told.Admission.P0Holders != reader.p0+1 {
+			t.Errorf("%s reads %s and %s once another holder is P0, want %d P0 holders", reader.login, text, admission, reader.p0+1)
+		}
+		raised[reader.login], blockRaised[reader.login] = text, admission
+	}
 	report(now.Add(-time.Hour), 2, seen...)
+	for _, reader := range readers {
+		if text, _ := header(reader.login); text != raised[reader.login] {
+			t.Errorf("%s's header tells that a hidden holder left before the daemon read the new priority: %s, want %s", reader.login, text, raised[reader.login])
+		}
+		if admission, _ := block(reader.login); admission != blockRaised[reader.login] {
+			t.Errorf("%s's admission block tells that a hidden holder left before the daemon read the new priority: %s, want %s", reader.login, admission, blockRaised[reader.login])
+		}
+	}
+	requireDaemonsNumber(now.Add(-time.Hour), 2)
 	report(now.Add(-30*time.Minute), 1, seen[1:]...)
 	outside := []string{member, boardMember}
 	for _, read := range []struct {
