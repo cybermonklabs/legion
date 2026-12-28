@@ -597,10 +597,15 @@ func main() {
 	}()
 	if cfg.NATS.Enabled() {
 		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account,
+<<<<<<< d13e47ae52f808ca7e2c89e1be8b60a014b334a2
 			"clickhouse", cfg.NATS.ClickHouseIssuer != "")
 		// The narrowing, only with its switch on (BROKER_NATS_STREAMS_OPERATOR_MADE): every client
 		// but the operator is answered without a stream create, update, delete or restore. With the
 		// switch off each is answered its kind's grant whole.
+=======
+			"clickhouse", cfg.NATS.ClickHouseIssuer != "", "legion_projects", cfg.NATS.Protected.Projects(),
+			"listener_machine_ids", cfg.NATS.Protected.ListenerMachineIDs())
+>>>>>>> d635cf48d6399765051560cc41a0301f4eea9f67
 		deps := natscallout.Deps{
 			Introspect: natsIntrospect(provider), ServiceToken: natsTokens.Verify,
 			Log: slog.Default(), Metrics: natscallout.NewMetrics(registry),
@@ -616,6 +621,7 @@ func main() {
 		service, err := natscallout.Start(ctx, natscallout.Settings{
 			URLs: cfg.NATS.URLs, SeedFile: cfg.NATS.SeedFile, IssuerSeedFile: cfg.NATS.IssuerSeedFile,
 			XKeySeedFile: cfg.NATS.XKeySeedFile, Services: cfg.NATS.Services, Account: cfg.NATS.Account,
+			Protected: cfg.NATS.Protected,
 		}, deps)
 		fatal(err)
 		callout.Store(service)

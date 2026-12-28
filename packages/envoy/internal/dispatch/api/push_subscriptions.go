@@ -17,22 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 )
 
-func (s *server) gateBrowserSignIn(handler http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		actor, human, err := s.optionalActor(r)
-		if err != nil {
-			s.writeAuthenticationError(w, r, err)
-			return
-		}
-		if !human {
-			writeError(w, r, apicode.BrowserSignInRequired, "sign in to Dispatch in a browser to use this route")
-			return
-		}
-		ctx := context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: true})
-		handler(w, r.WithContext(ctx))
-	}
-}
-
 type pushPublicKeyAnswer struct {
 	PublicKey *string `json:"public_key"`
 }
@@ -116,16 +100,17 @@ func (s *server) postPushSubscription(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	actor, _, _ := s.optionalActor(r)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
+		return
+	}
 	ctx := r.Context()
 	generation, found, err := peoplestore.NewPgSessionStore(pool).CurrentSessionGeneration(ctx, actor.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if cookie, ok := s.deps.Identity.(interface {
-		SessionMatchesGeneration(*http.Request, string, int64) bool
-	}); ok && (!found || !cookie.SessionMatchesGeneration(r, actor.ID, generation)) {
+	if !s.currentBrowserSession(r, actor.ID, generation, found) {
 		writeError(w, r, apicode.NoIdentity, "unauthorized")
 		return
 	}
@@ -141,6 +126,13 @@ func (s *server) postPushSubscription(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, pushSubscriptionRegistration{ID: pushBase64.EncodeToString(digest[:])})
 }
 
+func (s *server) currentBrowserSession(r *http.Request, login string, generation int64, found bool) bool {
+	cookie, ok := s.deps.Identity.(interface {
+		SessionMatchesGeneration(*http.Request, string, int64) bool
+	})
+	return !ok || found && cookie.SessionMatchesGeneration(r, login, generation)
+}
+
 func pushWaitingIDs(ctx context.Context, q store.Queryer, login string, now time.Time) ([]string, error) {
 	pairs, err := WaitingPairs(ctx, q, []string{login}, now)
 	if err != nil {
@@ -154,7 +146,10 @@ func pushWaitingIDs(ctx context.Context, q store.Queryer, login string, now time
 }
 
 func (s *server) deletePushSubscription(w http.ResponseWriter, r *http.Request) {
-	actor, _, _ := s.optionalActor(r)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
+		return
+	}
 	id := r.PathValue("id")
 	var digest [sha256.Size]byte
 	if !decodePushValue(id, digest[:]) {

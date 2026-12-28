@@ -67,12 +67,20 @@ type Request struct {
 }
 
 type Decision struct {
+<<<<<<< d13e47ae52f808ca7e2c89e1be8b60a014b334a2
 	Name    string
 	Grant   natsgrant.Permissions
 	Expires time.Time
 	// HoldUnknown is why the hold row was unknown to a decision that admitted the operator on
 	// released's grant all the same, for the log.
 	HoldUnknown error
+=======
+	Name     string
+	Grant    natsgrant.Permissions
+	Expires  time.Time
+	Owner    natsgrant.ConsumerOwner
+	Families natsgrant.FamilyGrant
+>>>>>>> d635cf48d6399765051560cc41a0301f4eea9f67
 	// Account is the account the user is placed in: the one the layout step of the request's server
 	// places it in, the system account for the hold's census user, and "" for the account
 	// BROKER_NATS_ACCOUNT names (admit).
@@ -188,6 +196,40 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	return natsgrant.Permissions{}
 }
 
+func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
+	switch entry.Kind {
+	case config.NATSListener:
+		return natsgrant.SessionListenerOwner(entry.MachineID)
+	case config.NATSWebhookListener:
+		return natsgrant.WebhookListenerOwner(entry.MachineID)
+	case config.NATSEdgeListener:
+		return natsgrant.ListenerPairOwner(entry.MachineID)
+	case config.NATSDispatch:
+		return natsgrant.DispatchOwner(entry.MachineID)
+	case config.NATSDaemon:
+		return natsgrant.DaemonOwner()
+	case config.NATSProofFrontier:
+		return natsgrant.ProofFrontierOwner(entry.Projects)
+	case config.NATSOSSVFind:
+		return natsgrant.OSSVFindOwner()
+	case config.NATSOSSVFindConsumers:
+		return natsgrant.OSSVFindConsumersOwner()
+	case config.NATSTopology:
+		return natsgrant.TopologyOwner()
+	default:
+		return natsgrant.ConsumerOwner{}
+	}
+}
+
+func familiesOf(kind config.NATSServiceKind) natsgrant.FamilyGrant {
+	switch kind {
+	case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch:
+		return natsgrant.FamilyGrantListener
+	default:
+		return natsgrant.FamilyGrantNone
+	}
+}
+
 const operatorLife = 10 * time.Minute
 
 const holdUnknownReason = "hold_unknown: the NATS writer hold cannot be read"
@@ -261,7 +303,11 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 	if longest := deps.now().Add(operatorLife); expiry.After(longest) {
 		expiry = longest
 	}
+<<<<<<< d13e47ae52f808ca7e2c89e1be8b60a014b334a2
 	return Decision{Name: entry.Name(), Grant: grant, Expires: expiry, HoldUnknown: unknown, Account: account}, nil
+=======
+	return Decision{Name: entry.Name(), Grant: grant, Owner: natsgrant.OperatorOwner(phase), Expires: expiry, Account: account}, nil
+>>>>>>> d635cf48d6399765051560cc41a0301f4eea9f67
 }
 
 // Decide is the user the service answers req with, or the *Refusal it refuses it with. A session
@@ -343,7 +389,7 @@ func decideClickHouse(deps Deps, req Request) (Decision, error) {
 	if expires.Sub(time.Unix(user.IssuedAt, 0)) > longestClickHouseCredential || expires.Sub(now) > longestClickHouseCredential {
 		return Decision{}, refuse(labelTokenTooLong, "user JWT lives longer than 30 days")
 	}
-	return Decision{Name: credentialClickHouse + "/" + user.Subject, Grant: natsgrant.ClickHouse(), Expires: expires}, nil
+	return Decision{Name: credentialClickHouse + "/" + user.Subject, Grant: natsgrant.ClickHouse(), Owner: natsgrant.ClickHouseOwner(), Expires: expires}, nil
 }
 
 func guard(account string, d Decision) *Refusal {
@@ -500,10 +546,28 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if entry.Kind == config.NATSOperator {
 		return decideOperator(ctx, deps, *entry, req.User, layout, caller.Expiry)
 	}
+<<<<<<< d13e47ae52f808ca7e2c89e1be8b60a014b334a2
 	scoped, err := scopeGrant(*entry, serviceGrant(*entry))
 	if err != nil {
 		return Decision{}, err
 	}
 	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: scoped, Expires: caller.Expiry,
 		Account: layout.Place(natslayout.Occupant{Kind: string(entry.Kind), User: req.User})})
+=======
+	decision, err := decideServiceEntry(ctx, deps, *entry, req.User, layout, caller.Expiry)
+	if err != nil {
+		return Decision{}, err
+	}
+	decision.Owner, decision.Families = ownerOf(*entry), familiesOf(entry.Kind)
+	return decision, nil
+}
+
+func decideServiceEntry(ctx context.Context, deps Deps, entry config.NATSService, user string, layout natslayout.Layout, expiry time.Time) (Decision, error) {
+	grant, err := scopeGrant(entry, serviceGrant(entry))
+	if err != nil {
+		return Decision{}, err
+	}
+	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: grant, Expires: expiry,
+		Account: layout.Place(natslayout.Occupant{Kind: string(entry.Kind), User: user})})
+>>>>>>> d635cf48d6399765051560cc41a0301f4eea9f67
 }
