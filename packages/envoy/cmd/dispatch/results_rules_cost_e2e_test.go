@@ -1,4 +1,4 @@
-//go:build e2e && testhooks
+//go:build testhooks
 
 package main
 
