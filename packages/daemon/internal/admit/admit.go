@@ -2279,7 +2279,6 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			return 0, released, fmt.Errorf("list admission slots: %w", err)
 		}
 	}
-	now := a.now()
 	rows, facts, line, dropped, err := a.judgeAdmissionLine(ctx, tx, issues, slots, pending, facts, nil)
 	if err != nil {
 		return 0, released, err
