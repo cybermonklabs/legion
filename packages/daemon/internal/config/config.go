@@ -52,19 +52,20 @@ const (
 )
 
 type Config struct {
-	Revision         string
-	SourceDigest     [sha256.Size]byte
-	Project          string
-	Port             int
-	Bind             string
-	AdvertiseHost    string
-	PostgresDSN      string
-	ConfigFile       string
-	StateDir         string
-	Runtime          Runtime
-	AdmissionCap     int
-	AdmissionP0Bound *int
-	FactScope        string
+	Revision                string
+	SourceDigest            [sha256.Size]byte
+	Project                 string
+	Port                    int
+	Bind                    string
+	TLSCertFile, TLSKeyFile string
+	AdvertiseHost           string
+	PostgresDSN             string
+	ConfigFile              string
+	StateDir                string
+	Runtime                 Runtime
+	AdmissionCap            int
+	AdmissionP0Bound        *int
+	FactScope               string
 
 	DaemonURL               string
 	OmpInvocation           string
@@ -140,8 +141,14 @@ type Config struct {
 	PrepushRepositories         []string
 	LeakCheck                   leakguard.Setting
 	ConsumerNames               consumernames.Mode
+	ScopedNATSIntake            bool
 	Hooks                       []Hook
 	Warnings                    []string
+}
+
+// APITLSRequested treats a partial pair as TLS so the daemon cannot fall back to plaintext.
+func (c *Config) APITLSRequested() bool {
+	return c.TLSCertFile != "" || c.TLSKeyFile != ""
 }
 
 const (
@@ -213,6 +220,8 @@ type fileConfig struct {
 	Kubernetes       *Kubernetes
 	Tmux             *Tmux
 	DaemonURL        *string
+	TLSCertFile      *string
+	TLSKeyFile       *string
 	OmpInvocation    *string
 	OmpLaunchPrefix  []string
 	ProviderKeys     []ProviderKey
@@ -254,6 +263,7 @@ type fileConfig struct {
 	PodUpdateRoundsPerMinute    *int
 	Controller                  *string
 	ConsumerNames               *string
+	ScopedNATSIntake            *bool
 	ControllerP0                *bool
 	Capabilities                *Capabilities
 	Durations                   map[string]int
@@ -1128,6 +1138,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := resolveConsumerNames(file, &cfg); err != nil {
 		return Config{}, err
 	}
+	if file.ScopedNATSIntake != nil {
+		cfg.ScopedNATSIntake = *file.ScopedNATSIntake
+	}
 	if err := checkCommitIssueTrailerRenames(&cfg); err != nil {
 		return Config{}, err
 	}
@@ -1261,6 +1274,16 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 			return err
 		}
 		cfg.DaemonURL = normalized
+	}
+	if (file.TLSCertFile == nil) != (file.TLSKeyFile == nil) {
+		return errors.New("tls_cert_file and tls_key_file must be set together")
+	}
+	if file.TLSCertFile != nil {
+		if !strings.HasPrefix(cfg.DaemonURL, "https://") {
+			return errors.New("tls_cert_file and tls_key_file require an https:// daemon_url")
+		}
+		cfg.TLSCertFile = underConfig(*file.TLSCertFile, configDir)
+		cfg.TLSKeyFile = underConfig(*file.TLSKeyFile, configDir)
 	}
 
 	if file.OmpInvocation != nil {
