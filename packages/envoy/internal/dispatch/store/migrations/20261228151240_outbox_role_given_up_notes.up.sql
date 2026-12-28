@@ -55,18 +55,3 @@ create table outbox_role_given_up_notes (
 );
 
 create index outbox_role_given_up_notes_unposted on outbox_role_given_up_notes (role, noted_at) where posted_at is null;
-
--- The read role dispatch_reader reads only the columns a migration grants it
--- (20261224052013_dispatch_reader_columns.up.sql). None of these columns holds a credential, a key,
--- a token or its hash, so each is granted here. This migration is numbered after that one, so in a
--- fresh database its grant comes after that migration's revoke.
-do $$
-begin
-  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-    return;
-  end if;
-  grant select (attempt_count, forward_unconfirmed, from_at, from_sequence, holder, id, keep_for,
-    message_id, next_attempt_at, noted_at, posted_at, reason, replaced_stream, role, stream_id,
-    through_at, through_sequence) on public.outbox_role_given_up_notes to dispatch_reader;
-end
-$$;
