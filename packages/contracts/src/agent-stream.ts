@@ -25,6 +25,7 @@ export const AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS = 60_000;
 export const AGENT_STREAM_LIMITS = {
   partChars: 16_000,
   toolChars: 8_000,
+  toolTitleChars: 200,
   modelChars: 200,
   historyMessages: 200,
   historyBytes: 512 * 1024,
@@ -78,6 +79,7 @@ export type AgentStreamPart =
       readonly toolCallId: string;
       readonly toolName: string;
       readonly argsText: string;
+      readonly title?: string;
     };
 
 export const AGENT_STREAM_EVENT_ID_PREFIX = "e:";
