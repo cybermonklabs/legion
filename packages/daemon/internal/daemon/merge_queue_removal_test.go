@@ -65,17 +65,26 @@ type mergeWake struct {
 	roles    *holderPublisher
 	received chan listenerwire.SendRequest
 	removal  record.MergeQueueRemoval
+	provider *pgxpool.Pool
 }
 
 // newMergeWake builds the issue. With launched, the merger attempt also has a current launch whose
 // registered session is f.session.
 func newMergeWake(t *testing.T, launched bool) *mergeWake {
 	t.Helper()
+	return newMergeWakeOn(t, launched, scratchDispatchOptions{})
+}
+
+// newMergeWakeOn builds the issue on a scratch Dispatch started with options: with a NATS server
+// and a GitHub stand-in, that Dispatch hears GitHub's deliveries on the bus and publishes its own
+// events there. f.provider reads that Dispatch's database.
+func newMergeWakeOn(t *testing.T, launched bool, options scratchDispatchOptions) *mergeWake {
+	t.Helper()
 	ctx := t.Context()
 	const number = 655
 	const earlierSession = "ses-merger-before-release"
 	head := dequeueHead(number)
-	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	board := startScratchDispatchOn(t, options)
 	key := createScratchDispatchIssue(t, board.base, "legion")
 	dispatchCallAs(t, board.base, http.MethodPut, "/api/v1/projects/LEGION/default-repository",
 		map[string]any{"repo": startedAgainRepo}, nil, asPerson)
@@ -185,7 +194,8 @@ func newMergeWake(t *testing.T, launched bool) *mergeWake {
 		Pause: retroLaunchPause{store: st}, Log: quietLogger()}).Handler
 	f := &mergeWake{key: key, task: a.Task, st: st, out: out, tasks: tasks, client: client,
 		workers: workers, work: work, observed: observed, server: server, roles: roles, received: received,
-		removal: record.MergeQueueRemoval{Event: mergeWakeEvent, Repo: startedAgainRepo, Number: number, Head: head, Reason: "CI_FAILURE"}}
+		removal:  record.MergeQueueRemoval{Event: mergeWakeEvent, Repo: startedAgainRepo, Number: number, Head: head, Reason: "CI_FAILURE"},
+		provider: provider}
 	if launched {
 		f.session = f.currentSession(t, "ses-merger-after-boot")
 		if spawn := workers.rt.CallsOf("Spawn"); len(spawn) != 1 || spawn[0].Spec.Claim == oldToken {
@@ -328,6 +338,83 @@ func (f *mergeWake) requireToldOnce(t *testing.T, session string) listenerwire.S
 	return msg
 }
 
+// attachReleaseRecord gives the booted daemon's workflow and outbox the record of the project
+// releases its boot ended, as the boot's attach does (workflow_supervision_attach.go). Before it,
+// the boot's reopen pass (resumeProjectTaskReleases) reopens nothing.
+func (f *mergeWake) attachReleaseRecord(t *testing.T, booted *outbox) {
+	t.Helper()
+	stopped, err := readReleaseStoppedClaims(t.Context(), f.st, f.out.project, nil, quietLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.work.releaseStopped, booted.releaseStopped = stopped, stopped
+}
+
+// requireHeldForTheBootsReopen fails unless err, the outbox's run of the removal after the boot
+// ended the project release that closed the merger's task, holds the removal for that task's
+// reopen, the task is still closed, and nobody was told.
+func (f *mergeWake) requireHeldForTheBootsReopen(t *testing.T, err error, when string) {
+	t.Helper()
+	if !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), "project release that closed its merger's task") {
+		t.Fatalf("%s: the dequeue notice = %v, want it held for the boot's reopen of the merger's task", when, err)
+	}
+	if still := f.slot(t); still.ClosedAt == nil {
+		t.Fatalf("%s: the merge task is open before the boot's reopen pass: %+v", when, still)
+	}
+	f.requireNothingSent(t, when)
+}
+
+// queuedRemoval is a merge-queue removal row the outbox holds for the issue: the row as the
+// outbox runs it, with its stored id and queue time, and the removal its payload names.
+type queuedRemoval struct {
+	row     record.OutboxRow
+	removal record.MergeQueueRemoval
+}
+
+// queuedRemovals reads the merge-queue removal rows the outbox holds for the issue, oldest first.
+func (f *mergeWake) queuedRemovals(t *testing.T) []queuedRemoval {
+	t.Helper()
+	found, err := f.out.pool.Query(t.Context(), `select id, created_at, payload from outbox where issue = $1 and kind = $2 order by id`,
+		f.key, string(record.OutboxKindMergeQueueRemoval))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer found.Close()
+	var queued []queuedRemoval
+	for found.Next() {
+		var id int64
+		var created time.Time
+		var payload []byte
+		if err := found.Scan(&id, &created, &payload); err != nil {
+			t.Fatal(err)
+		}
+		var removal record.MergeQueueRemoval
+		if err := json.Unmarshal(payload, &removal); err != nil {
+			t.Fatal(err)
+		}
+		row := mustOutboxRow(t, f.key, removal, created)
+		row.ID, row.CreatedAt = id, created
+		queued = append(queued, queuedRemoval{row: row, removal: removal})
+	}
+	if err := found.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return queued
+}
+
+// runRemoval runs row on o and settles it as the outbox's sweep does (outbox.settle): a row the
+// executor delivered or ended finishes, which deletes it, and a row that waits stays queued.
+func runRemoval(t *testing.T, o *outbox, row record.OutboxRow) error {
+	t.Helper()
+	err := o.execute(t.Context(), row)
+	if err == nil {
+		if err := o.finish(t.Context(), row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return err
+}
+
 // closeGate closes the tree's design gate: the spec's latest version is newer than its approved one.
 // This line holds an unstarted merger's launch for a closed gate (mergerWaitsForTheDesignGate), so
 // the gate closes after the merger launched; the wake of that assigned merger must not wait for it.
@@ -409,8 +496,12 @@ func TestADispatchDequeueReachesTheCurrentMergerOnceAfterAProjectReleaseAndBoot(
 }
 
 // A project release that closes the merger's task holds the removal; it is not dropped (the base
-// line dropped it at merge_queue_removal.go:137). When the release ends and the boot reopens the
-// task, the removal reaches the session of the merger's launch after the release, once.
+// line dropped it at merge_queue_removal.go:137). The boot ends the release (EndProjectReleasesAtBoot)
+// before attach, attach builds the outbox with the record of the releases the boot ended, and only
+// a reconcile after attach reopens the task (resumeProjectTaskReleases). So the running outbox can
+// run the removal after attach and before the reopen pass, and it holds it there; the executor
+// built without the record (before attach) holds it too. When the boot reopens the task, the
+// removal reaches the session of the merger's launch after the release, once.
 func TestADispatchDequeueWhileAProjectReleaseHoldsTheMergersTaskClosedIsDeliveredOnceAfterTheReleaseEnds(t *testing.T) {
 	t.Parallel()
 	f := newMergeWake(t, true)
@@ -428,14 +519,15 @@ func TestADispatchDequeueWhileAProjectReleaseHoldsTheMergersTaskClosedIsDelivere
 		t.Fatalf("the dequeue notice while the project release holds the task closed = %v, want it held for that release", err)
 	}
 	f.requireNothingSent(t, "while the project release holds the task closed")
-	if _, err := f.st.EndProjectReleasesAtBoot(ctx, f.out.project, time.Now()); err != nil {
-		t.Fatal(err)
+	if ended, err := f.st.EndProjectReleasesAtBoot(ctx, f.out.project, time.Now()); err != nil || ended != 1 {
+		t.Fatalf("the boot ended %d project releases, %v, want release %d ended", ended, err, release.ID)
 	}
-	stopped, err := readReleaseStoppedClaims(ctx, f.st, f.out.project, nil, quietLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.work.releaseStopped = stopped
+	booted := f.bootedOutbox()
+	f.requireHeldForTheBootsReopen(t, booted.mergeQueueRemoval(ctx, row, f.removal),
+		"after the boot ended the release and before attach")
+	f.attachReleaseRecord(t, booted)
+	f.requireHeldForTheBootsReopen(t, booted.mergeQueueRemoval(ctx, row, f.removal),
+		"after attach and before the boot's reopen pass")
 	snapshot, err := f.tasks.WorkflowSnapshot(ctx, f.key)
 	if err != nil {
 		t.Fatal(err)
@@ -449,7 +541,7 @@ func TestADispatchDequeueWhileAProjectReleaseHoldsTheMergersTaskClosedIsDelivere
 	if reopened := f.slot(t); reopened.Attempt == mergeWakeAttempt {
 		t.Fatalf("the reopened merge task still names attempt %s, want a next attempt", reopened.Attempt)
 	}
-	err = f.bootedOutbox().mergeQueueRemoval(ctx, row, f.removal)
+	err = booted.mergeQueueRemoval(ctx, row, f.removal)
 	if !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), "waits for its current merger to launch") {
 		t.Fatalf("the held dequeue notice before the reopened task's merger launched = %v, want it held for that launch", err)
 	}
@@ -458,14 +550,16 @@ func TestADispatchDequeueWhileAProjectReleaseHoldsTheMergersTaskClosedIsDelivere
 	if launch := f.latestLaunch(t); launch.Attempt == mergeWakeAttempt || launch.Session != session {
 		t.Fatalf("the merger's launch after the release is %+v, want the next attempt's launch at %s", launch, session)
 	}
-	if err := f.bootedOutbox().mergeQueueRemoval(ctx, row, f.removal); err != nil {
+	if err := booted.mergeQueueRemoval(ctx, row, f.removal); err != nil {
 		t.Fatalf("the held dequeue notice after the release ended = %v, want it delivered", err)
 	}
 	f.requireToldOnce(t, session)
 }
 
 // A held removal whose release ended without reopening the merger's task ends with its reason: it
-// is not held forever.
+// is not held forever. It waits while the boot's reopen pass may still reopen the task; once the
+// boot attached its release record and the pass skips the task, because another task team holds
+// the issue's custody, it ends.
 func TestADispatchDequeueHeldByAReleaseThatEndsWithoutReopeningTheTaskEndsWithItsReason(t *testing.T) {
 	t.Parallel()
 	f := newMergeWake(t, true)
@@ -488,6 +582,36 @@ func TestADispatchDequeueHeldByAReleaseThatEndsWithoutReopeningTheTaskEndsWithIt
 		t.Fatalf("the merge task reopened without the boot's resume: %+v", still)
 	}
 	booted := f.bootedOutbox()
+	f.requireHeldForTheBootsReopen(t, booted.mergeQueueRemoval(ctx, row, f.removal),
+		"before the boot attached its release record")
+	f.attachReleaseRecord(t, booted)
+	// Another task team holds the issue's custody, so the boot's reopen pass skips this task. The
+	// team's launches and take requests reference its custody row, so the row is replaced, not
+	// updated, and they go with it.
+	closed := f.slot(t)
+	var team string
+	if err := store.Transact(ctx, f.out.pool, func(ctx context.Context, tx pgx.Tx) error {
+		gone, err := tx.Exec(ctx, `delete from task_issue_custody where issue = $1`, f.key)
+		if err != nil {
+			return err
+		}
+		if gone.RowsAffected() != 1 {
+			return fmt.Errorf("removed %d custody rows of %s, want its one", gone.RowsAffected(), f.key)
+		}
+		return tx.QueryRow(ctx, `insert into task_issue_custody (issue) values ($1) returning team_run::text`, f.key).Scan(&team)
+	}); err != nil || team == "" || team == closed.TeamRun {
+		t.Fatalf("give the custody of %s to another task team: team %q, the closed slot's team %q, %v", f.key, team, closed.TeamRun, err)
+	}
+	snapshot, err := f.tasks.WorkflowSnapshot(ctx, f.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.work.resumeProjectTaskReleases(ctx, f.tasks, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if still := f.slot(t); still.ClosedAt == nil {
+		t.Fatalf("the boot's reopen pass reopened a task whose issue another task team holds: %+v", still)
+	}
 	logs := mergeWakeLogs(booted)
 	if err := booted.mergeQueueRemoval(ctx, row, f.removal); err != nil {
 		t.Fatalf("the held dequeue notice of a task the ended release left closed = %v, want it ended with its reason", err)
@@ -565,6 +689,172 @@ func TestADispatchDequeueOfAMergerWhoseClaimFailedAfterItsLaunchIsNotTold(t *tes
 	}
 	requireMergeWakeLogged(t, logs, mergeWakeUndelivered+": the merger's claim has failed", "")
 	f.requireNothingSent(t, "after the merger's claim failed after its launch")
+}
+
+// The merger's process died: the store recorded its launch's end, as saveTaskClaimProcess and
+// RecordTaskProcessExit do, and then its claim failed. The removal ends with nobody told; it does
+// not wait for a registered session that cannot come, which would keep the row, and the pod, waiting.
+func TestADispatchDequeueOfAMergerWhoseProcessEndedAndWhoseClaimFailedEndsWithItsReason(t *testing.T) {
+	t.Parallel()
+	f := newMergeWake(t, true)
+	ctx := t.Context()
+	launch := f.latestLaunch(t)
+	worker, found, err := f.st.ReadClaim(ctx, launch.Claim)
+	if err != nil || !found || worker.Locator == nil || worker.State == supervise.StateFailed {
+		t.Fatalf("the launched merger's claim reads %+v, found %t, %v, want a live claim with its process", worker, found, err)
+	}
+	ended := time.Now().UTC()
+	worker.ProcessEnded = supervise.EndedProcess{At: ended, ObservedAt: ended, Generation: worker.Generation, Incarnation: worker.Locator.Incarnation}
+	if _, err := f.workers.sup.deps.Store.PutClaim(ctx, supervise.StoredClaim(worker)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.RecordTaskProcessExit(ctx, launch); err != nil {
+		t.Fatalf("record the end of the merger's launch after its process ended: %v", err)
+	}
+	worker, found, err = f.st.ReadClaim(ctx, launch.Claim)
+	if err != nil || !found {
+		t.Fatalf("the merger's claim after its process ended reads found %t, %v", found, err)
+	}
+	worker.State, worker.Failure = supervise.StateFailed, "the merger's process died"
+	worker.FailureCause, worker.FailedAt = supervise.CauseDied, time.Now().UTC()
+	if _, err := f.workers.sup.deps.Store.PutClaim(ctx, supervise.StoredClaim(worker)); err != nil {
+		t.Fatal(err)
+	}
+	booted := f.bootedOutbox()
+	logs := mergeWakeLogs(booted)
+	if err := booted.mergeQueueRemoval(ctx, mustOutboxRow(t, f.key, f.removal, time.Now()), f.removal); err != nil {
+		t.Fatalf("the dequeue notice of a merger whose process ended and whose claim failed = %v, want it finished undelivered", err)
+	}
+	requireMergeWakeLogged(t, logs, mergeWakeUndelivered+": the merger's claim has failed", "")
+	f.requireNothingSent(t, "after the merger's process ended and its claim failed")
+}
+
+// ineligibleLaunchClient is scratch Dispatch whose answer to the merger launch's eligibility is no.
+type ineligibleLaunchClient struct {
+	*dispatch.HTTPClient
+}
+
+func (ineligibleLaunchClient) TaskLaunchEligible(context.Context, claim.TaskLaunch, string, claim.TaskLaunchProof) (bool, error) {
+	return false, nil
+}
+
+// Dispatch answers that the merger's launch is no longer eligible: the removal ends with nobody
+// told, and the outbox logs why.
+func TestADispatchDequeueOfAMergerWhoseLaunchDispatchNoLongerHoldsEligibleEndsWithItsReason(t *testing.T) {
+	t.Parallel()
+	f := newMergeWake(t, true)
+	booted := f.bootedOutbox()
+	booted.dispatch = ineligibleLaunchClient{f.client}
+	logs := mergeWakeLogs(booted)
+	if err := booted.mergeQueueRemoval(t.Context(), mustOutboxRow(t, f.key, f.removal, time.Now()), f.removal); err != nil {
+		t.Fatalf("the dequeue notice of a merger whose launch Dispatch no longer holds eligible = %v, want it finished undelivered", err)
+	}
+	requireMergeWakeLogged(t, logs, mergeWakeUndelivered, "Dispatch no longer holds the merger's launch eligible")
+	f.requireNothingSent(t, "after Dispatch refused the merger's launch")
+}
+
+// taskMergeRemovalTargetOf chooses the merger from Dispatch's view alone. Each row is one branch:
+// the removal reaches a merger, is owed to nobody (left), waits, or fails with closedBy's error.
+func TestTheMergerATaskWorkflowsDequeueReachesIsChosenFromDispatchsView(t *testing.T) {
+	t.Parallel()
+	const issue, repo, number, head, moved = "LEGION-9", "acme/widgets", 655, "head-655", "head-656"
+	closedAt := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+	payload := record.MergeQueueRemoval{Event: 1, Repo: repo, Number: number, Head: head, Reason: "CI_FAILURE"}
+	placed := func(revision string) []dispatch.WorkflowLaunch {
+		return []dispatch.WorkflowLaunch{{Number: 1, Session: "ses-merger",
+			Placement: &report.Placement{Repository: "ACME/widgets", PullRequest: number, Revision: revision}}}
+	}
+	merger := func(id string, current bool) dispatch.WorkflowAttempt {
+		return dispatch.WorkflowAttempt{ID: id, TaskKey: "merge", TeamRun: "team-1", Current: current,
+			Definition: dispatch.WorkflowTask{Role: string(claim.RoleMerger), Repository: repo, PullRequest: number},
+			Launches:   placed(head)}
+	}
+	view := func(edit func(*dispatch.WorkflowSnapshot)) dispatch.WorkflowSnapshot {
+		v := dispatch.WorkflowSnapshot{Issue: issue, Open: true,
+			PullRequests: []dispatch.WorkflowPull{{Repository: repo, Number: number, State: "open", Head: head}},
+			Tasks:        []dispatch.WorkflowTaskSlot{{Key: "merge", Attempt: "a1", TeamRun: "team-1"}},
+			Attempts:     []dispatch.WorkflowAttempt{merger("a1", true)}}
+		if edit != nil {
+			edit(&v)
+		}
+		return v
+	}
+	closedTask := func(v *dispatch.WorkflowSnapshot) {
+		v.Tasks[0].ClosedAt, v.Tasks[0].ReleaseID, v.Attempts[0].Current = &closedAt, "release-1", false
+	}
+	const noMerger = "no current merger is assigned to the pull request"
+	const notOpen = "Dispatch does not hold the pull request open at that head"
+	const unselected = "the merger's task is no longer selected"
+	for _, row := range []struct {
+		name                string
+		view                dispatch.WorkflowSnapshot
+		held, ended         bool
+		closedErr           error
+		left, waits, failed string
+		attempt             string
+		launch              uint64
+	}{
+		{name: "the current merger at its launch", view: view(nil), attempt: "a1", launch: 1},
+		{name: "a superseded attempt listed before the current one", attempt: "a1", launch: 1,
+			view: view(func(v *dispatch.WorkflowSnapshot) {
+				v.Attempts = append([]dispatch.WorkflowAttempt{merger("a0", false)}, v.Attempts...)
+			})},
+		{name: "a merger that has not launched", attempt: "a1",
+			view: view(func(v *dispatch.WorkflowSnapshot) { v.Attempts[0].Launches = nil })},
+		{name: "a closed issue", left: "the issue is closed", view: view(func(v *dispatch.WorkflowSnapshot) { v.Open = false })},
+		{name: "another issue's view", left: "the issue is closed", view: view(func(v *dispatch.WorkflowSnapshot) { v.Issue = "LEGION-10" })},
+		{name: "no pull request in the view", left: notOpen, view: view(func(v *dispatch.WorkflowSnapshot) { v.PullRequests = nil })},
+		{name: "a merged pull request", left: notOpen, view: view(func(v *dispatch.WorkflowSnapshot) { v.PullRequests[0].State = "merged" })},
+		{name: "a head that moved", left: notOpen, view: view(func(v *dispatch.WorkflowSnapshot) { v.PullRequests[0].Head = moved })},
+		{name: "no merger attempt", left: noMerger, view: view(func(v *dispatch.WorkflowSnapshot) { v.Attempts = nil })},
+		{name: "a reported merger attempt", left: noMerger,
+			view: view(func(v *dispatch.WorkflowSnapshot) { v.Attempts[0].Report = &report.Receipt{ID: "receipt-1"} })},
+		{name: "an attempt of another role", left: noMerger,
+			view: view(func(v *dispatch.WorkflowSnapshot) { v.Attempts[0].Definition.Role = string(claim.RoleTester) })},
+		{name: "an attempt of another team", left: noMerger,
+			view: view(func(v *dispatch.WorkflowSnapshot) { v.Attempts[0].TeamIssue = "LEGION-77" })},
+		{name: "an attempt at another pull request", left: noMerger, view: view(func(v *dispatch.WorkflowSnapshot) {
+			v.Attempts[0].Definition.PullRequest, v.Attempts[0].Launches = number+1, nil
+		})},
+		{name: "a task the plan no longer selects", left: unselected, view: view(func(v *dispatch.WorkflowSnapshot) { v.Tasks = nil })},
+		{name: "a cancelled task", left: unselected, view: view(func(v *dispatch.WorkflowSnapshot) { v.Tasks[0].Cancelled = true })},
+		{name: "a task another stop closed", left: "the merger's task is closed by a stop that is not a project release", view: view(closedTask)},
+		{name: "a task an ended release left closed", held: true, ended: true,
+			left: "the project release that closed the merger's task ended without reopening it", view: view(closedTask)},
+		{name: "a task a running release holds closed", held: true,
+			waits: "waits for the project release that closed its merger's task to end", view: view(closedTask)},
+		{name: "a closed task whose release cannot be read", closedErr: errors.New("the release read failed"),
+			failed: "the release read failed", view: view(closedTask)},
+		{name: "a latest launch at another head", left: "the merger's latest launch works at another pull request or head",
+			view: view(func(v *dispatch.WorkflowSnapshot) { v.Attempts[0].Launches = placed(moved) })},
+		{name: "a reopened task whose next merger has not started", waits: "waits for its current merger to launch",
+			view: view(func(v *dispatch.WorkflowSnapshot) {
+				v.Tasks[0].Attempt, v.Tasks[0].TeamRun, v.Attempts[0].Current = "", "", false
+			})},
+		{name: "a task whose next attempt is not this merger's", left: noMerger, view: view(func(v *dispatch.WorkflowSnapshot) {
+			v.Tasks[0].Attempt, v.Attempts[0].Current = "a2", false
+		})},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			target, left, err := taskMergeRemovalTargetOf(row.view, issue, payload,
+				func(dispatch.WorkflowAttempt, dispatch.WorkflowTaskSlot) (bool, bool, error) {
+					return row.held, row.ended, row.closedErr
+				})
+			switch {
+			case row.failed != "":
+				if err == nil || errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), row.failed) {
+					t.Fatalf("the removal = %v, left %q, want the error %q", err, left, row.failed)
+				}
+			case row.waits != "":
+				if !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), row.waits) || left != "" {
+					t.Fatalf("the removal = %v, left %q, want it to wait: %q", err, left, row.waits)
+				}
+			case err != nil || left != row.left || target.attempt.ID != row.attempt || target.launch.Number != row.launch:
+				t.Fatalf("the removal reaches attempt %q launch %d, left %q, %v; want attempt %q launch %d, left %q",
+					target.attempt.ID, target.launch.Number, left, err, row.attempt, row.launch, row.left)
+			}
+		})
+	}
 }
 
 // dequeueEventClient answers the daemon's read of Dispatch event mergeWakeEvent with one stored

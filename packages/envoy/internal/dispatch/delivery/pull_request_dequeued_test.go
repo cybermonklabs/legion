@@ -119,3 +119,51 @@ func TestAMergeQueueRemovalAppendsOneDequeuedEventOnTheIssueOfItsPullRequest(t *
 			found, number)
 	}
 }
+
+// A pull request the selected plan binds to an issue (workflow_task_pull_requests) is in that
+// issue's workflow view whatever its attribution (workflowstore taskPullEvidenceQuery), so a merger
+// can be assigned to it while its row is incompletely attributed. Its removal reaches the bound
+// issue even when the dequeue's own write is incomplete, here an envelope the listener cut whose
+// head is in the pull request's own repository. The same incomplete removal of an unbound pull
+// request, which no issue's view holds while its row is incomplete, appends nothing.
+func TestAMergeQueueRemovalWrittenIncompletelyReachesTheIssueThatBindsItsPullRequest(t *testing.T) {
+	t.Parallel()
+	s := newStateIntake(t)
+	cut := func(delivery string, number int, issue string) {
+		t.Helper()
+		payload := envelopePayload(t, dequeueOf(issue, number, "open", "CI_FAILURE", "2026-12-27T22:10:00Z"))
+		payload["body_truncated"] = "true"
+		delete(payload, "body_inputs")
+		if _, err := s.inner.recordPullRequestHead(withDeliveryID(s.ctx, delivery), payload, number); err != nil {
+			t.Fatalf("record the cut dequeued envelope of #%d: %v", number, err)
+		}
+		var complete bool
+		if err := s.pool.QueryRow(s.ctx, `select attribution_complete from pull_request_heads where repo = 'acme/widgets' and number = $1`,
+			number).Scan(&complete); err != nil || complete {
+			t.Fatalf("the row of #%d after the cut removal: complete %t, %v; want the write incomplete", number, complete, err)
+		}
+		if stored := readHead(t, s.ctx, s.pool, "acme/widgets", number); stored.IssueKey == nil || *stored.IssueKey != issue {
+			t.Fatalf("the row of #%d after the cut removal credits %v, want it to keep %s", number, stored.IssueKey, issue)
+		}
+	}
+	const bound = 6610
+	boundIssue := seedHeadIssue(t, s.ctx, s.pool, bound)
+	s.deliver(bound, pullRequestStateEvent(boundIssue, "opened", "open", bound, "2026-12-27T22:00:00Z"))
+	if _, err := s.pool.Exec(s.ctx, `insert into workflow_task_pull_requests (repo, number, issue_key, task_key) values ('acme/widgets', $1, $2, 'merge')`,
+		bound, boundIssue); err != nil {
+		t.Fatalf("bind #%d to %s: %v", bound, boundIssue, err)
+	}
+	cut("dequeue-bound-cut", bound, boundIssue)
+	found := dequeuedEvents(t, s)
+	if len(found) != 1 || found[0].issue != boundIssue || found[0].payload.Number != bound || found[0].payload.Reason != "CI_FAILURE" {
+		t.Fatalf("the incomplete removal of the bound #%d appended %+v, want one event on %s", bound, found, boundIssue)
+	}
+
+	const unbound = bound + 1
+	unboundIssue := seedHeadIssue(t, s.ctx, s.pool, unbound)
+	s.deliver(unbound, pullRequestStateEvent(unboundIssue, "opened", "open", unbound, "2026-12-27T22:00:00Z"))
+	cut("dequeue-unbound-cut", unbound, unboundIssue)
+	if found := dequeuedEvents(t, s); len(found) != 1 {
+		t.Fatalf("the incomplete removal of the unbound #%d left %+v, want only the bound #%d's event", unbound, found, bound)
+	}
+}

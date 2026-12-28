@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,12 +23,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -222,5 +228,201 @@ func TestAGitHubDequeueThroughDispatchWakesTheCurrentMergerOnce(t *testing.T) {
 	}
 	if appended != 2 {
 		t.Fatalf("Dispatch appended %d pull_request.dequeued events for two GitHub removals and one redelivery, want 2", appended)
+	}
+}
+
+// dequeueReconciled is the daemon intake's reconcile of one pull_request.dequeued notification:
+// the hint the Dispatch consumer handed the task issue queue, and the reconcile's result.
+type dequeueReconciled struct {
+	hint intake.IssueHint
+	err  error
+}
+
+// GitHub's dequeued delivery reaches the merger's current launch session once, through each real
+// step of the ingress, while a project release holds the merger's task closed across the daemon's
+// boot. Dispatch hears the delivery on the bus and its writer appends pull_request.dequeued on the
+// issue; the daemon intake (the Dispatch consumer, then the task issue queue's reconcile) queues one
+// removal. The outbox holds it while the release runs, and in the boot's window: the boot ends the
+// release before attach, attach builds the outbox with the record of the releases the boot ended,
+// and only a reconcile after attach reopens the task. The boot's reconcile reopens it, the next
+// merger attempt launches, and the outbox tells that launch's session once. The same Dispatch
+// event reconciled again tells nobody.
+func TestAGitHubDequeueThroughDispatchHeldAcrossAProjectReleaseAndTheBootWakesTheCurrentMergerOnce(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	natsURL := testnats.URL(t)
+	f := newMergeWakeOn(t, true, scratchDispatchOptions{natsURL: natsURL, github: blockersGitHub(t)})
+	const repo, reason = startedAgainRepo, "CI_FAILURE"
+	number, head := f.removal.Number, f.removal.Head
+
+	release, _, err := f.st.StartProjectRelease(ctx, "LEGION", time.Now, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.closeTask(t, func(slot dispatch.WorkflowTaskSlot) string {
+		return taskReleaseID("project", release.ID, f.key, f.key, slot)
+	})
+
+	// The daemon intake: the Dispatch consumer hands each issue notification to the task issue
+	// queue (HandoffIssue, as configureIntake sets it), whose reconcile queues the removal of a
+	// pull_request.dequeued event (queueMergeQueueRemoval) and runs the boot's reopen pass
+	// (resumeProjectTaskReleases). The queue's prepare and apply, the import's report forwarding and
+	// the task launch reconcile, are left out: currentSession launches the merger below.
+	queue, err := newTaskIssueQueue(f.work, f.client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue.life = ctx
+	dequeues := make(chan dequeueReconciled, 8)
+	var intakeMu sync.Mutex
+	intakeOpen := true
+	handoff := func(ctx context.Context, hint intake.IssueHint, complete func(error)) bool {
+		intakeMu.Lock()
+		defer intakeMu.Unlock()
+		if !intakeOpen {
+			return false
+		}
+		if hint.Kind != intake.PullRequestDequeuedEvent {
+			return queue.offer(ctx, hint, complete)
+		}
+		return queue.offer(ctx, hint, func(err error) {
+			if complete != nil {
+				complete(err)
+			}
+			dequeues <- dequeueReconciled{hint: hint, err: err}
+		})
+	}
+	js, err := jetstream.New(testnats.Connect(t, natsURL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumers, err := intake.OpenConsumers(ctx, js, f.st.Pool(), intake.ConsumerSpec{
+		Project: "LEGION", AckWait: time.Minute, NakDelay: time.Second, Logger: quietLogger(),
+		ReadDispatchEvent: f.client.IssueEvent, ReadDispatchProjectEvent: f.client.ProjectEvent, HandoffIssue: handoff,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeIntake := sync.OnceFunc(consumers.Close)
+	t.Cleanup(closeIntake)
+	if err := consumers.StartDispatch(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	payload, err := json.Marshal(map[string]string{
+		"kind": "pr", "action": "dequeued", "repo": repo, "number": strconv.Itoa(number), "title": f.key + " the work",
+		"author": "author", "url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), "head_sha": head,
+		"sender": "github-merge-queue[bot]", "head_ref": claim.IssueBranch(f.key), "head_repo": repo, "base_ref": "main",
+		"state": "open", "draft": "false", "stack_read": "true", "merged": "false",
+		"updated_at": time.Now().UTC().Add(time.Second).Format(time.RFC3339), "reason": reason,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishEnvelopeOn(t, js, fmt.Sprintf("notifications.github.%s.pr.%d", strings.ReplaceAll(repo, "/", "."), number),
+		"github", f.key+"-dequeue-ci", string(payload))
+	heard := testwait.Receive(t, "the daemon intake's reconcile of Dispatch's pull_request.dequeued event", dequeues)
+	for heard.err != nil {
+		t.Logf("the daemon intake's reconcile of Dispatch event %d failed and runs again on its redelivery: %v", heard.hint.Event, heard.err)
+		heard = testwait.Receive(t, "the redelivered reconcile of Dispatch's pull_request.dequeued event", dequeues)
+	}
+	hint := heard.hint
+	// The intake stops here, so no reconcile of another notification runs beside the boot's steps.
+	intakeMu.Lock()
+	intakeOpen = false
+	intakeMu.Unlock()
+	closeIntake()
+	testwait.Eventually(t, "the task issue queue to finish each reconcile the intake handed it", func() bool {
+		queue.mu.Lock()
+		defer queue.mu.Unlock()
+		return len(queue.issues) == 0
+	})
+
+	var appended int
+	if err := f.provider.QueryRow(ctx, `select count(*) from events where issue_key = $1 and type = 'pull_request.dequeued'`, f.key).Scan(&appended); err != nil {
+		t.Fatal(err)
+	}
+	var event, seq int64
+	var written record.MergeQueueRemoval
+	if err := f.provider.QueryRow(ctx, `select id, seq, payload->>'repository', (payload->>'number')::int, payload->>'head', payload->>'reason'
+		from events where issue_key = $1 and type = 'pull_request.dequeued' order by id limit 1`, f.key).Scan(
+		&event, &seq, &written.Repo, &written.Number, &written.Head, &written.Reason); err != nil {
+		t.Fatal(err)
+	}
+	written.Event = event
+	want := record.MergeQueueRemoval{Event: event, Repo: repo, Number: number, Head: head, Reason: reason}
+	if appended != 1 || written != want {
+		t.Fatalf("Dispatch appended %d pull_request.dequeued events, the first %+v, for one GitHub removal; want one %+v", appended, written, want)
+	}
+	if hint.Issue != f.key || hint.Kind != intake.PullRequestDequeuedEvent || hint.Event != event || hint.Revision != seq || hint.Reload {
+		t.Fatalf("the Dispatch consumer handed %+v, want Dispatch event %d at revision %d of %s", hint, event, seq, f.key)
+	}
+	queued := f.queuedRemovals(t)
+	if len(queued) != 1 || queued[0].removal != want {
+		t.Fatalf("the daemon intake queued %+v for Dispatch event %d, want one removal %+v", queued, event, want)
+	}
+	row := queued[0].row
+	f.removal = want
+
+	err = runRemoval(t, f.out, row)
+	if !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), "project release that closed its merger's task") {
+		t.Fatalf("the removal while the project release holds the task closed = %v, want it held for that release", err)
+	}
+	f.requireNothingSent(t, "while the project release holds the task closed")
+
+	if ended, err := f.st.EndProjectReleasesAtBoot(ctx, f.out.project, time.Now()); err != nil || ended != 1 {
+		t.Fatalf("the boot ended %d project releases, %v, want release %d ended", ended, err, release.ID)
+	}
+	booted := f.bootedOutbox()
+	// The running outbox first sees the record after attach; the executor built before attach,
+	// without it, holds the removal too.
+	f.requireHeldForTheBootsReopen(t, runRemoval(t, booted, row), "after the boot ended the release and before attach")
+	f.attachReleaseRecord(t, booted)
+	f.requireHeldForTheBootsReopen(t, runRemoval(t, booted, row), "after attach and before the boot's reopen pass")
+
+	reconcile := func(handed intake.IssueHint, what string) {
+		t.Helper()
+		done := make(chan error, 1)
+		if !queue.offer(ctx, handed, func(err error) { done <- err }) {
+			t.Fatalf("the task issue queue refused %s", what)
+		}
+		if err := testwait.Receive(t, what, done); err != nil {
+			t.Fatalf("%s = %v", what, err)
+		}
+	}
+	reconcile(intake.IssueHint{Issue: f.key, Reload: true}, "the boot's reconcile of the issue after attach")
+	if reopened := f.slot(t); reopened.ClosedAt != nil || reopened.Attempt == mergeWakeAttempt {
+		t.Fatalf("the boot's reopen pass left the merge task %+v, want it open for a next merger attempt", reopened)
+	}
+	err = runRemoval(t, booted, row)
+	if !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), "waits for its current merger to launch") {
+		t.Fatalf("the removal before the reopened task's merger launched = %v, want it held for that launch", err)
+	}
+	f.requireNothingSent(t, "before the reopened task's merger launched")
+	session := f.currentSession(t, "ses-merger-after-release")
+	if launch := f.latestLaunch(t); launch.Attempt == mergeWakeAttempt || launch.Session != session {
+		t.Fatalf("the merger's launch after the release is %+v, want the next attempt's launch at %s", launch, session)
+	}
+	if err := runRemoval(t, booted, row); err != nil {
+		t.Fatalf("the held removal after the boot reopened the task = %v, want it delivered", err)
+	}
+	text := mergeQueueRemovalText(f.key, repo, number, head)
+	if msg := f.requireToldOnce(t, session); msg.Message != text || msg.TargetSession != session ||
+		msg.IdempotencyKey == "" || msg.IdempotencyKey != record.OutboxPublishKey(row.ID, row.CreatedAt) || msg.Handoff == nil || *msg.Handoff {
+		t.Fatalf("the dequeue notice was %+v, want one live-only notice %q to %s at row %d's key %q",
+			msg, text, session, row.ID, record.OutboxPublishKey(row.ID, row.CreatedAt))
+	}
+	if left := f.queuedRemovals(t); len(left) != 0 {
+		t.Fatalf("the delivered removal is still queued: %+v, want its row finished", left)
+	}
+
+	reconcile(hint, fmt.Sprintf("the daemon intake's second reconcile of Dispatch event %d", event))
+	replayed := f.queuedRemovals(t)
+	for _, again := range replayed {
+		_ = runRemoval(t, booted, again.row)
+	}
+	f.requireNothingSent(t, fmt.Sprintf("after the daemon intake reconciled Dispatch event %d again", event))
+	if len(replayed) != 0 {
+		t.Fatalf("the second reconcile of Dispatch event %d queued %+v, want nothing", event, replayed)
 	}
 }

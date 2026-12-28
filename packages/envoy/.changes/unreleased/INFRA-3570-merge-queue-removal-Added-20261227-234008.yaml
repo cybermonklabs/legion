@@ -1,6 +1,6 @@
 kind: Added
 body: >-
-  Dispatch appends `pull_request.dequeued` on the issue an open pull request is completely attributed to when GitHub's `dequeued` envelope removes it from its merge queue for a reason other than `MERGE`. The head write appends it in the transaction that claims the delivery, so a redelivery of the same GitHub delivery appends nothing. A merged or closed pull request, or one credited to no issue, gets none. The payload is `repository`, `number`, `head` and `reason`.
+  Dispatch appends `pull_request.dequeued` on the issue the selected plan binds an open pull request to (`workflow_task_pull_requests`), whatever its attribution, or else on the issue it is completely attributed to, when GitHub's `dequeued` envelope removes it from its merge queue for a reason other than `MERGE`. The head write appends it in the transaction that claims the delivery, so a redelivery of the same GitHub delivery appends nothing. A merged or closed pull request, an unbound one read incompletely, or one credited to no issue, gets none. The payload is `repository`, `number`, `head` and `reason`.
 time: 2026-12-27T23:40:08Z
 custom:
   Issue: INFRA-3570

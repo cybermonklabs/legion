@@ -47,13 +47,21 @@ func envelopeDequeue(payload map[string]string) *headDequeue {
 	return &headDequeue{head: payload["head_sha"], reason: payload["reason"]}
 }
 
-// dequeuedIssue reads, in the head write's transaction, the issue repo#number's stored row is
-// completely attributed to while the pull request is open. The head write runs before it, so the
-// row it reads is the one this delivery left; a row credited to no issue, read incompletely, or
-// closed or merged answers nothing.
+// dequeuedIssue reads, in the head write's transaction, the issue whose workflow holds repo#number
+// while the pull request is open: the issue the selected plan binds it to
+// (workflow_task_pull_requests), whatever the row's attribution, since that issue's workflow view
+// holds a bound pull request whatever its attribution (workflowstore taskPullEvidenceQuery) and its
+// merger can be assigned to it; else the issue the row is completely attributed to. The head write
+// runs before it, so the row it reads is the one this delivery left, and an incomplete write (a cut
+// envelope, a failed commit read) does not hide a bound pull request's removal. A row credited to
+// no issue, an unbound row read incompletely, and a closed or merged row answer nothing. It is the
+// rule the readiness writes use (migration 20261226202106_workflow_task_readiness_writes).
 const dequeuedIssue = `
-	select issue_key from pull_request_heads
-	where repo = $1 and number = $2 and state = 'open' and attribution_complete and issue_key is not null`
+	select coalesce(b.issue_key, case when h.attribution_complete then h.issue_key end)
+	from pull_request_heads h
+	left join workflow_task_pull_requests b on b.repo = lower(h.repo) and b.number = h.number
+	where h.repo = $1 and h.number = $2 and h.state = 'open'
+	  and coalesce(b.issue_key, case when h.attribution_complete then h.issue_key end) is not null`
 
 // appendDequeued appends the pull_request.dequeued event of removal on the issue repo#number is
 // attributed to, in tx, and answers the event written, or none where the pull request is owed none
