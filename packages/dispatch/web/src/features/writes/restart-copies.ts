@@ -3,6 +3,7 @@ import { entryNames, pageStorage, readEntry, removeEntry } from "./tab-storage";
 
 const TAB = "dispatch.tab-owner";
 const COPY = "dispatch.restart:";
+const MIRRORED = "dispatch.mirrored:";
 const OWNER = "dispatch.owner:";
 const LEASE_MS = 5000;
 let tabStorage: Storage | undefined;
@@ -101,6 +102,20 @@ async function acquire(id: string, hold: boolean): Promise<(() => void) | undefi
   };
 }
 
+function reconcileOwnCopies(session: Storage, tab: string) {
+  for (const marker of entryNames(session, MIRRORED)) {
+    const name = marker.slice(MIRRORED.length);
+    try {
+      if (localStorage.getItem(`${COPY}${tab}:${name}`) === null) {
+        session.removeItem(name);
+        session.removeItem(marker);
+      }
+    } catch {
+      recordLoss(name, true);
+    }
+  }
+}
+
 export async function startTab() {
   const session = pageStorage();
   if (session === undefined) return;
@@ -113,13 +128,14 @@ export async function startTab() {
       id = newSendKey();
       unlock = await acquire(id, true);
       if (unlock === undefined) return;
-      for (const prefix of ["dispatch.write:", "dispatch.draft:"]) {
+      for (const prefix of ["dispatch.write:", "dispatch.draft:", MIRRORED]) {
         for (const key of entryNames(session, prefix)) removeEntry(session, key);
       }
     }
     owner = id;
     release = unlock;
     session.setItem(TAB, id);
+    if (id === previous) reconcileOwnCopies(session, id);
     window.addEventListener("pagehide", () => {
       release?.();
       release = undefined;
@@ -137,11 +153,14 @@ export function saveCopy(storage: Storage, name: string, bytes: string) {
   storage.setItem(name, bytes);
   if (storage !== tabStorage) return;
   const key = `${COPY}${owner}:${name}`;
+  const marker = `${MIRRORED}${name}`;
   try {
     if (owner === undefined) throw new Error("No tab owner");
     localStorage.setItem(key, bytes);
+    storage.setItem(marker, "");
     recordLoss(name, false);
   } catch {
+    removeEntry(storage, marker);
     try { localStorage.removeItem(key); } catch {}
     recordLoss(name, true);
   }
@@ -150,6 +169,7 @@ export function saveCopy(storage: Storage, name: string, bytes: string) {
 export function removeCopy(storage: Storage | undefined, name: string) {
   removeEntry(storage, name);
   if (storage === undefined || storage !== tabStorage) return;
+  removeEntry(storage, `${MIRRORED}${name}`);
   try {
     localStorage.removeItem(`${COPY}${owner}:${name}`);
     recordLoss(name, false);
