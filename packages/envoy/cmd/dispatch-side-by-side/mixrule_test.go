@@ -97,7 +97,7 @@ func TestAnExemptionByARefusedCredentialIsRefusedAtTheStart(t *testing.T) {
 func TestTheReportNamesWhatTheMixAndTheRunDoNotShare(t *testing.T) {
 	t.Parallel()
 	run, input, given := mixedRun(map[string][]answer{"GET /api/v1/issues": {jsonAnswer(200, `[]`)}})
-	given.plan.Unknown = 3
+	given.plan.Mixed, given.plan.LeftOut = 5, sidebyside.LeftOut{Routes: 3, Answers: 70, PathValues: 12, CallerKinds: 2, QueryForms: 4}
 	given.plan.Routes = append(given.plan.Routes, sidebyside.PlanRoute{Method: "GET", Pattern: "/api/github/rest/"})
 	input = append(input, sidebyside.Mount{Method: "GET", Pattern: "/api/v2/lenses", Driven: true}, sidebyside.Mount{Method: "POST", Pattern: "/api/v1/_test/x", Hook: true})
 	got := reportOf(run, input, given, nil)
@@ -107,7 +107,10 @@ func TestTheReportNamesWhatTheMixAndTheRunDoNotShare(t *testing.T) {
 	if !slices.Equal(got.Unmixed, []string{"GET /api/v2/lenses"}) {
 		t.Errorf("the routes the mix does not hold are %q, want GET /api/v2/lenses", got.Unmixed)
 	}
-	if summary := got.markdown(); !strings.Contains(summary, "leaves out 3 routes") {
-		t.Errorf("the summary does not count the routes the plan left out:\n%s", summary)
+	summary := got.markdown()
+	for _, named := range []string{"2 of the mix's 5 routes", "1 of them served here", "3 routes", "70 answers", "12 path values", "2 caller kinds", "4 query forms"} {
+		if !strings.Contains(summary, named) {
+			t.Errorf("the summary does not say %q of what the plan leaves out:\n%s", named, summary)
+		}
 	}
 }

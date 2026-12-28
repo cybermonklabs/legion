@@ -14,7 +14,8 @@ import (
 
 const smallMix = `{
 	"schema": 1, "families_version": 1,
-	"source": {"view": "a view", "filter": "a filter", "sha256": "a sum", "sample": {"windows": 1, "starts": ["a start"]}},
+	"source": {"view": "a view", "from": "a time", "to": "a later time", "filter": "a filter", "sha256": "a sum", "sample": {"windows": 1, "starts": ["a start"]}},
+	"totals": {"request_lines": 9, "log_entries": 9, "log_entries_metric": "a log metric"},
 	"hours": [1, 2],
 	"routes": [
 		{"method": "GET", "route": "/api/v1/issues/{key}/artifacts/{slug}", "family": "a family", "kind": "read", "basis": "exact", "requests_per_day": 90,
@@ -23,7 +24,8 @@ const smallMix = `{
 			"keys": [{"hole": "key", "top": [{"key": "ACME-1", "weight": 0.5}, {"key": "ACME-2", "weight": 0.2}], "distinct": 9, "rest_weight": 0.3},
 				{"hole": "slug", "top": [{"key": "spec", "weight": 1}], "distinct": 1, "rest_weight": 0}],
 			"user_agents": [{"product": "a product", "version": "1", "requests": 3, "callers": 2}],
-			"peers": {"agents": ["an agent"], "caller_kinds": {"user": {"requests": 1}}, "credentials": {"broker-token": {"requests": 1}}, "room_schema": "9", "issuer": "an issuer"},
+			"answer_bytes": {"p50": 4321987, "p95": 8765123},
+			"peers": {"agents": [{"product": "a peer's product", "version": "2", "requests": 1, "callers": 1}], "caller_kinds": {"user": {"requests": 1}}, "credentials": {"broker-token": {"requests": 1}}, "room_schema": "9", "issuer": "an issuer"},
 			"modeled": ["query"]},
 		{"method": "GET", "route": "/api/v1/search", "statuses": {"2xx": 4}, "not_modified_share": 0, "caller_kinds": {"token": 4},
 			"search_shapes": {"meaning-every": 3, "keyword": 1}, "modeled": ["query", "search_text"]},
@@ -79,7 +81,7 @@ func TestThePlanHoldsEachRoutesSharesAndNoneOfItsValues(t *testing.T) {
 	if err := json.Unmarshal(text, &plan); err != nil {
 		t.Fatal(err)
 	}
-	want := sidebyside.Plan{Form: sidebyside.PlanForm, Mix: sumOf([]byte(smallMix)), Unknown: 1, Routes: []sidebyside.PlanRoute{
+	want := sidebyside.Plan{Form: sidebyside.PlanForm, Mix: sumOf([]byte(smallMix)), Mixed: 4, LeftOut: sidebyside.LeftOut{Routes: 1, Answers: 1, PathValues: 3, QueryForms: 1}, Routes: []sidebyside.PlanRoute{
 		{Method: "GET", Pattern: "/api/v1/issues/{key}/artifacts/{slug}", Holes: []sidebyside.PlanHole{{Name: "key", Weights: []float64{0.5, 0.2}, Rest: 0.3}, {Name: "slug", Weights: []float64{1}}},
 			Callers: map[string]float64{"user": 0.75, "broker-token": 0.25}, NotModified: 0.25, Statuses: map[string]int{"2xx": 80, "4xx": 10}},
 		{Method: "GET", Pattern: "/api/v1/search", Callers: map[string]float64{"token": 1}, Searches: map[string]float64{"meaning-every": 0.75, "keyword": 0.25}, Statuses: map[string]int{"2xx": 4}},
@@ -88,8 +90,32 @@ func TestThePlanHoldsEachRoutesSharesAndNoneOfItsValues(t *testing.T) {
 	if !reflect.DeepEqual(plan, want) {
 		t.Errorf("the plan is %+v\nwant %+v", plan, want)
 	}
-	if !strings.Contains(said, want.Mix) || !strings.Contains(said, sumOf(text)) || !strings.Contains(said, "1 of the mix") {
-		t.Errorf("the step says %q, want the sha256 of the mix and of the plan, and the route it does not know", said)
+	if !strings.Contains(said, want.Mix) || !strings.Contains(said, sumOf(text)) || !strings.Contains(said, "3 of the mix's 4 routes") {
+		t.Errorf("the step says %q, want the sha256 of the mix and of the plan, and how many of its routes the plan holds", said)
+	}
+}
+
+// What the plan leaves out it counts, and names no more of, since the text can be a production value.
+func TestThePlanCountsEachThingItLeavesOut(t *testing.T) {
+	t.Parallel()
+	mix := strings.NewReplacer(`"hole": "slug"`, `"hole": "tenant"`, `"broker-token": 10}`, `"robot": 10}`, `"4xx": 10}`, `"9xx": 10}`,
+		`"keyword": 1}`, `"by-smell": 1}`).Replace(smallMix)
+	exit, said, text := makePlan(t, mix, planCheckout(t, "/api/v1/issues/{key}/artifacts/{slug}", "/api/v1/search"))
+	if exit != 0 {
+		t.Fatalf("the step exits %d: %s", exit, said)
+	}
+	var plan sidebyside.Plan
+	if err := json.Unmarshal(text, &plan); err != nil {
+		t.Fatal(err)
+	}
+	want := sidebyside.LeftOut{Routes: 1, Answers: 1, PathValues: 3, QueryForms: 1, Wildcards: 1, CallerKinds: 1, SearchShapes: 1, StatusClasses: 1}
+	if plan.LeftOut != want {
+		t.Errorf("the plan leaves out %+v, want %+v", plan.LeftOut, want)
+	}
+	for _, name := range []string{"tenant", "robot", "9xx", "by-smell", "retired", "4321987"} {
+		if strings.Contains(string(text), name) || strings.Contains(said, name) {
+			t.Errorf("the plan or the step names %q, which no declaration holds", name)
+		}
 	}
 }
 

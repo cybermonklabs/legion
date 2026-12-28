@@ -59,7 +59,11 @@ type mixReport struct {
 	// that the mix does not hold.
 	Elsewhere []notCovered `json:"mixed_elsewhere,omitempty"`
 	Unmixed   []string     `json:"not_in_the_mix,omitempty"`
-	Unknown   int          `json:"unknown_routes,omitempty"`
+	// Mixed counts the mix's routes, Planned those of them the plan holds, and Dropped what the plan
+	// does not hold.
+	Mixed   int                `json:"mix_routes,omitempty"`
+	Planned int                `json:"planned_routes,omitempty"`
+	Dropped sidebyside.LeftOut `json:"left_out_of_the_plan"`
 }
 
 func statusClass(status int) string { return fmt.Sprintf("%dxx", status/100) }
@@ -68,7 +72,7 @@ func newMixReport(input []sidebyside.Mount, run *runLog, given *planned, exempt 
 	if given == nil {
 		return mixReport{}
 	}
-	r := mixReport{Mix: given.plan.Mix, Plan: given.sum, Unknown: given.plan.Unknown}
+	r := mixReport{Mix: given.plan.Mix, Plan: given.sum, Mixed: given.plan.Mixed, Planned: len(given.plan.Routes), Dropped: given.plan.LeftOut}
 	answered := map[string][]baseAnswer{}
 	for at, request := range run.Requests {
 		if request.Kind == sidebyside.KindMix && request.Setup == 0 && request.Sent() && at < len(run.Answered) {
@@ -139,10 +143,9 @@ func (r mixReport) sections(line func(format string, args ...any)) {
 	line("")
 	line("## Requests built from the mix")
 	line("")
-	line("Mix sha256 `%s`, plan sha256 `%s`: %d routes of it served here.", r.Mix, r.Plan, len(r.Routes))
-	if r.Unknown > 0 {
-		line("The plan leaves out %d routes of the mix that the plan's checkout does not hold.", r.Unknown)
-	}
+	line("Mix sha256 `%s`, plan sha256 `%s`. The plan holds %d of the mix's %d routes, %d of them served here.", r.Mix, r.Plan, r.Planned, r.Mixed, len(r.Routes))
+	line("")
+	line("It leaves out %s. They are counted and not named, since such a text can be a production value.", leftOutSaid(r.Dropped))
 	if len(r.Unreached) > 0 {
 		line("")
 		line("**%d routes of the mix were not reached: none of their requests shows that the handler ran.**", len(r.Unreached))
