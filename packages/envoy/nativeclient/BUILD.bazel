@@ -1,0 +1,78 @@
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "nativeclient",
+    srcs = [
+        "call.go",
+        "connection.go",
+        "delivery.go",
+        "doc.go",
+        "heartbeat.go",
+        "holder.go",
+        "host.go",
+        "nats.go",
+        "reactions.go",
+        "session.go",
+        "status.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/nativeclient",
+    # Each package that may import the library stands here by its own name, no directory of packages. A
+    # program is added with the build stamp and the release step that the package's documentation asks for.
+    visibility = ["//packages/envoy/nativeclient:__pkg__"],  # keep
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/buildversion",
+        "//packages/envoy/internal/connend",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsconn",
+        "//packages/envoy/natsdial",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "nativeclient_test",
+    size = "small",
+    srcs = [
+        "cases_claims_test.go",
+        "cases_ending_test.go",
+        "cases_pushes_test.go",
+        "cases_reading_test.go",
+        "cases_receipts_test.go",
+        "cases_rights_test.go",
+        "clock_test.go",
+        "nats_live_test.go",
+        "rights_test.go",
+        "role_mail_runs_test.go",
+        "service_test.go",
+        "status_test.go",
+        "wire_live_test.go",
+    ],
+    data = [
+        "//packages/contracts:fixtures/envoy-native/role-mail-runs.json",  # keep
+    ],
+    deps = [
+        ":nativeclient",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/rolemailruns",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsgrant",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "nativeclient_natslive_test",
+    size = "small",
+    of = "nativeclient_test",
+    deadline = 60,
+    tag = "natslive",
+)
