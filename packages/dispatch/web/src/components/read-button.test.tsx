@@ -16,7 +16,7 @@ import { oneTaskNotifications } from "../api/notify-scheduler";
 import { type PageRead, usePageRead } from "../api/page-error";
 import { DispatchQueryClient } from "../api/query-client";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
-import { ACTION_BOUND_MS, pressOfWrite, pressSaved, pressWriteOut } from "./focus-place";
+import { ACTION_BOUND_MS, pressOfWrite, pressSaveOut } from "./focus-place";
 import { heldPress } from "./held-press";
 import { PageError } from "./PageError";
 import { QueryError } from "./QueryError";
@@ -536,11 +536,8 @@ test("a chain that begins with a save, whose reads two sections are refused, end
     if (at > 0) return <p>{query.data}</p>;
     const save = () => {
       const press = pressOfWrite();
-      const end = pressWriteOut(press);
-      saveAnswered = () => {
-        pressSaved(press);
-        end();
-      };
+      const end = pressSaveOut(press);
+      saveAnswered = () => end(true);
     };
     return (
       <button type="button" {...heldPress(false, save)}>

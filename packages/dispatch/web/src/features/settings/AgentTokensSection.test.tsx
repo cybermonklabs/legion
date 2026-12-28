@@ -9,6 +9,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import { ReplacingError } from "../../__tests__/replacing-error";
 import type { CredentialCapabilities } from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the submit site below is a form submitted with no control pressed, which user-event has no form for
@@ -16,6 +17,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
+import { disarm } from "../../__tests__/armed-press";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { holdNotifications } from "../../__tests__/commits";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
@@ -31,6 +33,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
+import { endPressOnLeaving } from "../../components/focus-place";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { inlineWarningText } from "../../theme/classes";
 import { textMutedOnSurface } from "../../theme/shell-classes";
@@ -2113,7 +2116,7 @@ async function mintLostWith(
     return confirmAnswers.shift() ?? false;
   };
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  const { unmount } = render(
+  const { rerender, unmount } = render(
     <QueryClientProvider client={queryClient}>
       {}
       <main>
@@ -2138,6 +2141,7 @@ async function mintLostWith(
   return {
     asked,
     createAgentToken,
+    fail: () => rerender(<ReplacingError label="Try the page again" />),
     listAgentTokens,
     queryClient,
     restore: () => {
@@ -2153,6 +2157,27 @@ async function mintLostWith(
     user,
   };
 }
+
+test("an error that takes the page's place takes the focus from the line that a lost token's replacement gave it to", async () => {
+  const lost = { ...madeAt("lost", "reviewer", 60_000), projects: ["CORE"] };
+  answerRequests(http.get("/api/v1/projects", () => Response.json([coreProject])));
+  const user = userEvent.setup();
+  const page = await mintLostWith(user, [lost, token], [true]);
+  try {
+    const replace = await screen.findByRole("button", { name: "Revoke it and mint another" });
+    await waitFor(() => expect(replace).not.toHaveAttribute("aria-disabled"));
+    act(() => replace.focus());
+    await user.keyboard("{Enter}");
+    await screen.findByText("dsp_replacement");
+    await afterFrameAndTasks();
+    page.fail();
+    expect(screen.getByRole("button", { name: "Try the page again" })).toHaveFocus();
+  } finally {
+    disarm();
+    endPressOnLeaving();
+    page.restore();
+  }
+});
 
 function confirmFor(made: AgentToken): string {
   return `Revoke “${made.name}”, created ${new Date(made.created_at).toLocaleString()}? Agents using it stop working at once, and a new token “${made.name}” is minted in its place.`;

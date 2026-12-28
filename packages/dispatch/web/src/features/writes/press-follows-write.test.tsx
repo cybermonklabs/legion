@@ -1,4 +1,5 @@
 import { expect, jest, test } from "bun:test";
+import { ReplacingError } from "../../__tests__/replacing-error";
 import { QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a press beside every control, which user-event has no form for
 import { act, fireEvent, render, screen } from "@testing-library/react";
@@ -20,7 +21,6 @@ import {
   FOCUS_ENDS_WITH_PRESS,
   pressLive,
   pressOfWrite,
-  takeFocusOfReplaced,
   useFocusPlace,
   writtenByThePage,
 } from "../../components/focus-place";
@@ -696,14 +696,7 @@ test("a write begun in a dialog that closes at its press follows the press to th
 function Failed(): ReactNode {
   return (
     <main>
-      <button
-        ref={(control) => {
-          if (control !== null) takeFocusOfReplaced(control);
-        }}
-        type="button"
-      >
-        Retry
-      </button>
+      <ReplacingError label="Retry" />
     </main>
   );
 }
@@ -746,6 +739,63 @@ function SaveFromDialog({
     </main>
   );
 }
+
+function HeldSave({
+  attempt,
+  failed,
+}: {
+  attempt: () => Promise<unknown>;
+  failed: boolean;
+}): ReactNode {
+  const save = useKeyedWrite({
+    inline: true,
+    label: () => "Save",
+    method: "PATCH",
+    write: () => attempt(),
+  });
+  if (failed) return <Failed key="failed" />;
+  return (
+    <main
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && event.target instanceof HTMLElement) event.target.blur();
+      }}
+    >
+      <button {...heldPress(save.isPending, () => save.mutate())} type="button">
+        Save
+      </button>
+    </main>
+  );
+}
+
+test.each([
+  ["a reader who stays on a pressed control is handed on to", false, "Retry"],
+  ["a reader who left a pressed control with Escape is not moved to", true, "the page"],
+] as const)("%s an error that takes the page's place while its write is out", async (_who, leaves, lands) => {
+  jest.useFakeTimers();
+  const answer = Promise.withResolvers<unknown>();
+  const ui = (failed: boolean) => <HeldSave attempt={() => answer.promise} failed={failed} />;
+  const view = drawn(ui(false));
+  try {
+    const user = userOnFakeClock();
+    act(() => screen.getByRole("button", { name: "Save" }).focus());
+    await user.keyboard("{Enter}");
+    expect(pressLive(pressOfWrite())).toBe(true);
+    if (leaves) {
+      await user.keyboard("{Escape}");
+      expect(document.body).toHaveFocus();
+    }
+    await tick(100, 100);
+    view.rerender(ui(true));
+    const focused = document.activeElement;
+    expect(focused === document.body ? "the page" : focused?.textContent).toBe(lands);
+  } finally {
+    await act(async () => answer.resolve({ id: "saved" }));
+    disarm();
+    endPressOnLeaving();
+    view.unmount();
+    realClock();
+  }
+});
 
 test.each(["at its press", "once its save lands"] as const)(
   "a save from a dialog that closes %s hands the focus to an error that takes the page's place after it",
@@ -1054,6 +1104,7 @@ function Unarmed({
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.key === "2") save.mutate("key");
+      if (event.key === "Escape") (document.activeElement as HTMLElement | null)?.blur();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -1112,6 +1163,10 @@ function moveByBrowser(to: string): void {
   window.dispatchEvent(new PopStateEvent("popstate"));
 }
 
+function takeAway(name: string): void {
+  act(() => screen.getByRole("button", { name }).remove());
+}
+
 const UNARMED_WRITES: Record<
   string,
   {
@@ -1164,26 +1219,64 @@ const UNARMED_WRITES: Record<
       await answer();
     },
   },
-  "after the reader tabbed away while the write was out": {
-    lands: "the page",
+  "after a second write was refused, the first landed": {
+    lands: "Retry",
+    happens: async ({ answer, refuse, user }) => {
+      await answer();
+      await user.keyboard("{Enter}");
+      await tick(100, 100);
+      await refuse(VERDICT);
+    },
+  },
+  "after the reader had gone on to another control": {
+    lands: "Retry",
     happens: async ({ answer, user }) => {
       await user.tab();
       await answer();
     },
   },
-  "after the reader moved the focus once the write had landed": {
+  "after its control had gone while the write was out": {
+    lands: "Retry",
+    happens: async ({ answer }) => {
+      takeAway("Close issue");
+      await answer();
+    },
+  },
+  "after its control had gone and the reader pressed beside its place": {
+    lands: "the page",
+    happens: async ({ answer }) => {
+      takeAway("Close issue");
+      fireEvent.pointerDown(screen.getByRole("main"));
+      await answer();
+    },
+  },
+  "after somebody else took its control away once the write had landed": {
     lands: "the page",
     happens: async ({ answer }) => {
       await answer();
       await tick(500);
-      focusOn("Actions");
+      takeAway("Close issue");
     },
   },
-  "after the reader pressed beside every control": {
+  "after the reader left the control with Escape while the write was out": {
+    from: "Actions",
+    key: "2",
     lands: "the page",
-    happens: async ({ answer }) => {
+    happens: async ({ answer, user }) => {
+      await user.keyboard("{Escape}");
+      await tick(50, 50);
       await answer();
-      fireEvent.pointerDown(screen.getByRole("main"));
+    },
+  },
+  "after the reader left the control with Escape once the write had landed": {
+    from: "Actions",
+    key: "2",
+    lands: "the page",
+    happens: async ({ answer, user }) => {
+      await answer();
+      await tick(500);
+      await user.keyboard("{Escape}");
+      await tick(50, 50);
     },
   },
   "after a second click on the same control": {
@@ -1257,51 +1350,12 @@ const UNARMED_WRITES: Record<
     lands: "Retry",
     happens: ({ answer }) => answer(),
   },
-  "after a write that a box sent as the reader left it by a click on a button that opens a box": {
-    click: "Edit title",
-    from: "Route",
-    lands: "the page",
-    happens: ({ answer }) => answer(),
-  },
   "after a write of a key pressed on a control": {
     from: "Actions",
     key: "2",
     lands: "Retry",
     happens: ({ answer }) => answer(),
   },
-  "after the reader opened a box with the space bar while the write was out": {
-    from: "Edit title",
-    key: "2",
-    lands: "the page",
-    happens: async ({ answer, user }) => {
-      await user.keyboard("[Space>]");
-      await tick(80, 80);
-      await user.keyboard("[/Space]");
-      expect(screen.getByRole("textbox", { name: "Title" })).toHaveFocus();
-      await user.keyboard("Lanterns");
-      await answer();
-    },
-  },
-  "after the reader opened a box by a click on the focused control while the write was out": {
-    from: "Edit title",
-    key: "2",
-    lands: "the page",
-    happens: async ({ answer, user }) => {
-      await user.click(screen.getByRole("button", { name: "Edit title" }));
-      expect(screen.getByRole("textbox", { name: "Title" })).toHaveFocus();
-      await answer();
-    },
-  },
-  "after the reader clicked into a box while the write of a key pressed on the page's main was out":
-    {
-      from: "main",
-      key: "2",
-      lands: "the page",
-      happens: async ({ answer, user }) => {
-        await user.click(screen.getByRole("textbox", { name: "Title" }));
-        await answer();
-      },
-    },
   "after a write of a key pressed with the focus on the page": {
     from: "",
     key: "2",

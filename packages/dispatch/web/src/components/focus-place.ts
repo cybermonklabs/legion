@@ -1,4 +1,4 @@
-import { type FocusEvent, type SyntheticEvent, useLayoutEffect, useRef } from "react";
+import { type FocusEvent, type RefObject, type SyntheticEvent, useLayoutEffect, useRef } from "react";
 
 import { REQUEST_DEADLINE_MS } from "../api/client";
 import {
@@ -916,7 +916,6 @@ interface ArmedPress {
   readonly roots: ReadonlyMap<Element, (() => readonly Element[]) | undefined>;
   sight: Sight | null;
   takenFrom: Element | null;
-  readonly saved: () => void;
   readonly unfollow: () => void;
   readonly wrote: () => void;
   readonly watchControl: () => void;
@@ -927,21 +926,11 @@ interface Keepers {
   readonly answers: Set<object>;
   readonly writes: Set<object>;
   changed: () => void;
-  made: boolean;
   wrote: () => void;
 }
 
 let armed: ArmedPress | null = null;
 let walking = false;
-
-interface FocusOfWrite {
-  readonly begin: () => () => void;
-  readonly drop: () => void;
-  readonly lost: () => boolean;
-  readonly path: string;
-  readonly saved: () => void;
-  readonly until: () => number;
-}
 
 interface FocusGiven {
   readonly back: () => void;
@@ -980,105 +969,57 @@ function boundAfter(press: ArmedPress): () => number {
   return () => (press.endedAt() ?? Date.now()) + ACTION_BOUND_MS;
 }
 
-const focusesOfWrites = new Set<FocusOfWrite>();
-
-function dropFocusesOfWrites(): void {
-  for (const kept of focusesOfWrites) kept.drop();
-}
-
 export const FOCUS_ENDS_WITH_PRESS = { "data-focus-ends-with-press": "" } as const;
 
 function endsWithPress(element: Element): boolean {
   return element.closest("[data-focus-ends-with-press]") !== null;
 }
 
-function keepFocusOfWrite(from: Element | null): FocusOfWrite | null {
-  if (from !== null && endsWithPress(from)) return null;
-  const watching = new AbortController();
-  const options = { capture: true, signal: watching.signal };
-  const writes = new Set<object>();
-  let element = from;
-  let bound: number | undefined;
-  let ends: number | null = null;
-  let acting = false;
-  let made = false;
-  let over = false;
-  let settled = false;
-  const lost = () => element !== null && !element.isConnected;
-  const removals = new MutationObserver(() => {
-    if (settled && lost()) drop();
-  });
-  const drop = () => {
-    if (over) return;
-    over = true;
-    watching.abort();
-    removals.disconnect();
-    window.clearTimeout(bound);
-    focusesOfWrites.delete(kept);
-  };
-  const settle = () => {
-    if (over || writes.size > 0) return;
-    settled = true;
-    if (lost()) drop();
-  };
-  const kept: FocusOfWrite = {
-    begin: () => {
-      const write = {};
-      writes.add(write);
-      settled = false;
-      window.clearTimeout(bound);
-      return () => {
-        if (!writes.delete(write) || writes.size > 0) return;
-        ends = Date.now() + ACTION_BOUND_MS;
-        if (over) return;
-        if (!made) {
-          drop();
-          return;
-        }
-        bound = window.setTimeout(drop, ACTION_BOUND_MS);
-        afterComponents(settle);
-      };
-    },
-    drop,
-    lost,
-    path: window.location.pathname,
-    saved: () => {
-      made = true;
-    },
-    until: () => ends ?? Date.now() + ACTION_BOUND_MS,
-  };
-  document.addEventListener(
-    "pointerdown",
-    ({ target }) => {
-      if (!(target instanceof Element && pressedControl(nativePressTarget(target)) === element)) {
-        drop();
-      }
-    },
-    options
-  );
-  const act = () => {
-    acting = true;
-    window.setTimeout(() => {
-      acting = false;
-    });
-  };
-  document.addEventListener("keydown", act, options);
-  document.addEventListener("click", act, options);
-  document.addEventListener(
-    "focusin",
-    ({ target }) => {
-      if (target === element || !(target instanceof Element)) return;
-      if (settled || acting || endsWithPress(target)) drop();
-      else element = target;
-    },
-    options
-  );
-  removals.observe(document.body, { childList: true, subtree: true });
-  window.setTimeout(() => {
-    if (element === null || (writes.size === 0 && ends === null)) drop();
-  });
-  focusesOfWrites.add(kept);
-  return kept;
+interface FocusedControl {
+  readonly control: Element;
+  readonly endsWithPress: boolean;
+}
+
+interface SavesOfPage {
+  endedAt: number;
+  lost: FocusedControl | null;
+  out: number;
+  readonly path: string;
+}
+
+let lastFocused: FocusedControl | null = null;
+let savesOfPage: SavesOfPage | null = null;
+
+function savesHere(): SavesOfPage {
+  const path = window.location.pathname;
+  if (savesOfPage?.path !== path) {
+    savesOfPage = { endedAt: Number.NEGATIVE_INFINITY, lost: null, out: 0, path };
+  }
+  return savesOfPage;
+}
+
+function savesHoldUntil({ endedAt, out }: SavesOfPage): number {
+  return (out > 0 ? Date.now() : endedAt) + ACTION_BOUND_MS;
+}
+
+function lastFocusedStands(): boolean {
+  if (lastFocused === null) return false;
+  const { control } = lastFocused;
+  return control.isConnected && !control.matches(":disabled") && rendered(control);
+}
+
+export function focusGoesWithPlace(): boolean {
+  const focused = document.activeElement;
+  if (focused !== null && !focusLost()) return !endsWithPress(focused);
+  if (lastFocused === null || lastFocused.endsWithPress || lastFocusedStands()) return false;
+  const saves = savesHere();
+  return saves.out > 0 || saves.lost === lastFocused;
+}
+
+export function useFocusOfReplaced(): RefObject<boolean> {
+  const goes = useRef(false);
+  goes.current = focusGoesWithPlace();
+  return goes;
 }
 
 function pressedControl(target: Element): Element {
@@ -1196,11 +1137,10 @@ export const ARM_ON_PRESS = {
 } as const;
 
 const pressOfHandle = Symbol("press of a write");
-const focusOfHandle = Symbol("focus of a write made with no press armed");
 
 interface PressHandle {
-  readonly [focusOfHandle]?: FocusOfWrite;
   [pressOfHandle]: WeakRef<ArmedPress> | null;
+  readonly saves: SavesOfPage;
   landing?: { region: WeakRef<HTMLElement>; target: WeakRef<HTMLElement> };
   placingIn?: HTMLElement;
 }
@@ -1225,17 +1165,15 @@ export function pressOfWrite(): WritePress {
   if (armed === null) return null;
   let handle = handleOfPress.get(armed);
   if (handle === undefined) {
-    handle = { [pressOfHandle]: new WeakRef(armed) };
+    handle = { [pressOfHandle]: new WeakRef(armed), saves: savesHere() };
     handleOfPress.set(armed, handle);
   }
   return handle;
 }
 
-export function pressOrFocusOfWrite(): WritePress {
+export function pressOfSave(): WritePress {
   if (armed !== null) return pressOfWrite();
-  if (byThePage) return null;
-  const focus = keepFocusOfWrite(focusLost() ? null : document.activeElement);
-  return focus === null ? null : { [focusOfHandle]: focus, [pressOfHandle]: null };
+  return byThePage ? null : { [pressOfHandle]: null, saves: savesHere() };
 }
 
 let byThePage = false;
@@ -1260,12 +1198,23 @@ export function actionWriteBegins(press: WritePress): void {
 }
 
 export function pressWriteOut(press: WritePress): () => void {
-  return press?.[focusOfHandle]?.begin() ?? pressOf(press)?.beginWrite() ?? (() => undefined);
+  return pressOf(press)?.beginWrite() ?? (() => undefined);
 }
 
-export function pressSaved(press: WritePress): void {
-  press?.[focusOfHandle]?.saved();
-  pressOf(press)?.saved();
+export function pressSaveOut(press: WritePress): (landed: boolean) => void {
+  const written = pressWriteOut(press);
+  if (press === null) return written;
+  const { saves } = press;
+  let out = true;
+  saves.out += 1;
+  return (landed) => {
+    written();
+    if (!out) return;
+    out = false;
+    saves.out -= 1;
+    if (landed) saves.endedAt = Date.now();
+    if (saves.out === 0) saves.lost = focusLost() && !lastFocusedStands() ? lastFocused : null;
+  };
 }
 
 export function pressLive(press: WritePress): boolean {
@@ -1430,7 +1379,8 @@ function keepThroughRedraw(onSettled: () => void) {
 
 export function endPressOnLeaving(): void {
   armed?.end();
-  dropFocusesOfWrites();
+  savesOfPage = null;
+  if (focusLost()) lastFocused = null;
   dropFocusGiven();
 }
 
@@ -1440,8 +1390,34 @@ if (typeof window !== "undefined") {
   window.addEventListener("popstate", () => {
     const path = window.location.pathname;
     if (path !== pressedPath) armed?.end();
-    for (const kept of focusesOfWrites) if (kept.path !== path) kept.drop();
+    if (path !== savesOfPage?.path) savesOfPage = null;
   });
+  const listen = { capture: true };
+  document.addEventListener(
+    "focusin",
+    ({ target }) => {
+      if (target instanceof Element) {
+        lastFocused = { control: target, endsWithPress: endsWithPress(target) };
+      }
+    },
+    listen
+  );
+  document.addEventListener(
+    "focusout",
+    () => {
+      queueMicrotask(() => {
+        if (focusLost() && lastFocusedStands()) lastFocused = null;
+      });
+    },
+    listen
+  );
+  document.addEventListener(
+    "pointerdown",
+    () => {
+      if (focusLost()) lastFocused = null;
+    },
+    listen
+  );
 }
 
 function armPress(
@@ -1456,7 +1432,6 @@ function armPress(
     rows?: () => readonly Element[];
   }
 ): ArmedPress {
-  dropFocusesOfWrites();
   const heldBefore = handedOver === undefined && isHeld(control);
   const madeIn = control.closest(PRESS_REGION) ?? control.closest("main");
   const roots = new Map<Element, (() => readonly Element[]) | undefined>();
@@ -1509,14 +1484,13 @@ function armPress(
   const keepers: Keepers = handedOver ?? {
     answers: new Set(),
     changed: () => undefined,
-    made: false,
     writes: new Set(),
     wrote: () => undefined,
   };
   const held = watchHeldControl(control);
   const redraw = keepThroughRedraw(() => {
     if (writeOut()) changed();
-    else finish();
+    else end();
   });
   let changed = () => read();
   const watcher = new MutationObserver(() => {
@@ -1548,7 +1522,7 @@ function armPress(
       return;
     }
     ending ??= afterComponents(() => {
-      ending = held.finish(finish);
+      ending = held.finish(end);
     });
   };
   const look = () => {
@@ -1666,15 +1640,6 @@ function armPress(
     if (armed === press) armed = null;
   };
   let endedAt: number | null = null;
-  const finish = () => {
-    const focused = document.activeElement;
-    const ofWrite = keepers.made && armed === press && focused !== null && causedByReader(focused);
-    end();
-    if (!ofWrite || focused === document.body) return;
-    const kept = keepFocusOfWrite(focused);
-    kept?.saved();
-    kept?.begin()();
-  };
   let followed: Element | null = null;
   const press: ArmedPress = {
     addRoot,
@@ -1738,9 +1703,6 @@ function armPress(
       held.start();
       changed();
     },
-    saved: () => {
-      keepers.made = true;
-    },
     wrote: () => {
       if (over || pastBound) return;
       window.clearTimeout(bound);
@@ -1762,7 +1724,7 @@ function armPress(
     changed = () => undefined;
     watcher.disconnect();
     ending?.();
-    ending = afterComponents(finish);
+    ending = afterComponents(end);
   };
   let bound = window.setTimeout(atBound, ACTION_BOUND_MS);
   const stopReadingPageScroll = watchPageScroll((scroller) => {
@@ -1830,23 +1792,19 @@ export function causedByReader(element: Element): boolean {
 
 function pressOfLostFocus(): ArmedPress | null {
   const lost = armed?.note?.element;
-  if (lost === undefined || lost.isConnected || !focusLost()) return null;
+  if (lastFocused === null || lost === undefined || lost.isConnected || !focusLost()) return null;
   return causedByReader(lost) ? armed : null;
 }
 
-export function takeFocusOfReplaced(control: HTMLElement): void {
-  const path = window.location.pathname;
+export function takeFocusOfReplaced(control: HTMLElement, goes: boolean): void {
   const press = pressOfLostFocus();
   if (press !== null) {
-    if (!landWhole(control)) return;
-    press.follow(control);
+    if (landWhole(control)) press.follow(control);
     return;
   }
-  const kept = [...focusesOfWrites].filter((each) => each.lost()).at(-1);
-  if (kept === undefined || !focusLost()) return;
-  dropFocusesOfWrites();
-  if (kept.path !== path || !landWhole(control)) return;
-  noteFocusGiven(control, kept.until);
+  const saves = savesHere();
+  if (!goes || !focusLost() || Date.now() > savesHoldUntil(saves)) return;
+  if (landWhole(control)) noteFocusGiven(control, () => savesHoldUntil(saves));
 }
 
 export function handFocusOn(

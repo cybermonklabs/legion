@@ -1,4 +1,5 @@
 import { beforeAll, expect, test } from "bun:test";
+import { ReplacingError } from "../../__tests__/replacing-error";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -10,7 +11,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { answerArtifactReviews, answerAskDeclines } from "../../__tests__/send-answers";
 import type { Artifact, ArtifactReview, Ask } from "../../api/types";
-import { endPressOnLeaving, pressOfWrite, takeFocusOfReplaced } from "../../components/focus-place";
+import { endPressOnLeaving, pressOfWrite } from "../../components/focus-place";
 import { openAsk } from "../ask-body/ask-body-fixture";
 import { DeclineControl } from "../ask-body/DeclineControl";
 import { ApprovalChip } from "../doc/ApprovalChip";
@@ -203,14 +204,7 @@ const DIALOGS: Record<string, DialogRow> = {
 function Failed(): ReactNode {
   return (
     <main>
-      <button
-        ref={(control) => {
-          if (control !== null) takeFocusOfReplaced(control);
-        }}
-        type="button"
-      >
-        Retry
-      </button>
+      <ReplacingError label="Retry" />
     </main>
   );
 }
@@ -247,7 +241,7 @@ function Host({ attempt, row }: { attempt: () => Promise<unknown>; row: DialogRo
 async function focusAfterFailure(
   page: ReactNode,
   { fill, press }: Pick<DialogRow, "fill" | "press">,
-  { goesOn, land, opener }: { goesOn: boolean; land: () => void; opener: string }
+  { land, opener }: { land: () => void; opener: string }
 ): Promise<string | null | undefined> {
   const client = signedInClient();
   const ui = (shown: ReactNode) => (
@@ -270,7 +264,6 @@ async function focusAfterFailure(
     await waitFor(() => expect(pressOfWrite()).toBeNull());
     await afterFrameAndTasks();
     expect(document.activeElement).toBe(control);
-    if (goesOn) await user.tab();
     view.rerender(ui(<Failed />));
     const focused = document.activeElement;
     return focused === document.body ? "the page" : focused?.textContent;
@@ -282,32 +275,23 @@ async function focusAfterFailure(
   }
 }
 
-const READERS = [
-  ["hands the focus to an error that takes the page's place after it", false, "Retry"],
-  [
-    "leaves a reader who has tabbed on alone when an error takes the page's place",
-    true,
-    "the page",
-  ],
-] as const;
-
 for (const [name, row] of Object.entries(DIALOGS)) {
-  test.each(READERS)(`${name}, saved from its dialog, %s`, async (_reader, goesOn, lands) => {
+  test(`${name}, saved from its dialog, hands the focus to an error that takes the page's place after it`, async () => {
     const answer = Promise.withResolvers<unknown>();
     const decline = answerAskDeclines().mockReturnValue(answer.promise as Promise<Ask>);
     try {
       const page = <Host attempt={() => answer.promise} row={row} />;
       const land = () => answer.resolve(ask);
-      expect(await focusAfterFailure(page, row, { goesOn, land, opener: "Open" })).toBe(lands);
+      expect(await focusAfterFailure(page, row, { land, opener: "Open" })).toBe("Retry");
     } finally {
       decline.mockRestore();
     }
   });
 }
 
-test.each(READERS)(
-  "a request for changes, sent from its dialog, %s",
-  async (_reader, goesOn, lands) => {
+test(
+  "a request for changes, sent from its dialog, hands the focus to an error that takes the page's place after it",
+  async () => {
     const answer = Promise.withResolvers<ArtifactReview>();
     const reviews = answerArtifactReviews().mockReturnValue(answer.promise);
     try {
@@ -322,8 +306,8 @@ test.each(READERS)(
       const land = () => answer.resolve(review);
       const press = "Request changes";
       expect(
-        await focusAfterFailure(page, { fill, press }, { goesOn, land, opener: "Request changes" })
-      ).toBe(lands);
+        await focusAfterFailure(page, { fill, press }, { land, opener: "Request changes" })
+      ).toBe("Retry");
     } finally {
       reviews.mockRestore();
     }

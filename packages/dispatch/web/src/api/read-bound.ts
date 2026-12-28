@@ -7,7 +7,7 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 
-import { holdHandOff, pressSaved, pressWriteOut, type WritePress } from "../components/focus-place";
+import { holdHandOff, pressSaveOut, type WritePress } from "../components/focus-place";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "./client";
 import { notingReads, untilAnswered } from "./query-client";
 
@@ -30,11 +30,13 @@ export function readWithinBound(read: Promise<unknown>): Promise<string | undefi
 }
 
 export function pressThroughReads<T>(client: QueryClient, press: WritePress, read: () => T): T {
-  pressSaved(press);
   const reads: Promise<void>[] = [];
   const own = notingReads(client, reads, read);
   if (own instanceof Promise) reads.push(own.catch(() => undefined));
-  if (reads.length > 0) void Promise.all(reads).then(pressWriteOut(press));
+  if (reads.length > 0) {
+    const out = pressSaveOut(press);
+    void Promise.all(reads).then(() => out(true));
+  }
   return own;
 }
 
@@ -119,11 +121,11 @@ async function holdRead(
   try {
     await holds.wait(hash, row, read);
   } finally {
-    const out = pressWriteOut(press);
+    const out = pressSaveOut(press);
     void read
       .catch(() => undefined)
       .then(() => untilAnswered(client, hash))
-      .then(out);
+      .then(() => out(true));
     answered();
   }
 }

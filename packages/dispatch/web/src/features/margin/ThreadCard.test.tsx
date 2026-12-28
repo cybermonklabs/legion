@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { ReplacingError } from "../../__tests__/replacing-error";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -27,7 +28,7 @@ import {
 } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
 import type { Comment } from "../../api/types";
-import { pressOfWrite, takeFocusOfReplaced } from "../../components/focus-place";
+import { pressOfWrite } from "../../components/focus-place";
 import { heldSends } from "../conversation/held-sends";
 import { saveCommentEdit } from "../conversation/send-request";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
@@ -1394,14 +1395,7 @@ test("the Retry of a reply under a decided suggestion hands the focus to an erro
       <QueryClientProvider client={client}>
         <main>
           {failed ? (
-            <button
-              ref={(control) => {
-                if (control !== null) takeFocusOfReplaced(control);
-              }}
-              type="button"
-            >
-              Back to inbox
-            </button>
+            <ReplacingError label="Back to inbox" />
           ) : (
             <EditableCard
               actionFailure={undefined}

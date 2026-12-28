@@ -8,6 +8,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import { ReplacingError } from "../../__tests__/replacing-error";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -52,7 +53,6 @@ import type {
   Subscriber,
   UserState,
 } from "../../api/types";
-import { takeFocusOfReplaced } from "../../components/focus-place";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import {
@@ -1453,14 +1453,7 @@ test.each([CONTROL_LABELS.resolve, CONTROL_LABELS.accept, CONTROL_LABELS.pin])(
       <MemoryRouter>
         <QueryClientProvider client={client}>
           {failed ? (
-            <button
-              ref={(control) => {
-                if (control !== null) takeFocusOfReplaced(control);
-              }}
-              type="button"
-            >
-              Back to inbox
-            </button>
+            <ReplacingError label="Back to inbox" />
           ) : (
             <FocusedNodeProvider>
               <Focus node={node} />

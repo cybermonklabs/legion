@@ -18,8 +18,8 @@ import {
   holdHandOff,
   pressLive,
   pressOfWrite,
-  pressOrFocusOfWrite,
-  pressSaved,
+  pressOfSave,
+  pressSaveOut,
   pressWriteOut,
   type WritePress,
 } from "../../components/focus-place";
@@ -284,9 +284,10 @@ const writesOfPresses = new WeakMap<
 
 export function pressFollowsWrite(
   press: WritePress,
-  mayHaveLanded?: (refusal: Error) => boolean
+  mayHaveLanded?: (refusal: Error) => boolean,
+  quiet = false
 ): (end: WriteEnd) => void {
-  const out = pressWriteOut(press);
+  const out: (landed: boolean) => void = quiet ? pressWriteOut(press) : pressSaveOut(press);
   let seen: { out: number; mayHaveMade: boolean } | undefined;
   if (press !== null) {
     seen = writesOfPresses.get(press) ?? { mayHaveMade: false, out: 0 };
@@ -297,19 +298,16 @@ export function pressFollowsWrite(
     const leftOpen = endingLeftOpen(end, mayHaveLanded);
     if (seen !== undefined) {
       seen.out -= 1;
-      if ("answer" in end || leftOpen) {
-        seen.mayHaveMade = true;
-        pressSaved(press);
-      }
+      if ("answer" in end || leftOpen) seen.mayHaveMade = true;
     }
     if (leftOpen) holdHandOff(press);
-    out();
+    out("answer" in end || leftOpen);
   };
 }
 
 function pressAtStart(given: WritePress | undefined, quiet = false): WritePress {
   if (given !== undefined) return given;
-  return quiet ? pressOfWrite() : pressOrFocusOfWrite();
+  return quiet ? pressOfWrite() : pressOfSave();
 }
 
 export function pressStillReaders(press: WritePress): boolean {
@@ -502,7 +500,11 @@ export class Writes {
       endsWithSession: spec.endsWithSession ?? false,
       expiry: undefined,
       file: spec.file,
-      follows: pressFollowsWrite(madeUnder, spec.kind.mayHaveLanded),
+      follows: pressFollowsWrite(
+        madeUnder,
+        spec.kind.mayHaveLanded,
+        spec.presentation === "quiet"
+      ),
       held: false,
       inline: spec.inline ?? false,
       keeping: undefined,

@@ -39,6 +39,7 @@ import {
   endPressOnLeaving,
   firstFocusableIn,
   takeFocusOfReplaced,
+  useFocusOfReplaced,
   useFocusPlace,
   writtenByThePage,
 } from "./components/focus-place";
@@ -777,10 +778,14 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const connection = useLiveSocketPill();
 
   const mainRef = useRef<HTMLElement | null>(null);
-  const takeMain = useCallback((main: HTMLElement | null) => {
-    mainRef.current = main;
-    if (main !== null) takeFocusOfReplaced(main);
-  }, []);
+  const focusGoes = useFocusOfReplaced();
+  const takeMain = useCallback(
+    (main: HTMLElement | null) => {
+      mainRef.current = main;
+      if (main !== null) takeFocusOfReplaced(main, focusGoes.current);
+    },
+    [focusGoes]
+  );
   useKeyboardFit(mainRef, fillsViewport);
   useColumnEdges(mainRef, true);
   const closeButtonRef = useRef<HTMLButtonElement>(null);

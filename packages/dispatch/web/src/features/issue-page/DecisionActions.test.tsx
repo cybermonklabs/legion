@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { ReplacingError } from "../../__tests__/replacing-error";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -29,7 +30,6 @@ import type {
   DecisionKeep,
   IssueDecisions,
 } from "../../api/types";
-import { takeFocusOfReplaced } from "../../components/focus-place";
 import { DecisionCard } from "../margin/DecisionCard";
 import type { DecisionMarginItem } from "../margin/useMarginItems";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -395,14 +395,7 @@ test("Send change hands the focus, which it gave to the decision's row, to an er
     <QueryClientProvider client={client}>
       {failed ? (
         <main key="failed">
-          <button
-            ref={(control) => {
-              if (control !== null) takeFocusOfReplaced(control);
-            }}
-            type="button"
-          >
-            Back to inbox
-          </button>
+          <ReplacingError label="Back to inbox" />
         </main>
       ) : (
         <main>

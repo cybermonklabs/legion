@@ -32,10 +32,11 @@ import {
   holdHandOff,
   keepFocusThroughRedraw,
   landNearest,
+  focusGoesWithPlace,
   pressArmed,
   pressLive,
   pressOfWrite,
-  pressSaved,
+  pressSaveOut,
   pressWriteOut,
   resolveHeldControlLoss,
   returnFromPlaceOf,
@@ -1082,8 +1083,9 @@ test.each<[string, string, Refocus]>([
       expect(landing()).toBe("the page");
       const focused = await refocus(edit, share);
       for (const _ of [0, 1, 2]) await frameAndTasks();
+      const goes = focusGoesWithPlace();
       lose(focused, () => focused.remove());
-      takeFocusOfReplaced(buttonIn(main, "Retry"));
+      takeFocusOfReplaced(buttonIn(main, "Retry"), goes);
       answered();
       return landing();
     });
@@ -1092,22 +1094,26 @@ test.each<[string, string, Refocus]>([
 );
 
 function saveMade(press: WritePress): void {
-  const answered = pressWriteOut(press);
-  pressSaved(press);
-  answered();
+  pressSaveOut(press)(true);
 }
 
 const ACTS_AFTER_A_SAVE: Record<string, readonly [string, (main: HTMLElement) => void]> = {
   "does nothing": ["Retry", () => undefined],
   "moves the focus and comes back": [
-    "the page",
+    "Retry",
     (main) => {
       const [edit, share] = main.querySelectorAll("button");
       share?.focus();
       edit?.focus();
     },
   ],
-  "presses beside every control": ["the page", (main) => fireEvent.pointerDown(main)],
+  "presses beside every control": [
+    "the page",
+    (main) => {
+      fireEvent.pointerDown(main);
+      main.querySelector("button")?.blur();
+    },
+  ],
   "looks at another window and comes back": [
     "Retry",
     (main) => {
@@ -1139,8 +1145,9 @@ test.each(Object.keys(ACTS_AFTER_A_SAVE))(
         await tick(1_000);
         expect(pressArmed()).toBe(false);
         does?.(main);
+        const goes = focusGoesWithPlace();
         lose(edit, () => edit.remove());
-        takeFocusOfReplaced(buttonIn(main, "Retry"));
+        takeFocusOfReplaced(buttonIn(main, "Retry"), goes);
         return landing();
       });
       expect(landed).toBe(expected as string);
@@ -1164,7 +1171,7 @@ test("once a press has ended with its write, a control that somebody else takes 
       lose(edit, () => edit.remove());
       await tick(1_000);
       const taken = landing();
-      takeFocusOfReplaced(buttonIn(main, "Retry"));
+      takeFocusOfReplaced(buttonIn(main, "Retry"), focusGoesWithPlace());
       return { replaced: landing(), taken };
     });
     expect(landed).toEqual({ replaced: "the page", taken: "the page" });
@@ -1189,8 +1196,9 @@ test("where a site keeps the focus to its own press, an error after the press le
       armHandOff(edit);
       saveMade(pressOfWrite());
       await tick(1_000);
+      const goes = focusGoesWithPlace();
       lose(edit, () => edit.remove());
-      takeFocusOfReplaced(buttonIn(main, "Retry"));
+      takeFocusOfReplaced(buttonIn(main, "Retry"), goes);
       return landing();
     });
     expect(landed).toBe("the page");
@@ -1215,8 +1223,9 @@ test.each([
         write();
         await tick(1_000);
         expect(pressArmed()).toBe(false);
+        const goes = focusGoesWithPlace();
         lose(edit, () => edit.remove());
-        takeFocusOfReplaced(buttonIn(main, "Retry"));
+        takeFocusOfReplaced(buttonIn(main, "Retry"), goes);
         return landing();
       });
       expect(landed).toBe("the page");
@@ -1239,7 +1248,7 @@ test("a landing whose site says that somebody else took it away leaves the focus
     keepFocusThroughRedraw(press, next);
     lose(next, () => next.remove());
     stopFollowing(press);
-    takeFocusOfReplaced(buttonIn(main, "Retry"));
+    takeFocusOfReplaced(buttonIn(main, "Retry"), focusGoesWithPlace());
     answered();
     return landing();
   });

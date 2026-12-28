@@ -2,7 +2,7 @@ import { notifyManager, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { ApiError, type WriteMethod } from "../../api/client";
-import { pressOrFocusOfWrite, type WritePress } from "../../components/focus-place";
+import { pressOfSave, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
 import { retriesUnderItsKey, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { waitingToSend } from "../writes/shown-writes";
@@ -165,7 +165,7 @@ export function useIssueFieldWrite<F extends IssueField>(
     );
   };
   const make = (pick: IssueFieldPick, value: Value): void => {
-    const madeUnder = pressOrFocusOfWrite();
+    const madeUnder = pressOfSave();
     const again = reported.current;
     const key =
       again !== undefined &&
