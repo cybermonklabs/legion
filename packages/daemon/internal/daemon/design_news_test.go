@@ -91,6 +91,8 @@ type newsReconcileRig struct {
 	runner  *outbox
 	sup     *supervisor
 	rt      *fake.Runtime
+	// leftByEarlierRelease names the worker claims that the task path holds no launch of.
+	leftByEarlierRelease map[claim.Token]bool
 }
 
 func newNewsReconcileRig(t *testing.T) *newsReconcileRig {
@@ -212,7 +214,58 @@ func (r *newsReconcileRig) record(pair record.VersionPair, reason string) {
 
 func (r *newsReconcileRig) reconcile(attempts int) error {
 	r.t.Helper()
+	r.holdTaskLaunches()
 	return r.runner.designChanges(r.ctx, record.OutboxRow{ID: 1, Kind: record.OutboxKindDesignChanges, Issue: reconcileRoot, Attempts: attempts})
+}
+
+// holdTaskLaunches gives each worker claim a launch the task path holds, as the daemon's task workflow
+// gives every worker it starts. Design news starts only a worker claim the task path holds
+// (design_news.go taskClaimHeldTx). A claim the case marks left by an earlier release keeps none.
+func (r *newsReconcileRig) holdTaskLaunches() {
+	r.t.Helper()
+	holdWorkerLaunches(r.t, r.ctx, r.pool, r.leftByEarlierRelease)
+}
+
+// holdWorkerLaunches gives each worker claim in the store that has no task launch one, except the claims
+// in left.
+func holdWorkerLaunches(t *testing.T, ctx context.Context, pool *store.Pool, left map[claim.Token]bool) {
+	t.Helper()
+	err := store.Transact(ctx, pool, func(_ context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `select token, issue from claims c where role <> $1
+			and not exists (select 1 from task_agent_launches l where l.claim_token = c.token)`, string(claim.RoleArchitect))
+		if err != nil {
+			return err
+		}
+		type held struct{ token, issue string }
+		var unheld []held
+		for rows.Next() {
+			var h held
+			if err := rows.Scan(&h.token, &h.issue); err != nil {
+				rows.Close()
+				return err
+			}
+			if !left[claim.Token(h.token)] {
+				unheld = append(unheld, h)
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, h := range unheld {
+			if _, err := tx.Exec(ctx, `insert into task_issue_custody (issue) values ($1) on conflict (issue) do nothing`, h.issue); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `insert into task_agent_launches (issue, task_key, attempt, launch, claim_token, team_run)
+				select $1, 'news-rig', gen_random_uuid(), 1, $2, team_run from task_issue_custody where issue = $1`, h.issue, h.token); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("hold the worker claims' task launches: %v", err)
+	}
 }
 
 func (r *newsReconcileRig) recorded(pair record.VersionPair) (record.DesignChanges, bool) {
