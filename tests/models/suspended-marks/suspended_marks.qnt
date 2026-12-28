@@ -723,6 +723,8 @@ module suspended_marks {
   pure val asleep: World = { ...settle(suspend(suspend(ready, "P"), "S")), silent: SESSIONS.mapBy(_ => true) }
   // Only session a sleeps, for the second time, so its mark is the last write of its store, over an ended one.
   pure val alone: World = { ...settle(suspend(settle(giveUp(marked, "P")), "P")), silent: SESSIONS.mapBy(_ => true) }
+  // Mail has come for it, and "waits since" is the last write of fan-out's store.
+  pure val woken: World = slicePass(copy(publish(alone, "a"), "F"))
   type Scene = { world: World, owners: Set[str], acts: Set[str] }
   pure val marked: World = through(ownerLook(suspend(ready, "P"), "P", "mark"), "P")
   // The first agent has ended its session, and the second has signed in.
@@ -747,6 +749,7 @@ module suspended_marks {
     "lossInSlice" -> { world: asleep, owners: Set("P"), acts: Set("mail", "lose", "slice", "placeAges") },
     "late" -> { world: late, owners: Set("P", "Q"), acts: Set("suspend", "claim", "secondThoughts") },
     "quiet" -> { world: alone, owners: Set("P", "Q"), acts: Set("suspend", "mail", "loseQuietly", "stopOwner", "claim", "machines") },
+    "lostWake" -> { world: woken, owners: Set("P", "Q"), acts: Set("loseQuietly", "stopOwner", "claim", "machines") },
     "owners" -> { world: asleep, owners: Set("P", "S"), acts: Set("lose", "stopOwner", "claim") },
     "gone" -> { world: asleep, owners: Set("P", "Q"), acts: Set("lose", "stopOwner", "claim", "close") },
     "orphaned" -> { world: orphaned, owners: Set("P", "Q"), acts: Set("stopOwner", "claim", "close") },
