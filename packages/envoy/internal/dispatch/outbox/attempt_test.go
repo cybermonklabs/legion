@@ -272,22 +272,28 @@ func TestABatchThatLosesItsTakeKeepsTheRowsOfTheSessionsItReached(t *testing.T) 
 		}
 	}
 	routeTo("session-at-commit")
-	messages := make([]model.Event, 6)
+	messages := make([]model.Event, 8)
 	for index := range messages {
 		messages[index] = loadMessage(index, "T-1", "", false)
 	}
+	for index := 6; index < len(messages); index++ {
+		messages[index].Actor = model.Actor{Kind: "session", ID: "lane-writer"}
+	}
 	written := appendEvents(t, scene.database, scene.broker, messages...)
 	var ids []int64
-	wantRows, wantStream := map[int64]storetest.RecipientRow{}, map[string][]int64{}
+	wantRows, wantRecorded, wantStream := map[int64][]storetest.RecipientRow{}, map[int64][]string{}, map[string][]int64{}
 	for index, event := range written {
+		ids = append(ids, event.ID)
 		row := storetest.RecipientRow{Kind: "session", Addressee: "session-at-commit", Reason: "route", PersonWords: true, AtCommit: true}
 		if index%2 == 1 {
 			unmark(t, scene.database, event.ID)
 			row.Addressee, row.AtCommit = "session-at-publish", false
 		}
-		ids = append(ids, event.ID)
-		wantRows[event.ID] = row
-		for _, subject := range append(laneSubjects(), contracts.LegacyAgentSubject(row.Addressee)) {
+		if event.Actor.Kind == "user" {
+			wantRows[event.ID] = []storetest.RecipientRow{row}
+			wantRecorded[event.ID] = []string{contracts.LegacyAgentSubject(row.Addressee)}
+		}
+		for _, subject := range append(laneSubjects(), wantRecorded[event.ID]...) {
 			wantStream[subject] = append(wantStream[subject], event.ID)
 		}
 	}
@@ -300,8 +306,8 @@ func TestABatchThatLosesItsTakeKeepsTheRowsOfTheSessionsItReached(t *testing.T) 
 			for index := range rows {
 				rows[index].Place = 0
 			}
-			if want := []storetest.RecipientRow{wantRows[id]}; !slices.Equal(rows, want) {
-				t.Errorf("%s event %d has the rows %+v, want %+v", when, id, rows, want)
+			if !slices.Equal(rows, wantRows[id]) {
+				t.Errorf("%s event %d has the rows %+v, want %+v", when, id, rows, wantRows[id])
 			}
 		}
 	}
@@ -323,8 +329,8 @@ func TestABatchThatLosesItsTakeKeepsTheRowsOfTheSessionsItReached(t *testing.T) 
 	scene.requireCovered(t, len(laneSubjects())*len(written))
 	for _, event := range written {
 		row := readEventRow(t, scene.database, event.ID)
-		if want := []string{contracts.LegacyAgentSubject(wantRows[event.ID].Addressee)}; row.publishedAt != nil || !slices.Equal(row.destinations, want) {
-			t.Errorf("after the lost take event %d is %+v, want it unpublished, having recorded %v alone", event.ID, row, want)
+		if row.publishedAt != nil || !slices.Equal(row.destinations, wantRecorded[event.ID]) {
+			t.Errorf("after the lost take event %d is %+v, want it unpublished, having recorded %v alone", event.ID, row, wantRecorded[event.ID])
 		}
 	}
 	requireRows("after the lost take")
