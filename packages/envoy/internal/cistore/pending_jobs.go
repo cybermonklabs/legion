@@ -21,6 +21,8 @@ import (
 
 const pendingJobsKind = "pending-jobs"
 
+const pendingJobsNote = "pending job attempts"
+
 const pendingJobsCap = 1000
 
 const pendingJobsAttempts = 20
@@ -129,18 +131,17 @@ func (s *Store) takePendingJobs(ctx context.Context, owner, repo, number, sha st
 			return changed
 		}
 		_, err = s.updateWith(ctx, owner, repo, number, sha,
-			&pendingMutation{mutate: s.marked(byHeld, mutate), note: "pending job attempts", heldOnly: true, done: make(chan combineOutcome, 1)})
+			&pendingMutation{mutate: s.marked(byHeld, mutate), note: pendingJobsNote, heldOnly: true, done: make(chan combineOutcome, 1)})
 	}
 	if err == nil {
 		return nil
 	}
-	s.logger.Error("ci record made a record without its pending job attempts", slog.String("key", pendingJobsKey(owner, repo, sha)),
+	s.logger.Error("ci record is left without its pending job attempts", slog.String("key", pendingJobsKey(owner, repo, sha)),
 		slog.String("number", number), slog.String("error", err.Error()))
-	if !IsConnectionDown(err) {
-		return nil
+	if IsConnectionDown(err) {
+		return err
 	}
-	s.pendingJobsOwed.Store(Key(owner, repo, number, sha), struct{}{})
-	return err
+	return nil
 }
 
 func (s *Store) readPending(ctx context.Context, owner, repo, sha string) (pendingJobs, error) {

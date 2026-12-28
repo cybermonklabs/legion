@@ -93,7 +93,9 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		}
 		beforeHash := st.Hash()
 		generation := st.Generation
-		if !b.apply(&st, true, rev != 0) {
+		changed := b.apply(&st, true, rev != 0)
+		b.short = shortOfItsReRun(st)
+		if !changed {
 			return nil
 		}
 		checks = len(st.Checks)

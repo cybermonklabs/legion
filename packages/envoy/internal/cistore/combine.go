@@ -73,12 +73,8 @@ func (s *Store) updateWith(ctx context.Context, owner, repo, number, sha string,
 			return false, err
 		}
 	}
-	changed, created, err := s.writeBatch(ctx, key, c, own, State{Owner: owner, Repo: repo, Number: number, SHA: sha, RunsWhole: true})
-	owed := false
-	if err == nil {
-		_, owed = s.pendingJobsOwed.LoadAndDelete(key)
-	}
-	if created || owed {
+	changed, takesPending, err := s.writeBatch(ctx, key, c, own, State{Owner: owner, Repo: repo, Number: number, SHA: sha, RunsWhole: true})
+	if takesPending {
 		if lost := s.takePendingJobs(ctx, owner, repo, number, sha); lost != nil && err == nil && bus.LockHeld(ctx) {
 			err = lost
 		}
@@ -122,7 +118,7 @@ func (s *Store) queueChanged(key string) {
 	}
 }
 
-func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own *pendingMutation, identity State) (ownChanged, created bool, err error) {
+func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own *pendingMutation, identity State) (ownChanged, takesPending bool, err error) {
 	s.combineMu.Lock()
 	n := slices.IndexFunc(c.queue, (*pendingMutation).turn)
 	if n < 0 {
@@ -155,7 +151,7 @@ func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own 
 	}()
 	written = s.write(ctx, identity, &b)
 	ownChanged, err = b.answer(slices.Index(b.pending, own), written)
-	return ownChanged, b.created, err
+	return ownChanged, b.created || b.short && written == nil && own.note != pendingJobsNote, err
 }
 
 func (s *Store) letRoleGo(key string, b *batch) {
@@ -198,6 +194,7 @@ type batch struct {
 	pending  []*pendingMutation
 	changed  []bool
 	created  bool
+	short    bool
 }
 
 func (b *batch) apply(st *State, statuses, stored bool) bool {

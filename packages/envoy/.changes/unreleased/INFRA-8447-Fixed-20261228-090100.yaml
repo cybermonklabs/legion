@@ -15,9 +15,9 @@ body: |-
   When NATS drops after GitHub answered but before the answer is published, the next pass reads the
   object again. Before, that CI result stayed lost when the outage was longer than about 27 s.
   Such a pass reads `cancelled` in `ci_reconcile_passes`, as one that a shutdown ended does.
-  A record made just before the drop takes the attempts of its re-run jobs at its next write, unless
-  the process restarted in between. Before, it could stay without them, and then its head was not
-  announced.
+  A record made just before the drop could stay without the attempts of its re-run jobs, and its head
+  was then never announced. Now any later write of a record whose completed suite is short of its
+  re-run's jobs reads those attempts again, also after a restart.
   In the listener, a write that waits for the connection lets other writes of the same CI record
   go first. A re-run job's attempt that GitHub reports before its commit has a record is noted once
   the connection is back, if that takes no more than 2 s, and the commit's other deliveries do not

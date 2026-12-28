@@ -476,7 +476,6 @@ type Store struct {
 	queueHook       func(key string)
 	carriesHeadScan func(asked string, scanned []jetstream.KeyValueEntry) []jetstream.KeyValueEntry
 	pendingJobs     sync.Map
-	pendingJobsOwed sync.Map
 }
 
 type openOpts struct {

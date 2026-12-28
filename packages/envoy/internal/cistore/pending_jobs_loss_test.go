@@ -95,20 +95,14 @@ func TestARecordMadeUnderACallersLockBacksOffForNoPendingJobsWhileItsConnectionI
 	t.Parallel()
 	h := head{"example-org", "example-repo", "68", "6868686868686868686868686868686868686868"}
 	r := newCILossRig(t)
-	if err := r.store.notePending(r.ctx, contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6801, Attempt: 2}); err != nil {
-		t.Fatalf("note a job of the commit before it has a record: %v", err)
-	}
 	w := dispatchWriter(t, r.conn)
 	_, steps, _ := onBackoffFake(w.store)
-	record := func() error {
-		_, err := w.RecordHeadRuns(bus.WithLockHeld(r.ctx), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha},
-			[]contracts.CIObservation{h.check("check-0", 801, "completed", "success", "2026-09-24T01:00:00Z")})
-		return err
-	}
 	held := r.hold.Hold(ciLeaderRead)
 	recorded := make(chan error, 1)
 	go func() {
-		recorded <- record()
+		_, err := w.RecordHeadRuns(bus.WithLockHeld(r.ctx), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha},
+			[]contracts.CIObservation{h.check("check-0", 801, "completed", "success", "2026-09-24T01:00:00Z")})
+		recorded <- err
 		steps <- writeStep{returned: true}
 	}()
 	testwait.Receive(t, "the hold to withhold the new record's read of its commit's pending jobs", held.Withheld())
@@ -117,19 +111,47 @@ func TestARecordMadeUnderACallersLockBacksOffForNoPendingJobsWhileItsConnectionI
 		t.Fatalf("the read of the pending jobs that the drop lost armed a backoff to %s under its caller's lock, want no wait", step.backoff)
 	}
 	requireLost(t, "the listing whose record landed just before the drop", <-recorded)
-	if st := getState(t, r.store, h.owner, h.repo, h.number, h.sha); st.Checks["check-0"].Conclusion != "success" || len(st.JobAttempts) != 0 {
-		t.Fatalf("the head's record is %+v, want check-0, which landed before the drop, and no job attempt, whose read the drop lost", st)
+	if st := getState(t, r.store, h.owner, h.repo, h.number, h.sha); st.Checks["check-0"].Conclusion != "success" {
+		t.Fatalf("the head's record is %+v, want check-0, which landed before the drop", st)
+	}
+}
+
+func TestAReRunHeadWhoseRecordLostItsPendingJobsWithTheConnectionIsReadyAfterItsNextRead(t *testing.T) {
+	t.Parallel()
+	h := head{"example-org", "example-repo", "69", "6969696969696969696969696969696969696969"}
+	ciHead := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
+	const suite, job = "69001", 6901
+	r := newCILossRig(t)
+	if err := r.store.notePending(r.ctx, contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: job, Attempt: 2}); err != nil {
+		t.Fatalf("note the re-run job before its commit has a record: %v", err)
+	}
+	locked := bus.WithLockHeld(r.ctx)
+	workflowRuns := func(w *Writer) error {
+		_, err := w.RecordWorkflowRuns(locked, ciHead, []contracts.SuiteEventObservation{{
+			Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, SuiteID: suite, Event: "pull_request",
+			Path: ".github/workflows/ci.yaml", RunID: "4866812969001", Attempt: 2, RunStartedAt: "2026-11-19T16:00:00Z",
+		}}, []string{suite})
+		return err
+	}
+	first := dispatchWriter(t, r.conn)
+	requireLost(t, "the write that made the record, whose read of the pending jobs the drop lost",
+		r.lose(t, ciLeaderRead, func() error { return workflowRuns(first) }))
+	if st := getState(t, r.store, h.owner, h.repo, h.number, h.sha); len(st.SuiteFacts[suite].Attempts) == 0 || len(st.JobAttempts) != 0 {
+		t.Fatalf("the head's record is %+v, want attempt 2 of its suite, which landed before the drop, and no job placed", st)
 	}
 
-	r.hold.Restore()
-	testwait.Until(t, "the client to reconnect once the hold was restored", func() (string, bool) {
-		return r.conn.Status().String(), r.conn.IsConnected()
-	})
-	if err := record(); err != nil {
-		t.Fatalf("the head's next write once the connection was back: %v", err)
+	restarted := dispatchWriter(t, r.conn)
+	if err := workflowRuns(restarted); err != nil {
+		t.Fatalf("the next read's workflow runs: %v", err)
 	}
-	if st := getState(t, r.store, h.owner, h.repo, h.number, h.sha); st.JobAttempts[6801] != 2 {
-		t.Fatalf("the record's job attempts after its next write are %v, want job 6801 in attempt 2, which the drop kept from the record's first write", st.JobAttempts)
+	if _, err := restarted.RecordHeadRuns(locked, ciHead, []contracts.CIObservation{actionsRun(h, "build", job, suite, "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z")}); err != nil {
+		t.Fatalf("the next read's check runs: %v", err)
+	}
+	if _, err := restarted.RecordSuite(locked, completedSuite(h, suite, 1, "2026-11-19T16:06:00Z")); err != nil {
+		t.Fatalf("the next read's check suite: %v", err)
+	}
+	if st := getState(t, r.store, h.owner, h.repo, h.number, h.sha); st.JobAttempts[job] != 2 || !SettlementReady(st) {
+		t.Fatalf("after the next read of the head its record places the jobs %v and is ready to settle: %t; want job %d in attempt 2 and a head that can be announced", st.JobAttempts, SettlementReady(st), job)
 	}
 }
 
