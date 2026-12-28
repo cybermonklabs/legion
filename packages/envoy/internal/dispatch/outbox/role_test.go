@@ -420,7 +420,10 @@ func (r *roleRig) narrowAgentCapture(t *testing.T, holders ...string) func() {
 		narrowed = append(narrowed, contracts.LegacyAgentSubject(holder))
 	}
 	capturing := bustest.SetStreamSubjects(t, js, narrowed)
-	restore := sync.OnceFunc(func() { bustest.SetStreamSubjects(t, js, capturing.Subjects) })
+	var restoreOnce sync.Once
+	restore := func() {
+		restoreOnce.Do(func() { bustest.SetStreamSubjects(t, js, capturing.Subjects) })
+	}
 	t.Cleanup(restore)
 	return restore
 }

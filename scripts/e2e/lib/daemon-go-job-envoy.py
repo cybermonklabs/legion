@@ -53,15 +53,14 @@ def target_selection(directory, names, allowances, whole):
     for label, test in sorted(tests.items()):
         if test.package != str(directory):
             continue
-        opt_in = "ci-excluded" in graph.values(label, "tags")
-        if not opt_in:
+        if not test.opt_in:
             builds.add((test.package, test.build[0], test.race))
 
         if test.tag is not None:
             continue
         run, skip = (flag_value(test.args, f"-test.{option}") for option in ("run", "skip"))
         selected = go_name_lists.select_go_names(candidates, run, skip)
-        if opt_in:
+        if test.opt_in:
             for name in selected:
                 opted_in.setdefault(name, label)
         else:
@@ -108,8 +107,6 @@ def judge(log, module, tests, whole):
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp)
         report = directory / "checked.jsonl"
-
-
         table, allowances = skip_table(CHECKER.read_text())
         (directory / "allowances").write_text(table)
         with report.open("w") as out, log.open() as events:
@@ -157,6 +154,8 @@ def judge(log, module, tests, whole):
         skipped.add((package, name))
         if row["target"]:
             row["disposition"] = "opt-in-skip"
+            if not whole and "/" not in name:
+                status = 1
         elif decisions[package]["state"] != "complete":
             row["disposition"] = "unverified"
         else:
