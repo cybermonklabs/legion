@@ -23,6 +23,7 @@ var stores = []struct {
 	{"dispatch", "packages/envoy/internal/dispatch/store/migrations", "", false},
 	{"broker", "packages/envoy/internal/cipher/store/migrations", "packages/envoy/internal/broker/store/migrations", false},
 	{"events", "packages/envoy/internal/dispatch/telemetry/schema", "", true},
+	{"login", "packages/envoy/internal/cipher/logindb/migrations", "", true},
 }
 
 const forwardNames = "*.up.sql"
