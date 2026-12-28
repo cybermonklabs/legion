@@ -1712,7 +1712,7 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRowsOnProduction(t *testing.T) {
 // with continuation=true, in each form of the priority and advances terms and its routes form, is
 // read through such a first page, the keys its continuation kept are held to the oracle, and its
 // text holds the terms its form names and no other. This test holds the table to the builder and runs
-// the 404 and the negative control. Its parts 2 to 14 read the rows, each on a corpus of its own. A
+// the 404 and the negative control. Its parts 2 to 22 read the rows, each on a corpus of its own. A
 // row's reads, one for each credential, are dealt to the parts in turn (v2InventoryRowParts), since
 // the reads of one row can take as long as those of a hundred others, so that none reaches Bazel's
 // 60 s case cap.
@@ -1786,7 +1786,49 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart14(t *testing.T
 	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 13)
 }
 
-const v2InventoryRowParts = 13
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart15(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 14)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart16(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 15)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart17(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 16)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart18(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 17)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart19(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 18)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart20(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 19)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart21(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 20)
+}
+
+func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart22(t *testing.T) {
+	t.Parallel()
+	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 21)
+}
+
+// An odd number of parts, since the first and third of a row's eight readers read the most, and an
+// even one deals both to the same parts row after row.
+const v2InventoryRowParts = 21
 
 func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int) {
 	ctx := t.Context()
