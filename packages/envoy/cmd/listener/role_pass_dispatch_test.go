@@ -467,9 +467,13 @@ func (r *passRig) keptForASilentHolder(t *testing.T) (first, second contracts.En
 	r.deps.delivery = &delivery
 	r.send(t, passOf(t, passDispatch(), first)).require(t, "the first event, for a silent holder", http.StatusAccepted)
 	awaitKeptHandoversIdle(t, r.deps.delivery, passRole)
+	r.holdSendClock()
+	return first, second
+}
+
+func (r *passRig) holdSendClock() {
 	r.sends = clocktest.New(r.harness.sessionClock.Now())
 	onStillClock(r.deps, r.sends)
-	return first, second
 }
 
 func (r *passRig) goesSilent() { r.harness.sessionClock.Advance(session.LiveWindow + time.Second) }
@@ -493,11 +497,16 @@ func (r *passRig) holdDrains(t *testing.T) (release func()) {
 func (r *passRig) waitsBehindKept(t *testing.T, request native.RolePassRequest) <-chan passedResult {
 	t.Helper()
 	answered := r.start(t, request)
-	testwait.Eventually(t, "the holder's registration and the send to have started the lane's drain", func() bool {
-		started, begun := r.deps.delivery.roleKeepDrains.started.Load(passRole)
-		return begun && started.(*atomic.Int64).Load() == 2
-	})
+	r.awaitDrains(t, "the holder's registration and the send to have started the lane's drain", 2)
 	return answered
+}
+
+func (r *passRig) awaitDrains(t *testing.T, what string, count int64) {
+	t.Helper()
+	testwait.Eventually(t, what, func() bool {
+		started, begun := r.deps.delivery.roleKeepDrains.started.Load(passRole)
+		return begun && started.(*atomic.Int64).Load() == count
+	})
 }
 
 func (r *passRig) requireWindowEnds(t *testing.T, what string, answered <-chan passedResult) {
@@ -595,8 +604,11 @@ func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
 		"every forward of the first event fails until its hour is over": func(t *testing.T, rig *passRig, first, second contracts.Envelope) {
 			delivery := *rig.deps.delivery
 			forward, now := delivery.forwardRole, delivery.now
+			tried := make(chan struct{})
+			try := sync.OnceFunc(func() { close(tried) })
 			delivery.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 				if item.EventID == first.EventID {
+					try()
 					return nil, errors.New("this event's forward fails")
 				}
 				return forward(ctx, subject, item, msgID, timeout, keep)
@@ -611,6 +623,7 @@ func TestAnEventKeptForASilentHolderReachesItBeforeTheNext(t *testing.T) {
 			request := passOf(t, passDispatch(), second)
 			answered := rig.waitsBehindKept(t, request)
 			release()
+			testwait.Receive(t, "the first event's forward, which fails", tried)
 			rig.requireWindowEnds(t, "the second event", answered)
 			var line struct {
 				Role    string `json:"role"`

@@ -969,6 +969,30 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 			t.Fatalf("%s holds %q, want the send that was answered maybe_stored", next, held.PayloadSummary)
 		}
 	})
+	t.Run("a forward of Dispatch's event, which then waits behind a kept one until the holder is silent", func(t *testing.T) {
+		t.Parallel()
+		rig := newPassRig(t)
+		older, event := passEvent(passRole), passEvent(passRole)
+		rig.claimed(t, passHolder, passRole, "INFRA")
+		awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+		rig.holdSendClock()
+		stored, release := rig.loseAForwardsAck(t)
+		request := passOf(t, passDispatch(), event)
+		answered := rig.start(t, request)
+		testwait.Receive(t, "the forward that is stored", stored)
+		rig.holdDrains(t)
+		if _, err := keepForNextHolder(*rig.deps.delivery, passRole, older, bus.Keep{}); err != nil {
+			t.Fatalf("keep the older event: %v", err)
+		}
+		release()
+		rig.awaitDrains(t, "the send to have started the lane's drain", 1)
+		rig.goesSilent()
+		testwait.Quiet(t, "the send's answer", answered, 3*publishRetryPause, "the holder may have the event, so nothing takes its place")
+		rig.sends.Advance(publishDeliveryWindow)
+		rig.requireMaybeStored(t, "the send", request, receivePassed(t, "the send", answered), outcomeBusUnavailable, sendDeliveryFailed)
+		requireInOrder(t, "the holder", rig.forwards(t, passHolder), event)
+		requireInOrder(t, "the lane", rig.keptCopies(t, passRole), older)
+	})
 	t.Run("a forward that the stream holds already and nobody can read", func(t *testing.T) {
 		t.Parallel()
 		rig := newPassRig(t)
