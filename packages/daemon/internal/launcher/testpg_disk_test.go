@@ -119,11 +119,18 @@ alter database legion_test refresh collation version
 
 func copyPGDiskCluster(t *testing.T, cluster, dir string) {
 	t.Helper()
-	data := filepath.Join(cluster, "data")
-	if !pgDiskExists(t, data) {
+	left, err := os.ReadDir(cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) == 0 {
 		return
 	}
-	if out, err := exec.Command("cp", "-a", data, dir).CombinedOutput(); err != nil {
+	args := []string{"-a"}
+	for _, entry := range left {
+		args = append(args, filepath.Join(cluster, entry.Name()))
+	}
+	if out, err := exec.Command("cp", append(args, dir)...).CombinedOutput(); err != nil {
 		t.Fatalf("copy the cluster in %s to %s: %v: %s", cluster, dir, err, out)
 	}
 }

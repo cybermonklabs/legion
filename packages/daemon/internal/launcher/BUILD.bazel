@@ -95,7 +95,7 @@ genrule(
         trap '[ ! -f "$$work/data/postmaster.pid" ] || "$$script" stop || true; rm -rf "$$work"' EXIT
         "$$script" ensure > /dev/null || { cat "$$work/server.log" >&2; exit 1; }
         "$$script" stop > /dev/null
-        "$(execpath @tar)" --sparse --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$$work" -cf "$$out" data
+        "$(execpath @tar)" --sparse --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$$work" -cf "$$out" $$(ls -A "$$work" | grep -vxF server.log)
     """,
     tags = ["block-network"],
     tools = [
