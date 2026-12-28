@@ -3,7 +3,7 @@ import { type ReactNode, useCallback, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { api, isSubscriberNotFound, removedEvenIfGone } from "../../api/client";
-import { usePageRead, readFailed } from "../../api/page-error";
+import { readFailed, usePageRead } from "../../api/page-error";
 import { readWithinBound } from "../../api/read-bound";
 import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";

@@ -31,10 +31,10 @@ import {
 } from "../../api/client";
 import type { AskUrgency } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
-import { QueryError } from "../../components/QueryError";
+import { useHeldThroughAnswer } from "../../components/held-press";
+import { QueryError, type QueryErrorProps, RETRYING } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
-import { ownRead } from "../../components/read-button";
+import { ownRead, useReadButton } from "../../components/read-button";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
@@ -485,14 +485,17 @@ const ISSUE_COMMENT_ACTION = {
 function OutlineRefusal({
   message,
   onRetry,
+  reads,
   retryLabel,
-  retrying,
-}: {
-  readonly message: string;
-  readonly onRetry?: () => void;
+  retrying = false,
+}: Pick<QueryErrorProps, "message" | "onRetry" | "reads" | "retrying"> & {
   readonly retryLabel: string;
-  readonly retrying: boolean;
 }): ReactNode {
+  const retry = useReadButton({
+    reads: reads ?? [ownRead(retrying, false)],
+    start: () => onRetry?.(),
+    words: { busy: reads === undefined ? retryLabel : RETRYING, idle: retryLabel },
+  });
   return (
     <div
       className={`flex flex-wrap items-center gap-3 text-sm ${pageFailedText}`}
@@ -503,10 +506,10 @@ function OutlineRefusal({
       {onRetry === undefined ? null : (
         <button
           className={`font-medium underline refused:cursor-not-allowed refused:opacity-50 ${pageComposerControl}`}
-          {...heldPress(retrying, onRetry)}
+          {...retry.props}
           type="button"
         >
-          {retryLabel}
+          {retry.label}
         </button>
       )}
     </div>
@@ -1485,8 +1488,8 @@ function ComposerSendStateSection({
       <OutlineRefusal
         message={readFailureText}
         onRetry={rereadComment}
+        reads={[ownRead(readFailure?.retrying === true, true)]}
         retryLabel={outline.retry}
-        retrying={readFailure?.retrying === true}
       />
     );
   const keptCheckRefusal =

@@ -2,7 +2,7 @@ import type { LegionStepRole } from "@legion/contracts";
 import { isLegionRole, isStepRole, LEGION_ROLES } from "@legion/contracts/legion-roles";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-
+import { readFailed } from "../../api/page-error";
 import { issueCollaboratorsQuery } from "../../api/queries";
 import type {
   IssueCollaboratorAgent,
@@ -10,7 +10,6 @@ import type {
   IssueCollaboratorPerson,
   IssueCollaborators,
 } from "../../api/types";
-import { readFailed } from "../../api/page-error";
 import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";

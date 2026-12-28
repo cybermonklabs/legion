@@ -183,25 +183,28 @@ test("Load older versions pressed with no network is held, and reads once when t
 test.each([
   ["a whole list", 2],
   ["a list with more pages", 100],
-])("Retry loading versions reads the versions again after a later read of %s failed", async (_list, total) => {
-  read.mockResolvedValue({ ...NEWEST, total });
-  const user = userEvent.setup();
-  const [, picker] = PICKERS[1] as (typeof PICKERS)[number];
-  render(
-    <QueryClientProvider client={client}>
-      <main>{picker()}</main>
-    </QueryClientProvider>
-  );
-  await user.click(screen.getByRole("button", { name: /^Version/ }));
-  await screen.findByRole("option", { name: "Version 3" });
-  read.mockRejectedValue(noAnswer());
-  await act(() => client.refetchQueries({ queryKey: ["artifact", artifact.id, "versions"] }));
-  const retry = await screen.findByRole("button", { name: "Retry loading versions" });
-  read.mockClear();
-  read.mockResolvedValue({ ...NEWEST, total });
-  await user.click(retry);
-  await waitFor(() =>
-    expect(screen.queryByRole("button", { name: "Retry loading versions" })).toBeNull()
-  );
-  expect(read.mock.calls).toEqual([[artifact.id, 0]]);
-});
+])(
+  "Retry loading versions reads the versions again after a later read of %s failed",
+  async (_list, total) => {
+    read.mockResolvedValue({ ...NEWEST, total });
+    const user = userEvent.setup();
+    const [, picker] = PICKERS[1] as (typeof PICKERS)[number];
+    render(
+      <QueryClientProvider client={client}>
+        <main>{picker()}</main>
+      </QueryClientProvider>
+    );
+    await user.click(screen.getByRole("button", { name: /^Version/ }));
+    await screen.findByRole("option", { name: "Version 3" });
+    read.mockRejectedValue(noAnswer());
+    await act(() => client.refetchQueries({ queryKey: ["artifact", artifact.id, "versions"] }));
+    const retry = await screen.findByRole("button", { name: "Retry loading versions" });
+    read.mockClear();
+    read.mockResolvedValue({ ...NEWEST, total });
+    await user.click(retry);
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Retry loading versions" })).toBeNull()
+    );
+    expect(read.mock.calls).toEqual([[artifact.id, 0]]);
+  }
+);

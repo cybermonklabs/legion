@@ -12,6 +12,7 @@ import {
   removedEvenIfGone,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
+import { readFailed } from "../../api/page-error";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import { readWithinBound } from "../../api/read-bound";
@@ -22,7 +23,6 @@ import type {
   UserIssueState,
   UserState,
 } from "../../api/types";
-import { readFailed } from "../../api/page-error";
 import { CappedGroup } from "../../components/CappedGroup";
 import {
   ARM_ON_PRESS,

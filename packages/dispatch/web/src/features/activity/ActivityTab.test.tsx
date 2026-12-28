@@ -68,7 +68,9 @@ function renderTab(state: UserState, queryClient: QueryClient = newQueryClient()
   return render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <ActivityTab issueKey="CORE-1" state={state} />
+        <main>
+          <ActivityTab issueKey="CORE-1" state={state} />
+        </main>
       </QueryClientProvider>
     </MemoryRouter>
   );

@@ -21,10 +21,9 @@ import {
   useState,
 } from "react";
 import { useNavigate } from "react-router-dom";
-
+import { readFailed } from "../../api/page-error";
 import { goingCapabilityQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
 import type { Project, SearchResult } from "../../api/types";
-import { readFailed } from "../../api/page-error";
 import { ControlRow, type FilterTriggerProps } from "../../components/list/ControlRow";
 import { StatusBadge } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";

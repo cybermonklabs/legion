@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
+import { onlineManager, QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, type RefObject, useEffect, useRef } from "react";
@@ -771,6 +771,40 @@ test("a part that holds nothing is not drawn, and an empty issue says so once", 
   } finally {
     decisionsRefused.mockRestore();
     asksRefused.mockRestore();
+  }
+});
+
+test("Retry of the decisions is held while its read waits for the network, and gives the focus to the tree once they are in", async () => {
+  const made = [decision("first", { links: [shaped(specRef("s1"))] })];
+  const read = spyOn(api, "getIssueDecisions").mockRejectedValue(
+    new ApiError(503, { code: "UNAVAILABLE", error: "the store is not reachable" })
+  );
+  const user = userEvent.setup();
+  const view = renderBody({ children: [statement("s1")], made: null }, {}, { stage: true });
+  try {
+    await waitFor(() => expect(failedLine(view, "issue-decisions")).not.toBeNull());
+    const retry = retryOf(view, "issue-decisions") as HTMLElement;
+    act(() => retry.focus());
+    read.mockClear();
+    read.mockResolvedValue(decisionsRead(made));
+    act(() => onlineManager.setOnline(false));
+    await user.keyboard("{Enter}");
+    expect(words(retry)).toBe("Retrying…");
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(retry);
+    expect(read).not.toHaveBeenCalled();
+
+    await act(async () => onlineManager.setOnline(true));
+    await waitFor(() => expect(failedLine(view, "issue-decisions")).toBeNull());
+    expect(read).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("tree", { name: CONTROL_LABELS.tree }))
+    );
+  } finally {
+    act(() => onlineManager.setOnline(true));
+    view.unmount();
+    read.mockRestore();
   }
 });
 

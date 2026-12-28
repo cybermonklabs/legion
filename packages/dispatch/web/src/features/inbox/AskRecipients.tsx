@@ -8,10 +8,10 @@ import {
   removedEvenIfGone,
   type WriteBounds,
 } from "../../api/client";
+import { readFailed } from "../../api/page-error";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
-import { readFailed } from "../../api/page-error";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
@@ -193,7 +193,8 @@ export function AskRecipients({
     routeStatus,
     subscribers: subscriberRows,
   });
-  const counted = !readsSubscribers || (!subscribersQuery.isPending && !readFailed(subscribersQuery));
+  const counted =
+    !readsSubscribers || (!subscribersQuery.isPending && !readFailed(subscribersQuery));
   const [confirming, setConfirming] = useState<Confirming | undefined>(undefined);
   const text = useAgentText(confirming?.sessionId);
   const [unfollowUnsettled, holdUnfollowThrough] = useReadBound(["ask-thread", askId]);

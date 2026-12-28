@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { ApiError, api } from "../../api/client";
-import { usePageRead, readFailed } from "../../api/page-error";
+import { readFailed, usePageRead } from "../../api/page-error";
 import { meQuery, projectsQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";

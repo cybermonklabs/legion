@@ -3,8 +3,8 @@ import type { ReactNode } from "react";
 
 import { api } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
-import type { Artifact } from "../../api/types";
 import { readFailed } from "../../api/page-error";
+import type { Artifact } from "../../api/types";
 import { exactTimeLabel } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";

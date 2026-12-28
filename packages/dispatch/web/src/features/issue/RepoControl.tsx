@@ -4,9 +4,8 @@ import {
 } from "@legion/contracts/github-repository-names";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
-
-import { projectsQuery } from "../../api/queries";
 import { readFailed } from "../../api/page-error";
+import { projectsQuery } from "../../api/queries";
 import { armAcceptedPress } from "../../components/focus-place";
 import { heldField } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -247,11 +246,7 @@ function RepositoryList({
         </span>
       </span>
       {failure === null ? null : (
-        <QueryError
-          message={failure}
-          onRetry={() => void projects.refetch()}
-          reads={[projects]}
-        />
+        <QueryError message={failure} onRetry={() => void projects.refetch()} reads={[projects]} />
       )}
       {write.failed ? (
         <QueryError

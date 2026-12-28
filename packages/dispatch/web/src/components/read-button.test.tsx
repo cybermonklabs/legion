@@ -77,7 +77,9 @@ async function focusAfter(
       if ("after" in step) await tick(step.after, 1_000);
       else {
         act(() =>
-          show("gone" in step ? { gone: true, reads: step.gone } : { gone: false, reads: step.reads })
+          show(
+            "gone" in step ? { gone: true, reads: step.gone } : { gone: false, reads: step.reads }
+          )
         );
         await tick(300, 100);
       }
@@ -95,9 +97,12 @@ test.each([
   ["a moment", 1_000, OUT],
   ["longer than a press lasts by itself", ACTION_BOUND_MS * 2, OUT],
   ["long, for the network", ACTION_BOUND_MS * 2, WAITS_FOR_THE_NETWORK],
-])("a read that is out for %s hands the focus on when its answer takes the button away", async (_for, ms, out) => {
-  expect(await focusAfter([{ reads: [out] }, { after: ms }, { gone: [IDLE] }])).toBe("Row");
-});
+])(
+  "a read that is out for %s hands the focus on when its answer takes the button away",
+  async (_for, ms, out) => {
+    expect(await focusAfter([{ reads: [out] }, { after: ms }, { gone: [IDLE] }])).toBe("Row");
+  }
+);
 
 test("of two reads, the one that ends first leaves the press to the other", async () => {
   const steps = [{ reads: [REFUSED, OUT] }, { after: 5_000 }, { gone: [REFUSED, IDLE] }];

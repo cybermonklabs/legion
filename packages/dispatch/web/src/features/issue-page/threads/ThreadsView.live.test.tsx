@@ -619,7 +619,6 @@ describe("live updates (R14)", () => {
     }
   });
 
-
   test("a thread between agents whose message lookup failed on the cold load of its address stays open, with no failed-read line, while a person's reply moves it from Agents into All", async () => {
     const client = signedInAsReader(
       new QueryClient({

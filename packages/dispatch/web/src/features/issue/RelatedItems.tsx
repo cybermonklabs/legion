@@ -3,8 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { api } from "../../api/client";
-import type { SearchOwner, Suggestions, WriteSuggestion } from "../../api/types";
 import { readFailed } from "../../api/page-error";
+import type { SearchOwner, Suggestions, WriteSuggestion } from "../../api/types";
 import { StatusWord } from "../../components/list/status";
 import { QueryError } from "../../components/QueryError";
 import { badgeLow } from "../../theme/classes";
