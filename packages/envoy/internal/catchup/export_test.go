@@ -172,6 +172,13 @@ func NotesWhileItAsks() bool {
 // Standing is the pair of logins that counts, to tell it from the next one.
 func (s *Service) Standing() any { return s.standing() }
 
+// PingEvery sets how often the logins of a service that does not run yet ask their servers for a sign of life, and
+// answers how often they did before.
+func (s *Service) PingEvery(interval time.Duration) (before time.Duration) {
+	before, s.pings = s.pings, interval
+	return before
+}
+
 func (s *Service) CloseAnsweringLogin() { s.standing().answer.Close() }
 
 func (s *Service) AnsweringLogin() *nats.Conn { return s.standing().answer.Conn }

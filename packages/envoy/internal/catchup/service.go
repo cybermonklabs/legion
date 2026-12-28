@@ -41,6 +41,7 @@ type Service struct {
 	registry *metrics.Registry
 	series   series
 	token    natscred.TokenReader
+	pings    time.Duration
 
 	refused       chan error
 	refusedAnswer sync.Once
@@ -79,6 +80,7 @@ func New(settings Values, logger *slog.Logger, c clock.Clock) *Service {
 		clock:    c,
 		registry: metrics.New(),
 		token:    natscred.ServiceFile(settings.TokenFile, tokenFileSetting),
+		pings:    pingEvery,
 		refused:  make(chan error, 1),
 		inside:   make(chan struct{}, requestsAtOnce),
 		places:   make(chan struct{}, writesAtOnce),

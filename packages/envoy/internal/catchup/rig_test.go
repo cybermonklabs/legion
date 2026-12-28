@@ -144,6 +144,7 @@ type waits struct {
 	*clocktest.Fake
 	limits atomic.Pointer[clock.Timeouts]
 	waves  atomic.Pointer[chan func()]
+	timed  atomic.Bool
 	turn   atomic.Pointer[time.Time]
 	turns  atomic.Int64
 
@@ -175,8 +176,12 @@ func (w *waits) NewTimerAt(at time.Time) clock.Timer {
 	return timer
 }
 
-// AfterFunc ends a wave of writes in real time, or hands its end to the test that holds the waves.
+// AfterFunc ends a wave of writes in real time, on the clock of a test that times the waves, or hands its end to the
+// test that holds them.
 func (w *waits) AfterFunc(d time.Duration, end func()) clock.Timer {
+	if w.timed.Load() {
+		return w.Fake.AfterFunc(d, end)
+	}
 	if held := w.waves.Load(); held != nil {
 		*held <- end
 		return w.Fake.NewTimer(d)
@@ -237,11 +242,14 @@ func runReplicaOn(t *testing.T, url string, c *clocktest.Fake) *replica {
 	return runReplicaWith(t, url, c, serviceToken)
 }
 
-func runReplicaWith(t *testing.T, url string, c *clocktest.Fake, token string) *replica {
+func runReplicaWith(t *testing.T, url string, c *clocktest.Fake, token string, before ...func(*catchup.Service)) *replica {
 	t.Helper()
 	r := &replica{clock: c, waits: &waits{Fake: c, open: map[*wait]time.Time{}}, logs: &logtest.Buffer{}, token: tokenFile(t, token), ended: make(chan error, 1)}
 	settings := catchup.Values{NATSURLs: strings.Split(url, ","), TokenFile: r.token}
 	r.service = catchup.New(settings, slog.New(slog.NewJSONHandler(r.logs, nil)), r.waits)
+	for _, change := range before {
+		change(r.service)
+	}
 	ctx, end := context.WithCancel(context.Background())
 	r.end = end
 	go func() { r.ended <- r.service.Run(ctx) }()
@@ -255,9 +263,9 @@ func runReplicaWith(t *testing.T, url string, c *clocktest.Fake, token string) *
 	return r
 }
 
-func startReplica(t *testing.T, url string) *replica {
+func startReplica(t *testing.T, url string, before ...func(*catchup.Service)) *replica {
 	t.Helper()
-	r := runReplica(t, url)
+	r := runReplicaWith(t, url, clocktest.New(time.Now()), serviceToken, before...)
 	r.awaitReady(t, http.StatusOK)
 	r.awaitAtRest(t)
 	return r
@@ -357,15 +365,20 @@ func (r *replica) awaitUnderWay(t *testing.T, writes int) {
 	})
 }
 
+func inWave() (waiting int) {
+	for _, trace := range goroutinetest.Traces() {
+		header, frames, _ := strings.Cut(trace, "\n")
+		if strings.Contains(header, "[select") && strings.HasPrefix(frames, "github.com/sjawhar/envoy/internal/catchup.(*Service).serve(") {
+			waiting++
+		}
+	}
+	return waiting
+}
+
 func awaitInWave(t *testing.T, heartbeats int) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("%d heartbeats to wait for their wave", heartbeats), func() (waiting int, all bool) {
-		for _, trace := range goroutinetest.Traces() {
-			header, frames, _ := strings.Cut(trace, "\n")
-			if strings.Contains(header, "[select") && strings.HasPrefix(frames, "github.com/sjawhar/envoy/internal/catchup.(*Service).serve(") {
-				waiting++
-			}
-		}
+	testwait.Until(t, fmt.Sprintf("%d heartbeats to wait for their wave", heartbeats), func() (int, bool) {
+		waiting := inWave()
 		return waiting, waiting == heartbeats
 	})
 }

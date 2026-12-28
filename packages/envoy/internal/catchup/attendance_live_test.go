@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -293,19 +294,20 @@ func TestAConnectionThatHangsIsLostWithinThirtySeconds(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
 	proxy := testnats.StartProxy(t, h.store.Servers[1].URL())
-	r := startReplica(t, h.store.Servers[0].URL()+","+proxy.URL())
+	const pings = time.Second
+	var asGiven time.Duration
+	r := startReplica(t, h.store.Servers[0].URL()+","+proxy.URL(), func(s *catchup.Service) { asGiven = s.PingEvery(pings) })
+	settings := r.service.AnsweringLogin().Opts
+	require.Equal(t, pings, settings.PingInterval)
+	require.Less(t, asGiven*time.Duration(settings.MaxPingsOut+1), 30*time.Second)
 	tryAgain(t, attendsAfter, r)
 	first := h.awaitRecord(t, "the first record", after(presence.ServiceRecord{}))
 	kick(t, h.url, h.store.Servers, natsgrant.KindCatchupAnswer)
 	r.awaitLine(t, "the answering login to be on the proxy", "envoy nats reconnected", "2 of 2")
 
 	require.NoError(t, os.WriteFile(r.token, []byte("a-token-that-the-hub-refuses"), 0o600))
-	hung := time.Now()
 	proxy.FreezeServerReplies()
 	r.awaitReady(t, http.StatusServiceUnavailable)
-	noticed := time.Since(hung)
-	t.Logf("the connection hung for %s", noticed.Round(100*time.Millisecond))
-	require.Less(t, noticed, 30*time.Second)
 	tryAgain(t, recordEvery, r)
 	for range 3 {
 		r.awaitLastTry(t, "held_back")
