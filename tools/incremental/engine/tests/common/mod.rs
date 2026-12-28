@@ -99,6 +99,8 @@ pub struct Closures<'a> {
     pub ended: Cell<u64>,
     /// The places that it names.
     pub places: BTreeMap<String, String>,
+    /// What it does at the start of each request for answers, as a plug-in that looks at the project once for each.
+    pub begin: Option<Box<dyn FnMut() + 'a>>,
     /// Where it takes the times of the file systems of the outputs when a unit ended, which the engine gives.
     clock: Option<Clock>,
     events: VecDeque<Event>,
@@ -123,6 +125,7 @@ impl<'a> Closures<'a> {
             started: RefCell::default(),
             ended: Cell::new(0),
             places: BTreeMap::new(),
+            begin: None,
             clock: None,
             events: VecDeque::new(),
         }
@@ -130,6 +133,20 @@ impl<'a> Closures<'a> {
 
     pub fn times(&self, question: &Question) -> usize {
         self.asked.borrow().iter().filter(|(_, asked)| asked == question).count()
+    }
+
+    fn answer_now(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Vec<Given> {
+        self.handed.borrow_mut().extend(values);
+        let mut given = Vec::new();
+        for question in questions {
+            self.asked.borrow_mut().push((asker.map(str::to_owned), question.clone()));
+            given.push(match ((self.answer)(asker, &question), question) {
+                (Given::Answer(Answer::Unknown), Question::Units(None)) => value(json!(self.units)),
+                (Given::Answer(Answer::Unknown), Question::Asks(_)) => value(json!({})),
+                (given, _) => given,
+            });
+        }
+        given
     }
 }
 
@@ -155,23 +172,19 @@ impl Plugin for Closures<'_> {
     }
 
     fn answer(&mut self, asker: Option<&str>, questions: Vec<Question>, values: Vec<Handed>) -> Result<Vec<Given>> {
-        self.handed.borrow_mut().extend(values);
-        let mut given = Vec::new();
-        for question in questions {
-            self.asked.borrow_mut().push((asker.map(str::to_owned), question.clone()));
-            given.push(match ((self.answer)(asker, &question), question) {
-                (Given::Answer(Answer::Unknown), Question::Units(None)) => value(json!(self.units)),
-                (Given::Answer(Answer::Unknown), Question::Asks(_)) => value(json!({})),
-                (given, _) => given,
-            });
+        if let Some(begin) = &mut self.begin {
+            begin();
         }
-        Ok(given)
+        Ok(self.answer_now(asker, questions, values))
     }
 
     fn answer_many(&mut self, asks: Vec<Asker>) -> Result<Vec<Vec<Given>>> {
         let sizes = asks.iter().map(|one| (one.asker.clone(), one.questions.len()));
         self.many.borrow_mut().push(sizes.collect());
-        asks.into_iter().map(|one| self.answer(Some(&one.asker), one.questions, Vec::new())).collect()
+        if let Some(begin) = &mut self.begin {
+            begin();
+        }
+        Ok(asks.into_iter().map(|one| self.answer_now(Some(&one.asker), one.questions, Vec::new())).collect())
     }
 
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
