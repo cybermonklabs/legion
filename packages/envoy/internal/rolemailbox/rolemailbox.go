@@ -86,16 +86,13 @@ type Copy struct {
 	Body  []byte
 }
 
-// Page holds copies in stored order.
+// Page holds copies in stored order. Next is the sequence of the last copy that it looked at, hidden ones
+// included. More says that reading on at once makes sense. It is false before a copy that nobody can judge
+// now, which no later copy has overtaken.
 type Page struct {
 	Copies []Copy
-	// Next is where the next page starts: the sequence of the last copy that this page looked
-	// at, hidden ones included.
-	Next uint64
-	// More says that the page stopped before the end and that reading on at once makes sense. It is
-	// false before a copy that nobody can judge now, since the same question at once would get the
-	// same answer. No later copy has overtaken that one.
-	More bool
+	Next   uint64
+	More   bool
 }
 
 // Waits is what the box remembers of a copy.
@@ -105,16 +102,14 @@ type Waits struct {
 	Note  string
 }
 
-// Mailbox is a mailbox that holds a copy.
+// Mailbox is a mailbox that holds a copy. Due says that Expire has work in it. Foreign counts the messages that
+// were no copies, which are deleted already.
 type Mailbox struct {
-	Name Name
-	// Copies are those that can be read, in stored order.
-	Copies []Waits
-	// Due says that a copy is over the age limit, so that Expire has work.
+	Name       Name
+	Copies     []Waits
 	Due        bool
 	Unreadable int
-	// Foreign counts the messages that were no copies. They are deleted already.
-	Foreign int
+	Foreign    int
 }
 
 // End is how a copy ended without a receipt: by its age, or refused for the reason of its reader.
@@ -135,12 +130,10 @@ const (
 	No
 )
 
-// Reader answers for one request. The caller makes one for each request, so it knows who asks.
+// Reader answers for one request. The caller makes one for each request, so it knows who asks. MayAct is nil if
+// the request may read or end copies now, and its error comes back as it is.
 type Reader interface {
-	// MayAct returns nil if the request may read or end copies now. The package hands every error
-	// back as it is.
 	MayAct(ctx context.Context) error
-	// MaySee says whether the request may see this copy.
 	MaySee(ctx context.Context, c Copy) Answer
 }
 
@@ -150,49 +143,42 @@ type Reader interface {
 // whose copies it ends: once that stream is full, nothing could end there any more, and only an
 // end makes room.
 type Ender interface {
-	// Tell tells the sender how the copy ended.
 	Tell(ctx context.Context, c Copy, e End) error
-	// NoteGap notes for the owner that a copy ended unread.
 	NoteGap(ctx context.Context, c Copy) error
 }
 
-// Store is the stream that holds the copies. Every answer comes from its leader, and a call ends
-// within five seconds while there is none. A stream that stands still for three seconds makes a
-// call late and does nothing twice. rolemailboxtest holds the cases that each Store passes.
+// Store is the stream that holds the copies. Every answer comes from its leader, and a call ends within five
+// seconds while there is none. A stream that stands still for three seconds makes a call late and does nothing
+// twice. rolemailboxtest holds the cases that each Store passes.
+//
+// Identity is a random value that names the stream since it was made or restored. Put stores a message if its
+// subject holds none. One that is there stays as it is, and that is a success if it can be read. Subjects
+// lists the subjects one word below a name, or every subject for an empty name, in the order of the text. End
+// deletes the message of one subject, unless the message there now has a higher sequence. It is ErrGone if
+// there was nothing to delete, and ErrInvalid for a subject that Parse refuses or a sequence of 0: that
+// request could empty every mailbox.
 type Store interface {
-	// Identity is the random value that names the stream since it was made or restored.
 	Identity(ctx context.Context) (string, error)
-	// Put stores a message if its subject holds none. One that is there stays as it is, and that is
-	// a success if it can be read.
 	Put(ctx context.Context, subject string, meta map[string]string, body []byte) error
-	// Read reads the message of one subject.
 	Read(ctx context.Context, subject string) (Copy, error)
-	// Subjects lists the subjects one word below a name, or every subject for an empty name, in the
-	// order of the text.
 	Subjects(ctx context.Context, of Name) ([]string, error)
-	// End deletes the message of one subject, unless the message there now has a higher
-	// sequence. It returns ErrGone if there was nothing to delete, and ErrInvalid for a subject
-	// that Parse refuses or a sequence of 0: that request could empty every mailbox.
 	End(ctx context.Context, subject string, sequence uint64) error
 }
 
-// Box stores, reads and ends the copies of one Store. Set each exported field before the first
-// call.
+// Box stores, reads and ends the copies of one Store. Set each exported field before the first call.
+//
+// PageBytes is the most that the copies of one page take, each counted by Fits with its sequence and its time
+// at their longest. Put refuses a copy that takes more alone. Note says what the caller has to know of a copy
+// that waits, and copies with the same note share it in memory. A copy whose Note is an error counts as
+// unreadable, and one whose error is ErrForeign is deleted, since it stands in the way of the copy with its
+// id.
 type Box struct {
-	Store Store
-	Now   func() time.Time
-	// MaxAge is the age at which Expire ends a copy.
-	MaxAge time.Duration
-	// PageBytes is the most that the copies of one page take, by Fits. Put refuses a copy that
-	// takes more alone.
+	Store     Store
+	Now       func() time.Time
+	MaxAge    time.Duration
 	PageBytes int
-	// Fits is the number of bytes that a copy takes in the caller's answer, its sequence and its
-	// time counted at their longest.
-	Fits func(c Copy) int
-	// Note says what the caller has to know of a copy that waits. Copies with the same note share it in
-	// memory. An error counts the copy as unreadable. One that is ErrForeign makes Waiting delete it, since
-	// it stands in the way of the copy with its id.
-	Note func(c Copy) (string, error)
+	Fits      func(c Copy) int
+	Note      func(c Copy) (string, error)
 
 	mu    sync.Mutex
 	known map[Name]map[ID]memo

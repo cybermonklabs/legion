@@ -17,8 +17,7 @@ const (
 
 // NoticeRig is an empty store of notices with what its readers have.
 type NoticeRig struct {
-	Store roleservice.Notices
-	// Stored are the kept messages in order, and Pushed what came on PushSubject.
+	Store          roleservice.Notices
 	Stored, Pushed func() []Notice
 }
 

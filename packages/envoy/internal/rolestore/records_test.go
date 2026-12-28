@@ -45,7 +45,7 @@ func groupRecords(t *testing.T, r *rig, records roleservice.GroupRecords) {
 	service, listener := roleservice.Group{Side: roleservice.SideService}, roleservice.Group{Side: roleservice.SideListener}
 	inSmall := map[string]bool{"ACME.reviewer": true}
 	for name, c := range map[string]struct {
-		small, rest string // "" for none, "-" for a delete marker
+		small, rest string
 		want        roleservice.Groups
 		fails       bool
 	}{
@@ -96,7 +96,6 @@ func projectsWithoutAWholeList(t *testing.T, r *rig, client *nats.Conn) {
 	}
 }
 
-// Each store changes at the moment when its reader asks for the record that names has.
 func changedWhileRead(t *testing.T, r *rig) {
 	for name, c := range map[string]struct {
 		request, names string
@@ -187,7 +186,6 @@ func answerIsKept(t *testing.T, r *rig) {
 	}
 }
 
-// A notice that its own stream does not take is not stored, whoever else takes it.
 func noticeWithoutItsStream(t *testing.T, r *rig, notices roleservice.Notices) {
 	store := func() error { return notices.Store(t.Context(), storetest.NoticeSubject, "notice.role.1", nil) }
 	rolestoretest.Delete(t, r.conn, bus.Stream)

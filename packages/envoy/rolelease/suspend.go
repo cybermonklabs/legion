@@ -8,8 +8,9 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// SuspendedRole is the key of a role whose holder is suspended. After a loss of the leases it stands
-// for the lease.
+// SuspendedRole is the key of a role whose holder is suspended. After a loss of the leases it stands for the
+// lease. A session that is suspended again gets its key written anew for the new Mark, so that a late delete
+// of the old one is refused.
 type SuspendedRole struct {
 	Role      Role
 	Session   string
@@ -18,9 +19,7 @@ type SuspendedRole struct {
 	Owner     string
 	Sees      native.Visibility
 	Epoch     uint64
-	// Mark is the id of the suspend mark that the key was written for. A session that is suspended again
-	// gets its key written anew, so that a late delete of the old one is refused.
-	Mark string
+	Mark      string
 }
 
 const suspendedPrefix = "suspended."

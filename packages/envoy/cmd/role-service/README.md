@@ -256,7 +256,7 @@ The engine has these series, and each replica reports its own:
 | `envoy_role_service_live_oldest_unread_seconds` | The age of the oldest one that a holder that runs may see. Above an hour, that agent's library is stuck, or the session does not know that it holds the role. |
 | `envoy_role_service_suspended_oldest_unread_seconds` | The age of the oldest one whose holder is suspended. |
 | `envoy_role_service_unreadable_copies` | Role messages that cannot be read. Each keeps its place until an operator deletes it, and the log names its role. |
-| `envoy_role_service_unreadable_records_total` | Reads of a lease, a link, a suspended role's key or a group's record that the store lists and cannot return, or that has no good value left. Every act on that role hears `unavailable` until an operator deletes the key, which the log names. |
+| `envoy_role_service_unreadable_records_total` | Reads of a lease, a link, a suspended role's key, an outcome or a group's record that the store cannot return, that has no good value left, or that this release cannot decode. Every act on that role hears `unavailable` until an operator deletes the key, which the log names. |
 | `envoy_role_service_foreign_messages_total` | Messages that this service did not store: replaced by the last good value of a record, or deleted from a mailbox. Look in NATS for the client that has answers of the server sent to these subjects. |
 | `envoy_role_service_copies_passed_over_total` | How often a page left such a message out. |
 | `envoy_role_service_messages_ended_total` | Messages that ended, by `how`: `receipt`, `refusal` or `age`. |

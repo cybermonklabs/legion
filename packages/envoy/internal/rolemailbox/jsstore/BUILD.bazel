@@ -1,4 +1,7 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+
+# These cases stop servers and wait for a new leader. With the others they do not fit one test's minute.
+_FAULTS = "^TestStoreContract$$/^(a_copy_that_cannot_be_read_is_never_gone|no_leader)$$"
 
 go_library(
     name = "jsstore",
@@ -19,8 +22,13 @@ go_test(
         "jsstore_test.go",
         "split_test.go",
     ],
+    args = [
+        "-test.skip",
+        _FAULTS,
+    ],  # keep
     deadline = 60,  # keep
     race = "on",  # keep
+    shared_inner = True,  # keep
     deps = [
         ":jsstore",
         "//packages/envoy/internal/bus",
@@ -32,4 +40,17 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_server_v2//server",
     ],
+)
+
+# keep
+go_test_part(
+    name = "jsstore_faults_test",
+    size = "small",
+    of = "jsstore_test",
+    args = [
+        "-test.run",
+        _FAULTS,
+    ],
+    deadline = 60,
+    shared = True,
 )

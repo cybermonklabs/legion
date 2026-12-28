@@ -6,7 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// How a message ended, as the series of the ended messages names it.
 const (
 	endedByReceipt = "receipt"
 	endedByRefusal = "refusal"
@@ -56,7 +55,7 @@ func NewSignals(registry *metrics.Registry) *Signals {
 		foreign: registry.NewFixedCounter("envoy_role_service_foreign_messages_total",
 			"Messages that are none of the service's: replaced by the last good value of a record, or deleted from a mailbox"),
 		unreadableRecords: registry.NewFixedCounter("envoy_role_service_unreadable_records_total",
-			"Reads of a record that the store lists and cannot return, or of which no good value is left"),
+			"Reads of a record that the store cannot return, of which no good value is left, or that this release cannot decode"),
 	}
 }
 
@@ -69,8 +68,8 @@ func (s *Signals) Foreign() {
 	}
 }
 
-// UnreadableRecord counts a read of a record that the store lists and cannot return, or of which no good
-// value is left. The log names the record. Without Signals it counts nothing.
+// UnreadableRecord counts a read of a record that the store cannot return, of which no good value is left,
+// or that this release cannot decode. The log names the record. Without Signals it counts nothing.
 func (s *Signals) UnreadableRecord() {
 	if s != nil {
 		s.unreadableRecords.Inc()

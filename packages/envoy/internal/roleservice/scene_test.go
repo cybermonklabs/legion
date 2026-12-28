@@ -19,7 +19,6 @@ import (
 
 const sessionA, sessionB, sessionS = "ses_a", "ses_b", "ses_suspended"
 
-// start is the time of every scene, so that the epochs of two runs are the same.
 var start = time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
 
 var (
@@ -46,7 +45,6 @@ type holder struct {
 	epoch uint64
 }
 
-// scene notes what the callers of the service hear.
 type scene struct {
 	*testing.T
 	what   string
@@ -58,8 +56,7 @@ type scene struct {
 	holders  []holder
 	copies   []native.RoleMailCopy
 	receipts map[string]bool
-	// marked is a suspended session that has not given its role up.
-	marked string
+	marked   string
 }
 
 func newScene(t *testing.T, what string) *scene {
@@ -114,7 +111,6 @@ func (s *scene) claim(by rolelease.Caller, mode, previous string) native.RoleCla
 	return answer
 }
 
-// epochOf is the last epoch under which a session heard that it holds the role.
 func (s *scene) epochOf(by rolelease.Caller) native.HeldRole {
 	held := heldRole
 	held.HolderEpoch = 1
@@ -134,7 +130,6 @@ func (s *scene) release(by rolelease.Caller, mode string) native.RoleEndAnswer {
 	return answer
 }
 
-// suspend leaves a session as its owner does: with its mark and, after a pass, the key of its role.
 func (s *scene) suspend(by rolelease.Caller) {
 	suspend(s.T, s.world, by, "reviewer", s.epochOf(by).HolderEpoch)
 	s.mark(by)
@@ -191,7 +186,6 @@ func (s *scene) page(by rolelease.Caller, after uint64) native.RoleCatchupAnswer
 	return s.engine.Page(s.Context(), by, native.RoleCatchupRequest{HeldRole: s.epochOf(by), After: after})
 }
 
-// read notes the mail of the role from its start to its end.
 func (s *scene) read(by rolelease.Caller) {
 	s.Helper()
 	s.copies = nil
@@ -251,7 +245,6 @@ func eventOn(issue, kind, payload string) string {
 
 const suspendedKey = "suspended.ACME.reviewer"
 
-// suspend sets the mark of a holder and writes the key of its role.
 func suspend(t *testing.T, world *storetest.World, holder rolelease.Caller, role string, epoch uint64) {
 	t.Helper()
 	world.Mark(holder.Session, standing)
@@ -270,7 +263,6 @@ func keyStands(t *testing.T, world *storetest.World) bool {
 	return record(t, &world.Links, suspendedKey).Found
 }
 
-// holderOf is the holder that the lease of the role names, zero for none.
 func holderOf(t *testing.T, world *storetest.World) rolelease.Holder {
 	t.Helper()
 	got := record(t, &world.Leases, "ACME.reviewer")

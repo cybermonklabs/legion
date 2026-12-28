@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// notices are the stored messages that are no wake.
 func notices(s *scene) []storetest.Notice {
 	var all []storetest.Notice
 	for _, n := range s.world.Notices() {

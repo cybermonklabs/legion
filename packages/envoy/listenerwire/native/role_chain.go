@@ -108,9 +108,6 @@ func (r *recordReader) roleChainRow(i int, value []byte) RoleChainRow {
 	return RoleChainRow{Successor: row.session("successor"), Predecessor: row.session("predecessor"), State: row.word("state", roleChainStates)}
 }
 
-// checkRoleChainPage holds each row to the sessions named before it. A session can replace two others, so
-// a row goes on from any of them. A row of a later page can go on from a session of an earlier page, which
-// only the reader that joins the pages can check.
 func checkRoleChainPage(r *recordReader, a RoleChainAnswer, req RoleChainRequest) {
 	switch {
 	case req.Session == "":

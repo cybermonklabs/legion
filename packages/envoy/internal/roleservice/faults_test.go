@@ -14,25 +14,14 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// actRow is one act in the loop of store faults.
 type actRow struct {
-	name string
-	// before makes the state in which the act starts, on stores without a fault.
-	before func(s *scene)
-	// act does the act once on s.engine and gives its answer. The loop calls it again as the repeat, and
-	// also goes on without a repeat if the caller has heard its answer.
-	act func(s *scene) any
-	// want is the result of the act without a fault.
-	want string
-	// repeat are the other results that the Design names for a repeat, and unsure those of an act that
-	// goes on without the answer of a read.
+	name           string
+	before         func(s *scene)
+	act            func(s *scene) any
+	want           string
 	repeat, unsure []string
-	// after looks at what else has to hold after the repeat and one minute pass.
-	after func(s *scene)
-	// ofSuspended is an act on a role that a suspended session keeps. It also runs without a repeat, and a
-	// third session's soft claim then does not get the role, also if the leases are lost once its key
-	// stands.
-	ofSuspended bool
+	after          func(s *scene)
+	ofSuspended    bool
 }
 
 func (row actRow) scene(t *testing.T, what string) *scene {
@@ -218,8 +207,6 @@ func breakCall(s *scene, row actRow, want any, nth int, call storetest.Call, fau
 	return heard
 }
 
-// goOn does the act again if the caller repeats it, runs one minute pass, and looks at the four
-// statements. first is what the caller heard before, if it heard anything.
 func (s *scene) goOn(row actRow, want, first any, again bool) {
 	s.Helper()
 	if again {

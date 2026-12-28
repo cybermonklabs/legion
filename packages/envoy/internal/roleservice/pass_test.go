@@ -30,8 +30,6 @@ const (
 
 func acme(name string) rolelease.Role { return rolelease.Role{Project: "ACME", Name: name} }
 
-// passScene is a world with one engine on it, whose log and series a test reads. Its time and the secret
-// of its wakes are fixed, so that every world makes the same calls with the same ids.
 type passScene struct {
 	*testing.T
 	world    *storetest.World
@@ -49,7 +47,6 @@ func newPassScene(t *testing.T) *passScene {
 	return s
 }
 
-// on is another replica, whose stores a test can change.
 func (s *passScene) on(stores roleservice.Stores) *roleservice.Engine {
 	log := slog.New(slog.NewTextHandler(&s.log, &slog.HandlerOptions{Level: slog.LevelError}))
 	return roleservice.New(stores, roleservice.Options{Now: s.world.Now, Logger: log, Signals: s.signals})
@@ -62,7 +59,6 @@ func (s *passScene) pass() {
 	}
 }
 
-// claims makes a session that runs the holder of a role.
 func (s *passScene) claims(role, session, mode string) uint64 {
 	s.Helper()
 	s.world.Seen(session, "p")
@@ -93,9 +89,8 @@ func randomID(text string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-var storedSender = rolelease.Sender{Kind: rolelease.CallerSession, Principal: "person-1", Session: "ses_sender"}
+var storedSender = rolelease.Sender{Kind: rolelease.CallerSession, Session: "ses_sender"}
 
-// stores puts a message that names these projects into the mailbox of a role, and returns its subject.
 func (s *passScene) stores(role, id string, projects ...string) string {
 	s.Helper()
 	return s.storesAs(acme(role).Mailbox()+"."+rolelease.CopyID(storedSender, id, acme(role)), s.recordOf(role, id, projects...))
@@ -136,7 +131,6 @@ func (s *passScene) waiting(role string) int {
 	return len(subjects)
 }
 
-// stored counts the stored messages whose id starts so, and whose text holds this.
 func (s *passScene) stored(id, text string) int {
 	n := 0
 	for _, notice := range s.world.Notices() {
@@ -242,8 +236,6 @@ func TestAMessageWhoseSenderCannotBeToldStaysAndStopsNoPush(t *testing.T) {
 	}
 }
 
-// busy is a world in which a pass has every kind of work, for several roles each. One of the suspended
-// sessions' roles has only its key.
 func busy(t *testing.T) (*passScene, []work) {
 	s := newPassScene(t)
 	var all []work
@@ -272,7 +264,6 @@ func busy(t *testing.T) (*passScene, []work) {
 	return s, all
 }
 
-// work is what a pass has to do for one role.
 type work struct {
 	role string
 	done func() bool
@@ -367,7 +358,6 @@ func TestRunPassesAtOnceAndThenEachMinute(t *testing.T) {
 	})
 }
 
-// oneLoss counts the calls of the stores, and loses the nth of one of them.
 type oneLoss struct {
 	call storetest.Call
 	nth  int
@@ -387,8 +377,6 @@ func (l *oneLoss) hook(_ context.Context, call storetest.Call, do func() error) 
 	return do()
 }
 
-// end keeps the loss out of the next pass. The roles go side by side, so a call that they share can be
-// made less often than in the run that counted.
 func (l *oneLoss) end() {
 	l.mu.Lock()
 	defer l.mu.Unlock()

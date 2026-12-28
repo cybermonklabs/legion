@@ -9,11 +9,9 @@ import (
 
 // PresenceRig is an empty store of presences with what happens to it.
 type PresenceRig struct {
-	Store roleservice.Presence
-	// Seen writes the record of a process, and Gone deletes it.
+	Store      roleservice.Presence
 	Seen, Gone func(session, process string)
-	// Lose makes the store again, empty.
-	Lose func()
+	Lose       func()
 }
 
 // TestPresence runs the cases of the store of presences on a rig of its own for each.

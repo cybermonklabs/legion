@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// passSuspended brings the key of each suspended role in step with its lease, so that a loss of the leases
-// does not open the role to a soft claim. The marks are listed before the leases, so the leases have each
-// role that a session claimed before its mark.
 func (e *Engine) passSuspended(ctx context.Context, standing map[string]rolelease.Mark, held []rolelease.Lease) error {
 	keys, err := twice(func() ([]string, error) { return e.stores.Links.Keys(ctx, rolelease.SuspendedKeys) })
 	roles := map[rolelease.Role]bool{}

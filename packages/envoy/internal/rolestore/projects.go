@@ -12,13 +12,10 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// projectAge is how long an answer about a project counts.
 const projectAge = 2 * time.Second
 
 var errListNotWhole = errors.New("the list of private projects is not whole")
 
-// projects reads the list of private projects that Dispatch keeps. The service may send only
-// STREAM.INFO and STREAM.MSG.GET to its stream, which the leader alone answers.
 type projects struct {
 	list   *Bucket
 	logger *slog.Logger
@@ -56,9 +53,6 @@ func (p *projects) Public(ctx context.Context, project string) rolelease.Answer 
 	return answer.public
 }
 
-// private reads the marker of a whole list before the project. The other way round, a private project
-// would read as public while Dispatch fills the list for the first time. A project that is not there
-// counts only if the marker is still the same: the list can have been made again, empty, in between.
 func (p *projects) private(ctx context.Context, project string) (bool, error) {
 	synced, err := p.read(ctx, bus.PrivateProjectsSyncedKey)
 	if err != nil {

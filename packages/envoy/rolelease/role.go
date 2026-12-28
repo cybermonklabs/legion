@@ -15,7 +15,6 @@ var ErrNoRole = errors.New("rolelease: no role")
 
 // Role is a role of one project. Two projects can each have a role of one name.
 type Role struct {
-	// Project is contracts.NoProject for a role outside every project.
 	Project string
 	Name    string
 }

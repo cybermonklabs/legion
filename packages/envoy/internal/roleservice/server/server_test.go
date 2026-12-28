@@ -256,7 +256,6 @@ func TestAServiceWithNoTrustedScopesTakesDispatchsSends(t *testing.T) {
 	require.Equal(t, native.RoleSendRefusalForbiddenCaller, dispatch.send(t, sendOf(t, "publish.narrow", behind("dispatch:dispatch-a", named("INFRA")), fields)).Reason)
 }
 
-// runShifts serves these shifts at an address of its own.
 func runShifts(t *testing.T, shifts *Shifts) (base string, stop context.CancelFunc, ended <-chan error) {
 	t.Helper()
 	address, err := net.Listen("tcp", "127.0.0.1:0")

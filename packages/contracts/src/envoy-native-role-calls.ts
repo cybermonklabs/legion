@@ -18,19 +18,7 @@ import {
 } from "./envoy-native-text";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
-/**
- * The calls of a role holder on `envoy.roles.v1.<verb>.session.<session>.<context>`
- * (`roleCallSubject`), and Dispatch's read of the holders (`roleHoldersSubject`): one request and
- * one answer each, as one JSON object. The Go twin is `role_calls.go` of
- * `packages/envoy/listenerwire/native`, and both run `fixtures/envoy-native/role-calls.json`.
- *
- * Every decoder refuses a field it does not know. Every encoder writes the fields of its request or
- * of its result alone, in one order, each text as `JSON.stringify` writes it, and refuses a value
- * that its decoder refuses.
- */
 export const ROLE_CALL_PROTOCOL = 1;
-/** The header of every call that states what its caller may see, as `encodeRoleRequestAuthority`
- *  writes it. A call without it is answered `unavailable`, like one that cannot be read. */
 export const ROLE_AUTHORITY_HEADER = "Envoy-Role-Authority";
 export const ROLE_CLAIM_MODES = ["soft", "hard"] as const;
 export type RoleClaimMode = (typeof ROLE_CLAIM_MODES)[number];
@@ -43,12 +31,10 @@ export const ROLE_CATCHUP_RESULTS = [
   "not_allowed",
   "unavailable",
 ] as const;
-/** The results of a receipt, a refusal and a release. */
 export const ROLE_END_RESULTS = ["done", "claim_again", "superseded", "unavailable"] as const;
 export const ROLE_RELEASE_MODES = ["release", "hand_back"] as const;
 export type RoleReleaseMode = (typeof ROLE_RELEASE_MODES)[number];
 export const ROLE_HOLDERS_RESULTS = ["page", "unavailable"] as const;
-/** The most copies of one page. */
 export const ROLE_PAGE_MAX_COPIES = 100;
 
 interface RoleName {
@@ -60,13 +46,11 @@ interface HeldRole extends RoleName {
   readonly holder_epoch: bigint;
 }
 
-/** Any call's answer while the service cannot decide: the caller repeats the call after the wait. */
 export interface RoleCallUnavailable {
   readonly result: "unavailable";
   readonly retry_after_ms: number;
 }
 
-/** `if_epoch` is a hard claim's alone: the epoch that the caller saw. */
 export interface RoleClaimRequest extends RoleName {
   readonly client_instance_id: string;
   readonly mode: RoleClaimMode;
@@ -74,7 +58,6 @@ export interface RoleClaimRequest extends RoleName {
   readonly if_epoch?: bigint;
 }
 
-/** `holder` is absent where the caller may not see the session that holds the role. */
 export type RoleClaimAnswer =
   | { readonly result: "held"; readonly holder_epoch: bigint }
   | {
@@ -85,12 +68,10 @@ export type RoleClaimAnswer =
   | { readonly result: "refused"; readonly reason: "not_allowed" }
   | RoleCallUnavailable;
 
-/** `after` is 0 for a read from the start, else the `next` of the page before. */
 export interface RoleCatchupRequest extends HeldRole {
   readonly after: bigint;
 }
 
-/** One copy of a role's mailbox. `first_at` is in milliseconds, and `body` is the stored text. */
 export interface RoleMailCopy {
   readonly copy: string;
   readonly seq: bigint;
@@ -102,11 +83,6 @@ export interface RoleMailCopy {
   readonly body: string;
 }
 
-/**
- * `next` is the `after` of the next request, and lies above this request's while `more` is true. It
- * can lie above the last copy, and a page can be empty: the service passes over a copy that the
- * caller may not see, and over one that it cannot write in this form.
- */
 export type RoleCatchupAnswer =
   | {
       readonly result: "page";
@@ -123,7 +99,6 @@ export interface RoleReceiptRequest extends HeldRole {
   readonly seq: bigint;
 }
 
-/** `reason` has the form of a dead letter's. */
 export interface RoleRefuseRequest extends RoleReceiptRequest {
   readonly reason: { readonly kind: string; readonly case?: AgentInputRefusalCase };
 }
@@ -136,7 +111,6 @@ export type RoleEndAnswer =
   | { readonly result: "done" | "claim_again" | "superseded" }
   | RoleCallUnavailable;
 
-/** `after` is null for the first page, else the `next` of the page before. */
 export interface RoleHoldersRequest {
   readonly after: string | null;
 }
@@ -146,13 +120,6 @@ export interface RoleHeldBy extends HeldRole {
   readonly client_instance_id: string;
 }
 
-/**
- * `holders` stand in the order of their projects and then of their roles, by their bytes. `next` is
- * null on the last page. They are the roles of the groups that the service serves, and those alone:
- * the listener lists the roles of its own groups, so a reader joins the two lists.
- * `listener_serves_all` is true while the listener serves both groups, and false from the first moment
- * of a move of either.
- */
 export type RoleHoldersAnswer =
   | {
       readonly result: "page";
@@ -420,7 +387,6 @@ export function encodeRoleCatchupAnswer(answer: RoleCatchupAnswer): string {
 
 const LONGEST = { seq: BigInt(JSON_SEQUENCE_MAX), first_at: JSON_SEQUENCE_MAX, repeat: false };
 
-/** The most bytes that a page holds besides its copies and the commas between them. */
 export const ROLE_PAGE_METADATA_MAX_BYTES = pageText({
   result: "page",
   next: LONGEST.seq,
@@ -429,11 +395,6 @@ export const ROLE_PAGE_METADATA_MAX_BYTES = pageText({
   copies: [],
 }).length;
 
-/**
- * How many of `copies`, from the first, one page of at most `maxPayload` bytes holds. Each copy
- * counts at the longest text of its `seq`, `first_at` and `repeat`, so a copy that fits alone before
- * it is stored fits alone in every later page.
- */
 export function rolePageTake(copies: readonly RoleMailCopy[], maxPayload: number): number {
   return pageTake(
     copies
@@ -444,7 +405,6 @@ export function rolePageTake(copies: readonly RoleMailCopy[], maxPayload: number
   );
 }
 
-/** Whether `copy` fits alone into a page of at most `maxPayload` bytes. */
 export function roleCopyFitsPage(copy: RoleMailCopy, maxPayload: number): boolean {
   return rolePageTake([copy], maxPayload) === 1;
 }
@@ -500,7 +460,6 @@ export function encodeRoleReleaseRequest(request: RoleReleaseRequest): string {
   return checked(text, decodeRoleReleaseRequest);
 }
 
-/** Reads the answer of a receipt, a refusal or a release. */
 export function decodeRoleEndAnswer(body: string | Uint8Array): RoleEndAnswer {
   const { reader, result } = readAnswer("role end answer", body, ROLE_END_RESULTS);
   if (result === "unavailable") return readUnavailable(reader);

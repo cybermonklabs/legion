@@ -33,7 +33,6 @@ func (e *Engine) Chain(ctx context.Context, ask native.RoleChainRequest) native.
 	return answer
 }
 
-// rowName is short and safe for a continuation, which the id of a session is not always.
 func rowName(row native.RoleChainRow) string {
 	sum := sha256.Sum256([]byte(row.Predecessor))
 	return hex.EncodeToString(sum[:])
@@ -92,11 +91,9 @@ func (e *Engine) link(ctx context.Context, key string) (*rolelease.Link, uint64,
 		return nil, 0, err
 	}
 	link, err := rolelease.DecodeLink(key, record.Value)
-	return &link, record.Revision, err
+	return &link, record.Revision, e.decoded(err)
 }
 
-// stateOf goes by the process that was seen last. For a session without a record it asks for one that
-// is missing, since only the age of the store says whether that means gone.
 func (e *Engine) stateOf(ctx context.Context, session string, processes []string) (native.HolderState, error) {
 	if len(processes) == 0 {
 		processes = []string{""}

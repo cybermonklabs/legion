@@ -99,22 +99,10 @@ const (
 
 // Drop is why Envoy dropped a message.
 type Drop struct {
-	Reason Reason
-	// Forwarded is a message the listener started to forward to the session that held the role and
-	// whose forward it never confirmed: the stream may have stored that forward, so the message may
-	// have reached that session. It qualifies each drop the listener makes, since such a message is
-	// dropped at the end of its keep window, inside it because the role's live holder now does not
-	// take its delivery mode, or at a key conflict.
-	Forwarded bool
-	// Holder is a session that held the role: for a delivery mode drop, the live session that does
-	// not take the message's delivery mode; for an expired message, the live session a walk for a
-	// holder found when it dropped the message, which holds the role now; for a refusal, the session
-	// that refused it. It is empty where no such session is known, as for a walk with no live holder,
-	// or one that sends a dead letter again and no longer knows that session.
-	Holder string
-	// Mode is the delivery mode the holder does not take, empty where none could be read.
-	Mode string
-	// Unreadable is a message whose delivery mode cannot be read unambiguously.
+	Reason     Reason
+	Forwarded  bool
+	Holder     string
+	Mode       string
 	Unreadable bool
 }
 
@@ -193,17 +181,9 @@ func (d Drop) modeText() string {
 // Notice is what a dead letter is about: the message Envoy dropped, as Envoy kept it, the role it
 // was published to, the key its sender gave it, when Envoy kept it and dropped it, and why.
 type Notice struct {
-	Role string
-	// Copy is the message Envoy dropped, as Envoy kept it: the letter goes to its sender's agent
-	// subject (SourceSession), names its event id, and names the message by its first line or, for
-	// a message from Dispatch, by its reference (Named).
-	Copy contracts.Envelope
-	// Key is the key the sender gave the message, which the letter quotes so the sender can send it
-	// again under a new one. Only the caller can read it from how the message was kept: the
-	// listener reads a takeover copy's from the message id of the copy.
-	Key string
-	// KeptAt is when Envoy kept the message, DroppedAt when it dropped it, which the letter names in
-	// UTC and dates itself by (issued_at).
+	Role              string
+	Copy              contracts.Envelope
+	Key               string
 	KeptAt, DroppedAt time.Time
 	Drop              Drop
 }

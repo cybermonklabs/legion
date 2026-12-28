@@ -11,12 +11,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// loginAnswer is how long the hub may take to answer. It answers nothing to a login that may not ask.
 const loginAnswer = 5 * time.Second
 
-// loginLeft asks the hub when it ends a connection. It refuses one that lasts longer than one login. When a
-// project turns private, an answer that was judged before can still wait in a replica that stands still.
-// Everybody else waits until no connection of that time is left, so none may last longer.
 func loginLeft(ctx context.Context, conn *nats.Conn) (time.Duration, error) {
 	ctx, done := context.WithTimeout(ctx, loginAnswer)
 	defer done()

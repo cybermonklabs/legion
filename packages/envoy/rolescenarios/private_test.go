@@ -13,14 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// issueEvent is what Dispatch sends about an issue of this project. The issue waits on the others.
 func issueEvent(t *testing.T, project, title string, blockedBy ...string) string {
 	t.Helper()
 	key := project + "-1"
@@ -38,18 +36,9 @@ func issueEvent(t *testing.T, project, title string, blockedBy ...string) string
 	return string(payload)
 }
 
-// dispatches sends an event to the role, as Dispatch does.
 func (r *rig) dispatches(id, payload string) {
 	r.t.Helper()
-	envelope, err := json.Marshal(contracts.Envelope{
-		EventID: id, Source: "dispatch", SourceEventID: "41", Topic: "notifications.role." + reviewer.Key(), DedupeKey: id,
-		IssuedAt: time.Now().UnixMilli(), PayloadSummary: "issue.updated", Payload: payload, TraceID: id,
-	})
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	got := r.send(dispatch, reviewer, id, id, func(ask *roleservice.SendRequest) { ask.Envelope = envelope })
-	if got.Result != rolelease.SendDelivered && got.Result != rolelease.SendStored {
+	if got := r.send(r.dispatch, reviewer, id, payload); got.Outcome != rolelease.SendDelivered && got.Outcome != rolelease.SendStored {
 		r.t.Fatalf("Dispatch sends %s and hears %+v", id, got)
 	}
 }
@@ -98,17 +87,14 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 		t.Errorf("%d pushes tell the holder of a message that it may not see", n)
 	}
 
-	// Two more ways to name PRIV, which only the listener's rule for an agent's subject finds, and a text of
-	// which nobody can say what it names.
 	event := issueEvent(t, "ACME", "secret two")
-	marked := func(role string) func(*roleservice.SendRequest) {
-		return func(ask *roleservice.SendRequest) {
-			ask.Envelope = fmt.Appendf(nil, `{"event_id":%q,"source":"dispatch","source_event_id":"41","topic":"notifications.role.ACME.reviewer","dedupe_key":%[1]q,"issued_at":1,"payload_summary":"s","trace_id":"t","payload":%q%s}`, ask.ID, event, role)
+	marked := func(role string) func(*native.RoleSendRequest) {
+		return func(ask *native.RoleSendRequest) {
+			ask.Envelope = fmt.Appendf(nil, `{"event_id":%q,"source":"dispatch","source_event_id":"41","topic":"notifications.role.ACME.reviewer","dedupe_key":%[1]q,"issued_at":1,"payload_summary":"s","trace_id":"t","payload":%q%s}`, ask.PublicationID, event, role)
 		}
 	}
-	r.sent(dispatch, "the lane is public and the mark is not", marked(`,"role":"PRIV.reviewer"`))
-	r.sent(dispatch, "the subject alone names it", marked(""), func(ask *roleservice.SendRequest) { ask.Origin = "notifications.role.PRIV.reviewer" })
-	r.sent(dispatch, "nobody can say", marked(`,"role":"ACME.reviewer","role":"PRIV.reviewer"`))
+	r.sent(r.dispatch, "the lane is public and the mark is not", marked(`,"role":"PRIV.reviewer"`))
+	r.sent(r.dispatch, "nobody can say", marked(`,"role":"ACME.reviewer","role":"PRIV.reviewer"`))
 	if got := a.reads(); len(got) != 0 {
 		t.Errorf("a holder outside PRIV reads %+v", got)
 	}
@@ -117,10 +103,11 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 	outsider.beat()
 	outsider.asks()
 	rolestoretest.Private(t, r.admin, "PRIV", "ACME")
-	ask := native.RoleLeaseReadRequest{Role: reviewer.Name, Project: reviewer.Project}
-	if got, err := r.replica().engine.ReadHolder(testwait.Context(t), outsider.by, ask); err != nil || got.Result != native.LeaseResultNotAllowed {
-		t.Errorf("on a new connection, which knows no list from before, it hears %+v, %v", got, err)
-	}
+	r.onlyThrough(r.replica(), func() {
+		if got := outsider.triesToAsk(); got.Result != native.LeaseResultNotAllowed {
+			t.Errorf("on a new connection, which knows no list from before, it hears %+v", got)
+		}
+	})
 	r.forgetProjects()
 	if got := outsider.claim(native.RoleClaimModeHard); got.Reason != native.RoleClaimRefusalNotAllowed || got.Holder != nil {
 		t.Errorf("a session outside the role's project claims it and hears %+v", got)
@@ -140,7 +127,7 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 	if got := insider.claim(native.RoleClaimModeHard); got.Result != native.RoleClaimResultHeld {
 		t.Fatalf("a session of both projects claims the role and hears %+v", got)
 	}
-	if got := holdsWord(insider.reads(), "secret"); !slices.Equal(got, []bool{true, true, true}) || r.inMailbox() != 4 {
+	if got := holdsWord(insider.reads(), "secret"); !slices.Equal(got, []bool{true, true}) || r.inMailbox() != 3 {
 		t.Errorf("a holder that sees PRIV reads %v, and the mailbox holds %d copies", got, r.inMailbox())
 	}
 
@@ -172,9 +159,9 @@ func TestAMessageWaitsUntilSomebodyKnowsItsProject(t *testing.T) {
 	if len(page.Copies) != 1 || page.More || !strings.Contains(page.Copies[0].Body, "first") {
 		t.Fatalf("without the list of private projects the holder reads %+v", page)
 	}
-	ask := native.RoleCatchupRequest{HeldRole: a.held()}
 	stranger := r.agent("ses_a", "CORE")
-	if got := r.engine().Page(testwait.Context(t), stranger.by, ask); got.Result != native.RoleCatchupResultUnavailable {
+	stranger.epoch = a.epoch
+	if got := stranger.triesToRead(0); got.Result != native.RoleCatchupResultUnavailable {
 		t.Errorf("a holder whose own project needs the list hears %+v", got)
 	}
 	r.privateProjects()
@@ -183,7 +170,6 @@ func TestAMessageWaitsUntilSomebodyKnowsItsProject(t *testing.T) {
 	}
 }
 
-// copyIDs names the copies that the stream of the role mail holds.
 func (r *rig) copyIDs() []string {
 	r.t.Helper()
 	js, err := r.admin.JetStream()

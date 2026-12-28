@@ -21,20 +21,12 @@ const Room = 120_000
 
 // Rig is one empty store under test with the faults that the suite makes in it.
 type Rig struct {
-	Store rolemailbox.Store
-	// Prefix is the first four words of each subject of this store, with the last dot.
-	Prefix string
-	// Others are the same store seen through each of its servers.
-	Others []rolemailbox.Store
-	// Break makes two stored copies unreadable at the leader: the first since its block cannot be
-	// opened, the second since its own bytes are damaged. mend repairs the first.
-	Break func(t *testing.T, unopenable, damaged string) (mend func())
-	// Aim makes the server send an answer to a subject of the store, as anybody can who may ask it something.
-	Aim func(t *testing.T, subject string)
-	// StopLeader leaves the stream without a leader until start is called. It returns once a
-	// server that is left would answer alone.
+	Store      rolemailbox.Store
+	Prefix     string
+	Others     []rolemailbox.Store
+	Break      func(t *testing.T, unopenable, damaged string) (mend func())
+	Aim        func(t *testing.T, subject string)
 	StopLeader func(t *testing.T) (start func())
-	// StandStill keeps every request waiting until goOn is called.
 	StandStill func(t *testing.T) (goOn func())
 }
 
@@ -63,7 +55,6 @@ func (r Rig) subject(owner, id string) string { return r.Prefix + owner + "." + 
 
 func (r Rig) barrier() string { return r.Prefix + "hold.barrier" }
 
-// ours is what the box of the suite knows its copies by.
 var ours = map[string]string{"Envoy-Role-Copy": "record"}
 
 func (r Rig) put(t *testing.T, subject, body string) rolemailbox.Copy {
@@ -263,8 +254,6 @@ func fullStore(t *testing.T, r Rig) {
 	r.put(t, r.subject("a.b", "new"), string(large(0)))
 }
 
-// aim returns once the answer has come to a subject that was empty. An answer to another subject that was
-// asked for before has come by then.
 func (r Rig) aim(t *testing.T, subjects ...string) {
 	t.Helper()
 	for _, subject := range subjects {

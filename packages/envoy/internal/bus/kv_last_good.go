@@ -55,7 +55,6 @@ func (kv KeyValue) LastGood(ctx context.Context, key string, good func(value []b
 			if isGood(entry) {
 				last = entry
 			}
-			// The server's answer keeps the headers of the message that it copies, so it can roll up.
 			dropped = dropped || entry.Header.Get(nats.MsgRollup) != ""
 		}
 		switch {

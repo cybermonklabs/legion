@@ -47,8 +47,6 @@ func Run(ctx context.Context, values Values, logger *slog.Logger) error {
 	}, logger)
 }
 
-// connect makes a connection that is lost for good once it is lost. One that was cut without a word counts
-// as lost after three seconds, and one that does not take a write after five.
 func connect(name string, urls []string, credential nats.Option, inbox string, logger *slog.Logger) (*nats.Conn, error) {
 	return nats.Connect(strings.Join(urls, ","), nats.Name(name), credential, nats.CustomInboxPrefix(inbox), nats.NoReconnect(),
 		nats.Timeout(5*time.Second), nats.PingInterval(time.Second), nats.MaxPingsOutstanding(2), nats.FlusherTimeout(5*time.Second),

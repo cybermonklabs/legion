@@ -14,7 +14,6 @@ import (
 
 // Bucket is a roleservice.Bucket in memory, of a World.
 type Bucket struct {
-	// MarkerLife is how long the marker of a deletion stays, by the clock of the world.
 	MarkerLife time.Duration
 
 	now     func() time.Time
@@ -109,7 +108,6 @@ func (b *Bucket) put(key string, record roleservice.Record, read uint64) bool {
 	return true
 }
 
-// touch writes the record of a key again as it is, as another writer does.
 func (b *Bucket) touch(key string) {
 	b.mu.Lock()
 	record := b.at(key)

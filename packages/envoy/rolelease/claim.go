@@ -15,17 +15,16 @@ type ClaimInput struct {
 	Public Public
 }
 
-// ClaimDecision is the answer of a claim and what has to be written before it is given, in the order
-// of the fields. If the write of Next loses, the claim is decided again on a new read.
+// ClaimDecision is the answer of a claim and what has to be written before it is given, in the order of the
+// fields. If the write of Next loses, the claim is decided again on a new read.
+//
+// DropKey says that the key of another session's suspended role has to go. It goes last: after a loss of the
+// leases it is the only record of the holder. A session's own claim leaves its key, since the claim can be
+// older than a suspend whose owner relies on the key.
 type ClaimDecision struct {
-	Answer native.RoleClaimAnswer
-	// Link is nil unless the claim takes the place of a session of the same principal.
-	Link *Link
-	// Next is nil if the lease stays as it is.
-	Next *Lease
-	// DropKey says that the key of another session's suspended role has to go. It goes last: after a loss
-	// of the leases it is the only record of the holder. A session's own claim leaves its key, since the
-	// claim can be older than a suspend whose owner relies on the key.
+	Answer  native.RoleClaimAnswer
+	Link    *Link
+	Next    *Lease
 	DropKey bool
 }
 
@@ -121,16 +120,14 @@ func (in ClaimInput) keep() ClaimDecision {
 	return d
 }
 
-// ReleaseDecision is the answer of a release and what has to be written before it is given, in the
-// order of the fields after it.
+// ReleaseDecision is the answer of a release and what has to be written before it is given, in the order of
+// the fields after it. The key of a suspended role goes before Next is written, the other way round than in a
+// claim: a key that outlives the lease would give the role back to a session that released it, once the
+// leases are lost.
 type ReleaseDecision struct {
-	Answer native.RoleEndAnswer
-	// DropKey says that the key of the suspended role has to go. It goes BEFORE Next, the other way
-	// round than in a claim: a key that outlives the lease would give the role back to a session that
-	// released it, once the leases are lost.
+	Answer  native.RoleEndAnswer
 	DropKey bool
-	// Next is nil if the lease stays as it is.
-	Next *Lease
+	Next    *Lease
 }
 
 // Release decides a release or a hand-back, by the word of mode. Both keep the epoch, so the next

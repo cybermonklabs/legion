@@ -28,11 +28,9 @@ const (
 // Nudge is a push or a wake. The fields that its kind does not use are empty, so none of them can slip
 // into a message that may not hold it.
 type Nudge struct {
-	Kind NudgeKind
-	Role Role
-	// ID is the message id of a NudgeRole.
-	ID string
-	// Epoch, Session and Context are for NudgePush.
+	Kind    NudgeKind
+	Role    Role
+	ID      string
 	Epoch   uint64
 	Session string
 	Context string

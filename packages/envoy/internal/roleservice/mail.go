@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// copyHeader holds the rolelease.CopyRecord of a copy, in base64, so that no text of a sender stands in a
-// header.
 const copyHeader = "Envoy-Role-Copy"
 
 func newMail(stores Stores, options Options) *rolemailbox.Box {
@@ -51,8 +49,6 @@ func copyRecord(c rolemailbox.Copy) (rolelease.CopyRecord, error) {
 	return record, nil
 }
 
-// pageBytes counts a copy as its page carries it, with the comma before it. The box does not say whose
-// copy it is, so its longest project stands for the role's own, which is one of them.
 func pageBytes(c rolemailbox.Copy) int {
 	record, _ := copyRecord(c)
 	project := ""

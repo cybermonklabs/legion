@@ -14,9 +14,8 @@ import (
 )
 
 const (
-	passEvery = time.Minute
-	tidyEvery = time.Hour
-	// passAtOnce is how many roles a pass works on at one time, so that a slow one holds up no other.
+	passEvery  = time.Minute
+	tidyEvery  = time.Hour
 	passAtOnce = 16
 )
 
@@ -58,7 +57,6 @@ func (e *Engine) Pass(ctx context.Context) error {
 	return err
 }
 
-// passGroups notes who serves each group. It is an error while the clocks do not agree.
 func (e *Engine) passGroups(ctx context.Context) error {
 	var before time.Time
 	answer, err := twice(func() (Groups, error) {
@@ -82,8 +80,7 @@ type mailSight struct {
 	unreadable int
 	first      time.Time
 	suspended  bool
-	// seen is when the first message was stored that a live holder may see, zero for none.
-	seen time.Time
+	seen       time.Time
 }
 
 func (e *Engine) passMail(ctx context.Context) error {
@@ -174,7 +171,6 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 	return sight, errors.Join(expired, e.nudge(ctx, f.Facts, mail))
 }
 
-// mailboxOf lists what waits for one role now.
 func (e *Engine) mailboxOf(ctx context.Context, role rolelease.Role) (rolemailbox.Mailbox, error) {
 	boxes, err := e.mail.Waiting(ctx, rolemailbox.Name(role.Mailbox()))
 	if err != nil || len(boxes) == 0 {
@@ -183,7 +179,6 @@ func (e *Engine) mailboxOf(ctx context.Context, role rolelease.Role) (rolemailbo
 	return boxes[0], nil
 }
 
-// unread gives the mail of a role in stored order, on which the id of a wake rests.
 func unread(box rolemailbox.Mailbox) ([]rolelease.Unread, error) {
 	mail := make([]rolelease.Unread, len(box.Copies))
 	for i, c := range box.Copies {
@@ -210,8 +205,6 @@ func (e *Engine) serve(ctx context.Context, role rolelease.Role, do func(ctx con
 	return nil
 }
 
-// each does the n parts of some work. An error of one part stops no other, so each is logged here and
-// the first one is returned.
 func (e *Engine) each(ctx context.Context, n int, do func(i int) error) error {
 	var group errgroup.Group
 	group.SetLimit(passAtOnce)
@@ -235,8 +228,6 @@ func (e *Engine) each(ctx context.Context, n int, do func(i int) error) error {
 	return context.Cause(ctx)
 }
 
-// twice asks once more after an error, for a question about all roles: its answer that gets lost would
-// cost each of them a minute.
 func twice[T any](ask func() (T, error)) (T, error) {
 	answer, err := ask()
 	if err != nil {

@@ -23,7 +23,6 @@ func (e *Engine) Receipt(ctx context.Context, by rolelease.Caller, ask native.Ro
 func (e *Engine) Refuse(ctx context.Context, by rolelease.Caller, ask native.RoleRefuseRequest) native.RoleEndAnswer {
 	return e.settle(ctx, by, ask.RoleReceiptRequest, native.RoleCallVerbRefuse, endedByRefusal,
 		func(ctx context.Context, role rolelease.Role, r *reader, ref rolemailbox.Ref) (bool, error) {
-			// The reason goes into the log. Its case is a word of a fixed list, and its kind can be any text.
 			return e.mail.Refuse(ctx, rolemailbox.Name(role.Mailbox()), r, e.ender(role), ref, cmp.Or(ask.Reason.Case, "other"))
 		})
 }

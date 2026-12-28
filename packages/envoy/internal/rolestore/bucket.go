@@ -22,16 +22,13 @@ import (
 const KeptValues = 3
 
 const (
-	// unreadableWriter names this service in the count of records that a leader lists and cannot read.
 	unreadableWriter = "role_service"
-	// wakeKey is the one record of the links without a version: a secret of 32 random bytes.
-	wakeKey      = "wake-key"
-	wakeKeyBytes = 32
+	wakeKey          = "wake-key"
+	wakeKeyBytes     = 32
 )
 
 // Bucket is a roleservice.Bucket on a KV bucket.
 type Bucket struct {
-	// MarkerLife is how long the marker of a deletion stays. A server takes a second or more.
 	MarkerLife time.Duration
 
 	conn    *nats.Conn
@@ -94,8 +91,6 @@ func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, erro
 	return record, err
 }
 
-// ours says whether a value can be from this service, of whatever release: an older one must not take a
-// newer one's record for spoiled.
 func (b *Bucket) ours(key string, value []byte) bool {
 	if key == wakeKey && b.kv.Bucket() == bus.RoleSuccessionBucket {
 		return len(value) == wakeKeyBytes
@@ -106,8 +101,6 @@ func (b *Bucket) ours(key string, value []byte) bool {
 	return json.Unmarshal(value, &record) == nil && record.V != nil
 }
 
-// listed asks the leader's index, since the server says "not found" also for a record in a block that it
-// cannot open.
 func (b *Bucket) listed(ctx context.Context, key string) (bus.SubjectRead, error) {
 	return bus.ReadSubject(ctx, bus.JetStreamAPI{Requests: onConn{b.conn}},
 		b.stream(), "$KV."+b.kv.Bucket()+"."+key, unreadableWriter)

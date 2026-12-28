@@ -23,7 +23,6 @@ const (
 	legionWakes = contracts.LegionNoticeTopicPrefix + "wake"
 )
 
-// wakeSecret keeps the last answer of wakeKey.
 type wakeSecret struct {
 	mu     sync.Mutex
 	key    []byte
@@ -45,8 +44,6 @@ func (s *wakeSecret) keep(key []byte, now time.Time) {
 	s.key, s.readAt = key, now
 }
 
-// wakeKey is the secret of the ids that this service gives its wakes. Every replica has the same one, or
-// each of them would wake an agent of its own.
 func (e *Engine) wakeKey(ctx context.Context) ([]byte, error) {
 	now := e.now()
 	if key := e.wake.at(now); key != nil {
@@ -78,8 +75,6 @@ func (e *Engine) wakeKey(ctx context.Context) ([]byte, error) {
 	return nil, errContended
 }
 
-// nudge tells the holder of a role or the Legion daemons that this mail waits. A push needs no secret, so
-// it goes out also while nobody can read that.
 func (e *Engine) nudge(ctx context.Context, f rolelease.Facts, mail []rolelease.Unread) error {
 	key, err := e.wakeKey(ctx)
 	n := rolelease.NudgeFor(f, mail, e.public(ctx), key)
@@ -112,8 +107,6 @@ func (e *Engine) push(ctx context.Context, n rolelease.Nudge) error {
 	return e.stores.Notices.Push(ctx, subject, body)
 }
 
-// wakeSubjects are where the daemons that may know the role read. Every daemon reads the shared subject,
-// so a role of a private project goes to the lane of that project alone.
 func (e *Engine) wakeSubjects(ctx context.Context, role rolelease.Role) ([]string, error) {
 	public := rolelease.Yes
 	if role.Project != contracts.NoProject {

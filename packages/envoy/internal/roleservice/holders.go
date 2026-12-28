@@ -60,8 +60,6 @@ func (e *Engine) holders(ctx context.Context, after string) (native.RoleHoldersA
 	return e.fillPage(page, leases)
 }
 
-// fillPage adds holders as long as the answer stays within its limit, with room for the key that the
-// next page starts after.
 func (e *Engine) fillPage(page native.RoleHoldersAnswer, leases []rolelease.Lease) (native.RoleHoldersAnswer, error) {
 	empty, err := native.EncodeRoleHoldersAnswer(page)
 	if err != nil {

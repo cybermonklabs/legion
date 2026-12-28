@@ -9,58 +9,49 @@ import (
 
 const goneAfter = time.Hour
 
-// Presence is what the store of presences says about one process of a session.
+// Presence is what the store of presences says about one process of a session. If Read is false, the store
+// gave no answer, and the other fields count for nothing. Seen is zero if there is no record. Since is when
+// the store was made: every session writes its record again within one live window after it, so until then a
+// missing record is unknown.
 type Presence struct {
-	// Read is false if the store gave no answer. The other fields count for nothing then.
-	Read bool
-	// Seen is the store's time of the record, zero if there is none.
-	Seen time.Time
-	// Since is when the store was made. Every session writes its record again within one live window
-	// after it, so until then a missing record is unknown.
+	Read  bool
+	Seen  time.Time
 	Since time.Time
 }
 
-// Mark is what the store of suspend marks says about one session.
+// Mark is what the store of suspend marks says about one session. Stands is Unknown if the mark cannot be
+// read, and also if it can be missing because its store was lost. No two marks have the same ID.
 type Mark struct {
-	// Stands is Unknown if the mark cannot be read, or can be missing because its store was lost.
-	Stands Answer
-	// ID names a mark that stands. No two marks have the same one.
-	ID string
-	// EndedAt is when the last mark ended, zero if no trace of one is left.
+	Stands  Answer
+	ID      string
 	EndedAt time.Time
 }
 
-// Facts is what the stores say about one role. A zero Mark and a zero Presence are unknown.
+// Facts is what the stores say about one role. A zero Mark and a zero Presence are unknown, and both are
+// those of the session and the process that Named names. Lease is Lease{Role: role} if the role has none. Key
+// is that of a suspended role and counts only without a lease, so it has to be read then, and always for a
+// claim, for a release and for TidyKey. LeasesLostAt is when the leases of the role's group were last lost.
 type Facts struct {
-	// Lease is Lease{Role: role} if the role has none.
-	Lease Lease
-	// Key is the key of a suspended role, nil if there is none. It counts only without a lease, so
-	// it has to be read then, and always for a claim, for a release and for TidyKey.
-	Key *SuspendedRole
-	// Mark and Presence are those of the session and the process that Named names.
-	Mark     Mark
-	Presence Presence
-	// LeasesLostAt is when the leases of the role's group were last lost, zero for never. A claim and
-	// an act of the holder do not look at it.
+	Lease        Lease
+	Key          *SuspendedRole
+	Mark         Mark
+	Presence     Presence
 	LeasesLostAt time.Time
 	Now          time.Time
 }
 
-// Held is who holds a role now, for everybody but the session that a key of a suspended role names.
+// Held is who holds a role now, for everybody but the session that a key of a suspended role names. Holds is
+// Unknown if it rests on a mark that cannot be read, and State is empty if nobody knows it. Kept says whether
+// only a hard claim of another session takes the role. ByKey says that the lease was lost and that the key of
+// the suspended role keeps it.
 type Held struct {
-	// Holds says whether anybody holds the role. It is unknown if that rests on a mark that cannot be
-	// read. If it is No, the other fields are empty.
-	Holds  Answer
-	Holder *Holder
-	Epoch  uint64
-	// State is empty if it is unknown.
-	State native.HolderState
-	// Suspended says whether the holder's suspend mark stands.
+	Holds     Answer
+	Holder    *Holder
+	Epoch     uint64
+	State     native.HolderState
 	Suspended Answer
-	// Kept says whether only a hard claim of another session takes the role.
-	Kept Answer
-	// ByKey is a role whose lease was lost, and that the key of a suspended role keeps.
-	ByKey bool
+	Kept      Answer
+	ByKey     bool
 }
 
 // State is how the process counts at this time, empty if nobody can say.
@@ -114,14 +105,10 @@ func (f Facts) Held() Held {
 	return h
 }
 
-// justLost says that a role without a lease can still have a holder: the agents at work claim again
-// within one live window after the leases were lost.
 func (f Facts) justLost() bool {
 	return f.Lease.None() && f.Now.Sub(f.LeasesLostAt) < sessiontiming.LiveWindow
 }
 
-// shown is the state that an answer gives, empty if nobody can say. A suspended session comes back, so it
-// is never called gone.
 func (h Held) shown() native.HolderState {
 	switch {
 	case h.State != native.HolderGone || h.Suspended == No:

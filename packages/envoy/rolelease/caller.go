@@ -29,7 +29,8 @@ const (
 // Public says whether a project is public, Unknown while nobody can say.
 type Public = func(project string) Answer
 
-// RetryAfter is the wait in every answer that is unavailable: the first wait of a client library.
+// RetryAfter is the wait in every answer that is unavailable: the first wait of a client library. The answer
+// of a send has native.RoleUnavailableRetryMS, the one wait that its contract allows.
 const RetryAfter = 5 * time.Second
 
 const retryAfterMs = uint64(RetryAfter / time.Millisecond)
@@ -45,21 +46,19 @@ const (
 )
 
 // Caller is who calls, from the verified sign-in and never from the text of the call.
+//
+// Principal is an opaque text that is only compared, and goes into no log and no message. That of a session
+// is a digest, since the text behind it can hold an address. It is empty for a session whose sign-in names
+// none: two such sessions are not known to belong to one person. Owner is the program that suspends and
+// resumes the session.
 type Caller struct {
-	Kind CallerKind
-	// Principal is an opaque text that is only compared, and goes into no log and no message. It is empty
-	// for a session whose sign-in names none: two such sessions are not known to belong to one person.
-	// That of a daemon is the token of its project.
+	Kind      CallerKind
 	Principal string
-	// Session and Context are set for a CallerSession alone.
-	Session string
-	Context string
-	// Owner is the program that suspends and resumes the session, empty if its sign-in names none.
-	Owner string
-	// Projects are the projects that the token names.
-	Projects []string
-	// SeesAll is a service that no project is hidden from.
-	SeesAll bool
+	Session   string
+	Context   string
+	Owner     string
+	Projects  []string
+	SeesAll   bool
 }
 
 // Sees says whether the caller sees project: one that its token names, a public one, or

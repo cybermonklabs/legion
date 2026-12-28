@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// heldLeases decodes the copy of the leases, in the order of their keys, and passes over a key that is no
-// role. A lease that cannot be decoded is an error beside the others. It gives nil for no copy at all.
 func (e *Engine) heldLeases(ctx context.Context) ([]rolelease.Lease, error) {
 	records, err := twice(func() (map[string][]byte, error) { return e.stores.Held.All(ctx) })
 	if err != nil {
@@ -26,7 +24,7 @@ func (e *Engine) heldLeases(ctx context.Context) ([]rolelease.Lease, error) {
 		}
 		lease, err := rolelease.DecodeLease(role, records[key])
 		if err != nil {
-			undecodable = append(undecodable, err)
+			undecodable = append(undecodable, e.decoded(err))
 			continue
 		}
 		leases = append(leases, lease)
@@ -34,8 +32,6 @@ func (e *Engine) heldLeases(ctx context.Context) ([]rolelease.Lease, error) {
 	return leases, errors.Join(undecodable...)
 }
 
-// tidy is the hourly clean-up of the leases and the links. The keys of suspended roles are in step
-// after each pass already.
 func (e *Engine) tidy(ctx context.Context, held []rolelease.Lease) error {
 	leases := e.each(ctx, len(held), func(i int) error {
 		role := held[i].Role

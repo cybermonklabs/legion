@@ -23,50 +23,39 @@ var ErrNoReader = errors.New("rolelease: the sender reads no notices")
 type Sender struct {
 	Kind      CallerKind
 	Principal string
-	// Session is the verified session of a CallerSession, or the one that another caller states. It is
-	// empty for none.
-	Session string
+	Session   string
 }
 
 func (s Sender) nobody() bool { return s.Kind == CallerOperator && s.Session == "" }
 
-// Mentions are the projects that a message names, by the listener's rule for a frame. NewCopy adds the
-// role's own.
+// Mentions are the projects that a message names, by the listener's rule for a frame. NewCopy adds the role's
+// own. Placed is false for a message that this rule cannot place in any project.
 type Mentions struct {
 	Projects []string
-	// Placed is false for a message that this rule cannot place in any project.
-	Placed bool
+	Placed   bool
 }
 
 // Message is what a send brings about its message.
 type Message struct {
-	To   Role
-	From Sender
-	// ID is the message id that the caller gave. A retry has the same one.
-	ID string
-	// Origin is the subject on which the message was sent.
+	To     Role
+	From   Sender
+	ID     string
 	Origin string
 	Mentions
-	// NoticeID and NoticeEventID are random ids of 32 lowercase hexadecimal characters.
 	NoticeID      string
 	NoticeEventID string
-	// DaemonLane is the subject where a CallerDaemon reads its notices.
-	DaemonLane string
+	DaemonLane    string
 }
 
-// CopyRecord is what the mailbox keeps of a message beside its text. Every later decision about the
-// message rests on it and never on the text.
+// CopyRecord is what the mailbox keeps of a message beside its text. Every later decision about the message
+// rests on it and never on the text. The ids of the notice of its end are fixed before there is a notice, so
+// a notice that is sent twice is dropped once. NoticeTo is empty if there is nobody to tell.
 type CopyRecord struct {
 	Origin string
-	// Digest is the publication digest of a page.
 	Digest string
 	Mentions
-	From Sender
-	// NoticeTo is the subject where the sender reads notices, empty for an operator that named no session:
-	// there is nobody to tell.
-	NoticeTo string
-	// NoticeID and NoticeEventID are the ids of the notice of its end. They are fixed before there is a
-	// notice, so a notice that is sent twice is dropped once.
+	From          Sender
+	NoticeTo      string
 	NoticeID      string
 	NoticeEventID string
 }

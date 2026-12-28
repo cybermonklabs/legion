@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/rolemailbox"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -16,21 +17,16 @@ const SendRateLimited = "sender_rate_limited"
 // role and the caller's own source.
 type SendRequest struct {
 	Role, Project string
-	// ID is the message id that the caller gave. A retry has the same one.
-	ID string
-	// Origin is the subject on which it was sent.
-	Origin string
-	// Mode is rolelease.ModeOrdinary or rolelease.ModeConnectedOnly.
-	Mode     string
-	Envelope []byte
-	// KnowsStored is as in rolelease.SendInput.
-	KnowsStored bool
+	ID            string
+	Origin        string
+	Mode          string
+	Envelope      []byte
+	KnowsStored   bool
 }
 
 // SendAnswer is the answer of a send.
 type SendAnswer struct {
 	rolelease.SendAnswer
-	// EventID is that of the stored message, for a send that was delivered or stored.
 	EventID string
 }
 
@@ -42,7 +38,8 @@ func (e *Engine) Send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 	case errors.Is(err, ErrListenerServes), errors.Is(err, ErrInvalidSend):
 		return SendAnswer{}, err
 	case err != nil:
-		return SendAnswer{SendAnswer: rolelease.SendAnswer{Result: rolelease.SendUnavailable, RetryAfterMs: e.later(ctx, "send", ask.Role, err)}}, nil
+		e.later(ctx, "send", ask.Role, err)
+		return SendAnswer{SendAnswer: rolelease.SendAnswer{Result: rolelease.SendUnavailable, RetryAfterMs: native.RoleUnavailableRetryMS}}, nil
 	}
 	return answer, nil
 }
@@ -108,8 +105,6 @@ func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 	return SendAnswer{}, errContended
 }
 
-// store decides a send, and stores its copy if the decision wants it. in then says that the copy is
-// there.
 func (e *Engine) store(ctx context.Context, in *rolelease.SendInput, role rolelease.Role, m message) (rolelease.SendDecision, error) {
 	decision, err := e.decide(ctx, in, role, m)
 	if err != nil || !decision.Store {
@@ -128,8 +123,6 @@ func (e *Engine) store(ctx context.Context, in *rolelease.SendInput, role rolele
 	return decision, err
 }
 
-// decide looks for the copy before a refusal counts: an earlier try can have stored it and lost the
-// answer.
 func (e *Engine) decide(ctx context.Context, in *rolelease.SendInput, role rolelease.Role, m message) (rolelease.SendDecision, error) {
 	decision := rolelease.Send(*in)
 	if decision.Answer.Result != rolelease.SendRefused || in.Found {
@@ -143,8 +136,6 @@ func (e *Engine) decide(ctx context.Context, in *rolelease.SendInput, role rolel
 	return rolelease.Send(*in), err
 }
 
-// tellOf tells of a message that is stored now. It reads the facts again, since another session can have
-// claimed the role after the decision. The next pass repeats what fails here.
 func (e *Engine) tellOf(ctx context.Context, group Group, role rolelease.Role, m message) {
 	f, err := e.read(ctx, group, role, false)
 	if err == nil {

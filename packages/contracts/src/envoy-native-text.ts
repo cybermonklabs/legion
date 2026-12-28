@@ -37,7 +37,6 @@ export function textBytes(text: string): Uint8Array {
 
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-/** The order of two texts by their UTF-8 bytes, which is Go's. `<` orders them by their UTF-16 units. */
 export function compareUtf8(a: string, b: string): number {
   const left = textBytes(a);
   const right = textBytes(b);
@@ -150,14 +149,11 @@ export function nestsPastGoDepth(text: string): boolean {
   return false;
 }
 
-/** What the value of a JSON object does not show: its text, and whether it names a member twice. */
 export interface NativeJsonSource {
   readonly text: string;
   readonly doubled: boolean;
 }
 
-/** The value of the JSON `text` as Go reads it: of a member that an object names twice it keeps the
- *  last, as encoding/json does. It gives `sources` the source of each object. */
 export function readNativeJson(text: string, sources?: WeakMap<object, NativeJsonSource>): unknown {
   if (nestsPastGoDepth(text)) {
     throw new SyntaxError(

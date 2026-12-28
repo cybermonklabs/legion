@@ -27,9 +27,9 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/presence"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
-// noStores is a program that has the calls' connection alone.
 func noStores(conn *nats.Conn) *Shifts {
 	return &Shifts{
 		Calls:  func() (*nats.Conn, error) { return conn, nil },
@@ -38,8 +38,6 @@ func noStores(conn *nats.Conn) *Shifts {
 	}
 }
 
-// leaves is a hub that ends each connection after this time. It asks the hub as the program does, since that
-// is the first request of a connection.
 func leaves(left time.Duration) func(context.Context, *nats.Conn) (time.Duration, error) {
 	return func(ctx context.Context, conn *nats.Conn) (time.Duration, error) {
 		_, err := conn.RequestWithContext(ctx, natsgrant.LoginSubject, nil)
@@ -47,10 +45,7 @@ func leaves(left time.Duration) func(context.Context, *nats.Conn) (time.Duration
 	}
 }
 
-// service is the whole program with stores on a real server, which gives no connection an end.
 type service struct {
-	// url is one server for the calls and their answers. A server drops a call that another one routes to it
-	// for a subscriber that has just gone, so over two of them a call can get no answer at a change.
 	url   string
 	admin *nats.Conn
 	base  string
@@ -93,7 +88,6 @@ func startService(t *testing.T, trusted TrustedScopes, left func(context.Context
 	return s
 }
 
-// ask makes one call as a client library does, with the stated scope in the header.
 func (s *service) ask(t *testing.T, subject, replies string, scope *native.CanonicalScope, request []byte) []byte {
 	t.Helper()
 	message := &nats.Msg{Subject: subject, Data: request, Header: nats.Header{}}
@@ -229,7 +223,30 @@ func TestWhatACallerHears(t *testing.T) {
 	require.Equal(t, native.RoleChainRefusalUnknownProtocol, refused.Reason)
 }
 
-// TestAForeignInboxGetsNoAnswer sends a call whose answer would go to somebody else.
+func TestTheRecordsOfASessionNameNoPerson(t *testing.T) {
+	t.Parallel()
+	principal := func(session string, scope native.CanonicalScope) string {
+		scope.Owner = "owner-1"
+		caller := callerOf(native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: session, Session: session, Scope: scope}, "context-1")
+		require.Equal(t, rolelease.Caller{
+			Kind: rolelease.CallerSession, Principal: caller.Principal, Session: session, Context: "context-1", Owner: "owner-1", Projects: scope.Projects,
+		}, caller)
+		return caller.Principal
+	}
+	readOnly := named("ACME")
+	readOnly.ReadOnly = true
+	one := principal("ses_a", named("ACME"))
+	require.Regexp(t, "^[0-9a-f]{64}$", one)
+	require.Equal(t, one, principal("ses_b", named("ACME")), "two sessions of one person")
+	for what, other := range map[string]native.CanonicalScope{
+		"another person": behind("person:hopper@example.com", named("ACME")), "other projects": named("ACME", "CORE"), "a read-only sign-in": readOnly,
+	} {
+		require.NotEqual(t, one, principal("ses_a", other), what)
+	}
+}
+
+// TestAForeignInboxGetsNoAnswer sends a call whose answer would go to somebody else, and the question of
+// Dispatch alone, who holds every role, from a session.
 func TestAForeignInboxGetsNoAnswer(t *testing.T) {
 	t.Parallel()
 	s := startService(t, nil, leaves(time.Hour))
@@ -241,9 +258,11 @@ func TestAForeignInboxGetsNoAnswer(t *testing.T) {
 	victim, err := s.admin.SubscribeSync("_INBOX_envoy.session.ses_victim.>")
 	require.NoError(t, err)
 	require.NoError(t, s.admin.PublishRequest(subject, "_INBOX_envoy.session.ses_victim.x", []byte("{}")))
-	testwait.Until(t, "the refusal in the log", func() (string, bool) {
+	ofDispatch := native.RoleServicePrefix + holdersVerb + ".session.ses_victim." + contextID
+	require.NoError(t, s.admin.PublishRequest(ofDispatch, "_INBOX_envoy.session.ses_victim."+contextID+".x", []byte("{}")))
+	testwait.Until(t, "both refusals in the log", func() (string, bool) {
 		logs := s.logs.String()
-		return logs, strings.Contains(logs, "role call not answered")
+		return logs, strings.Count(logs, "role call not answered") == 2
 	})
 	pending, _, err := victim.Pending()
 	require.NoError(t, err)

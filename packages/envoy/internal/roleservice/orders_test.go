@@ -31,8 +31,7 @@ var (
 const (
 	orderSeeds  = 10_000
 	orderShards = 16
-	// noticeID begins the id of a notice. An engine makes up the rest, so no order of calls can hold it.
-	noticeID = "notice.role."
+	noticeID    = "notice.role."
 )
 
 // Two engines share one world, which lets one store call go at a time, in the order of the seed. Each
@@ -60,7 +59,6 @@ func TestTwoEnginesInEveryOrder(t *testing.T) {
 	}
 }
 
-// firstProblem plays one of the parts of the seeds until one shows a problem. The seed is 0 if none does.
 func firstProblem(t *testing.T, plant planted, part, parts uint64) (seed uint64, problem string, order []string) {
 	var found sync.Once
 	var over atomic.Bool
@@ -225,7 +223,6 @@ var orderRole = rolelease.Role{Project: "ACME", Name: "reviewer"}
 
 type actKey struct{}
 
-// act is one call that a client has under way.
 type act struct {
 	id      int
 	what    string
@@ -236,14 +233,12 @@ type act struct {
 	over    atomic.Bool
 }
 
-// held is a store call that waits until the seed lets it go.
 type held struct {
 	act  *act
 	call storetest.Call
 	goes chan struct{}
 }
 
-// client is whoever calls: a session that can hold the role, a sender or a pass.
 type client struct {
 	by      rolelease.Caller
 	process string
@@ -254,7 +249,6 @@ type client struct {
 	busy    bool
 }
 
-// orders is one seed at work.
 type orders struct {
 	rng     *rand.Rand
 	world   *storetest.World
@@ -272,12 +266,10 @@ type orders struct {
 	order     []string
 	problem   string
 
-	agents []*client
-	sender *client
-	passes [2]*client
-	mark   rolelease.Mark
-	// kept is the step since which the mark stands and the lease or the key keeps the role for the
-	// suspended session, 0 while they do not.
+	agents   []*client
+	sender   *client
+	passes   [2]*client
+	mark     rolelease.Mark
 	kept     int
 	pushes   int
 	notices  int
@@ -339,8 +331,6 @@ func newOrders(seed uint64, plant planted) *orders {
 	return r
 }
 
-// fixWakeKey writes the secret of the wakes' ids, which an engine would make up, so that a seed gives the
-// same ids each time.
 func (r *orders) fixWakeKey() {
 	if _, err := r.world.Links.Write(context.Background(), "wake-key", []byte(strings.Repeat("k", 32)), 0); err != nil {
 		panic(err)
@@ -385,8 +375,6 @@ func (r *orders) hold(ctx context.Context, call storetest.Call, do func() error)
 	}
 }
 
-// holder is the session that the stores keep the role for: that of the lease or, without a lease, that of
-// the key of a suspended role.
 func (r *orders) holder() string {
 	if lease := r.lease(); !lease.None() {
 		if lease.Holder == nil {
@@ -421,7 +409,6 @@ func (r *orders) key() (key rolelease.SuspendedRole, found bool) {
 	return key, err == nil
 }
 
-// keyStands says whether the key keeps the role for the suspended session, also once the leases are lost.
 func (r *orders) keyStands() bool {
 	key, found := r.key()
 	if !found || r.mark.Stands != rolelease.Yes || key.Mark != r.mark.ID || r.holder() != key.Session {
@@ -431,8 +418,6 @@ func (r *orders) keyStands() bool {
 	return lease.None() || lease.Epoch == key.Epoch
 }
 
-// taken judges a lease that has just landed. No soft claim takes a role that was already kept for the
-// suspended session when the claim began.
 func (r *orders) taken(by *act, holder string) {
 	if r.kept != 0 && r.kept < by.started && by.what == native.RoleClaimModeSoft+" claim" && holder == by.client.by.Session {
 		r.fail("%s took the role of a suspended session with a soft claim", holder)
@@ -451,7 +436,6 @@ func (r *orders) fail(format string, args ...any) {
 	}
 }
 
-// begin starts a call. Its answer is taken by ended, once every goroutine rests.
 func (r *orders) begin(c *client, what string, receipt *native.RoleReceiptRequest, call func(ctx context.Context, e *roleservice.Engine) (ended func())) {
 	r.ids++
 	a := &act{id: r.ids, what: what, client: c, started: r.step, receipt: receipt}
@@ -470,7 +454,6 @@ func (r *orders) begin(c *client, what string, receipt *native.RoleReceiptReques
 	}()
 }
 
-// settle waits until each goroutine rests, and takes the answers that are in.
 func (r *orders) settle() {
 	synctest.Wait()
 	r.acts = slices.DeleteFunc(r.acts, func(a *act) bool {
@@ -487,7 +470,6 @@ func (r *orders) settle() {
 	}
 }
 
-// goOn lets one waiting call go.
 func (r *orders) goOn() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -629,8 +611,6 @@ func (r *orders) claim(a *client, mode string) {
 	})
 }
 
-// judge holds an answer to the second statement: whoever acts under an epoch after a newer one was
-// answered changes nothing.
 func (r *orders) judge(a *client, what, result, good string, epoch uint64, started int) {
 	r.note("%s hears %s for its %s", a.by.Session, result, what)
 	if result == good && slices.ContainsFunc(r.epochs, func(newer answeredEpoch) bool { return newer.epoch > epoch && newer.at < started }) {
@@ -719,7 +699,7 @@ func (r *orders) release(a *client, mode string) {
 }
 
 func (r *orders) messageOf(copyID string) *message {
-	from := rolelease.Sender{Kind: rolelease.CallerSession, Principal: r.sender.by.Principal, Session: r.sender.by.Session}
+	from := rolelease.Sender{Kind: rolelease.CallerSession, Session: r.sender.by.Session}
 	for _, m := range r.messages {
 		if rolelease.CopyID(from, m.id, orderRole) == copyID {
 			return m
@@ -728,7 +708,6 @@ func (r *orders) messageOf(copyID string) *message {
 	return nil
 }
 
-// send sends the first message without an answer again, or a new one.
 func (r *orders) send() {
 	i := slices.IndexFunc(r.messages, func(m *message) bool { return !m.settled })
 	if i < 0 {
@@ -754,8 +733,6 @@ func (r *orders) send() {
 	})
 }
 
-// ownerActs is the owner of the first agent. It stops the agent once the key of its role stands. It
-// resumes in the order that it promises: the session starts, and then the mark ends.
 func (r *orders) ownerActs() {
 	a := r.agents[0]
 	switch {
@@ -783,9 +760,6 @@ func (r *orders) resume() {
 	r.world.Mark(a.by.Session, r.mark)
 }
 
-// lose makes one store again, empty. It happens once in a seed. The leases are lost for longer than an act
-// may run, so no claim that was judged by them writes into the new store. The loss opens the role of a
-// suspended session that has no key yet.
 func (r *orders) lose() {
 	if r.lost != "" {
 		return
@@ -818,7 +792,6 @@ func (r *orders) lose() {
 	}
 }
 
-// hear takes the pushes and the notices. Half of the pushes get lost.
 func (r *orders) hear() {
 	pushes := r.world.Pushes()
 	for _, push := range pushes[r.pushes:] {
@@ -851,7 +824,6 @@ func (r *orders) hear() {
 	r.notices = len(notices)
 }
 
-// finish lets every call go until nobody has one under way.
 func (r *orders) finish() {
 	r.settle()
 	for len(r.acts) > 0 && r.problem == "" {
@@ -863,8 +835,6 @@ func (r *orders) finish() {
 	}
 }
 
-// close ends a seed with a holder that has claimed last. It hears of three messages only from the
-// passes, since their first pushes are lost. Then nothing may be left.
 func (r *orders) close() {
 	r.finish()
 	r.note("the end begins")
@@ -893,7 +863,6 @@ func (r *orders) close() {
 	r.checkMessages()
 }
 
-// heardPush is a push of the last pass, which the end does not lose.
 func (r *orders) heardPush(a *client) bool {
 	pushes := r.world.Pushes()
 	return len(pushes) > 0 && strings.Contains(pushes[len(pushes)-1].Subject, "."+a.by.Session+".")

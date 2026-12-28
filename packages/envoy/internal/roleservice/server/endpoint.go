@@ -16,8 +16,7 @@ import (
 )
 
 const (
-	maxSends = 32
-	// drainLook is how often Stop looks whether the endpoint's subscriptions are gone.
+	maxSends  = 32
 	drainLook = 20 * time.Millisecond
 )
 
@@ -33,8 +32,7 @@ type Endpoint struct {
 	service micro.Service
 	slots   chan struct{}
 	places  chan struct{}
-	// others are the subscriptions of the connection that are not the endpoint's.
-	others int
+	others  int
 }
 
 // Serve subscribes the endpoint on conn. A connection that is not made yet subscribes once it is. Where the
@@ -61,7 +59,6 @@ func Serve(conn *nats.Conn, sender Sender, trusted TrustedScopes, sends *Sends, 
 // Stop takes no new request and returns once each one that it took is answered, or once ctx ends.
 func (e *Endpoint) Stop(ctx context.Context) error {
 	stopped := e.service.Stop()
-	// The service only begins to drain. The requests that the server has sent to it already still come.
 	for e.conn.NumSubscriptions() > e.others && !e.conn.IsClosed() && ctx.Err() == nil {
 		wait(ctx, drainLook)
 	}
