@@ -1,4 +1,4 @@
--- 20261225020023_outbox_role_given_up_notes.up.sql
+-- 20261228151240_outbox_role_given_up_notes.up.sql
 --
 -- The stretches of roles' kept lanes that Envoy gave up unread, which the outbox tells each role's
 -- live holder of (internal/dispatch/outbox/role_given_up_notes.go). The outbox reads each
@@ -25,7 +25,7 @@
 -- one neither reads nor writes the table, which is what a rolling update requires of a migration
 -- (`internal/dispatch/store/README.md`).
 --
--- Before rolling back past `20261225020023_outbox_role_given_up_notes`, run this query and roll
+-- Before rolling back past `20261228151240_outbox_role_given_up_notes`, run this query and roll
 -- back only when it answers `0`, or let the outbox post first:
 --
 --     select count(*) from outbox_role_given_up_notes where posted_at is null;
@@ -56,7 +56,17 @@ create table outbox_role_given_up_notes (
 
 create index outbox_role_given_up_notes_unposted on outbox_role_given_up_notes (role, noted_at) where posted_at is null;
 
--- The read role reads each column: none holds a credential, a key, a token or its hash.
-grant select (attempt_count, forward_unconfirmed, from_at, from_sequence, holder, id, keep_for,
-  message_id, next_attempt_at, noted_at, posted_at, reason, replaced_stream, role, stream_id,
-  through_at, through_sequence) on public.outbox_role_given_up_notes to dispatch_reader;
+-- The read role dispatch_reader reads only the columns a migration grants it
+-- (20261224052013_dispatch_reader_columns.up.sql). None of these columns holds a credential, a key,
+-- a token or its hash, so each is granted here. This migration is numbered after that one, so in a
+-- fresh database its grant comes after that migration's revoke.
+do $$
+begin
+  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    return;
+  end if;
+  grant select (attempt_count, forward_unconfirmed, from_at, from_sequence, holder, id, keep_for,
+    message_id, next_attempt_at, noted_at, posted_at, reason, replaced_stream, role, stream_id,
+    through_at, through_sequence) on public.outbox_role_given_up_notes to dispatch_reader;
+end
+$$;
