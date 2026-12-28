@@ -21,6 +21,12 @@
     "content_sha256_source": {
       "type": "string"
     },
+    "current_sha256": {
+      "type": "string"
+    },
+    "digest_owed": {
+      "type": "boolean"
+    },
     "documents": {
       "items": {
         "$ref": "#/components/schemas/AskApprovalDocument"
@@ -31,6 +37,9 @@
       "type": "string"
     },
     "latest_version": {
+      "type": "integer"
+    },
+    "query_revision": {
       "type": "integer"
     },
     "reason": {

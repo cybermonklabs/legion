@@ -1,0 +1,35 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "author": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "removed": {
+      "type": "boolean"
+    },
+    "text": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "id",
+    "ref",
+    "project",
+    "author",
+    "text"
+  ],
+  "type": "object"
+}

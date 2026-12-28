@@ -1,0 +1,37 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "checks": {
+      "items": {
+        "$ref": "#/components/schemas/Item"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "digest": {
+      "type": "string"
+    },
+    "requirements": {
+      "items": {
+        "$ref": "#/components/schemas/Item"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "revision": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "revision",
+    "digest",
+    "requirements",
+    "checks"
+  ],
+  "type": "object"
+}

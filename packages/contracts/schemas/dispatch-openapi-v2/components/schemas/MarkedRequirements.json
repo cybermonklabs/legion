@@ -1,0 +1,15 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "requirements_as_nodes": {
+      "type": "boolean"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "requirements_as_nodes"
+  ],
+  "type": "object"
+}

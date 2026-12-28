@@ -1,0 +1,85 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "checks": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "decisions": {
+      "items": {
+        "$ref": "#/components/schemas/Source"
+      },
+      "type": "array"
+    },
+    "fields": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "newest_result": {
+      "$ref": "#/components/schemas/Result"
+    },
+    "parent": {
+      "$ref": "#/components/schemas/Source"
+    },
+    "parent_id": {
+      "type": "string"
+    },
+    "parent_kind": {
+      "type": "string"
+    },
+    "rank": {
+      "type": "string"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "revision": {
+      "type": "string"
+    },
+    "serves": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "state": {
+      "type": "string"
+    },
+    "targets": {
+      "items": {
+        "$ref": "#/components/schemas/Source"
+      },
+      "type": "array"
+    },
+    "text": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "id",
+    "ref",
+    "state",
+    "revision",
+    "parent_kind",
+    "parent_id",
+    "rank",
+    "text",
+    "fields",
+    "parent"
+  ],
+  "type": "object"
+}

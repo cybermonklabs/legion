@@ -1,0 +1,108 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "actor": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "carried_from": {
+      "type": "string"
+    },
+    "check_block_id": {
+      "type": "string"
+    },
+    "check_issue_key": {
+      "type": "string"
+    },
+    "check_sha256": {
+      "type": "string"
+    },
+    "check_version": {
+      "type": "integer"
+    },
+    "commit_sha": {
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "event_seq": {
+      "type": "integer"
+    },
+    "excluded": {
+      "type": "integer"
+    },
+    "failed": {
+      "type": "integer"
+    },
+    "id": {
+      "type": "string"
+    },
+    "issue_key": {
+      "type": "string"
+    },
+    "negative_control": {
+      "type": "string"
+    },
+    "observed": {
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    },
+    "retracted": {
+      "$ref": "#/components/schemas/CheckResultRetracted"
+    },
+    "role": {
+      "type": "string"
+    },
+    "run": {
+      "type": "string"
+    },
+    "screenshots": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "session": {
+      "type": "string"
+    },
+    "skipped": {
+      "type": "integer"
+    },
+    "surface": {
+      "type": "string"
+    },
+    "verdict": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "issue_key",
+    "project",
+    "check_issue_key",
+    "check_block_id",
+    "check_version",
+    "check_sha256",
+    "role",
+    "surface",
+    "run",
+    "observed",
+    "commit_sha",
+    "negative_control",
+    "failed",
+    "skipped",
+    "excluded",
+    "verdict",
+    "screenshots",
+    "session",
+    "actor",
+    "created_at"
+  ],
+  "type": "object"
+}

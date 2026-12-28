@@ -49,6 +49,9 @@
     "project": {
       "type": "string"
     },
+    "query_revision": {
+      "type": "integer"
+    },
     "reason": {
       "type": [
         "null",
