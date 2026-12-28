@@ -3,12 +3,12 @@
 # must fail: TestAFirstConnectionThatGoesSilentKeepsNobodyOutForLong/at-the-key-of-the-labels
 --- a/packages/envoy/cmd/cipherd/login_database.go
 +++ b/packages/envoy/cmd/cipherd/login_database.go
-@@ -118,7 +118,7 @@
+@@ -116,7 +116,7 @@
+ 	if err := l.migrateWhereDue(ctx); err != nil {
+ 		return err
  	}
- 	reading, cancel := context.WithTimeout(ctx, loginDatabaseRead)
+-	reading, cancel := context.WithTimeout(ctx, loginDatabaseRead)
++	reading, cancel := context.WithCancel(ctx)
  	defer cancel()
--	key, err := l.LabelKey(reading)
-+	key, err := l.LabelKey(ctx)
+ 	key, err := l.LabelKey(reading)
  	if err != nil {
- 		if errors.Is(err, pgx.ErrNoRows) {
- 			unread = natscallout.NoRow
