@@ -26,15 +26,18 @@ import (
 // (keptAsRecorded); the evaluator fills it. Rules is what the last complete read of the default
 // branch's rules found beside the names they require. Private is whether that read found the
 // repository private: false where it found it public or no read recorded it, so the check run
-// writes rank text for every reader of a public repository (rankText). Bot is the merge bot's
-// facts of a repository whose bot mode is not off (BotView.Facts), nil for any other; the
-// evaluator fills it too.
+// writes rank text for every reader of a public repository (rankText). EventCIEvidence is whether
+// the read took the repository's CI evidence in the event serving mode (ci_lane_serving): that mode
+// is one for the whole read, so a repository with no pull request, or none whose facts were read,
+// carries it too. Bot is the merge bot's facts of a repository whose bot mode is not off
+// (BotView.Facts), nil for any other; the evaluator fills it too.
 type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
 	Rules                        BranchRules `json:",omitzero"`
 	Private                      bool        `json:",omitempty"`
 	BotHeadChecks                bool        `json:",omitempty"`
+	EventCIEvidence              bool        `json:",omitempty"`
 	ApprovalCheck                ApprovalCheck
 	PullRequests                 []PullRequest
 	MergeGroups                  []string
@@ -44,10 +47,10 @@ type Snapshot struct {
 	Unread                       string
 	GiveWay                      bool
 	GitHubReadinessCompleteAt    *time.Time `json:",omitempty"`
-	readAt                       *time.Time
-	Published                    []string
-	Bot                          *BotFacts `json:",omitempty"`
-	approvalCarry                map[conflicts.ForwardMergePair]rankEligibility
+	readAt        *time.Time
+	Published     []string
+	Bot           *BotFacts `json:",omitempty"`
+	approvalCarry map[conflicts.ForwardMergePair]rankEligibility
 }
 
 // BranchRules is what a complete read of a branch's rules found beside the names they require: by
@@ -115,17 +118,21 @@ type Holder struct {
 // PullRequestVerdict is the window's verdict of one pull request, and its line in its head's
 // summary. Wait is what a pull request that waits for the queue cap (WaitsForCap) waits on.
 type PullRequestVerdict struct {
-	Number              int
-	Kind                VerdictKind
-	Holders             []Holder
-	Unread              []string
+	Number  int
+	Kind    VerdictKind
+	Holders []Holder
+	Unread  []string
 	Causes              map[string]string
 	PeerReadUntil       time.Time
 	peerReadOnly        bool
 	ConflictReadPending bool
 	Wait                CapWait
-	LowerLayer          int
-	Line                string
+	LowerLayer int
+	Line       string
+	// judgedNotJudged is whether the window judged this pull request Not judged and publishes it
+	// as a conflict with the default branch (render), so the decision journal can record the
+	// judgement rather than the published verdict (decisionsOf).
+	judgedNotJudged bool
 }
 
 // CapWait is what a pull request that waits for the queue cap (WaitsForCap) waits on when judged.
@@ -169,8 +176,8 @@ type HeadVerdict struct {
 // While places are short, the list is in the order the cap gives them places (admit); else it is
 // in the order of the heads.
 type Evaluation struct {
-	Judgement        int64
-	PassAt           time.Time
+	Judgement int64
+	PassAt time.Time
 	InputFingerprint string
 	Heads            []HeadVerdict
 	Admissions       []Admission
@@ -197,21 +204,24 @@ type Admission struct {
 const maxChain = 30
 
 type window struct {
-	s                 Snapshot
-	checkMode         bool
-	prs               []PullRequest
-	readiness         []Readiness
-	priority          []rankEligibility
-	trunk             []string
-	trunkKnown        []bool
-	chain             [][]int
-	reach             []map[int]bool
-	sources           []rankSources
+	s Snapshot
+	checkMode  bool
+	prs        []PullRequest
+	readiness  []Readiness
+	priority   []rankEligibility
+	trunk      []string
+	trunkKnown []bool
+	chain [][]int
+	reach []map[int]bool
+	sources []rankSources
 	runSources        [][]int
 	unreadLayer       []Readiness
 	strictQueueUnread []bool
-	atHead            map[string][]int
-	flying            []bool
+	atHead map[string][]int
+	flying []bool
+	// judgedOnly leaves out render's publication of a base-settled run (render), so a test can
+	// compare what the window publishes with what it judged (export_test.go).
+	judgedOnly bool
 	// staleLandings is each landing the conflict worker could not judge because the layer's own
 	// stack is not up to date (staleAnswers), which a run reads of itself (judgeRun).
 	staleLandings map[landingChange]bool
@@ -509,6 +519,9 @@ func (w *window) holder(i int) bool {
 	return w.priority[i] == rankEligible && w.readyOnDefault(i)
 }
 
+// stackUnread is whether pull request i is a layer of a stack whose run its stack does not show
+// now: the merge bot leaves it out with its stack not read, so it holds nothing, and what it would
+// hold is not judged (unread).
 func (w *window) stackUnread(i int) bool {
 	return len(w.chain[i]) > 1 && w.stackRun(i) == nil
 }
@@ -583,6 +596,9 @@ func (w *window) joinsStack(i, q int) bool {
 	return slices.ContainsFunc(w.atHead[w.prs[i].Head], func(m int) bool { return m != i && w.stackMates(m, q) })
 }
 
+// stackMates is whether pull requests i and j are layers of one stack as their stacks show it
+// now: one GitHub stack read now at both heads (nativeStack), or one's validated stack run
+// (stackRun) lands the other.
 func (w *window) stackMates(i, j int) bool {
 	if a, ok := w.nativeStack(i); ok {
 		if b, ok := w.nativeStack(j); ok && a == b {
@@ -831,6 +847,9 @@ type judgement struct {
 	peerReadOnly     bool
 	conflictReadOnly bool
 	lowerLayer       int
+	// baseSettled is whether the worker found this run's landing to conflict with the default
+	// branch while no fact of its own is unread and no question of its own is unanswered.
+	baseSettled bool
 }
 
 type unreadFactKinds uint8
@@ -1076,6 +1095,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 			}
 		}
 	}
+	baseSettled := baseConflict && !subjectUnread && !runUnread && !(w.s.BotHeadChecks && QueuePlaceUnread(p))
 	switch {
 	case w.s.GiveWay:
 		return judgement{kind: GivesWay, unread: unread, subjectUnread: true}
@@ -1083,12 +1103,12 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 		return judgement{kind: NotJudged, unread: unread, subjectUnread: true, unanswered: true, runUnread: runUnread,
 			conflictReadOnly: unread.kinds == unreadConflict && !baseConflict && len(holders) == 0}
 	case len(holders) > 0:
-		return judgement{kind: Held, holders: holders, unread: unread, subjectUnread: subjectUnread, runUnread: runUnread}
+		return judgement{kind: Held, holders: holders, unread: unread, subjectUnread: subjectUnread, runUnread: runUnread, baseSettled: baseSettled}
 	case len(unread.names) > 0:
-		return judgement{kind: NotJudged, unread: unread, subjectUnread: subjectUnread, runUnread: runUnread,
+		return judgement{kind: NotJudged, unread: unread, subjectUnread: subjectUnread, runUnread: runUnread, baseSettled: baseSettled,
 			peerReadOnly: unread.kinds == unreadPeer && !baseConflict && w.canDeferPeerRead(i)}
 	case baseConflict:
-		return judgement{kind: ConflictsWithBase}
+		return judgement{kind: ConflictsWithBase, baseSettled: baseSettled}
 	}
 	return judgement{kind: Free}
 }
@@ -1195,21 +1215,23 @@ func (w *window) renderPass(judged []headJudgement, admissions []Admission) Eval
 
 // headJudgement is one head's verdict before its copy is written: its subjects (members, in
 // number order), each one's judgement, the places in members of its top ready subjects (tops),
-// the place of the queued subject that keeps its check successful (queued, -1 for none), and
-// whether the queue cap keeps the run published there (kept, decided in admit). Where a member
-// keeps its own verdict because a fact of its own run is not read (ownRun, combineHead), shared
-// holds what every member would show of its top subjects, which the queue cap reads (admit), so
-// such a keep changes no other member's place or admission; shared and ownRun are nil where no
-// member keeps one.
+// the place of the queued subject that keeps its check successful (queued, -1 for none),
+// whether the queue cap keeps the run published there (kept, decided in admit), and whether each
+// member's own run is base-settled (judgement.baseSettled), which only render reads. Where a
+// member keeps its own verdict because a fact of its own run is not read (ownRun, combineHead),
+// shared holds what every member would show of its top subjects, which the queue cap reads
+// (admit), so such a keep changes no other member's place or admission; shared and ownRun are
+// nil where no member keeps one.
 type headJudgement struct {
-	head    string
-	members []int
-	judged  []judgement
-	shared  []judgement
-	ownRun  []bool
-	tops    []int
-	queued  int
-	kept    bool
+	head        string
+	members     []int
+	judged      []judgement
+	shared      []judgement
+	ownRun      []bool
+	tops        []int
+	queued      int
+	kept        bool
+	baseSettled []bool
 }
 
 // at is member m's verdict as the queue cap reads it: the verdict of the head's top subjects,
@@ -1318,14 +1340,28 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 			queued = k
 		}
 	}
-	return headJudgement{head: head, members: members, judged: judged, shared: shared, ownRun: ownRunKept, tops: tops, queued: queued}
+	baseSettled := make([]bool, len(own))
+	for k, j := range own {
+		baseSettled[k] = j.baseSettled
+	}
+	return headJudgement{head: head, members: members, judged: judged, shared: shared, ownRun: ownRunKept, tops: tops, queued: queued, baseSettled: baseSettled}
 }
 
+// render is the check run of a judged head: its conclusion, its title and each subject's line of
+// its summary, and whether the run published there is kept as it is (kept). It publishes a
+// base-settled member that is Not judged as a conflict with the default branch: GitHub holds that
+// run until the default branch is merged in, whatever the unread fact says. Only the published
+// verdict changes; the head's judgement, the replay and the queue cap's admissions keep Not judged.
 func (w *window) render(h headJudgement) HeadVerdict {
 	verdict := HeadVerdict{Head: h.head, Conclusion: "success", Kept: h.kept, PullRequests: make([]PullRequestVerdict, len(h.members)), Rank: w.postRank(h.members)}
 	for k, i := range h.members {
 		j := h.judged[k]
+		published := j.kind == NotJudged && h.baseSettled[k] && !w.judgedOnly
+		if published {
+			j = judgement{kind: ConflictsWithBase}
+		}
 		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, Unread: j.unread.names, Causes: j.unread.causes, Wait: j.wait, LowerLayer: j.lowerLayer}
+		verdict.PullRequests[k].judgedNotJudged = published
 		verdict.PullRequests[k].peerReadOnly = j.peerReadOnly
 		verdict.PullRequests[k].ConflictReadPending = j.conflictReadOnly
 		if j.kind == Held || j.kind == NotJudged || j.kind == WaitsForCap || j.kind == WaitsForLayer {

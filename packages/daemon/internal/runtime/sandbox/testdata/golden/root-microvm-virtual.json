@@ -25,12 +25,12 @@
           "legion.dev/settings-overlays": "{\"roles\":{\"architect\":{\"operator\":[],\"own\":[]},\"implementer\":{\"operator\":[],\"own\":[]},\"merger\":{\"operator\":[],\"own\":[]},\"planner\":{\"operator\":[],\"own\":[]},\"reviewer\":{\"operator\":[],\"own\":[]},\"tester\":{\"operator\":[],\"own\":[]}},\"arms\":[]}"
         },
         "labels": {
+          "example.com/metadata": "denied",
           "legion.dev/issue": "LEGION-208",
           "legion.dev/project": "legion",
           "legion.dev/sandbox": "microvm",
           "legion.dev/tree": "LEGION-208",
-          "legion.dev/workspace": "virtual",
-          "theorem.dev/metadata": "denied"
+          "legion.dev/workspace": "virtual"
         }
       },
       "spec": {
@@ -157,7 +157,7 @@
               "--owner",
               "1000:1000",
               "--git-cache",
-              "https://git-cache-serving.git-cache.svc.cluster.local",
+              "https://git-cache.example.test",
               "--git-cache-ca-file",
               "/etc/git-cache/ca.crt",
               "--git-token-file",
@@ -253,7 +253,7 @@
               },
               {
                 "name": "LEGION_GIT_CACHE_URL",
-                "value": "https://git-cache-serving.git-cache.svc.cluster.local/sjawhar/legion-smoke"
+                "value": "https://git-cache.example.test/sjawhar/legion-smoke"
               },
               {
                 "name": "LEGION_GIT_CACHE_CA_FILE",

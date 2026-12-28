@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"net"
 	"net/url"
@@ -131,6 +130,7 @@ type Config struct {
 	Capabilities                Capabilities
 	RoleTypes                   []plan.Type
 	WorkerBackends              map[claim.Role]runtime.Backend
+	CodexIssues                 []string
 	Answers                     *Answers
 	RoleConfigFiles             map[claim.Role][]string
 	Models                      []string
@@ -260,6 +260,7 @@ type fileConfig struct {
 	Counts                      map[string]int
 	RoleTypes                   []plan.Type
 	WorkerBackends              map[claim.Role]runtime.Backend
+	CodexIssues                 []string
 	Answers                     *answersFile
 	RoleConfigFiles             map[claim.Role][]string
 	Models                      []string
@@ -353,17 +354,20 @@ func readKeys(root *yaml.Node) (fileConfig, error) {
 		return file, nil
 	}
 	for i := 0; i+1 < len(root.Content); i += 2 {
-		key, value := root.Content[i].Value, root.Content[i+1]
+		keyNode, value := root.Content[i], root.Content[i+1]
+		key := keyNode.Value
 		var err error
 		descriptor, modelled := topLevelByName[key]
 		switch {
+		case key == codexIssuesKey && (keyNode.Kind != yaml.ScalarNode || keyNode.Tag != "!!str"):
+			return fileConfig{}, fmt.Errorf("%s must be a literal key", key)
 		case modelled:
 			err = descriptor.Read(value, key, &file)
 		case warnedKeys[key] != "":
 			file.Warnings = append(file.Warnings,
 				fmt.Sprintf("setting %s changes nothing: %s", key, warnedKeys[key]))
 		default:
-			err = classify(root.Content[i])
+			err = classify(keyNode)
 		}
 		if err != nil {
 			return fileConfig{}, err
@@ -1092,13 +1096,11 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	}
 	resolveControllerP0(file, &cfg)
 	cfg.BlockerMergeEndsWait = file.BlockerMergeEndsWait != nil && *file.BlockerMergeEndsWait
-	if err := checkSlackChannels(cfg); err != nil {
-		return Config{}, err
-	}
 	if file.Capabilities != nil {
 		cfg.Capabilities = *file.Capabilities
 	}
 	cfg.WorkerBackends = file.WorkerBackends
+	cfg.CodexIssues = file.CodexIssues
 	cfg.RoleConfigFiles, cfg.Models = file.RoleConfigFiles, file.Models
 	if err := checkRoleConfigFiles(cfg); err != nil {
 		return Config{}, err
@@ -1134,6 +1136,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	}
 	cfg.Hooks = settleHooks(file.Hooks, configDir)
 	if err := checkDeploymentRoleKeys(cfg); err != nil {
+		return Config{}, err
+	}
+	if err := cfg.CheckCodex(); err != nil {
 		return Config{}, err
 	}
 	if cfg.Runtime.Name == "kubernetes" {
@@ -1221,18 +1226,6 @@ func checkTmuxProviderKeyNames(file fileConfig) error {
 	for _, key := range file.ProviderKeys {
 		if why := runtime.PaneVariableRefusal(key.Env, ""); why != "" {
 			return fmt.Errorf("provider_keys names %s: %s", key.Env, why)
-		}
-	}
-	return nil
-}
-
-func checkSlackChannels(cfg Config) error {
-	if cfg.ControllerLaunch == ControllerLaunchDaemon && cfg.Runtime.Kubernetes != nil && cfg.Runtime.Kubernetes.AgentSecrets != nil {
-		return nil
-	}
-	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
-		if len(cfg.Projects[key].SlackChannels) > 0 {
-			return fmt.Errorf("%s.slack_channels needs controller: daemon and runtime.kubernetes.agent_secrets: Slack replies need the daemon-launched controller enrolled with the secrets broker, which grants it the Slack bot token (LEGION_SLACK_BOT_TOKEN)", projectField(key, cfg.Projects[key]))
 		}
 	}
 	return nil

@@ -15,6 +15,7 @@ var stoppedSending = map[supervise.ClaimState]string{
 }
 
 func TestTheDaemonSendsNoClaimStateAnEntryTookOutAndStillRecordsEach(t *testing.T) {
+	t.Parallel()
 	states := claimStates(t)
 	if len(states) == 0 {
 		t.Fatal("read no claim state from the supervise package: this proves nothing")
@@ -32,6 +33,7 @@ func TestTheDaemonSendsNoClaimStateAnEntryTookOutAndStillRecordsEach(t *testing.
 }
 
 func TestClaimSuspensionRemovedContractServesTheStrandedStandInBelowItsEntry(t *testing.T) {
+	t.Parallel()
 	entry := entryNumber(claimSuspensionRemovedContract)
 	handler := stateServer(t, State{}, nil)
 	for _, tc := range []struct {
