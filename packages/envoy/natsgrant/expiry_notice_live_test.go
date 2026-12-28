@@ -22,9 +22,17 @@ func checkExpiryNoticeReadBack(t *testing.T, hub expiryGrantHub) {
 	require.NoError(t, err, "Dispatch's user connects")
 	t.Cleanup(outbox.Close)
 	stored, err := outbox.LastStoredMessage(ctx, bus.KeptExpiredSubject(role))
-	require.NoError(t, err, "Dispatch's user reads the notice")
+	require.NoError(t, err, "Dispatch's user reads the notice on the subject the previous release reads")
 	var read bus.KeptCopyExpiry
 	require.NoError(t, json.Unmarshal(stored.Data, &read))
 	require.Equal(t, notice, read)
 	require.Equal(t, bus.KeptExpiryMsgID(role, 3), stored.MsgID)
+	taken, err := outbox.TakeKeptNotices(ctx, 2)
+	require.NoError(t, err, "Dispatch's user pulls the notice from its durable")
+	require.Len(t, taken, 1, "Dispatch's durable holds the one notice")
+	require.Equal(t, bus.KeptNoticeExpiredSubject(role), taken[0].Subject)
+	var pulled bus.KeptCopyExpiry
+	require.NoError(t, json.Unmarshal(taken[0].Data, &pulled))
+	require.Equal(t, notice, pulled)
+	require.NoError(t, taken[0].Ack(), "Dispatch's user acknowledges the notice")
 }
