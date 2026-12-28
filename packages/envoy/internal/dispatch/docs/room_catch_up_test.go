@@ -110,7 +110,7 @@ func awaitCatchUpLane(t *testing.T, service *Service) {
 	}
 }
 
-func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markdown string) {
+func rebuiltSeed(t *testing.T, markdown string) []byte {
 	t.Helper()
 	tree, err := parseInput(markdown)
 	if err != nil {
@@ -120,6 +120,54 @@ func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markd
 	if err != nil {
 		t.Fatalf("encode the rebuilt document: %v", err)
 	}
+	return seed
+}
+
+func rebuildAsTheBuildBefore(t *testing.T, database *store.Store, artifactID, markdown string) {
+	t.Helper()
+	seed := rebuiltSeed(t, markdown)
+	ctx := testwait.Context(t)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the build before's rebuild: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+		t.Fatalf("lock the document for the build before's rebuild: %v", err)
+	}
+	stored, err := readHistoryHead(ctx, tx, artifactID)
+	if err != nil {
+		t.Fatalf("read the head the build before's rebuild replaces: %v", err)
+	}
+	head := stored.head + 1
+	for _, deletion := range []string{
+		`delete from doc_updates where artifact_id = $1`,
+		`delete from doc_checkpoints where artifact_id = $1`,
+		`delete from doc_snapshots where artifact_id = $1`,
+		`delete from doc_guarded_ranges where artifact_id = $1`,
+		`delete from doc_compaction_owed where artifact_id = $1`,
+	} {
+		if _, err := tx.Exec(ctx, deletion, artifactID); err != nil {
+			t.Fatalf("%s for the build before's rebuild: %v", deletion, err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into doc_updates (artifact_id, version, update, content_changed)
+		values ($1, $2, $3, true)
+	`, artifactID, head, seed); err != nil {
+		t.Fatalf("seed the build before's rebuild: %v", err)
+	}
+	if _, err := tx.Exec(ctx, announceAsTheBuildBefore, artifactID, head, "the-build-before"); err != nil {
+		t.Fatalf("announce the build before's rebuild: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the build before's rebuild: %v", err)
+	}
+}
+
+func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markdown string) {
+	t.Helper()
+	seed := rebuiltSeed(t, markdown)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -130,11 +178,11 @@ func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markd
 		t.Fatalf("lock the document: %v", err)
 	}
 	persist := NewPgVersioned(database)
-	head, err := persist.head(ctx, tx, artifactID)
+	stored, err := readHistoryHead(ctx, tx, artifactID)
 	if err != nil {
-		t.Fatalf("read the head the rebuild replaces: %v", err)
+		t.Fatalf("read the head and the generation the rebuild replaces: %v", err)
 	}
-	if _, err := persist.RebuildTx(ctx, tx, artifactID, head, seed); err != nil {
+	if _, err := persist.RebuildTx(ctx, tx, artifactID, persistence.Version(stored.head), stored.generation, seed); err != nil {
 		t.Fatalf("rebuild the stored history: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -347,28 +395,42 @@ func TestARemoteUpdateCreditsNoLocalPeerAndAttributesNoAskBlock(t *testing.T) {
 	}
 }
 
+// TestARebuildOnTheOtherProcessClosesAResidentRoom: a rebuild by either build closes the room this
+// process holds. The build before raises no generation and its head goes up, so there the lowest
+// stored version is the only sign that the history the room holds is gone.
 func TestARebuildOnTheOtherProcessClosesAResidentRoom(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
-	runCatchUps(t, pair.taskA)
-	browser := connectPeer(t, pair.serverA.URL, pair.artifactID, "alice")
-	if err := browser.WaitForText(peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID), 10*time.Second); err != nil {
-		t.Fatal(err)
-	}
+	for _, build := range []struct {
+		name       string
+		rebuild    func(t *testing.T, database *store.Store, artifactID, markdown string)
+		generation int64
+	}{
+		{"this build's rebuild", replaceStoredHistory, 1},
+		{"the build before's rebuild", rebuildAsTheBuildBefore, 0},
+	} {
+		t.Run(build.name, func(t *testing.T) {
+			t.Parallel()
+			pair := newProcessPair(t)
+			runCatchUps(t, pair.taskA)
+			browser := connectPeer(t, pair.serverA.URL, pair.artifactID, "alice")
+			if err := browser.WaitForText(peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID), 10*time.Second); err != nil {
+				t.Fatal(err)
+			}
+			cursor := pair.taskA.cursorOf(pair.taskA.srv.GetDoc(pair.artifactID))
+			if cursor == nil {
+				t.Fatal("this process holds no room of the document its browser reads")
+			}
+			through := cursor.heldThrough()
 
-	replaceStoredHistory(t, pair.database, pair.artifactID, "Rebuilt elsewhere.\n")
-	select {
-	case <-browser.Ended:
-	case <-testwait.Context(t).Done():
-		t.Fatalf("the browser's socket was still open after the rebuild at the test's give-up; its copy holds %q", peerMarkdown(browser))
-	}
-	waitForNoLiveDocument(t, pair.taskA, pair.artifactID)
-	again := connectPeer(t, pair.serverA.URL, pair.artifactID, "alice")
-	if err := again.WaitForText(peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID), 10*time.Second); err != nil {
-		t.Fatal(err)
-	}
-	if markdown := peerMarkdown(again); !strings.Contains(markdown, "Rebuilt elsewhere.") {
-		t.Fatalf("the reloaded room serves %q, want the rebuilt document", markdown)
+			build.rebuild(t, pair.database, pair.artifactID, "Rebuilt elsewhere.\n")
+			if generation, _ := docRoomStateRow(t, pair.database, pair.artifactID); generation != build.generation {
+				t.Fatalf("the rebuild left generation %d, want %d", generation, build.generation)
+			}
+			if low, head := lowestStoredVersion(t, pair.database, pair.artifactID), storedHead(t, pair.database, pair.artifactID); low != through+1 || head != through+1 {
+				t.Fatalf("the rebuilt history runs from version %d to %d, want the one version %d, just past the room's %d", low, head, through+1, through)
+			}
+			requireSocketEndedAndReloadsNewHistory(t, pair, browser, build.name, "Rebuilt elsewhere.\n", "First.")
+		})
 	}
 }
 
@@ -473,6 +535,7 @@ func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing
 	room := service.srv.GetDoc(artifactID)
 
 	caught := make(chan struct{})
+	var endedInWindow, closedInWindow, lockWaited bool
 	service.beforeSettleCommit = func(settling string) {
 		if settling != artifactID {
 			return
@@ -482,12 +545,29 @@ func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing
 			defer close(caught)
 			service.catchUps.catchUp(context.Background(), artifactID)
 		}()
-		waitFor(t, roomWait(t), "the catch-up to confirm its verdict under the document's lock", func() bool {
-			return waitingAdvisoryLocks(t, database) > 0
+		waitFor(t, roomWait(t), "the catch-up to end or to wait on the document's lock", func() bool {
+			select {
+			case <-caught:
+				endedInWindow = true
+				return true
+			default:
+			}
+			lockWaited = waitingAdvisoryLocks(t, database) > 0
+			return lockWaited
 		})
+		closedInWindow = endedInWindow && service.srv.GetDoc(artifactID) != room
 	}
 	settleCurrentGeneration(t, service, artifactID)
 	testwait.Receive(t, "the catch-up to finish once the settlement committed", caught)
+	if lockWaited {
+		t.Fatal("the catch-up inside the settlement's commit window waited on the document's lock: it counted the repair's in-flight versions as held")
+	}
+	if !endedInWindow {
+		t.Fatal("the catch-up did not end inside the settlement's commit window")
+	}
+	if closedInWindow {
+		t.Fatal("the catch-up inside the settlement's commit window closed the room")
+	}
 	if service.srv.GetDoc(artifactID) != room {
 		t.Fatal("the room was closed under this process's own repairing settlement")
 	}
@@ -717,7 +797,7 @@ func listenForDocumentChanges(t *testing.T, database *store.Store) <-chan docume
 
 const listenerRedialed = "(the test's listener redialed)"
 
-func requireAnnouncement(t *testing.T, heard <-chan documentHeadNotification, artifactID string, head int64, sender, what string) {
+func requireAnnouncement(t *testing.T, heard <-chan documentHeadNotification, artifactID string, head, generation int64, sender, what string) {
 	t.Helper()
 	for _, want := range []string{documentHeadChannel, documentChangedChannel} {
 		got := testwait.Receive(t, what+": the "+want+" announcement", heard)
@@ -734,8 +814,12 @@ func requireAnnouncement(t *testing.T, heard <-chan documentHeadNotification, ar
 		if err := json.Unmarshal([]byte(got.payload), &announced); err != nil {
 			t.Fatalf("%s: decode the head announcement %q: %v", what, got.payload, err)
 		}
-		if announced != (documentHead{R: artifactID, V: head, P: sender}) {
-			t.Fatalf("%s: the head announcement is %+v, want %+v", what, announced, documentHead{R: artifactID, V: head, P: sender})
+		if announced.G == nil {
+			t.Fatalf("%s: the head announcement %+v carries no generation, want %d", what, announced, generation)
+		}
+		if announced.R != artifactID || announced.V != head || announced.P != sender || *announced.G != generation {
+			t.Fatalf("%s: the head announcement is {R:%s V:%d P:%s G:%d}, want {R:%s V:%d P:%s G:%d}",
+				what, announced.R, announced.V, announced.P, *announced.G, artifactID, head, sender, generation)
 		}
 	}
 }
@@ -754,6 +838,20 @@ func requireNoAnnouncement(t *testing.T, database *store.Store, heard <-chan doc
 	}
 }
 
+type announcementFence struct {
+	persist    *PgVersioned
+	artifactID string
+}
+
+const fenceSender = "the-fence"
+
+func newAnnouncementFence(t *testing.T, database *store.Store) *announcementFence {
+	t.Helper()
+	persist := NewPgVersioned(database)
+	persist.processID = fenceSender
+	return &announcementFence{persist: persist, artifactID: createIssueDocument(t, database, 900, "# Fence")}
+}
+
 func TestADurableAppendIsAnnouncedOnlyWhenItsTransactionCommits(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -768,6 +866,7 @@ func TestADurableAppendIsAnnouncedOnlyWhenItsTransactionCommits(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin the append: %v", err)
 		}
+		defer func() { _ = tx.Rollback(ctx) }()
 		version, err := persist.AppendUpdateTx(ctx, tx, artifactID, paragraphUpdate(), true)
 		if err != nil {
 			t.Fatalf("append an update: %v", err)
@@ -783,7 +882,7 @@ func TestADurableAppendIsAnnouncedOnlyWhenItsTransactionCommits(t *testing.T) {
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatalf("commit the append: %v", err)
 		}
-		requireAnnouncement(t, heard, artifactID, int64(version), "process-under-test", "a committed append")
+		requireAnnouncement(t, heard, artifactID, int64(version), 0, "process-under-test", "a committed append")
 		requireNoAnnouncement(t, database, heard, "after the committed append's one announcement")
 	}
 }
@@ -800,7 +899,7 @@ func TestAJoinedTransactionAnnouncesEachDocumentOnceWithItsLastVersion(t *testin
 	if err != nil {
 		t.Fatalf("begin the transaction: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	agent := model.Actor{Kind: "session", ID: "agent-session"}
@@ -818,8 +917,57 @@ func TestAJoinedTransactionAnnouncesEachDocumentOnceWithItsLastVersion(t *testin
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
-	requireAnnouncement(t, heard, artifactID, last, service.ProcessID(), "the joined transaction's commit")
+	requireAnnouncement(t, heard, artifactID, last, 0, service.ProcessID(), "the joined transaction's commit")
 	requireNoAnnouncement(t, service.store, heard, "after the commit's one announcement")
+}
+
+// One transaction a caller joined can append to several documents - an accept writes a document
+// and the issue's own - and owes each of them one room state row write and one announcement at
+// its commit, whatever it appended: the row holds the last version it appended to that document,
+// at the generation the row held, since an append replaces no history (Ledger.announceAppends).
+func TestOneJoinedTransactionAnnouncesEachDocumentOnce(t *testing.T) {
+	t.Parallel()
+	service, firstID := newTestService(t)
+	service.settle = time.Hour
+	secondID := createIssueDocument(t, service.store, 2, "# Second")
+	for _, artifactID := range []string{firstID, secondID} {
+		seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
+	}
+	heard := listenForDocumentChanges(t, service.store)
+	ctx := context.Background()
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	joined, ledger := service.Join(ctx, tx)
+	defer ledger.Discard()
+	agent := model.Actor{Kind: "session", ID: "agent-session"}
+	last := map[string]int64{}
+	for _, artifactID := range []string{firstID, secondID} {
+		for _, paragraph := range []string{"Agent's first.", "Agent's second."} {
+			if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "insert", Markdown: paragraph, After: "Second."}}, agent, nil); err != nil {
+				t.Fatalf("apply %q to %s: %v", paragraph, artifactID, err)
+			}
+		}
+		write := joinedLiveWrite(joined, artifactID)
+		if write == nil || len(write.versions) != 2 {
+			t.Fatalf("the transaction did not append twice to %s, so nothing here is tested", artifactID)
+		}
+		last[artifactID] = int64(write.versions[1])
+	}
+	requireNoAnnouncement(t, service.store, heard, "before the commit")
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	requireAnnouncement(t, heard, firstID, last[firstID], 0, service.ProcessID(), "the first document's announcement")
+	requireAnnouncement(t, heard, secondID, last[secondID], 0, service.ProcessID(), "the second document's announcement")
+	requireNoAnnouncement(t, service.store, heard, "after the commit's one announcement per document")
+	for _, artifactID := range []string{firstID, secondID} {
+		if generation, head := docRoomStateRow(t, service.store, artifactID); generation != 0 || head != last[artifactID] {
+			t.Fatalf("the room state row of %s is (%d, %d), want (0, %d)", artifactID, generation, head, last[artifactID])
+		}
+	}
 }
 
 func TestARebuildAnnouncesTheDocumentsChange(t *testing.T) {
@@ -835,7 +983,7 @@ func TestARebuildAnnouncesTheDocumentsChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rebuild the document: %v", err)
 	}
-	requireAnnouncement(t, heard, artifactID, report.Head, "", "the rebuild")
+	requireAnnouncement(t, heard, artifactID, report.Head, 1, "", "the rebuild")
 }
 
 func paragraphUpdate() []byte {
