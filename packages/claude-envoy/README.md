@@ -1011,7 +1011,7 @@ configuration directory, so put `env -u CLAUDE_CONFIG_DIR` in front of the comma
 default `~/.claude`. Each scope that holds the plugin (user, project) updates on its own, so run
 the update in each one.
 Each release publishes its own changelog entries into its GitHub release body, rendered from the
-fragments its own commits added, and each fragment stays under `.changes/unreleased/`.
+fragments its own commits added under `.changes/unreleased/`.
 `CHANGELOG.md` is the history before that and stops where the fragments begin.
 
 ## How a message reaches the model
