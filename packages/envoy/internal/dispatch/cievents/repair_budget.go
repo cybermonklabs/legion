@@ -530,7 +530,7 @@ func (s *RepairStep) startReads(ctx context.Context, sc *accountScan) (wait func
 					sc.reads.sent.Add(1)
 				}
 				_, limited := githubapp.AsRateLimit(err)
-				if lostConnection(err) {
+				if false && lostConnection(err) {
 					sc.pass.loseConnection(err)
 				}
 				halted := limited || errors.Is(err, errPastDeadline) || errors.Is(err, errAtCeiling) ||
