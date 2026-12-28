@@ -24,7 +24,7 @@ func (s ownStores) holds(stream string) bool {
 
 func (c *Client) keepOperatorMade(conn *nats.Conn) {
 	if c.operatorMade {
-		markOperatorMade(conn, ownStores{notificationStream: c.streamConfig != nil, buckets: c.keptBuckets})
+		markOperatorMade(conn, ownStores{notificationStream: c.streamConfig != nil, buckets: c.buckets()})
 	}
 }
 
