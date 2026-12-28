@@ -77,13 +77,13 @@ The 4 open INFRA-8489 PRs (#14608, #14997, #14706, #8145) touch none of the 8 mp
 - More nested checkouts that the name-agnostic walk found in `/work/.tmp` beyond DiskClean's list (all test fixtures or harness copies by author and file names; content not compared): `Test*` dirs, `ci-leg-retire.pxL2KZ`, `graph-checks.1wHREBJurG`, `label-features-label-*`, `mergewindow-*`, `outside-case-patch.A9HOuXzK`, `probe.*`, `revprobe.*`, `ratchet-controls-60e1ztmi`, `ratchet-split-budget.reTIog`, `reach-v3.1sKpsJJ3`, `search-review.thSWfFgT`, `session/tmp*`, `session/bun-test.*`, `tmp.dFIQcplHTW`, `tmp.pdk1Ly8sQA`, `tmp7ldk7zhm`. Full list: `out/git-paths.tsv` (318 `.git` paths; 31 unreadable dirs, 29 of which vanished during the walk and 2 are sealed test dirs).
 - `/work/infra9347` itself (briefs, reports, DiskClean's salvage tarballs) is in /work only.
 
-## Resume (written 2026-12-28T08:0XZ, see the final timestamp line)
+## Resume (written 2026-12-28T08:01:16Z)
 
 Branches pushed (sha read back from origin):
 - `scratch/infra-9347-lastcopy-mp-phases` `d1d859adc77fca08c62c1473e2dfa785bfc2bc8c`
 - `scratch/infra-9347-lastcopy-mp-gomax` `e1b613b1f3b3078d3f19e5279f99ef51d7fd996c`
-- 38 commit scratch branches: `/work/infra9347/last-copy-sweep/out/absent-push-out.tsv` and `out/exists-push-out.tsv`. A row with status other than PUSHED, or a sha missing from the file compared with `out/absent-push-in.tsv`/`out/exists-push-in.tsv`, must be pushed again: `python3 -I scripts/push_commits.py /work/worktrees/legion/infra-9347-lastcopy <in> <out>` (it appends; the create-only lease refuses a ref that exists).
-- `scratch/infra-9347-lastcopysweep-wip`: the scripts and this report (see the timestamp line).
+- 38 commit scratch branches, all PUSHED and read back with `ls-remote` (27 in `/work/infra9347/last-copy-sweep/out/absent-push-out.tsv`, 11 in `out/exists-push-out.tsv`; columns: sha, ref, remote sha, status, source checkout and ref).
+- `scratch/infra-9347-lastcopysweep-wip`: the scripts, this report and the small inputs, under `lastcopy/last-copy-sweep/` (first push `08e7dabc95027b6e81c5013d029c2e915466c06a`; see the wip line below for the latest).
 
 Done: items 1 and 2; the 38 commits; the controls.
 
@@ -91,6 +91,6 @@ Exact next step: the orphan content check (items 3 and 4). Job `bg_5586` (`blobc
 
 Files needed: `/work/infra9347/last-copy-sweep/scripts/*.py`, `out/live-tips.txt` (live origin tips at 06:50Z; rebuild from `git ls-remote origin` if stale), `out/orphan2-in.tsv`, `out/controls.tsv`, `out/controls/`, `out/checkouts-all.jsonl`, `out/census-summary.txt`, `out/gh-commits.jsonl`, `out/main.gitignore`, `out/sizes.tsv`, `out/git-paths.tsv`.
 
-Jobs running at 08:10Z: `bg_5586` (orphan blobcheck, local only). No hosted runs.
+Jobs running when this was written: `bg_5586` (all orphans, `out/orphan2-out.tsv`) and `bg_5758` (ci-leg-retire alone, `out/orphan-ci-leg-retire-out.tsv`); both local, both end with the restart. If either output file exists after the restart, check that it ends with the last input row before you use it. No hosted runs.
 
 Workspace: `/work/worktrees/legion/infra-9347-lastcopy` (made with `agent-workspace`; remove with `agent-workspace rm legion infra-9347-lastcopy` when the sweep ends). Nothing was deleted.
