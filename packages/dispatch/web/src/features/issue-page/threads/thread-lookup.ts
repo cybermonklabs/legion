@@ -23,7 +23,7 @@ export type ThreadLookup =
       readonly thread: readonly ThreadRecord[];
     }
   | { readonly kind: "missing" }
-  | { readonly kind: "failed"; readonly retry: () => void };
+  | { readonly kind: "failed"; readonly retry: () => void; readonly retrying: boolean };
 
 const RECORD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -129,6 +129,7 @@ export function useThreadLookup(
   if (failed.length === 0) return { kind: "missing" };
   return {
     kind: "failed",
+    retrying: failed.some((answer) => answer.retrying),
     retry: () => {
       for (const answer of failed) answer.retry();
     },
@@ -142,6 +143,7 @@ interface Answer {
   readonly out: boolean;
   readonly failed: boolean;
   readonly retry: () => void;
+  readonly retrying: boolean;
 }
 
 function answerOf(
@@ -155,6 +157,7 @@ function answerOf(
     out: read.isPending,
     queryKey,
     retry: () => void read.refetch(),
+    retrying: read.fetchStatus !== "idle",
     source: read.data,
   };
 }

@@ -33,7 +33,12 @@ import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
-import { armHandOff, endPressOnLeaving, useFocusPlace } from "./components/focus-place";
+import {
+  armHandOff,
+  endPressOnLeaving,
+  takeFocusOfReplaced,
+  useFocusPlace,
+} from "./components/focus-place";
 import { heldPress } from "./components/held-press";
 import { armBarFor } from "./components/narrow-bar";
 import {
@@ -349,17 +354,23 @@ function SignInPage(): ReactNode {
   );
 }
 
-function ConnectionErrorPage({ onRetry }: { onRetry: () => void }): ReactNode {
+function ConnectionErrorPage({
+  onRetry,
+  retrying,
+}: {
+  onRetry: () => void;
+  retrying: boolean;
+}): ReactNode {
   return (
     <ShellMessagePage title="Couldn't reach Dispatch.">
       <div className="mt-4" role="alert">
         {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
         <button
           className={`text-sm font-medium underline ${linkText} ${linkHoverText}`}
-          onClick={onRetry}
+          {...heldPress(retrying, onRetry)}
           type="button"
         >
-          Retry
+          {retrying ? "Retrying…" : "Retry"}
         </button>
       </div>
     </ShellMessagePage>
@@ -735,6 +746,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const connection = useLiveSocketPill();
 
   const mainRef = useRef<HTMLElement | null>(null);
+  const takeMain = useCallback((main: HTMLElement | null) => {
+    mainRef.current = main;
+    takeFocusOfReplaced(main);
+  }, []);
   useKeyboardFit(mainRef, fillsViewport);
   useColumnEdges(mainRef, true);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -1136,7 +1151,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             {...(!issueFrame && !fillsViewport ? { [DOCUMENT_SCROLL_ATTRIBUTE]: "" } : {})}
             data-testid="main-content"
             id="main-content"
-            ref={mainRef}
+            ref={takeMain}
             tabIndex={-1}
           >
             <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
@@ -1348,7 +1363,12 @@ export function AuthGate(): ReactNode {
       <ShellSkeleton />
     );
   }
-  return <ConnectionErrorPage onRetry={() => void whoAmI.refetch()} />;
+  return (
+    <ConnectionErrorPage
+      onRetry={() => void whoAmI.refetch()}
+      retrying={whoAmI.fetchStatus !== "idle"}
+    />
+  );
 }
 
 export function App(): ReactNode {

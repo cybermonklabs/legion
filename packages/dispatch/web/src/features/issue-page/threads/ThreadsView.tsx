@@ -137,7 +137,7 @@ export function ThreadsView({
           <FailedReadLine
             message={ANSWER_LINES.threads_unreadable}
             onRetry={lookup.retry}
-            retrying={false}
+            retrying={lookup.retrying}
           />
         ) : null
       ) : newThread ? (

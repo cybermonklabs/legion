@@ -197,6 +197,52 @@ test("opening References reads its first page and leaves Referenced by closed", 
   }
 });
 
+test("Show more references is held while it reads, and hands the focus on once the last page is in", async () => {
+  const user = userEvent.setup();
+  const last = Promise.withResolvers<void>();
+  const { getIssueReferences, listArtifacts, view } = renderTab([artifact], async (shape) => {
+    if (shape.counts === "only") {
+      return { references_count: 51, referenced_by_count: 0, truncated: false };
+    }
+    const offset = shape.offset ?? 0;
+    if (offset > 0) await last.promise;
+    return {
+      items: Array.from({ length: offset === 0 ? 50 : 1 }, (_, i) => ({
+        also_references: false,
+        row: {
+          node: graphNode({ id: `link-${offset + i}`, kind: "issue" }),
+          name: `Linked issue ${offset + i}`,
+          kinds: ["mentions"],
+          via: { id: "CORE-1", kind: "issue" },
+        },
+      })),
+      limit: 50,
+      offset,
+      total: 51,
+    };
+  });
+  try {
+    await user.click(await screen.findByText("References (51)"));
+    const more = await screen.findByRole("button", { name: "Show more references" });
+    act(() => more.focus());
+    await user.keyboard("{Enter}");
+    await user.keyboard("{Enter}");
+    expect(getIssueReferences).toHaveBeenCalledTimes(3);
+    expect(document.activeElement).toBe(more);
+
+    await act(async () => last.resolve());
+    await screen.findByText("Linked issue 50");
+    await afterFrameAndTasks();
+    expect(more.isConnected).toBe(false);
+    expect(document.activeElement).not.toBe(document.body);
+    console.log("ZZ refs", document.activeElement?.outerHTML.slice(0, 200));
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+  }
+});
+
 test("a closed issue's Artifacts tab refuses a new document and an upload before a file is picked", async () => {
   const user = userEvent.setup();
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact], noReferences, {

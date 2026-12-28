@@ -13,6 +13,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
+import { afterFrameAndTasks } from "../../../__tests__/frames";
 import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
 import { prependEventToLog } from "../../../api/event-feed";
@@ -503,6 +504,54 @@ describe("live updates (R14)", () => {
     } finally {
       joined.resolve();
       for (const lookup of lookups) lookup.mockRestore();
+      drawn.done();
+    }
+  });
+
+  test("Retry of a thread that could not be read is held while it reads, and hands the focus on once the thread is drawn", async () => {
+    const answer = Promise.withResolvers<void>();
+    let reads = 0;
+    answerRequests(
+      http.get("/api/v1/asks/:id", () => Response.json(ask404Body, { status: 404 })),
+      http.get("/api/v1/messages/:id", () => Response.json(message404Body, { status: 404 })),
+      http.get("/api/v1/comments/:id", async () => {
+        reads += 1;
+        if (reads === 1) return Response.json(comment404Body, { status: 503 });
+        await answer.promise;
+        return Response.json(commentReplyToBody);
+      })
+    );
+    const drawn = drawAt(
+      threadsAt(POST.comment.id),
+      signedInAsReader(
+        new QueryClient({
+          defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+        })
+      ),
+      {
+        comments: { ...COMMENTS, threads: [] },
+        commentsNext: { ...COMMENTS_NEXT, threads: [] },
+        threads: new Map(),
+      }
+    );
+    const user = userEvent.setup();
+    try {
+      await screen.findByText(ANSWER_LINES.threads_unreadable);
+      const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
+      await user.keyboard("{Enter}");
+      expect(reads).toBe(2);
+      expect(document.activeElement).toBe(retry);
+
+      await act(async () => answer.resolve());
+      await waitFor(() => expect(record()).toBeDefined());
+      await afterFrameAndTasks();
+      expect(document.activeElement).not.toBe(document.body);
+      console.log("ZZ thread", document.activeElement?.outerHTML.slice(0, 200));
+    } finally {
+      answer.resolve();
       drawn.done();
     }
   });

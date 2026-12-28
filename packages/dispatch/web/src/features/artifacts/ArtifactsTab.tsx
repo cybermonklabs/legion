@@ -22,6 +22,7 @@ import type {
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
 import { barActionOrMoreIn } from "../../components/control-names";
+import { ARM_ON_PRESS } from "../../components/focus-place";
 import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
 import { PageError } from "../../components/PageError";
@@ -427,6 +428,7 @@ function PagedReferenceDisclosure({
             />
           ) : page.hasNextPage ? (
             <Button
+              {...ARM_ON_PRESS}
               onClick={() => void page.fetchNextPage()}
               pending={page.fetchStatus !== "idle"}
               type="button"

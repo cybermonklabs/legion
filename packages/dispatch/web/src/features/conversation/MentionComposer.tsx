@@ -806,6 +806,7 @@ export function MentionComposer({
       ? undefined
       : {
           error: editRead.failed.error,
+          retrying: editRead.failed.retrying,
           words: changedSave === undefined ? EDIT_READ_FAILED : CONFLICT_READ_FAILED,
         };
   useComposerFocus(
@@ -1441,7 +1442,9 @@ function ComposerSendStateSection({
   readonly anchorRefusal: AnchorRefusal | undefined;
   readonly canSubmit: boolean;
   readonly changedSave: number | undefined;
-  readonly readFailure: { readonly error: unknown; readonly words: string } | undefined;
+  readonly readFailure:
+    | { readonly error: unknown; readonly retrying: boolean; readonly words: string }
+    | undefined;
   readonly deletedReply: string | undefined;
   readonly discard: () => void;
   readonly elsewhere: string | undefined;
@@ -1472,13 +1475,18 @@ function ComposerSendStateSection({
       : `${readFailure.words} ${apiErrorMessage(readFailure.error, COMPOSER_WORDS.refused.unanswered)}`;
   const conflictReadRefusal =
     readFailureText === undefined ? null : outline === undefined ? (
-      <QueryError message={readFailureText} onRetry={rereadComment} retrying={false} />
+      <QueryError
+        message={readFailureText}
+        onRetry={rereadComment}
+        retryLabel={readFailure?.retrying === true ? "Retrying…" : "Retry"}
+        retrying={readFailure?.retrying === true}
+      />
     ) : (
       <OutlineRefusal
         message={readFailureText}
         onRetry={rereadComment}
         retryLabel={outline.retry}
-        retrying={false}
+        retrying={readFailure?.retrying === true}
       />
     );
   const keptCheckRefusal =

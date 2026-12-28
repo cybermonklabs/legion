@@ -12,7 +12,7 @@ export interface EditSnapshot {
 export interface EditRead {
   readonly snapshot: EditSnapshot | undefined;
   readonly reading: boolean;
-  readonly failed: { readonly error: unknown } | undefined;
+  readonly failed: { readonly error: unknown; readonly retrying: boolean } | undefined;
   readonly newerRead: boolean;
   readonly retry: () => void;
 }
@@ -48,7 +48,11 @@ export function useEditBlocks({
   const read = (id: string): (() => void) => {
     let current = true;
     const save = latest.current.changedSave;
-    setOutcome({ reading: true, save });
+    setOutcome((before) => ({
+      ...(before?.save === save ? { error: before?.error } : {}),
+      reading: true,
+      save,
+    }));
     api.getCommentBody(id).then(
       ({ answer, etag }) => {
         if (!current) return;
@@ -95,11 +99,14 @@ export function useEditBlocks({
     outcome?.error !== undefined &&
     (changedSave === undefined ? shown === undefined : outcome.save === changedSave);
   return {
-    failed: failedNow ? { error: outcome?.error } : undefined,
+    failed: failedNow ? { error: outcome?.error, retrying: outcome.reading } : undefined,
     newerRead:
       changedSave === undefined ||
       (outcome?.save === changedSave && !outcome.reading && outcome.error === undefined),
-    reading: editId !== undefined && shown === undefined && outcome?.error === undefined,
+    reading:
+      editId !== undefined &&
+      shown === undefined &&
+      (outcome?.error === undefined || outcome.reading),
     retry: () => setRetries((count) => count + 1),
     snapshot: shown,
   };

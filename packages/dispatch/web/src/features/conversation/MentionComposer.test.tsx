@@ -2349,6 +2349,33 @@ test("an edit whose body read fails sends nothing, its Save and its Retry each o
   }
 });
 
+test("Retry of an edit's failed read keeps the focus, held, while it reads, and hands it on inside the editor once the read is in", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<ReturnType<typeof bodyRead>>();
+  const getCommentBody = spyOn(api, "getCommentBody")
+    .mockRejectedValueOnce(new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }))
+    .mockReturnValue(answer.promise);
+  const { view } = renderComposer({ edit: { body: "Original", id: "comment-1" }, inMain: true });
+  try {
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await screen.findByRole("button", { name: "Retrying…" });
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(retry);
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+    expect(getCommentBody).toHaveBeenCalledTimes(2);
+
+    await act(async () => answer.resolve(bodyRead("Original")));
+    await afterFrameAndTasks();
+    expect(retry.isConnected).toBe(false);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Save" }));
+  } finally {
+    view.unmount();
+    getCommentBody.mockRestore();
+  }
+});
+
 test("a refused save over a newer body whose read of the comment fails offers Retry, and Use my edit only once the read answers", async () => {
   const user = userEvent.setup();
   const saveCommentBody = spyOn(api, "saveCommentBody").mockRejectedValue(

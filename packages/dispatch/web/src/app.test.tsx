@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
 import { realClock, settle, tick } from "./__tests__/fake-clock";
-import { nextFrame } from "./__tests__/frames";
+import { afterFrameAndTasks, nextFrame } from "./__tests__/frames";
 import { graphNode } from "./__tests__/graph-fixture";
 import { heldSession } from "./__tests__/held-session";
 import { keptWrites } from "./__tests__/kept-sends-harness";
@@ -18,6 +18,7 @@ import { liveSocketFor } from "./api/live-socket";
 import type { AuthenticatedUser, Comment, IssueDetails } from "./api/types";
 import { AuthGate } from "./app";
 import { CREDENTIALS_PATH, INBOX_PATH } from "./app-route-paths";
+import { renderApp } from "./app-sign-out-fixture";
 import "./features/document/DocumentPage";
 import "./features/issue-page/IssuePage";
 import "./features/issue-page/IssueOutlinePage";
@@ -861,6 +862,35 @@ test("a failed identity refetch keeps the cached user's sidebar preference", asy
     } else {
       Object.defineProperty(window, "innerWidth", innerWidthDescriptor);
     }
+  }
+});
+
+test("Retry on the page that could not reach Dispatch is held while it reads, and the app that comes takes the focus", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<{ event_head: string; kind: "user"; login: string }>();
+  let reads = 0;
+  const app = renderApp({
+    whoAmI: () => {
+      reads += 1;
+      return reads === 1 ? Promise.reject(new Error("temporary outage")) : answer.promise;
+    },
+  });
+  try {
+    await screen.findByRole("heading", { name: "Couldn't reach Dispatch." });
+    const retry = screen.getByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await screen.findByRole("button", { name: "Retrying…" });
+    await user.keyboard("{Enter}");
+    expect(reads).toBe(2);
+    expect(document.activeElement).toBe(retry);
+
+    await act(async () => answer.resolve({ event_head: "0", kind: "user", login: "alice" }));
+    await screen.findByText(wholeText("Signed in as alice"));
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(document.getElementById("main-content"));
+  } finally {
+    app.teardown();
   }
 });
 
