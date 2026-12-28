@@ -10,7 +10,9 @@ body: |-
   reads and two writes, state the session whose project they belong to (`ProjectOf`), and a
   refused past-time answer takes its error's version from the route the request is mounted on. The
   access log still chooses by the route's pattern which query keys its line records and which
-  answers name their line to a browser. No answer, OpenAPI document or route index changes.
+  answers name their line to a browser. `envoy-dispatch mounted-paths` names `github` as the
+  module of the four GitHub link routes, which it named `identity`, and of the GitHub REST proxy,
+  which it named `platform`. No answer, OpenAPI document or route index changes.
 time: 2026-12-28T07:00:00Z
 custom:
     Issue: INFRA-7486
