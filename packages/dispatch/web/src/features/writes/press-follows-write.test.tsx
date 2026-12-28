@@ -1292,15 +1292,16 @@ const UNARMED_WRITES: Record<
       await answer();
     },
   },
-  "after the reader clicked into a box while the write of a key pressed on the page's main was out": {
-    from: "main",
-    key: "2",
-    lands: "the page",
-    happens: async ({ answer, user }) => {
-      await user.click(screen.getByRole("textbox", { name: "Title" }));
-      await answer();
+  "after the reader clicked into a box while the write of a key pressed on the page's main was out":
+    {
+      from: "main",
+      key: "2",
+      lands: "the page",
+      happens: async ({ answer, user }) => {
+        await user.click(screen.getByRole("textbox", { name: "Title" }));
+        await answer();
+      },
     },
-  },
   "after a write of a key pressed with the focus on the page": {
     from: "",
     key: "2",
