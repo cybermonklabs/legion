@@ -362,7 +362,9 @@ func TestARepositoryWhoseRunsTheStoreDoesNotHoldWaitsOnTheRecordsOwnFacts(t *tes
 	}
 	r.wantAsk(private, planAt(119*time.Minute), "2 hours after the private head's attempt started")
 	r.wantReasons(private, "backstop")
-	r.wantReasons(plain, "held")
+	// Today's schedule asks the plain head again at its doubled wait, which the pass at 119
+	// minutes finds past.
+	r.wantReasons(plain, "held", "held")
 }
 
 // Dispatch keeps no state of its own for the rule: the request the listener wrote at the backstop
@@ -416,7 +418,9 @@ func TestAListenerThatStartsAgainAsksNoCoveredRecordAtOnce(t *testing.T) {
 	r.wantNoAsk(covered, planAt(119*time.Minute)-1, "a millisecond before 2 hours after the attempt started")
 	r.wantAsk(covered, planAt(119*time.Minute), "2 hours after the attempt started")
 	r.wantReasons(covered, "backstop")
-	r.wantReasons(uncovered, "held")
+	// Today's schedule asks the uncovered record again at its doubled wait, 20 minutes after the
+	// restart's ask, which the pass at 119 minutes finds past.
+	r.wantReasons(uncovered, "held", "held")
 }
 
 // A workflow_run delivery that completes an attempt writes the attempt's completion into the
