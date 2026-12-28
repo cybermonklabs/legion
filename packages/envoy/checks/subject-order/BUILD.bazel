@@ -9,7 +9,6 @@ _TREES = [
     "./cmd/dispatch-freeze-test/...",
     "./cmd/dispatch-grant/...",
     "./cmd/dispatch-migrate/...",
-    "./cmd/dispatch-route-adopt/...",
     "./cmd/dispatch-seed/...",
     "./cmd/dispatch-write-counts-test/...",
     "./cmd/merge-bot-check/...",
