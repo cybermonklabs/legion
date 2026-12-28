@@ -206,17 +206,19 @@ func (rig *versionRig) intake() {
 	}
 }
 
-// The loss repair reads a status receipt's context through GitHub's GraphQL, which names the
-// context's current status with no numeric id. Where that status has the receipt's own second,
-// nothing GitHub documents says which status of that second it is, so the repair reads the commit's
-// REST status list, one page, and the receipt settles on that answer only when the newest status of
-// the context there is the receipt's or a newer one by id. An answer that does not settle a receipt
-// gives its claim back, so a later pass reads it again, three reads in all for that status version.
-// Mutants: an id-less tie settling the receipt (no REST read, and ci/x settles on the GraphQL answer
-// alone; fails); the tie read skipped (ci/x stays unsettled; fails); a read that settles nothing
-// keeping its claim (ci/y is read once; fails); no bound on the reads (ci/y is read a fourth time;
-// fails).
-func TestTheLossRepairReadsASameSecondStatusAgainByIDBeforeItSettles(t *testing.T) {
+// The loss repair reads a status receipt that names its status's version from the first page of
+// the commit's REST status list, newest first, which names each status with its GitHub id: one
+// request settles the receipt where the newest status of the context there is the receipt's or a
+// newer one by id, whatever second it has, so a missed status costs one read. Only where that page
+// holds no status of the context does the repair read the context through GitHub's GraphQL, which
+// names the context's current status with no id and so settles only a receipt of an earlier second.
+// An answer that does not settle a receipt gives its claim back, so a later pass reads it again,
+// three reads in all for that status version.
+// Mutants: GraphQL read first (ci/x costs a GraphQL and a REST request; fails); the GraphQL read not
+// made where the page holds no status of the context (ci/z stays unsettled; fails); a read that
+// settles nothing keeping its claim (ci/y is read once; fails); no bound on the reads (ci/y is read a
+// fourth time; fails).
+func TestTheLossRepairReadsAVersionedStatusFromTheRESTListFirst(t *testing.T) {
 	t.Parallel()
 	rig := newVersionRig(t)
 	ctx := t.Context()
@@ -234,13 +236,14 @@ func TestTheLossRepairReadsASameSecondStatusAgainByIDBeforeItSettles(t *testing.
 	}
 	rig.receipt("tie-x", "ci/x", 5, tie, 102, true)
 	rig.receipt("tie-y", "ci/y", 6, tie, 202, true)
+	rig.receipt("off-page-z", "ci/z", 6, stamp(40), 301, true)
 
 	if err := rig.step.readExpiredReceipt(ctx, rig.debt("tie-x").receiptDebt, false); err != nil {
 		t.Fatalf("read the receipt of ci/x: %v", err)
 	}
 	rig.finish()
-	if graphQL, rest := rig.graphQL.Load(), rig.rest.Load(); graphQL != 1 || rest != 1 {
-		t.Fatalf("the repair of ci/x sent %d GraphQL reads and %d REST status list reads, want one of each", graphQL, rest)
+	if graphQL, rest := rig.graphQL.Load(), rig.rest.Load(); graphQL != 0 || rest != 1 {
+		t.Fatalf("the repair of ci/x sent %d GraphQL reads and %d REST status list reads, want one REST read alone", graphQL, rest)
 	}
 	if r := rig.row("tie-x"); r.answered < r.raw {
 		t.Fatalf("the receipt of ci/x's status 102 stays unanswered (%+v) though the status list names 102 the newest of its second", r)
@@ -261,8 +264,83 @@ func TestTheLossRepairReadsASameSecondStatusAgainByIDBeforeItSettles(t *testing.
 			t.Fatalf("after read %d the receipt of ci/y gave its claim back; want it kept after three reads", read)
 		}
 	}
-	if graphQL, rest := rig.graphQL.Load(), rig.rest.Load(); graphQL != 4 || rest != 4 {
-		t.Fatalf("the repair sent %d GraphQL reads and %d REST status list reads in all, want 4 of each: one for ci/x and three for ci/y", graphQL, rest)
+	if graphQL, rest := rig.graphQL.Load(), rig.rest.Load(); graphQL != 0 || rest != 4 {
+		t.Fatalf("after ci/y the repair sent %d GraphQL reads and %d REST status list reads in all, want 4 REST reads alone: one for ci/x and three for ci/y", graphQL, rest)
+	}
+
+	if err := rig.step.readExpiredReceipt(ctx, rig.debt("off-page-z").receiptDebt, false); err != nil {
+		t.Fatalf("read the receipt of ci/z: %v", err)
+	}
+	rig.finish()
+	if graphQL, rest := rig.graphQL.Load(), rig.rest.Load(); graphQL != 1 || rest != 5 {
+		t.Fatalf("after ci/z the repair sent %d GraphQL reads and %d REST status list reads in all, want one GraphQL read for ci/z, which the page does not hold, after its REST read", graphQL, rest)
+	}
+	if r := rig.row("off-page-z"); r.answered < r.raw {
+		t.Fatalf("the receipt of ci/z's status 301 of an earlier second stays unanswered (%+v) after GraphQL named a later status", r)
+	}
+}
+
+// A receipt whose copy the copy stream still retains past the loss range costs no GitHub read: the
+// copy intake applies that copy, and only a copy proved gone leaves the receipt to the repair. The
+// listener read the copy tail at 5 and receipted delivery late-6 at sequence 6, another listener's
+// copy took 6, the loss range was captured through 6, then an unrelated delivery's copy was stored
+// at 7 and late-6's copy at 8. While copy 8 is retained the repair reads nothing and claims nothing;
+// once copy 8 is gone, the retained copy 7 of another delivery does not hold the receipt back, and
+// the repair reads its status once.
+// Mutants: no retained-copy check (the repair reads ci/late while copy 8 is retained; fails); the
+// check matching any retained copy of the object's kind (copy 7 holds the receipt back; fails).
+func TestARetainedCopyPastTheLossRangeCostsNoGitHubRead(t *testing.T) {
+	t.Parallel()
+	rig := newVersionRig(t)
+	ctx := t.Context()
+	created := stamp(60)
+	rig.graphQLAt = func(context string) string { return statusContextAt(context, "failure", created) }
+	rig.restList = func(string) string {
+		body, err := json.Marshal([]map[string]any{restStatus(701, "ci/late", "failure", created)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	rig.receipt("late-6", "ci/late", 6, created, 701, true)
+	storeCopy := func(delivery string, want uint64) {
+		t.Helper()
+		data, err := json.Marshal(contracts.Envelope{Source: "github", SourceEventID: delivery, Payload: "{}",
+			Topic: contracts.GithubCICopySubject("octo-org", "octo-repo", "status", "failure"), DedupeKey: contracts.GithubCICopyDedupeKey(delivery)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ack, err := rig.js.Publish(cievidence.CopiesSubjectPrefix+"octo-org.octo-repo.status.failure", data); err != nil || ack.Sequence != want {
+			t.Fatalf("store the copy of %s at %d: %v, %v", delivery, want, ack, err)
+		}
+	}
+	storeCopy("unrelated-7", 7)
+	storeCopy("late-6", 8)
+	debt := rig.debt("late-6").receiptDebt
+
+	if err := rig.step.readExpiredReceipt(ctx, debt, false); err != nil {
+		t.Fatalf("read the receipt of late-6 while its copy is retained: %v", err)
+	}
+	rig.finish()
+	if graphQL, rest := rig.graphQL.Load(), rig.rest.Load(); graphQL != 0 || rest != 0 {
+		t.Fatalf("the repair sent %d GraphQL and %d REST reads for late-6 while the stream retains its copy 8; want none", graphQL, rest)
+	}
+	if r := rig.row("late-6"); r.claimed != 0 || r.attempts != 0 {
+		t.Fatalf("the receipt of late-6 was claimed (%+v) while the stream retains its copy 8; want it left to the copy intake", r)
+	}
+
+	if err := rig.js.DeleteMsg(cievidence.CopiesStream, 8); err != nil {
+		t.Fatalf("purge copy 8: %v", err)
+	}
+	if err := rig.step.readExpiredReceipt(ctx, debt, false); err != nil {
+		t.Fatalf("read the receipt of late-6 once its copy is gone: %v", err)
+	}
+	rig.finish()
+	if graphQL, rest := rig.graphQL.Load(), rig.rest.Load(); graphQL != 0 || rest != 1 {
+		t.Fatalf("once copy 8 is gone the repair sent %d GraphQL and %d REST reads for late-6; want one REST read, whatever copy 7 of another delivery holds", graphQL, rest)
+	}
+	if r := rig.row("late-6"); r.answered < r.raw {
+		t.Fatalf("the receipt of late-6 stays unanswered (%+v) after the read of its lost copy's status", r)
 	}
 }
 
@@ -341,6 +419,56 @@ func TestALearnedStatusVersionOpensTheDebtToTheLossScanAgain(t *testing.T) {
 	rig.receipt("learned", "ci/w", 4, stamp(40), 501, true)
 	if r := rig.row("learned"); r.raw != 4 || r.claimed != 0 || r.checked {
 		t.Fatalf("after a receipt naming status 501 and copy 4 the row holds copy %d, claim %d, scanned %t; want copy 4, no claim, open to the scan", r.raw, r.claimed, r.checked)
+	}
+}
+
+// A loss page reads a receipt row as skippable by the state it saw, as when a sibling receipt of
+// the same object and status version holds a claim through the row's copy. A receipt that names the
+// row's status version after that page opens the row's debt again, so the page's skip must not mark
+// the row scanned: the row it judged has changed, and every later loss page would pass it. A repair
+// that claims the row after the page changes it too.
+// Mutants: the skip written by the delivery's key alone (the opened row is marked scanned; fails);
+// the skip not conditioned on the version (late-ci/s marked scanned; fails); the skip not conditioned
+// on the row's sequence, claim and answer (late-ci/u marked scanned; fails).
+func TestAStaleSkipLeavesADebtAReceiptOpenedAfterThePage(t *testing.T) {
+	t.Parallel()
+	rig := newVersionRig(t)
+	ctx := t.Context()
+	for _, statusContext := range []string{"ci/s", "ci/t", "ci/u"} {
+		rig.receipt("sibling-"+statusContext, statusContext, 5, time.Time{}, 0, false)
+		rig.receipt("late-"+statusContext, statusContext, 5, time.Time{}, 0, false)
+	}
+	if _, err := rig.pool.Exec(ctx, `update ci_receipt_debts set claimed_through = 6 where delivery_guid like 'sibling-%'`); err != nil {
+		t.Fatal(err)
+	}
+	stale, unchanged, claimed := rig.debt("late-ci/s"), rig.debt("late-ci/t"), rig.debt("late-ci/u")
+	if !stale.skippable || !unchanged.skippable || !claimed.skippable {
+		t.Fatalf("control: the page reads the receipts of late-ci/s (%t), late-ci/t (%t) and late-ci/u (%t) as open though their siblings' claims cover them",
+			stale.skippable, unchanged.skippable, claimed.skippable)
+	}
+	rig.receipt("late-ci/s", "ci/s", 5, stamp(40), 601, true)
+	if err := rig.step.skipLossReceipt(ctx, stale.receiptDebt); err != nil {
+		t.Fatal(err)
+	}
+	if r := rig.row("late-ci/s"); r.checked {
+		t.Errorf("the page's skip marked the receipt of late-ci/s scanned after a receipt naming status 601 opened its debt again (%+v)", r)
+	}
+	// A repair claims late-ci/u after the page read it open: a skip marking it scanned would keep it
+	// out of every later scan once that claim is given back.
+	if _, err := rig.pool.Exec(ctx, `update ci_receipt_debts set claimed_through = 6 where delivery_guid = 'late-ci/u'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.step.skipLossReceipt(ctx, claimed.receiptDebt); err != nil {
+		t.Fatal(err)
+	}
+	if r := rig.row("late-ci/u"); r.checked {
+		t.Errorf("the page's skip marked the receipt of late-ci/u scanned after a repair claimed it (%+v)", r)
+	}
+	if err := rig.step.skipLossReceipt(ctx, unchanged.receiptDebt); err != nil {
+		t.Fatal(err)
+	}
+	if r := rig.row("late-ci/t"); !r.checked {
+		t.Errorf("control: the page's skip left the unchanged receipt of late-ci/t open to the scan (%+v)", r)
 	}
 }
 

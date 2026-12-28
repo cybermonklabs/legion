@@ -3,7 +3,6 @@ package lanerepair
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -74,7 +73,7 @@ func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read
 	if stream == "" {
 		stream = bus.Stream
 	}
-	r, _, err := p.readInStream(ctx, o, callerKind, stream, 0, nil)
+	r, _, err := p.readInStream(ctx, o, callerKind, stream, 0, nil, nil)
 	return r, err
 }
 
@@ -83,13 +82,21 @@ func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read
 // independent of token requests.
 func (p *Publisher) ReadInEpoch(ctx context.Context, o Object, callerKind string, epoch int64,
 	claim func(uint64) (bool, error)) (Read, bool, error) {
-	return p.readInStream(ctx, o, callerKind, p.CopyStream(), epoch, claim)
+	return p.readInStream(ctx, o, callerKind, p.CopyStream(), epoch, claim, nil)
+}
+
+// ReadInEpochWith is ReadInEpoch that reads o with reader rather than Readers[o.Kind].
+func (p *Publisher) ReadInEpochWith(ctx context.Context, o Object, callerKind string, epoch int64,
+	claim func(uint64) (bool, error), reader Reader) (Read, bool, error) {
+	return p.readInStream(ctx, o, callerKind, p.CopyStream(), epoch, claim, reader)
 }
 
 func (p *Publisher) readInStream(ctx context.Context, o Object, callerKind, streamName string, epoch int64,
-	claim func(uint64) (bool, error)) (Read, bool, error) {
-	reader, ok := p.Readers[o.Kind]
-	if !ok {
+	claim func(uint64) (bool, error), reader Reader) (Read, bool, error) {
+	if reader == nil {
+		reader = p.Readers[o.Kind]
+	}
+	if reader == nil {
 		return Read{}, false, fmt.Errorf("lanerepair: no reader of %s", o.Kind)
 	}
 	owner, repo, ok := strings.Cut(o.Repo, "/")
@@ -174,39 +181,6 @@ func mintStatus(err error) (int, bool) {
 func (p *Publisher) PublishRead(ctx context.Context, r Read, f Fields) ([]bus.StoredAck, error) {
 	owner, repo, _ := strings.Cut(r.Object.Repo, "/")
 	return p.Publish(ctx, contracts.GithubCIRepairSubject(owner, repo), r, f)
-}
-
-// ReadStatusList reads one page of o's commit's REST status list, newest first, its calls counted
-// under callerKind, and answers the statuses of o's context on it as a status answer
-// (contracts.StatusListAnswerBody), each with its GitHub id. A page that holds no status of the
-// context is an error.
-func (p *Publisher) ReadStatusList(ctx context.Context, o Object, callerKind string) (json.RawMessage, error) {
-	owner, repo, ok := strings.Cut(o.Repo, "/")
-	if !ok {
-		return nil, fmt.Errorf("lanerepair: the repository %q is no owner/repo", o.Repo)
-	}
-	ctx = githubrate.WithCaller(ctx, callerKind)
-	token, err := p.GitHub.RepositoryToken(ctx, owner, repo)
-	if err != nil {
-		return nil, fmt.Errorf("lanerepair: mint the token of %s: %w", o.Repo, err)
-	}
-	statuses, _, err := p.GitHub.CommitStatusList(ctx, token, owner, repo, o.HeadSHA, map[string]bool{o.Name: true}, 1, nil)
-	if err != nil {
-		return nil, fmt.Errorf("lanerepair: list the statuses of %s at %s: %w", o.Repo, o.HeadSHA, err)
-	}
-	var listed []map[string]any
-	for _, status := range statuses {
-		if status.GetContext() != o.Name {
-			continue
-		}
-		listed = append(listed, map[string]any{"id": status.GetID(), "state": status.GetState(), "context": status.GetContext(),
-			"created_at": status.GetCreatedAt().Time.UTC().Format(time.RFC3339), "target_url": status.TargetURL,
-			"description": status.Description})
-	}
-	if len(listed) == 0 {
-		return nil, fmt.Errorf("lanerepair: the first page of the statuses of %s at %s holds no status of %q", o.Repo, o.HeadSHA, o.Name)
-	}
-	return contracts.StatusListAnswerBody(listed), nil
 }
 
 // Repair reads o (Read) and publishes its answers (PublishRead), for a caller that needs nothing

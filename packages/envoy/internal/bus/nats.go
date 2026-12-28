@@ -2127,12 +2127,11 @@ func (c *Client) PublishStoredOnceWithin(ctx context.Context, item contracts.Env
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), item.Topic) {
 		return 0, subjectNotDeployed(item.Topic)
 	}
-	data, err := json.Marshal(item)
+	msg, err := storedOnceMsg(item, stream)
 	if err != nil {
 		return 0, err
 	}
-	msg := &nats.Msg{Subject: item.Topic, Data: data, Header: nats.Header{nats.ExpectedStreamHdr: {stream}}}
-	if err := ownTopicTooLarge(int64(len(data)), msg.Header, item.Topic, c.payloadLimit()); err != nil {
+	if err := ownTopicTooLarge(int64(len(msg.Data)), msg.Header, item.Topic, c.payloadLimit()); err != nil {
 		return 0, err
 	}
 	if err := checkSubject(item.Topic); err != nil {
@@ -2143,6 +2142,25 @@ func (c *Client) PublishStoredOnceWithin(ctx context.Context, item contracts.Env
 		return 0, err
 	}
 	return ack.Sequence, nil
+}
+
+// StoredOnceFileBytes is the size of the record a file-backed stream keeps for item as
+// PublishStoredOnceWithin stores it on stream: the record's 22-byte header, four-byte NATS header
+// length and eight-byte checksum, the subject, the NATS header and the data.
+func StoredOnceFileBytes(item contracts.Envelope, stream string) (int, error) {
+	msg, err := storedOnceMsg(item, stream)
+	if err != nil {
+		return 0, err
+	}
+	return 34 + len(msg.Subject) + MessageBytes(msg), nil
+}
+
+func storedOnceMsg(item contracts.Envelope, stream string) (*nats.Msg, error) {
+	data, err := json.Marshal(item)
+	if err != nil {
+		return nil, err
+	}
+	return &nats.Msg{Subject: item.Topic, Data: data, Header: nats.Header{nats.ExpectedStreamHdr: {stream}}}, nil
 }
 
 func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, originDropped func(contracts.Envelope)) (StoredAck, error) {

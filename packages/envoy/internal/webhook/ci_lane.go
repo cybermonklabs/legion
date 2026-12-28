@@ -24,6 +24,7 @@ type GitHubOption func(*githubOptions)
 type githubOptions struct {
 	ciLane             CILane
 	ciCounted          *metrics.Counter
+	ciReceiptsRefused  *metrics.FixedCounter
 	ciCopyEpoch        func() int64
 	refreshCICopyEpoch func(context.Context)
 	ciSessionFollowers func(context.Context, string) (bool, error)

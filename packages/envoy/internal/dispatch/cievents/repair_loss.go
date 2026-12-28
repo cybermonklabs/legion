@@ -21,6 +21,8 @@ import (
 const (
 	lossReceiptScanLimit = 128
 	lossRangesPerPass    = 8
+	// retainedCopyScan bounds the copies one receipt read checks for its own copy (copyRetained).
+	retainedCopyScan = 256
 )
 
 // CIIntakeGapAlertMessage is the ERROR message matched by dispatch-ci-intake-gap.
@@ -42,6 +44,39 @@ func copyPositionKey(stream string) string {
 		return bus.DispatchCIDurable
 	}
 	return bus.DispatchCICopiesPosition
+}
+
+// copyRetained reports whether the copy stream may still deliver d's copy to the copy intake: a
+// retained copy of d's delivery under its object's repository and kind, through boundary, past both
+// the copy durable's acknowledgement floor and the sequence below the receipt's lower bound, or more
+// copies there than one read checks (retainedCopyScan). The intake applies such a copy and settles
+// the receipt, so the repair reads GitHub for the receipt only once its copy is gone. The floor
+// counts only where the durable delivers every copy with explicit acknowledgements; otherwise the
+// check starts at the receipt's lower bound. A legacy receipt, whose copy is in the notification
+// stream, is not checked.
+func (s *RepairStep) copyRetained(ctx context.Context, d receiptDebt, boundary uint64) (bool, error) {
+	stream := s.Publisher.CopyStream()
+	if stream != cievidence.CopiesStream || d.rawSeq <= 0 || d.delivery == "" {
+		return false, nil
+	}
+	after := uint64(d.rawSeq) - 1
+	copies, err := s.Publisher.Bus.CIConsumerInfoOn(ctx, stream, bus.DispatchCIDurable)
+	if err != nil {
+		return false, err
+	}
+	if copies.Exists && copies.AckFloorStreamSeq > after && copies.Config.FilterSubject == cievidence.CopiesSubjects &&
+		len(copies.Config.FilterSubjects) == 0 && copies.Config.DeliverPolicy == nats.DeliverAllPolicy &&
+		copies.Config.AckPolicy == nats.AckExplicitPolicy {
+		after = copies.AckFloorStreamSeq
+	}
+	owner, repo, err := d.object.OwnerRepo()
+	if err != nil {
+		return false, err
+	}
+	filter := cievidence.CopiesSubjectPrefix + contracts.SanitizeSubjectSegment(owner) + "." +
+		contracts.SanitizeSubjectSegment(repo) + "." + contracts.SanitizeSubjectSegment(d.object.Kind) + ".*"
+	found, complete, err := s.Publisher.Bus.CIDeliveryRetained(ctx, stream, filter, after, boundary, d.delivery, retainedCopyScan)
+	return found || !complete, err
 }
 
 // CaptureCILoss runs under the intake's position lock, before the intake can
@@ -623,10 +658,17 @@ func (s *RepairStep) unknownLoss(ctx context.Context, c lossCursor, reason strin
 	return err
 }
 
+// skipLossReceipt marks a receipt row the loss page read as skippable scanned, only while the row
+// is still the one the page judged: the same copy sequence and status version, unclaimed,
+// unanswered and open to the scan. A receipt that names the row's status version after the page
+// opens the row's debt again (applyReceipt), and the stale skip then leaves it to the next page.
 func (s *RepairStep) skipLossReceipt(ctx context.Context, d receiptDebt) error {
 	if _, err := s.Pool.Exec(ctx, `update ci_receipt_debts set recovery_checked=true
-		where (repo,head_sha,kind,object_id,context,attempt,stream_epoch,delivery_guid)=($1,$2,$3,$4,$5,$6,$7,$8)`,
-		d.object.Repo, d.object.HeadSHA, d.object.Kind, d.object.ID, d.object.Name, d.object.Attempt, d.epoch, d.delivery); err != nil {
+		where (repo,head_sha,kind,object_id,context,attempt,stream_epoch,delivery_guid)=($1,$2,$3,$4,$5,$6,$7,$8)
+			and raw_seq = $9 and raw_seq > claimed_through and raw_seq > answered_through and not recovery_checked
+			and (status_created_at, coalesce(status_id, 0)) is not distinct from ($10::timestamptz, coalesce($11::bigint, 0))`,
+		d.object.Repo, d.object.HeadSHA, d.object.Kind, d.object.ID, d.object.Name, d.object.Attempt, d.epoch, d.delivery,
+		d.rawSeq, d.statusCreated, d.statusID); err != nil {
 		return fmt.Errorf("record covered or parked receipt: %w", err)
 	}
 	return nil

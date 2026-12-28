@@ -26,22 +26,24 @@ body: |-
   that names a sequence at or before its last copy, once the copy intake has applied any copies
   the stream retained past the range when it was recorded, by its committed position and the copy
   durable's acknowledgement floor, or the stream holds none of them any
-  more. A receipt matched to a stored status context without case withholds that status, and a
+  more; a receipt whose own copy the stream still retains past that floor, or past more than 256
+  copies of its repository and kind, is left to the copy intake, with no claim and no GitHub read,
+  until that copy is gone. A receipt matched to a stored status context without case withholds that status, and a
   status receipt is settled only by an answer holding a status of the context created at or after
   the `status_created_at` the receipt names, and for a status of that same second only by one with
-  an id at or above the receipt's: where the loss repair's GraphQL answer, which names no id, holds
-  a status of the receipt's second, the repair reads the first page of the commit's REST status
-  list and publishes that answer instead, and an id-less read of a stored status's second replaces
-  nothing, whatever position its read began at, and confirms the stored status or clears a
-  body-omitted marker only where its copy boundary is at or past the context's last message and it
-  repeats the stored status's state, target and description; no status older than the stored one
-  clears a marker. A read the pass's request budget refuses before it is sent gives its claim back
-  and counts as no read; a sent read whose answer is denied, rate-limited, too large or without the
-  object keeps its claim and is not read again. A status answer that holds the object but does not
-  settle the receipt's status version gives its claim back, also where its REST status list read
-  is denied or rate-limited, three counted reads in all for a status version, the third keeping the
-  claim, and a REST status list read the pass's request budget refuses is never sent and counts as
-  none of them; a claim covers only the receipts of the status version it reads. A delivery's row takes the status
+  an id at or above the receipt's: the loss repair reads such a receipt's context from the first
+  page of the commit's REST status list, which names each status's id, one request, and through
+  GraphQL, which names no id, only where that page holds no status of the context. An id-less read
+  of a stored status's second replaces nothing, whatever position its read began at, and confirms
+  the stored status only where its copy boundary is at or past the context's last message and it
+  repeats the stored status's state, target and description; it never clears a body-omitted
+  marker, which dropped its status's id, and no status older than the stored one clears a marker.
+  A read the pass's request budget refuses before it is sent gives its claim back and counts as no
+  read; a sent read whose answer is denied, rate-limited, too large or without the object keeps its
+  claim and is not read again. A status answer that holds the object but does not settle the
+  receipt's status version gives its claim back, three counted reads in all for a status version,
+  the third keeping the claim; a claim covers only the receipts of the status version it reads. A
+  delivery's row takes the status
   version from whichever of its receipts names one, so a retry by this release fills what a
   listener of the release before could not. An answer applied before the row named a version proved
   nothing about it, so learning the version opens the debt again, to the loss scan as well, while the coverage an applied

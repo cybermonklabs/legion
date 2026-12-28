@@ -271,17 +271,28 @@ func receiptAnswerMatches(kind string, id int64, attempt int, name, sha string, 
 func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool) error {
 	o := d.object
 	var claimedTo int64
-	answer, sent, err := s.Publisher.ReadInEpoch(ctx, o, RepairCaller, d.epoch, func(boundary uint64) (bool, error) {
+	// A status receipt that names its status's version reads the REST status list first, which
+	// names each status's id, so one request settles it (readStatusListFirst).
+	var reader lanerepair.Reader
+	if o.Kind == contracts.GithubStatusKind && d.statusCreated != nil {
+		reader = readStatusListFirst
+	}
+	answer, sent, err := s.Publisher.ReadInEpochWith(ctx, o, RepairCaller, d.epoch, func(boundary uint64) (bool, error) {
 		if boundary < uint64(d.rawSeq) || boundary > math.MaxInt64 {
 			return false, fmt.Errorf("CI receipt repair cannot prove the read's boundary")
+		}
+		if retained, err := s.copyRetained(ctx, d, boundary); err != nil || retained {
+			return false, err
 		}
 		claimed, err := s.claimExpiredReceipt(ctx, d, int64(boundary), interior)
 		if claimed {
 			claimedTo = int64(boundary)
 		}
 		return claimed, err
-	})
-	if !sent && claimedTo != 0 {
+	}, reader)
+	// A read the pass's request budget refused before it was sent counts as no read: the first
+	// request, or the GraphQL read a status list without the context leads to.
+	if claimedTo != 0 && (!sent || errors.Is(err, githubreads.ErrBudgetSpent)) {
 		err = errors.Join(err, s.releaseReceiptClaim(ctx, d, claimedTo, false))
 	}
 	if err != nil {
@@ -294,29 +305,17 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		return fmt.Errorf("CI receipt repair cannot prove the read's boundary or object")
 	}
 	a := &answer.Answers[0]
-	var tieErr error
-	if a.Status == http.StatusOK && !a.TooLarge && o.Kind == contracts.GithubStatusKind && d.statusCreated != nil {
-		if _, newest, newestID := receiptAnswerMatches(o.Kind, o.ID, o.Attempt, o.Name, o.HeadSHA, a.Body); newest != nil &&
-			newestID == nil && newest.Equal(*d.statusCreated) {
-			body, err := s.Publisher.ReadStatusList(ctx, o, RepairCaller)
-			if err == nil {
-				a.Body = body
-			}
-			tieErr = err
-		}
-	}
 	insufficient := false
 	if a.Status == http.StatusOK && !a.TooLarge {
 		matches, newest, newestID := receiptAnswerMatches(o.Kind, o.ID, o.Attempt, o.Name, o.HeadSHA, a.Body)
 		if !matches {
-			return errors.Join(fmt.Errorf("unreadable: GitHub answer does not contain the receipted object"), tieErr)
+			return fmt.Errorf("unreadable: GitHub answer does not contain the receipted object")
 		}
 		insufficient = o.Kind == contracts.GithubStatusKind && !answerSettlesStatus(d.statusCreated, d.statusID, newest, newestID)
 	}
 	_, err = s.Publisher.PublishRead(ctx, answer, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: receiptNeed})
-	err = errors.Join(err, tieErr)
 	if insufficient {
-		err = errors.Join(err, s.releaseReceiptClaim(ctx, d, claimedTo, !errors.Is(tieErr, githubreads.ErrBudgetSpent)))
+		err = errors.Join(err, s.releaseReceiptClaim(ctx, d, claimedTo, true))
 	}
 	if a.Status != http.StatusOK || a.TooLarge {
 		return errors.Join(err, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status))
