@@ -159,11 +159,22 @@ var (
 		`\b.*\bwhere\b.*\brefresh_claimant\s*=\s*\$\d+::uuid)`)
 )
 
+// driveStatementWrites holds driveWritesOf's answer for each statement text it has read, as
+// writesOfStatements does for writesOf: the traced pool records every statement of every
+// request, and the same texts come again and again.
+var driveStatementWrites sync.Map
+
 func driveWritesOf(statement string) ([]string, bool) {
-	read := driveUpdateColumn.ReplaceAllStringFunc(statement, func(column string) string {
-		return updateWord.ReplaceAllString(column, "update_column")
-	})
-	return writesOf(read)
+	known, ok := driveStatementWrites.Load(statement)
+	if !ok {
+		read := driveUpdateColumn.ReplaceAllStringFunc(statement, func(column string) string {
+			return updateWord.ReplaceAllString(column, "update_column")
+		})
+		writes, readable := writesOf(read)
+		known, _ = driveStatementWrites.LoadOrStore(statement, statementWrites{writes: writes, readable: readable})
+	}
+	answer := known.(statementWrites)
+	return slices.Clone(answer.writes), answer.readable
 }
 
 func readMayWrite(verb, table, statement string) bool {

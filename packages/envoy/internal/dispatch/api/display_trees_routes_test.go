@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -529,7 +530,23 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 		documents[version], _ = tree.(map[string]any)
 	}
 
-	routes, reads := 0, 0
+	routes := 0
+	var reads atomic.Int64
+	var beside []func(*testing.T)
+	groups := 0
+	readBeside := func() {
+		if len(beside) == 0 {
+			return
+		}
+		groups++
+		walks := beside
+		beside = nil
+		t.Run(fmt.Sprintf("reads %d", groups), func(t *testing.T) {
+			for _, walk := range walks {
+				walk(t)
+			}
+		})
+	}
 	for _, route := range (&server{}).routes() {
 		name := route.Method + " " + route.Pattern
 		if route.Method != http.MethodGet && name != relatedRead && name != relatedSearchesRead {
@@ -552,11 +569,26 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 		for _, at := range append([]string{read.target}, read.also...) {
 			targets = append(targets, world.fill(t, at))
 		}
-		t.Run(name, func(t *testing.T) {
-			reads += world.driveStoredText(t, route, targets, read.body, paths, documents[route.Version], cut)
+		walk := func(t *testing.T) {
+			reads.Add(int64(world.driveStoredText(t, route, targets, read.body, paths, documents[route.Version], cut)))
+		}
+		// A read served over POST, or a GET whose read class writes state, is a fixed point: it
+		// runs alone, after every read the table lists before it and before every read after it.
+		// The GETs between two fixed points write no state, so they run at once.
+		if route.Method != http.MethodGet || declaredClass(route).Writes != readWritesNothing {
+			readBeside()
+			t.Run(name, walk)
+			continue
+		}
+		beside = append(beside, func(t *testing.T) {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				walk(t)
+			})
 		})
 	}
-	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads)
+	readBeside()
+	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads.Load())
 }
 
 func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []string, body any, paths []storedTextPath, document map[string]any, cut string) int {
