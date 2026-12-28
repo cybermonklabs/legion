@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // PullRequestHead is one pull request's current head, as pull_request_heads stores it, and the
@@ -347,7 +348,11 @@ func markHeadNotStored(err error) error {
 // above), and only where it did: the row's issue is read under its own lock before the write, and
 // the two are compared after it. An incomplete write cannot move an attribution, a write the
 // event-time guard refused changed no row, and a write that stores the issue the row already
-// held moved nothing — none of the three appends anything.
+// held moved nothing — none of the three appends anything. On its ordinary path a write that moves
+// the attribution locks and writes the head row before it takes the owner locks of the issues the
+// move is between (writeHeadAttributionAndLinkRead). The duplicate-spelling rekey is an exception
+// when it records a move: rekeyAndDropHead takes the owners in dropMoveEvents before deleting the
+// dropped row and before the main head upsert.
 //
 // An applied upsert batches the event appends with the unpark of the owed link read, and a
 // complete one then writes the head row's issue to the pull request's delivery row
@@ -860,7 +865,7 @@ const insertHeadForAttribution = `
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10, $11) on conflict (repo, number) do nothing`
 
 // LockPullRequestHead takes, in tx, the lock every write of repo#number's head row takes
-// (refs.PullRequestHeadLock), held to tx's end: a writer outside this package that must not write
+// (PullRequestLinkRead), held to tx's end: a writer outside this package that must not write
 // while the pull request's head moves takes it before it reads the row, and a head write waits for
 // it, so either that writer's read and write come before the move or the move comes before its
 // read.
@@ -872,7 +877,8 @@ func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int
 }
 
 func lockHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	return store.ExecLockWait(ctx, tx, refs.PullRequestHeadLock, repo, number)
+	_, err := advisorystore.LockPullRequestLinkRead(repo, number).Exec(ctx, tx)
+	return err
 }
 
 const linkReadHeadState = `h.state in ('open', 'merged')`

@@ -9,16 +9,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const maxQueuedConditionalEdits = 32
 
-const conditionalEditQueueLockNamespace int32 = 0x51554555
-
 const conditionalEditReleaseTimeout = 5 * time.Second
 
 const (
-	conditionalEditQueueLock   = `select pg_advisory_xact_lock($1, hashtext($2))`
 	conditionalEditQueueOthers = `
 		with gone as (
 			delete from doc_conditional_edit_queue
@@ -142,7 +140,7 @@ func (s *Service) admitConditionalEdit(ctx context.Context, artifactID string, g
 }
 
 func lockConditionalEditQueue(ctx context.Context, tx pgx.Tx, artifactID string) error {
-	if err := store.ExecLockWait(ctx, tx, conditionalEditQueueLock, conditionalEditQueueLockNamespace, artifactID); err != nil {
+	if _, err := advisorystore.LockConditionalEditQueue(artifactID).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the document's conditional edit queue: %w", err)
 	}
 	return nil

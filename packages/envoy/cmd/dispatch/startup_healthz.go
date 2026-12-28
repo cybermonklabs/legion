@@ -41,6 +41,7 @@ func dispatchHandler(handler http.Handler, registry *metrics.Registry, database 
 	return refuseContentSniffing(routes.ServiceDescLink(mux))
 }
 
+// mountDispatchHandlers serves /metrics beside the API routes, on Dispatch's API port.
 func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metrics.Registry, database *store.Store, release *readiness.Build, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,

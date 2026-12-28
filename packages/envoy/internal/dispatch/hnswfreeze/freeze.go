@@ -18,13 +18,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const (
 	Interval                = time.Hour
 	Margin            int64 = 50_000_000
 	Lease                   = "hnsw-freeze"
-	WorkNamespace     int32 = 0x46525A45
+	WorkNamespace           = advisorystore.HNSWFreezeWorkNamespace
 	ApplicationName         = "dispatch-hnsw-freeze"
 	connectionTimeout       = 5 * time.Second
 )
@@ -91,12 +92,12 @@ func (w *Worker) Pass(ctx context.Context) {
 		return
 	}
 	ordinary := false
+	work := advisorystore.LockHNSWFreezeWork(advisorystore.Tried)
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), connectionTimeout)
 		defer cancel()
 		if ordinary && ctx.Err() == nil {
-			var unlocked bool
-			if err := conn.QueryRow(cleanup, `select pg_advisory_unlock($1, 0)`, WorkNamespace).Scan(&unlocked); err != nil {
+			if unlocked, err := work.Unlock().Try(cleanup, conn); err != nil {
 				w.log().Error("dispatch: HNSW freeze work unlock", "error", err)
 			} else if !unlocked {
 				w.log().Error("dispatch: HNSW freeze work unlock", "error", errors.New("the unlock reports this session did not hold the work lock"))
@@ -105,9 +106,10 @@ func (w *Worker) Pass(ctx context.Context) {
 		if err := conn.Close(cleanup); err != nil {
 			w.log().Error("dispatch: HNSW freeze connection close", "error", err)
 		}
+		advisorystore.ReportClosed(conn)
 	}()
-	var held bool
-	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, 0)`, WorkNamespace).Scan(&held); err != nil {
+	held, err := work.Try(ctx, conn)
+	if err != nil {
 		w.log().Error("dispatch: HNSW freeze pass", "error", err)
 		return
 	}
