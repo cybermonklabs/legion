@@ -29,7 +29,7 @@ A test hook, and each `…ForTest` seam of the server's packages, is in a file u
 The bucket wrappers of `internal/store` and `internal/session`, and the install and life-end hooks of `internal/bus`'s client, are testhooks-only; their production twins hold no state and pass the handle through or run nothing.
 Pass `-tags testhooks` to the module's test and vet commands (the "Tests" section of [`packages/envoy/cmd/dispatch/README.md`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/README.md#tests)).
 CI's production actions omit it: the untagged vet (`//packages/envoy:go_vet_linux`), the OpenAPI check of the untagged binary (`//packages/envoy/cmd/dispatch:openapi_check`), the production unit (`//packages/envoy:production_unit`) and the Darwin vet's tag set with no tag (`//packages/envoy:go_vet_darwin`).
-The untagged vet fails if a file names a tag-only symbol without the tag, and `//packages/envoy:go_vet_linux_testhooks` vets the tagged files on Linux.
+The untagged vet fails if a file names a tag-only symbol without the tag, and `//packages/envoy:code_rules_vet` vets the tagged files on Linux, beside each other tag.
 
 ## Builds from before the tag
 

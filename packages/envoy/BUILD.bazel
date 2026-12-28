@@ -304,12 +304,6 @@ go_vet(
 )
 
 # keep
-go_vet(
-    name = "go_vet_linux_testhooks",
-    variants = {"host": ["testhooks"]},
-)
-
-# keep
 sh_binary(
     name = "production_unit_command",
     srcs = ["//bazel/sh:checkout.sh"],
