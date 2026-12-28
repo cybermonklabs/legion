@@ -33,7 +33,10 @@ import (
 	"github.com/sjawhar/envoy/natslevel"
 )
 
+// levelFiles are the hub files of infra/core's goldens under keys of the test's own. unleveled names the
+// golden of a hub without a level.
 type levelFiles struct {
+	unleveled string
 	keys      testnats.CalloutKeys
 	readySeed string
 	readyKey  string
@@ -41,14 +44,14 @@ type levelFiles struct {
 
 func newLevelFiles(t *testing.T) levelFiles {
 	t.Helper()
-	files := levelFiles{keys: testnats.NewCalloutKeys(t)}
+	files := levelFiles{unleveled: "none-queued", keys: testnats.NewCalloutKeys(t)}
 	files.readySeed, files.readyKey = testnats.User(t)
 	return files
 }
 
 func (f levelFiles) text(t *testing.T, level int, changed bool) string {
 	t.Helper()
-	name := "none"
+	name := f.unleveled
 	if level != noLevel {
 		name = fmt.Sprint(level)
 	}
@@ -390,6 +393,7 @@ func TestLoginLevelHubChangesALevel(t *testing.T) {
 		from, to int
 	}{
 		{"the first level", noLevel, 0},
+		{"a first raise", noLevel, 1},
 		{"a raise", 0, 1},
 		{"a lowering", 1, 0},
 	} {
@@ -503,7 +507,18 @@ func TestLoginLevelFollowARaiseAndALowering(t *testing.T) {
 // depend on the others.
 func TestLoginLevelFollowAHubWithoutALevel(t *testing.T) {
 	t.Parallel()
+	for _, unleveled := range []string{"none", "none-queued"} {
+		t.Run(unleveled, func(t *testing.T) {
+			t.Parallel()
+			followAHubWithoutALevel(t, unleveled)
+		})
+	}
+}
+
+func followAHubWithoutALevel(t *testing.T, unleveled string) {
+	t.Helper()
 	files := newLevelFiles(t)
+	files.unleveled = unleveled
 	server, url := testnats.StartConfig(t, "jetstream {}\n"+files.text(t, noLevel, false), []string{"-js"}, false, testnats.AwaitSeed(files.readySeed))
 	service, _ := startLevelService(t, []string{url}, files.keys)
 	older := startOlderService(t, []string{url}, files.keys)

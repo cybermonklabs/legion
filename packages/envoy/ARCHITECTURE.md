@@ -240,7 +240,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `natscensus` reads what every declared server holds, its connections and its accounts' graphs, through the system account, for the writer hold's census, and judges none of it.
 
-- `natslevel` names the login levels of a clustered hub and holds their records, one file for each level above 0: the denies that every auth service answering at that level puts into a grant, with the grants that are exempt.
+- `natslevel` names the login levels of a clustered hub and holds their records, one file for each level above 0: a list of subjects, with the grants that are exempt from each.
+  No client that signs in at that level can publish on a subject of the list, except one with an exempt grant.
   The hub's render, the auth service and `natsgrant` take a level's names from it, and it imports the standard library alone, because a record that stood in the package that it judges could change with it.
 
 - The hub's authorization assembly in `infra/gcp` owns the refusal of a static user whose rules admit a protected subject, a stream barrier or a flow-control form; `core`'s generic validation of an authorization, which `aws:NatsService` also takes, refuses no such user, and the ECS NATS service renders only the rules its deployment writes.

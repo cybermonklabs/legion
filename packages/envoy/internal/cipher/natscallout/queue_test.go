@@ -582,11 +582,10 @@ func TestAReplicaClosedWhileReconnectingStaysOutOfTheGroup(t *testing.T) {
 		closing.Close()
 		close(closed)
 	}()
-	valid := testwait.Until(t, "the closing replica unsubscribed or draining", func() (bool, bool) {
+	testwait.Until(t, "the closing replica to end its subscription while the hub is away", func() (bool, bool) {
 		valid := held.sub.IsValid()
-		return valid, !valid || held.sub.IsDraining()
+		return valid, !valid
 	})
-	require.False(t, valid, "the closing replica drained its subscription while reconnecting instead of unsubscribing")
 	server.Start(t)
 	require.NoError(t, staying.Ready(testwait.Context(t)))
 	awaitStatus(t, "the closing replica reconnected", nats.CONNECTED, hubConn(t, closing))

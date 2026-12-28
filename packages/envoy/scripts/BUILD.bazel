@@ -256,6 +256,7 @@ _GATE_READER_GOLDENS = ["//packages/envoy/infra/core:testdata/authorization-%s.g
     "login-level-0",
     "login-level-1",
     "login-level-none",
+    "login-level-none-queued",
     "no-callout-before-timeout",
 ]]
 

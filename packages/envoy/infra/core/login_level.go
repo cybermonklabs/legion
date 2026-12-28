@@ -37,9 +37,9 @@ func (a Authorization) withLoginLevel() (Authorization, error) {
 			}
 			continue
 		}
-		if !holdsOnly(subscribe, calloutRequestSubject) {
-			return Authorization{}, InputErrorf(u.label(i), "%s %q: with loginLevel, subscribe must be the one allow %q and no deny: the render writes the level's queue into that entry",
-				u.label(i), u.Name, calloutRequestSubject)
+		if !holdsOnly(subscribe, calloutRequestSubject) && !holdsOnly(subscribe, loginLevelEntry(0)) {
+			return Authorization{}, InputErrorf(u.label(i), "%s %q: with loginLevel, subscribe must be the one allow %q, alone or with the queue %q, and no deny: the render writes the level's queue into that entry",
+				u.label(i), u.Name, calloutRequestSubject, natslevel.Queue(0))
 		}
 		users[i].Subscribe = &Rules{Allow: []string{loginLevelEntry(level)}}
 	}
@@ -54,7 +54,7 @@ func (a Authorization) numberedQueueRefusal() error {
 	at := slices.IndexFunc(a.Users, func(u User) bool { return u.Name == a.Callout.ServiceUser })
 	u := a.Users[at]
 	for i, entry := range u.Subscribe.Allow {
-		if level, ok := loginLevelOfEntry(entry); ok && level > 0 {
+		if level, ok := numberedLevelOfEntry(entry); ok {
 			return InputErrorf(u.label(at), "%s %q: subscribe.allow[%d] %q names the queue of login level %d without loginLevel: declare %q, and set loginLevel",
 				u.label(at), u.Name, i, entry, level, calloutRequestSubject)
 		}
@@ -82,12 +82,13 @@ func loginLevelEntry(level int) string {
 	return calloutRequestSubject + " " + natslevel.Queue(level)
 }
 
-func loginLevelOfEntry(entry string) (int, bool) {
+func numberedLevelOfEntry(entry string) (int, bool) {
 	subject, queue := splitQueue(entry)
 	if !admitsLoginRequests(&Rules{Allow: []string{subject}}) {
 		return 0, false
 	}
-	return natslevel.ParseQueue(queue)
+	level, ok := natslevel.ParseQueue(queue)
+	return level, ok && level > 0
 }
 
 func holdsOnly(rules *Rules, entry string) bool {
@@ -120,13 +121,14 @@ func splitQueue(entry string) (subject, queue string) {
 }
 
 // LoginLevelOf reads the login level that a server started on authConf, a hub's auth.conf,
-// enforces. set is false for a file with none of a level's three marks: a level's queue in a
-// subscribe entry on the callout's request subject, the level in server_metadata and its name in
-// auth_users. A file with any of them must hold all three, equal and in the form that Render
-// writes, and let no user but the auth service's subscribe to that subject. It is an error for a
-// file that fails this and for one that does not parse. nats-server keeps the last of two equal
-// keys and its parser reports no other, so the marks are counted in the text too, its comment lines
-// aside.
+// enforces. set is false for a file with none of a level's three marks: a numbered level's queue in
+// a subscribe entry on the callout's request subject, the level in server_metadata and its name in
+// auth_users. The queue of level 0 is no mark by itself, since a deployment that has no level may
+// declare it. A file with any mark must hold the level's queue, number and name, equal and in the
+// form that Render writes, and let no user but the auth service's subscribe to that subject. It is
+// an error for a file that fails this and for one that does not parse. nats-server keeps the last
+// of two equal keys and its parser reports no other, so the marks are counted in the text too, its
+// comment lines aside.
 func LoginLevelOf(authConf []byte) (level int, set bool, err error) {
 	parsed, err := conf.ParseWithChecks(string(authConf))
 	if err != nil {
@@ -149,7 +151,7 @@ func LoginLevelOf(authConf []byte) (level int, set bool, err error) {
 			answering = append(answering, u)
 		}
 		queued = queued || u.Subscribe != nil && slices.ContainsFunc(u.Subscribe.Allow, func(entry string) bool {
-			_, ok := loginLevelOfEntry(entry)
+			_, ok := numberedLevelOfEntry(entry)
 			return ok
 		})
 	}

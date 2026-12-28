@@ -10,7 +10,8 @@ and `Subscribe`, each an allow list and a deny list. The grants themselves are `
 (`packages/envoy/natsgrant`), built from Envoy's own names (`packages/envoy/internal/bus`,
 `packages/envoy/internal/contracts` and `packages/envoy/topology`), and `core` wraps each.
 The [NATS authorization service](nats-hub.md#the-auth-service) uses the same grant builders as
-static users of the same kind.
+static users of the same kind, except for a daemon whose `BROKER_NATS_SERVICES` entry holds `-` for its
+projects: the service narrows the daemon grant to the projects that the exchange maps its account to.
 It adds the private-projects bucket grants described below.
 The auth service and the GCP hubs add the stack's protected-consumer denies where they issue or render each grant.
 A hub user with `permissions` is the exception: the hub adds none of these denies to its rules ([The hub's users](nats-hub.md#the-hubs-users)).

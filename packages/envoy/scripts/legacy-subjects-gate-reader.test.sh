@@ -28,6 +28,7 @@ rows=(
   authorization-login-level-0.golden
   authorization-login-level-1.golden
   authorization-login-level-none.golden
+  authorization-login-level-none-queued.golden
   authorization-no-callout-before-timeout.golden
 )
 declare -A goldens=()
@@ -160,6 +161,9 @@ echo "case: a callout render with a login level names the publishers it names wi
 check "authorization-login-level-none.golden reads its three users and a callout" \
   '{"callout":true,"users":["example-host","example-dispatch","example-auth"]}' \
   "$(reading <"${goldens[authorization-login-level-none.golden]}")"
+check "authorization-login-level-none-queued.golden names the publishers of authorization-login-level-none.golden" \
+  "$(publishers <"${goldens[authorization-login-level-none.golden]}")" \
+  "$(publishers <"${goldens[authorization-login-level-none-queued.golden]}")"
 for level in 0 1; do
   check "authorization-login-level-$level.golden is authorization-login-level-none.golden with the marks of level $level" \
     "$(cat -- "${goldens[authorization-login-level-$level.golden]}")" \

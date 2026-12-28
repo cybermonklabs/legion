@@ -28,7 +28,7 @@ type scriptedHub struct {
 	refusing              bool
 	waiting               chan error
 	changed               chan struct{}
-	onAnswer              func()
+	onAnswer, onLeave     func()
 }
 
 type scriptedSub struct {
@@ -100,8 +100,13 @@ func (s *scriptedSub) Refused() error {
 
 func (s *scriptedSub) Leave() {
 	s.hub.mu.Lock()
-	defer s.hub.mu.Unlock()
 	s.left = true
+	onLeave := s.hub.onLeave
+	s.hub.onLeave = nil
+	s.hub.mu.Unlock()
+	if onLeave != nil {
+		onLeave()
+	}
 }
 
 func (h *scriptedHub) connect(accepts ...string) {
@@ -175,6 +180,12 @@ func (h *scriptedHub) hearLate() {
 		h.change()
 		synctest.Wait()
 	}
+}
+
+func (h *scriptedHub) loseOnLeave() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.onLeave = h.lose
 }
 
 func (h *scriptedHub) held() []*scriptedSub {
@@ -343,6 +354,7 @@ func TestLoginLevelLoopEveryOrderOfEvents(t *testing.T) {
 		{"lose the connection", (*loopRig).lose},
 		{"refuse the key", (*loopRig).refuseKey},
 		{"hear late of the last loss and reconnect", (*loopRig).hearLate},
+		{"lose the connection when the loop next leaves a queue", (*loopRig).loseOnLeave},
 		{"take the held queue", func(r *loopRig) {
 			if slices.Equal(r.accepts, queuesOf(1)) {
 				r.take(queuesOf(0)...)
@@ -459,6 +471,35 @@ func TestLoginLevelLoopDropsTheAnswerOfALostConnection(t *testing.T) {
 				cancel()
 				<-ended
 				require.Equal(t, []loginAnswer{row.want}, slices.Compact(answers))
+			})
+		})
+	}
+}
+
+// TestLoginLevelLoopReportsAnAnswerBeforeALoss loses the connection for good while the loop leaves the
+// queues that it asked beside the accepted one. A refusal that went unreported would turn a new pod
+// healthy once the wait for the hub's first answer ends.
+func TestLoginLevelLoopReportsAnAnswerBeforeALoss(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		accepts []string
+		want    LoginState
+		ready   error
+	}{
+		{"refused", queuesOf(2), LoginState{Level: noLevel, Refused: true}, ErrLoginRefused},
+		{"accepted", queuesOf(1), LoginState{Level: noLevel}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				rig := startLoop(0, 1)
+				defer rig.stop()
+				rig.loseOnLeave()
+				rig.connect(row.accepts...)
+				rig.settled()
+				_, connected, _ := rig.Connection()
+				require.False(t, connected)
+				require.Equal(t, row.want, rig.state())
+				require.Equal(t, row.ready, rig.status.ready(time.Now().Add(time.Hour)))
 			})
 		})
 	}

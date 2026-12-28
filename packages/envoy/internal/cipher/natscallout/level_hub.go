@@ -175,8 +175,8 @@ func (s *natsSub) Refused() error {
 	return nil
 }
 
-// Leave drains the subscription. nats.go sends a draining one on no new connection, and drains one
-// that it has sent again already. Without a connection nothing is on its way, so it ends at once.
+// Leave drains the subscription, and ends it where there is no connection, since nothing is on its way
+// then. The drain comes first: nats.go sends a draining subscription on no new connection.
 func (s *natsSub) Leave() {
 	s.hub.countDropped()
 	s.hub.mu.Lock()

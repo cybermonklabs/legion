@@ -30,6 +30,17 @@ func loginLevels() []levelMarks {
 	}
 }
 
+// declaredQueued is the login user's entry as a deployment that has no level may declare it: in the
+// queue that each release before the levels asks for.
+const declaredQueued = "$SYS.REQ.USER.AUTH envoy-auth"
+
+func declaringQueued(a core.Authorization) core.Authorization {
+	a.Users = slices.Clone(a.Users)
+	at := slices.IndexFunc(a.Users, func(u core.User) bool { return u.Name == a.Callout.ServiceUser })
+	a.Users[at].Subscribe = &core.Rules{Allow: []string{declaredQueued}}
+	return a
+}
+
 func loginLevelHub(t *testing.T) core.Authorization {
 	t.Helper()
 	host := rendered(t, core.KindHost, "example-host", false)
@@ -103,6 +114,17 @@ func requireServerReadsLevel(t *testing.T, text string, level levelMarks) {
 
 func TestLoginLevelRender(t *testing.T) {
 	t.Parallel()
+	t.Run("golden/none-queued", func(t *testing.T) {
+		t.Parallel()
+		text, err := declaringQueued(loginLevelHub(t)).Render(hubHeader)
+		require.NoError(t, err)
+		const name = "authorization-login-level-none-queued.golden"
+		if *updateStepGoldens {
+			require.NoError(t, os.WriteFile(filepath.Join("testdata", name), []byte(text), 0o644))
+		}
+		requireSameText(t, golden(t, name), text)
+		requireServerReadsLevel(t, text, levelMarks{name: "none-queued", entry: declaredQueued})
+	})
 	for _, level := range loginLevels() {
 		t.Run("golden/"+level.name, func(t *testing.T) {
 			t.Parallel()
@@ -135,6 +157,11 @@ func TestLoginLevelRender(t *testing.T) {
 				require.NoError(t, err)
 				requireSameText(t, want, text)
 				requireServerReadsLevel(t, text, level)
+				if level.level != nil {
+					queued, err := declaringQueued(a).Render(hubHeader)
+					require.NoError(t, err)
+					requireSameText(t, text, queued)
+				}
 			})
 		}
 	}
@@ -165,7 +192,7 @@ func TestLoginLevelRefusals(t *testing.T) {
 		a.Users[0].Kind = core.KindDaemon
 		a.Users[0].Subscribe = &core.Rules{Allow: []string{">"}}
 	}
-	const exact = `users[2] "example-auth": with loginLevel, subscribe must be the one allow "$SYS.REQ.USER.AUTH" and no deny`
+	const exact = `users[2] "example-auth": with loginLevel, subscribe must be the one allow "$SYS.REQ.USER.AUTH", alone or with the queue "envoy-auth", and no deny`
 	const reaches = `users[0] "example-host" may subscribe to $SYS.REQ.USER.AUTH`
 	levels := fmt.Sprintf("the levels of this release are 0 to %d", natslevel.Newest())
 	for _, row := range []struct {
@@ -183,7 +210,10 @@ func TestLoginLevelRefusals(t *testing.T) {
 		{"a wildcard of the login user", serviceEntries("$SYS.REQ.USER.*"), service, exact},
 		{"another subject of the login user", serviceEntries("_INBOX.>"), service, exact},
 		{"the level's own queue declared", serviceEntries("$SYS.REQ.USER.AUTH envoy-auth-1"), service, exact},
-		{"the old queue declared", serviceEntries("$SYS.REQ.USER.AUTH envoy-auth"), service, exact},
+		{"the old queue declared beside the plain entry", serviceEntries("$SYS.REQ.USER.AUTH", declaredQueued), service, exact},
+		{"the old queue declared twice", serviceEntries(declaredQueued, declaredQueued), service, exact},
+		{"the old queue declared on a wildcard", serviceEntries("$SYS.REQ.USER.* envoy-auth"), service, exact},
+		{"the old queue declared with a deny", both(serviceEntries(declaredQueued), func(a *core.Authorization) { a.Users[2].Subscribe.Deny = []string{"notifications.>"} }), service, exact},
 		{"a queue of no level declared", serviceEntries("$SYS.REQ.USER.AUTH auth-service"), service, exact},
 		{"a deny of the login user", func(a *core.Authorization) { a.Users[2].Subscribe.Deny = []string{"notifications.>"} }, service, exact},
 		{"level 0 with a deny of the login user", both(setLevel(0), func(a *core.Authorization) { a.Users[2].Subscribe.Deny = []string{"$SYS.REQ.USER.AUTH"} }), service, exact},
@@ -227,7 +257,7 @@ func TestLoginLevelRefusals(t *testing.T) {
 		}},
 		{"a daemon whose held grant does not reach the subject", both(held, daemon)},
 		{"another user by > without a level", both(unset, other([]string{">"}, nil))},
-		{"the old queue without a level", both(unset, serviceEntries("$SYS.REQ.USER.AUTH envoy-auth"))},
+		{"the old queue without a level", both(unset, serviceEntries(declaredQueued))},
 		{"a queue of no level without a level", both(unset, serviceEntries("$SYS.REQ.USER.AUTH auth-service"))},
 		{"no callout and no level", both(unset, func(a *core.Authorization) { a.Callout = nil })},
 	} {
@@ -270,6 +300,10 @@ func TestLoginLevelOf(t *testing.T) {
 		}
 	}
 	none := loginLevels()[0]
+	t.Run("golden/none-queued", func(t *testing.T) {
+		t.Parallel()
+		requireLevel(t, golden(t, "authorization-login-level-none-queued.golden"), none)
+	})
 	t.Run("no callout", func(t *testing.T) {
 		t.Parallel()
 		requireLevel(t, golden(t, "authorization-no-callout-before-timeout.golden"), none)
@@ -346,7 +380,10 @@ func TestLoginLevelOf(t *testing.T) {
 		{"the name alone not last", "1", change(levelName, `, "envoy-login-level-1", "UBHS7ZOUV24G5LDHYM4H4PBRLBEYK62JIFJVBMFBRCY63D3XC45MCRKF"]`), "auth_users"},
 
 		{"a queue and nothing else", "none", change(plain, entry), "server_metadata"},
-		{"the old queue and nothing else", "none", change(plain, `["$SYS.REQ.USER.AUTH envoy-auth"]`), "server_metadata"},
+		{"the old queue and a name", "none-queued", change("\"]\n    xkey: ", `", "envoy-login-level-0"]`+"\n    xkey: "), "server_metadata"},
+		{"the old queue and the metadata", "none-queued", func(_ *testing.T, text string) string {
+			return text + `server_metadata: {"envoy-login-level": "0"}` + "\n"
+		}, "auth_users"},
 		{"a name and nothing else", "none", change("\"]\n    xkey: ", "\""+levelName+"\n    xkey: "), "server_metadata"},
 		{"the metadata and nothing else", "none", func(_ *testing.T, text string) string { return text + metadata }, "auth_users"},
 		{"the metadata and the name, and no queue", "1", change(entry, plain), "example-auth"},
@@ -382,9 +419,9 @@ func TestLoginLevelOf(t *testing.T) {
 		{"the login user's rules in two spellings", "1", change(`"subscribe": {"allow": `+entry, `"SUBSCRIBE": {"allow": `+plain+`}, "subscribe": {"allow": `+entry), "SUBSCRIBE and subscribe"},
 		{"the login user's rules under a second name", "1", change(`"subscribe": {"allow": `+entry, `"sub": {"allow": `+plain+`}, "subscribe": {"allow": `+entry), "sub and subscribe"},
 		{"a second user whose rules stand under a second name", "1", hostSubscribes(`"subscribe": {"allow": ["_INBOX.>"]}, "export": ">"`), "export and subscribe"},
-		{"the login user's queue under sub alone", "none", change(`"subscribe": {"allow": `+plain, `"sub": {"allow": `+entry), "sub"},
-		{"the login user's queue under export alone", "none", change(`"subscribe": {"allow": `+plain, `"export": {"allow": `+entry), "export"},
-		{"a second user whose rules stand under a second name alone", "1", hostSubscribes(`"sub": {"allow": [">"]}`), "sub"},
+		{"the login user's queue under sub alone", "none", change(`"subscribe": {"allow": `+plain, `"sub": {"allow": `+entry), "holds sub, another"},
+		{"the login user's queue under export alone", "none", change(`"subscribe": {"allow": `+plain, `"export": {"allow": `+entry), "holds export, another"},
+		{"a second user whose rules stand under a second name alone", "1", hostSubscribes(`"sub": {"allow": [">"]}`), "holds sub, another"},
 		{"a queue in the default permissions", "none", change("  users: [\n", `  default_permissions: {"subscribe": {"allow": `+entry+"}}\n  users: [\n"), "default_permissions"},
 		{"a second user whose allow stands twice", "1", hostSubscribes(`"subscribe": {"allow": ["_INBOX.>"], "Allow": [">"]}`), "Allow and allow"},
 		{"a second user whose deny stands twice", "1", hostSubscribes(`"subscribe": {"allow": [">"], "deny": ["$SYS.>"], "DENY": []}`), "DENY and deny"},

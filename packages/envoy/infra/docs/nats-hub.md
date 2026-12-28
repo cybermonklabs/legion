@@ -397,9 +397,9 @@ CONNECT still waits for the callout, and nats.go reads that PING as an error (th
 [NATS authorization](../README.md#nats-authorization) gives the measurement). `authCallout.xkey`
 is required: without it nats-server sends each connecting client's token to the auth service
 unsealed, on `$SYS.REQ.USER.AUTH`. The service connects as `authCallout.serviceUser`, an entry of
-`users` granted, as `permissions`, publish `$SYS._INBOX.>` and subscribe `$SYS.REQ.USER.AUTH`;
-with `privateProjects` the hub enforces it, refusing a service user of any other kind and one
-granted more (below). There is no `accounts` block: the service places each client in the global
+`users` granted, as `permissions`, publish `$SYS._INBOX.>` and subscribe `$SYS.REQ.USER.AUTH`, alone or
+with the queue `envoy-auth`; with `privateProjects` the hub enforces it, refusing a service user of any
+other kind and one granted more (below). There is no `accounts` block: the service places each client in the global
 account, beside the static users, so turning the callout on moves no stream.
 
 A hub with `authCallout` keeps its own session listener (`listener`, or `gcp:ClusteredNatsHub`'s
@@ -1801,16 +1801,18 @@ whose deny the lower level does not promise:
 - The listener's own list of the subjects of ENVOY_NOTIFICATIONS does not hold it.
 - No layout step of the hub needs the level.
 
-On a hub that has ENVOY_NOTIFICATIONS, level 1 always fails this check. Never lower it there. On any
-other hub, set `loginLevel` to the lower level, `0` at the lowest, and apply. Never unset it. A file
-with no level lets in every auth service, those from before the levels included, and the component
+On a hub that has ENVOY_NOTIFICATIONS, level 1 always fails this check. Never lower level 1 there. Where
+the check passes, set `loginLevel` to the lower level, `0` at the lowest, and apply. Never unset it. A
+file with no level lets in every auth service, those from before the levels included, and the component
 cannot see that the hub had a level.
 
 **What is normal in the servers' logs.** Neither of these lines is a fault:
 
 - A permissions violation for a subscription to `$SYS.REQ.USER.AUTH` with the queue `envoy-auth-none`, or
   with the queue of another level, at each new connection of an auth service. The service asks for
-  every queue at once, and a hub that has a level accepts one of them.
+  every queue at once, and a hub that has a level accepts one of them. So does a hub without a level
+  whose `users` declare the service's entry with the queue `envoy-auth`. So such a line does not show
+  that the hub has a level.
 - `Authorization callout user "envoy-login-level-<n>" not valid`, at a server's start and at each
   accepted reload. The hub's file carries the level as a name in `auth_users`, so that nats-server
   refuses a reload that changes the level. The name admits nobody.

@@ -61,16 +61,22 @@ func TestLoginLevelClusteredHubReachesEachRender(t *testing.T) {
 			for _, held := range []bool{false, true} {
 				t.Run(fmt.Sprintf("level=%s/step=%s/held=%t", name, step, held), func(t *testing.T) {
 					t.Parallel()
-					args := accountLayoutArgs()
-					args.AccountLayout, args.HeldRender, args.LoginLevel = string(step), held, level
-					hub, err := gcp.ResolveClusteredNatsHub(args)
-					require.NoError(t, err)
-					got, set, err := core.LoginLevelOf([]byte(hub.AuthConf))
-					require.NoError(t, err)
-					require.Equal(t, level != nil, set)
-					if set {
-						require.Equal(t, *level, got)
+					var texts []string
+					for _, declared := range []string{"$SYS.REQ.USER.AUTH", "$SYS.REQ.USER.AUTH envoy-auth"} {
+						args := accountLayoutArgs()
+						args.AccountLayout, args.HeldRender, args.LoginLevel = string(step), held, level
+						args.Users[4].Permissions.Subscribe.Allow = []string{declared}
+						hub, err := gcp.ResolveClusteredNatsHub(args)
+						require.NoError(t, err)
+						got, set, err := core.LoginLevelOf([]byte(hub.AuthConf))
+						require.NoError(t, err)
+						require.Equal(t, level != nil, set)
+						if set {
+							require.Equal(t, *level, got)
+						}
+						texts = append(texts, hub.AuthConf)
 					}
+					require.Equal(t, level != nil, texts[0] == texts[1], "with a level, the two forms of the login user's entry render one file")
 				})
 			}
 		}

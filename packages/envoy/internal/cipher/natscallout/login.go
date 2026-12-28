@@ -80,11 +80,14 @@ func (l *loginLoop) settle(ctx context.Context) {
 			l.report(l.answer)
 			return
 		}
-		l.ask(ctx, epoch)
+		if l.ask(ctx, epoch) {
+			l.report(l.answer)
+			return
+		}
 	}
 }
 
-func (l *loginLoop) ask(ctx context.Context, epoch uint64) {
+func (l *loginLoop) ask(ctx context.Context, epoch uint64) (answered bool) {
 	asked := make(map[int]levelSub, len(l.offered)+1)
 	if l.held != nil {
 		asked[l.answer.level] = l.held
@@ -106,12 +109,12 @@ func (l *loginLoop) ask(ctx context.Context, epoch uint64) {
 		}
 		sub, err := l.hub.Subscribe(queue)
 		if err != nil {
-			return
+			return false
 		}
 		asked[level] = sub
 	}
 	if l.hub.RoundTrip(ctx) != nil {
-		return
+		return false
 	}
 	answer := loginAnswer{epoch: epoch, level: noLevel, refuse: refusedLevels}
 	for _, level := range l.offered {
@@ -124,12 +127,13 @@ func (l *loginLoop) ask(ctx context.Context, epoch uint64) {
 		}
 	}
 	if now, connected, _ := l.hub.Connection(); !connected || now != epoch {
-		return
+		return false
 	}
 	l.asked, l.answer, l.held = true, answer, nil
 	if answer.level != noLevel {
 		l.held = asked[answer.level]
 	}
+	return true
 }
 
 func (l *loginLoop) leaveHeld() {

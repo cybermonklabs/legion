@@ -153,6 +153,7 @@ go_test(
         "@rules_go//go/platform:aix": [
             "//packages/envoy/clock",
             "//packages/envoy/clock/clocktest",
+            "//packages/envoy/consumernames",
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
@@ -199,6 +200,7 @@ go_test(
         "@rules_go//go/platform:android": [
             "//packages/envoy/clock",
             "//packages/envoy/clock/clocktest",
+            "//packages/envoy/consumernames",
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
@@ -245,6 +247,7 @@ go_test(
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/clock",
             "//packages/envoy/clock/clocktest",
+            "//packages/envoy/consumernames",
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
@@ -291,6 +294,7 @@ go_test(
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/clock",
             "//packages/envoy/clock/clocktest",
+            "//packages/envoy/consumernames",
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
@@ -337,6 +341,7 @@ go_test(
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/clock",
             "//packages/envoy/clock/clocktest",
+            "//packages/envoy/consumernames",
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
@@ -383,6 +388,7 @@ go_test(
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/clock",
             "//packages/envoy/clock/clocktest",
+            "//packages/envoy/consumernames",
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
@@ -429,6 +435,7 @@ go_test(
         "@rules_go//go/platform:ios": [
             "//packages/envoy/clock",
             "//packages/envoy/clock/clocktest",
+            "//packages/envoy/consumernames",
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
@@ -475,6 +482,7 @@ go_test(
         "@rules_go//go/platform:linux": [
             "//packages/envoy/clock",
             "//packages/envoy/clock/clocktest",
+            "//packages/envoy/consumernames",
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
@@ -521,6 +529,7 @@ go_test(
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/clock",
             "//packages/envoy/clock/clocktest",
+            "//packages/envoy/consumernames",
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
@@ -567,6 +576,7 @@ go_test(
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/clock",
             "//packages/envoy/clock/clocktest",
+            "//packages/envoy/consumernames",
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
@@ -613,6 +623,7 @@ go_test(
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/clock",
             "//packages/envoy/clock/clocktest",
+            "//packages/envoy/consumernames",
             "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
@@ -687,6 +698,7 @@ go_test_part(
         "//packages/envoy/infra/core:testdata/authorization-login-level-0.golden",
         "//packages/envoy/infra/core:testdata/authorization-login-level-1.golden",
         "//packages/envoy/infra/core:testdata/authorization-login-level-none.golden",
+        "//packages/envoy/infra/core:testdata/authorization-login-level-none-queued.golden",
     ],
     race = "on",
 )
