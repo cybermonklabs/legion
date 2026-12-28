@@ -18,10 +18,6 @@ import (
 const detachedWriteBound = 30 * time.Second
 
 func (s *supervision) displacementHolds(ctx context.Context, d runtime.Displacement) (answer error) {
-	return nil
-}
-
-func (s *supervision) displacementHoldsFixed(ctx context.Context, d runtime.Displacement) (answer error) {
 	defer func() {
 		if answer != nil {
 			s.forgetOwnTry(ctx, d)

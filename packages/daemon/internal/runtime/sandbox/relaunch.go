@@ -381,7 +381,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				return fail("record what its replacement takes", err)
 			}
 		}
-		_, _, _, _, _, _, _ = bounded, l, s, pod, live, kind, taken
+		if err := r.askDisplacement(bounded, l, s, pod, live, kind, taken); err != nil {
+			return runtime.Locator{}, fmt.Errorf("launch %s: displace its issue's Sandbox: %w", spec.Claim, err)
+		}
 		tellTook := func() {
 			if taken != nil && r.launchTook != nil {
 				r.launchTook(ctx, *taken)
@@ -1141,6 +1143,10 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 						return nil, fmt.Errorf("%w: %w", runtime.ErrPreviousTreeInUse, conflict)
 					}
 					return nil, conflict
+				}
+				pod := r.storedPod(s.Name)
+				if err := r.askDisplacement(ctx, l, s, pod, r.livePod(s, pod), launchReplacement, nil); err != nil {
+					return nil, fmt.Errorf("relabel sandbox %s for tree %s: %w", l.name, tree, err)
 				}
 				r.meanToEndPodOf(ctx, s, "the daemon suspended the pod's sandbox to relabel it for its issue's new tree")
 				ops = append(ops, suspendedMode)
