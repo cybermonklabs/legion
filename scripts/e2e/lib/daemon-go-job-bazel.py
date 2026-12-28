@@ -31,6 +31,12 @@ def product_of(label):
     return "ordinary"
 
 
+def go_tags(label):
+    """The build tags of a package's tests: every test of the Envoy module builds with testhooks, none below its infra/ does."""
+    infra = label == "packages/envoy/infra" or label.startswith("packages/envoy/infra/")
+    return ("testhooks",) if product_of(label) == "envoy" and not infra else ()
+
+
 def resolve(root, steps):
     resolved = {}
     for step in (step for step in steps if "script" not in step):
@@ -65,7 +71,7 @@ def resolve(root, steps):
                 resolved[key] = (label, relative, import_path)
             label, relative, import_path = resolved[key]
             packages.setdefault(label, dict(path=relative, spec=spec, import_path=import_path,
-                                            product=product_of(label)))
+                                            product=product_of(label), go_tags=go_tags(label)))
         step["packages"] = packages
     return steps
 
@@ -166,18 +172,21 @@ def report_list_failure(result, module):
 
 def test_census(root, module, packages, race, cache):
     """List the real test binaries once per package and read Go's package-tagged output."""
-    uncached = {pkg["import_path"]: pkg["path"] for pkg in packages.values()
-                if (module, pkg["import_path"]) not in cache}
-    if uncached:
-        flags = ["-race"] if race else []
+    uncached = {}
+    for pkg in packages.values():
+        if (module, pkg["import_path"]) not in cache:
+            uncached.setdefault(tuple(pkg["go_tags"]), {})[pkg["import_path"]] = pkg["path"]
+    for tags, paths in uncached.items():
+        flags = [f"-tags={','.join(tags)}"] if tags else []
+        if race:
+            flags.append("-race")
         result = subprocess.run(
-            ["go", "-C", str(module), "test", "-json", *flags, "-list", "^Test[A-Za-z0-9_]*$",
-             *uncached.values()],
+            ["go", "-C", str(module), "test", "-json", *flags, "-list", "^Test[A-Za-z0-9_]*$", *paths.values()],
             env=go_environment(root, module), text=True, stdout=subprocess.PIPE, check=False,
         )
         if result.returncode:
             report_list_failure(result, module)
-        lists = {name: set() for name in uncached}
+        lists = {name: set() for name in paths}
         completed = set()
         for line in result.stdout.splitlines():
             event = json.loads(line)
@@ -190,7 +199,7 @@ def test_census(root, module, packages, race, cache):
                 test = event.get("Output", "").removesuffix("\n")
                 if re.fullmatch(r"Test[A-Za-z0-9_]*", test):
                     lists[package].add(test)
-        if unlisted := uncached.keys() - completed:
+        if unlisted := paths.keys() - completed:
             sys.exit(f"go test -list returned no result for {', '.join(sorted(unlisted))}")
         cache.update(((module, name), tests) for name, tests in lists.items())
     return {label: cache[module, pkg["import_path"]] for label, pkg in packages.items()}
@@ -199,6 +208,7 @@ def test_census(root, module, packages, race, cache):
 def described(result, packages, product):
     paths = set(result["packages"])
     result["product"] = product
+    result["go_tags"] = next(iter(packages.values()))["go_tags"]
     result["package_metadata"] = {metadata["path"]: dict(dir=label, import_path=metadata["import_path"])
                                   for label, metadata in packages.items() if metadata["path"] in paths}
     return result
@@ -318,11 +328,12 @@ def route(root, steps, rules, command, race):
                      if len(packages) > 1 else {next(iter(packages)): set(step["tests"])})
         if missing := set(step["tests"]) - set().union(*ownership.values()):
             sys.exit(f"tests missing from all requested Go packages in {step['dir']}: {', '.join(sorted(missing))}")
-        products = {}
+        # The runner builds a step's packages with one set of tags.
+        parts = {}
         for pkg, metadata in packages.items():
-            products.setdefault(metadata["product"], {})[pkg] = metadata
-        for product, product_packages in products.items():
-            routed.extend(product_steps(step, product, product_packages, ownership, pg_stat, bun,
+            parts.setdefault((metadata["product"], *metadata["go_tags"]), {})[pkg] = metadata
+        for (product, *_), part_packages in parts.items():
+            routed.extend(product_steps(step, product, part_packages, ownership, pg_stat, bun,
                                         ordinary_without_bazel))
     return dict(steps=routed, postgres_settings=ordinary,
                 postgres_pg_stat_settings=[f"{key}={value}" for key, value in combined.items()])

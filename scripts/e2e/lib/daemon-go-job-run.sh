@@ -480,7 +480,7 @@ daemon_go_step_record() {
 }
 
 daemon_go_main() {
-  local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir product packages status port nats_pid='' server postgresql
+  local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir product go_tags packages status port nats_pid='' server postgresql
   local database_kind database_from
   local -a race=() go_flags=() go_test=() setup_failed_steps=() comparison_env=()
   local fixtures_dir=$scratch/fixtures comparison_notice=''
@@ -490,11 +490,11 @@ daemon_go_main() {
   source "$(dirname "${BASH_SOURCE[0]}")/pinned-toolchain.sh"
   local unrecorded
   unrecorded=$(jq -r '[.steps | to_entries[] | select(.value.script == null) | .key as $index | .value |
-    select(((.product | IN("envoy", "daemon", "ordinary")) and
+    select(((.product | IN("envoy", "daemon", "ordinary")) and (.go_tags | type) == "array" and
       all(.packages[] as $package | .package_metadata[$package]; (.dir | type) == "string" and (.import_path | type) == "string")) | not) |
     $index + 1] | join(", ")' "$config") || return 3
   if [ -n "$unrecorded" ]; then
-    echo "Go steps that lack a product or a package's package_metadata: $unrecorded" >&2
+    echo "Go steps that lack a product, go_tags or a package's package_metadata: $unrecorded" >&2
     return 3
   fi
   if ! mkdir -p "$out/artifacts" "$scratch/bin" "$scratch/nats" "$fixtures_dir"; then
@@ -646,7 +646,8 @@ daemon_go_main() {
         daemon_go_record_setup_error "the Job could not supply the required fixtures." "$setup_error" || return 3
         continue
       fi
-      go_test=(go -C "$dir" test)
+      go_tags=$(jq -r '.go_tags | join(",")' <<<"$step") || return 3
+      go_test=(go -C "$dir" test ${go_tags:+"-tags=$go_tags"})
       : >"$logged"
       names=$(jq -c '.tests' <<<"$step")
       package_paths=$(jq -c '[.package_metadata | to_entries[] | {key: .value.import_path, value: .key}] | from_entries' <<<"$step") ||

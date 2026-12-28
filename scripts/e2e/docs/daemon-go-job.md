@@ -48,11 +48,12 @@ When packages declare different database requirements, `config.json` keeps one s
 The Job combines these invocations under that step number.
 The client takes each package's product from the checkout directory that `go list` resolves it to, not from the step's working directory: a package in `packages/envoy` or beneath it is Envoy's, a package in `packages/daemon` or beneath it is the daemon's, and any other package is ordinary.
 The NATS image helpers and the Envoy database skip check below follow that product.
-The client splits a step by product first, in the order in which its packages first name each product, and each product's part keeps only the requested tests that its own packages hold.
-Within one product, the client then groups packages as above: packages that hold different requested tests still become separate steps, unless their database requirements differ, in which case they share one step with `runs`.
-So a step that mixes products changes the step numbers in `config.json`, `run.json` and `verdict.tsv`.
-`config.json` records the product of each Go step in `product`, and the checkout directory and import path of each of its packages in `package_metadata`.
-The Job stops before its first step, and the client exits 3, when a Go step lacks its `product` or the `package_metadata` of one of its packages.
+The client splits a step by product and build tags first, in the order in which its packages first name each pair, and each part keeps only the requested tests that its own packages hold.
+The tags of a package are the ones it lists and runs its tests with: `testhooks` for Envoy's outside `packages/envoy/infra`, none for any other.
+Within one part, the client then groups packages as above: packages that hold different requested tests still become separate steps, unless their database requirements differ, in which case they share one step with `runs`.
+So a step that mixes products or tags changes the step numbers in `config.json`, `run.json` and `verdict.tsv`.
+`config.json` records the product of each Go step in `product`, its build tags in `go_tags`, and the checkout directory and import path of each of its packages in `package_metadata`.
+The Job stops before its first step, and the client exits 3, when a Go step lacks its `product`, its `go_tags` or the `package_metadata` of one of its packages.
 The Job runs the worker image, whose `/var/run/legion/private` is the root-owned, empty mount point an issue pod binds each role's own private directory over.
 The Job mounts an empty directory of its own there, which its user can write, as a pod does: the leak guard of `legion gh`, of the relay and of the push step copies its check into that directory whenever it is there, and refuses where it cannot write it.
 The runner sets `LEGION_PREPUSH_STRACE`, the strace recorder of the leak guard's push tests, to the build that `bazel/tools/prepush-strace/install.sh` makes, as CI does.
@@ -106,7 +107,7 @@ To run a whole package, use a quoted step such as `--step 'packages/envoy:./inte
 This form names one package, not a package pattern.
 The Job reads the inventory of tests, fuzz seeds and examples that `go test -list` reports on the tested checkout.
 It does not run benchmarks.
-It uses the default Go build or the race build with `--race`; tests that need a target-specific build tag are not in that inventory.
+It uses the default Go build or the race build with `--race`, and for a package of `packages/envoy` outside its `infra` also `-tags testhooks`, the tag every test there builds with; tests that need another build tag are not in that inventory.
 It records those names in `run.json` even if one does not produce a result.
 The directory is relative to the repository root; optional `.` and empty path components do not change the working directory, and its nearest owning `go.mod` comes from the selected tree without searching above that tree.
 Package queries and test-name discovery use the nearest `go.work` inside that checkout, or `GOWORK=off` when it has none; a workspace above the checkout does not govern the run.
