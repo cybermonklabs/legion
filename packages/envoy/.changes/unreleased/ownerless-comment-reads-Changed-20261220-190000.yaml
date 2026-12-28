@@ -45,6 +45,13 @@ body: |-
   the next try can reach another process. A point that names a message this build holds answers as
   before.
 
+  A session that takes such a post as its turn, or answers it, at `POST
+  /api/v1/messages/{id}/reply`, `POST /api/v1/messages/{id}/deliveries/{attempt}/accept`, `POST
+  /api/v2/messages/{id}/replies` or `PUT /api/v2/messages/{id}/deliveries/{attempt}/state` is
+  answered 503 `RECOVERY_UNREADABLE` in place of 404 `MESSAGE_NOT_FOUND`, and the connection
+  closes. No key keeps that answer, so the next try can reach a process of the later build. Every
+  other caller and id is answered as before.
+
   Dispatch's delivery senders leave alone each row a later build writes for a post to one session,
   or for a message it carries into comments: the delivery sweep, the outbox's adoption, its intent
   pass, its claim renewal, the comment and message relays and a post's delete send, settle, fail,

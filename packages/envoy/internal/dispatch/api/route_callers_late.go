@@ -253,35 +253,40 @@ func (s *server) gateUploadActor(route apiRoute, next http.HandlerFunc) http.Han
 }
 
 func (s *server) bodyActor(w http.ResponseWriter, r *http.Request, limit routeBodyLimit, optional bool) (supplied *model.Actor, ok bool) {
+	supplied, err := readBodyActor(r, limit, optional)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
+	return supplied, true
+}
+
+func readBodyActor(r *http.Request, limit routeBodyLimit, optional bool) (*model.Actor, error) {
 	var body struct {
 		Actor *model.Actor `json:"actor"`
 	}
 	if decoded, read := decodedV2(r); read && decoded.bodyRead {
 		if len(decoded.raw) > 0 {
 			if err := json.Unmarshal(decoded.raw, &body); err != nil {
-				s.writeHandlerError(w, r, errorf(apicode.InvalidJSON, "invalid JSON body: %v", err))
-				return nil, false
+				return nil, errorf(apicode.InvalidJSON, "invalid JSON body: %v", err)
 			}
 		}
-		return body.Actor, true
+		return body.Actor, nil
 	}
 	if optional && r.ContentLength == 0 {
-		return nil, true
+		return nil, nil
 	}
 	if refusal := jsonContentTypeRefusal(r); refusal != nil {
-		s.writeHandlerError(w, r, refusal)
-		return nil, false
+		return nil, refusal
 	}
 	data, err := readBounded(r, limit)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, false
+		return nil, err
 	}
 	r.Body = io.NopCloser(bytes.NewReader(data))
 	if _, err := readJSONBody(r, &body, limit.Bytes, bodyLimitRefusal(limit)); err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, false
+		return nil, err
 	}
 	r.Body = io.NopCloser(bytes.NewReader(data))
-	return body.Actor, true
+	return body.Actor, nil
 }

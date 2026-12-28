@@ -213,9 +213,7 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 	controls = append(controls, neither)
 	send("before the later build's rows", controls)
 
-	seedExec(t, database, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
-	seedExec(t, database, "the later build's broadcast link", `alter table comments add column broadcast_id uuid`)
-	seedExec(t, database, "the later build's index of it", `create index comments_broadcast_position on comments (broadcast_id) where broadcast_id is not null`)
+	laterBuildComments(t, database)
 
 	var rows []row
 	for _, version := range versions {
@@ -242,6 +240,13 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 	reused := agent("v1", "the key of an agent message whose point names a comment, under another body", "agent-comment", nil)
 	reused.body, reused.want = map[string]any{"body": "Another status?", "delivery": "btw"}, reusedKey
 	send("after the later build's rows", append(append(rows, reused), controls...))
+}
+
+func laterBuildComments(t *testing.T, database *store.Store) {
+	t.Helper()
+	seedExec(t, database, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+	seedExec(t, database, "the later build's broadcast link", `alter table comments add column broadcast_id uuid`)
+	seedExec(t, database, "the later build's index of it", `create index comments_broadcast_position on comments (broadcast_id) where broadcast_id is not null`)
 }
 
 func seedRelease1Comment(t *testing.T, database *store.Store, issue, broadcast *string) string {
