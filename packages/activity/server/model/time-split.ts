@@ -51,7 +51,10 @@ export type StateInterval = Span & {
   waitKind: string;
   targets: readonly WaitTarget[];
 };
-/** A transcript row. `text` holds the start of an error row or a user turn. */
+/**
+ * A transcript row. `text` holds an error row's whole text, or the first 300 characters of a user
+ * turn.
+ */
 export type SessionMessage = { at: number; role: string; kind: string; text?: string };
 /** A successful `envoy_subscribe` or `envoy_unsubscribe` call; `topics` null removes every topic. */
 export type EnvoyCall = {
@@ -60,7 +63,7 @@ export type EnvoyCall = {
   topics: readonly string[] | null;
 };
 /**
- * An `eval` cell, or a `write` whose kept text gives no path, that the pipeline cut at 4,000
+ * An `eval` cell, or a `write` whose kept text gives no whole path, that the pipeline cut at 4,000
  * characters and whose kept text names no Envoy call: it may hold one past the cut. That call may
  * have changed the subscriptions from the cut call on, until a read Envoy call later than the cut
  * call sets the state of every topic (an unsubscribe of all topics), or to the session's end; a
