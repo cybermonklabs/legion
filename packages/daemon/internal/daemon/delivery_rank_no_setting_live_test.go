@@ -639,13 +639,13 @@ func (p *deliveryRankProof) noSettingTwoBuilds() {
 		rankZeroRowForeignKeyWriteTest,
 	}
 	pattern := "^(" + strings.Join(tests, "|") + ")$"
-	test := exec.CommandContext(t.Context(), "go", "test", "-tags", "twobuild", "-count=1", "-timeout", "15m", "-v", "-run", pattern, "./cmd/dispatch")
+	test := exec.CommandContext(t.Context(), "go", "test", "-tags", "twobuild,testhooks", "-count=1", "-timeout", "15m", "-v", "-run", pattern, "./cmd/dispatch")
 	test.Dir = filepath.Join(p.root, "packages/envoy")
 	test.Env = append(os.Environ(), "DISPATCH_PREVIOUS_BUILD="+dir, "DISPATCH_TEST_DATABASE_URL="+os.Getenv("LEGION_TEST_PG_DSN"))
 	raw, err := testgo.Output(test)
 	out := string(raw)
 	if err != nil {
-		t.Fatalf("go test -tags twobuild -run %s ./cmd/dispatch with DISPATCH_PREVIOUS_BUILD=%s: %v", pattern, dir, err)
+		t.Fatalf("go test -tags twobuild,testhooks -run %s ./cmd/dispatch with DISPATCH_PREVIOUS_BUILD=%s: %v", pattern, dir, err)
 	}
 	for _, name := range tests {
 		if !strings.Contains(out, "--- PASS: "+name+" (") {
@@ -660,7 +660,7 @@ func (p *deliveryRankProof) noSettingTwoBuilds() {
 			p.note("two-build test: %s", strings.TrimSpace(line))
 		}
 	}
-	p.note("go test -tags twobuild -run %s with DISPATCH_PREVIOUS_BUILD=%s passed in %s", pattern, dir, time.Since(started).Round(time.Millisecond))
+	p.note("go test -tags twobuild,testhooks -run %s with DISPATCH_PREVIOUS_BUILD=%s passed in %s", pattern, dir, time.Since(started).Round(time.Millisecond))
 
 	board := p.earlierBoard()
 	binary, env := p.earlierServer()
