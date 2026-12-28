@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -27,6 +29,7 @@ type verdictWitness struct {
 	mixText                                         string
 	logText                                         strings.Builder
 	recs                                            []reqRec
+	listed                                          []string
 	n                                               int
 }
 
@@ -120,7 +123,11 @@ func (v *verdictWitness) run(mode string) (int, string) {
 		v.t.Fatal(err)
 	}
 	writeLatencyInput(v.t, v.log, v.logText.String())
-	_ = serverLatency([]string{"--log", v.log, "--window", v.window, "--out", v.latency}, io.Discard, io.Discard)
+	reduce := []string{"--log", v.log, "--window", v.window, "--out", v.latency}
+	if len(v.listed) > 0 {
+		reduce = append(reduce, "--routes", writeLatencyInput(v.t, v.log+".routes", strings.Join(v.listed, "\n")+"\n"))
+	}
+	_ = serverLatency(reduce, io.Discard, io.Discard)
 	var output strings.Builder
 	code := runReadLimitsVerdict([]string{"--summary", v.sum, "--latency", v.latency, "--mix", v.mix, "--readers", v.readers,
 		"--routes-v1", v.v1, "--routes-v2", v.v2, "--subscribers", mode}, &output, &output)
@@ -214,6 +221,15 @@ func TestTheReadLimitsVerdictNeedsTheDeliveredLoad(t *testing.T) {
 		}, "judged", 0, []string{"Verdict: pass", "`" + askPattern + "` | 1 | 1"}},
 		{"outside sequence left out", func(v *verdictWitness) { good(v); v.logRequest(2, askPattern, 503, 1001) }, "judged", 0, []string{"Verdict: pass", "`" + askPattern + "` | 1"}},
 		{"in-window answer missing its line", func(v *verdictWitness) { good(v); v.request(askMixName, askPattern, 200, 10, false, false) }, "judged", 2, []string{"no verdict", "request 2", askMixName}},
+		{"cut request line beside a complete window", func(v *verdictWitness) {
+			good(v)
+			v.logText.WriteString(`time=2026-12-03T08:00:02.000Z level=INFO msg="dispatch: request" method=GET route=/api/v1/asks/{id} user_ag` + "\n")
+		}, "judged", 2, []string{"no verdict", "1 malformed request line, the first line 2"}},
+		{"listed route without a line beside a complete window", func(v *verdictWitness) {
+			good(v)
+			v.listed = []string{askPattern, "GET /api/v1/asks/open"}
+		}, "judged", 2, []string{"no verdict", "GET /api/v1/asks/open is listed and has no request line"}},
+		{"every listed route with a line", func(v *verdictWitness) { good(v); v.listed = []string{askPattern} }, "judged", 0, []string{"Verdict: pass", askPattern}},
 		{"429 counts as an error", func(v *verdictWitness) { ask(v, 998, 200, 10); ask(v, 2, 429, 10) }, "judged", 1, []string{"Verdict: fail", askPattern, "fail: errors"}},
 		{"slow subscriber reported", subscriber(v1SubscriberPattern, 200, 1001, 1), "reported", 0, []string{"Verdict: pass", v1SubscriberPattern, "report-only"}},
 		{"slow subscriber judged", subscriber(v1SubscriberPattern, 200, 1001, 1), "judged", 1, []string{"Verdict: fail", v1SubscriberPattern, "p99"}},
@@ -237,10 +253,61 @@ func TestTheReadLimitsVerdictNeedsTheDeliveredLoad(t *testing.T) {
 			if code != tc.code {
 				t.Errorf("exit %d, want %d\n%s", code, tc.code, output)
 			}
+			if tc.code != 0 && strings.Contains(output, "Verdict: pass") {
+				t.Errorf("exit %d beside a pass:\n%s", code, output)
+			}
 			for _, want := range tc.want {
 				if !strings.Contains(output, want) {
 					t.Errorf("output lacks %q:\n%s", want, output)
 				}
+			}
+		})
+	}
+}
+
+func TestReadLimitsEndsItsReportWithItsOneVerdict(t *testing.T) {
+	t.Parallel()
+	const pass, fail = "| routes |\n\nVerdict: pass\n", "| routes |\n\nVerdict: fail\n"
+	for _, tc := range []struct {
+		name, report, preflight   string
+		verdict, step, statistics int
+		code                      int
+		last                      string
+	}{
+		{name: "pass", report: pass, last: "Verdict: pass"},
+		{name: "fail", report: fail, verdict: 1, code: 1, last: "Verdict: fail"},
+		{name: "no verdict", report: "Verdict: no verdict: the counts differ\n", verdict: 2, code: 2, last: "Verdict: no verdict: the counts differ"},
+		{name: "a pass whose step failed", report: pass, step: 3, code: 2, last: "Verdict: no verdict: the step exited 3, "},
+		{name: "a pass without its statistics", report: pass, statistics: 1, code: 2, last: "Verdict: no verdict: the run did not record its statement statistics"},
+		{name: "a fail without its statistics", report: fail, verdict: 1, statistics: 1, code: 1, last: "Verdict: fail"},
+		{name: "a pass with a reported refusal", report: pass, preflight: "preflight person GET /x: HTTP 503 ENVOY_UNAVAILABLE\n", last: "Verdict: pass"},
+		{name: "a verdict that stopped early", report: "panic\n", verdict: 2, code: 2, last: "Verdict: no verdict: read-limits-verdict exited 2 and gave none"},
+		{name: "no report", verdict: 2, code: 2, last: "Verdict: no verdict: the judged step did not write a usable request-window report. "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			run, step := t.TempDir(), t.TempDir()
+			path := filepath.Join(run, "verdict.md")
+			if tc.report != "" {
+				writeLatencyInput(t, path, tc.report)
+			}
+			if tc.preflight != "" {
+				writeLatencyInput(t, filepath.Join(step, "preflight.log"), tc.preflight)
+			}
+			cmd := exec.Command("bash", "read-limits.sh", "--finish-report", run, step, strconv.Itoa(tc.verdict), strconv.Itoa(tc.step), strconv.Itoa(tc.statistics))
+			if out, err := cmd.CombinedOutput(); cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != tc.code {
+				t.Errorf("exit %v, want %d: %v\n%s", cmd.ProcessState, tc.code, err, out)
+			}
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+			if last := lines[len(lines)-1]; !strings.HasPrefix(last, tc.last) || strings.Count(string(b), "Verdict: ") != 1 {
+				t.Errorf("want one verdict line, the last, that starts %q:\n%s", tc.last, b)
+			}
+			if tc.preflight != "" && !strings.Contains(string(b), "ENVOY_UNAVAILABLE (report-only)") {
+				t.Errorf("the reported refusal is gone:\n%s", b)
 			}
 		})
 	}

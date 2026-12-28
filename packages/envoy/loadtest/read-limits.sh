@@ -33,11 +33,53 @@ run_preflight() {
   "$command" "$stack" pg-statements create
 }
 
+preflight_refusals() {
+  local log=$1
+  [ -r "$log" ] || return 0
+  awk '/^preflight .*: HTTP 503 ENVOY_(UNAVAILABLE|REFILLING)$/ { printf "\n- %s (report-only)\n", $0 }' "$log"
+}
+
+finish_report() {
+  local run=$1 judged=$2 rc=$3 step_status=$4 stats_status=$5 final=''
+  local report=$run/verdict.md
+  if [ -f "$report" ]; then
+    final=$(sed -n 's/^Verdict: //p' "$report" | tail -n 1)
+    sed -i '/^Verdict: /d' "$report"
+    if [ -z "$final" ]; then
+      final="no verdict: read-limits-verdict exited $rc and gave none"
+      rc=2
+    fi
+  else
+    final="no verdict: the judged step did not write a usable request-window report. See $judged."
+    rc=2
+  fi
+  if ((step_status != 0)); then
+    final="no verdict: the step exited $step_status, so its result does not establish a pass. See $judged."
+    rc=2
+  fi
+  if ((stats_status != 0)); then
+    printf '\npg-statements table exited %d; the run did not record its statement statistics.\n' "$stats_status" >>"$report"
+    if ((rc == 0)); then
+      final='no verdict: the run did not record its statement statistics'
+      rc=2
+    fi
+  fi
+  preflight_refusals "$judged/preflight.log" >>"$report"
+  printf '\nVerdict: %s\n' "$final" >>"$report"
+  return "$rc"
+}
+
 if [ "${1:-}" = --preflight ]; then
   [ "$#" = 5 ] || die "preflight needs MIX READERS SUBSCRIBERS STEP_DIR"
   exec >"$5/preflight.log" 2>&1
   run_preflight run_command "$2" "$3" "$4"
   exit
+fi
+if [ "${1:-}" = --finish-report ]; then
+  [ "$#" = 6 ] || die "--finish-report needs RUN_DIR STEP_DIR and the exit codes of the verdict, the step and the statistics"
+  rc=0
+  finish_report "${@:2}" || rc=$?
+  exit "$rc"
 fi
 if [ "${1:-}" = --list-routes ]; then
   [ "$#" = 2 ] || die "--list-routes needs a mix file"
@@ -163,12 +205,6 @@ export LOADTEST_SERIES_BUILD=$BUILD
 mkdir -- "$run"
 route_indexes
 
-preflight_refusals() {
-  local log=$1
-  [ -r "$log" ] || return 0
-  awk '/^preflight .*: HTTP 503 ENVOY_(UNAVAILABLE|REFILLING)$/ { printf "\n- %s (report-only)\n", $0 }' "$log"
-}
-
 step_args read-limits "$mix" "$rate" "$judged"
 step_status=0
 "${step[@]}" --before-generators "$cold" || step_status=$?
@@ -184,17 +220,7 @@ if [ -s "$judged/window-requests.txt" ]; then
     "${verdict[@]}" >"$run/verdict.md" 2>&1 || rc=$?
   fi
 fi
-if [ ! -f "$run/verdict.md" ]; then
-  printf 'No verdict: the judged step did not write a usable request-window report. See %s.\n' "$judged" >"$run/verdict.md"
-elif ((step_status != 0)); then
-  printf '\nStep exited %d; its result does not establish a pass. See %s.\n' "$step_status" "$judged" >>"$run/verdict.md"
-  rc=2
-fi
-if ((stats_status != 0)); then
-  printf '\npg-statements table exited %d; the run did not record its statement statistics.\n' "$stats_status" >>"$run/verdict.md"
-  if ((rc == 0)); then rc=2; fi
-fi
-preflight_refusals "$judged/preflight.log" >>"$run/verdict.md"
+finish_report "$run" "$judged" "$rc" "$step_status" "$stats_status" || rc=$?
 cat -- "$run/verdict.md"
 note "reports: $run"
 exit "$rc"

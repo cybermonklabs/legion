@@ -623,6 +623,23 @@ case_start_dispatch() (
   expect_trace $'stop dispatch\nlaunch older-dispatch dispatch_kept'
 )
 
+case_pg_statements() (
+  rig pg-statements
+  local command
+  sql() { printf 'sql %s\n' "$1" >>"$trace"; }
+  psql_db() { printf 'psql %s\n' "$1" >>"$trace"; }
+  running() { return 1; }
+  : >"$trace"
+  for command in create reset table; do
+    if (cmd_pg_statements "$command") 2>"$ROOT/notes"; then fail "pg-statements $command ran without the stack's Postgres"; fi
+    grep -qF 'stack.sh start first' "$ROOT/notes" || fail "the pg-statements $command refusal did not name stack.sh start"
+  done
+  expect_trace ''
+  running() { [ "$1" = postgres ]; }
+  for command in create reset table; do cmd_pg_statements "$command"; done
+  expect_trace $'sql dispatch\nsql dispatch\npsql dispatch'
+)
+
 case_seed_record() (
   rig seed-record
   local record=$BIN/envoy-dispatch.json damage
@@ -708,10 +725,10 @@ run_case() {
 
 failed=0
 case ${1:-all} in
-  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | replay-reuse | seed-reuse | start-dispatch | seed-record | replay-manifest-reuse | step-name) ;;
+  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | replay-reuse | seed-reuse | start-dispatch | pg-statements | seed-record | replay-manifest-reuse | step-name) ;;
   *) fail "unknown case: $1" ;;
 esac
-for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers replay-reuse seed-reuse start-dispatch seed-record replay-manifest-reuse step-name; do
+for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers replay-reuse seed-reuse start-dispatch pg-statements seed-record replay-manifest-reuse step-name; do
   [[ ${1:-all} == all || $1 == "$name" ]] || continue
   case $name in
     no-metadata)

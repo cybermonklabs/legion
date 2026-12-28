@@ -78,6 +78,8 @@ func runReadLimitsVerdict(args []string, stdout, stderr io.Writer) int {
 		return 1
 	case missing != "":
 		return noVerdict(errors.New(missing))
+	case len(report.Refused) > 0:
+		return noVerdict(fmt.Errorf("server-latency refused the log: %s", strings.Join(report.Refused, "; ")))
 	}
 	_, _ = fmt.Fprintln(stdout, "\nVerdict: pass")
 	return 0

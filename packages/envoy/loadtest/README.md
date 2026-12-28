@@ -934,8 +934,8 @@ the verdict gives the report's pool-wait line.
 
 Exit 0 is a pass. Exit 1 means a judged route had no lines or exceeded a limit; 429 and
 transport failures count alongside 5xx. Exit 2 means the load cannot be judged: for example,
-the driver set the run aside, the counts did not reconcile, or a judged route answered a
-4xx other than 429. An answered request with no request line leaves its route unjudged, unless
+the driver set the run aside, the counts did not reconcile, a judged route answered a
+4xx other than 429, or `server-latency` found a malformed request line or a listed route with none. An answered request with no request line leaves its route unjudged, unless
 the driver's failures alone exceed the error limit, and gives exit 2 where no route fails.
 With `--subscribers reported`, the four subscriber routes are shown as report-only and their
 latency and status do not decide the verdict.

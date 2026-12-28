@@ -321,6 +321,7 @@ type latencyWindowRoute struct {
 
 type latencyReport struct {
 	Step      string
+	Refused   []string `json:",omitempty"`
 	Routes    map[string]latencyStats
 	Window    map[string]latencyWindowRoute
 	PoolWaits poolWaits
@@ -463,8 +464,21 @@ func (w *requestWindow) missing() string {
 	return ""
 }
 
-func (w *requestWindow) report(lg latencyLog) latencyReport {
-	out := latencyReport{Step: w.step, Routes: make(map[string]latencyStats, len(lg.routes)), Window: w.lines, PoolWaits: lg.poolWaits()}
+func latencyRefusals(rows []*latencyRow, malformed []malformedLine) []string {
+	var out []string
+	if n := len(malformed); n > 0 {
+		out = append(out, fmt.Sprintf("%s, the first line %d: %s", plural(n, "malformed request line"), malformed[0].line, malformed[0].reason))
+	}
+	for _, row := range rows {
+		if row.unjudged == "" && row.lines() == 0 {
+			out = append(out, row.key.String()+" is listed and has no request line")
+		}
+	}
+	return out
+}
+
+func (w *requestWindow) report(lg latencyLog, refused []string) latencyReport {
+	out := latencyReport{Step: w.step, Refused: refused, Routes: make(map[string]latencyStats, len(lg.routes)), Window: w.lines, PoolWaits: lg.poolWaits()}
 	for key, rl := range lg.routes {
 		out.Routes[key.String()] = rl.stats()
 	}
@@ -894,7 +908,7 @@ func serverLatency(args []string, stdout, stderr io.Writer) error {
 	}
 	if window != nil {
 		md.WriteString(latencyDataBlock)
-		if err := json.NewEncoder(&md).Encode(window.report(lg)); err != nil {
+		if err := json.NewEncoder(&md).Encode(window.report(lg, latencyRefusals(rows, lg.malformed))); err != nil {
 			return err
 		}
 		md.WriteString("```\n")

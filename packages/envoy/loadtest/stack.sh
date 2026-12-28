@@ -1284,6 +1284,7 @@ cmd_restart_dispatch() {
 
 cmd_pg_statements() {
   need_stack
+  running postgres || die "Postgres is not running; stack.sh start first"
   case ${1:-} in
     create) sql dispatch 'create extension if not exists pg_stat_statements' ;;
     reset) sql dispatch 'select pg_stat_statements_reset()' >/dev/null ;;
