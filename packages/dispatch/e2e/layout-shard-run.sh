@@ -14,9 +14,6 @@ scratch=${TMPDIR:?the Bun runner did not supply a short private temporary direct
 trap 'rm -f -- "$scratch" || :; rm -rf -- "${real_scratch:?}"' EXIT
 ln -s -- "$real_scratch" "$scratch"
 export TMPDIR=$scratch
-# The runner compiles Playwright's bundles before it starts the 5 workers, which load the same
-# bundles. With a compile cache the workers read that compiled code rather than compile it again
-# (hosted run 52322579827: worker start 0.2 s shorter); e2e/global-setup.ts writes it in time.
 export NODE_COMPILE_CACHE="$real_scratch/node-compile-cache"
 export DISPATCH_E2E_LEG_NAME=$leg
 export DISPATCH_E2E_LAYOUT_SHARD=1
