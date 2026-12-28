@@ -863,6 +863,13 @@ export function followAsk(id: string, sessionID: string, actor: Actor) {
   );
 }
 
+export function unfollowAsk(id: string, sessionID: string) {
+  return del("/api/v1/asks/{id}/followers/{session_id}", {
+    body: {},
+    params: { id, session_id: sessionID },
+  });
+}
+
 function asTheDashboardReadsIt(options: ApiOptions): ApiOptions {
   return { ...options, headers: { ...options.headers, [DISPATCH_ASKS_HEADER]: "1" } };
 }
