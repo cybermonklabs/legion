@@ -67,7 +67,7 @@ func clearCopyFetches(ctx context.Context, tx pgx.Tx, epoch int64, raws []cieven
 // lost. A row of another epoch is deleted unjudged: the stream's recreation reports its loss.
 func judgeCopyFetches(ctx context.Context, tx pgx.Tx, epoch int64, floor uint64) ([]ciGap, error) {
 	rows, err := tx.Query(ctx, `with passed as (
-			delete from ci_copy_fetches f where f.stream_epoch <> $1 or f.stream_seq <= $2
+			delete from ci_copy_fetches f where f.stream_epoch <> $1 or f.stream_seq < $2
 			returning f.stream_epoch, f.stream_seq, f.delivery_guid, f.kind, f.published_at
 		)
 		select p.stream_seq, p.published_at from passed p
