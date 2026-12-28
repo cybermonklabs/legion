@@ -661,8 +661,6 @@ func inspectEachSQL(t *testing.T, texts []string) func(sql string) (sqlProjectio
 	}
 }
 
-// startTheSQLParser makes the parser's first parse, which compiles PostgreSQL's parser, while its
-// caller goes on.
 func startTheSQLParser() <-chan error {
 	parsed := make(chan error, 1)
 	go func() { parsed <- eventidtest.Walk("select 1", eventidtest.Visitor{}) }()

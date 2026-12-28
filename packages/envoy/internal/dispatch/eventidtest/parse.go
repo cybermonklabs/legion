@@ -1951,10 +1951,6 @@ func rawList(raw json.RawMessage) ([]json.RawMessage, bool) {
 	return list, true
 }
 
-// jsonNode is a JSON value read once. raw is the value's own text, a slice of the text read; an
-// object holds its members, the last of each name as objectFields keeps it, and an array its items.
-// A walk that takes each node's members from the tree reads the text once, where objectFields at
-// each node of a walk reads the node's whole text again, once for each node above it.
 type jsonNode struct {
 	raw     json.RawMessage
 	object  bool
@@ -1967,8 +1963,6 @@ type jsonMember struct {
 	value *jsonNode
 }
 
-// readJSONTree reads raw as objectFields and rawList read it: a text that is no JSON object or
-// array is a node with no members and no items.
 func readJSONTree(raw json.RawMessage) *jsonNode {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || (raw[0] != '{' && raw[0] != '[') || !json.Valid(raw) {
@@ -1978,7 +1972,6 @@ func readJSONTree(raw json.RawMessage) *jsonNode {
 	return reader.value()
 }
 
-// jsonTreeReader reads text that json.Valid accepts.
 type jsonTreeReader struct {
 	text []byte
 	at   int
@@ -2012,11 +2005,10 @@ func (r *jsonTreeReader) value() *jsonNode {
 			r.at++
 		}
 	}
-	node.raw = r.text[start:r.at]
+	node.raw = r.text[start:r.at:r.at]
 	return node
 }
 
-// space skips JSON whitespace and answers the byte after it.
 func (r *jsonTreeReader) space() byte {
 	for ; r.at < len(r.text); r.at++ {
 		switch r.text[r.at] {
@@ -2034,8 +2026,6 @@ func (r *jsonTreeReader) comma() {
 	}
 }
 
-// skipString moves past the string that starts at r.at: past the first quote that an even run of
-// backslashes, or none, precedes.
 func (r *jsonTreeReader) skipString() {
 	r.at++
 	for {
@@ -2051,7 +2041,6 @@ func (r *jsonTreeReader) skipString() {
 	}
 }
 
-// memberName decodes a member's quoted name as json.Unmarshal does.
 func memberName(quoted []byte) string {
 	if bytes.IndexByte(quoted, '\\') < 0 && utf8.Valid(quoted) {
 		return string(quoted[1 : len(quoted)-1])

@@ -110,9 +110,6 @@ type keptRead struct {
 	target  string
 }
 
-// readEach sends every read at once and answers their bodies in the order of reads. The one row
-// these GETs write is their caller's people row (peoplestore), each before its answer and none of
-// them read by it, so the order the server takes them in changes no answer.
 func (k *keptServers) readEach(reads []keptRead, login string) [][]byte {
 	k.t.Helper()
 	responses := make([]*httptest.ResponseRecorder, len(reads))
