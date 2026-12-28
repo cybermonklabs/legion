@@ -20,7 +20,7 @@ export type GapWord = "handled" | "handled-before" | "not-now";
 export type RoleWord = GapWord | { readonly never: RefusalReason };
 
 export type HoldNotice =
-  | { readonly kind: "held"; readonly epoch: bigint }
+  | { readonly kind: "held" }
   | { readonly kind: "pending" }
   | { readonly kind: "lost"; readonly holder?: string }
   | { readonly kind: "not-allowed" };

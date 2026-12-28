@@ -1035,7 +1035,7 @@ describe("claims", () => {
     expect(bench.asked("release")).toEqual([`release reviewer release ${String(epochOf(bench))}`]);
   });
 
-  test("K9: a hand back after the rights lost the role counts for its release", async () => {
+  test("A1: a role that the rights refuse goes by release, also where the host hands it back after that", async () => {
     const bench = await held();
     bench.service.plan("release", { request: "lost" });
     bench.program.signInAgain(rightsTo("OPS"));
@@ -1043,10 +1043,8 @@ describe("claims", () => {
     void bench.program.mail.release(REVIEWER, "hand_back");
     await bench.run(MINUTE);
     const epoch = String(epochOf(bench));
-    expect(bench.asked("release")).toEqual([
-      `release reviewer release ${epoch}`,
-      `release reviewer hand_back ${epoch}`,
-    ]);
+    const release = `release reviewer release ${epoch}`;
+    expect(bench.asked("release")).toEqual([release, release]);
   });
 
   test("K9: a claim that arrives in an outage which outlasts the 12 minutes", async () => {
@@ -2386,7 +2384,7 @@ describe("the end", () => {
     });
   }
 
-  test("E3: a renewal that is under way counts for the host's new wish", async () => {
+  test("E3: after a renewal that is under way the host's new wish still gets a claim of its own", async () => {
     const bench = await heldWithOpen("m1");
     bench.program.break();
     await bench.run(1);
@@ -2397,7 +2395,7 @@ describe("the end", () => {
     await bench.run(1);
     bench.program.mail.want(REVIEWER);
     await bench.run(2);
-    expect(bench.asked("claim", "release")).toEqual(["claim reviewer soft"]);
+    expect(bench.asked("claim", "release")).toEqual(["claim reviewer soft", "claim reviewer soft"]);
     expect(bench.hears()).toEqual(["reviewer held"]);
   });
 

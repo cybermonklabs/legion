@@ -199,6 +199,7 @@ export async function playWords(play: Play): Promise<string[]> {
   let asksAgain = false;
   const lets = words.filter(({ is }) => is === "release" || is === "back");
   const tries = new Map<string, { went: number; goesAs: Word }>();
+  let refusedAt: number | undefined;
   for (const { at, verb, text, context, said } of bench.service.asked.slice(from)) {
     const went = at - HOP_MS;
     const under = standing(rights, went).map((each) => tokenAnswerContextId(each, SESSION));
@@ -207,7 +208,13 @@ export async function playWords(play: Play): Promise<string[]> {
     const isGivenUp = asked.length > 0 && asked.every((is) => is === "release" || is === "back");
     if (verb === "release") {
       const goesAs = text.includes(" hand_back") ? "back" : "release";
-      if (isGivenUp && !asked.includes(goesAs)) {
+      const since = refusedAt;
+      const isRefused =
+        since !== undefined && !rights.some((right) => right.at >= since && right.at <= went);
+      if (isRefused && goesAs === "back" && went > (since ?? 0) + 2 * HOP_MS) {
+        broken.push("a role that the rights refuse goes by back");
+      }
+      if (isGivenUp && !asked.includes(goesAs) && !(isRefused && goesAs === "release")) {
         broken.push(`the role goes by ${goesAs}, not by the last word`);
       }
       const epoch = text.split(" ").at(-1) ?? "";
@@ -220,7 +227,10 @@ export async function playWords(play: Play): Promise<string[]> {
       }
       tries.set(epoch, { went, goesAs });
     }
-    if (said?.includes('"not_allowed"')) tries.clear();
+    if (said?.includes('"not_allowed"')) {
+      tries.clear();
+      refusedAt = at;
+    }
     if (verb !== "claim") continue;
     if (said?.includes('"result":"held"')) tries.clear();
     asksAgain ||= went >= lastWord.at;
