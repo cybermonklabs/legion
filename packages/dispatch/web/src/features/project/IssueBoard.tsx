@@ -34,7 +34,7 @@ import type { UserState } from "../../api/types";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import { Chip } from "../../components/Chip";
 import { EmptyState } from "../../components/EmptyState";
-import { useFocusLossOwner } from "../../components/focus-place";
+import { focusNoScroll, useFocusLossOwner } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { ControlRow } from "../../components/list/ControlRow";
@@ -126,10 +126,14 @@ const BOARD_NEAR_SIDEWAYS_PX = 640;
 
 interface BoardCell {
   readonly ask: (key: string | null) => void;
-  readonly list: () => Element | null;
 }
 
-const BoardCellsContext = createContext<Map<string, BoardCell> | null>(null);
+interface BoardCells {
+  readonly views: Map<string, BoardCell>;
+  readonly handOff: (key: string, lost: Element, list: HTMLElement) => boolean;
+}
+
+const BoardCellsContext = createContext<BoardCells | null>(null);
 
 function boardCellKey(status: IssueStatus, laneId: string | null): string {
   return `${laneId ?? ""}|${status}`;
@@ -237,11 +241,11 @@ const BoardColumnView = memo(function BoardColumnView({
     section.current?.querySelector<HTMLElement>(`[data-board-card="${CSS.escape(key)}"]`) ?? null;
   const cells = useContext(BoardCellsContext);
   const listNode = useRef<HTMLElement | null>(null);
-  const focus = useWindowFocus(listNode, keys, CARD_SELECTOR);
+  const focus = useWindowFocus(listNode, keys, CARD_SELECTOR, cells?.handOff);
   const cell = boardCellKey(column.status, lane === undefined ? null : laneKey(lane));
   useLayoutEffect(() => {
     if (cells === null) return;
-    cells.set(cell, {
+    cells.views.set(cell, {
       ask: (key) => {
         if (key === null) {
           pending.current = null;
@@ -260,10 +264,9 @@ const BoardColumnView = memo(function BoardColumnView({
         }
         reveal();
       },
-      list: () => listNode.current,
     });
     return () => {
-      cells.delete(cell);
+      cells.views.delete(cell);
     };
   }, [cell, cells]);
   useLayoutEffect(() => {
@@ -603,7 +606,6 @@ export function IssueBoard({
     key: string;
     column: string;
     cell: string;
-    from: string;
     asked: boolean;
     held: Element;
     scrolled: boolean;
@@ -627,6 +629,21 @@ export function IssueBoard({
     move?: { key: string; status: IssueStatus; lane: PriorityLane | undefined };
   } | null>(null);
   const cellFocus = useRef(new Map<string, BoardCell>());
+  const boardCells = useMemo<BoardCells>(
+    () => ({
+      views: cellFocus.current,
+      handOff: (key, lost, list) => {
+        const claim = moveFocus.current;
+        if (claim === null || claim.key !== key || claim.held !== lost) return false;
+        // The next read can place the card in a different column while this list holds focus.
+        claim.held = list;
+        if (focusNoScroll(list)) return true;
+        claim.held = lost;
+        return false;
+      },
+    }),
+    []
+  );
   const focusAsked = useRef<string | null>(null);
   const cancelCardRequest = useCallback(() => {
     const asked = focusAsked.current;
@@ -634,16 +651,6 @@ export function IssueBoard({
     focusAsked.current = null;
     cellFocus.current.get(asked)?.ask(null);
   }, []);
-  // The window a card leaves hands the focus to its own list. That element, and the document
-  // itself, are the only places the focus can sit and still be the move's: a reader who chooses
-  // another card or another column has taken it, and their choice stands.
-  const handedOffTo = (held: Element, ...cells: readonly string[]): boolean => {
-    if (held.isConnected) return false;
-    const active = document.activeElement;
-    if (focusOnDocument()) return true;
-    if (active === null) return false;
-    return cells.some((cell) => cellFocus.current.get(cell)?.list() === active);
-  };
   const askCell = (cell: string, key: string | null) => {
     const asked = focusAsked.current;
     if (asked !== null && asked !== cell) cellFocus.current.get(asked)?.ask(null);
@@ -673,8 +680,10 @@ export function IssueBoard({
       if (!(target instanceof HTMLElement) || focusOnDocument()) return;
       const claim = moveFocus.current;
       if (target === claim?.held) return;
-      if (target.hasAttribute("data-board-list") && boardRef.current?.contains(target)) return;
-      if (claim !== null && target.dataset.boardCard !== claim.key) moveFocus.current = null;
+      if (claim !== null) {
+        if (target.dataset.boardCard === claim.key) claim.held = target;
+        else moveFocus.current = null;
+      }
       cancelCardRequest();
       focusOwed.current = null;
     };
@@ -732,7 +741,7 @@ export function IssueBoard({
     const reading = queryClient.isFetching(projectReads) > 0;
     const ownRedraw = card == null && focusOnDocument() && reading;
     const stands =
-      active === claim.held || handedOffTo(claim.held, claim.cell, claim.from) || ownRedraw;
+      active === claim.held || (!claim.held.isConnected && focusOnDocument()) || ownRedraw;
     if (!stands) {
       cancelCardRequest();
       moveFocus.current = null;
@@ -940,24 +949,18 @@ export function IssueBoard({
       node !== null && cardAround(node)?.dataset.boardCard === key;
     const claim = () => (moveFocus.current?.press === press ? moveFocus.current : null);
     const ours = (node: Element | null): node is Element => {
+      if (node === null) return false;
       if (inTheCard(node)) return true;
       const own = claim();
       if (own === null) return false;
-      if (node !== null && node === own.held) return true;
-      return handedOffTo(own.held, own.cell, own.from);
+      return node === own.held || (!own.held.isConnected && focusOnDocument());
     };
     const claimFocus = (held: Element, scrolled: boolean) => {
       const destination = boardCellKey(target.status, lane === undefined ? null : laneKey(lane));
-      // When a moved card unmounts, its old list can take focus before the new cell
-      // draws it. During rollback the old list is the one the move had reached.
-      const origin = cellOfCard(key);
-      const source = origin === null ? destination : boardCellKey(origin.status, origin.laneId);
-      const from = claim()?.cell ?? source;
       moveFocus.current = {
         asked: false,
         at: where(),
         cell: destination,
-        from,
         column: laneColumnSelector(target.status, lane === undefined ? null : laneKey(lane)),
         ended: false,
         held,
@@ -1274,7 +1277,7 @@ export function IssueBoard({
         </p>
       )}
       <div hidden={projection.empty}>
-        <BoardCellsContext value={cellFocus.current}>
+        <BoardCellsContext value={boardCells}>
           <DndContext
             accessibility={{
               screenReaderInstructions: {
