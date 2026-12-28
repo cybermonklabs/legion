@@ -7,7 +7,7 @@ import type { HarnessListener } from "./harness-listeners";
 import { harnessPorts, stacksVariable, stackValue } from "./harness-ports";
 import { type Harness, startHarness } from "./harness-start";
 import { withDatabase } from "./pg-url";
-import { dropDatabase, sqlAt } from "./psql";
+import { createServerDatabase, dropDatabase } from "./psql";
 
 export const iapAudience = "/projects/123456789012/global/backendServices/9876543210";
 
@@ -56,7 +56,7 @@ export async function startIapPair(
   }
   const server = withDatabase(stackDatabase, "postgres");
   const name = shared ? "" : `dispatch_iap_${process.pid}_${randomBytes(3).toString("hex")}`;
-  if (!shared) await sqlAt(server, [`create database ${name}`]);
+  if (!shared) await createServerDatabase(server, name);
   const database = shared ? stackDatabase : withDatabase(stackDatabase, name);
   const dropOwn = async () => {
     if (!shared) await dropDatabase(server, name);

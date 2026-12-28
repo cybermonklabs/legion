@@ -523,6 +523,20 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 	`, document, created); err != nil {
 		t.Fatalf("write the comment's event: %v", err)
 	}
+	// The copies of the comment that an older build's outbox held back and then sent: to ses_copy on
+	// its own topic, and to ses_copy_form on Dispatch's form.
+	form, err := native.DispatchAgentSubject(contracts.NoProject, "ses_copy_form")
+	if err != nil {
+		t.Fatalf("build Dispatch's form of ses_copy_form: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into comment_fallback_copies (comment_id, destination, event_id, session_id, settled_at, published)
+		select $1::uuid, sent.destination, e.id, sent.session, now(), true
+		from events e cross join (values ($2::text, 'ses_copy'), ($3::text, 'ses_copy_form')) sent (destination, session)
+		where e.type = 'comment.created'
+	`, comment, contracts.LegacyAgentSubject("ses_copy"), form); err != nil {
+		t.Fatalf("write the sent fallback copies: %v", err)
+	}
 	var archive string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
@@ -722,7 +736,6 @@ const (
 	sessionBatchDrive  = "graphcensus/backfill_sessions.go#writeSessionBatch"
 	busDeliveryDrive   = "outbox/publisher.go#recordBatch, the bus's delivery of comment.created"
 	receiptDrive       = "outbox/publisher.go#recordBatch, the receipt of the comment's mention"
-	fallbackDrive      = "outbox/mentions.go#recordFallbackCopies"
 	objectBatchDrive   = "graphcensus/projects_backfill.go#writeObjectBatch"
 	scopeBatchDrive    = "graphcensus/projects_backfill.go#writeScopeBatch"
 	orphanSweepDrive   = "graphcensus/orphans.go#StateOrphanedGone"
@@ -922,17 +935,6 @@ func seededDrives(database *store.Store) []StoreDrive {
 			{graphstore.KindPage, graphstore.AttributeState}:      {graphstore.KindSession},
 			{graphstore.KindPage, graphstore.TuplePartOf}:         {graphstore.KindSession},
 		},
-	}, {
-		// The outbox's fallback pass: the copies it publishes to ses_copy's own topic and on
-		// Dispatch's form to ses_copy_form, and each session's node, which the copy's row is the
-		// first to name.
-		Name: fallbackDrive, Sites: []string{"outbox/mentions.go#recordFallbackCopies"},
-		Database: database, Drive: func(t *testing.T) { publishAFallbackCopy(t, database) },
-		Counts: map[StoredKind][]string{
-			{graphstore.KindComment, graphstore.TupleDeliveredTo}:    {"fallback_delivery"},
-			{graphstore.KindSession, graphstore.AttributeVisibility}: {graphstore.KindSession},
-			{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
-		},
 	}}
 }
 
@@ -1065,12 +1067,41 @@ func indexTheArchive(t *testing.T, database *store.Store) {
 	}
 }
 
-// publishTheLog runs the outbox until it has published every event the log holds unpublished: the
-// comment's comment.created the history left, and then, once appendTheMentionReceipt has appended
-// it, the receipt of its mention's attempt.
+// publishTheLog runs the real outbox over database (outbox.New, Run) until it has published every
+// event the log holds unpublished: the comment's comment.created the history left, and then, once
+// appendTheMentionReceipt has appended it, the receipt of its mention's attempt. Every role is held
+// by censusRoleHolder and every send acknowledged at once. It stops the outbox and waits for it to
+// stop, so nothing it writes lands after this returns.
 func publishTheLog(t *testing.T, database *store.Store) {
 	t.Helper()
-	runTheOutbox(t, database, "publish every event", `select not exists (select 1 from events where published_at is null)`)
+	commits := watchOutboxCommits(t, database)
+	ctx, cancel := context.WithCancel(context.Background())
+	holders := newCensusRoles(time.Now())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		outbox.New(outbox.Deps{
+			Store: database, Publisher: censusStream{}, Broker: events.NewBroker(),
+			Listen: database.Pool.Listener, RoleClaims: holders, Sessions: holders,
+		}).Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		testwait.Receive(t, "the outbox to stop once its context ended", done)
+	}()
+	wait := testwait.Context(t)
+	for {
+		var published bool
+		if err := database.Pool.QueryRow(wait, `select not exists (select 1 from events where published_at is null)`).Scan(&published); err != nil {
+			t.Fatalf("read whether the outbox published every event: %v", err)
+		}
+		if published {
+			return
+		}
+		if _, err := commits.WaitForNotification(wait); err != nil {
+			t.Fatalf("wait for the outbox to publish every event: %v", err)
+		}
+	}
 }
 
 // appendTheMentionReceipt appends the receipt of the comment's mention's attempt to ses_sized, as
@@ -1098,64 +1129,6 @@ func appendTheMentionReceipt(t *testing.T, database *store.Store) {
 	}
 }
 
-// publishAFallbackCopy holds the comment's copy for the session ses_copy as a fallback row, as a
-// batch holds one back for a mention it waits on no longer (outbox's holdFallbackCopy), and one for
-// ses_copy_form recorded on Dispatch's form (native.DispatchAgentSubject), and runs the outbox
-// until its fallback pass has published both. No attempt of the comment names either session,
-// which the pass reads as a mention that delivered nothing, so each copy goes.
-func publishAFallbackCopy(t *testing.T, database *store.Store) {
-	t.Helper()
-	form, err := native.DispatchAgentSubject(contracts.NoProject, "ses_copy_form")
-	if err != nil {
-		t.Fatalf("build Dispatch's form of ses_copy_form: %v", err)
-	}
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into comment_fallback_copies (comment_id, destination, event_id, session_id)
-		select (e.payload->>'id')::uuid, held.destination, e.id, held.session
-		from events e cross join (values ($1::text, 'ses_copy'), ($2::text, 'ses_copy_form')) held (destination, session)
-		where e.type = 'comment.created'
-	`, contracts.LegacyAgentSubject("ses_copy"), form); err != nil {
-		t.Fatalf("hold the comment's copies for ses_copy and ses_copy_form: %v", err)
-	}
-	runTheOutbox(t, database, "publish the held copies",
-		`select count(*) = 2 from comment_fallback_copies where published and settled_at is not null`)
-}
-
-// runTheOutbox runs the real outbox over database (outbox.New, Run), every role held by
-// censusRoleHolder and every send acknowledged at once, until settled answers true, and then
-// stops it and waits for it to stop, so nothing it writes lands after this returns.
-func runTheOutbox(t *testing.T, database *store.Store, what, settled string) {
-	t.Helper()
-	commits := watchOutboxCommits(t, database)
-	ctx, cancel := context.WithCancel(context.Background())
-	holders := newCensusRoles(time.Now())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		outbox.New(outbox.Deps{
-			Store: database, Publisher: censusStream{}, Broker: events.NewBroker(),
-			Listen: database.Pool.Listener, RoleClaims: holders, Sessions: holders,
-		}).Run(ctx)
-	}()
-	defer func() {
-		cancel()
-		testwait.Receive(t, "the outbox to stop once its context ended", done)
-	}()
-	wait := testwait.Context(t)
-	for {
-		var ok bool
-		if err := database.Pool.QueryRow(wait, settled).Scan(&ok); err != nil {
-			t.Fatalf("read whether the outbox did %s: %v", what, err)
-		}
-		if ok {
-			return
-		}
-		if _, err := commits.WaitForNotification(wait); err != nil {
-			t.Fatalf("wait for the outbox to %s: %v", what, err)
-		}
-	}
-}
-
 // The sizing counts every tuple the writers append, term by term: rows a day is the sum over the
 // terms of writes a day times tuples a write (R4), so a kind it leaves out reads the one-year
 // verdict low. The test takes its list of kinds from the writers themselves: it drives every site
@@ -1163,19 +1136,20 @@ func runTheOutbox(t *testing.T, database *store.Store, what, settled string) {
 // requires each kind of tuple each drive appended to be counted by a term the sizing prints (each
 // drive's Counts), naming the drive and the kind where none does. The outbox's record of a batch
 // is driven twice, once over the bus's delivery of a comment and once over the receipt of its
-// mention, so the delivered_to of a comment event the bus delivers, that of a mention's attempt
-// and that of a published fallback copy are each held to a term of their own.
+// mention, so the delivered_to of a comment event the bus delivers and that of a mention's attempt
+// are each held to a term of their own.
 //
 // The history holds at least one write of every term, so that the sum over the terms sees each:
 // a version that drops a block, which the index states gone, moves a paragraph out of a callout,
 // which it states as the retraction of one parent and the assertion of the other, and brings the
 // dropped block back, beside the blocks each version writes afresh, a reference and the texts
 // the blocks child moves; a comment with each fact its write states, its mention's delivery and the
-// bus's and a fallback copy's delivery of it; the read marks that comment and a message move, a
-// clear, a dismissal and a snooze; a message with a reply and a delivery; the events of an ask;
-// and a row of each further table a term counts (seedSizedRelations). Every term is printed with
-// the tuples a write this test states for it and its writes inside the window or the writes it is
-// assumed at, none of them zero, and the rows a day of graph_tuples is exactly their sum.
+// bus's delivery of it, beside the sent fallback copies an older build left; the read marks that
+// comment and a message move, a clear, a dismissal and a snooze; a message with a reply and a
+// delivery; the events of an ask; and a row of each further table a term counts
+// (seedSizedRelations). Every term is printed with the tuples a write this test states for it and
+// its writes inside the window or the writes it is assumed at, none of them zero, and the rows a
+// day of graph_tuples is exactly their sum.
 func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 	database := storetest.Open(t)
 	seedSizedHistory(t, database)
@@ -1206,7 +1180,7 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		"comment": {tuples: 3, writes: 1}, "authored_by": {tuples: 1, writes: 1}, "anchored_to": {tuples: 1, writes: 1},
 		"owned_by": {tuples: 1, writes: 1}, "author_alias": {tuples: 1, writes: 1},
 		// The mention's attempt to ses_sized, the comment.created the bus delivered to the role
-		// sizer, and the copies the fallback pass published to ses_copy and ses_copy_form.
+		// sizer, and the copies an older build's outbox sent to ses_copy and ses_copy_form.
 		"delivery": {tuples: 1, writes: 1}, "bus_delivery": {tuples: 1, writes: 1}, "fallback_delivery": {tuples: 1, writes: 2},
 		// Five blocks are new at version 1 and one at version 2; version 2 drops one and rewrites
 		// the callout, and version 3 brings the dropped one back, so eight rows of the window hold
@@ -1216,7 +1190,7 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		// version 2 moved one paragraph out of the callout, and version 3 moved none.
 		movedParents: {tuples: 2, writes: 1, read: 3},
 		"block_ref":  {tuples: 2, writes: 1}, "block_text": {tuples: 2, writes: 8},
-		// The comment is alice's first, the delivery records ses_sized and the published copies
+		// The comment is alice's first, the delivery records ses_sized and the sent copies
 		// ses_copy and ses_copy_form, and the message.created event is the first to address the
 		// role sizer, which takes a page with it.
 		"person": {tuples: 2, writes: 1}, "session": {tuples: 5, writes: 3}, "role": {tuples: 2, writes: 1},

@@ -169,6 +169,7 @@ func TestAPersonsCommentReachesTheClaimantAndTheThreadsSessions(t *testing.T) {
 				seedMentionDelivery(t, database, reply, rooter.ID, "failed")
 				created := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: reply, ReplyTo: &root},
 					claimant.ID, replier.ID, rooter.ID)
+				seedIntents(t, database, created, reply)
 				return []recipientCheck{{event: created, want: []string{rooter.ID}}}
 			},
 		},
@@ -361,6 +362,8 @@ func TestAPersonsCommentOnAnIssueNobodyRoutesOrClaimsReachesItsSpecsSessions(t *
 				seedMentionDelivery(t, database, failed, editor.ID, "failed")
 				onDelivered := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: delivered}, editor.ID)
 				onFailed := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: failed}, editor.ID)
+				seedIntents(t, database, onDelivered, delivered)
+				seedIntents(t, database, onFailed, failed)
 				return []recipientCheck{
 					{event: onDelivered, want: []string{specWriter.ID}},
 					{event: onFailed, want: specSessions},

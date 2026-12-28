@@ -20,7 +20,7 @@ import {
 } from "./process-control";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
-import { expect, test } from "./test";
+import { expect, type Request, test } from "./test";
 import { asUser } from "./users";
 
 test.describe.configure({ retries: 0 });
@@ -59,11 +59,15 @@ for (const stops of [1, 3]) {
     const page = await alice.newPage();
     if (stops === 3) await page.clock.install();
     const subscriptions: string[] = [];
+    const completionReads = new Set<Request>();
     page.on("request", (request) => {
       const path = new URL(request.url()).pathname;
-      if (path.startsWith("/api/v1/definitions/") && path.endsWith("/stream"))
-        subscriptions.push(path);
+      if (!path.startsWith("/api/v1/definitions/")) return;
+      if (path.endsWith("/stream")) subscriptions.push(path);
+      else completionReads.add(request);
     });
+    page.on("requestfinished", (request) => completionReads.delete(request));
+    page.on("requestfailed", (request) => completionReads.delete(request));
     const calls = async () =>
       (await modelRequests()).filter((call) => call.text.includes(DEFINE_PROMPT));
     try {
@@ -86,11 +90,11 @@ for (const stops of [1, 3]) {
       let advancedMs = 0;
       let owner: DispatchProcess = "a";
       let stopped: DispatchProcess | undefined;
-      if (stops === 3) {
-        await expect
-          .poll(async () => (await proxiedStreams()).some((read) => read.upstream === "a"))
-          .toBe(true);
-      }
+      await expect
+        .poll(async () => (await proxiedStreams()).some((read) => read.upstream === "a"), {
+          message: "the popover's first draft stream reaches the process about to be killed",
+        })
+        .toBe(true);
       for (let attempt = 1; attempt <= stops; attempt++) {
         await expect.poll(calls, { timeout: 25_000 }).toHaveLength(attempt);
         expect(
@@ -102,8 +106,14 @@ for (const stops of [1, 3]) {
         );
         if (stopped !== undefined) await startProcess(stopped);
         const forwardedBefore = stops === 3 ? (await proxiedStreams()).length : 0;
+        const survivor: DispatchProcess = owner === "a" ? "b" : "a";
+        await alice.addCookies([{ name: processPinCookie, url: baseUrl, value: survivor }]);
+        await expect
+          .poll(() => completionReads.size, {
+            message: "no completion read is out at the process about to be killed",
+          })
+          .toBe(0);
         await killProcess(owner);
-        await deregisterKilledProcess(owner);
         const moveAttempt = (set: string) =>
           sql(`with moved as (
               update definitions set ${set}
@@ -119,8 +129,9 @@ for (const stops of [1, 3]) {
             "the dead process's attempt is still pending"
           ).toBe("1");
         }
+        await deregisterKilledProcess(owner);
         stopped = owner;
-        owner = owner === "a" ? "b" : "a";
+        owner = survivor;
         if (stops === 3) await page.clock.runFor(leaseStepMs);
         await expect
           .poll(() => subscriptions.filter((path) => path === streamPath).length, {
@@ -135,7 +146,10 @@ for (const stops of [1, 3]) {
                 (await proxiedStreams())
                   .slice(forwardedBefore)
                   .some((request) => request.upstream === owner),
-              { message: "the proxy selected the surviving process for the new draft stream" }
+              {
+                timeout: 25_000,
+                message: "the proxy selected the surviving process for the new draft stream",
+              }
             )
             .toBe(true);
           // Age the dead process's pending attempt and keep its two timestamps ordered.

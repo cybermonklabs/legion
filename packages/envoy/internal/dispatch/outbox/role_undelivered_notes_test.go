@@ -3,7 +3,6 @@ package outbox
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -17,9 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func (r *roleRig) withIssueMessages(t *testing.T, deps Deps) Deps {
@@ -44,7 +41,7 @@ func (r *roleRig) withIssueMessages(t *testing.T, deps Deps) Deps {
 	}
 	background := api.Register(http.NewServeMux(), t.Context(), apiDeps)
 	t.Cleanup(background.Wait)
-	deps.PostIssueMessage = background.PostSystemMessage
+	deps.QueueSystemComment, deps.PostIssueMessage = background.QueueSystemComment, background.PostSystemMessage
 	return deps
 }
 
@@ -73,14 +70,6 @@ func systemMessages(t *testing.T, database *store.Store, key string) []systemMes
 	return found
 }
 
-func expireToTheBound(t *testing.T, rig *roleRig, outbox *Outbox, role string, eventID int64) {
-	t.Helper()
-	expireUpTo(t, rig, outbox, unfenced{}, role, eventID, maxRoleKeeps)
-	if records := undeliveredCount(t, rig.database, eventID); records != 1 {
-		t.Fatalf("event %d has %d role.undelivered records after its %d keeps, want one", eventID, records, maxRoleKeeps)
-	}
-}
-
 func endWindows(t *testing.T, database *store.Store, role string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -91,155 +80,77 @@ func endWindows(t *testing.T, database *store.Store, role string) {
 	}
 }
 
-func restarted(t *testing.T, deps Deps) *Outbox {
+func seedOlderNote(t *testing.T, rig *roleRig, role, reference string) model.Event {
 	t.Helper()
-	return holding(t, deps)
-}
-
-func TestAnIssueEventARoleNeverTookIsToldOnTheIssueWhenItsWindowEnds(t *testing.T) {
-	ctx := context.Background()
-	rig := newRoleRig(t)
-	const role = "undelivered-on-the-issue"
-	rig.silent(t, contracts.RoleTopicPrefix+role)
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-	deps := rig.withIssueMessages(t, rig.deps())
-	first := holding(t, deps)
-	first.scan(ctx, unfenced{})
-	expireToTheBound(t, rig, first, role, event.ID)
+	if _, err := rig.database.Pool.Exec(context.Background(), `
+		insert into outbox_role_undelivered_notes (event_id, role, issue_key, event_type, keeps, reason, item_ref, window_opened_at)
+		values ($1, $2, 'T-1', $3, 3, $4, $5, now())
+	`, event.ID, role, event.Type, model.RoleUndeliveredExpired, reference); err != nil {
+		t.Fatalf("write the note an older build left of event %d: %v", event.ID, err)
+	}
+	return event
+}
 
-	first.passKeptExpiries(ctx, unfenced{})
+func TestAnOlderBuildsNoteIsStillPosted(t *testing.T) {
+	ctx := context.Background()
+	rig := newRoleRig(t)
+	const role = "undelivered-by-an-older-build"
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	const reference = "dispatch://T-1/message/8f14e45f-ceea-467a-9c1e-000000000001"
+	event := seedOlderNote(t, rig, role, reference)
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+
+	outbox.passKeptExpiries(ctx, unfenced{})
 	if posted := systemMessages(t, rig.database, "T-1"); len(posted) != 0 {
-		t.Fatalf("T-1 holds system messages %+v inside the window's hour, want none yet", posted)
+		t.Fatalf("T-1 holds the system messages %+v inside the note's hour, want none yet", posted)
 	}
-
 	endWindows(t, rig.database, role)
-	second := restarted(t, deps)
-	second.passKeptExpiries(ctx, unfenced{})
+	outbox.passKeptExpiries(ctx, unfenced{})
+	outbox.passKeptExpiries(ctx, unfenced{})
 
 	posted := systemMessages(t, rig.database, "T-1")
 	if len(posted) != 1 {
-		t.Fatalf("T-1 holds %d system messages once the window ended, want one", len(posted))
+		t.Fatalf("T-1 holds the system messages %+v once the note's hour ended, want one", posted)
 	}
-	t.Logf("the message on T-1: %s", posted[0].body)
-	var messageID string
-	if err := rig.database.Pool.QueryRow(ctx, `select payload ->> 'id' from events where id = $1`, event.ID).Scan(&messageID); err != nil {
-		t.Fatalf("read event %d's message id: %v", event.ID, err)
-	}
-	for _, want := range []string{
-		"role `" + role + "`", fmt.Sprintf("event %d (message.created)", event.ID),
-		"dispatch://T-1/message/" + messageID, fmt.Sprintf("kept %d times", maxRoleKeeps), "role.undelivered",
-	} {
+	for _, want := range []string{"role `" + role + "`", fmt.Sprintf("event %d (message.created), %s: kept 3 times", event.ID, reference)} {
 		if !strings.Contains(posted[0].body, want) {
 			t.Errorf("the message on T-1 does not say %q:\n%s", want, posted[0].body)
 		}
 	}
-	var notify bool
-	if err := rig.database.Pool.QueryRow(ctx, `
-		select notify from events where type = 'message.created' and payload ->> 'id' = $1
-	`, posted[0].id).Scan(&notify); err != nil || notify {
-		t.Fatalf("the message's message.created notifies %v (%v), want an event that wakes no route", notify, err)
+	if comments := undeliveredComments(t, rig.database); len(comments) != 0 {
+		t.Fatalf("the outbox wrote %+v about an event an older build ended, want no comment", comments)
 	}
-	second.passKeptExpiries(ctx, unfenced{})
+}
+
+func TestAnOlderBuildsNotePostedAgainAfterACrashIsOneMessage(t *testing.T) {
+	ctx := context.Background()
+	rig := newRoleRig(t)
+	const role = "undelivered-mark-lost"
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	seedOlderNote(t, rig, role, "dispatch://T-1/message/8f14e45f-ceea-467a-9c1e-000000000001")
+	endWindows(t, rig.database, role)
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+	outbox.passKeptExpiries(ctx, unfenced{})
 	if posted := systemMessages(t, rig.database, "T-1"); len(posted) != 1 {
-		t.Fatalf("T-1 holds %d system messages after a further pass, want the one", len(posted))
+		t.Fatalf("T-1 holds the system messages %+v once the note's hour ended, want one", posted)
 	}
-}
+	if _, err := rig.database.Pool.Exec(ctx, `
+		update outbox_role_undelivered_notes set posted_at = null, message_id = null where role = $1
+	`, role); err != nil {
+		t.Fatalf("undo the note's mark, as a crash before it would leave it: %v", err)
+	}
 
-func TestTwoEventsOneRoleDidNotTakeWithinTheHourAreNamedInOneMessage(t *testing.T) {
-	ctx := context.Background()
-	rig := newRoleRig(t)
-	const role = "undelivered-twice-in-the-hour"
-	rig.silent(t, contracts.RoleTopicPrefix+role)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	first := rig.routedEvent(t, "T-1", role, alice)
-	second := rig.laterEvent(t, "T-1", alice)
-	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
-	outbox.scan(ctx, unfenced{})
-	expireToTheBound(t, rig, outbox, role, first.ID)
-	expireToTheBound(t, rig, outbox, role, second.ID)
-
-	endWindows(t, rig.database, role)
 	outbox.passKeptExpiries(ctx, unfenced{})
 
-	posted := systemMessages(t, rig.database, "T-1")
-	if len(posted) != 1 {
-		t.Fatalf("T-1 holds %d system messages, want one naming both events", len(posted))
+	if posted := systemMessages(t, rig.database, "T-1"); len(posted) != 1 {
+		t.Fatalf("T-1 holds the system messages %+v after the note was posted again, want the one", posted)
 	}
-	for _, want := range []string{"2 events", fmt.Sprintf("event %d (", first.ID), fmt.Sprintf("event %d (", second.ID)} {
-		if !strings.Contains(posted[0].body, want) {
-			t.Errorf("the message on T-1 does not say %q:\n%s", want, posted[0].body)
-		}
-	}
-}
-
-func TestAnEventARoleDidNotTakeAfterItsWindowEndedOpensANewWindow(t *testing.T) {
-	ctx := context.Background()
-	rig := newRoleRig(t)
-	const role = "undelivered-after-the-window"
-	rig.silent(t, contracts.RoleTopicPrefix+role)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	first := rig.routedEvent(t, "T-1", role, alice)
-	second := rig.laterEvent(t, "T-1", alice)
-	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
-	outbox.scan(ctx, unfenced{})
-	expireToTheBound(t, rig, outbox, role, first.ID)
-	endWindows(t, rig.database, role)
-	expireToTheBound(t, rig, outbox, role, second.ID)
-
-	posted := systemMessages(t, rig.database, "T-1")
-	if len(posted) != 1 {
-		t.Fatalf("T-1 holds %d system messages once the first window ended, want its one", len(posted))
-	}
-	if !strings.Contains(posted[0].body, fmt.Sprintf("event %d (", first.ID)) || strings.Contains(posted[0].body, fmt.Sprintf("event %d (", second.ID)) {
-		t.Fatalf("the first window's message names the wrong events:\n%s", posted[0].body)
-	}
-	endWindows(t, rig.database, role)
-	outbox.passKeptExpiries(ctx, unfenced{})
-	posted = systemMessages(t, rig.database, "T-1")
-	if len(posted) != 2 || !strings.Contains(posted[1].body, fmt.Sprintf("event %d (", second.ID)) ||
-		strings.Contains(posted[1].body, fmt.Sprintf("event %d (", first.ID)) {
-		t.Fatalf("T-1 holds %d system messages, want a second naming event %d alone: %+v", len(posted), second.ID, posted)
-	}
-}
-
-func TestADocumentEventARoleNeverTookIsToldOnTheDocumentsIssue(t *testing.T) {
-	ctx := context.Background()
-	rig := newRoleRig(t)
-	const role = "undelivered-on-the-document"
-	rig.silent(t, contracts.RoleTopicPrefix+role)
-	rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-	if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where issue_key = 'T-1'`); err != nil {
-		t.Fatalf("publish T-1's own event: %v", err)
-	}
-	var artifactID string
+	var unposted int
 	if err := rig.database.Pool.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		values ('T-1', 'TT', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}')
-		returning id::text
-	`).Scan(&artifactID); err != nil {
-		t.Fatalf("create T-1's document: %v", err)
-	}
-	event := appendEvent(t, rig.database, rig.broker, model.Event{
-		IssueKey: new("T-1"), Type: "artifact.human_edited", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.ArtifactHumanEditedEventPayload{ArtifactID: artifactID, Name: "spec.md", FromVersion: 1, ToVersion: 2, Editors: []string{"alice"}},
-	})
-	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
-	outbox.scan(ctx, unfenced{})
-	if lane := keptLane(t, rig.client, role); len(lane) != 1 || envelopeOf(t, lane[0]).SourceEventID != fmt.Sprint(event.ID) {
-		t.Fatalf("role %s's kept lane holds %d copies, want the document event's one", role, len(lane))
-	}
-	expireToTheBound(t, rig, outbox, role, event.ID)
-	endWindows(t, rig.database, role)
-	outbox.passKeptExpiries(ctx, unfenced{})
-
-	posted := systemMessages(t, rig.database, "T-1")
-	if len(posted) != 1 {
-		t.Fatalf("T-1 holds %d system messages, want one about its document's event", len(posted))
-	}
-	for _, want := range []string{fmt.Sprintf("event %d (artifact.human_edited)", event.ID), "on the document dispatch://T-1/spec"} {
-		if !strings.Contains(posted[0].body, want) {
-			t.Errorf("the message on T-1 does not say %q:\n%s", want, posted[0].body)
-		}
+		select count(*) from outbox_role_undelivered_notes where role = $1 and posted_at is null
+	`, role).Scan(&unposted); err != nil || unposted != 0 {
+		t.Fatalf("%d notes are unposted after the second post (%v), want none", unposted, err)
 	}
 }
 
@@ -287,8 +198,8 @@ func TestAProjectDocumentsEventReachesNoRole(t *testing.T) {
 	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 0 {
 		t.Fatalf("the outbox recorded %+v for event %d, want nothing", rows, event.ID)
 	}
-	if records := undeliveredCount(t, rig.database, event.ID); records != 0 {
-		t.Fatalf("event %d has %d role.undelivered records, want none", event.ID, records)
+	if comments := undeliveredCount(t, rig.database, event.ID); comments != 0 {
+		t.Fatalf("event %d has %d undelivered comments, want none", event.ID, comments)
 	}
 	var notes, messages int
 	if err := rig.database.Pool.QueryRow(ctx, `
@@ -299,95 +210,5 @@ func TestAProjectDocumentsEventReachesNoRole(t *testing.T) {
 	}
 	if notes != 0 || messages != 0 {
 		t.Fatalf("the outbox wrote %d notes and %d system messages, want none", notes, messages)
-	}
-}
-
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
-func TestAnAnswerOnAProjectDocumentNamingARoleNoSessionHoldsEndsInItsRecordAlone(t *testing.T) {
-	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
-	ctx := context.Background()
-	rig := newRoleRig(t)
-	const role = "project-document-answer-role"
-	rig.silent(t, contracts.RoleTopicPrefix+role)
-	if _, err := rig.database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`); err != nil {
-		t.Fatalf("create the project: %v", err)
-	}
-	var artifactID string
-	if err := rig.database.Pool.QueryRow(ctx, `
-		insert into artifacts (project_key, slug, name, kind, created_by)
-		values ('TT', 'notes-md', 'notes.md', 'doc', '{"kind":"user","id":"alice"}')
-		returning id::text
-	`).Scan(&artifactID); err != nil {
-		t.Fatalf("create the project's document: %v", err)
-	}
-	asker := model.Actor{Kind: "session", ID: "session-asker"}
-	const question = "Which region goes first?"
-	var askID string
-	if err := rig.database.Pool.QueryRow(ctx, `
-		insert into asks (artifact_id, author, question) values ($1::uuid, '{"kind":"session","id":"session-asker"}', $2)
-		returning id::text
-	`, artifactID, question).Scan(&askID); err != nil {
-		t.Fatalf("create the document's ask: %v", err)
-	}
-	seedFollower(t, rig.database, askID, asker.ID)
-	appendEvent(t, rig.database, rig.broker, model.Event{
-		ArtifactID: new(artifactID), Type: "ask.opened", Actor: asker,
-		Payload: model.NewAskEventPayload(model.Ask{
-			ID: askID, ArtifactID: new(artifactID), Author: asker, Question: question, State: "open",
-		}, model.ReferenceChanges{}, ""),
-	})
-	answerAs(t, answerRoute(t, rig.database, rig.broker), askID, "alice",
-		"East first. [@Reviewer](dispatch://role/"+role+") takes it from here.")
-	event := answeredEvent(t, rig.database, askID)
-
-	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
-	outbox.scan(ctx, unfenced{})
-	if lane := keptLane(t, rig.client, role); len(lane) != 1 || envelopeOf(t, lane[0]).SourceEventID != fmt.Sprint(event) {
-		t.Fatalf("role %s's kept lane holds %d copies, want the answer's one", role, len(lane))
-	}
-	expireToTheBound(t, rig, outbox, role, event)
-	endWindows(t, rig.database, role)
-	outbox.passKeptExpiries(ctx, unfenced{})
-
-	var recordIssue, recordDocument *string
-	if err := rig.database.Pool.QueryRow(ctx, `
-		select issue_key, artifact_id::text from events where type = $1 and (payload ->> 'event_id')::bigint = $2
-	`, model.RoleUndeliveredEventType, event).Scan(&recordIssue, &recordDocument); err != nil {
-		t.Fatalf("read event %d's role.undelivered record: %v", event, err)
-	}
-	if recordIssue != nil || recordDocument == nil || *recordDocument != artifactID {
-		t.Fatalf("event %d's role.undelivered record is on issue %v, document %v; want the document %s alone", event, recordIssue, recordDocument, artifactID)
-	}
-	rows := expiryRows(t, rig.database, event, role)
-	if len(rows) != maxRoleKeeps {
-		t.Fatalf("the outbox recorded %d expiries of event %d, want %d", len(rows), event, maxRoleKeeps)
-	}
-	for _, row := range rows {
-		if !row.settled || row.failures != 0 {
-			t.Fatalf("expiry %d of event %d is %+v, want settled with no failed attempt", row.attempt, event, row)
-		}
-	}
-	if last := rows[len(rows)-1]; last.outcome == nil || *last.outcome != expiryUndelivered {
-		t.Fatalf("the last expiry of event %d settled %v, want %s", event, last.outcome, expiryUndelivered)
-	}
-	var notes, messages int
-	if err := rig.database.Pool.QueryRow(ctx, `
-		select (select count(*) from outbox_role_undelivered_notes),
-		       (select count(*) from messages where author ->> 'kind' = 'system')
-	`).Scan(&notes, &messages); err != nil {
-		t.Fatalf("count the notes and system messages: %v", err)
-	}
-	if notes != 0 || messages != 0 {
-		t.Fatalf("the outbox wrote %d notes and %d system messages, want none", notes, messages)
-	}
-	if logged := logs.Lines("is of neither an issue nor an issue's document"); logged != "" {
-		t.Fatalf("the outbox logged the project document's event at Error:\n%s", logged)
-	}
-	notice := logs.Lines("is of a project document")
-	for _, want := range []string{"level=INFO", fmt.Sprintf("event_id=%d", event), "role=" + role, "document_id=" + artifactID} {
-		if !strings.Contains(notice, want) {
-			t.Fatalf("the outbox's line about the project document's event does not say %q:\n%s", want, notice)
-		}
 	}
 }

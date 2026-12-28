@@ -322,7 +322,7 @@ go_test(
     ],
     env = _API_ENV,  # keep
     race = "on",  # keep
-    services = ["postgres"],  # keep
+    services = ["postgres_dispatch"],  # keep
     shards = 47,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
@@ -620,7 +620,6 @@ go_test_part(
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
-    services = ["postgres"],
     shared = True,
     tags = _API_PART_TAGS,
 )
@@ -638,7 +637,6 @@ go_test_part(
         ],
         check = "//packages/envoy/scripts:database_skips_check",  # keep
         deadline = 60,
-        services = ["postgres"],
         shared = True,
         tags = _API_PART_TAGS,
     )
@@ -727,7 +725,7 @@ go_test_part(
     services = [
         "clickhouse",
         "nats_event_store",
-        "postgres",
+        "postgres_dispatch",
     ],
     shared = True,
     tags = [
@@ -806,7 +804,7 @@ go_test_part(
         ),
         (
             "api_bm25_ranker_test",
-            "postgres",
+            "postgres_dispatch",
             _TEST_MEMBERSHIP["either_ranker"] + _TEST_MEMBERSHIP["bm25_ranker"] + _TEST_MEMBERSHIP["bm25_move"],
         ),
         (
@@ -816,7 +814,7 @@ go_test_part(
         ),
         (
             "api_bm25_snapshot_grants_test",
-            "postgres",
+            "postgres_dispatch",
             _TEST_MEMBERSHIP["snapshot_grants"],
         ),
     ]

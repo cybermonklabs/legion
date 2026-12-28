@@ -712,7 +712,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		outageComment, _, err = s.queueIssueComment(r.Context(), tx, ledger, key, actor, outage.Comment)
+		outageComment, _, err = s.queueIssueComment(r.Context(), tx, ledger, issueOwner(key), actor, outage.Comment)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

@@ -31,7 +31,7 @@ go_test(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/asks/asks_test.tsv",
     embed = [":asks"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",

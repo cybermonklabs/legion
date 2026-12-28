@@ -443,7 +443,7 @@ and does not register.
   start), it deletes every other version's directory in its plugin cache, also while plugin
   servers it started from one still run (`remove_old_plugin_versions` in Codex 0.179.0's
   `codex-rs/plugin-materialization/src/store.rs`). So a server Codex started there copies the
-  build's `dist/` and `package.json` once into the plugin's state directory,
+  installed version once into the plugin's state directory,
   `runtime/<version>-<digest>/` (`src/codex/codex-runtime.ts`), and works in that copy: the
   `dispatch` tool's command and the owner's standby run from it, and the children that take the
   server's directory, such as `codex queue`, start in it. Each server and standby that runs from
@@ -452,10 +452,18 @@ and does not register.
   next server to start deletes a copy only when it was last touched three days ago or more and
   none of the processes it records still runs. A server that cannot make the copy runs where
   Codex installed it and says so on stderr.
-  Codex checks a plugin's hooks against the version's directory before each run
-  (`codex-rs/hooks/src/engine/plugin_trust.rs`), so the hooks of a session started from a deleted
-  version fail until the session restarts, and each new version's hooks wait for a person's
-  approval; no path in `hooks/hooks.json` changes either.
+  Codex runs a turn's hooks from the version the turn started on, and checks them against that
+  version's files before each run (`codex-rs/hooks/src/engine/plugin_trust.rs`). So a server that
+  runs from a copy looks once a second whether its version is still installed, and puts it back from
+  the copy when Codex deleted it for a newer one (`putBackInstall`): a hook that runs in that second
+  fails, and the next one runs. A failure to put it back is retried after 1 second, then after twice
+  as long each time, up to a minute. New sessions start on the newer version, since Codex starts the
+  greatest one installed, and Codex's next install deletes a version put back whose sessions have
+  ended. The server puts nothing back when the plugin was removed or an older version was installed
+  in place of its own: that session's hooks fail until it restarts. Each new version's hooks wait
+  for a person's approval, and no path in `hooks/hooks.json` changes that: a session in an app
+  server, as a terminal's is, starts its next turn on the newer version, and Codex refuses that
+  turn's hooks until a person approves them in that session or it restarts.
 - At the first prompt, the trusted `SessionStart` hook records the thread id. One plugin server
   in the process registers the threads and serves Envoy tool calls from their MCP servers.
   Outside a registered pod each shared thread shows on the Agents page with its directory name and short id.
@@ -969,11 +977,11 @@ every third-party package they inline, written from Bun's metafile by
   checked tar with `release-push.sh extract-built`. This means a skill
   file that is executable but no script a skill runs by its path, a symlink or a file named with a
   space, or a bundle `BUNDLE_ENTRYPOINTS` no longer names, fails there instead of failing every
-  release on main. Pull-request CI runs the private-name check of the build public-only in
-  the `//packages/claude-envoy:pack` target (`tests/pack-check.sh`, in the `test-arm64` leg), over
-  the tarball that target packs; the release runs it with the deployment's term list in
-  `release.yaml`'s `claude_envoy_names`, a job of its own after the pack, since no job that runs
-  dependency code holds that list.
+  release on main. The `//packages/claude-envoy:pack` target (`tests/pack-check.sh`) runs the
+  private-name check of the build public-only, over
+  `dist/` and `legion/` of the tarball that target packs, less the community packages' skills; the release runs it with the deployment's term list in
+  the `claude_names` step of `worker-image.yaml`'s `publish` job, after the pack, since no job that
+  runs dependency code holds that list.
 - The build is `Bun.build`, target `bun`, `minify: false`, no sourcemap, notices included. Minification is off entirely, not case by case: the partial-disable form (`{whitespace: false, identifiers: false, syntax: false}`) still routes through Bun 1.3.14's minifying code-generation path, which picks a non-deterministic CJS/ESM interop check on repeated builds of this exact module graph — on top of the syntax minifier's own separate bug, truncating constant-folded multi-operand string concatenation in CI builds, that made the partial form necessary before this. A plain `false` bypasses that whole path; whitespace and identifiers stay readable as a side effect, so independent changes still merge at line level.
 - The build runs only on the Bun version pinned in the repo-root `.bun-version`, because
   the bundler's own output depends on the exact Bun build, not only the declared version. Two

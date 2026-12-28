@@ -384,7 +384,7 @@ func TestAnUnreadControllerTakeoverCopyReachesALaterHolder(t *testing.T) {
 	first := rig.receiver(t, previous)
 	actor := model.Actor{Kind: "user", ID: "alice"}
 	event := appendFeedCopy(t, rig, actor)
-	outbox := holding(t, rig.deps())
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 	outbox.scan(ctx, unfenced{})
 	taken := requireOneFeedForward(t, rig, first, event)
 
@@ -416,7 +416,7 @@ func TestAnUnreadControllerTakeoverCopyReachesALaterHolder(t *testing.T) {
 		outbox.passKeptExpiries(ctx, unfenced{})
 	}
 	if n := undeliveredCount(t, rig.database, event.ID); n != 0 {
-		t.Errorf("the unread takeover copy ended with %d terminal receipts while the role was vacant", n)
+		t.Errorf("the unread takeover copy ended with %d undelivered comments while the role was vacant", n)
 	}
 	data, err := json.Marshal(unreadExpiry)
 	if err != nil {

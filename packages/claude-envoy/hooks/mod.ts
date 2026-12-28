@@ -632,9 +632,10 @@ function createLink(): SessionLink {
       claudeVersion = version.version
       const sessionId = await engine.sessionId()
       currentSessionId = sessionId
+      const configDir = await engine.configDirectory()
       const resolved = resolveModSocketPath(sessionId, {
         XDG_RUNTIME_DIR: await engine.runtimeDirectory(),
-        CLAUDE_CONFIG_DIR: await engine.configDirectory(),
+        CLAUDE_CONFIG_DIR: configDir,
         HOME: await engine.homeDirectory(),
       })
       if (resolved.path === undefined) {

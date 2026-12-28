@@ -310,6 +310,12 @@ a {
     border-color 150ms ease;
 }
 
+[data-issue-row]:is(:focus-visible, :has(:focus-visible)) > td:first-child {
+  background-image: linear-gradient(var(--color-focus), var(--color-focus));
+  background-size: 3px 100%;
+  background-repeat: no-repeat;
+}
+
 @font-face {
   font-family: "Dispatch Inter";
   font-style: normal;
@@ -612,6 +618,10 @@ html[data-issue-page-drawn] {
   :root {
     --copy-box: 44px;
   }
+}
+
+[data-ask-bullet] {
+  margin-top: calc((var(--copy-box) - 1.5rem) / 2);
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {

@@ -15,6 +15,13 @@ filegroup(
     ],
 )
 
+filegroup(
+    name = "reads_judge_policy",
+    testonly = True,
+    srcs = glob(["asd-ste100/**"]),
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
 exports_files(
     ["dispatch-first/SKILL.md"],
     visibility = ["//packages/envoy-client:__pkg__"],

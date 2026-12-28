@@ -66,12 +66,7 @@ func writePublisherHold(ctx context.Context, database *store.Store, holder uuid.
 	return err
 }
 
-// holdingProcess is the process the publisher hold's row names, whatever its lease says: the
-// identity a test gives a bareOutbox for a synchronous fallback pass (publishFallbackCopies), since
-// in production the pass runs in the process that took the hold and is given that process's
-// instance (Outbox.serve), and its record is written only while the hold is still that
-// process's (recordFallbackCopies). A test whose pass must find the hold gone passes an identity
-// of its own instead.
+// holdingProcess is the process the publisher hold's row names, whatever its lease says.
 func holdingProcess(t *testing.T, database *store.Store) uuid.UUID {
 	t.Helper()
 	var holder uuid.UUID
@@ -615,9 +610,9 @@ func keepsTheOrderOnTheSessionsOwnSubject(t *testing.T) {
 // (contracts.DedupeKeyNamesTheUpstreamEvent) but is not always that one: it is dispatch-<event id>
 // here, on the topic copy and on the session's, and on a role forward that key behind the forward
 // prefix, while a new comment's copy for a session whose mention of it failed carries that
-// mention's key (destinations.addSession), as do the forwards resolveRoleHolders keys by a
-// holder's own mention. The last row has two earlier events, so the session send waits on the
-// second's topic send, which the first's failure held back and which was never made.
+// mention's key (decidePostIntentCopy), as does a forward to a holder whose own mention failed. The
+// last row has two earlier events, so the session send waits on the second's topic send, which the
+// first's failure held back and which was never made.
 func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.dispatch.issue.T-1.message.created"
@@ -1064,27 +1059,24 @@ func (c *countingQueryer) Query(ctx context.Context, sql string, args ...any) (p
 // mention their thread's author, resolutions of those threads, ask answers, replies to messages,
 // comments on documents and a person's settled edits of documents, on an issue a session holds the
 // claim of, and comments on an issue nobody routes or claims, whose primary document a session
-// wrote - runs ten lookup statements, one per kind and two for the mention read, and publishes
-// every one of them. The statements are the ask followers, the thread root authors a resolution
-// reads, the message authors, the document authors, the mention deliveries a new comment whose
-// mentions resolved to a session reads and the comment_fallback_copies rows that already own a
-// destination of one (loadMentionDeliveries, its two statements), #2366's two: the sessions of
-// the threads the replies are in (loadCommentRecipients) and the sessions of the unclaimed issues'
-// primary documents (loadPrimaryDocumentAuthors), and the leaves of the threads the replies and
-// resolutions are in (loadThreadLeaves), and the delivery intents of the events that can carry
-// one - a comment with a mention, a targeted message - which is what tells an event a build
-// that commits them wrote from an older build's (loadEventIntents, dispatch://INFRA-7343). The
-// claimant costs no statement: the batch's own
+// wrote, with the edit of one that mentions a session - runs nine lookup statements, one per kind,
+// and publishes every one of them. The statements are the ask followers, the thread root authors a
+// resolution reads, the message authors, the document authors, the sessions whose mention failed,
+// which an edit reads (loadFailedMentionSessions), the sessions of the threads the replies are in
+// (loadCommentRecipients), the sessions of the unclaimed issues' primary documents
+// (loadPrimaryDocumentAuthors), the leaves of the threads the replies, resolutions and the edit are
+// in (loadThreadLeaves), and the delivery intents of the events that can carry one - a comment with
+// a mention, a targeted message (loadEventIntents). The claimant costs no statement: the batch's own
 // read carries the issue's claim (readBatch). A document's writers are one kind, whether a comment
 // on it or an edit of it asks for them, so the edits add no statement. The statements are counted
 // twice. Once where loadLookups hands each one to its queryer, for the batch the scan reads, so
 // that count is of every statement one call of loadLookups runs, whatever its SQL: one more, or a
 // kind the batch stops reading, fails it. And once among every statement a real scan of that
-// batch runs (tracedStore), counting each whose SQL is one of the statements loadLookups ran,
-// the comment_fallback_copies read among them: a scan that read the lookups more than once - per
-// event, per owner, or once again - fails it. The second issue's events ask a kind the first's
-// ask too (a reply to a message on it), so a read per owner runs that kind's statement twice.
-func TestABatchThatAsksEveryLookupKindRunsTenLookupStatements(t *testing.T) {
+// batch runs (tracedStore), counting each whose SQL is one of the statements loadLookups ran: a
+// scan that read the lookups more than once - per event, per owner, or once again - fails it. The
+// second issue's events ask a kind the first's ask too (a reply to a message on it), so a read per
+// owner runs that kind's statement twice.
+func TestABatchThatAsksEveryLookupKindRunsNineLookupStatements(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
@@ -1092,10 +1084,11 @@ func TestABatchThatAsksEveryLookupKindRunsTenLookupStatements(t *testing.T) {
 	claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "claimant"})
 	seedSecondIssue(t, database, "T-2")
 	seedSpec(t, database, "T-2", model.Actor{Kind: "session", ID: "primary-author"})
-	// Seven events of each index and the one reply on the second issue below: at most batchSize, so
-	// one batch reads them all whatever batchSize is.
-	const each = (batchSize - 1) / 7
+	// Seven events of each index and the two on the second issue below: at most batchSize, so one
+	// batch reads them all whatever batchSize is.
+	const each = (batchSize - 2) / 7
 	var seeded []model.Event
+	replies := map[int]string{}
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	for index := range each {
 		writer := model.Actor{Kind: "session", ID: fmt.Sprintf("writer-%d", index)}
@@ -1108,6 +1101,7 @@ func TestABatchThatAsksEveryLookupKindRunsTenLookupStatements(t *testing.T) {
 			delivery = "sent"
 		}
 		seedMentionDelivery(t, database, reply, writer.ID, delivery)
+		replies[len(seeded)] = reply
 		seeded = append(seeded, model.Event{
 			IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
 			Payload: model.CommentEventPayload{
@@ -1153,8 +1147,17 @@ func TestABatchThatAsksEveryLookupKindRunsTenLookupStatements(t *testing.T) {
 	seeded = append(seeded, model.Event{
 		IssueKey: new("T-2"), Type: "message.created", Actor: alice,
 		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-2"), Body: "Fine", InReplyTo: &otherMessage},
+	}, model.Event{
+		IssueKey: new("T-2"), Type: "comment.edited", Actor: alice,
+		Payload: model.CommentEventPayload{Comment: model.Comment{
+			ID: seedComment(t, database, "T-2", alice, "@s1 look", nil), IssueKey: new("T-2"), Body: "@s1 look again",
+			Mentions: mentionOf("s1"),
+		}},
 	})
 	seeded = appendEvents(t, database, broker, seeded...)
+	for at, reply := range replies {
+		seedIntents(t, database, seeded[at], reply)
+	}
 
 	// The batch the scan is about to read, read the same way, with its lookups run through a
 	// queryer that counts them (resolveDestinations): the scan's own statements are many more than
@@ -1175,14 +1178,14 @@ func TestABatchThatAsksEveryLookupKindRunsTenLookupStatements(t *testing.T) {
 		if err != nil {
 			t.Fatalf("build event %d's envelope: %v", read.event.ID, err)
 		}
-		_, _ = eventDestinations(ctx, reading, &batchEvent{pendingEvent: read, item: item}, want)
+		_, _ = eventDestinations(&batchEvent{pendingEvent: read, item: item}, want)
 	}
 	counted := &countingQueryer{Queryer: database.Pool}
 	if _, err := loadLookups(ctx, counted, want); err != nil {
 		t.Fatalf("read the batch's lookups: %v", err)
 	}
-	if counted.statements != 10 {
-		t.Fatalf("the batch of %d events ran %d lookup statements, want 10: one per kind, two for the mention read and the delivery intents of its events (loadLookups)", len(seeded), counted.statements)
+	if counted.statements != 9 {
+		t.Fatalf("the batch of %d events ran %d lookup statements, want 9: one per kind (loadLookups)", len(seeded), counted.statements)
 	}
 	t.Logf("the batch of %d events ran %d lookup statements", len(seeded), counted.statements)
 
@@ -1195,11 +1198,8 @@ func TestABatchThatAsksEveryLookupKindRunsTenLookupStatements(t *testing.T) {
 			scanned++
 		}
 	}
-	if _, ok := counted.sql[mentionFallbackHoldsQuery]; !ok {
-		t.Fatalf("loadLookups ran no read of comment_fallback_copies (mentionFallbackHoldsQuery), so the scan's count below cannot see it")
-	}
-	if scanned != 10 {
-		t.Fatalf("the scan of the batch ran %d lookup statements, want 10: it reads the batch's lookups once (resolveDestinations, loadLookups)", scanned)
+	if scanned != 9 {
+		t.Fatalf("the scan of the batch ran %d lookup statements, want 9: it reads the batch's lookups once (resolveDestinations, loadLookups)", scanned)
 	}
 	t.Logf("the scan of the batch ran %d lookup statements", scanned)
 
@@ -1219,18 +1219,18 @@ func TestABatchThatAsksEveryLookupKindRunsTenLookupStatements(t *testing.T) {
 	}
 	// Each comment reply whose mention failed reaches its thread's author, each resolution its
 	// thread root's author, each ask answer its two followers, each message reply its parent's
-	// sender, each person's edit the edited document's author, and each comment on the unclaimed
-	// issue its spec's author, and the one reply on it its parent's sender; and every reply,
-	// resolution, answer, message and comment on the claimed issue - a person's - reaches the
-	// claimant, which an edit, no claimant event, does not. Each comment on a document of the
-	// claimed issue reaches that document's author no
-	// more: on an issue a session claims, the credits of a document are no second reason to
-	// deliver what the claimant already hears on its own topic (addAuthorRoutes). The read of
-	// those credits is made all the same, so the statement count above is unchanged.
+	// sender, each person's edit the edited document's author, each comment on the unclaimed
+	// issue and the one edit of a comment there its spec's author, and the one reply on it its
+	// parent's sender; and every reply, resolution, answer, message and comment on the claimed
+	// issue - a person's - reaches the claimant, which an edit, no claimant event, does not. Each
+	// comment on a document of the claimed issue reaches that document's author no more: on an
+	// issue a session claims, the credits of a document are no second reason to deliver what the
+	// claimant already hears on its own topic (addAuthorRoutes). The read of those credits is made
+	// all the same, so the statement count above is unchanged.
 	if want := each * 5; claimant != want {
 		t.Fatalf("the batch reached the claimant %d times, want %d", claimant, want)
 	}
-	if want := each/2 + each*6 + each*5 + 1; agents != want {
+	if want := each/2 + each*6 + each*5 + 2; agents != want {
 		t.Fatalf("the batch reached %d sessions' own subjects, want %d", agents, want)
 	}
 }

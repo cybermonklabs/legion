@@ -74,9 +74,9 @@ def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadl
     run_data = merge_data(run_data, data)
     env_inherit = public.get("env_inherit", [])
     if tools or images or race_memory_limit_kb != None:
-        declared = tool_attributes(tools)
-        capped = race_memory_attributes(race_memory_limit_kb)
         loaded = image_attributes(images)
+        declared = tool_attributes(tools + [tool for tool in loaded.tools if tool not in tools])
+        capped = race_memory_attributes(race_memory_limit_kb)
         run_env.update(declared.env)
         run_env.update(capped.env)
         run_env.update(loaded.env)

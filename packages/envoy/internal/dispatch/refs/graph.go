@@ -1313,9 +1313,10 @@ func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 	if err != nil {
 		return err
 	}
-	readable, parent := heldAccessFor(viewer, "issue", "i.key", false), "i.parent_key"
+	readable, parent := "", "i.parent_key"
 	if viewer != nil {
-		parent = `case when ` + access.IssueProjectClause("i.parent_key", viewer()) + ` then i.parent_key end`
+		readable = ` and ` + access.ProjectClause("i.project_key", viewer())
+		parent = `case when ` + access.ProjectClause(access.KeyProjectSQL("i.parent_key"), viewer()) + ` then i.parent_key end`
 	}
 	rows, err := q.Query(ctx, withQueries(storedWith)+`
 		select i.key, i.project_key, i.title, i.status, i.created_by, i.created_at, `+parent+`, change.actor, change.created_at,
@@ -1397,10 +1398,11 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 	}
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("artifact", "a.ref_key", listed, "$2")
 	args := []any{addressed, VisibilityArg(who)}
-	readable, err := heldAccess(&args, who, "artifact", column, byRefKey)
+	viewer, err := readerArgument(binder(&args), who)
 	if err != nil {
 		return err
 	}
+	readable := documentAccess("a", viewer)
 	rows, err := q.Query(ctx, withQueries(storedWith)+`
 		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.name, a.kind, a.is_primary,
 		       a.created_by, a.created_at, latest.authors, latest.created_at, deletion.deleted_at, deletion.deleted_by, `+storedColumns+`, retirement.retired is not null
@@ -1703,10 +1705,11 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 	anchorArtifact := store.CastableUUID(`k.anchor->>'artifact_id'`)
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("ask", "k.id::text", "$1::uuid[]::text[]", "$2")
 	args := []any{itemIDs(ids), VisibilityArg(who)}
-	readable, err := heldAccess(&args, who, "ask", "k.id::text", false)
+	viewer, err := readerArgument(binder(&args), who)
 	if err != nil {
 		return err
 	}
+	readable := itemAccess(ItemAsk, "k", viewer)
 	rows, err := q.Query(ctx, withQueries(storedWith)+`
 		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), k.question,
 		       k.author, k.created_at, k.edited_at, edit.edited_by, `+documentColumns("doc")+`,
@@ -1804,10 +1807,11 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("comment", "c.id::text", "$1::uuid[]::text[]", "$2")
 	scopesWith, nodeScope, parentScope := listedCommentScopes(scopes)
 	args := []any{itemIDs(ids), VisibilityArg(who)}
-	readable, err := heldAccess(&args, who, "comment", "c.id::text", false)
+	viewer, err := readerArgument(binder(&args), who)
 	if err != nil {
 		return err
 	}
+	readable := itemAccess(ItemComment, "c", viewer)
 	rows, err := q.Query(ctx, withQueries(storedWith, scopesWith)+`
 		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), c.body,
 		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, `+documentColumns("doc")+`,
@@ -1872,10 +1876,11 @@ var _ = declareNodeKind("message", resolvedKind(loadMessageNodes).withAccess(ite
 func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("message", "m.id::text", "$1::uuid[]::text[]", "$2")
 	args := []any{itemIDs(ids), VisibilityArg(who)}
-	readable, err := heldAccess(&args, who, "message", "m.id::text", false)
+	viewer, err := readerArgument(binder(&args), who)
 	if err != nil {
 		return err
 	}
+	readable := itemAccess(ItemMessage, "m", viewer)
 	rows, err := q.Query(ctx, withQueries(storedWith)+`
 		select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body, m.author, m.created_at, m.edited_at,
 		       m.deleted_at, m.deleted_by, m.in_reply_to::text, m.replies_to_block,

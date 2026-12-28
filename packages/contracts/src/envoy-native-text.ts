@@ -131,7 +131,8 @@ const CLOSE_BRACE = 0x7d;
 const OPEN_BRACKET = 0x5b;
 const CLOSE_BRACKET = 0x5d;
 
-export function nestsPastGoDepth(text: string): boolean {
+/** Refuses JSON nested deeper than encoding/json reads, whatever else is wrong with it. */
+export function checkGoDepth(text: string): void {
   let depth = 0;
   for (let at = 0; at < text.length; at++) {
     const code = text.charCodeAt(at);
@@ -140,20 +141,19 @@ export function nestsPastGoDepth(text: string): boolean {
         if (text.charCodeAt(at) === BACKSLASH) at++;
       }
     } else if (code === OPEN_BRACE || code === OPEN_BRACKET) {
-      if (++depth > JSON_MAX_NESTING_DEPTH) return true;
+      if (++depth > JSON_MAX_NESTING_DEPTH) {
+        throw new SyntaxError(
+          `JSON nested more than ${JSON_MAX_NESTING_DEPTH} levels deep, which encoding/json refuses`
+        );
+      }
     } else if (code === CLOSE_BRACE || code === CLOSE_BRACKET) {
       depth--;
     }
   }
-  return false;
 }
 
 export function readNativeJson(text: string): unknown {
-  if (nestsPastGoDepth(text)) {
-    throw new SyntaxError(
-      `JSON nested more than ${JSON_MAX_NESTING_DEPTH} levels deep, which encoding/json refuses`
-    );
-  }
+  checkGoDepth(text);
   JSON.parse(text);
   let at = 0;
   const skipBlank = () => {
