@@ -5,8 +5,9 @@
   writes one store that an older release left through its own code paths, as the dump the [store precheck rig](store-precheck.md) restores with `--fixtures`: it builds the release's own code with one driver added, runs the driver against a private PostgreSQL cluster, dumps the store the driver leaves, and reads the dump back
 
 ```sh
-TMPDIR=<short scratch directory> bash scripts/e2e/store-precheck-fixture.sh <case> \
+bash scripts/e2e/store-precheck-fixture.sh <case> \
   --out <directory> \
+  [--work <short directory>] \
   [--pg-bin /usr/lib/postgresql/18/bin]
 ```
 
@@ -25,6 +26,12 @@ The run exits 0 only when the driver passed, the dump restored, and the restored
 
   the directory that receives `<case>.dump`, `<case>.readback.json`, `<case>.driver.log` and the case's entry in `manifest.json`.
   A run replaces the files of its own case and keeps every other case's files and manifest entry.
+
+- `--work` — optional
+
+  the directory in which the run makes its work directory, `--out` when not given.
+  The cluster's socket lies in it, so its path must stay short: the run stops if the socket's directory is 90 characters or longer.
+  The run reads no `TMPDIR` of its caller: every program it starts, the Go build and the driver included, gets `TMPDIR` in the work directory.
 
 - `--pg-bin` — optional
 
@@ -86,4 +93,4 @@ Each build takes about a gigabyte of tree and build cache, so run the cases one 
 - `<case>.driver.log` — the driver's `-test.v` output.
 
 - `manifest.json` — `{"cases": [...]}`, one entry for each case, in case order.
-  An entry names the dump and its SHA-256, the project, the producing commit, release and tree, the driver and the shared file with their SHA-256, the checkout that ran it, the Go version, each binary with its SHA-256 and the command that built it, the exact command of the run and of the driver, the server's version, the applied `schema_version` set, the readback, the time it was written and the run's seconds.
+  An entry names the dump and its SHA-256, the project, the producing commit, release and tree, the driver, the shared file and this script with their SHA-256, the checkout that ran it, the Go version, each binary with its SHA-256 and the command that built it, the exact command of the run and of the driver, the server's version, the applied `schema_version` set, the readback, the time it was written and the run's seconds.
