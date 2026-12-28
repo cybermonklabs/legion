@@ -297,6 +297,7 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         "cluster/manifests/oidc-issuer.yaml",  # keep
+        "common.sh",  # keep
         "job/issue-list-job.yaml",  # keep
         "job/issue-list-run.sh",  # keep
         "open-docs-2026-11-30.json",  # keep
