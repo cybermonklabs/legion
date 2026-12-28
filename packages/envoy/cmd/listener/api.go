@@ -2865,9 +2865,7 @@ func (d *listenerDeps) registerSession(
 	defer func() {
 		result.wroteRow = mutation.mayHaveWritten.Load()
 		if !answered && result.wroteRow {
-			completionCtx, cancel := withoutCancel(context.WithoutCancel(ctx), d.clk(), budgetEnds.Add(knownRecordWriteBound()))
-			defer cancel()
-			recordFollowedTopics(completionCtx, d, body.SessionID, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"), true, logger)
+			d.recordFailedRegistration(ctx, budgetEnds, body.SessionID, logger)
 		}
 	}()
 	defer func() {
@@ -2943,6 +2941,12 @@ func (d *listenerDeps) registerSession(
 	}
 	return registeredSession{}, nil, fmt.Errorf("write %s's interest record: %w after %d plans",
 		body.SessionID, store.ErrInterestPlanConflict, registrationPlanAttempts)
+}
+
+func (d *listenerDeps) recordFailedRegistration(ctx context.Context, budgetEnds time.Time, sessionID string, logger *logging.Logger) {
+	completionCtx, cancel := withoutCancel(context.WithoutCancel(ctx), d.clk(), budgetEnds.Add(knownRecordWriteBound()))
+	defer cancel()
+	recordFollowedTopics(completionCtx, d, sessionID, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"), true, logger)
 }
 
 func registersAgain(ctx context.Context, sessionID string, err error, logger *logging.Logger) bool {
@@ -3374,6 +3378,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		answer, uncaptured, renewal := registrationAnswer(ctx, body, requested, hold, released, registered, stated, statedNames)
 		if len(renewal.Unjudged) > 0 {
+			if registered.wroteRow {
+				d.recordFailedRegistration(ctx, budgetEnds, body.SessionID, logger)
+			}
 			hold.answerRepositoryOutage(ctx, w, r, refusals, d.sessions, machineID, unjudgedRoles(renewal))
 			return
 		}
