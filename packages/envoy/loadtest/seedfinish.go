@@ -85,7 +85,7 @@ type seedFinishFlags struct {
 func (f *seedFinishFlags) register(fs *flag.FlagSet) {
 	f.pgGiven.register(fs, "pg", &f.pg, pgValueRefusal, "direct Postgres URL of the seeded dispatch database, with no password in it (required, or -pg-file)")
 	fs.StringVar(&f.pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
-	fs.DurationVar(&f.timeout, "timeout", 15*time.Minute, "how long each wait on a Postgres count may take before it fails")
+	fs.DurationVar(&f.timeout, "timeout", 15*time.Minute, "how long each wait on a Postgres count may take before it fails, a count that does not answer included")
 	fs.StringVar(&f.url, "url", "", "Dispatch base URL; with it, seed-finish also waits for meaning search to embed the seed")
 	fs.StringVar(&f.tokenFile, "token-file", "", "file holding the Dispatch agent bearer, required with -url")
 	f.tokenGiven.register(fs, "token", "-token-file")
@@ -213,20 +213,24 @@ func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 }
 
 func (f seedFinisher) waitZero(ctx context.Context, db pgSession, query, pending string) error {
-	deadline := time.Now().Add(f.timeout)
+	bounded, cancel := context.WithTimeout(ctx, f.timeout)
+	defer cancel()
 	for {
 		var n int64
-		if err := db.QueryRow(ctx, query).Scan(&n); err != nil {
+		if err := db.QueryRow(bounded, query).Scan(&n); err != nil {
+			if ctx.Err() == nil && bounded.Err() != nil {
+				return fmt.Errorf("%s: no answer before the wait's %s ended: %w", query, seconds(f.timeout), err)
+			}
 			return fmt.Errorf("%s: %w", query, err)
 		}
 		if n == 0 {
 			return nil
 		}
-		if !time.Now().Before(deadline) {
+		if !sleepUntil(bounded, time.Now().Add(f.poll)) {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			return fmt.Errorf(pending+" after %s", n, seconds(f.timeout))
-		}
-		if !sleepUntil(ctx, time.Now().Add(f.poll)) {
-			return ctx.Err()
 		}
 	}
 }

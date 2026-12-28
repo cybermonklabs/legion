@@ -14,7 +14,7 @@ work=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/newest-public-release-test.XXX
 work=$(cd -- "$work" && pwd -P)
 trap 'rm -rf -- "$work"' EXIT
 
-unset "${!GIT_@}" "${!GH_@}" "${!GITHUB_@}" "${!LEGION_@}" "${!LIVE_STOP_@}" DISPATCH_RELEASE_BASE
+unset "${!GIT_@}" "${!GH_@}" "${!GITHUB_@}" "${!LEGION_@}" "${!LIVE_STOP_@}"
 mkdir -p "$work/bin" "$work/live-bin" "$work/home" "$work/tmp" "$work/airlock"
 export HOME="$work/home" TMPDIR="$work/tmp" PATH="$work/bin:$PATH"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=file

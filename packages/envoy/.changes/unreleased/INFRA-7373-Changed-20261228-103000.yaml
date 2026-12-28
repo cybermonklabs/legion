@@ -10,8 +10,8 @@ body: |-
   Dispatch has the query). If they did not, run `legion-envoy-v51.1.1` on it until they do. The
   migration does not check this. Once it has run on unfinished fills, no release can finish them:
   go back to the backup from before the upgrade.
-  The rollback floor is now `legion-envoy-v51.5.9`. An earlier release does not start, or never
-  becomes ready, on the new schema.
+  A release before `legion-envoy-v51.5.9`, the rollback floor, does not start, or never becomes
+  ready, on the new schema.
   An upgrade can remove or rename a table or column. Saved SQL, your own database tools and a
   secrets broker that uses Dispatch's tables are not checked and can break. Dispatch's restore
   command removes everything that Dispatch's login owns in the target database first, so a backup

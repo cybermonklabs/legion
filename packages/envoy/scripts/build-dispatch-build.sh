@@ -153,7 +153,7 @@ source_repo=${repo:-$root}
 readonly source_repo
 
 if [[ -n "$previous_release" ]]; then
-  release_base=${DISPATCH_RELEASE_BASE:-origin/main}
+  release_base=origin/main
   git -C "$root" rev-parse --verify --quiet "${release_base}^{commit}" >/dev/null ||
     fail "this repository has no release base $release_base. Fetch that base and the release tags, then run this script again."
   base=$(git -C "$root" merge-base HEAD "$release_base") || fail "HEAD and $release_base have no merge base."
@@ -184,7 +184,7 @@ if [[ -z "$web_only" && -z "$repo" && -z "$archive" ]]; then
   floor_sha=$(git -C "$root" rev-parse --verify --quiet "$release_floor^{commit}") ||
     fail "this repository has no tag $release_floor, the oldest release a build of this script may be. Fetch the tags, then run this script again."
   git -C "$root" merge-base --is-ancestor "$floor_sha" "$sha" ||
-    fail "$commit ($sha) is older than the release $release_floor. The two-build tests need that release or later as the earlier build: an earlier release reads tables that this tree's migrations drop, so it does not start on the database the two share."
+    fail "$commit ($sha) is older than the release $release_floor. It is the rollback floor, so the two-build tests take no earlier release as the earlier build."
 fi
 if [[ -n "$resolve" ]]; then
   if [[ "$resolve" == tag ]]; then sha=$commit; fi

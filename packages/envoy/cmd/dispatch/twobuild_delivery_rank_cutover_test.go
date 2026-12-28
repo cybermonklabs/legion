@@ -22,7 +22,7 @@ const rankCutoverStamp = "6648664866486648664866486648664866486648"
 var rankCutoverDownMigration = filepath.Join("..", "..", "internal", "dispatch", "store", "migrations",
 	"20261207062052_project_rank_orders_one_board_order.down.sql")
 
-func TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone(t *testing.T) {
+func TestThePreviousBuildRanksByBoardRankAloneThroughTheCutoverAndItsRollback(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
 	stamped := cmdtest.BuildStamped(t, "envoy-dispatch-rank-cutover", rankCutoverStamp, serverTag)

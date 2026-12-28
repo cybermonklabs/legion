@@ -1,6 +1,6 @@
 import type { ServerWebSocket, WebSocketHandler } from "bun";
 
-type Message = ArrayBuffer | string | Uint8Array;
+type Message = ArrayBuffer | string | Uint8Array<ArrayBuffer>;
 
 export interface RelaySocket {
   readonly headers: Record<string, string>;

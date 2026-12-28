@@ -20,9 +20,9 @@
 ["TestLaneSeedCensusCountsLogicalTablesAcrossPartitionRetirement"]	120
 ["TestRoleHoldersAcrossBuilds"]	120
 ["TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe"]	120
-["TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone"]	120
 ["TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep"]	120
 ["TestThePreviousBuildKeepsADueDateItDoesNotKnow"]	120
+["TestThePreviousBuildRanksByBoardRankAloneThroughTheCutoverAndItsRollback"]	120
 ["TestThePreviousBuildReadsAStoreHoldingReferencesPublished"]	120
 ["TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated"]	120
 ["TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatchUp"]	120
