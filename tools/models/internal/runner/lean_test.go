@@ -82,9 +82,6 @@ func TestComparison(t *testing.T) {
 	return r, m, out, &omitFaultLibrary
 }
 
-// readLakeHeader makes the comparison read Lake's header as it runs, in place of compiling it. Its go
-// runs then start no C compiler: each new LEGION_LEAN_MODEL_BUILD compiles runtime/cgo again. That go
-// compiles and links the package anew for another build is TestLeanGoCheckCompilesAgainstLakeOutput's.
 func readLakeHeader(t *testing.T, root string) {
 	t.Helper()
 	file(t, root, "lean/link.go", `//go:build leanlink
@@ -168,6 +165,17 @@ func TestAFailedCgoHandOffFailsEveryEntryOfItsTree(t *testing.T) {
 func TestLinkedLeanFaultsStayWithinTheirInputs(t *testing.T) {
 	r, _, out, _ := linkedLeanFixture(t)
 	readLakeHeader(t, r.Root)
+	capture, headers := r.Capture, map[string]string{}
+	r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if c.Args[0] == "go" && c.Args[1] == "test" {
+			flags, header := c.Env["CGO_CFLAGS"], contents(t, filepath.Join(c.Dir, ".lake/build/cgo/include/answer.h"))
+			if used, ok := headers[flags]; ok && used != header {
+				t.Errorf("CGO_CFLAGS %q is the same for the headers %q and %q, so go could reuse a compile of the other", flags, used, header)
+			}
+			headers[flags] = header
+		}
+		return capture(ctx, c)
+	}
 	t.Run("fast fault cannot see deep inputs", func(t *testing.T) {
 		out.Reset()
 		file(t, r.Root, "wire/deep.h", "#define ANSWER 43\n")
@@ -211,13 +219,9 @@ func TestLinkedLeanFaultsStayWithinTheirInputs(t *testing.T) {
 				addLink("lean/include", "../shared")
 			}
 			linked := r
-			var builds []string
 			linked.Capture = func(ctx context.Context, c checker.Command) checker.Output {
 				if !slices.Equal(c.Args, []string{"lake", "build"}) {
-					if c.Args[0] == "go" && c.Args[1] == "test" {
-						builds = append(builds, c.Env["CGO_CFLAGS"])
-					}
-					return checker.Capture(ctx, c)
+					return r.Capture(ctx, c)
 				}
 				b, err := os.ReadFile(filepath.Join(c.Dir, "..", source))
 				if err != nil {
@@ -234,9 +238,6 @@ func TestLinkedLeanFaultsStayWithinTheirInputs(t *testing.T) {
 +#define ANSWER 43
 `)
 			run(t, linked, []selection.Model{loaded}, Options{Depth: "ci"}, 0)
-			if len(builds) != 2 || builds[0] == builds[1] {
-				t.Fatalf("go would link the unpatched build again: CGO_CFLAGS %q", builds)
-			}
 		})
 	}
 	t.Run("disabled cgo does not pass via Go fallback", func(t *testing.T) {
