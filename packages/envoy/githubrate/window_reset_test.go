@@ -302,3 +302,29 @@ func TestAReadingCarriesNoCountOfAnotherReset(t *testing.T) {
 			read.Used, read.Limit, read.Reset.Format(time.TimeOnly))
 	}
 }
+
+// A bucket that is no answer carries no count, under the reading's reset too: answerBucket marks a
+// missing X-RateLimit-Used header with -1, and GitHub never names a limit of 0.
+func TestABucketThatIsNoAnswerCarriesNoCount(t *testing.T) {
+	reset := clockAt(t, "11:00:00")
+	for _, row := range []struct {
+		name   string
+		at     string
+		bucket Bucket
+	}{
+		{"with no used header", "10:30:00", Bucket{Used: -1, Limit: 15000, Reset: reset}},
+		{"with a limit of 0", "11:00:03", Bucket{Used: 50, Limit: 0, Reset: reset}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			now := clockAt(t, row.at)
+			counter := NewCounterWithClock(func() time.Time { return now })
+			read, err := counter.Observe("101", Core, row.bucket)
+			t.Logf("at %s a bucket of %d of %d under 11:00:00 reads %d of %d under %s (conflict %v)",
+				row.at, row.bucket.Used, row.bucket.Limit, read.Used, read.Limit, read.Reset.Format(time.TimeOnly), err)
+			if read.Used != 0 || read.Limit != 0 || !read.Reset.Equal(reset) {
+				t.Errorf("the reading says %d of %d under %s, want no count (0 of 0) under 11:00:00",
+					read.Used, read.Limit, read.Reset.Format(time.TimeOnly))
+			}
+		})
+	}
+}
