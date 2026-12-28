@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 	"github.com/sjawhar/envoy/poolguard"
@@ -64,6 +65,9 @@ const DSNSetting = "DATABASE_URL"
 type OpenOption func(*openOptions)
 
 type openOptions struct {
+	roles              roles.Set
+	sizes              PoolSizes
+	leaseCallers       *LeaseCallers
 	budget             int
 	hasBudget          bool
 	maxConnIdleTime    time.Duration
@@ -71,6 +75,18 @@ type openOptions struct {
 	applicationName    string
 	hasApplicationName bool
 	noStatementTimeout bool
+}
+
+func WithRoles(set roles.Set) OpenOption {
+	return func(o *openOptions) { o.roles = set }
+}
+
+func WithPoolSizes(sizes PoolSizes) OpenOption {
+	return func(o *openOptions) { o.sizes = sizes }
+}
+
+func WithLeaseCallers(callers *LeaseCallers) OpenOption {
+	return func(o *openOptions) { o.leaseCallers = callers }
 }
 
 func WithPoolBudget(budget int) OpenOption {
@@ -88,7 +104,8 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 }
 
 // WithApplicationName selects the root connection identity after DSN, environment and service
-// expansion. An empty value clears that identity; later explicitly named connections keep theirs.
+// expansion, which each separate pool puts before its own name (separateConfig). An empty value
+// clears that identity, and each separate pool then goes by its own name alone.
 func WithApplicationName(application string) OpenOption {
 	return func(options *openOptions) {
 		options.applicationName = application
@@ -107,27 +124,33 @@ func WithNoStatementTimeout() OpenOption {
 }
 
 func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
-	var options openOptions
+	options := openOptions{roles: roles.All}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&options)
 		}
 	}
-	sizes := productionPoolSizes
+	if err := options.sizes.Check(options.roles); err != nil {
+		return nil, err
+	}
+	if err := poolTable[sharedPool].checkRoles(options.roles); err != nil {
+		return nil, err
+	}
+	sizes := options.sizes.effective(options.roles)
 	if options.hasBudget {
-		var err error
-		sizes, err = ScaledPoolSizes(options.budget)
+		scaled, err := ScaledPoolSizes(options.budget)
 		if err != nil {
 			return nil, err
 		}
+		sizes = sizes.within(scaled)
 	}
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	return open(ctx, databaseURL, sizes, options)
+	return open(ctx, databaseURL, options, sizes)
 }
 
-func open(ctx context.Context, databaseURL string, sizes PoolSizes, options openOptions) (*Store, error) {
+func open(ctx context.Context, databaseURL string, options openOptions, sizes effectivePoolSizes) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -137,17 +160,17 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, options open
 	}
 	if declared {
 		return nil, fmt.Errorf(
-			"DATABASE_URL sets %s, which Dispatch does not honour: the selected pool ceiling is %d. Remove the parameter",
-			poolSizeParam, sizes.Shared)
+			"%s sets %s, which Dispatch does not honour: the selected pool ceiling is %d. Remove the parameter and use %s (default %d)",
+			DSNSetting, poolSizeParam, sizes[sharedPool], poolTable[sharedPool].Setting, sharedPoolSize)
 	}
 	config, err := PoolConfig(databaseURL)
 	if err != nil {
 		return nil, err
 	}
-	config.MaxConns = sizes.Shared
-	if idle := options.maxConnIdleTime; idle > 0 {
-		config.MaxConnIdleTime = idle
-		config.HealthCheckPeriod = max(idle/5, time.Second)
+	config.MaxConns = int32(sizes[sharedPool])
+	if options.maxConnIdleTime > 0 {
+		config.MaxConnIdleTime = options.maxConnIdleTime
+		config.HealthCheckPeriod = max(options.maxConnIdleTime/5, time.Second)
 	}
 	if options.hasApplicationName {
 		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "application_name", options.applicationName)
@@ -164,7 +187,19 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, options open
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	return &Store{Pool: &Pool{pool: pool, sizes: sizes}}, nil
+	wrapped := &Pool{
+		pool:        pool,
+		roles:       options.roles,
+		poolSizes:   sizes,
+		baseAppName: config.ConnConfig.RuntimeParams["application_name"],
+	}
+	if options.leaseCallers != nil {
+		if err := wrapped.UseLeaseCallers(options.leaseCallers); err != nil {
+			wrapped.Close()
+			return nil, err
+		}
+	}
+	return &Store{Pool: wrapped}, nil
 }
 
 var sessionSettings = map[string]string{"jit": "off", "default_transaction_isolation": "read committed"}

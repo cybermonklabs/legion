@@ -6,8 +6,9 @@ body: |-
   override through the gated `DISPATCH_TEST_APPLICATION_NAME` setting (requiring
   `DISPATCH_TEST_HOOKS=1`, including for an empty value), and `dispatch-seed` accepts
   `--application-name` (refused alongside `--plan`). An omitted override preserves the supplied
-  configuration, an explicit empty override clears the root name, and later deliberately named
-  pools, direct connections and transactions keep their own identities.
+  configuration, and an explicit empty override clears the root name. Each separate pool puts the
+  root name before its own (`<name>/dispatch-rooms`), or goes by its own name alone when the root
+  name is empty; direct connections and transactions that name themselves keep their names.
   `store.WithNoStatementTimeout` sets `statement_timeout=0` after the same expansion, in place of
   the setting in any letter case.
 time: 2026-12-26T09:00:00Z

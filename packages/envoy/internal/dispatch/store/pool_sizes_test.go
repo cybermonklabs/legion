@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// PoolSizes holds every pool ConnectionsPerProcess counts beyond the ones every process opens at
+// PoolLimits holds every pool ConnectionsPerProcess counts beyond the ones every process opens at
 // the same size: the health probe's pool and retirement allowance, the registry's pool of one
 // connection, the HNSW freeze's direct connection and the listener connections
 // (ListenerConnections). A pool added to the sum and not here would open at production's size in a
@@ -24,7 +24,7 @@ import (
 func TestPoolSizesHoldEveryPoolConnectionsPerProcessCounts(t *testing.T) {
 	t.Parallel()
 	if got := productionPoolSizes.total() + healthPoolSize + healthRetirementAllowance + registryPoolSize + ListenerConnections + HNSWFreezeConnections; got != ConnectionsPerProcess {
-		t.Fatalf("production's PoolSizes and the unscaled pools hold %d connections, ConnectionsPerProcess %d", got, ConnectionsPerProcess)
+		t.Fatalf("production's PoolLimits and the unscaled pools hold %d connections, ConnectionsPerProcess %d", got, ConnectionsPerProcess)
 	}
 }
 
@@ -57,7 +57,7 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 		}
 	}
 
-	minPlusOne := PoolSizes{
+	minPlusOne := PoolLimits{
 		Shared: 3, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1,
 		GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1,
 	}
@@ -69,10 +69,10 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 	}
 }
 
-// WithPoolBudget opens each pool PoolSizes names at the size its budget gives, keeps the URL's
+// WithPoolBudget opens each pool PoolLimits names at the size its budget gives, keeps the URL's
 // nondefault idle time and health-check period when WithMaxConnIdleTime is omitted, and still
-// holds the lease pool's callers to LeasePoolSize, the wiring a deployment runs, whatever
-// connections the budget left them.
+// finds the lease pool's LeasePoolSize declared callers complete, the wiring a deployment runs,
+// whatever connections the budget left them.
 func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	t.Parallel()
 	budget := MinBudget()
@@ -121,6 +121,10 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	leases, err := callers.pool.Pool()
+	if err != nil {
+		t.Fatal(err)
+	}
 	outbox, err := pool.Outbox()
 	if err != nil {
 		t.Fatal(err)
@@ -156,7 +160,7 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 		"shared":                  {pool.Config().MaxConns, want.Shared},
 		"rooms":                   {rooms.Config().MaxConns, want.Rooms},
 		"room appends":            {appends.Config().MaxConns, want.RoomAppends},
-		"leases":                  {callers.pool.pool.Config().MaxConns, want.Leases},
+		"leases":                  {leases.Config().MaxConns, want.Leases},
 		"outbox":                  {outbox.Config().MaxConns, want.Outbox},
 		"relay":                   {relay.Config().MaxConns, want.Relay},
 		"compaction":              {compaction.Config().MaxConns, want.Compaction},
@@ -180,8 +184,8 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 		}
 	}
 
-	reserveLeaseCallers(t, callers, LeasePoolSize)
-	if err := callers.Complete(); err != nil {
+	declared := reserveLeaseCallers(t, callers, LeasePoolSize)
+	if err := callers.Complete(declared); err != nil {
 		t.Errorf("%d callers of a lease pool scaled to %d: %v, want the wiring check to pass", LeasePoolSize, want.Leases, err)
 	}
 }
@@ -256,7 +260,11 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	leases15, err := withIdle.Pool.Leases()
+	leaseCallers15, err := withIdle.Pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases15, err := leaseCallers15.pool.Pool()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +292,7 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		"shared":       withIdle.Pool.Config(),
 		"rooms":        rooms15.Config(),
 		"room appends": appends15.Config(),
-		"leases":       leases15.pool.pool.Config(),
+		"leases":       leases15.Config(),
 		"outbox":       outbox15.Config(),
 		"compaction":   compaction15.Config(),
 		"text trees":   textTrees15.Config(),
@@ -401,10 +409,12 @@ func TestOpenWithApplicationNamePreservesExpandedConfigurationAndLaterNames(t *t
 		query   string
 		options []OpenOption
 		want    string
+		rooms   string
+		outbox  string
 	}{
-		{"mixed aliases and opaque options", "Application_Name=first&%61pplication_name=second& application_NAME =third&dispatch.identity_probe=literal#plus+%2B&options=-c%20application_name%3Doptions-name%20-c%20lock_timeout%3D2300ms&statement_timeout=19s", []OpenOption{WithApplicationName("root-name")}, "root-name"},
-		{"explicit empty", "Application_Name=old", []OpenOption{WithApplicationName("")}, ""},
-		{"last option wins", "Application_Name=old", []OpenOption{WithApplicationName("first"), WithApplicationName("root-name")}, "root-name"},
+		{"mixed aliases and opaque options", "Application_Name=first&%61pplication_name=second& application_NAME =third&dispatch.identity_probe=literal#plus+%2B&options=-c%20application_name%3Doptions-name%20-c%20lock_timeout%3D2300ms&statement_timeout=19s", []OpenOption{WithApplicationName("root-name")}, "root-name", "root-name/dispatch-rooms", "root-name/dispatch-outbox"},
+		{"explicit empty", "Application_Name=old", []OpenOption{WithApplicationName("")}, "", "dispatch-rooms", "dispatch-outbox"},
+		{"last option wins", "Application_Name=old", []OpenOption{WithApplicationName("first"), WithApplicationName("root-name")}, "root-name", "root-name/dispatch-rooms", "root-name/dispatch-outbox"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			separator := "?"
@@ -545,15 +555,15 @@ func TestOpenWithApplicationNamePreservesExpandedConfigurationAndLaterNames(t *t
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := rooms.QueryRow(ctx, `select current_setting('application_name')`).Scan(&application); err != nil || application != "dispatch-rooms" {
-				t.Fatalf("later named room pool = %q, %v; want dispatch-rooms", application, err)
+			if err := rooms.QueryRow(ctx, `select current_setting('application_name')`).Scan(&application); err != nil || application != row.rooms {
+				t.Fatalf("room pool = %q, %v; want %q", application, err, row.rooms)
 			}
 			outbox, err := database.Pool.Outbox()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := outbox.QueryRow(ctx, `select current_setting('application_name')`).Scan(&application); err != nil || application != row.want {
-				t.Fatalf("unnamed copied pool = %q, %v; want %q", application, err, row.want)
+			if err := outbox.QueryRow(ctx, `select current_setting('application_name')`).Scan(&application); err != nil || application != row.outbox {
+				t.Fatalf("outbox pool = %q, %v; want %q", application, err, row.outbox)
 			}
 			directConfig := config.ConnConfig.Copy()
 			directConfig.RuntimeParams["application_name"] = "later-direct-name"
