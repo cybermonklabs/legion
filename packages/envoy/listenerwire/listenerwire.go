@@ -46,9 +46,15 @@ package listenerwire
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/httpoutage"
 )
+
+// EnvelopeSources is every source an envelope may carry, as the envelope's schema lists them.
+func EnvelopeSources() []string {
+	return slices.Clone(envelopeWireShape.properties["source"].values)
+}
 
 const MaxSessionQueryIDs = 200
 

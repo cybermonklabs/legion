@@ -1208,7 +1208,7 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		delivered := make(chan struct{})
 		go func() {
 			defer close(delivered)
-			coreNATSDeliveryHandler(cfg)(&nats.Msg{Data: data})
+			coreNATSDeliveryHandler(cfg)(&nats.Msg{Subject: item.Topic, Data: data})
 		}()
 		pastStalledRead(t, fake, began, "ses_holder", directGet, delivered, "the role lane's delivery to role unread")
 		cfg.roleForwards.settled(t)
