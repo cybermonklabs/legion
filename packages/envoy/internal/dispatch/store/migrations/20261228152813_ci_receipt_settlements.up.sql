@@ -93,3 +93,19 @@ where d.raw_seq > d.answered_through
 
 update ci_event_gaps set unmeasured = true
 where not unmeasured and not operator_purge and closed_at is null and first_seq = last_seq;
+
+-- The read role dispatch_reader reads the settlement record and the columns ci_receipt_uncovered
+-- now shows from ci_receipt_debts, as it reads the rest of the CI lane (20261224052013); no column
+-- holds a credential, a key or a token. A grant takes no lock that a read or a write of the table
+-- waits on.
+do $$
+begin
+    if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+        return;
+    end if;
+    grant select (attempt, context, delivery_guid, head_sha, kind, object_id, repo, settled_at, status_created_at,
+        status_id) on public.ci_receipt_settlements to dispatch_reader;
+    grant select (claim_versioned, read_attempts, status_created_at, status_id) on public.ci_receipt_uncovered
+        to dispatch_reader;
+end
+$$;
