@@ -4,6 +4,10 @@ set -euo pipefail
 runfiles=${RUNFILES_DIR:-${TEST_SRCDIR:?}}
 dir="${TEST_TMPDIR:?}/clickhouse-${CLICKHOUSE_HTTP_PORT:?}"
 runtime=${CLICKHOUSE_RUNTIME_DIR:-$dir}
+if [[ -n $LEGION_REPLICA ]]; then
+  runtime="$(readlink -e -- "$TEST_TMPDIR/clickhouse-replicas-${CLICKHOUSE_KEEPER_PORT:?}")/$LEGION_REPLICA"
+  mkdir -p -- "$runtime"
+fi
 restored="$runtime/.restored"
 export CLICKHOUSE_DATA="$runtime/data/"
 export CLICKHOUSE_ACCESS="$runtime/access/"
@@ -83,7 +87,7 @@ else
 XML
 fi
 cd "$dir"
-if [[ -z $restore ]]; then
+if [[ -n $LEGION_REPLICA ]]; then
   exec "$runfiles/$CLICKHOUSE" server --config-file=config.xml
 fi
 "$runfiles/$CLICKHOUSE" server --config-file=config.xml &
@@ -99,13 +103,15 @@ stop() {
 }
 trap 'stop; exit 143' TERM
 trap 'stop; exit 130' INT
-"$runfiles/$CLICKHOUSE_STATE_TOOL" -restore "$CLICKHOUSE_BACKUP_ROOT" -url "http://127.0.0.1:$CLICKHOUSE_HTTP_PORT" &
-restorer=$!
-status=0
-wait "$restorer" || status=$?
-restorer=
-if ((status != 0)) || ! touch "$restored"; then
-  stop
-  exit 1
+if [[ -n $restore ]]; then
+  "$runfiles/$CLICKHOUSE_STATE_TOOL" -restore "$CLICKHOUSE_BACKUP_ROOT" -url "http://127.0.0.1:$CLICKHOUSE_HTTP_PORT" &
+  restorer=$!
+  status=0
+  wait "$restorer" || status=$?
+  restorer=
+  if ((status != 0)) || ! touch "$restored"; then
+    stop
+    exit 1
+  fi
 fi
 wait "$server"
