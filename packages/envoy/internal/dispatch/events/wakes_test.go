@@ -210,6 +210,34 @@ func TestAReleasedHorizonWakesTheReadersThatStoppedBelowIt(t *testing.T) {
 	}
 }
 
+func TestALogWrittenAgainToTheSameNewestIDWakesTheReaders(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	ctx := testwait.Context(t)
+	reset := func() int64 {
+		t.Helper()
+		if _, err := rig.database.Pool.Exec(ctx, `truncate events restart identity cascade`); err != nil {
+			t.Fatalf("reset the event log: %v", err)
+		}
+		return commitHorizonEvent(ctx, t, rig.database)
+	}
+	before := reset()
+	rig.nextRead(t)
+	rig.woken()
+	rig.nextRead(t)
+	if readers, _ := rig.woken(); readers != 0 {
+		t.Fatalf("a read that found nothing new woke %d readers", readers)
+	}
+
+	if after := reset(); after != before {
+		t.Fatalf("the new log's newest id is %d and the old log's %d, want the same id", after, before)
+	}
+	rig.nextRead(t)
+	if readers, _ := rig.woken(); readers != len(rig.readers) {
+		t.Fatalf("the read after the reset woke %d readers, want %d", readers, len(rig.readers))
+	}
+}
+
 func TestTheSearchQueuesWorkerIsWokenWhileItsQueueHoldsARow(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)

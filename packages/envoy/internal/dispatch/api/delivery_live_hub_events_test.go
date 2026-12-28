@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -24,7 +25,7 @@ const hubActsWithin = time.Second
 // stays open, which holds the safe horizon below every later id. An event of another issue reaches
 // its view within a second all the same, in the hub that ran when the write began and in one that
 // starts while it is open. Once the write commits, its event reaches the view too, though its id
-// lies below the ones that the hub has taken.
+// lies below the ones that the hub has taken. Until then each hub's position stays below that id.
 func TestAHubActsOnACommittedEventWhileALowerWriteIsOpen(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -70,13 +71,24 @@ func TestAHubActsOnACommittedEventWhileALowerWriteIsOpen(t *testing.T) {
 	if high := eventHead(t, database); high <= low.ID {
 		t.Fatalf("the event of the open write has the id %d and the committed one %d, want the open one below", low.ID, high)
 	}
+	standsBelowTheOpenWrite := func(rig *hubRig, taken int64) {
+		t.Helper()
+		rig.waitFor(t, 0, fmt.Sprintf("the end of the look that took event %d", taken), func(note deliveryHubNote) bool {
+			return note.what == "events read" && note.eventID >= taken
+		})
+		if n := rig.count(0, func(note deliveryHubNote) bool { return note.what == "events read" && note.through >= low.ID }); n != 0 {
+			t.Errorf("%d looks left the hub's position at or above %d, the id of a write that is still open", n, low.ID)
+		}
+	}
 	titleWithin(conn, body, committed, other, "Other, once", "an event above an open write")
+	standsBelowTheOpenWrite(first, eventHead(t, database))
 	first.stop()
 
 	restarted, conn, body := watch()
 	patchHubIssue(t, handler, other, map[string]any{"title": "Other, twice"})
 	body = titleWithin(conn, body, time.Now(), other, "Other, twice", "an event above an open write, in a hub that started while it was open")
 	restarted.settle(t)
+	standsBelowTheOpenWrite(restarted, eventHead(t, database))
 
 	if err := open.Commit(ctx); err != nil {
 		t.Fatalf("commit the write that stayed open: %v", err)
@@ -174,14 +186,7 @@ func TestAWaitingChangeMarksABoardThatIsBeingRead(t *testing.T) {
 	rig.hub.Subscribe(conn, subscribeFrame("b", board))
 	conn.snapshot(t, "b")
 	rig.settlePastQuiet(t)
-	lock, err := rig.database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatalf("begin the transaction that holds the change log: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = lock.Rollback(context.Background()) })
-	if _, err := lock.Exec(t.Context(), `select pg_advisory_xact_lock(6900, 0)`); err != nil {
-		t.Fatalf("hold the change log: %v", err)
-	}
+	deliverytest.HoldChangeLog(t, rig.database)
 	worked := rig.clock.Now().Add(-5 * time.Hour)
 	start := rig.mark()
 	requireReads := func(want int, when string) {
@@ -251,6 +256,53 @@ func TestAHubBehindTheLogGoesOnFromItsPosition(t *testing.T) {
 	}
 	if n := rig.count(start, noteIs("events seeded")); n != 0 {
 		t.Fatalf("the hub started again in the log %d times, want none", n)
+	}
+}
+
+// TestAHubReadsOnPastTheLargestFourByteEventID: Postgres gives a parameter compared with a bare
+// number the type integer, which holds no id above 2,147,483,647.
+func TestAHubReadsOnPastTheLargestFourByteEventID(t *testing.T) {
+	t.Parallel()
+	rig := newStillHubRig(t, nil)
+	seedHubSettings(t, rig.database)
+	createHubIssue(t, rig.handler, map[string]any{"title": "Hold the project"})
+	conn := newFakeLiveConn()
+	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
+	conn.snapshot(t, "t")
+	rig.settle(t)
+	if _, err := rig.database.Pool.Exec(t.Context(), `select setval('events_id_seq', $1)`, int64(math.MaxInt32)); err != nil {
+		t.Fatalf("move the event ids on: %v", err)
+	}
+	event := projectOwner("HUB").event("user_state.updated", model.Actor{Kind: "user", ID: "alice"}, map[string]any{})
+	for _, which := range []string{"first", "second"} {
+		appended := appendHubEvent(t, rig, event)
+		if appended.ID <= math.MaxInt32 {
+			t.Fatalf("the %s event has the id %d, want one above %d", which, appended.ID, math.MaxInt32)
+		}
+		rig.waitForEventCursor(t, appended.ID, "the "+which+" event above the largest four-byte id")
+	}
+}
+
+// TestAReadThatGoesOnFailingHasOneRetryWaiting: the hub looks again on every wake, so reads that go
+// on failing must not each leave a retry behind.
+func TestAReadThatGoesOnFailingHasOneRetryWaiting(t *testing.T) {
+	t.Parallel()
+	inbox := &hubInbox{filled: make(chan struct{}, 1)}
+	events := func(heard *hubHeard) { heard.events = true }
+	if !inbox.retry("events", events) || inbox.retry("events", events) {
+		t.Fatal("two failed reads of the events must leave one retry waiting")
+	}
+	if !inbox.retry("changes", func(heard *hubHeard) { heard.changes = true }) {
+		t.Fatal("a failed read of the changes has no retry, because one of the events waits")
+	}
+	var heard hubHeard
+	testwait.Until(t, "both retries", func() (hubHeard, bool) {
+		again := inbox.take()
+		heard.events, heard.changes = heard.events || again.events, heard.changes || again.changes
+		return heard, heard.events && heard.changes
+	})
+	if !inbox.retry("events", events) {
+		t.Fatal("a read that fails after its retry ran must have another")
 	}
 }
 

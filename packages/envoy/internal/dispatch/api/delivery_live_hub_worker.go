@@ -146,7 +146,7 @@ type deliveryViewRead struct {
 	p0                map[string]struct{}
 	p0Read            int64
 	prs, runs         int
-	unfetchable       int
+	unfetchable       unfetchableCount
 	times             deliveryRecomputeTimes
 	marks             map[string]int
 }
@@ -226,7 +226,9 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 				h.judgeLocked(g, now)
 			}
 		} else {
-			g.fresh.unfetchable = read.unfetchable
+			if read.unfetchable.read > g.fresh.unfetchable.read {
+				g.fresh.unfetchable = read.unfetchable
+			}
 			h.judgeLocked(g, now)
 		}
 	}

@@ -89,6 +89,45 @@ func requireIndexReads(t *testing.T, read, relation, index string, plans map[str
 	}
 }
 
+// TestTheIdleProbeNeverScansTheEventLog asks for an untaken event often enough on one connection for
+// Postgres to settle on the plan of a statement it keeps prepared.
+func TestTheIdleProbeNeverScansTheEventLog(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := factsDatabase(t)
+	if _, err := pool.Exec(ctx, `
+		insert into events (seq, type, actor, payload, notify)
+		select 0, 'test.seeded', '{"kind":"system","id":"test"}', '{}', false from generate_series(1, 20000)
+	`); err != nil {
+		t.Fatalf("seed the event log: %v", err)
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze events`); err != nil {
+		t.Fatalf("seed the event log: %v", err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction whose scans are counted: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	var newest int64
+	if err := tx.QueryRow(ctx, `select max(id) from events`).Scan(&newest); err != nil {
+		t.Fatalf("read the newest event: %v", err)
+	}
+	for range 10 {
+		untaken, err := untakenEventAbove(ctx, tx, newest-2, []int64{newest - 1, newest})
+		if err != nil || untaken {
+			t.Fatalf("an untaken event above %d = %v, %v; want none, since both above it are taken", newest-2, untaken, err)
+		}
+	}
+	var scans int64
+	if err := tx.QueryRow(ctx, `select seq_scan from pg_stat_xact_user_tables where relid = 'events'::regclass`).Scan(&scans); err != nil {
+		t.Fatalf("count the scans of the event log: %v", err)
+	}
+	if scans != 0 {
+		t.Errorf("ten probes on one connection scanned the whole event log %d times, want none", scans)
+	}
+}
+
 func TestTheOtherBuildsRowsReadReadsTheWrittenBuildIndex(t *testing.T) {
 	ctx := t.Context()
 	pool := factsDatabase(t)

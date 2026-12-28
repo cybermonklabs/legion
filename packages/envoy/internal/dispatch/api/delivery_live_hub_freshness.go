@@ -48,10 +48,7 @@ func (h *deliveryHub) readFreshness(g *hubGeneration) {
 		return
 	}
 	if err != nil {
-		if g.ctx.Err() == nil {
-			slog.Warn("dispatch: delivery live hub could not read the freshness row; retrying", "error", err)
-			time.AfterFunc(time.Second, func() { g.inbox.put(func(heard *hubHeard) { heard.freshnessRow = true }) })
-		}
+		h.retryRead(g, "dispatch: delivery live hub could not read the freshness row; retrying", err, func(heard *hubHeard) { heard.freshnessRow = true })
 		return
 	}
 	now := h.clock.Now()
@@ -74,7 +71,7 @@ func (g *hubGeneration) verdictLocked(now time.Time) deliveryFreshnessVerdict {
 	if last := g.fresh.lastReconcileAt; last != nil && now.Sub(*last) > deliveryStaleAfter {
 		stale = append(stale, deliveryReconciledSources...)
 	}
-	return deliveryFreshnessVerdict{lastError: g.fresh.lastError, stale: stale, unfetchable: g.fresh.unfetchable}
+	return deliveryFreshnessVerdict{lastError: g.fresh.lastError, stale: stale, unfetchable: g.fresh.unfetchable.count}
 }
 
 func (h *deliveryHub) judgeLocked(g *hubGeneration, now time.Time) {

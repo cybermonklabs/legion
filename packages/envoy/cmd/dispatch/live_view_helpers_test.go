@@ -37,13 +37,24 @@ type liveFrames struct {
 	frames []liveFrame
 }
 
+func (p *dispatchProcess) dialLive(t *testing.T) *gws.Conn {
+	t.Helper()
+	conn, response, err := gws.DefaultDialer.Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", http.Header{
+		"X-Dispatch-User": {dispatchTestLogin},
+	})
+	if err != nil {
+		status := "no response"
+		if response != nil {
+			status = response.Status
+		}
+		t.Fatalf("open the live socket: %v (%s)", err, status)
+	}
+	return conn
+}
+
 func (p *dispatchProcess) openLiveFrames(t *testing.T) *liveFrames {
 	t.Helper()
-	conn, _, err := gws.DefaultDialer.Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev",
-		http.Header{"X-Dispatch-User": {dispatchTestLogin}})
-	if err != nil {
-		t.Fatalf("open the live socket: %v", err)
-	}
+	conn := p.dialLive(t)
 	live := &liveFrames{conn: conn}
 	ended := make(chan struct{})
 	go func() {

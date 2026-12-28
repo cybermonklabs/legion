@@ -25,6 +25,21 @@ type HeldWrite struct {
 	done   chan error
 }
 
+// HoldChangeLog takes the change log's lock in a transaction that ends with the test, or before it
+// where the caller ends it.
+func HoldChangeLog(t testing.TB, database *store.Store) pgx.Tx {
+	t.Helper()
+	lock, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the change log's lock: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = lock.Rollback(context.Background()) })
+	if _, err := lock.Exec(t.Context(), `select pg_advisory_xact_lock(6900, 0)`); err != nil {
+		t.Fatalf("take the change log's lock: %v", err)
+	}
+	return lock
+}
+
 // HoldPullRequestWrite credits the stored pull request to issue, in another process, through the
 // write of its head, and holds that write open at its commit until Commit, RollBack or the test's
 // end.

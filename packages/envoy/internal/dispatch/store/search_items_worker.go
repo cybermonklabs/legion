@@ -10,7 +10,10 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-const searchItemsQueuedQuery = `select exists (select from search_items_queue)`
+// SearchItemsQueuedSQL is whether the search items queue holds a row, as one column of a select.
+const SearchItemsQueuedSQL = `exists (select from search_items_queue)`
+
+const searchItemsQueuedQuery = `select ` + SearchItemsQueuedSQL
 
 func (s *Store) SearchItemsQueued(ctx context.Context) (bool, error) {
 	var queued bool

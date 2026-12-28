@@ -453,7 +453,7 @@ func (r *eventStreamRelay) window() time.Duration {
 
 func (s *server) firstRelayCursor(ctx context.Context, read func()) (int64, time.Time, error) {
 	pool := s.deps.Store.Pool
-	floor, err := s.firstRelayFloor(ctx)
+	floor, err := s.liveReadFloor(ctx)
 	if err != nil {
 		return 0, time.Time{}, err
 	}
@@ -478,7 +478,7 @@ func (s *server) firstRelayCursor(ctx context.Context, read func()) (int64, time
 	return lastEventThrough(ctx, pool, through)
 }
 
-func (s *server) firstRelayFloor(ctx context.Context) (int64, error) {
+func (s *server) liveReadFloor(ctx context.Context) (int64, error) {
 	if s.bootMark != nil {
 		select {
 		case <-s.bootMark:

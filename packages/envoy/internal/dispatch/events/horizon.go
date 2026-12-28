@@ -848,12 +848,11 @@ func (h *Horizon) Newest() int64 {
 // HeldBack reports whether a reader that read the log up to safe, the H a Safe, Await or
 // SafeOrAwait of this Horizon answered it, may have left an event unread: one that committed
 // while a lower id was still open, which the reader's pages stopped below. Such a reader asks for
-// another pass a gap of its own away, because the end of those open writes need not wake it: an
-// event writer older than the observation holds H back until it ends, and one that ends
-// unannounced, as a rollback does, wakes no pass, so the event would wait for an unrelated wake
-// (the package documentation's "Cadence" section). A gap rather than at once, so a horizon held
-// back costs one pass per gap rather than a loop re-reading as fast as it can. A pass that finds
-// nothing new when it comes reads nothing and writes nothing.
+// another pass a gap of its own away: an event writer older than the observation holds H back until
+// it ends, and the wake that its end brings (LogWaker, the package documentation's "Cadence"
+// section) can come while the reader's pass still runs, or fail to come. A gap rather than at once,
+// so a horizon held back costs one pass per gap rather than a loop re-reading as fast as it can. A
+// pass that finds nothing new when it comes reads nothing and writes nothing.
 //
 // Two answers say an id stands above safe, and the reader needs both: an observation having seen
 // an id above H (a Gap other than GapNone), and H now proven past safe, which is what Gap reads as
@@ -1210,6 +1209,23 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 		h.writePersisted(toPersist, toPersistAt, generation)
 	}
 	close(flight.finished)
+}
+
+func (h *Horizon) observeAlone(ctx context.Context) error {
+	conn, err := h.acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("observe event horizon: %w", err)
+	}
+	observation, oldest, err := h.take(ctx, conn)
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.started++
+	observation.number, observation.at = h.started, h.clock.Now()
+	h.record(observation, oldest)
+	return nil
 }
 
 // writePersisted writes safe to event_horizon (persistHorizonSQL) with safeAt, the created_at of

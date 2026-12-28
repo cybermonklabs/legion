@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"net/http"
 	"testing"
 	"time"
@@ -45,14 +44,7 @@ func checkStartsAndStopsWhileTheChangeLogIsHeld(t *testing.T, mode string) {
 	if err := database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&beforeBoot); err != nil {
 		t.Fatal(err)
 	}
-	lock, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = lock.Rollback(context.Background()) }()
-	if _, err := lock.Exec(ctx, `select pg_advisory_xact_lock(6900, 0)`); err != nil {
-		t.Fatalf("hold the delivery change log: %v", err)
-	}
+	lock := deliverytest.HoldChangeLog(t, database)
 	serve := func() *dispatchProcess {
 		t.Helper()
 		process := stepProcess(t, database, env)

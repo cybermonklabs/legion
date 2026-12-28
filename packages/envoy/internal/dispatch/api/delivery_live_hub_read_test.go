@@ -6,7 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -175,6 +177,60 @@ func TestAChangeAfterAReadsPositionRecomputesTheViewAgain(t *testing.T) {
 	rig.settlePastQuiet(t)
 	if n := rig.recomputesSince(start); n != 2 {
 		t.Fatalf("recomputes for a merge and one after its read = %d, want 2", n)
+	}
+}
+
+// TestAnOlderReadPutsBackNoOldUnfetchableCount holds a view's read that counted no unfetchable pull
+// request, and lets another view's later read, which counted one, end first.
+func TestAnOlderReadPutsBackNoOldUnfetchableCount(t *testing.T) {
+	t.Parallel()
+	var pause *notePause
+	rig := newStillHubRig(t, func(hub *deliveryHub) { pause = pauseNotes(hub) })
+	seedHubSettings(t, rig.database)
+	upsertPR(t, rig.database, hubPR(1, rig.clock.Now().Add(-3*time.Hour)))
+	conn := newFakeLiveConn()
+	timeline, pipeline := presetView(deliveryLiveTimeline, 7, ""), livePipelineView(nil)
+	rig.hub.Subscribe(conn, subscribeFrame("t", timeline))
+	rig.hub.Subscribe(conn, subscribeFrame("p", pipeline))
+	conn.firstSnapshots(t, "t", "p")
+	rig.settlePastQuiet(t)
+	ofView := func(view DeliveryLiveView, what string) func(deliveryHubNote) bool {
+		t.Helper()
+		spec, refusal := parseDeliveryLiveView(view)
+		if refusal != nil {
+			t.Fatalf("read the %s view: %+v", view.Kind, refusal)
+		}
+		return func(note deliveryHubNote) bool { return note.what == what && note.view == spec.key }
+	}
+
+	start := rig.mark()
+	older := pause.at(ofView(timeline, "recompute read"))
+	testcleanup.Add(t, older.proceed)
+	upsertPR(t, rig.database, hubPR(2, rig.clock.Now().Add(-2*time.Hour)))
+	rig.passQuiet(t)
+	older.wait(t, "of the timeline's read, which has counted")
+	rig.waitFor(t, start, "the end of the pipeline's read beside it", ofView(pipeline, "recompute end"))
+
+	if err := delivery.MarkPullRequestUnfetchable(t.Context(), rig.database.Pool, "acme/widgets", 1, "the pull request is gone"); err != nil {
+		t.Fatalf("mark the pull request unfetchable: %v", err)
+	}
+	rig.hub.catchUpNow()
+	rig.waitChangeCursor(t, latestChange(t, rig.database))
+	rig.clock.Advance(viewQuiet)
+	rig.waitFreshnessHeard(t, "the later read to count the unfetchable pull request", func(heard deliveryFreshnessHeard) bool {
+		return heard.unfetchable.count == 1
+	})
+	older.proceed()
+	rig.settlePastQuiet(t)
+
+	var counts []int
+	for len(conn.frames) > 0 {
+		if fresh, ok := (<-conn.frames).frame.(DeliveryLiveFreshness); ok {
+			counts = append(counts, fresh.Freshness.UnfetchableCount)
+		}
+	}
+	if !slices.Equal(counts, []int{1}) {
+		t.Fatalf("the freshness frames carry the unfetchable counts %v, want 1 once: the held read's older count must not follow it", counts)
 	}
 }
 

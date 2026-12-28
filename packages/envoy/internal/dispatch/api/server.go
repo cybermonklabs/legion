@@ -1157,7 +1157,7 @@ func (s *server) background() Background {
 		EventHead:                 s.eventFeedHead,
 		PageLogin:                 s.pageLogin,
 		EventHorizon:              s.horizon,
-		DeliveryChanges:           s.deliveryHub.moves,
+		DeliveryChanges:           s.deliveryChanges,
 		RunCheckStates:            s.runCheckStates,
 		PostSystemMessage:         s.postSystemMessage,
 		RelayIntent:               s.relayIntent,
@@ -1200,8 +1200,8 @@ type Background struct {
 	// registered with a Store has an event log to answer for.
 	EventHorizon func() *events.Horizon
 	// DeliveryChanges is the process's one mover of the waiting delivery changes into the change
-	// log, which the delivery hub moves them with. The Legion facts consumer and the process's start
-	// take it, so that one move at most waits for the log's lock in the process. Wait waits for it.
+	// log. The delivery hub, the Legion facts consumer and the process's start share it, so that one
+	// move at most waits for the log's lock in the process. Wait waits for it.
 	DeliveryChanges *delivery.ChangeMover
 	// RunCheckStates is the check states settler's loop (runCheckStates, check_states.go), which
 	// each process whose roles include worker runs on its own reservation of the lease pool and its
@@ -1244,11 +1244,11 @@ type Background struct {
 // waitBackground waits for every keyed handler and every delivery a request left running past
 // its client, and for the comment lists' warm-up, then for every live socket and the
 // subscriptions it ran, serving none that opens from then on (liveSocketSet.wait), then for the
-// hub's goroutines, the relay's and the test hooks' listener. The detached work comes first
-// because lifetime does not stop a keyed handler or a delivery: a keyed handler is bounded by
-// IdempotencyRunLimit, and each delivery's listener calls have a receipt timeout. Queued publishes
-// also have the NATS exit deadline, if supplied; no such deadline changes the database work this
-// wait holds the pool open for.
+// hub's goroutines, the relay's, the mover's of delivery changes and the test hooks' listener. The
+// detached work comes first because lifetime does not stop a keyed handler or a delivery: a keyed
+// handler is bounded by IdempotencyRunLimit, and each delivery's listener calls have a receipt
+// timeout. Queued publishes also have the NATS exit deadline, if supplied; no such deadline changes
+// the database work this wait holds the pool open for.
 func (s *server) waitBackground() {
 	s.detached.Wait()
 	s.liveSockets.wait()
@@ -1257,6 +1257,7 @@ func (s *server) waitBackground() {
 	}
 	s.deliveryHub.wait()
 	s.eventRelay.wait()
+	s.deliveryChanges.Close()
 	if s.testHooks != nil {
 		s.testHooks.wait()
 	}
@@ -1516,6 +1517,11 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
 	s.deliveryAcceptLatency = registerDeliveryAcceptLatency(deps.Metrics)
 	s.agentFrameRelayLatency = registerAgentFrameRelayLatency(deps.Metrics)
+	var pool *store.Pool
+	if deps.Store != nil {
+		pool = deps.Store.Pool
+	}
+	s.deliveryChanges = delivery.NewChangeMover(lifetime, pool)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
 	if deps.Notices != nil && set.Has(roles.API) {
 		deps.Notices.Handle(events.LogChannel, func(string) { s.eventRelay.wake() })

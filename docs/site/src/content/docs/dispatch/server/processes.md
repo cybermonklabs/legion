@@ -261,8 +261,10 @@ What the two processes share, and what each keeps to itself:
   With no projects listed, the repair reads and writes nothing, records no receipt, and readiness does not wait for one.
 
 - <a id="event-wake"></a>Each process whose roles include `api` or `worker` wakes its own readers of the event log, whichever process, statement or migration wrote the event (`events.LogWaker`, on a connection of its own); a process that runs `rooms` alone has no such reader.
-  Every 250 ms it reads the newest event id and whether `search_items_queue` holds a row, and it wakes every reader when that id or the safe horizon moved, for as long as the horizon stands below that id, and when a search item is queued.
-  So a commit reaches each reader's wake within 0.5 s, also where a notification was lost or never sent, and a write that rolled back wakes nobody.
+  Every 250 ms it reads the newest event and whether `search_items_queue` holds a row, and it wakes every reader when that event or the safe horizon moved, for as long as the horizon stands below that event, and when a search item is queued.
+  So while these reads succeed and answer at once, a commit reaches each reader's wake within 0.25 s, also where a notification was lost or never sent, and a write that rolled back wakes nobody.
+  A read that fails leaves the wake to the next one, 0.25 s later, and one that does not answer is cancelled after 1 s. While they go on failing, only the notifications wake the readers.
+  The keyword fill keeps its pause of 1 to 8 s between passes while the horizon is held back: such a wake starts a pass only once the horizon has moved.
   `envoy_dispatch_event_wake_read_failures_total` counts its reads that failed; it logs once when they begin to fail and once when one succeeds.
 
 - <a id="delivery-change-log"></a>A write of the delivery change log (`delivery_changes`) holds the log's lock from before it draws its number until it commits, so numbers become visible in order and a reader that keeps only the last number it read misses none.

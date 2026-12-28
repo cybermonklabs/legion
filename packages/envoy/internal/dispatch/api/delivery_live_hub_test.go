@@ -194,6 +194,7 @@ func deafHubOnStore(t *testing.T, handler http.Handler, database *store.Store, d
 	hubDeps.Store = hubStore
 	hubServed := directServer(hubDeps)
 	hubServed.eventRelay = rig.relay
+	hubServed.deliveryChanges = delivery.NewChangeMover(lifetime, hubStore.Pool)
 	rig.hub = newDeliveryHub(hubServed, lifetime, clock)
 	rig.hub.listen(rig.notices.hub)
 	rig.observeHub()
@@ -204,6 +205,7 @@ func deafHubOnStore(t *testing.T, handler http.Handler, database *store.Store, d
 		cancel()
 		testwait.Returns(t, "the hub's goroutines (each generation's intake and worker) to return once its lifetime ended", rig.hub.wait)
 		testwait.Returns(t, "the relay's goroutines (each generation's listener and run) to return once its lifetime ended", rig.relay.wait)
+		testwait.Returns(t, "the mover's own move of the delivery changes to return once its lifetime ended", hubServed.deliveryChanges.Close)
 	}
 	testcleanup.Add(t, rig.stop)
 	return rig
@@ -335,7 +337,7 @@ type deliveryFreshnessSnapshot struct {
 }
 
 func snapshotFreshness(heard deliveryFreshnessHeard) deliveryFreshnessSnapshot {
-	snapshot := deliveryFreshnessSnapshot{lastEventAt: "<nil>", lastReconcileAt: "<nil>", lastError: "<nil>", unfetchable: heard.unfetchable}
+	snapshot := deliveryFreshnessSnapshot{lastEventAt: "<nil>", lastReconcileAt: "<nil>", lastError: "<nil>", unfetchable: heard.unfetchable.count}
 	if heard.lastEventAt != nil {
 		snapshot.lastEventAt = heard.lastEventAt.String()
 	}
@@ -1597,8 +1599,7 @@ func TestEventsNoViewReadsRecomputeNothing(t *testing.T) {
 // from being proven past it, and a migration or a stalled request can hold one open for as long as
 // it likes. A fresh hub serves its pages meanwhile: the delivery change log has nothing to do with
 // that horizon, and the hub's start in the event log does not wait for it. So the hub is ready at
-// once, answers a page its snapshot, and carries a delivery change and an issue's event to it while
-// the write is open.
+// once, answers a page its snapshot, and carries a delivery change to it while the write is open.
 func TestAFreshHubServesDeliveryChangesWhileATransactionHoldsTheEventHorizon(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -1622,14 +1623,6 @@ func TestAFreshHubServesDeliveryChangesWhileATransactionHoldsTheEventHorizon(t *
 	delta := conn.delta(t, "t")
 	if got := liveUpsertIDs(t, delta, "prs"); !slices.Equal(got, []string{"acme/widgets#2"}) {
 		t.Fatalf("the change's delta upserts %v, want acme/widgets#2", got)
-	}
-	held = requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, held, delta, "")
-
-	patchHubIssue(t, rig.handler, key, map[string]any{"title": "Ship the widgets"})
-	rig.passQuiet(t)
-	delta = conn.eventDelta(t, rig.database, "t")
-	if got := liveMapValues(t, delta, "issue_titles"); got[key] != "Ship the widgets" {
-		t.Fatalf("while the write is open the delta's issue_titles = %v, want %s retitled", got, key)
 	}
 	requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, held, delta, "")
 }

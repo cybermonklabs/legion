@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -159,7 +158,6 @@ type deliveryHub struct {
 	observe  func(deliveryHubNote)
 
 	running duty.Work
-	moves   *delivery.ChangeMover
 	inbox   atomic.Pointer[hubInbox]
 
 	mu         sync.Mutex
@@ -357,7 +355,7 @@ func (h *deliveryHub) moveLegionSubLocked(g *hubGeneration, sub *deliverySub, vi
 type deliveryFreshnessHeard struct {
 	lastEventAt, lastReconcileAt *time.Time
 	lastError                    *string
-	unfetchable                  int
+	unfetchable                  unfetchableCount
 }
 
 type deliveryFreshnessVerdict struct {
@@ -404,11 +402,7 @@ var deliveryLivePresets = []int{7, 14, 28, 84}
 var deliveryReconciledSources = []string{"prs", "runs", "ci"}
 
 func newDeliveryHub(s *server, lifetime context.Context, clock hubClock) *deliveryHub {
-	var pool *store.Pool
-	if s.deps.Store != nil {
-		pool = s.deps.Store.Pool
-	}
-	return &deliveryHub{server: s, clock: clock, lifetime: lifetime, moves: delivery.NewChangeMover(lifetime, pool)}
+	return &deliveryHub{server: s, clock: clock, lifetime: lifetime}
 }
 
 func (h *deliveryHub) startLocked() *hubGeneration {
@@ -438,7 +432,6 @@ func (h *deliveryHub) wait() {
 	h.running.Stop()
 	h.mu.Unlock()
 	h.running.Wait()
-	h.moves.Close()
 }
 
 func signal(wake chan struct{}) {

@@ -39,7 +39,7 @@ func TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains(t *testin
 	}
 
 	drained := time.Now()
-	moved, refused, err := rig.hub.moves.Move(t.Context())
+	moved, refused, err := rig.hub.server.deliveryChanges.Move(t.Context())
 	if err != nil || refused || moved != 1 {
 		t.Fatalf("the boot's drain moved %d (refused %t), %v; want the one pending change", moved, refused, err)
 	}

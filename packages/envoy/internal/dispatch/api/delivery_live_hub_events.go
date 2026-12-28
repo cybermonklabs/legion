@@ -5,94 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
-	"github.com/sjawhar/envoy/internal/pglisten"
 )
-
-type hubInbox struct {
-	mu     sync.Mutex
-	heard  hubHeard
-	filled chan struct{}
-}
-
-type hubHeard struct {
-	connected, events, changes, freshnessRow bool
-	freshness                                *string
-	projects, issues                         map[string]struct{}
-}
-
-func (b *hubInbox) put(add func(*hubHeard)) {
-	b.mu.Lock()
-	add(&b.heard)
-	b.mu.Unlock()
-	signal(b.filled)
-}
-
-func (b *hubInbox) take() hubHeard {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	heard := b.heard
-	b.heard = hubHeard{}
-	return heard
-}
-
-func (h *deliveryHub) listen(notices *pglisten.Hub) {
-	tell := func(add func(*hubHeard)) {
-		if inbox := h.inbox.Load(); inbox != nil {
-			inbox.put(add)
-		}
-	}
-	named := func(names *map[string]struct{}, name string) {
-		if *names == nil {
-			*names = map[string]struct{}{}
-		}
-		(*names)[name] = struct{}{}
-	}
-	notices.Handle(events.LogChannel, func(string) { tell(func(heard *hubHeard) { heard.events = true }) })
-	notices.Handle(delivery.ChangesChannel, func(string) { tell(func(heard *hubHeard) { heard.changes = true }) })
-	notices.Handle(deliveryFreshnessChannel, func(row string) { tell(func(heard *hubHeard) { heard.freshness = &row }) })
-	notices.Handle(legion.StateChannel, func(project string) { tell(func(heard *hubHeard) { named(&heard.projects, project) }) })
-	notices.Handle(workflowstore.RunsChannel, func(issue string) { tell(func(heard *hubHeard) { named(&heard.issues, issue) }) })
-	notices.OnConnected(func() { tell(func(heard *hubHeard) { heard.connected = true }) })
-}
-
-func (h *deliveryHub) hear(g *hubGeneration, heard hubHeard) {
-	for project := range heard.projects {
-		h.dirtyLegionProject(g, project)
-		h.note(deliveryHubNote{what: "notified", channel: legion.StateChannel, payload: project})
-	}
-	for issue := range heard.issues {
-		h.dirtyLegionIssue(g, issue)
-		h.note(deliveryHubNote{what: "notified", channel: workflowstore.RunsChannel, payload: issue})
-	}
-	if heard.connected {
-		h.dirtyLegionViews(g)
-	}
-	if heard.freshness != nil {
-		h.applyFreshness(g, *heard.freshness)
-	}
-	if heard.freshnessRow || heard.connected {
-		h.readFreshness(g)
-	}
-	if heard.events || heard.connected {
-		h.readEvents(g)
-	}
-	if heard.changes || heard.connected {
-		h.catchUp(g)
-	}
-	if heard.connected {
-		h.note(deliveryHubNote{what: "connected"})
-	}
-}
 
 type hubEventLog struct {
 	position int64
@@ -127,7 +47,7 @@ func (h *deliveryHub) seedEvents(g *hubGeneration) bool {
 func (h *deliveryHub) eventLogStart(ctx context.Context) (hubEventLog, map[string]struct{}, error) {
 	pool := h.server.deps.Store.Pool
 	var log hubEventLog
-	floor, err := h.server.firstRelayFloor(ctx)
+	floor, err := h.server.liveReadFloor(ctx)
 	if err != nil {
 		return log, nil, err
 	}
@@ -152,9 +72,8 @@ func (h *deliveryHub) eventLogStart(ctx context.Context) (hubEventLog, map[strin
 }
 
 func (h *deliveryHub) readEvents(g *hubGeneration) {
-	if err := h.takeEvents(g); err != nil && g.ctx.Err() == nil {
-		slog.Warn("dispatch: delivery live hub could not read the event log; retrying", "error", err)
-		time.AfterFunc(eventRelayRetry, func() { g.inbox.put(func(heard *hubHeard) { heard.events = true }) })
+	if err := h.takeEvents(g); err != nil {
+		h.retryRead(g, "dispatch: delivery live hub could not read the event log; retrying", err, func(heard *hubHeard) { heard.events = true })
 	}
 }
 
@@ -182,6 +101,8 @@ func (h *deliveryHub) takeEvents(g *hubGeneration) error {
 		}
 		if len(page) < deliveryLivePage {
 			g.log.passTo(safe)
+			newest, _ := g.log.taken.Newest()
+			h.note(deliveryHubNote{what: "events read", eventID: newest, through: g.log.position})
 			break
 		}
 	}
@@ -211,7 +132,7 @@ func (h *deliveryHub) eventPage(ctx context.Context, log *hubEventLog) ([]model.
 		select id, created_at, type, issue_key, actor, case when type like 'issue.%' then payload end
 		from events
 		where id > $1 and id <> all($2::bigint[])
-		  and ($3 = 0 or exists (select from events newest where newest.id = $3 and newest.created_at = $4))
+		  and ($3::bigint = 0 or exists (select from events newest where newest.id = $3 and newest.created_at = $4))
 		order by id
 		limit $5
 	`, log.position, log.taken.IDs(), newest, newestAt, deliveryLivePage)
@@ -234,4 +155,148 @@ func (h *deliveryHub) eventPage(ctx context.Context, log *hubEventLog) ([]model.
 		return nil, fmt.Errorf("read the events above %d: %w", log.position, err)
 	}
 	return page, nil
+}
+
+func (h *deliveryHub) receive(g *hubGeneration, event model.Event) {
+	now := h.clock.Now()
+	h.mu.Lock()
+	h.applyEventLocked(g, event, now)
+	h.mu.Unlock()
+	h.note(deliveryHubNote{what: "event", eventID: event.ID})
+}
+
+func (h *deliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now time.Time) {
+	var issueKey string
+	if event.IssueKey != nil {
+		issueKey = *event.IssueKey
+	}
+	switch event.Type {
+	case "issue.created", "issue.updated", "issue.closed":
+		var issue issueEventP0
+		payload, _ := event.Payload.(json.RawMessage)
+		key := issueKey
+		if err := json.Unmarshal(payload, &issue); err == nil && issue.Key != "" {
+			key = issue.Key
+		}
+		_, before := g.p0[key]
+		after, decided := issue.openP0()
+		if !decided {
+			after = before
+		}
+		if after {
+			g.p0[key] = struct{}{}
+		} else {
+			delete(g.p0, key)
+		}
+		if decided {
+			for _, view := range g.views {
+				if view.p0Heard != nil {
+					view.p0Heard[key] = after
+				}
+			}
+		}
+		h.dirtyIssueLocked(g, key, before || after, now)
+	case "issue.claimed", "issue.released":
+		_, p0 := g.p0[issueKey]
+		h.dirtyIssueLocked(g, issueKey, p0, now)
+	case "architecture.synced":
+		h.dirtyAllLocked(g, now, deliveryMarkEvent)
+	}
+	if event.Actor.Kind == "session" && event.Actor.ID != "" {
+		origin := event.Actor.Origin
+		if origin == nil || origin.SessionTitle == "" {
+			return
+		}
+		title := origin.SessionTitle
+		for _, view := range g.views {
+			if view.showsSessionRetitled(event.Actor.ID, title) {
+				h.markDirtyLocked(g, view, now, deliveryMarkEvent)
+			}
+			if view.reading {
+				if view.heardSessions == nil {
+					view.heardSessions = map[string]string{}
+				}
+				view.heardSessions[event.Actor.ID] = title
+			}
+		}
+	}
+}
+
+type issueEventP0 struct {
+	Key              string          `json:"key"`
+	Status           string          `json:"status"`
+	Priority         *int            `json:"priority"`
+	ResolvedPriority json.RawMessage `json:"resolved_priority"`
+}
+
+func (issue issueEventP0) openP0() (p0, decided bool) {
+	switch {
+	case issue.Status == "done":
+		return false, true
+	case issue.ResolvedPriority != nil:
+		var resolved *int
+		if err := json.Unmarshal(issue.ResolvedPriority, &resolved); err != nil {
+			return false, false
+		}
+		return isPriorityZero(resolved), true
+	case issue.Priority != nil:
+		return *issue.Priority == 0, true
+	default:
+		return false, false
+	}
+}
+
+func (g *hubGeneration) installP0Locked(view *deliveryView, read deliveryViewRead) {
+	if read.p0 == nil || view.p0Heard == nil || read.p0Read < g.p0Installed {
+		return
+	}
+	for key, p0 := range view.p0Heard {
+		if p0 {
+			read.p0[key] = struct{}{}
+		} else {
+			delete(read.p0, key)
+		}
+	}
+	g.p0, g.p0Installed = read.p0, read.p0Read
+}
+
+func (h *deliveryHub) dirtyIssueLocked(g *hubGeneration, key string, p0 bool, now time.Time) {
+	for _, view := range g.views {
+		if view.showsIssue(key, p0) {
+			h.markDirtyLocked(g, view, now, deliveryMarkEvent)
+		}
+		if view.reading {
+			if view.heardIssues == nil {
+				view.heardIssues = map[string]bool{}
+			}
+			view.heardIssues[key] = view.heardIssues[key] || p0
+		}
+	}
+}
+
+func (h *deliveryHub) recheckHeardLocked(g *hubGeneration, view *deliveryView, now time.Time) {
+	for key, p0 := range view.heardIssues {
+		if view.showsIssue(key, p0) {
+			h.markDirtyLocked(g, view, now, deliveryMarkEvent)
+			break
+		}
+	}
+	for session, title := range view.heardSessions {
+		if view.showsSessionRetitled(session, title) {
+			h.markDirtyLocked(g, view, now, deliveryMarkEvent)
+			break
+		}
+	}
+	view.reading, view.heardIssues, view.heardSessions = false, nil, nil
+}
+
+func (view *deliveryView) showsIssue(key string, p0 bool) bool {
+	_, named := view.issues[key]
+	_, ancestor := view.ancestors[key]
+	return named || ancestor || (p0 && view.spec.classes().unownedP0)
+}
+
+func (view *deliveryView) showsSessionRetitled(session, title string) bool {
+	shown, ok := view.sessions[session]
+	return ok && shown != title
 }
