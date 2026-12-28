@@ -1,41 +1,48 @@
-package api_test
+package api
 
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/composedtest"
 )
 
-func composed(t *testing.T, options ...apptest.Option) []api.Route {
+// composedServer is the server that package app composes, with its routes.
+func composedServer(t *testing.T, testHooks bool) (composedtest.Server, []Route) {
 	t.Helper()
-	server := apptest.New(t, options...)
-	routes := make([]api.Route, len(server.Composed))
-	for index, route := range server.Composed {
-		routes[index] = route.Route
+	server := composedtest.New(t, testHooks)
+	routes, ok := server.Routes.([]Route)
+	if !ok || len(routes) == 0 {
+		t.Fatalf("composedtest gave the routes as %T, %d of them; want at least one Route", server.Routes, len(routes))
 	}
-	return routes
+	return server, routes
+}
+
+// composed is the routes of composedServer as the walks below read them.
+func composed(t *testing.T, testHooks bool) []apiRoute {
+	t.Helper()
+	_, routes := composedServer(t, testHooks)
+	return composedRoutes(routes, nil)
 }
 
 // TestEveryCreateStoresItsNode calls every composed POST route a declaration classes as a write
 // (everyCreateStoresItsNode).
 func TestEveryCreateStoresItsNode(t *testing.T) {
 	t.Parallel()
-	api.EveryCreateStoresItsNode(t, composed(t))
+	everyCreateStoresItsNode(t, composed(t, true))
 }
 
 // TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen reads each row of the as_of harness at
 // a composed route (everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen).
 func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 	t.Parallel()
-	api.EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, composed(t))
+	everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, composed(t, true))
 }
 
 // TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends reads every composed route of kind answers
 // with a cut token (aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends).
 func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 	t.Parallel()
-	api.ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, composed(t))
+	aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, composed(t, true))
 }
 
 // TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken sends each composed
@@ -43,21 +50,21 @@ func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 // (everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken).
 func TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *testing.T) {
 	t.Parallel()
-	api.EveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t, composed(t, apptest.WithoutTestHooks()))
+	everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t, composed(t, false))
 }
 
 // TestTheV1ConditionalReadsAnswerAnETagAndA304 reads each tagged /api/v1 read at its composed route
 // (theV1ConditionalReadsAnswerAnETagAndA304).
 func TestTheV1ConditionalReadsAnswerAnETagAndA304(t *testing.T) {
 	t.Parallel()
-	api.TheV1ConditionalReadsAnswerAnETagAndA304(t, composed(t, apptest.WithoutTestHooks()))
+	theV1ConditionalReadsAnswerAnETagAndA304(t, composed(t, false))
 }
 
 // TestASlugPathOfItsOwnKindReachesItsDocument sends every composed route that reaches a document by
 // its slug (aSlugPathOfItsOwnKindReachesItsDocument).
 func TestASlugPathOfItsOwnKindReachesItsDocument(t *testing.T) {
 	t.Parallel()
-	api.ASlugPathOfItsOwnKindReachesItsDocument(t, composed(t, apptest.WithoutTestHooks()))
+	aSlugPathOfItsOwnKindReachesItsDocument(t, composed(t, false))
 }
 
 // TestASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne sends every
@@ -65,19 +72,19 @@ func TestASlugPathOfItsOwnKindReachesItsDocument(t *testing.T) {
 // (aSlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne).
 func TestASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne(t *testing.T) {
 	t.Parallel()
-	api.ASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne(t, composed(t, apptest.WithoutTestHooks()))
+	aSlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne(t, composed(t, false))
 }
 
 // TestTheStoreAddsNoReachAndNoReadChangesShape holds the composed routes without the test hooks to
 // their reach (theStoreAddsNoReachAndNoReadChangesShape).
 func TestTheStoreAddsNoReachAndNoReadChangesShape(t *testing.T) {
 	t.Parallel()
-	api.TheStoreAddsNoReachAndNoReadChangesShape(t, composed(t, apptest.WithoutTestHooks()))
+	theStoreAddsNoReachAndNoReadChangesShape(t, composed(t, false))
 }
 
 // TestTheV2GoingTableIsTheSuccessorsOfTheV1Table builds the /api/v2 going catalogue on the composed
 // routes (theV2GoingTableIsTheSuccessorsOfTheV1Table).
 func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 	t.Parallel()
-	api.TheV2GoingTableIsTheSuccessorsOfTheV1Table(t, composed(t, apptest.WithoutTestHooks()))
+	theV2GoingTableIsTheSuccessorsOfTheV1Table(t, composed(t, false))
 }

@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:vet_internal.bzl", "vet_findings")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 workspace_sources(name = "tree")
@@ -217,7 +218,7 @@ _TEST_MEMBERSHIP = {
 }
 
 # The "contracts" cases read fixtures or sources of //packages/contracts, or run Bun. They run in
-# api_contracts_test, which has that data and those tools, so the 47 api_test shards rerun only
+# api_contracts_test, which has that data and those tools, so the 46 api_test shards rerun only
 # when code they use changes. The OpenAPI documents stay with the shards: every change to them
 # changes this package too.
 _API_CONTRACTS_DATA = [
@@ -327,7 +328,7 @@ go_test(
     env = _API_ENV,  # keep
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 47,  # keep
+    shards = 46,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -390,8 +391,8 @@ go_test(
         "//packages/envoy/internal/dispatch/api/answertreetest",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
-        "//packages/envoy/internal/dispatch/app",
-        "//packages/envoy/internal/dispatch/apptest",
+        "//packages/envoy/internal/dispatch/api/composedtest",
+        "//packages/envoy/internal/dispatch/api/composedtest/register",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
@@ -476,7 +477,6 @@ go_test(
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/roles",
-        "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/sessionanswers",
@@ -550,6 +550,13 @@ go_test(
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sync//semaphore",
     ],
+)
+
+# keep
+vet_findings(
+    name = "vet_findings",
+    test = "api_test",
+    visibility = ["//packages/envoy:__pkg__"],
 )
 
 _API_PART_TAGS = ["resources:memory:2500"]

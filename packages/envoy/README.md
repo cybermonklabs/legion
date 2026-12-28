@@ -123,6 +123,7 @@ Bazel's Bun dependency install also keeps the caller's `BUN_INSTALL_CACHE_DIR` w
 Bazel runs the same analyzers beside each non-race compile of a package in this module (`//bazel/go:nogo`).
 The package's result includes its declared files even if the build leaves them out.
 `//packages/envoy:code_rules_vet` fails on findings under the Linux tag sets, and `//packages/envoy:code_rules_vet_tag_sets` checks those sets against the source build constraints.
+The vet tests do not compile the tests of `internal/dispatch/api` (`vet_findings` in `bazel/go/vet_internal.bzl`), so an external test file of that package (`package api_test`) may hold blank imports alone: a test that uses the API as another package does goes into `internal/dispatch/api/integration`. A test that needs both the inside of the API and a package that imports it, such as `app`, stays inside and gets the other package's part handed over, as `composedtest` hands over the composed routes.
 
 The sleep rule of the tests, `internal/lint/testsleep`, is no analyzer: it reads every test file of the repository, whatever Go module holds it, by its syntax.
 A Bazel package whose Go tests keep a real-clock sleep lists it in its own `go_sleeps.txt` beside its BUILD file, one line for each file and category, `<path> <count> <category> <reason>`, with the path relative to that directory.

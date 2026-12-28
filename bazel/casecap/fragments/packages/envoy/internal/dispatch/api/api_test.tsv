@@ -1134,7 +1134,6 @@
 ["TestAReviewThePreviousReleaseWritesDuringARolloutReadsAsTheNewest"]	300
 ["TestAReviewUnderAnOpenRequestMustNameTheVersionTheRequestNames"]	300
 ["TestAReviewsAnswerOfAnApprovalRequestRecordsNoParty"]	300
-["TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest"]	300
 ["TestARevokedBearerClosesItsSocketWithPolicyViolation"]	300
 ["TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds"]	300
 ["TestARewordOfABlockAskInARetiredDocumentIsRefusedAsAnEditOfItIs"]	300
@@ -1449,7 +1448,6 @@
 ["TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote"]	300
 ["TestATokenlessSlashSendIsListedAsACommand"]	300
 ["TestATokensDocumentSocketTakesNoEdit"]	300
-["TestATokensUseIsWrittenAtMostOnceAMinuteAcrossRefills"]	300
 ["TestATopLevelHeadingLiftedAboveASectionNamesEachRunWhereItStands"]	300
 ["TestATreesRequestAndOneWithoutNeverShareAListETag"]	300
 ["TestATriggerPointsOnlyAtALensInvokedBefore"]	300
@@ -1571,8 +1569,6 @@
 ["TestAcceptRefusesEveryAttemptThatIsNotAPersonsFreshLatestDeliveryToThisSession"]	300
 ["TestAcceptTakesTheAuthorsOwnRetryHoweverTheirLoginIsCased"]	300
 ["TestAcceptanceForPRKeepsAFormerAssigneesAcceptanceAfterAReassignment"]	300
-["TestAcceptedCommandReceiptsDoNotReachTheInbox"]	300
-["TestAcceptedDirectRepliesReachTheirAuthorsInbox"]	300
 ["TestAcceptedSendAnswerIsAnInboxRow"]	300
 ["TestAcceptingASuggestionAroundATypedBlock"]	300
 ["TestAcceptingASuggestionIsJudgedByTheDocumentItStores"]	300
@@ -2277,7 +2273,6 @@
 ["TestConcurrentBlockAskEditsAndSettlementsDoNotDeadlock"]	300
 ["TestConcurrentBroadcastsWithOneKeyMakeOneBroadcast"]	300
 ["TestConcurrentConditionalAndUnconditionalEditsDoNotWedge"]	300
-["TestConcurrentFirstRequestsOnOneCredentialShareOneRead"]	300
 ["TestConcurrentHandoffWritesTakeDistinctVersions"]	300
 ["TestConcurrentPartialUserStateUpdatesPreserveFields"]	300
 ["TestConcurrentReadsOnAColdCacheMakeOneListenerCall"]	300
@@ -2944,7 +2939,6 @@
 ["TestIssueMapWalksThroughTheParentIndex"]	300
 ["TestIssueMessageListCarriesEachRootWithItsThreadAndDeliveries"]	300
 ["TestIssueMessageListWithoutMessagesIsAnEmptyArray"]	300
-["TestIssueMessageReplyStillReachesAuthorsInbox"]	300
 ["TestIssueParentRefusalPastTheCapSaysMoreThan32Links"]	300
 ["TestIssuePatchExternalLinkTakenByAnotherIssue"]	300
 ["TestIssuePatchExternalLinkTakenIsRefusedBeforeAnUnknownComponent"]	300
@@ -3373,7 +3367,6 @@
 ["TestReadAndP0NeverShareAToken"]	300
 ["TestReadOnlyBranchApplicationStoresNoAnswer"]	300
 ["TestReadOwnerCommentsAmongEmptyIDsReadsNoCommentList"]	300
-["TestReadRowsDoNotCarryWriteRecipients"]	300
 ["TestRealWritesAreMarkedCommittedAndNeverRunTwice"]	300
 ["TestRebuildArtifactRouteNeedsThePersonScopeAndRefusesADocumentThatLoads"]	300
 ["TestRebuildArtifactVersionsSuppliedMarkdownButNotTheLatestVersionSource"]	300
@@ -3490,7 +3483,6 @@
 ["TestReparentToGrandparentDoesNotDeadlockWithAStatusWriteOnTheOldParent"]	300
 ["TestReparentUnderSiblingDoesNotDeadlockWithItsStatusWrite"]	300
 ["TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold"]	300
-["TestRepeatedRequestsOnOneCredentialRunNoIdentityStatement"]	300
 ["TestRepeatedUploadUnderOneKeyIsAnsweredByItsFirstCall"]	300
 ["TestRepeatingABlockAskEditSucceeds"]	300
 ["TestRepliesReadByIDAgainRecordNoEvent"]	300
@@ -4568,22 +4560,7 @@
 ["TestWriteAdviceReportsTypedBlockOpeningsStoredAsText"]	300
 ["TestWriteAdviceStaysBoundedOnLongIssueHistory"]	300
 ["TestWriteAnswerMergesVaryWithoutLeakingMetadata"]	300
-["TestWriteAnswersNameEventDestinations"]	300
 ["TestWriteRecipientsCanonical204Negotiation"]	300
-["TestWriteRecipientsCrossPreferenceReplayKeepsOld204"]	300
 ["TestWriteRecipientsDeliverAnArrayPastTheKeptLimit"]	300
-["TestWriteRecipientsIncludeProjectOnlySubscribers"]	300
-["TestWriteRecipientsIncludeRecordedRoleAndSessionMentions"]	300
-["TestWriteRecipientsKeepInboxPeopleAfterANewerReply"]	300
-["TestWriteRecipientsMatchActualEventSubscriptionsAndDeduplicateClaimant"]	300
-["TestWriteRecipientsNameOnlyPeopleWhoCanReadTheAsk"]	300
-["TestWriteRecipientsNobodyAndUnknownListener"]	300
-["TestWriteRecipientsObserveDocumentCreatedAsks"]	300
-["TestWriteRecipientsOmitParticipantsWhoLostProjectAccess"]	300
-["TestWriteRecipientsPreserveBroadcastRecipientArrays"]	300
-["TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute"]	300
-["TestWriteRecipientsRouteSnapshotIsNotAPublicationReceipt"]	300
-["TestWriteRecipientsUnicodeAndLargeAudienceUseTheBody"]	300
-["TestWriteRecipientsUnresolvedRoleMentionsRemainUnknown"]	300
 ["TestWritesMomentsApartAreJudgedTogetherAsActedOn"]	300
 ["TestWrittenTextReachesTheDocumentWithLineFeeds"]	300

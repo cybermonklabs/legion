@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "register",
+    testonly = True,
+    srcs = ["register.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/composedtest/register",
+    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/composedtest",
+        "//packages/envoy/internal/dispatch/app",
+        "//packages/envoy/internal/dispatch/apptest",
+    ],
+)

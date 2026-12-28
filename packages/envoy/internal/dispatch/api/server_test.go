@@ -10,7 +10,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"log"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -76,19 +75,8 @@ import (
 
 const apiTestParallelism = 8
 
-type refusalPanics struct{ store.Conn }
-
-func (c refusalPanics) CheckContext(ctx context.Context, method string) error {
-	if err := c.Conn.CheckContext(ctx, method); err != nil {
-		panic(err)
-	}
-	return nil
-}
-
-func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{Conn: inner} }
-
 // TestMain sets the package's default -parallel (apiTestParallelism), sends the default log to
-// a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
+// a file (apitest.SendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
 // waits for their databases to drop and drops the templates the binary made for itself (Open's,
 // the server's, stays on the server), and through testnats.Main, which removes the shared NATS
 // server used by the CI verification route tests. Each merge-window harness's origin is a copy of
@@ -101,8 +89,8 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	storetest.SetDefaultDecorators(asof.Decorate, panicOnARefusalAtACut)
-	if err := sendDefaultLoggerToFile(); err != nil {
+	storetest.SetDefaultDecorators(asof.Decorate, apitest.PanicOnRefusalAtCut)
+	if err := apitest.SendDefaultLoggerToFile(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")); err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
 	}
@@ -147,16 +135,6 @@ func TestMain(m *testing.M) {
 		}
 	}
 	os.Exit(code)
-}
-
-func sendDefaultLoggerToFile() error {
-	file, err := os.CreateTemp(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "dispatch-api-default-logger-*.log")
-	if err != nil {
-		return fmt.Errorf("make the default logger's file: %w", err)
-	}
-	log.SetOutput(file)
-	fmt.Fprintf(os.Stderr, "dispatch api tests: the default logger writes to %s\n", file.Name())
-	return nil
 }
 
 func sharedAgentTokens(t testing.TB, setting string) *auth.SharedAgentTokens {

@@ -1,4 +1,4 @@
-package api_test
+package api
 
 import (
 	"maps"
@@ -6,23 +6,45 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
-func composedWritesAtV1(t *testing.T) (map[string]string, []api.Route) {
+func composedWritesAtV1(t *testing.T) (map[string]string, []Route) {
 	t.Helper()
-	server := apptest.New(t, apptest.WithoutTestHooks())
-	routes := make([]api.Route, len(server.Composed))
+	_, routes := composedServer(t, false)
 	writes := map[string]string{}
-	for index, route := range server.Composed {
-		routes[index] = route.Route
+	for _, route := range routes {
 		if route.Method() != http.MethodGet && strings.HasPrefix(route.Pattern(), "/api/v1/") {
-			writes[route.Key()] = api.GoingExempt(route.Route)
+			writes[route.Method()+" "+route.Pattern()] = route.route.GoingExempt
 		}
 	}
 	return writes, routes
+}
+
+// goingBoundWrites is each tool whose /api/v1 rows of the going table bind a route of routes,
+// sorted, by the "<method> <pattern>" of that route at /api/v1, and each tool whose row names no
+// route of routes there. Every tool of a route shared by two is kept, so a check of the tools is
+// the same whatever order the table's map gives them in.
+func goingBoundWrites(routes []Route) (bound map[string][]string, unresolved []string) {
+	served := map[RouteRef]apiRoute{}
+	for _, route := range routes {
+		if route.route.Version == apiV1 {
+			served[route.route.ref] = route.route
+		}
+	}
+	bound = map[string][]string{}
+	for _, tool := range slices.Sorted(maps.Keys(goingToolRoutes)) {
+		for _, row := range goingToolRoutes[tool] {
+			route, held := served[row.Route]
+			if !held {
+				unresolved = append(unresolved, tool)
+				continue
+			}
+			if name := route.Method + " " + route.Pattern; !slices.Contains(bound[name], tool) {
+				bound[name] = append(bound[name], tool)
+			}
+		}
+	}
+	return bound, unresolved
 }
 
 // TestEveryGoingWriteIsBoundOrExcluded holds the going catalogue's /api/v1 table to the writes of
@@ -33,14 +55,17 @@ func composedWritesAtV1(t *testing.T) (map[string]string, []api.Route) {
 func TestEveryGoingWriteIsBoundOrExcluded(t *testing.T) {
 	t.Parallel()
 	writes, routes := composedWritesAtV1(t)
-	bound, unresolved := api.GoingBoundWrites(routes)
+	bound, unresolved := goingBoundWrites(routes)
 	for _, tool := range unresolved {
 		t.Errorf("%s binds a row to a route the composed server does not serve at /api/v1", tool)
 	}
-	leftOut := api.GoingToolsLeftOut()
+	leftOut := map[string]bool{}
+	for _, left := range goingToolsLeftOut {
+		leftOut[left.Tool] = true
+	}
 	for _, route := range slices.Sorted(maps.Keys(bound)) {
 		for _, tool := range bound[route] {
-			if slices.Contains(leftOut, tool) {
+			if leftOut[tool] {
 				t.Errorf("%s binds %s, and the catalogue leaves the tool out", tool, route)
 			}
 		}
