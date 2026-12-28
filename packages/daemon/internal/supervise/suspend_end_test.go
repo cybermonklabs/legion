@@ -129,3 +129,56 @@ func TestAStopOfAHeldTreeArchitectKeepsItsPhaseTask(t *testing.T) {
 		})
 	}
 }
+
+func TestAHeldTreeArchitectsEndKeepsItsPhaseTaskThroughARebuildAfterItsHoldIsConsumed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		ask  func(incarnation string) Event
+	}{
+		{name: "an operator's claims stop", ask: func(string) Event { return RequestStop{Claim: rootToken, By: AskedByOperator} }},
+		{name: "control: the reconciler's suspend", ask: func(incarnation string) Event {
+			return RequestEnd{Claim: rootToken, Incarnation: incarnation, Suspend: true, CutsTurn: true, Reason: "a suspend's lease ended"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			restored := rootClaim()
+			idle := fixture(StateIdle)
+			restored.State, restored.Generation, restored.Locator = StateIdle, idle.Generation, idle.Locator
+			restored.Locator.Claim = rootToken
+			restored.Session, restored.SessionFile = session, sessionFile
+			restored.Pending = &Delivery{ID: "outbox:30", Task: "plan the tree", Phase: phase.Planning,
+				Generation: idle.Generation, Entry: 1, QueuedAt: epoch, DeliveredAt: epoch, ConfirmedAt: epoch}
+			restored.Held = "operator"
+			h := newBareHarness(t)
+			h.token = rootToken
+			if _, err := h.store.PutClaim(h.ctx, restored); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.store.PutDelivery(h.ctx, rootToken, *restored.Pending); err != nil {
+				t.Fatal(err)
+			}
+			h.start(restored)
+
+			h.must(tc.ask(restored.Locator.Incarnation))
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+			ended := h.store.load(rootToken)
+			_, storedAfterEnd := h.store.delivery(rootToken)
+			consumed := ended
+			consumed.Held = ""
+			if _, err := h.store.PutClaim(h.ctx, consumed); err != nil {
+				t.Fatal(err)
+			}
+			h.restart()
+			h.must(MessageMarked{Claim: rootToken, At: h.clock.Now()})
+			testwait.Returns(t, "the rebuilt machine's decisions in flight to end", h.m.Wait)
+
+			_, storedAfterRebuild := h.store.delivery(rootToken)
+			if !ended.EndKeptTask || !storedAfterEnd || !storedAfterRebuild {
+				t.Fatalf("the held root's end stored EndKeptTask=%t; its phase task is kept after the end %t, and after its hold was consumed and the claim rebuilt %t; want all true",
+					ended.EndKeptTask, storedAfterEnd, storedAfterRebuild)
+			}
+		})
+	}
+}

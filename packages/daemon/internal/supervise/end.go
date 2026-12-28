@@ -136,9 +136,9 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 		m.claim.MessageMarkAt = time.Time{}
 	}
 	m.claim.State = StateQueued
-	m.claim.EndKeptTask = m.endKeepsTask(kind)
+	m.claim.EndKeptTask = m.endKeepsTask(kind) || m.claim.Held != ""
 	m.claim.ProjectReleaseStopped = kind == releaseEnd
-	if p := m.claim.Pending; p != nil && p.Phase != "" && !m.claim.EndKeptTask && m.claim.Held == "" {
+	if p := m.claim.Pending; p != nil && p.Phase != "" && !m.claim.EndKeptTask {
 		m.endRetires = p.ID
 	}
 	m.awaitRecord(after)
