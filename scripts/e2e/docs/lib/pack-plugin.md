@@ -9,9 +9,13 @@ The worker image packs on its own, as the release does:
 `packages/daemon/docker/worker.Dockerfile`'s two plugin `RUN`s each rewrite `omp.extensions` with `jq` and run `bun pm pack`, and the prepack (`scripts/pi-plugin-prepack.sh`) refuses to pack any other `omp.extensions`, which holds all of them to the same manifest.
 
 `scripts/e2e/lib/plugin_pack.bzl` declares the Bazel action that packs both plugins for the skill-scenario rig.
-The daemon's `daemon_plugin_releases` target in `packages/daemon/internal/daemon/test_parts.bzl` uses the same `plugin_pack` macro and source list as the rig.
-The rig's output holds `pi-envoy.tgz` and `pi-legion.tgz`, each made by this script.
-The rig installs the current checkout's archives with `install-plugin-profile.sh --tarball`; historical checkouts still pack their own plugins.
+The rig's `rig_plugins` and the daemon's `daemon_plugin_releases` use the same `plugin_sources(contracts)` inputs and `PLUGIN_PACK_SCRIPT`, with each caller's contracts source group.
+Each output holds `pi-envoy.tgz` and `pi-legion.tgz`; Bazel packs the rig's archives before each controller test's 60-second deadline starts.
+The rig installs the current checkout's archives with `install-plugin-profile.sh --tarball` only when `current_prebuilt` accepts its checkout and source-tree key.
+With `SKILL_SCENARIOS_REQUIRE_PREBUILT=1`, a missing directory or archive, or a missing or mismatched tree key, refuses without a host pack.
+Historical checkouts still pack their own plugins, and optional developer inputs with a stale or missing key use source packs.
+Externally supplied prebuilt inputs keep their supplied source key and required-prebuilt setting.
+The process-test caller derives a current key only for paths matching declared Bazel runfiles or programs and archives it builds itself.
 
 ```sh
 bun install --frozen-lockfile     # once, at the workspace root: it writes each package's node_modules and the root's node_modules/.bun store they link into

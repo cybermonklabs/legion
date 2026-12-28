@@ -62,9 +62,6 @@ if (skip)
 
 const workRoot = temporaryDirectory("rig-controller-p0");
 
-const bazelPrebuilts = controllerP0Prebuilts(process.env);
-const prebuilt: Record<string, string | undefined> = bazelPrebuilts ?? {};
-
 function treeKey(): string {
   const result = Bun.spawnSync(["bash", path.join(here, "label-texts.sh"), "key", root], {
     cwd: root,
@@ -77,7 +74,7 @@ function treeKey(): string {
   return result.stdout.toString().trim();
 }
 
-let prebuiltTree = bazelPrebuilts ? treeKey() : undefined;
+let prebuilt = controllerP0Prebuilts(process.env, treeKey);
 
 const COLD_BUILD_ROOM = 12;
 
@@ -152,14 +149,15 @@ const rigBuilds: readonly RigBuild[] = [
 ];
 
 beforeAll(async () => {
-  if (missing.length > 0 || bazelPrebuilts) return;
+  if (missing.length > 0 || prebuilt !== undefined) return;
   const key = treeKey();
   const programs = path.join(workRoot, "programs");
   mkdirSync(programs);
+  const built: Record<string, string> = {};
   for (const { name, wait, cwd, argv, program } of rigBuilds) {
     const { exitCode, stderr } = await spawnWithinAsync(wait, argv(programs), { cwd });
     if (exitCode !== 0) throw new Error(`${wait.part} exited ${exitCode}: ${stderr}`);
-    prebuilt[name] = program(programs);
+    built[name] = program(programs);
   }
   const plugins = path.join(programs, "plugins");
   mkdirSync(plugins);
@@ -175,8 +173,12 @@ beforeAll(async () => {
     if (archive === undefined) throw new Error(`packing ${name} wrote no archive`);
     renameSync(path.join(packed, archive), path.join(plugins, `${name}.tgz`));
   }
-  prebuilt.SKILL_SCENARIOS_PREBUILT_PLUGINS = plugins;
-  prebuiltTree = key;
+  built.SKILL_SCENARIOS_PREBUILT_PLUGINS = plugins;
+  prebuilt = {
+    ...built,
+    SKILL_SCENARIOS_PREBUILT_KEY: key,
+    SKILL_SCENARIOS_REQUIRE_PREBUILT: undefined,
+  };
 }, 4_913_000);
 
 const TARGET_TERM_AFTER_END_MS = 5_000;
@@ -244,8 +246,6 @@ exit "$status"
     env: {
       ...process.env,
       ...prebuilt,
-      SKILL_SCENARIOS_PREBUILT_KEY: prebuiltTree,
-      SKILL_SCENARIOS_REQUIRE_PREBUILT: bazelPrebuilts ? "1" : undefined,
       PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
       CONTROLLER_P0_DOCKER_PATH: process.env.PATH ?? "",
       CONTROLLER_P0_DOCKER_ERRORS: errors,
@@ -376,7 +376,9 @@ const WAKE_FOR_ONE_CARD =
 
 function scoredControllerRun(work: string, env: Record<string, string> = {}) {
   if (process.env.TEST_SRCDIR) {
-    for (const [name, value] of Object.entries(prebuilt)) {
+    for (const [name, value] of Object.entries(prebuilt ?? {})) {
+      if (!name.startsWith("SKILL_SCENARIOS_PREBUILT_") || name === "SKILL_SCENARIOS_PREBUILT_KEY")
+        continue;
       expect(value).toBeTruthy();
       expect(existsSync(value as string)).toBe(true);
       const relative = process.env[name];
@@ -661,7 +663,7 @@ capture_cleanup() {
 }
 on_exit capture_cleanup
 foreign_started
-own_dispatch project
+own_dispatch ""
 seed_ts controller-p0 "$R/fixture.json" W012345678
 x=$(jq -er '.issues[] | select(.part == "x") | .key' "$R/fixture.json")
 plan=$(jq -er '.issues[] | select(.part == "plan") | .key' "$R/fixture.json")

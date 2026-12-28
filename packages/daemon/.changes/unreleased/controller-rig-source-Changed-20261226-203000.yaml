@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Controller process scenarios receive the five rig test sources that guard their prebuilt executables without copying the daemon's complete Go source closure.
+time: 2026-12-26T20:30:00Z
+custom:
+  Issue: INFRA-8747

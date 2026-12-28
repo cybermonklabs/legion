@@ -218,6 +218,7 @@ func (r *busyRelaunchLive) seed() {
 		}); err != nil {
 			t.Fatalf("record the claim %s: %v", pane.token, err)
 		}
+		writePrompt(t, r.cfg, pane.token)
 		if pane.role == claim.RoleArchitect {
 			continue
 		}
