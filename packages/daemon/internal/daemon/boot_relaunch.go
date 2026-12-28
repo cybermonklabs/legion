@@ -225,10 +225,18 @@ func (s *supervision) letOutOwedHoldLaunches(ctx context.Context, relaunched []c
 	}
 	owed, err := store.OwedHoldLaunches(ctx, st.Pool(), api.IssueStandsInWorkflow)
 	if err != nil {
+		if ctx.Err() != nil {
+			s.log.Info("supervise: the daemon's stop ended the boot's read of the launches consumed holds owe; the next boot reads them", "error", err)
+			return
+		}
 		s.log.Error("supervise: the boot could not read the launches consumed holds owe; each such claim stays queued until it is retried", "error", err)
 		return
 	}
 	for _, o := range owed {
+		if ctx.Err() != nil {
+			s.log.Info("supervise: the daemon's stop ended the boot's let-out of the launches consumed holds owe; the next boot lets out the rest")
+			return
+		}
 		if slices.Contains(relaunched, o.Token) {
 			continue
 		}

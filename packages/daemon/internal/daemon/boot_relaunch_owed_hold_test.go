@@ -98,3 +98,36 @@ func TestTheBootsLetOutOfAnOwedLaunchAStopRefusesLogsTheRefusalAndNoLetOut(t *te
 		})
 	}
 }
+
+func TestTheBootsReadOfTheLaunchesConsumedHoldsOweLogsNoErrorWhenTheDaemonsStopEndsIt(t *testing.T) {
+	t.Parallel()
+	const unread = "supervise: the boot could not read the launches consumed holds owe"
+	for _, tc := range []struct {
+		name    string
+		stopped bool
+	}{
+		{name: "the daemon's stop ends the read", stopped: true},
+		{name: "control: the store fails the read for another reason"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := testpg.CloneStore(t, "legion_owed_hold_read")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.stopped {
+				cancel()
+			} else {
+				st.Close()
+			}
+			logs, log := watchedLog()
+			s := &supervision{log: log, supervisor: &supervisor{ctx: ctx, store: st, log: log}}
+
+			s.letOutOwedHoldLaunches(ctx, nil)
+
+			logged := logs.String()
+			if errored := strings.Contains(logged, "level=ERROR"); errored == tc.stopped || strings.Contains(logged, unread) == tc.stopped {
+				t.Fatalf("the read logged:\n%s\nwant an ERROR line %q: %t", logged, unread, !tc.stopped)
+			}
+		})
+	}
+}
