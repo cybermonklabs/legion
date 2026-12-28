@@ -1,9 +1,9 @@
-For the head fe67e31a538acfb212082227387bedb1b8dfe476 (tree af9784b8). Every run below was at its ancestor c3bfefb3; the head differs from it in three documents alone (a changelog fragment, infra/docs/gcp-dispatch-inputs.md and infra/docs/gcp-dispatch-operations.md), which no case or control of this check reads. An independent reader (VerdictC3bf) challenged that.
+For the head fe67e31a538acfb212082227387bedb1b8dfe476 (tree af9784b8). Every run below was at its ancestor c3bfefb3; the head differs from it in three documents alone (a changelog fragment, infra/docs/gcp-dispatch-inputs.md and infra/docs/gcp-dispatch-operations.md), which no case or control of this check reads. An independent reader read that difference (@READER@).
 Tester's own run at c3bfefb3d8a4f2c78c11fdea9db286d9fa247882 (tree 207eec60), 2026-12-28, on the deployment's remote route, against Verification v50. Run whole, since main changed the stream writer.
 
-Generations: the head's streamConfigGeneration is 10; main's is 9 at the last merge of main (956c17e6db) and 9 on main at a1f4ae03.
+Generations: the head's streamConfigGeneration is 10; main's is 9 at the last merge of main (956c17e6db) and 9 on main at 96ad632b, read at 02:32Z.
 
-@LISTENER@ With the real listener binaries, issue pod: main 956c17e6's listener made the stream (generation 9, limits retention), allow_batched was set on, and the setting stayed on after the head's listener took over (generation 10), after its restart and after a restart of natsd.
+With the real listener binaries, issue pod: main 956c17e6's listener made the stream (generation 9, limits retention), allow_batched was set on, and the setting stayed on after the head's listener took over (generation 10), after its restart and after a restart of natsd.
 
 In process, on a real NATS (nats-server 2.15.4), go test -race by name in internal/bus, each PASS, none skipped:
 - TestAKeeperOfALowerGenerationLeavesTheStreamAlone

@@ -1,0 +1,18 @@
+c3bfefb3
+== st1: ^(TestALaneWindowKeepsItsOrderThroughAFailedSend|TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches)$/^(refused|the_lane_in_one_run|the_lane_in_two_runs)$
+      5     --- FAIL: TestALaneWindowKeepsItsOrderThroughAFailedSend/refused
+      5     --- FAIL: TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches/the_lane_in_one_run
+      5     --- FAIL: TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches/the_lane_in_two_runs
+      5 --- FAIL: TestALaneWindowKeepsItsOrderThroughAFailedSend
+      5 --- FAIL: TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches
+     10     lane_window_test.go:272: the batch that lost the 5th = {Sent:10 Stored:0 Err:bus: the fast batch stopped: nats: fast batch gap detected: expected last sequence 9; current sequence 10 Gate:2}, want stopped, the 8th event handed off and at most 8 covered
+      5     lane_window_test.go:196: the batch the stream refused part-way = {Sent:10 Stored:0 Err:bus: the fast batch stopped: nats: API error: code=400 err_code=10054 description=message size exceeds maximum allowed Gate:2}, want stopped with the 8th event handed of
+== st2: ^TestABatchCutOffInFlightKeepsItsOrder$
+      5     --- FAIL: TestABatchCutOffInFlightKeepsItsOrder/a_stream_that_takes_batches
+      5     --- PASS: TestABatchCutOffInFlightKeepsItsOrder/a_stream_that_takes_no_batch
+      5 --- FAIL: TestABatchCutOffInFlightKeepsItsOrder
+      1     window_test.go:735: batches [{items:[{IgnoredFormat:{} Format:0 EventID:dispatch-1 Source:dispatch SourceEventID:1 SourceSession: SourceDedupeKey: Topic:notifications.dispatch.issue.TT-1.message.created DedupeKey:dispatch-1 IssuedAt:1798425786619 ExpiresAt
+      1     window_test.go:735: batches [{items:[{IgnoredFormat:{} Format:0 EventID:dispatch-1 Source:dispatch SourceEventID:1 SourceSession: SourceDedupeKey: Topic:notifications.dispatch.issue.TT-1.message.created DedupeKey:dispatch-1 IssuedAt:1798425779607 ExpiresAt
+      1     window_test.go:735: batches [{items:[{IgnoredFormat:{} Format:0 EventID:dispatch-1 Source:dispatch SourceEventID:1 SourceSession: SourceDedupeKey: Topic:notifications.dispatch.issue.TT-1.message.created DedupeKey:dispatch-1 IssuedAt:1798425771517 ExpiresAt
+      1     window_test.go:735: batches [{items:[{IgnoredFormat:{} Format:0 EventID:dispatch-1 Source:dispatch SourceEventID:1 SourceSession: SourceDedupeKey: Topic:notifications.dispatch.issue.TT-1.message.created DedupeKey:dispatch-1 IssuedAt:1798425765550 ExpiresAt
+STALL DONE
