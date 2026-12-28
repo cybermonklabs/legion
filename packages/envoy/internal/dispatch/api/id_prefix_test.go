@@ -626,15 +626,16 @@ func TestAMessagePrefixNamesADirectMessageOnlyToACallerItsConversationAdmits(t *
 			t.Errorf("s1 reading %s: status=%d body=%s, want 200 with %s", route, response.Code, response.Body.String(), alone)
 		}
 	}
+	seedPeople(t, database, "bob")
 	personToken := bearerCaller("a person token holding the person scope", personalTokenOwnedBy(t, database, "bob", model.ScopePerson), "")
 	for _, insider := range []struct {
 		caller directReadCaller
 		reads  []string
 	}{
+		{personToken, []string{direct, roleDirect, onIssue}},
 		{bearerCaller("the session the direct message was sent to", "agent-token", "s1"), []string{direct, onIssue}},
 		{bearerCaller("a session that replied to the message to the role", "agent-token", "s-replier"), []string{roleDirect, onIssue}},
 		{personCaller("a person", "bob"), []string{direct, roleDirect, onIssue}},
-		{personToken, []string{direct, roleDirect, onIssue}},
 	} {
 		for _, route := range routes {
 			response := readDirectAs(handler, insider.caller, route, true)
