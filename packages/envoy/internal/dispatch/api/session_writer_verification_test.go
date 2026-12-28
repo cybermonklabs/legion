@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -262,7 +261,12 @@ func TestTheBackfillGivesAStoredTitleAndSessionTheirProjects(t *testing.T) {
 	const absent = "legacy-missing-title-session"
 	const title = "The last title writer's private words"
 	storetest.ReopenKeyFills(t, rig.database)
-	keylesstest.DropConstraints(t, rig.database.Pool)
+	var keyCheck string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select pg_get_constraintdef(oid) from pg_constraint
+		where conrelid = 'session_titles'::regclass and conname = 'session_titles_row_security_key_check'`).Scan(&keyCheck); err != nil {
+		t.Fatal(err)
+	}
+	seedExec(t, rig.database, "the earlier release's titles, which had no key check", `alter table session_titles drop constraint session_titles_row_security_key_check`)
 	seedExec(t, rig.database, "immutable broker session projects", `insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys)
 		select id, $1, true, 'alice', array[$1] from unnest($2::text[]) id`, brokerTestProject, []string{stored, absent})
 	tx, err := rig.database.Pool.Begin(t.Context())
@@ -327,6 +331,7 @@ func TestTheBackfillGivesAStoredTitleAndSessionTheirProjects(t *testing.T) {
 			t.Errorf("%s title project=%q actor project=%q title=%q; want the latest matching title event's private project and unchanged title", session, project, actorProject, storedTitle)
 		}
 	}
+	seedExec(t, rig.database, "the key check over every filled title", `alter table session_titles add constraint session_titles_row_security_key_check `+keyCheck)
 	rig.makePrivate(t)
 	seedMember(t, rig.database, rig.deps, "bob", "full", "")
 	for _, reader := range []struct {

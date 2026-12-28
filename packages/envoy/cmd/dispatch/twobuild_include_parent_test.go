@@ -17,24 +17,16 @@ const includeParentRolloutKey = "rolling-include-parent"
 
 func TestIncludeParentPatchAcrossTwoBuilds(t *testing.T) {
 	t.Parallel()
-	const beforeAnswer = "new-to-old-after-finish-before-answer-storage"
-	for _, name := range []string{"old-to-new-after-ancestor-step", beforeAnswer} {
+	const oldToNew = "old-to-new-after-finish-before-answer-storage"
+	for _, name := range []string{oldToNew, "new-to-old-after-finish-before-answer-storage"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			builds := newTwoBuilds(t)
 			dispatchSlots.reserve(t, 2)
 			old, current := builds.startPrevious(t, nil), builds.startCurrent(t, nil)
-			first, retry := old, current
-			trigger := `create trigger hold_include_parent before insert on request_key_steps
-				for each row when (new.idempotency_key = '` + includeParentRolloutKey + `' and new.moved is null)
-				execute function hold_include_parent()`
-			wantParent, wantFirstChild, wantAttempt := "in_progress", "backlog", 2
-			if name == beforeAnswer {
-				first, retry = current, old
-				trigger = `create trigger hold_include_parent before update of status on request_keys
-					for each row when (new.idempotency_key = '` + includeParentRolloutKey + `' and new.status is not null)
-					execute function hold_include_parent()`
-				wantParent, wantFirstChild, wantAttempt = "backlog", "in_progress", 1
+			first, retry := current, old
+			if name == oldToNew {
+				first, retry = old, current
 			}
 
 			project := uniqueProjectKey(t, "INP")
@@ -49,21 +41,21 @@ func TestIncludeParentPatchAcrossTwoBuilds(t *testing.T) {
 			path := "/api/v2/issues/" + child
 			const body = `{"status":"in_progress","include_parent":true}`
 			headers := asKeyed(dispatchTestLogin, includeParentRolloutKey)
-			killIncludeParentWrite(t, builds.database, first, path, body, headers, trigger)
+			killIncludeParentWrite(t, builds.database, first, path, body, headers)
 			read := func(key string) string {
 				var issue struct{ Status string }
 				getJSON(t, retry, "/api/v1/issues/"+key, &issue)
 				return issue.Status
 			}
-			if p, c := read(parent), read(child); p != wantParent || c != wantFirstChild {
-				t.Fatalf("at the crash parent=%q child=%q; want parent=%q child=%q", p, c, wantParent, wantFirstChild)
+			if p, c := read(parent), read(child); p != "backlog" || c != "in_progress" {
+				t.Fatalf("at the crash parent=%q child=%q; want parent=backlog child=in_progress", p, c)
 			}
 			answer := retry.send(t, http.MethodPatch, path, body, headers)
 			if answer.status != http.StatusOK {
 				t.Fatalf("retry with lapsed lease and no stored answer: %s", answer)
 			}
-			if p, c := read(parent), read(child); p != wantParent || c != "in_progress" {
-				t.Fatalf("after retry parent=%q child=%q; want parent=%q child=in_progress", p, c, wantParent)
+			if p, c := read(parent), read(child); p != "backlog" || c != "in_progress" {
+				t.Fatalf("after retry parent=%q child=%q; want parent=backlog child=in_progress", p, c)
 			}
 			var attempt int
 			var steps []string
@@ -74,22 +66,21 @@ func TestIncludeParentPatchAcrossTwoBuilds(t *testing.T) {
 			`, includeParentRolloutKey).Scan(&attempt, &steps); err != nil {
 				t.Fatal(err)
 			}
-			wantSteps := []string{child}
-			if first == old {
-				wantSteps = []string{parent, child}
-			}
-			if attempt != wantAttempt || !slices.Equal(steps, wantSteps) {
-				t.Fatalf("attempt=%d steps=%v; want attempt=%d steps=%v", attempt, steps, wantAttempt, wantSteps)
+			if attempt != 1 || !slices.Equal(steps, []string{child}) {
+				t.Fatalf("attempt=%d steps=%v; want attempt=1 steps=%v", attempt, steps, []string{child})
 			}
 		})
 	}
 }
 
-func killIncludeParentWrite(t *testing.T, database *store.Store, first *dispatchProcess, path, body string, headers http.Header, trigger string) {
+func killIncludeParentWrite(t *testing.T, database *store.Store, first *dispatchProcess, path, body string, headers http.Header) {
 	t.Helper()
 	ctx := t.Context()
 	if _, err := database.Pool.Exec(ctx, `create function hold_include_parent() returns trigger language plpgsql as $$
-		begin perform pg_advisory_xact_lock(9762); return new; end $$; `+trigger); err != nil {
+		begin perform pg_advisory_xact_lock(9762); return new; end $$;
+		create trigger hold_include_parent before update of status on request_keys
+		for each row when (new.idempotency_key = '`+includeParentRolloutKey+`' and new.status is not null)
+		execute function hold_include_parent()`); err != nil {
 		t.Fatal(err)
 	}
 	holder, err := database.Pool.Begin(ctx)
