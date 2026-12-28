@@ -5,9 +5,8 @@ body: |-
   than probing the store twice for every node. They read only the rows that are not live or not
   project-visible, through a new partial index, `graph_nodes_unlike_absent` (migration
   20261227194016, built concurrently), which leaves blocks out and so holds about 800 rows on
-  production. They and the block loader read each row of their list by its key, so no plan reads a
-  table whole, however long the list is. They read the document that a comment or an ask belongs to
-  once for the list, and not once for each comment. An issue's references read
+  production. They read each row of their list by its key, so no plan reads a table whole, however
+  long the list is. An issue's references read
   (`GET /api/v1/issues/{key}/references` and its `/api/v2` form) now runs its statements under
   PostgreSQL's generic plan, which PostgreSQL makes once for a connection and not once for a call.
   The answers do not change.

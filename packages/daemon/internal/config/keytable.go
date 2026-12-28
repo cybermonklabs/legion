@@ -317,8 +317,13 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_backends", Default: "every role runs on Oh My Pi", RequiredBy: "no",
-			Description: "The phase workers that use another backend. Every role defaults to Oh My Pi (`omp`). Claude Code (`claude`) runs phase workers. Codex (`codex`) runs only the built-in implementer. Configure its Responses gateway with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`. Under tmux, `LEGION_CODEX_TOKEN_FILE` names an absolute gateway bearer-token file. A Codex issue pod needs a microVM with `keep_volume: true` and a rotating service account token projected at `/var/run/operator/token`. The architect, controller and roles defined in an issue plan run on Oh My Pi.",
+			Description: "The phase workers that use another backend. Every role defaults to Oh My Pi (`omp`). Claude Code (`claude`) runs phase workers. Codex (`codex`) runs only the built-in implementer. Configure its Responses gateway with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`. Under tmux, `LEGION_CODEX_TOKEN_FILE` names an absolute gateway bearer-token file. Project-wide Codex under Kubernetes requires a microVM profile with `keep_volume: true` and a rotating service account token projected at `/var/run/operator/token`. The architect, controller and roles defined in an issue plan run on Oh My Pi.",
 			Read:        reads(readWorkerBackends, func(f *fileConfig, v map[claim.Role]runtime.Backend) { f.WorkerBackends = v }),
+		},
+		{
+			Name: codexIssuesKey, Default: "`[]`", RequiredBy: "no",
+			Description: "The operator's list of exact issue keys in `project`, each named once, for example `[DEMO-123]`. A listed issue admitted for scoped Codex runs its built-in implementer on Codex. Leave `worker_backends.implementer` unset or set it to `omp`. Each selected issue needs a Kubernetes microVM with a disk workspace and a rotating service account token projected at `/var/run/operator/token`. The daemon retains that issue's volume even when the profile has `keep_volume: false`. Configure its Responses gateway with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`.",
+			Read:        readCodexIssues,
 		},
 		{
 			Name: "role_config_files", Default: "every role names only the overlays every role names", RequiredBy: "no",
