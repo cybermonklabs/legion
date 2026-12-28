@@ -72,7 +72,7 @@ func projectionOf(t reflect.Type) projection {
 		return projection{raw: true}
 	}
 	if t == reflect.TypeFor[OutputText]() {
-		return projection{runes: cievidence.OutputRunes}
+		return projection{runes: cievidence.OutputRunes - 1}
 	}
 	if t == reflect.TypeFor[time.Time]() {
 		return projection{}
