@@ -114,8 +114,6 @@ func TestPrivateWakeStaysReadableDuringThePreviousListenersRoll(t *testing.T) {
 	if got := stamped.Metadata[generationKey]; got != strconv.Itoa(streamConfigGeneration) {
 		t.Fatalf("new listener left stream at generation %q, want %d", got, streamConfigGeneration)
 	}
-	// Exercise reconciliation with the old subject list too. An actual old listener
-	// returns before reconciliation when it reads the new generation.
 	pagesConn := testnats.Connect(t, uri)
 	t.Cleanup(pagesConn.Close)
 	if _, err := ensureStreamWithConfig(answeredStart(t), slog.Default(), js, consumerNamesOn(nil, pagesConn), &older, capsAnUnsetStream, atStart); err != nil {

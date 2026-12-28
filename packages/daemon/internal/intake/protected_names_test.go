@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 )
 
-// daemonDurableNames writes out each durable name of project CAPTURE, so no expected name comes
-// from the code these tests check. atBoot marks the durables a daemon booted with a wake trust
-// record opens; the answers durable opens with a handoff.
 var daemonDurableNames = []struct {
 	name   string
 	atBoot bool

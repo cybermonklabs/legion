@@ -211,8 +211,6 @@ func provideReviewedStores(t *testing.T, conn *natsgo.Conn, requests []apiReques
 	}
 }
 
-// subjectOfFilter names a subject that the consumer filter matches, so that a reviewed pull on a
-// filtered consumer finds a message.
 func subjectOfFilter(filter string) string {
 	tokens := strings.Split(filter, ".")
 	for i, token := range tokens {

@@ -166,7 +166,6 @@ func (c *Consumers) openProjectWake(ctx context.Context, info *jetstream.StreamI
 	return p, nil
 }
 
-// An absent mount cannot establish a new boundary, but it does not revoke a committed one.
 func (c *Consumers) runProjectWake(ctx context.Context, handlers []Handler) error {
 	if p := c.projectWake.Load(); p != nil {
 		return c.consumeConsumer(ctx, p.consumer, p.progress, handlers)
@@ -191,9 +190,6 @@ func (c *Consumers) runProjectWake(ctx context.Context, handlers []Handler) erro
 	}
 }
 
-// projectWakeRetryBound bounds one retry of the project durable. A retry is no message's work, so a
-// message's ack wait does not bound it: its trust transaction, name record and broker calls may
-// wait as long as boot's do.
 const projectWakeRetryBound = 30 * time.Second
 
 func (c *Consumers) retryProjectWake(ctx context.Context) (*projectWake, error) {

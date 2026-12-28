@@ -243,8 +243,6 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 			}
 		}
 	}
-	// Every project's wake comes after all projects' other daemon durables, the order the hubs
-	// rendered before the daemon family took it, so a hub's deny list and its digest stay the same.
 	for _, project := range projects {
 		pc.addPair(consumernames.ProjectWakeDurable(project), consumerDaemon, project)
 	}

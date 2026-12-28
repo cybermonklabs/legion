@@ -336,8 +336,6 @@ func TestAStoppedRowKeepsNoPrivateStreamSubject(t *testing.T) {
 	}
 }
 
-// concreteSubject fills each wildcard token of pattern: `*` with a project token and a final `>`
-// with tail, so a pattern of either last token gives one subject it captures.
 func concreteSubject(pattern, tail string) string {
 	tokens := strings.Split(pattern, ".")
 	for i, token := range tokens {

@@ -177,8 +177,6 @@ func TestEnsureStreamWithConfig_updatesMaxAgeWhenExistingStreamDiffers(t *testin
 
 const prePrivateWakeGeneration = 9
 
-// Generation 9's released settings, the last before the private wake family, so the rollout
-// test can play that listener.
 var prePrivateWakeStream = struct {
 	maxAge, duplicates time.Duration
 	subjects           []string

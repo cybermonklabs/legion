@@ -63,9 +63,6 @@ func TestWakeTrustKeepsTheSharedPathAndAppliesEachTrustedWakeOnce(t *testing.T) 
 				}
 				return ack.Sequence
 			}
-			// A retained consumer can have an older position than the trust record. Deliver
-			// the pre-boundary forgery through JetStream to exercise refusal, not merely the
-			// start position of a newly created durable.
 			if _, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: project, FilterSubject: row.subject,
 				AckPolicy: jetstream.AckExplicitPolicy, DeliverPolicy: jetstream.DeliverAllPolicy}); err != nil {
 				t.Fatal(err)
@@ -112,7 +109,6 @@ func TestWakeTrustKeepsTheSharedPathAndAppliesEachTrustedWakeOnce(t *testing.T) 
 					return err == nil && consumer.CachedInfo().AckFloor.Stream >= seq
 				})
 			}
-			// If the genuine shared copy runs first, the event mark can hide a broken boundary.
 			awaitFloor(project, boundary)
 			family := "notifications.legion.*.wake"
 			if row.private {
@@ -279,7 +275,6 @@ func writeWakeTrustRecord(t *testing.T, path string, input WakeTrustRecord) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Match a ConfigMap update: the reader sees either the old record or the complete new one.
 	if err := os.WriteFile(path+".next", data, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -509,7 +504,6 @@ func TestWakeTrustRetriesWithOnlyTheCommittedRecord(t *testing.T) {
 	first := publishWakeTestFact(t, js, wakeTestPrivate, "first-boundary")
 	writeWakeTrustRecord(t, spec.WakeTrustFile, wakeTestRecord(first.Sequence))
 	openIntake(t, js, pool, spec).Close()
-	// The boot commits the boundary but the broker has no place for another durable.
 	requireProjectWakeAbsent(t, stream)
 	if err := os.Remove(spec.WakeTrustFile); err != nil {
 		t.Fatal(err)
@@ -566,12 +560,10 @@ func TestWakeTrustRetryOpensTheProjectDurableWhenItsTransactionOutlastsTheAckWai
 		}
 		return waiting > 0
 	})
-	// Hold the table past the ack wait, so an attempt that the ack wait bounds ends before the lock does.
 	time.Sleep(2 * spec.AckWait)
 	if err := lock.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// The next attempt after a refused one comes 5 s later, so 3 s tells the two apart.
 	if !testwait.Holds(3*time.Second, testwait.Poll, func() bool { return heldInfo(t, stream, wakeTestProject) != nil }) {
 		t.Fatalf("the retry whose trust transaction waited past the ack wait did not open the project durable; log:\n%s", logs)
 	}
