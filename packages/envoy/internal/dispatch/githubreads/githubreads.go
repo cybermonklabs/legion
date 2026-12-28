@@ -229,6 +229,8 @@ func Cause(value string) string {
 
 type Recorder func(ctx context.Context, read Read, succeeded bool, cause string) error
 
+// Finish records the result of an attempt that asked GitHub or failed. Give it the context from
+// before the pass's own deadline, so that a pass that meets that deadline still records its result.
 func Finish(caller context.Context, attempt *Attempt, record Recorder, logger *slog.Logger) {
 	if record == nil || attempt == nil || caller.Err() != nil {
 		return
