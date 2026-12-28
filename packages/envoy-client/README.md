@@ -653,7 +653,11 @@ now, as during a hub move. It is sent again like any 5xx or 408, under the same 
 a publish that gets it on every attempt throws that `EnvoyApiError`, whose `notSent` is true and
 whose message is the listener's: nothing was stored, so the message may be sent again later.
 After an earlier attempt that got no answer, another 5xx or a 408, a send is unconfirmed as above,
-and a publish's error says that attempt may have stored the message, with `notSent` false. A send
+and a publish throws that attempt's error, with `notSent` false, however its retry then fails. Its
+message ends with what became of the retry, whose own error is its `cause`: `lastAnswerOf` gives the
+listener's last answer of either form, for a caller that acts on it. When only the retry says that
+the message may be stored, by the `code` `maybe_stored` or by no answer, the publish throws the
+retry's error instead. A send
 refused with a 4xx other than a 408 on every attempt stays an `EnvoyApiError`. An `EnvoyApiError`
 keeps the listener's `error` as its message, with ` (reason: <reason>)` after it where the body
 names one,
@@ -669,7 +673,8 @@ A `subscribe` or an `unsubscribe` an attempt of which got that answer fails with
 retry got no answer or a 5xx that names no reason: a registration is told as one that is not
 recorded for certain, and a removal is warned as one that may already have landed. A refusal on
 the retry is still the refusal: a 4xx, and a 5xx that names a reason, such as a registration's
-`consumer_limit` 503. Every other call throws what its last attempt got. The
+`consumer_limit` 503. Every other call throws what its last attempt got, except a `publish` whose
+retry fails after an attempt that may have stored the message (above). The
 listener's bearer is the `token` the client is given (`envoySettings`); without one it sends no
 `Authorization` header.
 
