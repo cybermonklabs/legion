@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
@@ -58,19 +59,9 @@ func loadBoardIssues(t *testing.T, issues map[string]storedIssueMeta, query func
 // reads as a root, so roots=true answers PA's issues under PB's for the outsider and not for the
 // member; the outsider's PB route answers 404 under each filter. The member's marks read every
 // issue it marks, where the outsider's leave half of them unread, so unread=true answers each
-// reader by its own marks alone. This test reads as the outsider and AsPBsMember as the member,
-// since both readers in one test reach Bazel's 60 s case cap.
+// reader by its own marks alone.
 func TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead(t *testing.T) {
 	t.Parallel()
-	eachBoardFilterAnswersOnlyWhatItsReaderMayRead(t, false)
-}
-
-func TestEachBoardFilterAnswersOnlyWhatItsReaderMayReadAsPBsMember(t *testing.T) {
-	t.Parallel()
-	eachBoardFilterAnswersOnlyWhatItsReaderMayRead(t, true)
-}
-
-func eachBoardFilterAnswersOnlyWhatItsReaderMayRead(t *testing.T, member bool) {
 	ctx := t.Context()
 	roster := &fakeRoster{}
 	handler, database := routeStatusServer(t, roster)
@@ -149,69 +140,77 @@ func eachBoardFilterAnswersOnlyWhatItsReaderMayRead(t *testing.T, member bool) {
 			return (b.Parent == nil || !sees(issues[*b.Parent].storedIssueMeta)) && b.claimKind == nil && b.lastSeq > b.readThrough[login]
 		}},
 	}
-	login := corpus.Outsider
-	if member {
-		login = corpus.Member
-	}
-	counts := map[string]int{}
-	var roots map[string]bool
-	sees := readerSees(t, database, corpus, login)
-	subtree := oracleReadableSubtree(stored, corpus.Root, sees)
-	send := func(target string) *httptest.ResponseRecorder {
-		return dispatchRequest(t, handler, http.MethodGet, target, nil, login)
-	}
-	for _, f := range filters {
-		for _, read := range []struct {
-			name, target string
-			in           func(b boardIssue) bool
-		}{
-			{"every project", "/api/v2/issues?" + f.query, func(boardIssue) bool { return true }},
-			{"every project by rank", "/api/v2/issues?sort=rank&" + f.query, func(boardIssue) bool { return true }},
-			{"PA's route", "/api/v2/projects/" + corpus.PublicProject + "/issues?" + f.query, func(b boardIssue) bool { return b.Project == corpus.PublicProject }},
-			{"PA's route by reversed status", "/api/v2/projects/" + corpus.PublicProject + "/issues?sort=-status&" + f.query, func(b boardIssue) bool { return b.Project == corpus.PublicProject }},
-			{"below the root", "/api/v2/issues?ancestor=" + corpus.Root + "&" + f.query, func(b boardIssue) bool { return subtree[b.Key] }},
-		} {
-			want := map[string]bool{}
-			for key, b := range issues {
-				if sees(b.storedIssueMeta) && read.in(b) && f.keeps(b, login, sees) {
-					want[key] = true
-				}
+	counts := map[string]map[string]int{corpus.Member: {}, corpus.Outsider: {}}
+	roots := map[string]map[string]bool{}
+	var kept sync.Mutex
+	t.Run("each reader", func(t *testing.T) {
+		run, wait := sideBySide(t)
+		defer wait()
+		for _, login := range []string{corpus.Member, corpus.Outsider} {
+			sees := readerSees(t, database, corpus, login)
+			subtree := oracleReadableSubtree(stored, corpus.Root, sees)
+			send := func(target string) *httptest.ResponseRecorder {
+				return dispatchRequest(t, handler, http.MethodGet, target, nil, login)
 			}
-			items, total := fetchAllV2IssuePages(t, send, read.target, 50)
-			got := map[string]bool{}
-			for _, item := range items {
-				got[item.Key] = true
-			}
-			if total != len(want) || !maps.Equal(got, want) {
-				t.Errorf("%s reads %s as %s: %d items (total %d), want the oracle's %d\nextra %v\nmissing %v", login, read.target, read.name,
-					len(got), total, len(want), keysOnlyIn(got, want), keysOnlyIn(want, got))
-			}
-			if paged, continued := v2ItemKeys(items), continuedKeys(t, database, send, read.target+"&continuation=true&limit=50"); !slices.Equal(paged, continued) {
-				t.Errorf("%s reads %s as %s with continuation=true: %d keys, want the %d of the same list paged by offset, in its order", login, read.target, read.name, len(continued), len(paged))
-			}
-			if read.name == "every project" {
-				counts[f.name] = len(want)
-				if f.name == "roots" {
-					roots = got
-				}
+			for _, f := range filters {
+				run(login+" reads "+f.name, func(t *testing.T) {
+					for _, read := range []struct {
+						name, target string
+						in           func(b boardIssue) bool
+					}{
+						{"every project", "/api/v2/issues?" + f.query, func(boardIssue) bool { return true }},
+						{"every project by rank", "/api/v2/issues?sort=rank&" + f.query, func(boardIssue) bool { return true }},
+						{"PA's route", "/api/v2/projects/" + corpus.PublicProject + "/issues?" + f.query, func(b boardIssue) bool { return b.Project == corpus.PublicProject }},
+						{"PA's route by reversed status", "/api/v2/projects/" + corpus.PublicProject + "/issues?sort=-status&" + f.query, func(b boardIssue) bool { return b.Project == corpus.PublicProject }},
+						{"below the root", "/api/v2/issues?ancestor=" + corpus.Root + "&" + f.query, func(b boardIssue) bool { return subtree[b.Key] }},
+					} {
+						want := map[string]bool{}
+						for key, b := range issues {
+							if sees(b.storedIssueMeta) && read.in(b) && f.keeps(b, login, sees) {
+								want[key] = true
+							}
+						}
+						items, total := fetchAllV2IssuePages(t, send, read.target, 50)
+						got := map[string]bool{}
+						for _, item := range items {
+							got[item.Key] = true
+						}
+						if total != len(want) || !maps.Equal(got, want) {
+							t.Errorf("%s reads %s as %s: %d items (total %d), want the oracle's %d\nextra %v\nmissing %v", login, read.target, read.name,
+								len(got), total, len(want), keysOnlyIn(got, want), keysOnlyIn(want, got))
+						}
+						if paged, continued := v2ItemKeys(items), continuedKeys(t, database, send, read.target+"&continuation=true&limit=50"); !slices.Equal(paged, continued) {
+							t.Errorf("%s reads %s as %s with continuation=true: %d keys, want the %d of the same list paged by offset, in its order", login, read.target, read.name, len(continued), len(paged))
+						}
+						if read.name == "every project" {
+							kept.Lock()
+							counts[login][f.name] = len(want)
+							if f.name == "roots" {
+								roots[login] = got
+							}
+							kept.Unlock()
+						}
+					}
+					hidden := send("/api/v2/projects/" + corpus.PrivateProject + "/issues?" + f.query)
+					if member := login == corpus.Member; member != (hidden.Code == http.StatusOK) {
+						t.Errorf("%s reads PB's route with %s: %d %s, want 200 for the member alone and 404 for the outsider", login, f.query, hidden.Code, hidden.Body.String())
+					}
+				})
 			}
 		}
-		hidden := send("/api/v2/projects/" + corpus.PrivateProject + "/issues?" + f.query)
-		if member != (hidden.Code == http.StatusOK) {
-			t.Errorf("%s reads PB's route with %s: %d %s, want 200 for the member alone and 404 for the outsider", login, f.query, hidden.Code, hidden.Body.String())
-		}
-	}
+	})
 	for _, f := range filters {
-		t.Logf("%s: %s reads %d", f.name, login, counts[f.name])
-		if counts[f.name] == 0 {
-			t.Errorf("%s keeps none of %s's issues, so the read proves nothing of its filter", f.name, login)
+		t.Logf("%s: the member reads %d, the outsider %d", f.name, counts[corpus.Member][f.name], counts[corpus.Outsider][f.name])
+		if counts[corpus.Outsider][f.name] == 0 {
+			t.Errorf("%s keeps none of the outsider's issues, so the read proves nothing of its filter", f.name)
 		}
 	}
 	if parent := issues[corpus.VisibleChild].Parent; parent == nil || issues[*parent].Project != corpus.PrivateProject {
 		t.Fatalf("AccessTree's visible child %s hangs under %v, want an issue of %s", corpus.VisibleChild, parent, corpus.PrivateProject)
 	}
-	if roots[corpus.VisibleChild] == member {
-		t.Errorf("roots=true answers %s, whose parent is PB's, to %s: %t; want it for the outsider alone", corpus.VisibleChild, login, roots[corpus.VisibleChild])
+	if !roots[corpus.Outsider][corpus.VisibleChild] || roots[corpus.Member][corpus.VisibleChild] {
+		t.Errorf("roots=true answers %s, whose parent is PB's, to the outsider %t and to the member %t; want the outsider alone",
+			corpus.VisibleChild, roots[corpus.Outsider][corpus.VisibleChild], roots[corpus.Member][corpus.VisibleChild])
 	}
 }
 

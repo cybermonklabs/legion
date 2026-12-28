@@ -1941,7 +1941,7 @@ var (
 
 func issueRowReadQuery(ctx context.Context, key string, progress bool) (string, []any) {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	if !held || access.SeesEveryRow(viewer) {
 		return issueRowStatementAt(ctx, progress), []any{key}
 	}
 	_, atCut := asof.CutFrom(ctx)

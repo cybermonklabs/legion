@@ -4,6 +4,7 @@ title: Running more than one process
 ## Running more than one process
 
 Two `envoy-dispatch` processes serve one Postgres and one NATS, so a release rolls instead of taking Dispatch away from everyone while it deploys.
+Processes can also split the work by role: `DISPATCH_ROLES` names a process's roles among `api`, `rooms` and `worker`, all three when it is unset, and [Roles](/legion/dispatch/running-dispatch/#roles) says what each role serves and runs.
 A rolling update is supported, under two preconditions; the server checks the first itself.
 
 **Every process is given the same `DISPATCH_SIGNING_KEY`.**
@@ -60,7 +61,7 @@ A tab opened before the deploy needs a reload:
 
 **A rollout that adds a project to `DISPATCH_PARENT_STATUS_RULE_PROJECTS` leaves a window until the last process of the previous configuration stops.**
 An older build, or any build that does not list the project, can still accept writes that break the rule there after the new process repairs its trees.
-The next start repairs them, and with `DISPATCH_MIGRATE_STEP=on` so do the next `envoy-dispatch migrate` run and each new server once it is ready ([The parent status repair](#parent-status-repair)).
+The next start repairs them, and with `DISPATCH_MIGRATE_STEP=on` so do the next `envoy-dispatch migrate` run and each new server whose roles include `worker` once it is ready ([The parent status repair](#parent-status-repair)).
 
 **The release that stores a message for a stopped session (INFRA-626) rolls, so for the length of the update an earlier server and a new server both take a model or thinking switch.**
 A switch is the live view's one-line `/model <value>` or `/effort <value>` message.
@@ -81,9 +82,9 @@ The earlier server's sweep can send any such pending attempt once its claim laps
 
 What the two processes share, and what each keeps to itself:
 
-- One process publishes the events outbox at a time.
-  Each process's outbox reads and sends events only while it holds the publisher hold `dispatch-outbox` (`duty.Hold`, migration `20261101143201_duty_holds`), renewed every second on the outbox's own pool, and stands by while the other holds it;
-  `/healthz` says which (`outbox_publisher`).
+- One process whose roles include `worker` holds the outbox at a time: it relays the delivery intents, with NATS on or off, on the relay's own pool of 4 connections (`store.Pool.OpenRelay`), and with NATS on it also publishes the events outbox; a process without that role runs no outbox and opens no relay pool.
+  Each such process's outbox reads and sends events only while it holds the publisher hold `dispatch-outbox` (`duty.Hold`, migration `20261101143201_duty_holds`), renewed every second on the outbox's own pool, and stands by while another holds it.
+  With NATS on, `/healthz` says which (`outbox_publisher`); with NATS off it reads false in every process, the one that relays included.
   A holder that stops sends nothing more, records what NATS already answered, releases the rest of each batch in flight and then the hold, which wakes the standby at once.
   Before closing the database pool, a graceful stop waits for the outbox until the serving exit deadline (25 seconds after shutdown starts).
   If the outbox is still stopping when Dispatch gives up waiting, the warning includes that deadline.
@@ -94,7 +95,8 @@ What the two processes share, and what each keeps to itself:
   the line that ends the turn carries `stopped` and `stopped_by`, the moment it stopped bounded from below and from above rather than dated by the moment the line was written, and one value, the hold's deadline, whenever the turn ended there;
   the line that begins it (`took the publisher hold`) carries `started`, read before the process began publishing.
   A holder sends nothing once its hold's deadline has passed, a send already waiting for a connection included (`bus.Client.WindowUntil`), so one that freezes and resumes publishes nothing beside the new holder.
-  Each owner's events (an issue's, a document's or a project's) keep their order per destination:
+
+- Each owner's events (an issue's, a document's or a project's) keep their order per destination:
   an event goes to a session's subject, or to the owner's topic family, only after every earlier unpublished event of its owner bound there has reached it or had it refused for good (`published_destinations`, `refused_destinations`).
   A refusal is counted and logged at each scan that sends the destination: a batch that stops before the refused send's stand-in goes leaves the event to the next scan, which counts and logs the refusal again.
   The owner's topic family comes first beside that, because a session that follows the topic and is also sent the owner's events on its own subject takes both in stream order:
@@ -119,7 +121,7 @@ What the two processes share, and what each keeps to itself:
 
 - The two delivery durables keep their shape, and each delivers to one process at a time:
   the process that holds that durable's hold (`duty.Hold`, migration `20261101143201_duty_holds`, a row with an [intake lease](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) on the database's clock, renewed at the [intake hold renewal interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/)).
-  The other processes stand by and try for the hold at the [durable bind interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/), and also when a hold their read found live is due to lapse (`heldDurable.run`).
+  The other processes whose roles include `worker` stand by and try for the hold at the [durable bind interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/), and also when a hold their read found live is due to lapse (`heldDurable.run`).
   A process that stops hands back every message it was delivered and did not handle and releases the hold, so another process takes the durable over at once and is redelivered those messages within seconds;
   a process that dies is replaced within the [hold's lifetime](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) and one [bind interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/).
   A Postgres stall can delay the take-over past that bound, since the take-over runs statements on Postgres (`delivery/held_durable.go`, `heldDurable.attempt`; `delivery/held_durable_takeover.go`, `heldDurable.takeOver`).
@@ -145,7 +147,7 @@ What the two processes share, and what each keeps to itself:
   No mention, direct message, broadcast copy or Retry is sent while no process holds the publisher hold: the relay and its claim renewal run only beside a held hold, a standby takes the hold only while its NATS client reads connected (`outbox/lease.go`, `standby`), and a holder gives it up 3 seconds after its NATS client loses its connection (`natsLossGrace`), although the relay itself sends over the listener's HTTP API.
   So while every Dispatch process's NATS client is disconnected, a message's create and a Retry answer `pending`, nothing is lost, and the intents are sent once a process reconnects and takes the hold, inside the relay's 24-hour bound (`model.IntentMaxRetryAge`).
   An attempt that a build from before the delivery intents left with no intent of its own is adopted by that relay's intent pass once its claim lapses, which writes the intent it owes under the attempt's claim and sends it with the attempt's own idempotency key (`adoptOldBuildAttempts`, `internal/dispatch/outbox`), not by the delivery sweep.
-  The delivery sweep (`api/delivery_sweep.go`, `settleOwedDeliveries`, a pass of the [maintenance loop](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/maintenance.go), once a minute) sends no delivery attempt:
+  The delivery sweep (`api/delivery_sweep.go`, `settleOwedDeliveries`), which the [delivery resume](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/maintenance.go) runs under its own lease, `delivery-resume`, once a minute across the processes whose roles include `worker` (`api.RunDeliveryResume`), sends no delivery attempt:
   it settles `failed` the owed attempts whose mention is gone and those whose document is gone, and settles superseded the pending attempts that no sender holds and that a later attempt of their mention has already delivered the comment in the place of.
   An attempt it reads is one created between a claim lease and `DELIVERY_DUPLICATE_WINDOW_MS` (72 hours) ago, past which a resend is no longer recognised as a repeat;
   an older one is left for a person's Retry.
@@ -215,10 +217,22 @@ What the two processes share, and what each keeps to itself:
   A query waits for a connection or lock for up to 20 seconds, or until its caller's earlier deadline.
   A full lane logs the waiting installation and any tracked holders, and increments `envoy_dispatch_github_graphql_pool_waits_total` for that lane.
 
-- No leased background loop runs a pass beside another process's pass of the same loop.
+- No leased background loop starts a pass beside another process's pass of the same loop, and the one overlap is a holder whose lease connection died: its pass can run on beside the new holder's, to its end or, in the three loops below, to its first write.
   Each pass takes a named session-level advisory lease for its length (`duty.Exclusive`), so a process whose attempt lands inside another's pass finds it held and logs a skip.
   The leased timer loops that the `store.LeasePoolSize` comment (`internal/dispatch/store/pool.go`) lists write each pass to `duty_passes` (migration `0115`), so a process whose tick lands between another's passes still finds the period served and logs a skip.
   A row per lease and period is what keeps two builds whose interval for one loop differs from each running on every tick after the other's pass: the processes at one period make one pass per period between them, whatever the processes at another period do.
+
+- A lease or a hold keeps one holder, and it does not stop the late write of a holder that lost it, such as a pass whose lease connection died while its GitHub read ran on.
+  Three loops would do harm with such a write: the merge window reconcile (`merge-window-reconcile`), the check states settler (`check-states:<KEY>`) and the Legion state intake (hold `delivery-intake-legion-state-events`).
+  Each writes under a generation of its lease's name, a row of `duty_lease_generations` that a holder advances once it holds the lease and before its first write (`duty.ExclusiveFenced`, `duty.AdvanceGeneration`).
+  Each of their writes, save a wake (`pg_notify`), the GitHub client's rate ledger and the intake's age-based read prune, reads that row `for share` in its own transaction (`duty.BeginFenced`); where the generation has moved past the holder's, the write writes nothing and the pass ends.
+  An advance that timed out and landed late can move it under a holder that still owns its hold.
+  Once a write of the Legion state intake is refused for that, the intake stops delivering at a later check, and its next take-over advances the generation again.
+  A build older than migration `20261225072844` advances no generation and checks none, so while a roll from it runs, a late write of its processes, or of a process one of them took the lease from, still commits.
+  The new holder's advance waits for an open write of the old one, and Postgres ends such a transaction once it is idle for ten seconds.
+  Its row lock ends at most ten seconds after its last statement ends.
+  A waiting advance then proceeds; one that already timed out must be tried again.
+  Every other leased loop's late write is a claim, a compare-and-set or an idempotent write, except that a late GitHub readiness repair or sweep can clear a retry that a newer read set, which leaves that observation to the next sweep; no admission reads it.
 
 - Leased woken loops take their lease with no period:
   a process that finds it held tries again until a pass of its own runs, since the other process's pass may have read before the change that woke this one.
@@ -226,16 +240,18 @@ What the two processes share, and what each keeps to itself:
   each of its pages holds the `suggestion_outcome_cursor` row `for update`, which serialises two processes by itself.
   The settlement resumption is leased because a settlement reads the store under the document's lock whichever process runs it, so one process per minute arms every owed settlement.
 
-- The BM25 counts fill (lease `search-items-fill`, `api.RunBM25CountsFill`) is leased and is no loop of a cadence: it is one pass over the search table's long texts, started once at boot, and it takes its lease with no period because its record in `search_items_bm25_terms_fill` says when there is nothing left to do.
+- The BM25 counts fill (lease `search-items-fill`, `api.RunBM25CountsFill`) is leased and is no loop of a cadence: it is one pass over the search table's long texts, started once at boot in each process whose roles include `api`, since it pauses on the answers reads its own process serves, as the keyword fill does, and it takes its lease with no period because its record in `search_items_bm25_terms_fill` says when there is nothing left to do.
   A process that finds the lease held logs the skip and tries again every five minutes until that record reads done, so a holder killed mid-pass costs the fill one wait rather than lasting until something next boots.
-  Once that fill returns, its goroutine runs the search word counts' walk (lease `search-word-counts-fill`, `api.RunSearchWordCountsFill`) on the fill's reservation of the lease pool, so the two never hold a connection at once: the walk walks whenever a project is on the counts' not-filled list, looking every minute, and takes its lease with no period.
+
+- The search word counts' walk (lease `search-word-counts-fill`, `api.RunSearchWordCountsFill`) runs in each process whose roles include `worker`, on a lease caller of its own: it walks whenever a project is on the counts' not-filled list, looking every minute, and takes its lease with no period.
+  The walk and the BM25 counts fill can run at the same time, in processes of different roles, and each takes the search items lock for one bounded batch.
 
 - Held duties use a renewable hold, not a lease for each pass or delivery.
-  Loops without a lease do work local to their process, run steps that are safe to repeat, or use another way to claim or serialize shared work, such as the search items worker's transaction lock, and the file text extractor's claim of its rows of `file_text` for a minute (`api.RunFileTextExtractor`, [Backfills](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files)).
+  Loops without a lease do work local to their process, run steps that are safe to repeat, or use another way to claim or serialize shared work, such as the search items worker's transaction lease (`duty.TryTransactionLease`), and the file text extractor's claim of its rows of `file_text` for a minute (`api.RunFileTextExtractor`, [Backfills](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files)).
   [Background loops](/legion/dispatch/server/background-loops/) locates the loop classes and their code owners.
-  Every caller of the [lease pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) reserves a connection by name at boot, including callers that renew holds.
-  `store.LeaseCallers.Complete` refuses startup unless the number of reservations matches the pool size.
-  `store.LeasePoolSize` in `internal/dispatch/store/pool.go` declares the pool's size, and its comment names each caller and why it holds a connection.
+  Every caller of the [lease pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) that the process's roles declare reserves a connection by name at boot, including callers that renew holds, and a process reserves no caller outside its roles.
+  `store.LeaseCallers.Complete` refuses startup unless the reservations match the callers those roles declare.
+  `store.LeasePoolSize` in `internal/dispatch/store/pool.go` declares the pool's default size in a process that runs all three roles, and its comment names each caller and why it holds a connection; `leaseCallersOf` in `cmd/dispatch/roles.go` gives the callers each set of roles declares.
   The [`reserveLeases` comment](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/startup_leases.go) describes how those callers reserve their connections by name at boot.
 
 - <a id="parent-status-repair"></a>The parent status repair runs before any process of a release serves, with projects in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
@@ -244,7 +260,8 @@ What the two processes share, and what each keeps to itself:
   Either way it runs before granting fallback project owners, and a step-off process runs it before starting the events outbox or serving HTTP.
   It then records its end for the release build in `release_pass_receipts`, and a step-on process's `/readyz` names `pass parent-status-repair` until that receipt is recorded.
   A step-on process listens before it opens the database: its readiness gate serves only `/livez`, `/readyz` and `/metrics` until the receipt is recorded and the registry of live servers admits the process, and it starts the events outbox and its background loops only once both hold, some (the boot repairs, the decisions step, the search index build, the meaning vector partitions and index build, the display tree fill, the event store's ClickHouse migrations and the `server.started` announcer below) only after the gate opens.
-  A step-on process runs the repair again once its readiness gate has opened, as a one-shot boot repair under the lease `parent-status-repair-once-ready` (`bootRepairJobs` in `cmd/dispatch/boot_repairs.go`).
+  A step-on process whose roles include `worker` runs the repair again once its readiness gate has opened, as a one-shot boot repair under the lease `parent-status-repair-once-ready` (`bootRepairJobs` in `cmd/dispatch/boot_repairs.go`).
+  A restart of a step-on process without `worker`, such as an `api` pod, repairs nothing.
   During a roll that adds a project, a process of the earlier list can still close a newly listed issue over an open one until it stops; the next start or migrate run repairs it.
   With the step off, the optional profiler, the NATS stream presence loop and receipt-stream checkpoint work can already be running during repair.
   Dispatch reopens each closed issue in a listed project with an open descendant, regardless of that descendant's project.
@@ -260,10 +277,9 @@ What the two processes share, and what each keeps to itself:
   A step-on process's repair after its gate opens logs a failed reopen and tries again on the boot repairs' backoff, without leaving the process unready.
   With no projects listed, the repair reads and writes nothing, records no receipt, and readiness does not wait for one.
 
-- The delivery live hub, the event-stream relay and the events outbox run in every process, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`), and the [document rooms' room sync](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/room_sync.go) shares the process's listener hub with the [woken loops](/legion/dispatch/server/background-loops/).
-  Each process serves its own browser sockets - each page's `GET /ws/live` socket, every SSE stream, every live document - so each needs the notifications and the recomputed views for them, and sharing them would need a cache across the processes.
-  The [Postgres listener connection limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) bounds the connections one process can hold at once outside the shared pool in production (`store.ListenerConnections`):
-  those three, the shared listener hub and the room sync's NOTIFY sender, the hub's and the relay's held only while something subscribes to them.
+- The delivery live hub and the event-stream relay run in each process whose roles include `api`, and the events outbox in each whose roles include `worker`, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`), and the [document rooms' room sync](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/room_sync.go), which runs in every role, shares the process's listener hub with the [woken loops](/legion/dispatch/server/background-loops/).
+  Each process serves its own browser sockets - a process whose roles include `api` each page's `GET /ws/live` socket and every SSE stream, and one whose roles include `rooms` every live document - so each needs the notifications and the recomputed views for the sockets it serves, and sharing them would need a cache across the processes.
+  The [Postgres listener connection limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) bounds the connections one process can hold at once outside the shared pool in production (`store.ListenerConnections`): the ones of those three its roles open, the shared listener hub and the room sync's NOTIFY sender, the hub's and the relay's held only while something subscribes to them.
 
 - A warning of a deploy run that counts as no deploy is logged once across the processes.
   Each reconcile pass judges the deploy runs on `main` of the last 28 days that completed at least five minutes before it, and a successful run holding none of `production_job_names`, or whose production job lists no step named `production_apply_step_name`, is named in the log;
@@ -462,15 +478,15 @@ During the roll that releases this behaviour, processes of the earlier build beh
 Every change this build writes still notifies `dispatch_doc_changed`, which the earlier build reads, and an issue that the earlier build closes still closes this build's rooms through the trigger.
 
 **Each process holds its own database connections.**
-The [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) give the pool sizes and maximum connections per process.
+A process opens only the pools and listeners of its roles, at the default sizes or those its `DISPATCH_POOL_SIZE_*` settings give; [Roles](/legion/dispatch/running-dispatch/#roles) gives each pool's roles, default size and floor, and each role set's connections at the default sizes.
+The [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) give the default pool sizes and the maximum connections of a process that runs all three roles.
 
 Before scaling or rolling, size `max_connections` for every process that can hold connections at the same time.
 Include surge pods, terminating pods, PostgreSQL's reserved slots and other database clients.
 The [deployment component](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/README.md#gcpdispatch) defines the rollout and shutdown controls.
 Increase database capacity before starting processes whose combined connection demand would exceed it.
 
-Those sizes are every deployment's.
-Only a test process given `DISPATCH_TEST_POOL_BUDGET`, which a real deployment's start refuses, runs smaller ones: it opens no more connections than that budget, each pool scaled toward the smallest size that still serves its callers (`store.ScaledPoolSizes`), so that the processes a test suite starts fit a test server smaller than production's sizes need (`cmd/dispatch/connection_ceiling_test.go`).
+A test process given `DISPATCH_TEST_POOL_BUDGET`, which a real deployment's start refuses, opens no more connections than that budget, each pool scaled toward the smallest size that still serves its callers (`store.ScaledPoolSizes`), so that the processes a test suite starts fit a test server smaller than production's sizes need (`cmd/dispatch/connection_ceiling_test.go`).
 
 **A connection is closed after its next response once it is 60 seconds old** (`maxConnAge`, `cmd/dispatch/conn_age.go`):
 the server stamps each connection's accept time and answers the first request it reads at that age or later with `Connection: close`, whatever the request's headers, and only a request whose handler hijacks the connection before it writes, as a websocket upgrade does, keeps its connection (`TestMaxConnAgeClosesAnAgedConnectionAfterARejectedUpgrade`).
@@ -809,7 +825,11 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The stack refuses that Job with `replaceUnderHold`, which would skip the rollout wait.
   The Job uses `pulumi.com/skipAwait=true`, so the apply does not wait for file processing to finish.
 
-The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild ./cmd/dispatch`, in CI `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`).
+The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild ./cmd/dispatch`, in Bazel `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`).
+That target is `medium`, and CI runs only `small` tests.
+In CI, two smaller checks run the previous release on this tree's schema.
+`//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts it there and calls its API.
+`//packages/dispatch:e2e_cross_build_previous` and its siblings migrate the database to that schema while the release serves the web app.
 See [Testing Dispatch across builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/compatibility-testing.md) for commands to compare builds and collect restore evidence.
 `packages/envoy/scripts/build-dispatch-build.sh` builds the previous release from its commit, and the test runs it beside this tree on one Postgres, cloned at this tree's schema, and one NATS whose notification stream the test provisions.
 It drives each build's `dispatch` command against the other build's server, reads and edits each build's stored documents and opens their document socket on the other build, passes messages both ways while it checks that the stream and consumer settings stay as they are, and races a write of each build on one issue, the previous build's committing first.
