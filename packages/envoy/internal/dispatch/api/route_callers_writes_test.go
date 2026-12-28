@@ -56,7 +56,7 @@ func callerWrites() map[string]callerRequest {
 			map[string]any{"question": "Which way does alice go?"}, "alice")
 		return idOf(t, "alice's ask", created)
 	}
-	now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+	now := func() string { return driveClock(0, time.RFC3339Nano) }
 
 	const reportMount = "PUT /api/v2/issues/{key}/runs/{run}/report"
 	reported := callerTourWrites()[reportMount]
@@ -243,12 +243,12 @@ func callerWrites() map[string]callerRequest {
 		return callerSend{target: "/api/v1/me/agents/" + tourSession + "/state", body: map[string]any{"pinned": true}}
 	})
 	add("PUT /api/v1/me/asks/{id}/snooze", byID("/api/v1/me/asks/", "/snooze", ask, map[string]any{
-		"snoozed_until": time.Now().Add(pastTheRun).UTC().Format(time.RFC3339),
+		"snoozed_until": driveClock(pastTheRun, time.RFC3339),
 	}))
 	add("DELETE /api/v1/me/asks/{id}/snooze", func(t *testing.T, tour *routeTour) callerSend {
 		asked := ask(t, tour)
 		snoozed := dispatchRequest(t, tour.handler, http.MethodPut, "/api/v1/me/asks/"+asked+"/snooze",
-			map[string]any{"snoozed_until": time.Now().Add(pastTheRun).UTC().Format(time.RFC3339)}, "alice")
+			map[string]any{"snoozed_until": driveClock(pastTheRun, time.RFC3339)}, "alice")
 		if snoozed.Code != http.StatusOK {
 			t.Fatalf("snooze ask %s: status=%d body=%s", asked, snoozed.Code, cutBody(snoozed.Body.String()))
 		}

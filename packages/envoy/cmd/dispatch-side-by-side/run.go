@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -56,6 +57,9 @@ type runner struct {
 	// private is each side's path from each table to projects (privatePaths), by which a row a
 	// Setup wrote is found in a private project.
 	private [2]map[string][]privateStep
+	// moved holds, for each time a drive read from the recorder's clock, as a request named it, the
+	// time both sides are sent in its place: one text moves once, so a request sent again is the same.
+	moved map[string]string
 }
 
 // requestBound is the longest the run waits for one answer: a drive's request answers in the
@@ -93,6 +97,7 @@ type served struct {
 func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request) error {
 	beaten := time.Now()
 	for at, request := range requests {
+		request = r.moveTimes(request)
 		var sides [2]served
 		for which := range sides {
 			var err error
@@ -130,6 +135,28 @@ func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request) err
 	return nil
 }
 
+// moveTimes answers the request with each time its drive read from the recorder's clock moved to the
+// run's: as far from now as the drive's was from then. Both sides are sent the same.
+func (r *runner) moveTimes(request sidebyside.Request) sidebyside.Request {
+	if len(request.Clock) == 0 {
+		return request
+	}
+	r.log.Moved++
+	if r.moved == nil {
+		r.moved = map[string]string{}
+	}
+	now := time.Now()
+	for _, read := range request.Clock {
+		if _, known := r.moved[read.Text]; !known {
+			r.moved[read.Text] = now.Add(read.Offset).UTC().Format(read.Layout)
+		}
+		to := r.moved[read.Text]
+		request.Target = strings.NewReplacer(read.Text, to, url.QueryEscape(read.Text), url.QueryEscape(to)).Replace(request.Target)
+		request.Body = bytes.ReplaceAll(request.Body, []byte(read.Text), []byte(to))
+	}
+	return request
+}
+
 func (r *runner) compare(at int, request sidebyside.Request, sides [2]served) {
 	r.cmp.route = request.Mount
 	r.cmp.pairTokens(sides[base].answer, sides[head].answer)
@@ -144,6 +171,10 @@ func (r *runner) compare(at int, request sidebyside.Request, sides [2]served) {
 		if served := sides[base].answer.Status; request.Answer != nil && served != request.Answer.Status {
 			r.log.ServedOtherwise = append(r.log.ServedOtherwise, servedOtherwise{Request: at, Route: request.Mount, Caller: request.Caller,
 				Recorded: request.Answer.Status, Served: served})
+		} else if request.Answer != nil {
+			for _, list := range emptiedLists(request.Answer.Body, sides[base].answer.Body, sides[head].answer.Body) {
+				r.log.Emptied = append(r.log.Emptied, emptied{Request: at, Route: request.Mount, Caller: request.Caller, List: list})
+			}
 		}
 	}
 	r.log.Differences = append(r.log.Differences, found...)

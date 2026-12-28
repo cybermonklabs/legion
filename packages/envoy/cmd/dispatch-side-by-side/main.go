@@ -28,7 +28,10 @@
 // in a pattern stands for any run of characters, and the method ANY for every method; the report of
 // a filtered run says at its top that it is no record. --database-url is a Postgres server's URL
 // whose login may create databases, by default DISPATCH_TEST_DATABASE_URL. The exit is 0 where the
-// run found no difference, 1 where it found one, and 2 where it could not run.
+// run found no difference, 1 where it found one, and 2 where it could not run, or where two sides
+// that agree show nothing: the base answered another status than the recorder, a side holds no row a
+// request names, neither side has an item in a list the recorder filled, or a drive failed on the
+// recorder and its route was answered 2xx to no other.
 //
 // Where a read of the subject has a rule for who may see a row that looks at something other than
 // the project, such as a session, a party or an author, the subject writes two steps in the form of
@@ -89,17 +92,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "dispatch-side-by-side:", err)
 		return 2
 	}
-	if len(found.ServedOtherwise) > 0 || len(found.Unheld) > 0 {
-		fmt.Fprintf(stderr, "dispatch-side-by-side: the base answered %d requests otherwise than the recorder, and %d rows a request or a replay names are not on a side, "+
-			"so the run is not as its drives meant; %s\n", len(found.ServedOtherwise), len(found.Unheld), filepath.Join(opts.out, "report.md"))
-		return 2
+	exit, why := found.verdict()
+	told := stdout
+	if exit == 2 {
+		told = stderr
 	}
-	if len(found.Differences) > 0 {
-		fmt.Fprintf(stdout, "dispatch-side-by-side: %d differences; %s\n", len(found.Differences), filepath.Join(opts.out, "report.md"))
-		return 1
-	}
-	fmt.Fprintf(stdout, "dispatch-side-by-side: no difference; %s\n", filepath.Join(opts.out, "report.md"))
-	return 0
+	fmt.Fprintf(told, "dispatch-side-by-side: %s; %s\n", why, filepath.Join(opts.out, "report.md"))
+	return exit
 }
 
 // notCoveredByDesign is what no run compares.

@@ -69,10 +69,10 @@ func proofKeyID(proof string) (string, error) {
 // TestSideBySideRecord records, with -side-by-side-record, every request the drives of the mounts
 // the run selected send on the world it selected (sideBySideWorlds): each mount the world's server
 // sends (callerServer.sends) as each kind of caller (capturedCallers), as the capture sends them
-// (callerRun.answers), and on the writes world of the default server each step of the v2 tour
-// (tourSteps) as the caller its request names. Each request a drive's Setup sends before its own is
-// recorded too, in order, each with its server's answer, from which the run learns which id each
-// served world made in place of the recorder's.
+// (callerRun.answers), and on the writes worlds that tour (sideBySideWorld.tours) each step of the
+// v2 tour (tourSteps) as the caller its request names. Each request a drive's Setup sends before its
+// own is recorded too, in order, each with its server's answer, from which the run learns which id
+// each served world made in place of the recorder's.
 //
 // Once the world is built, before any drive runs, it writes the world (sidebyside.WorldFile) and waits
 // for the run to copy its database (sidebyside.ClonedFile): that copy is the seed. It then adds the
@@ -99,7 +99,7 @@ func TestSideBySideRecord(t *testing.T) {
 	requests := callerRequests(t, mounts)
 	record := sidebyside.Record{Form: sidebyside.Form, Keys: map[string]string{}}
 	steps := map[string][]tourStep{}
-	if building == (sideBySideWorld{}) {
+	if building.tours() {
 		for _, step := range tourSteps() {
 			if slices.Contains(selection.Mounts, step.route()) {
 				steps[step.route()] = append(steps[step.route()], step)
@@ -160,7 +160,7 @@ func recordSideBySideWorld(t *testing.T, dir string, building sideBySideWorld, s
 			rec.callers(t, world, mount, requests[mount.name()])
 		}) {
 			record.Unbuilt = append(record.Unbuilt, sidebyside.Unbuilt{World: name, Mount: mount.name(),
-				Reason: "its drive failed: the recorder's log names the failure"})
+				Reason: "its drive failed: the recorder's log names the failure", Failed: true})
 		}
 		rec.end(t)
 	}
@@ -172,7 +172,7 @@ func recordSideBySideWorld(t *testing.T, dir string, building sideBySideWorld, s
 				rec.sendStep(t, world.tour, step)
 			}) {
 				record.Unbuilt = append(record.Unbuilt, sidebyside.Unbuilt{World: name, Mount: route, Step: step.Name,
-					Reason: "its tour step failed: the recorder's log names the failure"})
+					Reason: "its tour step failed: the recorder's log names the failure", Failed: true})
 			}
 			rec.end(t)
 		}
@@ -409,7 +409,7 @@ func (rec *sideBySideRecording) handler(next http.Handler, server string) http.H
 			header.Del("DPoP")
 		}
 		request.Header = header
-		request.Names = rec.namer.Names(request)
+		request.Names, request.Clock = rec.namer.Names(request), clockTimesOf(t, request)
 		if err := rec.search.Before(t.Context(), rec.database, request.Target); err != nil {
 			t.Errorf("ready the recorder's search: %v", err)
 		}

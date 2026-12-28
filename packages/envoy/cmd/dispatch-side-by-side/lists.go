@@ -147,3 +147,48 @@ func orderOf(list []any) string {
 	}
 	return strings.Join(kinds, ", ")
 }
+
+// emptiedLists answers each list, by its JSON pointer with each array index and generated id written
+// *, that held an item in the recorder's answer and holds none in either side's, but for one inside
+// another it answers; and "body" where the recorder answered a body that is no JSON, and neither side
+// answered any.
+func emptiedLists(recorded, left, right []byte) []string {
+	value, err := decodeJSON(recorded)
+	if err != nil {
+		if len(recorded) > 0 && len(left) == 0 && len(right) == 0 {
+			return []string{"body"}
+		}
+		return nil
+	}
+	filled, served := map[string]bool{}, map[string]bool{}
+	filledLists("", value, filled)
+	for _, body := range [][]byte{left, right} {
+		if value, err := decodeJSON(body); err == nil {
+			filledLists("", value, served)
+		}
+	}
+	var emptied []string
+	for _, list := range slices.Sorted(maps.Keys(filled)) {
+		inside := slices.ContainsFunc(emptied, func(outer string) bool { return strings.HasPrefix(list, outer+"/") })
+		if !served[list] && !inside {
+			emptied = append(emptied, list)
+		}
+	}
+	return emptied
+}
+
+func filledLists(pointer string, value any, filled map[string]bool) {
+	switch v := value.(type) {
+	case map[string]any:
+		for name, member := range v {
+			filledLists(pointer+pointerStep(sidebyside.Generated.ReplaceAllString(name, "*")), member, filled)
+		}
+	case []any:
+		if len(v) > 0 {
+			filled[pointer] = true
+		}
+		for _, item := range v {
+			filledLists(pointer+"/*", item, filled)
+		}
+	}
+}

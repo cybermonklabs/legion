@@ -162,6 +162,11 @@ func joinRuns(runs []worldRun) joined {
 			unheld.Request = number(unheld.Request)
 			whole.log.Unheld = append(whole.log.Unheld, unheld)
 		}
+		for _, list := range run.log.Emptied {
+			list.Request = number(list.Request)
+			whole.log.Emptied = append(whole.log.Emptied, list)
+		}
+		whole.log.Moved += run.log.Moved
 		whole.log.Requests = append(whole.log.Requests, run.log.Requests...)
 		maps.Copy(whole.log.Changed, run.log.Changed)
 		whole.log.Unbuilt = append(whole.log.Unbuilt, run.log.Unbuilt...)

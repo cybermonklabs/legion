@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -176,6 +177,16 @@ type Request struct {
 	State *State `json:"state,omitempty"`
 	// Names are the rows whose ids the line names and no line before it did.
 	Names []Name `json:"names,omitempty"`
+	// Clock are the times the line names that its drive read from the recorder's clock.
+	Clock []ClockTime `json:"clock,omitempty"`
+}
+
+// ClockTime is a time a drive read from the recorder's clock to name in a request: the moment Offset
+// from then, which the request names as Text, in Layout.
+type ClockTime struct {
+	Text   string        `json:"text"`
+	Offset time.Duration `json:"offset"`
+	Layout string        `json:"layout"`
 }
 
 // Sent is whether the line is a request, and neither a replay nor a state.
@@ -281,6 +292,8 @@ type Unbuilt struct {
 	Mount  string `json:"mount"`
 	Step   string `json:"step,omitempty"`
 	Reason string `json:"reason"`
+	// Failed is whether the drive failed, where the recorder else sends the mount nothing by design.
+	Failed bool `json:"failed,omitempty"`
 }
 
 // ProcessTables are the tables each server's own process writes on its own clock, each with why:

@@ -159,3 +159,25 @@ func TestTheSettleAfterAWriteFillsItsSearchItems(t *testing.T) {
 		t.Errorf("once the write is settled %d items wait in the queue and the issue is searchable: %v; want 0 and true", queued, held)
 	}
 }
+
+// Three steps of the tour upload a file to a session that no project holds. Where a project is
+// private, the upload answers 404, since nothing says whose the session is; where none is, 201. The
+// recorder tours a world of each, so each of the three is served.
+func TestTheRecorderToursAWorldThatServesASessionNoProjectHolds(t *testing.T) {
+	t.Parallel()
+	service, iap := newServiceTokenIssuer(t), newCallerIAP(t)
+	served := map[bool]int{}
+	for _, building := range sideBySideWorlds() {
+		if !building.tours() {
+			continue
+		}
+		world := newCallerWrites(t, building.server, service, iap, callerQuiet)
+		uploaded := multipartRequest(t, world.handler, "/api/v1/agents/session-tour-files-0001/artifacts", map[string]string{"name": "tour-report.txt"},
+			"tour-report.txt", "text/plain", []byte("A report.\n"), "alice")
+		served[building.server.public] = uploaded.Code
+	}
+	if served[false] != http.StatusNotFound || served[true] != http.StatusCreated {
+		t.Errorf("the upload answers %d on the toured world whose projects are private and %d on the one whose are public, want 404 and 201 (0: no such world tours)",
+			served[false], served[true])
+	}
+}

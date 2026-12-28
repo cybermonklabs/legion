@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -325,5 +326,109 @@ func TestTheWorldsRunsAreNumberedThroughAsOne(t *testing.T) {
 	}
 	if found.Differences[2].Route != "(after the last request)" || found.Differences[3].Route != "PUT /b" {
 		t.Errorf("the differences are charged to %q and %q", found.Differences[2].Route, found.Differences[3].Route)
+	}
+}
+
+// Two empty lists that agree show nothing where the recorder's held items, whatever emptied them, so
+// the run names the request and exits 2. It names the outermost list that is empty on both sides, and
+// no list that one side filled, or that held nothing on the recorder.
+func TestAListTheRecorderFilledAndNeitherSideDoesFailsTheRun(t *testing.T) {
+	t.Parallel()
+	answering := func(body string) *stub {
+		s := newStub(t, "")
+		s.mux.HandleFunc("GET /found", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+		})
+		return s
+	}
+	asked := func(recorded string) sidebyside.Request {
+		return sidebyside.Request{Mount: "GET /found", Caller: "cookie", Method: http.MethodGet, Target: "/found",
+			Answer: &sidebyside.Answer{Status: http.StatusOK, Body: []byte(recorded)}}
+	}
+	const empty = `{"items":[],"total":0}`
+	log := sendTo(t, answering(empty), answering(empty), asked(`{"items":[{"id":"a","labels":["x"]}],"total":1}`), asked(empty))
+	if want := []emptied{{Request: 0, Route: "GET /found", Caller: "cookie", List: "/items"}}; !slices.Equal(log.Emptied, want) {
+		t.Errorf("emptied lists: %+v, want %+v", log.Emptied, want)
+	}
+	found := newReport(nil, nil, log, scope{})
+	if exit, why := found.verdict(); exit != 2 {
+		t.Errorf("the run exits %d (%s), want 2", exit, why)
+	}
+	if summary := found.markdown(); !strings.Contains(summary, "request 0, GET /found as cookie: /items") {
+		t.Errorf("the summary does not name the emptied list:\n%s", summary)
+	}
+	nested := `{"items":[{"id":"a","labels":[]},{"id":"b","labels":[]}]}`
+	log = sendTo(t, answering(nested), answering(nested), asked(`{"items":[{"id":"b","labels":[]},{"id":"a","labels":["x"]}]}`))
+	if want := []emptied{{Request: 0, Route: "GET /found", Caller: "cookie", List: "/items/*/labels"}}; !slices.Equal(log.Emptied, want) {
+		t.Errorf("emptied lists: %+v, want %+v", log.Emptied, want)
+	}
+	log = sendTo(t, answering(nested), answering(`{"items":[{"id":"a","labels":[]},{"id":"b","labels":["x"]}]}`), asked(`{"items":[{"id":"b","labels":["x"]}]}`))
+	if len(log.Emptied) != 0 {
+		t.Errorf("emptied lists: %+v, want none: the head filled it, and the two differ", log.Emptied)
+	}
+}
+
+// A drive named a window by the recorder's clock: up to a minute from then. The sides are asked later,
+// for the window up to a minute from then on, the same on both; a time the drive did not read from its
+// clock goes out as it was recorded, and a text named twice moves alike.
+func TestATimeADriveReadFromTheRecordersClockMovesToTheSidesOwn(t *testing.T) {
+	t.Parallel()
+	const recorded, seeded = "2026-12-27T10:01:00Z", "2026-12-20T09:00:00Z"
+	var asked [2][]string
+	listening := func(which side) *stub {
+		s := newStub(t, "")
+		s.mux.HandleFunc("POST /found", func(_ http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			asked[which] = append(asked[which], r.URL.Query().Get("to"), r.URL.Query().Get("from"), string(body))
+		})
+		return s
+	}
+	request := sidebyside.Request{Mount: "POST /found", Method: http.MethodPost, Target: "/found?from=2026-12-20T09%3A00%3A00Z&to=2026-12-27T10%3A01%3A00Z",
+		Body: []byte(`{"through":"` + recorded + `"}`), Clock: []sidebyside.ClockTime{{Text: recorded, Offset: time.Minute, Layout: time.RFC3339}}}
+	sent := time.Now()
+	log := sendTo(t, listening(base), listening(head), request, request)
+	if !slices.Equal(asked[base], asked[head]) || len(asked[base]) != 6 {
+		t.Fatalf("the base was asked %q and the head %q, want both the same, twice", asked[base], asked[head])
+	}
+	to, from, body := asked[base][0], asked[base][1], asked[base][2]
+	moved, err := time.Parse(time.RFC3339, to)
+	if err != nil || moved.Sub(sent) < 58*time.Second || moved.Sub(sent) > 90*time.Second {
+		t.Errorf("the window ends at %s, want a minute from when it was sent, %s", to, sent)
+	}
+	if from != seeded || body != `{"through":"`+to+`"}` {
+		t.Errorf("the window starts at %s and the body is %s, want %s and the moved end", from, body, seeded)
+	}
+	if !slices.Equal(asked[base][:3], asked[base][3:]) {
+		t.Errorf("the second request asks %q, want what the first did: %q", asked[base][3:], asked[base][:3])
+	}
+	if found := newReport(nil, nil, log, scope{}); found.MovedTimes != 2 || !strings.Contains(found.markdown(), "2 requests named a time") {
+		t.Errorf("the report counts %d requests with a moved time, want 2, and says so", found.MovedTimes)
+	}
+}
+
+// A drive that failed on the recorder leaves its route unproven, unless another drive of the route
+// was answered 2xx there: a refusal, or a Setup's own request, proves nothing of it.
+func TestADriveThatFailedOnTheRecorderFailsTheRunUnlessItsRouteWasServed(t *testing.T) {
+	t.Parallel()
+	answered := func(mount string, setup, status int) sidebyside.Request {
+		return sidebyside.Request{World: "writes", Mount: mount, Setup: setup, Answer: &sidebyside.Answer{Status: status}}
+	}
+	log := newRunLog(nil)
+	log.Requests = []sidebyside.Request{answered("GET /files", 1, 201), answered("GET /files", 0, 403), answered("GET /notes", 0, 200)}
+	log.Unbuilt = []sidebyside.Unbuilt{
+		{World: "writes", Mount: "GET /notes", Step: "one", Reason: "its tour step failed", Failed: true},
+		{World: "hooks", Mount: "POST /hook", Reason: "no settle of its world after it would end"},
+	}
+	if exit, why := newReport(nil, nil, log, scope{}).verdict(); exit != 0 {
+		t.Errorf("a failed step whose route another drive was served, and a hook sent nothing by design: exit %d (%s), want 0", exit, why)
+	}
+	log.Unbuilt = append(log.Unbuilt, sidebyside.Unbuilt{World: "writes", Mount: "GET /files", Step: "by its slug", Reason: "its tour step failed", Failed: true})
+	found := newReport(nil, nil, log, scope{})
+	if exit, why := found.verdict(); exit != 2 {
+		t.Errorf("a failed step whose route no drive was served: exit %d (%s), want 2", exit, why)
+	}
+	if want := []notCovered{{What: "GET /files step by its slug", Why: "its tour step failed (on writes)"}}; !slices.Equal(found.Unproven, want) {
+		t.Errorf("unproven routes: %+v, want %+v", found.Unproven, want)
 	}
 }

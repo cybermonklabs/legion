@@ -37,6 +37,18 @@ type runLog struct {
 	// Unheld is each row a request or a replay names that a side holds none of in its place: that side
 	// was not in the state the line needs.
 	Unheld []unheld
+	// Emptied is each list the recorder answered with items and neither side did: the two agree, and
+	// show nothing.
+	Emptied []emptied
+	// Moved counts the requests that named a time their drive read from the recorder's clock.
+	Moved int
+}
+
+type emptied struct {
+	Request int    `json:"request"`
+	Route   string `json:"route"`
+	Caller  string `json:"caller"`
+	List    string `json:"list"`
 }
 
 func newRunLog(covered []notCovered) *runLog {
@@ -122,6 +134,9 @@ type report struct {
 	Replayed        []notCovered      `json:"replayed_not_served"`
 	ServedOtherwise []servedOtherwise `json:"served_otherwise"`
 	Unheld          []unheld          `json:"unheld"`
+	Emptied         []emptied         `json:"emptied"`
+	Unproven        []notCovered      `json:"unproven"`
+	MovedTimes      int               `json:"moved_times"`
 	Differences     []located         `json:"differences"`
 	// First is every difference charged to the first request, in the order of the requests, that
 	// differs; Tally counts all the differences by where they are, in the order each place first
@@ -202,6 +217,7 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 	callers := map[string]map[string]bool{}
 	worlds := map[string]bool{}
 	replayed := map[string]map[string]bool{}
+	recorded2xx := map[string]bool{}
 	for _, request := range run.Requests {
 		worlds[request.World] = true
 		if request.Replay != nil {
@@ -225,6 +241,9 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 			r.SetupRequests++
 			continue
 		}
+		if answer := request.Answer; answer != nil && answer.Status/100 == 2 {
+			recorded2xx[request.Mount] = true
+		}
 		count := sent[request.Mount]
 		if count == nil {
 			count = &routeCount{Route: request.Mount}
@@ -238,14 +257,16 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 	unbuilt := map[string]bool{}
 	for _, drive := range run.Unbuilt {
 		unbuilt[drive.Mount] = true
-		if !of.route(drive.Mount) {
-			continue
-		}
-		name := drive.Mount
+		named := notCovered{What: drive.Mount, Why: drive.Reason + " (on " + drive.World + ")"}
 		if drive.Step != "" {
-			name += " step " + drive.Step
+			named.What += " step " + drive.Step
 		}
-		r.NotSent = append(r.NotSent, notCovered{What: name, Why: drive.Reason + " (on " + drive.World + ")"})
+		if drive.Failed && !recorded2xx[drive.Mount] {
+			r.Unproven = append(r.Unproven, named)
+		}
+		if of.route(drive.Mount) {
+			r.NotSent = append(r.NotSent, named)
+		}
 	}
 	for _, mount := range input {
 		if count := sent[mount.Name()]; count != nil {
@@ -335,7 +356,7 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 		r.Replayed = append(r.Replayed, notCovered{What: drive, Why: "its Setup wrote " + strings.Join(slices.Sorted(maps.Keys(replayed[drive])), ", ") +
 			" through the store, outside a request; the run wrote those rows on each side, so their comparison shows only that each side's ids were mapped"})
 	}
-	r.ServedOtherwise, r.Unheld = run.ServedOtherwise, run.Unheld
+	r.ServedOtherwise, r.Unheld, r.Emptied, r.MovedTimes = run.ServedOtherwise, run.Unheld, run.Emptied, run.Moved
 	for _, found := range run.Differences {
 		switch {
 		case found.Request < 0:
@@ -384,6 +405,31 @@ func firstAndTally(differences []located) ([]located, []tallied) {
 	return leading, tally
 }
 
+// verdict is the run's exit and why.
+func (r report) verdict() (int, string) {
+	var amiss []string
+	for _, count := range []struct {
+		found int
+		what  string
+	}{
+		{len(r.ServedOtherwise), "requests the base answered otherwise than the recorder"},
+		{len(r.Unheld), "rows a request or a replay names that a side does not hold"},
+		{len(r.Emptied), "lists the recorder filled and neither side did"},
+		{len(r.Unproven), "drives that failed on the recorder and whose route it never answered 2xx"},
+	} {
+		if count.found > 0 {
+			amiss = append(amiss, fmt.Sprintf("%d %s", count.found, count.what))
+		}
+	}
+	if len(amiss) > 0 {
+		return 2, "the run is not as its drives meant: " + strings.Join(amiss, ", ")
+	}
+	if len(r.Differences) > 0 {
+		return 1, fmt.Sprintf("%d differences", len(r.Differences))
+	}
+	return 0, "no difference"
+}
+
 const shownDifferences = 200
 
 func (r report) markdown() string {
@@ -416,6 +462,26 @@ func (r report) markdown() string {
 		for _, row := range r.Unheld {
 			line("- request %d, %s: the %s holds no such row: %s", row.Request, row.Route, row.Side, clip(row.Row))
 		}
+		line("")
+	}
+	if len(r.Emptied) > 0 {
+		line("**%d lists the recorder filled and neither side did: the two sides agree there and show nothing.**", len(r.Emptied))
+		line("")
+		for _, list := range r.Emptied {
+			line("- request %d, %s as %s: %s", list.Request, list.Route, list.Caller, list.List)
+		}
+		line("")
+	}
+	if len(r.Unproven) > 0 {
+		line("**%d drives failed on the recorder, and it answered no other request to their routes 2xx.**", len(r.Unproven))
+		line("")
+		for _, drive := range r.Unproven {
+			line("- %s: %s", drive.What, drive.Why)
+		}
+		line("")
+	}
+	if r.MovedTimes > 0 {
+		line("%d requests named a time their drive read from the recorder's clock; both sides were sent it moved to the run's.", r.MovedTimes)
 		line("")
 	}
 	if len(r.Differences) == 0 {

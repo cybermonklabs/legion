@@ -81,7 +81,7 @@ func logsTourSteps() []tourStep {
 		{
 			Method: http.MethodGet, Pattern: "/me/threads", Name: "the dismissed threads below a position", Status: http.StatusOK,
 			Setup: func(*testing.T, *routeTour) tourRequest {
-				before := time.Now().UTC().Format(time.RFC3339Nano) + "," + uuid.NewString()
+				before := driveClock(0, time.RFC3339Nano) + "," + uuid.NewString()
 				return tourRequest{Query: url.Values{"state": {"dismissed"}, "before": {before}}, As: alice}
 			},
 		},

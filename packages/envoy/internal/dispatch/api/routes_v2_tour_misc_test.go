@@ -30,7 +30,7 @@ func miscTourSteps() []tourStep {
 		return func(*testing.T, *routeTour) tourRequest { return tourRequest{Query: query, As: alice} }
 	}
 	window := func() (string, string) {
-		return time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), time.Now().Add(time.Minute).UTC().Format(time.RFC3339)
+		return driveClock(-time.Hour, time.RFC3339), driveClock(time.Minute, time.RFC3339)
 	}
 	return []tourStep{
 		{
@@ -132,7 +132,7 @@ func miscTourSteps() []tourStep {
 			Method: http.MethodGet, Pattern: "/search-records", Name: "the newest page below a position", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				tour.searchRecord(t)
-				before := time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano) + "," + uuid.NewString()
+				before := driveClock(time.Minute, time.RFC3339Nano) + "," + uuid.NewString()
 				from, to := window()
 				return tourRequest{Query: url.Values{"from": {from}, "to": {to}, "before": {before}, "source": {"/api/v2/search-results"}, "limit": {"2"}}, As: alice}
 			},

@@ -45,6 +45,14 @@ func (w sideBySideWorld) String() string {
 	return "writes, " + w.server.String()
 }
 
+// tours is whether the world runs the steps of the v2 tour: the writes world of the default server,
+// whose projects are private, and the one whose projects are public. A step whose session no project
+// holds is served on the second alone, since a caller sees such a session only where no project is
+// private (access.SessionClause).
+func (w sideBySideWorld) tours() bool {
+	return !w.reads && !w.server.hooks && !w.server.issueCreateScope
+}
+
 func sideBySideWorlds() []sideBySideWorld {
 	var worlds []sideBySideWorld
 	for _, server := range callerServers {

@@ -69,7 +69,7 @@ func threadsTourSteps() []tourStep {
 				if deleted := dispatchRequest(t, tour.handler, http.MethodDelete, "/api/v1/comments/"+id, nil, "alice"); deleted.Code != http.StatusOK {
 					t.Fatalf("delete comment: %d %s", deleted.Code, deleted.Body.String())
 				}
-				after := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano) + ",1"
+				after := driveClock(-time.Hour, time.RFC3339Nano) + ",1"
 				return tourRequest{Path: map[string]string{"id": id}, Query: url.Values{"after": {after}, "limit": {"1"}}, As: alice}
 			},
 			Missing: commentMissing,

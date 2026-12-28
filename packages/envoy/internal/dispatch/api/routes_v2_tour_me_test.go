@@ -59,11 +59,11 @@ func meTourSteps() []tourStep {
 		"agent":    func(*testing.T, *routeTour, string) any { return map[string]any{"pinned": true} },
 		"document": func(*testing.T, *routeTour, string) any { return map[string]any{"read_version": 1} },
 		"thread": func(*testing.T, *routeTour, string) any {
-			return map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano)}
+			return map[string]any{"read_through": driveClock(0, time.RFC3339Nano)}
 		},
 		"message": func(*testing.T, *routeTour, string) any { return map[string]any{"dismissed": false} },
 		"ask": func(*testing.T, *routeTour, string) any {
-			return map[string]any{"snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+			return map[string]any{"snoozed_until": driveClock(time.Hour, time.RFC3339)}
 		},
 	}
 	onMark := func(kind string, target func(*testing.T, *routeTour) string, body func(*testing.T, *routeTour, string) any) func(*testing.T, *routeTour) tourRequest {
@@ -78,7 +78,7 @@ func meTourSteps() []tourStep {
 	}
 	thread := func(t *testing.T, tour *routeTour) string { return tour.comment(t, tour.issue(t)) }
 	ask := func(t *testing.T, tour *routeTour) string { return tour.ask(t, tour.issue(t)) }
-	now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+	now := func() string { return driveClock(0, time.RFC3339Nano) }
 	steps := []tourStep{
 		{
 			Method: http.MethodGet, Pattern: "/me", Status: http.StatusOK,
@@ -153,7 +153,7 @@ func meTourSteps() []tourStep {
 					{"kind": "issue", "id": tour.issue(t).Key, "pinned": true},
 					{"kind": "agent", "id": tourRecipient, "read_through": now()},
 					{"kind": "thread", "id": comment, "dismissed": true, "version": tour.threadVersion(t, comment)},
-					{"kind": "ask", "id": ask(t, tour), "snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)},
+					{"kind": "ask", "id": ask(t, tour), "snoozed_until": driveClock(time.Hour, time.RFC3339)},
 				}}, As: alice}
 			},
 		},
