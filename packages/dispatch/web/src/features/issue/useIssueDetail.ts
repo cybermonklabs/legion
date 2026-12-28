@@ -2,8 +2,9 @@ import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import { type QueryKey, useQuery } from "@tanstack/react-query";
 import { useLocation } from "react-router-dom";
 
-import { ApiError, api, isArtifactDeleted } from "../../api/client";
+import { api } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
+import { usePageRead } from "../../api/page-error";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { type IssueRoute, isPrimaryDocumentArtifactRoute } from "../refs/page-routes";
 import { firstHighlightTerm } from "../search/search-model";
@@ -38,12 +39,9 @@ export function useIssueDetail(route: IssueRoute) {
       return api.getIssueArtifact(route.key, slug);
     },
   });
-  const artifactRead = readArtifact && artifact.data === undefined ? artifact : undefined;
-  const artifactMissing =
-    readArtifact &&
-    ((artifact.error instanceof ApiError && artifact.error.status === 404) ||
-      isArtifactDeleted(artifact.error));
-  const ownArtifact = readArtifact && !artifactMissing ? artifact.data : undefined;
+  const ownRead = usePageRead(artifactKey, artifact);
+  const artifactRead = readArtifact ? ownRead : undefined;
+  const ownArtifact = artifactRead?.replaced === false ? artifact.data : undefined;
   const { activeTab, drawn, isPrimaryArtifactRoute } = issueDocuments(
     route,
     issue.data,
@@ -58,10 +56,8 @@ export function useIssueDetail(route: IssueRoute) {
   return {
     activeTab,
     artifactRoute,
-    artifactMissing,
-    artifactPending: artifactRead?.isPending === true,
+    artifactRead,
     artifactReadKey: ownArtifact === undefined ? issueQuery(route.key).queryKey : artifactKey,
-    artifactFailure: !artifactMissing && artifactRead?.isError === true ? artifactRead : undefined,
     askId,
     commentId,
     conversationFocusItemId,

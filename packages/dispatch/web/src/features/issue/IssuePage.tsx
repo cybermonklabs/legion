@@ -23,7 +23,7 @@ import { issueCoverageQuery, issueQuery, userStateQuery } from "../../api/querie
 import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
-import { QueryError } from "../../components/QueryError";
+import { PageError } from "../../components/PageError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { tabButtonId } from "../../components/Tabs";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
@@ -126,11 +126,7 @@ function ItemLandingFailure({
         Couldn&apos;t load this {noun.toLowerCase()}
       </h1>
       <div className="mt-2">
-        <QueryError
-          message={`Couldn't load this ${noun.toLowerCase()}.`}
-          onRetry={landing.retry}
-          retrying={landing.retrying}
-        />
+        <PageError message={`Couldn't load this ${noun.toLowerCase()}.`} reads={[landing.read]} />
       </div>
     </section>
   );
@@ -277,9 +273,7 @@ function documentAddressesOf(issue: IssueDetails): IssueDocumentAddress[] {
 
 function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const {
-    artifactFailure,
-    artifactMissing,
-    artifactPending,
+    artifactRead,
     artifactReadKey,
     activeTab,
     artifactRoute,
@@ -318,7 +312,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   usePageReadsPending(
     !issueRead.replaced &&
       !stateRead.replaced &&
-      (issue.isPending || state.isPending || artifactPending) &&
+      (issue.isPending || state.isPending || artifactRead?.kind === "loading") &&
       activeTab in drawn
   );
   const navigate = useNavigate();
@@ -476,11 +470,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         elementTiming={PAGE_ERROR}
         error={issueRead.error}
         issueKey={route.key}
-        onRetry={() => {
-          void issue.refetch();
-          void state.refetch();
-        }}
-        retrying={issue.fetchStatus !== "idle" || state.fetchStatus !== "idle"}
+        reads={[issueRead, stateRead]}
       />
     );
   }
@@ -656,9 +646,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       </div>
       <ArtifactRoutePanel
         active={activeTab === "artifacts"}
-        artifact={artifactMissing ? undefined : routeDocument}
-        artifactFailure={artifactFailure}
-        artifactPending={artifactPending}
+        artifact={routeDocument}
+        artifactRead={artifactRead}
         artifactReadKey={artifactReadKey}
         artifactRoute={artifactRoute}
         documentHasWords={routeDocumentHasWords}

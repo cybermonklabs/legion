@@ -9,6 +9,7 @@ function otherKeyOf(query: Query): QueryKey | undefined {
   const [kind, first, form, ...more] = query.queryKey;
   switch (kind) {
     case "artifact-ref":
+    case "artifacts":
       return ["artifact", idOf(query)];
     case "ask":
       return ["ask-thread", first];
@@ -32,11 +33,10 @@ function otherKeyOf(query: Query): QueryKey | undefined {
 export function otherReadsOf(cache: QueryCache, query: Query): readonly Query[] {
   const { queryKey } = query;
   if (queryKey[0] === "artifact") {
-    return queryKey.length === 2
-      ? cache
-          .findAll({ queryKey: ["artifact-ref"] })
-          .filter((address) => idOf(address) === queryKey[1])
-      : [];
+    if (queryKey.length !== 2) return [];
+    return [["artifact-ref"], ["artifacts"]]
+      .flatMap((addresses) => cache.findAll({ queryKey: addresses }))
+      .filter((address) => idOf(address) === queryKey[1]);
   }
   const key = otherKeyOf(query);
   const other = key === undefined ? undefined : cache.get(hashKey(key));

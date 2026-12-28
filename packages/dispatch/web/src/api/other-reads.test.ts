@@ -25,6 +25,11 @@ const pairs = [
     projectArtifactQuery({ kind: "document", ...document }),
     artifactQueryOptions("artifact-1"),
   ],
+  [
+    "an issue's document by its address and by its id",
+    { queryKey: ["artifacts", "CORE-1", "notes"] },
+    artifactQueryOptions("artifact-1"),
+  ],
 ] as const;
 
 test.each(

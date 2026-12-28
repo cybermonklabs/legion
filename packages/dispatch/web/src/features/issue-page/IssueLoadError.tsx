@@ -2,8 +2,9 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { ApiError } from "../../api/client";
+import type { PageRead } from "../../api/page-error";
 import { takeFocusOfReplaced } from "../../components/focus-place";
-import { QueryError } from "../../components/QueryError";
+import { QueryError, retryOver } from "../../components/QueryError";
 import {
   linkHoverText,
   linkText,
@@ -16,15 +17,13 @@ export function IssueLoadError({
   elementTiming,
   error,
   issueKey,
-  onRetry,
-  retrying,
+  reads,
 }: {
   className?: string;
   elementTiming?: string;
   error: unknown;
   issueKey: string;
-  onRetry: () => void;
-  retrying: boolean;
+  reads: readonly PageRead[];
 }): ReactNode {
   const notFound = error instanceof ApiError && error.status === 404;
   return (
@@ -41,7 +40,13 @@ export function IssueLoadError({
         </p>
       ) : (
         <div className="mt-2">
-          <QueryError message="Couldn't load this issue." onRetry={onRetry} retrying={retrying} />
+          <QueryError
+            message="Couldn't load this issue."
+            onRetry={() => {
+              for (const read of reads) if (read.replaced) void read.refetch();
+            }}
+            {...retryOver(reads)}
+          />
         </div>
       )}
       <Link

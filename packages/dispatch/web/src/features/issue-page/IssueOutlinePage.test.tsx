@@ -1,14 +1,16 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { onlineManager } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { focusedName } from "../../__tests__/held-press";
+import { focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { signedInHolding } from "../../__tests__/issue-picks";
-import { expectKept, noAnswer } from "../../__tests__/kept-page";
+import { expectKept, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -17,10 +19,12 @@ import { issueQuery } from "../../api/queries";
 import type {
   ArchitectureComponentRead,
   ArchitectureSource,
+  CommentRead,
   IssueDetails,
   PriorityRow,
 } from "../../api/types";
 import { Margin } from "../margin/Margin";
+import { DESKTOP_WIDTH } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { issueDetails } from "./decisions-filter/decisions-fixtures";
@@ -28,6 +32,7 @@ import { blockedByControlName } from "./details-names";
 import { IssueOutlinePage } from "./IssueOutlinePage";
 import { MarginSlotProvider, useMarginDrawerState } from "./margin-slot";
 import { AppProviders, stubReads, stubViewRowReads } from "./slots/stage-fixtures";
+import { stubWindow } from "./threads/threads-view-fixture";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -47,8 +52,18 @@ function BesideDetails({ children }: { readonly children: ReactNode }): ReactNod
   );
 }
 
-function openOutlinePage({ details = false, of = issue } = {}) {
-  const getIssue = spyOn(api, "getIssue").mockResolvedValue(of);
+function openOutlinePage({
+  at = "/issues/CORE-1",
+  details = false,
+  of = issue,
+  firstRead = () => Promise.resolve(of),
+}: {
+  at?: string;
+  details?: boolean;
+  firstRead?: () => Promise<IssueDetails>;
+  of?: IssueDetails;
+} = {}) {
+  const getIssue = spyOn(api, "getIssue").mockImplementation(firstRead);
   const restoreReads = stubViewRowReads([
     ...stubReads(),
     getIssue,
@@ -71,6 +86,7 @@ function openOutlinePage({ details = false, of = issue } = {}) {
       node: graphNode({ id: "CORE-1", kind: "issue" }),
     }),
   ]);
+  const outlineViewport = details ? undefined : stubWindow(DESKTOP_WIDTH);
   const queryClient = signedInHolding();
   const page = (
     <main>
@@ -78,7 +94,7 @@ function openOutlinePage({ details = false, of = issue } = {}) {
     </main>
   );
   const view = render(
-    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+    <MemoryRouter initialEntries={[at]}>
       <AppProviders client={queryClient}>
         {details ? <BesideDetails>{page}</BesideDetails> : page}
       </AppProviders>
@@ -90,6 +106,7 @@ function openOutlinePage({ details = false, of = issue } = {}) {
     restore: () => {
       view.unmount();
       queryClient.clear();
+      outlineViewport?.restore();
       restoreReads();
     },
   };
@@ -411,3 +428,120 @@ test("the page goes when Dispatch refuses the issue's short read after its own g
     page.restore();
   }
 });
+
+const COMMENT_ID = "4c9f3e12-1111-4222-8333-444444444444";
+const readComment: CommentRead = {
+  comment: {
+    ...commentDeliveryFields(),
+    anchor: null,
+    ask_id: null,
+    author: { id: "bob", kind: "user" },
+    body: "Hang them higher.",
+    created_at: "2026-11-05T00:00:00Z",
+    edited_at: null,
+    id: COMMENT_ID,
+    issue_key: "CORE-1",
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
+  },
+  replies: [],
+};
+
+function focusedWords(): string | null | undefined {
+  const { activeElement } = document;
+  if (activeElement?.matches("body, main") === true) return activeElement.tagName;
+  return activeElement?.getAttribute("aria-label") ?? activeElement?.textContent;
+}
+
+async function pressRetryWithNoNetwork(retry: HTMLElement, reads: () => number): Promise<void> {
+  const user = userEvent.setup();
+  const before = reads();
+  act(() => onlineManager.setOnline(false));
+  act(() => retry.focus());
+  for (const _press of [1, 2]) {
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(focusedName(retry, "Retry")).toBe("Retry");
+    expect(heldNotDisabled(retry as HTMLButtonElement, "Retry")).toBe(true);
+    expect(retry).toHaveTextContent("Retrying…");
+  }
+  expect(reads()).toBe(before);
+  await act(async () => onlineManager.setOnline(true));
+  await waitFor(() => expect(reads()).toBe(before + 1));
+}
+
+test.each([
+  ["answers", async () => issue, "Dashboard"],
+  ["is refused with a 403", () => Promise.reject(refusal()), "Retry"],
+  [
+    "is refused with a 404",
+    () => Promise.reject(new ApiError(404, { error: "Issue not found" })),
+    "Back to inbox",
+  ],
+] as const)(
+  "Retry of an issue that could not be loaded is held with no network, reads once when it is back, and leaves the focus on a control when that read %s",
+  async (_ending, answer, landing) => {
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const page = openOutlinePage({ firstRead: () => Promise.reject(noAnswer()) });
+    try {
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      page.getIssue.mockImplementation(answer);
+      await pressRetryWithNoNetwork(
+        retry,
+        () => page.getIssue.mock.calls.filter(([, query]) => query?.versions === undefined).length
+      );
+      await waitFor(() => expect(screen.queryByText("Retrying…")).toBeNull());
+      await afterFrameAndTasks();
+      expect(focusedWords()).toBe(landing);
+    } finally {
+      onlineManager.setOnline(true);
+      page.restore();
+      stopFocusFixup();
+    }
+  }
+);
+
+for (const network of [true, false]) {
+  test.each([
+    ["answers", undefined, "Issue tree"],
+    ["says that there is no such comment", 404, "Comment not found"],
+    ["gives no answer again", 503, "Retry"],
+  ] as const)(
+    `at a comment's address, Retry of a read with no answer stays, held, ${network ? "while it reads again" : "with no network"}, and leaves the focus on a named place once Dispatch %s`,
+    async (_ending, status, landing) => {
+      const stopFocusFixup = emulateChromiumFocusFixup();
+      const getComment = spyOn(api, "getComment").mockRejectedValue(noAnswer());
+      const page = openOutlinePage({ at: `/issues/CORE-1/comments/${COMMENT_ID}` });
+      try {
+        const retry = await screen.findByRole("button", { name: "Retry" });
+        const again = Promise.withResolvers<CommentRead>();
+        getComment.mockReturnValue(again.promise);
+        const before = getComment.mock.calls.length;
+        if (network) {
+          await pressHeld(userEvent.setup(), retry, {
+            name: "Retry",
+            sent: () => getComment.mock.calls.length - before,
+          });
+          expect(retry).toHaveTextContent("Retrying…");
+        } else await pressRetryWithNoNetwork(retry, () => getComment.mock.calls.length);
+
+        await act(async () => {
+          if (status === undefined) again.resolve(readComment);
+          else again.reject(new ApiError(status, { error: "no such comment" }));
+        });
+        await waitFor(() => expect(screen.queryByText("Retrying…")).toBeNull());
+        await afterFrameAndTasks();
+        expect(focusedWords()).toBe(landing);
+      } finally {
+        onlineManager.setOnline(true);
+        page.restore();
+        stopFocusFixup();
+        getComment.mockRestore();
+      }
+    }
+  );
+}

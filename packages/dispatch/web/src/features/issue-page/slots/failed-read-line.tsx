@@ -10,6 +10,7 @@ export interface FailedReadLineProps {
   failure?: number;
   message: string;
   onRetry: () => void;
+  retryLabel?: string;
   retrying: boolean;
   speaks?: boolean;
 }
@@ -18,6 +19,7 @@ export function FailedReadLine({
   failure,
   message,
   onRetry,
+  retryLabel = CONTROL_LABELS.retry,
   retrying,
   speaks = true,
 }: FailedReadLineProps): ReactNode {
@@ -48,6 +50,7 @@ export function FailedReadLine({
       </p>
       <button
         aria-busy={retrying || undefined}
+        aria-disabled={retrying || undefined}
         className={`${pageHeaderControl} aria-busy:opacity-50`}
         onClick={() => {
           if (!retrying) onRetry();
@@ -55,7 +58,7 @@ export function FailedReadLine({
         type="button"
         {...pageChrome}
       >
-        {CONTROL_LABELS.retry}
+        {retryLabel}
       </button>
     </div>
   );

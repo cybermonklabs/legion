@@ -5,7 +5,13 @@ import { ApiError, ambiguousItems } from "../../api/client";
 import { type PageRead, usePageRead } from "../../api/page-error";
 import type { IDCandidate, IssueDetails } from "../../api/types";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
-import { askQuery, commentQuery, messageQuery, useWholeRouteRead } from "../refs/reference-target";
+import {
+  askQuery,
+  commentQuery,
+  messageQuery,
+  referenceNodeQuery,
+  useWholeRouteRead,
+} from "../refs/reference-target";
 import { type DispatchReferenceRoute, documentItemPath } from "../refs/routes";
 
 export type ItemRoute = Extract<IssueRoute, { id: string }>;
@@ -17,10 +23,16 @@ export type ItemLanding =
   | { kind: "ambiguous"; candidates: readonly IDCandidate[] }
   | { kind: "turn"; read: PageRead }
   | { kind: "missing" }
-  | { kind: "unavailable"; retry: () => void; retrying: boolean };
+  | { kind: "unavailable"; read: PageRead };
 
 export function isItemRoute(route: IssueRoute): route is ItemRoute {
   return route.kind === "ask" || route.kind === "comment" || route.kind === "message";
+}
+
+function unreadLanding(read: PageRead): ItemLanding {
+  const { error } = read;
+  const dead = error instanceof ApiError && (error.status === 404 || error.status === 400);
+  return dead ? { kind: "missing" } : { kind: "unavailable", read };
 }
 
 export function useItemLanding(
@@ -31,6 +43,7 @@ export function useItemLanding(
   const short = address !== undefined && isIdPrefix(address.id) ? address : undefined;
   const read = useWholeRouteRead(short);
   const { prefix, resolution } = read;
+  const resolutionRead = usePageRead(referenceNodeQuery(prefix).queryKey, resolution);
   const answered: DispatchReferenceRoute | undefined = prefix === undefined ? address : read.route;
   const whole =
     answered !== undefined && "key" in answered && isItemRoute(answered) ? answered : undefined;
@@ -48,34 +61,26 @@ export function useItemLanding(
     enabled: route.kind === "message" && id !== undefined,
   });
   const kind = isItemRoute(route) ? route.kind : "comment";
-  const itemQuery = { ask, comment, message }[kind];
   const itemRead = usePageRead(
     { ask: askRead, comment: commentRead, message: messageRead }[kind].queryKey,
-    itemQuery
+    { ask, comment, message }[kind]
   );
 
   if (!isItemRoute(route)) {
     return undefined;
   }
   if (prefix !== undefined) {
-    if (resolution.isPending) {
+    const candidates = ambiguousItems(resolution.error);
+    if (candidates !== undefined) {
+      return { candidates, kind: "ambiguous" };
+    }
+    const matchesReadAgain =
+      resolution.isPending && ambiguousItems(resolutionRead.error) !== undefined;
+    if (resolutionRead.kind === "loading" || matchesReadAgain) {
       return { kind: "pending" };
     }
-    if (resolution.isError) {
-      const candidates = ambiguousItems(resolution.error);
-      if (candidates !== undefined) {
-        return { candidates, kind: "ambiguous" };
-      }
-      const dead =
-        resolution.error instanceof ApiError &&
-        (resolution.error.status === 404 || resolution.error.status === 400);
-      return dead
-        ? { kind: "missing" }
-        : {
-            kind: "unavailable",
-            retry: () => void resolution.refetch(),
-            retrying: resolution.isFetching,
-          };
+    if (resolutionRead.replaced) {
+      return unreadLanding(resolutionRead);
     }
     return whole === undefined
       ? { kind: "missing" }
@@ -103,19 +108,11 @@ export function useItemLanding(
             item: message.data?.message,
           };
   const { artifactID, blockID, item } = resolved;
-  if (itemRead.kind === "loading" || (itemRead.kind === "failed" && itemQuery.isPending)) {
+  if (itemRead.kind === "loading") {
     return { kind: "pending" };
   }
   if (itemRead.replaced) {
-    const { error, fetchStatus, refetch } = itemRead;
-    const dead = error instanceof ApiError && (error.status === 404 || error.status === 400);
-    return dead
-      ? { kind: "missing" }
-      : {
-          kind: "unavailable",
-          retry: () => void refetch(),
-          retrying: fetchStatus === "fetching",
-        };
+    return unreadLanding(itemRead);
   }
 
   if (item === undefined) {

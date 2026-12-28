@@ -4,9 +4,9 @@ import {
   IDEMPOTENCY_ANSWER_NOT_KEPT,
 } from "@legion/contracts/dispatch-api-constants";
 import type { ConnectionCallbacks } from "@legion/proof-editor/transport";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
@@ -21,13 +21,14 @@ import {
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { focusedName, heldNotDisabled } from "../../__tests__/held-press";
+import { focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { pickIn, pickRepo } from "../../__tests__/issue-picks";
-import { expectKept, noAnswer } from "../../__tests__/kept-page";
+import { expectKept, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { createQueryClient } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
@@ -41,10 +42,13 @@ import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
   ApprovalGateLine,
+  Artifact,
   Ask,
+  AskRead,
   IssueAskRow,
   IssueCoverage,
   IssueDetails,
+  MessageRead,
   RequirementCoverage,
   Subscriber,
   UserIssueState,
@@ -207,6 +211,12 @@ function issueWithExternalLink(url: string): IssueDetails {
   return { ...issue, external_links: [{ url }] };
 }
 
+function focusedWords(): string | null | undefined {
+  const { activeElement } = document;
+  if (activeElement?.matches("body, main") === true) return activeElement.tagName;
+  return activeElement?.getAttribute("aria-label") ?? activeElement?.textContent;
+}
+
 let stubbedIssue: IssueDetails = issue;
 
 function stubIssuePage(
@@ -298,9 +308,11 @@ function renderIssuePage(
               {navigateTo === undefined ? null : (
                 <Link to={navigateTo}>Navigate to test route</Link>
               )}
-              <Routes>
-                <Route path="/issues/:key/*" element={<IssuePage />} />
-              </Routes>
+              <main>
+                <Routes>
+                  <Route path="/issues/:key/*" element={<IssuePage />} />
+                </Routes>
+              </main>
             </MarginProvider>
           </DocumentRuntime.Provider>
         </KeymapProvider>
@@ -2824,6 +2836,158 @@ test("IssuePage explains when an artifact slug does not exist", async () => {
   }
 });
 
+const designDocument: Artifact = {
+  ...issue.artifacts[0],
+  id: "artifact-design",
+  name: "design.md",
+  primary: false,
+  ref_key: "CORE-1/design",
+  slug: "design",
+  versions: [documentVersion(1, "Initial design")],
+};
+
+function openDesignDocument({ listed = true } = {}) {
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const restore = stubIssuePage({
+    ...issue,
+    artifact_count: 2,
+    artifacts: listed ? [...issue.artifacts, designDocument] : issue.artifacts,
+  });
+  const read = spyOn(api, listed ? "getArtifact" : "getIssueArtifact").mockResolvedValue(
+    designDocument
+  );
+  const spies = [
+    read,
+    spyOn(api, "getArtifactText").mockResolvedValue({
+      markdown: "# Design",
+      token: "sha256:design",
+      unsettled: false,
+      version: 1,
+    }),
+  ];
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const queryKey = listed ? ["artifact", designDocument.id] : ["artifacts", "CORE-1", "design"];
+  return {
+    draw: () =>
+      renderIssuePage("/issues/CORE-1/artifacts/design", undefined, undefined, queryClient),
+    drawn: () => screen.queryByRole("heading", { name: "design.md" }) !== null,
+    end() {
+      cleanup();
+      queryClient.clear();
+      stopFocusFixup();
+      for (const spy of spies) spy.mockRestore();
+      restore();
+    },
+    queryClient,
+    read,
+    async readAgain(ending: ApiError | Artifact) {
+      if (ending instanceof ApiError) read.mockRejectedValue(ending);
+      else read.mockResolvedValue(ending);
+      await act(() => queryClient.refetchQueries({ queryKey }));
+      await afterFrameAndTasks();
+    },
+  };
+}
+
+test.each([
+  [403, "Could not load this artifact."],
+  [404, "No artifact design on CORE-1."],
+] as const)(
+  "a document at its issue's address stays through a read with no answer, goes at a %i, and stays away until a read succeeds",
+  async (status, words) => {
+    const page = openDesignDocument();
+    try {
+      page.draw();
+      await screen.findByRole("heading", { name: "design.md" });
+      const version = await screen.findByRole("button", { name: pickNamed("Version") });
+      act(() => version.focus());
+      await page.readAgain(noAnswer());
+      expectKept("this artifact", version, "Version");
+
+      await page.readAgain(new ApiError(status, { error: "not yours" }));
+      expect(await screen.findByText(words)).toBeInTheDocument();
+      expect(page.drawn()).toBe(false);
+      await page.readAgain(noAnswer());
+      expect(screen.getByText(words)).toBeInTheDocument();
+      expect(page.drawn()).toBe(false);
+
+      await page.readAgain(designDocument);
+      expect(page.drawn()).toBe(true);
+    } finally {
+      page.end();
+    }
+  }
+);
+
+test("a document that its issue does not list goes when Dispatch refuses the read of it by its id, and its own read gets no answer", async () => {
+  const page = openDesignDocument({ listed: false });
+  try {
+    page.draw();
+    await screen.findByRole("heading", { name: "design.md" });
+    await act(() =>
+      page.queryClient
+        .fetchQuery({
+          queryFn: () => Promise.reject(new ApiError(404, { error: "no such artifact" })),
+          queryKey: ["artifact", designDocument.id],
+          staleTime: 0,
+        })
+        .catch(() => undefined)
+    );
+    await page.readAgain(noAnswer());
+    expect(page.drawn()).toBe(false);
+    expect(await screen.findByText("No artifact design on CORE-1.")).toBeInTheDocument();
+  } finally {
+    page.end();
+  }
+});
+
+test("a deleted document keeps its own page through a later read with no answer", async () => {
+  const page = openDesignDocument();
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([
+    {
+      ...designDocument,
+      deleted_at: "2026-11-30T10:00:00Z",
+      deleted_by: { id: "alice", kind: "user" },
+    },
+  ]);
+  try {
+    page.draw();
+    await screen.findByRole("heading", { name: "design.md" });
+    await page.readAgain(new ApiError(410, { code: "ARTIFACT_DELETED", error: "was deleted" }));
+    const deleted = await screen.findByTestId("deleted-document");
+    await page.readAgain(noAnswer());
+    expect(deleted).toBeInTheDocument();
+  } finally {
+    page.end();
+    listArtifacts.mockRestore();
+  }
+});
+
+test("Retry of a document that could not be loaded stays, held, while its read is out, and hands the focus on when the document comes", async () => {
+  const page = openDesignDocument();
+  page.read.mockRejectedValue(noAnswer());
+  try {
+    page.draw();
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    const again = Promise.withResolvers<Artifact>();
+    page.read.mockReturnValue(again.promise);
+    const before = page.read.mock.calls.length;
+    await pressHeld(userEvent.setup(), retry, {
+      name: "Retry",
+      sent: () => page.read.mock.calls.length - before,
+    });
+    expect(retry).toHaveTextContent("Retrying…");
+    await act(async () => again.resolve(designDocument));
+    await screen.findByRole("heading", { name: "design.md" });
+    await afterFrameAndTasks();
+    expect(focusedWords()).toBe("Download version 1");
+  } finally {
+    page.end();
+  }
+});
+
 test("IssuePage opens a document at its current name when its slug kept an earlier one", async () => {
   const documentArtifact = {
     created_at: "2026-09-09T01:00:00Z",
@@ -3558,6 +3722,51 @@ test.each([
   }
 );
 
+test.each([
+  ["a click", async (user, clear) => user.click(clear)],
+  [
+    "Enter",
+    async (user, clear) => {
+      act(() => clear.focus());
+      await user.keyboard("{Enter}");
+    },
+  ],
+] as const satisfies readonly (readonly [
+  string,
+  (user: UserEvent, clear: HTMLElement) => Promise<void>,
+])[])(
+  "%s on Clear due date hands the focus to the error's Back to inbox when Dispatch refuses the read after it",
+  async (_way, press) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const dated = { ...issue, due_date: "2027-03-04" };
+    const restore = stubIssuePage(dated);
+    const patchIssue = answerIssuePatches().mockImplementation(async () => {
+      await frameAndTasks();
+      await frameAndTasks();
+      api.getIssue = () => Promise.reject(new ApiError(404, { error: "Issue not found" }));
+      return issue;
+    });
+    const view = renderIssuePage("/issues/CORE-1/conversation");
+    try {
+      await openIssueDetails(user);
+      const box = await screen.findByLabelText("Due date of CORE-1");
+      act(() => box.focus());
+      await press(user, screen.getByRole("button", { name: "Clear the due date of CORE-1" }));
+      await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+      expect(focusedName(box, "Due date")).toBe("Due date");
+      const landing = await screen.findByRole("link", { name: "Back to inbox" });
+      await afterFrameAndTasks();
+      expect(focusedName(landing, "Back to inbox")).toBe("Back to inbox");
+    } finally {
+      view.unmount();
+      stopFocusFixup();
+      patchIssue.mockRestore();
+      restore();
+    }
+  }
+);
+
 test("Pin issue hands the focus to the error's Back to inbox when Dispatch refuses the read of the reader's pins after it", async () => {
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();
@@ -3650,6 +3859,56 @@ test("the issue page goes when Dispatch refuses the issue's whole read and the p
     restore();
   }
 });
+
+test.each([
+  ["answers", async () => issue, "Conversation"],
+  ["is refused with a 403", () => Promise.reject(refusal()), "Retry"],
+  [
+    "is refused with a 404",
+    () => Promise.reject(new ApiError(404, { error: "Issue not found" })),
+    "Back to inbox",
+  ],
+] as const)(
+  "Retry of an issue that could not be loaded is held with no network, reads once when it is back, and leaves the focus on a control when that read %s",
+  async (_ending, answer, landing) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const restore = stubIssuePage(issue);
+    const getIssue = spyOn(api, "getIssue").mockRejectedValue(noAnswer());
+    const queryClient = new DispatchQueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    renderIssuePage("/issues/CORE-1/conversation", undefined, undefined, queryClient);
+    try {
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      const before = getIssue.mock.calls.length;
+      getIssue.mockImplementation(answer);
+      act(() => onlineManager.setOnline(false));
+      act(() => retry.focus());
+      for (const _press of [1, 2]) {
+        await user.keyboard("{Enter}");
+        await afterFrameAndTasks();
+        expect(focusedName(retry, "Retry")).toBe("Retry");
+        expect(heldNotDisabled(retry as HTMLButtonElement, "Retry")).toBe(true);
+        expect(retry).toHaveTextContent("Retrying…");
+      }
+      expect(getIssue.mock.calls.length).toBe(before);
+
+      await act(async () => onlineManager.setOnline(true));
+      await waitFor(() => expect(getIssue.mock.calls.length).toBe(before + 1));
+      await waitFor(() => expect(screen.queryByText("Retrying…")).toBeNull());
+      await afterFrameAndTasks();
+      expect(focusedWords()).toBe(landing);
+    } finally {
+      onlineManager.setOnline(true);
+      cleanup();
+      queryClient.clear();
+      stopFocusFixup();
+      getIssue.mockRestore();
+      restore();
+    }
+  }
+);
 
 test("IssuePage keeps an unrequested draft approval passive", async () => {
   const restore = stubIssuePage({
@@ -4196,6 +4455,107 @@ const OTHER_ID = "4c9f3e12-5555-4666-8777-888888888888";
 const SHORT_ID = "4c9f3e12";
 
 const shortIdComment = { ...itemComment, anchor: null, id: WHOLE_ID };
+
+const readAsk: AskRead = {
+  answers: [],
+  ask: openIssueAsk,
+  claimant: null,
+  edits: [],
+  followers: [],
+  replies: [],
+  route: null,
+  route_holder: null,
+  route_status: null,
+  route_status_reason: null,
+};
+
+const readMessage: MessageRead = {
+  message: {
+    ...messageCorrectionFields(),
+    author: { id: "alice", kind: "user" },
+    body: "Which day?",
+    broadcast_id: null,
+    created_at: "2026-09-10T00:00:00Z",
+    deliveries: [],
+    id: "message-1",
+    in_reply_to: null,
+    issue_key: "CORE-1",
+    reply_block: null,
+    target: null,
+  },
+  replies: [],
+};
+
+const ITEM_ADDRESSES = [
+  ["ask", "asks/ask-open", () => spyOn(api, "getAsk"), readAsk, "Conversation"],
+  [
+    "comment",
+    `comments/${WHOLE_ID}`,
+    () => spyOn(api, "getComment"),
+    { comment: shortIdComment, replies: [] },
+    "Conversation",
+  ],
+  ["message", "messages/message-1", () => spyOn(api, "getMessage"), readMessage, "Conversation"],
+  [
+    "comment by a short id",
+    `comments/${SHORT_ID}`,
+    () => spyOn(api, "getReferences"),
+    {
+      edges: [],
+      node: graphNode({
+        id: WHOLE_ID,
+        kind: "comment",
+        ref: `dispatch://CORE-1/comment/${WHOLE_ID}`,
+      }),
+    },
+    "MAIN",
+  ],
+] as const;
+
+for (const answers of [true, false]) {
+  for (const [kind, address, spy, answer, landing] of ITEM_ADDRESSES) {
+    test(`at the address of one ${kind}, Retry of a read with no answer stays, held, while it reads again, and hands the focus on once Dispatch ${answers ? "answers" : "says that there is no such item"}`, async () => {
+      const stopFocusFixup = emulateChromiumFocusFixup();
+      const restore = stubIssuePage(issue);
+      const comment = spyOn(api, "getComment").mockResolvedValue({
+        comment: shortIdComment,
+        replies: [],
+      });
+      const read = spy().mockRejectedValue(noAnswer());
+      const queryClient = new DispatchQueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+      });
+      renderIssuePage(`/issues/CORE-1/${address}`, undefined, undefined, queryClient);
+      try {
+        const retry = await screen.findByRole("button", { name: "Retry" });
+        const again = Promise.withResolvers<never>();
+        read.mockReturnValue(again.promise);
+        const before = read.mock.calls.length;
+        await pressHeld(userEvent.setup(), retry, {
+          name: "Retry",
+          sent: () => read.mock.calls.length - before,
+        });
+        expect(retry).toHaveTextContent("Retrying…");
+
+        await act(async () => {
+          if (answers) again.resolve(answer as never);
+          else again.reject(new ApiError(404, { error: "no such item" }));
+        });
+        await waitFor(() => expect(retry).not.toBeInTheDocument());
+        if (answers) await screen.findByRole("tab", { name: /Conversation/, selected: true });
+        await afterFrameAndTasks();
+        expect(focusedWords()).toBe(answers ? landing : "Back to CORE-1");
+      } finally {
+        cleanup();
+        queryClient.clear();
+        stopFocusFixup();
+        read.mockRestore();
+        comment.mockRestore();
+        restore();
+      }
+    });
+  }
+}
 
 function GoBack(): ReactNode {
   const navigate = useNavigate();

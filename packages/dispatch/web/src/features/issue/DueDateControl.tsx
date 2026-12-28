@@ -229,9 +229,8 @@ export function DueDateControl({
                       }
                 }
                 onClick={(event) => {
-                  const stays = page === null ? null : box.current;
-                  stays?.focus();
-                  armAcceptedPress(stays ?? event.currentTarget);
+                  box.current?.focus();
+                  armAcceptedPress(box.current ?? event.currentTarget);
                   setDraft(null);
                   write.submit(null);
                   setOpened(false);
