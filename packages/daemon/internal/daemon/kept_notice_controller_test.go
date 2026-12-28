@@ -22,7 +22,7 @@ func TestAnOldNoticeReportCannotRequeueARetiredNotice(t *testing.T) {
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			ctx := context.Background()
-			base, dispatchToken := startScratchDispatch(t)
+			base, _ := startScratchDispatch(t)
 			issue := createScratchDispatchIssue(t, base)
 			if issue != "LEGION-1" {
 				t.Fatalf("scratch Dispatch created %s, want the issue the daemon's fixture holds", issue)
