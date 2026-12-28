@@ -224,5 +224,9 @@ export function shellCommandMovedReport(line: string): string {
   return shellCommandRefusal(line, MOVED_SESSION_REASON);
 }
 
+export function shellCommandStoppedReport(line: string): string {
+  return shellCommandRefusal(line, "the session was stopped before the command started.");
+}
+
 export const SHELL_COMMAND_LATE_REPLY =
   "The command was not run: it did not return to this session before the 60-second deadline.";
