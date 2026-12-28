@@ -1,0 +1,32 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+# Scratch, never merged (INFRA-9656).
+sh_test(
+    name = "probe_test",
+    timeout = "eternal",
+    srcs = ["probe.sh"],
+    tags = [
+        "exclusive",
+        "external",
+        "local",
+        "manual",
+        "no-cache",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+sh_test(
+    name = "probe2_test",
+    timeout = "eternal",
+    srcs = ["probe2.sh"],
+    tags = [
+        "exclusive",
+        "external",
+        "local",
+        "manual",
+        "no-cache",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
