@@ -464,10 +464,10 @@
 // hold a lock that a write waits for.
 //
 // The edits of a document have no limit on their computing. Between two steps, a request that began
-// its edits more than a second ago, waits included, lets its session sit idle for 75 seconds, up to
-// its commit. A first step that computes for longer than 15 seconds still loses its session. A
-// server that freezes over such a request holds the locks of the document and of its issue for up to
-// those 75 seconds.
+// to compute them more than a second ago lets its session sit idle for 75 seconds, up to its commit.
+// A first step that computes for longer than 15 seconds still loses its session. A server that
+// freezes over such a request holds the locks of the document and of its issue for up to those 75
+// seconds.
 //
 // Some transactions have a limit of their own in place of the 15 seconds: the streamed list of issues
 // (130 seconds, a setting), a batch of the search items worker (30 seconds), a write under a lease's

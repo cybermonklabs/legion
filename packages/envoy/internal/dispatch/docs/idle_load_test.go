@@ -61,6 +61,41 @@ func TestAWriteOutwaitsASlowDocumentLoad(t *testing.T) {
 	}
 }
 
+func TestATableEditOutwaitsTheLoadThatFollowsItsEarlyCheck(t *testing.T) {
+	t.Parallel()
+	const bound = 400 * time.Millisecond
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	const text = "| Name | Day |\n| --- | --- |\n| Alpha | Friday |\n| Bravo | Monday |\n"
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, text)
+	impatient := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "400"
+	})
+	versioned := NewPgVersioned(impatient)
+	service := newReadCacheService(t, impatient, versioned)
+	seedServiceText(t, service, artifactID, text)
+	guard, table := liveDocumentToken(t, service, artifactID), liveTree(t, service, artifactID).Children[0].ID()
+	closeDocumentRoom(t, service, artifactID)
+	var early sync.Once
+	service.whileComputing = func() {
+		early.Do(func() {
+			release := versioned.HoldFoldsForTest()
+			testcleanup.Add(t, release)
+			time.AfterFunc(3*bound, release)
+		})
+	}
+	began := time.Now()
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "delete_row", Block: table, Index: []byte("1")}}, alice, guard)
+		return errors.Join(err, requireIdleBound(ctx, "400ms"))
+	}); err != nil {
+		t.Fatalf("the table edit whose document loads after its early check: %v", err)
+	}
+	if took := time.Since(began); took < 3*bound {
+		t.Fatalf("the table edit took %s, want it to wait %s for its load", took, 3*bound)
+	}
+}
+
 func holdRoomsPool(t *testing.T, versioned *PgVersioned) (release func()) {
 	t.Helper()
 	rooms, err := versioned.store.Pool.Rooms()
