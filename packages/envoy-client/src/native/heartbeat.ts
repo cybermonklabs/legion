@@ -25,6 +25,7 @@ export interface Heartbeat {
   readonly open: { readonly beat: number; readonly at: number } | undefined;
   readonly nextAt: number;
   readonly againAt: number | undefined;
+  readonly notBefore: number;
   readonly tries: number;
   readonly since: number | undefined;
   readonly silent: boolean;
@@ -48,6 +49,7 @@ export function newHeartbeat(): Heartbeat {
     open: undefined,
     nextAt: 0,
     againAt: undefined,
+    notBefore: 0,
     tries: 0,
     since: undefined,
     silent: false,
@@ -65,7 +67,8 @@ export function heartbeatStep(
   const tell: SessionNotice[] = [];
   let state = taken(before, event, now, random, tell);
   const isEnd = state.ending !== "no";
-  const isRegular = !isEnd && now >= state.nextAt;
+  const regularAt = Math.max(state.nextAt, state.notBefore);
+  const isRegular = !isEnd && now >= regularAt;
   const again = state.againAt !== undefined && now >= state.againAt;
   let send: HeartbeatStep["send"];
   if (state.up && state.ending !== "done" && (isRegular || again)) {
@@ -88,7 +91,7 @@ export function heartbeatStep(
     state = { ...state, silent: true };
   }
   const due = [
-    ...(state.up && !isEnd ? [state.nextAt] : []),
+    ...(state.up && !isEnd ? [Math.max(state.nextAt, state.notBefore)] : []),
     ...(state.up && state.ending !== "done" && state.againAt !== undefined ? [state.againAt] : []),
     ...(silentAt !== undefined && !state.silent ? [silentAt] : []),
   ];
@@ -112,7 +115,7 @@ function taken(
     case "time":
       return state;
     case "up":
-      return { ...state, up: true, open: undefined, againAt: now };
+      return { ...state, up: true, open: undefined, againAt: now, notBefore: 0 };
     case "down":
       return { ...state, up: false, open: undefined };
     case "end":
@@ -127,7 +130,7 @@ function taken(
         if (state.ending !== "no" || now >= open.at + ANSWER_MAX_MS) return state;
         const named = Math.min(answer.retry_after_ms, AGAIN_MAX_MS);
         const pause = Math.max(wait(state.tries, random), named);
-        return { ...state, open: undefined, againAt: now + pause };
+        return { ...state, open: undefined, againAt: now + pause, notBefore: now + named };
       }
       const quiet = {
         ...state,

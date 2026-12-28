@@ -87,10 +87,7 @@ export class RoleMail {
   }
 
   up(): void {
-    this.#up = true;
-    this.#hasRights = true;
-    this.#beat({ kind: "up" });
-    for (const actor of this.#actors.values()) actor.on({ kind: "up" });
+    this.#connected("up");
   }
 
   down(): void {
@@ -100,10 +97,14 @@ export class RoleMail {
   }
 
   rights(): void {
+    this.#connected("rights");
+  }
+
+  #connected(kind: "up" | "rights"): void {
     this.#up = true;
     this.#hasRights = true;
-    this.#beat({ kind: "up" });
-    for (const actor of this.#actors.values()) actor.on({ kind: "rights" });
+    const beat = this.#beat({ kind: "up" });
+    for (const actor of this.#actors.values()) actor.on({ kind, beat });
   }
 
   noRights(): void {
@@ -227,7 +228,12 @@ export class RoleMail {
     return promise;
   }
 
-  #beat(event: HeartbeatEvent): void {
+  #beatRoles(event: HeartbeatEvent): void {
+    if (!this.#beat(event)) return;
+    for (const actor of this.#actors.values()) actor.on({ kind: "beat" });
+  }
+
+  #beat(event: HeartbeatEvent): boolean {
     const before = this.#heartbeat;
     const { heartbeat, send, regular, tell, at } = heartbeatStep(
       before,
@@ -244,20 +250,20 @@ export class RoleMail {
     this.#cancelBeat =
       at === undefined
         ? undefined
-        : this.#clock.setTimer(at - this.#clock.now(), () => this.#beat({ kind: "time" }));
+        : this.#clock.setTimer(at - this.#clock.now(), () => this.#beatRoles({ kind: "time" }));
     if (send !== undefined) {
       const { beat } = send;
       try {
         this.#dropBeat = this.#options.wire.beat(send.end, (answer) =>
-          this.#beat({ kind: "answer", beat, answer })
+          this.#beatRoles({ kind: "answer", beat, answer })
         );
       } catch (error) {
         this.#options.log("error", `the session's heartbeat failed: ${String(error)}`);
       }
     }
     for (const notice of tell) this.#tellSession(notice);
-    if (regular) for (const actor of this.#actors.values()) actor.on({ kind: "beat" });
     this.#look();
+    return regular;
   }
 }
 
