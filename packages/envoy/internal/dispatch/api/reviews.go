@@ -515,6 +515,16 @@ func (s *server) queueApprovalReviews(
 			}
 			review = new(model.ArtifactReview)
 		}
+		if document.QueryRevision == nil && reviewed.Primary && reviewed.IssueKey != nil {
+			marked, err := graphstore.Marked(ctx, tx, *reviewed.IssueKey)
+			if err != nil {
+				return nil, nil, err
+			}
+			if marked {
+				return nil, nil, errorf(apicode.SnapshotMoved,
+					"this request shows a document version. Withdraw it and request approval of the current specification revision")
+			}
+		}
 		reviewEvent := new(model.Event)
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
 			return ledger.QueueRequestedReview(b, s.deps.Events, reviewed, document, state,

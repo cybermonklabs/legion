@@ -113,7 +113,7 @@ const publishPassTimeout = 30 * time.Second
 // nothing at all where its bus is down. It is a single 64-bit key ("DANNOUNC"), apart from every
 // other single-key advisory lock of the server for the reason processes' registryLock gives, and
 // apart from that one.
-const announceLock int64 = 0x44414E4E4F554E43
+const announceLock = processes.AnnounceLock
 
 // Publisher is what an Announcer publishes through: the bus client.
 type Publisher interface {

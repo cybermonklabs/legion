@@ -462,8 +462,15 @@ func queueConversationSources(b *store.WriteBatch, nodes []Node, tuples []Tuple)
 	}
 	queueSpecHeadLocks(b, keys, changes)
 	var sources []NodeKey
+	// A text edit can consist entirely of tuples. Checks in other issues
+	// display the served requirement's words in their saved answers.
+	for _, key := range keys {
+		if key.Kind == KindRequirement {
+			sources = append(sources, key)
+		}
+	}
 	for _, node := range nodes {
-		if node.Kind == blockKind || node.Kind == KindAsk || node.Kind == KindRequirement {
+		if node.Kind == blockKind || node.Kind == KindAsk {
 			sources = append(sources, NodeKey{Kind: node.Kind, ID: node.ID})
 		}
 	}

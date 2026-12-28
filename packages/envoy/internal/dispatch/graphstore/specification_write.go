@@ -141,7 +141,8 @@ func appendSpecDigest(ctx context.Context, tx pgx.Tx, issue, digest string) erro
 		case when r.state='approved' and r.query_revision is not null then r.content_sha256 end
 		from artifacts a left join lateral (
 			select state, version, query_revision, content_sha256 from artifact_reviews
-			where artifact_id=a.id order by event_seq desc nulls last,created_at desc,id desc limit 1
+			where artifact_id=a.id and `+store.CurrentReviewAuthoritySQL+`
+			order by `+store.ReviewOrder+` limit 1
 		) r on true where a.issue_key=$1 and a.is_primary`, issue).Scan(&id, &name, &version, &approved, &approvedDigest)
 	if err != nil {
 		return fmt.Errorf("read the reviewed specification of %s: %w", issue, err)

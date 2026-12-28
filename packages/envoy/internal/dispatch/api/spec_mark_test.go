@@ -118,7 +118,16 @@ func TestAnnouncementsAloneCannotProveAgreement(t *testing.T) {
 	for _, historical := range []bool{false, true} {
 		r := guardedSpecRig(t)
 		if historical {
-			announceSpecWriter(t, r, "old")
+			earlier, err := processes.Register(t.Context(), r.database.Pool, processes.Instance{
+				Commit: "earlier-capable", SigningKeys: []string{"fingerprint"},
+			}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			announceSpecWriter(t, r, "earlier-capable")
+			if err := earlier.Deregister(t.Context()); err != nil {
+				t.Fatal(err)
+			}
 		}
 		announceSpecWriter(t, r, "new")
 		addSpecWriter(t, r, "new", true)
@@ -130,7 +139,7 @@ func TestAnnouncementsAloneCannotProveAgreement(t *testing.T) {
 		if err := r.database.Pool.QueryRow(t.Context(), `select count(*),bool_and(commit='new') from server_build_announcements`).Scan(&rows, &allNew); err != nil || rows == 0 || allNew == historical {
 			t.Fatalf("announcement control with historical=%v read %d rows, all new=%v, err=%v", historical, rows, allNew, err)
 		}
-		t.Logf("old historical row=%t, announcements=%d, announcements alone permit=%t, correct decision=%t", historical, rows, allNew, historical)
+		t.Logf("earlier capable build=%t, announcements=%d, all current=%t", historical, rows, allNew)
 		if historical {
 			markAs(t, r, r.asAlice, http.StatusOK, `"requirements_as_nodes":true`)
 		} else {
@@ -139,6 +148,40 @@ func TestAnnouncementsAloneCannotProveAgreement(t *testing.T) {
 		var kept int
 		if err := r.database.Pool.QueryRow(t.Context(), `select count(*) from server_build_announcements`).Scan(&kept); err != nil || rows != kept {
 			t.Fatalf("announcement history lost: %d, want %d: %v", kept, rows, err)
+		}
+	}
+}
+
+func TestMarkDoesNotRaceTheAnnouncementWriter(t *testing.T) {
+	t.Parallel()
+	r := guardedSpecRig(t)
+	ctx := t.Context()
+	registration, err := processes.Register(ctx, r.database.Pool, processes.Instance{
+		Commit: "new", SigningKeys: []string{"fingerprint"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer registration.Deregister(ctx)
+	announceSpecWriter(t, r, "new")
+	tx, err := r.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, processes.AnnounceLock); err != nil {
+		t.Fatal(err)
+	}
+	markAs(t, r, r.asAlice, http.StatusServiceUnavailable, "BUILDS_ROLLING")
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	markAs(t, r, r.asAlice, http.StatusOK, `"requirements_as_nodes":true`)
+	check := writeAuthoredCheck(t, r.handler, r.issue.Key, nil)
+	for _, path := range []string{"/api/v1/issues/" + r.issue.Key + "/results", "/api/v2/issues/" + r.issue.Key + "/checks"} {
+		res := r.asAlice(http.MethodGet, path, nil)
+		if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), check) || !strings.Contains(res.Body.String(), `"verification_artifact_id":""`) {
+			t.Errorf("marked check absent at %s: %d %s", path, res.Code, res.Body)
 		}
 	}
 }

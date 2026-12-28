@@ -62,6 +62,7 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.AskResolvedBefore, Code: apicode.AskResolved},
 			apicode.Refusal{Condition: apicode.AnswerMoved, Code: apicode.AskAnswerChanged},
 			apicode.Refusal{Condition: apicode.ApprovalAnsweredBefore, Code: apicode.AskApprovalReview},
+			apicode.Refusal{Condition: apicode.ReviewSnapshotMoved, Code: apicode.SnapshotMoved},
 			apicode.Refusal{Condition: apicode.QuestionEditedSinceRead, Code: apicode.AskEdited},
 			apicode.Refusal{Condition: apicode.ApprovalDeclined, Code: apicode.AskNotDeclinable},
 			apicode.Refusal{Condition: apicode.RevisionMissing, Code: apicode.AskRevisionRequired},

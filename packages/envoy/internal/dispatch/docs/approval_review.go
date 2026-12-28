@@ -32,21 +32,15 @@ const (
 const (
 	ReviewKindPerson      = "person"
 	ReviewKindPlanReview  = "plan_review"
-	ReviewKindParentOwner = "parent_owner"
+	ReviewKindParentOwner = store.ReviewKindParentOwner
 )
 
 // ReviewKinds are the kinds that may be recorded on an artifact review.
 var ReviewKinds = []string{ReviewKindPerson, ReviewKindPlanReview, ReviewKindParentOwner}
 
-const recordedParentApprovalSQL = `(kind = '` + ReviewKindParentOwner + `' and actor->>'kind' = 'session' and actor->>'id' <> ''
-	and actor->>'proven' = 'true' and state = 'approved' and carries_version is null and parent_issue_key is not null)`
-
-const currentParentSQL = `parent_issue_key = (select i.parent_key from artifacts a join issues i on i.key = a.issue_key
-	where a.id = artifact_reviews.artifact_id)`
-
-// CurrentReviewAuthoritySQL leaves historical parent reviews in the review list but excludes them
-// from reads of standing approvals after the issue moves to another parent.
-const CurrentReviewAuthoritySQL = `(kind <> '` + ReviewKindParentOwner + `' or (` + recordedParentApprovalSQL + ` and ` + currentParentSQL + `))`
+const recordedParentApprovalSQL = store.RecordedParentApprovalSQL
+const currentParentSQL = store.CurrentParentSQL
+const CurrentReviewAuthoritySQL = store.CurrentReviewAuthoritySQL
 
 // HistoricalDesignReviewSQL preserves a requirement to run checks once approved, even after the
 // approval can no longer authorize new work.
@@ -92,7 +86,7 @@ const ReviewColumns = `id::text, artifact_id::text, version, state, kind, carrie
 // an order by names the output column ReviewColumns selects, `id::text`, which orders the same
 // and which no index holds, so artifact_reviews_by_artifact_event_seq could not give the order
 // whole. Every read that orders by it selects from artifact_reviews under that name.
-const ReviewOrder = `event_seq desc nulls last, created_at desc, artifact_reviews.id desc`
+const ReviewOrder = store.ReviewOrder
 
 // ScanReview decodes one ReviewColumns row.
 func ScanReview(row pgx.Row) (model.ArtifactReview, error) {

@@ -1,0 +1,4 @@
+{
+  "basis": "Build capability history has its own primary key. No existing table is read, locked or referenced by the migration.",
+  "mode": "transactional"
+}

@@ -1,0 +1,1 @@
+drop table server_build_spec_query_heads;

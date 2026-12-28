@@ -81,6 +81,10 @@ const heartbeatTimeout = 2 * time.Second
 
 const registryLock int64 = 0x4450524F43524547
 
+// AnnounceLock serializes the mark with both publication and insertion of
+// build announcements. Startup can already hold it when it needs the registry.
+const AnnounceLock int64 = 0x44414E4E4F554E43
+
 // LockRegistry takes registryLock in tx until tx ends, a wait that lifts the session's default
 // statement_timeout and keeps any bound the transaction set of its own (store.ExecLockWait): the
 // admission or the renewal of another process, or the dashboard prune, ahead holds it through its
@@ -246,6 +250,10 @@ func SpecQueryHeadsReady(ctx context.Context, tx pgx.Tx) (bool, error) {
 	if err := LockRegistry(ctx, tx); err != nil {
 		return false, err
 	}
+	var locked bool
+	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, AnnounceLock).Scan(&locked); err != nil || !locked {
+		return false, err
+	}
 	var ready bool
 	err := tx.QueryRow(ctx, `with protection as (
 		select count(*)=6 and exists (
@@ -266,8 +274,14 @@ func SpecQueryHeadsReady(ctx context.Context, tx pgx.Tx) (bool, error) {
 		and t.tgfoid=to_regprocedure('public.check_spec_head_write()')
 	), agreed as (
 		select commit from server_build_announcements order by seq desc limit 1
+	), supported as (
+		select commit from server_build_spec_query_heads
+		union select p.commit from server_processes p join server_process_spec_query_heads s using (instance)
+		where p.commit<>''
 	), ready as (
-		select (select present from protection) and count(*)>0 and count(*)=count(s.instance) and
+		select (select present from protection) and not exists (
+			select commit from server_build_announcements except select commit from supported
+		) and count(*)>0 and count(*)=count(s.instance) and
 			bool_and(p.commit<>'' and p.commit=a.commit and
 				p.heartbeat_at>statement_timestamp()-make_interval(secs => $1) and p.heartbeat_at<=statement_timestamp()) as ok
 		from server_processes p cross join agreed a left join server_process_spec_query_heads s on s.instance=p.instance
@@ -663,7 +677,11 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 				legion_state_intake, going_run_shape)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($15::integer, 0))
 			on conflict (instance) do update set heartbeat_at = now()
-			returning instance
+			returning instance, commit
+		), spec_build as (
+			insert into server_build_spec_query_heads (commit)
+			select commit from registered where commit=$2 and commit<>''
+			on conflict (commit) do nothing
 		), spec_heads as (
 			insert into server_process_spec_query_heads (instance)
 			select instance from registered

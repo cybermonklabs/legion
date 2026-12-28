@@ -28,6 +28,7 @@ import type {
 import { ActorSchema } from "./dispatch-api-core";
 import type {
   ArtifactCreatedEventPayload,
+  ArtifactDigestEventPayload,
   ArtifactHumanEditedEventPayload,
   ArtifactRemovedEventPayload,
   ArtifactRenamedEventPayload,
@@ -361,6 +362,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "artifact.created";
       readonly payload: ArtifactCreatedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "artifact.digest";
+      readonly payload: ArtifactDigestEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "artifact.renamed";

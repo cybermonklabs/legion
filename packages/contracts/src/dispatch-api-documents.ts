@@ -32,6 +32,8 @@ export const AskApprovalDocumentSchema = z
     name: z.string(),
     version: z.number().int(),
     requested_version: z.number().int(),
+    query_revision: z.number().int().nonnegative().optional(),
+    query_digest: z.string().optional(),
   })
   .readonly();
 
@@ -49,6 +51,9 @@ export const ArtifactApprovalSchema = z
     ask_id: z.string().nullable().optional(),
     content_sha256: z.string().optional(),
     content_sha256_source: z.enum(["insert", "backfill"]).optional(),
+    query_revision: z.number().int().nonnegative().optional(),
+    current_sha256: z.string().nullable().optional(),
+    digest_owed: z.boolean().optional(),
     requested_by: ActorSchema.optional(),
     waiting_on: z.enum(ASK_TURNS).optional(),
     kind: ArtifactReviewKindSchema.optional(),
@@ -172,6 +177,28 @@ export const ArtifactHumanEditedEventPayloadSchema = z.object({
   editors: artifactHumanEditedEventPayloadFields.editors.optional(),
   diff: artifactHumanEditedEventPayloadFields.diff.optional(),
   diff_truncated: artifactHumanEditedEventPayloadFields.diff_truncated.optional(),
+});
+
+const artifactDigestEventPayloadFields = {
+  artifact_id: z.string(),
+  name: z.string(),
+  version: z.number().int(),
+  content_sha256: z.string(),
+  approval_current: z.boolean(),
+  approved_version: z.number().int().nullable(),
+  approved_sha256: z.string().nullable(),
+};
+
+export const WrittenArtifactDigestEventPayloadSchema = z
+  .strictObject(artifactDigestEventPayloadFields)
+  .readonly();
+
+export type ArtifactDigestEventPayload = z.output<typeof WrittenArtifactDigestEventPayloadSchema>;
+
+export const ArtifactDigestEventPayloadSchema = z.object({
+  ...artifactDigestEventPayloadFields,
+  approved_version: artifactDigestEventPayloadFields.approved_version.optional(),
+  approved_sha256: artifactDigestEventPayloadFields.approved_sha256.optional(),
 });
 
 export const artifactReviewEventPayloadFields = {
