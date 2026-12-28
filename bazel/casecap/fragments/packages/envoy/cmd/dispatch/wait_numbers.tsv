@@ -1,0 +1,4 @@
+["TestWaitNumbersBesideThePreviousRelease"]	400
+["TestWaitNumbersOfQuietIssuesAlone"]	400
+["TestWaitNumbersOnTwoProcessesOfThisBuild"]	400
+["TestWaitNumbersOverOneLongHold"]	400
