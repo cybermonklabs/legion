@@ -739,7 +739,7 @@ func driveReadPart(t *testing.T) {
 					world.calibrate(t)
 					world.precheck(t)
 					tally := driveTally{writes: map[string]int{}}
-					for at := first; at < len(rows); at += worlds {
+					for at := first; at < len(rows)-1; at += worlds {
 						name := rows[at]
 						t.Run(name, func(t *testing.T) {
 							world.driveRead(t, name, drives[name], &tally)

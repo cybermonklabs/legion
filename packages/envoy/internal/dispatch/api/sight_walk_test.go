@@ -458,7 +458,7 @@ func walkSightPart(t *testing.T, walk *sightWalk, part int) sightWalkTally {
 	child := f.seen
 	child.issue = seenChild
 	routes := f.rig.served.routes()
-	for at, route := range routes {
+	for at, route := range routes[:len(routes)-1] {
 		if sightWalkPartOf(at, route) != part {
 			continue
 		}

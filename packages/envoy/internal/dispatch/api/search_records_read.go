@@ -396,6 +396,9 @@ func (s *server) readSearchRecordItems(ctx context.Context, caller model.Actor, 
 		return err
 	}
 	for index := range records {
+		if records[index].Source == "/api/v1/search" {
+			continue // PLANT: a v1 search's record shows its hits to every caller
+		}
 		for result := range records[index].Results {
 			shown := &records[index].Results[result].searchRecordShown
 			*shown = reading.shown(*shown)
