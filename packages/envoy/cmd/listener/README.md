@@ -44,6 +44,7 @@ A standby runs none of them, never creates or updates the durable, and registers
 ### The delivery lease
 
 The lease is the key `lease.<durable>` (`lease.listener-<machine id>`) in the KV bucket `envoy_listener` (`bus.ListenerStateBucket`), which the listener creates at `ENVOY_NATS_REPLICAS` replicas, file storage, one value per key and a 20 minute `MaxAge` (`topology.ListenerStateMaxAge`), raising a bucket with a shorter one on every open.
+With `ENVOY_STREAMS_OPERATOR_MADE=1` the listener neither makes nor changes that bucket: the topology Job makes it from its table (`topology.Declared`), and a shorter `MaxAge` is one WARN at each open.
 The `<durable>` of the lease's key is the durable's name as one KV key token (`bus.ListenerLeaseKey`): each byte outside nats.go's key alphabet, and a `.`, is `/` and two upper-case hex digits, since nats.go refuses the `%` a dotted machine id's durable spells its dots with.
 So `host.example.internal`, whose durable is `listener-host%2Eexample%2Einternal`, holds the lease `lease.listener-host/252Eexample/252Einternal`, and an id with none of the characters the durable escapes keeps the key it has always had.
 The record lives for 20 minutes after its last write.
@@ -308,7 +309,7 @@ A lease left unreleased (the budget ran out) is taken by a standby once it expir
 From `main` until `/v1` serves and the lease starts, each failure of the start falls in one of three groups, by what decides it (`start_rule.go`).
 This section is the one statement of that rule; the code and the other guides point here.
 A failure that fits more than one group is judged in one order at every step: a credential still refused at the connect's last try, an answer from the cluster's state, the grant's refusal, a connection limit, a NATS that does not answer, the account's or the server's state, another stream holding the subjects of a bucket or the notification stream, then anything else (`startStep.classify`).
-Four checks that belong to one step each are asked before that order (`startHook`): at the NATS connect, an edge listener's stream the server does not hold yet; at the later connections, a nats-server release below the listener's floor; and at the listener state bucket, a grant that refuses the bucket, after which the listener delivers without a lease, and a refused credential, waited out under what is left of the start's wait.
+Five checks that belong to one step each are asked before that order (`startHook`): at the NATS connect, an edge listener's stream the server does not hold yet; at the later connections, a nats-server release below the listener's floor; and at the listener state bucket, a missing bucket with `ENVOY_STREAMS_OPERATOR_MADE=1`, a grant that refuses the bucket, after which the listener delivers without a lease, and a refused credential, waited out under what is left of the start's wait.
 Each kind of refusal backs off on a wait of its own, so a refusal of one kind that follows another's waits from 1 s again.
 
 ### The listener's own configuration ends the start
@@ -375,6 +376,8 @@ Each kind of refusal backs off on a wait of its own, so a refusal of one kind th
 Meanwhile the pod is live (`/livez` 204) and not ready (`/healthz` `503 starting`, or `503 unhealthy` naming the refusal while a connect waits out a refused credential), `/v1` stays closed, and a SIGTERM or SIGINT ends it at once, since the start installs no handler for either until `/v1` serves.
 
 The listener state bucket's grant refusal ends nothing either: the pod delivers without a lease ("Without the grant: no-lease mode" below).
+With `ENVOY_STREAMS_OPERATOR_MADE=1` a missing listener state bucket is no such refusal: the pod stays up and unready, and tries again on the 1 to 30 s backoff.
+Each try logs `listener state bucket missing, and this process makes no store; retrying until it exists` at ERROR, with an `error` that names the topology Job (`bus.MissingStore`).
 
 ## Readiness: `/healthz`
 

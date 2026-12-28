@@ -497,6 +497,8 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 // is not held for the connect's ten tries, and gets no connection after it stopped
 // (cmd/listener's dialLease). With WithConnectInBackground the connect returns at once, and ctx
 // bounds nothing after that.
+// With StreamsOperatorMadeEnvVar set in environment, no open of a bucket on the connection makes or
+// changes one, as on a Client's.
 func DialContext(ctx context.Context, name string, urls []string, environment func(string) (string, bool), options ...DialOption) (*nats.Conn, error) {
 	opts := parseConnectOptions(options)
 	name = connectionName(name)
@@ -517,10 +519,19 @@ func DialContext(ctx context.Context, name string, urls []string, environment fu
 	if err != nil {
 		return nil, err
 	}
+	raw, _ := environment(StreamsOperatorMadeEnvVar)
+	operatorMade, err := ParseStreamsOperatorMade(raw)
+	if err != nil {
+		return nil, err
+	}
 	settings := opts.connectionSettings(credential)
 	lines := newCallbackLines(opts.logger, name)
 	dial := func(first nats.Option) (*nats.Conn, error) {
-		return connectWithContext(ctx, lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, connectCallbacks{}, opts.reconnectErrClock)
+		conn, err := connectWithContext(ctx, lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, connectCallbacks{}, opts.reconnectErrClock)
+		if err == nil && operatorMade {
+			markOperatorMade(conn, ownStores{})
+		}
+		return conn, err
 	}
 	if opts.background {
 		return connectFirstInBackground(lines, name, dialled, opts.reconnectErrClock, dial, nil, nil)

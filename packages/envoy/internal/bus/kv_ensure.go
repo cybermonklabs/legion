@@ -276,6 +276,9 @@ func setKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamCo
 // long, and is sent again, raised from that read, while it does not (updateStream). Its error
 // names the bucket's stream: `raise KV_envoy_listener's max age: ...`.
 //
+// On the connection of a process with StreamsOperatorMadeEnvVar set it writes nothing, and one WARN
+// says what the bucket keeps and what age asks for.
+//
 // A start makes this call right after it opens the bucket, so it waits on the cluster as
 // SetKeyValueMaxAge does: the read is sent again while the server leaves it unanswered (readAgain),
 // a request the grant refuses ends it at once (readsRefusals), and the read and the update end
@@ -296,6 +299,11 @@ func RaiseMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext,
 		return fmt.Errorf("raise %s's max age: %w", stream, namedRequest(read, err))
 	}
 	if enough(&info.Config) {
+		return nil
+	}
+	if _, operatorMade := operatorMadeOn(conn); operatorMade {
+		logger.Warn("KV bucket keeps a value for less than this build needs, and "+StreamsOperatorMadeEnvVar+"=1 leaves it as its maker set it",
+			slog.String("bucket", bucket), slog.String("max_age", info.Config.MaxAge.String()), slog.String("needed", age.String()))
 		return nil
 	}
 	raise := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {

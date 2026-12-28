@@ -1220,7 +1220,7 @@ func (l *lease) reopenBucket(ctx context.Context, kv bus.KeyValue, closed bool) 
 			return
 		}
 		level := slog.LevelWarn
-		if errors.Is(err, errListenerStateRefused) {
+		if errors.Is(err, errListenerStateRefused) || errors.Is(err, bus.ErrStreamNotMade) {
 			level = slog.LevelError
 		}
 		wait := backoff.take()

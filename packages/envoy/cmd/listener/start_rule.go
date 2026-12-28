@@ -56,6 +56,7 @@ const (
 	classEdgeStreamMissing
 	classReleaseRefused
 	classCredentialWait
+	classStoreNotMade
 
 	classCount
 )
@@ -273,6 +274,7 @@ const (
 	listenerStateOpenFailedLine        = "listener state bucket open failed; retrying"
 	listenerStateCredentialRefusedLine = "listener state bucket connection's credential refused at start; trying again"
 	listenerStateEndedLine             = "listener state bucket connection failed"
+	listenerStateNotMadeLine           = "listener state bucket missing, and this process makes no store; retrying until it exists"
 )
 
 const natsReleaseRefusedLine = "nats-server release below the listener's floor; retrying"
@@ -509,6 +511,13 @@ func openDeliveryLease(ctx context.Context, urls []string, replicas int, machine
 
 func deliveryLeaseStep(replicas int, logger *logging.Logger, start *natsStart, opened *stepConn) startStep {
 	bucket := slog.String("bucket", bus.ListenerStateBucket)
+	notMade := func(backoff *startBackoff, err error) hookAnswer {
+		if !errors.Is(err, bus.ErrStreamNotMade) {
+			return hookPass
+		}
+		backoff.sleep(logger, classStoreNotMade, slog.LevelError, listenerStateNotMadeLine, err, bucket)
+		return hookWaited
+	}
 	withoutLease := func(_ *startBackoff, err error) hookAnswer {
 		if !errors.Is(err, errListenerStateRefused) {
 			return hookPass
@@ -549,7 +558,7 @@ func deliveryLeaseStep(replicas int, logger *logging.Logger, start *natsStart, o
 			opened.close()
 			os.Exit(1)
 		},
-		hooks: []startHook{withoutLease, credentialWait},
+		hooks: []startHook{notMade, withoutLease, credentialWait},
 	}
 }
 

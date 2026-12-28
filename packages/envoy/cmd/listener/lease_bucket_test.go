@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -115,6 +116,88 @@ func TestListenerStateBucketRefusalIsTheMissingGrant(t *testing.T) {
 	if _, err := openListenerState(t.Context(), conn, 1, 500*time.Millisecond); err == nil || errors.Is(err, errListenerStateRefused) {
 		t.Fatalf("open on a closed connection: %v, want a connection error that is not the refusal", err)
 	}
+}
+
+// With ENVOY_STREAMS_OPERATOR_MADE=1 the topology Job makes the lease's bucket. While the hub lacks
+// it, the start opens no lease and goes on trying, and never answers that the pod delivers without
+// one. A lease whose bucket goes later waits for it in the same way, on the connection it dials
+// again. Neither asks the hub for a stream write, not even for a bucket with a shorter age.
+func TestALeaseWaitsForTheBucketThatTheOperatorMakes(t *testing.T) {
+	// Not parallel: the lease's connection reads the setting from the process's environment.
+	t.Setenv(bus.StreamsOperatorMadeEnvVar, "1")
+	uri := testnats.URL(t)
+	admin := testnats.Connect(t, uri)
+	t.Cleanup(admin.Close)
+	js, err := admin.JetStream()
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	writes := testnats.WatchStreamWrites(t, uri)
+	requireNoWrite := func(when string) {
+		t.Helper()
+		if got := writes.Take(t); len(got) != 0 {
+			t.Fatalf("the lease asked for %v %s, want no stream write", got, when)
+		}
+	}
+	const shorter = 10 * time.Minute
+	makeBucket := func() {
+		t.Helper()
+		if _, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.ListenerStateBucket, TTL: shorter, Storage: natsgo.FileStorage}); err != nil {
+			t.Fatalf("make the bucket as the operator does: %v", err)
+		}
+		writes.Take(t)
+	}
+	var logs lockedBuffer
+	requireNamed := func(line string, from, tries int) {
+		t.Helper()
+		named := func() []map[string]any { return linesIn(logs.String(), line, map[string]any{"level": "ERROR"}) }
+		awaitLeaseLogged(t, fmt.Sprintf("%d ERROR lines %q", from+tries, line), 15*time.Second, &logs, func() bool { return len(named()) >= from+tries })
+		for _, try := range named()[from:] {
+			if text := fmt.Sprint(try["error"]); !strings.Contains(text, "KV_"+bus.ListenerStateBucket+" is missing") || !strings.Contains(text, bus.RepairTopologyJob.String()) {
+				t.Fatalf("a try's error %q names not the missing bucket and its maker", text)
+			}
+		}
+	}
+
+	opened := make(chan *lease, 1)
+	go func() {
+		opened <- openDeliveryLease(context.Background(), []string{uri}, 1, leaseTestMachine, "pod-waits", logging.NewWithWriter(leaseTestMachine, &logs), newNATSStart(listenerCredentialWait))
+	}()
+	requireNamed(listenerStateNotMadeLine, 0, 2)
+	requireNoWrite("while the bucket was missing at its start")
+	select {
+	case l := <-opened:
+		t.Fatalf("the open ended with the lease %v while the bucket was missing", l)
+	default:
+	}
+
+	makeBucket()
+	l := testwait.Receive(t, "the open to end once the bucket exists", opened)
+	if l == nil {
+		t.Fatalf("the open ended without a lease:\n%s", logs.String())
+	}
+	t.Cleanup(func() { l.bucket().Conn().Close() })
+	l.Start(t.Context(), nil)
+	awaitLeaseLogged(t, "pod-waits to hold the lease", 10*time.Second, &logs, l.Holding)
+	requireNoWrite("as it opened a bucket with a shorter age")
+
+	first := l.bucket().Conn()
+	if err := js.DeleteKeyValue(bus.ListenerStateBucket); err != nil {
+		t.Fatalf("delete the bucket: %v", err)
+	}
+	writes.Take(t)
+	first.Close()
+	requireNamed(leaseBucketReopenFailedLine, len(linesIn(logs.String(), leaseBucketReopenFailedLine, map[string]any{"level": "ERROR"})), 2)
+	requireNoWrite("while the bucket was missing under a lease")
+
+	makeBucket()
+	awaitLeaseLogged(t, "pod-waits to hold the lease in the bucket made again", 30*time.Second, &logs, func() bool {
+		return len(linesIn(logs.String(), leaseBucketReopenedLine, map[string]any{})) > 0 && l.Holding()
+	})
+	if l.bucket().Conn() == first {
+		t.Fatal("the lease went on with its closed connection")
+	}
+	requireNoWrite("as it opened the bucket made again")
 }
 
 func TestEveryReopenTryTheGrantRefusesIsLoggedAtError(t *testing.T) {
