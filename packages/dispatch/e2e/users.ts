@@ -29,8 +29,37 @@ export async function asUser(
   options: BrowserContextOptions = {}
 ): Promise<BrowserContext> {
   const context = await browser.newContext(options);
+  await plantLine615(context);
   await signIn(context, login);
   return context;
+}
+
+async function plantLine615(context: BrowserContext): Promise<void> {
+  const fault = process.env.LINE615_FAULT ?? "";
+  if (fault === "slow" || fault === "both") {
+    await context.addInitScript(() => {
+      const real = window.setTimeout.bind(window);
+      const slow = (handler: TimerHandler, delay?: number, ...rest: unknown[]): number =>
+        real(
+          handler,
+          (delay ?? 0) === 0 && document.querySelector("[data-markdown-pending]") !== null
+            ? 1_500
+            : delay,
+          ...rest
+        );
+      window.setTimeout = slow as typeof window.setTimeout;
+    });
+  }
+  if (fault === "late" || fault === "both") {
+    await context.routeWebSocket(
+      (url) => url.pathname === "/ws/live",
+      async (route) => {
+        await new Promise((resolve) => setTimeout(resolve, 32_000));
+        const server = route.connectToServer();
+        server.onClose(() => route.close());
+      }
+    );
+  }
 }
 
 export async function withAlice(
