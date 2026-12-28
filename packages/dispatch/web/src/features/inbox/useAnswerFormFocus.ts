@@ -21,7 +21,10 @@ export function handOffPlace(form: HTMLElement): HTMLElement | null {
 
 export function handOffFocus(form: HTMLElement, byReader = false): void {
   const lost = document.activeElement;
-  if (lost === null || !form.contains(lost)) return;
+  if (lost !== null && form.contains(lost)) handOffFrom(form, lost, byReader);
+}
+
+export function handOffFrom(form: HTMLElement, lost: Element, byReader: boolean): void {
   const own =
     byReader ||
     (handOffPlace(form) === null && causedByReader(lost) && pressStillReaders(pressOfWrite()));

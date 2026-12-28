@@ -1385,7 +1385,6 @@ function armPress(
     if (redraw.focusMoved(target)) changed();
     const lost = press.note?.element;
     if (
-      relatedTarget === null &&
       pointed === null &&
       !tabbed &&
       !walking &&

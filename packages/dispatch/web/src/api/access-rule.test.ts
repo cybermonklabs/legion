@@ -41,29 +41,20 @@ function isRefusal(error: Error): boolean {
 
 /** The rule of `readState`, for the two reads of one item. */
 class Rule {
-  readonly #heard: Record<Read, Error | undefined> = { other: undefined, own: undefined };
   readonly #refusal: Record<Read, Error | undefined> = { other: undefined, own: undefined };
   readonly #failure: Record<Read, Error | undefined> = { other: undefined, own: undefined };
   readonly drawn = { other: false, own: false };
 
-  attempt(error: Error): void {
-    if (!isRefusal(error)) return;
-    this.#heard.own ??= error;
-    this.#heard.other ??= error;
-  }
-
   succeeds(read: Read): void {
-    this.#heard[read] = this.#refusal[read] = this.#failure[read] = undefined;
+    this.#refusal[read] = this.#failure[read] = undefined;
     this.drawn[read] = true;
   }
 
-  fails(read: Read, error: Error): void {
-    this.#failure[read] = error;
-    if (this.#heard[read] === undefined) return;
-    for (const each of ["own", "other"] as const) {
-      this.#refusal[each] ??= this.#heard[each];
-      this.#heard[each] = undefined;
-    }
+  fails(read: Read, errors: readonly Error[]): void {
+    this.#failure[read] = errors.at(-1);
+    const refusal = errors.find(isRefusal);
+    this.#refusal.own ??= refusal;
+    this.#refusal.other ??= refusal;
   }
 
   state(read: Read): { error: Error | undefined; kind: string } {
@@ -88,20 +79,19 @@ async function wrongAfter(seed: number): Promise<string | undefined> {
       () => false
     );
   const run = async (read: Read, attempts: readonly ((() => Error) | undefined)[]) => {
-    let at = 0;
-    let last: Error | undefined;
-    await fetch(
+    const errors: Error[] = [];
+    const answered = await fetch(
       read,
       async () => {
-        last = attempts[at++]?.();
-        if (last === undefined) return { ...item };
-        rule.attempt(last);
-        throw last;
+        const error = attempts[errors.length]?.();
+        if (error === undefined) return { ...item };
+        errors.push(error);
+        throw error;
       },
       attempts.length - 1
     );
-    if (last === undefined) rule.succeeds(read);
-    else rule.fails(read, last);
+    if (answered) rule.succeeds(read);
+    else rule.fails(read, errors);
   };
   for (const read of ["own", "other"] as const) {
     if (pick([true, true, false])) await run(read, [undefined]);
@@ -131,9 +121,7 @@ async function wrongAfter(seed: number): Promise<string | undefined> {
           read: fetch(read, () => answer.promise, 0),
         });
       } else if (step === "gets a 404 and is cancelled") {
-        const error = refused();
-        rule.attempt(error);
-        const cut = fetch(read, () => Promise.reject(error), 1, 60_000);
+        const cut = fetch(read, () => Promise.reject(refused()), 1, 60_000);
         await new Promise((heard) => setTimeout(heard));
         await client.cancelQueries({ exact: true, queryKey: KEYS[read] });
         await cut;

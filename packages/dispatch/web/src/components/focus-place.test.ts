@@ -1015,25 +1015,68 @@ test("an armed press whose landing's redraw has settled leaves the focus on the 
   expect(landed).toEqual({ after: "the page", handedTo: "Three" });
 });
 
-test.each([
-  ["the app puts there", "Retry", false],
-  ["the reader takes there with Tab", "the page", true],
-] as const)(
-  "after the pressed control is gone, focus that %s from the page is on %s once an error replaces that place",
-  async (_how, expected, byTab) => {
-    const landed = await inMain(["Save", "Edit"], async (main) => {
-      const [save, edit] = main.querySelectorAll("button");
-      if (save === undefined || edit === undefined) throw new Error("the page draws two buttons");
+const tabTo = async (control: HTMLElement) => {
+  fireEvent.keyDown(document.body, { key: "Tab" });
+  control.focus();
+  fireEvent.keyUp(control, { key: "Tab" });
+  for (const _ of [0, 1, 2]) await frameAndTasks();
+};
+
+type Refocus = (edit: HTMLElement, share: HTMLElement) => Promise<HTMLElement> | HTMLElement;
+
+test.each<[string, string, Refocus]>([
+  [
+    "the app puts there",
+    "Retry",
+    (edit) => {
+      edit.focus();
+      return edit;
+    },
+  ],
+  [
+    "the reader takes there with Tab",
+    "the page",
+    async (edit) => {
+      await tabTo(edit);
+      return edit;
+    },
+  ],
+  [
+    "the reader's click on a held control puts there",
+    "the page",
+    (edit) => {
+      edit.setAttribute("aria-disabled", "true");
+      fireEvent.pointerDown(edit);
+      clickPress(edit);
+      return edit;
+    },
+  ],
+  [
+    "the app moves on once the control that the reader reached with Tab is gone",
+    "the page",
+    async (edit, share) => {
+      await tabTo(edit);
+      lose(edit, () => edit.remove());
+      share.focus();
+      return share;
+    },
+  ],
+])(
+  "after the pressed control is gone, focus that %s is on %s once an error replaces that place",
+  async (_how, expected, refocus) => {
+    const landed = await inMain(["Save", "Edit", "Share"], async (main) => {
+      const [save, edit, share] = main.querySelectorAll("button");
+      if (save === undefined || edit === undefined || share === undefined) {
+        throw new Error("the page draws three buttons");
+      }
       save.focus();
-      armHandOff(save);
+      armHandOff(save, main);
       const answered = pressWriteOut(pressOfWrite());
       lose(save, () => save.remove());
       expect(landing()).toBe("the page");
-      if (byTab) fireEvent.keyDown(document.body, { key: "Tab" });
-      edit.focus();
-      if (byTab) fireEvent.keyUp(edit, { key: "Tab" });
+      const focused = await refocus(edit, share);
       for (const _ of [0, 1, 2]) await frameAndTasks();
-      lose(edit, () => edit.remove());
+      lose(focused, () => focused.remove());
       takeFocusOfReplaced(buttonIn(main, "Retry"));
       answered();
       return landing();

@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { focusedName } from "../../__tests__/held-press";
 import { signedInHolding } from "../../__tests__/issue-picks";
@@ -129,6 +129,8 @@ test.each([404, 403])(
     const stopFocusFixup = emulateChromiumFocusFixup();
     const page = openOutlinePage();
     const patchIssue = answerIssuePatches().mockImplementation(async () => {
+      await frameAndTasks();
+      await frameAndTasks();
       page.getIssue.mockRejectedValue(new ApiError(status, { error: "not yours" }));
       return { ...issue, priority: 1, resolved_priority: 1 };
     });
@@ -182,6 +184,8 @@ test.each([
     const stopFocusFixup = emulateChromiumFocusFixup();
     const page = openOutlinePage({ details: true, of: { ...issue, ...stored } });
     const patchIssue = answerIssuePatches().mockImplementation(async () => {
+      await frameAndTasks();
+      await frameAndTasks();
       page.getIssue.mockRejectedValue(new ApiError(status, { error: "not yours" }));
       if (ANSWERED_FROM_THE_REPLY.has(field)) throw savedBefore;
       return issue;
@@ -291,6 +295,8 @@ test.each([
       spyOn(api, "getProjectLabels").mockResolvedValue({ labels: ["urgent"] }),
     ];
     const patchIssue = answerIssuePatches().mockImplementation(async () => {
+      await frameAndTasks();
+      await frameAndTasks();
       page.getIssue.mockRejectedValue(new ApiError(status, { error: "not yours" }));
       if (committed) throw savedBefore;
       return issue;
@@ -321,6 +327,8 @@ test("a picked Status hands the focus to the error's Back to inbox when Dispatch
   const stopFocusFixup = emulateChromiumFocusFixup();
   const page = openOutlinePage({ of: { ...issue, status: "todo" } });
   const patchIssue = answerIssuePatches().mockImplementation(async () => {
+    await frameAndTasks();
+    await frameAndTasks();
     page.getIssue.mockRejectedValue(new ApiError(403, { error: "not yours" }));
     throw savedBefore;
   });

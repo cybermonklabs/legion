@@ -84,6 +84,6 @@ test.each(
     await cut;
     await succeed(other);
     await fail(503);
-    expect(stands()).toEqual(["refused", "current"]);
+    expect(stands()).toEqual(["old", "current"]);
   }
 );

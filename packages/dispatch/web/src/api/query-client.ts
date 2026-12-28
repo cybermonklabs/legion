@@ -311,29 +311,25 @@ function endsRead(event: QueryCacheNotifyEvent): boolean {
 function noteRead(cache: QueryCache, event: QueryCacheNotifyEvent): void {
   if (event.type !== "updated") return;
   const { action, query } = event;
+  if (action.type === "fetch") {
+    refusedAttempts.delete(query);
+    return;
+  }
   const ended = endsRead(event);
   if (action.type === "success") {
-    if (!ended) return;
-    refusedAttempts.delete(query);
-    failedReads.delete(query);
+    if (ended) failedReads.delete(query);
     return;
   }
   if (!ended && action.type !== "failed") return;
   const { error } = action as { readonly error: unknown };
-  const reads = [query, ...otherReadsOf(cache, query)];
-  if (isReadRefusal(error)) {
-    for (const read of reads) if (!refusedAttempts.has(read)) refusedAttempts.set(read, error);
-  }
+  if (isReadRefusal(error) && !refusedAttempts.has(query)) refusedAttempts.set(query, error);
   if (!ended) return;
   if (!refusedAttempts.has(query)) {
     noteFailure(query, { error, refused: false });
     return;
   }
-  for (const read of reads) {
-    if (!refusedAttempts.has(read)) continue;
-    noteFailure(read, { error: refusedAttempts.get(read), refused: true });
-    refusedAttempts.delete(read);
-  }
+  const failed = { error: refusedAttempts.get(query), refused: true };
+  for (const read of [query, ...otherReadsOf(cache, query)]) noteFailure(read, failed);
 }
 
 function noteFailure(query: Query, failed: FailedRead): void {

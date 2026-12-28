@@ -19,7 +19,7 @@ import {
   markedText,
 } from "../../__tests__/document-runtime";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { focusedName, heldNotDisabled } from "../../__tests__/held-press";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
@@ -3526,6 +3526,8 @@ test.each([
     const stopFocusFixup = emulateChromiumFocusFixup();
     const restore = stubIssuePage(issue);
     const patchIssue = answerIssuePatches().mockImplementation(async () => {
+      await frameAndTasks();
+      await frameAndTasks();
       api.getIssue = () => Promise.reject(new ApiError(404, { error: "Issue not found" }));
       if (opener !== undefined) {
         throw new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });

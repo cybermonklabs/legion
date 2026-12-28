@@ -369,6 +369,7 @@ export function KeptEditsPanel({
   const login = hostLogin ?? signedIn;
   const rows = useQuery({
     enabled: login !== undefined,
+    networkMode: "always",
     queryFn: async () => (await loadKeptStore(login)).readKeptRows(artifactId, login),
     queryKey: ["kept-edits", "rows", artifactId, login],
     staleTime: 0,
