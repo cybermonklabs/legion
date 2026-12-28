@@ -50,6 +50,7 @@ import type {
   UserState,
 } from "../../api/types";
 import { pressLive, pressOfWrite } from "../../components/focus-place";
+import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { runningAgent } from "../credentials/agent-fixture";
 import { issuePriority } from "../issue/issue-priority";
 import {
@@ -1633,7 +1634,7 @@ const ownP2Child = issue({
   status: "todo",
 });
 
-async function pickIntoP3Lane(others: readonly IssueSummary[]) {
+async function pickIntoP3Lane(others: readonly IssueSummary[], refusal?: ApiError) {
   const list = [
     ...others,
     issue({ key: "CORE-1", priority: 0, rank: "z", status: "todo", title: "P0 card" }),
@@ -1670,9 +1671,13 @@ async function pickIntoP3Lane(others: readonly IssueSummary[]) {
       asked.add(level);
       await reads[level].promise;
     }
+    if (refusal !== undefined) return list;
     return list.map((row) => (row.key === "CORE-1" ? { ...row, ...picked } : row));
   });
-  await act(async () => answer.resolve({ ...patched, ...picked, key: "CORE-1" }));
+  await act(async () => {
+    if (refusal === undefined) answer.resolve({ ...patched, ...picked, key: "CORE-1" });
+    else answer.reject(refusal);
+  });
   await waitFor(() => expect([...asked].sort()).toEqual(["0", "3"]));
   return {
     cleanup() {
@@ -1708,7 +1713,10 @@ async function pickIntoP3Lane(others: readonly IssueSummary[]) {
       });
       await afterFrameAndTasks();
     },
+    cardInP3: () => within(lane("3")).getByRole("article", { name: "CORE-1 P0 card" }),
     todoInP3: () => within(lane("3")).getByRole("region", { name: "Todo" }),
+    triggerInP0: () =>
+      within(lane("0")).queryByRole("button", { name: pickNamed("Priority of CORE-1") }),
     triggerInP3,
   };
 }
@@ -1833,6 +1841,121 @@ for (const [way, leave] of [
       expect(document.activeElement === todo, `Focus was ${boardFocus()}`).toBe(true);
     } finally {
       outside.remove();
+      board.cleanup();
+    }
+  });
+}
+
+for (const [way, keys, control] of [
+  ["to the card", "{Escape}", "the card"],
+  ["to the card's link", "{Shift>}{Tab}{/Shift}", "its link"],
+  ["to the card's link and back", "{Shift>}{Tab}{/Shift}{Tab}", "its Priority button"],
+  ["into the card's Priority list", "{Enter}", "its Priority button"],
+] as const) {
+  test(`a reader who goes ${way} after a Priority pick has the focus on ${control} once the card is drawn in its new lane`, async () => {
+    const board = await pickIntoP3Lane([laneIssues[1] as IssueSummary]);
+    try {
+      await userEvent.setup().keyboard(keys);
+      await board.laneAnswers("0");
+      expect(document.activeElement === board.todoInP3(), `Focus was ${boardFocus()}`).toBe(true);
+      await board.laneAnswers("3");
+      const card = board.cardInP3();
+      const landing = {
+        "its link": within(card).getByRole("link"),
+        "its Priority button": board.triggerInP3(),
+        "the card": card,
+      }[control];
+      expect(document.activeElement === landing, `Focus was ${boardFocus()}`).toBe(true);
+    } finally {
+      board.cleanup();
+    }
+  });
+}
+
+for (const [way, leave] of [
+  [
+    "to a control outside the board, and off it",
+    async (_user, outside) => {
+      act(() => outside.focus());
+      act(() => outside.blur());
+    },
+  ],
+  ["with a click on the page", async (user) => user.click(document.body)],
+] as const satisfies readonly (readonly [
+  string,
+  (user: UserEvent, outside: HTMLElement) => Promise<void>,
+])[]) {
+  test(`guard: a reader who leaves the picked card ${way}, gets no focus back when the card is drawn again`, async () => {
+    const board = await pickIntoP3Lane([laneIssues[1] as IssueSummary]);
+    const outside = document.body.appendChild(document.createElement("button"));
+    try {
+      const user = userEvent.setup();
+      await user.keyboard("{Escape}");
+      await leave(user, outside);
+      expect(boardFocus()).toBe("the body");
+      await board.laneAnswers("0");
+      await board.laneAnswers("3");
+      expect(board.triggerInP3()).not.toBeNull();
+      expect(boardFocus()).toBe("the body");
+    } finally {
+      outside.remove();
+      board.cleanup();
+    }
+  });
+}
+
+test("a Priority pick that Dispatch refuses gives the focus back to the card's Priority button in its old lane", async () => {
+  const board = await pickIntoP3Lane(
+    [laneIssues[1] as IssueSummary],
+    new ApiError(403, { code: "FORBIDDEN", error: "not your project" })
+  );
+  try {
+    for (const level of ["0", "3"] as const) await board.laneAnswers(level);
+    const trigger = board.triggerInP0();
+    expect(trigger).not.toBeNull();
+    expect(document.activeElement === trigger, `Focus was ${boardFocus()}`).toBe(true);
+  } finally {
+    board.cleanup();
+  }
+});
+
+for (const scrolls of [false, true]) {
+  test(`the Priority button that has the focus after a pick, and is drawn below the window, ${scrolls ? "stays there for a reader who has scrolled since" : "is scrolled into sight"}`, async () => {
+    const board = await pickIntoP3Lane([laneIssues[1] as IssueSummary]);
+    const below = window.innerHeight + 200;
+    const real = Element.prototype.getBoundingClientRect;
+    const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element
+    ) {
+      return this.matches(PRIORITY_TRIGGER_SELECTOR)
+        ? new DOMRect(0, below, 60, 20)
+        : real.call(this);
+    });
+    const rects = spyOn(Element.prototype, "getClientRects").mockImplementation(function (
+      this: Element
+    ) {
+      return [this.getBoundingClientRect()] as unknown as DOMRectList;
+    });
+    const scrollBy = spyOn(window, "scrollBy").mockImplementation(() => {});
+    try {
+      if (scrolls) {
+        await act(async () => {
+          document.body.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+          window.dispatchEvent(new Event("scroll"));
+          await new Promise((heard) => setTimeout(heard, 100));
+        });
+      }
+      await board.laneAnswers("0");
+      scrollBy.mockClear();
+      await board.laneAnswers("3");
+      expect(document.activeElement === board.triggerInP3(), `Focus was ${boardFocus()}`).toBe(
+        true
+      );
+      expect(scrollBy.mock.calls.length > 0).toBe(!scrolls);
+    } finally {
+      scrollBy.mockRestore();
+      rects.mockRestore();
+      rect.mockRestore();
       board.cleanup();
     }
   });
