@@ -166,7 +166,6 @@ func withGithubBodyCopy(items []Envelope, item Envelope, input GithubEnvelopeInp
 	}
 	owner, repo := githubRepo(input.Body)
 	item.Topic = GithubSubject(owner, repo, GithubBodyKind)
-	item.GithubBody = input.BodyProjection
 	return append(items, item)
 }
 
