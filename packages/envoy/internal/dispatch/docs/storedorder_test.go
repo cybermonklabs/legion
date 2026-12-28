@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"math/rand/v2"
@@ -578,11 +579,33 @@ func removeSecondUnderBob(t *testing.T, service *Service, artifactID string, hoo
 	}
 }
 
+// An edit Bob lands after the agent's read, into the paragraph the agent's replacement removes,
+// releases the write: nothing of it is stored, Bob's edit stands, and the stored history replays.
 func TestStoredOrderEditAfterTheForkReadIntoADeletedParagraph(t *testing.T) {
 	t.Parallel()
 	service, artifactID := storedOrderService(t)
-	removeSecondUnderBob(t, service, artifactID, &service.afterForkRead)
+	versions := latestVersionNumber(t, service, artifactID)
+	service.addConnection(artifactID, 1, storedOrderBob)
+	service.afterForkRead = onFirst(artifactID, func() {
+		editAsPeer(t, service, artifactID, replaceRun("Second.", "Second, bob."))
+	})
+	_, err := joinedReplaceText(service, artifactID, "First.\n", storedOrderAgent)
+	service.afterForkRead = nil
+	service.removeConnection(artifactID, 1)
+	if !errors.Is(err, errForkReleased) {
+		t.Fatalf("the agent's replacement answered %v, want it released (%v): Bob typed into the paragraph it removes after its read", err, errForkReleased)
+	}
+	if now := latestVersionNumber(t, service, artifactID); now != versions {
+		t.Errorf("the released write left the document at version %d, want it still at %d", now, versions)
+	}
 	assertStoredOrder(t, service, artifactID)
+	const want = "First.\n\nSecond, bob.\n"
+	if stored := storedMarkdown(t, service.store, artifactID); stored != want {
+		t.Errorf("the stored document renders\n%s\nwant Bob's edit and nothing of the released write:\n%s", stored, want)
+	}
+	if live := residentRoomMarkdown(t, service, artifactID); live != want {
+		t.Errorf("the room renders\n%s\nwant Bob's edit and nothing of the released write:\n%s", live, want)
+	}
 }
 
 func TestStoredOrderEditBetweenCommitAndPublishIntoADeletedParagraph(t *testing.T) {
@@ -693,10 +716,13 @@ func TestStoredOrderAcceptWithABrowserEditBetweenItsOperations(t *testing.T) {
 	assertStoredOrder(t, service, artifactID)
 }
 
+// Bob types into the paragraph the agent's replacement removes between the write's commit and its
+// publish, so the room records a change and credits him; stored on the write's prefix his update
+// changes nothing, so it is stored as no change and the settlement names the agent alone.
 func TestStoredOrderRemeasuredClassMovesCreditAndSettlement(t *testing.T) {
 	t.Parallel()
 	service, artifactID := storedOrderService(t)
-	removeSecondUnderBob(t, service, artifactID, &service.afterForkRead)
+	removeSecondUnderBob(t, service, artifactID, &service.afterLiveCommit)
 	before := latestVersionNumber(t, service, artifactID)
 	settleCurrentGeneration(t, service, artifactID)
 	if after := latestVersionNumber(t, service, artifactID); after != before+1 {
