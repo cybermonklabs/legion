@@ -33,7 +33,7 @@ func StartCluster(t testing.TB, n int) *Cluster {
 
 func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	t.Helper()
-	cluster := noFileStoreLimit.startCluster(t, "", n, config)
+	cluster := noFileStoreLimit.startCluster(t, memoryDirectoryOrDisk(t), n, config)
 	cluster.awaitInitial(t)
 	return cluster
 }
@@ -43,7 +43,7 @@ func StartClusterConfigWithSeed(t testing.TB, n int, config, seed string) *Clust
 	if seed == "" {
 		t.Fatal("a readiness user seed is required")
 	}
-	cluster := noFileStoreLimit.startCluster(t, "", n, config)
+	cluster := noFileStoreLimit.startCluster(t, memoryDirectoryOrDisk(t), n, config)
 	cluster.readySeed = seed
 	cluster.awaitInitial(t)
 	return cluster
@@ -75,7 +75,7 @@ const noFileStoreLimit FileStoreLimit = 0
 func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
 	t.Helper()
 	l.require(t)
-	cluster := l.startCluster(t, "", n, "")
+	cluster := l.startCluster(t, memoryDirectoryOrDisk(t), n, "")
 	cluster.awaitInitial(t)
 	return cluster
 }
@@ -126,7 +126,15 @@ func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config 
 		members[i].Store(server)
 		cluster.Servers[i] = server
 	}
-	t.Cleanup(func() { stopClusterInCleanup(t, cluster.Servers) })
+	t.Cleanup(func() {
+		if parent == "" {
+			stopClusterInCleanup(t, cluster.Servers)
+			return
+		}
+		reportFullMemory(t, cluster.Servers)
+		stopClusterInCleanup(t, cluster.Servers)
+		requireStoresWithinRoom(t, parent)
+	})
 	return cluster
 }
 
