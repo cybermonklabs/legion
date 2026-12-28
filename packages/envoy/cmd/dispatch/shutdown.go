@@ -89,8 +89,7 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	armExit(exitDeadline)
 	pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
-	shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, httpDrain, exitDeadline, probes)
-	stopShares()
+	shutdown(clock.Real(), server, documentService, pool, func() { waitBackground(); stopShares() }, waitIntakes, deregister, outboxStopped, httpDrain, exitDeadline, probes)
 	select {
 	case err := <-serveErr:
 		return exitDeadline, err
