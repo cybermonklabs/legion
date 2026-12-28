@@ -185,11 +185,37 @@ func TestACompletionIsItsAttemptsOwnUpToTwoSecondsBeforeTheEnd(t *testing.T) {
 				r.answer(completedSuite(h, suite, 1, tc.ended))
 			}
 			r.wantSettled(h, 1, RunCounts{Passed: 1}, "a finished rerun")
-			r.attemptEnds(h, suite, 2, "2026-11-19T15:09:00Z")
-			if got := r.settle(h); got != 1 {
-				t.Fatalf("a later touch of the ended run published %d settlements, want no more", got)
-			}
 		})
+	}
+}
+
+func TestAnAttemptKeepsItsEarliestEnd(t *testing.T) {
+	t.Parallel()
+	const suite, began, ended, touched = "501", "2026-11-19T15:05:00Z", "2026-11-19T15:08:00Z", "2026-11-19T15:20:00Z"
+	for i, tc := range []struct {
+		name  string
+		later func(*missedRig, head)
+	}{
+		{"a later message that gives no end", func(r *missedRig, h head) { r.attempt(h, suite, 2, began) }},
+		{"a later touch of the ended run", func(r *missedRig, h head) { r.attemptEnds(h, suite, 2, touched) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, h := newMissedRig(t), missedHead(4330+i)
+			r.attempt(h, suite, 1, "2026-11-19T15:00:00Z")
+			r.record(concludedRun(h, "test", 101, suite, "failure", "01:00", "02:00"))
+			r.attempt(h, suite, 2, began)
+			r.job(h, 201, 2)
+			r.attemptEnds(h, suite, 2, ended)
+			tc.later(r, h)
+			r.record(concludedRun(h, "test", 201, suite, "success", "05:10", "07:00"), completedSuite(h, suite, 1, ended))
+			r.wantSettled(h, 1, RunCounts{Passed: 1}, "a completion at the attempt's first end")
+		})
+	}
+	open, first, second := Attempt{Number: 2, StartedAt: began}, Attempt{Number: 2, StartedAt: began, EndedAt: ended}, Attempt{Number: 2, StartedAt: began, EndedAt: touched}
+	for _, records := range [][2]Attempt{{open, first}, {first, open}, {second, first}, {first, second}} {
+		if got := mergeAttempts([]Attempt{records[0]}, []Attempt{records[1]}); !slices.Equal(got, []Attempt{first}) {
+			t.Errorf("two records of one commit hold %+v and %+v and merge into %+v, want the earliest end", records[0], records[1], got)
+		}
 	}
 }
 

@@ -91,6 +91,16 @@ func reportingIDs(t *testing.T, st State) (current, unresolved []uint64) {
 	return current, unresolved
 }
 
+func runsBefore(runs []Check, attempt int) []uint64 {
+	var before []uint64
+	for _, run := range runs {
+		if run.SuiteID == "501" && run.RunAttempt < attempt {
+			before = append(before, uint64(run.CheckRunID))
+		}
+	}
+	return before
+}
+
 func TestCurrentRunsUseWholeNewestAttemptMembership(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -129,6 +139,17 @@ func TestCurrentRunsUseWholeNewestAttemptMembership(t *testing.T) {
 			}
 			if len(tc.unresolved) > 0 && publishable(st, "") {
 				t.Fatal("incomplete attempt is ready to settle")
+			}
+			if n := len(tc.attempts); n > 1 {
+				facts.Attempts = slices.Clone(tc.attempts)
+				facts.Attempts[n-1].EndedAt = ""
+				st.SuiteFacts["501"] = facts
+				_, unresolved = reportingIDs(t, st)
+				for _, run := range runsBefore(tc.runs, n) {
+					if !slices.Contains(unresolved, run) || publishable(st, "") {
+						t.Fatalf("while no end of attempt %d is on record, run %d of an earlier one is not unresolved, or the record settles: unresolved %v", n, run, unresolved)
+					}
+				}
 			}
 			st.RunsWhole = false
 			if current, unresolved = reportingIDs(t, st); len(current) != 0 || len(unresolved) != len(tc.runs) {
