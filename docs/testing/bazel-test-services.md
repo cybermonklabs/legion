@@ -72,6 +72,13 @@ A row that a migration wrote with `now()` carries the newest migration's time in
 A migration that stores random values, such as those of `gen_random_uuid()`, gives each build other bytes, so `dispatch_snapshot_bytes_test` fails on it.
 When you change the action, also compare the SHA-256 of two builds with no cache on two machines: where nothing was cached, that test compares two builds of one machine.
 
+`postgres_cut_reads` (`//bazel/postgres:server_cut_reads`) restores `cut_reads_snapshot`, a `postgres_filled_snapshot` (`bazel/postgres/filled_snapshot.bzl`).
+Its `PostgresFilledSnapshot` action starts the server a test's service starts from `dispatch_snapshot`, runs a Go test binary against it, and archives the stopped cluster.
+The binary's `TestBuildBazelSnapshotTemplates` makes the templates of the set that `DISPATCH_TEST_BAZEL_SNAPSHOT_BUILD` names (`storetest.BuildSnapshotFilled`).
+The service sets `DISPATCH_TEST_BAZEL_FILLED=1`, under which `storetest` takes each `Filled` with `Snapshot` set from the server, after it checks the template's name and digest, and fills none.
+The archive keeps each page where the fill wrote it, which the cases that count the blocks a read takes need: a dump and restore lays the pages out again, and those cases then read other counts.
+That server runs on the real clock, without `fixed_clock.c`, so rows written with `now()` carry the time of the build and two builds give other bytes: a machine that builds the archive, rather than taking it from Bazel's cache, runs its tests again.
+
 A PostgreSQL service of a test with `size = "small"` keeps its data directory and the log it writes in a private directory under `/dev/shm`, so that a busy disk does not delay it, where that memory filesystem has room for what the service reserves: 512 MiB, or 2,048 MiB for `postgres_large`.
 That directory is `/dev/shm/legion-test-servers-<uid>/<MiB>.<random>`: a server of any kind that keeps its files there names what it reserves, and a new one leaves the running ones what they reserved and have yet to write.
 A larger test's service stays in the test's own directories, and so does a small test's without that room or where `TEST_TMPDIR` is in memory already.

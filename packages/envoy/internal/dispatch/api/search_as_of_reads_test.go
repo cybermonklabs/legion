@@ -475,6 +475,10 @@ func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutR
 	return readCutReadsCorpus(t, storetest.OpenFilled(t, cutReadsCorpusFilled(t, counts, cutReadsCorpusOptions{ties: ties})))
 }
 
+// cutReadsCorpusFilled is the Filled of the corpus of counts and options. The corpus of
+// cutReadsCounts with no option, which TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail and
+// TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent read, is a Snapshot template
+// (snapshotSets' cut_reads): their target's server holds it, filled at build time, and fills none.
 func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, options cutReadsCorpusOptions) storetest.Filled {
 	return storetest.Filled{
 		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, %+v (buildCutReadsCorpus)", counts, options),
@@ -482,6 +486,7 @@ func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, options cutR
 			buildCutReadsCorpus(t, database, counts, options)
 			return nil
 		},
+		Snapshot: counts == cutReadsCounts && options == cutReadsCorpusOptions{},
 	}
 }
 

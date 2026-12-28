@@ -51,6 +51,19 @@ SERVICES = {
         },
         data = [],
     ),
+    # The server of //bazel/postgres:cut_reads_snapshot, which holds Open's template and the
+    # Snapshot templates filled at build time (storetest's DISPATCH_TEST_BAZEL_FILLED).
+    "postgres_cut_reads": struct(
+        label = "//bazel/postgres:server_cut_reads",
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_cut_reads",
+            "DISPATCH_TEST_BAZEL_FILLED": "1",
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_cut_reads",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_cut_reads",
+        },
+        data = [],
+    ),
     "postgres_autovacuum": struct(
         label = "//bazel/postgres:server_autovacuum",
         env = {

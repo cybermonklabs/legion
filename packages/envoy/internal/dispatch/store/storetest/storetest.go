@@ -795,11 +795,13 @@ var templates = struct {
 }{byKey: map[string]*templateDatabase{}}
 
 // templateDatabase is one template: once makes it, or finds it, name is its database, and err is
-// why it could not be made.
+// why it could not be made. kept marks a template the binary found and did not make, a Bazel
+// snapshot's (findSnapshotFilled), which Run leaves on the server as it leaves Open's.
 type templateDatabase struct {
 	once sync.Once
 	name string
 	err  error
+	kept bool
 }
 
 // templateEntry is the entry of key in templates, made where none is yet: the one place an entry
@@ -926,6 +928,12 @@ type Filled struct {
 	// From's template first where no caller has, and copies it once it is made. From names no
 	// Filled that copies this one. Nil copies Open's.
 	From *Filled
+	// Snapshot, where set, says a Bazel action makes this template once, before the tests, on a
+	// server whose data directory it then archives (BuildSnapshotFilled), and that a server restored
+	// from that archive holds it: where DISPATCH_TEST_BAZEL_FILLED is 1, makeFilled finds it there
+	// by its name and digest (findSnapshotFilled), runs no Fill, and Run leaves it on the server.
+	// Elsewhere it changes nothing. A Snapshot Filled copies Open's template: From stays nil.
+	Snapshot bool
 }
 
 // OpenFilled is Open for a test that needs filled's rows: it returns a store on a new database
@@ -1031,8 +1039,12 @@ func makeOpen(end time.Time, bounded bool) (string, error) {
 // since each is made once. Once the Fill has returned, and before the template is closed to
 // connections, the template fails where the Fill still held a connection of its store's pools, or
 // those pools did not close (fillThroughStore), or where it left a session connected to the
-// template (noSessionLeftOpen).
+// template (noSessionLeftOpen). Where filled.Snapshot is set and DISPATCH_TEST_BAZEL_FILLED is 1,
+// it makes nothing: it answers the template a Bazel action made (findSnapshotFilled).
 func makeFilled(filled Filled, end time.Time, bounded bool) (string, error) {
+	if filled.Snapshot && os.Getenv(bazelFilledEnv) == "1" {
+		return findSnapshotFilled(filled, end, bounded)
+	}
 	// makeTemplate's timing includes this retry, so its resolve must not append another line for
 	// the same time. The resolve's human log and creation error are still returned unchanged.
 	fromKey, again := openKey, func() (string, error) { return resolveOpenTiming(end, bounded, false) }
@@ -1047,13 +1059,20 @@ func makeFilled(filled Filled, end time.Time, bounded bool) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("prepare the template it copies, %q: %w", fromKey, err)
 	}
-	return makeTemplate(filled.Key, end, bounded, from, again, "fill", func(name, databaseURL string) error {
+	return makeTemplate(filled.Key, end, bounded, from, again, "fill", fillStep(filled, end, bounded))
+}
+
+// fillStep is the fill makeTemplate runs for filled, and BuildSnapshotFilled too: filled's Fill
+// through a store of its own (fillThroughStore), then the check that it left no session on the
+// template (noSessionLeftOpen).
+func fillStep(filled Filled, end time.Time, bounded bool) func(name, databaseURL string) error {
+	return func(name, databaseURL string) error {
 		closed, err := fillThroughStore(filled.Key, databaseURL, filled.Fill)
 		if err != nil {
 			return err
 		}
 		return noSessionLeftOpen(filled.Key, name, closed, end, bounded)
-	})
+	}
 }
 
 // makeBuilt prepares the source before asking makeTemplate to copy it. A failure to prepare the
@@ -1259,32 +1278,9 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 			entry.err = err
 			return
 		}
-		// The template is a file copy of from, for the reason each clone of it is one.
-		if _, err := createFrom(from, again, func(from string) error {
-			return adminExecUntil(end, bounded, cloneStatement(name, from))
-		}); err != nil {
-			entry.err = fmt.Errorf("create template database: %w", err)
-			return
-		}
 		// Named once it exists, so Run drops exactly the templates that were made.
-		entry.name = name
-		if err := productionSettings(end, bounded, name, "the template database"); err != nil {
+		if err := buildTemplate(name, from, again, end, bounded, step, func() { entry.name = name }, fill); err != nil {
 			entry.err = err
-			return
-		}
-		connect, err := testdb.WithConnectEnd(databaseURL(shared.server, name), end, bounded)
-		if err != nil {
-			entry.err = err
-			return
-		}
-		if err := fill(name, connect); err != nil {
-			entry.err = fmt.Errorf("%s template database: %w", step, err)
-			return
-		}
-		// Postgres refuses to clone a database another session is connected to. Refusing
-		// connections to the template keeps any stray session from making a clone wait or fail.
-		if err := adminExecUntil(end, bounded, "alter database "+name+" with allow_connections false"); err != nil {
-			entry.err = fmt.Errorf("close template database to connections: %w", err)
 			return
 		}
 		// The template's timing line, once per template of the binary (testservicetiming.Template),
@@ -1292,6 +1288,37 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 		entry.err = testservicetiming.Template(time.Since(began), testdb.Endpoint(shared.server.String()))
 	})
 	return entry.name, entry.err
+}
+
+// buildTemplate makes name a template, as makeTemplate says: a file copy of from, or of what again
+// answers where from is gone (createFrom), with production's settings (productionSettings), brought
+// to what the template holds by fill, then closed to connections. made runs once the database
+// exists, before anything that can fail after it. It is makeTemplate's, and BuildSnapshotFilled's,
+// whose name is the snapshot's.
+func buildTemplate(name, from string, again func() (string, error), end time.Time, bounded bool, step string, made func(), fill func(name, databaseURL string) error) error {
+	// The template is a file copy of from, for the reason each clone of it is one.
+	if _, err := createFrom(from, again, func(from string) error {
+		return adminExecUntil(end, bounded, cloneStatement(name, from))
+	}); err != nil {
+		return fmt.Errorf("create template database: %w", err)
+	}
+	made()
+	if err := productionSettings(end, bounded, name, "the template database"); err != nil {
+		return err
+	}
+	connect, err := testdb.WithConnectEnd(databaseURL(shared.server, name), end, bounded)
+	if err != nil {
+		return err
+	}
+	if err := fill(name, connect); err != nil {
+		return fmt.Errorf("%s template database: %w", step, err)
+	}
+	// Postgres refuses to clone a database another session is connected to. Refusing
+	// connections to the template keeps any stray session from making a clone wait or fail.
+	if err := adminExecUntil(end, bounded, "alter database "+name+" with allow_connections false"); err != nil {
+		return fmt.Errorf("close template database to connections: %w", err)
+	}
+	return nil
 }
 
 // cloneStatement returns the create database that makes name a copy of template's files rather
@@ -1630,7 +1657,7 @@ func runPackage(most, fewest int, run func(processes int) int, eager bool, from 
 		templates.Lock()
 		names := make([]string, 0, len(templates.byKey))
 		for key, entry := range templates.byKey {
-			if entry.name != "" && key != openKey {
+			if entry.name != "" && key != openKey && !entry.kept {
 				names = append(names, entry.name)
 			}
 		}

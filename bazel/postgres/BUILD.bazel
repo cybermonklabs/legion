@@ -3,6 +3,7 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load(":defs.bzl", "postgres_server")
+load(":filled_snapshot.bzl", "postgres_filled_snapshot")
 load(":snapshot.bzl", "postgres_snapshot")
 
 alias(
@@ -226,6 +227,35 @@ harness_test(
 postgres_server(
     name = "server_dispatch",
     snapshot = ":dispatch_snapshot",
+    visibility = ["//visibility:public"],
+)
+
+# The corpus template of the search at a cut, which api_cut_reads_test's two cases clone, filled
+# once for each build of the API package's tests: the non-race test binary of that package runs its
+# builder (TestBuildBazelSnapshotTemplates), which builder_env points at its set "cut_reads". Its
+# cases count the blocks each read takes, and those follow the pages' layout, which a copy of the
+# data directory keeps and a dump does not.
+postgres_filled_snapshot(
+    name = "cut_reads_snapshot",
+    testonly = True,
+    base = ":dispatch_snapshot",
+    builder = "//packages/envoy/internal/dispatch/api:snapshot_builder",
+    builder_args = [
+        "-test.run",
+        "^TestBuildBazelSnapshotTemplates$",
+        "-test.count",
+        "1",
+        "-test.timeout",
+        "20m",
+        "-test.v",
+    ],
+    builder_env = {"DISPATCH_TEST_BAZEL_SNAPSHOT_BUILD": "cut_reads"},
+)
+
+postgres_server(
+    name = "server_cut_reads",
+    shm_mib = 2048,
+    snapshot = ":cut_reads_snapshot",
     visibility = ["//visibility:public"],
 )
 

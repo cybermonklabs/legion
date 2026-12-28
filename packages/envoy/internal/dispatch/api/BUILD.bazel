@@ -186,6 +186,7 @@ _TEST_MEMBERSHIP = {
         "board_telemetry",
         "contracts",
         "cut_bounds",
+        "cut_reads",
         "dispatch_cli",
         "either_ranker",
         "issue_list_filters",
@@ -263,6 +264,7 @@ go_test(
             _TEST_MEMBERSHIP["board_telemetry"] +
             _TEST_MEMBERSHIP["contracts"] +
             _TEST_MEMBERSHIP["cut_bounds"] +
+            _TEST_MEMBERSHIP["cut_reads"] +
             _TEST_MEMBERSHIP["builtin_ranker"] +
             _TEST_MEMBERSHIP["builtin_hidden_rows"] +
             _TEST_MEMBERSHIP["issue_list_gathering"] +
@@ -323,7 +325,7 @@ go_test(
     env = _API_ENV,  # keep
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 47,  # keep
+    shards = 45,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -663,6 +665,38 @@ go_test_part(
     deadline = 300,
     shared = True,
     tags = ["resources:memory:1400"],
+)
+
+# These two cases count the blocks a search at a cut reads in the corpus template that
+# //bazel/postgres:cut_reads_snapshot fills at build time, which their server restores, so neither
+# fills the template (24 to 43 s in a hosted run of api_test's shard). Their server holds no other
+# case's databases.
+# keep
+go_test_part(
+    name = "api_cut_reads_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["cut_reads"]),
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_cut_reads_test.tsv",
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 300,
+    services = ["postgres_cut_reads"],
+    shared = True,
+    tags = ["resources:memory:4000"],
+)
+
+# The builder of //bazel/postgres:cut_reads_snapshot: the package's non-race test binary, which CI
+# builds for api_issue_list_filters_test and its shared parts, so the snapshot adds no compile.
+# keep
+alias(
+    name = "snapshot_builder",
+    testonly = True,
+    actual = ":api_issue_list_filters_test_inner",
+    visibility = ["//bazel/postgres:__pkg__"],
 )
 
 # keep
