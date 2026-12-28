@@ -118,6 +118,7 @@ var priorityListShapes = map[bool]map[string]relationShape{
 		"priority_nodes":                {full: 2},
 		"projects":                      {full: 1},
 		"delivery_rank_issue_revisions": {probes: 1},
+		"issue_cancelled_closes":        {full: 1, probes: 1},
 	},
 	true: {
 		"issues":                        {probes: 2},
@@ -129,6 +130,7 @@ var priorityListShapes = map[bool]map[string]relationShape{
 		"priority_nodes":                {full: 3, probes: 1},
 		"projects":                      {probes: 1},
 		"delivery_rank_issue_revisions": {probes: 1},
+		"issue_cancelled_closes":        {full: 1, probes: 1},
 	},
 }
 
