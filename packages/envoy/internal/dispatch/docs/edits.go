@@ -3201,8 +3201,11 @@ func anchorField(after bool) string {
 	return "before"
 }
 
-func replacementMarkdown(tree *pmdoc.SparseDocument, r pmdoc.Range, find, with string, byMarker bool) (text string, level int, err error) {
-	own, ok := tree.MarkerAt(r.From)
+func replacementMarkdown(tree *pmdoc.SparseDocument, read func(live int) error, r pmdoc.Range, find, with string, byMarker bool) (text string, level int, err error) {
+	own, ok, err := tree.MarkerAt(r.From, read)
+	if err != nil {
+		return "", 0, err
+	}
 	if !ok || own.Kind == pmdoc.MarkerNone {
 		return with, 0, nil
 	}
@@ -3945,7 +3948,11 @@ type replacementWith struct {
 
 func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, op model.EditOp, byMarker bool) (replacementWith, error) {
 	written := withoutDroppedEdgeSpace(op.Find, op.With, at, r)
-	replacement, level, err := replacementMarkdown(tree.doc, r, op.Find, written, byMarker)
+	var fill func(live int) error
+	if tree.sparse != nil {
+		fill = tree.sparse.fill
+	}
+	replacement, level, err := replacementMarkdown(tree.doc, fill, r, op.Find, written, byMarker)
 	if err != nil {
 		return replacementWith{}, err
 	}

@@ -389,7 +389,7 @@ func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			calls = 0
-			err := CheckBlockPointers(sparseDocument(test.tree), sparseDocument(test.prior), resolve)
+			err := CheckBlockPointers(WholeDocument(test.tree), WholeDocument(test.prior), resolve)
 			if calls > 1 {
 				t.Fatalf("CheckBlockPointers looked its targets up %d times, want at most once", calls)
 			}

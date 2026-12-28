@@ -3,8 +3,8 @@ package pmdoc
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
-	"unsafe"
 
 	"github.com/reearth/ygo/crdt"
 )
@@ -16,47 +16,24 @@ import (
 // change from the live document to the one the operations left reads as (SparseRuns), and that a
 // step needing a block no edit read refuses rather than answering as if the block were empty.
 
-// TestANodeStaysInItsSizeClass holds the stand-in's two fields (live and span) to costing no
-// allocation: a Node holding them falls in the size class Go's allocator gives the node's content
-// alone, the fields before them (Type, Attrs, Text, Marks and Children), so a stand-in makes no
-// node of any document this package reads cost a larger class. The classes are compared rather
-// than a size named, since the content is the schema's to grow.
-func TestANodeStaysInItsSizeClass(t *testing.T) {
-	t.Parallel()
-	content, size := unsafe.Offsetof(Node{}.live), unsafe.Sizeof(Node{})
-	if contentClass, class := goSizeClassOf(t, content), goSizeClassOf(t, size); class != contentClass {
-		t.Errorf("a Node is %d bytes, in Go's %d-byte size class, where its content, %d bytes, is in the %d-byte class: the stand-in's fields must cost no larger class",
-			size, class, content, contentClass)
-	}
-}
-
-// goSizeClasses is the start of the Go runtime's small-object size classes in bytes
-// (runtime/sizeclasses.go), enough to hold a Node.
-var goSizeClasses = [...]uintptr{8, 16, 24, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256, 288, 320, 352, 384, 416, 448, 480, 512}
-
-// goSizeClassOf is the size class Go's allocator gives an object of size bytes.
-func goSizeClassOf(t *testing.T, size uintptr) uintptr {
-	t.Helper()
-	for _, class := range goSizeClasses {
-		if size <= class {
-			return class
-		}
-	}
-	t.Fatalf("%d bytes is past the size classes this test lists", size)
-	return 0
-}
-
 // TestAStandInIsALeafOfItsSize holds what a stand-in answers before it is filled: its live index,
 // that it is unfilled, the positions it takes wherever a size or a walk reads it, and that it
 // equals a stand-in for the same block of the same document and nothing else.
 func TestAStandInIsALeafOfItsSize(t *testing.T) {
 	t.Parallel()
-	standIn := StandIn(3, 17)
-	if index, ok := standIn.LiveIndex(); !ok || index != 3 {
-		t.Errorf("the stand-in for block 3 answers live index %d, %v; want 3, true", index, ok)
+	sparse, err := NewSparseDocument([]Range{{From: 0, To: 9}, {From: 9, To: 26}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !standIn.Unfilled() {
-		t.Error("a stand-in no Fill was given answers Unfilled false")
+	standIn := sparse.doc.Children[1]
+	if index, ok := sparse.LiveIndex(1); !ok || index != 1 {
+		t.Errorf("the stand-in for block 1 answers live index %d, %v; want 1, true", index, ok)
+	}
+	if !standIn.unfilled() {
+		t.Error("a stand-in no Fill was given answers unfilled false")
+	}
+	if _, read := sparse.Block(1); read {
+		t.Error("a stand-in no Fill was given reads as a block")
 	}
 	if size := nodeSize(standIn); size != 17 {
 		t.Errorf("a stand-in of 17 positions measures %d", size)
@@ -65,9 +42,9 @@ func TestAStandInIsALeafOfItsSize(t *testing.T) {
 		t.Errorf("a walk of a stand-in visits %d nodes; want 1, as it visits one leaf", count)
 	}
 	visited := 0
-	walk(document(paragraphOf(textOf("Before.")), StandIn(1, 17)), func(node *Node, _ []int, pos, end int) bool {
+	walk(document(paragraphOf(textOf("Before.")), standIn), func(node *Node, _ []int, pos, end int) bool {
 		visited++
-		if node.Unfilled() && (pos != 9 || end != 26) {
+		if node.unfilled() && (pos != 9 || end != 26) {
 			t.Errorf("the stand-in after a paragraph of 9 positions stands at %d-%d; want 9-26", pos, end)
 		}
 		return true
@@ -77,14 +54,14 @@ func TestAStandInIsALeafOfItsSize(t *testing.T) {
 	}
 
 	ordinary := paragraphOf(textOf("Ordinary."))
-	if index, ok := ordinary.LiveIndex(); ok {
-		t.Errorf("an ordinary node answers live index %d, true; it stands for no live block", index)
+	if ordinary.unfilled() {
+		t.Error("an ordinary node answers unfilled true")
 	}
-	if ordinary.Unfilled() {
-		t.Error("an ordinary node answers Unfilled true")
+	if (*Node)(nil).unfilled() {
+		t.Error("no node answers unfilled true")
 	}
-	if (*Node)(nil).Unfilled() {
-		t.Error("no node answers Unfilled true")
+	if _, ok := WholeDocument(document(ordinary)).LiveIndex(0); ok {
+		t.Error("a block of a tree read whole stands for a live block")
 	}
 
 	for _, row := range []struct {
@@ -92,9 +69,9 @@ func TestAStandInIsALeafOfItsSize(t *testing.T) {
 		other *Node
 		equal bool
 	}{
-		{"the same block of the same size", StandIn(3, 17), true},
-		{"another block of the same size", StandIn(4, 17), false},
-		{"the same block of another size", StandIn(3, 18), false},
+		{"the same block of the same size", newStandIn(1, 17), true},
+		{"another block of the same size", newStandIn(2, 17), false},
+		{"the same block of another size", newStandIn(1, 18), false},
 		{"an ordinary node", paragraphOf(textOf("Seventeen len")), false},
 	} {
 		if got := standIn.Equal(row.other); got != row.equal {
@@ -106,12 +83,15 @@ func TestAStandInIsALeafOfItsSize(t *testing.T) {
 	}
 
 	for _, row := range []struct {
-		name  string
-		index int
-		size  int
-	}{{"a negative index", -1, 2}, {"a negative size", 0, -1}} {
-		if got := StandIn(row.index, row.size); got != nil {
-			t.Errorf("a stand-in of %s is %v; no block of any document has one, so it is no node", row.name, got)
+		name   string
+		bounds []Range
+	}{
+		{"a block of negative size", []Range{{From: 0, To: -1}}},
+		{"a block that does not start where the one before it ends", []Range{{From: 0, To: 4}, {From: 5, To: 9}}},
+		{"a first block that does not start the document", []Range{{From: 1, To: 4}}},
+	} {
+		if got, err := NewSparseDocument(row.bounds); !errors.Is(err, ErrStandIn) || got != nil {
+			t.Errorf("a sparse document of %s answers %v, %v; no document has such bounds", row.name, got, err)
 		}
 	}
 }
@@ -123,49 +103,55 @@ func TestFillGivesAStandInItsBlock(t *testing.T) {
 	t.Parallel()
 	whole := document(paragraphOf(textOf("First.")), headingOf(2, "Second"), paragraphOf(textOf("Third.")))
 	sparse := sparseOf(whole)
-	shared := document(sparse.Children...)
-	block := cloneNode(whole.Children[1])
-	if err := sparse.Children[1].Fill(block); err != nil {
+	shared := sparse.derived(document(sparse.doc.Children...))
+	if err := sparse.Fill(1, cloneNode(whole.Children[1])); err != nil {
 		t.Fatalf("fill block 1: %v", err)
 	}
-	if !sparse.Children[1].Equal(whole.Children[1]) {
+	filled, read := sparse.Block(1)
+	if !read || !filled.Equal(whole.Children[1]) {
 		t.Error("a filled stand-in does not read as the block it was given")
 	}
-	if !shared.Children[1].Equal(whole.Children[1]) {
+	if got, read := shared.Block(1); !read || !got.Equal(whole.Children[1]) {
 		t.Error("a tree sharing the stand-in's pointer does not hold the block the fill gave it")
 	}
-	if index, ok := sparse.Children[1].LiveIndex(); !ok || index != 1 {
+	if index, ok := sparse.LiveIndex(1); !ok || index != 1 {
 		t.Errorf("a filled stand-in answers live index %d, %v; want 1, true", index, ok)
 	}
-	if sparse.Children[1].Unfilled() {
-		t.Error("a filled stand-in answers Unfilled true")
+	if index, ok := shared.LiveIndex(1); !ok || index != 1 {
+		t.Errorf("a filled stand-in answers live index %d, %v in a tree sharing it; want 1, true", index, ok)
 	}
-	if size := nodeSize(sparse.Children[1]); size != nodeSize(whole.Children[1]) {
+	if size := nodeSize(filled); size != nodeSize(whole.Children[1]) {
 		t.Errorf("a filled stand-in measures %d; its block measures %d", size, nodeSize(whole.Children[1]))
 	}
-	if _, ok := cloneNode(sparse.Children[1]).LiveIndex(); ok {
-		t.Error("a copy of a filled stand-in stands for a live block; a copy is a block the edit changed")
-	}
-	if _, ok := shallowCopy(sparse.Children[1]).LiveIndex(); ok {
-		t.Error("a shallow copy of a filled stand-in stands for a live block")
+	for _, row := range []struct {
+		name string
+		copy *Node
+	}{{"a copy", cloneNode(filled)}, {"a shallow copy", shallowCopy(filled)}} {
+		if _, ok := sparse.Replacing(map[int]*Node{1: row.copy}).LiveIndex(1); ok {
+			t.Errorf("%s of a filled stand-in stands for a live block; a copy is a block the edit changed", row.name)
+		}
 	}
 
 	for _, row := range []struct {
-		name string
-		node *Node
-		with *Node
+		name  string
+		index int
+		with  *Node
 	}{
-		{"a stand-in filled already", sparse.Children[1], cloneNode(whole.Children[1])},
-		{"an ordinary node", paragraphOf(textOf("Ordinary.")), cloneNode(whole.Children[1])},
-		{"a block of another size", StandIn(0, 99), cloneNode(whole.Children[0])},
-		{"no block at all", StandIn(0, 8), nil},
-		{"an unfilled stand-in", StandIn(0, 8), StandIn(0, 8)},
+		{"a stand-in filled already", 1, cloneNode(whole.Children[1])},
+		{"a place past the document's blocks", 3, cloneNode(whole.Children[1])},
+		{"a negative place", -1, cloneNode(whole.Children[1])},
+		{"a block of another size", 0, paragraphOf(textOf("A longer first block."))},
+		{"no block at all", 0, nil},
+		{"an unfilled stand-in", 0, newStandIn(0, nodeSize(whole.Children[0]))},
 	} {
-		if err := row.node.Fill(row.with); err == nil {
+		if err := sparse.Fill(row.index, row.with); err == nil {
 			t.Errorf("filling %s was accepted; it is a fault, not a block to keep", row.name)
 		} else if !errors.Is(err, ErrStandIn) {
 			t.Errorf("filling %s answers %v; want ErrStandIn", row.name, err)
 		}
+	}
+	if err := WholeDocument(cloneNode(whole)).Fill(0, cloneNode(whole.Children[0])); !errors.Is(err, ErrStandIn) {
+		t.Errorf("filling a tree read whole answers %v; want ErrStandIn", err)
 	}
 }
 
@@ -174,10 +160,10 @@ func TestFillGivesAStandInItsBlock(t *testing.T) {
 func TestASparseDocumentIsValidOnlyWhereItsStandInsStandAtTheTop(t *testing.T) {
 	t.Parallel()
 	whole := document(paragraphOf(textOf("First.")), headingOf(2, "Second"))
-	if _, err := ValidateDocument(sparseOf(whole), "test"); err != nil {
+	if _, err := ValidateDocument(sparseOf(whole).doc, "test"); err != nil {
 		t.Errorf("a sparse document is refused: %v", err)
 	}
-	nested := document(&Node{Type: "blockquote", Children: []*Node{StandIn(0, 4)}})
+	nested := document(&Node{Type: "blockquote", Children: []*Node{newStandIn(0, 4)}})
 	_, err := ValidateDocument(nested, "test")
 	if err == nil || !errors.Is(err, ErrSchema) {
 		t.Errorf("a stand-in inside a blockquote answers %v; want ErrSchema", err)
@@ -366,12 +352,8 @@ func runSparseOperationRow(t *testing.T, whole *Node, index int, row sparseOpera
 	wantTree, wantApplied, wantErr := row.run(wholeValid)
 
 	sparse := sparseOf(whole)
-	for _, fill := range row.fills {
-		if err := sparse.Children[fill].Fill(cloneNode(whole.Children[fill])); err != nil {
-			t.Fatalf("fill block %d: %v", fill, err)
-		}
-	}
-	sparseValid, err := ValidateDocument(sparse, "test")
+	fillFrom(t, sparse, whole, row.fills...)
+	sparseValid, err := ValidateDocument(sparse.doc, "test")
 	if err != nil {
 		t.Fatalf("block %d: the sparse document is no document: %v", index, err)
 	}
@@ -399,11 +381,12 @@ func runSparseOperationRow(t *testing.T, whole *Node, index int, row sparseOpera
 		}
 		return
 	}
-	if err := fillRemaining(gotTree, whole); err != nil {
+	got, err := filledFrom(gotTree, whole)
+	if err != nil {
 		t.Fatalf("%s: %v", where, err)
 	}
-	if !gotTree.Equal(wantTree) {
-		t.Errorf("%s: the sparse document answers %q; the whole tree answers %q", where, renderedOrNil(gotTree), renderedOrNil(wantTree))
+	if !got.Equal(wantTree) {
+		t.Errorf("%s: the sparse document answers %q; the whole tree answers %q", where, renderedOrNil(got), renderedOrNil(wantTree))
 	}
 }
 
@@ -470,8 +453,8 @@ func TestSparseRunsReadTheChangeTheOperationsLeft(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			sparse := sparseOf(whole)
-			next := document(row.children(sparse.Children)...)
-			runs, blocks := sparseRuns(next, len(whole.Children))
+			next := sparse.derived(document(row.children(sparse.doc.Children)...))
+			runs, blocks := next.Runs(len(whole.Children))
 			if fmt.Sprint(runs) != fmt.Sprint(row.runs) {
 				t.Errorf("the change reads as %v; want %v", runs, row.runs)
 			}
@@ -487,8 +470,8 @@ func TestSparseRunsReadTheChangeTheOperationsLeft(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the runs do not cover the live document: %v", err)
 			}
-			filled := cloneSparse(next)
-			if err := fillRemaining(filled, whole); err != nil {
+			filled, err := filledFrom(next.doc, whole)
+			if err != nil {
 				t.Fatal(err)
 			}
 			if !built.Equal(filled) {
@@ -500,27 +483,24 @@ func TestSparseRunsReadTheChangeTheOperationsLeft(t *testing.T) {
 	// A block a move left where no kept block stands for it is a deletion and an insertion, which
 	// is how BlockRun reads a move.
 	sparse := sparseOf(whole)
-	for index, child := range sparse.Children {
-		if err := child.Fill(cloneNode(whole.Children[index])); err != nil {
-			t.Fatal(err)
-		}
-	}
-	moved := document(sparse.Children[0], sparse.Children[2], sparse.Children[1], sparse.Children[3])
-	runs, blocks := sparseRuns(moved, len(whole.Children))
+	fillFrom(t, sparse, whole, 0, 1, 2, 3)
+	children := sparse.doc.Children
+	moved := sparse.derived(document(children[0], children[2], children[1], children[3]))
+	runs, blocks := moved.Runs(len(whole.Children))
 	built, err := substitutedTree(cloneNode(whole), runs, blocks)
 	if err != nil {
 		t.Fatalf("the runs of a move do not cover the live document: %v", err)
 	}
-	if !built.Equal(moved) {
-		t.Errorf("a move reads as %v, which makes %q; the document holds %q", runs, renderedOrNil(built), renderedOrNil(moved))
+	if !built.Equal(moved.doc) {
+		t.Errorf("a move reads as %v, which makes %q; the document holds %q", runs, renderedOrNil(built), renderedOrNil(moved.doc))
 	}
 }
 
 // TestAMoveTowardTheStartWritesOnlyTheMovedBlock: a block moved toward the start reads as the
 // insertion of that block and the deletion of its old place, and the blocks it passes are kept, so
 // a write of the change re-creates the moved block alone and none a browser may be typing into.
-// The moved block is the one the edit read; where keeping it or the block it passed keeps as many
-// blocks, the block the edit did not read is the one kept. A move toward the end reads the same way.
+// Where keeping the moved block or a block it passed keeps as many blocks, the block it passed is
+// the one kept, whether the edit read it or not. A move toward the end reads the same way.
 func TestAMoveTowardTheStartWritesOnlyTheMovedBlock(t *testing.T) {
 	t.Parallel()
 	whole := document(
@@ -529,61 +509,83 @@ func TestAMoveTowardTheStartWritesOnlyTheMovedBlock(t *testing.T) {
 		paragraphOf(textOf("Two.")),
 		paragraphOf(textOf("Three.")),
 	)
+	EnsureBlockIDs(whole)
 	for _, row := range []struct {
-		name  string
-		order []int
-		runs  []BlockRun
-		moved int
+		name   string
+		moved  int
+		beside int
+		after  bool
+		// read is the blocks the edit read beside the moved one, as a comparison of the documents
+		// before and after the move reads the blocks whose places differ.
+		read []int
+		runs []BlockRun
 	}{
 		{
-			name:  "the last block moved to the start",
-			order: []int{3, 0, 1, 2},
-			runs:  []BlockRun{{Edit: BlockInserted, Blocks: 1}, {Edit: BlockKept, Blocks: 3}, {Edit: BlockDeleted, Blocks: 1}},
-			moved: 3,
+			name:   "the last block moved to the start",
+			moved:  3,
+			beside: 0,
+			runs:   []BlockRun{{Edit: BlockInserted, Blocks: 1}, {Edit: BlockKept, Blocks: 3}, {Edit: BlockDeleted, Blocks: 1}},
 		},
 		{
-			name:  "the last block moved up past two",
-			order: []int{0, 3, 1, 2},
-			runs:  []BlockRun{{Edit: BlockKept, Blocks: 1}, {Edit: BlockInserted, Blocks: 1}, {Edit: BlockKept, Blocks: 2}, {Edit: BlockDeleted, Blocks: 1}},
-			moved: 3,
+			name:   "the last block moved up past two",
+			moved:  3,
+			beside: 1,
+			runs:   []BlockRun{{Edit: BlockKept, Blocks: 1}, {Edit: BlockInserted, Blocks: 1}, {Edit: BlockKept, Blocks: 2}, {Edit: BlockDeleted, Blocks: 1}},
 		},
 		{
-			name:  "the last block moved up past one",
-			order: []int{0, 1, 3, 2},
-			runs:  []BlockRun{{Edit: BlockKept, Blocks: 2}, {Edit: BlockInserted, Blocks: 1}, {Edit: BlockKept, Blocks: 1}, {Edit: BlockDeleted, Blocks: 1}},
-			moved: 3,
+			name:   "the last block moved up past one",
+			moved:  3,
+			beside: 2,
+			runs:   []BlockRun{{Edit: BlockKept, Blocks: 2}, {Edit: BlockInserted, Blocks: 1}, {Edit: BlockKept, Blocks: 1}, {Edit: BlockDeleted, Blocks: 1}},
 		},
 		{
-			name:  "the first block moved to the end",
-			order: []int{1, 2, 3, 0},
-			runs:  []BlockRun{{Edit: BlockDeleted, Blocks: 1}, {Edit: BlockKept, Blocks: 3}, {Edit: BlockInserted, Blocks: 1}},
-			moved: 0,
+			name:   "the first block moved to the end",
+			moved:  0,
+			beside: 3,
+			after:  true,
+			runs:   []BlockRun{{Edit: BlockDeleted, Blocks: 1}, {Edit: BlockKept, Blocks: 3}, {Edit: BlockInserted, Blocks: 1}},
+		},
+		{
+			name:   "the second block moved up one place, the block it passed read",
+			moved:  1,
+			beside: 0,
+			read:   []int{0},
+			runs:   []BlockRun{{Edit: BlockInserted, Blocks: 1}, {Edit: BlockKept, Blocks: 1}, {Edit: BlockDeleted, Blocks: 1}, {Edit: BlockKept, Blocks: 2}},
+		},
+		{
+			name:   "the second block moved down one place, the block it passed read",
+			moved:  1,
+			beside: 2,
+			after:  true,
+			read:   []int{2},
+			runs:   []BlockRun{{Edit: BlockKept, Blocks: 1}, {Edit: BlockDeleted, Blocks: 1}, {Edit: BlockKept, Blocks: 1}, {Edit: BlockInserted, Blocks: 1}, {Edit: BlockKept, Blocks: 1}},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			sparse := sparseOf(whole)
-			if err := sparse.Children[row.moved].Fill(cloneNode(whole.Children[row.moved])); err != nil {
+			fillFrom(t, sparse, whole, append([]int{row.moved}, row.read...)...)
+			valid, err := CurrentSchemaContext().ValidateSparseDocument(sparse, "move")
+			if err != nil {
 				t.Fatal(err)
 			}
-			children := make([]*Node, 0, len(row.order))
-			for _, index := range row.order {
-				children = append(children, sparse.Children[index])
+			moved, err := valid.MoveBlock(whole.Children[row.moved].ID(), blockRangeIn(whole, row.beside), row.after, nil)
+			if err != nil {
+				t.Fatalf("the move: %v", err)
 			}
-			moved := document(children...)
-			runs, blocks := sparseRuns(moved, len(whole.Children))
+			runs, blocks := moved.Runs(len(whole.Children))
 			if fmt.Sprint(runs) != fmt.Sprint(row.runs) {
 				t.Errorf("the move reads as %v; want %v", runs, row.runs)
 			}
-			if len(blocks) != 1 || blocks[0] != sparse.Children[row.moved] {
-				t.Fatalf("the move brings %d blocks; want block %d alone", len(blocks), row.moved)
+			if len(blocks) != 1 || blocks[0] != sparse.doc.Children[row.moved] {
+				t.Fatalf("the move re-creates %q; want block %d alone", renderedOrNil(document(blocks...)), row.moved)
 			}
 			built, err := substitutedTree(cloneNode(whole), runs, blocks)
 			if err != nil {
 				t.Fatalf("the runs of the move do not cover the live document: %v", err)
 			}
-			filled := cloneSparse(moved)
-			if err := fillRemaining(filled, whole); err != nil {
+			filled, err := filledFrom(moved.doc, whole)
+			if err != nil {
 				t.Fatal(err)
 			}
 			if !built.Equal(filled) {
@@ -609,10 +611,8 @@ func TestUpdateDocumentBlocksWritesOnlyTheBlocksTheEditRead(t *testing.T) {
 			}
 			doc, fragment := yjsDocument(t, whole)
 			sparse := sparseOf(whole)
-			if err := sparse.Children[index].Fill(cloneNode(whole.Children[index])); err != nil {
-				t.Fatalf("fill block %d: %v", index, err)
-			}
-			valid, err := ValidateDocument(sparse, "test")
+			fillFrom(t, sparse, whole, index)
+			valid, err := ValidateDocument(sparse.doc, "test")
 			if err != nil {
 				t.Fatalf("the sparse document is no document: %v", err)
 			}
@@ -624,7 +624,7 @@ func TestUpdateDocumentBlocksWritesOnlyTheBlocksTheEditRead(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the spliced sparse document is no document: %v", err)
 			}
-			runs, blocks := sparseRuns(next, len(whole.Children))
+			runs, blocks := sparse.derived(next).Runs(len(whole.Children))
 			if _, ok := newBlocks(runs, len(whole.Children)); !ok {
 				t.Fatalf("the change %v does not cover the live document's %d blocks", runs, len(whole.Children))
 			}
@@ -668,7 +668,7 @@ func TestUpdateDocumentBlocksWritesOnlyTheBlocksTheEditRead(t *testing.T) {
 			}
 			// A write of a block no edit read would empty that block, so it is refused rather
 			// than written.
-			unread, unreadBlocks := []BlockRun{{Edit: BlockChanged, Blocks: len(whole.Children)}}, sparseOf(whole).Children
+			unread, unreadBlocks := []BlockRun{{Edit: BlockChanged, Blocks: len(whole.Children)}}, sparseOf(whole).doc.Children
 			if err := doc.TransactE(func(txn *crdt.Transaction) error {
 				return UpdateDocumentBlocks(txn, fragment, ValidDocument{doc: document(unreadBlocks...)}.Sparse(), unread)
 			}); !errors.Is(err, ErrStandIn) {
@@ -683,10 +683,9 @@ func TestUpdateDocumentBlocksWritesOnlyTheBlocksTheEditRead(t *testing.T) {
 func TestTheWholeDocumentReadersRefuseASparseDocument(t *testing.T) {
 	t.Parallel()
 	whole := document(paragraphOf(textOf("First.")), headingOf(2, "Second"), paragraphOf(textOf("Third.")))
-	sparse := sparseOf(whole)
-	if err := sparse.Children[0].Fill(cloneNode(whole.Children[0])); err != nil {
-		t.Fatalf("fill block 0: %v", err)
-	}
+	read := sparseOf(whole)
+	fillFrom(t, read, whole, 0)
+	sparse := read.doc
 	valid, err := ValidateDocument(sparse, "test")
 	if err != nil {
 		t.Fatalf("the sparse document is no document: %v", err)
@@ -836,12 +835,8 @@ func TestASparseListItemMoveAgreesItsListsAsTheWholeMoveDoes(t *testing.T) {
 				t.Fatalf("measure the layout's blocks: %v (measured %t)", err, layout.BlocksMeasured())
 			}
 			live := sparseOf(whole)
-			for _, index := range []int{0, 2} {
-				if err := live.Children[index].Fill(cloneNode(whole.Children[index])); err != nil {
-					t.Fatal(err)
-				}
-			}
-			valid, err := layout.ValidateSparseDocument(sparseDocument(live), "the sparse move")
+			fillFrom(t, live, whole, 0, 2)
+			valid, err := layout.ValidateSparseDocument(live, "the sparse move")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -849,11 +844,11 @@ func TestASparseListItemMoveAgreesItsListsAsTheWholeMoveDoes(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the sparse move: %v", err)
 			}
-			out := got.node()
-			if !out.Children[1].Unfilled() || !out.Children[3].Unfilled() {
-				t.Fatal("the sparse move read a block it did not touch")
+			if unread := got.Unread(); len(unread) != 2 {
+				t.Fatalf("the sparse move left %v unread; want blocks 1 and 3, which it did not touch", unread)
 			}
-			if err := fillRemaining(out, whole); err != nil {
+			out, err := filledFrom(got.node(), whole)
+			if err != nil {
 				t.Fatal(err)
 			}
 			if !out.EqualWithBlockIDs(want) {
@@ -867,45 +862,56 @@ func TestASparseListItemMoveAgreesItsListsAsTheWholeMoveDoes(t *testing.T) {
 }
 
 // sparseOf is the sparse document of tree: a stand-in for each of its top-level blocks, at the
-// index and size the whole tree gives it, and none of their content.
-func sparseOf(tree *Node) *Node {
-	children := make([]*Node, len(tree.Children))
+// index and size the whole tree gives it, and none of their content, under tree's own root
+// attributes.
+func sparseOf(tree *Node) *SparseDocument {
+	bounds := make([]Range, len(tree.Children))
+	pos := 0
 	for index, block := range tree.Children {
-		children[index] = StandIn(index, nodeSize(block))
+		bounds[index] = Range{From: pos, To: pos + nodeSize(block)}
+		pos = bounds[index].To
 	}
-	return &Node{Type: tree.Type, Attrs: tree.Attrs, Children: children}
+	sparse, err := NewSparseDocument(bounds)
+	if err != nil {
+		panic(fmt.Sprintf("the sparse document of a tree: %v", err))
+	}
+	sparse.doc.Attrs = tree.Attrs
+	return sparse
 }
 
-// cloneSparse is a document holding the same top-level blocks as doc: the stand-ins themselves,
-// which a fill of the copy leaves doc's own unfilled.
-func cloneSparse(doc *Node) *Node {
-	children := make([]*Node, len(doc.Children))
-	for index, child := range doc.Children {
-		if live, ok := child.LiveIndex(); ok && child.Unfilled() {
-			children[index] = StandIn(live, child.standInSize())
-			continue
+// fillFrom fills sparse's stand-ins at indexes with copies of whole's blocks there.
+func fillFrom(t testing.TB, sparse *SparseDocument, whole *Node, indexes ...int) {
+	t.Helper()
+	for _, index := range indexes {
+		if err := sparse.Fill(index, cloneNode(whole.Children[index])); err != nil {
+			t.Fatalf("fill block %d: %v", index, err)
 		}
-		children[index] = child
 	}
-	return &Node{Type: doc.Type, Attrs: doc.Attrs, Children: children}
 }
 
-// fillRemaining fills every stand-in doc still holds from the block whole holds at its live index,
-// so that a document an operation left is compared with the whole tree's answer.
-func fillRemaining(doc *Node, whole *Node) error {
-	for _, child := range doc.Children {
-		if !child.Unfilled() {
+// filledFrom is doc, a document an operation left, under a root of its own with every stand-in it
+// still holds replaced by a copy of the block whole holds at its live index, so that it is compared
+// with the whole tree's answer. doc itself is left as it is.
+func filledFrom(doc *Node, whole *Node) (*Node, error) {
+	out := *doc
+	out.Children = slices.Clone(doc.Children)
+	for at, child := range out.Children {
+		if !child.unfilled() {
 			continue
 		}
-		index, _ := child.LiveIndex()
+		index := child.standInIndex()
 		if index < 0 || index >= len(whole.Children) {
-			return fmt.Errorf("the answer holds a stand-in for block %d of %d", index, len(whole.Children))
+			return nil, fmt.Errorf("the answer holds a stand-in for block %d of %d", index, len(whole.Children))
 		}
-		if err := child.Fill(cloneNode(whole.Children[index])); err != nil {
-			return err
-		}
+		out.Children[at] = cloneNode(whole.Children[index])
 	}
-	return nil
+	return &out, nil
+}
+
+// sparseTree is doc, a tree built by hand whose stand-ins (newStandIn) are all unfilled, as a
+// sparse document: its blocks of ordinary nodes stand for no live block.
+func sparseTree(doc *Node) *SparseDocument {
+	return &SparseDocument{doc: doc, slots: &sparseSlots{}}
 }
 
 // blockRangeIn is the ProseMirror range of doc's top-level block index.
@@ -950,32 +956,29 @@ func TestASparseFragmentKeepsOnlyTheStagedElementsItsCurrentDocumentHolds(t *tes
 	measureLayout(t, wholeMarkdown, layout, whole)
 	for _, row := range []struct {
 		name string
-		edit func(*Node)
+		edit func(*SparseDocument) *SparseDocument
 		want bool
 	}{
-		{"untouched", func(*Node) {}, true},
-		{"moved", func(doc *Node) { doc.Children[0], doc.Children[1] = doc.Children[1], doc.Children[0] }, true},
-		{"removed", func(doc *Node) { doc.Children = doc.Children[:1] }, false},
-		{"replaced", func(doc *Node) { doc.Children[1] = paragraphOf(textOf("No staged element.")) }, false},
-		{"filled", func(doc *Node) {
-			if err := doc.Children[1].Fill(cloneNode(whole.Children[1])); err != nil {
-				t.Fatal(err)
-			}
+		{"untouched", func(doc *SparseDocument) *SparseDocument { return doc }, true},
+		{"moved", func(doc *SparseDocument) *SparseDocument {
+			return doc.derived(document(doc.doc.Children[1], doc.doc.Children[0]))
 		}, true},
-		{"written by an earlier operation", func(doc *Node) {
-			doc.Children = []*Node{doc.Children[0], cloneNode(whole.Children[1])}
+		{"removed", func(doc *SparseDocument) *SparseDocument { return doc.derived(document(doc.doc.Children[0])) }, false},
+		{"replaced", func(doc *SparseDocument) *SparseDocument {
+			return doc.Replacing(map[int]*Node{1: paragraphOf(textOf("No staged element."))})
+		}, false},
+		{"filled", func(doc *SparseDocument) *SparseDocument {
+			fillFrom(t, doc, whole, 1)
+			return doc
+		}, true},
+		{"written by an earlier operation", func(doc *SparseDocument) *SparseDocument {
+			return doc.Replacing(map[int]*Node{1: cloneNode(whole.Children[1])})
 		}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			live := sparseOf(whole)
-			row.edit(live)
-			unread := 0
-			for _, block := range live.Children {
-				if block.Unfilled() {
-					unread++
-				}
-			}
-			fragment, err := layout.ParseSparseFragment(":::future{#new}\nAdded beside it.\n:::\n", false, "", NewWriteBudget(), sparseDocument(live))
+			live := row.edit(sparseOf(whole))
+			unread := len(live.Unread())
+			fragment, err := layout.ParseSparseFragment(":::future{#new}\nAdded beside it.\n:::\n", false, "", NewWriteBudget(), live)
 			if (err == nil) != row.want {
 				t.Fatalf("sparse fragment = %v, want accepted=%t", err, row.want)
 			}
@@ -983,27 +986,21 @@ func TestASparseFragmentKeepsOnlyTheStagedElementsItsCurrentDocumentHolds(t *tes
 				t.Fatalf("sparse fragment = %v, want the staged-element schema refusal", err)
 			}
 			if row.want {
-				valid, err := layout.ValidateSparseDocument(sparseDocument(live), "the sparse fragment's insert")
+				valid, err := layout.ValidateSparseDocument(live, "the sparse fragment's insert")
 				if err != nil {
 					t.Fatal(err)
 				}
-				end := Size(live)
+				end := live.Size()
 				if _, err := valid.Splice(Range{From: end, To: end}, fragment); err != nil {
 					t.Fatalf("insert the parsed staged fragment: %v", err)
 				}
 			}
-			after := 0
-			for _, block := range live.Children {
-				if block.Unfilled() {
-					after++
-				}
-			}
-			if after != unread {
+			if after := len(live.Unread()); after != unread {
 				t.Errorf("the fragment read %d untouched block(s)", unread-after)
 			}
 		})
 	}
-	if _, err := (*Layout)(nil).ParseSparseFragment(":::future{#new}\nAdded.\n:::\n", false, "", NewWriteBudget(), sparseDocument(sparseOf(whole))); !errors.Is(err, ErrStandIn) {
+	if _, err := (*Layout)(nil).ParseSparseFragment(":::future{#new}\nAdded.\n:::\n", false, "", NewWriteBudget(), sparseOf(whole)); !errors.Is(err, ErrStandIn) {
 		t.Errorf("a staged fragment with no layout = %v, want ErrStandIn rather than an empty-document verdict", err)
 	}
 
@@ -1020,31 +1017,27 @@ func TestASparseFragmentKeepsOnlyTheStagedElementsItsCurrentDocumentHolds(t *tes
 		measureLayout(t, heldMarkdown, heldLayout, withHeld)
 		// Fill blocks 0 and 1, leaving block 2 (future) as an unfilled stand-in.
 		liveHeld := sparseOf(withHeld)
-		if err := liveHeld.Children[0].Fill(cloneNode(withHeld.Children[0])); err != nil {
-			t.Fatal(err)
-		}
-		if err := liveHeld.Children[1].Fill(cloneNode(withHeld.Children[1])); err != nil {
-			t.Fatal(err)
-		}
-		validHeld, err := heldLayout.ValidateSparseDocument(sparseDocument(liveHeld), "staged typed transforms")
+		fillFrom(t, liveHeld, withHeld, 0, 1)
+		validHeld, err := heldLayout.ValidateSparseDocument(liveHeld, "staged typed transforms")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := validHeld.RetypeBlock(liveHeld.Children[0].ID(), "future", nil); err != nil {
+		target := withHeld.Children[0].ID()
+		if _, err := validHeld.RetypeBlock(target, "future", nil); err != nil {
 			t.Errorf("valid.RetypeBlock with future in untouched stand-in = %v, want accepted", err)
 		}
 		futureChild := cloneNode(withHeld.Children[2])
 		if _, err := validHeld.valid.SetBlockBody("c1", []*Node{paragraphOf(textOf("Body.")), futureChild}, nil); err != nil {
 			t.Errorf("valid.SetBlockBody adding future with future in untouched stand-in = %v, want accepted", err)
 		}
-		if !liveHeld.Children[2].Unfilled() {
+		if _, read := liveHeld.Block(2); read {
 			t.Error("typed transform read the untouched future stand-in")
 		}
 		// Without a layout, plain RetypeBlock/SetBlockBody over a sparse doc still return ErrStandIn.
-		if _, err := RetypeBlock(liveHeld, liveHeld.Children[0].ID(), "future", nil); !errors.Is(err, ErrStandIn) {
+		if _, err := RetypeBlock(liveHeld.doc, target, "future", nil); !errors.Is(err, ErrStandIn) {
 			t.Errorf("plain RetypeBlock without layout over sparse doc = %v, want ErrStandIn", err)
 		}
-		if _, err := SetBlockBody(liveHeld, "c1", []*Node{paragraphOf(textOf("Body.")), futureChild}, nil); !errors.Is(err, ErrStandIn) {
+		if _, err := SetBlockBody(liveHeld.doc, "c1", []*Node{paragraphOf(textOf("Body.")), futureChild}, nil); !errors.Is(err, ErrStandIn) {
 			t.Errorf("plain SetBlockBody without layout over sparse doc = %v, want ErrStandIn", err)
 		}
 
@@ -1060,17 +1053,12 @@ func TestASparseFragmentKeepsOnlyTheStagedElementsItsCurrentDocumentHolds(t *tes
 		}
 		measureLayout(t, plainMarkdown, plainLayout, withoutHeld)
 		livePlain := sparseOf(withoutHeld)
-		if err := livePlain.Children[0].Fill(cloneNode(withoutHeld.Children[0])); err != nil {
-			t.Fatal(err)
-		}
-		if err := livePlain.Children[1].Fill(cloneNode(withoutHeld.Children[1])); err != nil {
-			t.Fatal(err)
-		}
-		validPlain, err := plainLayout.ValidateSparseDocument(sparseDocument(livePlain), "staged refusal")
+		fillFrom(t, livePlain, withoutHeld, 0, 1)
+		validPlain, err := plainLayout.ValidateSparseDocument(livePlain, "staged refusal")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := validPlain.RetypeBlock(livePlain.Children[0].ID(), "future", nil); !errors.Is(err, ErrSchema) || errors.Is(err, ErrStandIn) {
+		if _, err := validPlain.RetypeBlock(withoutHeld.Children[0].ID(), "future", nil); !errors.Is(err, ErrSchema) || errors.Is(err, ErrStandIn) {
 			t.Errorf("valid.RetypeBlock without future held = %v, want ErrSchema (not ErrStandIn)", err)
 		}
 		if _, err := validPlain.valid.SetBlockBody("c1", []*Node{paragraphOf(textOf("Body.")), futureChild}, nil); !errors.Is(err, ErrSchema) || errors.Is(err, ErrStandIn) {
@@ -1079,8 +1067,200 @@ func TestASparseFragmentKeepsOnlyTheStagedElementsItsCurrentDocumentHolds(t *tes
 		if _, err := validPlain.valid.SetBlockAttributes("c1", map[string]any{"kind": "warning"}); err != nil {
 			t.Errorf("valid.SetBlockAttributes on sparse doc = %v, want accepted", err)
 		}
-		if !livePlain.Children[2].Unfilled() {
+		if _, read := livePlain.Block(2); read {
 			t.Error("typed transform read the untouched stand-in")
 		}
 	})
+}
+
+// TestAStagedFragmentOverTotalsAfterASpliceAnswersAsTheWholeParse holds the staged-element check
+// of a sparse fragment over a layout holding totals into which an earlier splice measured a block
+// this edit did not read. That block still stands unread, so its elements are still held, and the
+// check answers what a parse beside the whole document answers: accepted where an unread block
+// holds the staged attribute, the schema refusal where none does.
+func TestAStagedFragmentOverTotalsAfterASpliceAnswersAsTheWholeParse(t *testing.T) {
+	t.Parallel()
+	workspace := Element{Kind: AttributeElement, Block: "plan_task", Name: "workspace"}
+	if !CurrentSchemaContext().manifest.uncreatable[workspace] {
+		t.Fatalf("UNKNOWN: this build creates %s, so no row below could fail", workspace)
+	}
+	const fragment = ":::plan_task{#new workspace=\"pod\"}\nShip this.\n:::\n"
+	for _, row := range []struct {
+		name     string
+		markdown string
+	}{
+		{"an unread block holds the staged attribute", "Alpha paragraph opens.\n\nBravo paragraph follows.\n\n:::plan_task{#t1 workspace=\"pod\"}\nShip it.\n:::\n"},
+		{"no block holds the staged attribute", "Alpha paragraph opens.\n\nBravo paragraph follows.\n\n:::plan_task{#t1}\nShip it.\n:::\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			doc, err := Parse(row.markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, _, ok := freshTotals(t, doc)
+			if !ok {
+				t.Fatal("the document measures no totals")
+			}
+			change := newBlockChanger(doc, "changed", "block 1 changed").keep(1).replace(paragraphOf(textOf("Bravo paragraph now follows."))).done()
+			earlier := r.layout.ForEdit()
+			if err := earlier.MeasureBlock(r.markdown, 1, doc.Children[1]); err != nil {
+				t.Fatalf("measure the changed block: %v", err)
+			}
+			markdown, _, spliced, ok, cause, _ := earlier.AgentSplice(r.markdown, r.offsets, change.runs, func(index int) (*Node, error) { return change.next.Children[index], nil })
+			if !ok || !spliced.HoldsDocumentTotals() {
+				t.Fatalf("the earlier splice declined (%q) or holds no totals", cause)
+			}
+			if _, measured := spliced.partial.blocks[1]; !measured {
+				t.Fatal("UNKNOWN: the earlier splice measured no block 1, so the row tests nothing")
+			}
+			edit := spliced.ForEdit()
+			live := sparseOf(change.next)
+			fillFrom(t, live, change.next, 0)
+			read, _ := live.Block(0)
+			if err := edit.MeasureBlock(markdown, 0, read); err != nil {
+				t.Fatalf("measure the block the edit read: %v", err)
+			}
+			_, got := edit.ParseSparseFragment(fragment, false, "", NewWriteBudget(), live)
+			_, want := CurrentSchemaContext().ParseFragmentHolding(fragment, false, NewWriteBudget(), change.next)
+			if (got == nil) != (want == nil) || got != nil && (!errors.Is(got, ErrSchema) || errors.Is(got, ErrStandIn)) {
+				t.Errorf("the sparse fragment answers %v; the whole parse answers %v", got, want)
+			}
+		})
+	}
+}
+
+// TestASparseMarkerReadsTheListsBeforeItsList holds MarkerAt over a sparse document to the marker
+// the whole tree answers for an item of a top-level list that follows other lists, whose marker
+// the renderer alternates over them (otherListMarkers). The lists before it that the edit did not
+// read are read through read, and with no read the answer is ErrStandIn rather than the marker of
+// a list that stands alone.
+func TestASparseMarkerReadsTheListsBeforeItsList(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, markdown string
+		other          bool
+	}{
+		{"the second of two bullet lists", "- One\n- Two\n\n* Three\n* Four\n", true},
+		{"the second of two ordered lists", "1. One\n2. Two\n\n1) Three\n2) Four\n", true},
+		{"the third of three bullet lists after a paragraph", "Intro.\n\n- One\n\n* Two\n\n- Three\n", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			whole, err := Parse(row.markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			last := len(whole.Children) - 1
+			start := blockRangeIn(whole, last).From
+			position := -1
+			walk(whole, func(node *Node, _ []int, pos, _ int) bool {
+				if pos > start && node.Type == "paragraph" {
+					position = pos + 1
+				}
+				return position < 0
+			})
+			want, wantFound := MarkerAt(whole, position)
+			if !wantFound || want.Other != row.other {
+				t.Fatalf("UNKNOWN: the whole tree answers %+v (%t) for the last list's first item, want Other %t", want, wantFound, row.other)
+			}
+			sparse := sparseOf(whole)
+			fillFrom(t, sparse, whole, last)
+			if _, _, err := sparse.MarkerAt(position, nil); !errors.Is(err, ErrStandIn) {
+				t.Errorf("with no read, MarkerAt answers %v; want ErrStandIn", err)
+			}
+			got, found, err := sparse.MarkerAt(position, func(live int) error {
+				fillFrom(t, sparse, whole, live)
+				return nil
+			})
+			if err != nil || found != wantFound || got != want {
+				t.Errorf("the sparse MarkerAt answers %+v, %t, %v; the whole tree answers %+v, %t", got, found, err, want, wantFound)
+			}
+		})
+	}
+}
+
+// TestTheSparseRootStaysInsideItsDocument holds the position readers of a sparse document to what
+// the whole tree answers, with the document's own node never in an answer: ContainingTextblock's
+// last ancestor, and a boundary's Holder and Parent where the whole tree answers its root, are a
+// node of the root's type holding no block, so no reader outside this package walks the stand-ins
+// of the blocks the edit did not read.
+func TestTheSparseRootStaysInsideItsDocument(t *testing.T) {
+	t.Parallel()
+	type boundaryReader interface {
+		BlockBoundary(target Range, after bool) (Boundary, error)
+		ListBoundary(target Range, after bool) (Boundary, error)
+	}
+	for _, named := range corpusTrees(t) {
+		t.Run(named.name, func(t *testing.T) {
+			t.Parallel()
+			whole := named.tree
+			wholeValid, err := ValidateDocument(cloneNode(whole), "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for index := range whole.Children {
+				sparse := sparseOf(whole)
+				fillFrom(t, sparse, whole, index)
+				valid, err := CurrentSchemaContext().ValidateSparseDocument(sparse, "test")
+				if err != nil {
+					t.Fatalf("block %d: %v", index, err)
+				}
+				for _, text := range textblockRangesIn(whole, blockRangeIn(whole, index), 4) {
+					where := fmt.Sprintf("block %d, textblock %d-%d", index, text.From, text.To)
+					want, wantOK := ContainingTextblock(whole, text.From)
+					got, gotOK := sparse.ContainingTextblock(text.From)
+					if gotOK != wantOK {
+						t.Fatalf("%s: the sparse document finds a textblock %t; the whole tree %t", where, gotOK, wantOK)
+					}
+					if !gotOK {
+						continue
+					}
+					if got.Content != want.Content || !got.Node.Equal(want.Node) || len(got.Ancestors) != len(want.Ancestors) {
+						t.Fatalf("%s: the sparse textblock is %+v; the whole tree's %+v", where, got, want)
+					}
+					last := len(got.Ancestors) - 1
+					for depth, ancestor := range got.Ancestors[:last] {
+						if !ancestor.Equal(want.Ancestors[depth]) {
+							t.Errorf("%s: ancestor %d differs from the whole tree's", where, depth)
+						}
+					}
+					if root := got.Ancestors[last]; root == sparse.doc || root.Type != whole.Type || len(root.Children) != 0 {
+						t.Errorf("%s: the last ancestor is the sparse root (%t) or holds %d blocks", where, root == sparse.doc, len(root.Children))
+					}
+					for _, boundary := range []struct {
+						name string
+						run  func(boundaryReader) (Boundary, error)
+					}{
+						{"the block boundary before", func(d boundaryReader) (Boundary, error) { return d.BlockBoundary(text, false) }},
+						{"the block boundary after", func(d boundaryReader) (Boundary, error) { return d.BlockBoundary(text, true) }},
+						{"the list boundary after", func(d boundaryReader) (Boundary, error) { return d.ListBoundary(text, true) }},
+					} {
+						want, wantErr := boundary.run(wholeValid)
+						got, gotErr := boundary.run(valid)
+						if (gotErr == nil) != (wantErr == nil) || got.Position != want.Position || got.Index != want.Index {
+							t.Errorf("%s, %s: the sparse boundary is %d/%d (%v); the whole tree's %d/%d (%v)", where, boundary.name, got.Position, got.Index, gotErr, want.Position, want.Index, wantErr)
+							continue
+						}
+						for _, held := range []struct {
+							name      string
+							got, want *Node
+						}{{"holder", got.Holder, want.Holder}, {"parent", got.Parent, want.Parent}} {
+							switch {
+							case (held.got == nil) != (held.want == nil):
+								t.Errorf("%s, %s: the sparse %s is %v; the whole tree's %v", where, boundary.name, held.name, held.got, held.want)
+							case held.got == nil:
+							case held.want == wholeValid.doc:
+								if held.got == sparse.doc || held.got.Type != whole.Type || len(held.got.Children) != 0 {
+									t.Errorf("%s, %s: the %s is the sparse root (%t) or holds %d blocks", where, boundary.name, held.name, held.got == sparse.doc, len(held.got.Children))
+								}
+							case !held.got.Equal(held.want):
+								t.Errorf("%s, %s: the sparse %s differs from the whole tree's", where, boundary.name, held.name)
+							}
+						}
+					}
+				}
+			}
+		})
+	}
 }

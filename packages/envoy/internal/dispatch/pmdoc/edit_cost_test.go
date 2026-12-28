@@ -4414,13 +4414,14 @@ func verbatimReadBackBlocks(field verbatimField) []*Node {
 func TestTheSparseDocumentPrimitivesAnswerForTheWholeDocument(t *testing.T) {
 	t.Parallel()
 	probe := editCostProbe(t)
-	standIn := headPrimitive[func(index, size int) *Node](t, probe, "SparseStandIn")
-	fill := headPrimitive[func(standIn, block *Node) error](t, probe, "SparseFill")
-	liveIndex := headPrimitive[func(node *Node) (int, bool, bool)](t, probe, "SparseLiveIndex")
-	sparseRuns := headPrimitive[func(doc *Node, liveBlocks int) ([]BlockRun, []*Node)](t, probe, "SparseRuns")
+	sparseDocument := headPrimitive[func(bounds []Range) (any, error)](t, probe, "SparseDocument")
+	fill := headPrimitive[func(sparse any, index int, block *Node) error](t, probe, "SparseFill")
+	liveIndex := headPrimitive[func(sparse any, index int) (int, bool, bool)](t, probe, "SparseLiveIndex")
+	splicing := headPrimitive[func(sparse any, index, deleted int, blocks []*Node) any](t, probe, "SparseSplicing")
+	sparseRuns := headPrimitive[func(sparse any, liveBlocks int) ([]BlockRun, []*Node)](t, probe, "SparseRuns")
 	census := headPrimitive[func(doc *crdt.Doc, fragment *crdt.YXmlFragment) (map[string]int, []int, error)](t, probe, "BlockIDCensus")
-	stamp := headPrimitive[func(doc *crdt.Doc, fragment *crdt.YXmlFragment, sparse *Node) (int, error)](t, probe, "SparseStamp")
-	repeated := headPrimitive[func(doc *crdt.Doc, fragment *crdt.YXmlFragment, live, next, named *Node) error](t, probe, "SparseRepeatedBlockID")
+	stamp := headPrimitive[func(doc *crdt.Doc, fragment *crdt.YXmlFragment, sparse any) (int, error)](t, probe, "SparseStamp")
+	repeated := headPrimitive[func(doc *crdt.Doc, fragment *crdt.YXmlFragment, live, next any, named *Node) error](t, probe, "SparseRepeatedBlockID")
 	readBlock := headPrimitive[func(*crdt.Doc, *crdt.YXmlFragment, int) (*Node, bool, error)](t, probe, "ReadBlockInTransaction")
 	bounds := headPrimitive[func(*crdt.Doc, *crdt.YXmlFragment, []Range) ([]Range, error)](t, probe, "BlockBounds")
 
@@ -4463,10 +4464,12 @@ func TestTheSparseDocumentPrimitivesAnswerForTheWholeDocument(t *testing.T) {
 			}
 			// The sparse document: a stand-in at each block's own bounds, with the block an
 			// operation touches filled from its read.
-			sparse := &Node{Type: "doc", Children: make([]*Node, len(at))}
-			for index, r := range at {
-				sparse.Children[index] = standIn(index, r.To-r.From)
-				if live, ok, unfilled := liveIndex(sparse.Children[index]); !ok || live != index || !unfilled {
+			sparse, err := sparseDocument(at)
+			if err != nil {
+				t.Fatalf("the sparse document of bounds %v: %v", at, err)
+			}
+			for index := range at {
+				if live, ok, unfilled := liveIndex(sparse, index); !ok || live != index || !unfilled {
 					t.Fatalf("the stand-in for block %d answers %d, %v, unfilled %v", index, live, ok, unfilled)
 				}
 			}
@@ -4475,16 +4478,16 @@ func TestTheSparseDocumentPrimitivesAnswerForTheWholeDocument(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read block %d: %v", touched, err)
 			}
-			if err := fill(sparse.Children[touched], block); err != nil {
+			if err := fill(sparse, touched, block); err != nil {
 				t.Fatalf("fill block %d: %v", touched, err)
 			}
-			if _, _, unfilled := liveIndex(sparse.Children[touched]); unfilled {
+			if _, _, unfilled := liveIndex(sparse, touched); unfilled {
 				t.Error("a filled stand-in answers unfilled")
 			}
 
 			// The operation: the touched block deleted, which is a block of the live document the
 			// change no longer holds.
-			next := document(append(append([]*Node{}, sparse.Children[:touched]...), sparse.Children[touched+1:]...)...)
+			next := splicing(sparse, touched, 1, nil)
 			runs, brought := sparseRuns(next, len(at))
 			if len(brought) != 0 {
 				t.Errorf("a delete brings %d blocks; it brings none", len(brought))
@@ -4524,7 +4527,7 @@ func TestTheSparseDocumentPrimitivesAnswerForTheWholeDocument(t *testing.T) {
 					continue
 				}
 				named := document(&Node{Type: "paragraph", Attrs: Attrs{BlockID: Some(id)}, Children: []*Node{textOf("Written.")}})
-				inserted := document(append(append([]*Node{}, next.Children...), cloneNode(named.Children[0]))...)
+				inserted := splicing(next, len(at)-1, 0, []*Node{cloneNode(named.Children[0])})
 				wholeInserted := document(append(append([]*Node{}, want.Children...), cloneNode(named.Children[0]))...)
 				got := repeated(doc, fragment, next, inserted, named)
 				if diff := errorDiff(RepeatedBlockID(want, wholeInserted, named), got); diff != "" {

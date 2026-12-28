@@ -132,7 +132,7 @@ func TestThePrimitivesAllocateInProportion(t *testing.T) {
 
 	// The quote is one block's own text, found in that block alone, so the pass reads no other.
 	// It is taken from a block whose children are all text: the text the finder matches against
-	// carries a space where an inline leaf stands (buildFlattenedText writes one between two text
+	// carries a space where an inline leaf stands (scanQuotes reads one between two text
 	// nodes whose ranges do not touch) and TextContent carries none, so no block holding an
 	// image, a footnote reference or inline html is quoted by its own TextContent.
 	var quote string
@@ -311,25 +311,26 @@ func TestThePrimitivesAllocateInProportion(t *testing.T) {
 
 	// The change from the live document to a sparse one reads each top-level block's live index
 	// and nothing under it, so it allocates its own runs and the blocks the change brought.
-	standIn := headPrimitive[func(index, size int) *Node](t, probe, "SparseStandIn")
-	fillStandIn := headPrimitive[func(standIn, block *Node) error](t, probe, "SparseFill")
-	sparseRuns := headPrimitive[func(doc *Node, liveBlocks int) ([]BlockRun, []*Node)](t, probe, "SparseRuns")
+	sparseDocument := headPrimitive[func(bounds []Range) (any, error)](t, probe, "SparseDocument")
+	fillStandIn := headPrimitive[func(sparse any, index int, block *Node) error](t, probe, "SparseFill")
+	splicing := headPrimitive[func(sparse any, index, deleted int, blocks []*Node) any](t, probe, "SparseSplicing")
+	sparseRuns := headPrimitive[func(sparse any, liveBlocks int) ([]BlockRun, []*Node)](t, probe, "SparseRuns")
 	sparseBounds, err := blockBounds(doc, fragment, make([]Range, 0, topBlocks))
 	if err != nil {
 		t.Fatalf("the bounds of the 1 MiB document's blocks: %v", err)
 	}
-	sparse := &Node{Type: "doc", Children: make([]*Node, topBlocks)}
-	for index, r := range sparseBounds {
-		sparse.Children[index] = standIn(index, r.To-r.From)
+	live, err := sparseDocument(sparseBounds)
+	if err != nil {
+		t.Fatalf("the sparse document of the 1 MiB document: %v", err)
 	}
 	read, _, err := readBlock(doc, fragment, found)
 	if err != nil {
 		t.Fatalf("read block %d: %v", found, err)
 	}
-	if err := fillStandIn(sparse.Children[found], read); err != nil {
+	if err := fillStandIn(live, found, read); err != nil {
 		t.Fatalf("fill block %d: %v", found, err)
 	}
-	sparse.Children[found] = edited(sparse.Children[found])
+	sparse := splicing(live, found, 1, []*Node{edited(read)})
 	bytes, allocations = allocatedBytes(func() {
 		if runs, _ := sparseRuns(sparse, topBlocks); len(runs) == 0 {
 			t.Fatal("the change of the 1 MiB document's sparse document reads as no run")

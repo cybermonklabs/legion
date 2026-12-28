@@ -157,12 +157,14 @@ func TestAnEmptyTrailingChildKeepsTheFollowingTypedBlocksInTheirHolders(t *testi
 	if !boundary {
 		t.Fatalf("the real render did not produce its empty trailing child at the list's end: %+v", offsets)
 	}
-	sparse := pmdoc.NewSparseDocument([]*pmdoc.Node{pmdoc.StandIn(0, 2), tree.Children[1], tree.Children[2]})
+	sparse := sparseHolding(t, tree, 1, 2)
+	ask, _ := sparse.Block(1)
+	decision, _ := sparse.Block(2)
 	service := &Service{}
 	typed, err := service.versionTree(context.Background(), "", markdown, blocks, sparse, offsets, nil)
 	if err != nil {
 		t.Errorf("the typed-block consumer misplaced a holder: %v", err)
-	} else if len(typed.Children) != 2 || typed.Children[0] != tree.Children[1] || typed.Children[1] != tree.Children[2] {
+	} else if len(typed.Children) != 2 || typed.Children[0] != ask || typed.Children[1] != decision {
 		t.Error("the typed-block consumer changed the ask or decision's holder, or read the untouched list")
 	}
 	rendered := renderedTree{tree: sparse, markdown: markdown, offsets: offsets, layout: layout, schema: pmdoc.CurrentSchemaContext()}
@@ -212,7 +214,7 @@ func TestADeclinedStripSpliceRendersTheSparseVersionWhole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sparse := pmdoc.NewSparseDocument([]*pmdoc.Node{pmdoc.StandIn(0, 1), pmdoc.StandIn(1, 1), tree.Children[2], pmdoc.StandIn(3, 1)})
+	sparse := sparseHolding(t, tree, 2)
 	rendered := renderedTree{tree: sparse, markdown: markdown, offsets: offsets, layout: layout, schema: pmdoc.CurrentSchemaContext()}
 	service := &Service{}
 	stripped, err := service.strippedAskBlocks(t.Context(), nil, "", nil, rendered, renderedAskBlocks(rendered.schema, offsets))

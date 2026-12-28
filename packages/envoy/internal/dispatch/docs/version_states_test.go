@@ -706,7 +706,7 @@ func TestAQueuedVersionsStateRenderIsCountedOnItsWrite(t *testing.T) {
 	}{
 		{name: "a whole tree", tree: pmdoc.WholeDocument(tree), state: state, work: 1, causes: []string{wholeCauseNoRendering}, queued: 1},
 		{name: "a write that took no state", tree: pmdoc.WholeDocument(tree)},
-		{name: "a tree holding a block the edit never read", tree: pmdoc.NewSparseDocument([]*pmdoc.Node{tree.Children[0], pmdoc.StandIn(1, 1)}), state: state},
+		{name: "a tree holding a block the edit never read", tree: sparseHolding(t, tree, 0), state: state},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

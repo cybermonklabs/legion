@@ -21,10 +21,9 @@ import (
 // for that reason: a hook that reads one, the token's attribute walk among them, is handed the
 // caller's.
 //
-// A text's items are read by ReadUnshared's rules (readUnsharedText), the reader an edit reads
-// its document with, so the nodes the walk reports are the nodes that reader builds: one node per
-// run of identical marks, no node for a run with no text, a string embed its own node and any
-// other embed the refusal deltaTextNode gives.
+// A text's items are split into nodes here alone: readUnsharedText, the reader an edit reads its
+// document with, builds its nodes from the ones this walk reports - one node per run of identical
+// marks, no node for a run with no text, a string embed its own node and any other embed refused.
 type liveWalk struct {
 	// enterElement and leaveElement bracket each element, with its ProseMirror range: leaveElement
 	// is called once the element's children are walked, and neither is called after a hook stopped
@@ -56,7 +55,7 @@ type liveWalk struct {
 	stop bool
 
 	// current is the live attribute set of the text being walked and runAttrs the snapshot of the
-	// run open in it, both reused by every text of the walk, as readUnsharedText keeps them.
+	// run open in it, both reused by every text of the walk.
 	current  crdt.Attributes
 	runAttrs crdt.Attributes
 	// runOpen says a text node is open, runUnits how many UTF-16 units it has been given.
@@ -134,10 +133,8 @@ func (w *liveWalk) element(e *crdt.YXmlElement) error {
 	return w.leaveElement(e, start, w.pos)
 }
 
-// text walks one text's items, reporting the nodes a read makes of them. It is readUnsharedText's
-// loop (read.go) with its state - the run open, its attribute snapshot, attrsDirty and the live
-// attribute set - reporting each node rather than building it, so the first node it refuses is the
-// node that reader refuses.
+// text walks one text's items, reporting the nodes a read makes of them: readUnsharedText builds
+// its nodes from these reports, so the first node this refuses is the node a read refuses.
 func (w *liveWalk) text(t *crdt.YXmlText) error {
 	clear(w.current)
 	w.runOpen, w.runUnits = false, 0

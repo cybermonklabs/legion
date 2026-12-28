@@ -379,7 +379,7 @@ func marksInNodes(nodes []*Node) []MarkRef {
 func PadTables(doc *Node, first, last int, cut CutRows, budget *WriteBudget) (*Node, error) {
 	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: append([]*Node(nil), doc.Children...)}
 	for index := first; index <= last && index < len(out.Children); index++ {
-		if out.Children[index].Unfilled() {
+		if out.Children[index].unfilled() {
 			continue
 		}
 		block := cloneNode(doc.Children[index])

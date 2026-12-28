@@ -179,8 +179,7 @@ func (f *LiveFinder) BlockBounds(dst []Range) ([]Range, error) {
 }
 
 // EachBlockBound visits the same ranges BlockBounds appends, in document order, without
-// collecting them. A caller building a sparse document can make each stand-in at its range
-// instead of first allocating a slice of all ranges. Returning false stops the pass.
+// collecting them. Returning false stops the pass.
 func (f *LiveFinder) EachBlockBound(visit func(index int, bound Range) bool) error {
 	index := 0
 	return f.topLevel(func(pos, end int) bool {
@@ -533,13 +532,14 @@ func (f *LiveFinder) cascade(quote string, pick *quotePick, target quoteTarget, 
 	return -1, nil
 }
 
-// scanQuotes is the one quote matcher both finders run: it feeds walk's flattened text to one
-// level's matcher, unit by unit - the text buildFlattenedText builds, with the same space between
-// two text nodes whose ranges do not touch and the same U+FFFD for each U+0000, without holding
-// any of it - and extends each match of a level whose quote ends in white space through the white
-// space that follows it to its textblock's end (endSpaceHold). target takes the matches the level
-// completes and narrows them where the finder narrows them, to a heading's whole text or to a
-// list item's own.
+// scanQuotes is the one quote matcher both finders run, and the one reader of the text they match
+// in: it feeds walk's flattened text to one level's matcher, unit by unit - with a space between
+// two text nodes whose ranges do not touch and U+FFFD for each U+0000, holding none of it - and
+// extends each match of a level whose quote ends in white space through the white space that
+// follows it to its textblock's end (endSpaceHold). target takes the matches the level completes
+// and narrows them where the finder narrows them, to a heading's whole text or to a list item's
+// own; a target that reads the units as well (unitTarget) is handed each of them, which is how a
+// finder holds the text its matches index (documentText).
 func scanQuotes(walk *blockWalk, stream quoteStream, target quoteTarget) error {
 	hold := endSpaceHold{sink: target.add, on: stream.throughEndSpace()}
 	stream.collect(hold.match)
@@ -553,7 +553,7 @@ func scanQuotes(walk *blockWalk, stream quoteStream, target quoteTarget) error {
 		}
 		hold.unit(r, pos, width, unit, gap)
 		if tracksUnits {
-			units.unit(r, unit, width)
+			units.unit(r, pos, unit, width, held)
 		}
 		stream.take(r, pos, width, unit, held)
 		unit += width
@@ -669,10 +669,10 @@ type quoteTarget interface {
 	add(match quoteMatch)
 }
 
-// unitTarget is a target that reads each unit of the flattened text as well, which the scan hands
-// it only where it implements this.
+// unitTarget is a target that reads each unit of the flattened text as well, with the position and
+// the inline markup it stands at, which the scan hands it only where it implements this.
 type unitTarget interface {
-	unit(r rune, unit, width int)
+	unit(r rune, pos, unit, width int, markup inlineMarkup)
 }
 
 type plainTarget struct {
@@ -809,7 +809,7 @@ func (h *headingFilter) enterElement(e elementView, pos int) {
 
 func (h *headingFilter) closeTextNode(int, int) {}
 
-func (h *headingFilter) unit(r rune, unit, width int) {
+func (h *headingFilter) unit(r rune, _, unit, width int, _ inlineMarkup) {
 	if !h.open || unicode.IsSpace(r) {
 		return
 	}

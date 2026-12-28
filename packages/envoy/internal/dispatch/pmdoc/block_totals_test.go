@@ -71,7 +71,7 @@ func TestATotalsCopyAnswersAsTheMeasuredLayout(t *testing.T) {
 		for _, change := range editCostChanges(t, shape.tree, mint) {
 			name := shape.name + ": " + change.name
 			r, copy := totalsCopy(t, name, shape.tree, totals, change)
-			if got, want := copy.WriteReadsBackFromBlocks(sparseDocument(shape.tree), sparseDocument(change.next), change.runs), measured.layout.WriteReadsBackFromBlocks(sparseDocument(shape.tree), sparseDocument(change.next), change.runs); got != want {
+			if got, want := copy.WriteReadsBackFromBlocks(WholeDocument(shape.tree), WholeDocument(change.next), change.runs), measured.layout.WriteReadsBackFromBlocks(WholeDocument(shape.tree), WholeDocument(change.next), change.runs); got != want {
 				t.Errorf("%s: the copy's WriteReadsBackFromBlocks %t; the measured layout's %t", name, got, want)
 			}
 			gotBack, gotDecided := copy.ReadsBackFromBlocks(shape.tree, change.next, change.runs)
@@ -114,8 +114,8 @@ func TestATotalsCopyAnswersAsTheMeasuredLayout(t *testing.T) {
 					bytesSpliced++
 				}
 			}
-			gotVerdict, gotCause := copyNext.StoredVerdictFromBlocks(copy, sparseDocument(shape.tree), sparseDocument(change.next))
-			wantVerdict, wantCause := measuredNext.StoredVerdictFromBlocks(measured.layout, sparseDocument(shape.tree), sparseDocument(change.next))
+			gotVerdict, gotCause := copyNext.StoredVerdictFromBlocks(copy, WholeDocument(shape.tree), WholeDocument(change.next))
+			wantVerdict, wantCause := measuredNext.StoredVerdictFromBlocks(measured.layout, WholeDocument(shape.tree), WholeDocument(change.next))
 			if gotCause == "" {
 				verdicts++
 				// The totals decide over the blocks the edit measured, so the misreads they excuse
@@ -251,7 +251,7 @@ func TestABlockTheEditCouldNotMeasureSendsItsVerdictsWhole(t *testing.T) {
 		if err := copy.MeasureBlock(markdown, 1, other.Children[0]); !errors.Is(err, ErrSchema) {
 			t.Fatalf("MeasureBlock of a node writing other bytes = %v, want ErrSchema", err)
 		}
-		if copy.WriteReadsBackFromBlocks(sparseDocument(tree), sparseDocument(change.next), change.runs) {
+		if copy.WriteReadsBackFromBlocks(WholeDocument(tree), WholeDocument(change.next), change.runs) {
 			t.Errorf("stored %d: WriteReadsBackFromBlocks decided with the replaced block unmeasured", stored)
 		}
 		if _, decided := copy.ReadsBackFromBlocks(tree, change.next, change.runs); decided {
@@ -268,8 +268,8 @@ func TestABlockTheEditCouldNotMeasureSendsItsVerdictsWhole(t *testing.T) {
 		if !held || !reflect.DeepEqual(got, want) {
 			t.Errorf("stored %d: the splice's copy holds totals %+v (%t); a measure of the new document sums to %+v", stored, got, held, want)
 		}
-		if verdict, cause := next.StoredVerdictFromBlocks(copy, sparseDocument(tree), sparseDocument(change.next)); cause == "" {
-			wantVerdict, wantCause := measuredNext.StoredVerdictFromBlocks(measured.layout, sparseDocument(tree), sparseDocument(change.next))
+		if verdict, cause := next.StoredVerdictFromBlocks(copy, WholeDocument(tree), WholeDocument(change.next)); cause == "" {
+			wantVerdict, wantCause := measuredNext.StoredVerdictFromBlocks(measured.layout, WholeDocument(tree), WholeDocument(change.next))
 			if wantCause != "" {
 				t.Errorf("stored %d: the stored verdict with the replaced block unmeasured decides %+v; the measured layouts' takes the whole judgment for %q", stored, verdict, wantCause)
 			}
@@ -315,20 +315,20 @@ func TestACarriedTotalsCopyAnswersTheWholeRendersSince(t *testing.T) {
 	}
 	sparse := &Node{Type: "doc", Attrs: change.next.Attrs, Children: []*Node{change.next.Children[0]}}
 	for index := 1; index < len(change.next.Children); index++ {
-		sparse.Children = append(sparse.Children, StandIn(index, nodeSize(change.next.Children[index])))
+		sparse.Children = append(sparse.Children, newStandIn(index, nodeSize(change.next.Children[index])))
 	}
 	_, _, next, spliced, cause, _ := copy.AgentSplice(r.markdown, r.offsets, change.runs, func(index int) (*Node, error) { return sparse.Children[index], nil })
 	if !spliced || !next.HoldsDocumentTotals() {
 		t.Fatalf("the splice declined (%q) or holds no totals", cause)
 	}
-	whole, err := renderingOf(t, change.next).layout.Since(sparseDocument(change.next))
+	whole, err := renderingOf(t, change.next).layout.Since(WholeDocument(change.next))
 	if err != nil {
 		t.Fatalf("the whole render's since: %v", err)
 	}
 	if read := DocumentSince(sparse); read >= whole {
 		t.Fatalf("the blocks the edit read need version %d and the whole document %d: the fixture's unread block raises nothing", read, whole)
 	}
-	if got, err := next.Since(sparseDocument(sparse)); err != nil || got != whole {
+	if got, err := next.Since(sparseTree(sparse)); err != nil || got != whole {
 		t.Errorf("the carried totals' copy answers version %d, %v; the whole render answers %d", got, err, whole)
 	}
 }
@@ -356,7 +356,7 @@ func TestAnAgentSpliceThatCannotKeepItsTotalsDeclines(t *testing.T) {
 	change := newBlockChanger(doc, "changed", "block 0 changed").replace(edited(doc.Children[0])).done()
 	sparse := &Node{Type: "doc", Attrs: change.next.Attrs, Children: []*Node{change.next.Children[0]}}
 	for index := 1; index < len(change.next.Children); index++ {
-		sparse.Children = append(sparse.Children, StandIn(index, nodeSize(change.next.Children[index])))
+		sparse.Children = append(sparse.Children, newStandIn(index, nodeSize(change.next.Children[index])))
 	}
 	read := func(index int) (*Node, error) { return sparse.Children[index], nil }
 	t.Run("a replaced block neither measured nor reading alone", func(t *testing.T) {
@@ -383,7 +383,7 @@ func TestAnAgentSpliceThatCannotKeepItsTotalsDeclines(t *testing.T) {
 			t.Errorf("the room's splice answers cause %q, holding totals %t; want it going on holding none", room.cause, room.partial != nil)
 		}
 	})
-	want, err := renderingOf(t, change.next).layout.Since(sparseDocument(change.next))
+	want, err := renderingOf(t, change.next).layout.Since(WholeDocument(change.next))
 	if err != nil {
 		t.Fatalf("the measured whole render's since: %v", err)
 	}
@@ -394,10 +394,10 @@ func TestAnAgentSpliceThatCannotKeepItsTotalsDeclines(t *testing.T) {
 	if whole.BlocksMeasured() || whole.HoldsDocumentTotals() {
 		t.Fatal("the whole render holds records or totals: it compares nothing")
 	}
-	if got, err := whole.Since(sparseDocument(change.next)); err != nil || got != want {
+	if got, err := whole.Since(WholeDocument(change.next)); err != nil || got != want {
 		t.Errorf("the whole render's layout answers version %d, %v for the whole document; want %d", got, err, want)
 	}
-	if got, err := whole.Since(sparseDocument(sparse)); !errors.Is(err, ErrStandIn) {
+	if got, err := whole.Since(sparseTree(sparse)); !errors.Is(err, ErrStandIn) {
 		t.Errorf("a layout holding neither records nor totals answers version %d, %v for a document holding unread blocks; want ErrStandIn", got, err)
 	}
 }

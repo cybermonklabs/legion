@@ -149,7 +149,7 @@ func (l *Layout) MeasureBlocks(markdown string, read func(index int) (*Node, err
 		if block == nil {
 			return fmt.Errorf("%w: the reader answers no block %d of %d", ErrSchema, index, len(l.ends))
 		}
-		if block.Unfilled() {
+		if block.unfilled() {
 			return fmt.Errorf("%w: the reader answers block %d, which this edit did not read", ErrStandIn, index)
 		}
 		written[index] = asWritten(block)

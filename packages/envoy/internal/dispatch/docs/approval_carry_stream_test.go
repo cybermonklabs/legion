@@ -34,11 +34,7 @@ func compareTheBlockCarryToWhole(t testing.TB, input carryInput) (string, bool, 
 	input.markdown, input.offsets, input.layout = text, offsets, layout
 	// The verdict is deliberately handed no readable live block. Only the render records may
 	// supply the agreement facts and the bytes of untouched decisions, asks and checks.
-	children := make([]*pmdoc.Node, len(input.version.Children))
-	for index := range children {
-		children[index] = pmdoc.StandIn(index, 1)
-	}
-	input.version = &pmdoc.Node{Type: "doc", Children: children}
+	input.version, input.sparse = nil, sparseHolding(t, input.version)
 	var got string
 	var gotCarry bool
 	var gotErr error
@@ -196,7 +192,7 @@ func TestTheBlockCarryEqualsTheWholeCarry(t *testing.T) {
 		if _, err := layout.CarryStream(markdown, offsets, pmdoc.CarryOptions{}); err == nil {
 			t.Fatal("the fixture triggered no whole-carry guard")
 		}
-		sparse := pmdoc.NewSparseDocument([]*pmdoc.Node{version.Children[0], pmdoc.StandIn(1, 1)})
+		sparse := sparseHolding(t, version, 0)
 		reads := 0
 		got, gotCarry, gotErr := carryVerdictFromBlocks(carryInput{
 			context: pmdoc.CurrentSchemaContext(), approvedText: stored, sparse: sparse, markdown: markdown, offsets: offsets, layout: layout,

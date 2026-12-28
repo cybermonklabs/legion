@@ -302,28 +302,29 @@ func (f *LiveFinder) BlockIDCensus() (BlockIDCensus, error) {
 // answers which block that is. What it allocates is a bit for each top-level block and the ids of
 // the blocks the edit filled.
 func EnsureBlockIDsSparse(doc *SparseDocument, census BlockIDCensus) (stamped int, err error) {
-	return ensureBlockIDsSparse(doc.node(), census, mintBlockID)
+	return ensureBlockIDsSparse(doc, census, mintBlockID)
 }
 
 // ensureBlockIDsSparse is EnsureBlockIDsSparse with mint minting every id it stamps.
-func ensureBlockIDsSparse(doc *Node, census BlockIDCensus, mint func() string) (stamped int, err error) {
+func ensureBlockIDsSparse(sparse *SparseDocument, census BlockIDCensus, mint func() string) (stamped int, err error) {
+	doc := sparse.node()
 	if doc == nil {
 		return 0, nil
 	}
 	seen := sparseBlockIDs{census: census, passed: make([]uint64, (census.Blocks()+63)/64)}
 	for _, child := range doc.Children {
-		if !child.Unfilled() {
+		if !child.unfilled() {
 			if wrote := ensureBlockIDsSeen(child, &seen, mint); wrote > 0 {
 				// A block the stamp wrote into is one the write must carry into the fragment: a
 				// filled stand-in keeps the live index of the block it stands for, which
 				// sparseRuns reads as a block kept, and a kept block's run writes nothing, so
 				// the minted id would never reach the document.
-				child.forgetLiveIndex()
+				sparse.forgetLiveIndex(child)
 				stamped += wrote
 			}
 			continue
 		}
-		index, _ := child.LiveIndex()
+		index := child.standInIndex()
 		if census.repairs(index) {
 			return 0, fmt.Errorf("%w: block %d is one a stamp writes into, and the edit did not read it", ErrStandIn, index)
 		}
@@ -429,8 +430,8 @@ func sparseBlockIDCounts(doc *Node, census BlockIDCensus, wanted map[string]int)
 		return counts
 	}
 	for _, child := range doc.Children {
-		if child.Unfilled() {
-			index, _ := child.LiveIndex()
+		if child.unfilled() {
+			index := child.standInIndex()
 			start, end := census.blockIDs(index)
 			for at := start; at < end; at++ {
 				id := census.id(at)

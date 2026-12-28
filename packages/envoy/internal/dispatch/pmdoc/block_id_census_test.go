@@ -210,25 +210,23 @@ func TestTheSparseStampWritesTheIDsTheWholeStampWrites(t *testing.T) {
 			// An edit fills the blocks the census names for the stamp, and the blocks its
 			// operations touched; here the first block stands for those.
 			for _, index := range append([]int{0}, row.census.RepairBlocks()...) {
-				if sparse.Children[index].Unfilled() {
-					if err := sparse.Children[index].Fill(cloneNode(row.whole.Children[index])); err != nil {
-						t.Fatalf("fill block %d: %v", index, err)
-					}
+				if _, read := sparse.Block(index); !read {
+					fillFrom(t, sparse, row.whole, index)
 				}
 			}
-			gotCount, err := EnsureBlockIDsSparse(sparseDocument(sparse), row.census)
+			gotCount, err := EnsureBlockIDsSparse(sparse, row.census)
 			if err != nil {
 				t.Fatalf("stamp the sparse document: %v", err)
 			}
 			if gotCount != wantCount {
 				t.Errorf("the sparse stamp writes %d ids; the whole stamp writes %d", gotCount, wantCount)
 			}
-			if err := fillRemaining(sparse, row.whole); err != nil {
-				t.Fatal(err)
+			for index := range sparse.Unread() {
+				fillFrom(t, sparse, row.whole, index)
 			}
 			// The two stamps are compared node by node: the same nodes keep the id they carried,
 			// and the others take one of their own, which no other node carries.
-			got, want := nodeIDsIn(sparse), nodeIDsIn(wholeStamped)
+			got, want := nodeIDsIn(sparse.doc), nodeIDsIn(wholeStamped)
 			if len(got) != len(want) || len(got) != len(before) {
 				t.Fatalf("the stamped documents hold %d and %d blocks; the document held %d", len(got), len(want), len(before))
 			}
@@ -250,11 +248,11 @@ func TestTheSparseStampWritesTheIDsTheWholeStampWrites(t *testing.T) {
 			// wrote into is a block the change writes (sparseRuns), and UpdateDocumentBlocks
 			// writes the blocks the runs name and no other, so the fragment carries what the
 			// stamp left in the tree.
-			next, err := ValidateDocument(sparse, "the sparse stamp")
+			next, err := ValidateDocument(sparse.doc, "the sparse stamp")
 			if err != nil {
 				t.Fatalf("the stamped document is no document a write could store: %v", err)
 			}
-			runs, _ := sparseRuns(sparse, row.census.Blocks())
+			runs, _ := sparse.Runs(row.census.Blocks())
 			live, fragment := yjsDocument(t, row.whole)
 			if err := live.TransactE(func(txn *crdt.Transaction) error {
 				return UpdateDocumentBlocks(txn, fragment, next.Sparse(), runs)
@@ -277,7 +275,7 @@ func TestTheSparseStampWritesTheIDsTheWholeStampWrites(t *testing.T) {
 		withID(paragraphOf(textOf("First.")), "same"),
 		withID(paragraphOf(textOf("Second.")), "same"),
 	))
-	if _, err := EnsureBlockIDsSparse(sparseDocument(sparseOf(row.whole)), row.census); err == nil {
+	if _, err := EnsureBlockIDsSparse(sparseOf(row.whole), row.census); err == nil {
 		t.Error("stamping a document whose repeated id stands in a block no edit read was accepted")
 	} else if !errors.Is(err, ErrStandIn) {
 		t.Errorf("stamping such a document answers %v; want ErrStandIn", err)
@@ -374,20 +372,18 @@ func TestTheSparseStampMintsTheIDsTheWholeStampMints(t *testing.T) {
 				fill = append(append([]int{}, fill...), row.row.census.RepairBlocks()...)
 			}
 			for _, index := range fill {
-				if sparse.Children[index].Unfilled() {
-					if err := sparse.Children[index].Fill(cloneNode(row.row.whole.Children[index])); err != nil {
-						t.Fatalf("fill block %d: %v", index, err)
-					}
+				if _, read := sparse.Block(index); !read {
+					fillFrom(t, sparse, row.row.whole, index)
 				}
 			}
-			sparse = document(row.edit(append([]*Node{}, sparse.Children...))...)
+			edited := sparse.derived(document(row.edit(slices.Clone(sparse.doc.Children))...))
 			var whole []*Node
 			for _, node := range row.edit(cloneNode(row.row.whole).Children) {
 				whole = append(whole, cloneNode(node))
 			}
 			wholeStamped := document(whole...)
 			wantCount := ensureBlockIDs(wholeStamped, mintingFrom(row.minted))
-			gotCount, err := ensureBlockIDsSparse(sparse, row.row.census, mintingFrom(row.minted))
+			gotCount, err := ensureBlockIDsSparse(edited, row.row.census, mintingFrom(row.minted))
 			if row.refused {
 				if !errors.Is(err, ErrStandIn) {
 					t.Fatalf("the sparse stamp answers %d, %v; want ErrStandIn, since the whole stamp writes into a block the edit did not read", gotCount, err)
@@ -400,10 +396,11 @@ func TestTheSparseStampMintsTheIDsTheWholeStampMints(t *testing.T) {
 			if gotCount != wantCount {
 				t.Errorf("the sparse stamp writes %d ids; the whole stamp writes %d", gotCount, wantCount)
 			}
-			if err := fillRemaining(sparse, row.row.whole); err != nil {
+			filled, err := filledFrom(edited.doc, row.row.whole)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if got, want := nodeIDsIn(sparse), nodeIDsIn(wholeStamped); fmt.Sprint(got) != fmt.Sprint(want) {
+			if got, want := nodeIDsIn(filled), nodeIDsIn(wholeStamped); fmt.Sprint(got) != fmt.Sprint(want) {
 				t.Errorf("the sparse stamp leaves the ids %q; the whole stamp leaves %q", got, want)
 			}
 		})
@@ -427,15 +424,13 @@ func TestTheSparseRepeatedBlockIDAnswersWhatTheWholeOneAnswers(t *testing.T) {
 			}
 			for _, index := range pickBlocks(len(row.whole.Children)) {
 				sparse := sparseOf(row.whole)
-				if err := sparse.Children[index].Fill(cloneNode(row.whole.Children[index])); err != nil {
-					t.Fatalf("fill block %d: %v", index, err)
-				}
+				fillFrom(t, sparse, row.whole, index)
 				for _, fragment := range named {
 					// The write inserts the fragment at the document's end, which is where an
 					// insert of a block leaves it in either document.
-					sparseNext := document(append(append([]*Node{}, sparse.Children...), cloneNode(fragment.Children[0]))...)
+					sparseNext := sparse.Appending([]*Node{cloneNode(fragment.Children[0])})
 					wholeNext := document(append(append([]*Node{}, row.whole.Children...), cloneNode(fragment.Children[0]))...)
-					got := RepeatedBlockIDSparse(sparseDocument(sparse), sparseDocument(sparseNext), fragment, row.census)
+					got := RepeatedBlockIDSparse(sparse, sparseNext, fragment, row.census)
 					want := RepeatedBlockID(row.whole, wholeNext, fragment)
 					if diff := errorDiff(want, got); diff != "" {
 						t.Errorf("block %d filled, writing %v: %s", index, blockIDsOf(fragment), diff)
@@ -490,7 +485,7 @@ func stampedBlocksOf(tree *Node) []int {
 func nodeIDsIn(tree *Node) []string {
 	var ids []string
 	Walk(tree, func(node *Node) bool {
-		if node.Type == "doc" || isInlineNodeType(node.Type) || node.Unfilled() {
+		if node.Type == "doc" || isInlineNodeType(node.Type) || node.unfilled() {
 			return true
 		}
 		id, ok := storedBlockID(node)

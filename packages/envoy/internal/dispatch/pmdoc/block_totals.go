@@ -278,7 +278,7 @@ func (l *Layout) withMeasuredTotals(markdown string, read func(index int) (*Node
 		if block == nil {
 			return nil, fmt.Errorf("%w: the reader answers no block %d of %d", ErrSchema, index, len(l.ends))
 		}
-		if block.Unfilled() {
+		if block.unfilled() {
 			return nil, fmt.Errorf("%w: the reader answers block %d, which this edit did not read", ErrStandIn, index)
 		}
 		written := asWritten(block)
@@ -360,7 +360,7 @@ func (l *Layout) MeasureBlock(markdown string, index int, block *Node) (err erro
 	if block == nil {
 		return fmt.Errorf("%w: no block %d to measure", ErrSchema, index)
 	}
-	if block.Unfilled() {
+	if block.unfilled() {
 		return fmt.Errorf("%w: block %d, which this edit did not read", ErrStandIn, index)
 	}
 	written := asWritten(block)

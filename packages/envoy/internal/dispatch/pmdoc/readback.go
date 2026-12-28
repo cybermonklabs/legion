@@ -343,7 +343,7 @@ func (m *compiledManifest) agreeWithReadBack(before, doc *Node, first, last int,
 	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
 	if halves {
 		for index := first; index <= last; index++ {
-			if doc.Children[index].Unfilled() {
+			if doc.Children[index].unfilled() {
 				continue
 			}
 			out.Children[index] = cloneNode(doc.Children[index])
@@ -352,7 +352,7 @@ func (m *compiledManifest) agreeWithReadBack(before, doc *Node, first, last int,
 		written := m.writtenChildren(out)
 		dropped := 0
 		for index, child := range out.Children {
-			changed := index >= first && index <= last && !child.Unfilled()
+			changed := index >= first && index <= last && !child.unfilled()
 			if changed {
 				m.dropUnwrittenHalves(child)
 			}
@@ -395,7 +395,7 @@ func (m *compiledManifest) agreeWithReadBack(before, doc *Node, first, last int,
 	})
 	for index := first; index <= last && len(spreads) > 0; index++ {
 		block := out.Children[index]
-		if block.Unfilled() || !holdsAnyNode(block, spreads) {
+		if block.unfilled() || !holdsAnyNode(block, spreads) {
 			continue
 		}
 		copied := cloneNode(block)

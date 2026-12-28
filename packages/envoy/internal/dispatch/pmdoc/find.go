@@ -141,7 +141,7 @@ type QuoteFinder struct {
 	valid          bool
 	prepared       bool
 	err            error
-	text           flattenedText
+	text           *documentText
 	inOneTextblock bool
 	textblocks     []Range
 	textblocksDone bool
@@ -173,7 +173,7 @@ func (f *QuoteFinder) FindSpelling(quote string, occurrence, near *int) (Range, 
 	if err != nil {
 		return Range{}, Spelling{}, err
 	}
-	return match.Range, f.text.spelling(match), nil
+	return match.Range, f.text.flattened().spelling(match), nil
 }
 
 func (f *QuoteFinder) OccurrenceOf(quote string, r Range) (occurrence, matches int, found bool) {
@@ -236,7 +236,7 @@ func (f *QuoteFinder) FindListItem(quote string, occurrence *int) (Range, Spelli
 	if err != nil {
 		return Range{}, Spelling{}, err
 	}
-	return match.Range, f.text.spelling(match), nil
+	return match.Range, f.text.flattened().spelling(match), nil
 }
 
 func (f *QuoteFinder) choose(quote string, matches []quoteMatch, occurrence, near *int) (quoteMatch, error) {
@@ -265,11 +265,12 @@ func (f *QuoteFinder) choose(quote string, matches []quoteMatch, occurrence, nea
 		return slices.MinFunc(matches, nearerFirst(*near)), nil
 	}
 
+	value := f.text.flattened().value
 	candidates := make([]Candidate, 0, len(matches))
 	for _, match := range matches {
 		candidates = append(candidates, Candidate{
 			Range:   match.Range,
-			Context: context16(f.text.value, max(0, match.textFrom-40), min(text.Units16(f.text.value), match.textTo+40)),
+			Context: context16(value, max(0, match.textFrom-40), min(text.Units16(value), match.textTo+40)),
 		})
 	}
 	return quoteMatch{}, &ErrTargetAmbiguous{Target: quote, Candidates: candidates}
@@ -310,7 +311,7 @@ func (f *QuoteFinder) matches(quote string) ([]quoteMatch, error) {
 	return f.cascade(quoteCascade[:], quote), nil
 }
 
-func (f *QuoteFinder) cascade(matchers []func(flattenedText, string) []quoteMatch, quote string) []quoteMatch {
+func (f *QuoteFinder) cascade(matchers []func(*documentText, string) []quoteMatch, quote string) []quoteMatch {
 	var spans []quoteMatch
 	for _, matcher := range matchers {
 		matches := matcher(f.text, quote)
@@ -373,7 +374,7 @@ func (f *QuoteFinder) prepare() error {
 			f.err = f.doc.Validate()
 		}
 		if f.err == nil {
-			f.text = buildFlattenedText(f.doc, false)
+			f.text = &documentText{held: f.doc.Children}
 		}
 	}
 	return f.err
@@ -401,7 +402,7 @@ func ParseListItemQuote(quote string) ListItemQuote {
 	return item
 }
 
-func listItemQuoteMatches(doc *Node, text flattenedText, item ListItemQuote) []quoteMatch {
+func listItemQuoteMatches(doc *Node, text *documentText, item ListItemQuote) []quoteMatch {
 	type start struct{ from, end int }
 	var starts []start
 	walk(doc, func(node *Node, path []int, pos, end int) bool {
@@ -560,7 +561,6 @@ type textForms struct {
 	normalized     []rune
 	spans          []range16
 	normalizedDone bool
-	doc            *Node
 }
 
 func (t flattenedText) units16() []uint16 {
@@ -579,13 +579,40 @@ func (t flattenedText) normalizedForm() ([]rune, []range16) {
 	return t.forms.normalized, t.forms.spans
 }
 
-// matches is every match stream completes over the document the text was built of, matched by the
-// one quote matcher (scanQuotes) a streamed finder runs over a live document: the same walk reads
-// the same text from the tree's nodes. A document read whole holds no block its walk refuses.
-func (t flattenedText) matches(stream quoteStream) []quoteMatch {
-	var found matchList
-	_ = scanQuotes(&blockWalk{held: t.forms.doc.Children}, stream, &found)
-	return found.matches
+// documentText is the flattened text of held, the blocks a finder matches its quotes in, from the
+// position start, as scanQuotes reads it. The first scan records the text beside that scan's
+// matches, so a match and the units and positions it indexes come from one walk.
+type documentText struct {
+	held  []*Node
+	start int
+	text  *flattenedText
+	// err is the first refusal a scan gave.
+	err error
+}
+
+// matches is every match stream completes over the text, matched by the one quote matcher
+// (scanQuotes) a streamed finder runs over a live document.
+func (d *documentText) matches(stream quoteStream) []quoteMatch {
+	recorder := &textRecorder{}
+	var target quoteTarget = &recorder.matchList
+	if d.text == nil {
+		target = recorder
+	}
+	if err := scanQuotes(&blockWalk{held: d.held, start: d.start}, stream, target); err != nil && d.err == nil {
+		d.err = err
+	}
+	if d.text == nil {
+		d.text = recorder.flattened()
+	}
+	return recorder.matches
+}
+
+// flattened is the text, which a scan matching nothing records where no scan has yet.
+func (d *documentText) flattened() *flattenedText {
+	if d.text == nil {
+		d.matches(noQuote{})
+	}
+	return d.text
 }
 
 // matchList is the quote target that keeps every match a level completes.
@@ -598,59 +625,71 @@ func (*matchList) leaveElement(elementView, int, int) {}
 func (*matchList) closeTextNode(int, int)             {}
 func (l *matchList) add(match quoteMatch)             { l.matches = append(l.matches, match) }
 
-func flattenedTextSize(doc *Node) (units, bytes int) {
-	texts := 0
-	Walk(doc, func(node *Node) bool {
-		if node.Type != "text" {
-			return true
-		}
-		texts++
-		units += text.Units16(node.Text)
-		bytes += len(node.Text) + 2*strings.Count(node.Text, "\x00")
-		return true
-	})
-	if texts > 0 {
-		units += texts - 1
-		bytes += texts - 1
-	}
-	return units, bytes
+// textRecorder is the quote target that keeps every match a level completes, as matchList does,
+// and the flattened text the scan reads, unit by unit: the text, each unit's position and, where
+// marked is set, each unit's inline markup.
+type textRecorder struct {
+	matchList
+	marked    bool
+	value     strings.Builder
+	positions []int
+	marks     []inlineMarkup
 }
 
-func buildFlattenedText(doc *Node, links bool) flattenedText {
-	units, bytes := flattenedTextSize(doc)
-	var out strings.Builder
-	out.Grow(bytes)
-	positions := make([]int, 0, units)
-	marks := make([]inlineMarkup, 0, units)
+func (r *textRecorder) unit(char rune, pos, _, width int, markup inlineMarkup) {
+	r.value.WriteRune(char)
+	for offset := range width {
+		r.positions = append(r.positions, pos+offset)
+		if r.marked {
+			r.marks = append(r.marks, markup)
+		}
+	}
+}
+
+func (r *textRecorder) flattened() *flattenedText {
+	return &flattenedText{value: r.value.String(), positions: r.positions, marks: r.marks, forms: &textForms{}}
+}
+
+// noQuote is the quote stream that matches nothing, which a scan that reads only the text runs.
+type noQuote struct{}
+
+func (noQuote) collect(func(quoteMatch))               {}
+func (noQuote) take(rune, int, int, int, inlineMarkup) {}
+func (noQuote) throughEndSpace() bool                  { return false }
+
+// quoteText is the flattened text of parsed, a quote read as markdown, as scanQuotes reads it,
+// with each unit's inline markup and the link each linked text node's units carry.
+func quoteText(parsed *Node) flattenedText {
+	recorder := &textRecorder{marked: true}
+	_ = scanQuotes(&blockWalk{held: parsed.Children}, noQuote{}, recorder)
+	flat := recorder.flattened()
+	flat.links = linkedUnitsOf(parsed, flat.positions)
+	return *flat
+}
+
+// linkedUnitsOf is the units of each linked text node of doc, found by the positions they stand
+// at: a unit standing for an inline leaf stands at the end of the text before it, which is inside
+// no text node.
+func linkedUnitsOf(doc *Node, positions []int) []linkedUnits {
 	var linked []linkedUnits
-	lastEnd := -1
+	unit := 0
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
-		if node.Type != "text" {
+		if node.Type != "text" || nodeInlineMarkup(node)&inlineMarkupLink == 0 {
 			return true
 		}
-		if lastEnd >= 0 && lastEnd != pos {
-			out.WriteByte(' ')
-			positions = append(positions, lastEnd)
-			marks = append(marks, 0)
+		for unit < len(positions) && positions[unit] < pos {
+			unit++
 		}
-		markup := nodeInlineMarkup(node)
-		from := len(positions)
-		for _, char := range nulAsReplacement(node.Text) {
-			out.WriteRune(char)
-			width := text.RuneUnits16(char)
-			for offset := range width {
-				positions = append(positions, pos+offset)
-				marks = append(marks, markup)
-			}
-			pos += width
+		from := unit
+		for unit < len(positions) && positions[unit] < end {
+			unit++
 		}
-		if links && markup&inlineMarkupLink != 0 {
-			linked = append(linked, linkedUnits{from: from, to: len(positions), link: linkOf(node.Marks)})
+		if unit > from {
+			linked = append(linked, linkedUnits{from: from, to: unit, link: linkOf(node.Marks)})
 		}
-		lastEnd = end
 		return true
 	})
-	return flattenedText{value: out.String(), positions: positions, marks: marks, links: linked, forms: &textForms{doc: doc}}
+	return linked
 }
 
 func linkOf(marks []Mark) linkTarget {
@@ -752,16 +791,16 @@ func (s Spelling) writes(mark Mark, from, to int) (markup, own bool) {
 }
 
 var (
-	quoteCascade   = [...]func(flattenedText, string) []quoteMatch{exactQuoteMatches, normalizedQuoteMatches, markdownQuoteMatches}
+	quoteCascade   = [...]func(*documentText, string) []quoteMatch{exactQuoteMatches, normalizedQuoteMatches, markdownQuoteMatches}
 	writtenCascade = quoteCascade[:2]
 )
 
-func exactQuoteMatches(flat flattenedText, quote string) []quoteMatch {
+func exactQuoteMatches(text *documentText, quote string) []quoteMatch {
 	stream := newExactStream(quote)
 	if stream == nil {
 		return nil
 	}
-	return flat.matches(stream)
+	return text.matches(stream)
 }
 
 type range16 struct {
@@ -769,7 +808,7 @@ type range16 struct {
 	to   int
 }
 
-func normalizedQuoteMatches(text flattenedText, quote string) []quoteMatch {
+func normalizedQuoteMatches(text *documentText, quote string) []quoteMatch {
 	stream := newNormalizedStream(quote)
 	if stream == nil {
 		return nil
@@ -777,7 +816,7 @@ func normalizedQuoteMatches(text flattenedText, quote string) []quoteMatch {
 	return text.matches(stream)
 }
 
-func markdownQuoteMatches(text flattenedText, quote string) []quoteMatch {
+func markdownQuoteMatches(text *documentText, quote string) []quoteMatch {
 	stream := newMarkdownStream(quote)
 	if stream == nil {
 		return nil
@@ -790,7 +829,7 @@ func renderedMarkdownQuote(quote string) (flattenedText, bool) {
 	if err != nil {
 		return flattenedText{}, false
 	}
-	rendered := buildFlattenedText(parsed, true)
+	rendered := quoteText(parsed)
 	if rendered.value == quote || !hasInlineMarkup(rendered.marks) && !holdsCharacterReference(quote) {
 		return flattenedText{}, false
 	}
@@ -861,7 +900,7 @@ func nearestBlocks(doc *Node, quote string, limit int) []string {
 	return nearest
 }
 
-func headingQuoteMatches(doc *Node, text flattenedText, title string) []quoteMatch {
+func headingQuoteMatches(doc *Node, text *documentText, title string) []quoteMatch {
 	if strings.TrimSpace(title) == "" {
 		return nil
 	}
@@ -879,7 +918,7 @@ func headingQuoteMatches(doc *Node, text flattenedText, title string) []quoteMat
 		var matches []quoteMatch
 		for _, match := range candidates {
 			index := sort.Search(len(headings), func(index int) bool { return headings[index].To > match.From })
-			if index < len(headings) && wholeText(text, match, headings[index]) {
+			if index < len(headings) && wholeText(text.flattened(), match, headings[index]) {
 				matches = append(matches, match)
 			}
 		}
@@ -893,7 +932,7 @@ func headingQuoteMatches(doc *Node, text flattenedText, title string) []quoteMat
 	return nil
 }
 
-func wholeText(text flattenedText, match quoteMatch, block Range) bool {
+func wholeText(text *flattenedText, match quoteMatch, block Range) bool {
 	if match.From < block.From || match.To > block.To {
 		return false
 	}

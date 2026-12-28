@@ -20,14 +20,15 @@ func TestTheStreamedPassesRefuseABlockNoEditRead(t *testing.T) {
 	whole := document(paragraphOf(textOf("Alpha")), paragraphOf(textOf("Bravo")), paragraphOf(textOf("Charlie")), paragraphOf(textOf("Delta")))
 	doc, fragment := yjsDocument(t, whole)
 	sparse := sparseOf(whole)
-	moved := document(sparse.Children[3], sparse.Children[0], sparse.Children[1], sparse.Children[2])
-	runs, blocks := sparseRuns(moved, len(whole.Children))
-	if !slices.ContainsFunc(blocks, (*Node).Unfilled) {
+	children := sparse.doc.Children
+	moved := sparse.derived(document(children[3], children[0], children[1], children[2]))
+	runs, blocks := moved.Runs(len(whole.Children))
+	if !slices.ContainsFunc(blocks, (*Node).unfilled) {
 		t.Fatalf("UNKNOWN: the move up brings no unfilled stand-in (runs %v), so no row below could fail", runs)
 	}
 	var bounds []Range
 	pos := 0
-	for _, child := range moved.Children {
+	for _, child := range moved.doc.Children {
 		bounds = append(bounds, Range{From: pos, To: pos + nodeSize(child)})
 		pos += nodeSize(child)
 	}
@@ -49,17 +50,14 @@ func TestTheStreamedPassesRefuseABlockNoEditRead(t *testing.T) {
 	}
 	var tokenErr error
 	doc.Transact(func(txn *crdt.Transaction) {
-		_, tokenErr = StreamDocumentToken(txn, fragment, []int{0}, []*Node{StandIn(0, nodeSize(whole.Children[0]))})
+		_, tokenErr = StreamDocumentToken(txn, fragment, []int{0}, []*Node{newStandIn(0, nodeSize(whole.Children[0]))})
 	})
 	if !errors.Is(tokenErr, ErrStandIn) {
 		t.Errorf("StreamDocumentToken with a stand-in as its touched block answers %v; want ErrStandIn", tokenErr)
 	}
 	for _, block := range blocks {
-		if block.Unfilled() {
-			index, _ := block.LiveIndex()
-			if err := block.Fill(cloneNode(whole.Children[index])); err != nil {
-				t.Fatal(err)
-			}
+		if block.unfilled() {
+			fillFrom(t, sparse, whole, block.standInIndex())
 		}
 	}
 	var got []Range

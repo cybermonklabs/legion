@@ -127,11 +127,11 @@ func TestAttributesCompareAsTheBaseCompares(t *testing.T) {
 			nilNode.EqualOutsideServerState(nonNil) || nonNil.EqualOutsideServerState(nilNode) {
 			t.Error("nil node must not equal a non-nil node")
 		}
-		s0 := StandIn(0, 5)
-		s0Same := StandIn(0, 5)
-		s1 := StandIn(1, 5)
+		s0 := newStandIn(0, 5)
+		s0Same := newStandIn(0, 5)
+		s1 := newStandIn(1, 5)
 		if !s0.Equal(s0Same) || s0.Equal(s1) || s0.Equal(nonNil) || s0.Equal(nilNode) {
-			t.Error("stand-in equality did not match live index and span boundaries")
+			t.Error("stand-in equality did not match live index and size boundaries")
 		}
 	})
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"runtime"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -260,7 +261,7 @@ func readTouchedBlock(markdown string, layout *Layout, index int) ([]*Node, bool
 // document layout was recorded with, that leaves it as it stands: the whole judgment's cause, or
 // "" where the blocks decide the verdict.
 func (editCostPrimitives) StoredVerdictCause(layout *Layout, doc *Node) string {
-	_, cause := layout.StoredVerdictFromBlocks(layout, sparseDocument(doc), sparseDocument(doc))
+	_, cause := layout.StoredVerdictFromBlocks(layout, WholeDocument(doc), WholeDocument(doc))
 	return cause
 }
 
@@ -328,7 +329,7 @@ func (editCostPrimitives) AgentSplice(markdown string, offsets []BlockOffset, la
 
 // LayoutSince is the document's since from the layout's per-block values.
 func (editCostPrimitives) LayoutSince(doc *Node, layout *Layout) int {
-	since, _ := layout.Since(sparseDocument(doc))
+	since, _ := layout.Since(WholeDocument(doc))
 	return since
 }
 
@@ -436,52 +437,63 @@ func (editCostPrimitives) BlockIDCensusSize(doc *crdt.Doc, fragment *crdt.YXmlFr
 	return ids, blocks, repairs, err
 }
 
-// SparseStandIn is the sparse document's stand-in for the live document's top-level block index,
-// size positions long, and SparseFill gives one the block a read of the live document gave.
-func (editCostPrimitives) SparseStandIn(index, size int) *Node {
-	return StandIn(index, size)
+// SparseDocument is the sparse document an agent edit's batch starts from over a live document
+// whose top-level blocks take bounds (NewSparseDocument). It answers the document as any, which
+// the probe's other sparse methods take, so the contract names no type the comparison checkout
+// lacks.
+func (editCostPrimitives) SparseDocument(bounds []Range) (any, error) {
+	return NewSparseDocument(bounds)
 }
 
-// SparseFill fills a stand-in in place with the block it stands for.
-func (editCostPrimitives) SparseFill(standIn, block *Node) error {
-	return standIn.Fill(block)
+// SparseFill gives the stand-in at top-level index of sparse the block it stands for.
+func (editCostPrimitives) SparseFill(sparse any, index int, block *Node) error {
+	return sparse.(*SparseDocument).Fill(index, block)
 }
 
-// SparseLiveIndex is the live block a node of a sparse document stands for, and whether it
-// stands for one, with whether it is still unfilled.
-func (editCostPrimitives) SparseLiveIndex(node *Node) (int, bool, bool) {
-	index, ok := node.LiveIndex()
-	return index, ok, node.Unfilled()
+// SparseLiveIndex is the live block the top-level block at index of sparse stands for, whether it
+// stands for one, and whether it is still unfilled.
+func (editCostPrimitives) SparseLiveIndex(sparse any, index int) (int, bool, bool) {
+	d := sparse.(*SparseDocument)
+	live, ok := d.LiveIndex(index)
+	return live, ok, ok && d.doc.Children[index].unfilled()
 }
 
-// SparseRuns is the change from the live document of liveBlocks blocks to the sparse document
-// doc, as the runs and blocks every per-block primitive takes.
-func (editCostPrimitives) SparseRuns(doc *Node, liveBlocks int) ([]BlockRun, []*Node) {
-	return sparseRuns(doc, liveBlocks)
+// SparseSplicing is sparse with deleted top-level blocks from index replaced by blocks: an
+// operation's document, sharing every other block of sparse.
+func (editCostPrimitives) SparseSplicing(sparse any, index, deleted int, blocks []*Node) any {
+	d := sparse.(*SparseDocument)
+	children := d.node().Children
+	return d.derived(&Node{Type: "doc", Children: slices.Concat(children[:index], blocks, children[index+deleted:])})
+}
+
+// SparseRuns is the change from the live document of liveBlocks blocks to sparse, as the runs and
+// blocks every per-block primitive takes.
+func (editCostPrimitives) SparseRuns(sparse any, liveBlocks int) ([]BlockRun, []*Node) {
+	return sparse.(*SparseDocument).Runs(liveBlocks)
 }
 
 // SparseStamp is the stamp of the sparse document sparse against the live document's census: the
 // ids EnsureBlockIDsCount gives the whole document, and how many it wrote.
-func (editCostPrimitives) SparseStamp(doc *crdt.Doc, fragment *crdt.YXmlFragment, sparse *Node) (stamped int, err error) {
+func (editCostPrimitives) SparseStamp(doc *crdt.Doc, fragment *crdt.YXmlFragment, sparse any) (stamped int, err error) {
 	doc.Transact(func(txn *crdt.Transaction) {
 		var census BlockIDCensus
 		if census, err = NewLiveFinder(txn, fragment).BlockIDCensus(); err != nil {
 			return
 		}
-		stamped, err = EnsureBlockIDsSparse(sparseDocument(sparse), census)
+		stamped, err = EnsureBlockIDsSparse(sparse.(*SparseDocument), census)
 	})
 	return stamped, err
 }
 
 // SparseRepeatedBlockID is RepeatedBlockID's verdict over a sparse document: live and next are
 // that document before and after an operation, and named is what the operation wrote.
-func (editCostPrimitives) SparseRepeatedBlockID(doc *crdt.Doc, fragment *crdt.YXmlFragment, live, next, named *Node) (err error) {
+func (editCostPrimitives) SparseRepeatedBlockID(doc *crdt.Doc, fragment *crdt.YXmlFragment, live, next any, named *Node) (err error) {
 	doc.Transact(func(txn *crdt.Transaction) {
 		var census BlockIDCensus
 		if census, err = NewLiveFinder(txn, fragment).BlockIDCensus(); err != nil {
 			return
 		}
-		err = RepeatedBlockIDSparse(sparseDocument(live), sparseDocument(next), named, census)
+		err = RepeatedBlockIDSparse(live.(*SparseDocument), next.(*SparseDocument), named, census)
 	})
 	return err
 }
@@ -525,7 +537,7 @@ func (editCostPrimitives) ReadsBack(before *Node, layout *Layout, after *Node, r
 
 // MisreadVerdict is the write's refusal, from the touched blocks.
 func (editCostPrimitives) MisreadVerdict(before *Node, layout *Layout, after *Node, runs []BlockRun) error {
-	return layout.RefuseMisreadWrite(sparseDocument(before), sparseDocument(after), runs)
+	return layout.RefuseMisreadWrite(WholeDocument(before), WholeDocument(after), runs)
 }
 
 // WholeWork runs run and answers how many times it entered RefuseMisreadWrite's whole check and

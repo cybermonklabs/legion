@@ -211,7 +211,10 @@ func measureOwedIndexTotals(sparse *sparseBatch, write *liveWrite) error {
 	if err := sparse.fillAll(); err != nil {
 		return err
 	}
-	measured, err := layout.WithMeasuredTotals(sparse.markdown, func(index int) (*pmdoc.Node, error) { return sparse.stand[index], nil })
+	measured, err := layout.WithMeasuredTotals(sparse.markdown, func(index int) (*pmdoc.Node, error) {
+		block, _ := sparse.doc.Block(index)
+		return block, nil
+	})
 	if err == nil {
 		sparse.layout = measured
 		if write != nil {

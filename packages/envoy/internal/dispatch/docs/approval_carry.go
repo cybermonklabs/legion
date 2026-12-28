@@ -71,10 +71,10 @@ func (s *Service) carryStandingApproval(ctx context.Context, tx pgx.Tx, artifact
 	return carryNewestApproval(ctx, s.logger, tx, s.events, s.gate(), artifactID, number, rendered, nil, newest, s.origins, steps, sink)
 }
 
-// carryBlockReader answers owned top-level blocks the edit never read, which tree represents
-// with pmdoc.StandIn nodes. Comparisons that need those nodes read them from the state this
-// transaction's write left, inside one speculation that restores it (readTopLevelBlocks).
-// Each block is read once, even when several comparisons request it.
+// carryBlockReader answers owned top-level blocks the edit never read, which tree holds as
+// unfilled stand-ins (pmdoc.SparseDocument). Comparisons that need those blocks read them from the
+// state this transaction's write left, inside one speculation that restores it
+// (readTopLevelBlocks). Each block is read once, even when several comparisons request it.
 func (s *Service) carryBlockReader(ctx context.Context, artifactID string, tree *pmdoc.SparseDocument) func(tops map[int]struct{}) (map[int]*pmdoc.Node, error) {
 	read := map[int]*pmdoc.Node{}
 	return func(tops map[int]struct{}) (map[int]*pmdoc.Node, error) {

@@ -145,9 +145,8 @@ func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched 
 	}
 	// A touched block is hashed from its node, and a stand-in holds none of its block's content.
 	for _, block := range blocks {
-		if block.Unfilled() {
-			index, _ := block.LiveIndex()
-			return fmt.Errorf("%w: the streamed token hashes block %d, which this edit did not read", ErrStandIn, index)
+		if block.unfilled() {
+			return fmt.Errorf("%w: the streamed token hashes block %d, which this edit did not read", ErrStandIn, block.standInIndex())
 		}
 	}
 	walk := &liveWalk{intoLeaves: true}

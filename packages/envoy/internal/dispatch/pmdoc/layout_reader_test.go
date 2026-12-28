@@ -117,7 +117,7 @@ func TestMeasureBlocksHoldsItsReaderToTheLayoutsBlocks(t *testing.T) {
 		{"one more first block", func(index int) (*Node, error) { return shifted.Children[index], nil }, ErrSchema},
 		{"a stand-in", func(index int) (*Node, error) {
 			if index == 1 {
-				return StandIn(1, nodeSize(doc.Children[1])), nil
+				return newStandIn(1, nodeSize(doc.Children[1])), nil
 			}
 			return doc.Children[index], nil
 		}, ErrStandIn},

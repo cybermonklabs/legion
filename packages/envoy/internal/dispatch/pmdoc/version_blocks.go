@@ -449,7 +449,7 @@ func (s *totalsSince) marker(index int) string {
 // node is l's block index as written and as the tree held it.
 func (s *totalsSince) node(index int) (written, source *Node, cause string) {
 	block, err := s.read(index)
-	if err != nil || block == nil || block.Unfilled() {
+	if err != nil || block == nil || block.unfilled() {
 		return nil, nil, causeBlockRefused
 	}
 	return asWritten(block), block, ""

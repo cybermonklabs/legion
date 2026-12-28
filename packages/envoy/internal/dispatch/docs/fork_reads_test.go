@@ -173,6 +173,28 @@ func topLevelSize(block *pmdoc.Node) int {
 	return pmdoc.Size(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{block}})
 }
 
+// sparseHolding is a sparse document of tree, each top-level block at its own positions, holding
+// the blocks at read and standing in for every other.
+func sparseHolding(t testing.TB, tree *pmdoc.Node, read ...int) *pmdoc.SparseDocument {
+	t.Helper()
+	bounds := make([]pmdoc.Range, len(tree.Children))
+	pos := 0
+	for index, block := range tree.Children {
+		bounds[index] = pmdoc.Range{From: pos, To: pos + topLevelSize(block)}
+		pos = bounds[index].To
+	}
+	sparse, err := pmdoc.NewSparseDocument(bounds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, index := range read {
+		if err := sparse.Fill(index, tree.Children[index]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return sparse
+}
+
 // writeStateTreeForCheck is the whole tree of the state write's operations left, read for the
 // hook alone: a speculation on the document they ran on with the write's own updates as priors
 // (speculateOperation), which counts nothing, so the counts the cases assert stay the write's

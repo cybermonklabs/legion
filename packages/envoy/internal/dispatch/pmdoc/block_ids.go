@@ -107,7 +107,7 @@ func blockIDCounts(tree *Node) map[string]int {
 // into a stand-in would write it into every tree of the edit that shares the stand-in.
 func walkBlockIDs(tree *Node, visit func(id string) bool) {
 	Walk(tree, func(node *Node) bool {
-		if node.Type == "doc" || isInlineNodeType(node.Type) || node.Unfilled() {
+		if node.Type == "doc" || isInlineNodeType(node.Type) || node.unfilled() {
 			return true
 		}
 		if id, ok := storedBlockID(node); ok {
@@ -120,7 +120,7 @@ func walkBlockIDs(tree *Node, visit func(id string) bool) {
 func BlockIDRepairCount(tree *Node) (repairs int) {
 	seen := make(map[string]struct{})
 	Walk(tree, func(node *Node) bool {
-		if node.Type == "doc" || isInlineNodeType(node.Type) || node.Unfilled() {
+		if node.Type == "doc" || isInlineNodeType(node.Type) || node.unfilled() {
 			return true
 		}
 		if id, ok := storedBlockID(node); ok {
@@ -168,7 +168,7 @@ func (s blockIDSet) claim(id string) bool {
 // document order carries it (EnsureBlockIDsSparse).
 func ensureBlockIDsSeen(tree *Node, seen blockIDClaims, mint func() string) (stamped int) {
 	Walk(tree, func(node *Node) bool {
-		if node.Type == "doc" || isInlineNodeType(node.Type) || node.Unfilled() {
+		if node.Type == "doc" || isInlineNodeType(node.Type) || node.unfilled() {
 			return true
 		}
 		if id, ok := storedBlockID(node); ok && seen.claim(id) {

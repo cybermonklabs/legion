@@ -539,7 +539,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 			switch {
 			case err != nil || block == nil:
 				return &splicedRendering{cause: causeBlockRefused}, nil
-			case block.Unfilled():
+			case block.unfilled():
 				return &splicedRendering{cause: verbatimTextCause}, nil
 			}
 			node = asWritten(block)

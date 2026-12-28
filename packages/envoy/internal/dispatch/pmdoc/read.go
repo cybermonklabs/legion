@@ -186,63 +186,32 @@ func deltaTextNode(insert any, attributes crdt.Attributes, copyAttrs bool) (*Nod
 	return n, nil
 }
 
+// readUnsharedText reads text's items into the text nodes liveWalk reports for them, so a read and
+// every streamed pass split a text into runs by one rule.
 func readUnsharedText(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
 	var out []*Node
-	current := make(crdt.Attributes)
+	var node *Node
 	var run strings.Builder
-	var runAttrs crdt.Attributes
-	attrsDirty := false
-
-	flush := func() error {
-		if run.Len() == 0 {
-			return nil
-		}
-		n, err := deltaTextNode(run.String(), runAttrs, copyAttrs)
-		if err != nil {
+	walk := liveWalk{
+		current:  crdt.Attributes{},
+		runAttrs: crdt.Attributes{},
+		openTextNode: func(_ int, attrs crdt.Attributes) error {
+			var err error
+			node, err = deltaTextNode("", attrs, copyAttrs)
 			return err
-		}
-		out = append(out, n)
-		run.Reset()
-		runAttrs = nil
-		return nil
+		},
+		textChunk: func(chunk string) error {
+			run.WriteString(chunk)
+			return nil
+		},
+		closeTextNode: func(int, int) error {
+			node.Text = run.String()
+			run.Reset()
+			out = append(out, node)
+			return nil
+		},
 	}
-
-	for item := yTextStart(text); item != nil; item = item.Right {
-		if item.Deleted {
-			continue
-		}
-		switch content := item.Content.(type) {
-		case *crdt.ContentString:
-			switch {
-			case run.Len() == 0:
-				runAttrs = cloneYAttributes(current)
-			case attrsDirty && !sameYTextRunAttrs(runAttrs, current):
-				if err := flush(); err != nil {
-					return nil, err
-				}
-				runAttrs = cloneYAttributes(current)
-			}
-			attrsDirty = false
-			run.WriteString(content.Str)
-		case *crdt.ContentEmbed:
-			if err := flush(); err != nil {
-				return nil, err
-			}
-			n, err := deltaTextNode(content.Val, current, copyAttrs)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, n)
-		case *crdt.ContentFormat:
-			if content.Val == nil {
-				delete(current, content.Key)
-			} else {
-				current[content.Key] = content.Val
-			}
-			attrsDirty = true
-		}
-	}
-	if err := flush(); err != nil {
+	if err := walk.text(text); err != nil {
 		return nil, err
 	}
 	return out, nil

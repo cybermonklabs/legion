@@ -115,7 +115,7 @@ func (l *Layout) WithStampedStoredIDs(markdown string, sparse *SparseDocument, i
 			return nil, fmt.Errorf("%w: stamped block %d is outside its prior rendering", ErrSchema, index)
 		}
 		block := before.Children[index]
-		if block.Unfilled() {
+		if block.unfilled() {
 			return nil, fmt.Errorf("%w: stamped block %d was not read", ErrStandIn, index)
 		}
 		own := markdown[l.start(index):l.ends[index]]

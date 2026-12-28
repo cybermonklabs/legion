@@ -15,24 +15,13 @@ type Mark struct {
 	Attrs MarkAttrs
 }
 
-// Node is one node of a document tree. The two fields after its content are a stand-in's
-// (sparse.go): their zero value is an ordinary node, which every node a parse, a read or a copy
-// makes is, and they fit in the bytes Go's size class for the content holds past it (136 bytes of
-// content in the 144-byte class), so no node costs a larger class for them
-// (TestANodeStaysInItsSizeClass).
+// Node is one node of a document tree.
 type Node struct {
 	Type     string
 	Attrs    Attrs
 	Text     string
 	Marks    []Mark
 	Children []*Node
-
-	// live is a stand-in's top-level index in the live document plus one, filled or not, and 0
-	// for every other node: a node of a sparse document that stands for no live block.
-	live int32
-	// span is an unfilled stand-in's size in ProseMirror positions plus one, and 0 for a filled
-	// stand-in and for every other node: a node whose content is the node's own.
-	span int32
 }
 
 var ErrSchema = errors.New("outside Proof schema")
@@ -159,7 +148,7 @@ func (m *compiledManifest) validateNode(n *Node, depth int) error {
 	if n == nil {
 		return fmt.Errorf("%w: nil node", ErrSchema)
 	}
-	if n.Unfilled() {
+	if n.unfilled() {
 		if depth == 1 {
 			return nil
 		}
@@ -561,7 +550,7 @@ func (m *compiledManifest) contentBreak(rule BlockContentRule, children []*Node)
 			return "a missing block"
 		case rule == listItemContentRule && index == 0 && child.Type != "paragraph":
 			return blockName(child.Type) + " before its text"
-		case rule == BlockContentParagraphs && child.Type != "paragraph", !m.isBlockNodeType(child.Type) && !child.Unfilled():
+		case rule == BlockContentParagraphs && child.Type != "paragraph", !m.isBlockNodeType(child.Type) && !child.unfilled():
 			return blockName(child.Type)
 		}
 	}
@@ -742,8 +731,8 @@ func equalNode(n, o *Node, attrs func(a, b *Node) bool) bool {
 	// An unfilled stand-in holds no content to compare: it equals a stand-in for the same block
 	// of the same live document, and nothing else. Two sparse documents of one live document
 	// share their untouched stand-ins, so this answers by pointer for all but a rebuilt one.
-	if n.Unfilled() || o.Unfilled() {
-		return n.live == o.live && n.span == o.span
+	if slot := n.standIn(); slot != nil || o.unfilled() {
+		return slot != nil && slot.equal(o.Attrs.Core)
 	}
 	if n.Type != o.Type || n.Text != o.Text || !attrs(n, o) || len(n.Marks) != len(o.Marks) || len(n.Children) != len(o.Children) {
 		return false

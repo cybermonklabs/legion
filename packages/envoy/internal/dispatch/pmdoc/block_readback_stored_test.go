@@ -189,7 +189,7 @@ func TestStoredVerdictFromBlocksMatchesRefuseMisreadStored(t *testing.T) {
 			t.Fatalf("%s base: %v", name, err)
 		}
 		compare := func(label string, layout *Layout, sparseBefore, sparseAfter *Node) {
-			verdict, cause := layout.StoredVerdictFromBlocks(from, sparseDocument(sparseBefore), sparseDocument(sparseAfter))
+			verdict, cause := layout.StoredVerdictFromBlocks(from, sparseTree(sparseBefore), sparseTree(sparseAfter))
 			if cause != "" {
 				switch cause {
 				case "unmeasured blocks", "doc attributes", "folded labels", "spans past budget", "refused block", "refusal candidate", "unaligned blocks":
@@ -225,7 +225,7 @@ func TestStoredVerdictFromBlocksMatchesRefuseMisreadStored(t *testing.T) {
 		for i, block := range before.Children {
 			for j, kept := range after.Children {
 				if block == kept && (i == 0) == (j == 0) {
-					stand := StandIn(i, nodeSize(block))
+					stand := newStandIn(i, nodeSize(block))
 					old.Children[i], current.Children[j] = stand, stand
 				}
 			}

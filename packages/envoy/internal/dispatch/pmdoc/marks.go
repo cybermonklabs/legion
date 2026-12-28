@@ -439,18 +439,14 @@ func (at TextblockAt) SpellingOf(r Range, needle string) (Spelling, bool) {
 	if stream == nil {
 		return Spelling{}, false
 	}
-	paragraph := &Node{Type: "paragraph", Children: runs}
-	var found matchList
-	if err := scanQuotes(&blockWalk{held: []*Node{paragraph}, start: r.From - 1}, stream, &found); err != nil {
+	text := documentText{held: []*Node{{Type: "paragraph", Children: runs}}, start: r.From - 1}
+	matches := text.matches(stream)
+	if text.err != nil {
 		return Spelling{}, false
 	}
-	text := buildFlattenedText(paragraph, true)
-	for index := range text.positions {
-		text.positions[index] += r.From - 1
-	}
-	for _, match := range found.matches {
+	for _, match := range matches {
 		if match.Range == r {
-			return text.spelling(match), true
+			return text.flattened().spelling(match), true
 		}
 	}
 	return Spelling{}, false

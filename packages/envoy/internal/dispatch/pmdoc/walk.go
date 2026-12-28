@@ -71,7 +71,7 @@ func measure(node *Node, sizes *[]int32) int {
 	size := 0
 	switch {
 	case node == nil:
-	case node.Unfilled():
+	case node.unfilled():
 		size = node.standInSize()
 	case isOpaqueNodeType(node.Type):
 		size = opaqueNodeSize(node.Type, node.Text)
@@ -104,7 +104,7 @@ func walkedDimensions(node *Node) (count, depth int) {
 // opaque type, or an unfilled stand-in, which holds none of its block's content and stands for all
 // of it (sparse.go).
 func isOpaqueNode(node *Node) bool {
-	return node.Unfilled() || isOpaqueNodeType(node.Type)
+	return node.unfilled() || isOpaqueNodeType(node.Type)
 }
 
 func isOpaqueNodeType(nodeType string) bool {

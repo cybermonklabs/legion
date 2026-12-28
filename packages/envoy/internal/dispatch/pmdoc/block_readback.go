@@ -378,7 +378,7 @@ func (l *Layout) AgreeWithReadBackFromBlocks(before, doc *SparseDocument, first,
 	if !decided {
 		return nil, false
 	}
-	return sparseDocument(out), true
+	return doc.derived(out), true
 }
 
 func (l *Layout) agreeWithReadBackFromBlocks(before, doc *Node, first, last int, halves bool) (*Node, bool) {
@@ -390,7 +390,7 @@ func (l *Layout) agreeWithReadBackFromBlocks(before, doc *Node, first, last int,
 	}
 	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
 	for index := first; index <= last; index++ {
-		if doc.Children[index].Unfilled() {
+		if doc.Children[index].unfilled() {
 			continue
 		}
 		out.Children[index] = cloneNode(doc.Children[index])
@@ -400,7 +400,7 @@ func (l *Layout) agreeWithReadBackFromBlocks(before, doc *Node, first, last int,
 		written := l.schemaContext().manifest.writtenChildren(out)
 		dropped := 0
 		for index, child := range out.Children {
-			changed := index >= first && index <= last && !child.Unfilled()
+			changed := index >= first && index <= last && !child.unfilled()
 			if changed {
 				l.schemaContext().manifest.dropUnwrittenHalves(child)
 			}
@@ -475,7 +475,7 @@ func (l *Layout) agreeWithReadBackAt(before, doc *Node, tops [2]*Node) (*Node, b
 		return nil, false
 	}
 	for _, index := range touched {
-		if doc.Children[index].Unfilled() || before.Children[index].Unfilled() {
+		if doc.Children[index].unfilled() || before.Children[index].unfilled() {
 			return nil, false
 		}
 	}

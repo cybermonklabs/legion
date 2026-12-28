@@ -183,7 +183,7 @@ func holdsUnkeptAskAttribute(node *pmdoc.Node) bool {
 
 // askBlockNodes is the node of each of wanted, with the top-level block of rendered holding it.
 // A block the rendering's tree holds is taken from that tree; a block standing in a top-level
-// block the edit never read (pmdoc.StandIn) is read from the write's own state, inside one
+// block the edit never read (pmdoc.SparseDocument) is read from the write's own state, inside one
 // speculation that restores the document, one block at a time and no more.
 func (s *Service) askBlockNodes(ctx context.Context, rendered renderedTree, write *liveWrite, wanted []renderedAskBlock) (map[string]askBlockRead, error) {
 	// A whole tree can hold empty paragraphs that render no offset. Place its asks

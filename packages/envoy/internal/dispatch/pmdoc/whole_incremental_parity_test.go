@@ -817,7 +817,6 @@ type incrementalParitySide struct {
 	txn       *crdt.Transaction
 	schema    SchemaContext
 	elements  []*crdt.YXmlElement
-	stand     []*Node
 	doc       *SparseDocument
 	edit      *Layout
 	wholeFill bool
@@ -843,32 +842,22 @@ func (s *incrementalParitySide) begin(schema SchemaContext) error {
 			return err
 		}
 	}
-	s.stand, s.elements, s.wholeFill = nil, nil, false
-	var standErr error
-	err := schema.NewSubstitutedFinder(s.txn, s.frag, nil, nil).EachBlockBound(func(index int, bound Range) bool {
-		stand := StandIn(index, bound.To-bound.From)
-		if stand == nil {
-			standErr = fmt.Errorf("%w: block %d stands for %d positions", ErrStandIn, index, bound.To-bound.From)
-			return false
-		}
-		s.stand = append(s.stand, stand)
-		return true
-	})
+	s.elements, s.wholeFill = nil, false
+	bounds, err := schema.NewSubstitutedFinder(s.txn, s.frag, nil, nil).BlockBounds(nil)
 	if err != nil {
 		return err
-	}
-	if standErr != nil {
-		return standErr
 	}
 	s.frag.EachChild(func(_ int, child crdt.XMLNode) bool {
 		element, _ := child.(*crdt.YXmlElement)
 		s.elements = append(s.elements, element)
 		return true
 	})
-	if len(s.elements) != len(s.stand) {
-		return fmt.Errorf("%w: the document holds %d top-level children and %d block bounds", ErrStandIn, len(s.elements), len(s.stand))
+	if len(s.elements) != len(bounds) {
+		return fmt.Errorf("%w: the document holds %d top-level children and %d block bounds", ErrStandIn, len(s.elements), len(bounds))
 	}
-	s.doc = NewSparseDocument(s.stand)
+	if s.doc, err = NewSparseDocument(bounds); err != nil {
+		return err
+	}
 	s.edit = s.layout.ForEdit()
 	return nil
 }
@@ -891,11 +880,10 @@ func (s *incrementalParitySide) render(tree *Node) error {
 }
 
 func (s *incrementalParitySide) fill(index int) error {
-	if index < 0 || index >= len(s.stand) {
-		return fmt.Errorf("%w: block %d of %d", ErrStandIn, index, len(s.stand))
+	if index < 0 || index >= len(s.elements) {
+		return fmt.Errorf("%w: block %d of %d", ErrStandIn, index, len(s.elements))
 	}
-	stand := s.stand[index]
-	if !stand.Unfilled() {
+	if _, read := s.doc.Block(index); read {
 		return nil
 	}
 	if s.elements[index] == nil {
@@ -905,18 +893,19 @@ func (s *incrementalParitySide) fill(index int) error {
 	if err != nil {
 		return err
 	}
-	if err := stand.Fill(block); err != nil {
+	if err := s.doc.Fill(index, block); err != nil {
 		return err
 	}
 	if s.edit.HoldsDocumentTotals() && !s.wholeFill {
-		_ = s.edit.MeasureBlock(s.markdown, index, stand)
+		filled, _ := s.doc.Block(index)
+		_ = s.edit.MeasureBlock(s.markdown, index, filled)
 	}
 	return nil
 }
 
 func (s *incrementalParitySide) fillAll() error {
 	s.wholeFill = true
-	for index := range s.stand {
+	for index := range s.elements {
 		if err := s.fill(index); err != nil {
 			return err
 		}
@@ -925,7 +914,7 @@ func (s *incrementalParitySide) fillAll() error {
 }
 
 func (s *incrementalParitySide) finder(doc *SparseDocument) *LiveFinder {
-	runs, blocks := doc.Runs(len(s.stand))
+	runs, blocks := doc.Runs(len(s.elements))
 	return s.schema.NewSubstitutedFinder(s.txn, s.frag, runs, blocks)
 }
 
@@ -1007,7 +996,7 @@ func (s *incrementalParitySide) parse(markdown string, opens bool, parent string
 }
 
 func (s *incrementalParitySide) fillWritten(doc *SparseDocument) error {
-	runs, _ := doc.Runs(len(s.stand))
+	runs, _ := doc.Runs(len(s.elements))
 	index := 0
 	for _, run := range runs {
 		switch run.Edit {
@@ -1057,7 +1046,7 @@ func (s *incrementalParitySide) finish(out *SparseDocument, answer *parityAnswer
 		answer.refusal = parityError("read written: ", err)
 		return
 	}
-	runs, _ := out.Runs(len(s.stand))
+	runs, _ := out.Runs(len(s.elements))
 	if !s.edit.WriteReadsBackFromBlocks(s.doc, out, runs) {
 		if err := s.fillAll(); err != nil {
 			answer.refusal = parityError("read: ", err)

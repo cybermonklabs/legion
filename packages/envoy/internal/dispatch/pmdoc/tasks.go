@@ -109,7 +109,7 @@ func (c SchemaContext) SetTaskChecked(sparse *SparseDocument, position int, chec
 	if err := c.manifest.validateChanged(out, path[0]); err != nil {
 		return nil, err
 	}
-	return sparseDocument(out), nil
+	return sparse.derived(out), nil
 }
 
 func taskItemPathAt(doc *Node, position int) []int {

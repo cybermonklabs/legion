@@ -2553,7 +2553,8 @@ func stampSparseAskBlockIDs(sparse *sparseBatch) ([]stampedAsk, bool, bool, erro
 		if err := sparse.fill(index); err != nil {
 			return nil, false, false, err
 		}
-		outsideSchema = outsideSchema || typedBlockWithoutID(sparse.stand[index])
+		block, _ := sparse.doc.Block(index)
+		outsideSchema = outsideSchema || typedBlockWithoutID(block)
 	}
 	before := askBlockOrder(sparse.doc)
 	stamped, err := pmdoc.EnsureBlockIDsSparse(sparse.doc, sparse.census)

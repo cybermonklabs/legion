@@ -55,17 +55,25 @@ func LeadingBlockMarker(markdown string) (BlockMarker, int) {
 }
 
 func MarkerAt(doc *Node, position int) (BlockMarker, bool) {
-	var marker BlockMarker
-	found := false
+	marker, _, found := markerAt(doc, position)
+	return marker, found
+}
+
+// topLevelItemDepth is the depth of the first textblock of an item of a list doc holds itself:
+// the list, the item and the textblock.
+const topLevelItemDepth = 3
+
+// markerAt is MarkerAt with the depth of the textblock whose text begins at position.
+func markerAt(doc *Node, position int) (marker BlockMarker, depth int, found bool) {
 	walk(doc, func(node *Node, path []int, pos, _ int) bool {
 		if !isTextblock(node.Type) || pos+1 != position {
 			return true
 		}
-		found = true
+		found, depth = true, len(path)
 		marker = textblockMarker(doc, node, path)
 		return false
 	})
-	return marker, found
+	return marker, depth, found
 }
 
 func HeadingLevel(node *Node) int {
@@ -149,7 +157,7 @@ func (c SchemaContext) SetHeadingLevel(sparse *SparseDocument, position, level i
 	if err := c.manifest.validateChanged(out, target[0]); err != nil {
 		return nil, err
 	}
-	return sparseDocument(out), nil
+	return sparse.derived(out), nil
 }
 
 func HeadingMarker(quote string) string {

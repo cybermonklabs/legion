@@ -10,10 +10,10 @@ import (
 )
 
 // An agent edit's batch reads only the top-level blocks its operations touch.
-// It starts from a document whose children are stand-ins (pmdoc.StandIn), nodes
+// It starts from a sparse document (pmdoc.NewSparseDocument) whose children are stand-ins, nodes
 // holding none of their block's content that occupy exactly its ProseMirror positions, and fills
-// a stand-in with the block itself (pmdoc.ReadBlockInTransaction, pmdoc.Node.Fill) as an
-// operation's locator reaches it.
+// a stand-in with the block itself (pmdoc.ReadBlockInTransaction, pmdoc.SparseDocument.Fill) as
+// an operation's locator reaches it.
 //
 // Every position of such a document is a position of the live document, so each range the
 // locators answer applies to it unchanged, and an operation's path copy shares every stand-in it
@@ -26,9 +26,9 @@ import (
 // document's text.
 
 // sparseBatch is the live document as one agent edit's batch sees it: its top-level blocks'
-// bounds and ids, the stand-in of each of them, and the transaction the batch reads a block in.
-// It is built once per batch, inside that batch's speculation, and the trees the batch's
-// operations leave share its stand-ins.
+// ids, the sparse document of them, and the transaction the batch reads a block in. It is built
+// once per batch, inside that batch's speculation, and the trees the batch's operations leave
+// share its sparse document's stand-ins.
 type sparseBatch struct {
 	txn      *crdt.Transaction
 	schema   pmdoc.SchemaContext
@@ -38,9 +38,6 @@ type sparseBatch struct {
 	// from. A child that is no element - a text run of the fragment's own - is nil, and filling
 	// it is this layer's fault rather than a document's refusal.
 	elements []*crdt.YXmlElement
-	// stand is the stand-in of each live top-level block, shared by every tree of the batch, so
-	// a fill reaches all of them.
-	stand []*pmdoc.Node
 	// census is every block id of the live document, which the stamp and the repeated-id verdict
 	// read in place of walking the blocks the batch did not read.
 	census pmdoc.BlockIDCensus
@@ -93,48 +90,35 @@ func (s *Service) newSparseBatch(write *liveWrite, txn *crdt.Transaction, fragme
 		fragment: fragment,
 		write:    write,
 		elements: make([]*crdt.YXmlElement, census.Blocks()),
-		stand:    make([]*pmdoc.Node, census.Blocks()),
 		census:   census,
 		layout:   layout,
 		markdown: markdown,
 	}
-	var standErr error
-	bounds := 0
-	err = finder.EachBlockBound(func(index int, bound pmdoc.Range) bool {
-		bounds++
-		if index < len(batch.stand) {
-			batch.stand[index] = pmdoc.StandIn(index, bound.To-bound.From)
-			if batch.stand[index] == nil && standErr == nil {
-				standErr = fmt.Errorf("%w: block %d stands for %d positions", pmdoc.ErrStandIn, index, bound.To-bound.From)
-			}
-		}
-		return true
-	})
+	bounds, err := finder.BlockBounds(make([]pmdoc.Range, 0, census.Blocks()))
 	if err != nil {
 		return nil, documentSchemaError(err)
 	}
 	write.blockWork().streamedPass("BlockBounds")
-	if bounds != len(batch.stand) {
-		return nil, fmt.Errorf("%w: the census holds %d top-level blocks and %d block bounds", pmdoc.ErrStandIn, len(batch.stand), bounds)
-	}
-	if standErr != nil {
-		return nil, standErr
+	if len(bounds) != len(batch.elements) {
+		return nil, fmt.Errorf("%w: the census holds %d top-level blocks and %d block bounds", pmdoc.ErrStandIn, len(batch.elements), len(bounds))
 	}
 	// The fragment's children are read through EachChild, which builds no slice of them: a child
 	// that is no element - a text run of the fragment's own - stays nil.
 	children := 0
 	fragment.EachChild(func(index int, child crdt.XMLNode) bool {
 		children++
-		if element, isElement := child.(*crdt.YXmlElement); isElement && index < bounds {
+		if element, isElement := child.(*crdt.YXmlElement); isElement && index < len(bounds) {
 			batch.elements[index] = element
 		}
 		return true
 	})
-	if children != bounds {
+	if children != len(bounds) {
 		return nil, fmt.Errorf("%w: the document holds %d top-level children and %d block bounds",
-			pmdoc.ErrStandIn, children, bounds)
+			pmdoc.ErrStandIn, children, len(bounds))
 	}
-	batch.doc = pmdoc.NewSparseDocument(batch.stand)
+	if batch.doc, err = pmdoc.NewSparseDocument(bounds); err != nil {
+		return nil, err
+	}
 	s.countSparseBatchRead(write)
 	if layout.TransactionReaderRefused() {
 		done := write.wholeRenderAt("ReadUnshared", wholeCauseRefusedContent)
@@ -161,20 +145,19 @@ func (s *Service) countSparseBatchRead(write *liveWrite) {
 
 // blocks is how many top-level blocks the live document holds.
 func (b *sparseBatch) blocks() int {
-	return len(b.stand)
+	return len(b.elements)
 }
 
 // fill reads the live document's top-level block at index into the sparse document, in place, so
 // every tree of the batch that shares its stand-in holds it from then on. A block already read,
 // and one an operation replaced, is left as it is: a block is read once.
 func (b *sparseBatch) fill(index int) error {
-	if index < 0 || index >= len(b.stand) {
-		return fmt.Errorf("%w: block %d of %d", pmdoc.ErrStandIn, index, len(b.stand))
+	if index < 0 || index >= len(b.elements) {
+		return fmt.Errorf("%w: block %d of %d", pmdoc.ErrStandIn, index, len(b.elements))
 	}
 	if _, read := b.doc.Block(index); read {
 		return nil
 	}
-	stand := b.stand[index]
 	element := b.elements[index]
 	if element == nil {
 		return fmt.Errorf("%w: top-level child %d is no element", pmdoc.ErrStandIn, index)
@@ -183,17 +166,17 @@ func (b *sparseBatch) fill(index int) error {
 	if err != nil {
 		return documentSchemaError(err)
 	}
-	if err := stand.Fill(block); err != nil {
+	if err := b.doc.Fill(index, block); err != nil {
 		return err
 	}
-	id := stand.ID()
-	b.write.blockWork().readBlock(id)
+	filled, _ := b.doc.Block(index)
+	b.write.blockWork().readBlock(filled.ID())
 	if b.layout.HoldsDocumentTotals() && !b.wholeFill {
 		// The block is measured as the batch reads it, so the verdicts over the document take its
 		// record from the edit and every other block's share from the totals. A block whose bytes
 		// are not the rendering's stays unmeasured, and each verdict that needs its record then
 		// takes its whole path (pmdoc.Layout.keptTotals answers false for it).
-		_ = b.layout.MeasureBlock(b.markdown, index, stand)
+		_ = b.layout.MeasureBlock(b.markdown, index, filled)
 	}
 	return nil
 }
@@ -205,7 +188,7 @@ func (b *sparseBatch) fillAll() error {
 	// A whole fill is the path of a verdict that reads every block, which needs no record of
 	// one, so no block it reads is measured (fill).
 	b.wholeFill = true
-	for index := range b.stand {
+	for index := range b.elements {
 		if err := b.fill(index); err != nil {
 			return err
 		}

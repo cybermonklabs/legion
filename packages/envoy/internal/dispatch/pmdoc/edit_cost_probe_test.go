@@ -173,13 +173,15 @@ import (
 //     the quote locator for a caller that tries another locator after a miss - FindQuote's
 //     range, and a miss that names no nearest block and reads no whole document.
 //     Sparse-document methods, required directly by their tests.
-//     SparseStandIn(index, size int) *Node: the block a sparse
-//     document stands in for the live document's top-level block index, size ProseMirror positions
-//     long, holding none of its content. SparseFill(standIn, block *Node) error: that stand-in
-//     given its block in place, refusing a node that is no unfilled stand-in and a block of
-//     another size. SparseLiveIndex(node *Node) (int, bool, bool): the live block a node stands
-//     for, whether it stands for one, and whether it is still unfilled.
-//     SparseRuns(doc *Node, liveBlocks int) ([]BlockRun, []*Node): the change from the live
+//     SparseDocument(bounds []Range) (any, error): the sparse document an agent edit starts from
+//     over a live document whose top-level blocks take bounds, each block a stand-in holding none
+//     of its content; the other sparse methods take it as any. SparseFill(sparse any, index int,
+//     block *Node) error: the stand-in at index given its block in place, refusing a place holding
+//     no unfilled stand-in and a block of another size. SparseLiveIndex(sparse any, index int)
+//     (int, bool, bool): the live block the block at index stands for, whether it stands for one,
+//     and whether it is still unfilled. SparseSplicing(sparse any, index, deleted int, blocks
+//     []*Node) any: that document with deleted blocks from index replaced by blocks, sharing every
+//     other. SparseRuns(sparse any, liveBlocks int) ([]BlockRun, []*Node): the change from the live
 //     document of liveBlocks blocks to that sparse document, as every per-block primitive takes a
 //     change. BlockIDCensus(doc *crdt.Doc, fragment *crdt.YXmlFragment) (map[string]int, []int, error):
 //     how many blocks of the live document carry each stored block id (blockIDCounts of the whole
@@ -188,10 +190,10 @@ import (
 //     BlockIDCensusSize(doc *crdt.Doc, fragment *crdt.YXmlFragment) (ids, blocks, repairs int, error):
 //     that same census with nothing copied out of it, which an allocation measure of the pass
 //     itself calls: how many block ids it holds, how many top-level blocks, and how many of them a
-//     stamp would write into. SparseStamp(doc *crdt.Doc, fragment *crdt.YXmlFragment, sparse *Node) (int, error):
+//     stamp would write into. SparseStamp(doc *crdt.Doc, fragment *crdt.YXmlFragment, sparse any) (int, error):
 //     EnsureBlockIDsCount of that sparse document against the census, giving the ids the whole
 //     document's stamp gives and the count it gives.
-//     SparseRepeatedBlockID(doc *crdt.Doc, fragment *crdt.YXmlFragment, live, next, named *Node) error:
+//     SparseRepeatedBlockID(doc *crdt.Doc, fragment *crdt.YXmlFragment, live, next any, named *Node) error:
 //     RepeatedBlockID(live, next, named) over the sparse document before and after one operation.
 //     StreamedMarks(doc *crdt.Doc, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) ([]string, []MarkAttrs, error):
 //     the type and attributes of every mark the token pass reads beside its token, in document order,

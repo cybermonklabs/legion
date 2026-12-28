@@ -181,8 +181,8 @@ func TestATotalsCopyDecidesTheStoredVerdictBesideUntouchedSpreadReadings(t *test
 			if !copyOK || !measuredOK {
 				continue
 			}
-			wantVerdict, wantCause := measuredNext.StoredVerdictFromBlocks(measured.layout, sparseDocument(tree), sparseDocument(change.next))
-			gotVerdict, gotCause := copyNext.StoredVerdictFromBlocks(copy, sparseDocument(tree), sparseDocument(change.next))
+			wantVerdict, wantCause := measuredNext.StoredVerdictFromBlocks(measured.layout, WholeDocument(tree), WholeDocument(change.next))
+			gotVerdict, gotCause := copyNext.StoredVerdictFromBlocks(copy, WholeDocument(tree), WholeDocument(change.next))
 			if wantCause != "" {
 				continue
 			}
