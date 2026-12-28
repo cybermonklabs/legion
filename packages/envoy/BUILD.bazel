@@ -298,15 +298,9 @@ go_vet(
 # keep
 go_vet(
     name = "go_vet_linux",
-    variants = {"host": [""]},
-)
-
-# keep
-go_vet(
-    name = "code_rules_vet",
-    derived_host = True,
+    derived_host = _VET_TAG_SETS,
     tag_sources = _VET_TAG_SOURCES,
-    variants = {"host": _VET_TAG_SETS},
+    variants = {"host": [""]},
 )
 
 # keep
