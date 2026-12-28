@@ -8,7 +8,14 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -38,25 +45,9 @@ func questionBlockText(id, question string) string {
 	return ":::ask{#" + id + " urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
 }
 
-// GET /api/v1/references/questions reads the question map of a document with one statement to
-// Postgres: whether the reader may see the document, its latest version and the asks of its
-// blocks the reader may see. It sends a second statement only for a block copied from another
-// document, whose ask it reads there, and the read of a comment's map adds the one statement that
-// finds the comment's document. None counts the reads of what the reader sees (withoutViewerResolves):
-// the sight gate's, which every request of the route sends before the handler, and, for a read in
-// a snapshot of its own (a copy's, a comment's), that snapshot's, which the map is held to
-// (readSourceQuestionMap). Each read answers the questions of its document the reader may see:
-// alice may see every ask, and q2's ask is reserved for its author, so bob's map holds no q2, nor
-// the copy of it.
-func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
+func TestAQuestionMapAnswersOnlyAsksItsReaderMaySee(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	counter := &roundTrips{}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
-	handler, _, _ := newTestServer(t, testServerOptions{
-		store:    traced,
-		identity: headerIdentity(database),
-	})
+	handler, database := newTestHandlerWithStore(t)
 
 	spec := "# Spec\n\nThe rollout plan.\n\n"
 	for _, block := range threeQuestionBlocks {
@@ -123,7 +114,7 @@ func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 				login string
 				want  []questionMapEntry
 			}{{"alice", read.alice}, {"bob", read.bob}} {
-				response := countedQuestionMapRead(handler, reader.login, read.kind, read.id)
+				response := dispatchRequest(t, handler, http.MethodGet, questionMapTarget(read.kind, read.id), nil, reader.login)
 				if response.Code != http.StatusOK {
 					t.Fatalf("%s reads the question map of %s %s: status=%d body=%s", reader.login, read.kind, read.id, response.Code, response.Body.String())
 				}
@@ -141,65 +132,118 @@ func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 	}
 }
 
-func countedQuestionMapRead(handler http.Handler, login, kind, id string) *httptest.ResponseRecorder {
-	ctx := context.WithValue(context.Background(), countedRead{}, true)
-	request := httptest.NewRequestWithContext(ctx, http.MethodGet,
-		"/api/v1/references/questions?kind="+url.QueryEscape(kind)+"&id="+url.QueryEscape(id), nil)
-	request.Header.Set("X-Dispatch-User", login)
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	return response
+func questionMapTarget(kind, id string) string {
+	return "/api/v1/references/questions?kind=" + url.QueryEscape(kind) + "&id=" + url.QueryEscape(id)
 }
 
-func withoutViewerResolves(t *testing.T, statements []string, resolves int) []string {
+func countedMapRequest(ctx context.Context, handler http.Handler, login, target string, ifNoneMatch ...string) (*httptest.ResponseRecorder, *questionMapRead) {
+	read := &questionMapRead{}
+	request := httptest.NewRequestWithContext(context.WithValue(ctx, questionMapReadKey{}, read), http.MethodGet, target, nil)
+	if login != "" {
+		request.Header.Set("X-Dispatch-User", login)
+	}
+	for _, tag := range ifNoneMatch {
+		request.Header.Add("If-None-Match", tag)
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response, read
+}
+
+func withoutViewerResolves(t *testing.T, statements []storetest.SentStatement, resolves int) []storetest.SentStatement {
 	t.Helper()
 	sent := 0
 	for _, statement := range statements {
-		if isViewerResolve(statement) {
+		if isViewerResolve(statement.SQL) {
 			sent++
 		}
 	}
 	if sent != resolves {
-		t.Fatalf("the request resolved its caller's viewer %d times, want %d:\n%s",
-			sent, resolves, strings.Join(roundTripLines(statements), "\n"))
+		t.Fatalf("the request resolved its caller's viewer %d times, want %d", sent, resolves)
 	}
-	return slices.DeleteFunc(slices.Clone(statements), isViewerResolve)
+	return slices.DeleteFunc(slices.Clone(statements), func(statement storetest.SentStatement) bool {
+		return isViewerResolve(statement.SQL)
+	})
 }
 
 type sentQuestionMapServer struct {
 	handler  http.Handler
+	counted  http.Handler
 	database *store.Store
 	sent     *storetest.SentStatements
-	counter  *roundTrips
+	guard    *scopedCostGuard
 }
 
 func newSentQuestionMapServer(t *testing.T) sentQuestionMapServer {
 	t.Helper()
 	database := storetest.Open(t)
-	sent := &storetest.SentStatements{}
-	counter := &roundTrips{}
-	recorded := storetest.SentStore(t, database, sent)
-	traced := &store.Store{Pool: storetest.Traced(t, recorded.Pool, counter, nil)}
-	handler, _, _ := newTestServer(t, testServerOptions{store: traced, identity: headerIdentity(database)})
-	return sentQuestionMapServer{handler: handler, database: database, sent: sent, counter: counter}
+	handler, _, _ := newTestServer(t, testServerOptions{store: database})
+	sent, guard := &storetest.SentStatements{}, &scopedCostGuard{}
+	recorded := storetest.SentStore(t, database, sent, func(config *pgxpool.Config) {
+		config.MinConns, config.MinIdleConns = 0, 0
+		config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
+		config.ConnConfig.Tracer = multitracer.New(guard, &questionMapTracer{})
+	})
+	counted, _, _ := newTestServer(t, testServerOptions{
+		store: recorded, identity: headerIdentity(database), settle: time.Hour, noCompactionQueue: true,
+	})
+	return sentQuestionMapServer{handler: handler, counted: counted, database: database, sent: sent, guard: guard}
 }
 
 func (s sentQuestionMapServer) read(t *testing.T, login, kind, id string, resolves int) (*httptest.ResponseRecorder, []storetest.SentStatement) {
 	t.Helper()
 	before := len(s.sent.Statements())
-	s.counter.take()
-	response := countedQuestionMapRead(s.handler, login, kind, id)
-	traced := withoutViewerResolves(t, s.counter.take(), resolves)
-	if blind := s.sent.Blind(); len(blind) != 0 {
+	response, read := countedMapRequest(context.Background(), s.counted, login, questionMapTarget(kind, id))
+	statements := slices.DeleteFunc(ranStatements(t, s.sent, before, read), func(statement storetest.SentStatement) bool {
+		return transactionControl(statement.SQL)
+	})
+	return response, withoutViewerResolves(t, statements, resolves)
+}
+
+func (s sentQuestionMapServer) readCost(t *testing.T, login, kind, id string) (*httptest.ResponseRecorder, questionMapReadCost) {
+	t.Helper()
+	ctx := context.WithValue(context.Background(), scopedCostRequest{}, true)
+	awaitQuietDatabase(t, s.database, false)
+	before, trips := len(s.sent.Statements()), s.sent.RoundTripCount()
+	s.guard.begin()
+	response, read := countedMapRequest(ctx, s.counted, login, questionMapTarget(kind, id))
+	awaitQuietDatabase(t, s.database, false)
+	if foreign := s.guard.end(); len(foreign) != 0 {
+		t.Fatalf("a caller other than the read sent statements on the counted pools while it was counted: %q", foreign)
+	}
+	var cost questionMapReadCost
+	for _, statement := range ranStatements(t, s.sent, before, read) {
+		if transactionControl(statement.SQL) {
+			cost.control++
+		} else {
+			cost.data = append(cost.data, statement)
+		}
+	}
+	for _, trip := range s.sent.RoundTripsSince(trips) {
+		switch {
+		case trip.Kind == storetest.RoundTripStartup:
+		case len(trip.Statements) == 0:
+			cost.prepares++
+		case len(trip.Statements) == 1 && scopedReadConnectionSetup(trip.Statements[0]):
+		default:
+			cost.trips++
+		}
+	}
+	read.mu.Lock()
+	defer read.mu.Unlock()
+	cost.acquires = read.acquires
+	return response, cost
+}
+
+func ranStatements(t *testing.T, sent *storetest.SentStatements, before int, read *questionMapRead) []storetest.SentStatement {
+	t.Helper()
+	if blind := sent.Blind(); len(blind) != 0 {
 		t.Fatalf("the recorder could not read %q, so a statement of the read may be missing", blind)
 	}
-	recorded := s.sent.Statements()[before:]
+	recorded := sent.Statements()[before:]
 	matched := make([]bool, len(recorded))
 	var statements []storetest.SentStatement
-	for _, sql := range traced {
-		if transactionControl(sql) {
-			continue
-		}
+	for _, sql := range read.sql() {
 		found := false
 		for index, statement := range recorded {
 			if matched[index] || statement.SQL != sql {
@@ -216,7 +260,7 @@ func (s sentQuestionMapServer) read(t *testing.T, login, kind, id string, resolv
 			t.Fatalf("the read sent a statement the recorder did not see run: %s", sql)
 		}
 	}
-	return response, statements
+	return statements
 }
 
 func transactionControl(sql string) bool {
@@ -260,16 +304,6 @@ func replyChain(t *testing.T, database *store.Store, issueKey, anchor string, de
 	return chain
 }
 
-// The question map of a comment costs the same statements at every reply depth: one that finds
-// the document the comment's text belongs to, however far up its thread that is, and one that reads
-// that document's map, plus the one that reads the asks of copied blocks where the map holds a copy.
-// Here two threads 50 replies deep, one whose root names no document, so its replies belong to the
-// issue's spec, and one whose root is anchored to a document copying q2; the map of the reply at
-// depth 1, 5 and 50 of each answers the root's document and its questions, from the same number of
-// statements. The test reads only the statements the server ran and the route's answers, so a copy
-// of it runs at an earlier commit, where each reply hop costs one more statement (c-map-cost's
-// negative control).
-// If this test fails because it is brittle, delete it.
 func TestAQuestionMapReadForACommentSendsTheSameStatementsAtEveryDepth(t *testing.T) {
 	t.Parallel()
 	server := newSentQuestionMapServer(t)
@@ -334,12 +368,6 @@ func TestAQuestionMapReadForACommentSendsTheSameStatementsAtEveryDepth(t *testin
 	}
 }
 
-// A second read of a document's question map at one version reads none of the version's markdown:
-// here the production shape's spec of 45,793 bytes with three settled question blocks
-// (productionSpec), read twice through the route. Both reads answer the same three questions, and
-// the rows the second read's statements answer are under 1 KiB in all, where the markdown alone is
-// 45,793 bytes. The test reads only the statements the server ran, with the bytes of their rows,
-// and the route's answers.
 func TestASecondReadOfAMapAtOneVersionReadsNoMarkdown(t *testing.T) {
 	t.Parallel()
 	server := newSentQuestionMapServer(t)
@@ -375,5 +403,245 @@ func TestASecondReadOfAMapAtOneVersionReadsNoMarkdown(t *testing.T) {
 	if second := resultBytes(statements[1]); len(statements[1]) == 0 || second >= 1024 {
 		t.Fatalf("the second read's %d statements answered %d bytes of rows (the first read's %d answered %d), want under 1 KiB with the spec's %d-byte markdown unread",
 			len(statements[1]), second, len(statements[0]), resultBytes(statements[0]), productionSpecBytes)
+	}
+}
+
+type questionMapRead struct {
+	mu         sync.Mutex
+	statements []string
+	acquires   int
+}
+
+type questionMapReadKey struct{}
+
+func questionMapReadOf(ctx context.Context) *questionMapRead {
+	read, _ := ctx.Value(questionMapReadKey{}).(*questionMapRead)
+	return read
+}
+
+func (r *questionMapRead) sql() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.statements)
+}
+
+func (r *questionMapRead) ran(sql string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.statements = append(r.statements, sql)
+}
+
+type questionMapTracer struct{}
+
+func (q *questionMapTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if read := questionMapReadOf(ctx); read != nil {
+		read.ran(data.SQL)
+	}
+	return ctx
+}
+
+func (q *questionMapTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (q *questionMapTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+// TraceBatchQuery runs as pgx reads each statement's result, with the context TraceBatchStart
+// returned: the request's.
+func (q *questionMapTracer) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if read := questionMapReadOf(ctx); read != nil {
+		read.ran(data.SQL)
+	}
+}
+
+func (q *questionMapTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (q *questionMapTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	return ctx
+}
+
+func (q *questionMapTracer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
+	read := questionMapReadOf(ctx)
+	if read == nil || data.Conn == nil {
+		return
+	}
+	read.mu.Lock()
+	defer read.mu.Unlock()
+	read.acquires++
+}
+
+type questionMapReadCost struct {
+	data                      []storetest.SentStatement
+	control                   int
+	trips, prepares, acquires int
+}
+
+func (c questionMapReadCost) shape() questionMapReadShape {
+	return questionMapReadShape{data: len(c.data), control: c.control, trips: c.trips, acquires: c.acquires}
+}
+
+func (c questionMapReadCost) dataSQL() []string {
+	statements := make([]string, len(c.data))
+	for index, statement := range c.data {
+		statements[index] = statement.SQL
+	}
+	slices.Sort(statements)
+	return statements
+}
+
+type questionMapReadShape struct {
+	data, control, trips, acquires int
+}
+
+func questionMapReadShapeOf(kind string, copied, visible bool) questionMapReadShape {
+	switch {
+	case kind == "artifact" && copied && visible:
+		return questionMapReadShape{data: 5, control: 2, trips: 5, acquires: 3}
+	case kind == "artifact":
+		return questionMapReadShape{data: 2, control: 0, trips: 2, acquires: 2}
+	case !visible:
+		return questionMapReadShape{data: 3, control: 2, trips: 4, acquires: 2}
+	case copied:
+		return questionMapReadShape{data: 5, control: 2, trips: 5, acquires: 2}
+	default:
+		return questionMapReadShape{data: 4, control: 2, trips: 5, acquires: 2}
+	}
+}
+
+type questionMapInventoryDocument struct {
+	name, issue, spec, markdown, ask string
+	copied                           bool
+	questions                        []questionMapEntry
+	sources                          map[string][]questionMapInventorySource
+}
+
+type questionMapInventorySource struct {
+	depth int
+	id    string
+}
+
+func TestQuestionMapBatchingCoversEverySourceKind(t *testing.T) {
+	t.Parallel()
+	server := newSentQuestionMapServer(t)
+	handler, db := server.handler, server.database
+	plain := qmCreateIssue(t, handler, db, "QINV", "No copy", "# No copy")
+	copying := qmCreateIssue(t, handler, db, "QINV", "A copy", "# A copy")
+	q1, q2, k1 := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	entry := func(block, issue, ask string) questionMapEntry {
+		return questionMapEntry{BlockID: block, Ask: ask, Reference: "dispatch://" + issue + "/ask/" + ask}
+	}
+	documents := []*questionMapInventoryDocument{
+		{
+			name: "a document holding no copy", issue: plain.Key, spec: plain.PrimaryArtifactID, ask: q1,
+			markdown:  "# No copy\n\n" + questionBlockText("q1", "Q1?") + "\n" + questionBlockText("q2", "Q2?"),
+			questions: []questionMapEntry{entry("q1", plain.Key, q1), entry("q2", plain.Key, q2)},
+		},
+		{
+			name: "a document holding a copy", issue: copying.Key, spec: copying.PrimaryArtifactID, ask: k1, copied: true,
+			markdown:  "# A copy\n\n" + questionBlockText("c1", "Q1?") + "\n" + questionBlockText("k1", "K1?"),
+			questions: []questionMapEntry{entry("c1", plain.Key, q1), entry("k1", copying.Key, k1)},
+		},
+	}
+	for _, document := range documents {
+		qmInsertVersion(t, db, document.spec, document.markdown)
+	}
+	for _, ask := range []struct{ id, issue, document, block string }{
+		{q1, plain.Key, plain.PrimaryArtifactID, "q1"},
+		{q2, plain.Key, plain.PrimaryArtifactID, "q2"},
+		{k1, copying.Key, copying.PrimaryArtifactID, "k1"},
+	} {
+		seedExec(t, db, "the ask of block "+ask.block, `
+			insert into asks (id, issue_key, author, question, block_artifact_id, block_id)
+			values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Which?', $3::uuid, $4)
+		`, ask.id, ask.issue, ask.document, ask.block)
+	}
+	qmSeedBlockAndCopyTuple(t, db, copying.PrimaryArtifactID, "c1", "ask", qmArtifactRefKey(t, db, copying.PrimaryArtifactID)+"#c1", q1, true)
+	for _, document := range documents {
+		chain := replyChain(t, db, document.issue, "", 50)
+		message := seedMapMessage(t, db, document.issue)
+		document.sources = map[string][]questionMapInventorySource{
+			"artifact": {{id: document.spec}},
+			"ask":      {{id: document.ask}},
+			"comment":  {{depth: 1, id: chain[1]}, {depth: 5, id: chain[5]}, {depth: 50, id: chain[50]}},
+			"message":  {{id: message}},
+		}
+		for kind := range document.sources {
+			if !slices.Contains(questionSourceKinds, kind) {
+				t.Fatalf("the inventory holds a source of kind %q, which the route does not read (%v)", kind, questionSourceKinds)
+			}
+		}
+		qmSetNodeVisibility(t, db, graphstore.KindArtifact, qmArtifactRefKey(t, db, document.spec), graphstore.VisibilityAuthor, `{"kind":"user","id":"alice"}`)
+	}
+
+	for _, document := range documents {
+		for _, kind := range questionSourceKinds {
+			sources := document.sources[kind]
+			if len(sources) == 0 {
+				t.Fatalf("the inventory holds no source of kind %q on %s, which the route reads", kind, document.name)
+			}
+			for _, source := range sources {
+				for _, reader := range []struct {
+					login   string
+					visible bool
+				}{{"alice", true}, {"bob", false}} {
+					name := fmt.Sprintf("%s of %s read by %s", kind, document.name, reader.login)
+					if source.depth > 0 {
+						name = fmt.Sprintf("%s at depth %d of %s read by %s", kind, source.depth, document.name, reader.login)
+					}
+					t.Run(name, func(t *testing.T) {
+						want := questionMapReadShapeOf(kind, document.copied, reader.visible)
+						var responses [2]*httptest.ResponseRecorder
+						var rowBytes [2]int
+						qmInsertVersion(t, db, document.spec, document.markdown)
+						for index, warmth := range []string{"cold", "warm"} {
+							response, cost := server.readCost(t, reader.login, kind, source.id)
+							responses[index], rowBytes[index] = response, resultBytes(cost.data)
+							what := "the " + warmth + " read"
+							t.Logf("%s: %d data statements, %d begins and ends, %d round trips running them and %d preparing, %d connections, %d bytes of rows",
+								what, len(cost.data), cost.control, cost.trips, cost.prepares, cost.acquires, rowBytes[index])
+							if got := cost.shape(); got != want {
+								t.Errorf("%s cost %+v, want %+v: %q", what, got, want, cost.dataSQL())
+							}
+							requireInventoryAnswer(t, what, response, kind, document, reader.visible)
+						}
+						cold, warm := rowBytes[0], rowBytes[1]
+						if markdown := reader.visible && responses[0].Code == http.StatusOK; markdown && cold < warm+len(document.markdown) {
+							t.Errorf("the read's rows were %d bytes cold and %d warm, want the %d bytes of the version's markdown read cold alone", cold, warm, len(document.markdown))
+						} else if !markdown && cold != warm {
+							t.Errorf("the read's rows were %d bytes cold and %d warm, want the same, since it reads no markdown", cold, warm)
+						}
+						if tag := responses[1].Header().Get("ETag"); tag != "" {
+							if polled, _ := countedMapRequest(context.Background(), server.counted, reader.login, questionMapTarget(kind, source.id), tag); polled.Code != http.StatusNotModified {
+								t.Errorf("a poll holding the read's tag answered %d %s, want 304", polled.Code, polled.Body.String())
+							}
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+func requireInventoryAnswer(t *testing.T, what string, response *httptest.ResponseRecorder, kind string, document *questionMapInventoryDocument, visible bool) {
+	t.Helper()
+	tag := response.Header().Get("ETag")
+	if !visible && kind != "artifact" {
+		if response.Code != http.StatusNotFound || tag != "" {
+			t.Errorf("%s answered %d with ETag %q: %s, want 404 with none", what, response.Code, tag, response.Body.String())
+		}
+		return
+	}
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s answered %d: %s, want 200", what, response.Code, response.Body.String())
+	}
+	want := document.questions
+	if !visible {
+		want = []questionMapEntry{}
+	}
+	if answer := decodeBody[questionMapAnswer](t, response); answer.Document != document.spec || !slices.Equal(answer.Questions, want) {
+		t.Errorf("%s answered %+v, want document %s with questions %+v", what, answer, document.spec, want)
+	}
+	if (tag != "") != visible {
+		t.Errorf("%s answered ETag %q, want one only where the reader may see the document", what, tag)
 	}
 }

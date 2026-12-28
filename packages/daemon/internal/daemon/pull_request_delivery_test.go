@@ -8,17 +8,18 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-func conflictNoticeRunner(t *testing.T, publisher outboxNotices) (*outbox, *supervisor, *store.Pool, *syncBuffer) {
+func conflictNoticeRunner(t *testing.T, publisher notify.Roles) (*outbox, *supervisor, *store.Pool, *syncBuffer) {
 	t.Helper()
 	return pullRequestDeliveryRunnerAt(t, publisher, phase.Testing, "testing")
 }
 
-func pullRequestDeliveryRunnerAt(t *testing.T, publisher outboxNotices, at phase.Phase, status string) (*outbox, *supervisor, *store.Pool, *syncBuffer) {
+func pullRequestDeliveryRunnerAt(t *testing.T, publisher notify.Roles, at phase.Phase, status string) (*outbox, *supervisor, *store.Pool, *syncBuffer) {
 	t.Helper()
 	pool, records := isolatedOutboxPool(t), record.NewStore()
 	ctx := context.Background()
