@@ -301,11 +301,16 @@ func (q *taskIssueQueue) applyStopReached(ctx context.Context, hint intake.Issue
 }
 
 func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact intake.StopReached) error {
+	id := intake.DispatchEventID(event)
+	taken, err := intake.Applied(ctx, q.work.pool, "dispatch", []string{id})
+	if err != nil || taken[id] {
+		return err
+	}
 	recipient, err := q.readTaskIssue(ctx, "read the recipient of a stop notice", fact.Issue)
 	if err != nil {
 		return err
 	}
-	result, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(event), fact, q.lifecycleHandlers...)
+	result, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", id, fact, q.lifecycleHandlers...)
 	if err != nil || recipient == nil || result.Duplicate {
 		return err
 	}
