@@ -1455,6 +1455,8 @@ func v2GatheringArguments(t *testing.T, projects []string, values url.Values, vi
 	}
 }
 
+// The texts at 574fc92a are older than cancelled_close_seq, so each answers the live v2 row less that
+// column, and cancelledCloseOracle reads it from the issue's close events.
 func v2GatheringRead(t *testing.T, database *store.Store, text string, arguments []any, paged bool) ([]issueListItemV2, int) {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), text, arguments...)
@@ -1471,7 +1473,11 @@ func v2GatheringRead(t *testing.T, database *store.Store, text string, arguments
 		if paged {
 			targets = row.targets(&total, &inPage)
 		}
-		if err := rows.Scan(targets...); err != nil {
+		at := len(targets) - 2
+		if targets[at] != any(&row.issue.CancelledCloseSeq) {
+			t.Fatalf("the live v2 row's next-to-last target is %T, not cancelled_close_seq, so the texts at 574fc92a no longer answer it less one column", targets[at])
+		}
+		if err := rows.Scan(slices.Delete(targets, at, at+1)...); err != nil {
 			t.Fatalf("scan the gathering text's row: %v", err)
 		}
 		if paged && !inPage {
@@ -1488,6 +1494,17 @@ func v2GatheringRead(t *testing.T, database *store.Store, text string, arguments
 	}
 	if !paged {
 		total = len(items)
+	}
+	keys := make([]string, len(items))
+	for index, item := range items {
+		keys[index] = item.Key
+	}
+	cancelled, err := readCancelledCloses(t.Context(), database.Pool, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index := range items {
+		items[index].CancelledCloseSeq = cancelled[items[index].Key]
 	}
 	return items, total
 }
