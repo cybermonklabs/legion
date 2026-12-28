@@ -1185,6 +1185,39 @@ class Limits(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("which is no row of the change base that this change removes", problems[0])
 
+    def test_a_target_move_is_known_by_its_report_path_in_every_spelling(self):
+        # //pkg:sub/second and //pkg/sub:second name one report path, so one row and one test.
+        keep, old = rule("//control:existing_test", "small", "short"), rule("//pkg:old_slow", "small", "eternal")
+        parked = "//pkg:sub/second\t-\t-\tmoved from //pkg:old_slow\n"
+        respelled = "//pkg/sub:second\t-\t-\tmoved from //pkg:old_slow\n"
+        for name, head_rules, base_rules, head_rows, base_rows, expected in (
+                # A limit parked on a name with no test, then claimed by a new test under the other spelling.
+                ("claimed later, respelled", [keep, rule("//pkg/sub:second", "small", "eternal")], [keep],
+                 respelled, parked, "//pkg/sub:second: a new test above 60 s"),
+                ("claimed later, same spelling", [keep, rule("//pkg/sub:second", "small", "eternal")], [keep],
+                 parked, parked, "//pkg/sub:second: a new test above 60 s"),
+                ("moved in one change", [keep, rule("//pkg/sub:second", "small", "eternal")], [keep, old],
+                 respelled, "", None),
+                ("moved in one change, row in the other spelling", [keep, rule("//pkg/sub:second", "small", "eternal")],
+                 [keep, old], parked, "", None),
+                ("source in the other spelling", [keep, rule("//pkg:second", "small", "eternal")],
+                 [keep, rule("//pkg/old:slow", "small", "eternal")], "//pkg:second\t-\t-\tmoved from //pkg:old/slow\n",
+                 "", None),
+                ("row in the other spelling, above its source", [keep, rule("//pkg/sub:second", "medium", "eternal")],
+                 [keep, old], parked, "", "//pkg:sub/second (medium, 4300 s) is above //pkg:old_slow (small, 4300 s)"),
+                ("source kept above, in the other spelling", [keep, rule("//pkg/old:slow", "small", "eternal"),
+                                                              rule("//pkg:second", "small", "eternal")],
+                 [keep, rule("//pkg/old:slow", "small", "eternal")], "//pkg:second\t-\t-\tmoved from //pkg:old/slow\n",
+                 "", "which is no test above 60 s at the change base that this change removes or cuts")):
+            with self.subTest(name):
+                problems = self.check(head_rules, base_rules, {ROWS_FILE: LISTED + head_rows},
+                                      {ROWS_FILE: LISTED + base_rows})
+                if expected is None:
+                    self.assertEqual(problems, [])
+                else:
+                    self.assertEqual(len(problems), 1, problems)
+                    self.assertIn(expected, problems[0])
+
     def test_two_spellings_of_one_report_path_are_refused(self):
         rows = "//pkg:nested/go_test\tTestWait\t75\tslow\n//pkg/nested:go_test\tTestWait\t140\tmoved from //pkg:go_test TestSlow\n"
         problems = self.check([rule("//pkg:go_test", "small")], [rule("//pkg:go_test", "small")], {ROWS_FILE: rows},

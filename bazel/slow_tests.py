@@ -836,9 +836,14 @@ def check(graph, base_graph, head=None, base=None):
         if count > old_shards.get(label, 1):
             problems.append(f"{label}: shard_count rose from {old_shards.get(label, 1)} to {count}; each shard "
                             "gets the whole limit, so use no more shards than the change base")
-    moved, base_by_path = set(), {(path_of(label), case): row for (label, case), row in base_rows.items()}
+    # A row is known by its report path, however its label is spelled (read_rows keeps one spelling per
+    # path in a file), and so is the test it names in either graph: //pkg:sub/x and //pkg/sub:x are one.
+    base_by_path = {(path_of(label), case): row for (label, case), row in base_rows.items()}
+    rows_by_path = {(path_of(label), case) for label, case in rows}
+    test_now, test_before = ({path_of(label): label for label in tests} for tests in (now, before))
+    moved = set()
     for (label, case), (seconds, note) in sorted(rows.items()):
-        if (path_of(label), case) in base_by_path:  # one row however its label is spelled
+        if (path_of(label), case) in base_by_path:
             old = base_by_path[path_of(label), case][0]
             if seconds is not None and old is not None and seconds > old:
                 problems.append(f"{EXCEPTIONS}: {label} {case}: its limit rose from {old} s to {seconds} s; no "
@@ -846,31 +851,33 @@ def check(graph, base_graph, head=None, base=None):
             continue
         match = MOVED.fullmatch(note)
         source = (match.group(1), TARGET if case == TARGET else match.group(2) or TARGET) if match else None
-        if source is None or (path_of(source[0]), source[1]) in moved:
+        origin = (path_of(source[0]), source[1]) if source else None
+        if source is None or origin in moved:
             problems.append(f"{EXCEPTIONS}: {label} {case} is a row added after the change base; no change "
                             f"may add one (cut the {'target' if case == TARGET else 'case'} to {LIMIT} s), "
                             "except a move, whose note reads `moved from <label> <case>` once per removed row")
             continue
-        moved.add((path_of(source[0]), source[1]))
+        moved.add(origin)
         if (case == WHOLE) != (source[1] == WHOLE):
             problems.append(f"{EXCEPTIONS}: {label} {case} moves from {' '.join(source)}: a row for a target's "
                             f"time ({WHOLE}) moves only from another such row")
         elif case == TARGET:
-            old = before.get(source[0])
-            if old is None or not above(old) or (source[0] in now and above(now[source[0]])):
+            old, kept, dest = before.get(test_before.get(origin[0])), test_now.get(origin[0]), test_now.get(path_of(label))
+            if old is None or not above(old) or (kept is not None and above(now[kept])):
                 problems.append(f"{EXCEPTIONS}: {label} moves from {source[0]}, which is no test above {LIMIT} s "
                                 "at the change base that this change removes or cuts")
-            elif label in now and (SIZES.index(now[label][0]) > SIZES.index(old[0]) or now[label][2] > old[2]):
-                problems.append(f"{EXCEPTIONS}: {label} ({now[label][0]}, {now[label][2]} s) is above "
+            elif dest is not None and (SIZES.index(now[dest][0]) > SIZES.index(old[0]) or now[dest][2] > old[2]):
+                problems.append(f"{EXCEPTIONS}: {label} ({now[dest][0]}, {now[dest][2]} s) is above "
                                 f"{source[0]} ({old[0]}, {old[2]} s), the target it moves from")
-        elif source not in base_rows or (path_of(source[0]), source[1]) in {(path_of(l), c) for l, c in rows}:
+        elif origin not in base_by_path or origin in rows_by_path:
             problems.append(f"{EXCEPTIONS}: {label} {case} moves from {' '.join(source)}, which is no row of "
                             "the change base that this change removes")
-        elif base_rows[source][0] is None or seconds > base_rows[source][0]:
+        elif base_by_path[origin][0] is None or seconds > base_by_path[origin][0]:
             problems.append(f"{EXCEPTIONS}: {label} {case} moves with {seconds} s, above the limit of "
                             f"{' '.join(source)}")
-    for label in sorted(now.keys() - before.keys()):
-        if above(now[label]) and ((label, TARGET) not in rows or (label, TARGET) in base_rows):
+    for label in sorted(now.keys() - before.keys()):  # a new test is lifted only by a row this change moves
+        if above(now[label]) and ((path_of(label), TARGET) not in rows_by_path
+                                  or (path_of(label), TARGET) in base_by_path):
             size, timeout, limit = now[label]
             problems.append(f"{label}: a new test above {LIMIT} s ({size}, {timeout}, {limit} s): make it "
                             f'size = "small" with timeout "short", or move a test\'s limit in {EXCEPTIONS}')
