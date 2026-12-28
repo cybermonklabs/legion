@@ -88,8 +88,8 @@ var (
 	// the gate resolved: a route that reads the document by its id runs its handler marked
 	// (markedByID), whose read by id gives the 404 of an id no document has, and the other
 	// is answered from the caller's own spelling of the path (withinSeenDocument,
-	// missingDocumentAnswer). A read whose query or body names a document answers it the same way
-	// (hiddenDocumentRefs, all in api's document_project.go). A short id that only such items carry
+	// missingDocumentAnswer, in api's document_project.go). A graph read whose query names a
+	// document answers it the same way, by the access rules of refs. A short id that only such items carry
 	// answers as one that names none, and no candidates list names an item of a project the caller
 	// cannot see.
 	ArtifactNotFound = both("ARTIFACT_NOT_FOUND", http.StatusNotFound)
@@ -1251,7 +1251,7 @@ var (
 	// followers the ask's routes list.
 	AskThread = both("ASK_THREAD", http.StatusConflict)
 	// ThreadRootless refuses a comment whose thread reaches no root comment within the replies the
-	// outbox walks up (threadreach.MaxDepth), which /api/v1 answers under the comment's code at
+	// outbox walks up (recipients.MaxDepth), which /api/v1 answers under the comment's code at
 	// 409 and /api/v2 under its own.
 	ThreadRootless = renamed("INVALID_COMMENT", http.StatusConflict, "THREAD_ROOTLESS")
 
