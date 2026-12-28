@@ -462,7 +462,7 @@ func TestZZTesterAsOf(t *testing.T) {
 
 func zzCensus(t *testing.T, database *store.Store, when string) int64 {
 	t.Helper()
-	report, err := graphcensus.CensusIssueResolved(t.Context(), database)
+	report, err := graphcensus.CensusIssueResolved(t.Context(), database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
