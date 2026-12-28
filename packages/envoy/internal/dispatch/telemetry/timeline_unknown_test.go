@@ -78,15 +78,8 @@ func TestTheTimelineReadsTheHistoryLoadsUnknownIntervals(t *testing.T) {
 	if spans, visits, _ := issueReads(t, store, "TL-2"); spans != spansBefore || visits != visitsBefore {
 		t.Errorf("TL-2's state spans or stage visits changed with the interval:\nspans %s\nwant  %s\nvisits %s\nwant   %s", spans, spansBefore, visits, visitsBefore)
 	}
-	wantSegments := strings.Join([]string{
-		"10:30\t10:32\tstage\timplementer\tqueued\t1",
-		"10:32\t10:40\tstage\timplementer\tworking\t1",
-		"10:40\t11:00\tunknown\tunknown\t\thole",
-		"11:00\t11:20\tstage\timplementer\tworking\t1",
-		"11:20\t11:30\tstage\timplementer\tidle\t1",
-	}, "\n")
-	if got := timelineRows(t, store, live); got != wantSegments {
-		t.Errorf("events.issue_intervals of TL-2:\n got %s\nwant %s", got, wantSegments)
+	if got := timelineRows(t, store, live); got != unknownHoleSegments {
+		t.Errorf("events.issue_intervals of TL-2:\n got %s\nwant %s", got, unknownHoleSegments)
 	}
 
 	// The row's insert, with the feed, marks TL-2 changed, so a refresh stores the same segments.
@@ -94,8 +87,8 @@ func TestTheTimelineReadsTheHistoryLoadsUnknownIntervals(t *testing.T) {
 		t.Fatal(err)
 	}
 	refreshTimeline(t, store)
-	if got := timelineRows(t, store, stored); got != wantSegments {
-		t.Errorf("events.issue_timeline of TL-2 after the refresh:\n got %s\nwant %s", got, wantSegments)
+	if got := timelineRows(t, store, stored); got != unknownHoleSegments {
+		t.Errorf("events.issue_timeline of TL-2 after the refresh:\n got %s\nwant %s", got, unknownHoleSegments)
 	}
 
 	// Control: events.issue_intervals as the migration before this one makes it reads through the hole.

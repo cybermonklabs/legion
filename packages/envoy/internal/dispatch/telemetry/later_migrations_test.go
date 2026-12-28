@@ -38,7 +38,7 @@ func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), laterMigrationsStart); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", laterMigrationsStart, err)
 	}
-	t.Logf("this test applies every migration from %d on: when it takes more than half of its 60 s, move laterMigrationsStart to a prepared state with a later cutoff (docs/testing/bazel-test-services.md)", laterMigrationsStart)
+	t.Logf("this test applies every migration from %d on: when its whole target takes more than 20 s on a calm machine, move laterMigrationsStart to a prepared state with a later cutoff (docs/testing/bazel-test-services.md)", laterMigrationsStart)
 	store.GrantReaders(t)
 	store.StartReader(t)
 	exec := func(statements ...string) {
@@ -60,7 +60,7 @@ func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 	if got := store.Query(t, telemetrytest.Admin, ciJobFieldsQuery); got != ciJobsBeforeLaterMigrations {
 		t.Fatalf("events.ci_jobs' jobs before the later migrations:\n%s\nwant:\n%s", got, ciJobsBeforeLaterMigrations)
 	}
-	refreshTimeline(t, store)
+	refreshIssue(t, store, "TL", "TL-2")
 	exec("SYSTEM STOP VIEW events." + timelineRefresh)
 	requireUnknownHoleOfTL2(t, store, "before the later migrations", "events.issue_timeline")
 	before := storedRows(t, store)
@@ -76,7 +76,7 @@ func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 	for table, rows := range before {
 		if kept, ok := after[table]; !ok || kept < rows {
 			t.Errorf("events.%[1]s held %[2]d rows before the later migrations and holds %[3]d after them (table still there: %[4]t): a migration keeps the rows that the store holds; "+
-				"where one removes some on purpose, take those rows off before[%[1]q] here and give the reason in the commit message", table, rows, kept, ok)
+				"where one removes rows on purpose, lower before[%[1]q] by them here, where one drops the table, delete it from before, and give the reason in the commit message", table, rows, kept, ok)
 		}
 	}
 	requireUnknownHoleOfTL2(t, store, "after the later migrations", "events.issue_timeline", "events.issue_intervals")
