@@ -47,6 +47,7 @@ async function outcome(row: {
       return promise;
     },
     broke: (error) => (error as Error).message.startsWith("broken"),
+    cancelled: () => false,
     takeSecond: () => row.mayRepeat,
     final: (answer) => !answer.startsWith("refusal"),
     armSilence: (_ms, silent) => {

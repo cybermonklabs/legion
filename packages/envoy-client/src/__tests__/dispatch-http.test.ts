@@ -3820,29 +3820,86 @@ describe("a read that gets no answer is asked once more", () => {
     expect(dispatch.asks).toHaveLength(2);
   });
 
-  test("on a new connection, with a credential made for it", async () => {
+  test("and gets the caller's reason when he stops after one request was refused", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects().catch((error: unknown) => error);
+    await dispatch.asked(1);
+    dispatch.silence();
+    await dispatch.asked(2);
+    dispatch.asks[1]?.socket.end(`${answerHead(2, "500 Internal Server Error")}{}`);
+    await until("the end of the second request", () => dispatch.asks[1]?.closed);
+    const stopped = new Error("the caller stopped");
+    dispatch.stop.abort(stopped);
+    expect(await settled("the read", read)).toBe(stopped);
+  });
+
+  test("but not where no connection reaches a server", async () => {
+    const server = createServer();
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    await new Promise((resolve) => server.close(resolve));
+    let sent = 0;
+    const counted = ((...request: Parameters<typeof fetch>) => {
+      sent += 1;
+      return fetch(...request);
+    }) as typeof fetch;
+    const client = new DispatchClient(
+      `http://127.0.0.1:${port}`,
+      bearerCredential("secret"),
+      counted
+    );
+    const error = await client.listProjects().catch((failure: unknown) => failure);
+    expect(error).toBeInstanceOf(DispatchUnreachableError);
+    expect(error).toMatchObject({ reachedNothing: true });
+    expect(sent).toBe(1);
+  });
+
+  for (const [how, cut] of [
+    ["closes", (socket?: Socket) => socket?.destroy()],
+    ["resets", (socket?: Socket) => socket?.resetAndDestroy()],
+  ] as const) {
+    test(`with a connection and a credential of its own, also when Dispatch ${how} a kept connection`, async () => {
+      let made = 0;
+      const dispatch = await heldDispatch({
+        credential: {
+          scheme: "DPoP",
+          headers: () => ({ Authorization: `DPoP proof-${++made}` }),
+          secret: () => "secret",
+        },
+      });
+      const earlier = dispatch.client.listProjects();
+      await dispatch.asked(1);
+      answerWith(dispatch.asks[0], FIRST);
+      await settled("the read before", earlier);
+      const read = dispatch.client.listProjects();
+      await dispatch.asked(2);
+      cut(dispatch.asks[1]?.socket);
+      await dispatch.asked(3);
+      answerWith(dispatch.asks[2], SECOND);
+      expect(await settled("the read", read)).toEqual(SECOND as never);
+      expect(dispatch.asks.map((ask) => ask.credential)).toEqual([
+        "DPoP proof-1",
+        "DPoP proof-2",
+        "DPoP proof-3",
+      ]);
+      expect(new Set(dispatch.asks.map((ask) => ask.socket)).size).toBe(3);
+    });
+  }
+
+  test("and an echo of either request's proof is withheld", async () => {
     let made = 0;
     const dispatch = await heldDispatch({
       credential: {
         scheme: "DPoP",
-        headers: () => ({ Authorization: `DPoP proof-${++made}` }),
+        headers: () => ({ Authorization: "DPoP token", DPoP: `single-use-proof-${++made}` }),
         secret: () => "secret",
       },
     });
-    const warm = [dispatch.client.listProjects(), dispatch.client.listProjects()];
-    await dispatch.asked(2);
-    for (const ask of dispatch.asks) answerWith(ask, FIRST);
-    await settled("two connections that the client keeps", Promise.all(warm));
-    const read = dispatch.client.listProjects();
-    await dispatch.asked(3);
+    const read = dispatch.client.readRoute("/api/v1/projects").catch((error: unknown) => error);
+    await dispatch.asked(1);
     dispatch.silence();
-    await dispatch.asked(4);
-    answerWith(dispatch.asks[3], SECOND);
-    expect(await settled("the read", read)).toEqual(SECOND as never);
-    expect(dispatch.asks[3]?.credential).toBe("DPoP proof-4");
-    const earlier = dispatch.asks.slice(0, 3).map((ask) => ask.socket);
-    expect(earlier).toContain(dispatch.asks[2]?.socket as Socket);
-    expect(new Set(earlier).size).toBe(2);
-    expect(earlier).not.toContain(dispatch.asks[3]?.socket as Socket);
+    await dispatch.asked(2);
+    answerWith(dispatch.asks[1], { echoed: "single-use-proof-1" });
+    expect(await settled("the read", read)).toBeInstanceOf(DispatchCredentialEchoError);
   });
 });

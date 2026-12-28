@@ -777,12 +777,14 @@ interface ReadRepeat {
   spent: boolean;
 }
 
-const ON_A_NEW_CONNECTION = { keepalive: false } as const;
-
 interface SentRequest {
   readonly answer: Response;
+  readonly presentations: readonly Readonly<Record<string, string>>[];
+}
+
+interface OneSend {
+  readonly answer: Response;
   readonly presented: Readonly<Record<string, string>>;
-  readonly earlierPresentations: readonly Readonly<Record<string, string>>[];
 }
 
 const STREAMED_BODY_MIN = 1 << 20;
@@ -1255,10 +1257,6 @@ function tunnelRefusal(error: unknown): AirlockTunnelRefusedError | undefined {
 function connectionBroke(error: unknown): boolean {
   if (error instanceof DispatchUnreachableError) return !error.reachedNothing;
   return fetchFailed(error) && !(error instanceof AirlockTunnelRefusedError);
-}
-
-function asksForAnotherTry(status: number): boolean {
-  return status === 408 || status === 429 || status >= 500;
 }
 
 export class AirlockRefusedError extends Error {
@@ -3228,7 +3226,8 @@ export class DispatchClient {
           "application/json",
           undefined,
           undefined,
-          false
+          false,
+          []
         ));
       } catch {
         throw new Error(
@@ -3240,11 +3239,7 @@ export class DispatchClient {
       if (!response.ok) throw new Error(`${message} (HTTP ${response.status})`);
       return { status: response.status, payload: { message, status: response.status } };
     }
-    const {
-      answer: response,
-      presented,
-      earlierPresentations,
-    } = await this.#send(
+    const { answer: response, presentations } = await this.#send(
       method,
       url,
       writes,
@@ -3260,14 +3255,7 @@ export class DispatchClient {
         payload: await this.#response(method, url, response, writes),
       };
     }
-    const answer = await this.#routeAnswer(
-      method,
-      url,
-      response,
-      presented,
-      earlierPresentations,
-      writes
-    );
+    const answer = await this.#routeAnswer(method, url, response, presentations, writes);
     this.#answeredAtCut(url, response, read);
     return answer;
   }
@@ -3276,13 +3264,12 @@ export class DispatchClient {
     method: "GET" | DispatchApiMethod,
     url: string,
     response: Response,
-    presented: Readonly<Record<string, string>>,
-    earlierPresentations: readonly Readonly<Record<string, string>>[],
+    presentations: readonly Readonly<Record<string, string>>[],
     writes: boolean
   ): Promise<RouteAnswer> {
     const bytes = new Uint8Array(await response.arrayBuffer());
     const credentials = new Set(this.#sent.with(this.token));
-    for (const headers of [presented, ...earlierPresentations]) {
+    for (const headers of presentations) {
       for (const [name, value] of Object.entries(headers)) {
         const header = name.toLowerCase();
         if (header !== "authorization" && header !== "dpop") continue;
@@ -3324,21 +3311,22 @@ export class DispatchClient {
     headers?: Readonly<Record<string, string>>,
     repeat?: ReadRepeat
   ): Promise<SentRequest> {
-    const earlierPresentations: Readonly<Record<string, string>>[] = [];
+    const presentations: Readonly<Record<string, string>>[] = [];
+    const once = (): Promise<OneSend> =>
+      this.#sendOnce(method, url, body, accept, signal, headers, writes, presentations, repeat);
     let toldStale = false;
     let current: SentRequest;
     for (let attempt = 1; ; attempt++) {
-      let sent = await this.#sendOnce(method, url, body, accept, signal, headers, writes, repeat);
+      let sent = await once();
       if (!toldStale && this.#credential.stale !== undefined && (await tokenNotLive(sent.answer))) {
         toldStale = true;
         this.#credential.stale(undefined, sent.presented);
-        earlierPresentations.push(sent.presented);
-        sent = await this.#sendOnce(method, url, body, accept, signal, headers, writes, repeat);
+        sent = await once();
       }
       const { answer } = sent;
       const refusal = await refusalToWaitOut(method, answer);
       if (refusal === undefined) {
-        current = { ...sent, earlierPresentations };
+        current = { answer, presentations };
         break;
       }
       const asked = retryAfterMs(answer.headers);
@@ -3379,7 +3367,6 @@ export class DispatchClient {
         }
         throw error;
       }
-      earlierPresentations.push(sent.presented);
     }
     if (!writes || !mayHaveReachedServer(current.answer.status)) return current;
     const refusal: unknown = await this.#response(method, url, current.answer, writes).catch(
@@ -3404,8 +3391,9 @@ export class DispatchClient {
     signal: AbortSignal | undefined,
     headers: Readonly<Record<string, string>> | undefined,
     writes: boolean,
+    presentations: Readonly<Record<string, string>>[],
     repeat?: ReadRepeat
-  ): Promise<Pick<SentRequest, "answer" | "presented">> {
+  ): Promise<OneSend> {
     const limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
     const requested = {
       Accept: accept,
@@ -3413,7 +3401,7 @@ export class DispatchClient {
       ...headers,
     };
     if (repeat !== undefined) {
-      return this.#readAnswer(method, url, body, requested, limit, repeat);
+      return this.#readAnswer(method, url, body, requested, limit, presentations, repeat);
     }
     const presented = await this.#credential.headers(
       method,
@@ -3422,6 +3410,7 @@ export class DispatchClient {
       this.#credentialSignal(limit)
     );
     this.#sent.note(presented);
+    presentations.push(presented);
     const request = (): string =>
       `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)}`;
     let answer: Response;
@@ -3478,10 +3467,11 @@ export class DispatchClient {
     body: EncodedBody | undefined,
     requested: Readonly<Record<string, string>>,
     limit: AbortSignal,
+    presentations: Readonly<Record<string, string>>[],
     repeat: ReadRepeat
-  ): Promise<Pick<SentRequest, "answer" | "presented">> {
+  ): Promise<OneSend> {
     let sent = false;
-    const ask = async ({ signal, second, moved }: Ask) => {
+    const ask = async ({ signal, moved }: Ask) => {
       const bound = AbortSignal.any([limit, signal]);
       const presented = await this.#credential.headers(
         method,
@@ -3490,6 +3480,7 @@ export class DispatchClient {
         this.#credentialSignal(bound)
       );
       this.#sent.note(presented);
+      presentations.push(presented);
       sent = true;
       moved();
       const answer = await this.#fetch(url, {
@@ -3497,7 +3488,9 @@ export class DispatchClient {
         headers: requestHeaders(requested, presented, this.#userAgent),
         signal: bound,
         ...(body === undefined ? {} : { body: body.content }),
-        ...(second ? ON_A_NEW_CONNECTION : {}),
+        // On a kept connection that breaks, Bun sends a GET again by itself, with the same
+        // single-use proof.
+        keepalive: false,
       });
       moved();
       const { status, statusText, headers, body: stream } = answer;
@@ -3514,7 +3507,8 @@ export class DispatchClient {
       ask,
       armSilence: this.writeRetry.armSilence ?? armTimer,
       broke: (error) => sent && !limit.aborted && connectionBroke(error),
-      final: ({ answer }) => !asksForAnotherTry(answer.status),
+      cancelled: (error) => stoppedEvent(limit, false, error) === "cancelled",
+      final: ({ answer }) => !outage(answer.status),
       takeSecond: () => {
         const left = !repeat.spent;
         repeat.spent = true;

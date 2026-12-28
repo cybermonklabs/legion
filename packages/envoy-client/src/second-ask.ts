@@ -2,13 +2,13 @@ export const READ_SILENCE_MS = 10_000;
 
 export interface Ask {
   readonly signal: AbortSignal;
-  readonly second: boolean;
   readonly moved: () => void;
 }
 
 export function firstWholeAnswer<T>(options: {
   readonly ask: (ask: Ask) => Promise<T>;
   readonly broke: (error: unknown) => boolean;
+  readonly cancelled: (error: unknown) => boolean;
   readonly takeSecond: () => boolean;
   readonly final: (answer: T) => boolean;
   readonly armSilence: (ms: number, silent: () => void) => () => void;
@@ -34,7 +34,7 @@ export function firstWholeAnswer<T>(options: {
     const own = new AbortController();
     running.add(own);
     sent += 1;
-    options.ask({ signal: own.signal, second: sent === 2, moved }).then(
+    options.ask({ signal: own.signal, moved }).then(
       (answer) => {
         running.delete(own);
         if (running.size > 0 && !options.final(answer)) {
@@ -50,7 +50,7 @@ export function firstWholeAnswer<T>(options: {
         disarm();
         if (options.broke(error) && sendSecond()) return;
         if (running.size > 0) return;
-        if (kept === undefined) reject(error);
+        if (kept === undefined || options.cancelled(error)) reject(error);
         else resolve(kept.answer);
       }
     );

@@ -1189,8 +1189,9 @@ answer's `Retry-After` passes, three sends at most.
 A read, which is each `GET` and the two read-only POSTs, also goes out once more when no answer comes
 (`second-ask.ts`): after 10 s without progress (`READ_SILENCE_MS`), or at once when its connection
 breaks before the whole answer is here. The headers and each part of the body are progress.
-The repeat goes out on a new connection, with a credential made for it, and a silent first request
-goes on beside it. The first whole answer counts and ends the other request, but a 408, 429 or 5xx
+Each request of a read has a connection and a credential of its own: on a kept connection that breaks,
+Bun sends a `GET` again by itself, with the same single-use proof, and Dispatch answers that with 401.
+A silent first request goes on beside the repeat. The first whole answer counts and ends the other request, but a 408, 429 or 5xx
 ends nothing while the other request still runs: a busy Dispatch may refuse the repeat of a read it is
 about to answer. One repeat is all a read gets, however often it is sent, and the client's deadline
 bounds every send. A server that no connection reaches gets no repeat.
