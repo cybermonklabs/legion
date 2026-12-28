@@ -480,27 +480,27 @@ func (r *dispatchBrokerRig) directPost(session string) (string, string, int) {
 // Dispatch recorded it for session.
 func (r *dispatchBrokerRig) settledFor(comment, target string, attempt int, session string) {
 	r.t.Helper()
-	deadline := time.Now().Add(2 * time.Minute)
-	for {
+	var deliveries []rigDelivery
+	if !testwait.Holds(2*time.Minute, 250*time.Millisecond, func() bool {
 		var read struct {
 			Comment struct {
 				Deliveries []rigDelivery `json:"deliveries"`
 			} `json:"comment"`
 		}
 		r.call(http.MethodGet, "/api/v1/comments/"+comment, true, nil, http.StatusOK, &read)
-		for _, delivery := range read.Comment.Deliveries {
+		deliveries = read.Comment.Deliveries
+		for _, delivery := range deliveries {
 			if delivery.Target != target || delivery.Attempt != attempt || delivery.State == "pending" {
 				continue
 			}
 			if delivery.SessionID != session {
 				r.t.Fatalf("attempt %d of %s in comment %s settled %s for session %q, want it recorded for %s", attempt, target, comment, delivery.State, delivery.SessionID, session)
 			}
-			return
+			return true
 		}
-		if time.Now().After(deadline) {
-			r.t.Fatalf("attempt %d of %s in comment %s had not settled two minutes after the comment: %+v", attempt, target, comment, read.Comment.Deliveries)
-		}
-		time.Sleep(250 * time.Millisecond)
+		return false
+	}) {
+		r.t.Fatalf("attempt %d of %s in comment %s had not settled two minutes after the comment: %+v", attempt, target, comment, deliveries)
 	}
 }
 

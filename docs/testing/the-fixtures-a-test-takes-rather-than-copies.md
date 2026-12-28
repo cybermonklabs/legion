@@ -42,6 +42,8 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   The longest wait recorded only grows, so the last collateral line of a red package run names the longest the binary recorded, and its first give-up line in time order need not name the wait that used the deadline up: the end of a wait whose caller leaves a spare of more than the module's margin comes before the wait that holds the binary gives up, so a wait begun past that end fails first.
   A loop that is not a wait-for keeps its body:
   one that sends or serves on a tick, one that drives a stand-in process's own main loop, and one that retries a compare-and-set.
+  In `packages/daemon`, a check that something does not happen for a whole span takes `testwait.Holds`, with that event as its condition.
+  Where the work under test runs on a fake clock, the check advances that clock or runs in a `testing/synctest` bubble.
 
 - The goroutine stacks and the collateral line a testwait give-up prints after its failure line, and the reading inside that line, are one body for both modules, `packages/envoy/testwait`, as `clitest` is one:
   it imports only the standard library, so a program that links a `testwait` package links no test-support package through it, and `packages/daemon` imports it through its `replace` of `packages/envoy`, so a test binary that links both modules' `internal/testwait` keeps one record of their waits.
