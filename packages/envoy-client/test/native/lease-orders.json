@@ -340,6 +340,42 @@
       ]
     },
     {
+      "name": "K3, second run: the claim after the read that names this session is lost as well",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "leases are lost",
+        "connection",
+        "request arrives",
+        "answer lost",
+        "page",
+        "request arrives",
+        "answer arrives",
+        "request lost"
+      ]
+    },
+    {
+      "name": "K3, second run: and the answers to two such claims in a row",
+      "events": [
+        "want",
+        "request arrives",
+        "answer arrives",
+        "leases are lost",
+        "connection",
+        "request arrives",
+        "answer lost",
+        "page",
+        "request arrives",
+        "answer arrives",
+        "request arrives",
+        "answer lost",
+        "time",
+        "request arrives",
+        "answer lost"
+      ]
+    },
+    {
       "name": "K8: a hold ends the naming for good, also where the host names the session before again",
       "events": ["want", "request arrives", "answer arrives", "want after another session"]
     },

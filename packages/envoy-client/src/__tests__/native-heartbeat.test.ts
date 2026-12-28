@@ -185,6 +185,14 @@ describe("the session's heartbeat", () => {
     }
   });
 
+  test("P13: a wait that the service names holds back the regular one too", () => {
+    const rig = new Rig().answering(STANDS).on({ kind: "up" }).answering(undefined);
+    rig.wait(80 * SECOND).since();
+    rig.answering({ result: "unavailable", retry_after_ms: 30 * SECOND }).on({ kind: "up" });
+    expect(rig.since()).toEqual(["80 beat"]);
+    expect(rig.wait(59 * SECOND).since()).toEqual(["110 beat regular"]);
+  });
+
   test("a confirmation that comes after the 10 seconds still counts", () => {
     const rig = new Rig(() => 0.999).on({ kind: "up" }).wait(70 * SECOND);
     const { beats, open } = rig.state;
