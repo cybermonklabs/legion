@@ -265,3 +265,45 @@ func jsonEqual(a, b any) bool {
 	y, errB := json.Marshal(b)
 	return errA == nil && errB == nil && bytes.Equal(x, y)
 }
+
+// A workflow job delivered without its status is answered as one with it: HTTP 200, one copy, and
+// the receipt the whole body gives. The listener checks no member Dispatch reads, as when it stored
+// the whole body; the copy lacks the status as the body does, and Dispatch parks it.
+func TestAWorkflowJobWithoutItsStatusIsAnsweredAsOneWithIt(t *testing.T) {
+	t.Parallel()
+	recorded := githubFixtureBody(t, "recorded/workflow_job-waiting.json")
+	unstated := bodyVariant(t, recorded, func(body map[string]any) {
+		delete(body["workflow_job"].(map[string]any), "status")
+	})
+	for name, raw := range map[string][]byte{"with its status": recorded, "without its status": unstated} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var epoch int64
+			rig := newCILaneRig(t, smallStream, WithCICopies(true, func() int64 { return epoch }, nil))
+			epoch = addCopyStream(t, rig.js, 12*time.Hour)
+			delivery := uuid.NewString()
+			if rec := rig.postFrom(t, "workflow_job", delivery, raw, "integration", ciCopyStatusApp); rec.Code != http.StatusOK {
+				t.Fatalf("post: HTTP %d: %s, want 200", rec.Code, rec.Body.String())
+			}
+			copies := rig.streamMessages(t, "ENVOY_CI_COPIES")
+			if len(copies) != 1 {
+				t.Fatalf("the copy stream holds %d messages, want 1", len(copies))
+			}
+			whole, kept := decodeNumbers(t, raw), decodeNumbers(t, []byte(envelopeOf(t, copies[0]).Payload))
+			if want, got := valuesAt(whole, "workflow_job.status"), valuesAt(kept, "workflow_job.status"); len(got) != len(want) {
+				t.Errorf("the copy holds %d statuses, the body %d", len(got), len(want))
+			}
+			var body map[string]any
+			if err := json.Unmarshal(raw, &body); err != nil {
+				t.Fatal(err)
+			}
+			want, err := contracts.GitHubCIReceiptForCopy(contracts.GithubEnvelopeInput{Event: "workflow_job", Delivery: delivery, Body: body}, copies[0].Sequence, epoch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if receipts := rig.streamMessages(t, "ENVOY_CI_RECEIPTS"); len(receipts) != 1 || envelopeOf(t, receipts[0]).Payload != want.Payload {
+				t.Fatalf("the receipts stream holds %d messages, want one with the whole body's receipt %s", len(receipts), want.Payload)
+			}
+		})
+	}
+}
