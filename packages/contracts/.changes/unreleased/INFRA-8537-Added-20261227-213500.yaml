@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `subjectProject` reads the project of a stored notice to a Legion daemon,
+  `notifications.envoy.kept.daemon.<PROJECT>.<role>`, from the token after `daemon.`, as Go's
+  `contracts.SubjectProject` does.
+time: 2026-12-27T21:35:00Z
+custom:
+    Issue: pr9239

@@ -215,7 +215,6 @@ func runIssueCreate(t *testing.T, in issueCreateInputs, arm issueCreateArm, use 
 	case issue != "":
 		seedFirstMessagePod(t, r, issue)
 		implementer, architect = r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleArchitect)
-		seedFirstMessagePlan(t, r, issue, implementer)
 		seedIssueCreateArchitect(t, r, issue, architect)
 	}
 	serveFirstMessageGitHub(t, r, issue, firstMessagePodRepository)

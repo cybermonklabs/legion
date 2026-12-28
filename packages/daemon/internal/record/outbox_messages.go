@@ -82,6 +82,12 @@ func ParseOutboxKey(key string) (id int64, createdAt time.Time, refusals int, ok
 	return parseRowAt(rest)
 }
 
+const AnswerKeyPrefix = "legion-answer:"
+
+func IsDaemonSendKey(key string) bool {
+	return strings.HasPrefix(key, outboxKeyPrefix) || strings.HasPrefix(key, AnswerKeyPrefix) || strings.HasPrefix(key, updateAskKeyPrefix)
+}
+
 const refusalsMark = ":r"
 
 // AfterRefusals is the dedupe key an attempt to send a message goes out under once the listener
