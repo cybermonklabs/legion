@@ -8,12 +8,14 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -192,8 +194,12 @@ type droppedSchemaRequest struct {
 }
 
 // droppedSchemaDelegatedAnswer is the request of droppedSchemaRequests that answers under the
-// session's delegated token, which both sides must store.
-const droppedSchemaDelegatedAnswer = "an answer at the v2 message reply route"
+// session's delegated token, which both sides must store. droppedSchemaSearch is its search, which
+// must find the moved issue message on both.
+const (
+	droppedSchemaDelegatedAnswer = "an answer at the v2 message reply route"
+	droppedSchemaSearch          = "a search"
+)
 
 // droppedSchemaRequests is every read and write the row sends a side, in order: the reads of a
 // moved post, a side question, a history, the Agents page and a search, and each write of the
@@ -213,7 +219,7 @@ func droppedSchemaRequests(side *droppedSchemaSide, direct, take string, delegat
 		{"a read pinned to a revision", http.MethodGet, "/api/v1/comments/" + side.shapes[storetest.ShapeEdited][0] + "/blocks", nil, asUser(dispatchTestLogin)},
 		{"the Agents page list", http.MethodGet, "/api/v1/agents/" + s + "/comments", nil, asUser(dispatchTestLogin)},
 		{"the agents list", http.MethodGet, "/api/v2/agents", nil, asUser(dispatchTestLogin)},
-		{"a search", http.MethodGet, "/api/v1/search?q=issue+message", nil, asUser(dispatchTestLogin)},
+		{droppedSchemaSearch, http.MethodGet, "/api/v1/search?q=issue+message", nil, asUser(dispatchTestLogin)},
 		{"a direct-thread dismissal", http.MethodPost, "/api/v1/me/inbox/dismiss", map[string]any{
 			"threads":      []string{"agent:" + dismissed[0]},
 			"seen_replies": map[string]any{"agent:" + dismissed[0]: map[string]any{"newest_reply": dismissed[1], "unread_replies": []string{}}},
@@ -233,6 +239,97 @@ func droppedSchemaRequests(side *droppedSchemaSide, direct, take string, delegat
 			map[string]any{"attempt": 1, "body": "The session's delegated answer on the dropped schema."}, delegated},
 		{"a message delete", http.MethodDelete, "/api/v1/messages/" + side.shapes[storetest.ShapeDeleted][0], nil, asUser(dispatchTestLogin)},
 	}
+}
+
+// droppedSchemaReads is what the row reads of a side once the writes of droppedSchemaRequests and
+// their deliveries are done: each comment of the issue, the session's conversations with the
+// attempts, the taken post among them, and the taken post by itself.
+func droppedSchemaReads(side *droppedSchemaSide, take string) []droppedSchemaRequest {
+	return []droppedSchemaRequest{
+		{"the issue's comments after the writes", http.MethodGet, "/api/v1/issues/" + side.issue + "/comments", nil, asUser(dispatchTestLogin)},
+		{"the Agents page list after the writes", http.MethodGet, "/api/v1/agents/" + side.sessions[0] + "/comments", nil, asUser(dispatchTestLogin)},
+		{"the taken post", http.MethodGet, "/api/v1/comments/" + take, nil, asUser(dispatchTestLogin)},
+	}
+}
+
+// awaitDroppedSchemaNone waits until owed, a count on side's database, is 0: until then an answer
+// shows how far the head has come with its own work.
+func awaitDroppedSchemaNone(t *testing.T, side *droppedSchemaSide, what, owed string) {
+	t.Helper()
+	testwait.Until(t, side.name+": the head to "+what, func() (int, bool) {
+		count := releaseOneCountDropped(t, side.database, owed)
+		return count, count == 0
+	})
+}
+
+var (
+	droppedSchemaIDs       = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+	droppedSchemaTimes     = regexp.MustCompile(`[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+-][0-9]{2}:[0-9]{2})`)
+	droppedSchemaEnvelopes = regexp.MustCompile(`release-one-(envelope|kept)-[0-9]+`)
+)
+
+// droppedSchemaName is what a side's answers call the index-th post of shape in place of its id.
+func droppedSchemaName(shape storetest.MessageShape, index int) string {
+	return fmt.Sprintf("[%s, post %d]", shape, index+1)
+}
+
+// droppedSchemaContent is the content of what side answered request, in a form that two sides share:
+// the ids of the seed, of direct and of take by name, and any other id, time and envelope by its
+// kind alone.
+func droppedSchemaContent(side *droppedSchemaSide, direct, take string, request droppedSchemaRequest, answer httpAnswer) string {
+	names := []string{side.project, "[project]", direct, "[direct post]", take, "[taken post]"}
+	for index, session := range side.sessions {
+		names = append(names, session, fmt.Sprintf("[session %d]", index+1))
+	}
+	for shape, ids := range side.shapes {
+		for index, id := range ids {
+			names = append(names, id, droppedSchemaName(shape, index))
+		}
+	}
+	text := strings.NewReplacer(names...).Replace(string(answer.body))
+	text = droppedSchemaIDs.ReplaceAllString(text, "[id]")
+	text = droppedSchemaTimes.ReplaceAllString(text, "[time]")
+	text = droppedSchemaEnvelopes.ReplaceAllString(text, "[envelope]")
+	var value any
+	if err := json.Unmarshal([]byte(text), &value); err != nil {
+		return text
+	}
+	return droppedSchemaText(droppedSchemaComparable(value, request.method != http.MethodGet))
+}
+
+// droppedSchemaComparable is value without what differs between two runs of one build: how long a
+// search took and its scores, and the order of a list, which can go by a time or an id. The answer
+// to a write (written) shows an attempt as sent only where the relay was done within the request's
+// wait, so it keeps no state of one that is pending or sent; droppedSchemaReads show it.
+func droppedSchemaComparable(value any, written bool) any {
+	switch value := value.(type) {
+	case map[string]any:
+		delete(value, "took_ms")
+		delete(value, "rank")
+		if written && (value["state"] == "pending" || value["state"] == "sent") {
+			delete(value, "state")
+			delete(value, "session_id")
+			delete(value, "envelope_id")
+		}
+		for name, member := range value {
+			value[name] = droppedSchemaComparable(member, written)
+		}
+	case []any:
+		for index, member := range value {
+			value[index] = droppedSchemaComparable(member, written)
+		}
+		slices.SortFunc(value, func(a, b any) int { return cmp.Compare(droppedSchemaText(a), droppedSchemaText(b)) })
+	}
+	return value
+}
+
+// droppedSchemaText is value, decoded from JSON, as JSON.
+func droppedSchemaText(value any) string {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return err.Error()
+	}
+	return string(encoded)
 }
 
 // keyedAs is the test's person under the Idempotency-Key key.
@@ -300,13 +397,15 @@ func droppedSchemaLogLines(t *testing.T, path string) []string {
 // too, before any read. On each, before the head boots, a forms pass of a moved post is owed. The
 // stamped head's step-off boot runs its release passes on each, the copy's among them, which reads
 // its done record and sends nothing more, and the head answers each read and write of
-// droppedSchemaRequests on the dropped schema as it answers it on the full one, the session's
-// answer at the v2 message reply route under its broker-delegated token stored on both; the
-// forms-index settle, the path of refs_result_forms_relay, runs with no error; the head holds the
-// block-index lease and the moved posts' (docs.MovedPostsLease) for a tick each, which log no
-// error; and no undefined_table error for comment_block_texts_owed joins the test server's Postgres
-// log. Production change that fails it: a copy pass that reads a message table before its done
-// record, whose step-off boot fails on the dropped schema.
+// droppedSchemaRequests, and then each read of droppedSchemaReads, on the dropped schema with the
+// status and the content it answers on the full one, its search finding the moved issue message and
+// the session's answer at the v2 message reply route under its broker-delegated token stored on
+// both; the forms-index settle, the path of refs_result_forms_relay, runs with no error; the head
+// holds the block-index lease and the moved posts' (docs.MovedPostsLease) for a tick each, which log
+// no error; and no undefined_table error for comment_block_texts_owed joins the test server's
+// Postgres log. Production changes that fail it: a copy pass that reads a message table before its
+// done record, whose step-off boot fails on the dropped schema; a read that gives less where no
+// message table stands.
 func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 	t.Parallel()
 	// The two sides' heads serve at once while the row sends its requests.
@@ -333,28 +432,43 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 		forgetReleaseOnePasses(t, side.database)
 	}
 
-	answers := map[string][]httpAnswer{}
+	answers, contents := map[string][]httpAnswer{}, map[string][]string{}
 	for _, side := range sides {
 		env := releaseOneEnv(listener.env(map[*droppedSchemaSide]string{full: "full", dropped: "dropped"}[side]), releaseOneBrokerEnv(t, broker))
 		side.process = startDispatchProcessWith(t, databaseURLOf(t, side.database), dispatchOptions{Binary: binary, Env: env})
 		side.process.waitHealthy(t)
-		direct := releaseOneDirectPost(t, side.process, side.sessions[0], "A direct post on "+side.name+".", "steer", nil)
-		take := releaseOneDirectPost(t, side.process, side.sessions[0], "A direct post the session takes on "+side.name+".", "steer", nil)
+		awaitDroppedSchemaNone(t, side, "index the edited post",
+			`select count(*) from comment_block_state where owed_at is not null and comment_id = '`+side.shapes[storetest.ShapeEdited][0]+`'::uuid`)
+		awaitDroppedSchemaNone(t, side, "bring its search up to date", `select count(*) from search_items_queue where kind <> 'message'`)
+		direct := releaseOneDirectPost(t, side.process, side.sessions[0], "A direct post.", "steer", nil)
+		take := releaseOneDirectPost(t, side.process, side.sessions[0], "A direct post the session takes.", "steer", nil)
 		for _, post := range []string{direct, take} {
 			listener.awaitSends(t, post, 1, releaseOneRelayWait, side.name+": the direct post's send")
 		}
-		delegated := droppedSchemaDelegatedToken(t, broker, caller, side.sessions[0], side.project, http.MethodPost, "/api/v2/messages/"+take+"/replies")
-		for _, request := range droppedSchemaRequests(side, direct, take, delegated) {
-			answers[side.name] = append(answers[side.name], releaseOneCall(t, side.process, request.method, request.path, request.body, request.header))
+		ask := func(requests []droppedSchemaRequest) {
+			awaitDroppedSchemaNone(t, side, "send or fail each delivery it owes", `select count(*) from delivery_intents where state = 'pending'`)
+			for _, request := range requests {
+				answer := releaseOneCall(t, side.process, request.method, request.path, request.body, request.header)
+				answers[side.name] = append(answers[side.name], answer)
+				contents[side.name] = append(contents[side.name], droppedSchemaContent(side, direct, take, request, answer))
+			}
 		}
+		delegated := droppedSchemaDelegatedToken(t, broker, caller, side.sessions[0], side.project, http.MethodPost, "/api/v2/messages/"+take+"/replies")
+		ask(droppedSchemaRequests(side, direct, take, delegated))
+		ask(droppedSchemaReads(side, take))
 	}
-	for index, request := range droppedSchemaRequests(dropped, "", "", nil) {
+	for index, request := range append(droppedSchemaRequests(dropped, "", "", nil), droppedSchemaReads(dropped, "")...) {
 		got, want := answers[dropped.name][index], answers[full.name][index]
 		if got.status != want.status {
 			t.Errorf("%s: the dropped schema answered %s, the full schema %s", request.what, got, want)
+		} else if got, want := contents[dropped.name][index], contents[full.name][index]; got != want {
+			t.Errorf("%s: the dropped schema answered\n%s\nthe full schema\n%s", request.what, got, want)
 		}
 		if request.what == droppedSchemaDelegatedAnswer && want.status != http.StatusCreated {
 			t.Errorf("%s: the full schema answered the session's delegated answer %s, want 201", request.what, want)
+		}
+		if moved := droppedSchemaName(storetest.ShapeIssueMessage, 0); request.what == droppedSchemaSearch && !strings.Contains(contents[full.name][index], moved) {
+			t.Errorf("%s on the full schema does not find %s: %s", request.what, moved, contents[full.name][index])
 		}
 	}
 
