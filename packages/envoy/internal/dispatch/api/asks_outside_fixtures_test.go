@@ -175,15 +175,16 @@ type outsideEvent struct {
 	Type    string       `json:"type"`
 	Actor   outsideActor `json:"actor"`
 	Payload struct {
-		ID           string   `json:"id"`
-		BlockID      string   `json:"block_id"`
-		Reason       string   `json:"reason"`
-		AskID        string   `json:"ask_id"`
-		AskState     string   `json:"ask_state"`
-		AskWaitingOn string   `json:"ask_waiting_on"`
-		Turn         string   `json:"turn"`
-		SessionID    string   `json:"session_id"`
-		ThreadLogins []string `json:"thread_logins"`
+		ID           string       `json:"id"`
+		BlockID      string       `json:"block_id"`
+		Reason       string       `json:"reason"`
+		AskID        string       `json:"ask_id"`
+		AskState     string       `json:"ask_state"`
+		AskWaitingOn string       `json:"ask_waiting_on"`
+		Turn         string       `json:"turn"`
+		SessionID    string       `json:"session_id"`
+		By           outsideActor `json:"by"`
+		ThreadLogins []string     `json:"thread_logins"`
 	} `json:"payload"`
 }
 

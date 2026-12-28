@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -64,12 +63,18 @@ func TestFirstApprovalRequestsSentAtOnceOpenOneRequest(t *testing.T) {
 					t.Errorf("request %d answers %s, want the one request %s", turn+1, answers[turn].Body.String(), asks[0].ID)
 				}
 			}
+			line := func(event, actor, id, ask, session, by string) string {
+				return fmt.Sprintf("%s: actor %q, id %q, ask_id %q, session_id %q, by %q", event, actor, id, ask, session, by)
+			}
 			var events []string
 			for _, event := range outsideEventsOf(t, rig.handler, issue.Key) {
-				events = append(events, strings.Join(strings.Fields(event.Type+" "+event.Payload.ID+" "+event.Payload.AskID+" "+event.Payload.SessionID), " "))
+				events = append(events, line(event.Type, event.Actor.ID, event.Payload.ID, event.Payload.AskID, event.Payload.SessionID, event.Payload.By.ID))
 			}
 			if want := []string{
-				"issue.created", "ask.opened " + asks[0].ID, "ask.follower_added " + asks[0].ID + " " + sessions[1], "ask.follower_added " + asks[0].ID + " " + sessions[2],
+				line("issue.created", "alice", "", "", "", ""),
+				line("ask.opened", sessions[0], asks[0].ID, "", "", ""),
+				line("ask.follower_added", sessions[1], "", asks[0].ID, sessions[1], sessions[1]),
+				line("ask.follower_added", sessions[2], "", asks[0].ID, sessions[2], sessions[2]),
 			}; !slices.Equal(events, want) {
 				t.Errorf("two first requests and a later one leave the events %q, want %q", events, want)
 			}
