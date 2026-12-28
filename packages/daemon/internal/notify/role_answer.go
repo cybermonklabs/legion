@@ -60,7 +60,7 @@ func refusal(role string, a native.RoleSendAnswer) error {
 }
 
 func unreadableRequest(role string) error {
-	return &SetupError{Fault: FaultRequest, Role: role, Fix: "the role service or a listener cannot read a message of this daemon, so the releases of the daemon, the role service and the listener do not fit: read the role service's log line `role send` of this message, which says who refused it"}
+	return &SetupError{Fault: FaultRequest, Role: role, Fix: "the role service or a listener cannot read a message of this daemon, so the releases of the daemon, the role service and the listener do not fit: read the role service's log line `role send refused` or `role send` of this message, whose reason is `listener_refused` where a listener refused it and `invalid_request` where the service did"}
 }
 
 func sendError(topic string, code int, text string) error {
