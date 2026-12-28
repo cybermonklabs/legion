@@ -8,6 +8,41 @@ ISOLATED = {
 }
 
 # keep
+ISSUE_POLICY = [
+    "TestARequestIsRefusedWhereItsRoleCannotBeTaken",
+    "TestARequestWorksAsTheRequestRoleWhereTheDatabaseNamesNone",
+    "TestAStatementUnderAViewerCostsOneRoundTrip",
+    "TestAnOpenViewerSeesEveryProjectOnlyWhileNoneIsPrivate",
+    "TestAViewersNameIsReadAsWrittenWhateverTheDatabaseQuotes",
+    "TestAWorkersRequestPoolHoldsRowSecurity",
+    "TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack",
+    "TestEveryViewReadsAsItsCaller",
+    "TestIndependentTransactionViewersAndImportedSnapshots",
+    "TestIssueInheritanceFunctionWalksHiddenAncestorsOnlyForVisibleSubjects",
+    "TestIssuePolicyEnforcesUnfilteredReadsAndWrites",
+    "TestIssuePolicyKeepsOwnerLoginSQLWorkingBesideRequestRole",
+    "TestNoOwnerRunFunctionIsOpenToTheReadLogin",
+    "TestOpenRequestPoolAcceptsPrivilegesThatRowSecurityHolds",
+    "TestOpenRequestPoolRefusesEffectiveOwnershipAndUnsafePrivileges",
+    "TestOwnerReadProviderPreservesTransactionDecorator",
+    "TestRequestPoolKeepsUTCAndCancellation",
+    "TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed",
+    "TestRequestPriorityWritesKeepHiddenMemberships",
+    "TestRequestViewerObserverReadsActualDatabaseState",
+    "TestRequestWritesResolveHiddenAncestorsAndDescendants",
+    "TestTheIssuePolicyReadsTheViewersProjectsOnceAStatement",
+    "TestThePrivacyConditionSeesAPrivateProjectAPolicyHides",
+    "TestInheritedValuesReadTheSameInAParallelWorker",
+    "TestIssueSearchKeysReadTheTextIndexAndAnswerReadableIssuesAlone",
+    "TestTheRequestRolesApplyAsALoginThatMakesNoRole",
+    "TestTheRolesHoldWhatTheMigrationGives",
+    "TestTheServerRefusesARequestRoleThatRowSecurityDoesNotHold",
+    "TestTheViewerFunctionsReadTheViewerAndFailClosed",
+    "TestTransactionViewerFailureRollsBackBeforeReturning",
+    "TestTransactionViewerReplacesSettingsAndKeepsSnapshotContext",
+]
+
+# keep
 RANKERS = {
     "postgres": (
         "store_bm25_ranker_test",
@@ -71,7 +106,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + _READS_REST_ON + [
+        anchored(ISOLATED.values() + ISSUE_POLICY + _READS_REST_ON + [
             test
             for _, tests in RANKERS.values()
             for test in tests
@@ -193,6 +228,21 @@ go_test(
     )
     for name, test in ISOLATED.items()
 ]
+
+# keep
+go_test_part(
+    name = "store_issue_policy_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(ISSUE_POLICY),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["postgresql"],
+)
 
 # keep
 go_test_part(

@@ -114,11 +114,29 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
 	}
+	store.ObserveUndeclaredRulesForTest(recordUndeclaredRule)
+	observeSnapshotOnceBegan = recordSnapshotOnceBegan
+	lostReaderObserver = recordLostReader
 	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, from, filled...)
 	removeCountedWalkBuild()
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
+		code = max(code, 1)
+	}
+	if refused := refusedUndeclaredRules(); len(refused) > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: requests of this run were refused an owner rule that their route does not declare (OwnerRules):\n\t%s\n",
+			strings.Join(refused, "\n\t"))
+		code = max(code, 1)
+	}
+	if late := snapshotsOnceBegan(); len(late) > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: reads of this run opened a snapshot after they had begun to answer, where a change of their caller's grants can no longer start them again:\n\t%s\n",
+			strings.Join(late, "\n\t"))
+		code = max(code, 1)
+	}
+	if lost := askedWithNoReader(); len(lost) > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: this run built answers with no reader (viewerFrom), so a lost reader would read as one who sees nothing:\n\t%s\n",
+			strings.Join(lost, "\n\t"))
 		code = max(code, 1)
 	}
 	census := takeContentWriteCensus()
@@ -456,6 +474,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if options.tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
 	}
+	requests := storetest.RequestClosedBy(t, database, atEnd)
 	broker := events.NewBroker()
 	var documentPersistence docs.VersionedStore
 	if options.persistence != nil {
@@ -505,7 +524,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		questionMapKeys = testSigningKey.Derive(QuestionMapETagKeyInfo)
 	}
 	deps, err := NewDeps(DepsInput{
-		Store:                    database,
+		Store:                    requests,
+		System:                   database,
 		Identity:                 people,
 		IdentityCache:            options.identityCache,
 		IdentityCacheOff:         options.identityCacheOff,
@@ -612,6 +632,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		registered.Notices = notices.hub
 	}
 	served := register(routeCounting{mux}, lifetime, registered)
+	deps.Store = database
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
 	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)
@@ -767,6 +788,7 @@ func registerJoined(t testing.TB, mux RouteMux, deps Deps) {
 }
 
 func directServer(deps Deps) *server {
+	deps.System = cmp.Or(deps.System, deps.Store)
 	served := &server{deps: deps, lifetime: context.Background(), telemetry: deps.Telemetry}
 	served.brokerTokenCheck = served.brokerTokenStillLive
 	return served
@@ -1015,7 +1037,7 @@ func assertUnchanged(t *testing.T, request string, before, after map[string]stri
 
 func awaitBackgroundWrites(t *testing.T, srv *server) {
 	t.Helper()
-	rows, err := srv.deps.Store.Pool.Query(context.Background(), `select key from projects`)
+	rows, err := srv.deps.System.Pool.Query(context.Background(), `select key from projects`)
 	if err != nil {
 		t.Fatalf("list projects: %v", err)
 	}
@@ -3001,7 +3023,7 @@ func storeServing(handler http.Handler) (*store.Store, bool) {
 	for _, servers := range quietServers.byDatabase {
 		for _, quiet := range servers {
 			if quiet.handler == handler {
-				return quiet.served.deps.Store, true
+				return quiet.served.deps.System, true
 			}
 		}
 	}

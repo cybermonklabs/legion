@@ -172,7 +172,7 @@ func TestATestBudgetHoldsEachPoolOfARoleSetToTheLesserSize(t *testing.T) {
 	}{
 		{roles.All, PoolSizes{}},
 		{roles.Of(roles.Rooms), PoolSizes{}},
-		{roles.Of(roles.Worker), PoolSizes{Shared: new(2), Leases: new(40)}},
+		{roles.Of(roles.Worker), PoolSizes{Shared: new(4), Leases: new(40)}},
 		{roles.Of(roles.API), PoolSizes{Rooms: new(1)}},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
@@ -213,10 +213,40 @@ func TestEachPoolOpensAtTheSizeItsSettingGives(t *testing.T) {
 			if size == nil || *size == row.Default {
 				t.Fatal("the test must override the default size")
 			}
-			if got := openTestPool(t, pc.open).Stat().MaxConns(); int(got) != *size {
-				t.Errorf("MaxConns = %d, want %d", got, *size)
+			want := *size
+			if pc.kind == sharedPool {
+				request, system := p.SharedParts()
+				if request+system != *size {
+					t.Errorf("the request pool of %d and the system pool of %d are not the %d the setting gives", request, system, *size)
+				}
+				want = system
+			}
+			if got := openTestPool(t, pc.open).Stat().MaxConns(); int(got) != want {
+				t.Errorf("MaxConns = %d, want %d", got, want)
 			}
 		})
+	}
+}
+
+func TestTheSharedPoolIsDividedByWhatAProcessServes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		set                     roles.Set
+		shared, request, system int
+	}{
+		{roles.All, 51, 38, 13},
+		{roles.Of(roles.API, roles.Rooms), 51, 38, 13},
+		{roles.Of(roles.Rooms), 51, 38, 13},
+		{roles.Of(roles.API, roles.Worker), 102, 76, 26},
+		{roles.All, 4, 2, 2},
+		{roles.All, 16, 12, 4},
+		{roles.Of(roles.Worker), 51, 2, 49},
+		{roles.Of(roles.Worker), 4, 2, 2},
+	} {
+		if request, system := SharedPartsFor(tc.set, PoolSizes{Shared: new(tc.shared)}); request != tc.request || system != tc.system {
+			t.Errorf("%s with a shared pool of %d: %d for requests and %d for the server's own work, want %d and %d",
+				tc.set, tc.shared, request, system, tc.request, tc.system)
+		}
 	}
 }
 
@@ -227,7 +257,7 @@ func TestAPoolSizeBelowItsFloorOrForAPoolTheRolesDoNotOpenIsRefused(t *testing.T
 		set   roles.Set
 		floor int
 	}{
-		{sharedPool, roles.All, 2},
+		{sharedPool, roles.All, 4},
 		{roomsPool, roles.All, 1},
 		{roomAppendsPool, roles.All, 1},
 		{compactionPool, roles.All, 1},

@@ -1234,7 +1234,7 @@ func v2PageAnswersWhatTheGatheringTextAnswered(t *testing.T, profile issuelistse
 	t.Helper()
 	ctx := t.Context()
 	c := newV2PageCorpus(t, profile)
-	roster := c.served.routeRosterOrUnknown(ctx)
+	roster := c.served.routeRosterOrUnknown(asRequest(c.served))
 	if !roster.answered {
 		t.Fatalf("the listener stand-in's roster reads unanswered (%s)", roster.reason)
 	}

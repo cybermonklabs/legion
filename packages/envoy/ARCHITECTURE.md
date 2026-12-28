@@ -106,6 +106,34 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
+- Request SQL runs through a separate pool as `dispatch_app` (`NOBYPASSRLS`, non-owner, `NOLOGIN`) inside a transaction carrying its viewer settings (`internal/dispatch/store/viewer.go`), a read at a past time included, while background work, migrations and ordinary grant resolution use the owner-authorized system pool through `Deps.System`.
+  The two pools divide the one size `DISPATCH_POOL_SIZE_SHARED`, and a process opens both whatever its roles are, so nothing in a `worker` can answer a reader from the owner's pool (`store/README.md`).
+  Each transaction asks the database, after its viewer settings, for the name of the request role by the step of its build (`public.dispatch_role_for_build`, `buildStep` in `store/viewer.go`), so that a release which takes a right from `dispatch_app` or puts a policy on another table can have the servers of an earlier step work as the tables' owner while it rolls out; that release raises the step and replaces the function.
+  A null name counts as `dispatch_app`, because `set_config('role', null, true)` gives back the role the login started with, and a request fails where the function is missing, fails or names a role the login cannot take.
+  Row-level security on `issues` is enabled without `FORCE`, with two all-command policies: `dispatch_app` reads and writes only projects named by `dispatch_viewer_projects()` (the installed list, and every project for an open viewer while none is private, or being made private, in the statement's snapshot, when the policy admits each row without reading the list), and non-request database logins keep their existing access through `not (select dispatch_request_role())`.
+  Request-pool startup also rejects privileges inherited from a relation's owning role; non-`FORCE` row security cannot constrain an effective owner.
+
+- Every repeatable-read request transaction resolves authoritative grants inside that same transaction through `store.WithTransactionViewerSource`, restores `dispatch_app` and installs all five fresh raw viewer settings before returning, aborting on any grant or setting failure; `store.SetViewer` replaces all five settings on an open transaction without changing its role.
+  A GET whose snapshot shows other grants than its gates read, and that has written nothing yet, starts again, at most four times before it fails (`api/read_again.go`), so its gates, statements, arguments and shown names go by one viewer; it starts at the first gate that reads what the caller may see, and the gates outside, which judge the credential alone (`gateCallerScopes`, `gateCallerRule`), run once; a read of several records starts again as a whole; a write or a POST read does not start again, and takes the viewer of its snapshot from `snapshotViewerOf`.
+  A GET opens its last snapshot before it writes the first byte, because it cannot start again after that; the run of the API package's tests fails where one opens a snapshot later.
+  Ordinary reads and repeatable-read snapshots install raw viewer projects; an existing project-listed write admitted by the project check retains its temporary listed-project hold only inside its read-committed write transaction.
+
+- A request that must read or write past row security uses `store.AsOwner`, `store.AsOwnerIn` or `store.QueueAsOwner` under an `OwnerRule` its route declares (`OwnerRules`), and any undeclared rule is refused at run time; the run of the API package's tests fails where a request of it was refused one.
+  A command-bar plan is judged by what its run's own credential sees, also where the person who reviews it sees more.
+  Raw ancestor traversal is owner-only; the request-readable inheritance function returns derived values for currently readable subjects and withholds inaccessible source identities.
+  A request's own climb ends at a parent it cannot see, so each read that resolves a priority takes the value from above that parent through that function, in the terms of `refs.IssuePriorityReadTerms` or by a call of its own, and the request pool refuses a statement that calls it on a route that does not declare `OwnerReadsIssueInheritance`.
+  Under a policy, an index serves a request only for a leakproof comparison: a request computes a key before it compares it, and finds issues by text through `dispatch_issue_search_keys()`, which searches as the owner and returns only readable keys (the store's README, "A policy also changes which index a request can search").
+  Stored issue project ownership, not an issue-key prefix, decides visibility when projecting refusals and publishing derived effects.
+  Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
+
+- The reader of every answer of the API is the request's resolved viewer, or `model.ServerViewer`, which work that the server does for itself puts in its context where it starts.
+  `requestViewer` (`internal/dispatch/api/graph_reader.go`) resolves the viewer and fails where the context carries none.
+  `viewerFrom` (`sight.go`) cannot fail, and in a write it includes the hold on the project that the write's credential lists.
+  While some project is private, a live view is read for callers that resolve alike (`access.CallerKey`), and an answer about Legion's state goes only to a subscriber whose viewer, checked after the read, is the one it was read for.
+  `store.WithSystemWork` only chooses the pool and names no reader, since a run of the command bar carries it too.
+  `viewerFrom` answers a context with no resolved reader as one who sees nothing, and the server logs which function asked; the run of the API package's tests fails where one did.
+  A write refuses a hidden target where it refuses a missing one, and in the same order for every reader, so neither the text nor the order of a refusal tells that something is hidden.
+
 - An answering search transaction resolves its current viewer and every row-derived ranking input together, so a gate read or losing hedge cannot lend another snapshot's hidden issue order to its answer.
   Historical candidate bounds apply the item's owner rule before limiting rows; a stored keyword version's project label does not establish ownership of a conversation file.
 
@@ -131,7 +159,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The `/api/v2` issue list holds its reader's access rule: no row names or counts an issue its reader may not read, and a walk up or down a chain stops at the first such issue.
   A row's inherited priority is the exception: `resolved_priority` and `priority=` read its whole parent chain for every reader, as the issue read does, and `priority_from` is null where the reader may not read the project of the issue it names.
-  `/api/v1` does not hold that rule.
+  `/api/v1` keeps an `advances` entry that comes from an issue its reader may not read.
 
 - A table derived from other rows is kept in one of two ways.
   Row or statement triggers on the rows it derives from write it in the writing transaction.

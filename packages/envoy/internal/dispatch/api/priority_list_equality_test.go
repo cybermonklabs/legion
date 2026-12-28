@@ -58,13 +58,16 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswersOnAccessTree(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update issues set route = null where route is not null`); err != nil {
 		t.Fatalf("clear AccessTree's routes: %v", err)
 	}
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'public'`); err != nil {
+		t.Fatalf("make every project of AccessTree public: %v", err)
+	}
 	if _, err := database.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
 		t.Fatalf("vacuum and analyze AccessTree: %v", err)
 	}
 	trace := &speedTrace{}
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
-	mergeBase := &server{deps: Deps{Store: planCacheStore(t, database, "force_custom_plan", 4)}}
-	generic := &server{deps: Deps{Store: planCacheStore(t, database, "force_generic_plan", 4)}}
+	mergeBase := directServer(Deps{Store: planCacheStore(t, database, "force_custom_plan", 4)})
+	generic := directServer(Deps{Store: planCacheStore(t, database, "force_generic_plan", 4)})
 	for _, query := range []string{
 		"advances=access-01",
 		"advances=access-02",
@@ -106,8 +109,8 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T) {
 			t.Fatalf("%s sent a statement that is not %s", check.target, check.called)
 		}
 	}
-	mergeBase := &server{deps: Deps{Store: planCacheStore(t, database, "force_custom_plan", 1)}}
-	generic := &server{deps: Deps{Store: planCacheStore(t, database, "force_generic_plan", 1)}}
+	mergeBase := directServer(Deps{Store: planCacheStore(t, database, "force_custom_plan", 1)})
+	generic := directServer(Deps{Store: planCacheStore(t, database, "force_generic_plan", 1)})
 	compare := func(t *testing.T, target string) listAnswer {
 		t.Helper()
 		want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target)
@@ -376,8 +379,8 @@ func TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart(t *testing.T) {
 
 	trace := &speedTrace{}
 	tracedHandler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
-	mergeBase := &server{deps: Deps{Store: planCacheStore(t, database, "force_custom_plan", 2)}}
-	generic := &server{deps: Deps{Store: planCacheStore(t, database, "force_generic_plan", 2)}}
+	mergeBase := directServer(Deps{Store: planCacheStore(t, database, "force_custom_plan", 2)})
+	generic := directServer(Deps{Store: planCacheStore(t, database, "force_generic_plan", 2)})
 
 	wantOrder := []string{ab11, ab2, ab3, ab1, ab12, ab13}
 	for _, query := range []string{"", "advances=any", "advances=" + cicd + "&advances=" + ciFixes} {

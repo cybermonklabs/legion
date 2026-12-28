@@ -46,9 +46,57 @@ const (
 		"a request with no credential gets the rule's 401 whether or not it carries an Idempotency-Key"
 	decisionKeyUnnamed = "decided difference at dispatch://INFRA-7328/comment/0a781c73-b398-4c8a-aac7-f7e1500fd7e7: " +
 		"the router's refusal of a keyed write names no key and stores nothing under it"
+	decisionHiddenIssue = "decided difference in R3 of dispatch://INFRA-10018/spec#b-r3: " +
+		"row security answers an issue that the caller does not see as a missing one"
+	decisionLimitedMember = "decided difference in R1 of dispatch://INFRA-10018/spec#b-r1: " +
+		"a limited member reads the issues of the projects it sees"
 )
 
+type callerOutcome struct {
+	status int
+	code   apicode.Code
+}
+
+var callersOutsideTheProject = []string{"account-entry", "daemon-other", "outsider", "personal-noscope", "personal-person",
+	"personal-person-approve", "personal-person-login", "service-only", "service-only-login", "shared"}
+
+var callerIssueChanges = []struct {
+	decision          string
+	mounts, callers   []string
+	whilePublic       bool
+	answered, answers callerOutcome
+}{
+	{decision: decisionHiddenIssue, callers: callersOutsideTheProject, mounts: []string{"GET /api/v1/issues/resolve"},
+		answered: callerOutcome{status: http.StatusOK}, answers: callerOutcome{http.StatusNotFound, apicode.NotFound}},
+	{decision: decisionHiddenIssue, callers: callersOutsideTheProject,
+		mounts:   []string{"PUT /api/v1/me/issues/{key}/state", "PATCH /api/v2/me/marks/{kind}/{id}"},
+		answered: callerOutcome{status: http.StatusOK}, answers: callerOutcome{http.StatusNotFound, apicode.IssueNotFound}},
+	{decision: decisionHiddenIssue, callers: callersOutsideTheProject, mounts: []string{"PATCH /api/v2/me/marks"},
+		answered: callerOutcome{http.StatusNotFound, apicode.AskNotFound}, answers: callerOutcome{http.StatusNotFound, apicode.IssueNotFound}},
+	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true, mounts: []string{"GET /api/v1/issues"},
+		answered: callerOutcome{http.StatusForbidden, apicode.RestrictedMember}, answers: callerOutcome{status: http.StatusOK}},
+	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true, mounts: []string{"GET /api/v1/issues/resolve"},
+		answered: callerOutcome{http.StatusForbidden, apicode.RestrictedMember}, answers: callerOutcome{http.StatusNotFound, apicode.NotFound}},
+}
+
+func (mount callerMount) outcomeOf(reply callerReply, outcome callerOutcome) callerReply {
+	reply.status, reply.code = outcome.status, ""
+	if outcome.status >= http.StatusBadRequest {
+		reply.cacheControl = ""
+	}
+	if !outcome.code.IsZero() {
+		reply.code = mount.codeName(outcome.code)
+	}
+	return reply
+}
+
 func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, got callerReply, base, public, backlinks func(string) (callerAnswer, bool)) (string, callerReply, bool) {
+	for _, change := range callerIssueChanges {
+		if slices.Contains(change.mounts, mount.name()) && slices.Contains(change.callers, kind.id) &&
+			(change.whilePublic || want.Projects == "") && mount.outcomeOf(want.reply(), change.answered) == want.reply() {
+			return change.decision, mount.outcomeOf(want.reply(), change.answers), true
+		}
+	}
 	rule := mount.rule()
 	if slices.Contains(readsOfANamedNode, mount.name()) && want.Status == http.StatusOK {
 		if issue, ok := backlinks(kind.id); ok && issue.Status == http.StatusNotFound {

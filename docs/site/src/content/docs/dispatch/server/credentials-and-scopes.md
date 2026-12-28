@@ -502,14 +502,20 @@ A non-null `needs` takes precedence unless both members carry identical JSON byt
 Identical bytes select `blocked_by`, retaining its input and JSON-decoder refusals; equal decoded lists with different whitespace or escape bytes select `needs`.
 The `dispatch issue` command sends identical bytes under both names, so its writes keep the `blocked_by` refusals.
 A null under either name is absent: a null `needs` leaves `blocked_by` to decide, and a patch with both null or absent leaves the dependencies unchanged.
-Either null is allowed beside the status-change options of a v2 issue patch; `[]` under either name clears the list.
+Either null is allowed beside the status-change options of a v2 issue patch; `[]` under either name clears the blockers that the writer sees.
+A list in a patch replaces only the blockers that the writer sees (`visibleBlockers`).
+A hidden blocker stays, and the answer and the events that the writer reads leave it out.
+A list that moves no blocker that the writer sees appends an `issue.updated` that does not name `blocked_by` in `changed`, whether or not the issue holds a hidden one.
+The limit of 20 blockers counts what the writer sees after the write, so an issue can hold more in all, and only a write that adds a blocker is refused for it.
+A patch takes a list of more than 20 keys only where the writer sees each key among the issue's blockers.
+It reads those blockers before the check of the targets (`seenBlockersForLongLists`), and the merge counts them again under the locks.
 [`issue_relations.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/issue_relations.go) owns the member selection and refusals.
 Answers and state events carry both members with equal arrays over current `issue_links` storage, retaining `blocked_by` in the event index and as the graph edge kind.
 This write path adds no `graph_tuples` rows or projection columns.
 `PATCH /api/v1/issues/{key}` and `PATCH /api/v2/issues/{key}` also take `needs_add` and `needs_remove`, which add and remove the blocked-by links they name and keep every other link the issue holds.
 Each route's entry in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) and the [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/) gives how many keys each member takes, their refusals, the cycle code and the `needs_change` the answer carries.
 Only a key of `needs_add` is a target: the check before any lock and the check under the locks read those keys alone (`writeNeedsChange` under the locks).
-A key of `needs_remove` gets no check, since removing a link closes no cycle.
+A key of `needs_remove` gets no check, since removing a link closes no cycle, and removes nothing where the writer does not see it among the issue's blockers.
 The write takes the dependency locks that a replacement write takes (`lockIssueDependencyWrite`), reads the issue's links under them and merges the change into that read (`mergeNeeds`), so two such writes of one issue run one after the other and each keeps the change of the other.
 A result and its retraction are appended to the check's issue, which a parent of another project can put in another project, and which the path does not name.
 The result write and its dry run, in both API versions, leave out checks from projects the caller cannot see when they resolve the body's `check`.
@@ -547,6 +553,7 @@ When a handler checks what the caller may see, its viewer includes the project t
 A handler can read the grants again, as the result routes do above, without dropping the project the token names.
 The gate holds every read by that token, and every write by a credential that names no project, as it holds any other request.
 A deployment that holds no private project and no restricted member answers every request as before: an open viewer sees every row while no project is private, and the gate reads no row for it.
+A project counts as private from the start of its change to private: while its newest row in `project_privacy_preparations` is `preparing` or `committed`, new requests are judged as they are once it is private.
 
 - `sightPath`: the path names one row, an issue, a project, a document, an ask, a comment, a message or a check result, or, for the upload into an agent's conversation, the session, held to the rule that reads that conversation's files.
   For a caller that does not see every row, a row it does not see and a row nobody holds get one answer from the gate, before the project check, the body's decoder, the idempotency key or the route read anything: a 404 with the code the route answers for a missing row of that kind, or, on a write by a credential that names one project, the project check's `403 PROJECT_SCOPE`.

@@ -10,12 +10,13 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func shortCardReplayFixtureRun(t *testing.T, f projectAccessFixture, login, kind, id, marker string) string {
 	t.Helper()
-	run, err := f.served.recordGoingRequest(t.Context(), model.Actor{Kind: "user", ID: login}, "", "Where is it?")
+	run, err := f.served.recordGoingRequest(store.WithSystemWork(t.Context()), model.Actor{Kind: "user", ID: login}, "", "Where is it?")
 	if err != nil {
 		t.Fatal(err)
 	}

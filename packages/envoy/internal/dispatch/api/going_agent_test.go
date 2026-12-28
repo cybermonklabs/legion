@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -758,11 +759,11 @@ func TestAgentSocketEndsClaimWithRevokedGrantAndFreesSlot(t *testing.T) {
 
 func assertAgentClaimEnded(t *testing.T, listener *AgentListener, run, instance, state string) {
 	t.Helper()
-	ctx := t.Context()
+	ctx := store.WithSystemWork(t.Context())
 	var persisted string
 	var finished, released bool
 	var frames int
-	if err := listener.s.deps.Store.Pool.QueryRow(ctx, `
+	if err := listener.s.deps.System.Pool.QueryRow(ctx, `
 		select state, finished_at is not null, lease_token is null and lease_owner is null and lease_ends_at is null,
 		  (select count(*) from going_run_events where run_id = r.id and name = 'end' and data->>'state' = $2)
 		from going_runs r where id = $1`, run, state).Scan(&persisted, &finished, &released, &frames); err != nil {

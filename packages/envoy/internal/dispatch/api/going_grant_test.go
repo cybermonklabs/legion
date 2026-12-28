@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -25,7 +26,7 @@ func TestCommandBarRunGrantResolvesWithAnActingMark(t *testing.T) {
 	if kind != "header" || login != "alice" || token != nil {
 		t.Fatalf("grant = %q, %q, %v; want Alice's header identity and no token", kind, login, token)
 	}
-	caller, err := served.goingGrantCallerOn(t.Context(), served.deps.Store.Pool, run, time.Now().Add(time.Hour), false)
+	caller, err := served.goingGrantCallerOn(store.WithSystemWork(t.Context()), served.deps.Store.Pool, run, time.Now().Add(time.Hour), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,11 +82,11 @@ func TestCommandBarRunGrantEndsWhenItsTokenExpires(t *testing.T) {
 	}
 	run := decodeBody[struct{ ID string }](t, res).ID
 	budgetEnds := time.Now().Add(time.Hour)
-	caller, err := served.goingGrantCallerOn(t.Context(), served.deps.Store.Pool, run, budgetEnds, false)
+	ctx := store.WithSystemWork(t.Context())
+	caller, err := served.goingGrantCallerOn(ctx, served.deps.Store.Pool, run, budgetEnds, false)
 	if err != nil || caller.actor.Credential == nil || caller.actor.Credential.TokenID != token.ID {
 		t.Fatalf("live token grant did not resolve the run's credential: %v", err)
 	}
-	ctx := t.Context()
 	tx, err := db.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -108,7 +109,7 @@ func TestCommandBarRunGrantEndsWhenItsTokenExpires(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	_, err = served.goingGrantCallerOn(t.Context(), served.deps.Store.Pool, run, budgetEnds, false)
+	_, err = served.goingGrantCallerOn(ctx, served.deps.Store.Pool, run, budgetEnds, false)
 	var ended goingGrantEnded
 	if !errors.As(err, &ended) || ended.Reason != "TOKEN_EXPIRED" {
 		t.Fatalf("expired token grant: got %v, want TOKEN_EXPIRED", err)

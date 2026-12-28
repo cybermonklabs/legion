@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestAnInstalledParentsPullRequestIsCreditedByTheParentsCommits shows that a read-through of a
@@ -66,14 +68,13 @@ func TestAnInstalledParentsPullRequestIsCreditedByTheParentsCommits(t *testing.T
 	}
 }
 
-// TestAnInstalledParentsPullRequestIsReadFromTheParentWithItsToken shows that the read-through of
-// a fork's commit pages an installed parent's pull request's commits from the parent with the
-// parent's installation token, and that the refresh of the row it keys under the fork reads the
-// pull request and its commits from the parent with that token too. The parent is installation 2
-// and the fork installation 1. Neither read asks the fork's routes of #22416, which answer 404.
 func TestAnInstalledParentsPullRequestIsReadFromTheParentWithItsToken(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
+	database := storetest.Open(t)
+	pool, ctx := database.Pool, t.Context()
+	requests := storetest.Request(t, database).Pool
+	requestCtx := store.WithOwnerRules(store.WithViewer(ctx, store.Viewer{Session: "parent-pull-reader"}),
+		t.Name(), []store.OwnerRule{store.OwnerStoresPullRequestHeads})
 	issue := seedHeadIssue(t, ctx, pool, 10)
 	const sha = "2241622416224162241622416224162241622416"
 	fake := newFakeGitHub(t)
@@ -94,6 +95,11 @@ func TestAnInstalledParentsPullRequestIsReadFromTheParentWithItsToken(t *testing
 	}
 	fake.handle("GET /repos/upstream/widgets/pulls/22416/commits", func(w http.ResponseWriter, r *http.Request) {
 		record("parent commits", r)
+		if installationIDFromToken(r) != 2 {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"message":"Not Found"}`)
+			return
+		}
 		mustEncode(t, w, []any{map[string]any{"sha": sha, "commit": map[string]any{"message": "Draw the popup\n\nDispatch: " + issue}}})
 	})
 	fake.handle("GET /repos/upstream/widgets/pulls/22416", func(w http.ResponseWriter, r *http.Request) {
@@ -109,8 +115,38 @@ func TestAnInstalledParentsPullRequestIsReadFromTheParentWithItsToken(t *testing
 	}
 	client := fake.newTestClient()
 
-	if _, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, client, nil, forkRepo, sha, time.Now()); err != nil {
-		t.Fatalf("read through the fork's commit: %v", err)
+	var role string
+	var visible int
+	if err := requests.QueryRow(requestCtx, `select current_user::text, (select count(*) from issues where key = $1)`, issue).Scan(&role, &visible); err != nil || role != store.RequestRole || visible != 0 {
+		t.Fatalf("the restricted reader runs as %q and sees %d matching issues, %v; want %s and none", role, visible, err, store.RequestRole)
+	}
+	pulls, err := NewAttributor().ReadCommitPulls(requestCtx, requests, client, &CommitMessageReads{}, forkRepo, sha, time.Now())
+	if err != nil || !pulls.AtHead || len(pulls.Heads) != 1 {
+		t.Fatalf("read through the fork's commit: %+v, %v; want one pull request at its head", pulls, err)
+	}
+	if head := pulls.Heads[0]; head.Repo != forkRepo || head.IssueKey != nil || head.AttributionSource != string(sourceNone) || !head.AttributionComplete {
+		t.Fatalf("the restricted reader's head = %+v; want a complete, uncredited head under %s", head, forkRepo)
+	}
+	if written, err := StoreCommitPulls(requestCtx, requests, events.NewBroker(), pulls); err != nil || written != 1 {
+		t.Fatalf("store the restricted reader's pull request: %d rows, %v; want one and no error", written, err)
+	}
+	if head := pulls.Heads[0]; head.IssueKey != nil || head.AttributionSource != string(sourceNone) || !head.AttributionComplete {
+		t.Fatalf("persistence changed the restricted reader's attribution: %+v", head)
+	}
+	storedHead, stored := readParentRow(t, ctx, pool, forkRepo, 22416)
+	if !stored || creditedTo(storedHead.issueKey) != issue || storedHead.source != string(sourceCommitMessage) || !storedHead.complete || storedHead.checkedAt == nil {
+		t.Fatalf("the stored head = %+v (stored %v); want %s by its commit trailer, complete and read", storedHead, stored, issue)
+	}
+	moves := attributionEvents(t, ctx, pool, issue)
+	if len(moves) != 1 {
+		t.Fatalf("the stored attribution has %d events, want one", len(moves))
+	}
+	move := moves[0]
+	if move.Actor != AttributionEventActor || move.Notify || move.Seq <= 0 ||
+		move.Payload.Repo != forkRepo || move.Payload.Number != 22416 || move.Payload.URL != parentURL(22416) ||
+		move.Payload.From != nil || creditedTo(move.Payload.To) != issue || move.Payload.Source != string(sourceCommitMessage) ||
+		move.Payload.Reason != `the trailer "Dispatch: HEAD-10" of commit 1 of 1` {
+		t.Fatalf("the stored attribution event = %+v; want one quiet commit-trailer attribution from nobody to %s", move, issue)
 	}
 	mu.Lock()
 	readThrough := fmt.Sprint(reads)

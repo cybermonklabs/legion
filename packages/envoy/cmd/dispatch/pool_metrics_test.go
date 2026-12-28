@@ -19,8 +19,8 @@ import (
 
 // TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts is the pool-metrics inventory: with
 // every pool of the store opened and a process registered, scraping /metrics carries the three
-// connection gauges for exactly the fourteen pools (thirteen of store.Pool.Stats plus registry),
-// reports a held connection of the shared pool in dispatch_db_pool_in_use_conns{pool="requests"},
+// connection gauges for exactly the fifteen pools (fourteen of store.Pool.Stats plus registry),
+// reports a request's held connection in dispatch_db_pool_in_use_conns{pool="requests"},
 // and sums every pool's max_conns but listen's, plus store.ListenerConnections,
 // store.HNSWFreezeConnections and store.HealthRetirementConnections, to
 // store.ConnectionsPerProcess. listen is left out of that sum because its one-connection pool
@@ -93,17 +93,15 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 		release()
 	}
 
-	conn, err := database.Pool.Acquire(ctx)
+	requests, err := store.OpenRequestPool(ctx, database.Pool)
 	if err != nil {
-		t.Fatalf("acquire a shared connection: %v", err)
+		t.Fatalf("open request pool: %v", err)
 	}
-	released := false
-	release := func() {
-		if !released {
-			released = true
-			conn.Release()
-		}
+	held, err := requests.Begin(store.WithViewer(ctx, store.Viewer{}))
+	if err != nil {
+		t.Fatalf("hold a request connection: %v", err)
 	}
+	release := func() { _ = held.Rollback(ctx) }
 	defer release()
 
 	registry := metrics.New()
@@ -152,6 +150,7 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 		"requests",
 		"room-appends",
 		"rooms",
+		"system",
 		"text-trees",
 	}
 	for _, metricName := range []string{

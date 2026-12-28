@@ -380,7 +380,7 @@ func settleOwed(t *testing.T, rig *checkStatesRig) []checkStatesEvent {
 
 func settleOwedBy(t *testing.T, database *store.Store, settler *checkStatesSettler) []checkStatesEvent {
 	t.Helper()
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	after := lastEventID(t, database)
 	for pass := 0; dueCheckStateMarks(t, database) > 0; pass++ {
 		if pass == 20 {
@@ -395,7 +395,7 @@ func settleOwedBy(t *testing.T, database *store.Store, settler *checkStatesSettl
 func settleBy(t *testing.T, rig *checkStatesRig, settler *checkStatesSettler) []checkStatesEvent {
 	t.Helper()
 	after := lastEventID(t, rig.database)
-	ran, failed, owed := settler.settle(poolguard.WithTransactionTracking(t.Context()), rig.issue)
+	ran, failed, owed := settler.settle(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), rig.issue)
 	if !ran || failed || owed {
 		t.Fatalf("the settle of %s answered ran=%v failed=%v owed=%v, want a settle that ran and left nothing owed", rig.issue, ran, failed, owed)
 	}
@@ -515,7 +515,7 @@ func publishedHeads(t *testing.T, database *store.Store, issue string) []string 
 
 func computedState(t *testing.T, settler *checkStatesSettler, issue, repo, head, check string) (checkStateAt, bool) {
 	t.Helper()
-	computed, err := settler.compute(poolguard.WithTransactionTracking(t.Context()), issue)
+	computed, err := settler.compute(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), issue)
 	if err != nil {
 		t.Fatalf("compute the states of %s: %v", issue, err)
 	}

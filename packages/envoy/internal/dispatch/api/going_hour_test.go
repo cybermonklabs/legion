@@ -287,6 +287,14 @@ func TestTheSweepReadsOfTheRunsPastTheHourAreBounded(t *testing.T) {
 		t.Fatalf("analyze the graph catalogue before planning the sweep: %v", err)
 	}
 	const index = "graph_nodes_interaction_live"
+	// On a table of a few rows the primary key costs as little as the partial index. The runs that
+	// ended are what the partial index leaves out.
+	seedExec(t, rig.database, "runs that ended", `
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		select 'interaction', gen_random_uuid()::text, 'interaction', 'project', 'gone', '{"source": "going_requests"}',
+		       now() - interval '2 hours', '{"kind": "user", "id": "alice"}', 0
+		from generate_series(1, 2000)`)
+	seedExec(t, rig.database, "refresh the statistics", `analyze graph_nodes`)
 	connection, err := rig.database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)

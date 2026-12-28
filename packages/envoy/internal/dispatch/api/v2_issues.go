@@ -617,7 +617,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	parent := strings.TrimSpace(filters.Parent)
 	viewerArg := access.VisibilityArgument(viewer)
 
-	var filterSet v2IssueFilterSet
+	filterSet := v2IssueFilterSet{HidesRows: viewerHidesRows(r.Context())}
 	anchor := ""
 	if filters.Ancestor != nil {
 		filterSet.Ancestor = true
@@ -689,7 +689,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	counted := plainPage && parent == "" && (walkCounted || !index && q == "") && (stored || !namesPriority && !namesAdvances) && order == v2OrderStatus
 	read := v2PlainRead{
 		texts: v2IssueListTextKey{
-			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1}, order: order, pinned: filters.Pinned, index: index, board: index && board,
+			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1, HidesRows: filterSet.HidesRows && !index && !stored}, order: order, pinned: filters.Pinned, index: index, board: index && board,
 			stored: stored, drops: drops, counted: counted, everyProject: order.rank() && !filters.Pinned && len(projects) == 0,
 		},
 		common: common, projects: projects, statuses: statuses, viewer: viewerArg,
@@ -810,6 +810,20 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
+		}
+		if viewerHidesRows(r.Context()) {
+			keys := make([]string, 0, len(answer.BlockerEvidence.Dependents))
+			for _, dependent := range answer.BlockerEvidence.Dependents {
+				keys = append(keys, dependent.Key)
+			}
+			hidden, err := hiddenIssueKeys(r.Context(), s.deps.Store.Pool, keys)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			answer.BlockerEvidence.Dependents = slices.DeleteFunc(answer.BlockerEvidence.Dependents, func(dependent issueBlockerDependent) bool {
+				return hidden[dependent.Key]
+			})
 		}
 	}
 	if parts.issue.Components.Mode == "none" {

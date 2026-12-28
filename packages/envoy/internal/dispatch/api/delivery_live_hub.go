@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -269,13 +270,14 @@ func (spec *deliveryLiveSpec) seenBy(visible []string) *LiveError {
 }
 
 func (spec *deliveryLiveSpec) forReader(reader model.Actor, epoch <-chan struct{}) {
+	spec.key, _, _ = strings.Cut(spec.key, "\x00")
 	spec.reader, spec.readerEpoch = nil, nil
 	viewer := reader.Viewer
-	if viewer == nil || (viewer.Open && !viewer.AnyPrivate) {
+	if viewer == nil || access.SeesEveryRow(*viewer) {
 		return
 	}
 	key, _ := json.Marshal(viewer)
-	spec.key += "\x00" + string(key)
+	spec.key += "\x00" + string(key) + access.CallerKey(reader)
 	spec.reader, spec.readerEpoch = &reader, epoch
 }
 
@@ -285,7 +287,7 @@ type legionSubCheck struct {
 }
 
 func (view *deliveryView) legionSubsLocked() []legionSubCheck {
-	if view.spec.kind != legionBoardView {
+	if view.spec.classes().reads != viewReadsLegion {
 		return nil
 	}
 	checks := make([]legionSubCheck, 0, len(view.subs))
@@ -313,31 +315,34 @@ func (h *deliveryHub) holdLegionSubsLocked(g *hubGeneration, view *deliveryView,
 			continue
 		}
 		switch {
-		case !slices.Contains(check.viewer.Sees, view.spec.project):
+		case view.spec.kind == legionBoardView && !slices.Contains(check.viewer.Sees, view.spec.project):
 			sub.conn.Send(liveRefusal(sub.id, apicode.ProjectNotFound.V1Name(), "project not found"))
 			h.dropLocked(sub.conn, sub.id)
-		case !seesAll(check.viewer.Sees, view.spec.visible):
+		case !view.spec.answers(sub.caller, check.viewer):
 			h.moveLegionSubLocked(g, sub, check.viewer, now)
 		}
 	}
 }
 
-func seesAll(sees, visible []string) bool {
-	for _, project := range visible {
-		if !slices.Contains(sees, project) {
-			return false
-		}
+func (spec deliveryLiveSpec) answers(caller model.Actor, viewer model.Viewer) bool {
+	if spec.reader == nil && access.SeesEveryRow(viewer) {
+		return true
 	}
-	return true
+	return spec.readAs(caller, viewer).key == spec.key
+}
+
+func (spec deliveryLiveSpec) readAs(caller model.Actor, viewer model.Viewer) deliveryLiveSpec {
+	if spec.kind == legionBoardView {
+		spec.key, spec.visible = legionBoardView+"|"+spec.project+"|", nil
+		_ = spec.seenBy(viewer.Sees)
+	}
+	caller.Viewer = &viewer
+	spec.forReader(caller, nil)
+	return spec
 }
 
 func (h *deliveryHub) moveLegionSubLocked(g *hubGeneration, sub *deliverySub, viewer model.Viewer, now time.Time) {
-	spec := sub.view.spec
-	spec.key, spec.visible = legionBoardView+"|"+spec.project+"|", nil
-	_ = spec.seenBy(viewer.Sees)
-	reader := sub.caller
-	reader.Viewer = &viewer
-	spec.forReader(reader, nil)
+	spec := sub.view.spec.readAs(sub.caller, viewer)
 	g.leaveLocked(sub)
 	view := g.views[spec.key]
 	if view == nil {
@@ -408,7 +413,7 @@ func newDeliveryHub(s *server, lifetime context.Context, clock hubClock) *delive
 	return &deliveryHub{
 		server: s, clock: clock, lifetime: lifetime,
 		dial: func(ctx context.Context) (*pgx.Conn, error) {
-			return s.deps.Store.Pool.Dedicated(ctx, store.DeliveryHubListenerApplicationName)
+			return s.deps.System.Pool.Dedicated(ctx, store.DeliveryHubListenerApplicationName)
 		},
 	}
 }

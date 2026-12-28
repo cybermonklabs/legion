@@ -27,7 +27,7 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 		s.seenDocumentSocket(socket))
 	checks := s.whileCallerResolves(s.documentSocketStillResolves, s.documentSocketStillReadsRoom, room)
 	caller := s.decideDocumentSocketCaller(s.refuseUnstorableParameters(documentSocketPattern, observeUpgradeAuth(checks)))
-	decide := s.decideBrokerToken(trackTransactions(s.socketGate(documentSocketPattern, caller)))
+	decide := s.decideBrokerToken(s.trackTransactions(s.socketGate(documentSocketPattern, caller)))
 	serve := s.trackBrokerSocketKept(s.timeAuth(decide))
 	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, serve), s.clock(), s.deps.Logger, s.deps.Shares)
 }
@@ -66,11 +66,11 @@ func roomReadsFrom(r *http.Request) *roomHandOff {
 
 func (s *server) documentSocketStillReadsRoom(r *http.Request) error {
 	reader, judged := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader)
-	if !judged || s.deps.Store == nil {
+	if !judged || s.deps.System == nil {
 		return errSocketNotAdmitted
 	}
 	room := r.PathValue("room")
-	allowed, err := reader.credential.canReadRoom(r.Context(), s.deps.Store.Pool, room)
+	allowed, err := reader.credential.canReadRoom(r.Context(), s.deps.System.Pool, room)
 	if err != nil {
 		s.log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
 		return err

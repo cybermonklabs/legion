@@ -95,6 +95,7 @@ func TestAShortAnswerCountsOnlyTheOpenChildrenItsReaderMayRead(t *testing.T) {
 	ask := func(login string) (run, given string) {
 		t.Helper()
 		reader := model.BrowserActor(login)
+		ctx := withRequestViewer(served.requestContext(ctx), reader)
 		asked, err := served.recordGoingRequest(ctx, reader.Recorded(), "", "How many children are open?")
 		if err != nil {
 			t.Fatal(err)

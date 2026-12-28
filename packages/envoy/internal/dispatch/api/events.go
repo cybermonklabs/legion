@@ -42,7 +42,7 @@ const eventSelect = eventColumns + eventFrom
 
 const workflowRecordTypesSQL = `('` + model.StepRecordedEventType + `', '` + model.PlanRecordedEventType + `')`
 const workflowRecordProjectSQL = `(case when e.issue_key is null then
-	(select project_key from issues where key = e.payload->>'issue')
+	(select named.project_key from (select e.payload->>'issue' as key offset 0) asked join issues named on named.key = asked.key)
 	else i.project_key end)`
 
 func workflowRecordVisibilitySQL(parameter string) string {
@@ -278,8 +278,8 @@ var childEventFeedDescription = " The feed leaves out child events (" + strings.
 	") when the caller cannot see the child's project. The limit counts only visible events. The ETag for a present read also depends on the projects the caller sees."
 
 func childEventVisibility(ctx context.Context, arguments []any) (string, []any) {
-	viewer, held := viewerFrom(ctx)
-	if !held || access.SeesEveryRow(viewer) {
+	viewer := viewerFrom(ctx)
+	if access.SeesEveryRow(viewer) {
 		return "", arguments
 	}
 	arguments = append(arguments, contracts.DispatchChildEventTypes(), childEventIssueKeyPattern, access.VisibilityArgument(viewer))
@@ -344,8 +344,7 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 }
 
 func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments []any) (prefix, condition string, args []any, err error) {
-	viewer, held := viewerFrom(ctx)
-	if caller.Credential == nil && (!held || viewer.All) {
+	if caller.Credential == nil && viewerFrom(ctx).All {
 		return "", "", arguments, nil
 	}
 	credential, err := access.CredentialArgument(caller)
@@ -377,7 +376,7 @@ func (s *server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, af
 
 func (s *server) eventLogUnbrokenThrough(ctx context.Context) (int64, error) {
 	var through int64
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	err := s.deps.System.Pool.QueryRow(ctx, `
 		select coalesce(
 			(select min(n) - 1 from (select id, row_number() over (order by id) as n from events) numbered where id <> n),
 			(select max(id) from events),
@@ -478,7 +477,7 @@ func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 	if err := s.filterEventThreadLogins(ctx, events); err != nil {
 		return nil, err
 	}
-	if viewer, held := viewerFrom(ctx); held && !access.SeesEveryRow(viewer) {
+	if viewer := viewerFrom(ctx); !access.SeesEveryRow(viewer) {
 		seesUnknownReplySource := s.eventSeesUnknownReplySource(ctx, viewer)
 		for i := range events {
 			if _, err := projectEventRelationships(&events[i], viewer, seesUnknownReplySource); err != nil {

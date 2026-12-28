@@ -101,6 +101,7 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 			from `+table+` item
 			where item.id >= p.low::uuid and item.id <= p.high::uuid
 			  and (p.issue_key = '' or item.issue_key = p.issue_key)
+			  and (item.issue_key is null or exists (select 1 from issues issue where issue.key = item.issue_key))
 			  and (p.document = '' or item.artifact_id = (select id from artifacts where ref_key = p.document))`+
 		args.andVisible(who, kind, `item.id::text`)+args.andReads(reads, func(bound string) string {
 		return access.ItemOwnerClause(`item.issue_key`, `item.artifact_id`, bound)
@@ -144,7 +145,8 @@ func messageShortIDCandidates(ctx context.Context, q store.Queryer, who *model.A
 		cross join lateral (
 			select m.id, m.issue_key, m.body, `+ItemMessage.postMarkColumns("m")+`
 			from messages m
-			where m.id >= p.low::uuid and m.id <= p.high::uuid and m.issue_key = p.issue_key`+
+			where m.id >= p.low::uuid and m.id <= p.high::uuid and m.issue_key = p.issue_key
+			  and exists (select 1 from issues i where i.key = m.issue_key)`+
 		args.andVisible(who, "message", `m.id::text`)+args.andReads(reads, func(bound string) string { return access.MessageClause("m", bound) })+`
 			order by m.id limit `+prefixLimit+`
 		) m (id, issue_key, body, edited_at, deleted_at, deleted_by)

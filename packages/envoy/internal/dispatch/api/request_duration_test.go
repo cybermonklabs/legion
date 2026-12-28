@@ -168,7 +168,7 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 				t.Fatalf("ask: %d %s", asked.Code, asked.Body.String())
 			}
 			run := decodeBody[askedRun](t, asked)
-			goingRig := goingRoutesRig{handler: rig.handler, server: rig.server}
+			goingRig := goingRoutesRig{handler: rig.handler, server: directServer(rig.server.deps.systemWork())}
 			if frames := goingRig.awaitTerminal(t, run.ID); len(frames) != 1 ||
 				frames[0] != fmt.Sprintf(`1 %s {"code":"%s"}`, contracts.GoingEventError, contracts.GoingErrorNoModelConfigured) {
 				t.Fatalf("the record holds %v, want the one no-model-configured frame", frames)

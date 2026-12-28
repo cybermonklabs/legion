@@ -552,7 +552,7 @@ func (s *server) revokeAgentTokenOf(ctx context.Context, id, owner string) (bool
 // runs out on the cache's clock (KeptToken.ExpiresBy), so a request that joined a lookup that
 // began before the expiry and answered after it is refused too.
 func (s *server) personalTokenActor(ctx context.Context, plaintext string) (model.Actor, error) {
-	if s.deps.Store == nil {
+	if s.deps.System == nil {
 		return model.Actor{}, nil
 	}
 	hash := sha256.Sum256([]byte(plaintext))
@@ -608,7 +608,7 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 // that fails keeps its take, since the bound is on what the process sends: last_used_at, which is
 // never fresher than a minute, then lags by at most one minute more.
 func (s *server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte, read identity.Read) (identity.KeptToken, bool, error) {
-	conn, err := s.deps.Store.Pool.Acquire(ctx)
+	conn, err := s.deps.System.Pool.Acquire(ctx)
 	if err != nil {
 		return identity.KeptToken{}, false, fmt.Errorf("take a connection to look up agent token: %w", err)
 	}

@@ -7,10 +7,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const rankMoveAttempts = 3
@@ -18,6 +20,11 @@ const rankMoveAttempts = 3
 const closeCheckAttempts = 3
 
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
+	seenBlockers, err := s.seenBlockersForLongLists(ctx, call)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	call.seenBlockers = seenBlockers
 	for range closeCheckAttempts {
 		written, err := s.writeIssueWithRank(ctx, call)
 		if !errors.Is(err, errStaleCloseChecks) {
@@ -106,7 +113,12 @@ func (s *server) appendRankRunEvents(
 	for i, issue := range rewritten {
 		keys[i] = issue.Key
 	}
-	payloads, err := loadIssueEventPayloads(ctx, tx, keys)
+	var payloads map[string]model.IssueEventPayload
+	err := store.AsOwnerIn(ctx, tx, store.OwnerRecordsIssueWrites, func(q store.Queryer) error {
+		var err error
+		payloads, err = loadIssueEventPayloads(ctx, q, keys)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -117,11 +129,93 @@ func (s *server) appendRankRunEvents(
 		}
 		payload.Changed = []string{"rank"}
 		payload.Cause = &model.IssueEventCause{Kind: model.IssueEventCauseRank, Issue: moved}
-		event, err := s.queueEvent(ledger, issueOwner(key).event("issue.updated", actor, payload))
+		event, err := s.queueDerivedIssueEvent(ctx, tx, ledger, issueOwner(key).event("issue.updated", actor, payload))
 		if err != nil {
 			return nil, err
 		}
-		appended = append(appended, event)
+		if event != nil {
+			appended = append(appended, event)
+		}
 	}
 	return appended, nil
+}
+
+func (s *server) preflightIssueWriteTargets(ctx context.Context, call issueWriteCall, waits issueWaitsInput, parentKey string) error {
+	rank := call.fields.Rank
+	if parentKey == "" && len(waits.targets) == 0 && rank == nil {
+		return nil
+	}
+	return s.readIssueWritePreflight(ctx, func(q queryer) error {
+		if parentKey != "" || len(waits.targets) > 0 {
+			if _, err := foreignDependencyTargets(ctx, q, "", call.writer.callerProject, waits, parentKey); err != nil {
+				return err
+			}
+		}
+		if rank == nil {
+			return nil
+		}
+		for _, neighbour := range []*string{rank.After, rank.Before} {
+			if neighbour == nil {
+				continue
+			}
+			key := strings.TrimSpace(*neighbour)
+			if key == "" || key == call.key {
+				return refuseBoardRank(boardrank.ErrSelfNeighbour)
+			}
+			rows, err := readDependencyKeys(ctx, q, []string{key})
+			if err != nil {
+				return err
+			}
+			row := rows[0]
+			if row.project == "" || !referenceSeen(ctx)(row.project) {
+				return refuseBoardRank(boardrank.ErrMissingNeighbour)
+			}
+		}
+		return nil
+	})
+}
+
+func (s *server) seenBlockersForLongLists(ctx context.Context, call issueWriteCall) ([]string, error) {
+	longest := len(call.fields.waits.targets)
+	for _, list := range []*[]string{call.fields.NeedsAdd, call.fields.NeedsRemove} {
+		if list != nil {
+			longest = max(longest, len(*list))
+		}
+	}
+	if longest <= contracts.MaxIssueBlockers {
+		return nil, nil
+	}
+	var seen []string
+	err := s.readIssueWritePreflight(ctx, func(q queryer) error {
+		rows, err := q.Query(ctx, `select target_key from issue_links where issue_key = $1 and kind = 'blocked_by'`, call.key)
+		if err != nil {
+			return err
+		}
+		held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		seen, err = visibleBlockers(ctx, q, call.writer.callerProject, held)
+		return err
+	})
+	if err != nil || len(seen) <= contracts.MaxIssueBlockers {
+		return nil, err
+	}
+	return seen, nil
+}
+
+func (s *server) readIssueWritePreflight(ctx context.Context, read func(queryer) error) error {
+	pool, err := s.readyPool()
+	if err != nil {
+		return err
+	}
+	if admittedIssueWriteProject(ctx) == "" {
+		return read(pool)
+	}
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	return read(tx)
 }

@@ -43,7 +43,7 @@ const (
 	advancesAnyValue  = "any"
 )
 
-const dispatchSharedPool = 51
+const dispatchRequestPool = 38
 
 const unmeasured = "unmeasured: the log holds no line of it"
 
@@ -934,9 +934,9 @@ func writeIssueListRows(md *markdown, title, about string, rows, last []issueLis
 
 func (rep *issueListReport) writeStreams(md *markdown) {
 	md.line("\n## The streams' cost\n")
-	md.line("A streamed answer holds one connection of Dispatch's shared pool from its request's start (its line's time less `elapsed_ms`) plus `stream_hold_start_ms`, for `stream_hold_ms`; %d lines carry a hold. Postgres's cores are from the in-window samples of samples.json.\n", rep.Holds.Lines)
+	md.line("A streamed answer holds one connection of Dispatch's request pool from its request's start (its line's time less `elapsed_ms`) plus `stream_hold_start_ms`, for `stream_hold_ms`; %d lines carry a hold. Postgres's cores are from the in-window samples of samples.json.\n", rep.Holds.Lines)
 	md.header("measure", "the run", "budget")
-	md.row("most streams held at one time", strconv.Itoa(rep.Holds.Most), fmt.Sprintf("the shared pool's %d connections", dispatchSharedPool))
+	md.row("most streams held at one time", strconv.Itoa(rep.Holds.Most), fmt.Sprintf("the request pool's %d connections", dispatchRequestPool))
 	md.row("longest `stream_hold_ms`", strconv.FormatInt(rep.Holds.LongestMs, 10), "-")
 	mean, minute := "-", "-"
 	if c := rep.Cores; c != nil {

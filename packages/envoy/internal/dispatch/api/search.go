@@ -59,7 +59,7 @@ const (
 )
 
 func searchKeywordLegs(rank func(searchColumn string) string) string {
-	return buildSearchKeywordLegs(rank, searchOneProject, searchSince, 0)
+	return buildSearchKeywordLegs(rank, searchSince, 0)
 }
 
 type searchProjectScope int
@@ -106,15 +106,17 @@ const (
 	searchUntil
 )
 
-func buildSearchKeywordLegs(rank func(string) string, projects searchProjectScope, window searchWindow, kinds searchKinds) string {
+func buildSearchKeywordLegs(rank func(string) string, window searchWindow, kinds searchKinds) string {
+	const projects = searchOneProject
 	issue := `
   select 'issue' as kind, 'keyword' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
          null::text as window_id, null::text[] as covers,
          i.title as issue_title, i.status as issue_status,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
          false as own, ` + rank("i.search") + ` as r
-    from issues i, q
-   where i.search @@ q.tsq and not (i.key = any(q.own_keys)) and ` + projects.ofReadable("i.project_key") +
+    from q cross join lateral dispatch_issue_search_keys(q.tsq, nullif($2, '')) matched(key)
+    join issues i on i.key = matched.key
+   where not (i.key = any(q.own_keys)) and ` + projects.ofReadable("i.project_key") +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window) + `
   union all
   select 'issue', 'keyword', i.key, null::uuid, null::uuid, i.key, null::text,
@@ -960,6 +962,7 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key, q
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $11`+scope.candidateProject("coalesce(i.project_key, p.key)")+`
+     and `+searchPlanNeutral("(k.issue_key is null or i.key is not null)")+`
      and `+searchJoinedReadableOrNone("coalesce(i.project_key, p.key)")+label+`
      and `+refs.VisibleKind("ask", "k.id::text", searchParam(seen))+
 		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window),

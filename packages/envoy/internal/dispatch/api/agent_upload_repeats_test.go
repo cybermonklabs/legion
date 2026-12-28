@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -256,7 +257,7 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 			}
 			var run string
 			if test.refusedRun {
-				recorded, err := rig.served.recordGoingRequest(t.Context(), model.Actor{Kind: "user", ID: brokerTestPerson}, "", "Upload a file for this run.")
+				recorded, err := rig.served.recordGoingRequest(store.WithSystemWork(t.Context()), model.Actor{Kind: "user", ID: brokerTestPerson}, "", "Upload a file for this run.")
 				if err != nil {
 					t.Fatalf("record the browser's going run: %v", err)
 				}
@@ -871,7 +872,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 							owner := brokerTestPerson
 							author = model.Actor{Kind: "session", ID: agentSession, Owner: &owner}
 						}
-						recorded, err := rig.served.recordGoingRequest(t.Context(), author, "", "Upload a file for this run.")
+						recorded, err := rig.served.recordGoingRequest(store.WithSystemWork(t.Context()), author, "", "Upload a file for this run.")
 						if err != nil {
 							t.Fatalf("record the refused upload's run: %v", err)
 						}
@@ -914,7 +915,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 							t.Fatalf("keep the browser's saved success: rows=%d err=%v", tag.RowsAffected(), err)
 						}
 						if state.saved {
-							held, found, err := rig.served.readHeldRequestKey(t.Context(), brokerTestPerson, key)
+							held, found, err := rig.served.readHeldRequestKey(store.WithSystemWork(t.Context()), brokerTestPerson, key)
 							if err != nil || !found {
 								t.Fatalf("read the stored success without recovery: found=%v err=%v", found, err)
 							}

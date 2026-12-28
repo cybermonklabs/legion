@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // p0GrantClause is the clause every p0 refusal ends with, after the browser way to proceed that
@@ -181,8 +182,21 @@ func (move priorityMove) makesP0() bool {
 // It takes no lock. writeIssue reads it once, under the dependency lock that every write of a
 // priority or a parent takes and before any owner lock, so the priorities and the parents it reads
 // stand until the write commits, and a write that moves nothing under key locks no issue there;
-// refuseP0BeforeSettlement reads it on the pool, before a close settles the issue's documents.
+// refuseP0BeforeSettlement reads it before a close settles the issue's documents, on the pool or in
+// a transaction of its own (readIssueWritePreflight).
 func readPriorityMove(ctx context.Context, q queryer, key string, write p0Write) (priorityMove, error) {
+	if viewerHidesRows(ctx) {
+		project, private, err := issueProject(ctx, q, key)
+		if err != nil || project == "" || !seesAnswerProject(ctx, "", project, private) {
+			return priorityMove{}, err
+		}
+		if write.namesParent && write.parent != nil {
+			project, private, err = issueProject(ctx, q, *write.parent)
+			if err != nil || project == "" || !seesAnswerProject(ctx, "", project, private) {
+				return priorityMove{}, err
+			}
+		}
+	}
 	standing, found, err := readIssuePriorityStanding(ctx, q, key)
 	if err != nil || !found {
 		return priorityMove{}, err
@@ -250,10 +264,12 @@ var issuePriorityStandingQuery = `
 // spares work that the check under the locks would refuse.
 func readIssuePriorityStanding(ctx context.Context, q queryer, key string) (issuePriorityStanding, bool, error) {
 	var standing issuePriorityStanding
-	err := q.QueryRow(ctx, issuePriorityStandingQuery, key).Scan(
-		&standing.own, &standing.parent, &standing.resolved, &standing.from,
-		&standing.project, &standing.private,
-	)
+	err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		return q.QueryRow(ctx, issuePriorityStandingQuery, key).Scan(
+			&standing.own, &standing.parent, &standing.resolved, &standing.from,
+			&standing.project, &standing.private,
+		)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issuePriorityStanding{}, false, nil
 	}
@@ -301,7 +317,7 @@ func decidePatchP0(ctx context.Context, q queryer, writer issueWriter, project, 
 		return patchP0NoController, err
 	}
 	if role == "" {
-		return patchP0NoController, patchP0Refusal(key, write, move, decision)
+		return patchP0NoController, patchP0Refusal(ctx, q, key, write, move, decision)
 	}
 	return decision, nil
 }
@@ -317,30 +333,36 @@ func recheckPatchP0(ctx context.Context, tx pgx.Tx, decision patchP0Decision, pr
 		return "", err
 	}
 	if !matched {
-		return "", patchP0Refusal(key, write, move, decision)
+		return "", patchP0Refusal(ctx, tx, key, write, move, decision)
 	}
 	return controllerRoleName, nil
 }
 
-// patchP0Refusal is shared by the read phase and a write phase that finds the binding moved.
-func patchP0Refusal(key string, write p0Write, move priorityMove, decision patchP0Decision) error {
+func patchP0Refusal(ctx context.Context, q store.Queryer, key string, write p0Write, move priorityMove, decision patchP0Decision) error {
 	if decision == patchP0OwnNeedsController {
 		return missingScopeError(model.ScopeP0, p0ScopeRefusal)
 	}
 	if write.namesParent && write.parent != nil {
 		return missingScopeError(model.ScopeP0, p0MoveRefusal(key, *write.parent))
 	}
-	// A clear leaves key no priority of its own, so the P0 after it comes from key's parent, or
-	// from the issue that parent takes it from: the refusal names that issue.
-	return missingScopeError(model.ScopeP0, p0ClearRefusal(key, *move.after.from))
+	from := *move.after.from
+	seen, err := seenIssueKeys(ctx, q, []string{from})
+	if err != nil {
+		return err
+	}
+	if len(seen) == 0 {
+		from = hiddenAncestor
+	}
+	return missingScopeError(model.ScopeP0, p0ClearRefusal(key, from))
 }
 
 // refuseP0BeforeSettlement is the p0 checks of a PATCH that closes the issue key, asked before the
 // close settles the issue's documents (settleIssueBeforeClose), which writes document versions and
 // asks. decidePatchP0 checks the issue's own priority and what it inherits. Where the
-// credential does not hold p0, it reads what the close does to what key passes down on the pool,
-// with no lock held (readPriorityMove): key's own priority, its parent and the priority it
-// resolves to, and, for a close after which key resolves through a parent, that parent's. It
+// credential does not hold p0, it reads what the close does to what key passes down before the
+// write's transaction, with no lock held (readIssueWritePreflight, readPriorityMove): key's own
+// priority, its parent and the priority it resolves to, and, for a close after which key resolves
+// through a parent, that parent's. It
 // answers the 403 itself where either rule refuses, so such a close settles nothing. The checks
 // under the owner lock decide each write this read lets through: a close whose priorities move
 // between the two reads can settle the documents and is then refused there. An issue that is not
@@ -349,16 +371,14 @@ func (s *server) refuseP0BeforeSettlement(ctx context.Context, writer issueWrite
 	if writer.credential.Holds(model.ScopeP0) || (!isPriorityZero(write.priority) && !write.movesOrClears()) {
 		return nil
 	}
-	pool, err := s.readyPool()
-	if err != nil {
+	return s.readIssueWritePreflight(ctx, func(q queryer) error {
+		move, err := readPriorityMove(ctx, q, key, write)
+		if err != nil || !move.found {
+			return err
+		}
+		_, err = decidePatchP0(ctx, q, writer, move.project, key, write, move.own, move)
 		return err
-	}
-	move, err := readPriorityMove(ctx, pool, key, write)
-	if err != nil || !move.found {
-		return err
-	}
-	_, err = decidePatchP0(ctx, pool, writer, move.project, key, write, move.own, move)
-	return err
+	})
 }
 
 // specWriterArchitectRole is the role of parent's issue_role_session_holders row whose session files a new
@@ -391,6 +411,12 @@ const specWriterArchitectRole = "architect"
 func refuseNewChildP0WithoutScope(ctx context.Context, q queryer, writer issueWriter, project, parent string) (string, error) {
 	if writer.credential.Holds(model.ScopeP0) {
 		return "", nil
+	}
+	if viewerHidesRows(ctx) {
+		parentProject, private, err := issueProject(ctx, q, parent)
+		if err != nil || parentProject == "" || !seesAnswerProject(ctx, "", parentProject, private) {
+			return "", err
+		}
 	}
 	standing, found, err := readIssuePriorityStanding(ctx, q, parent)
 	if err != nil || !found {

@@ -667,8 +667,9 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 		defaults := store.DefaultPoolSizes(workerRole)
 		wantDemand := store.ConnectionsFor(workerRole, defaults) - (*defaults.Shared - size)
 		fields := roleLogFields(t, p, roleBootLog)
-		if fields["shared"] != strconv.Itoa(size) || fields["connections"] != strconv.Itoa(wantDemand) {
-			t.Errorf("worker %s logged %v, want shared=%d connections=%d", id, fields, size, wantDemand)
+		if fields["shared"] != strconv.Itoa(size) || fields["connections"] != strconv.Itoa(wantDemand) ||
+			fields["shared_requests"] != "2" || fields["shared_system"] != strconv.Itoa(size-2) {
+			t.Errorf("worker %s logged %v, want shared=%d divided into 2 and %d, connections=%d", id, fields, size, size-2, wantDemand)
 		}
 		for _, row := range defaults.Settings() {
 			if row.Setting != "DISPATCH_POOL_SIZE_SHARED" && *row.Size != nil && fields[row.LogKey] != strconv.Itoa(**row.Size) {
@@ -755,7 +756,8 @@ func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, shared int) {
 		label, size := row.Field, row.DefaultFor(workerRole)
 		switch row.Field {
 		case "pool":
-			label, size = "requests", shared
+			want["requests"], want["system"] = store.SharedPartsFor(workerRole, store.PoolSizes{Shared: new(shared)})
+			continue
 		case "rooms", "roomAppends":
 			continue
 		case "hnswFreeze", "":

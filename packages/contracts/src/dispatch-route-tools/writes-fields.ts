@@ -344,7 +344,7 @@ export const issueFieldWrites = ({
       description:
         "Make an issue wait for the named issues. Concurrent writes to other links are preserved. " +
         "The result lists all blockers, the keys added, and the keys already present. " +
-        `On BLOCKED_BY_INPUT, check for an invalid, hidden or self-reference. The write may not leave more than ${MAX_ISSUE_BLOCKERS} blockers in total. ` +
+        `On BLOCKED_BY_INPUT, check for an invalid, hidden or self-reference. Adding a blocker may not leave more than ${MAX_ISSUE_BLOCKERS} blockers that you can see. ` +
         "On DEPENDENCY_CYCLE, choose links that do not make the issue wait on itself. " +
         "On ISSUE_CLOSED, reopen the issue first. A refusal leaves all links unchanged. " +
         "An older server without this command leaves all links unchanged and exits 1. " +

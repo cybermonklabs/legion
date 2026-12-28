@@ -6,12 +6,17 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPatch, Pattern: "/issues/{key}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
+		OwnerRules: []store.OwnerRule{store.OwnerDerivesIssueEvents, store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerPlacesIssueRanks, store.OwnerRecordsIssueWrites, store.OwnerRefreshesLinkedPullRequests, store.OwnerRepairsIssueTree, store.OwnerStatesDerivedGraph, store.OwnerStoresPullRequestHeads, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+		Method:     http.MethodPatch,
+		Pattern:    "/issues/{key}",
+		Caller:     callerRule{Kind: callerSignedIn},
+		Versions:   onlyV2,
+		Sight:      sightPath,
 		Description: fmt.Sprintf("Change an issue, a bearer naming its session in actor: title (over %d "+
 			"characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the "+
 			"issue holds when the write commits rather than replacing them; not with labels), route, parent, "+
@@ -35,14 +40,15 @@ var _ = declareRow(func(s *server) routeRow {
 			"or an empty artifact_id, and refuse_open_foreign_children beside any other status, are "+
 			"400 INVALID_ISSUE. "+
 			limitedAssigneeDescription+
-			"needs_add and needs_remove are each a list of issue keys (at most %d) whose blocked-by links "+
+			"needs_add and needs_remove are each a list of issue keys whose blocked-by links "+
 			"the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with a "+
-			"non-null needs or blocked_by, and a key in both, or a write that would leave the issue more than %d links, is 400 "+
-			"BLOCKED_BY_INPUT. Only an added key is checked: a key no issue holds or that the request's credential "+
-			"does not see, and the issue itself, are 400 BLOCKED_BY_INPUT, and a key that would make the issue wait "+
-			"on itself is 409 ISSUE_CYCLE; a removed key is not checked. A closed issue refuses both (409 "+
+			"non-null needs or blocked_by, and a key in both is 400 "+
+			"BLOCKED_BY_INPUT. An added key no issue holds or that the request's credential does not see, "+
+			"and the issue itself, are 400 BLOCKED_BY_INPUT, and a key that would make the issue wait "+
+			"on itself is 409 ISSUE_CYCLE. A removed key that is missing, hidden or not held changes nothing "+
+			"and does not free a place in the final link count. A closed issue refuses both (409 "+
 			"ISSUE_CLOSED), and so do status-change options (400 STATUS_CHANGE_INPUT). A write of either alone that "+
-			"changes no link appends no event. The answer to a write that carries either holds needs_change "+
+			"changes no link leaves the sequence and timestamp unchanged and appends no event. The answer to a write that carries either holds needs_change "+
 			"{added, removed}: the keys the write added and the keys it removed, each sorted, [] when none, also when "+
 			"the write changed nothing. The answer to any other write has no needs_change. "+
 			"Closing the issue (status done) withdraws the open asks it holds, each recorded resolved with resolution "+
@@ -56,7 +62,7 @@ var _ = declareRow(func(s *server) routeRow {
 			childReopenRuleText+
 			acceptanceUndoRuleText+childStatusRightsText+legionLabelRightsText+
 			"Without status-change options, answers the issue with advice; a patch that "+
-			"changes nothing appends no event. needs or blocked_by replaces the issue's dependency list; [] clears it. "+
+			"changes nothing appends no event. "+blockerListText+
 			"A non-null needs takes precedence unless both names carry identical JSON bytes, which are read "+
 			"and refused as blocked_by. Equal decoded lists with different whitespace or escape bytes select "+
 			"needs. Invalid selected needs is 400 NEEDS_INPUT. A null under either name is taken as absent: "+
@@ -100,10 +106,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"the documents and then be refused. A write that keeps "+
 			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
 			"above the issue has is none of its own. "+issueRankText+" "+
-			"404 ISSUE_NOT_FOUND."+issueCloseChecksText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
+			"404 ISSUE_NOT_FOUND."+issueCloseChecksText, contracts.IssueTitleMax),
 		Handler:  s.patchIssueV2,
-		Resource: "issues", Kind: kindItem, Key: "{key}",
-		Body: requestBody{Kind: bodyJSON, Type: patchIssueV2Input{}},
+		Resource: "issues",
+		Kind:     kindItem,
+		Key:      "{key}",
+		Body:     requestBody{Kind: bodyJSON, Type: patchIssueV2Input{}},
 		Shape: routeShape{
 			Status: http.StatusOK, Response: issuePatchAnswer{}, Advice: writeAdvice{},
 			Also: []routeAnswer{{Status: http.StatusOK, Body: statusChangeAnswer{}}},
@@ -123,8 +131,9 @@ var _ = declareRow(func(s *server) routeRow {
 				{Status: http.StatusServiceUnavailable, Body: statusChangeRefusal{}},
 			},
 		},
-		Scope: scopeProject, ProjectOf: projectPathIssue,
-		KeyedFor: s.patchIssueKeyedRoute,
+		Scope:     scopeProject,
+		ProjectOf: projectPathIssue,
+		KeyedFor:  s.patchIssueKeyedRoute,
 		Refusals: documentRefusals(issueFieldRefusals(
 			issueMissingRefusal, parentLoopRefusal, dependencyLoopRefusal, issueClosedRefusal,
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},

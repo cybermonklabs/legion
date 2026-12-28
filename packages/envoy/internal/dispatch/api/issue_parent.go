@@ -83,14 +83,14 @@ func legionManagedStatusOfRow(ctx context.Context, tx pgx.Tx, key, project strin
 	return managed, nil
 }
 
-func normalizeNeedsChange(add, remove *[]string) (adds, removes []string, err error) {
+func normalizeNeedsChange(add, remove *[]string, seenBlockers []string) (adds, removes []string, err error) {
 	if add != nil {
-		if adds, err = boundedIssueKeys(apicode.BlockedByInput, "needs_add", *add); err != nil {
+		if adds, err = boundedIssueKeys(apicode.BlockedByInput, "needs_add", *add, seenBlockers); err != nil {
 			return nil, nil, err
 		}
 	}
 	if remove != nil {
-		if removes, err = boundedIssueKeys(apicode.BlockedByInput, "needs_remove", *remove); err != nil {
+		if removes, err = boundedIssueKeys(apicode.BlockedByInput, "needs_remove", *remove, seenBlockers); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -146,7 +146,7 @@ func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller st
 	return lockDeploymentIssueDependencies(ctx, tx)
 }
 
-func foreignDependencyTargets(ctx context.Context, q queryer, project, caller string, waits issueWaitsInput, parent string) ([]dependencyKey, error) {
+func foreignDependencyTargets(ctx context.Context, q store.Queryer, project, caller string, waits issueWaitsInput, parent string) ([]dependencyKey, error) {
 	keys := waits.targets
 	if parent != "" {
 		keys = append([]string{parent}, waits.targets...)
@@ -155,24 +155,16 @@ func foreignDependencyTargets(ctx context.Context, q queryer, project, caller st
 	if err != nil {
 		return nil, err
 	}
-	seen := referenceSeen(ctx)
-	credential := listedCredential(ctx, caller)
-	unseen := func(dependency dependencyKey) bool {
-		if caller != "" && (dependency.project == "" ||
-			!access.CredentialCovers(credential, dependency.project, dependency.private)) {
-			return true
-		}
-		return !seen(dependency.project)
-	}
+	seen := dependencyTargetSeen(ctx, caller)
 	namedTargets := named
 	if parent != "" {
 		namedTargets = named[1:]
-		if unseen(named[0]) {
+		if !seen(named[0]) {
 			return nil, parentNotFound(parent)
 		}
 	}
 	for _, target := range namedTargets {
-		if unseen(target) {
+		if !seen(target) {
 			return nil, waits.notFound(target.key)
 		}
 	}
@@ -185,12 +177,39 @@ func foreignDependencyTargets(ctx context.Context, q queryer, project, caller st
 	return foreign, nil
 }
 
+func dependencyTargetSeen(ctx context.Context, caller string) func(dependencyKey) bool {
+	seen := referenceSeen(ctx)
+	credential := listedCredential(ctx, caller)
+	return func(dependency dependencyKey) bool {
+		return (caller == "" || dependency.project != "" &&
+			access.CredentialCovers(credential, dependency.project, dependency.private)) && seen(dependency.project)
+	}
+}
+
+func visibleBlockers(ctx context.Context, q store.Queryer, caller string, keys []string) ([]string, error) {
+	if len(keys) == 0 || (caller == "" && !viewerHidesRows(ctx)) {
+		return keys, nil
+	}
+	targets, err := readDependencyKeys(ctx, q, keys)
+	if err != nil {
+		return nil, err
+	}
+	seen := dependencyTargetSeen(ctx, caller)
+	visible := make([]string, 0, len(keys))
+	for _, target := range targets {
+		if seen(target) {
+			visible = append(visible, target.key)
+		}
+	}
+	return visible, nil
+}
+
 type dependencyKey struct {
 	key, project string
 	private      bool
 }
 
-func readDependencyKeys(ctx context.Context, q queryer, keys []string) ([]dependencyKey, error) {
+func readDependencyKeys(ctx context.Context, q store.Queryer, keys []string) ([]dependencyKey, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
@@ -251,12 +270,13 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 			chain, lockedChain   []string
 			err                  error
 		)
-		read := lockChainRead
-		if authorityChain {
-			read = authorityLockChainRead
-		}
 		if checkChain {
-			err = tx.QueryRow(ctx, read, key).Scan(&parent, &closed, &chain)
+			err = store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+				if authorityChain {
+					return q.QueryRow(ctx, authorityLockChainRead, key).Scan(&parent, &closed, &chain)
+				}
+				return q.QueryRow(ctx, lockChainRead, key).Scan(&parent, &closed, &chain)
+			})
 		} else {
 			err = tx.QueryRow(ctx, parentKeyRead, key).Scan(&parent)
 		}
@@ -276,7 +296,14 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 			return nil, err
 		}
 		if checkChain {
-			err = lockIssueOwnersAndRead(ctx, attempt, key, rows, read, &lockedParent, &lockedClosed, &lockedChain)
+			if err = lockIssueWriteOwners(ctx, attempt, append(rows, key)); err == nil {
+				err = store.AsOwnerIn(ctx, attempt, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+					if authorityChain {
+						return q.QueryRow(ctx, authorityLockChainRead, key).Scan(&lockedParent, &lockedClosed, &lockedChain)
+					}
+					return q.QueryRow(ctx, lockChainRead, key).Scan(&lockedParent, &lockedClosed, &lockedChain)
+				})
+			}
 		} else {
 			lockedParent, err = lockIssueOwners(ctx, attempt, key, rows...)
 		}
@@ -337,17 +364,23 @@ func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent str
 	chain := append([]string{parent}, above...)
 	for index, ancestor := range chain {
 		if ancestor == key {
-			path := key + " → " + strings.Join(chain[:index+1], " → ")
+			pathKeys := slices.Clone(chain[:index+1])
+			hidden, err := hiddenIssueKeys(ctx, tx, slices.Clone(pathKeys))
+			if err != nil {
+				return err
+			}
+			pathKeys = slices.DeleteFunc(pathKeys, func(key string) bool { return hidden[key] })
+			path := key + " → " + strings.Join(pathKeys, " → ")
 			return errorf(apicode.ParentCycle, "would create a cycle: %s", path)
 		}
 	}
 	return refuseParentTooDeep(ctx, tx, key, parent)
 }
 
-// refuseParentTooDeep refuses a parent link that would put an issue, or the deepest issue under
 func refuseParentTooDeep(ctx context.Context, tx pgx.Tx, child, parent string) error {
 	var above, below int
-	if err := tx.QueryRow(ctx, `
+	if err := store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
 		with recursive up as (
 			select parent_key, 1 as depth from issues where key = $1
 			union all
@@ -362,14 +395,15 @@ func refuseParentTooDeep(ctx context.Context, tx pgx.Tx, child, parent string) e
 			where d.depth <= $3
 		)
 		select coalesce((select max(depth) from up), 0), coalesce((select max(depth) from down), 0)
-	`, parent, child, parentDepthCap).Scan(&above, &below); err != nil {
+	`, parent, child, parentDepthCap).Scan(&above, &below)
+	}); err != nil {
 		return err
 	}
 	if above+below <= parentDepthCap {
 		return nil
 	}
 	depth := strconv.Itoa(above+below) + " links"
-	if above > parentDepthCap || below > parentDepthCap {
+	if above > parentDepthCap || below > parentDepthCap || viewerHidesRows(ctx) {
 		depth = "more than " + parentDepthCapSQL + " links"
 	}
 	if child == "" {
@@ -417,22 +451,25 @@ func (e openForeignChildrenError) body(code string) foreignChildOpenError {
 	return foreignChildOpenError{Code: code, Error: e.Error(), Issues: e.children}
 }
 
-// refuseOpenForeignChildren refuses an acceptance write - a status of retro or done that carries
 func refuseOpenForeignChildren(ctx context.Context, tx pgx.Tx, key, project, caller string) error {
-	rows, err := tx.Query(ctx, `
+	var children []foreignChildOpen
+	err := store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `
 		select i.key, i.project_key, i.status, p.visibility = 'private'
 		from issues i
 		join projects p on p.key = i.project_key
 		where i.parent_key = $1 and i.project_key <> $2 and i.status not in ('done', 'icebox')
 		order by i.key
 	`, key, project)
-	if err != nil {
+		if err != nil {
+			return err
+		}
+		children, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (foreignChildOpen, error) {
+			var child foreignChildOpen
+			err := row.Scan(&child.Key, &child.Project, &child.Status, &child.private)
+			return child, err
+		})
 		return err
-	}
-	children, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (foreignChildOpen, error) {
-		var child foreignChildOpen
-		err := row.Scan(&child.Key, &child.Project, &child.Status, &child.private)
-		return child, err
 	})
 	if err != nil {
 		return err
@@ -466,11 +503,6 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller strin
 		return err
 	}
 	if err := assertBlockersLeaveNoWaitPath(ctx, tx, issue, targets); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `
-		delete from issue_links where issue_key = $1 and kind = 'blocked_by' and target_key <> all($2::text[])
-	`, issue, targets); err != nil {
 		return err
 	}
 	if len(targets) == 0 {
@@ -525,20 +557,21 @@ func (change issueNeedsChange) moved() bool {
 	return len(change.Added) > 0 || len(change.Removed) > 0
 }
 
-func mergeNeeds(held, adds, removes []string) (issueNeedsChange, error) {
+func mergeNeeds(seen []string, named issueWaitsInput, removes []string) (issueNeedsChange, error) {
 	change := issueNeedsChange{Added: []string{}, Removed: []string{}}
-	for _, key := range adds {
-		if !slices.Contains(held, key) {
+	for _, key := range named.targets {
+		if !slices.Contains(seen, key) {
 			change.Added = append(change.Added, key)
 		}
 	}
 	for _, key := range removes {
-		if slices.Contains(held, key) {
+		if slices.Contains(seen, key) {
 			change.Removed = append(change.Removed, key)
 		}
 	}
-	if count := len(held) + len(change.Added) - len(change.Removed); count > contracts.MaxIssueBlockers {
-		return issueNeedsChange{}, countExceededError(apicode.BlockedByInput, "blocked_by", count, contracts.MaxIssueBlockers)
+	count := len(seen) + len(change.Added) - len(change.Removed)
+	if len(change.Added) > 0 && count > contracts.MaxIssueBlockers {
+		return issueNeedsChange{}, countExceededError(named.code(), named.field, count, contracts.MaxIssueBlockers)
 	}
 	return change, nil
 }
@@ -551,12 +584,8 @@ func writeNeedsChange(ctx context.Context, tx pgx.Tx, issue, project, caller str
 	if err := assertBlockersLeaveNoWaitPath(ctx, tx, issue, change.Added); err != nil {
 		return err
 	}
-	if len(change.Removed) > 0 {
-		if _, err := tx.Exec(ctx, `
-			delete from issue_links where issue_key = $1 and kind = 'blocked_by' and target_key = any($2::text[])
-		`, issue, change.Removed); err != nil {
-			return err
-		}
+	if err := removeBlockers(ctx, tx, issue, change.Removed); err != nil {
+		return err
 	}
 	if len(change.Added) == 0 {
 		return nil
@@ -566,6 +595,20 @@ func writeNeedsChange(ctx context.Context, tx pgx.Tx, issue, project, caller str
 		select $1, 'blocked_by', target_key from unnest($2::text[]) as target_key
 	`, issue, change.Added)
 	return err
+}
+
+func removeBlockers(ctx context.Context, tx pgx.Tx, issue string, removed []string) error {
+	if len(removed) == 0 {
+		return nil
+	}
+	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		store.QueueAsOwner(b, store.OwnerWalksIssueTree, func(b *store.WriteBatch) {
+			b.Queue("", `
+				delete from issue_links where issue_key = $1 and kind = 'blocked_by' and target_key = any($2::text[])
+			`, issue, removed)
+		})
+		return nil
+	})
 }
 
 func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []waitNode, goal waitNode) error {
@@ -596,19 +639,22 @@ func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []waitNode, goal wait
 				}
 			}
 		}
-		rows, err := tx.Query(ctx, `
+		err := store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+			rows, err := q.Query(ctx, `
 			select parent_key, false from issues where key = any($1) and parent_key is not null
 			union
 			select target_key, true from issue_links where issue_key = any($1) and kind = 'blocked_by'
 			union
 			select key, true from issues where parent_key = any($2)
 		`, starts, dones)
-		if err != nil {
+			if err != nil {
+				return err
+			}
+			frontier, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (waitNode, error) {
+				var node waitNode
+				return node, row.Scan(&node.key, &node.done)
+			})
 			return err
-		}
-		frontier, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (waitNode, error) {
-			var node waitNode
-			return node, row.Scan(&node.key, &node.done)
 		})
 		if err != nil {
 			return err

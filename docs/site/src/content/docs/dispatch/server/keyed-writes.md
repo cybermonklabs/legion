@@ -99,6 +99,14 @@ Each item below names a status and code, then its meaning.
   The stored headers leave out those of the first answer's connection (RFC 9110 section 7.6.1, [`hopheader`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/hopheader/hopheader.go)): `Connection`, each header it names, `Keep-Alive` and the other hop-by-hop headers, so the `Connection: close` of a first answer on a connection past its age (`maxConnAge`) does not close the connection that asks again, and a row that holds them is replayed without them.
   They leave out `Dispatch-Token-Expires` too: a key is its person's whichever of their credentials sends it, so a repeat's answer names the expiry of the personal token that sent the repeat, and none where the repeat presents no personal token.
   A repeat of an array or bodiless answer that sends the recipients preference gets the object described above instead, its audience read again from the stored event ids (`replayedWriteRecipients`, `deliverWriteAnswer`).
+  Before replaying a saved issue create, Dispatch checks that the caller can still read the issue it made, or every issue a `409 POSSIBLE_DUPLICATE` lists, and otherwise answers `404 NOT_FOUND`.
+  Once any project is private or is being made private, a saved refusal is replayed unchanged only where every issue key in it is an issue the caller can read now.
+  Otherwise the repeat keeps the status, the headers and the `code`, and says in `error` that the saved refusal cannot be shown.
+  It carries no other member, except that a status change still lists in `changed` each issue it had changed that the caller can read.
+  An empty `changed` there does not say that nothing changed: an issue it leaves out may be hidden or could not be checked.
+  A hidden issue, a missing one and other text shaped like an issue key, such as `SHA-256`, all answer this way, so a repeat does not tell them apart.
+  The same request under a new key is judged again and says why it is refused.
+  The issue lists of `PARENT_STATUS_CONFLICT` and `FOREIGN_CHILD_OPEN` first leave out each hidden issue.
   Before replaying a successful command plan review, Dispatch checks that the signed-in person still owns the run and can see every part of the saved plan, including the issue relationships it shows.
   If any part has become hidden, Dispatch answers `404 GOING_PLAN_NOT_FOUND` instead of sending the saved response.
   The first reversal receipt includes only rows whose issue and changed parent or blocker links the signed-in owner can see.
@@ -130,7 +138,9 @@ Each item below names a status and code, then its meaning.
 
 - `422 KEY_REUSED`
 
-  The key was already used for a different request; the message names its method and path, and this request did not run.
+  The key was already used for a different request, and this request did not run.
+  The message names that request's method and path.
+  While some project is private, it says "another request" to every caller where the path is not the one just called, since the earlier path can name an issue that the caller no longer sees.
   A changed request needs a new key.
 
 - `400 KEY_INVALID`

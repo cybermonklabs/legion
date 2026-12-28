@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -100,6 +101,10 @@ func (request priorityListRequest) listed(t *testing.T, target string, answer *h
 
 const priorityListProbeBlocks = 3
 
+const viewerProjectsReads = 2
+
+var viewerProjectsPlan = regexp.MustCompile(`\((InitPlan \d+)\)\.col1 OR \(ANY \((?:\w+\.)?project_key = \(hashed SubPlan \d+\)\.col1\)\)`)
+
 type relationShape struct {
 	full   int
 	walks  []string
@@ -116,7 +121,7 @@ var priorityListShapes = map[bool]map[string]relationShape{
 		"priority_tuples":               {full: 1},
 		"issue_links":                   {full: 1},
 		"priority_nodes":                {full: 2},
-		"projects":                      {full: 1},
+		"projects":                      {full: 1 + viewerProjectsReads},
 		"delivery_rank_issue_revisions": {probes: 1},
 	},
 	true: {
@@ -127,7 +132,7 @@ var priorityListShapes = map[bool]map[string]relationShape{
 		"priority_tuples":               {full: 1},
 		"issue_links":                   {full: 1},
 		"priority_nodes":                {full: 3, probes: 1},
-		"projects":                      {probes: 1},
+		"projects":                      {full: viewerProjectsReads, probes: 1},
 		"delivery_rank_issue_revisions": {probes: 1},
 	},
 }
@@ -199,8 +204,17 @@ func (c listCorpus) tableBlocks(t *testing.T, reading forcedPlanReading) (map[st
 		}
 	}
 	tableOf := c.indexTables(t, indexes)
+	viewerProjects := map[string]bool{}
+	for _, node := range reading.top.everyNode() {
+		for _, named := range viewerProjectsPlan.FindAllStringSubmatch(node.Filter+node.IndexCond, -1) {
+			viewerProjects[named[1]] = true
+		}
+	}
 	for _, node := range reading.top.everyNode() {
 		table := node.RelationName
+		if viewerProjects[node.SubplanName] {
+			table = "projects"
+		}
 		if table == "" && node.IndexName != "" {
 			table = tableOf[node.IndexName]
 		}
@@ -355,12 +369,7 @@ func (c listCorpus) planTables(t *testing.T, reading forcedPlanReading) []string
 func (p forcedPlan) readTakingShare(statement speedStatement) func() error {
 	return func() error {
 		ctx := context.Background()
-		connection, err := p.store.Pool.Acquire(ctx)
-		if err != nil {
-			return fmt.Errorf("take the forced plan's connection: %w", err)
-		}
-		defer connection.Release()
-		tx, err := connection.Begin(ctx)
+		tx, err := beginAsRequest(p.server)
 		if err != nil {
 			return fmt.Errorf("begin the planted read: %w", err)
 		}
@@ -380,10 +389,7 @@ func (p forcedPlan) readTakingShare(statement speedStatement) func() error {
 func (c listCorpus) readWhileAWriterHolds(t *testing.T, forced forcedPlan, tables []string, key string, read func() error) string {
 	t.Helper()
 	ctx := context.Background()
-	var reader uint32
-	if err := forced.store.Pool.QueryRow(ctx, "select pg_backend_pid()").Scan(&reader); err != nil {
-		t.Fatalf("read the forced plan's backend: %v", err)
-	}
+	reader := requestBackend(t, forced.server)
 	writer, err := c.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the writer: %v", err)

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -44,6 +45,7 @@ func (s *server) startEventsSubscription(ctx context.Context, stream liveStreame
 }
 
 func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string, since *int64) {
+	ctx = store.WithSystemWork(ctx)
 	replacedFrom := int64(-1)
 	var subscription relaySubscription
 	var subscribed bool
@@ -222,7 +224,7 @@ func (d *socketEventDelivery) workflowRecordVisible(event model.Event) (bool, er
 	}
 	caller, socket := model.SocketReader(d.ctx)
 	if !socket {
-		if viewer, held := viewerFrom(d.ctx); held && viewer.All {
+		if viewerFrom(d.ctx).All {
 			return true, nil
 		}
 		request, ok := d.ctx.Value(requestViewerKey{}).(*lazyViewer)
@@ -247,24 +249,24 @@ func (d *socketEventDelivery) workflowRecordVisible(event model.Event) (bool, er
 }
 
 func (d *socketEventDelivery) eventProjection() (model.Viewer, func() bool, error) {
-	viewer, held := viewerFrom(d.ctx)
 	caller, socket := model.SocketReader(d.ctx)
-	if socket {
-		if caller.Viewer != nil {
-			viewer, held = *caller.Viewer, true
+	if !socket {
+		if request, ok := d.ctx.Value(requestViewerKey{}).(*lazyViewer); ok {
+			caller = request.caller
 		}
-	} else if request, ok := d.ctx.Value(requestViewerKey{}).(*lazyViewer); ok {
-		caller = request.caller
 	}
-	if !held || viewer.All {
-		return viewer, nil, nil
-	}
-	if caller.Credential != nil {
+	var viewer model.Viewer
+	switch {
+	case caller.Credential != nil:
 		var err error
 		viewer, err = d.server.viewerOf(d.ctx, caller)
 		if err != nil {
 			return model.Viewer{}, nil, err
 		}
+	case socket && caller.Viewer != nil:
+		viewer = *caller.Viewer
+	default:
+		viewer = viewerFrom(d.ctx)
 	}
 	if access.SeesEveryRow(viewer) {
 		return viewer, nil, nil
@@ -321,7 +323,7 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 	for i, frame := range frames {
 		ids[i] = frame.position
 	}
-	rows, err := d.server.readEventRows(withHeldViewer(d.ctx, *model.ServerViewer), model.Actor{}, eventSelect+`
+	rows, err := d.server.readEventRows(asServer(d.ctx), model.Actor{}, eventSelect+`
 		where e.id > $1 and e.id <= $2
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
 		  and e.id = any($4)
@@ -455,7 +457,7 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
 		return eventReplay{start: published, after: published, lag: replayLag{events: lagAtLeast(behind)}}, nil
 	}
 	lag := replayLag{events: lagExactly(behind)}
-	missed, err := s.readEventRows(withHeldViewer(ctx, *model.ServerViewer), model.Actor{}, eventSelect+`
+	missed, err := s.readEventRows(asServer(ctx), model.Actor{}, eventSelect+`
 		where e.id > $1 and e.id <= $2
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
 		order by e.id asc limit $4
