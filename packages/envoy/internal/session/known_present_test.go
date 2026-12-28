@@ -24,11 +24,14 @@ func presentStore(t *testing.T, uri string, extra ...KnownSessionsOption) *Known
 func TestAStoreWhoseBucketWasMissingOpensWhenToldItIsThere(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	known := presentStore(t, uri, WithKnownSessionTimers(clocktest.New(time.Now())))
+	timers := clocktest.New(time.Now())
+	known := presentStore(t, uri, WithKnownSessionTimers(timers))
 	if known.Opened() || !known.bucketMissing.Load() {
 		t.Fatalf("control: the store did not find its bucket missing (opened %t, missing %t), so this test says nothing", known.Opened(), known.bucketMissing.Load())
 	}
 	bustest.ProvisionURL(t, uri, 1)
+	timers.AwaitArmedAt(t, "the store's own retry", timers.Now().Add(time.Hour))
+	timers.Advance(time.Hour - time.Nanosecond)
 	if testwait.Holds(2*time.Second, 50*time.Millisecond, known.Opened) {
 		t.Fatal("control: the store opened the created bucket on its own, inside its retry's hour, so this test says nothing about BucketPresent")
 	}
