@@ -11,7 +11,7 @@ from collections import Counter, defaultdict
 from itertools import islice
 from pathlib import Path
 
-from episodes import TURN_START, LegionSessions, join_parts
+from episodes import TURN_START, LegionSessions
 from sources import (SourceError, ch_string, incomplete_instruction_text, instant,
                      redact_credentials, sql_time, stream_rows, tq_stream)
 
@@ -22,10 +22,17 @@ _MAX_STORE_BATCH_TEXT = 32 * 1024 * 1024
 _MAX_STORE_FIELD = 1024 * 1024
 _MAX_SKILL_RESULT = 64 * 1024
 _RESULT_PAGE = 1000
-_MAX_JOURNAL_BYTES = 32 * 1024 * 1024
+# One record's memory bound. A journal of any size streams one record at a time, and an
+# over-long record is a history gap, not the end of the read.
 _MAX_JOURNAL_LINE = 4 * 1024 * 1024
-_MAX_JOURNAL_LINES = 100_000
 _JOURNAL_READ_BLOCK = 64 * 1024
+# Parts that psql holds at once while it reads a Legion journal through a cursor.
+_LEGION_FETCH_PARTS = 16
+# How much of a record the parse cannot take whole is read to tell its kind.
+_RECORD_HEAD = 64 * 1024
+_HEAD_TYPE = re.compile(rb'\A\{\s*"type"\s*:\s*"([^"\\]+)"')
+_HEAD_ROLE = re.compile(rb'"message"\s*:\s*\{\s*"role"\s*:\s*"([^"\\]+)"')
+_HEAD_TIMESTAMP = re.compile(rb'"timestamp"\s*:\s*"([^"\\]+)"')
 _REGISTRY_FIELDS = ("host, session_id, path AS raw_file, toString(started_at, 'UTC') AS started_at, "
                     "role, cwd, parent_session")
 _STORE_LIMITS = ' SETTINGS max_execution_time = 60'
@@ -553,48 +560,86 @@ def _recover_store_text(raw_events, store_events):
     return raw_events
 
 
-def _journal_lines(stream, full_read):
-    total = 0
+def _journal_lines(stream):
+    """Every physical line of the journal, with no total byte or line cap.
+
+    Memory holds one record: a record over the per-line limit is read past in blocks and
+    yielded as None with its first bytes, so its line number still counts and its kind
+    can still be read.
+    """
     for line, data in enumerate(iter(lambda: stream.readline(_MAX_JOURNAL_LINE + 1), b''), 1):
-        if not full_read:
-            total += len(data)
-            if total > _MAX_JOURNAL_BYTES or line > _MAX_JOURNAL_LINES:
-                raise SourceError('raw journal exceeds read limit')
         if len(data) <= _MAX_JOURNAL_LINE:
-            yield line, data
-        elif not full_read:
-            raise SourceError('raw journal exceeds read limit')
+            yield line, data, None
         else:
+            head = data[:_RECORD_HEAD]
             while data and not data.endswith(b'\n'):
                 data = stream.readline(_JOURNAL_READ_BLOCK)
-            yield line, None
+            yield line, None, head
 
 
-def _raw_events(stream, session_id, end, anchors, turn_times, skill_attempts, full_read):
+def _cut_record(head):
+    """Read a record the parse cannot take whole: (is a provider call, its timestamp or None).
+
+    The journal writes each entry's type, then its timestamp, then its message's role, before
+    any content. A blank line is no call. A head that shows neither gives (None, None): the
+    record could be a call, so a later turn's number would be a guess.
+    """
+    if not head.strip():
+        return False, None
+    entry = _HEAD_TYPE.match(head)
+    if not entry:
+        return None, None
+    if entry[1] != b'message':
+        return False, None
+    role = _HEAD_ROLE.search(head)
+    if not role:
+        return None, None
+    if role[1] != b'assistant':
+        return False, None
+    stamp = _HEAD_TIMESTAMP.search(head, 0, role.start())
+    try:
+        ts = stamp[1].decode() if stamp else None
+        instant(ts) if ts else None
+    except (UnicodeDecodeError, ValueError):
+        ts = None
+    return True, ts
+
+
+def _raw_events(stream, session_id, end, anchors, turn_times, skill_attempts):
     events, ids, parents, overrides = [], {}, {}, {}
     calls = defaultdict(list)
     observed_skills = {}
-    errors, skipped = Counter(), set()
+    errors, skipped, unknown = Counter(), set(), set()
     last_line, header_line, header_seen = 0, 1, False
 
-    def skip(line, reason):
+    def skip(line, reason, call=False, ts=None):
+        """Make the line a history gap. A provider call still counts as a turn, store row or not.
+
+        A call of None is a record that might be a provider call: no later turn can be numbered.
+        """
         if not header_seen:
             raise SourceError(f'raw journal {reason}')
         errors[reason] += 1
         skipped.add(line)
         events.append(_event('history_gap', line, None))
-        if line in turn_times:
-            events.append(_event('turn', line, turn_times[line], experiment_unresolved=True))
+        if line in turn_times or call:
+            events.append(_event('turn', line, turn_times.get(line, ts), experiment_unresolved=True))
+        elif call is None:
+            unknown.add(line)
 
-    for line, data in _journal_lines(stream, full_read):
+    def assistant_call(entry):
+        message = entry.get('message') if entry.get('type') == 'message' else None
+        return isinstance(message, dict) and message.get('role') == 'assistant' and _raw_provider_call(message)
+
+    for line, data, head in _journal_lines(stream):
         last_line = line
         if data is None:
-            skip(line, 'contains a record over the per-line safety limit')
+            skip(line, 'contains a record over the per-line safety limit', *_cut_record(head))
             continue
         try:
             entry = json.loads(data)
         except (ValueError, RecursionError):
-            skip(line, 'contains invalid JSON Lines')
+            skip(line, 'contains invalid JSON Lines', *_cut_record(data[:_RECORD_HEAD]))
             continue
         if not isinstance(entry, dict) or not _digest(entry.get('type')):
             skip(line, 'contains an invalid entry')
@@ -612,12 +657,12 @@ def _raw_events(stream, session_id, end, anchors, turn_times, skill_attempts, fu
             continue
         ts = entry.get('timestamp')
         if ts is not None and not isinstance(ts, str):
-            skip(line, 'contains an invalid timestamp')
+            skip(line, 'contains an invalid timestamp', assistant_call(entry))
             continue
         try:
             in_history = ts is None or instant(ts) < end
         except ValueError:
-            skip(line, 'contains an invalid timestamp')
+            skip(line, 'contains an invalid timestamp', assistant_call(entry))
             continue
         if typ == 'session':
             continue
@@ -733,6 +778,8 @@ def _raw_events(stream, session_id, end, anchors, turn_times, skill_attempts, fu
     raw_turns = {e['line'] for e in events if e['kind'] == 'turn'}
     if not turn_times.keys() <= raw_turns:
         raise SourceError('raw journal does not preserve the stored turn positions')
+    if unknown and max(raw_turns, default=0) > min(unknown):
+        raise SourceError('raw journal has a record of unknown kind before a turn, so the turn numbers are unknown')
     reason = '; '.join(f'{message} ({count})' for message, count in sorted(errors.items()))
     return events, not errors, reason
 
@@ -767,8 +814,6 @@ def _local(key, root, parse, rate):
             if not stat.S_ISREG(info.st_mode):
                 raise SourceError('inventoried journal is not a regular file')
             if rate is None:
-                if info.st_size > _MAX_JOURNAL_BYTES:
-                    raise SourceError('raw journal exceeds read limit')
                 result = parse(stream)
             else:
                 with io.BufferedReader(_RateLimitedReader(stream, rate, info.st_size)) as bounded:
@@ -784,7 +829,59 @@ def _local(key, root, parse, rate):
         raise SourceError('inventoried local journal cannot be read') from None
 
 
+class _LegionJournal(io.RawIOBase):
+    """A Legion journal's bytes, from a header row and its ordered parts, one part in memory.
+
+    The header row is the file row: the byte length its writer recorded with the last part,
+    and its own content at offset 0. Each part must start where the bytes so far end, and
+    the total must equal that recorded length.
+    """
+
+    def __init__(self, rows):
+        self.rows = rows
+        self.pending = memoryview(b'')
+        self.length = 0
+        self.expected = None
+
+    def readable(self):
+        return True
+
+    def _next_part(self):
+        row = next(self.rows, None)
+        if row is None:
+            if self.expected is None:
+                raise SourceError('inventoried Legion journal is missing')
+            if self.length != self.expected:
+                raise SourceError('Legion journal parts do not add up to its recorded length')
+            return False
+        if self.expected is None:
+            if not isinstance(row.get('byte_len'), int):
+                raise SourceError('Legion journal has no recorded length')
+            self.expected = row['byte_len']
+        if row.get('start_offset') != self.length or not isinstance(row.get('content'), str):
+            raise SourceError('Legion Postgres: session parts are not contiguous')
+        data = row['content'].encode()
+        self.length += len(data)
+        self.pending = memoryview(data)
+        return True
+
+    def readinto(self, buffer):
+        while not self.pending:
+            if not self._next_part():
+                return 0
+        count = min(len(buffer), len(self.pending))
+        buffer[:count] = self.pending[:count]
+        self.pending = self.pending[count:]
+        return count
+
+
 def _legion(key, source, parse):
+    """Stream one Legion journal of any size from a read-only snapshot.
+
+    psql reads the parts through a cursor (FETCH_COUNT), so neither it nor this process
+    holds more than a few parts. Both statements run in one repeatable-read transaction,
+    so the recorded length and the parts come from the same snapshot.
+    """
     host, _, raw_file = key
     paths = {raw_file}
     if '/sessions/' in raw_file:
@@ -796,24 +893,23 @@ def _legion(key, source, parse):
         return "'" + path.replace("'", "''") + "'"
 
     names = ', '.join(map(quote, sorted(paths)))
-    sql = (
-        'WITH chosen AS MATERIALIZED (SELECT path FROM public.omp_session_files '
-        f'WHERE path IN ({names}) ORDER BY (path = {quote(raw_file)}) DESC, mtime_ms DESC LIMIT 1), '
-        'parts AS MATERIALIZED (SELECT 0 AS kind, 0 AS start_offset, content '
-        'FROM public.omp_session_files JOIN chosen USING (path) UNION ALL '
-        'SELECT 1, start_offset, content FROM public.omp_session_files_parts JOIN chosen USING (path)), '
-        f'allowed AS (SELECT sum(octet_length(content)) <= {_MAX_JOURNAL_BYTES} AS ok FROM parts) '
-        'SELECT row_to_json(p) FROM (SELECT start_offset, content FROM parts, allowed WHERE ok '
-        'ORDER BY kind, start_offset) p')
-    command = ['psql', '-w', '-XAt', '-v', 'ON_ERROR_STOP=1', '-c', sql]
+    chosen = (f'SELECT path FROM public.omp_session_files WHERE path IN ({names}) '
+              f'ORDER BY (path = {quote(raw_file)}) DESC, mtime_ms DESC LIMIT 1')
+    command = ['psql', '-w', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-v', f'FETCH_COUNT={_LEGION_FETCH_PARTS}',
+               '-c', 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY',
+               '-c', ("SELECT json_build_object('byte_len', byte_len, 'start_offset', 0, 'content', content) "
+                      f'FROM public.omp_session_files WHERE path = ({chosen})'),
+               '-c', ("SELECT json_build_object('start_offset', start_offset, 'content', content) "
+                      f'FROM public.omp_session_files_parts WHERE path = ({chosen}) ORDER BY start_offset'),
+               '-c', 'COMMIT']
     env = {**os.environ, 'PGSERVICE': source.services[host]}
+    rows = stream_rows(command, 'Legion Postgres', env=env)
     try:
-        text = join_parts(stream_rows(command, 'Legion Postgres', env=env))
-    except SourceError:
-        raise SourceError('Legion journal query failed or returned noncontiguous parts') from None
-    if not text:
-        raise SourceError('inventoried Legion journal missing or exceeds read limit')
-    return parse(io.BytesIO(text.encode()))
+        with io.BufferedReader(_LegionJournal(rows), _JOURNAL_READ_BLOCK) as stream:
+            return parse(stream)
+    finally:
+        # A parse that stops early must not leave psql running.
+        rows.close()
 
 
 def _missing_store_ancestry(events):
@@ -860,11 +956,13 @@ def sessions(start, end, hosts, *, local_host=None, local_root=None, local_read_
     """Yield one bounded evidence packet per inventoried or requested journal.
 
     Turns before start preserve lifetime numbering; no turns at or after end are
-    projected. Store evidence alone never proves completeness. Only exact paths
-    observed in the store may fall back to a journal. Local fallback requires an
-    explicit host and root. A rate in bytes per second opts into full local reads
-    without per-file byte and line-count caps. Remote fallback still requires an
-    observed content gap and a LegionSessions route authorized by its owner.
+    projected. Store evidence alone never proves completeness, and its count of
+    turns is not the journal's. So every inventoried session whose host has a
+    route is read from its journal, whatever the store holds: a local journal
+    needs an explicit host and root, and a Legion journal a LegionSessions route
+    authorized by its owner. A rate in bytes per second throttles local reads.
+    No journal read has a byte or line cap. A session whose journal cannot be
+    read stays a store packet, and says why in its raw_error.
     Only a local evidence limit splits a batch; other source errors propagate.
     """
     start, end = instant(start), instant(end)
@@ -872,7 +970,7 @@ def sessions(start, end, hosts, *, local_host=None, local_root=None, local_read_
         raise ValueError('expected a nonempty time window and a batch size from 1 to 50')
     if local_read_rate is not None and (
             type(local_read_rate) is not int or local_read_rate <= 0 or local_host is None or local_root is None):
-        raise ValueError('full local reads require a positive byte rate and a configured local host and root')
+        raise ValueError('a local read rate must be a positive byte rate, with a configured local host and root')
     hosts = set(hosts)
     if not hosts:
         return
@@ -928,16 +1026,17 @@ def sessions(start, end, hosts, *, local_host=None, local_root=None, local_read_
             if stored is None:
                 source_stats['store_error'] = 'journal exceeds store evidence limit'
             remote = legion_sessions is not None and host in legion_sessions.services
-            if key in inventory and (local or (remote and stored is not None and gaps)):
+            if key not in inventory:
+                source_stats['raw_error'] = 'session is not in the store inventory'
+            elif not (local or remote):
+                source_stats['raw_error'] = 'no journal route for this host'
+            else:
                 anchors = {e['line']: e['entry_id'] for e in events if e.get('entry_id')}
                 turns = {e['line']: e['ts'] for e in events if e['kind'] == 'turn'}
                 attempts = {(r['raw_line'], r['call_id'], r['skill_path']) for r in calls.get(key, ())}
 
-                full_read = local and local_read_rate is not None
-
                 def parse(stream):
-                    raw_events, complete, reason = _raw_events(
-                        stream, session_id, end, anchors, turns, attempts, full_read)
+                    raw_events, complete, reason = _raw_events(stream, session_id, end, anchors, turns, attempts)
                     return _recover_store_text(raw_events, events), complete, reason
 
                 try:

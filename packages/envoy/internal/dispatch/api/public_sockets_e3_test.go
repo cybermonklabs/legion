@@ -178,7 +178,7 @@ func publicDeliveryUsesOneView(t *testing.T) {
 		t.Errorf("two public subscribers to one timeline created %d delivery views, want one", count)
 	}
 	requireSameBody(t, "two public subscribers to one timeline", first.Body, second.Body)
-	requireSameBody(t, "the shared timeline snapshot", second.Body, getBody(t, rig.handler, windowTarget(t, deliveryLiveTimeline, second.Body, "")))
+	requireSameBody(t, "the shared timeline snapshot", second.Body, freshViewBody(t, rig.handler, rig.database, deliveryLiveTimeline, second.Body, ""))
 }
 
 func TestAnAccessChangeLosesNoPublicFrame(t *testing.T) {

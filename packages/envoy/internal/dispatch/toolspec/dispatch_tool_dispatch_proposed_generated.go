@@ -9,9 +9,9 @@ var tool_dispatch_proposed = dispatchToolEntry{
 	next: &tool_dispatch_premortem_convert,
 	tool: DispatchTool{
 		Name:        "dispatch_proposed",
-		Description: "List the nodes of an issue whose state is proposed and that you may see: the questions still open, which coverage counts as no gap. Each comes with its dispatch:// address, its kind and the words it is read by. Settle one with dispatch settle, or move it with dispatch state. An issue is a native KEY or external owner/repo#n reference. An external reference addresses an existing Dispatch issue, including one linked to that GitHub pull request; only dispatch issue with --external creates a native issue.",
+		Description: "List the issue's visible nodes in state proposed, with their addresses, kinds and text. Coverage does not count proposed requirements as gaps. Use dispatch settle to settle a proposal or dispatch state to change its state.",
 		Arguments: []ToolField{
-			{Name: "issue", Kind: ToolFieldString, Required: true, Description: "An issue is a native KEY or external owner/repo#n reference. An external reference addresses an existing Dispatch issue, including one linked to that GitHub pull request; only dispatch issue with --external creates a native issue."},
+			{Name: "issue", Kind: ToolFieldString, Required: true, Description: "For issue, use a Dispatch key. The CLI also resolves owner/repo#n for a tracked GitHub issue or linked pull request. Use dispatch read --issue to find the key for a catalogue call. Import missing GitHub issues with dispatch issue --external. Link a pull request with dispatch issue-update --external-link."},
 		},
 		Example: json.RawMessage("{\"issue\":\"DSP-1\"}"),
 	},

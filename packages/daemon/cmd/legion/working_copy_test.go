@@ -176,6 +176,57 @@ func TestWorkingCopyChecksOutATaskCopyWhoseCheckoutDidNotRun(t *testing.T) {
 	}
 }
 
+func TestWorkingCopyFinishesAMarkedTaskCheckoutWithoutDiscardingWork(t *testing.T) {
+	t.Parallel()
+	v, _, branch, task, head := taskVolume(t)
+	clone := v.clone()
+	v.jj(t, "git", "fetch", "--branch", branch, "--ignore-working-copy", "-R", clone)
+	v.jj(t, "bookmark", "track", branch+"@origin", "--ignore-working-copy", "-R", clone)
+	v.jj(t, "workspace", "add", task, "--name", filepath.Base(task), "--revision", head, "--sparse-patterns", "empty", "-R", clone)
+	published := filepath.Join(task, "task.txt")
+	if _, err := os.Stat(published); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the partial checkout already has task.txt: stat error %v", err)
+	}
+	before, err := os.Stat(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aside := task + ".removing"
+	if err := os.Mkdir(aside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(task, ".jj", "legion-checkout")
+	edits := []struct{ path, body string }{
+		{filepath.Join(task, "notes.txt"), "unpushed task notes\n"},
+		{filepath.Join(aside, "saved.txt"), "work from an earlier checkout\n"},
+	}
+	for _, edit := range edits {
+		if err := os.WriteFile(edit.path, []byte(edit.body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout, stderr := v.workingCopy("--branch", branch)
+	if code != 0 || stdout != task+"\n" {
+		t.Fatalf("legion working-copy = exit %d, stdout %q, stderr %q; want exit 0 and %s", code, stdout, stderr, task)
+	}
+	after, err := os.Stat(task)
+	if err != nil || !os.SameFile(before, after) {
+		t.Errorf("legion working-copy replaced %s: stat error %v", task, err)
+	}
+	for _, file := range append(edits, struct{ path, body string }{published, "the task\n"}) {
+		if got, err := os.ReadFile(file.path); err != nil || string(got) != file.body {
+			t.Errorf("%s holds %q, %v; want %q", file.path, got, err, file.body)
+		}
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the finished checkout still has its marker: stat error %v", err)
+	}
+}
+
 func TestWorkingCopyInAPodStartsTheTaskCopysCodegraphBuild(t *testing.T) {
 	t.Parallel()
 	legion := buildLegion(t)
