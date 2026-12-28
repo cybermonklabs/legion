@@ -59,6 +59,13 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		add(name, callerTaskWrite)
 		written[name] = nil
 	}
+	for _, name := range []string{
+		"PUT /api/v2/issues/{key}/workflow/waits/{id}",
+		"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement",
+	} {
+		add(name, callerWorkflowWait)
+		written[name] = nil
+	}
 	for _, reversal := range []bool{false, true} {
 		name := "PUT /api/v2/going-runs/{id}/plan-review"
 		if reversal {
@@ -286,6 +293,26 @@ func callerTaskWrite(_ *testing.T, w *callerWorld, mount callerMount) func(*test
 			t.Fatalf("no task write fixture for %s", mount.name())
 		}
 		return send
+	})
+}
+
+func callerWorkflowWait(_ *testing.T, w *callerWorld, mount callerMount) func(*testing.T) callerBuilt {
+	return w.writesBuild(mount, func(t *testing.T) callerSend {
+		t.Helper()
+		issue := w.tour.issue(t)
+		token := w.sessionCaller(w.session, callerTarget{project: legionProjectOf(issue.Key)})
+		f := peopleReviewFixtureFor(t, w.tour, issue, w.session, tourCaller{Token: token, Broker: w.key})
+		if strings.HasSuffix(mount.pattern, "/acknowledgement") {
+			ask, wait := f.wait(t)
+			f.answer(t, ask, f.person, "Ship the release branch.", nil)
+			answer := peopleAskEvent(t, f.tour, f.issue.Key, ask.ID, "ask.answered")
+			return callerSend{method: mount.method, target: f.path + "/workflow/waits/" + wait + "/acknowledgement",
+				body: workflowWaitAcknowledgement{AnswerEvent: answer.ID, Disposition: "received"}}
+		}
+		ask := f.open(t)
+		opened := peopleAskEvent(t, f.tour, f.issue.Key, ask.ID, "ask.opened")
+		return callerSend{method: mount.method, target: f.path + "/workflow/waits/" + uuid.NewString(),
+			body: map[string]any{"ask_id": ask.ID, "ask_revision": opened.Seq}}
 	})
 }
 

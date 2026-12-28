@@ -183,6 +183,11 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 	callerProvenSession: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		return callerExpect(call.dpop && call.actor.Kind == "session" && call.actor.Proven && call.actor.ID != "", true)
 	},
+	callerWorkflowWaitSession: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		session := call.proves()
+		credential := call.credential()
+		return callerExpect(call.dpop && call.actor.Proven && session != "" && credential.Session == session && !credential.Delegated, true)
+	},
 	callerOwnSession: func(_ *callerWorld, mount callerMount, call callerCall) callerAdmission {
 		proved := call.proves()
 		switch {

@@ -2497,6 +2497,16 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     receipt: "receipt-1",
   }),
   "workflow.task.changed": event("workflow.task.changed", { task: "review" }),
+  "workflow.wait.acknowledged": event("workflow.wait.acknowledged", {
+    wait_id: "first-wait",
+    answer_event_id: 24,
+    disposition: "received",
+  }),
+  "workflow.wait.declared": event("workflow.wait.declared", {
+    wait_id: "first-wait",
+    ask_id: "ask-1",
+    ask_revision: 7,
+  }),
 };
 
 const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {

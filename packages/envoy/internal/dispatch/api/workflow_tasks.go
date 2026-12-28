@@ -18,12 +18,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+type issueWorkflowSnapshot struct {
+	report.IssueWorkflowSnapshot
+	People   workflowstore.WorkflowPeople `json:"people"`
+	Asks     []workflowIssueAsk           `json:"asks" nullable:"false"`
+	Approval workflowApprovalBasis        `json:"approval" required:"true"`
+}
+
 func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
-	answer, err := s.readIssueWorkflow(r.Context(), key)
+	caller, ok := s.actingReader(w, r)
+	if !ok {
+		return
+	}
+	answer, err := s.readIssueWorkflow(r.Context(), key, caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -31,7 +42,7 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *server) readIssueWorkflow(ctx context.Context, key string) (answer report.IssueWorkflowSnapshot, err error) {
+func (s *server) readIssueWorkflow(ctx context.Context, key string, caller model.Actor) (answer issueWorkflowSnapshot, err error) {
 	pool, err := s.readyPool()
 	if err != nil {
 		return answer, err
@@ -45,9 +56,21 @@ func (s *server) readIssueWorkflow(ctx context.Context, key string) (answer repo
 			plan := planRecord(*workflow.Plan)
 			answer.Plan = &plan
 		}
-		answer.WorkflowIssueFacts, err = readWorkflowIssueFacts(ctx, tx, workflow)
 		answer.TaskWorkflow = &workflow.TaskWorkflow
-		return err
+		answer.WorkflowIssueFacts, err = readWorkflowIssueFacts(ctx, tx, workflow)
+		if err != nil {
+			return err
+		}
+		answer.Approval, err = readWorkflowApproval(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		answer.People, err = readWorkflowPeopleFor(ctx, tx, key, caller)
+		if err != nil {
+			return err
+		}
+		answer.Asks = workflowIssueAsks(answer.People)
+		return nil
 	})
 	return answer, err
 }

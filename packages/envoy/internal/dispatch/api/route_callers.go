@@ -60,6 +60,7 @@ const (
 	callerIssuePlan
 	callerTaskExecutionDaemon
 	callerTaskRelease
+	callerWorkflowWaitSession
 )
 
 type callerKindFacts struct {
@@ -219,6 +220,12 @@ func (kind callerKind) facts() callerKindFacts {
 			lateRefuses: func(s *server, r *http.Request, actor model.Actor, _ bool) bool {
 				_, session, err := s.callerSession(r)
 				return err != nil || !session || !actor.Proven
+			}}
+	case callerWorkflowWaitSession:
+		return callerKindFacts{name: "callerWorkflowWaitSession", auth: "any", code: apicode.RoleHolderForbidden,
+			message: "write a workflow wait using your own proven session credential",
+			lateRefuses: func(_ *server, _ *http.Request, actor model.Actor, _ bool) bool {
+				return workflowPeopleSession(actor) == ""
 			}}
 	case callerPrivacyStore:
 		return callerKindFacts{name: "callerPrivacyStore", auth: "any", code: apicode.PrivacyStoreRequired, message: privacyStoreMessage,
