@@ -269,3 +269,49 @@ func TestTheRepairReadsACopyFetchedAndNeverAppliedThatExpires(t *testing.T) {
 	}
 	c.requireOneReadOf(object, lost)
 }
+
+// handBackAndExpire runs the lane until it applies floorID's copy, then publishes firstID's and
+// lastID's copies with every commit failing, so the lane fetches both and hands them back, and lets
+// the stream drop them with nothing after them. It returns their sequences.
+func (r *durableGapRig) handBackAndExpire(floorID, firstID, lastID int64) (first, last uint64) {
+	r.t.Helper()
+	r.run()
+	r.awaitFloor(r.copy(floorID))
+	failingCommits(r.ciRig)
+	first = r.copy(firstID)
+	last = r.copy(lastID)
+	testwait.Until(r.t, "the lane to fetch both copies and hand them back", func() (string, bool) {
+		info, err := r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("delivered %d, %d redelivered", info.Delivered.Stream, info.NumRedelivered),
+			info.Delivered.Stream >= last && info.NumRedelivered > 0
+	})
+	r.expire(last)
+	return first, last
+}
+
+// TestAHandedBackCopyThatExpiresIsOneProvedGapRow pins the fetch record beside the tail that a
+// hand-back starts (TestAHandedBackCopyThatExpiresWithNothingAfterItIsAnUnprovedTail): the lane's
+// last copies are handed back and expire with nothing after them, so the tail runs from the first
+// of them, and their fetch rows prove the same copies lost once the floor passes them. The lane
+// holds one gap row and one loss range for them, each the durable's proof. Mutant: no fetch record
+// (the span stays unproved; fails).
+func TestAHandedBackCopyThatExpiresIsOneProvedGapRow(t *testing.T) {
+	t.Parallel()
+	r := newDurableGapRig(t, time.Minute)
+	first, last := r.handBackAndExpire(91251, 91252, 91253)
+	want := []durableGapRange{{int64(first), int64(last)}}
+	testwait.Until(t, "the fetch rows to prove the handed-back copies lost", func() (string, bool) {
+		gaps, loss := r.proved("ci_event_gaps"), r.proved("ci_loss_recovery")
+		return fmt.Sprintf("proved gaps %v, proved loss ranges %v; gaps %v, loss ranges %v", gaps, loss,
+			r.ranges("ci_event_gaps"), r.ranges("ci_loss_recovery")), slices.Equal(gaps, want) && slices.Equal(loss, want)
+	})
+	if gaps := r.ranges("ci_event_gaps"); !slices.Equal(gaps, want) {
+		t.Errorf("the lane holds gap rows %v for the handed-back copies, want one row %v", gaps, want)
+	}
+	if loss := r.ranges("ci_loss_recovery"); !slices.Equal(loss, want) {
+		t.Errorf("the lane holds loss ranges %v for the handed-back copies, want one range %v", loss, want)
+	}
+}
