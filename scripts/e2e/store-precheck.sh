@@ -318,56 +318,9 @@ store_level() {
   sql "$1" "select case when exists (select 1 from schema_version where version > $old_newest) then 'upgrade-recorded'
     when exists (select 1 from schema_version where version = $old_newest) then 'old' else 'older' end"
 }
+cold_path_table=$root/packages/daemon/internal/store/testdata/cold-path-classes.txt
 cold_class_values() {
-  cat <<'SQL'
-  (10, 'claim.suspended.operator', '259:33 301:52', true),
-  (11, 'claim.suspended.controller', '259:33 301:52', true),
-  (12, 'claim.suspended.released_idle', '258:178 301:52', false),
-  (13, 'claim.suspended.released_by_open_pause', '258:178 301:52', false),
-  (14, 'claim.suspended.project_release', '301:49-52 306:31-36', false),
-  (15, 'claim.suspended.daemon', '301:52', false),
-  (16, 'claim.suspended.exit', '301:52,54', false),
-  (17, 'claim.suspended.no_source', '301:52', false),
-  (18, 'claim.suspended.kept_phase_task', '258:178 259:33 301:52 305:31-33', true),
-  (19, 'claim.suspended.locator', '301:52', false),
-  (20, 'claim.suspended.step_suspended', '301:56', false),
-  (21, 'claim.retired.stop_marked', '303:23 304:93', true),
-  (22, 'claim.retired.start_outlived', '303:24', true),
-  (23, 'claim.retired.unmarked', '304:92-93 305:31-33', false),
-  (24, 'claim.launch_uncertain', '304:94', false),
-  (30, 'pause.open', '302:21-23', false),
-  (31, 'pause.owed_stop', '302:21-23', false),
-  (32, 'pause.held_wake', '258:192', false),
-  (33, 'pause.pod_hold', '258:197', false),
-  (34, 'pause.replacement_hold', '258:190', false),
-  (40, 'release.idle.uncommitted', '258:155-159,186-187', false),
-  (41, 'release.idle.uncommitted.start_added', '258:161-177', false),
-  (42, 'release.idle.uncommitted.rows_deleted', '258:155-159', false),
-  (43, 'release.idle.committed', '258:186 356:89,96', false),
-  (44, 'release.idle.recorded', '356:95-96', false),
-  (45, 'release.unowned', '356:89-96', false),
-  (46, 'release.queued.teardown', '258:155-159 356:89', false),
-  (47, 'release.queued.role_stop', '258:155-159,183', false),
-  (48, 'release.queued.workspace_check', '258:155-159 356:90-92', false),
-  (49, 'release.resume_mark', '258:160', false),
-  (50, 'release.history', '356:95', false),
-  (51, 'release.session_snapshot', '356:94', false),
-  (52, 'release.give_up', '258:196', false),
-  (53, 'release.unowned_operator_hold', '259:38', false),
-  (60, 'wake.open', '258:192', false),
-  (61, 'wake.backstop_armed', '258:194', false),
-  (62, 'wake.backstop_start', '300:18', false),
-  (63, 'wake.exit_start', '301:54', false),
-  (64, 'stop.queued_suspend', '301:53', false),
-  (65, 'wake.listener_report', '258:195', false),
-  (70, 'hold.person', '231252:62-70,543-585', true),
-  (71, 'hold.daemon', '231252:62-70,543-585', false),
-  (72, 'notice.hold_notices', '231252:591', false),
-  (80, 'task.branch_prep', '031636:88-92 031758:44-45', false),
-  (81, 'task.git_writes', '031636:79-95', false),
-  (82, 'task.join_wait', '031636', false),
-  (90, 'notice.controller_provider_errors', '355:19', false)
-SQL
+  awk -F'[(,]' '/^ *\(/ && $2 + 0 >= 10' "$cold_path_table"
 }
 cold_marks="(select m.*, exists (select 1 from pod_releases p where p.issue_release_id = m.id) as recorded from issue_releases m)"
 cold_open_pause_claims="select s.claim from project_pause_stops s join project_pauses p on p.id = s.pause_id where p.ended_at is null"
@@ -464,7 +417,7 @@ with
 found(name, issue) as (
 $(cold_found_sql)
 ),
-classes(ord, name, migration, stops) as (values
+classes(ord, name, migration, effect, stops) as (values
 $(cold_class_values)
 ),
 counted as (
@@ -2154,7 +2107,7 @@ if [ -n "$candidate_tree" ]; then
   new_versions=$(find "$candidate_tree/packages/daemon/internal/store/migrations" -maxdepth 1 -name '*.up.sql' -printf '%f\n' |
     cut -d_ -f1 | sort -un | awk -v old="$old_newest" '$1 > old' | jq -Rsc 'split("\n") | map(select(. != "") | tonumber)')
   cold_map=$(sql postgres "select json_agg(json_build_object('class', name, 'migration', migration, 'stops', stops) order by ord)
-      from (values $(cold_class_values)) as c(ord, name, migration, stops)" |
+      from (values $(cold_class_values)) as c(ord, name, migration, effect, stops)" |
     jq -c --argjson versions "$new_versions" 'map({key: .class, value: {stops, migration, versions: [.migration | split(" ")[] | split(":")[0] as $s
       | select($s | test("^[0-9]+$")) | [$versions[] | select(tostring | endswith($s))] | select(length == 1) | .[0]]}}) | from_entries')
 fi
