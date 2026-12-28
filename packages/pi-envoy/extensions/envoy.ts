@@ -4686,7 +4686,11 @@ function installDelivery(
 
   const tellGapNotice = (notice: ConsumerGapNotice): void => {
     logger.warn(`envoy: ${notice.message}`);
-    sendNotice(gapNoticeText(notice));
+    if (notice.kind === "retention_gap") {
+      notify(vars.activeSessionContext, `envoy: ${notice.message}`, "info");
+    } else {
+      sendNotice(gapNoticeText(notice));
+    }
   };
 
   const ledger: DeliveryLedger | undefined =

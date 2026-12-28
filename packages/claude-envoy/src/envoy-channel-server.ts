@@ -1730,11 +1730,15 @@ function installChannelSetup<Host extends object, Mod>(
   const dedupe = createDeliveryDedupe()
   let ledgerBound: string | undefined
 
-  const tellGapNotice = (notice: ConsumerGapNotice): void => {
-    showNotice(gapNoticeText(notice)).catch((error: unknown) => {
+  const tellGapNotice = (notice: ConsumerGapNotice): Promise<void> => {
+    const shown = notice.kind === "retention_gap"
+      ? showStatus(gapNoticeText(notice))
+      : showNotice(gapNoticeText(notice))
+    return shown.catch((error: unknown) => {
       sessionStderr(
         `envoy-channel: ${notice.message} (the session could not be told — ${messageFor(error)})\n`,
       )
+      throw error
     })
   }
 
