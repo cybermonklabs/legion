@@ -116,6 +116,7 @@ func TestATemplateBuildWaitsOutALockHolderPastTheRunnersAttempts(t *testing.T) {
 		ctx := testwait.Context(t)
 		database, _, pid := holdAsksForTemplateBuild(t, ctx)
 		giveUp := time.Now().Add(pgmigrate.LockTimeout + pgmigrate.LockTimeoutRetryPause)
+		database.SetLockingDeadlineForTest(pgmigrate.DeadlineForTest(giveUp, true))
 		lockTimeout, err := migrateTemplate(ctx, database, giveUp, true)
 		if returned := time.Now(); returned.Before(giveUp) {
 			t.Errorf("template build returned %v before the give-up; want once its one wait ended there", giveUp.Sub(returned))
@@ -239,7 +240,7 @@ func TestATemplateRetirementUsesItsBoundsWithoutChangingProduction(t *testing.T)
 }
 
 // Read the session's settings immediately before each real CREATE INDEX statement, then build
-// again on a store Open answered: the template's bounds must not replace production's
+// again on a new store from TracedStore: the template's bounds must not replace production's
 // five-minute lock bound or its build settings.
 func TestATemplateSearchIndexBuildUsesItsBoundsWithoutChangingProduction(t *testing.T) {
 	t.Parallel()
