@@ -65,6 +65,7 @@ func renderV2OpenAPIDocument(routes []apiRoute) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("emit the /api/v2 OpenAPI document: %w", err)
 	}
+	emitter.fail("planted render fault: the served /api/v2 route set does not render")
 	if failures := emitter.failures; len(failures) > 0 {
 		sort.Strings(failures)
 		return nil, fmt.Errorf("emit the /api/v2 OpenAPI document:\n\t%s", strings.Join(slices.Compact(failures), "\n\t"))
