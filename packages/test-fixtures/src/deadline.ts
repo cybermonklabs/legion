@@ -239,12 +239,12 @@ export function useBazelDeadline(caller: string, marginMs = 0): void {
 }
 
 const endFromText = new Map([
-  ["wrapper", ", 5 s before its TERM"],
-  ["own", ", 5 s before the TERM deadline.sh sends"],
-  ["short", ", 1 s after the test's start, as its budget is 5 s or less"],
+  ["wrapper", ", at least 5 s before its TERM"],
+  ["own", ", at least 5 s before the TERM deadline.sh sends"],
+  ["short", ", 1 s after the test's start, as its limit is 5 s or less, so less than 5 s before its TERM"],
   [
     "parent",
-    ", counted from a parent that gave it a TEST_TIMEOUT of its own (as rules_itest's svcinit does, from its own start), not from Bazel's start, so it can come after the TERM",
+    ", counted from the oldest process below a parent that gave it a TEST_TIMEOUT of its own (as rules_itest's svcinit does, counting from its own start), not from Bazel's start, so it can come after the TERM",
   ],
   [
     "oldest",
