@@ -1,12 +1,15 @@
 package main
 
-import "strings"
+import (
+	"bytes"
+	"slices"
+	"strings"
+)
 
 var (
 	leanTypeStarts     = map[string]bool{":": true, "→": true, ">": true, ":=": true}
 	leanCommandAttach  = map[string]bool{"local": true, "scoped": true, "in": true}
 	leanGrammarOptions = map[string]bool{"name": true, "priority": true, "kind": true}
-	leanOwnAtoms       = map[string]bool{"//": true, "<-": true}
 )
 
 type leanGrammar struct {
@@ -65,13 +68,13 @@ func (g *leanGrammar) declare(ended bool) {
 	if n := len(tokens); command == "syntax" && !abbreviates {
 		ended = ended && n > 2 && string(tokens[n-2].text) == ":" && tokens[n-1].isName()
 	}
-	g.raw = g.raw || !ended
+	g.raw = g.raw || !ended || !leanGrammarCloses(tokens)
 	interpolates := false
 	for _, token := range tokens {
 		switch {
 		case token.kind == leanString:
 			atom, plain := leanAtom(token)
-			g.raw = g.raw || !plain || !leanLexesAlone(atom)
+			g.raw = g.raw || !plain || !leanTokenIsListed(atom) && !leanTokenEndsAlone(atom)
 		case string(token.text) == "$":
 			g.raw = true
 		case string(leanLastPart(token.text)) == "interpolatedStr":
@@ -87,6 +90,46 @@ func (g *leanGrammar) declare(ended bool) {
 	} else {
 		g.raw = true
 	}
+}
+
+func leanGrammarCloses(tokens []leanToken) bool {
+	const group, atomic = 'g', 'a'
+	var open []byte
+	closes := func(opener byte) bool {
+		if len(open) == 0 || open[len(open)-1] != opener {
+			return false
+		}
+		open = open[:len(open)-1]
+		return true
+	}
+	for i, token := range tokens {
+		switch {
+		case token.kind == leanString:
+			atom, _ := leanAtom(token)
+			parts := leanLexer{rest: []byte(atom), inLeanToken: true}
+			for part := parts.next(false); part.kind != leanEnd; part = parts.next(false) {
+				switch mark := part.text[0]; mark {
+				case '(', '[', '{':
+					open = append(open, mark)
+				case ')', ']', '}':
+					if !closes(map[byte]byte{')': '(', ']': '[', '}': '{'}[mark]) {
+						return false
+					}
+				}
+			}
+		case string(token.text) == "(" && i > 0 && string(tokens[i-1].text) == "atomic":
+			open = append(open, atomic)
+		case string(token.text) == "(":
+			open = append(open, group)
+		case string(token.text) == ")":
+			if at := bytes.LastIndexAny(open, string([]byte{group, atomic})); at >= 0 && open[at] == atomic {
+				open = slices.Delete(open, at, at+1)
+			} else if !closes(group) {
+				return false
+			}
+		}
+	}
+	return len(open) == 0
 }
 
 func leanLeadingWord(tokens []leanToken) (word string, exact bool) {
@@ -119,32 +162,6 @@ func leanAtom(token leanToken) (atom string, plain bool) {
 		return "", false
 	}
 	return strings.ReplaceAll(strings.TrimSpace(quoted[1:len(quoted)-1]), "\x00", `\`), true
-}
-
-func leanLexesAlone(atom string) bool {
-	if leanOwnAtoms[atom] {
-		return true
-	}
-	if atom == "" || strings.Contains(atom, "«") || strings.Contains(atom, "@[") {
-		return false
-	}
-	lexer := leanLexer{rest: []byte(atom)}
-	var last leanToken
-	for tokens := 0; ; tokens++ {
-		token := lexer.next(false)
-		switch token.kind {
-		case leanEnd:
-			end := last.text[len(last.text)-1]
-			return tokens == 1 || end != '-' && end != '/' && (last.kind != leanDot || len(last.text) > 1)
-		case leanOther, leanName, leanDot, leanPipeDot, leanBar, leanMinus, leanListStart, leanCloseBracket, leanArrow, leanDefine:
-			if token.text[0] == '\'' || token.text[0] == '`' {
-				return false
-			}
-		default:
-			return false
-		}
-		last = token
-	}
 }
 
 func (t leanToken) isName() bool {

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -223,7 +224,6 @@ func TestLeanPlaceholdersCountsStandaloneTokensInCode(t *testing.T) {
 		{"a file's own macros and notations", "local macro \"swap_regs \" \"[\" hs:term,* \"]\" : tactic => `(tactic| simp [$hs,*])\nlocal notation \"Idx\" => f\ninfixl:65 \" ⊎ \" => g\n" +
 			"notation:max (priority := low) \"●{\" a \"}\" => h a\nsyntax (name := b) \"b \" term:max (\" using \" term)? : term\nscoped elab \"c\" x:term : tactic => do\n  run x\n" +
 			"syntax pair := \"(\" term \"\\\\\" term \")\"\nmacro_rules | `(b $x) => `($x)\n/-- d -/\n@[simp] private theorem a : p := by sorry", 1},
-		{"a block comment left open", "/- sorry", 0},
 		{"a string", `"sorry" ++ s!"admit" ++ "-- /-" ++ sorry`, 1},
 		{"a string with escapes", `"\" sorry \\" sorry`, 1},
 		{"a string over lines", "\"a\nsorry\nb\" (by admit)", 1},
@@ -389,6 +389,99 @@ func TestLeanReadsEachLiteralAsTheToolchainDoes(t *testing.T) {
 				t.Errorf("placeholders of %q = %d, certain %v; want %d", row.term, got, certain, row.want)
 			}
 		})
+	}
+}
+
+func TestLeanReadsEachTokenToItsEnd(t *testing.T) {
+	t.Parallel()
+	const uncertain = -1
+	for _, row := range []struct {
+		name, text string
+		want       int
+	}{
+		{"a command and a term", "#check sorry", 1},
+		{"a command that runs into a term", "#checksorry", uncertain},
+		{"a command that starts with another", "#guard_msgs in\nexample := sorry", 1},
+		{"a command that ends in a mark", "#eval! sorry", 1},
+		{"a command that ends in a mark and runs into a term", "#eval!sorry", uncertain},
+		{"a subtype", "example := {x // sorry}", 1},
+		{"a subtype that runs into a term", "example := {x //sorry}", 1},
+		{"a subtype whose predicate starts with a minus", "example := {x //-sorry = x} -- -/", uncertain},
+		{"a bind", "example := do let x <- sorry; x", 1},
+		{"a bind that runs into a term", "example := do let x <-sorry; x", 1},
+		{"a bind of a term that starts with a minus", "example := do\n  let x <--sorry\n  x", uncertain},
+		{"a complement of a numeral", "example := [~~~15, ~~~0xFF, sorry]", 1},
+		{"a double bit after a term", "example := n 1~1 sorry", 1},
+		{"a double bit that runs into a numeral", "example := n 1~1e5sorry", uncertain},
+		{"a double bit before a term with no blank", "example := n x~1sorry", 1},
+		{"a symbol of a package", "example := [x ## sorry, x ##sorry]", 2},
+		{"a big operator", "example := [∗] sorry", 1},
+		{"a big operator that runs into a term", "example := [∗]sorry", 1},
+		{"a big operator before a character", "example := [∗]'\"' sorry \"'\"'a'", uncertain},
+		{"a telescope", "example := ∃.. sorry", 1},
+		{"a telescope that runs into a range", "example := ∃...sorry", uncertain},
+		{"a pipe before a field", "example := (x |>.1) |> sorry", 1},
+		{"a file's own token of one part", "macro:max \"◆\" : term => `(0)\nexample := n ◆sorry", 1},
+		{"a file's own token with a symbol at its end", "macro:max \"a◆\" : term => `(0)\nexample := n a◆sorry", 1},
+		{"a file's own token with a colon at its end", "macro:max \"◆:\" : term => `(0)\nexample := n ◆: sorry", 1},
+		{"a file's own token with an equals sign at its end", "macro:max \"◆=\" : term => `(0)\nexample := n ◆= sorry", 1},
+		{"a file's own token with an attribute's start at its end", "macro:max \"◆@[\" : term => `(0)\nexample := [n ◆@[ sorry]", uncertain},
+		{"a file's own token with a name at its end", "macro:max \"◆a\" : term => `(0)\nexample := n ◆asorry", uncertain},
+		{"a file's own token with a digit at its end", "macro:max \"◆1\" : term => `(0)\nexample := n ◆1e5sorry", uncertain},
+		{"a file's own token with a bracket at its end", "macro:max \"◆]\" : term => `(0)\nexample := [n ◆]'\"', sorry, \"'\"]", uncertain},
+		{"a file's own token with a minus at its end", "macro:max \"◆-\" : term => `(0)\nexample := f ◆--sorry", uncertain},
+		{"a file's own token with a raw string's start at its end", "macro:max \"◆r#\" : term => `(0)\nexample := [n ◆r#\"a\", sorry] -- \"#", uncertain},
+		{"a file's own token that starts one of Lean's", "syntax \"#chec\" term : command\nexample := sorry", uncertain},
+		{"a file's own token that is one of a package", "syntax term \"~1\" : term\nexample := f 1~1 sorry", 1},
+		{"a file's own brackets", "syntax atomic(\"⟦{\") term (\"(\" term \")\")? \"}⟧\" : term\nexample := s!\"{⟦{ 1 }⟧}\" ++ sorry", 1},
+		{"a file's own brace that nothing closes", "notation \"◆\" a:max \"{\" b:max \"⟩\" => a\nexample := s!\"{◆ 1 { 2 ⟩}\" ++ f sorry ++ \"}\"", uncertain},
+		{"a file's own brace that opens nothing", "notation \"◆\" a:max \"}\" => a\nexample := sorry", uncertain},
+		{"a file's own bracket that only some text closes", "syntax \"[\" term (\"]\")? : term\nexample := sorry", uncertain},
+		{"a file's own bracket that only some text opens", "syntax \"◆\" (\"⟦[\")? term \"]\" : term\nexample := sorry", uncertain},
+		{"a file's own brackets that cross", "syntax \"◆(\" term \"[\" term \")\" term \"]\" : term\nexample := sorry", uncertain},
+		{"a block comment left open", "example := sorry /-", uncertain},
+		{"a block comment left open inside another", "example := 1 /- /- -/ sorry", uncertain},
+		{"a comment whose first character cannot start another", "example := /-/- a -/ sorry -- -/", 1},
+		{"a comment that a slash and its end close", "example := /-/ a -/ sorry", 1},
+		{"a doc comment and a module comment with another inside", "/-!/- a -/ sorry -/\n/--/- a -/ sorry -/\nexample := sorry", 1},
+		{"a doc comment left open", "example := 1\n/-- sorry", uncertain},
+		{"a doc comment that its own slash does not close", "example := 1\n/--/", uncertain},
+		{"a module comment left open", "example := 1\n/-! sorry", uncertain},
+		{"a comment left open before the imports", "/- import Lean", uncertain},
+		{"a line comment at the file's end", "example := sorry -- a", 1},
+		{"a tab between tokens", "example :=\tsorry", uncertain},
+		{"a tab at a doc comment's start", "/--\ta -/\nexample := sorry", uncertain},
+		{"a carriage return alone at a doc comment's start", "/--\ra -/\nexample := sorry", uncertain},
+		{"a tab after a comment at a module comment's start", "/-! /- a -/ -- b\n\t -/\nexample := sorry", uncertain},
+		{"a tab in a doc comment's text", "/-- a\t -/\nexample := sorry", 1},
+		{"a tab after another doc comment in a doc comment", "/-- /-- a -/\t -/\nexample := sorry", 1},
+		{"a tab in a comment and a string", "example := (sorry, \"\t\") -- \t\n/- \t -/", 1},
+		{"lines that end in a carriage return", "example :=\r\n  sorry\r\n", 1},
+		{"a carriage return alone", "example :=\rsorry", uncertain},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			got, certain := leanPlaceholders([]byte(row.text))
+			if certain != (row.want != uncertain) || certain && int(got) != row.want {
+				t.Errorf("placeholders of %q = %d, certain %v; want %d", row.text, got, certain, row.want)
+			}
+		})
+	}
+}
+
+func TestLeanListsNoTokenThatEndsAlone(t *testing.T) {
+	t.Parallel()
+	listed := 0
+	for first, tokens := range leanTokens() {
+		for _, token := range tokens {
+			listed++
+			if r, _ := utf8.DecodeRune(token); r != first || leanTokenEndsAlone(string(token)) || !leanTokenIsListed(string(token)) {
+				t.Errorf("leantokens.txt lists %q under %q; the scan finds its end without the list", token, first)
+			}
+		}
+	}
+	if listed < 100 {
+		t.Errorf("leantokens.txt lists %d tokens", listed)
 	}
 }
 
@@ -1082,6 +1175,61 @@ func TestGitFactsReadsALetterBeforeAStringAsAName(t *testing.T) {
 	}
 }
 
+func TestGitFactsRecordsNoFallingCountFromTextThatLeanReadsOtherwise(t *testing.T) {
+	t.Parallel()
+	const mixed = "import Lean\nmacro \"◆a\" : term => `(0)\nmacro \"n \" x:term:max y:term:max : term => `(($x : Nat) + $y)\n"
+	const numeral = "import Lean\nsyntax:max term:max \"~1\" : term\nmacro_rules | `($x~1) => `($x)\nsyntax \"n \" term:max term:max : term\n" +
+		"macro_rules | `(n $x $y) => `(($x : Nat) + $y)\ndef e5sorry : Nat := 2\n"
+	rows := []struct {
+		name, module, after string
+		count               *uint32
+	}{
+		{"a proof", "", "def a : Nat := 1\n", countOf(0)},
+		{"a token that ends in a letter before a placeholder", "", mixed + "def a : Nat := n ◆asorry\n", nil},
+		{"a token that ends in a digit before a name", "", numeral + "def a : Nat := n 1~1e5sorry\n", nil},
+		{"an imported token that ends in a letter", mixed, "def a : Nat := n ◆asorry\n", nil},
+		{"an imported token that ends in a digit", numeral, "def a : Nat := n 1~1e5sorry\n", nil},
+		{"an imported file that reads past the end of a token", "def b : Nat := n 1~1e5\n", "def a : Nat := 1\n", nil},
+		{"an imported file that does not", "def b : Nat := n 1~1 e5\n", "def a : Nat := 1\n", countOf(0)},
+		{"a command of Lean's before a placeholder", "", "#checksorry\n", nil},
+		{"a symbol of Lean's before a minus", "", "def a : Type := {x : Int //-sorry = x} -- -/\n", nil},
+		{"a grammar that leaves a brace open", "", "import Lean\nnotation \"◆\" a:max \"{\" b:max \"⟩\" => (a + b : Nat)\n" +
+			"def a : String := s!\"{◆ 1 { 2 ⟩}\" ++ toString (sorry : Nat) ++ \"}\"\n", nil},
+		{"an escaped brace whose form is imported", "", "import Lean\ndef a := m!\"\\{sorry}\"\n", countOf(0)},
+		{"an escaped brace whose form is not imported", "", "def m! (s : String) := s\ndef a := m!\"\\{sorry}\"\n", nil},
+		{"a comment left open", "", "def a : Nat := 1 /- sorry\n", nil},
+		{"a doc comment left open", "", "def a : Nat := 1\n/-- sorry\n", nil},
+		{"a module comment left open", "", "def a : Nat := 1\n/-! sorry\n", nil},
+		{"a tab", "", "def a : Nat :=\t1\n", nil},
+	}
+	before, after, want := map[string]string{}, map[string]string{}, make([]proofFile, len(rows))
+	for i, row := range rows {
+		path := fmt.Sprintf("Linux/lib/a/C%02d/Proof.lean", i)
+		before[path], after[path] = "def a : Nat := sorry\n", row.after
+		if row.module != "" {
+			before[fmt.Sprintf("Linux/B%02d.lean", i)] = row.module
+			after[path] = fmt.Sprintf("import Linux.B%02d\n", i) + row.after
+		}
+		want[i] = proofFile{OldPath: path, NewPath: path, Status: "modified", Before: countOf(1), After: row.count}
+		if row.count != nil {
+			want[i].Complete = 1
+		}
+	}
+	h := newProofHistory(t, proofRepo, before)
+	got := h.only(3, h.landed("Prove them (#5)", after))
+	if len(got.Files) != len(rows) {
+		t.Fatalf("proof evidence = %s", describeProof(got))
+	}
+	if got.Evidence != "incomplete" {
+		t.Errorf("proof evidence = %s, want incomplete", got.Evidence)
+	}
+	for i, row := range rows {
+		if !reflect.DeepEqual(got.Files[i], want[i]) {
+			t.Errorf("%s: %s\nwant %s", row.name, describeProof(gitMergeProofRow{Files: got.Files[i : i+1]}), describeProof(gitMergeProofRow{Files: want[i : i+1]}))
+		}
+	}
+}
+
 func TestGitFactsReadsAFormThatInitLacksOnlyWhereLeanIsImported(t *testing.T) {
 	t.Parallel()
 	const path = "Linux/lib/a/A/Proof.lean"
@@ -1102,6 +1250,12 @@ func TestGitFactsReadsAFormThatInitLacksOnlyWhereLeanIsImported(t *testing.T) {
 				}
 				wantProofs(t, h.only(3, sha), evidence, want)
 			})
+		}
+		for message, interpolates := range map[string]bool{"{sorry}": true, `\{sorry}`: true, `\{`: true, "sorry": false, `\\ sorry`: false} {
+			source := readLean([]byte("def a := "+form+" \""+message+"\"\n"), nil)
+			if !source.certain || source.needsLean != (interpolates && !fromInit) {
+				t.Errorf("%s %q: certain %v, needs Lean %v", form, message, source.certain, source.needsLean)
+			}
 		}
 	}
 }
@@ -1548,11 +1702,11 @@ func TestTheAuditOfTheLeanPackagesIsOfThisScan(t *testing.T) {
 	_, audit, _ := strings.Cut(leanPackageAudit, leanAuditMark)
 	digest, rows, _ := strings.Cut(audit, "\n")
 	if digest != leanAuditDigest(rows) {
-		t.Error("leanpackages.txt was not written by this version of the scan (lean*.go, leanparsers.txt and leantoolchain.txt), or its lines were changed by hand. " +
+		t.Error("leanpackages.txt was not written by this version of the scan (lean*.go, leanparsers.txt, leantokens.txt and leantoolchain.txt), or its lines were changed by hand. " +
 			"Run the audit again: vendor/fetch-packages.sh in a checkout of the audited repository, then event-jobs audit-lean-packages <checkout>, " +
 			"and put all it prints in place of the lines under the header of leanpackages.txt")
 	}
-	for _, file := range []string{"lean.go", "leangrammar.go", "leanlake.go", "leanmodules.go", "leanpackages.go", "leanparsers.go", "leanparsers.txt", "leanplaceholders.go", "leantoolchain.txt"} {
+	for _, file := range []string{"lean.go", "leangrammar.go", "leanlake.go", "leanmodules.go", "leanpackages.go", "leanparsers.go", "leanparsers.txt", "leanplaceholders.go", "leantokens.go", "leantokens.txt", "leantoolchain.txt"} {
 		if text, err := leanScanSources.ReadFile(file); err != nil || len(text) == 0 {
 			t.Errorf("the digest does not cover %s: %v", file, err)
 		}

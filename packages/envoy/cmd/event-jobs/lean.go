@@ -50,7 +50,7 @@ var leanOperators = []struct {
 	text string
 	kind leanKind
 }{
-	{"|>.", leanPipeDot}, {"|||", leanOther}, {"||", leanOther}, {"<|", leanOther}, {"|", leanBar},
+	{"~~~", leanOther}, {"|>.", leanPipeDot}, {"|||", leanOther}, {"||", leanOther}, {"<|", leanOther}, {"|", leanBar},
 	{"<;>", leanTacticStart}, {"...", leanDot}, {"..", leanDot}, {".", leanDot}, {"-", leanMinus},
 	{"@[", leanListStart}, {"[", leanListStart}, {",", leanListStart}, {"]'", leanCloseBracket}, {"]", leanCloseBracket},
 	{"×'", leanOther}, {"Σ'", leanOther}, {"⊕'", leanOther}, {"#'", leanOther}, {"=>", leanArrow}, {":=", leanDefine},
@@ -169,6 +169,7 @@ type leanLexer struct {
 	opensLine     bool
 	linesUsed     int
 	interpolators map[string]bool
+	inLeanToken   bool
 }
 
 func (l *leanLexer) next(interpolated bool) leanToken {
@@ -177,6 +178,9 @@ func (l *leanLexer) next(interpolated bool) leanToken {
 	}
 	line := l.line
 	token := l.read(interpolated)
+	if l.crossesLeanToken(len(token.text)) {
+		token.kind = leanRaw
+	}
 	token.opensLine, token.beginsLine, token.inAttribute = l.opensLine, line >= l.linesUsed, l.inAttributes > 0
 	l.rest = l.rest[len(token.text):]
 	l.opensLine = token.text[len(token.text)-1] == '\n'
@@ -241,7 +245,7 @@ func (l *leanLexer) word() (word string, line int, documented bool) {
 		if token.kind != leanBlank {
 			return string(token.text), line, documented
 		}
-		documented = documented || bytes.HasPrefix(token.text, []byte("/--")) || bytes.HasPrefix(token.text, []byte("/-!"))
+		documented = documented || leanOpensDoc(token.text)
 	}
 }
 
@@ -254,8 +258,15 @@ func (l *leanLexer) read(interpolated bool) leanToken {
 	text, level := l.rest, len(l.openBraces)-1
 	of := func(kind leanKind, width int) leanToken { return leanToken{kind: kind, text: text[:width]} }
 	switch text[0] {
-	case ' ', '\t', '\r', '\n':
+	case ' ', '\n':
 		return of(leanBlank, 1)
+	case '\r':
+		if bytes.HasPrefix(text, []byte("\r\n")) {
+			return of(leanBlank, len("\r\n"))
+		}
+		return of(leanUncertain, 1)
+	case '\t':
+		return of(leanUncertain, 1)
 	case '"':
 		return l.readString(leanString, 1, interpolated)
 	case '{':
@@ -295,7 +306,11 @@ func (l *leanLexer) read(interpolated bool) leanToken {
 		return of(leanBlank, until(text, "\n"))
 	}
 	if bytes.HasPrefix(text, []byte("/-")) {
-		return of(leanBlank, leanBlockComment(text))
+		width, closed := leanBlockComment(text)
+		if !closed || leanOpensDoc(text) && leanRefusesBlankIn(text[:width]) {
+			return of(leanUncertain, width)
+		}
+		return of(leanBlank, width)
 	}
 	if width, closed := leanRawString(text); width > 0 && !l.afterField && !l.afterLoose {
 		if !closed {
@@ -370,7 +385,7 @@ func (l *leanLexer) readString(kind leanKind, from int, interpolated bool) leanT
 		case '\\':
 			width, valid := leanEscape(l.rest[i:], true)
 			if bytes.HasPrefix(l.rest[i:], []byte(`\{`)) {
-				valid = interpolated
+				token.brace, valid = true, interpolated
 			}
 			if !valid {
 				token.kind = leanUncertain
@@ -497,12 +512,8 @@ func until(text []byte, end string) int {
 	return len(text)
 }
 
-func leanBlockComment(text []byte) int {
-	depth, i := 1, len("/-")
-	if bytes.HasPrefix(text, []byte("/--")) {
-		i = len("/--")
-	}
-	for i+1 < len(text) {
+func leanBlockComment(text []byte) (width int, closed bool) {
+	for depth, i := 1, len("/--"); i+1 < len(text); {
 		switch string(text[i : i+2]) {
 		case "/-":
 			depth++
@@ -511,13 +522,28 @@ func leanBlockComment(text []byte) int {
 			depth--
 			i += 2
 			if depth == 0 {
-				return i
+				return i, true
 			}
 		default:
 			i++
 		}
 	}
-	return len(text)
+	return len(text), false
+}
+
+func leanOpensDoc(text []byte) bool {
+	return bytes.HasPrefix(text, []byte("/--")) || bytes.HasPrefix(text, []byte("/-!"))
+}
+
+func leanRefusesBlankIn(doc []byte) bool {
+	lexer := leanLexer{rest: doc[len("/--"):]}
+	for !leanOpensDoc(lexer.rest) {
+		token := lexer.next(false)
+		if token.kind != leanBlank {
+			return len(token.text) > 0 && strings.IndexByte("\t\r", token.text[0]) >= 0
+		}
+	}
+	return false
 }
 
 func leanRawString(text []byte) (width int, closed bool) {

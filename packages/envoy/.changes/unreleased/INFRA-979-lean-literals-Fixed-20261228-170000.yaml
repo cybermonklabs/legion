@@ -6,6 +6,9 @@ body: |-
   `0x1F`, and one after a quote that belongs to a token such as `]'`. A literal that Lean refuses now
   leaves the file without a count, and so does a message such as `m!"{…}"` in a file that does not
   import `Lean`.
+  A file also has no count where a token such as `#check` runs into the text after it, as in
+  `#checksorry`, where a comment is left open, and where a tab or a carriage return alone stands
+  between tokens.
 time: 2026-12-28T17:00:00Z
 custom:
   Issue: INFRA-979

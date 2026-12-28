@@ -10,6 +10,8 @@
 #   Batteries.CodeAction.Misc, Batteries.Tactic.Case, Batteries.Tactic.Congr and Iris.BI.Lib.Atomic name
 #   parsers of Lean's in their code, which may make another. No proof file reaches them.
 #   Batteries.CodeAction.Misc also names the syntax kinds that Lean gives sorry and admit.
+#   Iris.BI.Lib.InvHeap and Iris.BI.Lib.GenHeap write text such as ↦_I, where the token ↦_ of leantokens.txt
+#   ends inside what the scan reads as one name. No proof file reaches them.
 #   Iris.ProofMode.ProofModeM declares throwIPMError and throwIPMErrorAt, which interpolate a string.
 #   Iris.Std.DelabRule defines a parser, leading_parser matchAlts. It was read by hand: it takes
 #   Lean's own match arms and nothing else.
@@ -22,9 +24,9 @@
 # vendor/fetch-packages.sh in a checkout, then
 #   event-jobs audit-lean-packages <checkout>
 # and put all it prints below this header. The first line of it is a digest of the job's Lean scan
-# (lean*.go, leanparsers.txt and leantoolchain.txt) and of the lines that follow. A test fails when
+# (lean*.go, leanparsers.txt, leantokens.txt and leantoolchain.txt) and of the lines that follow. A test fails when
 # either has changed.
-# audit 22769026714b79b2dbe75fb2eadbd75750c361b65cc58c4926e6275143d866ea
+# audit 4845a7e6a7044bc883c03b9f1b2da445ebd4aa944e8e0165b4de4f4ff67cd584
 Batteries raw
 Batteries.Classes.Cast
 Batteries.Classes.Order raw
@@ -291,7 +293,7 @@ BatteriesTest.simpa
 BatteriesTest.solve_by_elim raw
 BatteriesTest.theorem_wanted raw
 BatteriesTest.trans
-BatteriesTest.tryThis
+BatteriesTest.tryThis raw
 BatteriesTest.vector raw
 BatteriesTest.where raw
 CheckImports
@@ -374,8 +376,8 @@ Iris.BI.Lib.Counterexamples throwIPMError throwIPMErrorAt
 Iris.BI.Lib.Fixpoint throwIPMError throwIPMErrorAt
 Iris.BI.Lib.FixpointBanach
 Iris.BI.Lib.Fractional throwIPMError throwIPMErrorAt
-Iris.BI.Lib.GenHeap throwIPMError throwIPMErrorAt
-Iris.BI.Lib.InvHeap throwIPMError throwIPMErrorAt
+Iris.BI.Lib.GenHeap throwIPMError throwIPMErrorAt raw
+Iris.BI.Lib.InvHeap throwIPMError throwIPMErrorAt raw
 Iris.BI.Lib.Laterable throwIPMError throwIPMErrorAt
 Iris.BI.Lib.MonoList throwIPMError throwIPMErrorAt
 Iris.BI.Lib.MonoNat throwIPMError throwIPMErrorAt
@@ -400,8 +402,8 @@ Iris.Examples.Namesets throwIPMError throwIPMErrorAt
 Iris.Examples.Proofs throwIPMError throwIPMErrorAt
 Iris.Examples.Resources throwIPMError throwIPMErrorAt
 Iris.HeapLang throwIPMError throwIPMErrorAt raw
-Iris.HeapLang.Completeness throwIPMError throwIPMErrorAt
-Iris.HeapLang.DerivedLaws throwIPMError throwIPMErrorAt
+Iris.HeapLang.Completeness throwIPMError throwIPMErrorAt raw
+Iris.HeapLang.DerivedLaws throwIPMError throwIPMErrorAt raw
 Iris.HeapLang.Instances throwIPMError throwIPMErrorAt
 Iris.HeapLang.Lib throwIPMError throwIPMErrorAt raw
 Iris.HeapLang.Lib.Arith throwIPMError throwIPMErrorAt raw
@@ -426,7 +428,7 @@ Iris.HeapLang.Linter throwIPMError throwIPMErrorAt
 Iris.HeapLang.Metatheory throwIPMError throwIPMErrorAt
 Iris.HeapLang.Notation throwIPMError throwIPMErrorAt
 Iris.HeapLang.Porting
-Iris.HeapLang.PrimitiveLaws throwIPMError throwIPMErrorAt
+Iris.HeapLang.PrimitiveLaws throwIPMError throwIPMErrorAt raw
 Iris.HeapLang.ProofMode throwIPMError throwIPMErrorAt raw
 Iris.HeapLang.ProphErasure throwIPMError throwIPMErrorAt
 Iris.HeapLang.Semantics throwIPMError throwIPMErrorAt
