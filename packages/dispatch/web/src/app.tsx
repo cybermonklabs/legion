@@ -33,7 +33,7 @@ import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
-import { armHandOff, useFocusPlace } from "./components/focus-place";
+import { armHandOff, endPressOnLeaving, useFocusPlace } from "./components/focus-place";
 import { heldPress } from "./components/held-press";
 import { armBarFor } from "./components/narrow-bar";
 import {
@@ -754,6 +754,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     [holdNavigation, inboxOnPhone, issueFrame, navigationOpen, railFits]
   );
   const navigate = useNavigate();
+  const goTo = (path: string) => {
+    if (path !== location.pathname) endPressOnLeaving();
+    navigate(path);
+  };
   const [helpSnapshot, setHelpSnapshot] = useState<readonly KeyBindingDescription[] | null>(null);
   const openHelp = useCallback(() => setHelpSnapshot(appKeymap.describe()), []);
   const [createOpen, setCreateOpen] = useState(false);
@@ -795,21 +799,21 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       id: "go-inbox",
       keys: "g i",
       label: "Go to Inbox",
-      run: () => navigate("/"),
+      run: () => goTo("/"),
     },
     {
       effect: "moves the reader",
       id: "go-agents",
       keys: "g a",
       label: "Go to Agents",
-      run: () => navigate("/agents"),
+      run: () => goTo("/agents"),
     },
     {
       effect: "moves the reader",
       id: "go-settings",
       keys: "g s",
       label: "Go to Settings",
-      run: () => navigate("/settings"),
+      run: () => goTo("/settings"),
     },
     {
       effect: "moves the reader",
@@ -818,7 +822,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       label: "Go to Documents",
       run: () => {
         if (routeProject !== undefined) {
-          navigate(buildProjectPath({ kind: "documents", project: routeProject }));
+          goTo(buildProjectPath({ kind: "documents", project: routeProject }));
         }
       },
       when: () => routeProject !== undefined,
