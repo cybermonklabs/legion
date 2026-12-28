@@ -17,7 +17,7 @@ import (
 
 const architectureImportLease = "architecture-import"
 
-const startPassPeriod = 5 * time.Minute
+const startPassPeriod = 7 * time.Minute
 
 // Run makes the importer's one pass as the process starts and returns. The pass reads each
 // enabled source no read has reached since it was saved, and each one a push marked whose import
