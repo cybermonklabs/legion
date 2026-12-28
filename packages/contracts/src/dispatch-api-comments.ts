@@ -51,6 +51,8 @@ export const commentDeliveryFields = /* @__PURE__ */ lazySchema("commentDelivery
   resolve_error: z.string().nullable(),
   reply_id: z.string().nullable(),
   created_at: z.string(),
+  first_tried_at: z.string().optional(),
+  stopped_at: z.string().optional(),
 }));
 
 export const WrittenCommentDeliverySchema = /* @__PURE__ */ lazySchema(

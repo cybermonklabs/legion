@@ -227,6 +227,9 @@ func (s *server) commentAnchorRefreshEvent(ctx context.Context, tx pgx.Tx, comme
 			return nil, fmt.Errorf("load refreshed comment %q: %w", comment.ID, err)
 		}
 		row = hydrated[0]
+		for index := range row.Deliveries {
+			row.Deliveries[index].FirstTriedAt, row.Deliveries[index].StoppedAt = nil, nil
+		}
 	}
 	anchor := *comment.Anchor
 	var payload model.CommentEventPayload
