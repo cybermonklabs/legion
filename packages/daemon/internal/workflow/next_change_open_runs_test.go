@@ -129,7 +129,7 @@ func seedGoneTasksRun(t *testing.T, rig *waitRig) {
 func seedTasksWaitingOnInputs(t *testing.T, rig *waitRig) {
 	t.Helper()
 	if _, err := rig.pool.Exec(t.Context(), `insert into plan_tasks
-		select (jsonb_populate_record(null::plan_tasks, to_jsonb(m) || jsonb_build_object('task', w.task, 'merges', false,
+		select (jsonb_populate_record(null::plan_tasks, to_jsonb(m) || jsonb_build_object('task', w.task, 'merges', false, 'does_not_merge', true,
 			'needs', jsonb_build_array(m.task), 'state', w.state, 'running_kind', w.kind, 'progress', jsonb_set(to_jsonb(m.progress), '{position}', to_jsonb(w.position)), 'step_wait', w.wait,
 			'step_wait_since', w.since, 'branch', ''))).*
 		from plan_tasks m, (values ('b', 'waiting', '', 0, '', null::timestamptz), ('c', 'passed', 'step', 1, 'attestation', $3::timestamptz))
