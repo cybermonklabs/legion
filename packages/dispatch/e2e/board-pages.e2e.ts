@@ -12,6 +12,15 @@ import { expectMountedRows, readsOf, WINDOW_VIEWPORT } from "./row-window";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
+interface BoardFocusSample {
+  readonly card: string | null;
+  readonly column: string | null;
+}
+
+interface BoardFocusWindow extends Window {
+  boardFocusSeen: BoardFocusSample[];
+}
+
 test("the Board's first load reads pages and counts, not the entire project @phone", async ({
   browser,
 }, info) => {
@@ -280,25 +289,28 @@ test("each Board column mounts one window of its cards, and a column far off scr
   const moved = triage.getByRole("article", { name: "WIN-3 Card 3" });
   await moved.focus();
   await page.evaluate(() => {
-    const seen: string[] = [];
-    (window as unknown as { boardFocusSeen: string[] }).boardFocusSeen = seen;
+    const focusWindow = window as unknown as BoardFocusWindow;
+    const seen: BoardFocusSample[] = [];
+    focusWindow.boardFocusSeen = seen;
     document.addEventListener(
       "focusin",
       (event) => {
-        const node = event.target as Element | null;
-        seen.push(
-          node?.closest("[data-board-card]")?.getAttribute("data-board-card") ??
-            node?.closest("section[data-board-column]")?.getAttribute("data-board-column") ??
-            "elsewhere"
-        );
+        const node = event.target as Element;
+        seen.push({
+          card: node.closest("[data-board-card]")?.getAttribute("data-board-card") ?? null,
+          column:
+            node.closest("section[data-board-column]")?.getAttribute("data-board-column") ?? null,
+        });
       },
       true
     );
   });
   await page.keyboard.press("Shift+L");
   await expect.poll(() => refusal !== undefined).toBe(true);
+  await expect(board.locator('[data-board-column="icebox"]')).toBeFocused();
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
   await expect(page.locator('[data-board-card="WIN-3"]')).toHaveCount(0);
+  await expect(triage.locator('[data-board-card="WIN-1"]')).toHaveCount(0);
   await refusal?.fulfill({
     body: JSON.stringify({ code: "RANK_INPUT", error: "the board changed" }),
     contentType: "application/json",
@@ -316,24 +328,20 @@ test("each Board column mounts one window of its cards, and a column far off scr
   await expect(restored, "the card the focus returned to is off screen").toBeInViewport();
   await page.waitForTimeout(1_000);
   await expect(restored, "the focus moved on after the refusal settled").toBeFocused();
-  const visited = await page.evaluate(
-    () => (window as unknown as { boardFocusSeen: string[] }).boardFocusSeen
-  );
-  expect(visited, "the focus never moved after the move, so this record proves nothing").toContain(
-    "WIN-3"
-  );
+  const visited = await page.evaluate(() => {
+    const focusWindow = window as unknown as BoardFocusWindow;
+    return focusWindow.boardFocusSeen;
+  });
+  const departure = visited.findIndex(({ column }) => column === "icebox");
+  expect(departure, "the move never landed in Icebox").toBeGreaterThanOrEqual(0);
+  expect(visited.at(-1), "focus did not end on the returned card").toEqual({
+    card: "WIN-3",
+    column: "triage",
+  });
   expect(
-    visited,
-    "the move did not land in icebox, so this check watches the wrong column"
-  ).toContain("icebox");
-  expect(
-    visited.at(-1),
-    `the focus ended somewhere other than the card: ${visited.join(", ")}`
-  ).toBe("WIN-3");
-  expect(
-    visited.slice(visited.lastIndexOf("WIN-3")).filter((place) => place === "icebox"),
-    `the focus went back to the column the move was refused into: ${visited.join(", ")}`
-  ).toStrictEqual([]);
+    visited.slice(departure + 1).filter(({ column }) => column === "icebox"),
+    `focus returned to Icebox after its initial landing: ${JSON.stringify(visited)}`
+  ).toEqual([]);
   await page.unroute("**/api/v1/issues/WIN-3");
 
   await page.reload();
@@ -396,12 +404,16 @@ test("a reader's own choice outlives a move the server refuses", async ({ page }
 
     await page.evaluate(() => window.scrollTo(0, 0));
     const todo = board.getByRole("region", { name: "Todo", exact: true });
-    await expect(todo.locator("[data-board-card]").first()).toBeVisible();
+    // The old window can still be mounted for a frame after scrollTo. Wait for
+    // the top card by key rather than choosing whichever row happens to be first.
+    const firstTodo = todo.locator('[data-board-card="CHO-301"]');
+    await expect(firstTodo).toBeVisible();
     const chosen =
       chooses === "a card of another column"
-        ? todo.locator("[data-board-card]").first()
+        ? firstTodo
         : page.locator('section[data-board-column="in_progress"]');
     await chosen.scrollIntoViewIfNeeded();
+    await expect(chosen).toBeInViewport();
     await chosen.focus();
     await expect(chosen, `the reader's choice of ${chooses} did not take the focus`).toBeFocused();
 
@@ -417,4 +429,122 @@ test("a reader's own choice outlives a move the server refuses", async ({ page }
     ).toBeFocused();
     await page.unroute("**/api/v1/issues/CHO-3");
   }
+});
+
+test("a choice made while a refused Board move reveals its card keeps focus", async ({ page }) => {
+  await createProject({ key: "LATE", name: "Late Board choice" });
+  await sql(`
+    insert into issues (key, project_key, number, title, status, created_by, rank)
+    select 'LATE-' || n, 'LATE', n, 'Card ' || n, 'triage',
+           '{"kind":"user","id":"alice"}', lpad(n::text, 7, '0')
+      from generate_series(1, 45) n
+  `);
+  await page.addInitScript(() =>
+    localStorage.setItem("dispatch.project.issue-view:alice", "board")
+  );
+  await page.setViewportSize(WINDOW_VIEWPORT);
+  let refusal: Route | undefined;
+  await page.route("**/api/v1/issues/LATE-3", async (route) => {
+    if (route.request().method() === "PATCH") refusal = route;
+    else await route.fallback();
+  });
+
+  await page.goto("/projects/LATE/issues");
+  const moved = page.locator('[data-board-card="LATE-3"]');
+  await moved.focus();
+  await page.keyboard.press("Shift+L");
+  await expect.poll(() => refusal !== undefined).toBe(true);
+  await expect(page.locator('[data-board-column="icebox"]')).toBeFocused();
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(moved).toHaveCount(0);
+  await expect(page.locator('[data-board-card="LATE-1"]')).toHaveCount(0);
+  await expect(page.locator('[data-board-card="LATE-45"]')).toBeInViewport();
+  const chosen = page.getByRole("searchbox", { name: "Search issues" });
+  await chosen.evaluate((search: HTMLElement) => {
+    const scroll = window.scrollTo.bind(window);
+    window.scrollTo = (left?: number | ScrollToOptions, top?: number) => {
+      if (
+        typeof left === "object" &&
+        (left.top ?? Infinity) < 1_000 &&
+        window.scrollY > window.innerHeight &&
+        document.querySelector('[data-board-card="LATE-3"]') === null
+      ) {
+        window.scrollTo = scroll;
+        search.focus({ preventScroll: true });
+        search.dataset.focusDuringReveal = String(document.activeElement === search);
+      }
+      if (typeof left === "number") scroll(left, top ?? 0);
+      else scroll(left);
+    };
+  });
+  await refusal?.fulfill({
+    body: JSON.stringify({ code: "RANK_INPUT", error: "the board changed" }),
+    contentType: "application/json",
+    status: 409,
+  });
+  await expect(chosen, "the reader did not choose while the card was unmounted").toHaveAttribute(
+    "data-focus-during-reveal",
+    "true"
+  );
+  await expect(moved).toBeInViewport();
+  await expect(chosen, "the pending restoration stole the reader's focus").toBeFocused();
+});
+
+test("one sideways key focuses a loaded Board card outside the mounted window", async ({
+  page,
+}) => {
+  await createProject({ key: "SIDE", name: "Sideways Board focus" });
+  await sql(`
+    insert into issues (key, project_key, number, title, status, created_by, rank)
+    select 'SIDE-' || n, 'SIDE', n,
+           case when n <= 30 then 'Card ' || n else repeat('A tall card ', 30) end,
+           case when n <= 30 then 'todo' else 'in_progress' end,
+           '{"kind":"user","id":"alice"}', lpad(n::text, 7, '0')
+      from generate_series(1, 60) n
+  `);
+  await page.addInitScript(() =>
+    localStorage.setItem("dispatch.project.issue-view:alice", "board")
+  );
+  await page.setViewportSize({ width: 1800, height: 800 });
+  await page.goto("/projects/SIDE/issues");
+  await expect(page.locator('[data-board-card="SIDE-31"]')).toBeVisible();
+  await page.locator('[data-board-card="SIDE-1"]').focus();
+  for (let press = 1; press < 20; press += 1) await page.keyboard.press("j");
+  await expect(page.locator('[data-board-card="SIDE-20"]')).toBeFocused();
+  const target = page.locator('[data-board-card="SIDE-50"]');
+  await expect(target, "the fixture must leave the sideways target undrawn").toHaveCount(0);
+  await page.keyboard.press("ArrowRight");
+  await expect(target, "one sideways key must draw and focus its target").toBeFocused();
+  await expect(target).toBeInViewport();
+  await expect(target).toBeFocused();
+});
+
+test("a Board card hands focus to its list while it is outside the mounted window", async ({
+  page,
+}) => {
+  await createProject({ key: "OFF", name: "Board focus handoff" });
+  await sql(`
+    insert into issues (key, project_key, number, title, status, created_by, rank)
+    select 'OFF-' || n, 'OFF', n, 'Card ' || n, 'triage',
+           '{"kind":"user","id":"alice"}', lpad(n::text, 7, '0')
+      from generate_series(1, 45) n
+  `);
+  await page.addInitScript(() =>
+    localStorage.setItem("dispatch.project.issue-view:alice", "board")
+  );
+  await page.setViewportSize(WINDOW_VIEWPORT);
+  await page.goto("/projects/OFF/issues");
+  const triage = page.getByRole("region", { name: "Triage", exact: true });
+  const card = triage.locator('[data-board-card="OFF-1"]');
+  await card.focus();
+  await expect(card).toBeFocused();
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(card).toHaveCount(0);
+  await expect(
+    triage.locator(":is(div, ul):has(> [data-index])"),
+    "the column's card list must take focus without scrolling the reader back"
+  ).toBeFocused();
+  await expect(triage.locator('[data-board-card="OFF-45"]')).toBeInViewport();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await expect(card, "the card must take focus back when it returns").toBeFocused();
 });

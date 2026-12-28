@@ -9,6 +9,7 @@ import { type ReactNode, useMemo } from "react";
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import type { UserState } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";
 import { RowWindow, useWindowRow } from "../../components/RowWindow";
 import { ONE_POPULATION, queryContinuation } from "../../components/row-paging";
@@ -17,7 +18,7 @@ import { dangerText, linkText } from "../../theme/shell-classes";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { AgentName, useAgentText } from "../refs/AgentName";
-import { Timestamp } from "../refs/Timestamp";
+
 import { ActivityLine } from "./ActivityLine";
 import { type ActivityItem, buildActivityItems, dateKey } from "./activity-model";
 

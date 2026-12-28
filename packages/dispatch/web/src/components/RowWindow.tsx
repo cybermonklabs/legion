@@ -20,8 +20,8 @@ import {
 } from "react";
 
 import { dangerText } from "../theme/shell-classes";
-import { WINDOW_OVERSCAN } from "./DataTable";
 import { focusLost, focusOwnStop } from "./focus-place";
+import { WINDOW_OVERSCAN } from "./list/ListFrame";
 import {
   type PagingEvent,
   type PagingShown,
@@ -50,6 +50,7 @@ export interface RowWindowOptions {
   readonly kept?: readonly string[];
   readonly enabled?: boolean;
   readonly reads?: boolean;
+  readonly sharedScroll?: boolean;
 }
 
 export const MOST_KEPT_ROWS = 3;
@@ -99,6 +100,7 @@ export function useRowWindow({
   overscan = WINDOW_OVERSCAN,
   reads = true,
   scroller,
+  sharedScroll = false,
 }: RowWindowOptions): RowWindowModel {
   const [margin, setMargin] = useState(0);
   const placed = useRef<{ keys: readonly string[]; virtualizer: AnyVirtualizer | null }>({
@@ -136,6 +138,10 @@ export function useRowWindow({
   const virtualizer = scroller === undefined ? page : box;
   const list = useRef<HTMLElement | null>(null);
 
+  // Several columns share one window. A newly measured row above the fold in a
+  // neighbouring column must not undo a scroll to the focused card.
+  if (sharedScroll) virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false;
+
   useLayoutEffect(() => {
     const node = list.current;
     if (node === null) return;
@@ -153,6 +159,7 @@ export function useRowWindow({
     const before = placed.current.keys;
     placed.current = { keys, virtualizer };
     if (before === keys || readersRow === null) return;
+    if (sharedScroll && !list.current?.contains(document.activeElement)) return;
     const from = before.indexOf(readersRow.key);
     const survivor = before.slice(Math.max(from, 0)).find((key) => keys.includes(key));
     if (survivor === undefined) return;
@@ -236,7 +243,13 @@ export function useRowWindow({
   const liveKey = after?.live.key;
   useEffect(() => {
     if (liveKey === undefined) return;
-    return latest.current?.live.subscribe(() => queueMicrotask(observe));
+    return latest.current?.live.subscribe((landedPages) => {
+      // A refresh can trim a page inside the very notification that appends it.
+      if (landedPages !== undefined && landedPages > loadedPages.current) {
+        loadedPages.current = landedPages;
+      }
+      queueMicrotask(observe);
+    });
   }, [liveKey, observe]);
   useEffect(() => {
     if (after === undefined) return;
@@ -287,7 +300,12 @@ export function useRowWindow({
     paddingTop: first === undefined ? virtualizer.getTotalSize() : first.start - margin,
     scrollToKey: (key) => {
       const index = keys.indexOf(key);
-      if (index !== -1) virtualizer.scrollToIndex(index, { align: "auto" });
+      if (index === -1) return;
+      const offset = virtualizer.getOffsetForIndex(index, "center");
+      if (!offset) return;
+      const scrollBox = scroller?.current;
+      if (scrollBox) scrollBox.scrollTo({ top: offset[0] });
+      else window.scrollTo({ top: offset[0] });
     },
   };
 }
@@ -298,7 +316,8 @@ type HeldFocus =
 
 export function useWindowFocus(
   listRef: RefObject<HTMLElement | null>,
-  keys: readonly string[]
+  keys: readonly string[],
+  focusSelector?: string
 ): {
   readonly onBlur: (event: FocusEvent<HTMLElement>) => void;
   readonly onFocus: (event: FocusEvent<HTMLElement>) => void;
@@ -332,7 +351,9 @@ export function useWindowFocus(
       const row = mountedRow(noted.key);
       if (row === null) return;
       held.current = null;
-      row.focus({ preventScroll: true });
+      const target =
+        focusSelector === undefined ? row : row.querySelector<HTMLElement>(focusSelector);
+      target?.focus({ preventScroll: true });
       return;
     }
     const list = listRef.current;

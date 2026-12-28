@@ -1,0 +1,13 @@
+# A cancel must not re-send the request it cancelled. Input 6 joins the model call of step 2, which
+# the cancel aborts before its reply: the turn ends cancelled and lists inputs 1 and 6, so the
+# turn_ended starts no turn and the cancelled request is not sent again.
+input 1 wake
+turn_started 2 1
+reply 3 1 1 more none "c1" executor
+tool_planned 4 "c1"
+tool_started 5 "c1"
+input 6 wake
+tool_result 7 "c1" ok
+cancel_requested 8
+cancel_applied 9 1 cancelled
+turn_ended 10 1 cancelled

@@ -982,7 +982,7 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 	records := record.NewStore()
 	root := runningRoot(issue, phase.Implementing)
 	const entry = 1
-	suspend, err := record.NewOutboxRow(issue, record.SuperviseRequest{Op: "suspend", Tree: issue, Role: claim.RolePlanner, Generation: 1}, time.Now().UTC())
+	suspend, err := record.NewOutboxRow(issue, record.SuperviseRequest{Op: "end_session", Tree: issue, Role: claim.RolePlanner, Generation: 1}, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1255,6 +1255,8 @@ type daemon struct {
 	client    *http.Client
 	base      string
 	stopped   atomic.Bool
+	storeOnce sync.Once
+	st        *store.Store
 }
 
 const testOwedPassRest = 10 * time.Millisecond
@@ -1444,6 +1446,9 @@ func (d *daemon) requestWithBearer(ctx context.Context, method, path string, bod
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
+	if strings.HasPrefix(path, "/legion/v1/operator/") {
+		req.Header.Set("Legion-Plugin-Contract", strconv.Itoa(api.DaemonAPIVersion()))
+	}
 	response, err := d.client.Do(req)
 	if err != nil {
 		d.t.Fatalf("%s %s: %v", method, path, err)
@@ -1575,12 +1580,42 @@ func (d *daemon) claim(token claim.Token) api.OperatorClaim {
 	return listedClaim(d.t, list.Claims, token)
 }
 
+func claimHeldIn(served api.OperatorClaim, want supervise.ClaimState, stored func() supervise.ClaimState) bool {
+	if served.State != string(api.ClaimWordOf(want)) || served.InTurn != api.InTurn(want) {
+		return false
+	}
+	return stored == nil || stored() == want
+}
+
+func (d *daemon) stored(token claim.Token) func() supervise.ClaimState {
+	return func() supervise.ClaimState {
+		d.t.Helper()
+		return storedClaimState(d.t, d.storePool(), token)
+	}
+}
+
+func (d *daemon) storePool() *store.Pool {
+	d.t.Helper()
+	d.storeOnce.Do(func() {
+		st, err := store.Open(context.Background(), d.cfg.PostgresDSN)
+		if err != nil {
+			d.t.Fatalf("open a store on the daemon's database: %v", err)
+		}
+		d.t.Cleanup(st.Close)
+		d.st = st
+	})
+	if d.st == nil {
+		d.t.Fatal("the store on the daemon's database did not open")
+	}
+	return d.st.Pool()
+}
+
 func TestTheClaimHelperReadsOneTokenAndTheInventoryStillReadsAll(t *testing.T) {
 	t.Parallel()
 	const token claim.Token = "legion-legion-legion-3-reviewer"
 	claims := []api.OperatorClaim{
-		{Token: token, State: string(supervise.StateWorking), Session: "kept-session"},
-		{Token: "legion-legion-legion-4-planner", State: string(supervise.StateRetired)},
+		{Token: token, State: string(api.ClaimWordOf(supervise.StateWorking)), InTurn: true, Session: "kept-session"},
+		{Token: "legion-legion-legion-4-planner", State: string(api.ClaimWordOf(supervise.StateQueued))},
 	}
 	for _, single := range []bool{true, false} {
 		t.Run(strconv.FormatBool(single), func(t *testing.T) {
@@ -1605,11 +1640,11 @@ func TestTheClaimHelperReadsOneTokenAndTheInventoryStillReadsAll(t *testing.T) {
 			defer server.Close()
 			d := &daemon{t: t, client: server.Client(), base: server.URL}
 			if single {
-				if got := d.claim(token); got.Token != token || got.State != "working" || got.Session != "kept-session" {
+				if got := d.claim(token); got.Token != token || !claimHeldIn(got, supervise.StateWorking, nil) || got.Session != "kept-session" {
 					t.Fatalf("single claim = %+v, want the requested working claim on its kept session", got)
 				}
-			} else if got := d.claims(); len(got) != 2 || got[0].Token != token || got[1].State != "retired" {
-				t.Fatalf("inventory = %+v, want both working and retired claims", got)
+			} else if got := d.claims(); len(got) != 2 || got[0].Token != token || !claimHeldIn(got[1], supervise.StateQueued, nil) {
+				t.Fatalf("inventory = %+v, want both working and queued claims", got)
 			}
 		})
 	}
@@ -2092,29 +2127,22 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 	})
 
 	awaitHealthz(t, cfg, done)
-	var active []string
-	deadline := time.Now().Add(60 * time.Second)
-	for {
+	testwait.Until(t, "admission to hold "+key+", moved to todo while boot listed Dispatch", func() ([]string, bool) {
 		var state struct {
 			Admission struct {
 				Active []string `json:"active"`
 			} `json:"admission"`
 		}
-		if response, err := operatorGet(context.Background(), pollClient, "http://127.0.0.1:"+strconv.Itoa(cfg.Port)+"/legion/v1/state"); err == nil {
-			err = json.NewDecoder(response.Body).Decode(&state)
-			response.Body.Close()
-			if err == nil && response.StatusCode == http.StatusOK {
-				active = state.Admission.Active
-				if slices.Contains(active, key) {
-					break
-				}
-			}
+		response, err := operatorGet(context.Background(), pollClient, "http://127.0.0.1:"+strconv.Itoa(cfg.Port)+"/legion/v1/state")
+		if err != nil {
+			return nil, false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("admission is %v, want %s, moved to todo while boot listed Dispatch", active, key)
+		defer response.Body.Close()
+		if err := json.NewDecoder(response.Body).Decode(&state); err != nil || response.StatusCode != http.StatusOK {
+			return nil, false
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return state.Admission.Active, slices.Contains(state.Admission.Active, key)
+	})
 	readsMu.Lock()
 	read := slices.Clone(reads)
 	readsMu.Unlock()

@@ -11,9 +11,9 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
-import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { CSSProperties, ReactNode, RefObject } from "react";
+import type { ReactNode, RefObject } from "react";
 import {
   createContext,
   memo,
@@ -22,54 +22,46 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
 } from "react";
-import { Link, NavigationType, useNavigationType } from "react-router-dom";
+import { NavigationType, useNavigationType } from "react-router-dom";
 
 import { type BoardReadScope, boardPageQuery, boardProjectKey } from "../../api/board-reads";
 import { projectLabelsQuery, userStateQuery } from "../../api/queries";
-import type { IssueSummary, UserState } from "../../api/types";
-import { AttentionBadge } from "../../components/Badge";
+import type { UserState } from "../../api/types";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import { Chip } from "../../components/Chip";
-import { ControlRow } from "../../components/ControlRow";
 import { EmptyState } from "../../components/EmptyState";
 import { useFocusLossOwner } from "../../components/focus-place";
+import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { ControlRow } from "../../components/list/ControlRow";
+import { IssueCard } from "../../components/list/IssueCard";
+import { OpenedLabelsContext } from "../../components/list/labels";
+import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
+import { StatusPill } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";
-import { Pill, StatusPill } from "../../components/Pill";
-import { useRowWindow } from "../../components/RowWindow";
+import { Pill } from "../../components/Pill";
+import { useRowWindow, useWindowFocus } from "../../components/RowWindow";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { copyText } from "../../lib/clipboard";
 import { firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
 import { usePageAddress } from "../../lib/page-address";
-import {
-  cardHoverBorder,
-  selectedCardBorder,
-  textMutedOnCanvas,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+import { selectedCardBorder, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
   borderStrong,
   card,
-  focusVisibleRing,
-  linkHoverText,
-  linkText,
+  listFocusRing,
   surfaceMutedBg,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { whatScrolls, whereTheReaderIs } from "../doc/readers-place";
-import { ClaimChip } from "../issue/ClaimChip";
 import { issuePriority } from "../issue/issue-priority";
-import { PRIORITY_TRIGGER_SELECTOR, PriorityControl } from "../issue/PriorityControl";
-import { ProgressChips } from "../issue/ProgressChips";
 import { ParentStatusDialog } from "../issue/parent-status/ParentStatusDialog";
-import { UnreachableRouteMarker } from "../issue/RouteReach";
-import { buildIssuePath } from "../refs/page-routes";
 import { closeRefPreview } from "../refs/RefPreview";
-import { referenceTriggerProps } from "../refs/reference-trigger";
 import { buildDispatchReference } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusOnDocument } from "../shell/roving";
@@ -104,8 +96,7 @@ import { useBoardMoves } from "./board-moves";
 import { CollapsedColumn } from "./CollapsedColumn";
 import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
 import { useIssueFilters } from "./issue-filters";
-import { LabelsGroup, OpenedLabelsContext } from "./LabelsGroup";
-import { issueIsUnread, UnreadDot } from "./UnreadDot";
+import { issueIsUnread } from "./UnreadDot";
 import { usePriorityPick } from "./usePriorityPick";
 
 const boardCollisionDetection: CollisionDetection = (args) => {
@@ -117,105 +108,12 @@ const CARD_SELECTOR = "[data-board-card]";
 const ISSUE_LINK = "[data-issue-link]";
 const COLUMN_SELECTOR = "[data-board-column]";
 
-const boardFocusRing = `outline-none focus-visible:ring-2 ${focusVisibleRing}`;
-
 function cardAround(node: Element | null): HTMLElement | null {
   return closestMatching(node, CARD_SELECTOR);
 }
 
 function columnAround(node: Element | null): HTMLElement | null {
   return closestMatching(node, COLUMN_SELECTOR);
-}
-
-function IssueCard({
-  firstScreen,
-  issue,
-  unread,
-}: {
-  firstScreen: boolean;
-  issue: IssueSummary;
-  unread: boolean;
-}): ReactNode {
-  const {
-    attributes,
-    isDragging,
-    listeners,
-    setActivatorNodeRef,
-    setNodeRef,
-    transform,
-    transition,
-  } = useSortable({
-    attributes: { role: "article", roleDescription: "card", tabIndex: -1 },
-    id: issue.key,
-  });
-  const setCardRef = useCallback(
-    (node: HTMLElement | null) => {
-      setNodeRef(node);
-      setActivatorNodeRef(node);
-    },
-    [setActivatorNodeRef, setNodeRef]
-  );
-  const style: CSSProperties = {
-    transform:
-      transform === null ? undefined : `translate3d(${transform.x}px, ${transform.y}px, 0)`,
-    transition,
-  };
-
-  return (
-    <article
-      aria-label={`${issue.key} ${issue.title}`}
-      className={`relative cursor-grab rounded-xl border p-3 ${card} ${cardHoverBorder} ${boardFocusRing} ${
-        isDragging ? "opacity-50" : ""
-      }`}
-      data-board-card={issue.key}
-      ref={setCardRef}
-      style={style}
-      {...attributes}
-      {...listeners}
-    >
-      {}
-      <Link
-        className={`flex max-w-full flex-col text-sm ${linkText} ${linkHoverText}`}
-        data-issue-link
-        to={buildIssuePath({ key: issue.key, kind: "issue" })}
-        {...referenceTriggerProps({ key: issue.key, kind: "issue" })}
-      >
-        <span
-          className="max-w-full self-start font-semibold [overflow-wrap:anywhere]"
-          {...{ elementtiming: firstScreen ? "board-card" : undefined }}
-        >
-          {issue.key}
-        </span>
-        <span
-          className={`mt-1 max-w-full self-start [overflow-wrap:anywhere] ${textPrimaryOnSurface}`}
-        >
-          {issue.title}
-        </span>
-      </Link>
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        {unread ? <UnreadDot /> : null}
-        <PriorityControl
-          disabled={issue.status === "done"}
-          issueKey={issue.key}
-          priority={issuePriority(issue)}
-        />
-        <ClaimChip claim={issue.claim} liveness={issue.claim_liveness ?? undefined} />
-        <span className="flex flex-wrap items-center gap-2 empty:hidden">
-          <ProgressChips progress={issue.progress} />
-        </span>
-        <UnreachableRouteMarker issue={issue} />
-        <LabelsGroup
-          className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
-          issue={issue}
-        />
-        {issue.open_asks === 0 ? null : (
-          <span title={`${issue.open_asks} open asks`}>
-            <AttentionBadge count={issue.open_asks} />
-          </span>
-        )}
-      </div>
-    </article>
-  );
 }
 
 const BOARD_CARD_PX = 120;
@@ -312,7 +210,8 @@ const BoardColumnView = memo(function BoardColumnView({
   const { isOver, setNodeRef } = useDroppable({
     id: lane === undefined ? `status:${column.status}` : laneColumnId(column.status, lane),
   });
-  const read = useBoardCellRead(scope.project, scope.filters, {
+  const end = useRef<HTMLButtonElement>(null);
+  const read = useBoardCellRead(end, scope.project, scope.filters, {
     status: column.status,
     ...(lane === undefined ? {} : { lane }),
   });
@@ -330,14 +229,17 @@ const BoardColumnView = memo(function BoardColumnView({
     keys,
     overscan: BOARD_OVERSCAN,
     reads: onScreen,
+    sharedScroll: true,
   });
-  const pending = useRef<{ key: string; scrolled: boolean } | null>(null);
+  const pending = useRef<{ key: string } | null>(null);
+  const [, reveal] = useReducer((n: number) => n + 1, 0);
   const mountedCard = (key: string) =>
     section.current?.querySelector<HTMLElement>(`[data-board-card="${CSS.escape(key)}"]`) ?? null;
   const cells = useContext(BoardCellsContext);
   const listNode = useRef<HTMLElement | null>(null);
+  const focus = useWindowFocus(listNode, keys, CARD_SELECTOR);
   const cell = boardCellKey(column.status, lane === undefined ? null : laneKey(lane));
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (cells === null) return;
     cells.set(cell, {
       ask: (key) => {
@@ -351,43 +253,42 @@ const BoardColumnView = memo(function BoardColumnView({
           card.focus();
           return;
         }
-        pending.current = { key, scrolled: false };
-        if (!near) section.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+        pending.current = { key };
+        const node = section.current;
+        if (node && !columnPlace(node).near) {
+          node.scrollIntoView({ block: "nearest", inline: "nearest" });
+        }
+        reveal();
       },
       list: () => listNode.current,
     });
     return () => {
       cells.delete(cell);
     };
-  });
+  }, [cell, cells]);
   useLayoutEffect(() => {
     const wanted = pending.current;
-    if (wanted === null) return;
-    if (!keys.includes(wanted.key)) {
-      // A card the Board asks for can be named before this column's own read carries it, as a
-      // refused move names the card while the column is still reading the rows it returns to.
-      if (read.query === "idle") pending.current = null;
-      return;
-    }
-    const card = mountedCard(wanted.key);
-    if (card !== null) {
+    if (wanted === null || !keys.includes(wanted.key)) return;
+    const frame = requestAnimationFrame(() => {
+      if (pending.current !== wanted) return;
+      const card = mountedCard(wanted.key);
+      if (card === null) {
+        cards.scrollToKey(wanted.key);
+        return;
+      }
       pending.current = null;
-      card.focus();
-      return;
-    }
-    // A move reveals the card it names, wherever the reader has scrolled: the card's own column
-    // scrolls its window to the card's place, which the Board scroller follows, so the card mounts
-    // and the next pass focuses it.
-    if (!wanted.scrolled) {
-      wanted.scrolled = true;
-      cards.scrollToKey(wanted.key);
-    }
+      card.focus({ preventScroll: true });
+      if (document.activeElement === card) {
+        card.scrollIntoView({ block: "center", inline: "nearest" });
+      }
+    });
+    return () => cancelAnimationFrame(frame);
   });
 
   return (
     <section
       aria-label={statusLabel(column.status)}
-      className={`w-72 shrink-0 snap-start ${boardFocusRing}`}
+      className={`w-72 shrink-0 snap-start ${listFocusRing}`}
       data-board-column={column.status}
       data-board-lane={lane === undefined ? undefined : laneKey(lane)}
       ref={(node) => {
@@ -397,10 +298,12 @@ const BoardColumnView = memo(function BoardColumnView({
       tabIndex={-1}
     >
       <header
+        // biome-ignore lint/plugin: a corner outside the scale; the shared design's migration replaces it
         className={`min-h-[52px] rounded-xl border px-3 py-2 ${isOver ? selectedCardBorder : borderDefault} ${surfaceMutedBg}`}
         data-testid="board-column-header"
       >
         <div
+          // biome-ignore lint/plugin: a text size outside the type scale; the shared design's migration replaces it
           className={`flex items-center justify-between gap-2 text-base font-semibold ${textPrimaryOnSurface}`}
         >
           <StatusPill>{statusLabel(column.status)}</StatusPill>
@@ -411,6 +314,7 @@ const BoardColumnView = memo(function BoardColumnView({
         <LoadingSkeleton label={`Loading ${statusLabel(column.status)} cards`} />
       ) : column.issues.length === 0 ? (
         <div
+          // biome-ignore lint/plugin: a corner outside the scale; the shared design's migration replaces it
           className={`mt-3 min-h-40 rounded-xl border border-dashed px-3 py-6 text-center text-xs ${textMutedOnCanvas} ${
             isOver ? selectedCardBorder : borderStrong
           }`}
@@ -420,8 +324,12 @@ const BoardColumnView = memo(function BoardColumnView({
         </div>
       ) : (
         <SortableContext items={keys} strategy={verticalListSortingStrategy}>
-          <div
+          <ul
+            aria-label={`${statusLabel(column.status)} cards`}
             className="mt-3 flex flex-col"
+            data-board-list
+            onBlur={focus.onBlur}
+            onFocus={focus.onFocus}
             ref={(node) => {
               listNode.current = node;
               cards.listRef(node);
@@ -431,13 +339,15 @@ const BoardColumnView = memo(function BoardColumnView({
               paddingTop: cards.paddingTop,
               rowGap: BOARD_CARD_GAP_PX,
             }}
+            tabIndex={-1}
           >
             {cards.mounted.map(({ index, inWindow, key, spaceBefore }) => {
               const issue = column.issues[index];
               if (issue === undefined) return null;
               return (
-                <div
+                <li
                   data-index={index}
+                  data-window-row={key}
                   inert={!inWindow}
                   key={key}
                   ref={cards.measure}
@@ -448,21 +358,27 @@ const BoardColumnView = memo(function BoardColumnView({
                     issue={issue}
                     unread={issueIsUnread(issue, userState?.[issue.key]?.last_read_seq ?? 0)}
                   />
-                </div>
+                </li>
               );
             })}
-          </div>
+          </ul>
         </SortableContext>
       )}
       {cards.paging.shown === "end" ? null : (
+        // biome-ignore lint/plugin: a native button; the shared design's migration replaces it
         <button
-          className={`mt-3 w-full rounded-xl border px-3 py-2 text-sm ${borderDefault} ${boardFocusRing}`}
+          // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+          className={`mt-3 w-full rounded-xl border px-3 py-2 text-sm refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${listFocusRing}`}
           data-board-next
-          disabled={cards.paging.shown === "loading"}
-          onClick={cards.paging.press}
+          {...heldPress(read.reading !== undefined, cards.paging.press)}
+          ref={end}
           type="button"
         >
-          Load more {statusLabel(column.status)} cards
+          {read.reading === "next-page"
+            ? `Loading more ${statusLabel(column.status)} cards…`
+            : read.reading === "refresh"
+              ? `Refreshing ${statusLabel(column.status)} cards…`
+              : `Load more ${statusLabel(column.status)} cards`}
         </button>
       )}
     </section>
@@ -489,6 +405,7 @@ const BoardLaneRow = memo(function BoardLaneRow({
   return (
     <section aria-label={`${laneLabel(boardLane.lane)} lane`}>
       <h2
+        // biome-ignore lint/plugin: a type style outside the type scale; the shared design's migration replaces it
         className={`mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide ${textSecondaryOnSurface}`}
       >
         {laneLabel(boardLane.lane)}
@@ -686,7 +603,6 @@ export function IssueBoard({
     cell: string;
     from: string;
     asked: boolean;
-    sawFocus: boolean;
     held: Element;
     scrolled: boolean;
     at: readonly number[];
@@ -709,12 +625,12 @@ export function IssueBoard({
   } | null>(null);
   const cellFocus = useRef(new Map<string, BoardCell>());
   const focusAsked = useRef<string | null>(null);
-  const cancelCardRequest = () => {
+  const cancelCardRequest = useCallback(() => {
     const asked = focusAsked.current;
     if (asked === null) return;
     focusAsked.current = null;
     cellFocus.current.get(asked)?.ask(null);
-  };
+  }, []);
   // The window a card leaves hands the focus to its own list. That element, and the document
   // itself, are the only places the focus can sit and still be the move's: a reader who chooses
   // another card or another column has taken it, and their choice stands.
@@ -747,12 +663,19 @@ export function IssueBoard({
     askCell(cell, key);
   };
   useEffect(() => {
-    const settle = () => {
+    const settle = (event: FocusEvent) => {
+      const target = event.target;
+      if (!(target instanceof HTMLElement) || focusOnDocument()) return;
+      const claim = moveFocus.current;
+      if (target === claim?.held) return;
+      if (target.hasAttribute("data-board-list") && boardRef.current?.contains(target)) return;
+      if (claim !== null && target.dataset.boardCard !== claim.key) moveFocus.current = null;
+      cancelCardRequest();
       focusOwed.current = null;
     };
     document.addEventListener("focusin", settle, true);
     return () => document.removeEventListener("focusin", settle, true);
-  }, []);
+  }, [cancelCardRequest]);
   const neighbourPress = useRef<object | null>(null);
   const laneColumnSelector = (status: IssueStatus, laneId: string | null): string =>
     laneId === null
@@ -801,37 +724,29 @@ export function IssueBoard({
     const card = boardNode(`[data-board-card="${claim.key}"]`);
     if (card !== null && active === card) {
       claim.held = card;
-      claim.sawFocus = true;
-    }
-    // A reader who put the focus somewhere of their own ends the move's claim for good: it is not
-    // the card, not what the claim last landed on, and not the document.
-    if (active !== null && active !== claim.held && !focusOnDocument() && card !== active) {
-      moveFocus.current = null;
-      return readPriorityLoss();
     }
     const reading = queryClient.isFetching(projectReads) > 0;
-    // The refused move's trace: the Board lands the focus on a column section, that section loses it
-    // to the document while the card this claim names is still undrawn, and the column that will
-    // draw it is still reading. The claim stands only in that state and lands the card when it comes.
-    const ownRedraw = card === null && focusOnDocument() && reading;
+    const ownRedraw = card == null && focusOnDocument() && reading;
     const stands =
       active === claim.held || handedOffTo(claim.held, claim.cell, claim.from) || ownRedraw;
     if (!stands) {
+      cancelCardRequest();
       moveFocus.current = null;
       return readPriorityLoss();
     }
     const rail = boardNode(claim.column);
-    if (card == null && !claim.asked) {
+    if (card == null && at !== null && !claim.asked) {
       claim.asked = true;
       askCell(claim.cell, claim.key);
     }
+    if (card != null) claim.asked = false;
     const landing = card ?? rail ?? null;
     if (landing !== null && landing !== document.activeElement) {
       claim.held = landing;
       // Landing on a rail must not fight a reader who scrolled, so it keeps its place. Landing on
       // the card the move names is the end of that move: the reader is taken to the card, which a
       // kept place would leave off screen.
-      if (card !== null) {
+      if (card != null) {
         landing.focus();
         landing.scrollIntoView({ block: "nearest", inline: "nearest" });
       } else if (claim.scrolled) {
@@ -924,7 +839,7 @@ export function IssueBoard({
       active.index === cell.issues.length - 1
     ) {
       const column = laneColumnSelector(active.status, laneId);
-      const more = boardNode(`${column} [data-board-next]:not(:disabled)`);
+      const more = boardNode(`${column} [data-board-next]:not([aria-disabled="true"])`);
       const held = document.activeElement;
       if (more != null && held instanceof HTMLElement) {
         nextFocus.current = { held, laneId, shown: cell.issues.length, status: active.status };
@@ -952,7 +867,7 @@ export function IssueBoard({
     const from = laneColumns.find((column) => column.issues.some((card) => card.key === key));
     if (direction === "down" && from?.issues.at(-1)?.key === key) {
       const column = laneColumnSelector(from.status, laneId);
-      const more = boardNode(`${column} [data-board-next]:not(:disabled)`);
+      const more = boardNode(`${column} [data-board-next]:not([aria-disabled="true"])`);
       const held = document.activeElement;
       if (more != null && held instanceof HTMLElement) {
         nextFocus.current = {
@@ -1024,7 +939,6 @@ export function IssueBoard({
     const claimFocus = (held: Element, scrolled: boolean) => {
       moveFocus.current = {
         asked: false,
-        sawFocus: false,
         at: where(),
         cell: boardCellKey(target.status, lane === undefined ? null : laneKey(lane)),
         from: boardCellKey(target.status, lane === undefined ? null : laneKey(lane)),
@@ -1317,6 +1231,7 @@ export function IssueBoard({
       {error === undefined ? null : (
         <div
           aria-live="assertive"
+          // biome-ignore lint/plugin: a corner outside the scale; the shared design's migration replaces it
           className={`mb-4 rounded-xl border px-4 py-3 text-sm ${card} ${textPrimaryOnSurface}`}
           role="alert"
         >

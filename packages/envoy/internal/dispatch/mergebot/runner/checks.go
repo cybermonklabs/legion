@@ -3,6 +3,7 @@ package runner
 import (
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"gopkg.in/yaml.v3"
@@ -38,8 +39,9 @@ const (
 		"so no group run runs it; a group runs the same check as its Bazel target."
 	otherRouteGraphReason = "Not needed: its if: admits only the release and named routes; on " +
 		"the group route test-arm64 leg 1 runs the graph checks (the graph-checks entry)."
-	dailyReason     = "Not needed: it runs only on the schedule and a daily-comparison dispatch, never on a group run."
-	singleJobReason = "Only the overall job verdict is comparable: the runner does not record this workflow's individual steps."
+	dailyReason              = "Not needed: it runs only on the schedule and a daily-comparison dispatch, never on a group run."
+	singleJobReason          = "Only the overall job verdict is comparable: the runner does not record this workflow's individual steps."
+	singleJobPullSetupReason = "This step runs only on pull requests, not on staging pushes."
 )
 
 func recorded(id string) func(RunnerEvidence) Outcome {
@@ -104,7 +106,38 @@ func legSetup(job string) []Check {
 	}
 }
 
-var RequiredChecks = func() []Check {
+func commonSingleJobChecks() []Check {
+	commonSingleJobOnce.Do(func() {
+		commonSingleJob = []Check{
+			notNeeded("setup", contracts.CIJob, "uses actions/checkout", singleJobReason, true),
+			notNeeded("base", contracts.CIJob, "Find the comparison base", singleJobReason, true),
+			notNeeded("setup", contracts.CIJob, "uses ./.github/actions/setup-bazel", singleJobReason, true),
+			notNeeded("selection", contracts.CIJob, "Select affected targets with bazel-diff", singleJobReason, true),
+			notNeeded("build-and-test", contracts.CIJob, BazelBuildStep, singleJobReason, true),
+			notNeeded("evidence", contracts.CIJob, "uses actions/upload-artifact", singleJobReason, true),
+		}
+	})
+	return commonSingleJob
+}
+
+var (
+	commonSingleJobOnce sync.Once
+	commonSingleJob     []Check
+)
+
+// RequiredChecks is each check the runner's workflow must hold, built on first use. Its callers
+// read it; none writes it.
+func RequiredChecks() []Check {
+	requiredChecksOnce.Do(func() { requiredChecks = buildRequiredChecks() })
+	return requiredChecks
+}
+
+var (
+	requiredChecksOnce sync.Once
+	requiredChecks     []Check
+)
+
+func buildRequiredChecks() []Check {
 	checks := []Check{
 		setup("targets", "uses actions/checkout"),
 		owed("route", "targets", "Refuse a run no route admits", true, recorded("route")),
@@ -205,23 +238,34 @@ var RequiredChecks = func() []Check {
 		setup("test-browser", "Set up Bazel"))
 	checks = append(checks, legChecks("test-browser", false)...)
 
-	return append(checks,
+	checks = append(checks,
 		notNeeded("rerun", contracts.CIOKJob, "Refuse a re-run attempt of a merge-bot staging run", rerunReason, true),
 		setup(contracts.CIOKJob, "uses actions/checkout"),
 		setup(contracts.CIOKJob, "uses ./.github/actions/setup-bun"),
 		owed("browser-rows", contracts.CIOKJob, "Account for every browser target's rows", true, recorded("browser-rows")),
 		owed("untouched", contracts.CIOKJob, "Judge the failed test legs against the group's change", false, recorded("untouched")),
 		notNeeded("held", contracts.CIOKJob, "Withhold the verdict of a group the queue no longer holds", heldReason, true),
-		owed("judge", contracts.CIOKJob, "Judge every job of this run", true, runnerJudge),
-
-		notNeeded("setup", contracts.CIJob, "uses actions/checkout", singleJobReason, true),
-		notNeeded("base", contracts.CIJob, "Find the comparison base", singleJobReason, true),
-		notNeeded("setup", contracts.CIJob, "uses ./.github/actions/setup-bazel", singleJobReason, true),
-		notNeeded("selection", contracts.CIJob, "Select affected targets with bazel-diff", singleJobReason, true),
-		notNeeded("build-and-test", contracts.CIJob, BazelBuildStep, singleJobReason, true),
-		notNeeded("failed-targets", contracts.CIJob, "Collect failed test reports", singleJobReason, true),
-		notNeeded("evidence", contracts.CIJob, "uses actions/upload-artifact", singleJobReason, true))
-}()
+		owed("judge", contracts.CIOKJob, "Judge every job of this run", true, runnerJudge))
+	checks = append(checks, commonSingleJobChecks()...)
+	return append(checks,
+		notNeeded("setup", contracts.CIJob, "Free disk space", singleJobReason, true),
+		notNeeded("setup", contracts.CIJob, "Check out the pull request merge commit", singleJobPullSetupReason, true),
+		notNeeded("setup", contracts.CIJob, "Verify CI helper paths", singleJobPullSetupReason, true),
+		notNeeded("setup", contracts.CIJob, "Use the pull request build toolchain", singleJobPullSetupReason, true),
+		notNeeded("setup", contracts.CIJob, "Stage the base files used by sandboxed tests", singleJobReason, true),
+		notNeeded("inventory", contracts.CIJob, "Check test inventory against the comparison base", singleJobReason, true),
+		notNeeded("setup", contracts.CIJob, "Install the proposed Go release for the build", singleJobPullSetupReason, true),
+		notNeeded("setup", contracts.CIJob, "Export the Go release used by the build", singleJobPullSetupReason, true),
+		notNeeded("setup", contracts.CIJob, "Locate Bazel test reports", singleJobReason, true),
+		notNeeded("service", contracts.CIJob, "Start isolated test Docker", singleJobReason, true),
+		notNeeded("setup", contracts.CIJob, "wait free-disk", singleJobReason, true),
+		notNeeded("setup", contracts.CIJob, "Report free space before build", singleJobReason, true),
+		notNeeded("evidence", contracts.CIJob, "Release report disk reserve", singleJobReason, true),
+		notNeeded("service", contracts.CIJob, "Stop isolated test Docker", singleJobReason, true),
+		notNeeded("evidence", contracts.CIJob, "Collect test reports", singleJobReason, true),
+		notNeeded("oom", contracts.CIJob, "Check for runner out-of-memory kills", singleJobReason, true),
+		notNeeded("failed-targets", contracts.CIJob, "Record failed targets and how Bazel ended", singleJobReason, false))
+}
 
 type Workflow struct {
 	Jobs []WorkflowJob
@@ -238,6 +282,7 @@ type WorkflowJob struct {
 type WorkflowStep struct {
 	Label           string
 	ContinueOnError bool
+	nativeLabel     string
 }
 
 type rawStep struct {
@@ -245,6 +290,7 @@ type rawStep struct {
 	ID              string         `yaml:"id"`
 	Uses            string         `yaml:"uses"`
 	Run             string         `yaml:"run"`
+	Wait            string         `yaml:"wait"`
 	With            map[string]any `yaml:"with"`
 	ContinueOnError any            `yaml:"continue-on-error"`
 }
@@ -269,6 +315,8 @@ func stepLabel(s rawStep) string {
 			head, _, _ := strings.Cut(key, "${{")
 			label += " " + strings.TrimSpace(head)
 		}
+	case s.Wait != "":
+		label = "wait " + s.Wait
 	default:
 		first, _, _ := strings.Cut(strings.TrimSpace(s.Run), "\n")
 		label = "run " + first
@@ -312,7 +360,12 @@ func ParseWorkflow(data []byte) (Workflow, error) {
 				return Workflow{}, fmt.Errorf("job %s has two steps labelled %q; give one a name", key, label)
 			}
 			seen[label] = true
-			job.Steps = append(job.Steps, WorkflowStep{Label: label, ContinueOnError: continuesOnGroupRoute(s.ContinueOnError)})
+			step := WorkflowStep{Label: label, ContinueOnError: continuesOnGroupRoute(s.ContinueOnError)}
+			if s.Wait != "" && s.Name == "" && s.Uses == "" {
+				// GitHub's job API calls an unnamed wait "Wait", without the awaited step's ID.
+				step.nativeLabel = "Wait"
+			}
+			job.Steps = append(job.Steps, step)
 		}
 		w.Jobs = append(w.Jobs, job)
 	}
