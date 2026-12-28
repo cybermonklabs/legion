@@ -456,6 +456,10 @@ func TestUnreadableSweepStateDoesNotSilenceAnotherRolesPendingHandover(t *testin
 				if err != nil {
 					t.Fatalf("read the walk mark's stream identity: %v", err)
 				}
+				sweep.leader, err = harness.client.StreamLeader(ctx)
+				if err != nil {
+					t.Fatalf("read the leader the walk mark was read from: %v", err)
+				}
 				sweep.from = stored.Sequence + 1
 				sweep.mark = walkedKeptCopy{seq: stored.Sequence, stored: stored.Time, window: keptCopyWindow(bus.StoredMessage{Time: stored.Time})}
 				kind, subject = bustest.NextRead, bus.KeptTopicPrefix+">"

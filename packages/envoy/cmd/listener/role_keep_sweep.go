@@ -40,6 +40,7 @@ type keptRoleSweep struct {
 	from   uint64
 	mark   walkedKeptCopy
 	stream string
+	leader bus.StreamLeader
 }
 
 func newKeptRoleSweep() *keptRoleSweep {
@@ -57,8 +58,11 @@ func newKeptRoleSweep() *keptRoleSweep {
 // that stands is a former leader's answer: a walk that ended there could hide the copies before the
 // start, so the walk ends at the mark.
 func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
-	end, endErr := cfg.client.NewestKeptPosition(ctx)
-	err := sweep.begin(ctx, cfg)
+	end, leader, endErr := cfg.client.NewestKeptPosition(ctx)
+	if endErr != nil {
+		leader = sweep.leader
+	}
+	err := sweep.begin(ctx, cfg, leader)
 	if err != nil && !errors.Is(err, bus.ErrUnreadableSubject) {
 		return
 	}
@@ -82,6 +86,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 				slog.String("error", err.Error()))
 		}
 		if walked && walk.end.Sequence != 0 {
+			walk.leader = leader
 			cfg.roleKeepDrains.walked.Store(&walk)
 		}
 	}
@@ -183,13 +188,14 @@ func (c walkedKeptCopy) position() bus.KeptPosition {
 }
 
 // keptCopyWalk is what a sweep read of the kept messages up to end: by lane, every copy that a role
-// can still have to take, for as long as the stream holds end. Handovers read it with no lock, so
-// nothing writes it once the walk has returned.
+// can still have to take, for as long as the stream holds end and leader leads it. Handovers read it
+// with no lock, so nothing writes it once the sweep has stored it.
 type keptCopyWalk struct {
 	lanes  map[string]map[time.Duration][]walkedKeptCopy
 	copies int
 	last   walkedKeptCopy
 	end    bus.KeptPosition
+	leader bus.StreamLeader
 }
 
 func walkKeptCopies(ctx context.Context, client *bus.Client, from uint64, end bus.KeptPosition) (keptCopyWalk, error) {
@@ -240,8 +246,21 @@ type keptSweepHold struct {
 	finishedBy []walkedKeptCopy
 }
 
+// standingWalk is the last sweep's walk, or nil where the leader it was read from may no longer lead:
+// the next one can hold whole a copy that the walk passed over as damaged.
+func (g *roleKeepGuards) standingWalk(ctx context.Context, client *bus.Client) *keptCopyWalk {
+	walk := g.walked.Load()
+	if walk == nil {
+		return nil
+	}
+	if leader, err := client.StreamLeader(ctx); err != nil || !leader.Is(walk.leader) {
+		return nil
+	}
+	return walk
+}
+
 func nextKeptCopyOn(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
-	if walk := cfg.roleKeepDrains.walked.Load(); walk != nil {
+	if walk := cfg.roleKeepDrains.standingWalk(ctx, cfg.client); walk != nil {
 		copies := walk.lanes[lane.role][lane.keepFor]
 		next := slices.IndexFunc(copies, func(c walkedKeptCopy) bool { return c.seq > after })
 		if next >= 0 {
@@ -254,7 +273,7 @@ func nextKeptCopyOn(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane
 				return stored, searched, err
 			}
 		} else if walk.end.Sequence > searched.Through {
-			searched = bus.KeptSearch{After: after, Through: walk.end.Sequence, Witness: walk.end}
+			searched = bus.KeptSearch{After: after, Through: walk.end.Sequence, Witness: walk.end, Leader: walk.leader}
 		}
 	}
 	return cfg.client.NextKeptMessage(ctx, lane.subject(), after, searched)
@@ -347,7 +366,7 @@ func (s *keptRoleSweep) reset() {
 	s.from, s.mark = 0, walkedKeptCopy{}
 }
 
-func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerConfig) error {
+func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerConfig, leader bus.StreamLeader) error {
 	stream, err := cfg.client.StreamID(ctx)
 	switch {
 	case errors.Is(err, bus.ErrNoStreamID):
@@ -362,9 +381,9 @@ func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerCo
 				slog.String("error", err.Error()))
 		}
 		return err
-	case stream != s.stream:
+	case stream != s.stream || !leader.Is(s.leader):
 		s.reset()
-		s.stream = stream
+		s.stream, s.leader = stream, leader
 		return nil
 	case s.from == 0:
 		return nil

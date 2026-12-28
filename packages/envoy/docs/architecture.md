@@ -1698,7 +1698,10 @@ its keep window keeps the walk about that window and one interval behind the str
 first pass of a listener process walks every kept copy the stream holds. So does a pass that reads
 a stream identity other than the last
 (`envoy_stream_id`), since a stream created again numbers its messages from 1; a pass that reads no
-identity; and a pass that reads back the newest message any completed pass since the last reset
+identity; a pass that finds another leader of the stream than the last pass did, or the same server
+leading again (`bus.StreamLeader`, from the read of the newest kept message), since the walks so far
+passed over each copy that was damaged on the former leader's disk; and a pass that reads back the
+newest message any completed pass since the last reset
 rested on - a copy a pass set the walk start by, or a drain cursor a lane-head read returned that
 found a walked copy finished (one read, near the stream's end unless a lane holds the walk far
 back) - and finds the stream no longer holds it at its sequence with its stored time, as a stream
@@ -1933,8 +1936,9 @@ read or a walk that failed, on its own widening pauses, or the default lane unde
 claim, walked again after `bus.KeptRoleClaimWindow` - waits while the role's other
 lanes are walked, so no lane holds another back. A walk reads its lane's head again and starts
 after the cursor. It takes the next copy that the listener's last sweep walk found on the lane
-(`nextKeptCopyOn`), while the stream still holds that copy and the message the walk ended at, each
-with its stored time, and searches for it where there is none (below). A copy
+(`nextKeptCopyOn`), while the leader that the walk read from still leads and the stream still holds
+that copy and the message the walk ended at, each with its stored time, and searches for it where
+there is none (below). A copy
 that waits for a live holder, and a keep-time lane another walk holds a claim on, end that lane's
 part, the second left to that walk and the sweep. Copies of one lane reach the holder in stream
 order, and two lanes carry no order between them. The sweep reads
@@ -1979,8 +1983,18 @@ last sweep walk that came to its end (`keptCopyWalk`): by lane, each copy the wa
 message it ended at, past which the drain looks for a later copy while the stream holds that message.
 A sweep that read nothing, or whose walk failed, leaves the walk before it in place.
 
-A search that ends before it finds a copy keeps how far it got and its witness (`bus.KeptSearch`), and
-the next pass goes on from there. `roleKeepDrainWindow` ends a drain's search, and two seconds end
+A walk is what one leader read on its own disk. nats-server passes over a message whose record there is
+damaged and answers the next one, and another server can hold that message whole. So a drain asks who
+leads the stream before each copy it takes from the walk, with one `STREAM.INFO` that names no subject,
+and goes on without the walk where another leader answers, or none. The same server leading again counts
+as another one, by the `leader_since` of its answer, since its disk can be repaired meanwhile. So does a
+leader of a replicated stream that gives no such time. A stream with one copy has only its server's name.
+Until the next sweep has walked the kept messages under the new leader, each drain then searches from its
+lane's cursor.
+
+A search that ends before it finds a copy keeps how far it got, its witness and the leader it read from
+(`bus.KeptSearch`), and the next pass goes on from there while that leader leads.
+`roleKeepDrainWindow` ends a drain's search, and two seconds end
 each slice of the outbox's. The handover behind a keep reads the role's holder and the lane's cursor
 again and goes on, slice after slice, for as long as each crosses a message, up to
 `keptHandoverBound`, 20 seconds. After that the listener's sweep hands the copy over. The search for

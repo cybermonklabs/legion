@@ -185,6 +185,15 @@ func TestAWalkThatEndsEarlySaysWhereALaterOneGoesOn(t *testing.T) {
 			t.Errorf("the walk that went on past the kept message at %d read %s from %d again", finished+crossed, search.Subject, search.Seq)
 		}
 	}
+	searched.Leader.Since = searched.Leader.Since.Add(time.Hour)
+	before = len(s.reads.Reads())
+	stored, _, err = s.client.NextKeptMessage(testwait.Context(t), lane, finished, searched)
+	if err != nil || stored.Sequence != next {
+		t.Fatalf("the walk under another leader found the message at %d (%v), want %d", stored.Sequence, err, next)
+	}
+	if searches := searchesSince(s.reads.Reads()[before:]); searches[0].Seq != finished+1 {
+		t.Errorf("the walk under another leader began at %d, want %d: that leader may hold a message whole that the first one skipped", searches[0].Seq, finished+1)
+	}
 }
 
 func TestAWalkTheLeaderCannotServeIsNotTheEndOfTheLane(t *testing.T) {
