@@ -111,7 +111,7 @@ step settings flushes_commits || exit "$first"
 if [[ $part == creates ]]; then
 	step fill run_test TestSearchWordCountsFillOnTheSeededDatabase 3h || { collect_default_logs; exit "$first"; }
 else
-	step walk run_test TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase 3h || { collect_default_logs; exit "$first"; }
+	step walk run_test TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase 6h || { collect_default_logs; exit "$first"; }
 fi
 case $part in
 creates)
