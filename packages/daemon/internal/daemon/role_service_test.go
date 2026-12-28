@@ -942,9 +942,16 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 		listener.answersAsRoleService(refusedUnclaimed)
 		listener.holds(r.role, r.target)
 		a.runner.notices, a.runner.records = listener.publisher, &faultsUnreadOnce{Store: a.runner.records}
-		a.at(80 * time.Minute)
-		a.at(81 * time.Minute)
-		a.wantClosed("while the listener serves, though a first read of the faults may fail", notify.FaultCaller)
+		a.runner.now = func() time.Time { return a.start.Add(80 * time.Minute) }
+		a.runner.sweep(t.Context())
+		var marked int
+		if err := a.runner.pool.QueryRow(t.Context(), `select count(*) from outbox where send_fault is not null`).Scan(&marked); err != nil {
+			t.Fatal(err)
+		}
+		if marked != 0 {
+			t.Fatalf("%d messages still wait for a fault of the role service after the first sweep on the listener's side, want none before a row has run", marked)
+		}
+		a.wantClosed("after the first sweep on the listener's side, though a read of the faults may fail", notify.FaultCaller)
 	})
 }
 
