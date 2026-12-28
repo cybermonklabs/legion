@@ -24,6 +24,7 @@ type slimPullRequestEvent struct {
 	}
 	PullRequest struct {
 		Number        int64
+		HTMLURL       string `json:"html_url"`
 		State         string
 		Draft, Merged bool
 		UpdatedAt     *time.Time `json:"updated_at"`
