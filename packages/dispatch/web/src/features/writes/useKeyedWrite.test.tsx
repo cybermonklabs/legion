@@ -6,7 +6,7 @@ import {
   QueryClientProvider,
   QueryObserver,
 } from "@tanstack/react-query";
-import { act, render, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
@@ -28,6 +28,7 @@ import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS, SendExpiredError, SendStoppedError } from "./keyed-write";
+import { PendingWritesIndicator } from "./PendingWritesIndicator";
 import { type KeyedWriteResult, useKeyedWrite } from "./useKeyedWrite";
 import { KEPT_SEND_RESUME_MS } from "./write-storage";
 import { defineWriteKind, plainWrite, type Writes, writesOf } from "./write-store";
@@ -1203,7 +1204,10 @@ test("a surface's Retry whose request cannot be built leaves the stopped write o
   }
 });
 
-function listedAnswer(buildable: () => boolean = () => true) {
+function listedAnswer(
+  buildable: () => boolean = () => true,
+  inline: (choice: string, refused: Error) => boolean = () => false
+) {
   const answerAsk = answerAskAnswers();
   const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { gcTime: Infinity, retry: false } },
@@ -1212,6 +1216,7 @@ function listedAnswer(buildable: () => boolean = () => true) {
   const hook = renderHook(
     () =>
       useKeyedWrite({
+        inline,
         label: () => "Answer to “Ship?”",
         made: "saved",
         request: (choice: string) => {
@@ -1401,6 +1406,85 @@ test("a refused write's row stays while its Retry cannot be built, and the page 
     expect(answerAsk).toHaveBeenCalledTimes(tries + 1);
     expect(writes.rows()).toEqual([]);
     expect(hook.result.current.error, "the page still offers the saved change").toBeNull();
+  } finally {
+    hook.unmount();
+    writes.clear();
+    answerAsk.mockRestore();
+    realClock();
+  }
+});
+
+const refusedAnew = () =>
+  Promise.reject(new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" }));
+
+const REFUSED_AFTER_UNSEEN =
+  "Not saved: Answer to “Ship?” — the key names another write. An earlier save may have gone through.";
+
+function refusedRow(client: QueryClient): string | null {
+  const list = render(<PendingWritesIndicator />, { wrapper: providerOf(client) });
+  try {
+    return screen.getByText(/^Not saved:/u).textContent;
+  } finally {
+    list.unmount();
+  }
+}
+
+for (const from of ["page", "list"] as const) {
+  // If this test fails because it is brittle, delete it.
+  test(`a too old write that the ${from}'s Retry sends and Dispatch refuses says an earlier save may have gone through, also after a reload`, async () => {
+    jest.useFakeTimers();
+    const { answerAsk, client, hook, listRetry, oldKey, retry, tries, writes } =
+      await stoppedAndTooOld();
+    const again = from === "page" ? retry : listRetry;
+    const reloaded = signedInClient();
+
+    try {
+      answerAsk.mockImplementation(refusedAnew);
+      await again();
+      expect(refusedRow(client)).toBe(REFUSED_AFTER_UNSEEN);
+      await again();
+      expect(refusedRow(client), "the second refusal cleared the mark").toBe(REFUSED_AFTER_UNSEEN);
+      const keys = answerAsk.mock.calls.slice(tries).map(([, , bounds]) => bounds.key);
+      expect(new Set([oldKey, ...keys]).size).toBe(3);
+      expect(keptWriteOf(keys.at(-1) ?? "")).toMatchObject({ unseen: "elsewhere" });
+
+      hook.unmount();
+      writesOf(reloaded).resume("alice");
+      expect(refusedRow(reloaded)).toBe(REFUSED_AFTER_UNSEEN);
+    } finally {
+      hook.unmount();
+      writes.clear();
+      writesOf(reloaded).clear();
+      answerAsk.mockRestore();
+      realClock();
+    }
+  });
+}
+
+// If this test fails because it is brittle, delete it.
+test("a Retry after refusals that only the page showed still says that an earlier save may have gone through", async () => {
+  jest.useFakeTimers();
+  const { answerAsk, client, hook, retry, writes } = listedAnswer(
+    undefined,
+    (_choice, refused) => refused instanceof ApiError && refused.code === "SHOWN_ON_PAGE"
+  );
+
+  try {
+    answerAsk.mockRejectedValue(refusal);
+    act(() => hook.result.current.mutate("Ship"));
+    await stopTheLateWrite(client);
+
+    answerAsk.mockImplementation(() =>
+      Promise.reject(new ApiError(422, { code: "SHOWN_ON_PAGE", error: "refused on the page" }))
+    );
+    await retry();
+    await retry();
+    expect(hook.result.current.error?.message).toBe("refused on the page");
+    expect(writes.rows()).toEqual([]);
+
+    answerAsk.mockImplementation(refusedAnew);
+    await retry();
+    expect(refusedRow(client)).toBe(REFUSED_AFTER_UNSEEN);
   } finally {
     hook.unmount();
     writes.clear();

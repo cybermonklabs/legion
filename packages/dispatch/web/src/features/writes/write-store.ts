@@ -31,7 +31,9 @@ import {
   KEYED_SEND_ATTEMPT_MS,
   retriesUnderItsKey,
   SEND_DEADLINE_MS,
+  SendInterruptedError,
   SendStoppedError,
+  type Unseen,
   WriteBoundError,
   WriteDiscardedError,
   writeUnderKey,
@@ -52,7 +54,7 @@ import {
   type WriteStorage,
   writeStorage,
 } from "./write-storage";
-import { DEFAULT_MADE } from "./write-words";
+import { DEFAULT_MADE, EARLIER_SAVE_NOTE } from "./write-words";
 
 export type WriteState =
   | { readonly status: "queued" }
@@ -81,6 +83,7 @@ export interface WriteBase<D = unknown> {
   readonly retried: boolean;
   readonly resumed: boolean;
   readonly signingOutElsewhere: boolean;
+  readonly unseen: Unseen | undefined;
   readonly detail: D;
 }
 
@@ -93,7 +96,7 @@ export function isLive(write: Write): boolean {
 function baseOf<D>(write: Write<D>): WriteBase<D> {
   const { detail, id, issue, joined, key, keyed, kind, label, login, presentation } = write;
   const { made, pressedAt, pressedKey, resumed, retried, sent, signingOutElsewhere } = write;
-  const { subject, target, uploaded } = write;
+  const { subject, target, unseen, uploaded } = write;
   return {
     detail,
     id,
@@ -114,6 +117,7 @@ function baseOf<D>(write: Write<D>): WriteBase<D> {
     signingOutElsewhere,
     subject,
     target,
+    unseen,
     uploaded,
   };
 }
@@ -149,6 +153,7 @@ export interface WriteKind<D, K = D> {
   readonly undone?: (client: QueryClient, write: Write<D>) => void;
   readonly claims?: (client: QueryClient, write: Write<D>, refusal: ApiError) => boolean;
   readonly draft?: (write: Write<D>) => string | undefined;
+  readonly earlier?: (detail: D) => string;
   readonly supersedes?: (refused: Write<D>, unsent: Write<D>) => boolean;
   readonly outdates?: (carrier: Write<D>, earlier: Write<D>) => boolean;
   readonly reset?: () => void;
@@ -184,6 +189,30 @@ export function writeDraft(write: Write): string | undefined {
     return undefined;
   }
   return kind?.draft?.(write);
+}
+
+function unseenAfter({ keyed, unseen }: Write, refusal: Error): Unseen | undefined {
+  if (unseen !== undefined || refusal instanceof SendInterruptedError) return unseen;
+  if (!endedWithoutVerdict(refusal)) return undefined;
+  return keyed ? "under-key" : "elsewhere";
+}
+
+/** What a write under `key` keeps of the one whose place it takes. The mark outlives that one's
+ *  row and its refusal, since neither says what became of a send that went unseen before. */
+export function unseenFrom(
+  replaced: Pick<Write, "key" | "unseen">,
+  key: string
+): Unseen | undefined {
+  return replaced.unseen === undefined || replaced.key === key ? replaced.unseen : "elsewhere";
+}
+
+/** The sentence that each view of a refused write says after the refusal, so that none says "not
+ *  saved" and nothing more where an earlier send may have been saved. Only `elsewhere` counts: the
+ *  refusal was given under another key than that send's, so it cannot speak for it. */
+export function earlierNote(write: Write): string | undefined {
+  if (write.status !== "refused" || write.unseen !== "elsewhere") return undefined;
+  if (write.refusal instanceof SendStoppedError) return undefined;
+  return kinds.get(write.kind)?.earlier?.(write.detail) ?? EARLIER_SAVE_NOTE;
 }
 
 export const plainWrite = defineWriteKind<null>({
@@ -231,6 +260,7 @@ interface WriteSpecBase<D, K> {
   readonly keyed?: false;
   readonly takesPlaceOf?: number;
   readonly press?: WritePress;
+  readonly unseen?: Unseen;
 }
 
 export interface UnsentClaimSpec<D, K>
@@ -482,6 +512,8 @@ export class Writes {
     const press = Promise.withResolvers<unknown>();
     const login = signedInLogin(this.#client);
     const key = spec.key ?? newSendKey();
+    const replaced =
+      spec.takesPlaceOf === undefined ? undefined : this.#entries.get(spec.takesPlaceOf)?.write;
     const replaces = spec.takesPlaceOf === undefined ? [] : this.#handOver(spec.takesPlaceOf, key);
     if (spec.endsWithSession === true && login !== undefined) {
       this.#signingOut.add(login);
@@ -531,6 +563,7 @@ export class Writes {
         status: "queued",
         subject: spec.subject,
         target: spec.target,
+        unseen: spec.unseen ?? (replaced === undefined ? undefined : unseenFrom(replaced, key)),
         uploaded: undefined,
       },
     };
@@ -564,6 +597,7 @@ export class Writes {
       return;
     }
     const key = newSendKey();
+    entry.write = { ...entry.write, unseen: unseenFrom(entry.write, key) };
     const { file } = entry;
     const { login } = entry.write;
     if (file !== undefined && login !== undefined) {
@@ -705,6 +739,7 @@ export class Writes {
         status: "refused",
         subject: undefined,
         target: spec.target,
+        unseen: undefined,
         uploaded: undefined,
       },
     };
@@ -946,6 +981,7 @@ export class Writes {
         status: "queued",
         subject: kept.subject,
         target: kept.target ?? undefined,
+        unseen: kept.unseen,
         uploaded: undefined,
       },
     };
@@ -959,7 +995,8 @@ export class Writes {
       this.#carried.get(kept.key) ?? null,
       now
     );
-    const write: Write = { ...entry.write, claimed: false, refusal, status: "refused" };
+    const unseen = unseenAfter(entry.write, refusal);
+    const write: Write = { ...entry.write, claimed: false, refusal, status: "refused", unseen };
     this.#entries.set(entry.write.id, entry);
     this.#update(entry, { ...write, claimed: this.#claimed(write, refusal) });
   }
@@ -1124,7 +1161,8 @@ export class Writes {
     entry.attempt = (bounds) => api.send(request, bounds);
     entry.request = request;
     const key = newSendKey();
-    this.#update(entry, { ...entry.write, detail, key, retried: false, sent: false });
+    const unseen = unseenFrom({ ...entry.write, unseen: unseenAfter(entry.write, refusal) }, key);
+    this.#update(entry, { ...entry.write, detail, key, retried: false, sent: false, unseen });
     return true;
   }
 
@@ -1200,7 +1238,13 @@ export class Writes {
     }
     const inline = typeof entry.inline === "function" ? entry.inline(refusal) : entry.inline;
     const stays = inline !== true && entry.write.presentation !== "quiet";
-    const refused: Write = { ...baseOf(entry.write), claimed: false, refusal, status: "refused" };
+    const refused: Write = {
+      ...baseOf(entry.write),
+      claimed: false,
+      refusal,
+      status: "refused",
+      unseen: unseenAfter(entry.write, refusal),
+    };
     const claimed =
       stays && ((inline === "claim" && press !== undefined) || this.#claimed(refused, refusal));
     const write = claimed ? { ...refused, claimed } : refused;
@@ -1341,6 +1385,7 @@ export class Writes {
       state,
       ...(write.subject === undefined ? {} : { subject: write.subject }),
       target: write.target ?? null,
+      ...(write.unseen === undefined ? {} : { unseen: write.unseen }),
     });
     if (!kept) return;
     const replaced =

@@ -397,13 +397,14 @@ test("a kept hand-on's refused own Retry is the control's one alert, in Dispatch
       });
       await waitFor(() => expect(screen.getAllByRole("alert")).toHaveLength(1));
       const alert = screen.getByRole("alert");
-      expect(alert.textContent).toContain(words);
+      const said = `${words}. An earlier save may have gone through.`;
+      expect(alert.textContent).toContain(said);
       expect(control).toContainElement(alert);
       const corner = screen.getByTestId("pending-writes");
       expect(corner).not.toContainElement(alert);
       expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
       expect(
-        within(corner).getByText(`Not saved: Ask handed to bob — ${words}`)
+        within(corner).getByText(`Not saved: Ask handed to bob — ${said}`)
       ).toBeInTheDocument();
       expect(within(corner).queryByRole("alert")).toBeNull();
     } finally {

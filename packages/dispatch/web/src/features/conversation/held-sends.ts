@@ -39,17 +39,19 @@ import {
   retriesUnderItsKey,
   SEND_DEADLINE_MS,
   SendStoppedError,
+  type Unseen,
 } from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
 import {
   defineWriteKind,
+  earlierNote,
   ofKind,
   useWriteSelection,
   type Write,
   type Writes,
   writesOf,
 } from "../writes/write-store";
-import { SEND_KIND_WORDS } from "../writes/write-words";
+import { EARLIER_SAVE_NOTE, EARLIER_SEND_NOTE, SEND_KIND_WORDS } from "../writes/write-words";
 import type { CarriedBlock } from "./block-spans";
 import { commentListKey, type ReplyTarget } from "./composer-model";
 import {
@@ -120,6 +122,7 @@ export type HeldSend = {
   readonly mutationKey: readonly string[];
   readonly request: SentRequest;
   readonly draft: HeldDraft;
+  readonly earlier?: string | undefined;
   readonly focus?: WritePress;
   readonly pressedAt: number;
   readonly rowKey: string;
@@ -451,6 +454,7 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
   destination: ({ request }) =>
     isSessionSend(request) ? `session:${request.owner.sessionId}` : undefined,
   draft: (write) => write.detail.draft.draft.body,
+  earlier: ({ request }) => (request.edit === undefined ? EARLIER_SEND_NOTE : EARLIER_SAVE_NOTE),
   keep: (send) => {
     const { draft, mutationKey, request, rowKey, sentAgain, stoppedSend } = send;
     return {
@@ -527,6 +531,7 @@ function heldSend(write: Write<ComposerSend>): HeldSend | undefined {
   const { request, stoppedSend } = write.detail;
   const base = {
     draft: write.detail.draft,
+    earlier: earlierNote(write),
     focus: write.detail.focus,
     id: write.id,
     mutationKey: write.detail.mutationKey,
@@ -687,12 +692,13 @@ export class HeldSends {
     mutationKey: MutationKey,
     next: SentRequest,
     visibleDraft: SentDraft
-  ): RefusedComposeWrite | undefined {
+  ): { readonly prior: RefusedComposeWrite | undefined; readonly unseen: Unseen | undefined } {
     const rows = this.#writes.picked({ named: mutationKey });
     const name = hashKey(mutationKey);
     const now = Date.now();
     let retry: RefusedComposeWrite | undefined;
     let definitive: RefusedComposeWrite | undefined;
+    let unseen: Unseen | undefined;
     for (let i = rows.length - 1; i >= 0; i--) {
       const row = rows[i];
       if (row === undefined) continue;
@@ -702,6 +708,7 @@ export class HeldSends {
       if (!sameAddress(request, next)) continue;
       if (isRefusal(write.refusal) || refusedByDispatch(write.refusal)) {
         definitive ??= write;
+        if (write.unseen !== undefined) unseen = "elsewhere";
         this.#writes.supersede(write.id);
         continue;
       }
@@ -723,7 +730,7 @@ export class HeldSends {
         }));
       }
     }
-    return retry ?? definitive;
+    return { prior: retry ?? definitive, unseen: unseen ?? retry?.unseen };
   }
 
   sendingNow(mutationKey: MutationKey): boolean {
@@ -756,8 +763,11 @@ export class HeldSends {
     let wire: WriteRequest | undefined;
     let takesPlaceOf: number | undefined;
     let retry: Pick<ComposerSend, "restored" | "rowKey"> | undefined;
+    let unseen: Unseen | undefined;
     if (isComposeSend(mutationKey)) {
-      const prior = this.#replaceComposeRefusals(mutationKey, request, visibleDraft);
+      const replaced = this.#replaceComposeRefusals(mutationKey, request, visibleDraft);
+      const { prior } = replaced;
+      unseen = replaced.unseen;
       if (prior !== undefined) {
         retry = prior.detail;
         if (retriesUnderItsKey(prior.refusal)) {
@@ -801,6 +811,7 @@ export class HeldSends {
           owner.kind === "session" && request.edit === undefined
             ? `session:${owner.sessionId}`
             : undefined,
+        unseen,
         ...(save !== undefined
           ? { request: save.request, write: editAttempt(save.edit, save.request, request) }
           : wire === undefined

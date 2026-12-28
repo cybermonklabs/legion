@@ -13,7 +13,12 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { SendStoppedError } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
-import { KEYED_SEND_LATE_TEXT, STOPPED_SEND_WORDS, sentAgainNote } from "../writes/write-words";
+import {
+  KEYED_SEND_LATE_TEXT,
+  STOPPED_SEND_WORDS,
+  sentAgainNote,
+  withEarlierNote,
+} from "../writes/write-words";
 import type { HeldSend } from "./held-sends";
 import type { SessionSends } from "./useSessionSends";
 
@@ -67,7 +72,10 @@ export function PendingSendStatus({
               ? `${STOPPED_SEND_WORDS.unconfirmed} ${sentAgainNote(STOPPED_SEND_WORDS.made)}`
               : held.refusal instanceof SendStoppedError
                 ? held.refusal.message
-                : `Could not send: ${apiErrorMessage(held.refusal, "could not reach the session")}`}
+                : withEarlierNote(
+                    `Could not send: ${apiErrorMessage(held.refusal, "could not reach the session")}`,
+                    held.earlier
+                  )}
           </p>
           {held.sentAgain === true ? null : (
             <RefusableButton

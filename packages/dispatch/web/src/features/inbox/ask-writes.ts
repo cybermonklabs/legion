@@ -23,7 +23,13 @@ import {
   useKeyedWrite,
   useSubjectWrites,
 } from "../writes/useKeyedWrite";
-import { useWrites, type Write, type WriteOutcome, type Writes } from "../writes/write-store";
+import {
+  earlierNote,
+  useWrites,
+  type Write,
+  type WriteOutcome,
+  type Writes,
+} from "../writes/write-store";
 
 export interface AskPress {
   readonly ask: Ask;
@@ -281,6 +287,7 @@ export class AskRetryRefusals {
     this.#held.set(retry.subject, {
       alert: sayer === undefined ? "row" : said === undefined ? sayer : undefined,
       ask: retry.ask,
+      earlier: earlierNote(row),
       id: write.id,
       refusal: retry.refusal,
       refused,

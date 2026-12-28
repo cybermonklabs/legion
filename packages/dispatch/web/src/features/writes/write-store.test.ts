@@ -24,6 +24,7 @@ import {
 import { reachable, routeOf, unreachable } from "../../api/reachability";
 import { captureUploadBase, uploadFile } from "../artifacts/ArtifactUpload";
 import {
+  FIRST_BACKOFF_MS,
   KEYED_SEND_ATTEMPT_MS,
   OneRequestPerWriteError,
   SEND_DEADLINE_MS,
@@ -2757,6 +2758,32 @@ test("a write its kind makes in place of a refused one goes on in its place in i
       expect(await behind).toEqual({ owner: "bob" });
       expect(sends.calls).toEqual([overList, overOne, owner]);
       expect(writes.rows()).toEqual([]);
+    } finally {
+      tab.close();
+    }
+  });
+});
+
+// If this test fails because it is brittle, delete it.
+test("a write its kind makes in place of a refused one keeps that a send before it had no answer", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = storeOf();
+    try {
+      let tries = 0;
+      sends.answer(overList, async () => {
+        tries += 1;
+        throw tries === 1 ? new NetworkError(overList.path, new TypeError("no")) : unreadable();
+      });
+      sends.answer(overOne, async () => {
+        throw new ApiError(400, { code: "PRIORITY_INPUT", error: "the title is too long" });
+      });
+      const pressed = listPress(writes).catch(() => {});
+      await settle();
+      jest.advanceTimersByTime(FIRST_BACKOFF_MS);
+      await settle();
+      await pressed;
+      expect(sends.calls).toEqual([overList, overList, overOne]);
+      expect(writes.rows()).toMatchObject([{ status: "refused", unseen: "elsewhere" }]);
     } finally {
       tab.close();
     }

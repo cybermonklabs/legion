@@ -13,6 +13,7 @@ import {
   SendInterruptedError,
   SendStoppedError,
   stoppedErrorFor,
+  type Unseen,
 } from "./keyed-write";
 import { entryNames, pageStorage, readEntry, removeEntry, type Shape, shape } from "./tab-storage";
 import { DEFAULT_MADE } from "./write-words";
@@ -67,6 +68,7 @@ export interface KeptWrite {
   readonly request: KeptRequest | null;
   readonly sent: boolean;
   readonly carried: WriteMethod | null;
+  readonly unseen?: Unseen;
   readonly issue?: string | null;
   readonly keyed: boolean;
   readonly made: string;
@@ -132,6 +134,7 @@ const keptEntryShape = shape.record({
   state: keptStateShape,
   subject: shape.optional(shape.string),
   target: shape.nullable(shape.string),
+  unseen: shape.optional(shape.oneOf("elsewhere", "under-key")),
   version: shape.oneOf(FORMAT_VERSION),
 }) satisfies Shape<KeptEntry>;
 

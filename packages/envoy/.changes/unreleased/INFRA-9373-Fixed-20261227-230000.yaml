@@ -5,6 +5,11 @@ body: |-
   changes each had a Retry. After one of them saved the change, the other stayed and could save it
   once more. Now the old row goes away when the page sends the change again, and the page stops
   offering a change that Pending changes saved or that you discarded there.
+
+  When Dispatch refuses a send that took the place of one with no answer, the refusal now also says
+  that the earlier send may have been posted, and a refused change says that an earlier save may have
+  gone through. That stays over a reload and over further refusals, until a send is saved or you
+  discard the text.
 time: 2026-12-27T23:00:00Z
 custom:
   Issue: INFRA-9373

@@ -91,7 +91,7 @@ import {
   stoppedWriteNote,
 } from "../writes/keyed-write";
 import { endedStopped, stoppedNote } from "../writes/useKeyedWrite";
-import { KEY_HOURS, SEND_KIND_WORDS } from "../writes/write-words";
+import { KEY_HOURS, SEND_KIND_WORDS, withEarlierNote } from "../writes/write-words";
 import { type FollowedBlocks, followEdit } from "./block-spans";
 import type { AgentNames } from "./CachedAuthor";
 import { ComposerAskSettings } from "./ComposerAskSettings";
@@ -1202,6 +1202,7 @@ export function MentionComposer({
         if (formRef.current?.contains(document.activeElement)) field.current?.textarea()?.focus();
         discard();
       }}
+      earlier={outgoing.held?.earlier}
       elsewhere={elsewhere}
       footId={footId}
       held={held}
@@ -1416,6 +1417,7 @@ function ComposerSendStateSection({
   readFailure,
   deletedReply,
   discard,
+  earlier,
   elsewhere,
   footId,
   held,
@@ -1445,6 +1447,7 @@ function ComposerSendStateSection({
   readonly readFailure: { readonly error: unknown; readonly words: string } | undefined;
   readonly deletedReply: string | undefined;
   readonly discard: () => void;
+  readonly earlier: string | undefined;
   readonly elsewhere: string | undefined;
   readonly held: SentRequest | undefined;
   readonly homes: DraftHomes;
@@ -1460,13 +1463,17 @@ function ComposerSendStateSection({
 }): ReactNode {
   const answers = outline?.answers;
   const { statementTwice, retry } = sendRetry(refusal, outline?.statementTwice, canSubmit, send);
-  const refusalText =
+  const refusalWords =
     refusal === undefined || changedSave !== undefined || keptEdit === "unchecked"
       ? undefined
       : (statementTwice ??
         (answers === undefined
           ? refusalMessage(refusal, held, anchor, anchorRefusal)
           : outlineRefusalMessage(refusal, held, answers)));
+  const refusalText =
+    refusalWords === undefined || refusal instanceof SendStoppedError
+      ? refusalWords
+      : withEarlierNote(refusalWords, earlier);
   const readFailureText =
     readFailure === undefined
       ? undefined

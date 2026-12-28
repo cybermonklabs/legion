@@ -1043,7 +1043,11 @@ test.each(["still out", "already refused"] as const)(
       expect(turn.getByText(word)).toBeVisible();
       expect(turn.getByText(`Could not send: ${error}`)).toBeVisible();
       await user.click(turn.getByRole("button", { name: "Retry" }));
-      await row.findByText("Could not send: Still refused");
+      await row.findByText(
+        state === "still out"
+          ? "Could not send: Still refused. An earlier send may have been posted. If it was, it is listed in this conversation."
+          : "Could not send: Still refused"
+      );
       expect(send).toHaveBeenCalledTimes(attempts + 1);
       expect(send.mock.calls[attempts]?.[0]).toEqual(request);
       expect(send.mock.calls[attempts]?.[1].key).not.toBe(bounds?.key);
@@ -1916,6 +1920,67 @@ test.each([
     }
   }
 );
+
+// If this test fails because it is brittle, delete it.
+test("a comment the dialog sends again after one with no answer says that one may have been posted, also in Pending changes after a reload", async () => {
+  const send = spyOn(api, "send").mockImplementation(async (request, bounds) => {
+    bounds.sent?.(request);
+    throw new ApiError(503, { code: "UNAVAILABLE", error: "The server is down" });
+  });
+  const listIssues = mockIssueList();
+  const getComment = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+  const dialog = renderDialog();
+  let list: RenderResult | undefined;
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const pane = within(screen.getByRole("dialog", { name: "New message" }));
+  const earlier =
+    "An earlier send may have been posted. If it was, it is listed in this conversation.";
+  const retry = async () => {
+    await user.click(pane.getByRole("button", { name: "Retry" }));
+    await tick(0);
+  };
+  try {
+    dialog.queryClient.setQueryData(["whoami"], {
+      event_head: "0",
+      kind: "user",
+      login: "alice",
+    });
+    await pickRecipients(user, ["Planner"]);
+    await pickIssue(user);
+    await write(user, "Comment", "Keep these words.");
+    await stopCompose(user, "comment");
+    const firstKey = send.mock.calls[0]?.[1].key;
+
+    send.mockImplementation((request, bounds) => {
+      bounds.sent?.(request);
+      return refuseOnNextTick(
+        new ApiError(400, { code: "SEND_REFUSED", error: "Dispatch refused the comment" })
+      );
+    });
+    await retry();
+    expect(send.mock.calls.at(-1)?.[1].key).toBe(firstKey);
+    await retry();
+    expect(send.mock.calls.at(-1)?.[1].key).not.toBe(firstKey);
+    expect(
+      pane.getByText(`Couldn't send — Dispatch refused the comment. ${earlier}`)
+    ).toBeVisible();
+
+    const client = reloadAfterSend(dialog);
+    list = renderRecovery(client);
+    act(() => writesOf(client).resume("alice"));
+    expect(
+      screen.getByText(`Not saved: Comment — Dispatch refused the comment. ${earlier}`)
+    ).toBeVisible();
+  } finally {
+    list?.unmount();
+    dialog.restore();
+    realClock();
+    listIssues.mockRestore();
+    getComment.mockRestore();
+    send.mockRestore();
+  }
+});
 
 test("an unchanged Compose resend after a 503 then 400 uses a new key and clears the refusal", async () => {
   const body = "Keep the first request.";

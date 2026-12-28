@@ -28,15 +28,21 @@ import { discardWrite } from "./discard-write";
 import {
   notConfirmedRowNote,
   notSentRowNote,
-  type RowWrite,
   SendInterruptedError,
   SendStoppedError,
 } from "./keyed-write";
 import { StopTrying } from "./StopTrying";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
 import { EVERY_WRITE } from "./write-groups";
-import { ofKind, useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
-import { DISCARD_LABEL, notConfirmedRowText, sentAgainNote } from "./write-words";
+import {
+  earlierNote,
+  ofKind,
+  useWriteSelection,
+  useWrites,
+  type Write,
+  writeDraft,
+} from "./write-store";
+import { DISCARD_LABEL, notConfirmedRowText, sentAgainNote, withEarlierNote } from "./write-words";
 
 function checkingEdit(row: Write): ComposerSend | undefined {
   const detail = ofKind(row, composerSend)?.detail;
@@ -48,10 +54,11 @@ function checkFailure(refusal: Error): string {
     ? `${KEPT_EDIT_WORDS.readFailed} ${apiErrorMessage(refusal.cause, NETWORK_ERROR_MESSAGE)}`
     : KEPT_EDIT_WORDS.stopped;
 }
-function refusedLine(write: RowWrite, refusal: Error): string {
+function refusedLine(write: Write, refusal: Error): string {
   if (refusal instanceof SendInterruptedError) return notSentRowNote(write, refusal);
   if (refusal instanceof SendStoppedError) return notConfirmedRowNote(write, refusal);
-  return `Not saved: ${write.label} — ${apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE)}`;
+  const why = apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE);
+  return withEarlierNote(`Not saved: ${write.label} — ${why}`, earlierNote(write));
 }
 
 function DraftToCopy({ text }: { text: string }): ReactNode {
@@ -267,7 +274,7 @@ export function PendingWritesIndicator(): ReactNode {
                             ? sentAgain
                               ? `${notConfirmedRowText(row.label, row.made)} ${sentAgainNote(row.made)}`
                               : refusedLine(row, row.refusal)
-                            : `${conflict}: ${row.label}`}
+                            : withEarlierNote(`${conflict}: ${row.label}`, earlierNote(row))}
                       </span>
                       {draft === undefined ? null : <DraftToCopy text={draft} />}
                       {conflict === undefined && !notHeld && !sentAgain ? (

@@ -4212,6 +4212,46 @@ test.each([false, true])(
   }
 );
 
+// If this test fails because it is brittle, delete it.
+test("a composer's refusal after a send with no answer says that send may have been posted, once the refused one has a key of its own", async () => {
+  const createDirectPost = spyOn(api, "createDirectPost").mockRejectedValue(
+    new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+  );
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const { view } = renderComposer({ owner: { kind: "session", sessionId: "A" } });
+  const retry = async () => {
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await tick(0);
+  };
+
+  try {
+    await user.type(screen.getByLabelText("Comment"), "Status please");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await failToTheDeadline();
+    await user.click(screen.getByRole("button", { name: "Stop trying" }));
+    await tick(0);
+
+    createDirectPost.mockImplementation(() =>
+      Promise.reject(
+        new ApiError(400, { code: "SEND_REFUSED", error: "Dispatch refused the message" })
+      )
+    );
+    await retry();
+    await retry();
+    expect(new Set(sentKeys(createDirectPost)).size).toBe(2);
+    expect(
+      screen.getByText(
+        "Couldn't send — Dispatch refused the message. An earlier send may have been posted. If it was, it is listed in this conversation."
+      )
+    ).toBeTruthy();
+  } finally {
+    realClock();
+    view.unmount();
+    createDirectPost.mockRestore();
+  }
+});
+
 test("a stopped send the reader comes back to a day later says its key has run out", async () => {
   const createDirectPost = spyOn(api, "createDirectPost").mockImplementation(
     (sessionID, input, bounds) => {

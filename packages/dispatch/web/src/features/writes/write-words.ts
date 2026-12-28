@@ -67,6 +67,17 @@ export function notSentRowText(label: string): string {
   return `Not saved: ${label} — this page was closed before it went out.`;
 }
 
+const EARLIER_SEND = "An earlier send may have been posted.";
+export const EARLIER_SEND_NOTE = `${EARLIER_SEND} If it was, it is listed in this conversation.`;
+export const EARLIER_BROADCAST_NOTE = EARLIER_SEND;
+export const EARLIER_SAVE_NOTE = "An earlier save may have gone through.";
+
+/** A refusal's own words can end without a full stop, and the note after them is a sentence. */
+export function withEarlierNote(refusal: string, note: string | undefined): string {
+  if (note === undefined) return refusal;
+  return `${refusal}${/[.!?]$/u.test(refusal) ? "" : "."} ${note}`;
+}
+
 export const KEYED_SEND_LATE_TEXT = stillSendingText("message", STOPPED_SEND_WORDS.made);
 
 export const SAME_ADDRESS_SEND_WORDS = {

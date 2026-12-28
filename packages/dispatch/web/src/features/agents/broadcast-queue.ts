@@ -7,12 +7,13 @@ import type { BroadcastCreated } from "../../api/types";
 import { type Shape, shape } from "../writes/tab-storage";
 import {
   defineWriteKind,
+  earlierNote,
   ofKind,
   type Write,
   type WriteKind,
   type Writes,
 } from "../writes/write-store";
-import { STOPPED_SEND_WORDS } from "../writes/write-words";
+import { EARLIER_BROADCAST_NOTE, STOPPED_SEND_WORDS } from "../writes/write-words";
 import type { BroadcastRequest } from "./broadcast-plan";
 
 export interface BroadcastSend {
@@ -43,7 +44,11 @@ export type BroadcastSendRow = {
   | { readonly status: "sending" }
   | { readonly status: "late"; readonly stopping: boolean }
   | { readonly created: BroadcastCreated; readonly status: "sent" }
-  | { readonly error: Error; readonly status: "failed" }
+  | {
+      readonly earlier: string | undefined;
+      readonly error: Error;
+      readonly status: "failed";
+    }
 );
 
 export const keptBroadcastInput = shape.record({
@@ -74,6 +79,7 @@ export function defineBroadcastKind<D extends { readonly input: BroadcastRequest
 }: Pick<WriteKind<D>, "keepsMade" | "kept" | "name" | "recoverInIndicator">): WriteKind<D> {
   return defineWriteKind<D>({
     draft: (write) => write.detail.input.body,
+    earlier: () => EARLIER_BROADCAST_NOTE,
     keepsMade,
     kept,
     landed: (client, write, answer) =>
@@ -136,7 +142,12 @@ export function broadcastRows(rows: readonly Write[]): BroadcastSendRow[] {
         shown.push({ ...base, created: write.answer as BroadcastCreated, status: "sent" });
         break;
       case "refused":
-        shown.push({ ...base, error: write.refusal, status: "failed" });
+        shown.push({
+          ...base,
+          earlier: earlierNote(write),
+          error: write.refusal,
+          status: "failed",
+        });
         break;
     }
   }

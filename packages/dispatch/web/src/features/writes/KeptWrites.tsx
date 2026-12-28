@@ -9,8 +9,8 @@ import {
 import { discardWrite } from "./discard-write";
 import { SendInterruptedError, SendStoppedError } from "./keyed-write";
 import { EVERY_WRITE } from "./write-groups";
-import { useWriteSelection, useWrites, type Write } from "./write-store";
-import { DISCARD_LABEL, notConfirmedRowText } from "./write-words";
+import { earlierNote, useWriteSelection, useWrites, type Write } from "./write-store";
+import { DISCARD_LABEL, notConfirmedRowText, withEarlierNote } from "./write-words";
 
 function keptWrites(rows: readonly Write[]): readonly Write[] {
   return rows.filter(
@@ -60,7 +60,7 @@ export function KeptWrites(): ReactNode {
                         {row.refusal instanceof SendStoppedError &&
                         !(row.refusal instanceof SendInterruptedError)
                           ? notConfirmedRowText(row.label, row.made)
-                          : `${row.label} — Not saved`}
+                          : withEarlierNote(`${row.label} — Not saved`, earlierNote(row))}
                       </span>
                       <button
                         className={secondaryButtonCompact}

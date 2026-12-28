@@ -331,6 +331,35 @@ test("a broadcast whose key has run out says so, with Retry and Discard", async 
   });
 });
 
+// If this test fails because it is brittle, delete it.
+test("a broadcast refused after one with no answer says that one may have been posted", async () => {
+  await onFakeClock(async () => {
+    const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
+      bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
+      return Promise.reject(
+        new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+      );
+    });
+    const writes = new Writes(signedIn(), keptTab().page(), memoryFiles());
+    try {
+      enqueueBroadcast(writes, press("Ship it.", keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS)));
+      await settle();
+      jest.advanceTimersByTime(FIRST_BACKOFF_MS);
+      await settle();
+      createBroadcast.mockRejectedValue(
+        new ApiError(400, { code: "BROADCAST_INPUT", error: "no recipient is running" })
+      );
+      writes.retry(broadcastRows(writes.rows())[0]?.id ?? 0);
+      await settle();
+      expect(broadcastRows(writes.rows())).toMatchObject([
+        { earlier: "An earlier send may have been posted.", status: "failed" },
+      ]);
+    } finally {
+      createBroadcast.mockRestore();
+    }
+  });
+});
+
 test("unknown outcome: a broadcast a reload took up after its request went out offers Discard beside Retry and Restore draft", async () => {
   await onFakeClock(async () => {
     const tab = keptTab();

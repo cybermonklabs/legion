@@ -105,6 +105,10 @@ export function retriesUnderItsKey(refusal: Error | undefined): boolean {
   return refusal instanceof SendStoppedError && !(refusal instanceof SendExpiredError);
 }
 
+/** A send of a write may have reached Dispatch, and this page saw no answer to it: `under-key` where
+ *  each such send carried the write's key, `elsewhere` where one carried another key or none. */
+export type Unseen = "elsewhere" | "under-key";
+
 const refusedAfterUnanswered = new WeakSet<ApiError>();
 
 export function refusedByDispatch(refusal: unknown): boolean {

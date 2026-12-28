@@ -29,21 +29,26 @@ import { type EndReadHold, holdBackReads, type ReadHold } from "../../api/query-
 import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
 import {
+  endedWithoutVerdict,
   refusedByDispatch,
   retriesUnderItsKey,
   SendStoppedError,
   stoppedWriteNote,
+  type Unseen,
 } from "./keyed-write";
 import type { WritePick } from "./write-groups";
 import {
+  earlierNote,
   endingLeftOpen,
   isLive,
   plainWrite,
+  unseenFrom,
   useWriteSelection,
   useWrites,
   type Write,
   type WriteKind,
 } from "./write-store";
+import { withEarlierNote } from "./write-words";
 
 export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Omit<
   UseMutationOptions<TData | null, DefaultError, TVariables, TContext>,
@@ -138,6 +143,7 @@ export interface KeptSurfaceWrite {
   readonly id: number;
   readonly refusal: SendStoppedError;
   readonly refused?: Error;
+  readonly earlier?: string | undefined;
   readonly method: WriteMethod;
   readonly body: unknown;
   readonly retry: () => void;
@@ -154,6 +160,7 @@ export interface RefusedRetry {
   readonly id: number;
   readonly refusal: SendStoppedError;
   readonly refused: Error;
+  readonly earlier?: string | undefined;
 }
 
 function keptRefusal(row: Write, refused: RefusedRetry | undefined): SendStoppedError | undefined {
@@ -185,6 +192,7 @@ export interface KeyedPress<TVariables> {
 
 interface Press<TVariables> extends KeyedPress<TVariables> {
   readonly key: string;
+  readonly unseen: Unseen | undefined;
 }
 
 export type KeyedWriteResult<TData, TVariables, TContext> = UseMutationResult<
@@ -233,18 +241,21 @@ export function stoppedNote<
     : undefined;
 }
 
-export function refusedRetryNote(refused: Error): string {
-  return apiErrorMessage(refused, NETWORK_ERROR_MESSAGE);
+export function refusedRetryNote({
+  earlier,
+  refused,
+}: Pick<RefusedRetry, "earlier" | "refused">): string {
+  return withEarlierNote(apiErrorMessage(refused, NETWORK_ERROR_MESSAGE), earlier);
 }
 
 export function keptNote(
-  kept: Pick<KeptSurfaceWrite, "method" | "refusal" | "refused">,
+  kept: Pick<KeptSurfaceWrite, "earlier" | "method" | "refusal" | "refused">,
   what: string,
   made: string
 ): string {
   return kept.refused === undefined
     ? stoppedWriteNote(what, made, { method: kept.method, stopped: kept.refusal })
-    : refusedRetryNote(kept.refused);
+    : refusedRetryNote({ earlier: kept.earlier, refused: kept.refused });
 }
 
 export function refusedNote(what: string, refusal: unknown): string {
@@ -338,7 +349,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   const mutation = useMutation<TData | null, DefaultError, Press<TVariables>, TContext>({
     ...options,
     mutationFn: (press) => {
-      const { key, variables } = press;
+      const { key, unseen, variables } = press;
       setUnanswered(undefined);
       const spec = {
         detail: (detail === undefined ? null : detail(variables)) as D,
@@ -360,25 +371,29 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       const replaceEndedRow = () => {
         const id = rowOfPress.get(press);
         const row = id === undefined ? undefined : writes.picked({ id })[0];
-        if (row?.status === "refused" && !row.claimed) writes.supersede(row.id);
+        if (row?.status !== "refused") return unseen;
+        if (!row.claimed) writes.supersede(row.id);
+        return unseenFrom(row, key) ?? unseen;
       };
       let started: Promise<TData | null>;
       if (request !== undefined) {
         const builtRequest = request(variables);
         const builtTarget = target(variables);
-        replaceEndedRow();
+        const unseenBefore = replaceEndedRow();
         started = writes.run({
           ...spec,
           request: builtRequest,
           target: builtTarget,
+          unseen: unseenBefore,
           write: write === undefined ? undefined : (bounds) => write(variables, bounds),
         });
       } else {
         const builtMethod = methodOf(variables);
-        replaceEndedRow();
+        const unseenBefore = replaceEndedRow();
         started = writes.run({
           ...spec,
           method: builtMethod,
+          unseen: unseenBefore,
           write: (bounds) => write(variables, bounds),
         });
       }
@@ -455,8 +470,8 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         }),
   });
   const { mutate: makePress, mutateAsync: makePressAsync } = mutation;
-  const newPress = useCallback((variables: TVariables): Press<TVariables> => {
-    const press = { key: newSendKey(), variables };
+  const newPress = useCallback((variables: TVariables, unseen?: Unseen): Press<TVariables> => {
+    const press = { key: newSendKey(), unseen, variables };
     ownKeys.current.add(press.key);
     newestMade.current = press;
     endedRow.current = undefined;
@@ -506,13 +521,15 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     newest !== undefined && mutation.error instanceof SendStoppedError
       ? methodOf(newest.variables)
       : undefined;
+  const unseenBefore =
+    newest?.unseen !== undefined || endedWithoutVerdict(mutation.error) ? "elsewhere" : undefined;
   const retry = useCallback(() => {
     if (newest === undefined || again(newest)) return;
-    const press = newPress(newest.variables);
+    const press = newPress(newest.variables, unseenBefore);
     const row = rowOfPress.get(newest);
     if (row !== undefined) rowOfPress.set(press, row);
     makePress(press);
-  }, [again, makePress, newPress, newest]);
+  }, [again, makePress, newPress, newest, unseenBefore]);
   const owns = useCallback((key: string) => ownKeys.current.has(key), []);
   const lateKey = newest?.key;
   const subjectWrites = useSubjectWrites<TData>({
@@ -693,6 +710,7 @@ export function useSubjectWrites<TData>({
         (heldRetry?.alert === "row" && surface.inRow));
     return {
       alert: id === alertedKeptId || refusedAlert,
+      earlier: earlierNote(keptRow),
       body: keptRequest.body,
       discard: () => {
         const [row] = writes.picked({ id });

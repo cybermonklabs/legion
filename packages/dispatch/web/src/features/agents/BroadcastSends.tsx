@@ -24,7 +24,7 @@ import { SendExpiredError, SendInterruptedError, SendStoppedError } from "../wri
 import { StopTrying } from "../writes/StopTrying";
 import { EVERY_WRITE } from "../writes/write-groups";
 import { useWriteSelection, useWrites } from "../writes/write-store";
-import { DISCARD_LABEL } from "../writes/write-words";
+import { DISCARD_LABEL, withEarlierNote } from "../writes/write-words";
 import {
   type BroadcastSend,
   type BroadcastSendRow,
@@ -156,7 +156,7 @@ export function BroadcastSends({
                 ) : row.status === "late" ? (
                   `Still sending to ${count} — Dispatch has not confirmed it yet. It keeps trying, and the broadcast is made once.`
                 ) : row.status === "failed" ? (
-                  endedReason(row.error, count)
+                  withEarlierNote(endedReason(row.error, count), row.earlier)
                 ) : (
                   <SentBroadcast created={row.created} />
                 )}

@@ -473,7 +473,7 @@ function RowWriteNote({
   out: string | undefined;
   refusal: string | undefined;
 }): ReactNode {
-  const message = refusal ?? (held === undefined ? undefined : refusedRetryNote(held.refused));
+  const message = refusal ?? (held === undefined ? undefined : refusedRetryNote(held));
   if (message !== undefined) {
     return (
       <div className="pl-6">

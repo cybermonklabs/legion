@@ -930,6 +930,93 @@ test("a composer's Retry of a comment whose key has run out sends it under a new
   });
 });
 
+// If this test fails because it is brittle, delete it.
+test("a message sent again after one with no answer says that one may have been posted, over a refusal and a reload, until a send is saved", async () => {
+  await onFakeClock(async () => {
+    let answer: () => Promise<CommentWithTrees> = down;
+    const { createDirectPost, keys } = postsAnswered(() => answer());
+    const tab = keptTab();
+    const refused = () =>
+      Promise.reject(new ApiError(400, { code: "COMMENT_INPUT", error: "the body is empty" }));
+    const turnOf = (store: HeldSends): string | null => {
+      const held = store.get(agentKey);
+      if (held === undefined) throw new Error("no send is held");
+      const turn = heldTurn(held, { discard: () => {}, retry: () => {}, stop: () => {} });
+      try {
+        return turn.getByTestId("agent-send-error").textContent;
+      } finally {
+        turn.unmount();
+      }
+    };
+    const said =
+      "Could not send: the body is empty. An earlier send may have been posted. If it was, it is " +
+      "listed in this conversation.";
+    try {
+      const { held } = heldOf(tab);
+      held.send(agentKey, agentSend);
+      await pastTheDeadline();
+      held.stop(agentKey);
+      await settle();
+
+      answer = refused;
+      retryHeld(held, agentKey);
+      await settle();
+      expect(keys.at(-1)).toBe(agentSend.sendKey);
+      expect(tab.kept(agentSend.sendKey)).toMatchObject({ unseen: "under-key" });
+
+      retryHeld(held, agentKey);
+      await settle();
+      const newKey = keys.at(-1) ?? "";
+      expect(newKey).not.toBe(agentSend.sendKey);
+      expect(turnOf(held)).toBe(said);
+      expect(tab.kept(newKey)).toMatchObject({ unseen: "elsewhere" });
+
+      const reloaded = heldOf(tab);
+      reloaded.writes.resume("alice");
+      await settle();
+      expect(turnOf(reloaded.held)).toBe(said);
+
+      answer = () => Promise.resolve(sentPost);
+      retryHeld(reloaded.held, agentKey);
+      await settle();
+      expect(reloaded.held.get(agentKey)).toBeUndefined();
+      answer = refused;
+      reloaded.held.send(agentKey, { ...agentSend, sendKey: "send-later" });
+      await settle();
+      expect(turnOf(reloaded.held)).toBe("Could not send: the body is empty");
+      expect(tab.kept("send-later")).not.toHaveProperty("unseen");
+    } finally {
+      createDirectPost.mockRestore();
+      tab.close();
+    }
+  });
+});
+
+// If this test fails because it is brittle, delete it.
+test("a comment edit refused after a save with no answer says that save may have gone through", async () => {
+  await onFakeClock(async () => {
+    const saveCommentBody = spyOn(api, "saveCommentBody").mockImplementation(down);
+    const { held } = heldOf();
+    try {
+      held.send(editKey, editSend);
+      await pastTheDeadline();
+      held.stop(editKey);
+      await settle();
+      saveCommentBody.mockImplementation(() =>
+        Promise.reject(new ApiError(400, { code: "COMMENT_INPUT", error: "the body is empty" }))
+      );
+      retryHeld(held, editKey);
+      await settle();
+      expect(held.get(editKey)).toMatchObject({
+        earlier: "An earlier save may have gone through.",
+        refusal: { message: "the body is empty" },
+      });
+    } finally {
+      saveCommentBody.mockRestore();
+    }
+  });
+});
+
 test("a send re-pressed under its key sends nothing under it after a reload", async () => {
   const waitingOutTheKey = async (reload: boolean) => {
     const tab = keptTab();

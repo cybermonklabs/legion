@@ -251,7 +251,7 @@ function DecisionControls({
         >
           <p className={`text-xs ${tones.failed}`} {...pageChrome}>
             {kept.refused !== undefined
-              ? refusedRetryNote(kept.refused)
+              ? refusedRetryNote({ earlier: kept.earlier, refused: kept.refused })
               : kept.refusal instanceof SendInterruptedError
                 ? ANSWER_LINES.change_interrupted
                 : ANSWER_LINES.change_not_confirmed}
