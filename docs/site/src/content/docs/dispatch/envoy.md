@@ -1168,7 +1168,9 @@ runs. NATS does not answer a request it refuses, so the daemon's state shows eac
 messages waiting as `unavailable: read the oldest waiting message: context deadline exceeded`, its
 waiting count still shown and the other consumers unchanged; a reconcile reads the Dispatch
 consumer as not idle and holds the roots its listing shows behind their log, the hold poller
-releases them on the consumer's own count, and the daemon's log names the refused subject.
+releases them on the consumer's own count, and the daemon's log names the refused subject. A daemon
+with `scoped_nats_intake` sends no such get: it reads through a short-lived probe consumer, and its
+hold poller holds the roots until a probe answers.
 
 Once its consumers are open, the daemon also deletes at each start the consumers its earlier
 releases made for its project and the running release no longer opens: today
@@ -1178,7 +1180,8 @@ request for each name and nothing before it, and a delete answered "consumer not
 done. The table holds no consumer delete, since the delete names the project and
 `core.DaemonPermissions()` takes none. So a `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with
 `daemon: true` is refused the delete at every start, and so is a daemon the NATS auth service
-admits by its service token, which the service answers with the same set. A user of either hub
+admits by its service token under a `daemon/-/*` entry, which the service answers with the same set;
+a `daemon/-/-` entry grants the delete for the account's own projects. A user of either hub
 that should delete sets `permissions` in place of `daemon` (both hubs refuse a user that sets
 both): the table's entries,
 `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` for its project,
