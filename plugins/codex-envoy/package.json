@@ -4,12 +4,8 @@
   "license": "Apache-2.0",
   "description": "Envoy messaging for Codex: the one Envoy connection per app server, with per-thread sessions",
   "type": "module",
-  "bin": {
-    "dispatch": "bin/dispatch"
-  },
   "files": [
     ".codex-plugin/**",
-    "bin/**",
     "dist/**",
     "hooks/**",
     "skills/**",
@@ -17,6 +13,8 @@
   ],
   "scripts": {
     "build": "bun build src/envoy-channel.ts --outfile dist/envoy-channel.js --target bun --format esm && bun build hooks/codex-hook.ts --outfile dist/codex-hook.js --target bun --format esm",
+    "prepack": "bash ../../scripts/fronted-pack-skills.sh",
+    "postpack": "bash ../../scripts/fronted-pack-skills.sh --restore",
     "typecheck": "bun x --no-install tsgo --noEmit"
   },
   "repository": {
