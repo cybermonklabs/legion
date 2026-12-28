@@ -1377,7 +1377,7 @@ test_suite(
 _VERIFIED_GITHUB_LANES = {
     "events": {
         "programs": ["e2e/run-github-listener.sh"],
-        "shards": 5,
+        "shards": 6,
         "specs": [
             "e2e/github-snippet-cache.multiprocess.e2e.ts",
             "e2e/verification-ci.multiprocess.e2e.ts",
@@ -1385,7 +1385,7 @@ _VERIFIED_GITHUB_LANES = {
     },
     "ui": {
         "programs": [],
-        "shards": 7,
+        "shards": 11,
         "specs": [
             "e2e/github-account-link.multiprocess.e2e.ts",
             "e2e/github-line-snippets.e2e.ts",
