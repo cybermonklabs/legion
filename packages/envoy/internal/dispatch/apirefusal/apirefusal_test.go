@@ -834,6 +834,8 @@ func TestRestatedProblemMakesTheDetailAgainFromTheError(t *testing.T) {
 		{"an error that is no string", header + `"detail":"d","code":"STATE_STALE","error":null}`},
 		{"two error members", header + `"detail":"d","code":"STATE_STALE","error":"n","error":"m"}`},
 		{"no code member", header + `"detail":"d","error":"m"}`},
+		{"a second detail after the header", header + `"detail":"d","code":"STATE_STALE","error":"m","detail":"again"}`},
+		{"a second type after the header", header + `"detail":"d","code":"STATE_STALE","error":"m","type":"t"}`},
 	} {
 		if got, err := apirefusal.RestatedProblem([]byte(row.body)); err == nil {
 			t.Errorf("%s: RestatedProblem(%q) = %q, want it refused", row.name, row.body, got)

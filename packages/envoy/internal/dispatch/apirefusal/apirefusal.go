@@ -231,9 +231,6 @@ func ProblemOf(name, title string, status int, body []byte) ([]byte, error) {
 
 func problemOf(name, title string, status int, members []Member) ([]byte, error) {
 	header := ProblemHeaderMembers()
-	if slices.ContainsFunc(members, func(member Member) bool { return slices.Contains(header[:], member.Name) }) {
-		return nil, errProblemMember
-	}
 	typeURI, _ := json.Marshal(dispatchwire.ProblemType(name))
 	titleText, _ := json.Marshal(title)
 	values := [len(header)]json.RawMessage{typeURI, titleText, []byte(strconv.Itoa(status))}
@@ -247,8 +244,9 @@ func problemOf(name, title string, status int, members []Member) ([]byte, error)
 // RestatedProblem is body, a problem ProblemOf made whose members were rewritten since, with its
 // detail made again from its error member as ProblemOf makes it, and every other member as body
 // holds it, in its place. A body that does not begin with the members of a problem's header
-// (ProblemHeaderMembers), in their order, is no problem, and is answered as it is. It refuses a
-// problem whose error member is missing or no string.
+// (ProblemHeaderMembers), in their order, is no problem, and is answered as it is. It refuses what
+// ProblemOf refuses of the members after the header: a member of the header again, no code member
+// or more than one, more than one error member, and an error member that is missing or no string.
 func RestatedProblem(body []byte) ([]byte, error) {
 	members, err := ObjectMembers(body)
 	header := ProblemHeaderMembers()
@@ -330,11 +328,7 @@ func (representation ProblemRepresentation) members(status int, body []byte) ([]
 }
 
 func problemRefusal(members []Member) (string, json.RawMessage, error) {
-	header := ProblemHeaderMembers()
-	if slices.ContainsFunc(members, func(member Member) bool { return slices.Contains(header[:], member.Name) }) {
-		return "", nil, errProblemMember
-	}
-	code, message, err := refusalMembers(members)
+	code, message, err := refusalPart(members)
 	if err != nil {
 		return "", nil, err
 	}
@@ -342,10 +336,22 @@ func problemRefusal(members []Member) (string, json.RawMessage, error) {
 	if json.Unmarshal(code, &name) != nil || !apicode.IsValidCodeShape(name) {
 		return "", nil, errors.New("the refusal's code is no code name")
 	}
-	if len(message) == 0 || message[0] != '"' {
-		return "", nil, errNoMessage
-	}
 	return name, message, nil
+}
+
+func refusalPart(members []Member) (code, message json.RawMessage, err error) {
+	header := ProblemHeaderMembers()
+	if slices.ContainsFunc(members, func(member Member) bool { return slices.Contains(header[:], member.Name) }) {
+		return nil, nil, errProblemMember
+	}
+	code, message, err = refusalMembers(members)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(message) == 0 || message[0] != '"' {
+		return nil, nil, errNoMessage
+	}
+	return code, message, nil
 }
 
 func refusalMembers(members []Member) (code, message json.RawMessage, err error) {
@@ -371,12 +377,9 @@ func refusalMembers(members []Member) (code, message json.RawMessage, err error)
 
 func problemBytes(members []Member) ([]byte, error) {
 	header := ProblemHeaderMembers()
-	_, message, err := refusalMembers(members[len(header):])
+	_, message, err := refusalPart(members[len(header):])
 	if err != nil {
 		return nil, err
-	}
-	if len(message) == 0 || message[0] != '"' {
-		return nil, errNoMessage
 	}
 	members[slices.Index(header[:], "detail")].Value = message
 	return append(JoinMembers(members), '\n'), nil
