@@ -1544,6 +1544,33 @@ func TestAPackageThatDoesNotTypeCheckLeavesNoKeyInTheBinary(t *testing.T) {
 	}
 }
 
+// The go command takes each function named as a test, benchmark or fuzz test, and TestMain, and
+// refuses the binary where one has another signature (cmd/go/internal/load/test.go,
+// checkTestFunc): then none of its tests runs. Such a function is no test of the summary, and
+// nothing reaches it, so only the go command's word on the binary can say so.
+func TestAFunctionNamedAsATestWithAnotherSignatureLeavesNoKey(t *testing.T) {
+	t.Parallel()
+	for _, bad := range []string{"func TestBad(x int) {}", "func TestBad(a, b *testing.T) {}", "func TestBad[T any](t *testing.T) {}",
+		"func BenchmarkBad(t *testing.T) {}", "func FuzzBad(t *testing.T) {}", "func TestMain(t *testing.B) {}"} {
+		c := newCheckout(t)
+		c.write("app/bad_test.go", "package app\n\nimport \"testing\"\n\nvar _ testing.TB\n\n"+bad+"\n")
+		run := exec.Command("go", "test", "-count=1", "-run", "^TestSum$", c.pkg)
+		run.Dir, run.Env = c.dir, c.goEnv()
+		if out, err := run.CombinedOutput(); err == nil || !strings.Contains(string(out), "wrong signature for") {
+			t.Errorf("%s: go test gives %v: %s, want the binary refused", bad, err, out)
+		}
+		keyed := byName(c.run(engine()))
+		if len(keyed) == 0 {
+			t.Errorf("%s: the run named no test", bad)
+		}
+		for name, key := range keyed {
+			if !strings.Contains(key, "the go command refuses the test binary") || !strings.Contains(key, "wrong signature for") {
+				t.Errorf("%s: %s has the key %q, though the go command refuses its binary", bad, name, key)
+			}
+		}
+	}
+}
+
 var sharedState = map[string]string{
 	"go.mod":     "module example.com/fixture\n\ngo 1.27\n\nrequire example.com/dep v0.0.0\n\nreplace example.com/dep => ./dep\n",
 	"dep/go.mod": "module example.com/dep\n\ngo 1.27\n",

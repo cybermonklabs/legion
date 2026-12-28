@@ -211,6 +211,14 @@ func Load(ctx context.Context, dir, pattern string, opt Options) (*Binary, error
 		return nil, fmt.Errorf("%s has no test binary: name one package that has tests", pattern)
 	}
 	b.GODEBUG = main.DefaultGODEBUG
+	// The go command refuses a binary in which a function named as a test, benchmark or fuzz test,
+	// or TestMain, has another signature, and runs none of its tests
+	// (cmd/go/internal/load/test.go, checkTestFunc); Bazel takes some of them as tests and builds a
+	// main that does not compile. No summary names such a function as a test, and nothing reaches
+	// it, so the go command's word on the binary is what says so.
+	if main.Error != nil && b.Unknown == "" {
+		b.Unknown = "the go command refuses the test binary: " + main.Error.Err
+	}
 	in := map[string]bool{}
 	for _, id := range main.Deps {
 		in[id] = true
