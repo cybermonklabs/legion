@@ -1369,7 +1369,15 @@ func TestAFrameHoldsNoMoreThanItsReceiverMayRead(t *testing.T) {
 		return standIn
 	}
 	inside, outside := receiver(privOwner, "alice", "INFRA", "PRIV"), receiver(privIntruder, "outside@example.com", "INFRA")
-	item := listenerStoredEvent(t, database, "INFRA-1", "issue.updated", referencesBoth())
+	const writer = "ses_infra_writer"
+	if _, err := database.Pool.Exec(t.Context(), `insert into agent_sessions(id, person, project_key, placed_by_broker, target_project_keys)
+		values ($1, 'alice', 'INFRA', true, array['INFRA'])`, writer); err != nil {
+		t.Fatal(err)
+	}
+	item := listenerStoredEventBy(t, database, model.Actor{Kind: "session", ID: writer, Project: new("INFRA")}, "INFRA-1", "issue.updated", referencesBoth())
+	if item.SourceSession != writer {
+		t.Fatalf("control: the envelope names %q as its writer, want %s", item.SourceSession, writer)
+	}
 	stored := marshalListenerEnvelope(t, item)
 	publishItem(t, rig, subject, item)
 

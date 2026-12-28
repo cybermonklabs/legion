@@ -198,6 +198,7 @@ The three share one module, which pins their dependency versions, and one image;
   A refused item on the session's own subject, and a copy that waits for a role, is given back, because the access or the holder can change before it expires.
   The verdict on an item that a cluster listener asks about carries the event's payload and summary as its receiver may read them where Dispatch's one event projection changes them, and the listener writes them into that session's frame alone.
   That verdict also says where the envelope's `in_reply_to` leaves that frame, which is where the projected payload does not name the item that it answers.
+  The rest of the envelope follows the projected content: the listener asks no second question about a session that a field names.
   An edge listener gets a verdict and no content, because its server stands at a public address and Dispatch cannot check the credential that a question names.
   It asks on a subject of its own and reads the answer at an address of its own; its NATS grant alone holds both, and Dispatch knows from the subject that an edge asks, never from what the request says.
   It asks about the event as its own projection leaves it, without the followers, writers and references that the session may not see.

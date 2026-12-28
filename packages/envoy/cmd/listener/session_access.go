@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -202,7 +203,9 @@ const (
 )
 
 type recipientVerdict struct {
-	outcome                 recipientOutcome
+	outcome recipientOutcome
+	// judged is whether Dispatch answered for the item, which it is asked only while something is hidden from somebody.
+	judged                  bool
 	payload, payloadSummary string
 	omitInReplyTo           bool
 }
@@ -239,6 +242,7 @@ func (cfg listenerDeliveryHandlerConfig) judgeRecipient(ctx context.Context, ses
 		if err != nil || !found || !entry.SameReceivingRegistration(current) {
 			return recipientVerdict{}, err
 		}
+		allowed.judged = true
 		allowed.payload, allowed.payloadSummary, allowed.omitInReplyTo = verdict.Payload, verdict.PayloadSummary, verdict.OmitInReplyTo
 	}
 	if holds, err := cfg.holdsRoleOf(ctx, sessionID, item); err != nil || !holds {
@@ -320,20 +324,15 @@ func (m *sessionRelays) recipientWithholds(ctx context.Context, sessionID string
 		return frameDrops(withheldRecipientPartHidden)
 	case err != nil || recipient.outcome != recipientAllowed:
 		return frameGivesBack()
-	case recipient.payload == "" && recipient.payloadSummary == "" && !recipient.omitInReplyTo:
-		return framePasses()
 	}
-	data, err := replaceFrameField(msg.Data, "payload", recipient.payload)
-	if err == nil {
-		data, err = replaceFrameField(data, "payload_summary", recipient.payloadSummary)
-	}
-	if err == nil && recipient.omitInReplyTo {
-		data, err = removeFrameField(data, "in_reply_to")
-	}
+	data, err := rewriteFrame(msg.Data, item, recipient.envelopeFor(item, sessionID))
 	if err != nil {
 		m.logger.Warn("listener could not put what Dispatch answered into a frame; the consumer delivers it again",
 			slog.String("session_id", sessionID), slog.String("event_id", item.EventID), slog.String("error", err.Error()))
 		return frameGivesBack()
+	}
+	if bytes.Equal(data, msg.Data) {
+		return framePasses()
 	}
 	projected := json.RawMessage(data)
 	return frameVerdict{action: framePass, projected: &projected}
@@ -387,6 +386,77 @@ func replaceFrameField(data []byte, name, text string) ([]byte, error) {
 		return nil, err
 	}
 	return slices.Concat(data[:field.value], encoded, data[field.end:]), nil
+}
+
+// envelopeFor is item as receiver may read it: with the content that Dispatch answered, and with no field that names
+// another session beside it. The map of mention keys serves whoever forwards a kept copy, and no receiver reads it.
+func (recipient recipientVerdict) envelopeFor(item contracts.Envelope, receiver string) contracts.Envelope {
+	if !recipient.judged {
+		return item
+	}
+	if item.SourceSession != "" && recipient.payload != "" && !recipient.showsWriter(contentActorOf(item.Payload)) {
+		item.SourceSession = ""
+	}
+	if recipient.omitInReplyTo {
+		item.InReplyTo = ""
+	}
+	item.Payload = cmp.Or(recipient.payload, item.Payload)
+	item.PayloadSummary = cmp.Or(recipient.payloadSummary, item.PayloadSummary)
+	item.DedupeKey, item.MentionDedupeKeys = contracts.ReceiverDedupeKey(item.DedupeKey, receiver), nil
+	return item
+}
+
+// showsWriter decides whether an envelope names writer, the actor of its content as Dispatch published it, once Dispatch
+// answered other content. That content is judged already, so its actor tells whether the receiver may see writer.
+func (recipient recipientVerdict) showsWriter(writer contentActor) bool {
+	shown := contentActorOf(recipient.payload)
+	return shown.Kind == "session" && shown.ID == writer.ID
+}
+
+type contentActor struct {
+	Kind    string `json:"kind"`
+	ID      string `json:"id"`
+	Project string `json:"project"`
+	Owner   string `json:"owner"`
+}
+
+func contentActorOf(payload string) contentActor {
+	var content struct {
+		Actor contentActor `json:"actor"`
+		Event struct {
+			Actor contentActor `json:"actor"`
+		} `json:"event"`
+	}
+	if err := json.Unmarshal([]byte(payload), &content); err != nil {
+		return contentActor{}
+	}
+	return cmp.Or(content.Event.Actor, content.Actor)
+}
+
+func rewriteFrame(data []byte, item, shown contracts.Envelope) ([]byte, error) {
+	var err error
+	for _, field := range []struct{ name, was, is string }{
+		{"payload", item.Payload, shown.Payload},
+		{"payload_summary", item.PayloadSummary, shown.PayloadSummary},
+		{"in_reply_to", item.InReplyTo, shown.InReplyTo},
+		{"source_session", item.SourceSession, shown.SourceSession},
+		{"dedupe_key", item.DedupeKey, shown.DedupeKey},
+	} {
+		switch {
+		case field.is == field.was:
+		case field.is == "":
+			data, err = removeFrameField(data, field.name)
+		default:
+			data, err = replaceFrameField(data, field.name, field.is)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(item.MentionDedupeKeys) == 0 || len(shown.MentionDedupeKeys) != 0 {
+		return data, nil
+	}
+	return removeFrameField(data, "mention_dedupe_keys")
 }
 
 func removeFrameField(data []byte, name string) ([]byte, error) {

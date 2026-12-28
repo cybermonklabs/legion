@@ -403,18 +403,22 @@ func TestAHandOverToTheDaemonIsJudgedForItsProject(t *testing.T) {
 	t.Run("the daemon gets the item as the verdict leaves it", func(t *testing.T) {
 		t.Parallel()
 		rig := newPrivateRig(t)
-		answer := bus.DispatchSessionAccessAnswer{Allowed: true, Payload: `{"key":"projected"}`, PayloadSummary: "projected", OmitInReplyTo: true}
+		answer := bus.DispatchSessionAccessAnswer{Allowed: true, Payload: `{"actor":{"kind":"system","id":"dispatch"}}`, PayloadSummary: "projected", OmitInReplyTo: true}
 		listenerAccessService(t, rig, func(context.Context, bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
 			return answer, nil
 		})
 		rig.daemonAnswersFor(t, entry)
-		item := dispatchItem("projected")
+		item := dispatchItem(contracts.RoleForwardDedupePrefix + contracts.AgentSendDedupeKey(hiddenAgent, "a-comment"))
+		item.SourceSession, item.Payload = hiddenAgent, `{"actor":{"kind":"session","id":"`+hiddenAgent+`"}}`
+		item.MentionDedupeKeys = map[string]string{hiddenAgent: contracts.AgentSendDedupeKey(hiddenAgent, "a-comment")}
 		run := startEnvelopeDeliveryThrough(t, rig.harness, jetStreamDeliveryHandler(rig.durableConfig(t)), agent, item)
 		awaitDurableState(t, rig.harness.client, run.consumer, 0, run.seq)
 		want := item
 		want.Payload, want.PayloadSummary, want.InReplyTo = answer.Payload, answer.PayloadSummary, ""
-		if got := rig.requireHandoffs(t, entry, 1, "the item"); payloadJSON(t, got) != payloadJSON(t, want) {
-			t.Errorf("the daemon was handed %+v, want %+v", got, want)
+		want.SourceSession, want.MentionDedupeKeys = "", nil
+		got := rig.requireHandoffs(t, entry, 1, "the item")
+		if want.DedupeKey = got.DedupeKey; got.DedupeKey == "" || strings.Contains(got.DedupeKey, hiddenAgent) || payloadJSON(t, got) != payloadJSON(t, want) {
+			t.Errorf("the daemon was handed %+v, want %+v under a key that names no other session", got, want)
 		}
 	})
 

@@ -120,11 +120,20 @@ An absent or unreadable authorization verdict leaves the durable delivery pendin
 The role lane keeps an item under `recipient_withheld` when its current recipient does not qualify, or under `recipient_unread` when the check fails.
 An unread check logs a WARN with its error, event, topic, role and receiving session.
 
+While something is hidden from somebody, no field of a delivered envelope names a session that its receiver may not see (`recipientVerdict.envelopeFor`, `cmd/listener/session_access.go`).
+The payload and the summary are the verdict's, where the verdict carries them.
+`source_session` leaves the envelope where that payload's actor is no longer the session, and `in_reply_to` where the verdict leaves it out.
+`mention_dedupe_keys` maps each session that a comment mentioned to its mention's key, so that whoever forwards a kept role copy can choose its next holder's own key.
+The stored copy and each forward of it keep the map, and no delivered envelope has it.
+A `dedupe_key` of another session's send holds that session's id, so the receiver gets `envoy.role.forward.<digest of the key>` in its place (`contracts.ReceiverDedupeKey`), which is the same for each copy.
+The notice of a frame too large to publish is made from the envelope as the frame would hold it.
+While the stored privacy answer is `open`, an envelope keeps every byte.
+
 A hand-over of a Dispatch item to a stopped agent's Legion daemon is a delivery too, because the daemon answers from that agent's conversation.
 `handOffToLegion`, which every hand-over goes through, asks Dispatch once for each, unless the stored privacy answer is `open`.
 The agent holds no registration, so the listener asks with the agent's session and the credential of a broker token of its registry entry's project (`judgeAgent`).
 Dispatch then judges whether the agent may read the item and whether the writer of a post may see the agent.
-The daemon gets the payload and summary that the verdict carries, and no `in_reply_to` that the verdict leaves out.
+The daemon gets the item as the agent's own frame would hold it.
 A refused item is not handed over: the wake goes out alone, and a role whose agent is refused counts as a role that nobody holds.
 A hand-over with no verdict has failed: a send or a role publish answers its retryable `503`, and the durable gives the message back and wakes the agent only at its last delivery.
 

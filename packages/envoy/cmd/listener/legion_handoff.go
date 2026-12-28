@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -137,13 +136,8 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		TargetSession: agent.SessionID,
 		RoleToken:     agent.RoleToken,
 		Project:       agent.LegionProject,
-		Envelope:      target.envelope,
+		Envelope:      verdict.envelopeFor(target.envelope, agent.SessionID),
 	}}
-	handoff.Envelope.Payload = cmp.Or(verdict.payload, handoff.Envelope.Payload)
-	handoff.Envelope.PayloadSummary = cmp.Or(verdict.payloadSummary, handoff.Envelope.PayloadSummary)
-	if verdict.omitInReplyTo {
-		handoff.Envelope.InReplyTo = ""
-	}
 	if target.stampSender {
 		handoff.Envelope.Sender = senderStamp(ctx, clock.Real(), h.registry, h.sessions, handoff.Envelope.SourceSession)
 	}
@@ -189,7 +183,7 @@ func (h *legionHandoff) judgeAgent(ctx context.Context, agent legionagents.Entry
 	}
 	switch current := h.privacy.current(); {
 	case answer.Allowed && current != "":
-		return recipientVerdict{outcome: recipientAllowed, payload: answer.Payload, payloadSummary: answer.PayloadSummary, omitInReplyTo: answer.OmitInReplyTo}, nil
+		return recipientVerdict{outcome: recipientAllowed, judged: true, payload: answer.Payload, payloadSummary: answer.PayloadSummary, omitInReplyTo: answer.OmitInReplyTo}, nil
 	case !answer.Allowed && current == bus.PrivacyAnswerRestricted:
 		return recipientVerdict{outcome: recipientRefused}, nil
 	}
