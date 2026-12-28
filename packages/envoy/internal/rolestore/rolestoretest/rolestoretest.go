@@ -71,6 +71,16 @@ func Make(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn, config nats.
 	config.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
 	testnats.CreateStreamOn(t, conn, config)
 	testnats.AwaitStreamCopies(t, jetStream(t, conn), config.Name, config.Replicas)
+	awaitWriters(t, cluster, config)
+}
+
+// awaitWriters returns once each server passes a write to the stream on. A server that does not know of a
+// new stream yet answers a write with "no responders".
+func awaitWriters(t testing.TB, cluster *testnats.Cluster, config nats.StreamConfig) {
+	t.Helper()
+	for _, subject := range config.Subjects {
+		cluster.AwaitInterest(t, subject)
+	}
 }
 
 // Provision makes every store that rolestore.Open wants, and the stream of the notices. The groups have no
@@ -111,6 +121,7 @@ func SetBack(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn, stream st
 		t.Fatal(err)
 	}
 	testnats.AwaitStreamCopies(t, js, stream, info.Config.Replicas)
+	awaitWriters(t, cluster, info.Config)
 }
 
 // Delete deletes a stream.
