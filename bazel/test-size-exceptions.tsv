@@ -842,7 +842,7 @@
 //packages/envoy/internal/dispatch/graphstore:graphstore_test	medium	moderate	-
 //packages/envoy/internal/dispatch/hnswfreeze:hnswfreeze_test	medium	moderate	-
 //packages/envoy/internal/dispatch/identity:identity_test	medium	moderate	-
-//packages/envoy/internal/dispatch/inbox:inbox_test	medium	moderate	-
+//packages/envoy/internal/dispatch/inbox/integration:integration_test	medium	moderate	-	//packages/envoy/internal/dispatch/inbox:inbox_test
 //packages/envoy/internal/dispatch/issuelist:issuelist_test	medium	moderate	-
 //packages/envoy/internal/dispatch/issuerecords:issuerecords_test	medium	moderate	-
 //packages/envoy/internal/dispatch/itemblocks:itemblocks_test	medium	moderate	-

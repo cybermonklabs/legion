@@ -50,7 +50,8 @@ func TestPlainCauseADeathForMemoryOrDiskIsToldInTheRolesNextTaskBeforeTheRuntime
 			name:  "an eviction for the pod's own disk",
 			cause: runtime.DeathCause{Kind: runtime.DeathDiskLimit, Limit: 10 << 30},
 			told: "Your process ended because the kubelet evicted the pod because its container's own disk, outside $TMPDIR, passed its 10 GiB limit. " +
-				"That limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer. " +
+				"That limit counts each role's home, the container's logs and what is written in the container's own layer, " +
+				"and a role's /tmp and /var/tmp only in a pod whose worker image predates their move to the issue's volume. " +
 				"Keep large files under $TMPDIR, on the issue's volume. The runtime's detail: " + quoted + ".",
 			recorded: "the kubelet evicted the pod because its container's own disk, outside $TMPDIR, passed its 10 GiB limit. " +
 				"The runtime's detail: gone: " + detail,
@@ -124,7 +125,8 @@ func TestPlainCauseADeathWithATaskNoTurnConfirmedIsToldInTheNextTask(t *testing.
 	next := prompts[len(prompts)-1].Message
 	for _, says := range []string{
 		"Your previous process ended because the kubelet evicted the pod because its container's own disk, outside $TMPDIR, passed its 10 GiB limit. " +
-			"That limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer. " +
+			"That limit counts each role's home, the container's logs and what is written in the container's own layer, " +
+			"and a role's /tmp and /var/tmp only in a pod whose worker image predates their move to the issue's volume. " +
 			"Keep large files under $TMPDIR, on the issue's volume. The runtime's detail: " + strconv.Quote("gone: "+detail) + ".",
 		"You were not in a turn then.",
 	} {
