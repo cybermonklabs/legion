@@ -17,13 +17,15 @@ import { pickIn } from "../../__tests__/issue-picks";
 import { expectKept, noAnswer, refusal } from "../../__tests__/kept-page";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
+import { keptBeforeReload, reloadWith } from "../../__tests__/reloaded-write";
 import {
   answerArtifactReviews,
   answerAskAnswers,
   answerAskHandOns,
   answerAskSnoozes,
+  answerIssueComments,
 } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { ApiError, answerAskRequest, api } from "../../api/client";
 import { issueDocumentAsksQuery, myAsksKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
@@ -53,7 +55,9 @@ import { MarginProvider } from "../margin/margin-context";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { SendStoppedError } from "../writes/keyed-write";
+import { writesOf } from "../writes/write-store";
 import { AskAssignWritesProvider } from "./AssignToMe";
+import { answerAskInput } from "./answer-ask";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import {
@@ -62,6 +66,7 @@ import {
   issueAsk,
   mockAskReads,
   mockCommentThreadReads,
+  postedComment,
 } from "./inbox-fixture";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
 import { ReadingPane } from "./ReadingPane";
@@ -1250,6 +1255,117 @@ test("an approval whose document Dispatch then refuses sends nothing by Approve 
     view.unmount();
     answerAsk.mockRestore();
     review.mockRestore();
+  }
+});
+
+const REFUSED_DOCUMENT =
+  "This document can no longer be read. You can review it once it can be read again.";
+
+const reviewAsk = () =>
+  approvalAsk(undefined, { options: [{ label: "Approve" }, { label: "Request changes" }] });
+
+test("the card of an approval whose document Dispatch refuses sends no answer by pointer, by key or by its Retry, says why in sight, and still asks back", async () => {
+  const user = userEvent.setup();
+  const ask = reviewAsk();
+  const answerAsk = answerAskAnswers().mockRejectedValue(new SendStoppedError());
+  const askBack = answerIssueComments().mockResolvedValue(
+    postedComment("CORE-1", ask.id, "Which version?")
+  );
+  const getAsk = mockAskReads([ask]);
+  getArtifact.mockRejectedValue(noAnswer());
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { view } = renderPane({ ask, client });
+  try {
+    await user.click(await screen.findByRole("radio", { name: "Approve" }));
+    await user.click(screen.getByRole("button", { name: "Answer" }));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+
+    getArtifact.mockRejectedValue(refusal());
+    await act(() =>
+      client.refetchQueries({ exact: true, queryKey: ["artifact", ask.approval?.artifact_id] })
+    );
+    const answer = screen.getByRole("button", { name: "Answer" });
+    expect(
+      screen.getAllByText(REFUSED_DOCUMENT).filter((words) => words.closest(".sr-only") === null)
+    ).toHaveLength(1);
+    for (const button of [answer, retry]) {
+      expect(button).toHaveAccessibleDescription(REFUSED_DOCUMENT);
+      await user.click(button);
+      act(() => button.focus());
+      await user.keyboard("{Enter}");
+      expect(button).toHaveFocus();
+    }
+    await user.click(screen.getByRole("radio", { name: "Request changes" }));
+    const box = screen.getByRole("textbox", { name: /Reason/ });
+    await user.click(box);
+    await user.paste("Which version?");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: /^Ask back/ }));
+    await waitFor(() => expect(askBack).toHaveBeenCalledTimes(1));
+    expect(askBack.mock.calls[0]?.[1]).toMatchObject({ ask_id: ask.id, body: "Which version?" });
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+  } finally {
+    act(() => writesOf(client).clear());
+    view.unmount();
+    client.clear();
+    answerAsk.mockRestore();
+    askBack.mockRestore();
+    getAsk.mockRestore();
+  }
+});
+
+test("the Retry of an approval's answer kept through a reload sends nothing while Dispatch refuses its document", async () => {
+  const user = userEvent.setup();
+  const ask = reviewAsk();
+  const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+  const { key, kept } = await keptBeforeReload({
+    label: `Answer to “${ask.question}”`,
+    request: answerAskRequest(ask.id, answerAskInput(ask, ["Approve"], "")),
+    subject: `answer:${ask.id}`,
+  });
+  const { client, writes } = reloadWith(key, kept);
+  getArtifact.mockRejectedValue(refusal());
+  const { view } = renderPane({ ask, client });
+  try {
+    const note = await screen.findByText(/Dispatch has not confirmed your answer/);
+    const retry = within(note.parentElement as HTMLElement).getByRole("button", { name: "Retry" });
+    await waitFor(() => expect(retry).toHaveAccessibleDescription(REFUSED_DOCUMENT));
+    expect(
+      screen.getAllByText(REFUSED_DOCUMENT).filter((words) => words.closest(".sr-only") === null)
+    ).toHaveLength(1);
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    expect(retry).toHaveFocus();
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+  } finally {
+    act(() => writes.clear());
+    view.unmount();
+    answerAsk.mockRestore();
+  }
+});
+
+test("guard: the card of an approval whose document could not be loaded, with no refusal, still sends Approve", async () => {
+  const user = userEvent.setup();
+  const ask = reviewAsk();
+  const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+  getArtifact.mockRejectedValue(noAnswer());
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { view } = renderPane({ ask, client });
+  try {
+    await user.click(await screen.findByRole("radio", { name: "Approve" }));
+    expect(screen.queryByText(REFUSED_DOCUMENT)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Answer" }));
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+    expect(answerAsk.mock.calls[0]?.[1].selected).toEqual(["Approve"]);
+  } finally {
+    act(() => writesOf(client).clear());
+    view.unmount();
+    client.clear();
+    answerAsk.mockRestore();
   }
 });
 

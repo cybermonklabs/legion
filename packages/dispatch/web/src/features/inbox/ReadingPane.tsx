@@ -21,7 +21,7 @@ import { useSending } from "../../hooks/useSending";
 import { borderDefault } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { type AskAnswered, getAskThread } from "../ask-body/ask-writes";
-import { ApprovalChip } from "../doc/ApprovalChip";
+import { ApprovalChip, DOCUMENT_UNREADABLE } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { documentPlace } from "../doc/document-define";
 import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
@@ -39,7 +39,7 @@ import {
   requestDocumentsApproved,
   useRequestDocuments,
 } from "./ApprovalRequestReview";
-import { AskCard } from "./AskCard";
+import { AskCard, type AskCardProps } from "./AskCard";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
 import { AnsweredPane } from "./DonePane";
@@ -85,10 +85,15 @@ interface PaneFlowProps {
   viewer: string | undefined;
 }
 
-function QuestionCard({ ask, onAnswered }: Pick<PaneFlowProps, "ask" | "onAnswered">): ReactNode {
+function QuestionCard({
+  ask,
+  documentRefusal,
+  onAnswered,
+}: Pick<PaneFlowProps, "ask" | "onAnswered"> & Pick<AskCardProps, "documentRefusal">): ReactNode {
   return (
     <AskCard
       ask={ask}
+      documentRefusal={documentRefusal}
       initialThread={{ ask, ...ask.thread }}
       key={ask.id}
       onAnswered={onAnswered}
@@ -306,7 +311,13 @@ function ApprovalBody({
 
   const body = (): ReactNode => {
     if (failed) {
-      return <QuestionCard ask={ask} onAnswered={onAnswered} />;
+      return (
+        <QuestionCard
+          ask={ask}
+          documentRefusal={artifactRead.kind === "refused" ? DOCUMENT_UNREADABLE : null}
+          onAnswered={onAnswered}
+        />
+      );
     }
     const question = (
       <div

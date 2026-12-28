@@ -183,6 +183,7 @@ export function AskBody({
     completed,
     discardClarification,
     displayedAsk,
+    documentRefusal,
     edits,
     formRefusal,
     inInbox,
@@ -481,7 +482,9 @@ export function AskBody({
                     askBack: clarificationRefusal,
                   }
           }
-          shownAtOnce={reasonRequired && !menu.asksBack ? ["answer"] : []}
+          shownAtOnce={
+            (reasonRequired || documentRefusal !== null) && !menu.asksBack ? ["answer"] : []
+          }
           upload={upload}
           uploadDraft={ask.id}
           uploadOwner={uploadOwner}
@@ -670,6 +673,7 @@ export function AskBody({
         <QueryError
           message={answerFailure.message}
           onRetry={answerFailure.retryable ? () => submitGuard.retryLast(mutation) : undefined}
+          refusal={documentRefusal}
           retrying={answerOut}
         />
       ) : keptAnswer === undefined ? null : (
@@ -685,6 +689,7 @@ export function AskBody({
             retriedNote.current = keptAnswer;
             keptAnswer.retry();
           }}
+          refusal={documentRefusal}
           retrying={mutation.kept === undefined}
         />
       )}

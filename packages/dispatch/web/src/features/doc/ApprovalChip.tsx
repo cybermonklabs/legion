@@ -78,6 +78,9 @@ import {
 } from "./form-refusals";
 import { reviewReadKeys } from "./review-reads";
 
+export const DOCUMENT_UNREADABLE =
+  "This document can no longer be read. You can review it once it can be read again.";
+
 const REVIEW_WORDS = Object.freeze({
   failed: "Could not record your review.",
   late: stillSendingText("review", "made"),
@@ -85,7 +88,6 @@ const REVIEW_WORDS = Object.freeze({
   request_changes_anew: "Request changes sends a new review.",
   may_be_old:
     "Could not refresh this document, so it may have a newer version. You can review it once it refreshes.",
-  unreadable: "This document can no longer be read. You can review it once it can be read again.",
   what: "your review",
 } as const);
 
@@ -440,7 +442,7 @@ export function ApprovalChip({
     documentRead === "old"
       ? REVIEW_WORDS.may_be_old
       : documentRead === "refused"
-        ? REVIEW_WORDS.unreadable
+        ? DOCUMENT_UNREADABLE
         : null;
   const refusalId = useId();
   const refusalProps = refusal === null ? {} : { "aria-describedby": refusalId };

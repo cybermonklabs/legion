@@ -50,6 +50,7 @@ export interface AskCardProps {
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
   documentLink?: boolean;
+  documentRefusal?: string | null;
   onAnswered?: AskAnswered;
   mode?: "answer" | "change";
   takeInitialChangeFocus?: () => boolean;
@@ -71,6 +72,7 @@ export function AskCard({
   initialThread,
   initialThreadUpdatedAt,
   documentLink = true,
+  documentRefusal = null,
   onAnswered,
   mode = "answer",
   takeInitialChangeFocus,
@@ -83,6 +85,7 @@ export function AskCard({
   const [nearScreen, nearRef] = useQueriesOnScreen([askThreadQuery(ask.id).queryKey]);
   const form = useAskAnswerForm({
     ask,
+    documentRefusal,
     getAskThread: getThread,
     initialThread,
     initialThreadUpdatedAt,
