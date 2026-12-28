@@ -350,14 +350,17 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
   });
 });
 
+const INBOX_CODE = "**/assets/inbox-surface-*.js";
+
 async function holdInboxCode(page: Page) {
   const code = Promise.withResolvers<void>();
   let request: Request | undefined;
-  await page.route("**/assets/inbox-surface-*.js", async (route) => {
+  const hold = async (route: Route) => {
     request ??= route.request();
     await code.promise;
     await route.continue();
-  });
+  };
+  await page.route(INBOX_CODE, hold);
   return {
     async expectFallback() {
       await expect
@@ -370,12 +373,19 @@ async function holdInboxCode(page: Page) {
     },
     async release() {
       code.resolve();
-      await page.unrouteAll({ behavior: "wait" });
+      await page.unroute(INBOX_CODE, hold);
     },
     async expectLoaded() {
       const response = await request?.response();
       expect(response?.ok(), "the released Inbox code did not respond").toBe(true);
       expect(await response?.finished(), "the released Inbox response did not finish").toBeNull();
+      const url = request?.url();
+      expect(url, "Inbox code was not held").toBeDefined();
+      // The page's own import of this URL resolves to the same module, so this settles only once
+      // the released code has run.
+      await page.evaluate(async (module) => {
+        await import(module);
+      }, url);
     },
   };
 }

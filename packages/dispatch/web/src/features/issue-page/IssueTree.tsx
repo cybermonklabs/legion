@@ -551,6 +551,7 @@ export function IssueTree({
   const arrive = useCallback((from: HTMLElement | undefined) => {
     const held = opening.current;
     if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
+    if (held.landing?.signal.aborted === false) onScreenHold.current?.abort();
     opening.current = from === undefined ? { done: false } : { done: false, from };
     taken.current?.acts.abort();
     taken.current = undefined;
