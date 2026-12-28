@@ -21,10 +21,9 @@ import (
 // header counted by every value) and the family of the client (user_agent_family), one of a fixed
 // list, never the caller's text: a User-Agent that holds a secret reaches no line the broker
 // writes. broker_airlock_github_calls_total counts such calls under no installation. A call that
-// carries the placeholder still names acme's installation and slot, and neither field. The named
-// reverts: proxy-no-credential-line-names-installation, proxy-no-credential-line-keeps-slot,
-// proxy-no-credential-line-first-authorization-only, proxy-no-credential-line-raw-user-agent,
-// proxy-no-credential-line-account-binding.
+// carries the placeholder still names acme's installation and slot, and neither field. It fails
+// where such a line names the installation, the slot or the account binding, counts only the first
+// Authorization value, or quotes the caller's User-Agent.
 func TestACallWithNoPlaceholderNamesNoInstallation(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
