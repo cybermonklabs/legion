@@ -357,11 +357,11 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 			news, err := behind.Since(ctx, from)
 			require.NoError(t, err)
 			require.True(t, news.IsWhole)
-			unknown := map[string]bool{}
+			judged := map[string]marks.Standing{}
 			for _, entry := range news.Entries {
-				unknown[entry.Session] = entry.IsUnreadable
+				judged[entry.Session], _ = entry.Judge()
 			}
-			require.Equal(t, map[string]bool{"ses_a": true, "ses_b": false, "ses_c": false}, unknown, "from %+v", from)
+			require.Equal(t, map[string]marks.Standing{"ses_a": marks.Unknown, "ses_b": marks.Stands, "ses_c": marks.Stands}, judged, "from %+v", from)
 		}
 
 		beside, err := behind.Read(ctx, owner, "ses_b")
