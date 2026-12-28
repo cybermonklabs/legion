@@ -784,10 +784,24 @@ func accountDrift(p *corev1.Pod, account string) (string, bool) {
 	return runs, runs != serviceAccountOr(account)
 }
 
+// undecodableSandbox is a Sandbox the converter cannot read into the runtime's type. The same
+// object fails the same way on every read, so a reader that waits on a failed read answers this one
+// instead (permanentSandboxRead).
+type undecodableSandbox struct {
+	name string
+	err  error
+}
+
+func (e *undecodableSandbox) Error() string {
+	return fmt.Sprintf("decode sandbox %s: %v", e.name, e.err)
+}
+
+func (e *undecodableSandbox) Unwrap() error { return e.err }
+
 func decodeSandbox(u *unstructured.Unstructured) (*sandbox, error) {
 	var s sandbox
 	if err := k8sruntime.DefaultUnstructuredConverter.FromUnstructured(u.Object, &s); err != nil {
-		return nil, fmt.Errorf("decode sandbox %s: %w", u.GetName(), err)
+		return nil, &undecodableSandbox{name: u.GetName(), err: err}
 	}
 	return &s, nil
 }

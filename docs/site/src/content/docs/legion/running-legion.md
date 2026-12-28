@@ -803,6 +803,9 @@ Dispatch read them, delete the files, then install every App from
   - `sandboxes`: create, get, list, watch, patch, delete; `sandboxes/status`: get;
   - `secrets`: create, delete, update, get (never list);
   - `pods`: get, list, watch; `pods/log`: get;
+  - `pods/eviction`: create, for the pods of this project's own workers, by their ownership and
+    never by name; a replacement sends the UID of the pod instance its caller recorded, so the API
+    server ends that instance alone and refuses a missing or stale one;
   - `services`: list, watch, so a launch checks its repository cache's Service is the cache's
     own before an issue pod is told its address;
   - `events`: list;

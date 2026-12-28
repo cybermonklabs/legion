@@ -165,7 +165,8 @@ func displaced(v view, loc runtime.Locator, obs observation) bool {
 	if !ends(obs) || !names(v.sandbox, loc) {
 		return false
 	}
-	return v.pod == nil || string(v.pod.UID) != loc.Sandbox.PodUID || v.pod.DeletionTimestamp != nil
+	return v.pod == nil || string(v.pod.UID) != loc.Sandbox.PodUID || v.pod.DeletionTimestamp != nil ||
+		v.sandbox.Annotations[roundDisplacedAnnotation] == loc.Sandbox.PodUID
 }
 
 func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) observation {

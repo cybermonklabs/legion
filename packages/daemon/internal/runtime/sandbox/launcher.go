@@ -206,6 +206,50 @@ func (d *launchers) state(token claim.Token, podUID string) (shimwire.LauncherSt
 	return session.state, true
 }
 
+func (d *launchers) running(podUID string) map[claim.Token]uint64 {
+	d.mu.Lock()
+	var sessions []*launcherSession
+	for _, session := range d.sessions {
+		if session.podUID == podUID {
+			sessions = append(sessions, session)
+		}
+	}
+	d.mu.Unlock()
+	running := map[claim.Token]uint64{}
+	for _, session := range sessions {
+		session.mu.Lock()
+		if !session.closed && session.state.Child != nil {
+			running[session.token] = session.state.Child.Generation
+		}
+		session.mu.Unlock()
+	}
+	return running
+}
+
+func (d *launchers) connectedRoles(podUID string) map[claim.Role]bool {
+	d.mu.Lock()
+	sessions := make(map[claim.Token]*launcherSession, len(d.sessions))
+	for token, session := range d.sessions {
+		if session.podUID == podUID {
+			sessions[token] = session
+		}
+	}
+	d.mu.Unlock()
+	roles := map[claim.Role]bool{}
+	for token, session := range sessions {
+		session.mu.Lock()
+		closed := session.closed
+		session.mu.Unlock()
+		if closed {
+			continue
+		}
+		if slot, named := token.Slot(); named {
+			roles[claim.Role(slot)] = true
+		}
+	}
+	return roles
+}
+
 func (d *launchers) resumesBySession(token claim.Token, podUID string) bool {
 	d.mu.Lock()
 	session := d.sessions[token]
@@ -568,6 +612,10 @@ const (
 )
 
 func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod, l *launch) (string, error) {
+	return r.launcherBinding(ctx, s, string(pod.UID), l)
+}
+
+func (r *Runtime) launcherBinding(ctx context.Context, s *sandbox, podUID string, l *launch) (string, error) {
 	roles := templateRoles(s)
 	if len(roles) == 0 {
 		return unboundTemplate, nil
@@ -580,12 +628,15 @@ func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod
 			return unboundLaunchers, nil
 		case err != nil:
 			return "", fmt.Errorf("read launcher secret %s: %w", name, err)
-		case !ownedBySandbox(secret.OwnerReferences, s.UID) || secret.Annotations[launcherPodUIDAnnotation] != string(pod.UID):
+		case !ownedBySandbox(secret.OwnerReferences, s.UID) || secret.Annotations[launcherPodUIDAnnotation] != podUID:
 			return unboundLaunchers, nil
 		}
 		recorded, ok := secret.Data[GitHubDefaultKey]
 		if !ok {
 			return unboundLaunchers, nil
+		}
+		if l == nil {
+			continue
 		}
 		l.gitHubDefault = string(recorded)
 		if len(secret.Data[LauncherTokenFile]) > 0 {

@@ -199,7 +199,8 @@ func TestTheRoundReplacesThePodItsRefusalNamesAndTheNextLaunchTradesTheIdentity(
 		t.Fatalf("Resume = %v, want a runtime.AwaitingPodRound naming the kept pod", err)
 	}
 
-	if err := r2.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &refusal.Pod}, stillDue); err != nil {
+	g.connectEveryRole(refusal.Pod.Sandbox.Name)
+	if _, err := r2.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &refusal.Pod}, stillDue); err != nil {
 		t.Fatalf("ReplacePod through the refusal's locator: %v", err)
 	}
 	spec.Generation, spec.BootToken = 3, "boot-tester-g3"

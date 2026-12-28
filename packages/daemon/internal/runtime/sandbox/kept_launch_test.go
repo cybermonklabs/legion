@@ -166,6 +166,7 @@ func TestALaunchReplacesTheDriftedPodWhenItsStoredTemplateCannotBeRead(t *testin
 		t.Fatalf("the pod has drifted from nothing, so this case proves nothing")
 	}
 	forgetPodContainers(t, g, r2, loc.Sandbox.Name)
+	roundDecides(t, g, r2, testTree, loc.Sandbox.PodUID)
 	fresh := resumeTester(t, g, r2, loc)
 	if fresh.Sandbox.PodUID == loc.Sandbox.PodUID {
 		t.Fatalf("Resume kept the pod %s, whose stored template says nothing of what it was built with", loc.Sandbox.PodUID)
@@ -252,7 +253,8 @@ func TestARoleWaitsForItsRoundWhenTheKeptPodsSessionStoreChanged(t *testing.T) {
 				t.Fatalf("Resume wrote to the drifted pod before the round: %+v", writes)
 			}
 
-			if err := r2.ReplacePod(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &wait.Pod}, stillDue); err != nil {
+			g.connectEveryRole(wait.Pod.Sandbox.Name)
+			if _, err := r2.ReplacePod(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &wait.Pod}, stillDue); err != nil {
 				t.Fatalf("the round could not replace the pod named by the wait: %v", err)
 			}
 			spec.Generation, spec.BootToken = 3, "boot-tester-g3"
@@ -401,6 +403,7 @@ func TestARelaunchReplacesACoveredPodWhoseRoundEndsAndKeepsItOtherwise(t *testin
 		cacheStored(g, spec.Repository)
 		g.editPod(CacheSandboxName(testProject, spec.Repository), "the prepared repository's cache reports ready", readyCacheSince(*g.now.Load()))
 		spec.Generation, spec.BootToken = 3, "boot-tester-g3"
+		g.connectEveryRole(old.Sandbox.Name)
 		g.clearActions()
 		fresh, err := g.r.Resume(g.ctx, &kept, spec)
 		if err != nil || fresh.Sandbox == nil || fresh.Sandbox.PodUID == old.Sandbox.PodUID {
@@ -409,7 +412,7 @@ func TestARelaunchReplacesACoveredPodWhoseRoundEndsAndKeepsItOtherwise(t *testin
 		if p := g.pod(old.Sandbox.Name); p == nil || string(p.UID) != fresh.Sandbox.PodUID {
 			t.Fatalf("live pod = %+v, want the Resume result %s", p, fresh.Sandbox.PodUID)
 		}
-		expectSteps(t, steps(t, g.writes(), old.Sandbox.Name), "suspend", "update secret", "write template", "run", "record addresses")
+		expectSteps(t, steps(t, g.writes(), old.Sandbox.Name), "annotate", "update secret", "write template", "run", "evict", "annotate", "record addresses")
 		if want := []ghrepo.Repository{spec.Repository, spec.Repository}; !slices.Equal(asked, want) {
 			t.Fatalf("the hook received repositories %v, want %v", asked, want)
 		}
@@ -419,6 +422,7 @@ func TestARelaunchReplacesACoveredPodWhoseRoundEndsAndKeepsItOtherwise(t *testin
 		g := newRig(t, nil, withRoundPodEnds(true, nil, &asked))
 		loc := g.spawn(workerSpec(t))
 		name, old := loc.Sandbox.Name, loc.Sandbox.PodUID
+		g.connectEveryRole(name)
 		g.clearActions()
 		fresh, err := resume(t, g, loc)
 		if err != nil {
@@ -430,10 +434,10 @@ func TestARelaunchReplacesACoveredPodWhoseRoundEndsAndKeepsItOtherwise(t *testin
 		if want := []roundAsk{{token: workerToken, pod: old}}; !slices.Equal(asked, want) {
 			t.Errorf("the launch asked the daemon %+v, want %+v", asked, want)
 		}
-		expectSteps(t, steps(t, g.writes(), name), "suspend", "update secret", "write template", "run", "record addresses")
-		if s := g.sandbox(name); s.Annotations[roundDisplacedAnnotation] != old || s.Annotations[displacedAnnotation] != old {
-			t.Errorf("the Sandbox names %q replaced by its round and %q displaced, want %s for both: the replacement is the round's own",
-				s.Annotations[roundDisplacedAnnotation], s.Annotations[displacedAnnotation], old)
+		expectSteps(t, steps(t, g.writes(), name), "annotate", "update secret", "write template", "run", "evict", "annotate", "record addresses")
+		if s := g.sandbox(name); s.Annotations[displacedAnnotation] != old || s.Annotations[roundDisplacedAnnotation] != "" {
+			t.Errorf("the Sandbox names %q displaced and %q for its round, want %s displaced and the round's decision cleared once the launch carried it out",
+				s.Annotations[displacedAnnotation], s.Annotations[roundDisplacedAnnotation], old)
 		}
 		startSent(t, g, 2)
 	})

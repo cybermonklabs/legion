@@ -87,6 +87,24 @@ func TestALaunchThatReplacesASandboxOfTheSupersededDiskShapeSaysWhatItTook(t *te
 	took.want(t, want, "disk shape")
 }
 
+func launchOwnDecision(t *testing.T, g *rig, r *Runtime, name string) {
+	t.Helper()
+	if _, err := r.recordEnding(g.ctx, g.sandbox(name), g.pod(name), true, launchReplacement, ""); err != nil {
+		t.Fatalf("record a launch's own decision over the pod of %s: %v", name, err)
+	}
+	g.eventually("the store to hold the launch's own decision", func() bool {
+		s, err := r.storedSandbox(name)
+		return err == nil && s != nil && s.Annotations[displacedAnnotation] == string(g.pod(name).UID) &&
+			s.Annotations[roundDisplacedAnnotation] == ""
+	})
+}
+
+// TestALaunchThatCannotReadAKeptPodsTemplateSaysWhatItTook holds that a pod whose stored template
+// says nothing of what it was built with is replaced, and that the launch which carries out an
+// update round's decision hands the daemon no take of its own: launchTaken answers nil for a
+// round's replacement (relaunch.go:656, "if took == \"\" || kind == roundReplacement"), because the
+// daemon writes that replacement's record itself before it calls the runtime
+// (daemon/podupdate.go:660 by claim, :1291 by issue).
 func TestALaunchThatCannotReadAKeptPodsTemplateSaysWhatItTook(t *testing.T) {
 	t.Parallel()
 	var took tookLaunches
@@ -100,30 +118,31 @@ func TestALaunchThatCannotReadAKeptPodsTemplateSaysWhatItTook(t *testing.T) {
 	if drifted := driftOf(t, g, r2, loc); len(drifted) == 0 {
 		t.Fatalf("the pod has drifted from nothing, so this case proves nothing")
 	}
+	roundDecides(t, g, r2, testTree, loc.Sandbox.PodUID)
 	forgetPodContainers(t, g, r2, loc.Sandbox.Name)
 	fresh := resumeTester(t, g, r2, loc)
 	if fresh.Sandbox.PodUID == loc.Sandbox.PodUID {
 		t.Fatalf("Resume kept the pod %s, whose stored template says nothing of what it was built with", loc.Sandbox.PodUID)
 	}
-	took.want(t, takenBy(workerToken, loc.Sandbox.PodUID, runtime.PodAct(loc.Sandbox.PodUID), workerSpec(t).Repository.String()), "stored template")
+	if taken := took.all(); len(taken) != 0 {
+		t.Fatalf("the launch handed the daemon %+v, want nothing: it carried out an update round's decision, and the daemon records its own round's replacement (relaunch.go:656)", taken)
+	}
 }
 
-func TestALaunchIntoAPodWithUnboundLaunchersReportsTheReplacedPod(t *testing.T) {
+func TestALaunchsOwnReplacementReportsTheReplacedPod(t *testing.T) {
 	t.Parallel()
 	var took tookLaunches
 	g := newRig(t, nil, withOptions(func(o *Options) { o.LaunchTook = took.record }))
 	testerLoc := g.spawn(workerSpec(t))
-	editSecret(g, roleSecretName(testerLoc.Sandbox.Name, claim.RoleReviewer), func(s *corev1.Secret) {
-		s.Annotations[launcherPodUIDAnnotation] = "uid-another-pod"
-	})
+	launchOwnDecision(t, g, g.r, testerLoc.Sandbox.Name)
 	reviewerLoc := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
 	if reviewerLoc.Sandbox.PodUID == testerLoc.Sandbox.PodUID {
-		t.Fatalf("the reviewer's start kept the pod %s, whose reviewer launcher binds another pod", testerLoc.Sandbox.PodUID)
+		t.Fatalf("the reviewer's start kept the pod %s, which a launch's own decision names", testerLoc.Sandbox.PodUID)
 	}
 	if pod := g.pod(reviewerLoc.Sandbox.Name); pod == nil || string(pod.UID) != reviewerLoc.Sandbox.PodUID {
 		t.Fatalf("reviewer launch returned pod UID %s, but Kubernetes has %+v", reviewerLoc.Sandbox.PodUID, pod)
 	}
-	took.want(t, takenBy(otherToken, testerLoc.Sandbox.PodUID, runtime.PodAct(testerLoc.Sandbox.PodUID), workerSpec(t).Repository.String()), "not bound")
+	took.want(t, takenBy(otherToken, testerLoc.Sandbox.PodUID, runtime.PodAct(testerLoc.Sandbox.PodUID), workerSpec(t).Repository.String()), "the daemon decided to replace the pod")
 }
 
 func suspendedKept(t *testing.T, failInit bool, options ...rigOption) (*rig, runtime.Locator) {
@@ -138,12 +157,12 @@ func suspendedKept(t *testing.T, failInit bool, options ...rigOption) (*rig, run
 			}}}
 		})
 	}
-	if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &loc}, stillDue); err != nil {
-		t.Fatalf("ReplacePod: %v", err)
+	if _, err := g.r.suspendOver(g.ctx, g.sandbox(loc.Sandbox.Name), g.pod(loc.Sandbox.Name), daemonEnd{}); err != nil {
+		t.Fatalf("suspend the issue's Sandbox: %v", err)
 	}
-	g.eventually("the replaced pod to go", func() bool { return g.r.storedPod(loc.Sandbox.Name) == nil })
+	g.eventually("the suspended pod to go", func() bool { return g.r.storedPod(loc.Sandbox.Name) == nil })
 	if s := g.sandbox(loc.Sandbox.Name); s == nil || s.mode() != modeSuspended || len(s.Spec.VolumeClaimTemplates) != 1 {
-		t.Fatalf("after ReplacePod the issue's Sandbox is %+v, want it Suspended with its kept volume", s)
+		t.Fatalf("after its suspension the issue's Sandbox is %+v, want it Suspended with its kept volume", s)
 	}
 	return g, loc
 }

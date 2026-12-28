@@ -380,10 +380,11 @@ type podReplacedThen struct {
 	once sync.Once
 }
 
-func (r *podReplacedThen) ReplacePod(ctx context.Context, k runtime.Known, due func(context.Context) error) error {
-	if err := r.Runtime.ReplacePod(ctx, k, due); err != nil {
-		return err
+func (r *podReplacedThen) ReplacePod(ctx context.Context, k runtime.Known, due func(context.Context) error) (runtime.RoundMark, error) {
+	mark, err := r.Runtime.ReplacePod(ctx, k, due)
+	if err != nil {
+		return mark, err
 	}
 	r.once.Do(r.then)
-	return nil
+	return mark, nil
 }

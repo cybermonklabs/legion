@@ -34,22 +34,30 @@ func (x *upgradeAuditRuntime) PodDrift(ctx context.Context, known runtime.Known)
 	return reasons, err
 }
 
-func (x *upgradeAuditRuntime) ReplacePod(ctx context.Context, known runtime.Known, due func(context.Context) error) error {
+func (x *upgradeAuditRuntime) ReplacePod(ctx context.Context, known runtime.Known, due func(context.Context) error) (runtime.RoundMark, error) {
 	if x.run.fixture != "stale" || known.Locator == nil || known.Locator.Sandbox == nil || known.Claim != x.run.implementer {
 		return x.Runtime.ReplacePod(ctx, known, due)
 	}
-	return x.replaceWithStaleTarget(ctx, known.Locator.Sandbox.PodUID, due, func(ctx context.Context, callback func(context.Context) error) error {
-		return x.Runtime.ReplacePod(ctx, known, callback)
+	var mark runtime.RoundMark
+	err := x.replaceWithStaleTarget(ctx, known.Locator.Sandbox.PodUID, due, func(ctx context.Context, callback func(context.Context) error) error {
+		var err error
+		mark, err = x.Runtime.ReplacePod(ctx, known, callback)
+		return err
 	})
+	return mark, err
 }
 
-func (x *upgradeAuditRuntime) ReplaceIssuePod(ctx context.Context, issue, uid string, due func(context.Context) error) error {
+func (x *upgradeAuditRuntime) ReplaceIssuePod(ctx context.Context, issue, uid string, due func(context.Context) error) (runtime.RoundMark, error) {
 	if x.run.fixture != "stale" || issue != x.run.issue {
 		return x.Runtime.ReplaceIssuePod(ctx, issue, uid, due)
 	}
-	return x.replaceWithStaleTarget(ctx, uid, due, func(ctx context.Context, callback func(context.Context) error) error {
-		return x.Runtime.ReplaceIssuePod(ctx, issue, uid, callback)
+	var mark runtime.RoundMark
+	err := x.replaceWithStaleTarget(ctx, uid, due, func(ctx context.Context, callback func(context.Context) error) error {
+		var err error
+		mark, err = x.Runtime.ReplaceIssuePod(ctx, issue, uid, callback)
+		return err
 	})
+	return mark, err
 }
 
 type upgradeStaleAttempt struct {

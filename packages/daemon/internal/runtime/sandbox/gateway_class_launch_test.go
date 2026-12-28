@@ -197,12 +197,13 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 		})
 	}
 
-	t.Run("the Sandbox is Suspended at step 1 on every path that reaches it", func(t *testing.T) {
+	t.Run("no pod of the launch's template exists at step 1 on any path that reaches it", func(t *testing.T) {
 		t.Parallel()
 		name := SandboxName(rootToken)
 		for path, tc := range map[string]struct {
 			objects []k8sruntime.Object
 			before  func(t *testing.T, l *markLaunch)
+			evicts  bool
 		}{
 			"a Sandbox the launch creates": {},
 			"a Suspended Sandbox":          {objects: issueSeed(t, "", "")},
@@ -213,7 +214,7 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 					pod := l.g.r.storedPod(name)
 					return pod != nil && pod.Status.Phase == corev1.PodFailed
 				})
-			}},
+			}, evicts: true},
 			"a Running Sandbox whose live pod the launch replaces": {before: func(t *testing.T, l *markLaunch) {
 				l.run(t)
 				l.g.update(l.g.pod(name), toEarlierLayout)
@@ -221,7 +222,7 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 					_, moved := movedLayout(l.g.r.storedPod(name))
 					return moved
 				})
-			}},
+			}, evicts: true},
 			"a Sandbox of another disk shape, replaced": {objects: []k8sruntime.Object{
 				withSupersededDisk(t, markSandbox(t, name, launchUID, modeSuspended, issueLabelsOf(testTree), "", "")),
 			}},
@@ -233,19 +234,28 @@ func TestALaunchAndAPriorityChangeEndAtTheRecordsMark(t *testing.T) {
 				t.Parallel()
 				l := newMarkLaunch(t, rootSpec(t), tc.objects)
 				l.record(p0(1))
+				var recorded string
 				if tc.before != nil {
 					tc.before(t, l)
 					l.spec = nextGeneration(l.spec, 2)
+				}
+				if tc.evicts {
+					recorded = string(l.g.pod(name).UID)
 				}
 				l.afterTemplate.arm()
 				l.beforeRunning.arm()
 				l.start(t)
 				for _, hold := range []*launchHold{l.afterTemplate, l.beforeRunning} {
 					hold.awaitReached(t)
-					if s := l.g.sandbox(name); s == nil || s.mode() != modeSuspended {
+					s, pod := l.g.sandbox(name), l.g.pod(name)
+					switch {
+					case tc.evicts && (s == nil || s.mode() != modeRunning):
+						t.Errorf("the Sandbox at the launch's hold is %+v, want it Running: the launch suspends nothing", s)
+					case tc.evicts && (pod == nil || string(pod.UID) != recorded):
+						t.Errorf("the pod at the launch's hold is %v, want only the pod the launch recorded, %s, which it evicts after the write that starts the next", pod, recorded)
+					case !tc.evicts && (s == nil || s.mode() != modeSuspended):
 						t.Errorf("the Sandbox at the launch's hold is %+v, want it Suspended", s)
-					}
-					if pod := l.g.pod(name); pod != nil {
+					case !tc.evicts && pod != nil:
 						t.Errorf("the pod %s exists at the launch's hold, before the write that starts it", pod.UID)
 					}
 					hold.letGo()

@@ -27,14 +27,17 @@ import (
 
 	jsonpatch "gopkg.in/evanphx/json-patch.v4"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
@@ -666,6 +669,8 @@ type rig struct {
 	launcherStops         func(claim.Token, shimwire.LauncherStop)
 	cacheDial             func(ctx context.Context, network, address string) (net.Conn, error)
 	marks                 *markTransport
+	afterEviction         func(name string, uid types.UID)
+	everLive              map[types.UID]bool
 }
 
 type rigOption func(*rig, *Options)
@@ -926,6 +931,7 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	start := rigNow
 	g.now.Store(&start)
 	g.dyn.PrependReactor("patch", "sandboxes", applySandboxPatches(generationTracker{g.dyn.Tracker()}))
+	g.kube.PrependReactor("create", "pods", g.evict)
 	for _, client := range []*k8stesting.Fake{&g.dyn.Fake, &g.kube.Fake} {
 		client.PrependReactor("*", "*", g.record)
 	}
@@ -1286,12 +1292,18 @@ func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services
 	settled := true
 	seen := map[types.UID]bool{}
 	live := map[types.UID]bool{}
+	present := map[types.UID]bool{}
+	if g.everLive == nil {
+		g.everLive = map[types.UID]bool{}
+	}
 	for i := range items.Items {
+		present[items.Items[i].GetUID()] = true
 		s, err := decodeSandbox(&items.Items[i])
 		if err != nil || s.DeletionTimestamp != nil {
 			continue
 		}
 		live[s.UID] = true
+		g.everLive[s.UID] = true
 		if s.Spec.Service != nil && *s.Spec.Service {
 			if _, err := g.kube.Tracker().Get(servicesGVR, testNamespace, s.Name); err != nil {
 				if g.kube.Tracker().Add(cacheService(s.Name, s.UID)) == nil {
@@ -1337,7 +1349,102 @@ func (g *rig) reconcile(hold bool, terminating map[types.UID]time.Time, services
 			delete(services, name)
 		}
 	}
+	g.collectOrphans(present)
 	return settled
+}
+
+func (g *rig) collectOrphans(present map[types.UID]bool) {
+	list, err := g.kube.Tracker().List(podsGVR, corev1.SchemeGroupVersion.WithKind("Pod"), testNamespace)
+	if err != nil {
+		return
+	}
+	pods, _ := list.(*corev1.PodList)
+	if pods == nil {
+		return
+	}
+	for _, pod := range pods.Items {
+		if owner := metav1.GetControllerOf(&pod); owner != nil && g.everLive[owner.UID] && !present[owner.UID] {
+			_ = g.kube.Tracker().Delete(podsGVR, testNamespace, pod.Name)
+		}
+	}
+}
+
+var pdbsGVR = policyv1.SchemeGroupVersion.WithResource("poddisruptionbudgets")
+
+func (g *rig) evict(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+	create, ok := a.(k8stesting.CreateAction)
+	if !ok || a.GetSubresource() != "eviction" {
+		return false, nil, nil
+	}
+	eviction, ok := create.GetObject().(*policyv1.Eviction)
+	if !ok {
+		return false, nil, nil
+	}
+	stored, err := g.kube.Tracker().Get(podsGVR, a.GetNamespace(), eviction.Name)
+	if err != nil {
+		return true, nil, err
+	}
+	pod := stored.(*corev1.Pod)
+	if options := eviction.DeleteOptions; options != nil && options.Preconditions != nil && options.Preconditions.UID != nil &&
+		*options.Preconditions.UID != pod.UID {
+		return true, nil, apierrors.NewConflict(schema.GroupResource{Resource: "pods"}, pod.Name,
+			fmt.Errorf("the UID in the precondition (%s) does not match the UID in record (%s). The object might have been deleted and then recreated",
+				*options.Preconditions.UID, pod.UID))
+	}
+	ignoresBudget := terminal(pod) || pod.Status.Phase == corev1.PodPending || pod.DeletionTimestamp != nil
+	if !ignoresBudget && g.budgetRefuses(pod) {
+		refusal := apierrors.NewTooManyRequests("Cannot evict pod as it would violate the pod's disruption budget.", 0)
+		refusal.ErrStatus.Details.Causes = append(refusal.ErrStatus.Details.Causes,
+			metav1.StatusCause{Type: policyv1.DisruptionBudgetCause, Message: "The disruption budget allows no disruption"})
+		return true, nil, refusal
+	}
+	if pod.DeletionTimestamp == nil || len(pod.Finalizers) == 0 {
+		if err := g.kube.Tracker().Delete(podsGVR, a.GetNamespace(), pod.Name); err != nil {
+			return true, nil, err
+		}
+	}
+	g.mu.Lock()
+	after := g.afterEviction
+	g.mu.Unlock()
+	if after != nil {
+		after(pod.Name, pod.UID)
+	}
+	return true, eviction, nil
+}
+
+func (g *rig) budgetRefuses(pod *corev1.Pod) bool {
+	list, err := g.kube.Tracker().List(pdbsGVR, policyv1.SchemeGroupVersion.WithKind("PodDisruptionBudget"), pod.Namespace)
+	if err != nil {
+		return false
+	}
+	budgets, _ := list.(*policyv1.PodDisruptionBudgetList)
+	if budgets == nil {
+		return false
+	}
+	for _, budget := range budgets.Items {
+		selector, err := metav1.LabelSelectorAsSelector(budget.Spec.Selector)
+		if err == nil && selector.Matches(labels.Set(pod.Labels)) && budget.Status.DisruptionsAllowed <= 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *rig) budget(name string, selector map[string]string) {
+	g.t.Helper()
+	zero := intstr.FromInt32(0)
+	if err := g.kube.Tracker().Add(&policyv1.PodDisruptionBudget{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
+		Spec:       policyv1.PodDisruptionBudgetSpec{MaxUnavailable: &zero, Selector: &metav1.LabelSelector{MatchLabels: selector}},
+	}); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+func (g *rig) onEviction(after func(name string, uid types.UID)) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.afterEviction = after
 }
 
 func (g *rig) stillMode(s *sandbox, mode string) bool {
@@ -1414,7 +1521,8 @@ var podsGVR = corev1.SchemeGroupVersion.WithResource("pods")
 func (g *rig) createPod(s *sandbox) {
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name: s.Name, Namespace: testNamespace, Labels: s.Spec.PodTemplate.Metadata.Labels,
+			Name: s.Name, Namespace: testNamespace, Labels: maps.Clone(s.Spec.PodTemplate.Metadata.Labels),
+			Annotations:       maps.Clone(s.Spec.PodTemplate.Metadata.Annotations),
 			UID:               types.UID(fmt.Sprintf("uid-pod-%d", g.uids.Add(1))),
 			CreationTimestamp: metav1.NewTime(*g.now.Load()),
 			OwnerReferences:   []metav1.OwnerReference{{APIVersion: "agents.x-k8s.io/v1beta1", Kind: "Sandbox", Name: s.Name, UID: s.UID, Controller: new(true)}},
@@ -1434,6 +1542,48 @@ func (g *rig) createPod(s *sandbox) {
 	for _, token := range reconnect {
 		g.connect(token)
 	}
+}
+
+// connectEveryRole connects a launcher session for each role the Sandbox's stored template names,
+// as a live pod's own launcher does: internal/launcher/launcher.go:270-283 builds one manager per
+// role of its config, each reading that role's own token, so a pod that runs holds one session per
+// role it was built with. A test calls this after its pod exists and before a round, or before a
+// launch that carries out a round's decision, where the pod it models is live and its roles can be
+// stopped; after a restart it calls it again, as each launcher connects to the new daemon.
+func (g *rig) connectEveryRole(name string) {
+	g.t.Helper()
+	s, pod := g.sandbox(name), g.pod(name)
+	if s == nil || pod == nil {
+		g.t.Fatalf("connect every role of %s: no such sandbox, or no pod of it", name)
+	}
+	wanted := g.wantedRolesOf(name)
+	if len(wanted) == 0 {
+		g.t.Fatalf("connect every role of %s: no launcher of it is wanted, so the tokens of its roles are unknown", name)
+	}
+	issue, _, named := wanted[0].Cut()
+	if !named {
+		g.t.Fatalf("connect every role of %s: the token %s names no issue", name, wanted[0])
+	}
+	for _, role := range templateRoles(s) {
+		token := claim.Token(issue + "-" + string(role))
+		if g.r.sandboxOf(token) != name || connectedIn(g, token, string(pod.UID)) {
+			continue
+		}
+		g.connect(token)
+	}
+}
+
+// connectedIn reports whether token has an open launcher session from the pod podUID. A session from
+// an earlier pod of the same Sandbox stays registered after that pod ends, and it connects no role
+// of the pod that took its place.
+func connectedIn(g *rig, token claim.Token, podUID string) bool {
+	session := launcherSessionOf(g, token)
+	if session == nil {
+		return false
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return session.podUID == podUID && !session.closed
 }
 
 func (g *rig) wantedRolesOf(name string) []claim.Token {
@@ -1698,6 +1848,12 @@ func (g *rig) launcher(token claim.Token) {
 	}
 	g.wanted[token] = true
 	g.commandsMu.Unlock()
+	// Any session of the token counts here, even one from an earlier pod of the Sandbox, which connects
+	// no role of the pod that stands. So a role that connectEveryRole connected without a spawn, and
+	// that a test spawns later into a pod made since, would find no launcher, and its launch would
+	// fail at the launcher's wait. No test does that. Checking the session's pod here would change
+	// what a spawn connects wherever a token holds a session from another pod, so it stays a limit of
+	// the rig.
 	if launcherSessionOf(g, token) != nil || g.pod(g.r.sandboxOf(token)) == nil {
 		return
 	}

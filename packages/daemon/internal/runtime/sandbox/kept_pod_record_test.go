@@ -29,7 +29,8 @@ func TestAReleasedPodStartsAgainWithTheSameSandboxVolume(t *testing.T) {
 		t.Fatalf("the issue's Sandbox = %+v, want one that owns the kept volume, or this case proves nothing", s)
 	}
 
-	if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &first}, stillDue); err != nil {
+	g.connectEveryRole(first.Sandbox.Name)
+	if _, err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &first}, stillDue); err != nil {
 		t.Fatalf("ReplacePod: %v", err)
 	}
 	next := g.relaunchOnNewPod(first, &spec)

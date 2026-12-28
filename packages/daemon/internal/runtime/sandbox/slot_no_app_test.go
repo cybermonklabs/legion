@@ -258,6 +258,7 @@ func TestAReplacementDeletesTheSecretOfASlotThePlanDropped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	roundDecides(t, g, g.r, testTree, loc.Sandbox.PodUID)
 	next := g.spawn(testSpec(t, tester, claim.RoleTester, testTree))
 	if next.Sandbox.PodUID == loc.Sandbox.PodUID {
 		t.Fatalf("the tester's launch kept the pod %s, whose tester Secret is gone, want it replaced", loc.Sandbox.PodUID)

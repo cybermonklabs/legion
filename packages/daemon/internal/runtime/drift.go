@@ -26,6 +26,7 @@ const (
 	DriftGhNarrowedOwner        DriftKind = "gh_narrowed_owner"
 	DriftFloor                  DriftKind = "floor"
 	DriftRepository             DriftKind = "repository"
+	DriftLauncherBinding        DriftKind = "launcher_binding"
 )
 
 type DriftDeclaration struct {
@@ -68,6 +69,11 @@ var driftDeclarations = []DriftDeclaration{
 	{Kind: DriftRoleOverlays, Drains: true, Reason: "A role's overlays are files its Oh My Pi reads when it starts. No running " +
 		"role is stopped for them, and a role started in the kept pod is told only the overlays the " +
 		"pod can be shown to hold, so it starts without the rest and can still push and answer."},
+	{Kind: DriftLauncherBinding, Reason: "Each role launcher of a pod reads its own Secret, which the launch binds to the " +
+		"pod the role runs in. A pod whose role Secrets are missing, are owned by another Sandbox or " +
+		"name another pod holds no launcher this daemon can start a role through or stop, so no launch " +
+		"writes to that pod: its update round decides it, with the stop and the hold of every member, " +
+		"and the launch after that round replaces it."},
 	{Kind: DriftEnrollment, Reason: "The secrets broker's enrollment is the token a role's agent-secrets " +
 		"calls carry, and the shim refuses to start a role without its token file."},
 	{Kind: DriftExchangeIdentity, Reason: "The pod carries no identity the exchange trades while a role " +

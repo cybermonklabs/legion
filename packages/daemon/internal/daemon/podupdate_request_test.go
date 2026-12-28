@@ -263,11 +263,12 @@ func TestPodUpdateTheControllerAsksForIsHeldByTheProjectsLimits(t *testing.T) {
 func TestPodUpdateTheControllerAsksForIsRefusedWhereNoRoundCanOpen(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		roles  []podUpdateRole
-		status int
-		code   string
-		says   string
+		name    string
+		roles   []podUpdateRole
+		decided func(*fake.Runtime)
+		status  int
+		code    string
+		says    string
 	}{
 		{name: "no claim records a pod", status: http.StatusNotFound, code: "NO_POD", says: "no claim of " + podUpdateIssue + " records a process in a pod",
 			roles: []podUpdateRole{
@@ -287,9 +288,24 @@ func TestPodUpdateTheControllerAsksForIsRefusedWhereNoRoundCanOpen(t *testing.T)
 				{role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true, contract: api.DaemonAPIVersion(),
 					round: supervise.PodRound(podUpdatePreviousPod), reasons: podUpdateDrift},
 			}},
+		// The sweep opens no round over a pod the runtime reads as decided (podupdate.go's podDecided
+		// reading), since that pod stands until the next launch into its Sandbox evicts it. Neither
+		// does the controller's request: a round of its own would ask the pod's roles again and wait
+		// on a replacement the runtime refuses as another's decision.
+		{name: "a round decided to replace the pod", status: http.StatusConflict, code: "POD_CHANGING",
+			says:    "the daemon decided to replace the pod " + podUpdatePod + " of " + podUpdateIssue,
+			roles:   []podUpdateRole{readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester)},
+			decided: func(rt *fake.Runtime) { rt.ScriptRoundMarkedWith(podUpdatePod, "") }},
+		{name: "a launch decided to replace the pod", status: http.StatusConflict, code: "POD_CHANGING",
+			says:    "the daemon decided to replace the pod " + podUpdatePod + " of " + podUpdateIssue,
+			roles:   []podUpdateRole{readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester)},
+			decided: func(rt *fake.Runtime) { rt.ScriptRoundMarkedByALaunch(podUpdatePod) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newPodUpdateRig(t, tc.roles...)
+			if tc.decided != nil {
+				tc.decided(rig.rt)
+			}
 			route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
 
 			if refusal := route.refused(podUpdateIssue, tc.status, tc.code); !strings.Contains(refusal, tc.says) {

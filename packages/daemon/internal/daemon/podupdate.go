@@ -150,6 +150,12 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		s.endRoundOverAGonePod(ctx, issue, group, open, pod)
 		return nil
 	}
+	if drift.reading == podDecided {
+		delete(s.podOpeningHolds, issue)
+		s.log.Info("supervise: the daemon decided to replace this issue's pod, which stands until the next launch into its Sandbox evicts it; this sweep opens no round over it and ends none",
+			"issue", issue, "round", open, "pod", pod)
+		return nil
+	}
 	if drift.reading == podRead && (drift.recordUnread || drift.plans.err() != nil) && !drift.reasons.OpensRound() && open != "" && s.bootRoundUnread(group, open) {
 		drift.reading = podUnread
 	}
@@ -573,10 +579,11 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 	s.replaceForRound(ctx, replace, at, told, live, clock, roundCall{
 		name:   "replacement through a process",
 		notDue: "supervise: this update round's replacement was no longer due when its pod's launch turn came; nothing was replaced and the round stays open",
-		failed: "supervise: replace the pod of a finished update round; retrying at the next sweep, which finishes the replacement from its record where its suspension landed",
+		failed: "supervise: replace the pod of a finished update round; retrying at the next sweep, which reads the pod as decided where the runtime recorded its decision before the failure, and replaces it again where it did not",
 		due:    s.replacementDue,
 		call: func(ctx context.Context, due func(context.Context) error) error {
-			return s.runtime.ReplacePod(ctx, podKnown(reading.through), due)
+			_, err := s.runtime.ReplacePod(ctx, podKnown(reading.through), due)
+			return err
 		},
 	})
 }
@@ -708,8 +715,9 @@ var (
 
 func failedReplacementReason(err error) stallReason {
 	return func() string {
-		return boundPastReason + "The pod replacement failed. The runtime can fail after it suspended the pod. So the pod may be gone, " +
-			"and if it is, the daemon ends the round as that replacement at a later sweep. The error of the runtime, in quotes, is: " + farSideQuoted(err.Error()) + "."
+		return boundPastReason + "The pod replacement failed. The runtime can fail after it recorded its decision on the pod. The pod then stands, " +
+			"decided, until the next launch into its Sandbox evicts it, and the daemon ends the round as that replacement at a later sweep. " +
+			"The error of the runtime, in quotes, is: " + farSideQuoted(err.Error()) + "."
 	}
 }
 
@@ -727,6 +735,9 @@ func (s *supervision) roundWithNoProcessInItsPod(ctx context.Context, issue stri
 	case errors.Is(err, runtime.ErrPodGone):
 		s.endRoundOverAGonePod(ctx, issue, snapshot, round, pod)
 		return nil, true
+	case errors.Is(err, runtime.ErrPodDecided):
+		s.log.Info("supervise: the daemon decided to replace the pod of this update round, which stands until the next launch into its Sandbox evicts it; the round stays open and asks for no replacement of its own",
+			"issue", issue, "round", round, "pod", pod)
 	case err != nil:
 		if ctx.Err() == nil {
 			s.log.Error("supervise: read whether the pod of an update round is still there; the round stays open and the next sweep reads it again",
@@ -966,7 +977,8 @@ func (s *supervision) replaceIssuePodForRound(ctx context.Context, replace podRe
 		failed: "supervise: replace by issue the pod of an update round with no process in it; retrying at the next sweep",
 		due:    s.issueReplacementDue,
 		call: func(ctx context.Context, due func(context.Context) error) error {
-			return replacer.ReplaceIssuePod(ctx, issue, pod, due)
+			_, err := replacer.ReplaceIssuePod(ctx, issue, pod, due)
+			return err
 		},
 	})
 }
@@ -1090,6 +1102,8 @@ func (s *supervision) bootReadingAtLaunch(ctx context.Context, issue string, gro
 	}
 	reasons, err := s.bootIssuePodDrift(ctx, reader, issue, group, round, podUID, waiting[issue])
 	switch {
+	case errors.Is(err, runtime.ErrPodDecided):
+		return true, "the daemon decided to replace the pod, which stands until this launch evicts it"
 	case err != nil:
 		return true, "the round was open at the daemon's boot, and its pod's drift cannot be read: " + err.Error()
 	case !reasons.OpensRound():
@@ -1388,6 +1402,10 @@ func (s *supervision) podlessBootReading(ctx context.Context, issue string, grou
 	case errors.Is(err, runtime.ErrPodGone):
 		s.endRoundOverAGonePod(ctx, issue, group, round, pod)
 		s.takeBootRound(round)
+		return "", true
+	case errors.Is(err, runtime.ErrPodDecided):
+		s.log.Info("supervise: the daemon decided to replace the pod of this update round, open at the daemon's boot, and that pod stands until the next launch into its Sandbox evicts it; the round stays open",
+			"issue", issue, "round", round, "pod", pod)
 		return "", true
 	case err != nil:
 		if ctx.Err() != nil {
@@ -1715,6 +1733,7 @@ const (
 	podUnread podReading = iota
 	podRead
 	podGone
+	podDecided
 )
 
 type podDrift struct {
@@ -1736,6 +1755,9 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 		if errors.Is(err, runtime.ErrPodGone) {
 			return podDrift{reading: podGone}
 		}
+		if errors.Is(err, runtime.ErrPodDecided) {
+			return podDrift{reading: podDecided}
+		}
 		if err != nil {
 			if ctx.Err() == nil {
 				s.log.Error("supervise: read whether this issue's pod has drifted", "issue", issue, "claim", c.Token, "error", err)
@@ -1745,6 +1767,9 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 		reasons = reasons.Union(drift...)
 	}
 	slotReasons, err := s.planSlotsDrift(ctx, issue, pod)
+	if errors.Is(err, runtime.ErrPodDecided) {
+		return podDrift{reading: podDecided}
+	}
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Error("supervise: read whether this issue's pod lacks a slot of its plan", "issue", issue, "error", err)

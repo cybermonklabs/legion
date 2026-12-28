@@ -12,13 +12,15 @@ import (
 )
 
 var (
-	_ runtime.Runtime            = (*Runtime)(nil)
-	_ runtime.IssuePodReader     = (*Runtime)(nil)
-	_ runtime.IssuePodReplacer   = (*Runtime)(nil)
-	_ runtime.LaunchSessionNamer = (*Runtime)(nil)
-	_ runtime.IssueVolumeReader  = (*Runtime)(nil)
-	_ runtime.ActReader          = (*Runtime)(nil)
-	_ runtime.GatewayClassWriter = (*Runtime)(nil)
+	_ runtime.Runtime                 = (*Runtime)(nil)
+	_ runtime.IssuePodReader          = (*Runtime)(nil)
+	_ runtime.IssuePodReplacer        = (*Runtime)(nil)
+	_ runtime.IssuePodEvicter         = (*Runtime)(nil)
+	_ runtime.CheckedIssuePodReplacer = (*Runtime)(nil)
+	_ runtime.LaunchSessionNamer      = (*Runtime)(nil)
+	_ runtime.IssueVolumeReader       = (*Runtime)(nil)
+	_ runtime.ActReader               = (*Runtime)(nil)
+	_ runtime.GatewayClassWriter      = (*Runtime)(nil)
 )
 
 type Call struct {
@@ -77,13 +79,19 @@ type Runtime struct {
 	sessions              map[claim.Token]string
 	holdReplace           func()
 	replaceNoPod          bool
+	replaceAlreadyMarked  bool
 	holdIssue             func()
+	holdChecked           func()
 	stopped               map[stoppedProcess]bool
 	holdStop              func(runtime.Locator)
 	suspendedOver         map[string]bool
 	onRead                func()
 	took                  map[string]bool
 	roundTook             map[string]bool
+	decided               map[string]bool
+	goneAtMark            map[string]bool
+	markedOp              map[string]string
+	markedByALaunch       map[string]bool
 	replaced              map[string]string
 	built                 int
 	sandboxGone           map[string]bool
@@ -105,23 +113,27 @@ type gatewayWrite struct {
 
 func NewRuntime() *Runtime {
 	fake := &Runtime{
-		Now:           time.Now,
-		failures:      map[string]error{},
-		drift:         map[claim.Token]runtime.DriftReasons{},
-		issueDrift:    map[string]runtime.DriftReasons{},
-		repository:    map[claim.Token]string{},
-		gone:          map[claim.Token]bool{},
-		probesOf:      map[claim.Token][]ProbeResult{},
-		issuePods:     map[string]string{},
-		keptVolumes:   map[string]time.Time{},
-		sessions:      map[claim.Token]string{},
-		replaced:      map[string]string{},
-		suspendedOver: map[string]bool{},
-		took:          map[string]bool{},
-		roundTook:     map[string]bool{},
-		sandboxGone:   map[string]bool{},
-		gatewayWrites: map[runtime.GatewayClassTarget]gatewayWrite{},
-		stopped:       map[stoppedProcess]bool{},
+		Now:             time.Now,
+		failures:        map[string]error{},
+		drift:           map[claim.Token]runtime.DriftReasons{},
+		issueDrift:      map[string]runtime.DriftReasons{},
+		repository:      map[claim.Token]string{},
+		gone:            map[claim.Token]bool{},
+		probesOf:        map[claim.Token][]ProbeResult{},
+		issuePods:       map[string]string{},
+		keptVolumes:     map[string]time.Time{},
+		sessions:        map[claim.Token]string{},
+		replaced:        map[string]string{},
+		suspendedOver:   map[string]bool{},
+		took:            map[string]bool{},
+		roundTook:       map[string]bool{},
+		decided:         map[string]bool{},
+		goneAtMark:      map[string]bool{},
+		markedOp:        map[string]string{},
+		markedByALaunch: map[string]bool{},
+		sandboxGone:     map[string]bool{},
+		gatewayWrites:   map[runtime.GatewayClassTarget]gatewayWrite{},
+		stopped:         map[stoppedProcess]bool{},
 	}
 	fake.pending = sync.NewCond(&fake.mu)
 	return fake
@@ -365,11 +377,52 @@ func (r *Runtime) Methods() []string {
 	return methods
 }
 
+// roundFenceHolds answers as the sandbox runtime does for a launch's round fence: a fence that
+// names a pod and an operation holds only over the decision that operation made over that pod; an
+// empty fence holds only while no decision names the pod that stands; a half-set fence
+// is a caller's mistake, answered at once; a nil fence is an unguarded start.
+func (r *Runtime) roundFenceHolds(spec runtime.SpawnSpec) error {
+	fence := spec.RoundFence
+	if fence == nil {
+		return nil
+	}
+	if (fence.PodUID == "") != (fence.Operation == "") {
+		return fmt.Errorf("launch %s: its round fence names pod %q and operation %q; a fence names both or neither",
+			spec.Claim, fence.PodUID, fence.Operation)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	standing := ""
+	if held, read := r.issuePods[spec.Issue]; read {
+		if now, live := r.podNow(held); live {
+			standing = now
+		}
+	}
+	holds := false
+	switch {
+	case fence.PodUID == "":
+		holds = standing == "" || !r.decided[standing]
+	default:
+		holds = r.replaysOwnMark(fence.PodUID, fence.Operation) && (standing == "" || standing == fence.PodUID)
+	}
+	if holds {
+		return nil
+	}
+	return &runtime.AwaitingPodRound{
+		Pod: runtime.Locator{Claim: spec.Claim},
+		Reason: fmt.Sprintf("its round fence names pod %q and operation %q, and the runtime records another decision over the pod of %s; "+
+			"this launch writes nothing until the decision it carries out is the one its caller read", fence.PodUID, fence.Operation, spec.Issue),
+	}
+}
+
 func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	r.mu.Lock()
 	r.calls = append(r.calls, Call{Method: "Spawn", Spec: spec})
 	hook := r.OnSpawn
 	r.mu.Unlock()
+	if err := r.roundFenceHolds(spec); err != nil {
+		return runtime.Locator{}, err
+	}
 	if hook != nil {
 		if err := hook(ctx); err != nil {
 			return runtime.Locator{}, err
@@ -405,6 +458,9 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 	refused := r.RefuseLookupByID && spec.ResumeSession != "" && !spec.ResumeByAgent
 	running := r.RefuseRunningPrevious && prev != nil && !r.stopped[stoppedOf(*prev)]
 	r.mu.Unlock()
+	if err := r.roundFenceHolds(spec); err != nil {
+		return runtime.Locator{}, err
+	}
 	if refused {
 		return runtime.Locator{}, fmt.Errorf("resume %s by session %s: the pod's launcher has not said it can look a session up by its id: %w",
 			spec.Claim, spec.ResumeSession, runtime.ErrSessionLookupUnavailable)
@@ -445,8 +501,16 @@ func (r *Runtime) launchInto(ctx context.Context, spec runtime.SpawnSpec, loc ru
 	defer r.turn.Unlock()
 	r.mu.Lock()
 	pod, live := r.podNow(loc.Sandbox.PodUID)
-	if !live {
+	switch {
+	case !live:
 		pod = r.buildIn(pod)
+	case r.decided[pod]:
+		// A pod a round or a launch decided to replace stands until the next launch into its
+		// Sandbox, which evicts it and starts in the pod built in its place, asking no round
+		// (the sandbox runtime's launch, relaunch.go's forced replacement of a decided pod).
+		delete(r.decided, pod)
+		r.roundTook[pod] = true
+		pod, live = r.buildIn(pod), false
 	}
 	ends := r.RoundPodEnds
 	r.mu.Unlock()
