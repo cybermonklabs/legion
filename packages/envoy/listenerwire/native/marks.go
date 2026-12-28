@@ -32,8 +32,9 @@ type Complete struct {
 	Store string
 }
 
-// MailCopy names one copy: its number, and a digest of the mailbox and the log under which the
-// answer holds, in 32 lowercase hexadecimal characters. Fan-out alone reads Stores.
+// MailCopy names one copy: its number, and a digest of the stores under which the answer holds, in 32
+// lowercase hexadecimal characters: the mailbox, the log and the store of session records. Fan-out
+// alone reads Stores.
 type MailCopy struct {
 	Copy   uint64
 	Stores string

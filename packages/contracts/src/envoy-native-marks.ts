@@ -22,7 +22,7 @@ export const MARK_COMPLETE_KEY_KIND = "complete";
 export const MARK_STATES = ["stands", "ended"] as const;
 export type MarkState = (typeof MARK_STATES)[number];
 /** Why a mark ended: its agent runs again, its owner gave the suspend up or deleted the agent, an
- *  operator ended it, the session's own end, or the move of its owner's cohort. */
+ *  operator ended it, the session's own end, or its move to another listener. */
 export const MARK_END_REASONS = [
   "resumed",
   "gave_up",
@@ -109,8 +109,9 @@ export interface Complete {
   readonly store: string;
 }
 
-/** One copy: its number, and a digest of the mailbox and the log under which the answer holds, in 32
- *  lowercase hexadecimal characters. Fan-out alone reads `stores`. */
+/** One copy: its number, and a digest of the stores under which the answer holds, in 32 lowercase
+ *  hexadecimal characters: the mailbox, the log and the store of session records. Fan-out alone reads
+ *  `stores`. */
 export interface MailCopy {
   readonly copy: number;
   readonly stores: string;
