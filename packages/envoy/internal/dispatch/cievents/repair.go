@@ -75,6 +75,8 @@ type RepairStep struct {
 	owed      owedReport
 	lastPass  time.Time
 	unsettled unsettledRequests
+	// searches is where each lapsed claim's answer search goes on in the next pass (searchStoredAnswer).
+	searches map[answerSearchKey]answerSearch
 	// stopAfterStore, set by a test alone, is asked after the broker stored a read's answer: where it
 	// answers true, the read ends there and does nothing more, as a process that stops then would.
 	stopAfterStore func() bool

@@ -75,17 +75,25 @@ At most 6 object reads of an installation are in flight at once, and the scan's 
 GitHub documents its secondary limits as no more than 100 concurrent requests across REST and GraphQL, no more than 900 points a minute for REST API endpoints, where a read is 1 point, and 2,000 for the GraphQL endpoint, and no more than 90 seconds of CPU time per 60 seconds, which it says to estimate from total response time: 600 reads a minute stay under that last limit while GitHub answers them in under 150 ms on average.
 A request whose turn would pass the repair's deadline, one pass interval after it starts, is not sent.
 At 1,000 reads a pass, an installation's reads take about 100 seconds of the 5-minute pass.
-The durable cursor resumes unfinished work at the earliest receipt any installation left: the first whose read the pass did not start, or whose read its budget, its deadline, the ceiling or a rate limit refused, stops it. A receipt whose read failed any other way counts as processed, as before, and waits until the range comes round again.
+The durable cursor resumes unfinished work at the earliest receipt any installation left: the first whose read the pass did not start, or whose read its budget, its deadline, the ceiling or a rate limit refused, stops it.
+A receipt whose read failed any other way counts as processed, as before, and waits until the range comes round again.
 A read whose object request never went out, its first request refused or a redirect's follow-up refused, releases its claim, so its receipt stays owed, and so does a read GitHub refused with a rate limit; a read whose object request may have reached GitHub otherwise keeps its claim, as before.
-A claim records when its write ran (`claimed_at`, the database's `clock_timestamp()`, so a claim that waited on the object's lock starts its lease when it took the lock), and a receipt that inherits a claim inherits that time.
+A claim records when its write ran (`claimed_at`, the database's `clock_timestamp()`, so a claim that waited on the object's lock starts its lease when it took the lock) and the boundary of the claim that time belongs to (`lease_through`).
+A receipt that inherits a claim takes its boundary, its time and `lease_through` together from one receipt of the object, the one with the greatest boundary, so a claim's boundary never meets another claim's time.
 Once the broker has stored GitHub's answer, the claim's lease ends (`claimed_at` becomes `infinity`) and the claim stays for as long as the receipt is kept, so an object GitHub answers with 404 is not read again.
 A read whose answer proves neither its boundary nor its object stores nothing and keeps its lease, so its object is read again once the lease lapses.
-A claim that an older release took carries no time; the first pass of this release gives it the pass's time, so it lapses like any other.
-Each pass, before its reads, looks at each claim taken 30 minutes or more before and not yet answered: where the notification stream holds the answer of that claim's read (a receipt repair answer of the object with the claim's boundary and epoch), the claim's lease ends and the claim stays, as when the process stopped after the broker stored the answer and before the lease ended, so the object is not read again and the stored answer settles the receipt once the CI intake applies it; where it holds none, as when the process stopped after the claim committed or the answer was lost, the pass releases the claim under the object's lock, so its receipt is owed again and its object read once more.
-An answer still settles its receipt after its claim was released.
-A claim whose answer the pass cannot look for, or whose lock it does not take within 10 seconds, stays for the next pass.
-A release leaves each range's cursor where it is: a released receipt behind its range's cursor waits, like a receipt whose read failed, until the range comes round again.
-The release takes the object's lock. A receipt that inherits an object's claim takes the same lock and copies the claim again from the object's other receipts, so a receipt that arrives during the release does not keep the released claim.
+A claim with no lease of its own, one with no time or whose time belongs to another boundary, gets the pass's time at the next pass, so it lapses like any other: an older release leaves each claim it takes so, since it writes the boundary alone.
+Each pass, before its reads, looks for the answer of each claim whose lease is 30 minutes or more old and not yet answered, the longest lapsed first, on the notification stream: a receipt repair answer of the object's kind, repository, head, ID, context and attempt with the claim's boundary and epoch.
+Where the stream holds it, the claim's lease ends and the claim stays, as when the process stopped after the broker stored the answer and before the lease ended, so the object is not read again and the stored answer settles the receipt once the CI intake applies it.
+Where it holds none, as when the process stopped after the claim committed or the answer was lost, the pass releases the claim under the object's lock, so its receipts are owed again and its object read once more.
+The search reads the repository's repair subject from the first message stored 5 minutes before the claim's time, since the answer is stored after its claim, to the last message the subject held when the search began.
+It reads at most 1,000 of those messages for a claim in a pass, for at most 10 seconds, and the next pass of the same process goes on from where it stopped; a process that takes over the delivery reconcile's lease starts each search again.
+The pass starts no search after the first quarter of its time, so the searches leave the rest of the pass to its reads.
+An answer through a boundary settles each receipt of its object at or before that boundary, whatever claim the receipt holds when the CI intake applies it: none, its read's own, or a later read's.
+A claim whose search is not over, or fails, or whose lock the pass does not take within 10 seconds, stays for the next pass.
+The release of a lapsed claim moves each range's cursor that has passed a released receipt back to just before the earliest of them, and gives that range the first turn, so the pass that releases the claim reads its object again.
+The release takes the object's lock.
+A receipt that inherits an object's claim takes the same lock and copies the claim again from the object's other receipts, so a receipt that arrives during the release does not keep the released claim.
 It stays open for late receipts during the coverage window.
 A range the pass reaches while some installation has no allowance left keeps its turn, so the next pass, which takes ranges in the order they were last scanned, reaches it first.
 A pass scans at most 8 ranges that move, and a range whose cursor it could not move, as one whose installations all have no allowance left or have stopped, does not count among them, so a later range of another installation still gets its turn.
@@ -112,6 +120,10 @@ Only a matching answer applied by the CI intake covers it.
   A receipt stays owed until a read claims it or another receipt's claim covers it, and is owed again once a claim whose read did not end is released.
 
 - `dispatch ci loss recovery: released a lapsed claim`: a claim whose read did not end within 30 minutes was released, so its receipt is owed again.
+
+- `dispatch ci loss recovery: a lapsed claim's answer is looked for again in the next pass`: the search for a lapsed claim's answer reached its 1,000 messages or its 10 seconds in the pass before it found the answer or the end of the subject.
+
+- `dispatch ci loss recovery: lapsed claims wait for the next pass`: the pass reached the end of the first quarter of its time with `claims` lapsed claims not yet looked for.
 
 - `dispatch ci loss recovery: receipts of a repository remain unread`: the App is not installed on a repository, or its installation is suspended, so the pass reads none of its receipts and the cursor moves past them.
 

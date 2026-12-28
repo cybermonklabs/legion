@@ -67,6 +67,7 @@ go_test(
         "record_suites_test.go",
         "record_test.go",
         "repair_budget_test.go",
+        "repair_lease_test.go",
         "repair_loss_test.go",
         "repair_needs_test.go",
         "repair_plan_test.go",
