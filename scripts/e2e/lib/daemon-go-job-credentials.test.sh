@@ -171,4 +171,33 @@ check 'a script step: it has a database of its own' \
 check "a script step: no variable holds the Go tests' database connection" \
   "$(is "$(grep -F "=$go_tests" "$work/step/step-1.log")" '')"
 
+# go_test_arguments prints the arguments the Job's runner gives the Go tests of $work/tested, one a
+# line. The runner stops there: its servers, its fixtures and its logs in the bucket are not started.
+go_test_arguments() (
+  cd "$work/tested"
+  # shellcheck source-path=SCRIPTDIR source=daemon-go-job-run.sh
+  . "$lib/daemon-go-job-run.sh"
+  daemon_go_postgres() { server='{}'; }
+  daemon_go_fixtures() { :; }
+  daemon_go_fixture_env() { :; }
+  daemon_go_select_tests() { echo '{"ci_only": {}, "groups": [{"packages": ["."], "tests": ["TestA"]}]}'; }
+  daemon_go_publish_logs() { :; }
+  daemon_go_run_tests() { printf '%s\n' "${@:3}" >&3; exit 0; }
+  go() { echo '{"Module": {"Path": "example.test/mod"}}'; }
+  cc() { :; }
+  echo '{"steps": [{"dir": "mod", "packages": ["."], "tests": ["TestA"]}], "nats": false, "race": false, "timeout": "60m"}' >"$work/runner.json"
+  daemon_go_main "$work/runner.json" "$work/runner-out" gs://example-shared/out "$work/runner-scratch" 3>&1 >"$work/runner.log" 2>&1 ||
+    cat "$work/runner.log" >&2
+)
+printf '%s\n' -count=1 -timeout 60m >"$work/unstamped-flags"
+printf '%s\n' -count=1 -timeout 60m -buildvcs=false '-ldflags=-s -X=the.tested/stamp' >"$work/stamped-flags"
+go_flags() { go_test_arguments | sed -n '/^-count=1$/,/^-run$/{/^-run$/!p}'; }
+check 'a Go step of a tested tree with no nats-server stamp: its Go tests take no flag of one' \
+  "$(is "$(go_flags)" "$(cat "$work/unstamped-flags")")"
+mkdir -p "$work/tested/packages/envoy/scripts"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" -buildvcs=false "-ldflags=-s -X=the.tested/stamp"\n' >"$work/tested/packages/envoy/scripts/nats-server-stamp.sh"
+chmod +x "$work/tested/packages/envoy/scripts/nats-server-stamp.sh"
+check "a Go step of a tested tree with a nats-server stamp: its Go tests take that stamp's flags" \
+  "$(is "$(go_flags)" "$(cat "$work/stamped-flags")")"
+
 summary daemon-go-job-credentials
