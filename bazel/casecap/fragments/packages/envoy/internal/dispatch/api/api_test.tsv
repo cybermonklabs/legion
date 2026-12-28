@@ -385,7 +385,7 @@
 ["TestAFileNamedDecisionsMdOnAnIssueIsRefusedBeforeItsObjectIsWritten"]	300
 ["TestAFileReadItsClientClosedIsLoggedAs499"]	300
 ["TestAFileUploadUnderARetiredDocumentsNameIsRefusedAsRetiredWithOrWithoutAFileStore"]	300
-["TestAFileVersionIsCachedForeverAndADocumentVersionIsNot"]	300
+["TestAFileVersionAndADocumentVersionArePrivateAndRevalidated"]	300
 ["TestAFileVersionStoredWithNoHashCarriesNoToken"]	300
 ["TestAFilledMergeAndAnUnfilledOneAreReadInTheOrderTheyMerged"]	300
 ["TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep"]	300
@@ -1356,7 +1356,7 @@
 ["TestASourceMapRefusesARequestWithNoCredential"]	300
 ["TestASourceMapThatNoBuildStoredIsNotFound"]	300
 ["TestASourceMapWhoseStoreReadPassesItsBoundAnswers503"]	300
-["TestASourcesQuestionMapIsKeptByTheBrowserForAMinute"]	300
+["TestASourcesQuestionMapIsRevalidatedOnEachUse"]	300
 ["TestASpecAskWhoseRowDoesNotDecodeIsLeftOutOfTheOpenQuestions"]	300
 ["TestASpecDirectoryGitHubCannotListWholeIsRefused"]	300
 ["TestASpecDirectoryOverASetBoundIsRefusedBeforeAnyFileIsRead"]	300
@@ -3803,8 +3803,6 @@
 ["TestTheAPIAdmitsAProofAtAnOriginTheVerifierLists"]	300
 ["TestTheAcceptanceCarryUsesOnlyARepositoryContentsToken"]	300
 ["TestTheActivityFeedsETagChangesWithItsPagingQuery"]	300
-["TestTheAgentsLastActivityAnswersWhatMainsStatementDid"]	300
-["TestTheAgentsLastActivityReadsEventsThroughTheSessionActorIndex"]	300
 ["TestTheAgentsListStillAnswersAsBefore"]	300
 ["TestTheAnswerCarryApprovesNoVersionThatBreaksTheFormForEachFixture"]	300
 ["TestTheAnswerCarryApprovesNoVersionThatDefinesATermTwice"]	300
