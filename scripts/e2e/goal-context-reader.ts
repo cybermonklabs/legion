@@ -12,7 +12,7 @@ import {
   type OmittedPart,
   readGoalContext,
 } from "../../packages/pi-shared/src/goal-context";
-import type { SessionContext } from "../../packages/pi-shared/src/pi-types";
+import type { PiApi, SessionContext } from "../../packages/pi-shared/src/pi-types";
 
 interface Fixture {
   readonly daemon: string;
@@ -356,7 +356,7 @@ function unused(): never {
   throw new Error("read_goal_context used an unrelated tool dependency");
 }
 const tool = createLegionTool({
-  pi: { zod: z },
+  pi: { zod: z } as unknown as PiApi,
   daemon: () => daemon,
   session: () => fixture.claim,
   dispatch: async (options) => dispatch(options),
