@@ -278,6 +278,7 @@ go_test(
         "request_state_watch_test.go",
         "request_test.go",
         "request_while_down_test.go",
+        "resend_denied_test.go",
         "resend_order_test.go",
         "restart_test.go",
         "retention_durable_test.go",

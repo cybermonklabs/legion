@@ -12351,7 +12351,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestAPublishToALapsedClaimIsKeptAndTheClaimStands"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_8","go",["TestAPublishToALapsedClaimIsKeptAndTheClaimStands"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestAPublishToAnUnheldRoleIsKeptAndAnsweredWithItsReason"]	270	-
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestAPublishWhileTheDeployedStreamLacksATeamTopicAnswers503AndStoresNothing"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_2","go",["TestAPublishWhileTheDeployedStreamLacksATeamTopicAnswers503AndStoresNothing"]]
-//packages/envoy/cmd/listener:listener_group1_test	go	["TestAPublishWhoseKeepFailedIsAnsweredAsAtMain"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_3","go",["TestAPublishWhoseKeepFailedIsAnsweredAsAtMain"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestAPublishWithASourceSessionToARoleWithNoLiveHolderIsStillKept"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_4","go",["TestAPublishWithASourceSessionToARoleWithNoLiveHolderIsStillKept"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestAPublishWithKeepFalseToAnUnheldRoleIsRefusedAndKeepsNothing"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_5","go",["TestAPublishWithKeepFalseToAnUnheldRoleIsRefusedAndKeepsNothing"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestAPublishWithNoSourceSessionToAHeldRoleIsDelivered"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_6","go",["TestAPublishWithNoSourceSessionToAHeldRoleIsDelivered"]]
@@ -26263,13 +26262,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/store:store_test	go	["TestWindowOwnerMigrationDropsAnInvalidLeftoverAndRebuilds"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_13","go",["TestWindowOwnerMigrationDropsAnInvalidLeftoverAndRebuilds"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestWindowOwnerMigrationKeepsAnExistingValidPartialIndex"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_10","go",["TestWindowOwnerMigrationKeepsAnExistingValidPartialIndex"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestWithClickHouseMigrationKeyRunsOnlyWhileItHoldsItsOwnKey"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_27","go",["TestWithClickHouseMigrationKeyRunsOnlyWhileItHoldsItsOwnKey"]]
-//packages/envoy/internal/dispatch/tables:tables_test	go	["TestEachLintMarkerHoldsItsPattern"]	300	-
-//packages/envoy/internal/dispatch/tables:tables_test	go	["TestEachModuleOfTheOrderHasOneNote"]	300	-
-//packages/envoy/internal/dispatch/tables:tables_test	go	["TestEveryDispatchPackageBelongsToOneModule"]	300	-
-//packages/envoy/internal/dispatch/tables:tables_test	go	["TestEveryNoteHoldsOnlyItsFrontMatter"]	300	-
-//packages/envoy/internal/dispatch/tables:tables_test	go	["TestTheMostSpecificClaimWins"]	300	-
-//packages/envoy/internal/dispatch/tables:tables_test	go	["TestTheOrderNamesEachRefusedNoteSet"]	300	-
-//packages/envoy/internal/dispatch/tables:tables_test	go	["TestWhichPackagesAreTestSupport"]	300	-
 //packages/envoy/internal/dispatch/telemetry/telemetrytest:telemetrytest_test	go	["TestAGithubRatePublishIsTheMessageTheIntakePlanDefines"]	300	-
 //packages/envoy/internal/dispatch/telemetry/telemetrytest:telemetrytest_test	go	["TestAHeldInsertsHeldUntilIsNoLaterThanItsRelease"]	300	-
 //packages/envoy/internal/dispatch/telemetry/telemetrytest:telemetrytest_test	go	["TestSameCaseFollowsRunfilesSymlinksAndNoCopy"]	300	-

@@ -597,11 +597,17 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
 	first := bus.KeptMsgID(bus.MsgIDKey(item).String(), role)
 	msgID := first
-	ownSend := false
+	ownSend, known := false, false
 	keep.OriginDropped = originDropReport(cfg, originCopyKeep, keep.Origin)
 	fail := func(err error) (keptRoleCopy, error) {
 		if ownSend && !mayHaveStored(err) {
 			err = fmt.Errorf("%w: %w", bus.ErrUnacknowledged, err)
+		}
+		switch {
+		case known && errors.Is(err, bus.ErrTooLarge):
+			err = fmt.Errorf("the stream already knew this message, and its copy was handed over or has ended: %w", err)
+		case known:
+			err = fmt.Errorf("%w: %w", errStoredCopyUnread, err)
 		}
 		return keptRoleCopy{}, err
 	}
@@ -620,6 +626,7 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		if !ack.Duplicate {
 			return keptRoleCopy{item: item, until: keptRoleCopyUntil(ctx, cfg, role, item, ack.Sequence, published, keep), sequence: ack.Sequence}, nil
 		}
+		known = true
 		held, inside, err := heldKeptRoleCopy(ctx, cfg, role, ack.Sequence)
 		if err != nil {
 			return fail(fmt.Errorf("keep the role %s message under %s: %w", role, msgID, err))
@@ -717,7 +724,12 @@ func keptLaneRefusal(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 }
 
 func keepUnanswered(err error) bool {
-	return errors.Is(err, nats.ErrNoStreamResponse) && !mayHaveStored(err) && !earlierAttemptInProcess(err)
+	return errors.Is(err, nats.ErrNoStreamResponse) && !leavesStoreUnsettled(err)
+}
+
+func keepStoredNothing(err error) bool {
+	return errors.Is(err, errRoleNotKeepable) || errors.Is(err, errEdgeKeepsNothing) ||
+		!errors.Is(err, errStoredCopyUnread) && !forwardUnsettled(err)
 }
 
 var errRoleNotKeepable = errors.New("no claim can be keyed by this role, so nothing is kept for it")
@@ -1008,11 +1020,12 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		}
 		if forwarded != nil {
 			cfg.attemptCache.Clear(key, holder)
+			known := duplicate || claim.forwardUnconfirmed()
 			var unconfirmed uint64
-			if duplicate || claim.forwardUnconfirmed() || mayHaveStored(forwarded) {
+			if known || forwardUnsettled(forwarded) {
 				unconfirmed = stored.Sequence
 			}
-			result.unconfirmed = unconfirmed != 0
+			result.unconfirmed = known || mayHaveStored(forwarded)
 			result.end = roleKeepDrainFailed
 			return result, lane.release(ctx, kept, unconfirmed, fmt.Errorf("forward role %s's kept message %s to %s: %w", role, item.EventID, holder, forwarded))
 		}

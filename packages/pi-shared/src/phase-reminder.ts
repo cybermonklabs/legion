@@ -3,8 +3,8 @@ import { roleToken, roleTopic } from "@legion/contracts";
 import type { LegionClaimTask, LegionOwed, LegionWaitNews } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
-  EnvoyApiError,
   type KeyTakenResult,
+  lastAnswerOf,
   type PublishInput,
   type PublishResult,
 } from "@legion/envoy-client/transport";
@@ -99,10 +99,11 @@ export const OWED_READ_BOUND_MS = 3_000;
 export const TASK_READ_BOUND_MS = 30_000;
 
 function roleUnheld(error: unknown): boolean {
-  if (!(error instanceof EnvoyApiError) || error.details.status !== 404) return false;
+  const answer = lastAnswerOf(error);
+  if (answer?.details.status !== 404) return false;
   let body: unknown;
   try {
-    body = JSON.parse(error.details.responseBody);
+    body = JSON.parse(answer.details.responseBody);
   } catch {
     return false;
   }

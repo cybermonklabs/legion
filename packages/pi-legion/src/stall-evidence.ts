@@ -4,8 +4,8 @@ import { isLegionProjectToken, type LegionStepRole, roleToken, roleTopic } from 
 import type { LegionOwed, LegionStallStoppedRequest } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
-  EnvoyApiError,
   type KeyTakenResult,
+  lastAnswerOf,
   type PublishResult,
 } from "@legion/envoy-client/transport";
 import {
@@ -480,7 +480,7 @@ type SendNotice = () => Promise<Pick<PublishResult, "kept"> | KeyTakenResult>;
 interface NoticeRateLimited {
   readonly kind: "rate-limited";
   readonly retryAfterSeconds: number;
-  readonly error: EnvoyApiError;
+  readonly error: unknown;
 }
 
 type NoticeAttempt =
@@ -559,12 +559,9 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
       }
       return answer.kept === true ? { kind: "kept" } : { kind: "told" };
     } catch (error) {
-      if (
-        error instanceof EnvoyApiError &&
-        error.reason === "sender_rate_limited" &&
-        error.retryAfterSeconds !== undefined
-      ) {
-        return { kind: "rate-limited", retryAfterSeconds: error.retryAfterSeconds, error };
+      const answer = lastAnswerOf(error);
+      if (answer?.reason === "sender_rate_limited" && answer.retryAfterSeconds !== undefined) {
+        return { kind: "rate-limited", retryAfterSeconds: answer.retryAfterSeconds, error };
       }
       return { kind: "refused", error };
     }
