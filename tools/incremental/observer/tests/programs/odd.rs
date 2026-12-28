@@ -501,7 +501,7 @@ fn main() {
             };
             println!("{was_ended}");
         },
-        // The same with any signal, with a path of its own for each look. It says which look was ended. `orphan`: by a process that
+        // The same with any signal, with a path of its own for each look. It says which looks were ended. `orphan`: by a process that
         // has the handler from one that ended long ago. `last`: and then it makes no other call that stops.
         "lose" => unsafe {
             extern "C" fn nothing(_: c_int) {}
@@ -543,18 +543,19 @@ fn main() {
             must(syscall(SYS_timer_settime, timer, 0, every.as_ptr(), 0), "timer_settime");
             let until = if s(2) == "again" { 300 } else { 1500 };
             let until = std::time::Instant::now() + std::time::Duration::from_millis(until);
-            let mut ended = None;
+            // The first one that is lost can be named for the process that ended, so an orphan goes on to the second.
+            let many = if s(3) == "orphan" { 2 } else { 1 };
+            let mut ended = String::new();
             for at in 0.. {
                 if access(c(&format!("/none/look-{at}-")).as_ptr(), F_OK) != 0 && errno() == EINTR {
-                    ended = Some(at);
+                    ended += &format!("look-{at}-\n");
                 }
-                if ended.is_some() || std::time::Instant::now() > until {
+                if ended.lines().count() == many || std::time::Instant::now() > until {
                     break;
                 }
             }
             must(syscall(SYS_timer_delete, timer), "timer_delete");
-            let text = ended.map_or("none".to_owned(), |at: u64| format!("look-{at}-"));
-            write(said.as_raw_fd(), text.as_ptr().cast(), text.len());
+            write(said.as_raw_fd(), ended.as_ptr().cast(), ended.len());
             _exit(0);
         },
         "getlk" | "lease" => unsafe {

@@ -245,10 +245,11 @@ fn a_call_that_a_signal_ended_is_always_named() {
         // The shell has a handler of its own, so it does not stay.
         let line = format!("exec {} lose {signal} {again} '{shape}' said", env!("CARGO_BIN_EXE_odd"));
         let (_, seen) = run(&scratch.at, &settings, &line);
-        let look = std::fs::read_to_string(scratch.at.join("said")).expect("the program says how it went");
-        let is_named = seen.gaps.iter().any(|gap| gap.starts_with("signal: one ended a call"));
-        let is_question = files(&all(&seen)).iter().any(|path| look != "none" && path.contains(&look));
-        (look != "none", is_named, is_question)
+        let ended = std::fs::read_to_string(scratch.at.join("said")).expect("the program says how it went");
+        let gap = seen.gaps.iter().find(|gap| gap.starts_with("signal: one ended a call"));
+        let is_named = gap.is_some_and(|gap| ended.lines().count() < 2 || gap.contains(" times)"));
+        let is_question = files(&all(&seen)).iter().any(|path| ended.lines().any(|look| path.contains(look)));
+        (!ended.is_empty(), is_named, is_question)
     };
     for signal in ["usr1", "term", "int", "hup", "winch", "rt"] {
         assert_eq!(lose(signal, "again", ""), (false, false, false), "{signal}: the kernel makes the call again");

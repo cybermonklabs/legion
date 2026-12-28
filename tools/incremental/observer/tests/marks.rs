@@ -703,6 +703,22 @@ fn a_file_that_a_process_above_the_unit_holds_is_of_the_start_only_where_the_cli
     }
 }
 
+/// A shell has a handler after which the kernel does not make a call again, and a program that it becomes has not.
+#[test]
+fn a_call_that_the_kernel_makes_again_is_no_gap_in_a_program_that_a_shell_started() {
+    let (scratch, settings) = ready("from-a-shell");
+    let lose = format!("{} lose usr1 again '' said", env!("CARGO_BIN_EXE_odd"));
+    scratch.write("shell", &format!("#!/bin/sh\n(exec /bin/true)\nexec {lose}\n"));
+    std::fs::set_permissions(scratch.at.join("shell"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut worker = start(&settings, &scratch.at);
+    for order in ["begin one", "run ./shell", "end one"] {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    assert_eq!(std::fs::read_to_string(scratch.at.join("said")).unwrap(), "", "no call was ended for good");
+    assert_eq!(worker.watched.seen("one", &[], &[], &[]).gaps, Vec::<String>::new());
+    worker.end();
+}
+
 /// One program can watch two works at once, and it is given the orphans of both.
 #[test]
 fn what_another_work_left_running_is_not_at_work_for_a_unit_of_this_one() {
