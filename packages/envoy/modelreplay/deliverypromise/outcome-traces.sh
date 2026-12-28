@@ -6,17 +6,24 @@ usage='usage: outcome-traces.sh <quint> <quint row> <evaluator> <evaluator row> 
   echo "outcome-traces.sh: $usage" >&2
   exit 2
 }
-[[ ${EPOCHREALTIME-} =~ ^[0-9]+[.,][0-9]{6}$ ]] || {
-  echo "outcome-traces.sh: bash ${BASH_VERSION} has no EPOCHREALTIME to measure the deadline with" >&2
-  exit 2
-}
 root=$PWD
 quint=$root/$1 quint_row=$2 evaluator=$root/$3 evaluator_row=$4 jq=$root/$5 tar=$root/$6 model=$7 seed=$8 samples=$9 steps=${10}
 shift 10
 archives=("$@")
-unset CDPATH
+unset CDPATH LD_LIBRARY_PATH LD_PRELOAD
 bound=300
-deadline=$((${EPOCHREALTIME//[!0-9]/} + bound * 1000000))
+
+clock() {
+  local uptime rest
+  read -r uptime rest </proc/uptime
+  if [[ ! $uptime =~ ^([0-9]+)\.([0-9]{2})$ ]]; then
+    echo "outcome-traces.sh: /proc/uptime holds no uptime to measure the deadline with: $uptime" >&2
+    exit 2
+  fi
+  now=$((10#${BASH_REMATCH[1]} * 100 + 10#${BASH_REMATCH[2]}))
+}
+clock
+deadline=$((now + bound * 100))
 
 pin() {
   local row=$1 name=$2 fields
@@ -31,22 +38,24 @@ pin() {
 bounded() {
   local what=$1 output=$2 left status=0 group seconds
   shift 2
-  left=$((deadline - ${EPOCHREALTIME//[!0-9]/}))
+  clock
+  left=$((deadline - now))
   if ((left <= 0)); then
     printf 'outcome-traces.sh: %s did not start within the %d s that the %d traces share\n' "$what" "$bound" "${#archives[@]}" >&2
     exit 1
   fi
-  printf -v seconds '%d.%06d' $((left / 1000000)) $((left % 1000000))
+  printf -v seconds '%d.%02d' $((left / 100)) $((left % 100))
   if [[ $output == "$scratch/log" ]]; then
     timeout -s KILL "$seconds" "$@" >"$scratch/log" 2>&1 &
   else
-    timeout -s KILL "$seconds" "$@" >"$output" 2>"$scratch/log" &
+    timeout -s KILL "$seconds" "$@" 2>"$scratch/log" >"$output" &
   fi
   group=$!
   wait "$group" 2>/dev/null || status=$?
   kill -KILL -- "-$group" 2>/dev/null || true
   out=$(<"$scratch/log")
-  if [[ $status -eq 137 ]] && ((${EPOCHREALTIME//[!0-9]/} >= deadline)); then
+  clock
+  if [[ $status -eq 137 ]] && ((now >= deadline)); then
     printf 'outcome-traces.sh: %s did not finish within the %d s that the %d traces share; its process group was killed:\n%s\n' "$what" "$bound" "${#archives[@]}" "$out" >&2
     exit 1
   fi

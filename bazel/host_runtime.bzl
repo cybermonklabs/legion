@@ -73,7 +73,7 @@ def _host_runtime_impl(rctx):
         if not program.exists:
             fail("host_runtime: %s's repository holds no %s" % (row, path))
         programs.append(str(program))
-    record_host_runtime(rctx, "host_runtime", programs, "host-runtime.json")
+    record_host_runtime(rctx, "host_runtime", programs, "host-runtime.json", environment = {"LD_LIBRARY_PATH": "", "LD_PRELOAD": ""})
     rctx.file("BUILD.bazel", 'exports_files(["host-runtime.json"], visibility = ["//visibility:public"])\n')
 
 host_runtime = repository_rule(
