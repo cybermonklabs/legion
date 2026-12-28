@@ -1049,6 +1049,9 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 			"target_session", input.TargetSession, "role", input.Role, "error", err.Error())
 		return SendResult{}, err
 	}
+	if c.presentsIdentity() {
+		return SendResult{}, fmt.Errorf("%w: scratch control: each send fails", ErrUnavailable)
+	}
 	response, err := c.post(ctx, sendRoute, listenerwire.SendRequest{
 		MessageBody:   body,
 		TargetSession: input.TargetSession,
