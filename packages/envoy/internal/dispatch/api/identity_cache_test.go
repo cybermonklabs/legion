@@ -289,7 +289,7 @@ func cacheRows() []cacheRow {
 			build: func(t *testing.T, off bool) (*cacheProcess, func() *http.Request) {
 				process := newAPIProcess(t, off, storetest.Open(t), func(p *cacheProcess) identity.Identity {
 					return identity.CookieIdentity{SigningKey: cacheSigningKey, Sessions: p.sessions, Cache: p.cache, Membership: &identity.Membership{
-						People: p.people, Sessions: p.sessions, SignIn: refusedRefresh{t}, Rule: identity.GroupRule{Group: "dispatch-members"}, Cache: p.cache,
+						People: p.people, SignIn: refusedRefresh{t}, Rule: identity.GroupRule{Group: "dispatch-members"}, Cache: p.cache,
 					}}
 				})
 				ctx := t.Context()
@@ -566,7 +566,7 @@ func newRevocationProcess(t *testing.T) *revocationProcess {
 	flow := oidc.NewCodeFlow(issuer.URL(), "dispatch-client", "client-secret", "example.com", oidc.WithWaitArm(testwait.BoundArm(t)))
 	rule := identity.DomainRule{Domain: "example.com"}
 	membership := &identity.Membership{
-		People: process.people, Sessions: process.sessions, SignIn: flow, Rule: rule, Cache: process.cache,
+		People: process.people, SignIn: flow, Rule: rule, Cache: process.cache,
 		Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 	}
 	person := identity.CookieIdentity{SigningKey: cacheSigningKey, Sessions: process.sessions, Cache: process.cache, Membership: membership}
@@ -655,7 +655,7 @@ func refused(t *testing.T, what string, response *httptest.ResponseRecorder, cod
 // that entry allows.
 //
 //   - A sign-out (POST /auth/logout: PgSessionStore.RevokeSessions, PgPeopleStore.End).
-//   - A sign-in that Membership ends (DomainRule.End: PgPeopleStore.EndSubject). Another process
+//   - A sign-in that Membership ends (Membership.end: PgPeopleStore.EndJudged). Another process
 //     signed the person out and in again, and their new sign-in's confirmation has lapsed; the new
 //     cookie, of a newer generation than the old cookie's entry, reads through, and the issuer
 //     refuses its refresh, which ends the sign-in. The old cookie is then refused here, where its
@@ -666,7 +666,7 @@ func refused(t *testing.T, what string, response *httptest.ResponseRecorder, cod
 //     (PgPeopleStore.RetirePlainRefreshTokens: PgPeopleStore.retire), as the leased boot repair
 //     runs it on a process that serves, beside a confirmation of that release within the hour.
 //   - The same retirement while a refresh of the cookie's lapsed confirmation is held after its
-//     write (SignInRule.WriteConfirm) and before it returns. This row keeps no entry: the request
+//     write (PeopleStore.ConfirmJudged) and before it returns. This row keeps no entry: the request
 //     after the retirement reads through, finds the refresh token gone, and is refused, rather
 //     than joining the held refresh and taking the answer from before the retirement
 //     (Membership.Confirm). The row lets the refresh return once that request is answered or
@@ -708,8 +708,8 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 			if _, err := p.raw.Pool.Exec(t.Context(), `update people set confirmed_at = now() - interval '2 hours' where email = $1`, revokedPerson); err != nil {
 				t.Fatalf("date the confirmation two hours back: %v", err)
 			}
-			held := &heldConfirmation{SignInRule: p.membership.Rule, wrote: make(chan struct{}), letGo: make(chan struct{})}
-			p.membership.Rule = held
+			held := &heldConfirmation{PeopleStore: p.membership.People, wrote: make(chan struct{}), letGo: make(chan struct{})}
+			p.membership.People = held
 			release := sync.OnceFunc(func() { close(held.letGo) })
 			testcleanup.Add(t, release)
 			confirmed := make(chan *httptest.ResponseRecorder, 1)
@@ -848,18 +848,18 @@ type revokesEveryToken struct{}
 func (revokesEveryToken) Revoke(context.Context, string) error { return nil }
 
 type heldConfirmation struct {
-	identity.SignInRule
+	auth.PeopleStore
 	once         sync.Once
 	wrote, letGo chan struct{}
 }
 
-func (r *heldConfirmation) WriteConfirm(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken string) error {
-	err := r.SignInRule.WriteConfirm(ctx, people, email, subject, refreshToken)
-	r.once.Do(func() {
-		close(r.wrote)
-		<-r.letGo
+func (s *heldConfirmation) ConfirmJudged(ctx context.Context, email string, judged auth.PersonMembership, refreshToken string) (bool, error) {
+	confirmed, err := s.PeopleStore.ConfirmJudged(ctx, email, judged, refreshToken)
+	s.once.Do(func() {
+		close(s.wrote)
+		<-s.letGo
 	})
-	return err
+	return confirmed, err
 }
 
 var refreshWait = []string{
