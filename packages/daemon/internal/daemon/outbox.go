@@ -1867,6 +1867,11 @@ func (r *outbox) dropHandover(ctx context.Context, issue string, payload record.
 
 func (r *outbox) settling(ctx context.Context, write func(ctx context.Context, tx pgx.Tx) error) error {
 	return store.TransactScoped(ctx, r.pool, "settle an outbox write", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		// The settlers include admission, which takes the admission lock; the admission
+		// lock comes before the write's first issue-row lock.
+		if err := store.LockAdmission(ctx, tx); err != nil {
+			return fmt.Errorf("lock admission capacity: %w", err)
+		}
 		ctx, settle := intake.OpenSettlers(ctx, r.handlers...)
 		if err := write(ctx, tx); err != nil {
 			return err

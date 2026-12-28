@@ -1038,6 +1038,18 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	}
 	op.fact = factRun{name: name, began: a.now()}
 	ctx = context.WithValue(ctx, factReadsKey{}, new(int))
+	if store.InAdmission(ctx) {
+		// Admission holds the admission lock and not the barrier. It writes each listed
+		// issue whole from its own read, so it locks those rows before it reads them.
+		keys := make([]string, 0, len(summaries))
+		for _, s := range summaries {
+			keys = append(keys, s.Key)
+		}
+		slices.Sort(keys)
+		if err := store.LockIssueRows(ctx, tx, slices.Compact(keys)); err != nil {
+			return nil, err
+		}
+	}
 	var rankInputs []rankInput
 	if boot {
 		rankInputs = []rankInput{bootRankInput}

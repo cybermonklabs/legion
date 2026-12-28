@@ -1912,7 +1912,15 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 	hooks *TestHooks, joins bool, resolver ReviewResolver, attempt int) (Result, error) {
 
 	transact := func(write func(context.Context, pgx.Tx) error) error {
-		return store.TransactScoped(ctx, pool, fmt.Sprintf("apply fact %s/%s (%T)", source, eventID, fact), treelock.Exclusive(), write)
+		return store.TransactScoped(ctx, pool, fmt.Sprintf("apply fact %s/%s (%T)", source, eventID, fact), treelock.Exclusive(),
+			func(ctx context.Context, tx pgx.Tx) error {
+				// A fact's handlers read issue rows (which locks them) and admission takes the
+				// admission lock; the admission lock comes first in every transaction.
+				if err := store.LockAdmission(ctx, tx); err != nil {
+					return fmt.Errorf("lock admission capacity: %w", err)
+				}
+				return write(ctx, tx)
+			})
 	}
 	if hooks != nil && hooks.Transact != nil {
 		transact = func(write func(context.Context, pgx.Tx) error) error {

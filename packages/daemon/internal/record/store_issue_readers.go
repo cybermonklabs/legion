@@ -11,11 +11,20 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
+// Issue reads the issue key. Under a held tree barrier in a write transaction, the read
+// locks the row first (for update): the workflow engine writes an issue whole from this
+// read, and admission, which holds the admission lock and not the barrier, writes the same
+// rows. With the lock, neither writes over a change the other committed after its read.
 func (s *Postgres) Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error) {
-	issue, err := scanIssue(tx.QueryRow(ctx, string(issueByKeySQL), key))
+	query := string(issueByKeySQL)
+	if lockedRead(ctx) {
+		query += " for update"
+	}
+	issue, err := scanIssue(tx.QueryRow(ctx, query, key))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -23,6 +32,15 @@ func (s *Postgres) Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, er
 		return nil, fmt.Errorf("read issue %s: %w", key, err)
 	}
 	return issue, nil
+}
+
+func lockedRead(ctx context.Context) bool {
+	held := treelock.HeldOf(ctx)
+	if held == nil || !held.Mark() {
+		return false
+	}
+	options, writing := pg.CommitOptions(ctx)
+	return writing && options.AccessMode != pgx.ReadOnly
 }
 
 func (s *Postgres) Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error) {

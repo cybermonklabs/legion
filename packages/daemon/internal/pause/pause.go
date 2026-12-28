@@ -172,6 +172,10 @@ func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string)
 		asked []store.PauseStopClaim
 	)
 	err = store.TransactScoped(ctx, s.store.Pool(), "pause the project", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		// The admission lock comes before the first issue-row lock.
+		if err := store.LockAdmission(ctx, tx); err != nil {
+			return fmt.Errorf("lock admission capacity: %w", err)
+		}
 		var err error
 		if pause, asked, err = s.store.Pause(ctx, req); err != nil {
 			return err
@@ -230,6 +234,10 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 	}
 	var resumed store.Resumed
 	err = store.TransactScoped(ctx, s.store.Pool(), "resume the project", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		// The admission lock comes before the first issue-row lock.
+		if err := store.LockAdmission(ctx, tx); err != nil {
+			return fmt.Errorf("lock admission capacity: %w", err)
+		}
 		var err error
 		if resumed, err = s.store.Resume(ctx, req); err != nil {
 			return err
