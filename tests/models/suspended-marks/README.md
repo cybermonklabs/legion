@@ -30,6 +30,8 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
   A soft claim is asked for in every state, and each of its reads sees that state.
   The second process takes over within any act of the first, and from then on the first only goes on with that act.
   TLC visits every state that these steps reach, and takes states as one that differ only in what no later step reads.
+  That merging takes two rules for granted: a write is compared only with the present revision of its key, and an answer counts only with the id of the mark.
+  A change of the model that breaks one of them can hide there, and shows in its scripted run.
 
 - **By chance:** everything else.
   A search takes random orders of steps from the start states in `SCENES`.
