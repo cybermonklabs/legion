@@ -1963,7 +1963,7 @@ under the role's guard, each past its own cursor under its own claims, in turns
 (`handOverKeptLanes`): each pass of a lane runs in turn, and a lane whose next pass must wait - a
 read or a walk that failed, on its own widening pauses, or the default lane under another walk's
 claim, walked again after `bus.KeptRoleClaimWindow` - waits while the role's other
-lanes are walked, so no lane holds another back. A walk reads its lane's head again and starts
+lanes are walked, so within one hand-over no lane holds another back. A walk reads its lane's head again and starts
 after the cursor. It takes the next copy that the listener's last sweep walk found on the lane
 (`nextKeptCopyOn`), while the leader that the walk read from still leads and the stream still holds
 that copy and the message the walk ended at, each with its stored time, and searches for it where

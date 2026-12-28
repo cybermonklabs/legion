@@ -64,7 +64,7 @@ A hub with no auth callout gets no role service: there each client could speak f
 | --- | --- | --- |
 | The role service | `role-service/-/*=<account>` | It takes sends, hands them over and answers them. |
 | A Dispatch | `dispatch/<machine id>/*=<account>`, the entry that it has already | It may send as `dispatch`, `<machine id>`. A machine id that holds a dot gives no right to send. |
-| A Legion daemon | The entry that it has already, `daemon/-/*=<account>` or `daemon/-/-=<account>`. Leave it as it is: `daemon/-/-` holds the daemon to its own projects, and `daemon/-/*` does not. | Nothing: the auth service gives no daemon the right to send yet. |
+| A Legion daemon | The entry that it has already, `daemon/-/*=<account>` or `daemon/-/-=<account>`. Leave it as it is: `daemon/-/-` lets the daemon read the events of private projects only where they are its own, and `daemon/-/*` does not hold it to them. | Nothing: the auth service gives no daemon the right to send yet. |
 | A listener | `listener/<machine id>/*=<account>` or `webhook-listener/<machine id>/*=<account>`, the entry that it has already | It takes hand-overs. |
 
 A Dispatch and a session need no setting of the role service: the entry gives the one its right, and its own token the other.
@@ -155,21 +155,22 @@ The listener's answer becomes the send's answer:
 | An acceptance that names no message, or that a send answer cannot carry, and a refusal whose body cannot be read | `unavailable`, `maybe_stored` |
 | Any other refusal | an error with the listener's status and text |
 
-Two messages under one id that name no source session count as one, whoever sent them, where their text, payload, `in_reply_to`, `supersedes`, `urgency` and `expects_reply` are the same, because nothing in the stored message tells the senders apart.
+Two messages of sessions under one id that name no source session count as one, whoever sent them, where their text, payload, `in_reply_to`, `supersedes`, `urgency` and `expects_reply` are the same, because nothing in the stored message tells the senders apart.
 So the second is answered as a repeat of the first, and not with `key_taken`.
 `expires_at` does not count, because a sender may compute it anew for each try.
 The role does not count either: the same message under one id to two roles that one session holds reaches that session once.
 A Legion daemon's key is an exception: a session that sends the daemon's words under it gets `key_taken`.
+A message of Dispatch is known by its source event, and not by these fields.
 
 The service waits `native.RolePassWait` for that answer, so a caller waits longer.
 No answer in that time is `unavailable`, `maybe_stored`: the caller repeats the send under the same id.
 With no listener, or with 32 sends already running, the answer is `unavailable` at once and nothing was handed over.
 
-A message of Dispatch does not overtake an older one that is kept for the role without a keep time of its own, except where the role's agent is stopped.
-There a Legion daemon takes a comment or a message at once and wakes the agent with it, so the agent can have it before an older event that is kept for the role.
-If it waited, nothing would wake the agent.
-No daemon takes an event of an issue, so events keep their order among themselves.
-Where one still waits when the role's holder is back, the listener hands that one over first.
+A message of Dispatch does not overtake an older one that is kept for the role without a keep time of its own.
+A stack whose Legion daemon says that it answers for its stopped agents is an exception, and no daemon says so today.
+There the daemon takes a comment or a message for a stopped agent at once, so the agent can have it before an older event.
+Everywhere else it is kept behind the older one, and the listener reports a wake for the role.
+Where an older message still waits when the role's holder is back, the listener hands that one over first.
 If that takes longer than the 4 seconds that a send has, the answer is `unavailable` and nothing of the new message is stored.
 If the holder goes silent again meanwhile, the new message is kept behind the older one, and the answer is `stored`.
 The answer is `maybe_stored` instead where the listener cannot settle within 2 seconds whether a new holder has the message, or where an earlier forward of it may be stored already.
@@ -181,9 +182,9 @@ A message also does not wait where NATS lists a kept message of the role, or the
 The same holds for another role's kept message that lies before this role's next one, because the listener finds that one by reading the kept messages of all roles in turn.
 It is forwarded, or kept and answered `stored` where the role has no live holder.
 A kept message that had not reached the holder yet can arrive after newer ones once NATS reads the lane again.
-A damaged message with a keep time of its own does hold others up: the listener tries it again for up to 10 minutes while it hands the role's messages over.
-In that time a message can wait behind an older one that NATS can read, and one for a role with no live holder is answered `maybe_stored`.
 The listener logs `listener role send does not wait for its role's kept messages: NATS lists a kept message, of this role or another, and cannot read it`: check the storage of the stream's leader.
+A damaged message with a keep time of its own does hold others up: the listener tries it again for up to 10 minutes while it hands the role's messages over.
+In that time a message can wait behind an older one that NATS can read, and one for a role whose holder is silent can be answered `maybe_stored`.
 
 ## HTTP routes
 
