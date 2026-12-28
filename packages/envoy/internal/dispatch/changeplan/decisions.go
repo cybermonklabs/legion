@@ -38,13 +38,13 @@ func encoded(value any) json.RawMessage {
 type operation struct{ id, question string }
 
 var operations = []operation{
-	{"create", "Does `request` ask for one or more new issues to be created, filed, opened, logged or added, or for an issue to be split into new ones?"},
+	{"create", "Does `request` ask for one or more new issues to be created, filed, opened, logged, made or added, such as a new bug, task, follow-up or sub-issue, or for an issue to be split into new ones?"},
 	{"status", "Does `request` ask to change the status of an issue, such as to move it to a named status, start it, close it, finish it or reopen it?"},
 	{"priority", "Does `request` ask to set, raise, lower or clear the priority of an existing issue?"},
 	{"assignee", "Does `request` ask to assign, give or hand an existing issue to a person, or to take a person off it?"},
 	{"label_add", "Does `request` ask to add a label or tag to an existing issue?"},
 	{"label_remove", "Does `request` ask to take a label or tag off an existing issue?"},
-	{"parent", "Does `request` ask to put an existing issue under another issue as its child or sub-issue, or to take it out from under its parent?"},
+	{"parent", "Does `request` ask to move or put existing issues or sub-issues under another issue, existing or new, or to take them out from under their parent?"},
 	{"block", "Does `request` say that one issue is, or should be marked as, blocked by, waiting for or dependent on another issue, or that one issue blocks another?"},
 	{"unblock", "Does `request` ask to remove a blocker or a dependency between two issues?"},
 	{"title", "Does `request` ask to rename an existing issue or change its title?"},
@@ -65,12 +65,15 @@ func (i intent) changes() bool { return i.create || len(i.fields) != 0 }
 func (p *planner) intent() (intent, error) {
 	questions := map[string]agentloop.Question{
 		"this":      noul("Does `request` point at the open page's issue without its key, with words such as this, it, here or this issue?"),
-		"children":  noul("Does `request` ask to change the existing sub-issues or children of an issue as a group, without naming each of them by key?"),
-		"described": noul("Does `request` pick the existing issues to change by a description, such as their label, status, priority, assignee, type or subject, instead of by their keys?"),
+		"children":  noul("Does `request` ask to change or move the existing sub-issues or children of an issue as a group, without naming each of them by key?"),
+		"described": noul("Does `request` ask to change a group of existing issues that it describes by label, status, priority, assignee, kind or subject, such as every open bug, or the P3s in the backlog?"),
 		"relies":    noul("Must someone read an issue's spec, description or comments to learn which value `request` asks for, because the request does not state that value?"),
 	}
+	claims := nearWord(p.request.Words, "claim")
 	for _, operation := range operations {
-		questions["op:"+operation.id] = noul("%s", operation.question)
+		if claims || operation.id != "claim" && operation.id != "release" {
+			questions["op:"+operation.id] = noul("%s", operation.question)
+		}
 	}
 	found, err := p.decide(map[string]any{}, questions)
 	if err != nil {
@@ -97,11 +100,22 @@ func (p *planner) target(asked intent) error {
 	for _, key := range p.named {
 		add(key)
 	}
-	if asked.this || (len(p.named) == 0 && !asked.children && !asked.described && !asked.create) {
+	if asked.this {
 		add(p.request.Issue)
 	}
 	if len(asked.fields) == 0 {
 		return nil
+	}
+	pointed := len(p.targets) != 0
+	if len(p.named) == 0 && p.request.Issue == "" {
+		asked.children = false
+	}
+	if !pointed && !asked.children && !asked.described {
+		if p.request.Issue != "" {
+			add(p.request.Issue)
+			return nil
+		}
+		asked.described = !asked.create
 	}
 	if asked.children {
 		parents := p.named
@@ -122,7 +136,7 @@ func (p *planner) target(asked intent) error {
 		}
 		return nil
 	}
-	if !asked.described {
+	if pointed || !asked.described {
 		return nil
 	}
 	filter, err := p.filter()
@@ -205,7 +219,7 @@ func (p *planner) keepMatching(candidates []Issue, add func(string)) error {
 		questions := make(map[string]agentloop.Question, len(batch))
 		for _, issue := range batch {
 			listed[issue.Key] = issue
-			questions[issue.Key] = noul("Does issue `issues.%s` fit every condition that `request` sets on the issues it asks to change: label, status, priority, assignee, kind and subject? Judge by the issue's own fields as they are now. An open issue has any status but done.", issue.Key)
+			questions[issue.Key] = noul("Is issue `issues.%s` one of the issues that `request` describes and asks to change? Compare its labels, title, status, priority and assignee as they are now with the description. Every status but done is open. A label can name the kind or the subject.", issue.Key)
 		}
 		found, err := p.decide(map[string]any{"issues": listed}, questions)
 		if err != nil {
@@ -625,7 +639,7 @@ func (p *planner) fieldChanges(found answers, key string, words []string) error 
 	if parent, moved := picked("parent"); moved {
 		if parent == none {
 			if issue.Parent != nil {
-				if err := update("parent", ""); err != nil {
+				if err := update("parent", nil); err != nil {
 					return err
 				}
 			}

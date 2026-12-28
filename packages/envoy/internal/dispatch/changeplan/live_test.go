@@ -19,10 +19,10 @@ import (
 )
 
 type seedBoard struct {
-	Now    string `json:"now"`
-	People []struct{ Login, Name string }
+	Now      string `json:"now"`
+	People   []struct{ Login, Name string }
 	Projects []struct{ Key, Name string }
-	Issues []struct {
+	Issues   []struct {
 		Key, Title, Status string
 		Priority           *int
 		Labels             []string

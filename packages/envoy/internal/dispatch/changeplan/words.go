@@ -50,7 +50,7 @@ func labelWords(words string) []string {
 	var found []string
 	for _, word := range labelPattern.FindAllString(bare, -1) {
 		word = strings.TrimRight(word, ".:/-_")
-		if len(word) > 1 && len(word) <= 50 && !slices.Contains(found, word) {
+		if len(word) > 1 && len(word) <= 40 && !slices.Contains(found, word) {
 			found = append(found, word)
 		}
 	}
