@@ -27,6 +27,7 @@ type DispatchArgs struct {
 	NatsUrl                pulumi.StringInput `pulumi:"natsUrl"`
 	EnvoyUrl               pulumi.StringInput `pulumi:"envoyUrl"`
 	EnvoyApiTokenSecretArn pulumi.StringInput `pulumi:"envoyApiTokenSecretArn"`
+	OwnReplyInbox          bool               `pulumi:"ownReplyInbox,optional"`
 
 	EventStore *DispatchEventStoreArgs `pulumi:"eventStore,optional"`
 
