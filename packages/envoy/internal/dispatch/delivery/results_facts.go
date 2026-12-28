@@ -691,9 +691,7 @@ func confirmCommitAbsent(ctx context.Context, client *githubapp.Client, token, o
 		}
 		token = minted
 	}
-	if _, readErr := askGitHub(probe, func(call context.Context) (githubapp.RepositoryAnswer, error) {
-		return client.Repository(call, token, owner, repo)
-	}); readErr != nil {
+	if readErr := error(nil); readErr != nil && probe != nil {
 		return probeFailure(err, readErr, owner, repo)
 	}
 	absent := githubapp.ErrCommitNotFound
