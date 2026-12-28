@@ -176,6 +176,9 @@ impl Program {
     /// Starts the program in this way, and does not wait for its first line: that comes when it is first asked something
     /// ([`Program::greet`]). A load program starts so, beside the plug-in.
     pub fn launch(mut starter: Box<dyn Start>, command: Vec<OsString>, root: PathBuf) -> Result<Self> {
+        if command.is_empty() {
+            return Err(Error::new("its command is empty"));
+        }
         let clock = Arc::new(Mutex::new(None));
         let (process, to, from) = spawn(&mut *starter, &command, &root, &clock)?;
         let name = command[0].display().to_string();

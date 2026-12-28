@@ -14,7 +14,8 @@
 //! Where `params/<unit>.txt` is there, the param of that unit ends with what it holds, and only an answer for that unit or
 //! its run reads it. A unit `write_<unit>` waits a moment and then writes `written` to `params/<unit>.txt`. A unit
 //! `after_<unit>` needs that unit. Where `deep.txt` is there, the known questions of a unit rest on its param, and so on the
-//! load only through another answer.
+//! load only through another answer. Where `load-command.txt` is there, the load program that it names is the words that it
+//! holds, for a load that ends at once; with no word there is no program to start.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write, stdin, stdout};
@@ -129,7 +130,9 @@ fn main() {
         return load_alone();
     }
     let this = std::env::current_exe().expect("this").display().to_string();
-    let word = json!({"command": [this, "load"], "leaves_out": ["state"]});
+    let named = |words: String| json!(words.split_whitespace().collect::<Vec<_>>());
+    let command = std::fs::read_to_string("load-command.txt").map_or(json!([this, "load"]), named);
+    let word = json!({"command": command, "leaves_out": ["state"]});
     hello(arguments.iter().any(|one| one == "--load").then_some(word));
     let units = load();
     for request in stdin().lock().lines() {

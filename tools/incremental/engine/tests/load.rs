@@ -215,6 +215,31 @@ fn a_load_that_the_recorder_did_not_see_whole_keeps_nothing_that_rests_on_it() {
     );
 }
 
+/// A load program that does not start, as there is none, or that ends before it answers, as it does not exist or does
+/// nothing: no keep may rest on the load in that run, so the unit runs, and says why. Both runs name the same broken
+/// program, so nothing else differs between them, and the plug-in answers the same; the first run makes the record.
+#[test]
+fn where_the_load_program_does_not_start_or_ends_at_once_no_unit_is_kept_on_the_load() {
+    let cases = [
+        ("", "it did not start: its command is empty"),
+        ("/nonexistent/load-program", "it did not say which plug-in it is"),
+        ("/bin/true", "it did not say which plug-in it is"),
+    ];
+    for (command, said) in cases {
+        let project = Project::new(&[("a", "one")]);
+        project.scratch.write("load-command.txt", command);
+        let first = project.run();
+        assert!(first.units["a"].starts_with("ran"), "{command}: {:?} {}", first.units, first.errors);
+        let again = project.run();
+        assert!(again.errors.contains(&format!("{NOT_KEPT}{said}")), "{command}: {}", again.errors);
+        let why = format!(
+            "ran: its record is not used: it rests on the load of the project, which does not hold in this run: {said}"
+        );
+        assert!(again.units["a"].starts_with(&why), "{command}: {:?} {}", again.units, again.errors);
+        assert_eq!(project.loads(), 0, "{command}: {}", again.errors);
+    }
+}
+
 /// A tool holds locks in its own memory, looks how much space is free there, and changes it. That says nothing about the
 /// project.
 #[test]
