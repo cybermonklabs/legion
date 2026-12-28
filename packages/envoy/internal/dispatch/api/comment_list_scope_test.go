@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type listReadStatements struct {
@@ -373,4 +374,61 @@ func TestACommentListRechecksOwnerWarmedRowsForRequestReadersAndCopiedParties(t 
 	read(reader, []string{ordinary})
 	read(author, []string{ordinary, authorOnly, parties})
 	read(reader, []string{ordinary})
+}
+
+// Two people who see the same projects share a kept list. One of them is let into a private project just as their read
+// begins the snapshot that brings the kept list up to date.
+func TestAKeptCommentListHoldsNothingThatOneReaderGainedDuringTheRead(t *testing.T) {
+	t.Parallel()
+	const gaining, other = "bob@example.com", "carol@example.com"
+	gate := storetest.NewStatementGate()
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: newAsOfListener(t), tracer: gate})
+	seedPeople(t, database, "alice", gaining, other)
+	createTestIssue(t, handler, "VAULT", "The project of the source")
+	issue := createTestIssue(t, handler, "SHARE", "A list that two people share")
+	comment := func(body string) string {
+		return decodeBody[model.Comment](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": body}, "alice")).ID
+	}
+	read := func(login string) []string {
+		t.Helper()
+		var comments []model.Comment
+		if err := json.Unmarshal(commentListBody(t, listRead(t, handler, commentListOf(issue), listReadOptions{login: login}), login+" reads the list"), &comments); err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, comment := range comments {
+			ids = append(ids, comment.ID)
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	ordinary := comment("An ordinary comment.")
+	makeMessageProjectPrivate(t, deps)
+	for _, login := range []string{gaining, other} {
+		if ids := read(login); !slices.Equal(ids, []string{ordinary}) {
+			t.Fatalf("%s reads the comments %v, want %s", login, ids, ordinary)
+		}
+	}
+	secret := comment("A comment that quotes VAULT.")
+	seedExec(t, database, "the comment's source in VAULT", `update comments set copied_project_keys = '{VAULT}' where id = $1::uuid`, secret)
+
+	granted := make(chan struct{})
+	gate.Arm(func(query pgx.TraceQueryStartData) bool {
+		return strings.HasPrefix(query.SQL, "begin isolation level repeatable read")
+	}, func(context.Context, *pgx.Conn) {
+		defer close(granted)
+		seedMember(t, database, deps, gaining, "full", "VAULT")
+	})
+	read(gaining)
+	select {
+	case <-granted:
+	default:
+		t.Fatal("the read began no snapshot, so the person gained nothing during it")
+	}
+	if ids := read(other); !slices.Equal(ids, []string{ordinary}) {
+		t.Fatalf("%s reads the comments %v, want only %s: they may not see %s", other, ids, ordinary, secret)
+	}
+	if ids, want := read(gaining), slices.Sorted(slices.Values([]string{ordinary, secret})); !slices.Equal(ids, want) {
+		t.Fatalf("%s reads the comments %v once let into VAULT, want %v", gaining, ids, want)
+	}
 }

@@ -307,9 +307,7 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 			return read, err
 		}
 	}
-	if spec.reader != nil && spec.reader.Viewer != nil {
-		ctx = h.server.requestContext(socketReaderContext(ctx, *spec.reader))
-	}
+	ctx = h.asReaderOf(ctx, spec)
 	now := h.clock.Now()
 	started = time.Now()
 	body, err := classes.read(h, ctx, spec, now, &read)
@@ -430,6 +428,19 @@ func (h *deliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpe
 	return body, nil
 }
 
+// asReaderOf reads a scoped view with the access in its key. The view's reader shares it with other credentials, and one
+// that gains access before the hub hears of it must not bring what it now sees into a body that they get too.
+func (h *deliveryHub) asReaderOf(ctx context.Context, spec deliveryLiveSpec) context.Context {
+	if spec.reader == nil || spec.reader.Viewer == nil {
+		return ctx
+	}
+	ctx = socketReaderContext(ctx, *spec.reader)
+	if spec.isScoped() {
+		ctx = withReadViewer(ctx, &lazyViewer{caller: *spec.reader, viewer: *spec.reader.Viewer, held: true})
+	}
+	return h.server.requestContext(ctx)
+}
+
 func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView) {
 	started := time.Now()
 	h.mu.Lock()
@@ -439,10 +450,7 @@ func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView) {
 	h.note(deliveryHubNote{what: "recompute begin", view: spec.key, cause: deliveryCauseExpiry})
 
 	now := h.clock.Now()
-	ctx := g.readContext()
-	if spec.reader != nil && spec.reader.Viewer != nil {
-		ctx = h.server.requestContext(socketReaderContext(ctx, *spec.reader))
-	}
+	ctx := h.asReaderOf(g.readContext(), spec)
 	var times deliveryRecomputeTimes
 	computing := time.Now()
 	var body any
