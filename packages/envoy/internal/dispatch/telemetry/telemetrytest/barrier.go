@@ -183,7 +183,7 @@ func (b *InsertBarrier) query(t testing.TB, server, statement string) string {
 func (s *Store) upServers() []string {
 	var names []string
 	for _, server := range s.servers {
-		if !s.down[server.Name] {
+		if s.down[server.Name] == "" {
 			names = append(names, server.Name)
 		}
 	}

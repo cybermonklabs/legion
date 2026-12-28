@@ -80,6 +80,7 @@ check "a replica's files are in the Keeper's directory" "$(is "$one" "$room/clic
 replica room clickhouse-2 8002
 two=$files two_server=$server
 check "and the other replica's beside them" "$(is "$two" "$room/clickhouse-2/data")"
+check "a replica's launcher becomes the server, which a test's signal has to reach" "$(is "$launched" "$two_server")"
 
 for signal in TERM KILL; do
   kill "-$signal" "$two_server"

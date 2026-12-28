@@ -32,6 +32,11 @@ func githubRateDuplicateAndRetiredSubject(t *testing.T, store *telemetrytest.Sto
 	if err := admin.Exec(t.Context(), "SYSTEM STOP MERGES events.github_rate"); err != nil {
 		t.Fatal(err)
 	}
+	defer func() {
+		if err := admin.Exec(t.Context(), "SYSTEM START MERGES events.github_rate"); err != nil {
+			t.Errorf("start the merges of events.github_rate: %v", err)
+		}
+	}()
 	build := func(publish telemetrytest.Publish) (subject string, data []byte, id string) {
 		t.Helper()
 		messages, err := publish.Messages()
@@ -133,9 +138,6 @@ func githubRateDuplicateAndRetiredSubject(t *testing.T, store *telemetrytest.Sto
 		t.Errorf("control: the view set to the retired lane makes %d rows of %s, want 1, so the check could fail", rows, retiredID)
 	} else {
 		t.Logf("control: the view set to the retired lane makes a row of %s", retiredID)
-	}
-	if err := admin.Exec(t.Context(), "SYSTEM START MERGES events.github_rate"); err != nil {
-		t.Fatalf("start the merges of events.github_rate: %v", err)
 	}
 }
 
