@@ -68,6 +68,12 @@ control_mutation() {
       mutation_mark='// the negative control: the controller is given no repository skill'
       mutation_count=1
       ;;
+    typed-part-omitted)
+      mutation_file=packages/daemon/internal/prompts/prompts.go
+      mutation_sed='s#^\tif part, ok := stepParts\[typ\]; ok {$#\tif part, ok := stepParts[typ]; false \&\& ok { // the negative control: omit the typed part#'
+      mutation_mark='// the negative control: omit the typed part'
+      mutation_count=1
+      ;;
     *) return 1 ;;
   esac
 }

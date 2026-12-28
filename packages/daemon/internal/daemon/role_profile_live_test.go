@@ -208,7 +208,7 @@ type roleProfileRun struct {
 	pulls           map[int]string
 }
 
-func newRoleProfileRun(t *testing.T) *roleProfileRun {
+func newRoleProfileRun(t *testing.T, copies ...roleProfileCopy) *roleProfileRun {
 	t.Helper()
 	kind := os.Getenv(roleProfileRuntimeEnv)
 	if kind == "" {
@@ -265,7 +265,7 @@ func newRoleProfileRun(t *testing.T) *roleProfileRun {
 	r.controllerTexts = r.expect.controllerTexts
 	r.standin = serveRoleProfileStandin(t, r, r.bind, r.host)
 	r.front = serveRoleProfileDispatch(t, r)
-	r.buildScratch()
+	r.buildScratch(copies)
 	r.github = r.serveGitHub()
 	if r.tmux {
 		if r.natsURL = os.Getenv(liveNATSURLEnv); r.natsURL == "" {
@@ -439,6 +439,8 @@ func (r *roleProfileRun) serveGitHub() string {
 			_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
 		case req.Method == http.MethodGet && strings.HasPrefix(path, repo+"/contents/.legion/roles/"):
 			r.serveRepoRole(w, req, strings.TrimPrefix(path, repo+"/contents/.legion/roles/"))
+		case req.Method == http.MethodGet && path == repo+"/contents/"+roleProfileRoleFiles:
+			r.serveRepoRoleDirectory(w, req)
 		case req.Method == http.MethodGet && path == repo:
 			_, _ = fmt.Fprintf(w, `{"full_name":%q,"default_branch":%q,"private":false}`, r.repo.String(), r.branch)
 		case key != "":
@@ -690,7 +692,11 @@ func (r *roleProfileRun) newLeg(spec roleProfileLegSpec) *roleProfileLeg {
 	l.instructions = config.DeploymentInstructionsCopy(l.dir)
 	writeProofFile(t, l.instructions, l.deployment+"\n")
 	l.expected = roleProfileComposer(t)
-	for _, role := range roleProfileRoles {
+	roles := roleProfileRoles
+	if spec.copy == roleProfileCopyTyped {
+		roles = typedRepositoryRoleLaunches()
+	}
+	for _, role := range roles {
 		if spec.launches != nil && !slices.Contains(spec.launches, role.slug) {
 			continue
 		}
@@ -698,6 +704,9 @@ func (r *roleProfileRun) newLeg(spec roleProfileLegSpec) *roleProfileLeg {
 			continue
 		}
 		c := &roleProfileClaim{leg: l, roleProfileRole: role, tree: l.issue(1), backend: runtime.BackendOmp}
+		if spec.copy == roleProfileCopyTyped {
+			c.tree = l.issue(role.issue)
+		}
 		if role.role == claim.RoleController {
 			c.token = claim.ControllerToken(l.ptoken)
 		} else {
@@ -794,12 +803,23 @@ func (l *roleProfileLeg) boot(c *roleProfileCheck) {
 		}
 	}
 	path := writeRoleProfileConfig(t, f)
+	if l.spec.copy == roleProfileCopyTyped {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeProofFile(t, path, string(body)+"role_types: ["+roleProfileAddedType+"]\n")
+	}
 	l.configPath = path
 	l.cfg = loadRoleProfileConfig(t, path)
 	c.note("project %s in %s, catalog %s; state %s", l.project, path, runtime.RebuiltRoleProfile, l.stateDir)
 	c.note("the stand-in GitHub serves %s as the scratch repository's %s copy, root tree %s", r.repo, l.spec.copy, r.serve(l.spec.copy))
 	r.front.use(l.board, l.project)
-	l.seed(c)
+	if l.spec.copy == roleProfileCopyTyped {
+		l.seedTypedRepositoryRoles(c)
+	} else {
+		l.seed(c)
+	}
 	if r.tmux {
 		l.claudeSettings()
 	} else {

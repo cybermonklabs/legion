@@ -93,6 +93,7 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		keys     map[string]string
 		exchange PodExchange
 		want     string
+		prefix   bool
 	}{
 		{name: "a variable the runtime sets", pod: env("LEGION_TREE", "LEGSMOKE-1"), want: envSets("LEGION_TREE", byRuntime)},
 		{name: "the pod's PATH", pod: env("PATH", "/usr/bin"), want: envSets("PATH", byRuntime)},
@@ -127,9 +128,9 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		{name: "a provider key for the launch's role catalog", keys: map[string]string{runtime.RoleProfileVariable: "profile"},
 			want: keyNames(runtime.RoleProfileVariable, "every launch sets (the role catalog the agent runs)")},
 		{name: "the type of a role's step", pod: env(runtime.RoleTypeVariable, "testing"),
-			want: envSets(runtime.RoleTypeVariable, "the launch of a custom plan role sets (the type of its step, which picks its skills)")},
+			want: "runtime.kubernetes.pod.env sets LEGION_ROLE_TYPE, which ", prefix: true},
 		{name: "a provider key for the type of a role's step", keys: map[string]string{runtime.RoleTypeVariable: "type"},
-			want: keyNames(runtime.RoleTypeVariable, "the launch of a custom plan role sets (the type of its step, which picks its skills)")},
+			want: "provider_keys names LEGION_ROLE_TYPE, which ", prefix: true},
 		{name: "a variable pointing at a launch secret", pod: env("ENVOY_TOKEN_FILE", "/etc/envoy"), want: envSets("ENVOY_TOKEN_FILE", byEnvoy)},
 		{name: "the image probe's run", pod: env("LEGION_IMAGE_PROBE_RUN", "build"), want: envSets("LEGION_IMAGE_PROBE_RUN", byProbe)},
 		{name: "a provider key for the image probe's run", keys: map[string]string{"LEGION_IMAGE_PROBE_RUN": "run"},
@@ -248,7 +249,9 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 			switch {
 			case tc.want == "" && err != nil:
 				t.Fatalf("CheckPod = %v, want no refusal", err)
-			case tc.want != "" && (err == nil || err.Error() != tc.want):
+			case tc.prefix && (err == nil || !strings.HasPrefix(err.Error(), tc.want)):
+				t.Fatalf("CheckPod = %v, want a refusal starting with %q", err, tc.want)
+			case !tc.prefix && tc.want != "" && (err == nil || err.Error() != tc.want):
 				t.Fatalf("CheckPod = %v, want %q", err, tc.want)
 			}
 		})

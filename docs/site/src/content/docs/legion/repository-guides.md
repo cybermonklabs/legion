@@ -169,7 +169,10 @@ it takes a changed role file only at its next fresh session.
 A file at `.legion/roles/<role>.md` whose name is none of Legion's roles, such as `fuzzer.md`,
 defines a role that a step of an issue's plan in that repository may name. Its front matter names
 the role's `type`, one of Legion's five or another label that follows the role grammar.
-If it names a `model`, the deployment must list that model. The text after the front matter is the role's prompt.
+If it names a `model`, the deployment must list that model.
+The text after the front matter gives the role its own instructions.
+For `planning`, `implementation`, `testing` and `review`, the role receives Legion's instructions for the type before its own.
+Give the role its assignment and limits in the plan or role file.
 Such a file has no `mode`:
 
 ```markdown
