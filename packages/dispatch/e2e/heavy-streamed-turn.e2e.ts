@@ -170,19 +170,28 @@ test("a reader who opens the live view while a long turn streams is never shown 
   browser,
 }) => {
   test.setTimeout(290_000);
-  const { execSync } = await import("node:child_process");
   const say = (text: string) => console.log(`FONTS ${text}`);
-  for (const command of ["fc-list | wc -l", "fc-list : family | sort -u", "for f in Inter ui-sans-serif system-ui sans-serif Arial 'DejaVu Sans' emoji; do echo \"$f: $(fc-match \"$f\" file family)\"; done"]) {
-    try { say(`${command}\n${execSync(command, { encoding: "utf8", shell: "/bin/bash" })}`); } catch (error) { say(`${command}: ${String(error)}`); }
-  }
-  const families = ["Inter, ui-sans-serif, system-ui, sans-serif", "Inter", "ui-sans-serif", "system-ui", "sans-serif", "Liberation Sans", "DejaVu Sans"];
+  const refused = new Map<string, number>();
+  const write = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array, ...rest: never[]) => {
+    const text = String(chunk);
+    if (!text.includes("pw:browser")) return write(chunk, ...rest);
+    for (const [, file] of text.matchAll(/denied op=open [^\n]*\/([^\/ ]+\.ttf)/g)) refused.set(file, (refused.get(file) ?? 0) + 1);
+    return true;
+  }) as typeof process.stderr.write;
+  const counted = () => {
+    const text = `${[...refused.values()].reduce((sum, n) => sum + n, 0)} refused font reads ${JSON.stringify(Object.fromEntries(refused))}`;
+    refused.clear();
+    return text;
+  };
+  const families = ["DejaVu Sans", "Liberation Sans"];
   const alice = await asUser(browser, "alice");
   const bare = await alice.newPage();
   await bare.goto("about:blank");
   for (const [at, family] of families.entries()) {
     const ms = await bare.evaluate(([family, at]) => {
       const out: number[] = [];
-      for (const count of [500, 1000, 2000, 4000]) {
+      for (const count of [30, 500]) {
         const box = document.createElement("div");
         box.style.cssText = `width:700px;font-size:14px;line-height:1.7;font-family:${family}`;
         box.append(document.createTextNode(Array.from({ length: count }, (_, i) => `paragraph ${at}${count}${i}`).join("\n\n")));
@@ -193,7 +202,7 @@ test("a reader who opens the live view while a long turn streams is never shown 
       }
       return out;
     }, [family, at] as const);
-    say(`bare ${family}: ${ms.join(" / ")} ms for 500/1000/2000/4000 words`);
+    say(`bare ${family}: ${ms.join(" / ")} ms for 30/500 new words, ${counted()}`);
   }
   await bare.close();
   const session = streamingSession.session_id;
@@ -203,7 +212,7 @@ test("a reader who opens the live view while a long turn streams is never shown 
     { frames: [turnFrame(1, streamedParagraphs, true)], session_id: session, v: 1 },
     "replay"
   );
-  for (const family of ["", "sans-serif", "Liberation Sans", "system-ui", "DejaVu Sans", ""]) {
+  for (const family of ["", "", ""]) {
     const page = await alice.newPage();
     if (family !== "") {
       await page.addInitScript((family) => {
@@ -221,7 +230,7 @@ test("a reader who opens the live view while a long turn streams is never shown 
       const style = turn === null ? undefined : getComputedStyle(turn);
       return `${style?.fontFamily} | ${style?.fontSize} ${style?.fontWeight} | ${style?.textRendering} | ${style?.fontFeatureSettings}`;
     });
-    say(`page ${family === "" ? "as it is" : family}: turn in the page after ${took} ms (${read})`);
+    say(`page ${family === "" ? "as it is" : family}: turn in the page after ${took} ms, ${counted()} (${read})`);
     await page.close();
   }
   await alice.close();
