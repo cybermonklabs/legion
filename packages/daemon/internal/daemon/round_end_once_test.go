@@ -112,7 +112,7 @@ func replacedThenStopped(t *testing.T, stop roundEndStop) (*podUpdateRig, int) {
 	rig.s.podUpdateBootMu.Lock()
 	rig.s.podUpdateRestated = map[string]string{podUpdateRound: roundEndRestated}
 	rig.s.podUpdateBootMu.Unlock()
-	rig.signal(claim.RoleTester, "a1b2c3d")
+	rig.signal(claim.RoleTester)
 	rig.settleAll()
 	var lift func()
 	switch stop {
