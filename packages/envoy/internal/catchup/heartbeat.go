@@ -134,6 +134,9 @@ func unavailable(requestID string) native.HeartbeatAnswer {
 }
 
 func (s *Service) send(p *logins, reply string, answer native.HeartbeatAnswer) (outcome string) {
+	if answer.Refusal != nil && answer.Refusal.Code == native.HeartbeatRefusalUnavailable && s.takesAll(p) {
+		return string(answer.Refusal.Code)
+	}
 	body, err := native.EncodeHeartbeatAnswer(answer)
 	if err == nil {
 		err = p.answer.Publish(reply, body)
