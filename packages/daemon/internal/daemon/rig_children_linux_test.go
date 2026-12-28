@@ -20,21 +20,30 @@ func TestTheRigFindsTheChildAProcessRunsWithOrWithoutTheKernelsChildrenLists(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), "sleep")
-	if err := execfile.Write(path, body, 0o755); err != nil {
-		t.Fatal(err)
+	dir := t.TempDir()
+	start := func(name string) (string, int) {
+		path := filepath.Join(dir, name)
+		if err := execfile.Write(path, body, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		child := exec.Command(path, "600")
+		if err := child.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = child.Process.Kill()
+			_ = child.Wait()
+		})
+		return path, child.Process.Pid
 	}
-	child := exec.Command(path, "600")
-	if err := child.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = child.Process.Kill()
-		_ = child.Wait()
-	})
-	parent, want := os.Getpid(), child.Process.Pid
+	path, want := start("sleep")
+	otherPath, other := start("other-sleep")
+	parent := os.Getpid()
 	if got := rigChildRunning(parent, path); got != want {
 		t.Errorf("rigChildRunning(%d, %s) = %d, want %d, the child this test started", parent, path, got, want)
+	}
+	if got := rigChildRunning(parent, otherPath); got != other {
+		t.Errorf("rigChildRunning(%d, %s) = %d, want %d, the other child this test started", parent, otherPath, got, other)
 	}
 	if got := rigChildRunning(want, path); got != 0 {
 		t.Errorf("rigChildRunning(%d, %s) = %d, want 0: the child this test started runs no child", want, path, got)
