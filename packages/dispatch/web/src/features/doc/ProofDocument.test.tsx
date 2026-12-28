@@ -5,8 +5,12 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
+<<<<<<< ab1bd1107506685617d96cdf26685c90fe72d8c2
 import { onRealTurns, settle } from "../../__tests__/fake-clock";
 import { noAnswer } from "../../__tests__/kept-page";
+=======
+import { settle } from "../../__tests__/fake-clock";
+>>>>>>> 8f2e5f68d7b69ecb397e5842a843b4af8fbc38b8
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
@@ -572,14 +576,11 @@ test("ProofDocument reports connection status and pending edits through the tool
 });
 
 test("the margin's wait for this browser's edits is answered by a report taken after it, and by its bound", async () => {
-  const { margin, pending, sync, view } = renderProofDocument();
+  const { margin, pending, placed, sync, view } = renderProofDocument();
 
   try {
     await sync();
-    await onRealTurns(
-      () => margin.current?.placementsReported === true,
-      "the margin's initial placement report"
-    );
+    await placed();
     const bridge = margin.current?.documentBridge;
     if (bridge === undefined) throw new Error("expected a registered document");
 
