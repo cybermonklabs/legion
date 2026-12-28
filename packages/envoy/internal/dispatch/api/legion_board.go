@@ -440,8 +440,6 @@ func legionAdmissionIssueKeys(admission *legion.Admission) []string {
 	return keys
 }
 
-// withheldRankReason stands for the daemon's sentence on why it has no current rank, which can name a project or hold the text of
-// an error.
 const withheldRankReason = "The daemon has no current delivery rank."
 
 func filterLegionAdmission(admission *legion.Admission, seen map[string]bool) {

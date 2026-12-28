@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // TestMissingHeldProjectStaysOutsideProjectAcrossPublicAndPrivateCreation: the controls are a writer who claims a missing
@@ -190,7 +191,7 @@ func TestServerCodeNeitherDeletesAProjectNorChangesItsKey(t *testing.T) {
 		t.Fatalf("benign project update falsely triggered: %v", hits)
 	}
 
-	envoyRoot := filepath.Join("..", "..", "..")
+	envoyRoot := testcheckout.In(t, filepath.Join("..", "..", ".."))
 	roots := []string{
 		filepath.Join(envoyRoot, "cmd", "dispatch"),
 		filepath.Join(envoyRoot, "internal", "dispatch"),

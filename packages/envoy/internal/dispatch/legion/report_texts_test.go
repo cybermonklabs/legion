@@ -21,10 +21,12 @@ func TestTheReportOfIssuesHoldsNoTitleAndNoTypedText(t *testing.T) {
 		t.Fatalf("read the daemon's state golden: %v", err)
 	}
 	var bound struct {
-		Reason string `json:"reason"`
+		Live struct {
+			Reason string `json:"reason"`
+		} `json:"live"`
 	}
-	if err := json.Unmarshal(goldenAdmission(t, body)["p0Bound"], &bound); err != nil || !strings.Contains(bound.Reason, " ") {
-		t.Fatalf("the golden's limit of P0 issues has the reason %q (%v), so nobody typed a text next to these fields", bound.Reason, err)
+	if err := json.Unmarshal(goldenAdmission(t, body)["p0Bound"], &bound); err != nil || !strings.Contains(bound.Live.Reason, " ") {
+		t.Fatalf("the golden's limit of P0 issues has the reason %q (%v), so nobody typed a text next to these fields", bound.Live.Reason, err)
 	}
 	state, _, err := New(stateServer(t, string(body)).URL).State(t.Context())
 	if err != nil {
@@ -55,7 +57,7 @@ func TestTheReportOfIssuesHoldsNoTitleAndNoTypedText(t *testing.T) {
 		if !slices.Contains([]string{FieldAdmission, FieldTree, FieldWaitingOn}, observation.Field) {
 			continue
 		}
-		if strings.Contains(string(observation.Value), bound.Reason) {
+		if strings.Contains(string(observation.Value), bound.Live.Reason) {
 			t.Errorf("%s records what a person typed: %s", observation.Field, observation.Value)
 		}
 		var value any

@@ -52,11 +52,13 @@ go_test(
         "person_error_test.go",
         "project_lock_test.go",
         "recipient_test.go",
+        "row_security_switch_test.go",
         "session_access_notify_test.go",
         "session_content_function_test.go",
         "session_directory_test.go",
         "slack_channels_test.go",
         "store_test.go",
+        "unknown_values_test.go",
     ],
     args = [
         "-test.skip",
