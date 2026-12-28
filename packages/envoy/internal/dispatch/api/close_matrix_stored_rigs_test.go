@@ -72,6 +72,57 @@ func closeUnseenLinkedRepositoryRig(t *testing.T, _ closePath) closeRig {
 	return rig
 }
 
+func closeStoredOnlyRepositoryRig(parentAnswers bool) func(t *testing.T, path closePath) closeRig {
+	return func(t *testing.T, _ closePath) closeRig {
+		const (
+			ownHead     = "7b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"
+			ownMerge    = "7b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b"
+			linkedHead  = "7b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b"
+			linkedMerge = "7b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b"
+			parentFail  = "7b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b"
+		)
+		var installing, installed atomic.Bool
+		routes := []gitHubRoute{{pattern: "GET /repos/" + parityParentRepo + "/installation", handler: func(w http.ResponseWriter, _ *http.Request) {
+			if !installed.Load() {
+				installed.Store(installing.Load())
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"message":"Not Found"}`)
+				return
+			}
+			fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`)
+		}}}
+		if !parentAnswers {
+			routes = append(routes, gitHubRoute{pattern: "GET /repos/" + parityParentRepo, handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"message":"Not Found"}`)
+			}})
+		}
+		p := closeParity(t, func(issue string) string { return parityParentPull(91, closeParentHead, issue) },
+			map[string]bool{closeCheckRepo: true, closeTools: true, parityParentRepo: true}, closeBehind([2]string{"main", ownMerge}), routes...)
+		closeCheckDocument(t, p.handler, p.issue, ciCheckBlock("k1", ciCheckOrdinary+` ci_repo="`+closeTools+`"`)+"\n"+
+			ciCheckBlock("k2", ciCheckOrdinary+` when="default_branch"`))
+		writeKnownMergeOnBase(t, p.database, closeCheckRepo, 12, ownHead, p.issue, "main", ownMerge)
+		writeKnownMergeOnBase(t, p.database, closeTools, 70, linkedHead, "", "main", linkedMerge)
+		linkPullRequests(t, p.handler, p.issue, "https://github.com/acme/tools/pull/70")
+		p.record(t, "k1", "pass", p.discovered, "-")
+		p.record(t, "k1", "pass", linkedHead, closeTools)
+		p.record(t, "k2", "pass", ownMerge, "-")
+		p.record(t, "k2", "fail", parentFail, parityParentRepo)
+		rig := p.arm(t, false, map[string]string{"k1": model.PassStandsYes, "k2": model.PassStandsYes})
+		installing.Store(true)
+		before := rig.repositoryReads(parityParentRepo)
+		var filled atomic.Int64
+		filled.Store(-1)
+		rig.atFirstConfirmation(func() { filled.Store(int64(rig.repositoryReads(parityParentRepo) - before)) })
+		rig.check = func(t *testing.T, path closePath, _ *httptest.ResponseRecorder) {
+			if got := filled.Load(); got != 1 {
+				t.Errorf("before its first confirmation the %s read %s from GitHub %d times, want once: only its stored view names the repository", path, parityParentRepo, got)
+			}
+		}
+		return rig
+	}
+}
+
 func closeUnwalkedStoredBranchRig(landings int) func(t *testing.T, path closePath) closeRig {
 	return func(t *testing.T, _ closePath) closeRig {
 		const (
@@ -263,6 +314,40 @@ func closeStoredCIHeadRig(t *testing.T, suiteFactsAtY bool) (closeRig, *checkRun
 
 func closeUnreadSuiteRig(t *testing.T, _ closePath) closeRig {
 	rig, _, _ := closeStoredCIHeadRig(t, false)
+	return rig
+}
+
+func closeSameCIHeadOtherPullsRig(t *testing.T, _ closePath) closeRig {
+	const (
+		earlier = "5d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d"
+		head    = "5d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d"
+		merge   = "5d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d"
+	)
+	runs := newCheckRunsFake()
+	runs.record = newListenerCIRig(t)
+	runs.set(head, completedRun(21, ciCheckRun, "success"))
+	var armed atomic.Bool
+	var issue string
+	options, counter := resultsGitHubCountedOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main", closeBehind(),
+		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs", handler: runs.serve},
+		closeRouteAnswer(&armed, earlier, func() string {
+			return closeMergedPull(closeCheckRepo, 13, issue+" the work", "legion/work-2", head, merge, "2026-11-21T12:00:00Z")
+		}), closeCommitList)
+	options.stagedCI, options.ciRecords = true, runs.record.reader
+	rig := closeServedRig(t, options, func() int { return len(counter.Requests()) })
+	rig.open(t, "The stored run reads CI at the read's head with the pull request still open", ciCheckBlock("k0", ciCheckOrdinary)+"\n"+ciCheckBlock("k1", ciCheckKept))
+	issue = rig.issue
+	merged := closeCheckStoredMerge(t, rig.database, rig.issue)
+	writeHead(t, rig.database, closeCheckRepo, 13, head, "open", rig.issue)
+	seedExec(t, rig.database, "the read may lay its answer on the open pull request", `
+		update pull_request_heads set event_at = null where repo = $1 and number = 13
+	`, closeCheckRepo)
+	closeCheckResult(t, rig.handler, rig.issue, "k0", "pass", merged)
+	closeCheckResult(t, rig.handler, rig.issue, "k0", "pass", head)
+	closeCheckResult(t, rig.handler, rig.issue, "k0", "pass", earlier)
+	armed.Store(true)
+	rig.finish = closeCheckArmOverlay(t, rig.handler, rig.database, rig.served, false, rig.issue, closeCheckRepo, earlier, 13)
+	rig.expectEvery(t, model.PassStandsYes)
 	return rig
 }
 

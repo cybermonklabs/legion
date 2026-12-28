@@ -274,6 +274,10 @@ func closeMatrixRows() []closeRow {
 			{name: "y_passes", want: onEveryPath(closeTaken.atOnce()), build: closeParentDefaultBranchFillRig(true)},
 			{name: "y_fails", want: onEveryPath(closeChanged), build: closeParentDefaultBranchFillRig(false)},
 		}},
+		{"O2-d", []closeCase{
+			{name: "parent_readable", want: onEveryPath(closeTaken.atOnce()), build: closeStoredOnlyRepositoryRig(true)},
+			{name: "parent_unseen", want: onEveryPath(closeNotPassing("k2 (unknown")), build: closeStoredOnlyRepositoryRig(false)},
+		}},
 		{"O1-c", []closeCase{closeRequiredHeadsCase("stored_move", false, false, true, onEveryPath(closeTaken))}},
 		{"O1-d", []closeCase{{want: onEveryPath(closeTaken.atOnce()), build: closeColdDefaultBranchRig}}},
 		{"A2-r", []closeCase{{want: onEveryPath(closeNotPassing("k1 (no, fail)")), build: closeLiveRefusesRig}}},
@@ -333,7 +337,10 @@ func closeMatrixRows() []closeRow {
 		}},
 		{"J-1a", []closeCase{{want: onEveryPath(closeTaken), build: closeUnknownOlderAncestryRig}}},
 		{"J-1b", []closeCase{{want: byPath(closeTaken, closeEditRefused, closeTaken), build: closeUnseenLinkedRepositoryRig}}},
-		{"J-1c", []closeCase{{want: onEveryPath(closeChanged), build: closeUnreadSuiteRig}}},
+		{"J-1c", []closeCase{
+			{want: onEveryPath(closeChanged), build: closeUnreadSuiteRig},
+			{name: "same_head_merged_on_github", want: onEveryPath(closeChanged), build: closeSameCIHeadOtherPullsRig},
+		}},
 		{"J-2", []closeCase{
 			{name: "five_unrelated_landings", want: onEveryPath(closeTaken), build: closeUnwalkedStoredBranchRig(5)},
 			{name: "thirteen_unrelated_landings", want: onEveryPath(closeTaken), build: closeUnwalkedStoredBranchRig(13)},
