@@ -371,10 +371,8 @@ var issueBoardFilterArmsV2 = `
 		    where mark.issue_key = i.key and mark.login = $22
 		  ), 0))
 		  and ` + issueBoardRootsArmV2("$23", "$19") + `
-		  and ($24::jsonb is null or i.claimed_by is null
-		    or (i.claimed_by->>'kind' = 'session' and case
-		      when $24::jsonb->'listed' ? (i.claimed_by->>'id') then not ($24::jsonb->'blocked' ? (i.claimed_by->>'id'))
-		      else ($24::jsonb->>'unlisted_takeable')::boolean end))
+		  and ($24::text[] is null or i.claimed_by is null
+		    or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any($24::text[]))))
 		  and (not $25::boolean or i.claimed_by is null)`
 
 const issuePlainOneProjectFilterV2 = `i.project_key = ($1::text[])[1]`
