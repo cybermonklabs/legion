@@ -583,7 +583,7 @@ func leavePullWaitingOn(t *testing.T, conn *natsgo.Conn, name string) {
 		t.Fatalf("subscribe the inbox of a pull that waits on the consumer %s: %v", name, err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := conn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+name, inbox, fmt.Appendf(nil, `{"batch":1024,"expires":%d,"idle_heartbeat":%d}`, time.Hour, 20*time.Millisecond)); err != nil {
+	if err := conn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+name, inbox, fmt.Appendf(nil, `{"batch":4096,"expires":%d,"idle_heartbeat":%d}`, time.Hour, 20*time.Millisecond)); err != nil {
 		t.Fatalf("send a pull request that waits on the consumer %s: %v", name, err)
 	}
 	testwait.Receive(t, "the server's heartbeat to this pull request, which shows that it waits on the consumer "+name, waits)
