@@ -26,6 +26,8 @@ import (
 
 var daemonStateSchemaNames = []string{"state", "observed-state", "state-message"}
 
+var daemonStateChangeFieldsNotRead = []string{"old", "step"}
+
 func daemonStateSchemaPath(t testing.TB, name string) string {
 	t.Helper()
 	return filepath.Join(testcheckout.RepositoryRoot(t), "packages/contracts/schemas/daemon-state", name+".schema.json")
@@ -387,6 +389,7 @@ func TestDaemonStateDecoderMatchesProducerContract(t *testing.T) {
 	if len(trace.Steps) == 0 {
 		t.Fatal("state-events.json/steps: producer trace has no steps")
 	}
+	changes := 0
 	for stepIndex, step := range trace.Steps {
 		name := fmt.Sprintf("state-events.json/steps/%d", stepIndex)
 		if err := daemonContractValidate(full, name+"/state", step.State); err != nil {
@@ -415,10 +418,16 @@ func TestDaemonStateDecoderMatchesProducerContract(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", path, err)
 			}
+			for _, event := range message.Events {
+				changes += len(event.Changes)
+			}
 			for _, problem := range daemonContractMessage(t, path, []byte(transport.Payload), message) {
 				t.Error(problem)
 			}
 		}
+	}
+	if changes == 0 {
+		t.Fatal("state-events.json/: no producer field changes")
 	}
 	t.Run("live additive members and optional values", daemonContractLive)
 }
@@ -483,6 +492,12 @@ func daemonContractMessage(t testing.TB, fixture string, body []byte, message st
 				got := daemonContractObject(t, daemonContractEncode(t, event.Changes[changeIndex]))
 				for key, want := range daemonContractObject(t, change) {
 					value, present := got[key]
+					if slices.Contains(daemonStateChangeFieldsNotRead, key) {
+						if present {
+							differences = append(differences, fixture+daemonContractPointer(changePath, key)+": decoded, though nothing reads it")
+						}
+						continue
+					}
 					if !present {
 						differences = append(differences, fixture+daemonContractPointer(changePath, key)+": field was lost")
 						continue
@@ -700,6 +715,19 @@ func daemonContractLive(t *testing.T) {
 	if err != nil || len(message.Events) != 1 || len(message.Events[0].observations) != 0 {
 		t.Fatalf("unknown live kind: message=%+v error=%v", message, err)
 	}
+	t.Run("a new form of a field that is not read", func(t *testing.T) {
+		payload := `{"project":"A","stateId":"store","run":"run","firstSeq":1,"seq":2,"at":"2026-12-26T00:00:00Z","events":[` +
+			`{"seq":1,"kind":"change","issue":"A-1","changes":[{"field":"phase","old":"admitted","new":"held"}]},` +
+			`{"seq":2,"kind":"future_kind","issue":"A-1","changes":[{"field":"future","step":{"id":1},"old":[1],"new":{"id":2}}]}]}`
+		message, err := decodeStateMessage(nil, daemonContractEncode(t, map[string]string{"payload": payload}))
+		if err != nil {
+			t.Fatalf("the message with a known change was refused: %v", err)
+		}
+		values := lastValues(message.Events)
+		if len(values) != 1 || values[0].IssueKey != "A-1" || values[0].Field != FieldPhase || string(values[0].Value) != `"held"` {
+			t.Fatalf("observations = %+v, want only A-1's phase held", values)
+		}
+	})
 }
 
 func TestDaemonStateContractRejectsFixtureFieldDrift(t *testing.T) {
@@ -803,36 +831,4 @@ func daemonContractAdmissionObservation(t testing.TB, fixture, path string, sour
 		return []string{fixture + path + ": stored admission does not decode: " + err.Error()}
 	}
 	return daemonContractAdmission(t, fixture, path, source, admission)
-}
-
-func TestDaemonStateChangeWirePreservesProducerFields(t *testing.T) {
-	var trace daemonContractTrace
-	if err := json.Unmarshal(daemonContractFixture(t, "state-events.json"), &trace); err != nil {
-		t.Fatal(err)
-	}
-	changes := 0
-	for stepIndex, step := range trace.Steps {
-		for messageIndex, envelope := range step.Messages {
-			var transport struct {
-				Payload string `json:"payload"`
-			}
-			if err := json.Unmarshal(envelope, &transport); err != nil {
-				t.Fatal(err)
-			}
-			message, err := decodeStateMessage(nil, envelope)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, event := range message.Events {
-				changes += len(event.Changes)
-			}
-			fixture := fmt.Sprintf("state-events.json/steps/%d/messages/%d/payload", stepIndex, messageIndex)
-			for _, problem := range daemonContractMessage(t, fixture, []byte(transport.Payload), message) {
-				t.Error(problem)
-			}
-		}
-	}
-	if changes == 0 {
-		t.Fatal("state-events.json/: no producer field changes")
-	}
 }

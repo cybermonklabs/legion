@@ -22,8 +22,8 @@ The side that defines a shape holds its source; the other side is generated from
   The runtime readers of a run report receipt and its write recipients check their field names and decoded types against those generated types.
 
 - The daemon's wire shapes are written in Go (`packages/daemon/internal/api`, `internal/record` and `internal/stateevent`).
-  Its exporter writes the three canonical JSON Schemas under `schemas/daemon-state/`; Dispatch's selected Go transport is generated from them, while observation and history policy remain in Dispatch.
-  `src/legion-api.ts` remains a hand-written TypeScript mirror held to fixtures the daemon's tests write (`fixtures/daemon-api/`).
+  Its exporter writes the three canonical JSON Schemas under `schemas/daemon-state/`; Dispatch's selected Go transport is generated from them, while observation and history policy are in Dispatch.
+  `src/legion-api.ts` is a hand-written TypeScript mirror held to fixtures the daemon's tests write (`fixtures/daemon-api/`).
 
 - The Codex bridge writes the `hook-context` phase event and the native relay consumption receipt in Go (`packages/daemon/internal/codexbridge`).
   The Claude Envoy package reads them with hand-written TypeScript schemas, and the shared vectors in `fixtures/codex-phase/` exercise the Go producer and TypeScript consumer.

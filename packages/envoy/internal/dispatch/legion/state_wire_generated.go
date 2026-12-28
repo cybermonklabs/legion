@@ -149,14 +149,8 @@ type StateChangeWire struct {
 	// New corresponds to the JSON schema field "new".
 	New json.RawMessage `json:"new"`
 
-	// Old corresponds to the JSON schema field "old".
-	Old json.RawMessage `json:"old"`
-
 	// Role corresponds to the JSON schema field "role".
 	Role string `json:"role,omitzero"`
-
-	// Step corresponds to the JSON schema field "step".
-	Step string `json:"step,omitzero"`
 }
 
 type StateEventWire struct {

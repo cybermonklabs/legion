@@ -185,8 +185,6 @@ const models: Record<string, Model> = {
     fields: {
       field: string("/field", true),
       role: string("/role"),
-      step: string("/step"),
-      old: { ...raw("/old", "value"), required: true },
       new: { ...raw("/new", "value"), required: true },
     },
   },
