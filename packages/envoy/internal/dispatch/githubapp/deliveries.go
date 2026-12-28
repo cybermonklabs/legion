@@ -392,7 +392,7 @@ func cutOffGraphQLEnvelope(body []byte) (message string, entries []graphQLErrorE
 		}
 		for reader.More() {
 			entry, whole := cutOffGraphQLEntry(reader)
-			if whole || entry != (graphQLErrorEntry{}) {
+			if whole {
 				entries = append(entries, entry)
 			}
 			if !whole {
