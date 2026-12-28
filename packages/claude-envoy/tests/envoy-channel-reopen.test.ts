@@ -62,51 +62,47 @@ async function sessionMod(
   return { mod: result.mod, notices, transcriptWritten: result.transcriptWritten.bind(result) }
 }
 
-test(
-  "a session without records, served under another id than its transcript's, answers done once its card's line is stored",
-  async () => {
-    useRowGuard(60_000)
-    const transcriptSession = "ses_transcript"
-    const run = await startServer({
-      env: { CLAUDE_CODE_SESSION_ID: transcriptSession, ENVOY_SESSION_ID: SESSION },
-    })
-    const { broker, state } = run
-    const writeGate = Promise.withResolvers<void>()
-    const { mod, transcriptWritten } = await sessionMod(run, writeGate.promise, transcriptSession)
-    await waitFor(async () => run.relaySubscriptions() === 1, "the relay subscription", state)
-    broker.deliverRelay(SESSION, {
-      subject: DIRECT,
-      seq: 1,
-      payload: JSON.stringify({
-        event_id: "evt-without-records",
-        source: "agent",
-        source_session: "ses_peer",
-        topic: DIRECT,
-        dedupe_key: "delivery-without-records",
-        issued_at: 1_760_000_000_000,
-        payload_summary: "peer message",
-      }),
-      reply: "_INBOX.without-records",
-    })
-    const answers = () =>
-      broker.published
-        .filter((frame) => frame.subject === "_INBOX.without-records")
-        .map((frame) => frame.payload)
-    await waitFor(
-      async () =>
-        mod.madeOf("session.message").some((args) => args.eventId === "evt-without-records"),
-      "the mod to show the card",
-      state,
-    )
-    expect(answers()).toEqual(["received"])
-    writeGate.resolve()
-    await transcriptWritten()
-    await waitFor(async () => answers().includes("done"), "the frame to be answered done", state)
-    const records = claudeHostRecordsFile(join(run.stateDirectory, ".claude"), SESSION)
-    expect(existsSync(records)).toBe(false)
-  },
-  60_000,
-)
+test("a session without records, served under another id than its transcript's, answers done once its card's line is stored", async () => {
+  useRowGuard(60_000)
+  const transcriptSession = "ses_transcript"
+  const run = await startServer({
+    env: { CLAUDE_CODE_SESSION_ID: transcriptSession, ENVOY_SESSION_ID: SESSION },
+  })
+  const { broker, state } = run
+  const writeGate = Promise.withResolvers<void>()
+  const { mod, transcriptWritten } = await sessionMod(run, writeGate.promise, transcriptSession)
+  await waitFor(async () => run.relaySubscriptions() === 1, "the relay subscription", state)
+  broker.deliverRelay(SESSION, {
+    subject: DIRECT,
+    seq: 1,
+    payload: JSON.stringify({
+      event_id: "evt-without-records",
+      source: "agent",
+      source_session: "ses_peer",
+      topic: DIRECT,
+      dedupe_key: "delivery-without-records",
+      issued_at: 1_760_000_000_000,
+      payload_summary: "peer message",
+    }),
+    reply: "_INBOX.without-records",
+  })
+  const answers = () =>
+    broker.published
+      .filter((frame) => frame.subject === "_INBOX.without-records")
+      .map((frame) => frame.payload)
+  await waitFor(
+    async () =>
+      mod.madeOf("session.message").some((args) => args.eventId === "evt-without-records"),
+    "the mod to show the card",
+    state,
+  )
+  expect(answers()).toEqual(["received"])
+  writeGate.resolve()
+  await transcriptWritten()
+  await waitFor(async () => answers().includes("done"), "the frame to be answered done", state)
+  const records = claudeHostRecordsFile(join(run.stateDirectory, ".claude"), SESSION)
+  expect(existsSync(records)).toBe(false)
+}, 60_000)
 
 // If this test fails because it is brittle, delete it.
 test(
