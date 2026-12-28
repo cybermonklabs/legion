@@ -1,0 +1,41 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "natsdial",
+    srcs = [
+        "attempt.go",
+        "natsdial.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/natsdial",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/natsconn",
+        "//packages/envoy/natsurl",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "natsdial_test",
+    size = "small",
+    srcs = [
+        "curable_test.go",
+        "natsdial_test.go",
+    ],
+    deadline = 60,  # keep
+    embed = [":natsdial"],
+    # Every test file of the package is //go:build natslive, so the target is the natslive build of
+    # them (go_test's tagged): without the tag it holds no test.
+    tagged = "natslive",  # keep
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/natsconn",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
