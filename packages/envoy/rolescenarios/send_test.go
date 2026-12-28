@@ -17,8 +17,8 @@ func mode(mode string) func(*native.RoleSendRequest) {
 	return func(ask *native.RoleSendRequest) { ask.DeliveryMode = mode }
 }
 
-// Each send gets one outcome, and a retry gets the same one, also when the holder went away or came back
-// in between. The states follow each other on one role.
+// Each send gets one outcome, and a retry gets the same one, also when a holder came or went away in
+// between. The states follow each other on one role.
 func TestEverySendHasOneOutcome(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -32,7 +32,11 @@ func TestEverySendHasOneOutcome(t *testing.T) {
 		stored             bool
 	}
 	ordinary := mode(rolelease.ModeOrdinary)
-	taken := 0
+	type message struct {
+		by *caller
+		id string
+	}
+	taken := map[message]bool{}
 	for _, state := range []struct {
 		what  string
 		enter func()
@@ -45,12 +49,14 @@ func TestEverySendHasOneOutcome(t *testing.T) {
 			{"from outside", rolelease.SendRefused, rolelease.SendNotInProject, stranger, ordinary, false},
 		}},
 		{"an agent runs", func() { a.holds() }, []sends{
+			{"unclaimed", rolelease.SendRefused, rolelease.SendUnclaimed, r.daemon, ordinary, false},
 			{"at work", rolelease.SendDelivered, "", sender, ordinary, true},
 			{"at work", rolelease.SendDelivered, "", r.daemon, ordinary, true},
 			{"at work", rolelease.SendDelivered, "", r.dispatch, ordinary, true},
 			{"now", rolelease.SendDelivered, "", sender, mode(rolelease.ModeConnectedOnly), true},
 		}},
 		{"the agent is away", func() { r.clock.Pass(301 * time.Second) }, []sends{
+			{"at work", rolelease.SendDelivered, "", sender, ordinary, true},
 			{"away", rolelease.SendStored, "", sender, ordinary, true},
 			{"away", rolelease.SendRefused, rolelease.SendHolderLapsed, r.daemon, ordinary, false},
 			{"away, now or never", rolelease.SendRefused, rolelease.SendSessionStopped, sender, mode(rolelease.ModeConnectedOnly), false},
@@ -69,10 +75,10 @@ func TestEverySendHasOneOutcome(t *testing.T) {
 				}
 			}
 			if s.stored {
-				taken++
+				taken[message{s.by, s.id}] = true
 			}
-			if n := r.inMailbox(); n != taken {
-				t.Fatalf("%s: after %q from a %s the mailbox holds %d copies, want %d", state.what, s.id, s.by.kind, n, taken)
+			if n := r.inMailbox(); n != len(taken) {
+				t.Fatalf("%s: after %q from a %s the mailbox holds %d copies, want %d", state.what, s.id, s.by.kind, n, len(taken))
 			}
 		}
 	}

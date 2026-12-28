@@ -299,6 +299,12 @@ func (a *agent) triesToRead(after uint64) native.RoleCatchupAnswer {
 	return callOf(a, native.RoleCallVerbCatchup, native.RoleCatchupRequest{HeldRole: a.held(), After: after}, native.EncodeRoleCatchupRequest, native.DecodeRoleCatchupAnswer)
 }
 
+func (a *agent) triesToConfirm(c native.RoleMailCopy) native.RoleEndAnswer {
+	a.r.t.Helper()
+	ask := native.RoleReceiptRequest{HeldRole: a.held(), Copy: c.Copy, Seq: c.Seq}
+	return callOf(a, native.RoleCallVerbReceipt, ask, native.EncodeRoleReceiptRequest, native.DecodeRoleEndAnswer)
+}
+
 func (a *agent) triesToRefuse(c native.RoleMailCopy) native.RoleEndAnswer {
 	a.r.t.Helper()
 	ask := native.RoleRefuseRequest{
@@ -306,6 +312,12 @@ func (a *agent) triesToRefuse(c native.RoleMailCopy) native.RoleEndAnswer {
 		Reason:             native.DeadLetterReason{Kind: "agent_input_refused", Case: "malformed"},
 	}
 	return callOf(a, native.RoleCallVerbRefuse, ask, native.EncodeRoleRefuseRequest, native.DecodeRoleEndAnswer)
+}
+
+func (a *agent) triesToRelease(mode string) native.RoleEndAnswer {
+	a.r.t.Helper()
+	ask := native.RoleReleaseRequest{HeldRole: a.held(), Mode: mode}
+	return callOf(a, native.RoleCallVerbRelease, ask, native.EncodeRoleReleaseRequest, native.DecodeRoleEndAnswer)
 }
 
 func (a *agent) triesToAsk() native.RoleLeaseRead {
@@ -352,8 +364,13 @@ func (a *agent) page(after uint64) native.RoleCatchupAnswer {
 
 func (a *agent) reads() []native.RoleMailCopy {
 	a.r.t.Helper()
+	return a.readsAfter(0)
+}
+
+func (a *agent) readsAfter(after uint64) []native.RoleMailCopy {
+	a.r.t.Helper()
 	var copies []native.RoleMailCopy
-	for after := uint64(0); ; {
+	for {
 		page := a.page(after)
 		if page.Result != native.RoleCatchupResultPage {
 			a.r.t.Fatalf("%s reads its mail and hears %+v", a.by.identity, page)
@@ -368,10 +385,7 @@ func (a *agent) reads() []native.RoleMailCopy {
 
 func (a *agent) receipt(c native.RoleMailCopy) string {
 	a.r.t.Helper()
-	ask := native.RoleReceiptRequest{HeldRole: a.held(), Copy: c.Copy, Seq: c.Seq}
-	return a.ended(func() native.RoleEndAnswer {
-		return callOf(a, native.RoleCallVerbReceipt, ask, native.EncodeRoleReceiptRequest, native.DecodeRoleEndAnswer)
-	})
+	return a.ended(func() native.RoleEndAnswer { return a.triesToConfirm(c) })
 }
 
 func (a *agent) refuses(c native.RoleMailCopy) string {
@@ -381,10 +395,7 @@ func (a *agent) refuses(c native.RoleMailCopy) string {
 
 func (a *agent) release(mode string) string {
 	a.r.t.Helper()
-	ask := native.RoleReleaseRequest{HeldRole: a.held(), Mode: mode}
-	return a.ended(func() native.RoleEndAnswer {
-		return callOf(a, native.RoleCallVerbRelease, ask, native.EncodeRoleReleaseRequest, native.DecodeRoleEndAnswer)
-	})
+	return a.ended(func() native.RoleEndAnswer { return a.triesToRelease(mode) })
 }
 
 func (a *agent) ended(call func() native.RoleEndAnswer) string {

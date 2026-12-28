@@ -69,6 +69,23 @@ func (l loss) handlesAll(want bool) {
 	}
 }
 
+func (l loss) takesOver(session string, chain ...string) {
+	l.t.Helper()
+	next := l.agent(session)
+	next.beat()
+	if got := next.claim(native.RoleClaimModeSoft, replaces(chain[0])); got.Result != native.RoleClaimResultHeld {
+		l.t.Fatalf("%s takes the place of %s and hears %+v", session, chain[0], got)
+	}
+	l.hasChain(session, chain...)
+}
+
+func (l loss) hasChain(session string, want ...string) {
+	l.t.Helper()
+	if got := l.chainOf(session); !slices.Equal(got, want) {
+		l.t.Errorf("the chain of %s names %q, want %q", session, got, want)
+	}
+}
+
 // Both replicas ran before the store was lost, and go on with what they have in memory.
 func TestEachRoleStoreIsLostAlone(t *testing.T) {
 	t.Parallel()
@@ -156,27 +173,27 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 	t.Run("the links and the keys of suspended roles", func(t *testing.T) {
 		t.Parallel()
 		l := newRig(t).twoRoles()
+		l.other.holds()
+		l.takesOver("ses_next", "ses_other")
 		l.lose("KV_" + bus.RoleSuccessionBucket)
 		l.pass()
+		l.hasChain("ses_next")
+		l.takesOver("ses_last", "ses_next")
 		l.handlesAll(true)
 	})
 	t.Run("the links and the keys of suspended roles, set back to an hour ago", func(t *testing.T) {
 		t.Parallel()
 		l := newRig(t).twoRoles()
 		l.other.holds()
-		next := l.agent("ses_next")
-		next.beat()
-		if got := next.claim(native.RoleClaimModeSoft, replaces("ses_other")); got.Result != native.RoleClaimResultHeld {
-			t.Fatalf("the successor hears %+v", got)
-		}
+		l.takesOver("ses_next", "ses_other")
 		stream := "KV_" + bus.RoleSuccessionBucket
 		old := l.copyOf(stream)
 		l.clock.Pass(time.Hour)
+		l.takesOver("ses_last", "ses_next", "ses_other")
 		rolestoretest.SetBack(t, l.cluster, l.admin, stream, old)
 		l.pass()
-		if got := l.chainOf("ses_next"); !slices.Equal(got, []string{"ses_other"}) {
-			t.Errorf("the chain names %q", got)
-		}
+		l.hasChain("ses_last")
+		l.hasChain("ses_next", "ses_other")
 		l.handlesAll(true)
 	})
 	t.Run("the presences", func(t *testing.T) {
