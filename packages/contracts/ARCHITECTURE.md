@@ -17,6 +17,10 @@ The side that defines a shape holds its source; the other side is generated from
 
 - Written twice by hand in the same way: a session's heartbeat to the read service, its answer, and that service's record of itself, in `src/envoy-native-heartbeat.ts` and in `heartbeat.go`.
 
+- `fixtures/envoy-native/role-mail-runs.json` holds the fault runs for role mail that each client library plays on a runner of its own: the scripts, the faults, how the role service and the host behave, and, in `statements`, what each runner's judge refuses.
+  A runner judges its library from outside alone, so one file serves both languages.
+  Go's runner is `packages/envoy/internal/rolemailruns`.
+
 - Dispatch's HTTP API is written in Go, in the server's route table.
   `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into `schemas/dispatch-openapi*/`, from which `scripts/gen-api.ts` renders the TypeScript on install and before each typecheck.
   The runtime readers of a run report receipt and its write recipients check their field names and decoded types against those generated types.

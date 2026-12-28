@@ -397,6 +397,10 @@ The four share one module, which pins their dependency versions, and one image; 
   The rule for a reader of presences: a missing or old one says that its session is away only while the read service's record is at most 90 seconds old and counts from at least 300 seconds ago (`presence.ServiceRecord.AbsenceKnown`).
   Otherwise the presence is unknown, since the service may have been away itself.
 
+- `internal/rolemailruns` plays the shared fault runs for role mail (`packages/contracts/fixtures/envoy-native/role-mail-runs.json`) on any client that implements its `Client`, against a model of the role service and of the host, on a virtual clock.
+  Its own tests play them on a sample client.
+  They also give the sample one defect at a time, and each defect has to fail the statement that it breaks, so a judge that sees nothing fails too.
+
 - `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.
   The webhook normalizer and that package use one parser, `internal/prtext`, which imports the standard library alone so intake links no Dispatch implementation.
   The public package defines its own input type and converts it by value at the parser boundary.
