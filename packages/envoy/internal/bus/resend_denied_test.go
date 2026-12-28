@@ -99,10 +99,15 @@ func TestADenialNoticedAfterItsSendFailedKeepsOnlyAnEarlierSendsMark(t *testing.
 			}()
 			testwait.Receive(t, "the hold to withhold the first send's acknowledgement", held.Withheld())
 			if row.earlier {
+				before, _ := HookCoverage(client)
 				hold.Cut()
 				held = hold.Hold(subject)
 				hold.Restore()
 				testwait.Receive(t, "the hold to withhold the resend's acknowledgement", held.Withheld())
+				testwait.Eventually(t, "the client to count the reconnect, which clears the denials it holds", func() bool {
+					events, _ := HookCoverage(client)
+					return events > before
+				})
 			}
 			client.mu.Lock()
 			client.deniedPublishes = map[string][]publishViolation{subject: {{violation: nats.ErrPermissionViolation, at: time.Now()}}}
