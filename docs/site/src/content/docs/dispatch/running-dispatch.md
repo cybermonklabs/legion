@@ -1566,16 +1566,18 @@ A list mostly reports no error for such a row, so this command is what finds it.
 The command changes nothing and takes no lock that holds up a write.
 It reads both tables whole: about half a second at 30,000 issues, and 5 seconds at 163,710, where it also writes about 300 MB of temporary files on the database's disk.
 
-Where the query above answers `0` and the command still exits `1`, write every row again and delete the rows whose issue is gone, then run the command once more:
+If the command exits `1`, first finish the fills where the query above calls for it.
+A database that `legion-envoy-v51.5.9` or a later release created needs none.
+If it still exits `1`, delete the rows whose issue is gone and write every row again, in this order, then run the command once more:
 
 ```sql
-select issue_resolved_recompute(array(select key from issues), false);
-select priority_members_recompute(array(select key from issues), null, false);
 delete from issue_resolved r where not exists (select from issues i where i.key = r.issue_key);
 delete from priority_members m where not exists (select from issues i where i.key = m.issue_key);
+select issue_resolved_recompute(array(select key from issues), false);
+select priority_members_recompute(array(select key from issues), null, false);
 ```
 
-Each of the first two holds up the writes of issues while it runs: about half a second at 30,000 issues, and 4 seconds at 163,710.
+While each of the last two runs, writes of issues, of their components and of the priorities they advance wait: about half a second at 30,000 issues, and 4 seconds at 163,710.
 
 `migrate` also fails when it cannot count the asks outside `asks_anchor_artifact_id`; a start with
 the step off only logs a warning for that count.

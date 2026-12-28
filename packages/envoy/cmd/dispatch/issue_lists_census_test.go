@@ -59,10 +59,10 @@ func TestTheIssueListsCensusNamesTheRowsEachTableMissesOrMisstates(t *testing.T)
 		})
 		require(fault.name, 1, fault.resolved, fault.members, fault.fields)
 		for _, repair := range []string{
-			`select issue_resolved_recompute(array(select key from issues), false)`,
-			`select priority_members_recompute(array(select key from issues), null, false)`,
 			`delete from issue_resolved r where not exists (select from issues i where i.key = r.issue_key)`,
 			`delete from priority_members m where not exists (select from issues i where i.key = m.issue_key)`,
+			`select issue_resolved_recompute(array(select key from issues), false)`,
+			`select priority_members_recompute(array(select key from issues), null, false)`,
 		} {
 			execV1(t, database, "repair both tables", repair)
 		}
@@ -77,6 +77,8 @@ func TestTheCensusPrintsNoPartOfTheDatabasePassword(t *testing.T) {
 			"connect to Postgres: DATABASE_URL cannot be parsed as a Postgres DSN"},
 		"an @ in the password": {"postgres://dispatch:madeuphead" + "@" + "zqtail0123" + "@" + "127.0.0.1:1/dispatch",
 			`DATABASE_URL cannot be read: it holds an "@" after its user name and password`},
+		"a password that is not valid UTF-8": {"postgres://dispatch:madeuphead%FFzqtail0123" + "@" + "127.0.0.1:1/dispatch?sslmode=disable",
+			"connect to Postgres at 127.0.0.1:1: the driver's error is not printed: the password in DATABASE_URL is not valid UTF-8"},
 	} {
 		for _, form := range []string{"--issue-lists", "--store"} {
 			t.Run(form+" "+name, func(t *testing.T) {

@@ -23,6 +23,10 @@ func TestTheStorePrintsNoPartOfTheDatabasePassword(t *testing.T) {
 			"host=db.invalid user=dispatch password = zqtail0123 dbname=dispatch sslmode=requir",
 			"connect to Postgres: DATABASE_URL cannot be parsed as a Postgres DSN",
 		},
+		"a password that is not valid UTF-8": {
+			"postgres://dispatch:madeuphead%FFzqtail0123" + at + testport.Refused(t) + "/dispatch",
+			"the password in DATABASE_URL is not valid UTF-8",
+		},
 		"a database nothing answers for": {
 			"postgres://dispatch:zqtail0123" + at + testport.Refused(t) + "/dispatch",
 			"connect to Postgres at 127.0.0.1:",

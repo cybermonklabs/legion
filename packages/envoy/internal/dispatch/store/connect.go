@@ -12,11 +12,10 @@ func Connect(ctx context.Context, databaseURL, applicationName string) (*pgx.Con
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
-	config, err := pgx.ParseConfig(databaseURL)
+	config, err := ConnConfig(databaseURL)
 	if err != nil {
-		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
+		return nil, err
 	}
-	applySessionSettings(config)
 	config.RuntimeParams["application_name"] = applicationName
 	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -723,6 +724,53 @@ func TestConnectErrorRedactsThePasswordOutOfWhatItWraps(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "db.internal:5432") {
 			t.Errorf("error does not name the host:port it failed to reach: %v", err)
+		}
+	}
+}
+
+func TestNoKindOfPasswordIsPrintedHoweverTheDSNWritesIt(t *testing.T) {
+	const server = "127.0.0.1:1"
+	keywords := "host=127.0.0.1 port=1 user=legion dbname=legion sslmode=disable password="
+	forms := map[string]func(password string) string{
+		"a URL as typed": func(password string) string {
+			return "postgres://legion:" + password + "@" + server + "/legion?sslmode=disable"
+		},
+		"an escaped URL": func(password string) string {
+			return "postgres://" + url.UserPassword("legion", password).String() + "@" + server + "/legion?sslmode=disable"
+		},
+		"a URL's ?password": func(password string) string {
+			return "postgres://legion@" + server + "/legion?sslmode=disable&password=" + url.QueryEscape(password)
+		},
+		"keywords as typed":   func(password string) string { return keywords + password },
+		"a space after the =": func(password string) string { return keywords + " " + password },
+		"a quoted keyword": func(password string) string {
+			return keywords + "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(password) + "'"
+		},
+	}
+	for kind, between := range map[string]string{
+		"a bare %": "%", "a % and one hex digit": "%f", "%ff": "%ff", "a byte of no UTF-8": "\xff",
+		"a space": " ", "a quote": "'", "a double quote": `"`, "an @": "@", "a :": ":", "a /": "/", `a \`: `\`,
+	} {
+		for form, dsn := range forms {
+			t.Run(kind+"/"+form, func(t *testing.T) {
+				dsn := dsn("madeuphead" + between + "zqtail")
+				err := Refusal("DATABASE_URL", dsn)
+				if err == nil {
+					conn, refused := pgconn.Connect(t.Context(), dsn)
+					if refused == nil {
+						_ = conn.Close(t.Context())
+						t.Fatal("a port nothing listens on answered")
+					}
+					if err = ConnectError("DATABASE_URL", dsn, refused); !errors.Is(err, refused) {
+						t.Errorf("ConnectError = %v, which does not unwrap to the driver's error", err)
+					}
+				}
+				for _, part := range []string{"madeuphead", "zqtail"} {
+					if strings.Contains(err.Error(), part) {
+						t.Errorf("the error %q holds %q of the password", err, part)
+					}
+				}
+			})
 		}
 	}
 }

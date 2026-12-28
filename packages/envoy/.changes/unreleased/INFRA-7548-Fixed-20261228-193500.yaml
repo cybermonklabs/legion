@@ -1,8 +1,9 @@
 kind: Fixed
 body: |-
-  `envoy-dispatch census --store` no longer prints the password of a mistyped `DATABASE_URL`. It named
-  the driver's error, which quotes the URL. Each one-off command that connects through the same helper
-  now refuses such a URL without quoting it.
+  No command prints a part of the password of a `DATABASE_URL` that it cannot use. `envoy-dispatch census
+  --store` quoted a mistyped URL whole. With a password that is not valid UTF-8, such as `ab%ffcd` whose
+  `%` nobody wrote as `%25`, the server and every command that could not connect ended in a panic that
+  quoted the password.
 time: 2026-12-28T19:35:00Z
 custom:
   Issue: INFRA-7548

@@ -8,9 +8,11 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -323,7 +325,11 @@ func ConnectError(setting, dsn string, err error) error {
 		return &connectError{text: "connect to Postgres: " + setting + " cannot be parsed as a Postgres DSN; the driver's error is not printed, since it quotes the DSN", err: err}
 	}
 	address, password := target(dsn)
-	return &connectError{text: fmt.Sprintf("connect to Postgres at %s: %s", address, redactPassword(err.Error(), append(dsnSecrets(dsn), password))), err: err}
+	secrets := append(dsnSecrets(dsn), password)
+	if slices.ContainsFunc(secrets, func(secret string) bool { return !utf8.ValidString(secret) }) {
+		return &connectError{text: "connect to Postgres at " + address + ": the driver's error is not printed: the password in " + setting + " is not valid UTF-8, so it cannot be masked there; write a \"%\" of a password in a URL as %25", err: err}
+	}
+	return &connectError{text: fmt.Sprintf("connect to Postgres at %s: %s", address, redactPassword(err.Error(), secrets)), err: err}
 }
 
 const spilledAddress = "the configured Postgres"
