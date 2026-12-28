@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -236,17 +237,24 @@ func TestIssueListClaimTakeableFollowsTheTakeRule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var filter claimFilterArgument
+	// The SQL tests a holder with `?`, which finds a key of a JSON object by binary search but
+	// reads a JSON array from its start, once for each claimed issue: with arrays, claim=takeable
+	// took 657 to 977 ms at 1,154 sessions (legion#12684, comment 8164798981). So each list must
+	// decode as an object keyed by session ID.
+	var filter struct {
+		Listed           map[string]bool `json:"listed"`
+		Blocked          map[string]bool `json:"blocked"`
+		UnlistedTakeable bool            `json:"unlisted_takeable"`
+	}
 	if err := json.Unmarshal(encoded, &filter); err != nil {
-		t.Fatal(err)
+		t.Fatalf("the filter %s does not key its lists by session ID: %v", encoded, err)
 	}
-	slices.Sort(filter.Blocked)
-	slices.Sort(filter.Listed)
-	if want := []string{"active", "at-grace"}; !slices.Equal(filter.Blocked, want) {
-		t.Errorf("sessions whose claims cannot be taken = %v; want %v", filter.Blocked, want)
+	blocked, listed := slices.Sorted(maps.Keys(filter.Blocked)), slices.Sorted(maps.Keys(filter.Listed))
+	if want := []string{"active", "at-grace"}; !slices.Equal(blocked, want) {
+		t.Errorf("sessions whose claims cannot be taken = %v; want %v", blocked, want)
 	}
-	if want := []string{"active", "at-grace", "past-grace"}; !slices.Equal(filter.Listed, want) || !filter.UnlistedTakeable {
-		t.Errorf("listed %v, unlisted takeable %t; want %v and a holder the full list does not name taken as gone", filter.Listed, filter.UnlistedTakeable, want)
+	if want := []string{"active", "at-grace", "past-grace"}; !slices.Equal(listed, want) || !filter.UnlistedTakeable {
+		t.Errorf("listed %v, unlisted takeable %t; want %v and a holder the full list does not name taken as gone", listed, filter.UnlistedTakeable, want)
 	}
 	roster.marks = envoy.MarksPartial
 	if encoded, err = roster.takeableClaimFilter(now); err != nil || json.Unmarshal(encoded, &filter) != nil || filter.UnlistedTakeable {
