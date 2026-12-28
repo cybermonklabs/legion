@@ -1054,7 +1054,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, matches func(Claim) bool
 		return fmt.Errorf("the task claim is %s", m.claim.State)
 	}
 	if m.claim.StopFenced() {
-		return m.stopFenceRefusal("task process start")
+		return m.stopFenceRefusal("task process start", "the start of its task's process")
 	}
 	if m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {
 		return nil
