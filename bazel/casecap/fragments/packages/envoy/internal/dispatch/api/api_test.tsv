@@ -2316,7 +2316,6 @@
 ["TestControllerP0RecheckedInTheWritePhase"]	300
 ["TestConversationUploadLogsOnlyACommittedFilePickerUpload"]	300
 ["TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce"]	300
-["TestCountedWorkOfOneWalkOfTheList"]	300
 ["TestCoverageCountsADescendantsCheckAndFlagsAgainWhenItIsDeleted"]	300
 ["TestCoverageCountsNoCheckOfAHiddenChild"]	300
 ["TestCoverageFlagsAMissingPlanTaskOnlyOnceTheIssueHasAPlan"]	300
@@ -3337,7 +3336,6 @@
 ["TestPrioritiesRead"]	300
 ["TestPrioritiesReadKeepsItsPlans"]	300
 ["TestPrioritiesReadSpeed"]	300
-["TestPrioritiesReadTimeOnTheClock"]	300
 ["TestPriorityGoneTakesNoWrite"]	300
 ["TestPriorityHistory"]	300
 ["TestPriorityIDFromTitleThroughTheRoute"]	300
@@ -3593,7 +3591,6 @@
 ["TestSearchAnswersKeywordOnlyWithNoEmbedderConfigured"]	300
 ["TestSearchAnswersMainsRowsOrderTotalAndReachable"]	300
 ["TestSearchAnswersTheIssueAKeyNamesWhenItsWordsMatchNothing"]	300
-["TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled"]	300
 ["TestSearchAskBlockOptionDescription"]	300
 ["TestSearchAskHitsCarryTheirAnswerState"]	300
 ["TestSearchAskStateRidesAMeaningMatch"]	300
@@ -4073,7 +4070,6 @@
 ["TestTheListCountsOnlyApprovedVersions"]	300
 ["TestTheListHoldsTheDefinitionThatJoinedFirst"]	300
 ["TestTheListIsTheSameWhicheverBuildMadeTheMoves"]	300
-["TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms"]	300
 ["TestTheListedClosedIssueHoldsAnOpenAsk"]	300
 ["TestTheListingAnswersTheFaultLists"]	300
 ["TestTheListingAtACutAnswersWhatMainsGroupedJoinAnswered"]	300
@@ -4418,7 +4414,6 @@
 ["TestTheV2SearchNamesWhoWroteACommentAMessageAndAnAsk"]	300
 ["TestTheV2SearchNarrowsToTheProjectsAndTheWindowItNames"]	300
 ["TestTheVisualShotReadsWriteOnlyTheirCaches"]	300
-["TestTheWalksOfTheListGrowInProportionToWhatTheyRead"]	300
 ["TestTheWayOutOfTwoUnreadableDocumentsIsAVersionWithNoDefinition"]	300
 ["TestTheWholeChainReadSendsAFixedNumberOfStatements"]	300
 ["TestTheWideReadAnswersAKindWhoseOwnIndexIsMissing"]	300
@@ -4595,7 +4590,6 @@
 ["TestWriteAdviceLeavesWhoOwnsTheStatusUnaskedPastTriage"]	300
 ["TestWriteAdviceLimitsOpenAsksToTwoOldest"]	300
 ["TestWriteAdviceListsOnlyCallersOpenAsksAndExcludesCreatedAsk"]	300
-["TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds"]	300
 ["TestWriteAdviceOnIdempotentExternalIssueCreate"]	300
 ["TestWriteAdviceReportsIssueStatusAtWriteTime"]	300
 ["TestWriteAdviceReportsTypedBlockOpeningsStoredAsText"]	300
