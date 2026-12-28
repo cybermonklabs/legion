@@ -75,8 +75,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.sha || github.event.after }}
+          # The full worktree needs the head's blobs before it can run CI.
           fetch-depth: 1
-          filter: blob:none
           persist-credentials: false
 
       - name: Check out the pull request merge commit
@@ -84,8 +84,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: source
+          # The full worktree needs the head's blobs before it can run CI.
           fetch-depth: 1
-          filter: blob:none
           persist-credentials: false
 
       - name: Find the comparison base
