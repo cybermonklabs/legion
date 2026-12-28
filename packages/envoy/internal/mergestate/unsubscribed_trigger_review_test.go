@@ -12,14 +12,9 @@ type afterInactiveTriggerGitHub struct {
 	calls           int
 }
 
-func (g *afterInactiveTriggerGitHub) MergeStates(_ context.Context, owner, repo string, numbers []string) (map[string]Answer, error) {
+func (g *afterInactiveTriggerGitHub) MergeStates(_ context.Context, pulls []PullRequest) (Read, error) {
 	g.calls++
-	answers := map[string]Answer{}
-	for _, number := range numbers {
-		p := PullRequest{Owner: owner, Repo: repo, Number: number}
-		answers[number] = Answer{PullRequest: p, State: "OPEN", Head: g.head, Base: "main", Mergeable: g.mergeable}
-	}
-	return answers, nil
+	return readEach(pulls, Answer{State: "OPEN", Head: g.head, Base: "main", Mergeable: g.mergeable}), nil
 }
 
 func TestReviewUnsubscribedPushRefreshesStandingBeforeNextSession(t *testing.T) {

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -910,12 +911,24 @@ func (s *server) requireIssueExists(ctx context.Context, key string) error {
 	return err
 }
 
-func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, slug string) (model.Artifact, bool, error) {
-	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, `
-		select `+docs.ArtifactColumns+` from artifacts`+docs.ArtifactDeletionJoin+`
-		where issue_key = $1 and `+verificationRolePredicate+` and ($2 = '' or slug = $2)
+var verificationDocumentQuery = `select ` + docs.ArtifactColumns +
+	roleDocumentFrom("artifacts", docs.ArtifactDeletionJoin, "$1", model.ArtifactRoleVerification) + `
+		and ($2 = '' or slug = $2)` + roleHolderFirst
+
+var verificationDocumentQueryAtCut = `
+		select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + `
+		where issue_key = $1 and ` + inboxsql.DocumentRolePredicate("", model.ArtifactRoleVerification) + ` and ($2 = '' or slug = $2)
 		limit 1
-	`, issueKey, slug))
+	`
+
+func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, slug string) (model.Artifact, bool, error) {
+	var row pgx.Row
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		row = q.QueryRow(ctx, verificationDocumentQueryAtCut, issueKey, slug)
+	} else {
+		row = q.QueryRow(ctx, verificationDocumentQuery, issueKey, slug)
+	}
+	artifact, err := docs.ScanArtifact(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Artifact{}, false, nil
 	}
@@ -927,13 +940,11 @@ func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, 
 
 var verificationDocumentOfReadQuery = `
 	with recursive subjects as (select $1::text as key), ` + refs.IssueRepoTerms + `
-	select ` + docs.ArtifactColumns + `, issue_repo.own, issue_repo.resolved, coalesce(issue_repo.too_deep, false)
-	from artifacts` + docs.ArtifactDeletionJoin + `
+	select ` + docs.ArtifactColumns + `, issue_repo.own, issue_repo.resolved, coalesce(issue_repo.too_deep, false)` +
+	roleDocumentFrom("artifacts", docs.ArtifactDeletionJoin+`
 	left join (
-		select ` + refs.IssueRepoColumns + ` from issues i ` + refs.IssueRepoJoin + ` where i.key = $1
-	) issue_repo (own, resolved, too_deep) on true
-	where issue_key = $1 and ` + verificationRolePredicate + `
-	limit 1`
+		select `+refs.IssueRepoColumns+` from issues i `+refs.IssueRepoJoin+` where i.key = $1
+	) issue_repo (own, resolved, too_deep) on true`, "$1", model.ArtifactRoleVerification) + roleHolderFirst
 
 func (s *server) verificationDocumentOfRead(ctx context.Context, issueKey string) (model.Artifact, bool, repositoryAnswer, error) {
 	var repo repoScan

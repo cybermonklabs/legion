@@ -1,0 +1,40 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func (s *server) queueSystemComment(ctx context.Context, tx pgx.Tx, actor model.Actor, comment model.SystemComment) (model.CommitComment, error) {
+	if actor.Kind != "system" || actor.ID == "" {
+		return nil, fmt.Errorf("a system comment's author must be a system actor, not %q %q", actor.Kind, actor.ID)
+	}
+	owner := ownerOf(comment.IssueKey, comment.ArtifactID)
+	if _, err := s.lockOwnerForWrite(ctx, tx, owner, takenWhenClosed); err != nil {
+		var deleted *artifactDeletedRefusal
+		if errors.As(err, &deleted) {
+			return nil, model.ErrCommentDocumentDeleted
+		}
+		return nil, err
+	}
+	_, ledger := s.deps.Docs.Join(ctx, tx)
+	event, body, err := s.queueIssueComment(ctx, tx, ledger, owner, actor, comment.Body)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, last func(context.Context, pgx.Tx) error) error {
+		if err := ledger.CommitReading(ctx, last); err != nil {
+			return err
+		}
+		s.publish(ctx, *event)
+		if payload := event.Payload.(model.CommentEventPayload); payload.BodyTruncated {
+			s.storeBodyDisplayTrees(ctx, payload.ID, body)
+		}
+		return nil
+	}, nil
+}
