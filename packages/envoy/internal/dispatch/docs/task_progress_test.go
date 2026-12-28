@@ -14,7 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -371,6 +371,14 @@ func (l *taskProgressLoop) awaitRounds(t *testing.T, n int, what string) {
 	testwait.Until(t, what, func() (int, bool) {
 		rounds := readWorker(t, l.service).Rounds
 		return rounds, rounds >= n
+	})
+}
+
+func (l *taskProgressLoop) awaitNoDriftLeft(t *testing.T, what string) {
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		state := readWorker(t, l.service)
+		return workerShape(state), state.LastRound != nil && !state.LastRound.DriftLeft
 	})
 }
 

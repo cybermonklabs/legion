@@ -295,7 +295,7 @@ func TestPodUpdateBackgroundOfAFailedOrSuspendedClaimHoldsNothing(t *testing.T) 
 	rig.reportsNothingRunning(claim.RoleImplementer)
 	rig.reportsBackgroundWork(claim.RoleTester, "async-job")
 	rig.reportsBackgroundWork(claim.RolePlanner, "subagent")
-	rig.suspendBy(claim.RoleTester, supervise.SuspendedByDaemon)
+	rig.endSession(claim.RoleTester)
 	if c := rig.claimOf(claim.RoleTester); c.UpdateRound != podUpdateRound || c.UpdateSignalledAt == nil {
 		t.Fatalf("the suspended tester = round %q answered=%t, want the round open on it and its answer standing",
 			c.UpdateRound, c.UpdateSignalledAt != nil)
@@ -350,6 +350,9 @@ func TestPodUpdateBackgroundReportedInTheLaunchTurnRefusesTheReplacement(t *test
 	}
 	if reason := fmt.Sprint(refusals[0]["reason"]); !strings.Contains(reason, string(claim.RoleImplementer)) || !strings.Contains(reason, "async-job") {
 		t.Errorf("the refusal's reason is %q, want it to name the implementer and the async job its report names", reason)
+	}
+	if replaced := loggedLines(t, rig.logs.String(), podUpdateReplacedLine); len(replaced) != 0 {
+		t.Errorf("the replacement was logged %+v with its refusal, want none: the refusal was the replacement's one outcome", replaced)
 	}
 
 	rig.clock.advance(time.Minute)
@@ -424,7 +427,7 @@ func TestPodUpdateBackgroundViewOfALaterLaunchReadsAsNoReport(t *testing.T) {
 
 	group := rig.snapshot()
 	read := rig.claimOf(claim.RoleImplementer).Generation
-	rig.suspendBy(claim.RoleImplementer, supervise.SuspendedByDaemon)
+	rig.endSession(claim.RoleImplementer)
 	rig.resumeInPod(claim.RoleImplementer)
 	rig.settleAll()
 	if c := rig.claimOf(claim.RoleImplementer); c.Generation <= read || c.UpdateSignalledAt == nil {

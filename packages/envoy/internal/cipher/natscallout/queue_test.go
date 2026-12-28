@@ -20,11 +20,12 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -357,6 +358,50 @@ func TestARequestPastBothBoundsIsDroppedCountedAndLoggedOnceAMinute(t *testing.T
 	require.Zero(t, asked.Load(), "the broker was asked about a dropped request")
 	require.Zero(t, service.waiting.Load(), "a dropped request is still counted waiting")
 	require.Zero(t, service.refusing.Load(), "a dropped request is still counted being refused")
+}
+
+type heldKey struct {
+	nkeys.KeyPair
+	released <-chan struct{}
+}
+
+func (k heldKey) Open([]byte, string) ([]byte, error) {
+	<-k.released
+	return nil, nkeys.ErrCouldNotDecrypt
+}
+
+func TestADeployedReplicaQueuesAHubRestartAndRefusesTheFloodPastIt(t *testing.T) {
+	t.Parallel()
+	const (
+		restart = 500
+		flood   = 10 * restart
+	)
+	keys := testnats.NewCalloutKeys(t)
+	service := startService(t, testnats.StartWithCallout(t, keys), keys, Deps{Clock: clocktest.New(time.Now())}, Decide)
+	released := make(chan struct{})
+	service.answer.xkey = heldKey{released: released}
+	for range cap(service.slots) {
+		service.slots <- struct{}{}
+	}
+	t.Cleanup(func() {
+		close(released)
+		for range cap(service.slots) {
+			<-service.slots
+		}
+	})
+	deliver := func(requests int) {
+		for range requests {
+			service.deliver(&nats.Msg{Header: nats.Header{serverXKeyHeader: {"held"}}})
+		}
+	}
+
+	deliver(restart)
+	require.EqualValues(t, restart, service.waiting.Load(), "with every decision slot taken, the replica queued only some of the %d connections a hub restart brings back at once", restart)
+
+	deliver(flood - restart)
+	waiting, refusing := service.waiting.Load(), service.refusing.Load()
+	require.GreaterOrEqual(t, refusing, int64(restart), "with %d requests queued, the replica refuses too few at once to answer another restart's %d connections", waiting, restart)
+	require.Less(t, waiting+refusing, int64(flood), "the replica holds every request of a flood of %d", flood)
 }
 
 func connectSessionInBackground(t *testing.T, url string, s *session) <-chan error {

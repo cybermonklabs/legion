@@ -18,11 +18,16 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { linkOmpNatives } from "@legion/pi-shared/test/omp-natives";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { fileLimit } from "@legion/test-fixtures/row-clock";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { gitBinary } from "@legion/test-fixtures/version-control-tools";
+import { caseHookTimeout } from "../../../../bazel/bun/case-hook";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import { controllerP0Prebuilts } from "./controller-p0-services";
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
 import {
@@ -35,13 +40,15 @@ import { RIG_WORLD, WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { sha256 } from "./scored-run-fixtures";
 import { RunRow } from "./scored-runs-contracts";
 import { JUDGE_OMP, RIG_STEP, rowLimit } from "./test-limit";
+import { KEY_CHANGED, TREE_TWO, treeKeyCheckout } from "./tree-key-fixture";
 import { mountsOf } from "./visible-world";
 
 const WORLD_VARS = `worker_repo=${RIG_WORLD.repository} worker_base=${RIG_WORLD.defaultBranch} world_project=${WORLD_PROJECT.key} worker_login='${RIG_WORLD.botLogin}'`;
 
-rowWaits(
-  fileLimit(Math.max(rowLimit(RIG_STEP, RIG_STEP, RIG_STEP, RIG_STEP), rowLimit(JUDGE_OMP)))
+const rigFileLimit = fileLimit(
+  Math.max(rowLimit(RIG_STEP, RIG_STEP, RIG_STEP, RIG_STEP), rowLimit(JUDGE_OMP))
 );
+rowWaits(rigFileLimit);
 
 const root = path.resolve(import.meta.dir, "../../../..");
 const fn = scriptFunctions(
@@ -78,6 +85,9 @@ function systemMountSources() {
 }
 
 const realJq = hostTool("jq");
+const treeKeyFunctions = ["finalize_exit", "prebuilt_tree_key", "prebuilt_tree_unchanged"]
+  .map(fn)
+  .join("\n");
 
 const { work, callerPath, childSpawn, bash, freshDir } = useRigShell(import.meta.file);
 
@@ -146,7 +156,6 @@ describe("install_model_route", () => {
     return file;
   }
 
-  // If this test fails because it is brittle, delete it.
   test("provider refuses a block absent from the file, and one whose key is not read by !cat", () => {
     const missing = route(profileDir(), {
       LEGION_E2E_MODEL_ROUTE: "provider",
@@ -183,7 +192,10 @@ describe("a setup that fails after install_model_route", () => {
       `ARG OMP_SHA256=${pinDigest}\nFROM scratch AS tools\nARG OMP_SHA256\n`
     );
     for (const file of ["install-key-file-model-route.sh", "model-endpoint.sh", "omp-home.sh"]) {
-      cpSync(path.join(root, "scripts/e2e/lib", file), path.join(co, "scripts/e2e/lib", file));
+      writeFileSync(
+        path.join(co, "scripts/e2e/lib", file),
+        readFileSync(path.join(root, "scripts/e2e/lib", file))
+      );
     }
     appendFileSync(
       path.join(co, "scripts/e2e/lib/omp-home.sh"),
@@ -205,6 +217,8 @@ describe("a setup that fails after install_model_route", () => {
         "fail",
         "label_dir",
         "on_exit",
+        "off_exit",
+        "finalize_exit",
         "drop_unready_keys",
         "install_model_route",
         "route_model_line",
@@ -245,7 +259,9 @@ describe("a setup that fails after install_model_route", () => {
 
   const judgeProfiles = [
     "set -euo pipefail",
-    ...["fail", "on_exit", "drop_unready_keys", "judge_profiles"].map(fn),
+    ...["fail", "on_exit", "off_exit", "finalize_exit", "drop_unready_keys", "judge_profiles"].map(
+      fn
+    ),
     "checkout_commit() { printf 'fixture parents=base\\n'; }",
     "root=$1; work=$2; judge_model=fixture; judge_thinking=high; judge_profiles",
   ].join("\n");
@@ -268,6 +284,263 @@ describe("a setup that fails after install_model_route", () => {
     expect(existsSync(path.join(dir, "ste/model-key"))).toBe(false);
     expect(existsSync(path.join(dir, "bare/model-key"))).toBe(false);
     expect(existsSync(path.join(dir, "ready"))).toBe(false);
+  });
+});
+
+test("batch-scored compiles only matching prebuilt controller texts and runs historical default checks", () => {
+  const current = realpathSync(freshDir("label-texts-current"));
+  const historical = realpathSync(freshDir("label-texts-historical"));
+  const programs = freshDir("label-texts-programs");
+  const fixture = [
+    "#!/usr/bin/env bash",
+    `name=\${2#^}; name=\${name%\\$}`,
+    'touch "$RIG_TEXTS_TESTED/$name"',
+    'printf -- "--- PASS: %s (0.00s)\\n" "$name"',
+    "",
+  ].join("\n");
+  for (const co of [current, historical]) {
+    const entry = path.join(co, "packages/pi-legion/scripts/skill-scenarios");
+    mkdirSync(entry, { recursive: true });
+    writeFileSync(path.join(entry, "label-texts.sh"), "echo tree-one\n");
+    for (const pkg of ["workflow", "daemon", "api"])
+      mkdirSync(path.join(co, "packages/daemon/internal", pkg), { recursive: true });
+  }
+  for (const pkg of ["workflow", "daemon", "api"])
+    writeFileSync(path.join(programs, `${pkg}.test`), fixture, { mode: 0o755 });
+  const texts = scriptFunctions(path.join(import.meta.dir, "label-texts.sh"));
+  const run = (co: string, scenario: string, key = "tree-one", prebuilt = programs) => {
+    const dir = freshDir("label-texts-run");
+    const result = bash(
+      [
+        "set -euo pipefail",
+        treeKeyFunctions,
+        ...["current_prebuilt", "build_label_texts"].map(fn),
+        ...[
+          "label_key",
+          "use_prebuilt",
+          "require_binary",
+          "require_pass",
+          "test_binary_env",
+          "run_go_case",
+          "run_test",
+          "build",
+        ].map(texts),
+        "root=$1 co=$2 label=$2 scenario=$3 bin_root=$4/bin daemon=$2/packages/daemon programs=$5",
+        "tests=('workflow rig_world_test.go TestRigWorld' 'daemon rig_launch_test.go TestRigLaunch' 'api rig_plan_test.go TestRigPlanCheck')",
+        "tree_key() { echo tree-one; }",
+        'compile() { touch "$RIG_TEXTS_TESTED/compiled"; for pkg in workflow daemon api; do cp "$programs/$pkg.test" "$1/$pkg.test"; done; }',
+        `label_texts() { shift; local mode=no; [ "\${1:-}" != --compile ] || mode=yes; build "$mode"; }`,
+        "build_label_texts",
+      ].join("\n"),
+      [current, co, scenario, dir, programs],
+      {
+        LEGION_TEST_PG_DSN: "postgres://fixture/not-contacted",
+        SKILL_SCENARIOS_PREBUILT_TEXTS: prebuilt,
+        SKILL_SCENARIOS_PREBUILT_KEY: key,
+        RIG_TEXTS_PREBUILT_CHECKOUT: current,
+        RIG_TEXTS_PREBUILT_DIR: prebuilt,
+        RIG_TEXTS_PREBUILT_KEY: key,
+        RIG_TEXTS_TESTED: dir,
+      }
+    );
+    return {
+      ...result,
+      written: readdirSync(dir)
+        .filter((file) => file !== "bin")
+        .sort(),
+    };
+  };
+  const defaults = ["TestRigLaunch", "TestRigPlanCheck", "TestRigWorld"];
+  const prebuilt = run(current, "controller-p0");
+  expect({ code: prebuilt.code, stderr: prebuilt.stderr, written: prebuilt.written }).toEqual({
+    code: 0,
+    stderr: "",
+    written: [],
+  });
+  for (const [co, scenario, key, written] of [
+    [current, "owner-walk", "tree-one", defaults],
+    [historical, "controller-p0", "tree-one", [...defaults, "compiled"]],
+    [current, "controller-p0", "tree-two", [...defaults, "compiled"]],
+  ] as const) {
+    const result = run(co, scenario, key);
+    expect({ code: result.code, written: result.written }).toEqual({
+      code: 0,
+      written: [...written],
+    });
+  }
+  const missing = run(current, "controller-p0", "tree-one", freshDir("missing-texts"));
+  expect(missing.code).not.toBe(0);
+  expect(missing.written).toEqual([]);
+  expect(missing.stderr).toContain("workflow.test");
+});
+
+test("install-plugin-profile.sh --tarball installs without packing and refuses a different package", () => {
+  if (realJq === null) throw new Error("the fake Oh My Pi's plugin list needs jq");
+  const co = freshDir("tarball-install-checkout");
+  const lib = path.join(co, "scripts/e2e/lib");
+  mkdirSync(lib, { recursive: true });
+  cpSync(
+    path.join(root, "scripts/e2e/lib/install-plugin-profile.sh"),
+    path.join(lib, "install-plugin-profile.sh")
+  );
+  writeFileSync(path.join(lib, "pack-plugin.sh"), "echo 'pack-plugin.sh ran' >&2\nexit 9\n");
+  for (const pkg of ["pi-envoy", "pi-legion"]) {
+    mkdirSync(path.join(co, "packages", pkg), { recursive: true });
+    writeFileSync(path.join(co, "packages", pkg, "package.json"), `{"name":"@sjawhar/${pkg}"}\n`);
+  }
+  const packed = freshDir("tarball-install-pack");
+  mkdirSync(path.join(packed, "package"));
+  const manifest = '{"name":"@sjawhar/pi-envoy","version":"1.2.3"}\n';
+  writeFileSync(path.join(packed, "package/package.json"), manifest);
+  const tarball = path.join(packed, "pi-envoy.tgz");
+  childSpawn({ ...RIG_STEP, part: "tar -czf" }, ["tar", "-czf", tarball, "-C", packed, "package"]);
+  const home = freshDir("tarball-install-home");
+  mkdirSync(path.join(home, ".omp"));
+  const omp = path.join(freshDir("tarball-install-omp"), "omp");
+  writeFileSync(
+    omp,
+    [
+      "#!/usr/bin/env bash",
+      'case "$1 $2" in',
+      '"plugin install") printf %s "$3" >"$HOME/installed" ;;',
+      `"plugin list") ${JSON.stringify(realJq)} -cn --arg path "$(<"$HOME/installed")" '{npm: [{name: "@sjawhar/pi-envoy", version: "1.2.3", enabled: true, path: $path}]}' ;;`,
+      "*) exit 2 ;;",
+      "esac",
+      "",
+    ].join("\n"),
+    { mode: 0o755 }
+  );
+  const install = (pkg: string, archive: string | null = tarball) => {
+    const dest = path.join(freshDir("tarball-install-dest"), pkg);
+    const result = bash(
+      'co=$1 && shift && bash "$co/scripts/e2e/lib/install-plugin-profile.sh" "$@"',
+      [
+        co,
+        "--package",
+        pkg,
+        "--profile",
+        "rig-tarball",
+        "--home",
+        home,
+        "--dest",
+        dest,
+        "--omp-path",
+        omp,
+        ...(archive === null ? [] : ["--tarball", archive]),
+      ]
+    );
+    return { dest, ...result };
+  };
+  const installed = install("pi-envoy");
+  expect({ code: installed.code, stdout: installed.stdout }).toEqual({
+    code: 0,
+    stdout: `${installed.dest}/package.json\n`,
+  });
+  expect(installed.stderr).not.toContain("pack-plugin.sh ran");
+  expect(readFileSync(path.join(installed.dest, "package.json"), "utf8")).toBe(manifest);
+  const refused = install("pi-legion");
+  expect(refused.code).toBe(2);
+  expect(existsSync(refused.dest)).toBe(false);
+  const absent = install("pi-envoy", path.join(packed, "missing.tgz"));
+  expect(absent.code).toBe(2);
+  expect(absent.stderr).toContain("--tarball");
+  expect(existsSync(absent.dest)).toBe(false);
+  const fallback = install("pi-envoy", "");
+  expect(fallback.code).toBe(2);
+  expect(fallback.stderr).toContain("--tarball needs a value");
+  const unpacked = install("pi-envoy", null);
+  expect(unpacked.code).toBe(9);
+  expect(unpacked.stderr).toContain("pack-plugin.sh ran");
+  expect(existsSync(unpacked.dest)).toBe(false);
+});
+
+test("rig.sh profile installs prebuilt plugins for the current checkout alone", () => {
+  const current = realpathSync(freshDir("profile-current"));
+  const historical = realpathSync(freshDir("profile-historical"));
+  for (const co of [current, historical]) {
+    for (const [file, text] of [
+      ["packages/pi-legion/scripts/skill-scenarios/label-texts.sh", "echo tree-one\n"],
+      ["packages/daemon/docker/worker.Dockerfile", "ARG OMP_SHA256=digest\n"],
+      ["scripts/e2e/lib/install-plugin-profile.sh", `printf '%s\\n' "$*" >>"$RIG_INSTALLED"\n`],
+      ["scripts/e2e/lib/omp-home.sh", 'make_omp_home() { mkdir -p "$1"; }\n'],
+      ["skills/one/SKILL.md", "one\n"],
+      [".omp-pin", "github:fixture/omp@1\n"],
+    ] as const) {
+      mkdirSync(path.dirname(path.join(co, file)), { recursive: true });
+      writeFileSync(path.join(co, file), text);
+    }
+  }
+  const plugins = freshDir("profile-plugins");
+  const profile = (co: string, env: Record<string, string>) => {
+    const dir = freshDir("profile-work");
+    const installed = path.join(dir, "installed");
+    writeFileSync(installed, "");
+    const result = bash(
+      [
+        "set -euo pipefail",
+        ...[
+          "fail",
+          "on_exit",
+          "off_exit",
+          "finalize_exit",
+          "prebuilt_tree_key",
+          "prebuilt_tree_unchanged",
+          "drop_unready_keys",
+          "worker_omp_digest",
+          "current_prebuilt",
+          "cmd_profile",
+        ].map(fn),
+        "label_dir() { :; }",
+        "checkout_commit() { echo fixture-commit; }",
+        "install_model_route() { :; }",
+        "route_model_line() { :; }",
+        'root=$1 work=$3 maps=$3/maps; cmd_profile base "$2"',
+      ].join("\n"),
+      [current, co, dir],
+      {
+        RIG_INSTALLED: installed,
+        SKILL_SCENARIOS_OMP: "",
+        SKILL_SCENARIOS_SUPERPOWERS: "",
+        SKILL_SCENARIOS_PREBUILT_KEY: "",
+        SKILL_SCENARIOS_PREBUILT_PLUGINS: "",
+        SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
+        ...env,
+      }
+    );
+    const tarballs = readFileSync(installed, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((args): string | undefined => args.split(" --tarball ")[1]);
+    return { code: result.code, stderr: result.stderr, tarballs };
+  };
+  const supplied = {
+    SKILL_SCENARIOS_PREBUILT_KEY: "tree-one",
+    SKILL_SCENARIOS_PREBUILT_PLUGINS: plugins,
+  };
+  const packsItsOwn = { code: 0, stderr: "", tarballs: [undefined, undefined] };
+  expect(profile(historical, {})).toEqual(packsItsOwn);
+  expect(profile(historical, supplied)).toEqual(packsItsOwn);
+  expect(profile(current, supplied)).toEqual({
+    code: 0,
+    stderr: "",
+    tarballs: ["pi-envoy", "pi-legion"].map((name) => path.join(plugins, `${name}.tgz`)),
+  });
+  const unkeyed = profile(current, {});
+  expect(unkeyed.code).not.toBe(0);
+  expect(unkeyed.stderr).toContain("SKILL_SCENARIOS_PREBUILT_KEY is missing");
+  expect(unkeyed.tarballs).toEqual([]);
+});
+
+test("the controller-p0 cases take prebuilts from Bazel alone", () => {
+  const supplied = {
+    SKILL_SCENARIOS_PREBUILT_KEY: "another-tree",
+    SKILL_SCENARIOS_PREBUILT_LISTENER: "/another/listener",
+    SKILL_SCENARIOS_PREBUILT_PLUGINS: "_main/packages/pi-legion/rig_plugins",
+  };
+  expect(controllerP0Prebuilts(supplied)).toBeUndefined();
+  expect(controllerP0Prebuilts({ ...supplied, TEST_SRCDIR: "/runfiles" })).toMatchObject({
+    SKILL_SCENARIOS_PREBUILT_LISTENER: "/another/listener",
+    SKILL_SCENARIOS_PREBUILT_PLUGINS: "/runfiles/_main/packages/pi-legion/rig_plugins",
   });
 });
 
@@ -313,6 +586,63 @@ describe("safe_url", () => {
       stderr: "",
       leaked: false,
     });
+  });
+});
+
+test("label-texts.sh keys a retargeted or dangling tracked symlink by its link text", () => {
+  const label = freshDir("symlink-tree-key");
+  const entry = "packages/pi-legion/scripts/skill-scenarios/label-texts.sh";
+  mkdirSync(path.dirname(path.join(label, entry)), { recursive: true });
+  cpSync(path.join(import.meta.dir, "label-texts.sh"), path.join(label, entry));
+  for (const target of ["target-a", "target-b", "target-c"])
+    writeFileSync(path.join(label, target), "same contents\n");
+  symlinkSync("target-a", path.join(label, "tracked-link"));
+  const result = bash(
+    [
+      "set -euo pipefail",
+      'cd "$1"',
+      "git init -q -b main",
+      `git add target-a target-b target-c tracked-link ${entry}`,
+      "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'",
+      `key() { bash ${entry} key "$1"; }`,
+      'git rev-parse HEAD; key "$1"',
+      'ln -sfn target-b tracked-link; key "$1"',
+      'ln -sfn target-c tracked-link; key "$1"',
+      'ln -sfn target-b tracked-link; key "$1"',
+      'ln -sfn missing-a tracked-link; key "$1"',
+      'ln -sfn missing-b tracked-link; key "$1"',
+    ].join("\n"),
+    [label]
+  );
+  expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+  const [head, clean, linkB, linkC, linkBAgain, missingA, missingB] = result.stdout
+    .trimEnd()
+    .split("\n");
+  expect(clean).toBe(head);
+  for (const changed of [linkB, linkC, linkBAgain, missingA, missingB])
+    expect(changed).toMatch(new RegExp(`^${head}-[0-9a-f]{12}$`));
+  expect(linkBAgain).toBe(linkB);
+  expect(new Set([linkB, linkC, missingA, missingB]).size).toBe(4);
+});
+
+test("install-plugin-profile.sh names the package that a wrong tarball holds", () => {
+  const packed = freshDir("wrong-tarball-pack");
+  mkdirSync(path.join(packed, "package"));
+  writeFileSync(
+    path.join(packed, "package/package.json"),
+    '{"name":"@sjawhar/pi-envoy","version":"1.2.3"}\n'
+  );
+  const tarball = path.join(packed, "pi-envoy.tgz");
+  childSpawn({ ...RIG_STEP, part: "tar -czf" }, ["tar", "-czf", tarball, "-C", packed, "package"]);
+  const home = freshDir("wrong-tarball-home");
+  mkdirSync(path.join(home, ".omp"));
+  const refused = bash(
+    'bash "$1/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile rig-tarball --home "$2" --dest "$3" --omp-path "$(type -P true)" --tarball "$4"',
+    [root, home, path.join(freshDir("wrong-tarball-dest"), "pi-legion"), tarball]
+  );
+  expect({ code: refused.code, refusal: refused.stderr.split("\n")[0] }).toEqual({
+    code: 2,
+    refusal: `install-plugin-profile: --tarball ${tarball} holds @sjawhar/pi-envoy, not @sjawhar/pi-legion, the npm name of packages/pi-legion`,
   });
 });
 
@@ -418,11 +748,11 @@ function checkRigPrograms() {
     { mode: 0o755 }
   );
   const result = bash(
-    `set -euo pipefail\n${fn("current_prebuilt")}\n${fn("rig_program")}\nroot=$1\n` +
-      `current=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$3/current-bin" ./cmd/listener)\n` +
-      `old=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$2" "$3/old-bin" ./cmd/listener)\n` +
+    `set -euo pipefail\n${treeKeyFunctions}\n${fn("current_prebuilt")}\n${fn("rig_program")}\nroot=$1\n` +
+      `rig_program current SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$3/current-bin" ./cmd/listener\n` +
+      `rig_program old SKILL_SCENARIOS_PREBUILT_LISTENER "$2" "$3/old-bin" ./cmd/listener\n` +
       `SKILL_SCENARIOS_PREBUILT_KEY=tree-two SKILL_SCENARIOS_REQUIRE_PREBUILT=0\n` +
-      `changed=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$3/changed-bin" ./cmd/listener)\n` +
+      `rig_program changed SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$3/changed-bin" ./cmd/listener\n` +
       `"$current"; "$old"; "$changed"`,
     [current, old, dir],
     {
@@ -434,8 +764,8 @@ function checkRigPrograms() {
   );
   expect(result).toEqual({ code: 0, stdout: "prebuilt\nhistorical\nhistorical\n", stderr: "" });
   const refused = bash(
-    `set -euo pipefail\n${fn("current_prebuilt")}\n${fn("rig_program")}\nroot=$1\n` +
-      `rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$2" ./cmd/listener`,
+    `set -euo pipefail\n${treeKeyFunctions}\n${fn("current_prebuilt")}\n${fn("rig_program")}\nroot=$1\n` +
+      `rig_program binary SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$2" ./cmd/listener`,
     [current, path.join(dir, "unexpected-bin")],
     {
       PATH: `${tools}:${callerPath}`,
@@ -447,8 +777,8 @@ function checkRigPrograms() {
   expect(refused.stderr).toContain("SKILL_SCENARIOS_PREBUILT_LISTENER");
   expect(existsSync(path.join(dir, "unexpected-bin"))).toBe(false);
   const mismatched = bash(
-    `set -euo pipefail\n${fn("current_prebuilt")}\n${fn("rig_program")}\nroot=$1\n` +
-      `rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$2" ./cmd/listener`,
+    `set -euo pipefail\n${treeKeyFunctions}\n${fn("current_prebuilt")}\n${fn("rig_program")}\nroot=$1\n` +
+      `rig_program binary SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$2" ./cmd/listener`,
     [current, path.join(dir, "mismatched-bin")],
     {
       PATH: `${tools}:${callerPath}`,
@@ -499,7 +829,7 @@ function checkPrebuiltLoopback() {
     { mode: 0o755 }
   );
   const result = bash(
-    `set -euo pipefail\n. "$1"\n${fn("current_prebuilt")}\n${fn("claim_rig_nats_host")}\n` +
+    `set -euo pipefail\n. "$1"\n${treeKeyFunctions}\n${fn("current_prebuilt")}\n${fn("claim_rig_nats_host")}\n` +
       `claim_nats_host() { echo fallback; }\nroot=$2\n` +
       `claim_rig_nats_host "$3"\nprintf 'claimed %s\\n' "$nats_host"\n` +
       `release_nats_host\nSKILL_SCENARIOS_PREBUILT_KEY=tree-two\nclaim_rig_nats_host "$3"`,
@@ -521,6 +851,437 @@ function checkPrebuiltLoopback() {
   expect(refused.stderr).toContain("SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST");
   expect(refused.stdout).not.toContain("unexpected-fallback");
 }
+
+test("a rig process that requires prebuilt programs keys its tree at its first need, once for every check after it and once more as it ends, and one that does not keys it at each check", () => {
+  const { checkout, check } = treeKeyCheckout(freshDir("rig-tree-key"));
+  const supplied = path.join(checkout, "supplied");
+  writeFileSync(supplied, "#!/bin/sh\necho prebuilt\n", { mode: 0o755 });
+  const checks = (require: string) =>
+    check(() =>
+      bash(
+        [
+          "set -euo pipefail",
+          ...[
+            "fail",
+            "finalize_exit",
+            "prebuilt_tree_key",
+            "prebuilt_tree_unchanged",
+            "current_prebuilt",
+            "rig_program",
+          ].map(fn),
+          "root=$1",
+          'for _ in 1 2 3; do rig_program binary SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$1/bin" ./cmd/listener; "$binary"; done',
+        ].join("\n"),
+        [checkout],
+        {
+          SKILL_SCENARIOS_PREBUILT_LISTENER: supplied,
+          SKILL_SCENARIOS_PREBUILT_KEY: "tree-one",
+          SKILL_SCENARIOS_REQUIRE_PREBUILT: require,
+        }
+      )
+    );
+  expect(checks("1")).toEqual({
+    code: 0,
+    stdout: "prebuilt\n".repeat(3),
+    stderr: "",
+    scans: 2,
+  });
+  expect(checks("")).toEqual({ code: 0, stdout: "prebuilt\n".repeat(3), stderr: "", scans: 3 });
+});
+
+test("a rig process keys its tree at its first need and reads the key again as it ends, naming both keys when the checkout changed, and rig.sh judge, which needs none, keys none and runs judge.ts in its own place", () => {
+  const { checkout, check } = treeKeyCheckout(freshDir("rig-tree-key-need"));
+  writeFileSync(
+    path.join(checkout, "judge"),
+    '#!/usr/bin/env bash\necho "judge.ts ran as $$: $*"\n',
+    {
+      mode: 0o755,
+    }
+  );
+  const run = (require: string, ...body: string[]) =>
+    check(() =>
+      bash(
+        [
+          "set -euo pipefail",
+          ...[
+            "fail",
+            "on_exit",
+            "off_exit",
+            "finalize_exit",
+            "prebuilt_tree_key",
+            "prebuilt_tree_unchanged",
+            "current_prebuilt",
+            "cmd_judge",
+          ].map(fn),
+          "root=$1 work=$1/work bun_bin=$1/judge here=$1",
+          ...body,
+        ].join("\n"),
+        [checkout],
+        { SKILL_SCENARIOS_REQUIRE_PREBUILT: require, SKILL_SCENARIOS_PREBUILT_KEY: "tree-one" }
+      )
+    );
+  const need = 'current_prebuilt "$1" && echo "the first need"';
+  expect(run("1", need)).toEqual({ code: 0, stdout: "the first need\n", stderr: "", scans: 2 });
+  expect(run("1", need, TREE_TWO)).toEqual({
+    code: 1,
+    stdout: "the first need\n",
+    stderr: KEY_CHANGED,
+    scans: 2,
+  });
+  expect(run("", need, TREE_TWO)).toEqual({
+    code: 0,
+    stdout: "the first need\n",
+    stderr: "",
+    scans: 1,
+  });
+  const judged = run("1", 'echo "shell $$"', TREE_TWO, 'cmd_judge "$1/run-one"');
+  const [shell, ran] = judged.stdout.trimEnd().split("\n");
+  expect({ ...judged, stdout: ran }).toEqual({
+    code: 0,
+    stdout: `judge.ts ran as ${shell?.slice("shell ".length)}: ${checkout}/judge.ts run ${checkout}/run-one`,
+    stderr: "",
+    scans: 0,
+  });
+});
+
+function treeKeyShell(name: string) {
+  const { checkout, check } = treeKeyCheckout(freshDir(name));
+  const run = (functions: readonly string[], ...body: string[]) =>
+    check(() =>
+      bash(
+        [
+          "set -euo pipefail",
+          ...[
+            "fail",
+            "on_exit",
+            "off_exit",
+            "finalize_exit",
+            "prebuilt_tree_key",
+            "prebuilt_tree_unchanged",
+            ...functions,
+          ].map(fn),
+          "root=$1",
+          "prebuilt_tree_key",
+          ...body,
+        ].join("\n"),
+        [checkout],
+        { SKILL_SCENARIOS_REQUIRE_PREBUILT: "1" }
+      )
+    );
+  return { run, dir: checkout };
+}
+
+test("the tree key's check outlasts each exit handler on_exit sets or off_exit drops, keeps a failing shell's status, and runs on a signal", () => {
+  const { run } = treeKeyShell("rig-tree-key-handlers");
+  const cleanup = 'cleanup() { echo "cleanup saw $?"; }';
+  expect(run([], cleanup, "on_exit cleanup", TREE_TWO)).toEqual({
+    code: 1,
+    stdout: "cleanup saw 0\n",
+    stderr: KEY_CHANGED,
+    scans: 2,
+  });
+  expect(run([], cleanup, "on_exit cleanup", "false")).toEqual({
+    code: 1,
+    stdout: "cleanup saw 1\n",
+    stderr: "",
+    scans: 2,
+  });
+  expect(run([], cleanup, "on_exit cleanup", "off_exit", TREE_TWO)).toEqual({
+    code: 1,
+    stdout: "",
+    stderr: KEY_CHANGED,
+    scans: 2,
+  });
+  expect(run([], cleanup, "on_exit cleanup", TREE_TWO, 'kill -TERM "$$"', "sleep 5")).toEqual({
+    code: 143,
+    stdout: "cleanup saw 143\n",
+    stderr: KEY_CHANGED,
+    scans: 2,
+  });
+});
+
+test.each([
+  [
+    "the status the shell exits with, 7, and names the changed key",
+    ['cleanup() { echo "cleanup saw $?"; }', "on_exit cleanup", TREE_TWO, "exit 7"],
+    { code: 7, stdout: "cleanup saw 7\n", stderr: KEY_CHANGED },
+  ],
+  [
+    "a handler's failure, 5, when the key is unchanged",
+    ["cleanup() { return 5; }", "on_exit cleanup"],
+    { code: 5, stdout: "", stderr: "" },
+  ],
+  [
+    "a handler's failure, 5, and names the changed key",
+    ["cleanup() { return 5; }", "on_exit cleanup", TREE_TWO],
+    { code: 5, stdout: "", stderr: KEY_CHANGED },
+  ],
+])("the tree key's check reads the key again and keeps %s", (_, body, expected) => {
+  const { run } = treeKeyShell("rig-tree-key-status");
+  expect(run([], ...body)).toEqual({ ...expected, scans: 2 });
+});
+
+const sweepFails = "stop_env_processes() { echo planted-sweep-failure >&2; return 2; }";
+const givenServices = [
+  "listener_pid='' pg_socket='' services_env=$1/services-env services_postgres=$1/services-pg S=$1",
+  "SKILL_SCENARIOS_POSTGRES_URL=given SKILL_SCENARIOS_NATS_URL=given",
+  "release_nats_host() { :; }",
+];
+const runPids =
+  "omp_pid entry_pid daemon_pid proxy_pid model_pid dispatch_pid broker_pid holder_pid command_pid";
+
+test.each([
+  [
+    "stop_run, with a sweep that fails,",
+    ["memory_cap_remove", "stop_panes", "stop_run"],
+    [
+      `rpc_fd='' session='' R=$1/run; for pid in ${runPids}; do printf -v "$pid" ''; done`,
+      sweepFails,
+      "on_exit stop_run",
+    ],
+    { code: 1, stderr: "planted-sweep-failure\n", gone: [] },
+  ],
+  [
+    "stop_batch, with a sweep that fails,",
+    ["stop_panes", "given_services", "services_down", "stop_batch"],
+    [
+      "work=$1 tag=t runs_pid=''",
+      ...givenServices,
+      "stop_tree() { :; }",
+      "tmux() { :; }",
+      sweepFails,
+      "on_exit stop_batch",
+    ],
+    { code: 1, stderr: "planted-sweep-failure\n", gone: [] },
+  ],
+  [
+    "stop_judge, with a cgroup memory_cap_remove cannot remove,",
+    ["memory_cap_remove", "stop_judge"],
+    [
+      'owned_cgroup=$1/cgroup && mkdir -p "$owned_cgroup/held" "$1/keys"',
+      `on_exit "$(printf 'stop_judge %q' "$1/keys")"`,
+    ],
+    { code: 1, stderr: "skill-scenarios: cannot remove cgroup $1/cgroup\n", gone: ["keys"] },
+  ],
+  [
+    "services_down, with a listener stop_tree cannot check,",
+    ["given_services", "services_down"],
+    [
+      ...givenServices,
+      "listener_pid=4242",
+      'stop_tree() { [ "$1" != 4242 ] || { echo planted-listener-unchecked >&2; return 2; }; }',
+      "on_exit services_down",
+    ],
+    { code: 2, stderr: "planted-listener-unchecked\n", gone: [] },
+  ],
+])(
+  "%s returns its failure, and the tree key's check still runs after it and names a changed key",
+  (_, functions, body, expected) => {
+    const { run, dir } = treeKeyShell("rig-tree-key-real-handler");
+    expect(run(functions, ...body, TREE_TWO)).toEqual({
+      code: expected.code,
+      stdout: "",
+      stderr: expected.stderr.replace("$1", dir) + KEY_CHANGED,
+      scans: 2,
+    });
+    for (const name of expected.gone) expect(existsSync(path.join(dir, name))).toBe(false);
+  }
+);
+
+test("stop_run, run by the EXIT trap in the shell itself, closes rpc_fd so its peer sees EOF before the run's process is killed, and waits for that process's own status", () => {
+  const { run, dir } = treeKeyShell("rig-tree-key-stop-run-live");
+  const marks = path.join(dir, "marks");
+  rmSync(marks, { force: true });
+  expect(
+    run(
+      ["memory_cap_remove", "stop_panes", "stop_run"],
+      `d=$1 session='' R=''; for pid in ${runPids}; do printf -v "$pid" ''; done`,
+      'rm -f "$d/rpc.in" "$d/eof" "$d/trapped" && mkfifo "$d/rpc.in" "$d/eof" "$d/trapped"',
+      '{ cat "$d/rpc.in" >/dev/null; printf . >"$d/eof"; } &',
+      `bash -c 'trap "exit 42" TERM; printf . >"$1/trapped"; while :; do sleep 0.02; done' - "$d" &`,
+      "omp_pid=$!",
+      'read -r -N 1 _ <"$d/trapped"',
+      'exec {rpc_fd}>"$d/rpc.in"',
+      "held=$rpc_fd",
+      [
+        "stop_tree() {",
+        '  if [ -e "/proc/$$/fd/$held" ]; then',
+        '    echo "the kill came before the peer saw EOF" >>"$d/marks"',
+        "  else",
+        '    read -r -N 1 _ <"$d/eof"',
+        '    echo "the peer saw EOF before the kill" >>"$d/marks"',
+        "  fi",
+        '  kill -TERM "$1"',
+        "}",
+      ].join("\n"),
+      'wait() { local s=0; builtin wait "$@" || s=$?; echo "wait $s" >>"$d/marks"; return "$s"; }',
+      "on_exit stop_run",
+      TREE_TWO
+    )
+  ).toEqual({ code: 1, stdout: "", stderr: KEY_CHANGED, scans: 2 });
+  expect(readFileSync(marks, "utf8")).toBe("the peer saw EOF before the kill\nwait 42\n");
+});
+
+test("label-texts.sh takes the rig's key of the prebuilt checkout's tree, and its key verb reads the tree", () => {
+  const label = freshDir("given-tree-key-label");
+  const scripts = path.join(label, "packages/pi-legion/scripts/skill-scenarios");
+  mkdirSync(scripts, { recursive: true });
+  cpSync(path.join(import.meta.dir, "label-texts.sh"), path.join(scripts, "label-texts.sh"));
+  for (const file of [
+    "workflow/rig_world_test.go",
+    "daemon/rig_launch_test.go",
+    "api/rig_plan_test.go",
+    "daemon/rig_daemon_test.go",
+    "daemon/rig_daemon_live_test.go",
+  ]) {
+    const go = path.join(label, "packages/daemon/internal", file);
+    mkdirSync(path.dirname(go), { recursive: true });
+    writeFileSync(go, "package fixture\n");
+  }
+  const prebuilt = freshDir("given-tree-key-programs");
+  for (const pkg of ["workflow", "daemon", "api"])
+    writeFileSync(path.join(prebuilt, `${pkg}.test`), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const texts = (verb: string[]) =>
+    bash(
+      'label=$1 && shift && bash "$label/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" "$@"',
+      [label, ...verb],
+      {
+        RIG_TEXTS_BIN: freshDir("given-tree-key-bin"),
+        RIG_TEXTS_REQUIRE_PREBUILT: "1",
+        RIG_TEXTS_PREBUILT_CHECKOUT: label,
+        RIG_TEXTS_PREBUILT_DIR: prebuilt,
+        RIG_TEXTS_PREBUILT_KEY: "tree-given",
+        RIG_TEXTS_TREE_KEY: "tree-given",
+      }
+    );
+  expect(texts(["build", "--compile"])).toEqual({ code: 0, stdout: "", stderr: "" });
+  const tested = texts(["build"]);
+  expect({ code: tested.code, refusal: tested.stderr.trimEnd().split("\n").at(-1) }).toEqual({
+    code: 2,
+    refusal:
+      "label-texts: LEGION_TEST_PG_DSN is empty, so the label's default tests would skip their database subtests and still print PASS",
+  });
+  const key = texts(["key", label]);
+  expect({ code: key.code, refusal: key.stderr.trimEnd().split("\n").at(-1) }).toEqual({
+    code: 1,
+    refusal: `label-texts: ${label} is not a git checkout with a commit`,
+  });
+});
+
+test("label-texts.sh keys a changed tree whose index holds object ids alone, with no blob written, by the change's own contents", async () => {
+  const label = freshDir("ids-tree-key");
+  const bin = freshDir("ids-tree-key-bin");
+  symlinkSync(await gitBinary(bin), path.join(bin, "git"));
+  const scripts = path.join(label, "packages/pi-legion/scripts/skill-scenarios");
+  mkdirSync(scripts, { recursive: true });
+  cpSync(path.join(import.meta.dir, "label-texts.sh"), path.join(scripts, "label-texts.sh"));
+  writeFileSync(path.join(label, "tracked.txt"), "first\n");
+  const keys = bash(
+    [
+      "set -euo pipefail",
+      'cd "$1"',
+      "git init -q -b main",
+      "git update-index --add --info-only tracked.txt packages/pi-legion/scripts/skill-scenarios/label-texts.sh",
+      `git update-ref HEAD "$(git -c user.name=copy -c user.email=copy@localhost commit-tree -m 'the copy' "$(git write-tree --missing-ok)")"`,
+      'key() { bash packages/pi-legion/scripts/skill-scenarios/label-texts.sh key "$1"; }',
+      'git rev-parse HEAD; key "$1"',
+      'echo second >tracked.txt; key "$1"',
+      'echo third >tracked.txt; key "$1"',
+      'echo second >tracked.txt; key "$1"',
+      'rm tracked.txt; key "$1"',
+    ].join("\n"),
+    [label],
+    {
+      ...versionControlEnvironment(freshDir("ids-tree-key-home")),
+      PATH: `${bin}:${callerPath}`,
+    }
+  );
+  expect({ code: keys.code, stderr: keys.stderr }).toEqual({ code: 0, stderr: "" });
+  const [head, clean, second, third, again, gone] = keys.stdout.trimEnd().split("\n");
+  expect(clean).toBe(head);
+  for (const changed of [second, third, again, gone])
+    expect(changed).toMatch(new RegExp(`^${head}-[0-9a-f]{12}$`));
+  expect(again).toBe(second);
+  expect(new Set([second, third, gone]).size).toBe(3);
+});
+
+test("pinned_bun names the binary that runs behind a wrapper first on PATH, not the wrapper", () => {
+  const dir = freshDir("pinned-bun");
+  const bin = path.join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, "bun"), '#!/bin/sh\nexec "$BEHIND_THE_WRAPPER" "$@"\n', {
+    mode: 0o755,
+  });
+  const named = bash(
+    [
+      "set -euo pipefail",
+      "root=$1 work=$2",
+      '. "$root/scripts/e2e/lib/rig.sh"',
+      fn("fail"),
+      'command -v bun; pinned_bun "this row names the Bun that it runs on"',
+    ].join("\n"),
+    [root, dir],
+    { PATH: `${bin}:${callerPath}`, BEHIND_THE_WRAPPER: process.execPath }
+  );
+  expect(named).toEqual({
+    code: 0,
+    stdout: `${path.join(bin, "bun")}\n${process.execPath}\n`,
+    stderr: "",
+  });
+});
+
+test("start_listening returns on the service's own line with the value it names, keeps the whole output in its log, and fails at once when the service, or its launcher before it starts the service, exits first", () => {
+  const dir = freshDir("start-listening");
+  mkdirSync(path.join(dir, "logs"));
+  const bin = path.join(dir, "bin");
+  mkdirSync(bin);
+  const sleeps = path.join(dir, "sleeps");
+  const sleep = Bun.which("sleep", { PATH: callerPath });
+  if (sleep === null) throw new Error("the sleep wrapper needs a sleep on PATH");
+  writeFileSync(
+    path.join(bin, "sleep"),
+    `#!/bin/sh\nprintf '%s\\n' "$*" >>${JSON.stringify(sleeps)}\nexec ${JSON.stringify(sleep)} "$@"\n`,
+    { mode: 0o755 }
+  );
+  const started = (service: string, ...before: string[]) =>
+    bash(
+      [
+        "set -euo pipefail",
+        "root=$1 evidence=$2 work=$2 timeout_hook=",
+        '. "$root/scripts/e2e/lib/rig.sh"',
+        ...["fail", "note", "announced", "start_listening"].map(fn),
+        ...before,
+        `start_listening svc 30 "the service to listen" '^listening on (.+)$' url bash -c ${JSON.stringify(service)}`,
+        'echo "listening at $url"',
+        "wait",
+      ].join("\n"),
+      [root, dir],
+      { PATH: `${bin}:${callerPath}` }
+    );
+  const held =
+    'mkfifo "$0.held" && exec 3<>"$0.held" && read -r -t 1 -u 3 || :; echo before; echo "listening on http://127.0.0.1:7"; echo after';
+  expect(started(held.replaceAll("$0", path.join(dir, "svc")))).toEqual({
+    code: 0,
+    stdout: "listening at http://127.0.0.1:7\n",
+    stderr: "",
+  });
+  expect(readFileSync(path.join(dir, "logs/svc.log"), "utf8")).toBe(
+    "before\nlistening on http://127.0.0.1:7\nafter\n"
+  );
+  expect(existsSync(sleeps)).toBe(false);
+  const refused = `skill-scenarios: the service to listen: the process exited; see ${dir}/logs/svc.log`;
+  const failed = started("echo broken; exit 3");
+  expect({ code: failed.code, refusal: failed.stderr.trimEnd().split("\n").at(-1) }).toEqual({
+    code: 1,
+    refusal: refused,
+  });
+  expect(readFileSync(path.join(dir, "logs/svc.log"), "utf8")).toContain("broken\n");
+  const launcherDied = started("echo never", "announced() { exit 4; }");
+  expect({
+    code: launcherDied.code,
+    refusal: launcherDied.stderr.trimEnd().split("\n").at(-1),
+  }).toEqual({ code: 1, refusal: refused });
+});
 
 test("services_down frees the NATS address lease after services_up returns", () => {
   checkRigPrograms();
@@ -639,39 +1400,41 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
       written: readdirSync(services),
     };
   }
-  const host = (name: string) =>
-    `SKILL_SCENARIOS_POSTGRES_URL must name 127.0.0.1, localhost or ::1: libpq reads the host ${name}, and each run creates a database there`;
-  const sslpassword =
-    "SKILL_SCENARIOS_POSTGRES_URL holds an sslpassword parameter, a client key's passphrase, whose value this line does not print: pg_sql takes only the password out of the URL it gives psql, so psql's arguments, which every user of this machine can read, would hold the passphrase";
 
-  // If this test fails because it is brittle, delete it.
   test("refuses a URL the runs cannot use before psql runs or the URL is written", () => {
-    for (const [url, refusal, before = ""] of [
-      ["postgres://u:p@db.example:5432/postgres", host("db.example")],
-      ["postgres://localhost?x:p@evil.example:5432/postgres", host("evil.example")],
+    const password = fixtureSecret("pw");
+    const passphrase = fixtureSecret("phrase");
+    const notLoopback =
+      "must name 127.0.0.1, localhost or ::1: libpq reads a different host, and each run creates a database there";
+    const holdsPassphrase = "holds an sslpassword parameter";
+    for (const [url, refusal] of [
+      [`postgres://u:${password}@db.example:5432/postgres`, notLoopback],
+      [`postgres://localhost?x:${password}@evil.example:5432/postgres`, notLoopback],
       [
-        "host=127.0.0.1 port=5432 user=u password=p dbname=postgres",
-        "SKILL_SCENARIOS_POSTGRES_URL is not a postgres:// or postgresql:// URL: the batch names the server in its notes and in each run's dispatch.json, and it can take a password out of a URL alone, never out of a key=value connection string",
-      ],
-      ["postgres://u:p@127.0.0.1:5432/postgres?sslmode=require&sslpassword=x", sslpassword],
-      ["postgresql://u@localhost:5432/postgres?%73slpassword=x&sslmode=require", sslpassword],
-      [
-        "postgres://u@127.0.0.1:5432/post@gres",
-        "SKILL_SCENARIOS_POSTGRES_URL is a URL pg-url.sh refuses, for the reason on the line above: pg_sql and safe_url take its password out with pg-url.sh, so the batch could neither reach that server nor name it",
-        "-: refused a Postgres URL: an @ sits between the first / and the ? (the URL is not printed)\n",
+        `host=127.0.0.1 port=5432 user=u password=${password} dbname=postgres`,
+        "is not a postgres:// or postgresql:// URL",
       ],
       [
-        "postgres://u@localhost:5432/postgres?application_name=x%0A",
-        "SKILL_SCENARIOS_POSTGRES_URL gives application_name U+000A, a character that does not print: it reaches the rewritten connection string, where a caller writes that string into a file, and this refusal prints no value that holds one",
+        `postgres://u:${password}@127.0.0.1:5432/postgres?sslmode=require&sslpassword=${passphrase}`,
+        holdsPassphrase,
       ],
-    ]) {
-      expect({ url, ...up(url) }).toEqual({
-        url,
-        code: 1,
-        stderr: `${before}skill-scenarios: ${refusal}\n`,
-        psqlRan: false,
-        written: [],
-      });
+      [
+        `postgresql://u:${password}@localhost:5432/postgres?%73slpassword=${passphrase}&sslmode=require`,
+        holdsPassphrase,
+      ],
+      [`postgres://u@127.0.0.1:5432/post@${password}`, "is a URL pg-url.sh refuses"],
+      [
+        `postgres://u:${password}@localhost:5432/postgres?application_name=x%0A`,
+        "gives application_name a character that does not print",
+      ],
+    ] as const) {
+      const result = up(url);
+      expect({ url, code: result.code }).toEqual({ url, code: 1 });
+      expect(result.stderr).toContain(`SKILL_SCENARIOS_POSTGRES_URL ${refusal}`);
+      expect(result.psqlRan).toBe(false);
+      expect(result.written).toEqual([]);
+      expect(result.stderr).not.toContain(password);
+      expect(result.stderr).not.toContain(passphrase);
     }
   });
 
@@ -761,7 +1524,7 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
     const result = bash(
       `set -euo pipefail\n. "$1"\n. "$2"\n${fn("fail")}\n${fn("given_services")}\n` +
         `${fn("safe_url")}\n${fn("pg_sql")}\n${fn("nats_endpoint")}\n${fn("connections_needed")}\n` +
-        `${fn("owner_only")}\n${fn("note")}\n${fn("rig_program")}\n${fn("listener_up")}\n${fn("services_up")}\n` +
+        `${fn("owner_only")}\n${fn("note")}\n${treeKeyFunctions}\n${fn("rig_program")}\n${fn("listener_up")}\n${fn("services_up")}\n` +
         `until_true() { echo "waiting for $2" >&2; shift 2; "$@" >/dev/null; }\n` +
         `nats_ready() { printf '%s\\n' "$*" >>${JSON.stringify(ready)}; }\n` +
         `start_listener() { echo "the listener started" >&2; envoy_port=1; }\n` +
@@ -1207,6 +1970,7 @@ exec "\${argv[@]}"
   ] as const)(
     "refuses before starting a judge (%s, %s)",
     (withBwrap, memory, refusal) => {
+      useRowGuard(300_000);
       const { exitCode, stderr, dir, keys, rigWork, parent } = judgeHost(withBwrap, memory);
       expect(exitCode).toBe(1);
       expect(stderr.toString()).toContain(refusal);
@@ -1392,6 +2156,7 @@ sleep() { open_gate; command sleep 0.05; }`;
   test.each(["default", "2G"])(
     "a delegated cgroup caps the pane without systemd (%s)",
     (memory) => {
+      useRowGuard(300_000);
       const parent = freshDir("delegated-cgroup");
       writeFileSync(path.join(parent, "cgroup.subtree_control"), "memory pids\n");
       const env: Record<string, string> = { SKILL_SCENARIOS_CGROUP: parent };
@@ -1537,6 +2302,7 @@ sleep() { open_gate; command sleep 0.05; }`;
   ] as const)(
     "bubblewrap explicitly unshares the user namespace only as root (uid %s)",
     (uid, unshares) => {
+      useRowGuard(300_000);
       const { code, read } = launchRun("", {}, ({ bin }) =>
         writeFileSync(path.join(bin, "id"), `#!/bin/sh\n[ "$1" = -u ] && echo ${uid}\n`)
       );
@@ -1755,35 +2521,41 @@ const defs = (...names: string[]) => names.map((name) => fn(name)).join("\n");
 const storeRunDefs = () =>
   `${assignment("run_log_members")}\n${defs("run_logs_dir", "store_scored_run")}`;
 
-// If this test fails because it is brittle, delete it.
-test("pinned_omp_sha256 answers from the declared omp's release row naming the pin and digest, and fetches otherwise", () => {
+test("rig_omp takes the declared omp unread where its release row names the pin and digest, and checks any other binary", () => {
   const dir = freshDir("pinned-omp-row");
-  const omp = path.join(dir, "bin/omp");
-  mkdirSync(path.dirname(omp));
-  writeFileSync(omp, "declared omp\n", { mode: 0o755 });
+  const binary = (name: string) => {
+    const omp = path.join(dir, name, "bin/omp");
+    mkdirSync(path.dirname(omp), { recursive: true });
+    writeFileSync(omp, `${name} omp\n`, { mode: 0o755 });
+    return omp;
+  };
+  const declared = binary("declared");
   const pin = "github:example/oh-my-pi@1.2.3-4";
   const digest = "a".repeat(64);
   const row = path.join(dir, "row.txt");
-  const ask = (written: string) => {
+  const ask = (omp: string, written: string) => {
     writeFileSync(row, `${written}\n`);
     return bash(
-      `${defs("fail", "pinned_omp_sha256")}\nwork=$1\npinned_omp_sha256 "$2" "$3"`,
+      `${defs("fail", "pinned_omp_sha256", "rig_omp")}\nsha256sum() { echo "read a binary" >&2; return 1; }\nwork=$1\nrig_omp "$2" "$3"`,
       [freshDir("pinned-omp-row-work"), pin, digest],
       {
-        LEGION_TEST_OMP: omp,
+        LEGION_TEST_OMP: declared,
         LEGION_TEST_OMP_ROW: row,
+        SKILL_SCENARIOS_OMP: omp,
         SKILL_SCENARIOS_OMP_RELEASES: `file://${path.join(dir, "no-releases")}`,
       }
     );
   };
-  const named = ask(`${pin} 1.2.3-4 ${digest}`);
-  expect({ code: named.code, stdout: named.stdout.trim() }).toEqual({
-    code: 0,
-    stdout: sha256(omp),
-  });
-  const other = ask(`${pin} 1.2.3-4 ${"b".repeat(64)}`);
-  expect(other.code).not.toBe(0);
-  expect(other.stderr).toContain("did not download");
+  const named = `${pin} 1.2.3-4 ${digest}`;
+  expect(ask(declared, named)).toEqual({ code: 0, stdout: `${declared}\n`, stderr: "" });
+  for (const [omp, written] of [
+    [declared, `${pin} 1.2.3-4 ${"b".repeat(64)}`],
+    [binary("another"), named],
+  ] as const) {
+    const checked = ask(omp, written);
+    expect(checked.code).not.toBe(0);
+    expect(checked.stderr).toContain("did not download");
+  }
 });
 
 function ownerWorld(dir: string) {
@@ -1884,6 +2656,7 @@ describe("owner_launch", () => {
           "service_value",
           "launch_request",
           "label_failure_reason",
+          "prebuilt_tree_key",
           "label_texts",
           "launch_env",
           "owner_launch"
@@ -1925,7 +2698,11 @@ describe("owner_launch", () => {
   });
 });
 
-test("controller-p0 T31: the launch names only the controller claim and kept tick, and restricts its request, answer and pane", () => {
+function controllerLaunch(
+  start: string | undefined,
+  through: "launch" | "session",
+  env: Record<string, string> = {}
+) {
   const R = freshDir("controller-launch");
   const co = freshDir("controller-label");
   const work = freshDir("controller-work");
@@ -1936,12 +2713,21 @@ test("controller-p0 T31: the launch names only the controller claim and kept tic
     services,
     `ENVOY_URL=http://127.0.0.1:1\nENVOY_NATS_URL=${url}\nENVOY_TOKEN_FILE=/rig/envoy-token\n`
   );
+  const prompt = path.join(co, "controller.md");
+  writeFileSync(prompt, "The label's controller prompt.\n");
   const entry = path.join(co, "packages/pi-legion/scripts/skill-scenarios/label-texts.sh");
   mkdirSync(path.dirname(entry), { recursive: true });
+  const startField = start === undefined ? "" : `, start: ${JSON.stringify(start)}`;
   writeFileSync(
     entry,
     '#!/usr/bin/env bash\n[ "$1" = launch ] || exit 1\nrm -f -- "$3"\n' +
-      `jq '{systemPromptFile: "/rig/controller.md", env: {ENVOY_NATS_URL: .natsUrls[0], LEGION_ROLE: "controller"}, published: []}' "$2" >"$3"\n`,
+      `jq '{systemPromptFile: ${JSON.stringify(prompt)}, env: {ENVOY_NATS_URL: .natsUrls[0], LEGION_ROLE: "controller"}, published: []${startField}}' "$2" >"$3"\n`,
+    { mode: 0o755 }
+  );
+  const bun = path.join(work, "bun");
+  writeFileSync(
+    bun,
+    `#!/bin/sh\ncase "$2" in */controller-p0-world-check.ts) exit 0 ;; esac\nexec ${JSON.stringify(process.execPath)} "$@"\n`,
     { mode: 0o755 }
   );
   mkdirSync(path.join(work, "profile/home"), { recursive: true });
@@ -1949,9 +2735,27 @@ test("controller-p0 T31: the launch names only the controller claim and kept tic
   mkdirSync(path.join(evidence, "logs"));
   const fixture = controllerFixture();
   writeFileSync(path.join(R, "fixture.json"), JSON.stringify(fixture));
-  writeFileSync(path.join(evidence, "logs/proxy.log"), "listening on http://127.0.0.1:2\n");
   const files = ["texts/launch-request.json", "texts/launch-answer.json", "pane.env"] as const;
   for (const file of files) writeFileSync(path.join(R, file), "previous\n", { mode: 0o644 });
+  const launch = [
+    "rpc_controller_start='' proxy_url=http://127.0.0.1:2",
+    'base_env "$R/bin" "$R/tmp"',
+    'controller_launch "$R/fixture.json" http://127.0.0.1:3',
+    'printf "start sent from: %s\\n" "$rpc_controller_start"',
+  ];
+  const session = [
+    'start_listening() { if [ "$5" = port ]; then port=3; else printf -v "$5" %s http://127.0.0.1:2; fi; }',
+    ...[
+      "standins",
+      "pod_standins",
+      "route_scored_model",
+      "controller_plugin_inventory",
+      "capture_controller_envoy",
+      "seed_ts",
+    ].map((name) => `${name}() { :; }`),
+    'launch_rpc() { printf "start sent from: %s\\n" "$rpc_controller_start"; }',
+    'controller_session scored-run "$R/bin"',
+  ];
   const result = bash(
     [
       "umask 022",
@@ -1963,22 +2767,31 @@ test("controller-p0 T31: the launch names only the controller claim and kept tic
         "service_value",
         "controller_launch_request",
         "controller_launch",
+        "prebuilt_tree_key",
         "label_texts",
-        "launch_env"
+        "launch_env",
+        "controller_session"
       ),
       "R=$1 co=$2 work=$3 P=$3/profile services_env=$4 here=$5 pg_url=postgres://127.0.0.1:1/postgres profile=skills",
-      "evidence=$6",
-      'base_env "$R/bin" "$R/tmp"',
-      'controller_launch "$R/fixture.json" http://127.0.0.1:3',
+      "evidence=$6 bun_bin=$7 dispatch_port=1",
+      ...(through === "launch" ? launch : session),
     ].join("\n"),
-    [R, co, work, services, scenarios, evidence],
-    { USER: "rig" }
+    [R, co, work, services, scenarios, evidence, bun],
+    { USER: "rig", ...env }
+  );
+  const read = (file: string) => readFileSync(path.join(R, file), "utf8");
+  return { R, work, token, fixture, files, result, read };
+}
+
+test("controller-p0 T31: the launch names only the controller claim and kept tick, and restricts its request, answer and pane", () => {
+  const { R, work, token, fixture, files, result, read } = controllerLaunch(
+    "Start as the label daemon says.",
+    "launch"
   );
   expect({ code: result.code, stderr: result.stderr.replaceAll(token, "<token>") }).toEqual({
     code: 0,
     stderr: "",
   });
-  const read = (file: string) => readFileSync(path.join(R, file), "utf8");
   const request = JSON.parse(read(files[0]));
   expect(request).toMatchObject({
     project: fixture.project,
@@ -2000,6 +2813,38 @@ test("controller-p0 T31: the launch names only the controller claim and kept tic
   expect(read("pane.env")).toContain("DISPATCH_URL=http://127.0.0.1:2\n");
   expect(read("pane.env")).toContain(`DISPATCH_TOKEN_FILE=${work}/services/dispatch-token\n`);
   expect(read("pane.env")).not.toContain("DISPATCH_TOKEN_BROKER=");
+  expect(read("pane.env")).toContain(`ENVOY_CARD_WAKE_RECORD_FILE=${R}/card-wake.jsonl\n`);
+  expect(read("start.txt")).toBe("Start as the label daemon says.");
+  expect(result.stdout).toBe(`start sent from: ${R}/start.txt\n`);
+});
+
+test("controller-p0 T31: a launch answer with no start, from a label tree older than the controller's start, launches with no start sent", () => {
+  const { R, token, result, read } = controllerLaunch(undefined, "session");
+  expect({
+    code: result.code,
+    stderr: result.stderr.replaceAll(token, "<token>"),
+    stdout: result.stdout,
+    start: existsSync(path.join(R, "start.txt")),
+  }).toEqual({ code: 0, stderr: "", stdout: "start sent from: \n", start: false });
+  expect(read("pane.env")).not.toContain("ENVOY_CARD_WAKE_RECORD_FILE=");
+});
+
+test("controller-p0 T31: a startup cap sends no start, though the label's answer holds one, and names the cap in the pane", () => {
+  const { R, token, result, read } = controllerLaunch(
+    "Start as the label daemon says.",
+    "session",
+    {
+      SKILL_SCENARIOS_STARTUP_TURN_CAP_MS: "3000",
+    }
+  );
+  expect({
+    code: result.code,
+    stderr: result.stderr.replaceAll(token, "<token>"),
+    stdout: result.stdout,
+    start: existsSync(path.join(R, "start.txt")),
+  }).toEqual({ code: 0, stderr: "", stdout: "start sent from: \n", start: false });
+  expect(read("pane.env")).toContain("ENVOY_STARTUP_TURN_CAP_MS=3000\n");
+  expect(read("pane.env")).toContain(`ENVOY_CARD_WAKE_RECORD_FILE=${R}/card-wake.jsonl\n`);
 });
 
 describe("role_pane", () => {
@@ -2453,6 +3298,7 @@ export default function routeProbe(pi) {
   test.skipIf(skipOmp)(
     "every model of the built-in provider a providers file replaces has its baseUrl under the gateway's root, where a provider-level api leaves catalog models on the vendor's host",
     async () => {
+      useRowGuard(caseHookTimeout({ "//packages/pi-legion:bun_test": 300_000 }) ?? rigFileLimit);
       if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
       const gateways: { stop: () => void }[] = [];
       const profiled = (
@@ -2714,7 +3560,7 @@ const [, , , runs, , name] = process.argv;
 writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scored", run: name }) + "\n");
 `
     );
-    for (const file of ["scored-scenarios.ts", "run-names.ts"])
+    for (const file of ["scored-scenarios.ts", "run-names"])
       symlinkSync(path.join(scenarios, file), path.join(here, file));
     return here;
   }
@@ -3266,8 +4112,7 @@ rig_omp() {
   [ "$*" = 'fixture-pin fixture-digest' ] || return 2
   printf '%s\n' "$R/omp"
 }
-start_process() { printf 'listening on http://127.0.0.1:19000\n' >"$evidence/logs/$1.log"; }
-await_start() { :; }
+start_listening() { if [ "$5" = port ]; then port=19000; else printf -v "$5" %s http://127.0.0.1:19000; fi; }
 base_env() {
   local profile_dir="$R/home/.omp/profiles/$profile"
   mkdir -p "$profile_dir" "$R/tmp"

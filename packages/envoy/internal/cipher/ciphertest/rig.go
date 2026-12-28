@@ -20,8 +20,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
@@ -39,8 +42,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -183,6 +184,7 @@ type providerConfig struct {
 	google         *oidctest.Issuer
 	secondCluster  *oidctest.Issuer
 	keysWaitArm    oidc.WaitArm
+	actorPilot     *exchange.ActorPilot
 }
 
 func WithKeysWaitArm(arm oidc.WaitArm) ProviderOption {
@@ -195,6 +197,12 @@ func WithSecondCluster(second *oidctest.Issuer) ProviderOption {
 
 func WithGoogleIssuer(google *oidctest.Issuer) ProviderOption {
 	return func(c *providerConfig) { c.google = google }
+}
+
+// WithActorPilot sets the provider's BROKER_ACTOR_PILOT. Beside WithGoogleIssuer the Google
+// provider also boots the setting, so the pilot's Google token trades at GoogleMachineAudience.
+func WithActorPilot(pilot exchange.ActorPilot) ProviderOption {
+	return func(c *providerConfig) { c.actorPilot = &pilot }
 }
 
 func WithLease(lease time.Duration) Option {
@@ -630,7 +638,13 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	}
 	identities := config.identities
 	if identities == nil {
-		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm).Registry
+		var pilot map[string]string
+		if config.google != nil && config.actorPilot != nil {
+			p := config.actorPilot
+			pilot = map[string]string{"BROKER_ACTOR_PILOT": strings.Join([]string{p.Account, p.Subject, p.ActorUID, p.Registrar,
+				p.Owner, p.Project, p.Person, p.Session, GoogleMachineAudience}, "=")}
+		}
+		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm, pilot).Registry
 	}
 	enrollments, err := enroll.New(&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}, requests.PendingEnder{})
 	if err != nil {
@@ -651,6 +665,7 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		Projects:    config.projectAccess,
 		Hold:        config.hold,
 		KeysWaitArm: config.keysWaitArm,
+		ActorPilot:  config.actorPilot,
 		PaneRegistrars: []identity.Account{
 			{Kind: pods, Address: DaemonExchangeAccount}, {Kind: pods, Address: ExchangeAccount},
 		},

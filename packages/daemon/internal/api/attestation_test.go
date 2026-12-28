@@ -167,6 +167,7 @@ func testAmbiguousAttestationRole(t *testing.T, role claim.Role) {
 }
 
 func TestAttestationFailureOfInputsOnMainStandsAndRecordsTheirDefects(t *testing.T) {
+	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
 		for _, merged := range []bool{true, false} {
 			name := string(role) + ", inputs merged"
@@ -240,6 +241,7 @@ func TestAttestationFailureOfInputsOnMainStandsAndRecordsTheirDefects(t *testing
 }
 
 func TestALateTesterFailureOfMergedWorkReachesTheEndedStepAndDefect(t *testing.T) {
+	t.Parallel()
 	const comparedHead = "source-b2"
 	for _, tc := range []struct {
 		name       string
@@ -362,6 +364,7 @@ func assertEndedTesterDefect(t *testing.T, h *harness, facts *factRecorder, req 
 // A failure cannot return inputs when their stored evidence is from a later join.
 // If the reporting task already merged, its own failure stands and the route keeps the report.
 func TestMergedAttesterFallbackRecordsItsOwnFailure(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-211"
 	h, facts, tester, req := attestationHandoffFixture(t, claim.RoleTester, nil)
 	records := record.NewStore()
@@ -738,7 +741,7 @@ func TestAnUncountedRunsCompletionIsTakenWhileItsClaimServesTheEntryBefore(t *te
 			return err
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 50, Branch: branch,
-			HeadSHA: "joined-head", State: record.PullRequestOpen, Failing: []string{}}); err != nil {
+			HeadSHA: attesterJoinedHead, State: record.PullRequestOpen, Failing: []string{}}); err != nil {
 			return err
 		}
 		open, err := records.OpenRuns(ctx, tx, []string{key})
@@ -774,8 +777,10 @@ func TestAnUncountedRunsCompletionIsTakenWhileItsClaimServesTheEntryBefore(t *te
 
 func TestTheAttestationWaitingRefusalNamesTheVerifying(t *testing.T) {
 	t.Parallel()
+	merge, step := record.TaskPlace{Kind: record.PlaceMerge}, record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 	stored := &record.StoredPlan{Tasks: []record.PlanTask{
-		{Task: "x"}, {Task: "t", Needs: []string{"x"}}, {Task: "m", Needs: []string{"t"}, Merges: true}}}
+		{Task: "x", State: record.TaskDone, Place: step}, {Task: "t", Needs: []string{"x"}},
+		{Task: "m", Needs: []string{"t"}, Merges: true, State: record.TaskDone, Place: merge}}}
 	for _, state := range []record.TaskState{record.TaskPassed, record.TaskRunning} {
 		held := record.PlanTask{Task: "t", State: state, StepWait: record.StepWaitVerifying}
 		if got := attestationWaitingMessage(stored, held); !strings.Contains(got, "verifying of task m") ||
@@ -786,5 +791,25 @@ func TestTheAttestationWaitingRefusalNamesTheVerifying(t *testing.T) {
 	waiting := record.PlanTask{Task: "t", State: record.TaskRunning, StepWait: record.StepWaitAttestation}
 	if got := attestationWaitingMessage(stored, waiting); !strings.Contains(got, "inputs or its gate") {
 		t.Errorf("the refusal of t waiting for attestation = %q, want its inputs or its gate", got)
+	}
+
+	held := record.PlanTask{Task: "t", State: record.TaskPassed, StepWait: record.StepWaitVerifying}
+	for _, tc := range []struct {
+		name string
+		m    record.PlanTask
+		want string
+	}{
+		{"m named at its step, x the sink", record.PlanTask{Task: "m", State: record.TaskDone, Place: step, VerifyingOver: true}, "verifying of task m,"},
+		{"unnamed rows, m done at its merge, x the sink", record.PlanTask{Task: "m", State: record.TaskDone, Place: merge}, "verifying of task m,"},
+		{"unnamed rows, m done at its step, x the sink", record.PlanTask{Task: "m", State: record.TaskDone, Place: step}, "verifying of its issue,"},
+	} {
+		moved := &record.StoredPlan{Tasks: []record.PlanTask{tc.m, held, {Task: "x", Needs: []string{"m"}, State: record.TaskWaiting}}}
+		if got := attestationWaitingMessage(moved, held); !strings.Contains(got, tc.want) {
+			t.Errorf("%s: the refusal of t = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	sink := &record.StoredPlan{Tasks: []record.PlanTask{{Task: "m", Needs: []string{"t"}, State: record.TaskDone, Place: step}, held}}
+	if got := attestationWaitingMessage(sink, held); !strings.Contains(got, "verifying of task m,") {
+		t.Errorf("unnamed rows, m the done sink at its step: the refusal of t = %q, want it to name m's verifying", got)
 	}
 }

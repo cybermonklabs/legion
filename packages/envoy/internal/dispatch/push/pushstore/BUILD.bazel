@@ -27,12 +27,7 @@ go_test(
     embed = [":pushstore"],
     services = ["postgres"],
     deps = [
-        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/testpg/testdb",
-        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
-        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

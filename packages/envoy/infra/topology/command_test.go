@@ -21,8 +21,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	command "github.com/sjawhar/envoy/infra/topology"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -165,13 +165,13 @@ func (h *commandHub) watchWrites(t *testing.T) *writeWatch {
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = sub.Unsubscribe() })
 	}
-	require.NoError(t, w.conn.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, w.conn.FlushWithContext(testnats.Context(t)))
 	return w
 }
 
 func (w *writeWatch) take(t *testing.T) []string {
 	t.Helper()
-	require.NoError(t, w.conn.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, w.conn.FlushWithContext(testnats.Context(t)))
 	var subjects []string
 	for {
 		select {

@@ -29,6 +29,7 @@ go_library(
 
 go_test(
     name = "listenertest_test",
+    size = "small",
     srcs = [
         "buckets_test.go",
         "control_test.go",

@@ -3,7 +3,7 @@
 `pod-airlock.sh` drives the path a pod's gh calls take through the secrets broker, on the broker's local stack with the stand-in GitHub answering GitHub's own names.
 
 It starts `packages/envoy/scripts/dev-airlock.sh` with `DEV_AIRLOCK_PROXIED_GITHUB=1` and `DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME=5m30s`.
-Two brokers then sit behind one API front and one proxy front, and the `github-tls` stand answers `github.com`, `api.github.com` and `uploads.github.com` on 127.0.0.7:443.
+Two brokers then sit behind one API front and one proxy front, and the `github-tls` stand answers `github.com`, `api.github.com` and `uploads.github.com` on port 443 of the loopback address that the stack's `AIRLOCK_GITHUB_PROXIED_ADDRESS` names.
 The script points those three names at that address in `/etc/hosts` and adds the stands' authority to the system store.
 So a direct call and a call through the brokers reach one stand, and nothing leaves the machine.
 
@@ -37,11 +37,8 @@ It exits 3, UNKNOWN, when the stack never came up or a step every check rests on
 
 ## Where it runs
 
-It runs on a GitHub-hosted runner alone, where `GITHUB_ACTIONS=true` and `RUNNER_ENVIRONMENT=github-hosted`:
-
-```sh
-gh workflow run e2e.yaml --ref <branch> -f script=pod-airlock
-```
+This driver requires a GitHub-hosted runner.
+The repository does not dispatch it.
 
 For the run, every process on the machine that calls GitHub reaches the stand, under an authority the machine trusts, and the stand-in service keeps the token that process sends.
 A hosted runner is a fresh machine with no credential but the job's, and is thrown away after it.

@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { settle } from "../../__tests__/fake-clock";
+import { onRealTurns, settle } from "../../__tests__/fake-clock";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
@@ -460,7 +460,7 @@ test("ProofDocument opens a hover card for a dispatch:// link in the live editor
     primary_artifact_id: "artifact-1",
     verification_artifact_id: "",
     project: "CORE",
-    referenced_by_count: 0,
+    referenced_by_count: null,
     route: null,
     repo: null,
     resolved_repo: null,
@@ -574,7 +574,10 @@ test("the margin's wait for this browser's edits is answered by a report taken a
 
   try {
     await sync();
-    await waitFor(() => expect(margin.current?.documentBridge).toBeDefined());
+    await onRealTurns(
+      () => margin.current?.placementsReported === true,
+      "the margin's initial placement report"
+    );
     const bridge = margin.current?.documentBridge;
     if (bridge === undefined) throw new Error("expected a registered document");
 

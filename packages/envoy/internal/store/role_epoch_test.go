@@ -14,9 +14,9 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -165,6 +165,7 @@ func secondColdRegistry(t *testing.T, conn *natsgo.Conn, start time.Time) (*Regi
 
 func claimWithEpoch(t *testing.T, reg *Registry, req RoleClaimRequest) RoleClaim {
 	t.Helper()
+	registerBeforeClaim(t, reg, req.SessionID, req.MachineID)
 	_, claim, err := reg.SetRoleWithPrevious(context.Background(), req)
 	if err != nil {
 		t.Fatalf("SetRoleWithPrevious(%s, %s, %q): %v", req.Role, req.SessionID, req.ClientInstanceID, err)

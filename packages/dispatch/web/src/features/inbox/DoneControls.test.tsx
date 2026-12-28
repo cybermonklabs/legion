@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
@@ -17,6 +17,7 @@ import {
   DoneControl,
   type DoneView,
   DoneViewContext,
+  useDoneView,
 } from "./DoneControls";
 import { REQUEST_CHANGES } from "./done";
 import { answerEntry, answeredAsk, replyEntry, throughToken } from "./done-fixture";
@@ -288,4 +289,44 @@ test("an answer through a token without approve reads Answered and names no agen
   expect(handled).not.toHaveAttribute("data-done-token");
   expect(handled?.textContent).toBe("Answered");
   expect(document.body.textContent).not.toContain("through your token");
+});
+
+test("Done's view keeps one value while its state holds, and its presses call the newest render's", () => {
+  const marks: DoneMarks = { byEvent: new Map(), error: undefined, known: true };
+  const state = {
+    changeEnded: () => undefined,
+    changeOpened: () => undefined,
+    changeOwed: () => false,
+    marks,
+  };
+  const calls: string[] = [];
+  const presses = (render: string) => ({
+    changeAnswer: (answered: AnsweredAsk) => calls.push(`${render} change ${answered.id}`),
+    keepPlace: (answered: AnsweredAsk) => calls.push(`${render} keep ${answered.id}`),
+  });
+  const hook = renderHook(
+    ({
+      changing,
+      done,
+      render,
+    }: {
+      changing: DoneView["changing"];
+      done: boolean;
+      render: string;
+    }) => useDoneView(done, { ...state, changing }, presses(render)),
+    { initialProps: { changing: undefined as DoneView["changing"], done: true, render: "first" } }
+  );
+  const first = hook.result.current;
+  hook.rerender({ changing: undefined, done: true, render: "second" });
+  expect(hook.result.current).toBe(first);
+  const answered = answeredAsk([answerEntry()]);
+  first?.changeAnswer(answered, document.body);
+  first?.keepPlace(answered);
+  expect(calls).toEqual([`second change ${answered.id}`, `second keep ${answered.id}`]);
+  const changing = { askId: answered.id, open: true, press: 1, takeFocus: () => true };
+  hook.rerender({ changing, done: true, render: "third" });
+  expect(hook.result.current).not.toBe(first);
+  expect(hook.result.current?.changing).toBe(changing);
+  hook.rerender({ changing, done: false, render: "fourth" });
+  expect(hook.result.current).toBeUndefined();
 });

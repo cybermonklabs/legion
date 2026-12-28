@@ -8,13 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// OpenRoleClaims opens the role claim bucket (bus.RoleClaimBucket) alone on conn, as the server
-// holds it, for RaiseHolderEpochs: it creates no bucket and no stream, raises no bucket's copies,
-// opens no other bucket, starts no watcher and restores nothing, since the raise runs while no
-// listener serves the bucket (envoy-listener raise-holder-epochs). A bucket the server does not
-// hold ends the open with the error that says so (bus.OpenKeyValue). Of options it reads the
-// clocks (WithClock, WithEpochClock, WithTimerClock), the logger (WithLogger) and the request wait
-// (WithRequestWait).
 func OpenRoleClaims(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registry, error) {
 	opts := newOpenOpts(options)
 	js, err := conn.JetStream(nats.MaxWait(opts.requestWait))
@@ -28,8 +21,6 @@ func OpenRoleClaims(ctx context.Context, conn *nats.Conn, options ...OpenOption)
 	return &Registry{roleKV: roleKV, log: opts.log, now: opts.now, epochNow: opts.epochNow, timers: opts.timers, openedAt: opts.now(), requestWait: opts.requestWait}, nil
 }
 
-// HolderEpochRaise counts the outcomes of one RaiseHolderEpochs pass over the
-// standing claims of the role bucket.
 type HolderEpochRaise struct {
 	Raised     int
 	Changed    int
@@ -37,15 +28,6 @@ type HolderEpochRaise struct {
 	Failed     int
 }
 
-// RaiseHolderEpochs gives each standing claim listed by roleClaimsUntil a raise
-// in one conditional write: grant_id becomes `<raise>-<same id>` where it
-// carried an epoch, else holder_epoch and holder_epoch_grant_id take the raise
-// (rising above claim.epochFloor()), and every key of the claim this build does
-// not know is written back (encodeRoleClaim). A write
-// refused because the claim changed first counts Changed; a record
-// DecodeRoleClaim refuses is left untouched and counts Unreadable; a raise
-// whose clock wait outlasts ctx or a write that fails otherwise counts Failed.
-// Safe to run more than once.
 func (r *Registry) RaiseHolderEpochs(ctx context.Context) (HolderEpochRaise, error) {
 	claims, err := r.roleClaimsUntil(ctx)
 	if err != nil {

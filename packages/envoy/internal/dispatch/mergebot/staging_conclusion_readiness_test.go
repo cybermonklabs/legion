@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -23,9 +23,10 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
 			pr := &r.readiness.Snapshot.PullRequests[0]
 			pr.Rank.HasIssue, pr.Rank.IssueKey = true, "TEST-1"
+			pr.FailedChecks, pr.RunningChecks = []string{"lint"}, []string{"slow"}
 			publishOpenGate(t, r, "TEST-1")
 			failed, unread, readErr, reads := false, false, false, 0
-			r.b.Results = func(_ context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
+			r.b.Results = func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
 				reads++
 				if issue != "TEST-1" || head != "head-1" || repo != stagingRepo || base != "base" || number != 1 {
 					t.Errorf("readiness was not read at the staged pull request, head and base: %s #%d %s %s %s", issue, number, head, repo, base)

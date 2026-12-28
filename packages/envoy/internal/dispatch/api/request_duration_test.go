@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"net"
 	"net/http"
@@ -15,7 +16,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -45,6 +46,7 @@ func (w *slowWriter) Flush() {
 
 type durationRig struct {
 	handler  http.Handler
+	server   *server
 	observer *accesslog.Observer
 	registry *metrics.Registry
 	clock    *clocktest.Fake
@@ -55,7 +57,7 @@ func newDurationRig(t *testing.T) durationRig {
 	t.Helper()
 	clock := clocktest.Held()
 	registry := metrics.New()
-	handler, _, _ := newTestServer(t, testServerOptions{clock: clock, files: filestest.NewMemory(), documentSocket: true})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{clock: clock, files: filestest.NewMemory(), documentSocket: true})
 	methods := []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
 	observer := accesslog.NewObserver(registry, methods)
 	server := httptest.NewUnstartedServer(handler)
@@ -64,7 +66,7 @@ func newDurationRig(t *testing.T) durationRig {
 	}
 	server.Start()
 	testcleanup.Add(t, server.Close)
-	return durationRig{handler: handler, observer: observer, registry: registry, clock: clock, url: server.URL}
+	return durationRig{handler: handler, server: served, observer: observer, registry: registry, clock: clock, url: server.URL}
 }
 
 func (rig durationRig) series(t *testing.T, route, code string) (int64, float64) {
@@ -138,6 +140,8 @@ type streamingCase func(t *testing.T, rig durationRig, route string)
 // answers a type other than JSON, and the two websockets - is driven through a reply and a
 // response that streams, each observed at its own boundary: the reply at the end of its last
 // write, the stream at its first byte, an upgrade at its 101 while its socket is still open.
+// TestAVersionRouteTimesItsJSONAtTheLastWriteAndItsFileAtTheFirstByte drives
+// GET /api/v1/artifacts/{id}/versions/{number}.
 func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 	t.Parallel()
 	versions := func(owner func(t *testing.T, rig durationRig) string, version func(owner string, artifact model.Artifact) string) streamingCase {
@@ -159,11 +163,16 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 	going := func(prefix string) streamingCase {
 		return func(t *testing.T, rig durationRig, route string) {
 			seedGoingProject(t, rig.handler, "GOS")
-			asked := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests", map[string]any{"words": "pelicans", "project": "GOS"}, "alice")
+			asked := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/going-requests", map[string]any{"words": "pelicans", "project": "GOS"}, "alice")
 			if asked.Code != http.StatusCreated {
 				t.Fatalf("ask: %d %s", asked.Code, asked.Body.String())
 			}
 			run := decodeBody[askedRun](t, asked)
+			goingRig := goingRoutesRig{handler: rig.handler, server: rig.server}
+			if frames := goingRig.awaitTerminal(t, run.ID); len(frames) != 1 ||
+				frames[0] != fmt.Sprintf(`1 %s {"code":"%s"}`, contracts.GoingEventError, contracts.GoingErrorNoModelConfigured) {
+				t.Fatalf("the record holds %v, want the one no-model-configured frame", frames)
+			}
 			rig.requireTimedAtItsLastWrite(t, route, "4xx", prefix+"00000000-0000-4000-8000-000000000000/stream", "alice")
 			rig.requireTimedAtItsFirstByte(t, route, "2xx", prefix+run.ID+"/stream", "alice")
 		}
@@ -198,7 +207,6 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 		}
 	}
 	cases := map[string]streamingCase{
-		"GET /api/v1/artifacts/{id}/versions/{number}":                versions(issueOwner, byID("/api/v1/artifacts/")),
 		"GET /api/v2/artifacts/{id}/versions/{number}":                versions(issueOwner, byID("/api/v2/artifacts/")),
 		"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}": versions(issueOwner, bySlug),
 		"GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}": versions(func(t *testing.T, rig durationRig) string {
@@ -211,7 +219,6 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 			rig.requireTimedAtItsLastWrite(t, route, "4xx", owner+"/artifacts/"+file.Slug+"/versions/9", "alice")
 			rig.requireTimedAtItsFirstByte(t, route, "2xx", bySlug(owner, file), "alice")
 		},
-		"GET /api/v1/going/requests/{id}/stream": going("/api/v1/going/requests/"),
 		"GET /api/v2/going-requests/{id}/stream": going("/api/v2/going-requests/"),
 		"GET /api/v1/asks/{id}/rewrites/stream":  rewriteDraft("/api/v1/asks/"),
 		"GET /api/v2/asks/{id}/rewrites/stream":  rewriteDraft("/api/v2/asks/"),

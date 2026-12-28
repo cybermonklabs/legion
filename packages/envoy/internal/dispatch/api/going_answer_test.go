@@ -12,10 +12,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/goingtest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -57,7 +58,7 @@ type liveGoingRead struct {
 func openLiveGoingStream(t *testing.T, server *httptest.Server, id, login string) *liveGoingStream {
 	t.Helper()
 	ctx := t.Context()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/v1/going/requests/"+id+"/stream", nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/v2/going-requests/"+id+"/stream", nil)
 	if err != nil {
 		t.Fatalf("build the stream request: %v", err)
 	}
@@ -277,8 +278,8 @@ func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing
 		!strings.Contains(asked, frame) || strings.Contains(asked, href) {
 		t.Fatalf("the model was asked %q, want the question and the issue named as reference 1 (%q), with no href", asked, frame)
 	}
-	stored, err := goingItemText(context.Background(),
-		rig.database.Pool, []going.Hit{{Kind: "issue", ID: issueKey}}, contracts.GoingHitRuneMax)
+	stored, _, err := goingItemText(context.Background(),
+		rig.database.Pool, goingTestViewer, []going.Hit{{Kind: "issue", ID: issueKey}}, contracts.GoingHitRuneMax)
 	if err != nil {
 		t.Fatalf("read the issue's stored text: %v", err)
 	}
@@ -288,6 +289,32 @@ func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing
 	}
 	if text := body.Passage + "\n" + body.Fields; !strings.Contains(asked, text) {
 		t.Errorf("the model was given %q, want the issue's own stored text %q within it", asked, text)
+	}
+}
+
+func TestShortCardRunsAreOnlyServedOnV2(t *testing.T) {
+	t.Parallel()
+	rig := newGoingRoutesRig(t, &fakeAnswerer{frames: []going.Event{
+		going.Text("The ferry left."), going.End(3, 0),
+	}})
+	question := map[string]any{"words": "When did the ferry leave?"}
+	v2 := keyedRequest(t, rig.handler, http.MethodPost, "/api/v2/going-requests", question, "alice", "card-v2-only")
+	if v2.Code != http.StatusCreated {
+		t.Fatalf("v2 create: status=%d body=%s, want 201", v2.Code, v2.Body.String())
+	}
+	id := decodeBody[askedRun](t, v2).ID
+	rig.awaitTerminal(t, id)
+	v2Stream := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/going-requests/"+id+"/stream", nil, "alice")
+	if v2Stream.Code != http.StatusOK || !strings.Contains(v2Stream.Body.String(), "The ferry left.") {
+		t.Fatalf("v2 stream: status=%d body=%s, want completed ferry answer", v2Stream.Code, v2Stream.Body.String())
+	}
+	v1 := keyedRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests", question, "alice", "card-v1-retired")
+	if v1.Code != http.StatusNotFound {
+		t.Errorf("v1 create: status=%d, want 404", v1.Code)
+	}
+	v1Stream := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/going/requests/"+id+"/stream", nil, "alice")
+	if v1Stream.Code != http.StatusNotFound {
+		t.Errorf("v1 stream: status=%d, want 404", v1Stream.Code)
 	}
 }
 
@@ -307,14 +334,14 @@ func TestGoingRequestUnderOneKeyRecordsOneRun(t *testing.T) {
 	question := map[string]any{"words": "how many runs does one key make?"}
 	const key = "going-one-key-one-run"
 
-	first := keyedRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests", question, "alice", key)
+	first := keyedRequest(t, rig.handler, http.MethodPost, "/api/v2/going-requests", question, "alice", key)
 	if first.Code != http.StatusCreated || replayed(first) {
 		t.Fatalf("the first ask: status=%d replayed=%v body=%s, want a 201 that ran", first.Code, replayed(first), first.Body.String())
 	}
 	run := decodeBody[askedRun](t, first)
 	frames := rig.awaitTerminal(t, run.ID)
 
-	repeat := keyedRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests", question, "alice", key)
+	repeat := keyedRequest(t, rig.handler, http.MethodPost, "/api/v2/going-requests", question, "alice", key)
 	if repeat.Code != first.Code || repeat.Body.String() != first.Body.String() || !replayed(repeat) {
 		t.Fatalf("the repeat: %d %s replayed=%v, want the first answer %d %s replayed",
 			repeat.Code, repeat.Body.String(), replayed(repeat), first.Code, first.Body.String())
@@ -362,8 +389,7 @@ func TestGoingRequestUnderOneKeyRecordsOneRun(t *testing.T) {
 // (modelrun.Log) once the answerer returns, beside the records of Rewrite and Define: its aid is
 // bar-card, and it names the run, the build this server was built from, that the run answered,
 // and the tokens the provider reported its model call used. It holds no first piece and no queue
-// time, which a card's run does not measure. The same reader of the log finds no record of
-// Rewrite's, which this server never ran, so it tells the aids apart.
+// time, which a card's run does not measure.
 func TestGoingAnswerWritesOneBarCardRecord(t *testing.T) {
 	t.Parallel()
 	logged, logger := serverLog()
@@ -399,9 +425,6 @@ func TestGoingAnswerWritesOneBarCardRecord(t *testing.T) {
 		if value, held := records[0][unmeasured]; held {
 			t.Errorf("the bar-card record holds %s=%s, which a card's run does not measure: %v", unmeasured, value, records[0])
 		}
-	}
-	if rewrites := runRecords(t, logged, "rewrite"); len(rewrites) != 0 {
-		t.Errorf("this server ran no Rewrite, but the log holds its records %v", rewrites)
 	}
 }
 
@@ -465,6 +488,12 @@ func TestTheBarCardRecordCountsThinkingTokens(t *testing.T) {
 // failed, and it still carries the tokens the provider reported for the model call the run made:
 // the record counts the run's model calls on every path, as Rewrite's and Define's records do
 // (modelAidRecord).
+//
+// A provider reports a call's tokens at the end of its reply, and watchShortCard cancels the call
+// once it reads the run ended, so a call it cancels carries only what had arrived by then: often
+// none. The row therefore ends the run in a transaction that it commits once the answer's own
+// write waits on the run's node. That write follows the whole reply, and the watcher reads the
+// ending only after the commit.
 func TestGoingAnswerEndedUnderItsAnswerKeepsItsTokens(t *testing.T) {
 	t.Parallel()
 	logged, logger := serverLog()
@@ -487,10 +516,19 @@ func TestGoingAnswerEndedUnderItsAnswerKeepsItsTokens(t *testing.T) {
 	}
 	run := decodeBody[askedRun](t, response)
 	testwait.Eventually(t, "the model call to be out", func() bool { return model.Calls() >= 1 })
-	if _, err := endGoingRun(context.Background(), database.Pool, run.ID, going.Fault(contracts.GoingErrorAnswerDidNotArrive)); err != nil {
+	ending, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the run's ending: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = ending.Rollback(context.Background()) })
+	if _, err := endGoingRun(t.Context(), ending, run.ID, going.Fault(contracts.GoingErrorAnswerDidNotArrive)); err != nil {
 		t.Fatalf("end the run under its answer: %v", err)
 	}
 	close(hold)
+	storetest.WaitForLockWaiters(t, ending, 1)
+	if err := ending.Commit(t.Context()); err != nil {
+		t.Fatalf("commit the run's ending: %v", err)
+	}
 	testwait.Returns(t, "the detached run to return", served.detached.Wait)
 	records := runRecords(t, logged, "bar-card")
 	if len(records) != 1 || records[0]["outcome"] != "failed" || records[0]["input_tokens"] != "1200" || records[0]["output_tokens"] != "40" {

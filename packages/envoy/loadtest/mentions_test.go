@@ -55,7 +55,7 @@ func TestSummarizeMentionsSplitsTheWindowAndTheMinuteAfterTheRestart(t *testing.
 	}
 	got := summarizeMentions(writes, 0.2, 3, restart)
 
-	if w := got.Window.With; w.Offered != 3 || w.OK2xx != 2 || w.WriteMs != (stat{N: 2, P50: 700, P90: 700, P99: 700, Max: 900}) {
+	if w := got.Window.With; w.Offered != 3 || w.OK2xx != 2 || w.WriteMs != (stat{N: 2, P50: 700, P90: 700, P95: 700, P99: 700, Max: 900}) {
 		t.Fatalf("window with mentions %+v", w)
 	}
 	if w := got.Window.Without; w.Offered != 3 || w.OK2xx != 3 || w.WriteMs.P50 != 40 {

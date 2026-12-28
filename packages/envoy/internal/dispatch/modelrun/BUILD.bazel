@@ -8,7 +8,7 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/modelrun",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/clock"],
+    deps = ["//packages/envoy/clock"],
 )
 
 go_test(
@@ -20,7 +20,7 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/modelrun/modelrun_test.tsv",
     deps = [
         ":modelrun",
-        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/testwait",
     ],
 )

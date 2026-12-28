@@ -64,6 +64,6 @@ for case in "${cases[@]}"; do
   done
 done
 jq -s 'if length == 216 then . else error("expected 216 script verdicts") end' "$work/rows" > "$here/script_verdicts.json"
-# The lint job's `biome check .` refuses any other shape (.github/scripts/check-biome-tree.sh).
+# Use the repository's pinned Biome to format the fixture.
 (cd "$root" && "$biome" format --write --colors=off "$here/script_verdicts.json" > /dev/null)
 echo 'Captured 216 script verdicts.'

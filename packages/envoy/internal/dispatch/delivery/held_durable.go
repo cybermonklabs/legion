@@ -15,8 +15,8 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -313,6 +313,15 @@ const durableDeliversElsewhere = "dispatch delivery: the NATS consumer no longer
 
 const durableLost = "dispatch delivery: the NATS consumer this intake had bound is gone; the next take-over creates it again at start_seq"
 
+const handlingFenced = "dispatch delivery: the hold's generation moved past this intake's while it still holds the hold; it stops delivering, and the next take-over advances the generation again"
+
+func (d *heldDurable) fenced() bool {
+	d.mu.Lock()
+	delivery := d.delivering
+	d.mu.Unlock()
+	return delivery != nil && errors.Is(context.Cause(delivery.handling), duty.ErrFenced)
+}
+
 func (d *heldDurable) check(ctx context.Context) {
 	if d.subject == "" {
 		return
@@ -327,10 +336,16 @@ func (d *heldDurable) check(ctx context.Context) {
 		if !deliveredNothing(info) {
 			d.resumeAt = bus.AckFloor(consumerPosition(info)) + 1
 		}
-		if !d.onFallback || d.refusalFresh() {
+		switch {
+		case d.fenced():
+			if d.holds() {
+				d.tuning.log.Warn(handlingFenced, "name", d.name)
+			}
+		case !d.onFallback || d.refusalFresh():
 			return
+		default:
+			d.tuning.log.Info(fallbackRetried, "name", d.name, "generation", consumerConfigGeneration)
 		}
-		d.tuning.log.Info(fallbackRetried, "name", d.name, "generation", consumerConfigGeneration)
 	default:
 		d.tuning.log.Warn(durableDeliversElsewhere, "name", d.name)
 	}

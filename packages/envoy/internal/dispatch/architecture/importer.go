@@ -17,7 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/singleflight"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -81,6 +81,8 @@ type Importer struct {
 	pushMu  sync.Mutex
 	pushes  map[string]*pushedSource
 	ended   endedFlights
+
+	failedTrees sync.Map
 
 	afterFlightTaken func()
 	afterSyncRefusal func()

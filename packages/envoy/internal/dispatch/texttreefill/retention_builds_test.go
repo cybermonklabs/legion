@@ -110,6 +110,7 @@ func TestRetentionReadsTheTwoNewestVersionsOfALegacyPartitionThatHoldsTwo(t *tes
 	if err != nil {
 		t.Fatalf("open an empty database: %v", err)
 	}
+	storetest.WithTestDeadline(t, database)
 	t.Cleanup(database.Pool.Close)
 	if err := database.MigrateThrough(ctx, versionBefore(t, textTreesLegacyCheckVersion)); err != nil {
 		t.Fatalf("migrate to the release before the partitioning: %v", err)
@@ -651,6 +652,7 @@ func TestAFillPassBesideAnotherProcesssRepairLogsTheSkipAtInfo(t *testing.T) {
 	}
 
 	control, _ := openFill(t)
+	storetest.DropTextTreePartition(t, control, now)
 	locker, err := pgx.ConnectConfig(ctx, control.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatal(err)

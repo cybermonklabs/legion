@@ -12,15 +12,6 @@ import (
 	"time"
 )
 
-// ObserveGraphQLQuotaResponse watches an actual upstream GraphQL response. Attach it before
-// anyone reads or translates the response. Pass the installation bound to the outgoing
-// credential, or an empty string if unknown.
-//
-// The caller still owns reading and closing Body and sees its original bytes and errors. The
-// observer never reads ahead from Body. It calls observe once, on end of read or early Close
-// (immediately for a missing body or unsupported encoding). If the complete JSON envelope
-// cannot be read within the decoder's bounds, refusal is unknown (inspected is false), but any
-// valid budget headers are still in answer. The callback must not read or close Body.
 func ObserveGraphQLQuotaResponse(installation string, response *http.Response, at time.Time, observe func(answer QuotaResponse, inspected bool)) {
 	if response == nil || response.StatusCode == http.StatusNotModified {
 		return

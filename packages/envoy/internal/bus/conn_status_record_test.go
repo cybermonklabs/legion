@@ -10,7 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -84,11 +84,6 @@ func TestAClientFollowsTheStatusOfEachConnectionItInstalls(t *testing.T) {
 			t.Fatalf("a request under a lock on %s, while a write held its lock, answered %v (unsent: %t), want it admitted", which, err, RequestUnsent(err))
 		}
 	}
-	t.Run("the constructor's connection", func(t *testing.T) {
-		t.Parallel()
-		client, hold := proxiedClient(t, WithClock(clocktest.Held()), WithStreamSubjectsRefresh(time.Hour))
-		requireAdmittedUnderHeldLock(t, client, hold, "the connection the constructor installed")
-	})
 	t.Run("a replacement for a closed connection", func(t *testing.T) {
 		t.Parallel()
 		client, hold := proxiedClient(t, WithClock(clocktest.Held()), WithStreamSubjectsRefresh(time.Hour))

@@ -11,7 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -37,7 +37,7 @@ func ciPullClientWithMargins(t *testing.T, withDurable bool) (*Client, *pullMarg
 	t.Helper()
 	held := movedAtTheGiveUp(t, clocktest.New(time.Now()))
 	margins := &pullMargins{Fake: held}
-	// The bus's ten-second request wait, its 36 s start guard, publishBound's five seconds and
+	// The bus's ten-second request wait, its 36 s start guard, PublishBound's five seconds and
 	// FetchCI's wait past a pull's expiry are margins a loaded runner can pass, so each waits until
 	// the give-up: the requests and the start's guard by answered, the rest on the held clock. On it
 	// the start also arms each read's limit (WithClock, limitedRead), so no read of the start is

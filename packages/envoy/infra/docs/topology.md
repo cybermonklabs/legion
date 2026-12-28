@@ -4,12 +4,14 @@
 
 `envoy-infra topology apply` makes the stores in `topology.Declared()` and compares
 existing stores with their declared settings.
-The table contains the key-value buckets `envoy_listener`, `legion_tasks` and `envoy_private_projects`, `ENVOY_MEASURE`, and `ENVOY_CI_EVENTS` with `clickhouse-ci`.
+The table contains the key-value buckets `envoy_listener`, `legion_tasks` and `envoy_private_projects`, `ENVOY_MEASURE`, `ENVOY_CI_EVENTS` with `clickhouse-ci`, `ENVOY_CI_COPIES` with `dispatch-ci`, and `ENVOY_CI_RECEIPTS` with `dispatch-ci-receipts`.
 It also contains `ENVOY_INTAKE_DELIVERIES` with `envoy-intake-github` and `envoy-intake-slack`, and the object store `envoy_intake_bodies`.
 Apply these intake rows before starting the [webhook intake receiver](../../cmd/intake-receiver/README.md).
 `apply` and `check` read only the stores the table declares. They do not report, change, or
-delete undeclared streams such as `ENVOY_CI_REVISIONS`. The CI evidence lane uses
-`ENVOY_NOTIFICATIONS`; see [the notification stream purge procedure](nats-hub.md#purging-the-notification-stream).
+delete undeclared streams such as `ENVOY_CI_REVISIONS`.
+The CI evidence lane's copies and receipts use `ENVOY_CI_COPIES` and `ENVOY_CI_RECEIPTS`, and its
+repair answers `ENVOY_NOTIFICATIONS`; see
+[the CI copy stream purge procedure](nats-hub.md#purging-the-ci-copy-stream).
 
 `ENVOY_CI_EVENTS` carries workflow events for ClickHouse: it captures `notifications.ci.>`, where the webhook
 listener stores each GitHub `workflow_job` delivery on `notifications.ci.<owner>.<repo>.workflow_job`
@@ -32,6 +34,17 @@ Until a provisioning Job runs `apply`, the webhook listener creates the stream a
 at its start when the hub lacks them, exactly as the table declares them, and never updates either:
 it logs each way a held stream or durable differs from its row and uses it as the hub holds it.
 
+`ENVOY_CI_COPIES` holds the webhook listener's copy of each GitHub CI delivery on
+`envoy.ci.copies.>`, and `ENVOY_CI_RECEIPTS` its receipt of each copy on `envoy.ci.receipts.>`.
+Each uses limits retention, file storage, three replicas, discard new, no delete of one message,
+and an age limit and duplicate window of 12 hours for copies and 72 hours for receipts; at its byte
+limit it refuses new messages.
+Each has one declared consumer, Dispatch's `dispatch-ci` and `dispatch-ci-receipts`: a pull
+consumer of explicit acknowledgement over the stream's whole subject space, from the first
+message, replayed at once, with no redelivery limit, at most 1,000 deliveries unacknowledged and a
+2-minute ack wait.
+Dispatch binds them and creates neither.
+
 ```sh
 envoy-infra topology apply --servers nats://hub.internal.example:4222 \
   --token-file /var/run/secrets/topology/token --admit-wait 15m --placement-wait 15m
@@ -47,6 +60,35 @@ an unbounded bucket adds nothing), and `stores`, each with its `name`, `kind`, `
 `maxBytes`, `maxMsgs`, `maxAge`, `replicas` and `consumers`. The `kind` is `stream`, `bucket`
 (key-value) or `object`; the last two use their backing stream name, `KV_<bucket>` or `OBJ_<bucket>`.
 Without `--json` it is a usage error.
+
+`StaticUserCensus` of `github.com/sjawhar/envoy/staticcensus` judges the static users of one stack's
+rendered `auth.conf`, and imports nothing of this module, so a caller needs no Pulumi.
+The caller also gives it a family table and the subjects the stack's streams capture.
+It judges each row of the table whose capture overlaps a captured subject, so a wider capture such as
+`notifications.envoy.>` judges a `notifications.envoy.mailbox.>` row.
+It returns each judged row's capture with each static user that can publish on it, as
+`static:<name>`, or `nkey:<public nkey>` where `auth.conf` gives no name, and an error naming each
+one the row does not name a writer.
+Where no row is captured, it returns no row and no error.
+It refuses an empty table and no captured subject.
+It reads an `auth.conf` only as this module's hub components write it, since nats-server reads forms
+that the census does not. It refuses a file that holds a seed or declares no user, a key that the
+components do not write in each block it reads, an account whose name is not of capital letters,
+digits and underscores, such as `$SYS`, and a value of another form, such as an import of a subject
+with a placeholder (`$1`, `{{...}}`).
+A user can publish on a subject that its publish allow reaches outside its denies, taken together,
+and on one that an import carries such a publish onto: a service import of its account, onto the
+imported subject, a stream import another account takes from its account, and chains of those.
+A user that can publish on `_R_.>` answers the service imports other accounts take from its account,
+and so can publish on every subject of those accounts.
+The census does not count an answer that the server itself stores: a JetStream API request, or an
+acknowledgement sent with a reply subject, can have the server store one on a captured reply subject,
+whatever the user's publish deny says.
+A static user whose name `auth.conf` does not give is a writer of no row. A user's name is the comment
+line of one word above it, where its line is its own JSON object and nothing else, as the components
+write it.
+`ReleasedFamilies` of the same package returns the rows of the release's own family table
+(`natsgrant.ProtectedFamilies`), to pass as that table.
 
 For a token file, list its service identity as `topology/-/*=<account>` in `BROKER_NATS_SERVICES`.
 To apply from Google Cloud, use `--google-audience <audience>` instead and list the workload's

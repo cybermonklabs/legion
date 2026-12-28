@@ -30,11 +30,12 @@ import {
   isRandomId,
   isWellFormedText,
   isWholeNumber,
+  pageTake,
   RANDOM_ID_HEX_LENGTH,
   readNativeJson,
   wholeNumberText,
 } from "./envoy-native-text";
-import { NATS_MAX_CONTROL_LINE_BYTES, SUBJECT_MAX_BYTES } from "./subject";
+import { SUBJECT_MAX_BYTES } from "./subject";
 
 export const ENVOY_MAILBOXES_STREAM = "ENVOY_MAILBOXES";
 
@@ -142,11 +143,11 @@ export function isGapLossHeader(value: string): boolean {
   return isDigestHex(value);
 }
 
-function isOriginProject(value: string): boolean {
+export function isOriginProject(value: string): boolean {
   return value === "" || PROJECT_KEY_PATTERN.test(value);
 }
 
-function isOriginSubject(value: string): boolean {
+export function isOriginSubject(value: string): boolean {
   return (
     value !== "" && utf8Bytes(value) <= SUBJECT_MAX_BYTES && value.split(".").every(isSubjectToken)
   );
@@ -421,12 +422,6 @@ export function serviceFrameMaxBytes(sourceLimit: number, contextCap: number): n
     sourceLimit
   );
 }
-
-export const ROLE_SERVICE_FRAME_MAX_BYTES =
-  ROLE_SERVICE_FRAME_HEADER_MAX_BYTES +
-  NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES +
-  NATS_MAX_CONTROL_LINE_BYTES +
-  LINE_END.length;
 
 export function sessionContextsHeaderValue(
   contexts: readonly string[],
@@ -1342,14 +1337,5 @@ export function storedReadPageTake(
   if (!Number.isSafeInteger(maxItems) || maxItems < 1 || maxItems > STORED_READ_PAGE_MAX_ITEMS) {
     throw new RangeError(`max ${maxItems} is not from 1 to ${STORED_READ_PAGE_MAX_ITEMS}`);
   }
-  let used = STORED_READ_PAGE_METADATA_MAX_BYTES;
-  let taken = 0;
-  for (const bytes of itemBytes) {
-    if (taken === maxItems) break;
-    const next = used + bytes + (taken === 0 ? 0 : 1);
-    if (next > budgetBytes) break;
-    used = next;
-    taken += 1;
-  }
-  return taken;
+  return pageTake(itemBytes, STORED_READ_PAGE_METADATA_MAX_BYTES, budgetBytes, maxItems);
 }
