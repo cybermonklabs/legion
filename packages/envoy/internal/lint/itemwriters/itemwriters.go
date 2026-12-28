@@ -138,10 +138,13 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/docs/anchor_blocks.go": {
 		"backfillAnchorBlock": "the row's owner lock, taken in the row's own transaction before " +
 			"the row is read (refs.LockItemOwner)",
+		"respellAnchorArtifact": "the row's owner lock, taken in the row's own transaction before " +
+			"the row is read (refs.LockItemOwner)",
 	},
 	"internal/dispatch/docs/anchor_refresh.go": {
-		"refreshAnchors": "the document's owner lock, which the version write that calls it " +
-			"holds (lockArtifactOwner, writeVersionTx)",
+		"refreshAnchorsOf": "the document's owner lock, which each transaction that calls it holds: " +
+			"the version write's and the rebuild's (lockArtifactOwner, writeVersionTx), and the " +
+			"settlement's and the stamp's (lockArtifactOwner)",
 	},
 	"internal/dispatch/docs/approval_ask.go": {
 		"rewriteApprovalAsk": "the document's owner lock, held by the version write that moves " +
@@ -163,6 +166,10 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/graphcensus/backfill_asks.go": {
 		"writeAskBatch": "the owner locks of the batch's asks, taken first in the transaction it " +
 			"opens (lockAskOwners, events.LockOwnerRows)",
+	},
+	"internal/dispatch/refs/comment_anchor_spelling.go": {
+		"Queue": "the comment's owner lock, which its one caller takes in the row's own transaction " +
+			"before it reads the row (docs' respellAnchorArtifact, LockItemOwner)",
 	},
 	"internal/dispatch/outbox/intents_adoption.go": {
 		"adoptAttempt": relayClaimException,

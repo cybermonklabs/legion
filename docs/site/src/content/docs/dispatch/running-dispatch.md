@@ -1249,7 +1249,7 @@ On `envoy-infra`'s `gcp:Dispatch`, the input `roles` renders one Deployment for 
 | --- | --- | --- |
 | `api` | The dashboard and its files, `/auth/`, the GitHub proxy, `/api/v1`, `/api/v2` and `GET /ws/live`. | `sign-in discovery`, `service token discovery`, `keyword fill`, `BM25 counts fill`, `GitHub snippet evictions`, `comment list warm-up` and `GitHub rate reading`. |
 | `rooms` | `GET /ws/doc/{room}`. | `schema admission`, the admission of document sockets under the block schema. |
-| `worker` | No application routes. | `outbox publisher`, `embedding queue`, `meaning vectors fill`, `meaning vector index build`, `search items worker`, `file text extractor`, `search word counts walk`, `search index build`, `index retirement`, `merge window journal prune`, `settlement resumption`, `term statistics refresh`, `task progress reconciliation`, `reference excerpt reconciliation`, `compaction sweep`, `display tree fill`, `HNSW freeze`, `edit notices`, `block index reconciliation`, `decision step`, `refs forms reconciliation`, `issue ask repair`, `GitHub rate reading`, `GitHub reads copy`, `webhook redelivery sweep`, `CI reconcile`, `CI verify`, `kept backlink counts`, `merge-state reads`, `merge window reconcile`, `merge window`, `merge bot`, `merge-group cancel`, `architecture import`, `delivery reconcile`, `deploy fan-out`, `push sender`, `delivery intakes`, `Legion state intake`, `search coverage counts`, `suggestion outcome sweep`, `check states settler`, `Legion facts`, `maintenance sweep`, `delivery resume`, `registry prune`, `event store migrations`, `deferred index migrations`, `boot repairs`, `CI intake` and `private projects`. |
+| `worker` | No application routes. | `outbox publisher`, `embedding queue`, `meaning vectors fill`, `meaning vector index build`, `search items worker`, `file text extractor`, `search word counts walk`, `anchor artifact spelling fill`, `search index build`, `index retirement`, `merge window journal prune`, `settlement resumption`, `term statistics refresh`, `task progress reconciliation`, `reference excerpt reconciliation`, `compaction sweep`, `display tree fill`, `HNSW freeze`, `edit notices`, `block index reconciliation`, `decision step`, `refs forms reconciliation`, `issue ask repair`, `GitHub rate reading`, `GitHub reads copy`, `webhook redelivery sweep`, `CI reconcile`, `CI verify`, `kept backlink counts`, `merge-state reads`, `merge window reconcile`, `merge window`, `merge bot`, `merge-group cancel`, `architecture import`, `delivery reconcile`, `deploy fan-out`, `push sender`, `delivery intakes`, `Legion state intake`, `search coverage counts`, `suggestion outcome sweep`, `check states settler`, `Legion facts`, `maintenance sweep`, `delivery resume`, `registry prune`, `event store migrations`, `deferred index migrations`, `boot repairs`, `CI intake` and `private projects`. |
 
 Every role serves `GET /healthz`, `GET /livez` and `GET /metrics`, and runs the `listener hub`, `room sync`, `schema installer`, `startup announcer`, `pprof`, `NATS stream presence`, `GitHub call receipts`, `caller shares` and `GitHub rate publisher` jobs.
 Send document socket requests to processes that include `rooms`, and every other application request to processes that include `api`.
@@ -1294,10 +1294,10 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 81 | 3 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 134 | 44 |
-| `api,worker` or `all` | 139 | 47 |
+| `worker` or `rooms,worker` | 135 | 45 |
+| `api,worker` or `all` | 140 | 48 |
 
-The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-four with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, and two for the push sender's hold and its renewal.
+The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-five with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, and two for the push sender's hold and its renewal.
 
 ### Delivery-rank cutover
 

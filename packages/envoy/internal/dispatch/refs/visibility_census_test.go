@@ -186,7 +186,9 @@ var readsWithoutAViewer = map[string]string{
 	"RecordedBlockTextAt": nodeDetail + " - the results read and the check-states settler read the texts of one check block " +
 		"recorded at exactly its version and at a result's, to answer only whether its words moved (CheckWordsMoved)",
 	"RemovedBlockNode": nodeDetail,
-	"ScopeSources":     serverWork,
+	"RespellCommentAnchor": serverWork + " - the one rewrite of the legacy document spellings in anchors reads, under the " +
+		"comment's owner lock, the row it rewrites and what the anchored_to tuple it restates beside it names",
+	"ScopeSources": serverWork,
 	"ShortCardSourcesReadable": noNode + " - whether each source a saved short answer read still stands and is of a project its reader may read, " +
 		"through the access clause of each source's kind",
 	"SourceText": serverWork,

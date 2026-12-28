@@ -246,6 +246,8 @@ What the two processes share, and what each keeps to itself:
 - The search word counts' walk (lease `search-word-counts-fill`, `api.RunSearchWordCountsFill`) runs in each process whose roles include `worker`, on a lease caller of its own: it walks whenever a project is on the counts' not-filled list, looking every minute, and takes its lease with no period.
   The walk and the BM25 counts fill can run at the same time, in processes of different roles, and each takes the search items lock for one bounded batch.
 
+- The anchor artifact spelling fill (lease `anchor-artifact-spelling-fill`, `api.RunAnchorArtifactSpellingFill`) runs in each process whose roles include `worker`, on a lease caller of its own, and is leased the way the BM25 counts fill is: it is one pass that rewrites, one row at a time under that row's owner lock, every comment's and every ask's anchor whose `artifact_id` spells its document in a form only a release before migration `0148_asks_anchor_artifact_id` wrote, and the record of `anchor_artifact_spelling_fill` says when it is done.
+
 - Held duties use a renewable hold, not a lease for each pass or delivery.
   Loops without a lease do work local to their process, run steps that are safe to repeat, or use another way to claim or serialize shared work, such as the search items worker's transaction lease (`duty.TryTransactionLease`), and the file text extractor's claim of its rows of `file_text` for a minute (`api.RunFileTextExtractor`, [Backfills](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files)).
   [Background loops](/legion/dispatch/server/background-loops/) locates the loop classes and their code owners.

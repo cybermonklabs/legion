@@ -683,6 +683,10 @@ func attrsEqualButServerState(a, b Attrs, fields BlockAttributes, ignoreID bool)
 }
 
 func equalNode(n, o *Node, attrs func(a, b *Node) bool) bool {
+	return equalNodeMarks(n, o, attrs, sameMark)
+}
+
+func equalNodeMarks(n, o *Node, attrs func(a, b *Node) bool, marks func(a, b Mark) bool) bool {
 	if n == nil || o == nil {
 		return n == o
 	}
@@ -690,12 +694,12 @@ func equalNode(n, o *Node, attrs func(a, b *Node) bool) bool {
 		return false
 	}
 	for i := range n.Marks {
-		if !sameMark(n.Marks[i], o.Marks[i]) {
+		if !marks(n.Marks[i], o.Marks[i]) {
 			return false
 		}
 	}
 	for i := range n.Children {
-		if !equalNode(n.Children[i], o.Children[i], attrs) {
+		if !equalNodeMarks(n.Children[i], o.Children[i], attrs, marks) {
 			return false
 		}
 	}

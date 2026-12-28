@@ -340,7 +340,7 @@ func TestAnAcceptedSuggestionIsRefusedWhenAConcurrentChangeRemovesItsText(t *tes
 			joined, ledger := service.Join(ctx, tx)
 			defer ledger.Discard()
 			human := model.Actor{Kind: "user", ID: "alice"}
-			if err := service.AcceptSuggestion(joined, artifactID, "s1", "Omega", human); err != nil {
+			if err := service.AcceptSuggestion(joined, artifactID, "", "s1", "Omega", human); err != nil {
 				t.Fatalf("accept the suggestion: %v", err)
 			}
 			deleteTheParagraph := func() {
@@ -413,7 +413,7 @@ func TestARejectThatJoinsBlocksAnswersForTheTextItWroteAgain(t *testing.T) {
 			}
 			joined, ledger := service.Join(ctx, tx)
 			testcleanup.Add(t, ledger.Discard)
-			if err := service.RejectSuggestion(joined, artifactID, "ins", lostEditAgent); err != nil {
+			if err := service.RejectSuggestion(joined, artifactID, "", "ins", lostEditAgent); err != nil {
 				t.Fatalf("reject the suggestion: %v", err)
 			}
 			if text, err := service.Text(joined, artifactID); err != nil || text != "Intro paragraph.\n\nHello world.\n" {

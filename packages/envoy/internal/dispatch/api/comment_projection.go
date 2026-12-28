@@ -37,7 +37,7 @@ func (s *server) projectThreadMark(ctx context.Context, tx pgx.Tx, ledger *docs.
 		}
 		marked = root
 	} else {
-		s.registerCommentAnchor(ledger, comment, actor, true)
+		s.registerCommentAnchor(ledger, comment, actor)
 	}
 	replies, err := s.loadReplyChain(ctx, tx, everyReader, "reply_to", marked.ID)
 	if err != nil {
@@ -111,7 +111,7 @@ type commentWriteResponse struct {
 	JoinedThread string   `json:"joined_thread,omitempty" description:"The first comment of a thread this write made the calling session follow, so a person's later replies there reach it: the new comment where it starts a thread, else the thread's first comment where the session had neither written in it nor followed it, or had left it since. Absent otherwise, on a reply to an ask, on the answer to a mention's delivery and for a person's write."`
 }
 
-func (s *server) commentEventPayload(ctx context.Context, q queryer, comment *model.Comment, artifactName string, thread commentEventThread, changes model.ReferenceChanges) (model.CommentEventPayload, error) {
+func (s *server) commentEventPayload(ctx context.Context, q queryer, ledger *docs.Ledger, comment *model.Comment, artifactName string, thread commentEventThread, changes model.ReferenceChanges) (model.CommentEventPayload, error) {
 	if err := hydrateCommentReplyBlocks(withHeldViewer(ctx, *model.ServerViewer), q, everyReader, comment); err != nil {
 		return model.CommentEventPayload{}, fmt.Errorf("load the block comment %s answers: %w", comment.ID, err)
 	}
@@ -129,6 +129,7 @@ func (s *server) commentEventPayload(ctx context.Context, q queryer, comment *mo
 		ThreadRootID:            thread.ThreadRootID,
 		ReferenceChangesPayload: model.NewReferenceChangesPayload(changes),
 	}
+	payload.Comment.Anchor = anchorTheWriteLeft(ledger, comment.ID, comment.Anchor)
 	if projects != nil && viewerHidesRows(ctx) {
 		sees := projectSeen(ctx)
 		if slices.ContainsFunc(*projects, func(project string) bool { return !sees(project) }) {
@@ -175,12 +176,12 @@ func replyBlockSourceProjects(ctx context.Context, q queryer, block *model.Reply
 	return &projects, nil
 }
 
-func (s *server) commentCorrectionPayload(ctx context.Context, tx pgx.Tx, comment *model.Comment, artifactName string, changes model.ReferenceChanges) (model.CommentEventPayload, *events.Logins, error) {
+func (s *server) commentCorrectionPayload(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment *model.Comment, artifactName string, changes model.ReferenceChanges) (model.CommentEventPayload, *events.Logins, error) {
 	var thread commentEventThread
 	if comment.ReplyTo != nil {
 		thread.ThreadRootID = *comment.ReplyTo
 	}
-	payload, err := s.commentEventPayload(ctx, tx, comment, artifactName, thread, changes)
+	payload, err := s.commentEventPayload(ctx, tx, ledger, comment, artifactName, thread, changes)
 	if err != nil {
 		return model.CommentEventPayload{}, nil, err
 	}
@@ -201,24 +202,24 @@ func (s *server) commentArtifactName(ctx context.Context, q queryer, comment mod
 	return name, nil
 }
 
-func (s *server) registerCommentAnchor(ledger *docs.Ledger, comment model.Comment, actor model.Actor, stored bool) {
+func (s *server) registerCommentAnchor(ledger *docs.Ledger, comment model.Comment, actor model.Actor) {
 	if comment.Anchor == nil {
 		return
 	}
+	comment.Anchor = anchorTheWriteLeft(ledger, comment.ID, comment.Anchor)
 	kind := docs.MarkComment
 	if comment.Suggestion != nil {
 		kind = docs.MarkSuggestion
 	}
-	row := docs.PendingAnchor{ID: comment.ID, Kind: kind, Anchor: *comment.Anchor, Open: !comment.Resolved}
-	if row.Open {
-		row.Event = func(ctx context.Context, tx pgx.Tx) (func(model.Anchor) (model.Event, error), error) {
-			return s.commentAnchorRefreshEvent(ctx, tx, comment, actor, stored)
-		}
-	}
-	ledger.RegisterPendingAnchor(row)
+	ledger.RegisterPendingAnchor(docs.PendingAnchor{
+		ID: comment.ID, Kind: kind, Anchor: *comment.Anchor, Open: !comment.Resolved,
+		Event: func(ctx context.Context, tx pgx.Tx) (func(docs.AnchorRefresh) (model.Event, error), error) {
+			return s.commentAnchorRefreshEvent(ctx, tx, comment, actor, true)
+		},
+	})
 }
 
-func (s *server) commentAnchorRefreshEvent(ctx context.Context, tx pgx.Tx, comment model.Comment, actor model.Actor, stored bool) (func(model.Anchor) (model.Event, error), error) {
+func (s *server) commentAnchorRefreshEvent(ctx context.Context, tx pgx.Tx, comment model.Comment, actor model.Actor, stored bool) (func(docs.AnchorRefresh) (model.Event, error), error) {
 	row := comment
 	row.Mentions, row.Deliveries = []model.Mention{}, []model.CommentDelivery{}
 	if stored {
@@ -228,6 +229,9 @@ func (s *server) commentAnchorRefreshEvent(ctx context.Context, tx pgx.Tx, comme
 		}
 		row = hydrated[0]
 	}
+	if row.DeletedAt != nil {
+		row.ReplyBlock = deleteEventReplyBlock(row.ReplyBlock)
+	}
 	anchor := *comment.Anchor
 	var payload model.CommentEventPayload
 	if err := tx.QueryRow(ctx, `
@@ -236,13 +240,15 @@ func (s *server) commentAnchorRefreshEvent(ctx context.Context, tx pgx.Tx, comme
 	`, anchor.ArtifactID).Scan(&payload.ArtifactName, &payload.ProjectKey, &payload.ArtifactSlug); err != nil {
 		return nil, fmt.Errorf("load refreshed comment %q artifact: %w", comment.ID, err)
 	}
-	return func(refreshed model.Anchor) (model.Event, error) {
-		moved := anchor
-		moved.Quote, moved.Orphaned = refreshed.Quote, refreshed.Orphaned
+	return func(refreshed docs.AnchorRefresh) (model.Event, error) {
+		moved := refreshed.Anchor
 		payload := payload
 		payload.Comment = row
 		payload.Comment.Anchor = &moved
 		payload.Body, payload.BodyTruncated = model.EventBody(row.Body)
+		payload.ClearedBlockID = refreshed.ClearedBlockID
+		orphanedBefore := refreshed.OrphanedBefore
+		payload.OrphanedBefore = &orphanedBefore
 		return model.Event{
 			IssueKey: row.IssueKey, ArtifactID: row.ArtifactID,
 			Type: "comment.anchor_refreshed", Actor: actor, Payload: payload,

@@ -1,7 +1,14 @@
 import type { Ctx } from "@milkdown/kit/ctx";
-import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
-import { AttrStep, Mapping, type Step } from "@milkdown/kit/prose/transform";
+import type { Fragment, Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { type EditorState, Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
+import {
+  AttrStep,
+  Mapping,
+  ReplaceAroundStep,
+  ReplaceStep,
+  type Step,
+} from "@milkdown/kit/prose/transform";
+import type { EditorView } from "@milkdown/kit/prose/view";
 import { type $NodeSchema, $prose } from "@milkdown/kit/utils";
 import {
   blockquoteSchema,
@@ -21,9 +28,17 @@ import {
   tableRowSchema,
   tableSchema,
 } from "@milkdown/preset-gfm";
-import { ySyncPluginKey } from "y-prosemirror";
+import {
+  createBlockIdTransfers,
+  heldBeforeArrival,
+  pastedIdKeeps,
+  recordCut,
+} from "../../block-id-transfers";
 import { fragmentDiff } from "../../fragment-diff";
 import { codeBlockSchemaExt, frontmatterSchema } from "../../milkdown-plugins";
+import { isTheDocumentsOwn } from "../../progressive-build";
+import { type Arrival, transferOf } from "../../transfers";
+import { undrawnBlockIds } from "../../undrawn-blocks";
 import {
   BLOCK_ID_ATTR,
   BLOCK_ID_NODES,
@@ -102,7 +117,7 @@ function changedSpans(
   after: ProseMirrorNode,
   transactions: readonly Transaction[]
 ): ChangedSpans {
-  if (transactions.some(isRemote)) return diffSpans(before, after);
+  if (transactions.some(isTheDocumentsOwn)) return diffSpans(before, after);
   const steps: Step[] = [];
   for (const tr of transactions) steps.push(...tr.steps);
   const mapping = new Mapping(steps.map((step) => step.getMap()));
@@ -153,6 +168,21 @@ function countEveryBlock(doc: ProseMirrorNode, visits: VisitCount): Map<string, 
   return counts;
 }
 
+function documentCounts(state: EditorState): ReadonlyMap<string, number> {
+  const value = blockIdsPluginKey.getState(state);
+  return value === undefined || value.spent
+    ? countEveryBlock(state.doc, { read: 0 })
+    : value.counts;
+}
+
+/** Asks, of each block id that a paste parsed from clipboard HTML carries, in document order,
+ *  whether its block keeps it (`pastedIdKeeps`, ../../block-id-transfers.ts): for the slice
+ *  prosemirror-view parses, and for a paste that parses the HTML itself, as the paste of copied
+ *  table cells does (../../clipboard-paste.ts). */
+export function pastedBlockIdKeeps(view: EditorView): (id: string) => boolean {
+  return pastedIdKeeps(view, () => documentCounts(view.state));
+}
+
 interface MissingBlock {
   pos: number;
   node: ProseMirrorNode;
@@ -165,6 +195,7 @@ function blocksNeedingIds(
   spans: readonly Span[],
   counts: ReadonlyMap<string, number>,
   keeper: (id: string) => number | undefined,
+  outside: (id: string, here: number) => boolean,
   visits: VisitCount
 ): MissingBlock[] {
   const blocks: { pos: number; node: ProseMirrorNode; id: string | null }[] = [];
@@ -177,8 +208,10 @@ function blocksNeedingIds(
   });
   const kept = new Map<string, number>();
   for (const { pos, id } of blocks) {
-    if (id === null || (counts.get(id) ?? 0) < 2 || kept.has(id)) continue;
-    if ((counts.get(id) ?? 0) > (here.get(id) ?? 0)) {
+    if (id === null || kept.has(id)) continue;
+    const heldOutside = outside(id, here.get(id) ?? 0);
+    if ((counts.get(id) ?? 0) < 2 && !heldOutside) continue;
+    if (heldOutside || (counts.get(id) ?? 0) > (here.get(id) ?? 0)) {
       kept.set(id, OUTSIDE);
       continue;
     }
@@ -192,14 +225,19 @@ function blocksNeedingIds(
     .map(({ pos, node }) => ({ pos, node }));
 }
 
+function mappingOf(transactions: readonly Transaction[]): Mapping {
+  const mapping = new Mapping();
+  for (const tr of transactions) mapping.appendMapping(tr.mapping);
+  return mapping;
+}
+
 function holderAfter(
   before: ProseMirrorNode,
   spans: readonly Span[],
   transactions: readonly Transaction[],
   visits: VisitCount
 ): (id: string) => number | undefined {
-  const mapping = new Mapping();
-  for (const tr of transactions) mapping.appendMapping(tr.mapping);
+  const mapping = mappingOf(transactions);
   let held: Map<string, number> | undefined;
   return (id) => {
     if (held === undefined) {
@@ -216,12 +254,84 @@ function holderAfter(
   };
 }
 
-function isRemote(tr: Transaction): boolean {
-  const meta = tr.getMeta(ySyncPluginKey) as { isChangeOrigin?: boolean } | undefined;
-  return meta?.isChangeOrigin === true;
+function idsWritten(transactions: readonly Transaction[]): Map<string, number> {
+  const written = new Map<string, number>();
+  const write = (id: string | null): void => {
+    if (id !== null) written.set(id, (written.get(id) ?? 0) + 1);
+  };
+  const inserted = (
+    fragment: Fragment,
+    openStart: number,
+    carried: readonly (string | null)[]
+  ): void => {
+    fragment.forEach((node, _offset, index) => {
+      const joined = index === 0 && openStart > 0;
+      const last = index === fragment.childCount - 1 && carried.length > 0;
+      const id = blockIdOf(node);
+      if (!joined && !(last && id !== null && id === carried[0])) write(id);
+      inserted(node.content, joined ? openStart - 1 : 0, last ? carried.slice(1) : []);
+    });
+  };
+  for (const tr of transactions) {
+    tr.steps.forEach((step, index) => {
+      if (step instanceof AttrStep) {
+        const value = step.value;
+        if (step.attr === BLOCK_ID_ATTR && typeof value === "string" && value !== "") write(value);
+      } else if (step instanceof ReplaceStep) {
+        const $to = tr.docs[index].resolve(step.to);
+        const carried: (string | null)[] = [];
+        for (let depth = $to.depth - step.slice.openEnd + 1; depth <= $to.depth; depth += 1) {
+          carried.push(blockIdOf($to.node(depth)));
+        }
+        inserted(step.slice.content, step.slice.openStart, carried);
+      } else if (step instanceof ReplaceAroundStep) {
+        inserted(step.slice.content, step.slice.openStart, []);
+      }
+    });
+  }
+  return written;
 }
 
+function restamped(
+  tr: Transaction,
+  counts: ReadonlyMap<string, number>,
+  ids: ReadonlyMap<number, string | null>
+): ReadonlyMap<string, number> {
+  if (ids.size === 0) return counts;
+  const moved = new Map(counts);
+  for (const [pos, id] of ids) {
+    const node = tr.doc.nodeAt(pos);
+    if (node === null || (id !== null && blockIdOf(node) === id)) continue;
+    const next = id ?? mintBlockId();
+    adjustCount(moved, node, -1);
+    moved.set(next, (moved.get(next) ?? 0) + 1);
+    tr.setNodeMarkup(pos, undefined, { ...node.attrs, [BLOCK_ID_ATTR]: next });
+  }
+  return moved;
+}
+
+/**
+ * The browser editor's block-id plugin, which keeps the rule for a duplicated id that
+ * `BLOCK_ID_ATTR` states (./block-ids.ts) after each local transaction. It reads the
+ * transaction's steps: of the blocks that hold one id, a block outside the spans the edit
+ * changed keeps it, else the block that the old holder's position maps to (`holderAfter`), else
+ * the first holder in document order, and every other holder gets a new id. An id that a block
+ * the progressive build has not drawn yet holds is held outside the edit (../../undrawn-blocks.ts),
+ * and a paste, a drop and a cut add their own rules (../../block-id-transfers.ts): the copy a cut
+ * event writes to the clipboard carries only the ids of the blocks that cut deletes, and the
+ * cut's record reads which of the blocks its clipboard carries may keep an id against the cut's
+ * own transaction (`recordCut`), whatever ids that clipboard carries. Where a paste joins the
+ * blocks around it, the block that keeps a joined block's id (`joinedIds`) keeps it over any
+ * other holder the paste brings. A paste's ids go into the paste's own history event, so that its
+ * undo and its redo give its blocks back the ids they had; every other id this plugin writes stays
+ * out of the history. A remote (y-prosemirror) transaction is left alone, since the peer that
+ * made its blocks stamped them, and so is a load of a whole document, which carries the ids it
+ * was given.
+ */
 export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
+  let editorView: EditorView | null = null;
+  const transfers = createBlockIdTransfers();
+
   return new Plugin<BlockIdCounts>({
     key: blockIdsPluginKey,
     state: {
@@ -232,11 +342,20 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
       apply(tr, value) {
         if (!tr.docChanged) return value;
         const visits: VisitCount = { read: 0 };
+        const spans = changedSpans(tr.before, tr.doc, [tr]);
+        const transfer = transferOf(tr);
+        if (transfer?.kind === "cut") {
+          recordCut(
+            tr,
+            transfer.cut,
+            (f) => forEachInSpans(tr.before, spans.before, visits, f),
+            (f) => forEachInSpans(tr.doc, spans.after, visits, f)
+          );
+        }
         if (value.spent) {
           const counts = countEveryBlock(tr.doc, visits);
           return { counts, read: value.read + visits.read, spent: false };
         }
-        const spans = changedSpans(tr.before, tr.doc, [tr]);
         forEachInSpans(tr.before, spans.before, visits, (node) =>
           adjustCount(value.counts, node, -1)
         );
@@ -245,33 +364,68 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
         return { counts: value.counts, read: value.read + visits.read, spent: false };
       },
     },
+    view(view) {
+      editorView = view;
+      return {
+        destroy() {
+          editorView = null;
+        },
+      };
+    },
+    props: {
+      transformPasted: (slice, view, plain) =>
+        transfers.transformPasted(slice, view, plain, pastedBlockIdKeeps(view)),
+      transformCopied: (slice, view) => transfers.transformCopied(slice, view),
+    },
     appendTransaction(transactions, oldState, newState) {
       if (!transactions.some((tr) => tr.docChanged)) return null;
       const before = blockIdsPluginKey.getState(oldState);
       const after = blockIdsPluginKey.getState(newState);
       if (before === undefined || after === undefined) return null;
       const visits: VisitCount = { read: after.read - before.read };
-      if (transactions.some((tr) => isRemote(tr) || tr.getMeta("document-load"))) {
+      if (transactions.some((tr) => isTheDocumentsOwn(tr) || tr.getMeta("document-load"))) {
         visitCounter?.(visits.read);
         return null;
       }
+      const written = idsWritten(transactions);
+      const undrawn = written.size > 0 && editorView !== null ? undrawnBlockIds(editorView) : null;
       const spans = changedSpans(oldState.doc, newState.doc, transactions);
+      const arrival = transactions
+        .map(transferOf)
+        .find((transfer): transfer is Arrival => transfer !== undefined && transfer.kind !== "cut");
+      const tr = newState.tr;
+      let counts: ReadonlyMap<string, number> = after.counts;
+      const joined =
+        arrival?.kind === "paste"
+          ? transfers.joinedIds(tr.doc, transactions, oldState.selection, counts, arrival)
+          : new Map<number, string | null>();
+      counts = restamped(tr, counts, joined);
+      const keptAt = new Map<string, number>();
+      for (const [pos, id] of joined) if (id !== null) keptAt.set(id, pos);
+      const heldBefore = heldBeforeArrival(arrival, written, counts, (f) =>
+        forEachInSpans(oldState.doc, spans.before, visits, f)
+      );
       const keeper = holderAfter(oldState.doc, spans.before, transactions, visits);
-      const missing = blocksNeedingIds(newState.doc, spans.after, after.counts, keeper, visits);
+      const missing = blocksNeedingIds(
+        tr.doc,
+        spans.after,
+        counts,
+        (id) => keptAt.get(id) ?? keeper(id),
+        (id, here) => (written.has(id) && undrawn?.has(id) === true) || heldBefore(id, here),
+        visits
+      );
       visitCounter?.(visits.read);
-      if (missing.length === 0) return null;
-      let tr = newState.tr;
+      if (missing.length === 0 && !tr.docChanged) return null;
       for (const { pos, node } of missing) {
-        tr = tr.setNodeMarkup(
+        tr.setNodeMarkup(
           pos,
           undefined,
           { ...node.attrs, [BLOCK_ID_ATTR]: mintBlockId() },
           node.marks
         );
       }
-      return tr
-        .setMeta("addToHistory", false)
-        .setMeta(blockIdsPluginKey, { stamped: missing.length, read: visits.read });
+      tr.setMeta(blockIdsPluginKey, { stamped: missing.length, read: visits.read });
+      return arrival?.kind === "paste" ? tr : tr.setMeta("addToHistory", false);
     },
   });
 }

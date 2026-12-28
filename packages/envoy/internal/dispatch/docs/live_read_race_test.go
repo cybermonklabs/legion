@@ -69,10 +69,6 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			_, _, err := service.heldTree(ctx, artifactID)
 			return err
 		}},
-		{"quote's block", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			_, err := service.BlockForQuote(ctx, artifactID, "before")
-			return err
-		}},
 		{"suggestion kind", func(ctx context.Context, service *Service, artifactID, _ string) error {
 			_, err := service.SuggestionKind(ctx, artifactID, "absent")
 			return allowing(err, ErrAnchorMissing)

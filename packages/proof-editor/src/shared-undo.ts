@@ -1,7 +1,7 @@
 import { prosePluginsCtx } from "@milkdown/core";
 import type { Ctx } from "@milkdown/ctx";
 import { closeHistory, isHistoryTransaction, redo, undo } from "@milkdown/kit/prose/history";
-import { Fragment, type Node } from "@milkdown/kit/prose/model";
+import { Fragment, type Node, type ResolvedPos } from "@milkdown/kit/prose/model";
 import {
   type EditorState,
   Plugin,
@@ -30,6 +30,7 @@ import {
 } from "./outliner-structure";
 import { readThePage } from "./progressive-build";
 import { type UndoAction, undoKeyOf } from "./textarea-history";
+import { transferOf, withTransfer } from "./transfers";
 
 const liveUndoManagers = new WeakMap<EditorView, EditorUndoManager>();
 
@@ -50,15 +51,20 @@ interface MoveBack {
 
 const moveHistory = Symbol("outline-move-history");
 
-function inverseMove(doc: Node, move: OutlineMove): MoveBack {
-  let $from = doc.resolve(move.from);
-  let $to = doc.resolve(move.to);
+function blockIdsFrom($pos: ResolvedPos, count: number): string[] {
   const blocks: string[] = [];
-  for (let index = $from.index(); index < $to.index(); index++) {
-    const id = blockIdOf($from.parent.child(index));
+  for (let index = $pos.index(); index < $pos.index() + count; index++) {
+    const id = blockIdOf($pos.parent.child(index));
     if (!id) throw new Error("An outliner move requires stable block IDs");
     blocks.push(id);
   }
+  return blocks;
+}
+
+function inverseMove(doc: Node, move: OutlineMove): MoveBack {
+  let $from = doc.resolve(move.from);
+  let $to = doc.resolve(move.to);
+  const blocks = blockIdsFrom($from, $to.index() - $from.index());
   let wrapper: Node | undefined;
   if (move.emptiedList) {
     wrapper = move.emptiedList.copy(Fragment.empty);
@@ -87,6 +93,8 @@ function movePart(
   first: Transaction | undefined
 ): Transaction {
   const part = state.tr.step(tr.steps[index]).setMeta("addToHistory", localHistory);
+  const transfer = transferOf(tr);
+  if (transfer !== undefined) withTransfer(part, transfer);
   if (first) part.setMeta("appendedTransaction", first);
   else closeHistory(part);
   if (index === tr.steps.length - 1) {
@@ -112,7 +120,7 @@ function dispatchMove(
     probeFirst ??= part;
   }
   const moves = tr.getMeta(outlineMoveKey) as readonly OutlineMove[];
-  const inverse = moves.map((move) => inverseMove(tr.docs[move.step], move)).reverse();
+  const inverse = moves.map((move) => inverseMove(tr.docs[move.step], move));
   const folds = captureFolds(view.state);
   closeSharedUndoStep(view);
   let first: Transaction | undefined;
@@ -122,7 +130,13 @@ function dispatchMove(
     first ??= part;
   }
   restoreFolds(view, folds);
-  return inverse;
+  const { doc } = view.state;
+  return moves
+    .map((move, index) => {
+      const at = doc.resolve(tr.mapping.slice(move.step + 2).map(move.at));
+      return { ...inverse[index], blocks: blockIdsFrom(at, inverse[index].blocks.length) };
+    })
+    .reverse();
 }
 
 function replayMove(tr: Transaction, back: MoveBack): boolean {

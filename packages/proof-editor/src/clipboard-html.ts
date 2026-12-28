@@ -1,4 +1,5 @@
 import {
+  type Attrs,
   DOMParser,
   type Fragment,
   type Schema,
@@ -11,7 +12,7 @@ import {
   html as parse5Html,
   parseFragment,
 } from "parse5";
-import type { CellAlignment } from "./table-cell-alignment";
+import { BLOCK_ID_ATTR, BLOCK_ID_DOM_ATTR } from "./editor/schema/block-ids";
 
 type HtmlElement = DefaultTreeAdapterTypes.Element;
 type HtmlParent = DefaultTreeAdapterTypes.ParentNode;
@@ -40,7 +41,11 @@ const UNREAD_ELEMENTS: ReadonlySet<string> = new Set([
 
 const NAVIGATION_URL_ATTRIBUTES: ReadonlySet<string> = new Set(["href", "action", "formaction"]);
 
-const CELL_ALIGNMENT_ATTRIBUTES: ReadonlySet<string> = new Set(["data-proof-text-align", "style"]);
+const CELL_ATTRIBUTES: ReadonlySet<string> = new Set([
+  "data-proof-text-align",
+  "style",
+  BLOCK_ID_DOM_ATTR,
+]);
 
 function childElements(node: HtmlParent): HtmlElement[] {
   return node.childNodes.filter(defaultTreeAdapter.isElementNode);
@@ -48,6 +53,24 @@ function childElements(node: HtmlParent): HtmlElement[] {
 
 function isCell(element: HtmlElement): boolean {
   return CELL_TAGS.has(element.tagName);
+}
+
+export const COPY_TOKEN_ATTR = "data-dispatch-copy";
+
+function elementsUnder(node: HtmlParent, found: HtmlElement[]): HtmlElement[] {
+  for (const child of childElements(node)) {
+    found.push(child);
+    elementsUnder(child, found);
+  }
+  return found;
+}
+
+export function carriesCopyToken(html: string, token: string): boolean {
+  if (!html.includes(token)) return false;
+  const fragment = parseFragment(TEMPLATE_CONTEXT, html, { scriptingEnabled: false });
+  return elementsUnder(fragment, []).some((element) =>
+    element.attrs.some(({ name, value }) => name === COPY_TOKEN_ATTR && value === token)
+  );
 }
 
 function cellRows(node: HtmlParent, rows: HtmlElement[]): HtmlElement[] {
@@ -115,6 +138,12 @@ function appendInert(target: Element, source: HtmlParent): void {
   }
 }
 
+/**
+ * The cells of `html`, clipboard HTML that holds table cells and nothing beside them, rebuilt in
+ * an inert document from one parse of `html`, row by row, or null for any other HTML. Each cell,
+ * and each element in it, keeps the block id `html` gives it: the paste of the cells decides them
+ * on the nodes they parse to (./clipboard-paste.ts).
+ */
 export function inertCells(html: string): HTMLElement[][] | null {
   if (html.length === 0) return null;
   const fragment = parseFragment(TEMPLATE_CONTEXT, html, { scriptingEnabled: false });
@@ -128,7 +157,7 @@ export function inertCells(html: string): HTMLElement[][] | null {
         const cell = inert.createElement(td.tagName);
         setInertAttributes(
           cell,
-          td.attrs.filter(({ name }) => CELL_ALIGNMENT_ATTRIBUTES.has(name))
+          td.attrs.filter(({ name }) => CELL_ATTRIBUTES.has(name))
         );
         appendInert(cell, td);
         return cell;
@@ -136,35 +165,40 @@ export function inertCells(html: string): HTMLElement[][] | null {
   );
 }
 
-export interface CopiedCell {
-  alignment: CellAlignment;
-  content: Fragment;
-}
-
 function cellParseRules(schema: Schema): readonly TagParseRule[] {
   const { cell, header_cell } = tableNodeTypes(schema);
   return [header_cell, cell].flatMap((type) => type.spec.parseDOM ?? []);
 }
 
-function cellAlignment(cell: HTMLElement, rules: readonly TagParseRule[]): CellAlignment {
+function cellAttributes(cell: HTMLElement, rules: readonly TagParseRule[]): Attrs {
   for (const rule of rules) {
     if (rule.tag === undefined || !cell.matches(rule.tag)) continue;
     const attrs = rule.getAttrs ? rule.getAttrs(cell) : rule.attrs;
     if (attrs === false) continue;
-    return attrs?.alignment ?? "none";
+    const blockId = attrs?.[BLOCK_ID_ATTR];
+    return {
+      alignment: attrs?.alignment ?? "none",
+      [BLOCK_ID_ATTR]: typeof blockId === "string" && blockId !== "" ? blockId : null,
+    };
   }
-  return "none";
+  return { alignment: "none", [BLOCK_ID_ATTR]: null };
 }
 
-export function htmlTableCells(html: string, schema: Schema): CopiedCell[][] | null {
+/** The cells `inertCells` rebuilds from `html`, read through `schema`, row by row: each cell's
+ *  alignment and block id, by the schema's cell rules, and the content it parses to, with every
+ *  block id `html` names. */
+export function htmlTableCells(
+  html: string,
+  schema: Schema
+): { attrs: Attrs; content: Fragment }[][] | null {
   const rows = inertCells(html);
   if (rows === null) return null;
   const parser = DOMParser.fromSchema(schema);
   const rules = cellParseRules(schema);
   return rows.map((cells) =>
-    cells.map((cell) => ({
-      alignment: cellAlignment(cell, rules),
-      content: parser.parseSlice(cell).content,
+    cells.map((dom) => ({
+      attrs: cellAttributes(dom, rules),
+      content: parser.parseSlice(dom).content,
     }))
   );
 }

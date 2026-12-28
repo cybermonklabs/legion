@@ -5,11 +5,13 @@ This package has no release of its own, so it takes no changelog entries.
 
 ## Browser imports
 
-Import Going constants and event types from `@legion/contracts/going`; the root exports remain available.
-The Going subpath loads no schemas or CLI specifications.
-`@legion/contracts/dispatch-api-constants` exports `AGENT_INTERRUPT_NO_ANSWER_CAUSES` and the synchronous `readAgentInterruptNoAnswerCause(payload)`.
+Import Going's words, bounds and event types from `@legion/contracts/going`, not the root barrel.
+The Going subpath loads no schemas or CLI specifications; the root exports remain available.
+
+`@legion/contracts/dispatch-api-constants` exports `AGENT_INTERRUPT_NO_ANSWER_CAUSES` and the synchronous `readAgentInterruptNoAnswerCause(payload)` for Stop error classification without loading the API schemas.
 The reader returns a known cause only when `code` is `AGENT_NO_ANSWER` and `error` is a string.
 It accepts extra fields and an empty error string, and returns `undefined` for malformed responses, absent or unknown causes, arrays, null and primitives.
+The reader and `AgentInterruptNoAnswerCauseSchema` use the same cause tuple.
 Callers that need full response validation can still use `AgentInterruptNoAnswerResponseSchema`.
 
 ## Commands

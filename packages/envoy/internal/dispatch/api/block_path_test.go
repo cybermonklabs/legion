@@ -26,7 +26,7 @@ import (
 
 func TestBlockPathReadsPlaceAnAnchoredCellByRowAndColumn(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Table position",
 		"Intro.\n\n| # | Line | Due |\n| --- | --- | --- |\n| 1 | GDM backfill | Oct 1 |\n| 2 | Red-teamer loop | Today |\n")
 	comment := decodeBody[struct {
@@ -126,8 +126,17 @@ func TestBlockPathReadsPlaceAnAnchoredCellByRowAndColumn(t *testing.T) {
 	}
 	if staleRead := decodeBody[struct {
 		Comment model.Comment `json:"comment"`
-	}](t, stale); staleRead.Comment.Anchor == nil || staleRead.Comment.Anchor.BlockID == nil || *staleRead.Comment.Anchor.BlockID != *comment.Anchor.BlockID {
-		t.Fatalf("the deleted row's comment anchor = %#v, want it to keep block_id %q", staleRead.Comment.Anchor, *comment.Anchor.BlockID)
+	}](t, stale); staleRead.Comment.Anchor == nil || staleRead.Comment.Anchor.BlockID != nil {
+		t.Fatalf("the deleted row's comment anchor = %#v, want it to name no block", staleRead.Comment.Anchor)
+	}
+	var cleared *string
+	if err := database.Pool.QueryRow(context.Background(),
+		`select anchor->>'cleared_block_id' from comments where id = $1`, comment.ID).Scan(&cleared); err != nil {
+		t.Fatalf("read the cleared block id of the comment: %v", err)
+	}
+	if cleared == nil || *cleared != *comment.Anchor.BlockID {
+		t.Fatalf("the deleted row's comment records cleared_block_id %v, want %q, the cell it named",
+			cleared, *comment.Anchor.BlockID)
 	}
 }
 
