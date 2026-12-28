@@ -325,6 +325,10 @@ type attemptsSubscriber struct {
 	subscription *natsgo.Subscription
 }
 
+type attemptsEnvelope struct {
+	topic, source, role, urgency, summary, payload string
+}
+
 func attemptsSubscribe(t *testing.T, natsURL string) *attemptsSubscriber {
 	t.Helper()
 	conn := testnats.Connect(t, natsURL)
@@ -455,9 +459,31 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		post(t, "workflow_run", rulesWorkflowRunWebhook(rulesRepo, foldHead, 0, "completed", push))
 		received := subscriber.received(t)
 		t.Logf("for %d deliveries the listener published %+v", posted, received)
-		topic := contracts.GithubWorkflowSubject(rulesOwner, rulesName, "main.yaml", "completed")
-		if len(received) != 1 || received[0].Topic != topic || received[0].PayloadSummary != fmt.Sprintf("workflow main.yaml main run %d completed/success", push.ID) {
-			t.Errorf("for %d deliveries the subscriber received %+v, want one envelope of run %d on %s", posted, received, push.ID, topic)
+		payload, err := json.Marshal(map[string]string{
+			"kind": "workflow", "action": "completed", "status": "completed", "conclusion": "success", "event": "push",
+			"repo": rulesRepo, "repository_id": strconv.FormatInt(rulesInstallations[rulesRepo], 10),
+			"workflow": "main.yaml", "path": attemptsMainFlow, "branch": "main", "head_branch": "main", "head_sha": foldHead,
+			"run_id": strconv.FormatInt(push.ID, 10), "run_attempt": "1", "run_started_at": push.RunStartedAt,
+			"url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", rulesRepo, push.ID),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := attemptsEnvelope{
+			topic:   contracts.GithubWorkflowSubject(rulesOwner, rulesName, "main.yaml", "completed"),
+			source:  "github",
+			summary: fmt.Sprintf("workflow main.yaml main run %d completed/success", push.ID),
+			payload: string(payload),
+		}
+		var got []attemptsEnvelope
+		for _, envelope := range received {
+			got = append(got, attemptsEnvelope{
+				topic: envelope.Topic, source: envelope.Source, role: envelope.Role, urgency: envelope.Urgency,
+				summary: envelope.PayloadSummary, payload: envelope.Payload,
+			})
+		}
+		if !slices.Equal(got, []attemptsEnvelope{want}) {
+			t.Errorf("for %d deliveries the subscriber received %+v, want only %+v", posted, got, want)
 		}
 	})
 

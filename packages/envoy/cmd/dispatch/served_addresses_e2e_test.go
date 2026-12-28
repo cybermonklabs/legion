@@ -1064,11 +1064,16 @@ func TestServedAddressesLive(t *testing.T) {
 		steps, _ := listless.servedSignIn(t)
 		observed = append(observed, steps...)
 		observed = append(observed, listless.servedProofs(t)...)
+		canonical := listless.send(t, listless.caller, http.MethodGet, e2eCanonical+"/api/v1/whoami", e2eProof(t, rig.agent, e2eCanonical, e2eBrokerToken), "")
+		observed = append(observed, e2eObservation{
+			request: "(4) a broker-token request to Host a.example.test with a proof whose htu is " + e2eCanonical + "/api/v1/whoami",
+			answer:  e2eSummary(canonical),
+		})
 		wants := []string{
 			e2eOriginRefused, e2eWritten, e2eOriginRefused, e2eOriginRefused, e2eOriginRefused,
 			e2eWritten, e2eOriginRefused, e2eOriginRefused,
 			"302 redirect_uri=" + e2eCanonical + "/auth/callback", "302 to " + e2eCanonical + "/auth/callback", "400 AUTH_STATE_INVALID; no session cookie",
-			e2eProofRefused, e2eProofRefused, e2eProofRefused, e2eProofRefused,
+			e2eProofRefused, e2eProofRefused, e2eProofRefused, e2eProofRefused, e2eWhoamiAnswered,
 		}
 		if len(observed) != len(wants) {
 			t.Fatalf("the server gave %d answers, want %d", len(observed), len(wants))

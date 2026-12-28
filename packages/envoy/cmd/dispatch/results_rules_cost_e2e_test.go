@@ -692,7 +692,12 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 			for index, at := range heads {
 				want[index] = "GET " + costCheckRunsPath(at.commit())
 			}
-			if calls := costReads(head.steps.of(step)); !slices.Equal(calls, want) {
+			calls := costCalls(head.steps.of(step))
+			if step == costStepProved {
+				// The first read to ask GitHub looks up the App's installation, which the later reads reuse.
+				calls = costReads(head.steps.of(step))
+			}
+			if !slices.Equal(calls, want) {
 				t.Errorf("%s: the loopback GitHub answered %q, want %q", step, calls, want)
 			}
 		}
