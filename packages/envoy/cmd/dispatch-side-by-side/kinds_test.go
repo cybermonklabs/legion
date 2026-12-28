@@ -57,10 +57,27 @@ func TestTheReportCountsTheRequestsByRouteAndKind(t *testing.T) {
 		t.Errorf("a run in which each kind was sent or named exits %d: %s", exit, why)
 	}
 	summary := got.markdown()
-	for _, named := range []string{"it takes no body", string(sidebyside.KindPastLimit), "GET /api/v2/asks: ", "(Dispatch-Trees: 1)"} {
+	for _, named := range []string{"it takes no body", string(sidebyside.KindPastLimit), "GET /api/v2/asks (", "(Dispatch-Trees: 1)"} {
 		if !strings.Contains(summary, named) {
 			t.Errorf("the summary names no %q:\n%s", named, summary)
 		}
+	}
+}
+
+// The report counts what the base answered each route's own requests, by status class.
+func TestTheReportCountsTheBasesAnswersByRouteAndStatusClass(t *testing.T) {
+	t.Parallel()
+	const asks = "GET /api/v2/asks"
+	run := &runLog{Changed: map[string]bool{},
+		Requests: []sidebyside.Request{{Mount: asks, Kind: sidebyside.KindCaller, Setup: 1}, {Mount: asks, Kind: sidebyside.KindCaller}, {Mount: asks, Kind: sidebyside.KindMix},
+			{Mount: asks, State: &sidebyside.State{}}, {Mount: asks, Kind: sidebyside.KindUnknownKey}},
+		Answered: []baseAnswer{{Status: 201}, {Status: 200}, {Status: 304}, {}, {Status: 400}}}
+	got := newReport([]sidebyside.Mount{{Method: "GET", Pattern: "/api/v2/asks", Driven: true}}, nil, run, scope{})
+	if len(got.RouteKinds) != 1 || classesSaid(got.RouteKinds[0].Answered) != "2xx 1, 3xx 1, 4xx 1" {
+		t.Errorf("the routes are counted %+v, want one with 2xx 1, 3xx 1 and 4xx 1", got.RouteKinds)
+	}
+	if summary := got.markdown(); !strings.Contains(summary, asks+" (2xx 1, 3xx 1, 4xx 1): ") {
+		t.Errorf("the summary does not give the route's answers by status class:\n%s", summary)
 	}
 }
 

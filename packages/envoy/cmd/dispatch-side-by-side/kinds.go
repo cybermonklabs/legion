@@ -19,12 +19,13 @@ type kindTotal struct {
 	Routes   int             `json:"routes"`
 }
 
-// routeKinds counts a route's requests by kind, and names each request header they carried to show
-// that its handler reads it.
+// routeKinds counts a route's requests by kind and the base's answers to them by status class, and names
+// each request header they carried to show that its handler reads it.
 type routeKinds struct {
-	Route   string                  `json:"route"`
-	Kinds   map[sidebyside.Kind]int `json:"kinds"`
-	Headers []string                `json:"headers,omitempty"`
+	Route    string                  `json:"route"`
+	Kinds    map[sidebyside.Kind]int `json:"kinds"`
+	Answered map[string]int          `json:"answered"`
+	Headers  []string                `json:"headers,omitempty"`
 }
 
 // unmadeKind is a kind of request, or one request of it, that the recorder could not make for the
@@ -148,6 +149,19 @@ func setupsSaid(setups int) string {
 func newKindReport(input []sidebyside.Mount, run *runLog, of scope) kindReport {
 	var r kindReport
 	r.Kinds, r.RouteKinds = countKinds(run.Requests)
+	answered := map[string]map[string]int{}
+	for at, request := range run.Requests {
+		if at >= len(run.Answered) || !request.Sent() || request.Setup > 0 {
+			continue
+		}
+		if answered[request.Mount] == nil {
+			answered[request.Mount] = map[string]int{}
+		}
+		answered[request.Mount][statusClass(run.Answered[at].Status)]++
+	}
+	for at := range r.RouteKinds {
+		r.RouteKinds[at].Answered = answered[r.RouteKinds[at].Route]
+	}
 	accounted := map[string]map[sidebyside.Kind]bool{}
 	account := func(route string, kind sidebyside.Kind) {
 		if accounted[route] == nil {
@@ -382,7 +396,7 @@ func (r kindReport) sections(line func(format string, args ...any)) {
 // byRoute writes the count of each kind for each route, the summary's longest part.
 func (r kindReport) byRoute(line func(format string, args ...any)) {
 	line("")
-	line("## Requests by route and kind (%d routes)", len(r.RouteKinds))
+	line("## Requests by route, with the base's answers by status class, and by kind (%d routes)", len(r.RouteKinds))
 	line("")
 	for _, sent := range r.RouteKinds {
 		var counts []string
@@ -393,7 +407,7 @@ func (r kindReport) byRoute(line func(format string, args ...any)) {
 			}
 			counts = append(counts, count)
 		}
-		line("- %s: %s", sent.Route, strings.Join(counts, "; "))
+		line("- %s (%s): %s", sent.Route, classesSaid(sent.Answered), strings.Join(counts, "; "))
 	}
 }
 
