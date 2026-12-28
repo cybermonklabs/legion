@@ -354,15 +354,27 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerWorld, mount cal
 			send(sidebyside.Variant{Kind: kindCredential, Detail: kind.what, As: kind.id, Make: func(valid sidebyside.Template) sidebyside.Template { return valid }})
 		}
 	}
-	rec.deletedDocument(t, w, mount, valid.kind, built)
+	if spent {
+		rec.deletedDocument(t, w, mount, valid.kind, build)
+	} else {
+		rec.deletedDocument(t, w, mount, valid.kind, func(*testing.T) callerBuilt { return built })
+	}
 }
 
 // deletedDocument sends the mount's valid request for a document that its Setup makes beside the one
-// the request names and marks deleted, on a mount whose path names a document. No route of this build
-// marks one: its delete removes only a document that holds nothing (markDeleted).
-func (rec *sideBySideRecording) deletedDocument(t *testing.T, w *callerWorld, mount callerMount, as capturedCaller, built callerBuilt) {
+// the request of target names and marks deleted, on a mount whose path names a document. No route of
+// this build marks one: its delete removes only a document that holds nothing (markDeleted).
+func (rec *sideBySideRecording) deletedDocument(t *testing.T, w *callerWorld, mount callerMount, as capturedCaller, target func(t *testing.T) callerBuilt) {
 	t.Helper()
 	const detail = "a deleted document"
+	ofNone := sidebyside.Unmade{Kind: kindRefusal, Detail: detail, Reason: "its path names no document of an issue or a project"}
+	if !strings.Contains(mount.pattern, "/artifacts/{") {
+		rec.cannot(mount.name(), ofNone)
+		return
+	}
+	rec.kind, rec.detail = kindRefusal, detail
+	rec.setup(as.id)
+	built := target(t)
 	named := mount.pathValues(built.send.target)
 	owner := ""
 	switch {
@@ -383,11 +395,9 @@ func (rec *sideBySideRecording) deletedDocument(t *testing.T, w *callerWorld, mo
 		}
 	}
 	if owner == "" {
-		rec.cannot(mount.name(), sidebyside.Unmade{Kind: kindRefusal, Detail: detail, Reason: "its path names no document of an issue or a project"})
+		rec.cannot(mount.name(), ofNone)
 		return
 	}
-	rec.kind, rec.detail = kindRefusal, detail
-	rec.setup(as.id)
 	created := dispatchRequest(t, w.handler, http.MethodPost, owner+"/artifacts", map[string]string{
 		"name": "deleted-" + uuid.NewString()[:8] + ".md", "content": "# A document the run deletes\n\nIts one passage.\n",
 	}, "alice")

@@ -306,7 +306,7 @@ func mixedSearch(mount callerMount, target, project, cut, name string) (string, 
 // tag the route answered.
 func TestTheRecorderSendsAPlansRequestsInItsShares(t *testing.T) {
 	t.Parallel()
-	const read, write = "GET /api/v1/issues/{key}", "POST /api/v1/issues/{key}/comments"
+	const read, write = "GET /api/v1/issues/{key}/comments", "POST /api/v1/issues/{key}/comments"
 	service, iap := newServiceTokenIssuer(t), newCallerIAP(t)
 	shares := sidebyside.PlanRoute{Holes: []sidebyside.PlanHole{{Name: "key", Weights: []float64{0.5, 0.25}, Rest: 0.25}},
 		Callers: map[string]float64{"user": 0.7, "broker-token": 0.2, "anonymous": 0.1}, NotModified: 0.1, Statuses: map[string]int{"2xx": 1}}
