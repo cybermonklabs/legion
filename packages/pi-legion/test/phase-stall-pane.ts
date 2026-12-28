@@ -27,7 +27,8 @@ import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { gitBinary, jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 import { span } from "@legion/test-fixtures/wait";
-import { connect, headers, StringCodec } from "nats";
+import { headers } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { ACTIVITY_ROUTE, wakeReportsAfter } from "./activity-wakes";
 
 export const QUICK_LIMITS = {
@@ -576,7 +577,7 @@ async function stallPane(
       sessionID,
       subject: `notifications.agent.${sessionID}`,
       seq: relayed,
-      payload: StringCodec().encode(
+      payload: new TextEncoder().encode(
         roleLaneEnvelope(topic, summary, `stall-${relayed}-${randomUUID()}`)
       ),
     });
