@@ -491,10 +491,10 @@ func (h *privateHold) shownAgents(agents []legionagents.Agent) ([]legionagents.A
 	return shown, nil
 }
 
-func (h *privateHold) holdsRole(key string) bool {
+func (h *privateHold) holds(key string) (bool, error) {
 	project, _ := contracts.ParseRoleClaimKey(key)
 	refused, err := h.refuses(project)
-	return err != nil || !refused
+	return !refused, err
 }
 
 func (h *privateHold) roleRefusal(role string) *edgeRefusal {
@@ -558,7 +558,7 @@ func (h *privateHold) refusedTopics(sessionID string, topics []string) ([]string
 		}
 		out, err := h.topicRefused(sessionID, topic)
 		if err != nil {
-			return nil, "", err
+			return nil, "", fmt.Errorf("judge topic %s: %w", store.DiagnosticName(topic), err)
 		}
 		if out {
 			refused = append(refused, topic)
