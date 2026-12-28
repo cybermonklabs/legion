@@ -10,6 +10,7 @@ import (
 	"maps"
 	"mime"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -20,12 +21,12 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
@@ -38,6 +39,13 @@ const (
 )
 
 const layoutOlderLeakCheckTag = "leak-check-v45"
+
+func layoutLeakCheckTag(image, older string) string {
+	if image == older {
+		return layoutOlderLeakCheckTag
+	}
+	return ghroute.ReadsProvenCheckTag
+}
 
 func layoutSharedVolume(name string) bool {
 	return name == layoutRoleRuntimeVolume || name == layoutRoleSecretsVolume || name == layoutRoleBrokerKeysVolume
@@ -458,6 +466,11 @@ func layoutRequireWritten(pod, written corev1.PodSpec) error {
 	if got == nil || want == nil {
 		return fmt.Errorf("no %s container in the pod or its written template", runtime.IssuePodContainer)
 	}
+	var problems []error
+	if got.Image != want.Image || !slices.Equal(got.Command, want.Command) || !slices.Equal(got.Args, want.Args) {
+		problems = append(problems, fmt.Errorf("the roles container runs %s with %q %q; its written template runs %s with %q %q",
+			got.Image, got.Command, got.Args, want.Image, want.Command, want.Args))
+	}
 	writtenVolumes := make(map[string]corev1.Volume, len(written.Volumes))
 	for _, volume := range written.Volumes {
 		writtenVolumes[volume.Name] = volume
@@ -471,39 +484,58 @@ func layoutRequireWritten(pod, written corev1.PodSpec) error {
 	}
 	var gotMounts, wantMounts []string
 	for _, m := range got.VolumeMounts {
-		if _, ok := writtenVolumes[m.Name]; ok {
-			gotMounts = append(gotMounts, mount(m))
-		}
+		gotMounts = append(gotMounts, mount(m))
 	}
 	for _, m := range want.VolumeMounts {
 		wantMounts = append(wantMounts, mount(m))
 	}
-	var problems []error
 	if !slices.Equal(gotMounts, wantMounts) {
 		problems = append(problems, fmt.Errorf("the roles container mounts %q; its written template mounts %q", gotMounts, wantMounts))
 	}
 	for _, m := range want.VolumeMounts {
-		wantVolume, gotVolume := writtenVolumes[m.Name], podVolumes[m.Name]
-		if wantVolume.Secret != nil && wantVolume.Secret.DefaultMode == nil {
-			secret, mode := *wantVolume.Secret, corev1.SecretVolumeSourceDefaultMode
-			secret.DefaultMode = &mode
-			wantVolume.Secret = &secret
+		wantVolume, gotVolume := layoutDefaulted(writtenVolumes[m.Name]), layoutDefaulted(podVolumes[m.Name])
+		if wantVolume.PersistentVolumeClaim != nil || wantVolume.Ephemeral != nil {
+			if layoutVolumeKind(gotVolume.VolumeSource) != layoutVolumeKind(wantVolume.VolumeSource) {
+				problems = append(problems, fmt.Errorf("volume %s is a %s; its written template has a %s", m.Name,
+					layoutVolumeKind(gotVolume.VolumeSource), layoutVolumeKind(wantVolume.VolumeSource)))
+			}
+			continue
 		}
 		wantJSON, wantErr := json.Marshal(wantVolume)
 		gotJSON, gotErr := json.Marshal(gotVolume)
 		if err := errors.Join(wantErr, gotErr); err != nil {
 			return err
 		}
-		if wantVolume.Secret != nil || wantVolume.EmptyDir != nil {
-			if !bytes.Equal(gotJSON, wantJSON) {
-				problems = append(problems, fmt.Errorf("volume %s is %s; its written template has %s", m.Name, gotJSON, wantJSON))
-			}
-		} else if layoutVolumeKind(gotVolume.VolumeSource) != layoutVolumeKind(wantVolume.VolumeSource) {
-			problems = append(problems, fmt.Errorf("volume %s is a %s; its written template has a %s", m.Name,
-				layoutVolumeKind(gotVolume.VolumeSource), layoutVolumeKind(wantVolume.VolumeSource)))
+		if !bytes.Equal(gotJSON, wantJSON) {
+			problems = append(problems, fmt.Errorf("volume %s is %s; its written template has %s", m.Name, gotJSON, wantJSON))
 		}
 	}
 	return errors.Join(problems...)
+}
+
+func layoutDefaulted(volume corev1.Volume) corev1.Volume {
+	volume = *volume.DeepCopy()
+	if secret := volume.Secret; secret != nil && secret.DefaultMode == nil {
+		mode := corev1.SecretVolumeSourceDefaultMode
+		secret.DefaultMode = &mode
+	}
+	if configMap := volume.ConfigMap; configMap != nil && configMap.DefaultMode == nil {
+		mode := corev1.ConfigMapVolumeSourceDefaultMode
+		configMap.DefaultMode = &mode
+	}
+	if projected := volume.Projected; projected != nil {
+		if projected.DefaultMode == nil {
+			mode := corev1.ProjectedVolumeSourceDefaultMode
+			projected.DefaultMode = &mode
+		}
+		for _, source := range projected.Sources {
+			if token := source.ServiceAccountToken; token != nil && token.ExpirationSeconds == nil {
+				hour := int64(3600)
+				token.ExpirationSeconds = &hour
+			}
+		}
+	}
+	return volume
 }
 
 func layoutVolumeKind(source corev1.VolumeSource) string {
@@ -934,21 +966,6 @@ func layoutMustJSON(t *testing.T, value any) []byte {
 
 func TestLayoutOlderSlotsLivePodMatchesItsWrittenTemplate(t *testing.T) {
 	t.Parallel()
-	written := layoutWantOlderSlotsSpec()
-	written.Volumes = append(written.Volumes, corev1.Volume{Name: "config", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "legion-config"}}})
-	written.Containers[0].VolumeMounts = append(written.Containers[0].VolumeMounts, corev1.VolumeMount{Name: "config", MountPath: "/etc/legion", ReadOnly: true})
-	live := func() corev1.PodSpec {
-		pod := *written.DeepCopy()
-		mode := corev1.SecretVolumeSourceDefaultMode
-		pod.Volumes[len(pod.Volumes)-1].Secret.DefaultMode = &mode
-		pod.Volumes = append(pod.Volumes, corev1.Volume{Name: "kube-api-access-x1", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{}}})
-		pod.Containers[0].VolumeMounts = append(pod.Containers[0].VolumeMounts,
-			corev1.VolumeMount{Name: "kube-api-access-x1", MountPath: "/var/run/secrets/kubernetes.io/serviceaccount", ReadOnly: true})
-		return pod
-	}
-	if err := layoutRequireWritten(live(), written); err != nil {
-		t.Fatalf("a pod that runs its written template, with the cluster's own additions: %v", err)
-	}
 	volume := func(pod *corev1.PodSpec, name string) *corev1.Volume {
 		t.Helper()
 		at := slices.IndexFunc(pod.Volumes, func(v corev1.Volume) bool { return v.Name == name })
@@ -956,6 +973,30 @@ func TestLayoutOlderSlotsLivePodMatchesItsWrittenTemplate(t *testing.T) {
 			t.Fatalf("no volume %s", name)
 		}
 		return &pod.Volumes[at]
+	}
+	written := layoutWantOlderSlotsSpec()
+	written.Volumes = append(written.Volumes,
+		corev1.Volume{Name: "config", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "legion-config"}}},
+		corev1.Volume{Name: "agent-secrets-token", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
+			Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Audience: "agent-secrets.example", Path: "token"}}},
+		}}},
+		corev1.Volume{Name: "workspace", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "legion-a-1-workspace"}}})
+	written.Containers[0].VolumeMounts = append(written.Containers[0].VolumeMounts,
+		corev1.VolumeMount{Name: "config", MountPath: "/etc/legion", ReadOnly: true},
+		corev1.VolumeMount{Name: "agent-secrets-token", MountPath: "/var/run/legion/agent-secrets-token", ReadOnly: true},
+		corev1.VolumeMount{Name: "workspace", MountPath: "/workspace"})
+	live := func() corev1.PodSpec {
+		pod := *written.DeepCopy()
+		secretMode, projectedMode, hour := corev1.SecretVolumeSourceDefaultMode, corev1.ProjectedVolumeSourceDefaultMode, int64(3600)
+		volume(&pod, "config").Secret.DefaultMode = &secretMode
+		token := volume(&pod, "agent-secrets-token").Projected
+		token.DefaultMode = &projectedMode
+		token.Sources[0].ServiceAccountToken.ExpirationSeconds = &hour
+		volume(&pod, "workspace").PersistentVolumeClaim.ClaimName = "workspace-legion-a-1"
+		return pod
+	}
+	if err := layoutRequireWritten(live(), written); err != nil {
+		t.Fatalf("a pod that runs its written template, with the API server's defaults and the claim the controller binds: %v", err)
 	}
 	for _, tc := range []struct {
 		name   string
@@ -976,13 +1017,30 @@ func TestLayoutOlderSlotsLivePodMatchesItsWrittenTemplate(t *testing.T) {
 			pod.Containers[0].VolumeMounts = slices.DeleteFunc(pod.Containers[0].VolumeMounts,
 				func(m corev1.VolumeMount) bool { return m.Name == "agent-secrets-key-implementer" })
 		}, "agent-secrets-key-implementer"},
-		{"a role left out", func(pod *corev1.PodSpec) {
+		{"a role's mounts left out", func(pod *corev1.PodSpec) {
 			pod.Containers[0].VolumeMounts = slices.DeleteFunc(pod.Containers[0].VolumeMounts,
 				func(m corev1.VolumeMount) bool { return strings.HasSuffix(m.Name, "-architect") })
 		}, "launcher-architect"},
+		{"a role argument left out", func(pod *corev1.PodSpec) {
+			pod.Containers[0].Command = slices.Delete(pod.Containers[0].Command, 4, 6)
+		}, "runs"},
+		{"another image", func(pod *corev1.PodSpec) {
+			pod.Containers[0].Image = layoutTestCurrentImage
+		}, "runs"},
 		{"another kind of config volume", func(pod *corev1.PodSpec) {
 			volume(pod, "config").VolumeSource = corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "legion-config"}}}
 		}, "config"},
+		{"a broker token for another audience", func(pod *corev1.PodSpec) {
+			volume(pod, "agent-secrets-token").Projected.Sources[0].ServiceAccountToken.Audience = "elsewhere.example"
+		}, "agent-secrets-token"},
+		{"an injected service-account token", func(pod *corev1.PodSpec) {
+			pod.Volumes = append(pod.Volumes, corev1.Volume{Name: "kube-api-access-x1", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{}}})
+			pod.Containers[0].VolumeMounts = append(pod.Containers[0].VolumeMounts,
+				corev1.VolumeMount{Name: "kube-api-access-x1", MountPath: "/var/run/secrets/kubernetes.io/serviceaccount", ReadOnly: true})
+		}, "kube-api-access-x1"},
+		{"a workspace in memory", func(pod *corev1.PodSpec) {
+			volume(pod, "workspace").VolumeSource = corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
+		}, "workspace"},
 	} {
 		pod := live()
 		tc.change(&pod)
@@ -994,33 +1052,42 @@ func TestLayoutOlderSlotsLivePodMatchesItsWrittenTemplate(t *testing.T) {
 
 func TestLayoutLeakCheckDigestFollowsTheImagesPin(t *testing.T) {
 	t.Parallel()
-	lease, err := outboxTokens{}.ReadToken(context.Background(), appauth.Implement, leakCheckSetting.Repository.Owner())
+	dir := t.TempDir()
+	cfg, err := config.LoadForValidation(writeBurstableLiveConfig(t, dir, "LAYOUT", "192.0.2.10", layoutTestCurrentImage,
+		filepath.Join(dir, "kubeconfig"), "kind-layout", ""), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := &leakguard.Source{Repository: leakCheckSetting.Repository, API: serveLiveLeakCheck(t),
-		Token: func(context.Context) (string, error) { return lease.Token, nil }}
+	api := serveLiveLeakCheck(t)
 	served := map[string]string{}
-	for _, tag := range []string{layoutOlderLeakCheckTag, ghroute.ReadsProvenCheckTag} {
-		read, err := source.Get(t.Context(), tag)
-		if err != nil {
-			t.Fatalf("read the stand-in check at %s: %v", tag, err)
-		}
+	for _, image := range []string{layoutTestOlderImage, layoutTestCurrentImage} {
+		tag := layoutLeakCheckTag(image, layoutTestOlderImage)
 		setting, err := liveLeakCheckSettingAt(tag)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if read.ManifestSHA256 != setting.ManifestSHA256 {
-			t.Fatalf("the daemon reads the check at %s under the digest %s; the boot configured for that pin tells %s", tag, read.ManifestSHA256, setting.ManifestSHA256)
+		opts, err := burstableLiveOptions(cfg, setting, api, quietLogger(), ghrepo.MustParse("octocat/Hello-World"))
+		if err != nil {
+			t.Fatal(err)
 		}
-		served[tag] = read.ManifestSHA256
+		if opts.LeakCheck == nil {
+			t.Fatalf("the boot on %s has no leak-check reader for the setting %+v", image, opts.LeakCheckSetting)
+		}
+		check, err := opts.LeakCheck.Get(context.Background(), tag)
+		if err != nil {
+			t.Fatalf("the boot on %s reads the check at its pin %s: %v", image, tag, err)
+		}
+		if told := opts.LeakCheckSetting.ManifestSHA256; told != check.ManifestSHA256 {
+			t.Errorf("the boot on %s reads the check at its pin %s under the digest %s, but tells the role %s", image, tag, check.ManifestSHA256, told)
+		}
+		served[tag] = check.ManifestSHA256
 	}
 	head, err := liveLeakCheckSetting()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if head.ManifestSHA256 != served[ghroute.ReadsProvenCheckTag] || head.ManifestSHA256 == served[layoutOlderLeakCheckTag] {
-		t.Fatalf("the head's setting %s; served at %s %s and at %s %s", head.ManifestSHA256,
-			ghroute.ReadsProvenCheckTag, served[ghroute.ReadsProvenCheckTag], layoutOlderLeakCheckTag, served[layoutOlderLeakCheckTag])
+	if len(served) != 2 || head.ManifestSHA256 != served[ghroute.ReadsProvenCheckTag] || head.ManifestSHA256 == served[layoutOlderLeakCheckTag] {
+		t.Fatalf("the pins are served %v, and burstableLiveRuntime's default tells %s; want the head pin's digest, which differs from the older pin's",
+			served, head.ManifestSHA256)
 	}
 }

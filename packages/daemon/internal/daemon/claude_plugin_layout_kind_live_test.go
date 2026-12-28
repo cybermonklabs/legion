@@ -35,7 +35,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -272,19 +271,16 @@ func (r *layoutCaptureRun) configuration(image string) config.Config {
 	if err != nil {
 		r.t.Fatalf("load the capture's configuration: %v", err)
 	}
-	tag := ghroute.ReadsProvenCheckTag
-	if image == layoutOlderImage {
-		tag = layoutOlderLeakCheckTag
-	}
-	if cfg.LeakCheck, err = liveLeakCheckSettingAt(tag); err != nil {
-		r.t.Fatal(err)
-	}
 	return cfg
 }
 
 func (r *layoutCaptureRun) boot(name, image string, rc *rest.Config) {
 	r.cfg = r.configuration(image)
 	cfg := r.cfg
+	leakCheck, err := liveLeakCheckSettingAt(layoutLeakCheckTag(image, layoutOlderImage))
+	if err != nil {
+		r.t.Fatal(err)
+	}
 	timers := map[string]string{}
 	for _, variable := range layoutStallTimers {
 		timers[variable] = os.Getenv(variable)
@@ -299,7 +295,7 @@ func (r *layoutCaptureRun) boot(name, image string, rc *rest.Config) {
 		runtime: func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, roleApps appauth.RoleApps,
 			_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 			held func() bool) (runtime.Runtime, error) {
-			rt, _, err := burstableLiveRuntime(ctx, cfg, rc, listener, r.leakCheck, r.log, burstableLiveRepository, func(opts *sandbox.Options) {
+			rt, _, err := burstableLiveRuntimeAt(ctx, cfg, leakCheck, rc, listener, r.leakCheck, r.log, burstableLiveRepository, func(opts *sandbox.Options) {
 				opts.Store, opts.StreamURL, opts.Agent = st, address, nil
 				opts.KeptPodStart = keptPodStart(st, opts.Project)
 				opts.ProjectReleaseHolds = held

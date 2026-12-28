@@ -12,7 +12,8 @@ bash scripts/e2e/claude-plugin-layout-kind.sh
 The head boot runs a published worker image, which the script resolves by digest through `kind_sandbox_worker_image`.
 When the checkout differs from an ancestor only in the driver package's Go tests (`packages/daemon/internal/daemon/*_test.go`) and under `scripts/e2e`, set `CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT=<commit>` to that ancestor, and the head boot uses the ancestor's image; no image is built.
 Otherwise the script uses the image of the checkout's own commit, which must be published first: `gh workflow run release.yaml --repo cybermonklabs/legion --ref main -f source_commit=<full-commit-sha>` starts that build, for those allowed to run it, and its test image publisher pushes the image.
-In both cases the script refuses a checkout that differs from the image's commit outside those paths: in the commits between them, compared with renames split into deletion and addition, in an uncommitted change, or in any untracked or ignored file of the checkout other than the `node_modules/` trees that `bun` installs from the tracked lockfiles, which the script's own broker step leaves.
+In both cases the script refuses a checkout that differs from the image's commit outside those paths: in the commits between them, compared with renames split into deletion and addition, in an uncommitted change, or in any untracked or ignored file of the checkout.
+It passes untracked and ignored paths under a `node_modules/` directory, where the broker step's `bun install` writes from the tracked lockfiles; it matches the path only and does not check what those directories hold.
 It also refuses an image commit that is not an ancestor of `HEAD`, and a driver package that embeds files by a pattern that could take in a test file.
 Go builds leave test files out and no stage of the worker image copies `scripts/e2e`, so that image holds the checkout's code; the driver, and the daemon it boots, are built from the checkout itself.
 Run it from a clean checkout, and keep `CLAUDE_PLUGIN_LAYOUT_KIND_EVIDENCE_DIR` outside it.
@@ -62,11 +63,14 @@ The client records each template it rewrote, by Sandbox, once the API accepts th
 Each image pins its shared public leak check in `LEGION_LEAK_CHECK_TAG`: the older image `leak-check-v45`, the head image `ghroute.ReadsProvenCheckTag`.
 The manifest covers `gitleaks.toml` only from `leak-check-v69`, so the two pins have different digests, and a daemon refuses a new pod whose pin's digest is not its deployment's.
 As the older daemon that built A's pod did, the older boot configures the digest of the older pin; the head boot configures the head pin's.
+The driver passes each boot's setting to `burstableLiveRuntimeAt`, and the other kind proofs keep the head pin's through `burstableLiveRuntime`; a unit test reads the stand-in check at each pin through the options a boot's runtime is built from and requires the digest those options tell a role.
 When the head boot starts a role again in A's kept pod, it tells the role the digest that pod's own pin was served.
 
 The driver checks Agent Sandbox installation and each launch's pod UID, requested image, actual imageID, gVisor runtime and zero container restarts explicitly.
 On each captured pod of the older image (A's first launch, its adoption and its retry) it also requires that older layout.
-The pod's roles container must mount exactly what the first boot wrote for its Sandbox, and each of those Secret and `emptyDir` volumes must equal the written one, so the roles, GitHub owners, `role-homes` source and broker key mounts are the ones the head daemon asked for.
+The pod's roles container must run the written image, command and arguments, so the same `--role` list, and mount exactly what the first boot wrote for its Sandbox, with no mount added; the template turns off the service account token mount, so Kubernetes adds none.
+Each Secret, `emptyDir`, projected and ConfigMap volume it mounts must equal the written one once the API server's defaults for file modes and token lifetimes are applied, so the GitHub owners, `role-homes` source, broker key and broker token audiences are the ones the head daemon asked for.
+A disk claim volume must be a claim of the same kind, since the Sandbox controller binds its claims.
 The layout itself must have no head-layout volume.
 It must keep the head's roles directory and `role-homes` mount, and give each role its own volumes and mounts, a launcher Secret named `<sandbox>-<role>-boot` with only the token item, the Secret mode, GitHub owner files in `hosts.yml` and `config.yml` pairs at their keys' paths, and the broker key size.
 Actual imageIDs must match the node's recorded CRI identity of the loaded digest.
