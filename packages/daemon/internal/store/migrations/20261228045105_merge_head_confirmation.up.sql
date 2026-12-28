@@ -5,7 +5,7 @@
 -- begin;
 -- alter table pull_requests drop column head_confirmed;
 -- alter table issues drop column merge_head_confirmed;
--- delete from schema_version where version = 20261225095322;
+-- delete from schema_version where version = 20261228045105;
 -- commit;
 alter table issues add column merge_head_confirmed boolean not null default false;
 alter table pull_requests add column head_confirmed boolean not null default false;
