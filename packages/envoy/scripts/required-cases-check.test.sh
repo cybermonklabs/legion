@@ -36,7 +36,7 @@ expect() {
 }
 
 both='^(TestFirst|TestSecond)$'
-append=TestAnAppendWaitsAtMostOneFillBatchWithThePairStored
+append=TestTheStoredPairTriggerKeepsEachAppendAndPrintsItsCost
 expect 'both ran' 0 'each of the 2 listed tests ran once' 'TestSecond TestFirst' -test.paniconexit0 -test.run "$both"
 expect 'both ran, one argument' 0 'each of the 2 listed tests ran once' 'TestFirst TestSecond' "-test.run=$both" -test.timeout 30s
 expect 'an allowed skip' 0 'each of the 2 listed tests ran once' "TestFirst $append:SKIP" -test.run "^(TestFirst|$append)\$"
