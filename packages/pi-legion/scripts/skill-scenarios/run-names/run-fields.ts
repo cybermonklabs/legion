@@ -36,8 +36,8 @@ export function ownerCaseNames(list: string, text: string): string[] {
   return cases.map((kase: unknown, at) => {
     const name =
       typeof kase === "object" && kase !== null && "case" in kase ? kase.case : undefined;
-    if (typeof name !== "string" || name === "")
-      throw new Error(`${list}: owner case ${at} has no name`);
+    if (typeof name !== "string" || !/^[a-z][a-z0-9]*$/.test(name))
+      throw new Error(`${list}: owner case ${at} has no name of lowercase letters and digits`);
     return name;
   });
 }

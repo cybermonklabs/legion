@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { timeLeft } from "@legion/test-fixtures/wait";
-import { OWNER_CASES_ARMS } from "../owner-cases-contracts";
+import { OWNER_CASES_ARMS, OwnerCases } from "../owner-cases-contracts";
 import {
   FAMILIES,
   OWNER_WALK_FORMS,
@@ -11,7 +11,7 @@ import {
 } from "../scored-runs-contracts";
 import { SCORED_SCENARIOS } from "../scored-scenarios";
 import { SCRIPT_RUN } from "../test-limit";
-import { OWNER_CASE_NAMES } from "./run-fields";
+import { OWNER_CASE_NAMES, ownerCaseNames } from "./run-fields";
 import {
   BATCH_SCENARIOS,
   FORWARD_WORLDS,
@@ -35,6 +35,23 @@ test("run-fields.ts reads the owner cases that the contracts read, and loads onl
   expect(
     (JSON.parse(loaded.stdout.toString()) as string[]).map((file) => path.basename(file)).toSorted()
   ).toEqual(["run-fields.ts", "run-name-parts.ts", "scored-scenarios.ts"]);
+});
+
+test("run-fields.ts refuses each owner case list whose names the contracts refuse", () => {
+  const valid = OWNER_CASES[0];
+  expect(ownerCaseNames("valid", JSON.stringify([valid]))).toEqual([valid.case]);
+  for (const list of [
+    {},
+    [null],
+    [{ ...valid, case: undefined }],
+    [{ ...valid, case: "" }],
+    [{ ...valid, case: "made-up" }],
+    [{ ...valid, case: "Madeup" }],
+    [{ ...valid, case: "9lives" }],
+  ]) {
+    expect(() => OwnerCases.parse(list)).toThrow();
+    expect(() => ownerCaseNames("refused", JSON.stringify(list))).toThrow("refused");
+  }
 });
 
 test("runFields reads back the parts of each name that the scenario and case tables make, and refuses the rest", () => {
