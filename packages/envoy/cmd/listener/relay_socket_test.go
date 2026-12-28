@@ -1531,7 +1531,9 @@ func TestTheRelaySocketPassesTheSessionsOwnFormsShownUnderItsAgentSubject(t *tes
 			t.Fatalf("publish a frame shown under %s: %v", fault.shown, err)
 		}
 	}
-	if err := publisher.FlushWithContext(testwait.Context(t)); err != nil {
+	flushed, release := clock.WithShownDeadline(testwait.Context(t))
+	t.Cleanup(release)
+	if err := publisher.FlushWithContext(flushed); err != nil {
 		t.Fatalf("flush the frames: %v", err)
 	}
 	marker, _ := rig.owner.storeEvent(t, own)
