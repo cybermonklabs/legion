@@ -1439,6 +1439,25 @@ func TestTheControlStoreCrossesIntoCLIENTSAsDispatchsTwoReadsAlone(t *testing.T)
 	}
 }
 
+func TestThePresenceBucketCrossesIntoCLIENTSWithNoConsumerCall(t *testing.T) {
+	t.Parallel()
+	contained := declared(t, StepContainment, Inputs{})
+	require.Equal(t, "PRESENCE", holderOf(contained, "KV_envoy_presence"))
+	crossed := map[string]Response{}
+	for _, e := range mustAccount(t, contained, "PRESENCE").ServiceExports {
+		if slices.Contains(e.To, "CLIENTS") {
+			crossed[e.Subject] = e.Response
+		}
+	}
+	require.Equal(t, map[string]Response{
+		"$JS.FC.KV_envoy_presence.>":               {},
+		"$KV.envoy_presence.>":                     {},
+		"$JS.API.STREAM.INFO.KV_envoy_presence":    {},
+		"$JS.API.STREAM.MSG.GET.KV_envoy_presence": {},
+		"$JS.API.DIRECT.GET.KV_envoy_presence":     {Type: topology.ResponseStream},
+	}, crossed, "the services PRESENCE exports to CLIENTS; a consumer call among them could change a reader of fan-out's")
+}
+
 func TestTheMarkStoresHaveNoOrdinaryCLIENTSImportsAtContainment(t *testing.T) {
 	t.Parallel()
 	first := declared(t, StepFirstHold, Inputs{})

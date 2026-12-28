@@ -3,6 +3,8 @@ package natsgrant_test
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -114,4 +116,29 @@ func requirePublishRefused(t *testing.T, refusal error, subject string) {
 	t.Helper()
 	require.ErrorIs(t, refusal, natsgo.ErrPermissionViolation, "the server did not refuse the publish to %s", subject)
 	require.ErrorContains(t, refusal, `Publish to "`+subject+`"`)
+}
+
+func TestDispatchReadsPresenceAndHoldsNoOtherCallOnIt(t *testing.T) {
+	t.Parallel()
+	grant := natsgrant.Dispatch("example-dispatch")
+	stream := "KV_" + native.PresenceBucket
+	reads := []string{"$JS.API.STREAM.INFO." + stream, "$JS.API.STREAM.MSG.GET." + stream, "$JS.API.DIRECT.GET." + stream}
+	var named []string
+	for _, entry := range slices.Concat(grant.Publish, grant.PublishDeny, grant.Subscribe, grant.SubscribeDeny) {
+		if strings.Contains(entry, native.PresenceBucket) {
+			named = append(named, entry)
+		}
+	}
+	require.Equal(t, reads, named, "Dispatch's entries that name the presence bucket")
+	for _, read := range reads {
+		require.True(t, publishes(grant, read), "Dispatch does not publish %s", read)
+	}
+	for _, call := range []string{
+		"$KV." + native.PresenceBucket + ".>",
+		"$JS.API.CONSUMER.CREATE." + stream + ".>",
+		"$JS.API.STREAM.UPDATE." + stream,
+		"$JS.API.DIRECT.GET." + stream + ".>",
+	} {
+		require.False(t, allowsSomeOf(grant, call), "Dispatch publishes a subject of %s", call)
+	}
 }
