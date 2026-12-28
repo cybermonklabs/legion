@@ -294,6 +294,10 @@ It works on Linux with an x86-64 processor.
 
 - `incremental-engine show --store <dir> <unit>` prints the records of a unit with all that it asked, and with what is never compared, such as the other permission bits of a file.
 
+- `--by <name>=<text>`, such as `--by directory=/work/project`, says who made a record, and is no question.
+  A unit kept on a record that was made with another text for a name given now says that text, as in `kept      demo/clean: from directory=/old/project: nothing that it used changed; …`.
+  A name that the record does not have says nothing.
+
 - With `INCREMENTAL_PROFILE=1` in its environment, the engine writes one line at its end on standard error: `{"profile": …}`.
   It gives the wall time, the engine's CPU time, the CPU time of the plug-in and all that it started, and the largest memory.
   It splits the time into looks at files, digests of their bytes, reading the records, reading the layers, waiting for the plug-in, and writing to the store.

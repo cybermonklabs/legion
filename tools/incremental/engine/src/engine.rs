@@ -368,6 +368,7 @@ impl<'a> Engine<'a> {
                     record: record.first().to_owned(),
                     observed_by,
                     outputs: record.outputs.clone(),
+                    by: record.maker.by.clone(),
                 }),
                 Err(why) => reasons.push(format!("{unit}: {why}")),
             }

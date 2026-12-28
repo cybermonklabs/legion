@@ -112,6 +112,45 @@ fn a_run_that_is_not_watched_gives_results_and_keeps_nothing() {
     assert_eq!(project.ran(), NONE, "the record of the watched run is still there");
 }
 
+/// A unit kept on a record that was made with another text for a name given now with `--by` says the text of its record, as
+/// where it was made. Nothing runs for it, and a name that its record does not have says nothing.
+#[test]
+fn a_unit_kept_on_a_record_made_with_another_by_says_so() {
+    let scratch = Scratch::new();
+    for checkout in ["a", "b"] {
+        scratch.write(&format!("{checkout}/in.txt"), "the same");
+    }
+    let plugin = ["--watch", "--", env!("CARGO_BIN_EXE_marked-plugin"), "one=read:in.txt"];
+    let run = |checkout: &str, options: &[&str]| {
+        let root = scratch.path(checkout);
+        let done = Command::new(env!("CARGO_BIN_EXE_incremental-engine"))
+            .arg("run")
+            .args(options)
+            .arg("--store")
+            .arg(scratch.store_dir())
+            .arg("--root")
+            .arg(&root)
+            .arg("--by")
+            .arg(format!("directory={}", root.display()))
+            .args(plugin)
+            .output()
+            .unwrap();
+        let said = String::from_utf8(done.stdout).unwrap();
+        assert!(done.status.success(), "{said} {}", String::from_utf8_lossy(&done.stderr));
+        said
+    };
+    let a = scratch.path("a").display().to_string();
+    let from_a = format!("kept      one: from directory={a}: nothing that it used changed");
+    let here = "kept      one: nothing that it used changed";
+    assert!(run("a", &[]).starts_with("ran"));
+    let elsewhere = run("b", &[]);
+    assert!(elsewhere.starts_with(&from_a), "{elsewhere}");
+    let back = run("a", &[]);
+    assert!(back.starts_with(here), "{back}");
+    let other = run("b", &["--by", "other=text"]);
+    assert!(other.starts_with(&from_a), "only a name that the record has counts: {other}");
+}
+
 #[test]
 fn a_plug_in_that_is_not_watched_gets_the_variables_that_are_named() {
     let mut project = Project::new(&["env=shell:echo \"$DEMO_LEVEL\" > level.txt"], &[]);
