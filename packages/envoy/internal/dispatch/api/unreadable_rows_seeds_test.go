@@ -388,6 +388,11 @@ func (s *unreadableRowSeeds) keyed(private unreadableRowPlace) ([]unreadableRowW
 		s.as("PUT /api/v2/comments/{id}/state resolved", repeated, s.comment("A remark resolved under a key through /api/v2.")),
 		s.as("POST /api/v1/comments/{id}/reopen", repeated, s.resolvedComment("A remark reopened under a key through /api/v1.")),
 		s.as("PUT /api/v2/comments/{id}/state open", repeated, s.resolvedComment("A remark reopened under a key through /api/v2.")),
+		s.as("PATCH /api/v1/asks/{id}", repeated, s.question("Which way, reworded under a key through /api/v1?")),
+		s.as("PATCH /api/v2/asks/{id} question", repeated, s.question("Which way, reworded under a key through /api/v2?")),
+		s.as("POST /api/v1/asks/{id}/answer", repeated, s.question("Which way, answered under a key through /api/v1?")),
+		s.as("POST /api/v1/asks/{id}/resolve", repeated, s.question("Which way, resolved under a key through /api/v1?")),
+		s.as("POST /api/v1/asks/{id}/decline", repeated, s.question("Which way, declined under a key through /api/v1?")),
 	}
 	rows := make([]unreadableRowSeeded, len(writes))
 	keys := make([]string, len(writes))
