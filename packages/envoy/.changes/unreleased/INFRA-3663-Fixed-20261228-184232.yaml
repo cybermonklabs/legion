@@ -13,13 +13,14 @@ body: |-
   the claim stays and the repair logs
   `dispatch ci loss recovery: a lapsed claim's answer is stored, so the claim stays`; where it does
   not, the claim is released under the object's lock before that pass's reads, the repair logs
-  `dispatch ci loss recovery: released a lapsed claim`, its receipt is owed again and its object is
-  read once more in that pass. A read whose object request never went out still releases its claim
+  `dispatch ci loss recovery: released a lapsed claim`, its receipt is owed again and its object can
+  be read again in that pass. A loss range that has finished is not opened again, so a claim whose
+  answer was lost in the last 30 minutes of the range's coverage window is not read again. A read whose object request never went out still releases its claim
   at once, now under the object's lock, so a receipt that arrives during the release no longer
   keeps the released claim. A stored answer that applies after its claim was released, or under a
   later read's claim, still settles the receipt. Each pass gives a claim with no time, one an older
-  release took, the time of that pass, so such a claim is read once more 30 minutes after the
-  release rolls out unless its answer arrives first. The search for a lapsed claim's answer starts
+  release took, the time of that pass, so such a claim lapses 30 minutes after the release rolls
+  out unless its answer arrives first. The search for a lapsed claim's answer starts
   at the earliest time any receipt of the claim records for its answer, less 5 minutes of clock
   skew, or at the subject's first message where one of them records none, as a claim an older
   release took or one this migration timed; where a later pass finds an earlier start, the search
