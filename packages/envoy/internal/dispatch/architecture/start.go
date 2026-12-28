@@ -84,7 +84,7 @@ func syncAll(ctx context.Context, importer *Importer) {
 func (i *Importer) unreadSources(ctx context.Context) ([]EnabledSource, error) {
 	rows, err := i.store.Pool.Query(ctx, `
 		select project_key, repo from architecture_sources
-		where enabled and succeeded_at is null
+		where enabled
 		order by project_key, id
 	`)
 	var sources []EnabledSource
