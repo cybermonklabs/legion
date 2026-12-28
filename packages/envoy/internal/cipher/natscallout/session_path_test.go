@@ -420,6 +420,17 @@ func TestAProgramTooOldForItsSessionsPathGetsTwoSubscribesAlone(t *testing.T) {
 	}
 }
 
+func TestAProgramTooOldForItsSessionsPathGetsNothingOfWiderRights(t *testing.T) {
+	t.Parallel()
+	wider, err := natsgrant.Session("ses_old")
+	require.NoError(t, err)
+	wider.Subscribe = append(wider.Subscribe, "notifications.role.example.>")
+	grant, err := pathGrant(Deps{NativeGrant: fixtureNativeGrant}, "ses_old", sessionpath.Admission{Path: sessionpath.Native, TwoSubscribes: true}, wider)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"notifications.envoy.deliver.ses_old", "agentstream.ses_old.control"}, grant.Subscribe)
+	require.Equal(t, []string{">"}, grant.PublishDeny)
+}
+
 func TestAnActorIsRefusedUntilItIsMovedAndThenAdmittedWithTheSameToken(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)

@@ -62,8 +62,12 @@ func pathGrant(deps Deps, session string, admission sessionpath.Admission, today
 	case !admission.Path.Known():
 		return unknown(fmt.Errorf("natscallout: this release knows no path %q", admission.Path))
 	case admission.TwoSubscribes:
-		today.PublishDeny = []string{">"}
-		return today, nil
+		subscribes, err := natsgrant.Session(session)
+		if err != nil {
+			return unknown(err)
+		}
+		subscribes.PublishDeny = []string{">"}
+		return subscribes, nil
 	case admission.Path == sessionpath.Legacy:
 		return today, nil
 	case deps.NativeGrant == nil:
