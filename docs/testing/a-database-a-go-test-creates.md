@@ -109,7 +109,8 @@ The first 16 hex digits come from the embedded migration files (`store.Migration
 The last 12 hex digits come from the login.
 Only the owner of a database, or a superuser, can copy a database that is not marked as a template, so each login makes and copies its own.
 Every test process of that login on that server clones the same template.
-Like a booted server's database, that template holds the `text_trees` partition of this build's display-tree version, so two first stores in one test never race to make it.
+Like a booted server's database, that template holds the `text_trees` partition of this build's display-tree version, so two first stores at that version in a clone of it never race to make it.
+A database from `OpenFrom`, or a test that raises the version, starts without it.
 A test of a boot or a store that finds no such partition removes it from its own database with `storetest.DropTextTreePartition`.
 
 `storetest.Main` and `storetest.Run` find or make Open's template in `TestMain`, before the first test, where `DISPATCH_TEST_DATABASE_URL` is set and the run is not `go test -list`.

@@ -395,6 +395,16 @@ func TestTwoFirstStoresInAFreshDatabaseBothLandWhileOneIsHeld(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
+	version := pmdoc.DisplayTreeVersionNow()
+	partitions, err := store.TextTreePartitions(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("read the partitions of a fresh database: %v", err)
+	}
+	if !slices.ContainsFunc(partitions, func(p store.TextTreePartition) bool {
+		return p.From <= version && version < p.To && !p.DetachPending
+	}) {
+		t.Errorf("a fresh database holds the partitions %+v, want one attached for version %d, so that no first store makes it", partitions, version)
+	}
 	hold := partitionKeyHold{taken: make(chan struct{}), release: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(hold.release) })
 	defer release()
@@ -418,7 +428,7 @@ func TestTwoFirstStoresInAFreshDatabaseBothLandWhileOneIsHeld(t *testing.T) {
 		t.Errorf("the first store: %v", err)
 	}
 	for _, text := range texts {
-		if _, held := partitionOf(t, database, text, pmdoc.DisplayLatest, pmdoc.DisplayTreeVersionNow()); !held {
+		if _, held := partitionOf(t, database, text, pmdoc.DisplayLatest, version); !held {
 			t.Errorf("no tree of %q is stored", text)
 		}
 	}
