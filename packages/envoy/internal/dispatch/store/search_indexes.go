@@ -185,7 +185,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		return nil, err
 	}
 	locking := s.locking
-	locking.WatchConn = s.indexBuildWatchConn(conns)
+	locking.WatchConn = s.indexBuildWatchConn(s.Pool)
 	var configLiteral string
 	var heldRows, readRows, keysTaken bool
 	for _, index := range ranking.needs(indexes) {
