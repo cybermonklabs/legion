@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -271,7 +272,9 @@ func TestTheHistoricalMigrationWaitsForAnOpenWrite(t *testing.T) {
 				t.Fatalf("%s: %v", row.write, err)
 			}
 			migrations, migration := shippedMigrations(t), historicalSessionMigration(t)
-			fake := underLocking(database, 0)
+			// The runner's lock watch arms a timer on this clock too, after a 25th of the lock timeout. Of the default
+			// timeout that is LockRefusedRetryPause, so the wait below could end before the refusal.
+			fake := underLocking(database, 30*time.Second)
 			pause := fake.Now().Add(pgmigrate.LockRefusedRetryPause)
 			applied := make(chan error, 1)
 			go func() { applied <- database.applyMigration(ctx, migrations, migration) }()
