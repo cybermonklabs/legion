@@ -374,8 +374,6 @@ func (l *taskProgressLoop) awaitRounds(t *testing.T, n int, what string) {
 	})
 }
 
-// awaitNoDriftLeft waits for a round that left no issue owed. A limit that ends a round's owe step
-// or pass leaves its issues owed, and the round still ends; the retry after it owes and counts them.
 func (l *taskProgressLoop) awaitNoDriftLeft(t *testing.T, what string) {
 	t.Helper()
 	testwait.Until(t, what, func() (string, bool) {
