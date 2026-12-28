@@ -687,6 +687,7 @@ linters:
             - "!**/internal/dispatch/texttrees/*.go"
             - "!**/internal/dispatch/textversions/*.go"
             - "!**/internal/dispatch/textversions/textversionstest/*.go"
+            - "!**/internal/dispatch/upkeep/*.go"
             - "!**/internal/dispatch/workflowstore/*.go"
             - "!**/internal/dispatch/xidwindowtest/*.go"
           deny:
