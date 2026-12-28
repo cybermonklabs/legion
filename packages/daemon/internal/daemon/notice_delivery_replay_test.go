@@ -124,14 +124,14 @@ func replayDaemonNotice(t *testing.T, trace modelreplay.Trace, firstStatus int, 
 		if wantRows == 0 {
 			return nil
 		}
-		var attempts int64
+		var attempts, refusals int64
 		var nextAt time.Time
 		var leaseToken, lastError string
 		var hasFirst bool
 		var first record.FirstPublish
-		err := delivery.pool.QueryRow(t.Context(), `select attempts, next_at, lease_token, last_error,
+		err := delivery.pool.QueryRow(t.Context(), `select attempts, refusals, next_at, lease_token, last_error,
 			first_publish is not null, coalesce(first_publish, '{}'::jsonb)
-			from outbox where id = $1`, rowID).Scan(&attempts, &nextAt, &leaseToken, &lastError, &hasFirst, &first)
+			from outbox where id = $1`, rowID).Scan(&attempts, &refusals, &nextAt, &leaseToken, &lastError, &hasFirst, &first)
 		if err != nil {
 			return fmt.Errorf("read retained outbox row %d: %w", rowID, err)
 		}
@@ -139,8 +139,8 @@ func replayDaemonNotice(t *testing.T, trace modelreplay.Trace, firstStatus int, 
 			return fmt.Errorf("row %d has attempts=%d lease=%q, want %d released attempts", rowID, attempts, leaseToken, publishes)
 		}
 		if publishes == 0 {
-			if hasFirst || nextAt.After(clock) || lastError != "" {
-				return fmt.Errorf("unsent row %d has first publish=%v next_at=%v last_error=%q", rowID, hasFirst, nextAt, lastError)
+			if hasFirst || refusals != 0 || nextAt.After(clock) || lastError != "" {
+				return fmt.Errorf("unsent row %d has first publish=%v refusals=%d next_at=%v last_error=%q", rowID, hasFirst, refusals, nextAt, lastError)
 			}
 			return nil
 		}
@@ -152,8 +152,12 @@ func replayDaemonNotice(t *testing.T, trace modelreplay.Trace, firstStatus int, 
 				return fmt.Errorf("row %d retained error %q after the first send, want %q", rowID, lastError, expected)
 			}
 		}
-		if !hasFirst || first != firstPublish {
-			return fmt.Errorf("row %d did not preserve its first publish in PostgreSQL: %+v", rowID, first)
+		if firstStatus == http.StatusNotFound {
+			if hasFirst || refusals != 1 {
+				return fmt.Errorf("row %d after a definitive refusal has first publish=%v refusals=%d, want no first publish and one refusal", rowID, hasFirst, refusals)
+			}
+		} else if !hasFirst || refusals != 0 || first != firstPublish {
+			return fmt.Errorf("row %d after an uncertain publish has first publish=%+v refusals=%d, want %+v and no refusal", rowID, first, refusals, firstPublish)
 		}
 		return nil
 	}
@@ -164,18 +168,26 @@ func replayDaemonNotice(t *testing.T, trace modelreplay.Trace, firstStatus int, 
 		if got.err != nil || got.method != http.MethodPost || got.path != "/v1/messages/publish" || json.Unmarshal([]byte(got.body), &request) != nil {
 			t.Fatalf("publish carried %s %s with body %q, read error %v", got.method, got.path, got.body, got.err)
 		}
-		if request.Topic != daemonNoticeReplayTopic || request.DedupeKey != rowKeyOnWire || request.Keep == nil || *request.Keep ||
+		wantKey := rowKeyOnWire
+		if publishes == 1 && firstStatus == http.StatusNotFound {
+			wantKey += ":r1"
+		}
+		if request.Topic != daemonNoticeReplayTopic || request.DedupeKey != wantKey || request.Keep == nil || *request.Keep ||
 			request.KeepFor != "" || request.SourceSession != "" || request.Handoff == nil || *request.Handoff ||
 			request.Message != "catch-up on LEGION-1" || request.Payload == nil {
-			t.Fatalf("publish of row %d under %s sent the wrong role envelope: %s", rowID, rowKeyOnWire, got.body)
+			t.Fatalf("publish of row %d under %s sent the wrong role envelope: %s", rowID, wantKey, got.body)
 		}
-		want := record.FirstPublish{DedupeKey: rowKeyOnWire, Message: request.Message, Payload: *request.Payload}
+		want := record.FirstPublish{DedupeKey: wantKey, Message: request.Message, Payload: *request.Payload}
 		if got.recordErr != nil || got.recorded != want {
 			t.Fatalf("row %d had first publish %+v when the HTTP request arrived, want %+v (read error %v)", rowID, got.recorded, want, got.recordErr)
 		}
 		publishes++
 		if publishes != 1 {
-			if got.body != firstBody {
+			if firstStatus == http.StatusNotFound {
+				if !strings.Contains(*request.Payload, `"artifact":"artifact-spec","version":8`) {
+					t.Fatalf("recomposed catch-up after a refusal omits spec version 8: %s", *request.Payload)
+				}
+			} else if got.body != firstBody {
 				t.Fatalf("retry of row %d changed its first HTTP body\nfirst: %s\nretry: %s", rowID, firstBody, got.body)
 			}
 			return
