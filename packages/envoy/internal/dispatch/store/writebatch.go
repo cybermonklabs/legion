@@ -18,6 +18,7 @@ type WriteBatch struct {
 	ownerRules []OwnerRule
 	switches   []ownerSwitches
 	asOwner    bool
+	rule       OwnerRule
 }
 
 type lastStatement struct {
@@ -25,6 +26,7 @@ type lastStatement struct {
 	values  []any
 	build   func(values []any) (what, sql string, args []any)
 	asOwner bool
+	rule    OwnerRule
 }
 
 // QueueLast groups values by key and execution role, then builds one statement per group after
@@ -37,7 +39,7 @@ func (b *WriteBatch) QueueLast(key string, value any, build func(values []any) (
 			return
 		}
 	}
-	b.last = append(b.last, &lastStatement{key: key, values: []any{value}, build: build, asOwner: b.asOwner})
+	b.last = append(b.last, &lastStatement{key: key, values: []any{value}, build: build, asOwner: b.asOwner, rule: b.rule})
 }
 
 type runContextKey struct{}
@@ -148,7 +150,7 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	for _, statement := range last {
 		what, sql, args := statement.build(statement.values)
 		if statement.asOwner {
-			queueAsOwner(b, func(b *WriteBatch) { b.Queue(what, sql, args...) })
+			queueAsOwner(b, statement.rule, func(b *WriteBatch) { b.Queue(what, sql, args...) })
 		} else {
 			b.Queue(what, sql, args...)
 		}
@@ -166,6 +168,11 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	if len(switches) > 0 && requestRoleOf(tx) == nil {
 		queued, builds = withoutSwitches(queued, builds, switches)
 		switches = nil
+	}
+	for _, step := range switches {
+		for _, query := range queued[step.to+1 : step.back] {
+			noteOwnerStatement(ctx, step.rule, query.SQL)
+		}
 	}
 	measured := make([]int, len(queued))
 	for index := range measured {

@@ -42,6 +42,9 @@ func learnOwnerRunFunctions(ctx context.Context, template string, q store.Querye
 	for _, name := range names {
 		ownerRunFunctions.names[strings.ToLower(name)] = true
 	}
+	if err := learnRoleFunctions(ctx, q); err != nil {
+		return err
+	}
 	ownerRunFunctions.templates[template] = true
 	return nil
 }
