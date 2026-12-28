@@ -507,7 +507,7 @@ _DISPATCH_TEST_PARTS = [
             of = "dispatch_test",
             case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_alone_test.tsv",
             deadline = 120,
-            services = ["postgres"],
+            services = ["postgres_dispatch"],
             shared = True,
         ),
     ),
@@ -539,7 +539,7 @@ _DISPATCH_TEST_PARTS = [
             timeout = "moderate",
             of = "dispatch_test",
             deadline = 120,
-            services = ["postgres"],
+            services = ["postgres_dispatch"],
             shared = True,
         ),
     ),
@@ -857,7 +857,7 @@ go_test(
         "DUCKDB": "$(rlocationpath //bazel/tools:duckdb)",
         "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
     },  # keep
-    services = ["postgres"],  # keep
+    services = ["postgres_dispatch"],  # keep
     shards = 24,  # keep
     tools = [
         "git",
@@ -1268,7 +1268,7 @@ go_test_part(
             anchored([case]),
         ],
         deadline = 60,
-        services = ["postgres_large" if name == "dispatch_full_margin_memory_other_test_shard_2" else "postgres"],
+        services = ["postgres_large" if name == "dispatch_full_margin_memory_other_test_shard_2" else "postgres_dispatch"],
         shared = True,
     )
     for name, case in _FULL_MARGIN_MEMORY_SMALL.items()
@@ -1314,7 +1314,7 @@ dispatch_test_parts([
             services = [
                 clickhouse,
                 "nats_event_store",
-                "postgres",
+                "postgres_dispatch",
             ],
             shared = True,
         ) | attrs,
