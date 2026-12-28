@@ -913,8 +913,9 @@ every project, and in a listed project a Legion child's status write and a Legio
 Backlog need the authority that [Statuses](../../../../docs/site/src/content/docs/dispatch/issues-and-projects.md#statuses)
 describes. Where the project's proven sessions are on, taking work away from Legion needs a person
 or the controller too, with the exceptions that
-[Statuses](../../../../docs/site/src/content/docs/dispatch/issues-and-projects.md#statuses) names. Dispatch takes a Legion issue's
-other status writes and parent changes from every credential that may write the project.
+[Statuses](../../../../docs/site/src/content/docs/dispatch/issues-and-projects.md#statuses) names. These rules limit no
+other status write or parent change of a Legion issue. A parent change that makes work P0 still needs
+the `p0` scope or the project's controller.
 
 `issueCreateScope`, `false` by default, renders `DISPATCH_ISSUE_CREATE_SCOPE=on` only when true.
 It reaches the `envoy-dispatch` container alone in every mode that runs Dispatch.

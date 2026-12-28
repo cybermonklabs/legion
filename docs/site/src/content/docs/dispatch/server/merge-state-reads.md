@@ -81,7 +81,5 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   A grant that lacks only the purge delays the retirement of closed records and loses no sent identity.
   Notices need both the listener's store and this reader.
 
-- Dispatch can be rolled back alone.
-  A release from before the reader runs none, so the owed reads and the notices that they decide wait in the bucket until a reader runs again.
-  A release whose reader takes no hold reads from each `worker` process, so the limit on queries above does not hold while it runs.
+- Dispatch can be rolled back alone: an older Dispatch runs no reader, so the owed reads and the notices they decide wait in the bucket until a reader runs again.
   A listener can be rolled back too, but keep the bucket and its permissions while any upgraded listener remains, and never delete the bucket: a new one forgets every sent identity, and a later upgrade would tell each session again of a head it was told of.

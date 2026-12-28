@@ -9,7 +9,7 @@ Dispatch logs a line like this for a request:
 time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues path=/api/v1/issues caller_kind=session caller=session-0123456789abcdef host=a.example.test address=203.0.113.9 peer=192.0.2.1 user_agent=dispatch-cli/1.0 status=201 elapsed_ms=10 bytes=412 db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0 github_calls=0 commit=0123456789abcdef0123456789abcdef01234567 credential=shared-token
 ```
 
-`commit` is the build that served the request, so the lines of two builds that serve at one time can be told apart.
+`commit` names the build that served the request, so the lines of two builds that serve at one time can be told apart. It is empty for a build with no commit stamp.
 
 The line must never hold a token, a cookie, the raw query string, a request body or a response body: most tokens and the session cookie let their holder act as the caller, and a query or a body can quote private text.
 An issue list's line names only the query parameters that the lists take (`query_keys`): any other name in a query can be text that its caller wrote, as after an `&` that a search did not encode.
@@ -24,8 +24,7 @@ A `499` on a write does not say whether it committed: the client can leave while
 The server logs at INFO and above, so the DEBUG line that replaces an error line when the client left never reaches the log.
 A handler that panics before it writes a status logs `500` with `aborted=true`, but net/http closes the connection and sends none.
 
-`packages/dispatch/e2e/acceptance/priorities-production.sh` reads `user_agent`, `status`, `elapsed_ms` and `bytes` as adjacent fields, so no field may go between them.
-No field may go between `bytes` and `db_ms` either, since `packages/dispatch/e2e/tools/lane-cost.ts` reads `db_ms` right after `bytes`.
+`packages/dispatch/e2e/tools/reference/prof.py` matches `status`, `elapsed_ms`, `bytes` and `db_ms` side by side in the text form of the line, so no field may go between them.
 Go's text log handler quotes a value that holds `=`, as in `read_shape="exclude=artifacts"`.
 Each process draws its own random key for `search_key`, so that nobody can hash a guessed query to match it.
 So two equal values mean the same search only within one process.
