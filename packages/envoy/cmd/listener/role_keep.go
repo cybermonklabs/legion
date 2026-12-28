@@ -38,11 +38,32 @@ var listenerRoleKeepWindow = listenerBuildDuration("roleKeepWindowBuild", roleKe
 
 const maxRoleKeepWindow = bus.KeptRoleWindowMax
 
+const directControllerKeepWindow = 3 * time.Hour
+
 func keptCopyWindow(stored bus.StoredMessage) time.Duration {
 	if stored.Keep.For > 0 {
 		return stored.Keep.For
 	}
 	return listenerRoleKeepWindow
+}
+
+func keepForDirectController(role string, item contracts.Envelope, sender requestSender, keep bus.Keep) bus.Keep {
+	if keep.For != 0 || item.Source != "agent" || item.SourceSession == "" ||
+		!sender.proven || sender.tokenSession != item.SourceSession {
+		return keep
+	}
+	topicRole, direct := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix)
+	if !direct {
+		return keep
+	}
+	claim, err := contracts.RoleClaimOf(topicRole)
+	if err != nil || claim.Key != role {
+		return keep
+	}
+	if _, controller := bus.ControllerNoticeLane(role); controller {
+		keep.For, keep.Key = directControllerKeepWindow, item.DedupeKey
+	}
+	return keep
 }
 
 func keptCopyStart(stored bus.StoredMessage) time.Time {
@@ -1207,7 +1228,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 		age := at.Sub(keptCopyStart(stored))
 		stale := stored.Keep.For == 0 && claim.kind == keptCopyUnclaimed && at.Sub(stored.Time) > keptCopyWindow(stored)+roleKeepStaleAfter
 		report := keptRoleDroppedReport(cfg, role, holder, stored, item, kind, age, stale, untold)
-		return endDrop(report, keptRoleDrop{reason: deadLetterExpired, holder: holder})
+		return endDrop(report, keptRoleDrop{reason: deadLetterExpired, holder: holder, keepFor: stored.Keep.For})
 	}
 	if holder == "" {
 		return keptCopyVerdict{step: keptCopyWait, item: item}
@@ -1332,6 +1353,7 @@ type keptRoleDrop struct {
 	holder     string
 	mode       string
 	unreadable bool
+	keepFor    time.Duration
 }
 
 func (d keptRoleDrop) claimReason() string {
@@ -1339,6 +1361,17 @@ func (d keptRoleDrop) claimReason() string {
 		return string(d.reason) + unconfirmedClaimSuffix
 	}
 	return string(d.reason)
+}
+
+func (d keptRoleDrop) expiryPeriod() string {
+	switch d.keepFor {
+	case 0, roleKeepWindow:
+		return "hour"
+	case directControllerKeepWindow:
+		return "three hours"
+	default:
+		return "retention period"
+	}
 }
 
 func (d keptRoleDrop) summary() string {
@@ -1352,11 +1385,11 @@ func (d keptRoleDrop) summary() string {
 	case d.reason == deadLetterDeliveryMode:
 		return "the session that held the role does not take its delivery mode"
 	case d.forwarded:
-		return "its hour ended before Envoy confirmed that the session that held the role got it"
+		return "its " + d.expiryPeriod() + " ended before Envoy confirmed that the session that held the role got it"
 	case d.holder != "":
-		return "its hour ended before the session that holds the role now took it"
+		return "its " + d.expiryPeriod() + " ended before the session that holds the role now took it"
 	}
-	return "no session held the role in the hour that Envoy kept it"
+	return "no session held the role in the " + d.expiryPeriod() + " that Envoy kept it"
 }
 
 func (d keptRoleDrop) explanation() string {
@@ -1378,12 +1411,12 @@ func (d keptRoleDrop) explanation() string {
 	if d.reason == deadLetterExpired {
 		if d.forwarded {
 			return "Envoy started to send the message to the session that held the role. " +
-				"The hour ended before Envoy confirmed that send. The message may have reached that session. " + readRole
+				"The " + d.expiryPeriod() + " ended before Envoy confirmed that send. The message may have reached that session. " + readRole
 		}
 		if d.holder != "" {
-			return "The hour ended before session " + d.holder + ", which holds the role now, took the message. " + readRole
+			return "The " + d.expiryPeriod() + " ended before session " + d.holder + ", which holds the role now, took the message. " + readRole
 		}
-		return "No session held the role in the hour that Envoy kept the message. " + readRole
+		return "No session held the role in the " + d.expiryPeriod() + " that Envoy kept the message. " + readRole
 	}
 	subject, object, held := "The session that held the role", "the session that held the role", ""
 	if d.holder != "" {

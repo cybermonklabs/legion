@@ -248,8 +248,10 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	}
 	refuseNoSourceSession := tellsNobody && !s.d.keepRoleWithoutSourceSession
 	keeps := keepable && !refuseNoSourceSession
+	retention := s.retention
 	if keeps {
-		if refusal := keptLaneRefusal(s.ctx, *s.d.delivery, s.role, s.retention.For); refusal != nil {
+		retention = keepForDirectController(s.role, s.item, s.sender, retention)
+		if refusal := keptLaneRefusal(s.ctx, *s.d.delivery, s.role, retention.For); refusal != nil {
 			s.keepNotSent(refusal)
 			return
 		}
@@ -262,7 +264,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		refuse = s.record.refuseRoleNoSourceSession
 	}
 	if keeps {
-		kept, err := keepForNextHolder(*s.d.delivery, s.role, s.item, bus.ForwardKeep(s.item.Topic, s.retention))
+		kept, err := keepForNextHolder(*s.d.delivery, s.role, s.item, bus.ForwardKeep(s.item.Topic, retention))
 		reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil)
 		if err == nil {
 			s.kept(result, kept)
