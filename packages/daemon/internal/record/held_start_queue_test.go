@@ -117,3 +117,30 @@ func TestEnqueueStartQueuesANewStartBehindTheStartOwedToAHeldClaim(t *testing.T)
 		})
 	}
 }
+
+func TestEnqueueStartRefusesAKeyWhoseProjectHasNoToken(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	const key = "_-7"
+	start := func(task string) OutboxRow {
+		return OutboxRow{Kind: OutboxKindSupervise, Issue: key, NextAt: at,
+			Payload: []byte(`{"op":"start","tree":"` + key + `","role":"implementer","task":"` + task + `","phase":"implementing","generation":1}`)}
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		owedID, err := records.EnqueueID(ctx, tx, start("Carry the change on."))
+		must(t, err)
+		if err := records.EnqueueStart(ctx, tx, start("Carry the change on again.")); err == nil {
+			t.Fatalf("EnqueueStart queued a start of %s, whose project %q has no token; want it refused with an error", key, claim.ProjectOfKey(key))
+		}
+		var ids []int64
+		if err := tx.QueryRow(ctx, `select coalesce(array_agg(id order by id), '{}') from outbox where issue = $1 and kind = 'supervise'`, key).Scan(&ids); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(ids, []int64{owedID}) {
+			t.Fatalf("the starts of %s = %v, want row %d alone, as it was before the refused start", key, ids, owedID)
+		}
+	})
+}
