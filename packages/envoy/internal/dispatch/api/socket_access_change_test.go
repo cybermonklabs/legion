@@ -3,8 +3,12 @@ package api
 import (
 	"bufio"
 	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,8 +27,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
@@ -107,84 +113,452 @@ func TestAFeedWhoseReaderCannotBeReadOnceLosesNoEvent(t *testing.T) {
 	}
 }
 
+const (
+	sharedFreshness = "freshness"
+	// A verdict belongs to the connection, so one that shows no delivery view holds it as well.
+	sharedFreshnessBesideLegion = "freshness beside a legion board"
+)
+
 func TestAnAccessChangeRecomputesAViewerSpecificView(t *testing.T) {
 	t.Parallel()
+	for _, kind := range []string{
+		deliveryLiveTimeline, deliveryLiveMeasures, deliveryLivePipeline, legionBoardView, legionIssueView,
+		sharedFreshness, sharedFreshnessBesideLegion,
+	} {
+		for notice, lost := range map[string]bool{"with the notice": false, "with the notice lost": true} {
+			t.Run(kind+", "+notice, func(t *testing.T) {
+				t.Parallel()
+				sharedViewAcrossAPrivateTurn(t, kind, lost)
+			})
+		}
+	}
+}
+
+func sharedViewAcrossAPrivateTurn(t *testing.T, kind string, noticeLost bool) {
+	t.Helper()
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice", "bob")
-	notices := newNoticeHub(database)
-	now := time.Now().UTC()
-	fake := clocktest.New(now)
-	rig := newLiveSocketRig(t, testServerOptions{store: database, notices: notices.hub, clock: fake}, nil)
+	started := noonToday()
+	fake := clocktest.New(started)
+	server, uri := testnats.Start(t)
+	createPrivacyAnswerBucket(t, uri)
+	answer := privacyAnswerOn(t, server, fake)
+	writes, notices := &heldWrites{}, newNoticeHub(database)
+	rig := newLiveSocketRig(t, testServerOptions{
+		store: database, notices: notices.hub, clock: fake, privacyAnswer: answer,
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+	}, writes.listen)
+	resumed := make(chan struct{})
+	resume := sync.OnceFunc(func() { close(resumed) })
+	defer resume()
+	// The relay ends the kept access too, once it reads an event beside a private project. Held, it leaves that to the
+	// notice or to the refresh alone.
+	var relayHeld atomic.Bool
+	rig.served.eventRelay.aroundPage = func() func() {
+		if relayHeld.Load() {
+			<-resumed
+		}
+		return nil
+	}
 	hub := rig.hubOnClock(fake)
-	public := createPlainIssue(t, rig.handler, "OPEN")
-	hidden := createPlainIssue(t, rig.handler, "VAULT")
-	seedHubSettings(t, database)
-	publicPR := hubPR(1, now.Add(-3*time.Hour))
-	publicPR.IssueKey = &public
-	upsertPR(t, database, publicPR)
-	hiddenPR := hubPR(2, now.Add(-2*time.Hour))
-	hiddenPR.IssueKey = &hidden
-	upsertPR(t, database, hiddenPR)
-	notices.run(t)
-	alice := rig.dialBuild(t, "dev", asUser("alice"))
-	bob := rig.dialBuild(t, "dev", asUser("bob"))
-	view := timelineRange(now.Add(-48*time.Hour), now, "")
-	alice.send(t, deliverySubscribe("timeline", view))
-	bob.send(t, deliverySubscribe("timeline", view))
-	aliceSnap := alice.snapshot(t, "timeline")
-	bobSnap := bob.snapshot(t, "timeline")
-	for _, snapshot := range []DeliveryLiveSnapshot{aliceSnap, bobSnap} {
-		if _, ok := snapshot.Revs.Items["prs"]["acme/widgets#2"]; !ok {
-			t.Fatalf("initial all-public timeline omitted acme/widgets#2: %v", snapshot.Revs.Items["prs"])
+	issues := map[string][]string{}
+	for _, project := range []string{"OPEN", "VAULT"} {
+		issues[project] = []string{
+			createPlainIssue(t, rig.handler, project),
+			createProjectIssue(t, rig.handler, project, "Second", "Plan"),
+			createProjectIssue(t, rig.handler, project, "Third", "Plan"),
 		}
 	}
+	giveVaultItsOwner(t, rig)
+	view := newSharedView(t, kind, rig, hub, issues["OPEN"][0])
+	open, vault := issues["OPEN"][1:], issues["VAULT"]
+	if !noticeLost {
+		notices.runHeard(t)
+	}
+	requireHeldOpen(t, answer, database)
+
+	alice := view.open(t, rig, "alice")
+	hub.settleConnected(t)
+	hub.settlePastQuiet(t)
+	bob := view.open(t, rig, "bob")
+	sockets := rig.sockets(t, 2)
+	requireViewSubscribers(t, hub, view, "while everything is public", 2)
+	neverHeld := httptest.NewServer(rig.handler)
+	testcleanup.Add(t, neverHeld.Close)
+	unheld := *rig
+	unheld.url = "ws" + strings.TrimPrefix(neverHeld.URL, "http") + "/ws/live"
+	bobUnheld := view.open(t, &unheld, "bob")
+	bobUnheld.name = "the unheld bob"
+	if view.judging != nil {
+		judging := unheld.dialBuild(t, "dev", asUser("alice"))
+		judging.send(t, deliverySubscribe("judging", *view.judging))
+		judging.snapshot(t, "judging")
+	}
+	view.show(t, open[0])
+	view.show(t, vault[0])
+	hub.passQuiet(t)
+	for _, page := range []*sharedViewPage{alice, bob, bobUnheld} {
+		page.reach(t, shownThings{open: 1, vault: 1})
+		page.requireStays(t)
+	}
+	requireViewSubscribers(t, hub, view, "while everything is public", 3)
+
+	epoch, refresh := turnPrivateFromAnotherProcess(t, rig, fake, started, answer, privacyAnswerOn(t, server, fake), true, func() {
+		writes.hold(t)
+		for _, page := range []*sharedViewPage{alice, bob} {
+			page.mark(t)
+		}
+		waitUntil(t, "each writer held in the answer to its page's mark", func() bool { return int(writes.waiting.Load()) == len(sockets) })
+		view.show(t, vault[1])
+		hub.settlePastQuiet(t)
+		for _, socket := range sockets {
+			if len(socket.queue) == 0 {
+				t.Fatalf("no frame of the shared view is queued for %s behind the held write", socket.caller.ID)
+			}
+		}
+		bobUnheld.reach(t, shownThings{open: 1, vault: 2})
+		bobUnheld.requireStays(t)
+		relayHeld.Store(true)
+	})
+	turned := fake.Now()
+	if noticeLost {
+		if epochEnded(epoch) {
+			t.Fatal("the server heard of the change, whose notice is lost, before its refresh")
+		}
+		passAccessRefreshAt(t, fake, refresh)
+		refresh = refresh.Add(socketAccessRefreshInterval)
+	} else {
+		testwait.Receive(t, "the notice to end the access that the sockets keep", epoch)
+	}
+	bob.outside, bobUnheld.outside = true, true
+	writes.release()
+	bob.reach(t, shownThings{open: 1})
+	bobUnheld.reach(t, shownThings{open: 1})
+	if took := fake.Now().Sub(turned); took > 10*time.Second {
+		t.Errorf("bob's page lost VAULT %v after it turned private, want at most 10s", took)
+	}
+	alice.reach(t, shownThings{open: 1, vault: 2})
+	bobLater := view.open(t, rig, "bob")
+	bobLater.name, bobLater.outside = "the later bob", true
+	bobLater.reach(t, shownThings{open: 1})
+	requireViewSubscribers(t, hub, view, "once VAULT is private", 1, 3)
+
+	resume()
+	view.show(t, vault[2])
+	hub.passQuiet(t)
+	alice.reach(t, shownThings{open: 1, vault: 3})
+	view.show(t, open[1])
+	hub.passQuiet(t)
+	alice.reach(t, shownThings{open: 2, vault: 3})
+	for _, page := range []*sharedViewPage{bob, bobUnheld, bobLater} {
+		page.reach(t, shownThings{open: 2})
+	}
+
+	// A body still on its way at the refresh is refused and sent again, and its snapshot brings the verdict along.
 	hub.settle(t)
-	epoch := rig.served.socketAccess.Epoch()
-	hideSocketProject(t, rig)
-	testwait.Receive(t, "the privacy change to invalidate delivery views", epoch)
-	hub.passQuiet(t)
-	for {
-		frame := bob.next(t, "bob's recomputed timeline after VAULT became private")
-		if _, ok := frame.(DeliveryLiveFreshness); ok {
-			continue
-		}
-		switch update := frame.(type) {
-		case DeliveryLiveSnapshot:
-			if _, leaked := update.Revs.Items["prs"]["acme/widgets#2"]; leaked {
-				t.Fatalf("bob's recomputed snapshot still holds hidden acme/widgets#2: %v", update.Revs.Items["prs"])
-			}
-			if _, ok := update.Revs.Items["prs"]["acme/widgets#1"]; !ok {
-				t.Fatalf("bob's recomputed snapshot lost public acme/widgets#1: %v", update.Revs.Items["prs"])
-			}
-		case DeliveryLiveDelta:
-			if !slices.Contains(update.Items["prs"].Remove, "acme/widgets#2") {
-				t.Fatalf("bob's recomputed delta did not remove hidden acme/widgets#2: %+v", update)
-			}
-		default:
-			t.Fatalf("unexpected delivery frame %+v", frame)
-		}
-		break
+	verdicts := map[*sharedViewPage]int{}
+	for _, page := range []*sharedViewPage{alice, bob, bobUnheld, bobLater} {
+		page.requireStays(t)
+		verdicts[page] = len(page.verdicts)
 	}
-	third := hubPR(3, now.Add(-time.Hour))
-	third.IssueKey = &hidden
-	upsertPR(t, database, third)
-	hub.passQuiet(t)
-	for {
-		frame := alice.next(t, "alice's timeline after VAULT became private")
-		if _, ok := frame.(DeliveryLiveFreshness); ok {
-			continue
+	passAccessRefreshAt(t, fake, refresh)
+	waitUntil(t, "the hub to have read each reader and made each view again after a refresh", func() bool {
+		hub.hub.mu.Lock()
+		defer hub.hub.mu.Unlock()
+		for _, view := range hub.hub.generation.views {
+			if view.computing || view.dirty || view.staleEpoch() {
+				return false
+			}
+			for sub := range view.subs {
+				if epochEnded(sub.readerEpoch) {
+					return false
+				}
+			}
 		}
-		switch update := frame.(type) {
-		case DeliveryLiveSnapshot:
-			if _, ok := update.Revs.Items["prs"]["acme/widgets#3"]; ok {
-				return
+		return true
+	})
+	for page, sent := range verdicts {
+		page.requireStays(t)
+		for _, extra := range page.verdicts[sent:] {
+			t.Errorf("a refresh that changed nothing sent %s's page a freshness frame with error %q and count %d, want none",
+				page.name, deref(extra.Freshness.LastError), extra.Freshness.UnfetchableCount)
+		}
+	}
+}
+
+func requireViewSubscribers(t *testing.T, hub *hubRig, shared *sharedView, when string, want ...int) {
+	t.Helper()
+	hub.hub.mu.Lock()
+	defer hub.hub.mu.Unlock()
+	var got []int
+	for _, view := range hub.hub.generation.views {
+		if view.spec.kind == shared.view.Kind {
+			got = append(got, len(view.subs))
+		}
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("%s the hub holds views of %v subscribers, want %v", when, got, want)
+	}
+}
+
+type shownThings struct{ open, vault int }
+
+func thingsOf(keys []string) (shown shownThings) {
+	for _, key := range keys {
+		if strings.HasPrefix(key, "VAULT-") {
+			shown.vault++
+		} else {
+			shown.open++
+		}
+	}
+	return shown
+}
+
+type sharedView struct {
+	view DeliveryLiveView
+	// judging is the delivery view that the hub needs for a verdict, where view is of another kind.
+	judging *DeliveryLiveView
+	// show makes the view show one thing more, which belongs to issue.
+	show  func(t *testing.T, issue string)
+	shown func(t *testing.T, page *sharedViewPage) shownThings
+}
+
+func newSharedView(t *testing.T, kind string, rig *liveSocketRig, hub *hubRig, watched string) *sharedView {
+	t.Helper()
+	database, opened := rig.database, hub.clock.Now()
+	seedHubSettings(t, database)
+	nameLegionDaemon(t, rig.handler, "OPEN", "http://legion-open.internal:13370")
+	seedLegionRead(t, database, "OPEN", opened.Add(-time.Hour), "")
+	seedLegionObservation(t, database, "OPEN", watched, legion.FieldPhase, `"implementing"`, opened.Add(-time.Hour))
+	made := 0
+	pull := func(t *testing.T, issue string, partial bool) delivery.DeliveryPullRequest {
+		t.Helper()
+		made++
+		merged := opened.Add(-3 * time.Hour)
+		if strings.HasPrefix(issue, "VAULT-") {
+			merged = opened.AddDate(0, 0, -1)
+		}
+		pr := hubPR(made, merged)
+		pr.IssueKey, pr.Partial = &issue, partial
+		upsertPR(t, database, pr)
+		return pr
+	}
+	report := func(t *testing.T, issue, field string, value any) {
+		t.Helper()
+		made++
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		heard := hub.mark()
+		seedLegionObservation(t, database, "OPEN", issue, field, string(encoded), opened.Add(time.Duration(made)*time.Minute-time.Hour))
+		notifyChannel(t, database, legion.StateChannel, "OPEN")
+		hub.waitFor(t, heard, "the hub to hear of the daemon's report", notified(legion.StateChannel, "OPEN"))
+	}
+	from := opened.Add(-48 * time.Hour)
+	view := &sharedView{}
+	switch kind {
+	case deliveryLiveTimeline:
+		view.view = timelineRange(from, opened, "")
+		view.show = func(t *testing.T, issue string) { pull(t, issue, false) }
+		view.shown = func(t *testing.T, page *sharedViewPage) shownThings {
+			var keys []string
+			for _, pr := range decodeSharedBody[deliveryTimelineWithMeasures](t, page).PRs {
+				keys = append(keys, *pr.Issue)
 			}
-		case DeliveryLiveDelta:
-			if slices.Contains(liveUpsertIDs(t, update, "prs"), "acme/widgets#3") {
-				return
+			return thingsOf(keys)
+		}
+	case deliveryLiveMeasures:
+		view.view = measuresRange(from, opened, "")
+		view.show = func(t *testing.T, issue string) { setIssuePriority(t, rig.handler, issue, 0) }
+		view.shown = func(t *testing.T, page *sharedViewPage) shownThings {
+			return thingsOf(slices.Collect(maps.Keys(unownedP0Keys(t, page.body, kind))))
+		}
+	case deliveryLivePipeline:
+		view.view = livePipelineView(&opened)
+		view.show = func(t *testing.T, issue string) { pull(t, issue, false) }
+		view.shown = func(t *testing.T, page *sharedViewPage) (shown shownThings) {
+			for _, day := range decodeSharedBody[deliveryPipelineResponse](t, page).OpenedToMerge.Days {
+				if day.Day == opened.Format(time.DateOnly) {
+					shown.open += day.N
+				} else {
+					shown.vault += day.N
+				}
 			}
-		default:
-			t.Fatalf("unexpected owner delivery frame %+v", frame)
+			return shown
+		}
+	case legionBoardView:
+		view.view = legionView("OPEN")
+		view.show = func(t *testing.T, issue string) { report(t, issue, legion.FieldPhase, "implementing") }
+		view.shown = func(t *testing.T, page *sharedViewPage) shownThings {
+			var keys []string
+			for _, column := range decodeSharedBody[legionBoardResponse](t, page).Columns {
+				for _, card := range column.Cards {
+					if card.Key != watched {
+						keys = append(keys, card.Key)
+					}
+				}
+			}
+			return thingsOf(keys)
+		}
+	case legionIssueView:
+		view.view = legionIssueSubscription(watched)
+		var blockers []string
+		view.show = func(t *testing.T, issue string) {
+			blockers = append(blockers, issue)
+			report(t, legion.AdmissionKey, legion.FieldAdmission, map[string]any{
+				"cap": 2, "active": []string{}, "waiting": []string{},
+				"blocked": []map[string]any{{"issue": watched, "blockedBy": blockers}},
+			})
+		}
+		view.shown = func(t *testing.T, page *sharedViewPage) shownThings {
+			state := decodeSharedBody[legionIssueResponse](t, page).State
+			if state == nil {
+				return shownThings{}
+			}
+			return thingsOf(state.BlockedBy)
+		}
+	case sharedFreshness, sharedFreshnessBesideLegion:
+		view.view = measuresRange(from, opened, "")
+		if kind == sharedFreshnessBesideLegion {
+			view.judging = new(view.view)
+			view.view = legionView("OPEN")
+		}
+		failure := "GitHub 502 while reading"
+		view.show = func(t *testing.T, issue string) {
+			pr := pull(t, issue, true)
+			if err := delivery.MarkPullRequestUnfetchable(t.Context(), database.Pool, pr.Repo, pr.Number, "gone"); err != nil {
+				t.Fatal(err)
+			}
+			failure += " " + issue
+			if err := delivery.RecordReconcileError(t.Context(), database.Pool, failure); err != nil {
+				t.Fatal(err)
+			}
+			hub.waitFreshnessHeard(t, "the hub to hear of the reconcile error", func(heard deliveryFreshnessHeard) bool {
+				return heard.lastError != nil && *heard.lastError == failure
+			})
+		}
+		view.shown = func(_ *testing.T, page *sharedViewPage) shownThings {
+			named := strings.Count(deref(page.freshness.LastError), "VAULT-")
+			return shownThings{open: page.freshness.UnfetchableCount - named, vault: named}
+		}
+	default:
+		t.Fatalf("no live view of kind %q", kind)
+	}
+	return view
+}
+
+func decodeSharedBody[T any](t *testing.T, page *sharedViewPage) (body T) {
+	t.Helper()
+	if err := json.Unmarshal(page.body, &body); err != nil {
+		t.Fatalf("decode %s's page: %v", page.name, err)
+	}
+	return body
+}
+
+type sharedViewPage struct {
+	view      *sharedView
+	name      string
+	client    *socketClient
+	body      json.RawMessage
+	freshness delivery.DeliveryFreshnessView
+	verdicts  []DeliveryLiveFreshness
+	outside   bool
+}
+
+func (view *sharedView) open(t *testing.T, rig *liveSocketRig, login string) *sharedViewPage {
+	t.Helper()
+	page := &sharedViewPage{view: view, name: login, client: rig.dialBuild(t, "dev", asUser(login))}
+	page.client.send(t, deliverySubscribe("view", view.view))
+	page.hold(t, page.client.snapshot(t, "view"))
+	return page
+}
+
+func (page *sharedViewPage) hold(t *testing.T, snapshot DeliveryLiveSnapshot) {
+	t.Helper()
+	page.body = snapshot.Body
+	if held := decodeSharedBody[struct {
+		Freshness *delivery.DeliveryFreshnessView `json:"freshness"`
+	}](t, page).Freshness; held != nil {
+		page.freshness = *held
+	}
+}
+
+// take folds the next frame into what the page holds, and reports whether it was the answer to a mark.
+func (page *sharedViewPage) take(t *testing.T, until string) (marked bool) {
+	t.Helper()
+	held := hiddenTextOf(t, page.body, page.freshness)
+	next := page.client.next(t, page.name+"'s page "+until)
+	var kept []string
+	switch frame := next.(type) {
+	case DeliveryLiveSnapshot:
+		page.hold(t, frame)
+		kept = hiddenTextOf(t, page.body)
+	case DeliveryLiveDelta:
+		page.body = applyLiveDelta(t, page.view.view.Kind, page.body, frame)
+		kept = hiddenTextOf(t, page.body)
+	case DeliveryLiveFreshness:
+		page.freshness = frame.Freshness
+		page.verdicts = append(page.verdicts, frame)
+		kept = hiddenTextOf(t, page.freshness)
+	case LiveError:
+		if frame.Sub != "" {
+			t.Fatalf("%s's page %s was refused: %+v", page.name, until, frame)
+		}
+		return true
+	default:
+		t.Fatalf("%s's page %s got %+v", page.name, until, frame)
+	}
+	if !page.outside {
+		return false
+	}
+	if len(kept) != 0 {
+		t.Fatalf("%s's page %s names %v after a %T", page.name, until, kept, next)
+	}
+	// A delta names what the page has to delete, so it may name what the page already holds.
+	for _, text := range hiddenTextOf(t, next) {
+		if !slices.Contains(held, text) {
+			t.Fatalf("%s's page %s was told of %s by a %T", page.name, until, text, next)
+		}
+	}
+	return false
+}
+
+var hiddenText = regexp.MustCompile(`VAULT-\d+|GitHub 502`)
+
+func hiddenTextOf(t *testing.T, parts ...any) []string {
+	t.Helper()
+	raw, err := json.Marshal(parts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.Compact(slices.Sorted(slices.Values(hiddenText.FindAllString(string(raw), -1))))
+}
+
+func (page *sharedViewPage) reach(t *testing.T, want shownThings) {
+	t.Helper()
+	before := page.view.shown(t, page)
+	for now := before; now != want; now = page.view.shown(t, page) {
+		if page.outside && now != before {
+			t.Fatalf("%s's page went from %+v to %+v, want %+v at once", page.name, before, now, want)
+		}
+		page.take(t, fmt.Sprintf("on its way from %+v to %+v", before, want))
+	}
+}
+
+func (page *sharedViewPage) mark(t *testing.T) {
+	t.Helper()
+	page.client.send(t, LiveUnsubscribe{Type: "unsubscribe"})
+}
+
+func (page *sharedViewPage) requireStays(t *testing.T) {
+	t.Helper()
+	want := page.view.shown(t, page)
+	page.mark(t)
+	for !page.take(t, fmt.Sprintf("while it shows %+v", want)) {
+		if now := page.view.shown(t, page); now != want {
+			t.Fatalf("%s's page went from %+v to %+v, want it to stay", page.name, want, now)
 		}
 	}
 }
@@ -371,10 +745,7 @@ func testOpenSocketsKeepTheirViewer(t *testing.T, notice func(*testing.T, *notic
 	issue := createPlainIssue(t, rig.handler, "OPEN")
 	document := createIssueDocument(t, rig.handler, issue, "notes", "# Notes\n")
 	seedHubSettings(t, database)
-	listening := make(chan struct{}, 1)
-	notices.hub.OnConnected(func() { signalOnce(listening) })
-	notices.run(t)
-	testwait.Receive(t, "the server to hear the first connection of the notice hub", listening)
+	notices.runHeard(t)
 	requireHeldOpen(t, answer, database)
 
 	feed := rig.dialBuild(t, "dev", asUser("bob"))

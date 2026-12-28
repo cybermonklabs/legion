@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When a change of access moves an open page to another view, the page also gets a new freshness message. A page that was opened while every project was public no longer keeps the earlier message, whose error could name an issue and whose count could include pull requests of a project that has since turned private.
+time: 2026-12-28T05:30:00Z
+custom:
+    Issue: INFRA-10021

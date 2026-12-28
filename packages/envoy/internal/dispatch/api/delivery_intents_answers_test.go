@@ -663,6 +663,15 @@ func (n *noticeHub) run(t *testing.T) {
 	n.runUntil(t, func(f func()) { testcleanup.Add(t, f) })
 }
 
+// runHeard also waits for the handlers registered before it, so that the hub's first connection ends no kept access later.
+func (n *noticeHub) runHeard(t *testing.T) {
+	t.Helper()
+	heard := make(chan struct{}, 1)
+	n.hub.OnConnected(func() { signalOnce(heard) })
+	n.run(t)
+	testwait.Receive(t, "the server to hear the first connection of the notice hub", heard)
+}
+
 func (n *noticeHub) runUntil(t *testing.T, atEnd func(func())) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())

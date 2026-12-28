@@ -105,6 +105,9 @@ func (h *deliveryHub) refreshSocketReaders(g *hubGeneration, kept map[*deliveryS
 		}
 		sub.view = view
 		view.subs[sub] = struct{}{}
+		// A verdict goes to the whole connection and stands in no delta, so a page of any kind would keep the one that it
+		// was sent under its earlier access.
+		sub.needsVerdict = true
 		h.answerOwedLocked(g, sub)
 		h.mu.Unlock()
 	}

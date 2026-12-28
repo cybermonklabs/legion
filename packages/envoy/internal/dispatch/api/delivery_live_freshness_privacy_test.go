@@ -455,6 +455,9 @@ func TestLiveDeliveryFreshnessRechecksAccessBeforeWriting(t *testing.T) {
 	hideSocketProject(t, rig)
 	testwait.Receive(t, "the private-project notice", epoch)
 	hub.passQuiet(t)
+	requireLiveFreshnessError(t, client, nil, "the verdict under bob's access without VAULT")
+	// A recompute reads the same count, so one that is still owed would take the gate in place of the writer.
+	hub.settle(t)
 	blocked, release := make(chan struct{}, 1), make(chan struct{})
 	resume := sync.OnceFunc(func() { close(release) })
 	defer resume()
