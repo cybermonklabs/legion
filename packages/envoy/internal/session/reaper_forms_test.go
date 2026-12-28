@@ -124,9 +124,14 @@ func TestAReapersProjectWildcardReadNamesItsKnownSession(t *testing.T) {
 				t.Fatalf("the pass reaped %d records; want the one past its gone horizon", reaped)
 			}
 			queried := reads.Reads()[before:]
-			var legacyReads, projectReads, projectMisses, endReads int
+			var startReads, legacyReads, projectReads, projectMisses, endReads int
 			for _, read := range queried {
 				switch {
+				case read.Kind == bustest.StartRead && read.Subject == "":
+					startReads++
+					if read.Unread || !read.NoHeader {
+						t.Errorf("the read of the first message stored after the last registration was faulted or asked for a full message: %+v", read)
+					}
 				case read.Kind == bustest.NextRead && read.Subject == legacy:
 					legacyReads++
 					if read.Unread {
@@ -146,7 +151,7 @@ func TestAReapersProjectWildcardReadNamesItsKnownSession(t *testing.T) {
 					t.Errorf("the reaper queried an unexpected stored filter: %+v", read)
 				}
 			}
-			wantReads, wantMisses, wantEnds := 2, 0, 0
+			wantReads, wantMisses, wantEnds := 1, 0, 0
 			persistent := row.misses < 0
 			switch {
 			case row.unreadEnd:
@@ -154,10 +159,10 @@ func TestAReapersProjectWildcardReadNamesItsKnownSession(t *testing.T) {
 			case persistent:
 				wantReads, wantMisses, wantEnds = 2, 2, 2
 			case row.misses == 1:
-				wantReads, wantMisses, wantEnds = 3, 1, 1
+				wantReads, wantMisses, wantEnds = 2, 1, 1
 			}
-			if legacyReads != 2 || projectReads != wantReads || projectMisses != wantMisses || endReads != wantEnds {
-				t.Errorf("the reaper's reads were %+v; want two empty legacy nexts, %d project nexts (%d unread), and %d project end reads",
+			if startReads != 1 || legacyReads != 1 || projectReads != wantReads || projectMisses != wantMisses || endReads != wantEnds {
+				t.Errorf("the reaper's reads were %+v; want one start read, one empty legacy next, %d project nexts (%d unread), and %d project end reads",
 					queried, wantReads, wantMisses, wantEnds)
 			}
 			wantCount := int64(1)

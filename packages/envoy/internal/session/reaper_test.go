@@ -488,15 +488,19 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 				reaped <- r.ReapSessions(ctx, reaper)
 			}()
 
-			awaitHeld("the relay to hold the legacy subject's seek read")
+			awaitHeld("the relay to hold the read of the first message stored after the registration")
 			releaseSecond := holdNext()
 			releaseFirst()
+
+			awaitHeld("the relay to hold the read floor's read")
+			releaseThird := holdNext()
+			releaseSecond()
 
 			awaitHeld("the relay to hold the legacy subject's count read")
 			fake.AwaitArmed(t, "the earlier stored read's budget deadline", 1)
 			fake.Advance(wantStoredReadBudget / 2)
-			releaseThird := holdNext()
-			releaseSecond()
+			releaseFourth := holdNext()
+			releaseThird()
 
 			awaitHeld("the relay to hold the project subject's read after part of the budget elapsed")
 			fake.AwaitArmed(t, "the held stored read's budget deadline", 1)
@@ -512,7 +516,7 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 			if tc.callerCancels {
 				cancel()
 			} else if len(fake.Armed()) > 0 {
-				releaseThird()
+				releaseFourth()
 			}
 
 			if got := testwait.Receive(t, "the reaper pass to finish at the "+tc.name+" boundary", reaped); got != 1 {
