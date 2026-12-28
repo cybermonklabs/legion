@@ -12,7 +12,6 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/routing",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["@com_github_danielgtaylor_huma_v2//:huma"],
 )
 
 go_test(
