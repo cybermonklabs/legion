@@ -719,7 +719,8 @@ class CopyJob:
     def psql(self, sql, **variables):
         flags = [f"--set={key}={value}" for key, value in variables.items()]
         return self.command([PG_BIN / "psql", "-XqAt", "--no-password", "--set=ON_ERROR_STOP=1",
-                             self.database, *flags], sql=sql, capture=True)[1].strip()
+                             self.database, *flags], env=self.env | {"PGOPTIONS": "-c statement_timeout=0"},
+                            sql=sql, capture=True)[1].strip()
 
     def table_counts(self):
 
