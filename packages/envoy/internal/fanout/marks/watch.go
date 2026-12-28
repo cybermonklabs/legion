@@ -14,10 +14,7 @@ import (
 	"github.com/sjawhar/envoy/marks/markstore"
 )
 
-const (
-	askEvery   = 5 * time.Second
-	wholeEvery = 10 * time.Minute
-)
+const askEvery = 5 * time.Second
 
 // News is what a Watch reads of the store of marks. A markstore.Store is one.
 type News interface {
@@ -34,7 +31,7 @@ type Watch struct {
 
 	mu         sync.Mutex
 	slices     map[*Marks]func(session string) bool
-	known      map[name]struct{}
+	known      map[Name]struct{}
 	next       markstore.Position
 	wantsWhole int
 	incomplete map[string]bool
@@ -44,7 +41,7 @@ type Watch struct {
 // NewWatch returns the watch over news. owners are those of ENVOY_MARK_OWNERS.
 func NewWatch(news News, owners marks.Owners, now func() time.Time) *Watch {
 	return &Watch{news: news, owners: slices.Sorted(maps.Keys(owners)), now: now, slices: map[*Marks]func(string) bool{},
-		known: map[name]struct{}{}, incomplete: map[string]bool{}, wantsWhole: 1, wake: make(chan struct{}, 1)}
+		known: map[Name]struct{}{}, incomplete: map[string]bool{}, wantsWhole: 1, wake: make(chan struct{}, 1)}
 }
 
 // Attach gives m each mark of the sessions that its slice owns, those that the watch knows at once, and
@@ -54,8 +51,8 @@ func (w *Watch) Attach(m *Marks, owns func(session string) bool) {
 	defer w.mu.Unlock()
 	w.slices[m] = owns
 	for of := range w.known {
-		if owns(of.session) {
-			m.MarkChanged(of.owner, of.session)
+		if owns(of.Session) {
+			m.MarkChanged(of.Owner, of.Session)
 		}
 	}
 	w.wantsWhole++
@@ -74,9 +71,8 @@ func (w *Watch) Detach(m *Marks) {
 
 // Run asks the store every 5 seconds until ctx ends. failed is told of each failure.
 func (w *Watch) Run(ctx context.Context, failed func(error)) {
-	ask, whole := time.NewTicker(askEvery), time.NewTicker(wholeEvery)
+	ask := time.NewTicker(askEvery)
 	defer ask.Stop()
-	defer whole.Stop()
 	for {
 		if err := w.Ask(ctx); err != nil && ctx.Err() == nil {
 			failed(err)
@@ -84,20 +80,10 @@ func (w *Watch) Run(ctx context.Context, failed func(error)) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-whole.C:
-			w.AskWhole()
 		case <-ask.C:
 		case <-w.wake:
 		}
 	}
-}
-
-// AskWhole has the next question read every mark. It finds what no number shows: a mark that the servers
-// lost without a word, and one that they cannot read.
-func (w *Watch) AskWhole() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.wantsWhole++
 }
 
 // Ask reads the marks that are new to the watch and gives each to its slice.
@@ -132,9 +118,9 @@ func (w *Watch) from() (markstore.Position, int) {
 func (w *Watch) take(news markstore.News, wanted int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	changed := map[name]struct{}{}
+	changed := map[Name]struct{}{}
 	for _, entry := range slices.Concat(news.Entries, news.Unreadable) {
-		changed[name{entry.Owner, entry.Session}] = struct{}{}
+		changed[Name{entry.Owner, entry.Session}] = struct{}{}
 	}
 	read := maps.Clone(changed)
 	if news.IsWhole {
@@ -146,10 +132,10 @@ func (w *Watch) take(news markstore.News, wanted int) {
 	w.next = news.Next
 	w.wantsWhole -= wanted
 	for m, owns := range w.slices {
-		m.SetRoom(news.HasRoom)
-		for _, of := range slices.SortedFunc(maps.Keys(changed), func(a, b name) int { return strings.Compare(a.session, b.session) }) {
-			if owns(of.session) {
-				m.MarkChanged(of.owner, of.session)
+		m.StoreAnswers()
+		for _, of := range slices.SortedFunc(maps.Keys(changed), func(a, b Name) int { return strings.Compare(a.Session, b.Session) }) {
+			if owns(of.Session) {
+				m.MarkChanged(of.Owner, of.Session)
 			}
 		}
 	}

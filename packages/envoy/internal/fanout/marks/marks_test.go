@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -23,9 +25,11 @@ const (
 	second  = "22222222222222222222222222222222"
 )
 
+var unreadable = &bus.UnreadableSubjectError{Stream: "KV_envoy_sessions", Subject: session}
+
 var now = time.Date(2026, 12, 28, 3, 0, 0, 0, time.UTC)
 
-type key struct{ owner, session string }
+type key = marks.Name
 
 type fakeSlice struct {
 	stores    marks.Stores
@@ -36,6 +40,8 @@ type fakeSlice struct {
 	list      marks.List
 	last      marks.List
 	record    marks.Record
+	served    bool
+	fails     map[string]error
 	firstHeld rules.Copy
 
 	answers  map[key]markstore.Value
@@ -81,7 +87,16 @@ func (s *fakeSlice) LastOfList(context.Context, string) (marks.List, error) {
 func (s *fakeSlice) Record(context.Context, string) (marks.Record, error) {
 	defer s.done("record")
 	s.reads["record"]++
-	return s.record, nil
+	return s.record, s.fails["record"]
+}
+
+func (s *fakeSlice) IsServedByListener(context.Context, string) (bool, error) {
+	s.reads["moves"]++
+	return s.served, s.fails["moves"]
+}
+
+func (s *fakeSlice) Answered(context.Context) ([]marks.Name, error) {
+	return slices.Collect(maps.Keys(s.answers)), s.fails["answered"]
 }
 
 func (s *fakeSlice) Answer(_ context.Context, owner, session string) (markstore.Value, error) {
@@ -122,10 +137,14 @@ type fakeStore struct {
 	values     map[key]markstore.Value
 	revision   uint64
 	unreadable bool
+	isDown     bool
 	refuseEnds int
 }
 
 func (s *fakeStore) Read(_ context.Context, owner, session string) (markstore.Reading, error) {
+	if s.isDown {
+		return markstore.Reading{}, &markstore.Outage{Op: "read", Err: context.DeadlineExceeded}
+	}
 	if s.unreadable {
 		return markstore.Reading{}, &markstore.Outage{Op: "read", Err: bus.ErrUnreadableSubject}
 	}
@@ -168,10 +187,15 @@ func newRig(t *testing.T) *rig {
 		newest: map[string]uint64{session: 7}, list: stated, last: stated,
 		record:    marks.Record{Place: rules.Copy{Number: 7, Mailbox: stores.Mailbox}, Store: stores.Records},
 		firstHeld: rules.Copy{Number: 1, Mailbox: stores.Mailbox},
-		answers:   map[key]markstore.Value{}, projects: map[key]native.Projects{}, reads: map[string]int{},
+		answers:   map[key]markstore.Value{}, projects: map[key]native.Projects{}, reads: map[string]int{}, fails: map[string]error{},
 	}}
-	r.marks = marks.New(r.slice, r.slice, r.store, func() time.Time { return r.now })
+	r.takesOver()
+	r.marks.Started()
 	return r
+}
+
+func (r *rig) takesOver() {
+	r.marks = marks.New(r.slice, r.slice, r.store, func() time.Time { return r.now })
 }
 
 func (r *rig) set(id string) {
@@ -268,8 +292,11 @@ func TestWhatANewMarkIsAnswered(t *testing.T) {
 	}{
 		"a copy above the place":                  {func(r *rig) { r.slice.newest[session] = 8 }, func(r *rig) *native.Answer { return r.waits(first) }},
 		"a copy above the place that has gone":    {func(r *rig) { r.slice.newest[session], r.slice.firstHeld.Number = 8, 9 }, func(r *rig) *native.Answer { return r.none(first, 8) }},
-		"a missing record and a copy":             {func(r *rig) { r.slice.record = marks.Record{} }, func(r *rig) *native.Answer { return r.waits(first) }},
-		"a missing record and no copy":            {func(r *rig) { r.slice.record, r.slice.newest[session] = marks.Record{}, 0 }, func(r *rig) *native.Answer { return r.none(first, 0) }},
+		"no copy and no place":                    {func(r *rig) { r.slice.record.Place, r.slice.newest[session] = rules.Copy{}, 0 }, func(r *rig) *native.Answer { return r.none(first, 0) }},
+		"a missing record":                        {func(r *rig) { r.slice.record.IsMissing = true }, func(r *rig) *native.Answer { return r.waits(first) }},
+		"a record that cannot be read":            {func(r *rig) { r.slice.fails["record"] = unreadable }, func(r *rig) *native.Answer { return r.waits(first) }},
+		"a session that the listener serves":      {func(r *rig) { r.slice.served = true }, func(r *rig) *native.Answer { return r.waits(first) }},
+		"a record of moves that cannot be read":   {func(r *rig) { r.slice.fails["moves"] = unreadable }, func(r *rig) *native.Answer { return r.waits(first) }},
 		"a place in a lost mailbox":               {func(r *rig) { r.slice.record.Place.Mailbox = "mailbox-0" }, func(r *rig) *native.Answer { return r.waits(first) }},
 		"a replaced session that is not finished": {func(r *rig) { r.slice.record.IsUnfinished = true }, func(r *rig) *native.Answer { return r.waits(first) }},
 		"a record from before a restore":          {func(r *rig) { r.slice.record.Store = "records-0" }, func(r *rig) *native.Answer { return r.waits(first) }},
@@ -282,9 +309,6 @@ func TestWhatANewMarkIsAnswered(t *testing.T) {
 		"another owner than that of the session": {func(r *rig) { r.slice.list.Owner = "legion" }, func(*rig) *native.Answer {
 			return &native.Answer{ID: first, State: native.AnswerStateRefused, Reason: native.AnswerRefusalNotOwner}
 		}},
-		"a store without room for one more mark": {func(r *rig) { r.marks.SetRoom(false) }, func(*rig) *native.Answer {
-			return &native.Answer{ID: first, State: native.AnswerStateRefused, Reason: native.AnswerRefusalNoRoom}
-		}},
 		"an answer to an earlier mark, still there": {func(r *rig) { r.frozen(); r.arrives(); r.slice.record.Place.Number = 8; r.set(second) }, func(r *rig) *native.Answer { return r.none(second, 8) }},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -295,6 +319,94 @@ func TestWhatANewMarkIsAnswered(t *testing.T) {
 			require.Equal(t, row.want(r), r.answer())
 		})
 	}
+}
+
+func TestARecordThatGetsNoAnswerIsReadAgain(t *testing.T) {
+	for _, which := range []string{"record", "moves"} {
+		t.Run(which, func(t *testing.T) {
+			r := newRig(t)
+			r.set(first)
+			r.slice.fails[which] = context.DeadlineExceeded
+			require.ErrorIs(t, r.marks.Work(context.Background()), context.DeadlineExceeded)
+			require.Nil(t, r.answer())
+			clear(r.slice.fails)
+			r.work()
+			require.Equal(t, r.none(first, 7), r.answer())
+		})
+	}
+}
+
+func TestNoMarkIsJudgedBeforeTheSliceKnowsItsStores(t *testing.T) {
+	r := newRig(t)
+	r.frozen()
+	present := r.slice.stores
+	r.slice.stores = marks.Stores{}
+	r.takesOver()
+	r.marks.MarkChanged(owner, session)
+	r.work()
+	r.slice.stores = present
+	require.Equal(t, r.none(first, 7), r.answer())
+	require.Empty(t, r.slice.reads)
+	r.marks.Started()
+	r.work()
+	require.NotEmpty(t, r.slice.reads)
+}
+
+func TestASliceThatStartsWithoutTheStoreOfMarksWakesByItsOwnAnswers(t *testing.T) {
+	for name, comes := range map[string]func(*rig){
+		"a copy before the start": func(r *rig) {
+			r.slice.newest[session]++
+			r.marks.Started()
+		},
+		"a copy after the start": func(r *rig) {
+			r.marks.Started()
+			require.ErrorIs(r.t, r.marks.Work(context.Background()), context.DeadlineExceeded)
+			require.Equal(r.t, r.none(first, 7), r.answer())
+			r.arrives()
+		},
+		"a copy whose number is known later": func(r *rig) {
+			r.slice.unknown = true
+			r.slice.newest[session]++
+			r.marks.Started()
+			require.ErrorIs(r.t, r.marks.Work(context.Background()), context.DeadlineExceeded)
+			r.slice.unknown = false
+			r.marks.Progressed()
+		},
+		"another mailbox": func(r *rig) {
+			r.slice.stores.Mailbox = "mailbox-2"
+			r.marks.Started()
+		},
+		"a list of answers that comes at the second try": func(r *rig) {
+			r.slice.newest[session]++
+			r.slice.fails["answered"] = errors.New("no leader")
+			r.marks.Started()
+			require.ErrorIs(r.t, r.marks.Work(context.Background()), r.slice.fails["answered"])
+			clear(r.slice.fails)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.frozen()
+			r.store.isDown = true
+			r.takesOver()
+			comes(r)
+			require.ErrorIs(t, r.marks.Work(context.Background()), context.DeadlineExceeded)
+			require.Equal(t, r.waits(first), r.answer())
+		})
+	}
+}
+
+func TestAMarkThatTheStoreSaidNothingAboutIsReadOnceItAnswers(t *testing.T) {
+	r := newRig(t)
+	r.store.isDown = true
+	r.set(first)
+	require.ErrorIs(t, r.marks.Work(context.Background()), context.DeadlineExceeded)
+	r.work()
+	require.Nil(t, r.answer())
+	r.store.isDown = false
+	r.marks.StoreAnswers()
+	r.work()
+	require.Equal(t, r.none(first, 7), r.answer())
 }
 
 func TestACopyWritesThatMailWaitsOnce(t *testing.T) {
@@ -321,6 +433,20 @@ func TestALostWakeIsWrittenAgainWithinAMinute(t *testing.T) {
 	before := r.slice.answers[key{owner, session}]
 	r.arrives()
 	r.work()
+	r.slice.answers[key{owner, session}] = before
+	r.marks.Minute()
+	r.work()
+	require.Equal(t, r.waits(first), r.answer())
+}
+
+func TestALostWakeIsJudgedByTheRecordAgain(t *testing.T) {
+	r := newRig(t)
+	r.frozen()
+	before := r.slice.answers[key{owner, session}]
+	r.slice.record.IsUnfinished = true
+	r.marks.ListChanged(session)
+	r.work()
+	require.Equal(t, r.waits(first), r.answer())
 	r.slice.answers[key{owner, session}] = before
 	r.marks.Minute()
 	r.work()

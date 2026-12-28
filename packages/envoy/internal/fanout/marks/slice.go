@@ -47,8 +47,11 @@ type List struct {
 	IsMove bool
 }
 
-// Record is what the read service has stored of a session. The zero Record is a missing one.
+// Record is what the read service has stored of a session.
 type Record struct {
+	// IsMissing is true where there is none. The read service writes one with each list, so a session
+	// without one has lost it.
+	IsMissing bool
 	// Place is the copy up to which the session has handled its mail.
 	Place marks.Copy
 	// IsUnfinished is true while the mailbox of a session that this one replaced is not finished.
@@ -57,10 +60,19 @@ type Record struct {
 	Store string
 }
 
-// Records reads what the read service has stored of each session.
+// Records reads what is stored of each session outside fan-out. A value that the server cannot read, or
+// that cannot be decoded, is an error that wraps bus.ErrUnreadableSubject, and mail counts as waiting then.
 type Records interface {
 	// Record is the session's record, at its leader.
 	Record(ctx context.Context, session string) (Record, error)
+	// IsServedByListener reports whether the session's record of moves says that the listener serves it.
+	// The end of its list can still be owed then.
+	IsServedByListener(ctx context.Context, session string) (bool, error)
+}
+
+// Name names the mark of Owner on Session.
+type Name struct {
+	Owner, Session string
 }
 
 // Change is what Slice.Write stores for one mark. A nil Answer removes the answer and the projects. A nil
@@ -76,7 +88,7 @@ type Change struct {
 // Slice is what Marks reads and writes of the slice of fan-out that calls it. Marks calls it from its own
 // goroutine, beside the slice's. The methods without a context answer from memory.
 type Slice interface {
-	// Stores are the present stores. A slice that does not know one yet gives it an empty identity.
+	// Stores are the present stores. The slice knows them before it calls Marks.Started.
 	Stores() Stores
 	// Passed reports whether the slice has read the log up to end, and has copied for session all that
 	// came before it. A loss turns it false again until the slice has caught up.
@@ -93,6 +105,8 @@ type Slice interface {
 	FirstHeld(ctx context.Context) (marks.Copy, error)
 	// LastOfList is the last entry on the subject of the session's list, at the log's leader.
 	LastOfList(ctx context.Context, session string) (List, error)
+	// Answered are the marks to which the slice holds an answer, at its leader.
+	Answered(ctx context.Context) ([]Name, error)
 	// Answer is the stored answer to the owner's mark on session, at its leader, by the guard for a
 	// missing key.
 	Answer(ctx context.Context, owner, session string) (markstore.Value, error)

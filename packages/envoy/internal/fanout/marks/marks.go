@@ -25,12 +25,12 @@ type Marks struct {
 
 	mu       sync.Mutex
 	sessions map[string]map[string]*mark
-	due      map[name]struct{}
-	hasRoom  bool
-	wake     chan struct{}
+	due      map[Name]struct{}
+	silent   map[Name]struct{}
+	// hasStarted is false until the first Started: the slice may not know its Stores before.
+	hasStarted, starts bool
+	wake               chan struct{}
 }
-
-type name struct{ owner, session string }
 
 type mark struct {
 	at          time.Time
@@ -44,30 +44,37 @@ type mark struct {
 // New returns the marks of slice in store. now is the clock of the answers.
 func New(slice Slice, records Records, store Store, now func() time.Time) *Marks {
 	return &Marks{slice: slice, records: records, store: store, now: now, sessions: map[string]map[string]*mark{},
-		due: map[name]struct{}{}, hasRoom: true, wake: make(chan struct{}, 1)}
+		due: map[Name]struct{}{}, silent: map[Name]struct{}{}, wake: make(chan struct{}, 1)}
 }
 
 // MarkChanged says that owner's mark on session was written, has gone, or cannot be read.
 func (m *Marks) MarkChanged(owner, session string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	of := m.sessions[session]
-	if of == nil {
-		of = map[string]*mark{}
-		m.sessions[session] = of
-	}
-	if of[owner] == nil {
-		of[owner] = &mark{}
-	}
-	of[owner].asks++
-	m.makeDue(name{owner, session})
+	m.learn(Name{owner, session})
 }
 
-// SetRoom says whether the store of marks has room for a new mark (markstore.News.HasRoom).
-func (m *Marks) SetRoom(hasRoom bool) {
+func (m *Marks) learn(of Name) {
+	owners := m.sessions[of.Session]
+	if owners == nil {
+		owners = map[string]*mark{}
+		m.sessions[of.Session] = owners
+	}
+	if owners[of.Owner] == nil {
+		owners[of.Owner] = &mark{}
+	}
+	owners[of.Owner].asks++
+	m.makeDue(of)
+}
+
+// StoreAnswers says that the store of marks answers.
+func (m *Marks) StoreAnswers() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.hasRoom = hasRoom
+	for of := range m.silent {
+		m.makeDue(of)
+	}
+	clear(m.silent)
 }
 
 // NewestRose says that the slice has copied a message for session.
@@ -75,8 +82,8 @@ func (m *Marks) NewestRose(session string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for owner, known := range m.sessions[session] {
-		if known.stands {
-			m.makeDue(name{owner, session})
+		if known.stands || known.answer.State == native.AnswerStateNone {
+			m.makeDue(Name{owner, session})
 		}
 	}
 }
@@ -87,7 +94,7 @@ func (m *Marks) ListChanged(session string) {
 	defer m.mu.Unlock()
 	for owner, known := range m.sessions[session] {
 		known.asks++
-		m.makeDue(name{owner, session})
+		m.makeDue(Name{owner, session})
 	}
 }
 
@@ -98,22 +105,25 @@ func (m *Marks) Progressed() {
 	for session, of := range m.sessions {
 		for owner, known := range of {
 			if known.waitsID != "" {
-				m.makeDue(name{owner, session})
+				m.makeDue(Name{owner, session})
 			}
 		}
 	}
 }
 
-// Started says that the slice has taken over, or that one of its Stores is another one now.
+// Started says that the slice has taken over, or that one of its Stores is another one now. No mark is
+// worked on before the first call.
 func (m *Marks) Started() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.hasStarted, m.starts = true, true
 	for session, of := range m.sessions {
 		for owner, known := range of {
 			known.asks++
-			m.makeDue(name{owner, session})
+			m.makeDue(Name{owner, session})
 		}
 	}
+	m.signal()
 }
 
 // Minute compares each mark with what the slice knows, and makes those due that differ or that say that
@@ -124,7 +134,7 @@ func (m *Marks) Minute() {
 	for session, of := range m.sessions {
 		for owner, known := range of {
 			if !m.isSettled(session, known) {
-				m.makeDue(name{owner, session})
+				m.makeDue(Name{owner, session})
 			}
 		}
 	}
@@ -137,8 +147,12 @@ func (m *Marks) isSettled(session string, known *mark) bool {
 		isKnown && upTo.Copy == newest && upTo.Stores == m.slice.Stores().Digest()
 }
 
-func (m *Marks) makeDue(of name) {
+func (m *Marks) makeDue(of Name) {
 	m.due[of] = struct{}{}
+	m.signal()
+}
+
+func (m *Marks) signal() {
 	select {
 	case m.wake <- struct{}{}:
 	default:

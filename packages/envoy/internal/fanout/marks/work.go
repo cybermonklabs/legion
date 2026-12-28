@@ -16,6 +16,8 @@ import (
 
 const retryAfter = time.Second
 
+var errSilent = errors.New("the store of marks does not answer")
+
 // Run works on each mark that is due until ctx ends, and tries what failed again. failed is told of each
 // failure.
 func (m *Marks) Run(ctx context.Context, failed func(error)) {
@@ -38,42 +40,87 @@ func (m *Marks) Run(ctx context.Context, failed func(error)) {
 
 // Work works once on each mark that is due. One that fails stays due.
 func (m *Marks) Work(ctx context.Context) error {
+	if !m.isStarted() {
+		return nil
+	}
+	if err := m.start(ctx); err != nil {
+		return err
+	}
 	var failures []error
+	var outage error
 	for _, of := range m.takeDue() {
-		if err := m.settle(ctx, of); err != nil {
-			failures = append(failures, fmt.Errorf("the mark of %s under %s: %w", of.session, of.owner, err))
+		err := m.settle(ctx, of, &outage)
+		switch {
+		case errors.Is(err, errSilent):
+			m.later(of)
+		case err != nil:
+			failures = append(failures, fmt.Errorf("the mark of %s under %s: %w", of.Session, of.Owner, err))
 			m.again(of)
 		}
 	}
-	return errors.Join(failures...)
+	return errors.Join(append(failures, outage)...)
 }
 
-func (m *Marks) takeDue() []name {
+func (m *Marks) isStarted() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	due := make([]name, 0, len(m.due))
+	return m.hasStarted
+}
+
+func (m *Marks) start(ctx context.Context) error {
+	m.mu.Lock()
+	starts := m.starts
+	m.starts = false
+	m.mu.Unlock()
+	if !starts {
+		return nil
+	}
+	answered, err := m.slice.Answered(ctx)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err != nil {
+		m.starts = true
+		m.signal()
+		return fmt.Errorf("read which marks have an answer: %w", err)
+	}
+	for _, of := range answered {
+		m.learn(of)
+	}
+	return nil
+}
+
+func (m *Marks) takeDue() []Name {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	due := make([]Name, 0, len(m.due))
 	for of := range m.due {
 		due = append(due, of)
 	}
 	clear(m.due)
-	slices.SortFunc(due, func(a, b name) int {
-		return strings.Compare(a.session+" "+a.owner, b.session+" "+b.owner)
+	slices.SortFunc(due, func(a, b Name) int {
+		return strings.Compare(a.Session+" "+a.Owner, b.Session+" "+b.Owner)
 	})
 	return due
 }
 
-func (m *Marks) again(of name) {
+func (m *Marks) again(of Name) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.makeDue(of)
 }
 
-func (m *Marks) settle(ctx context.Context, of name) error {
+func (m *Marks) later(of Name) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.silent[of] = struct{}{}
+}
+
+func (m *Marks) settle(ctx context.Context, of Name, outage *error) error {
 	known, ok := m.snapshot(of)
 	if !ok {
 		return nil
 	}
-	stored, err := m.slice.Answer(ctx, of.owner, of.session)
+	stored, err := m.slice.Answer(ctx, of.Owner, of.Session)
 	if err != nil {
 		return err
 	}
@@ -82,12 +129,16 @@ func (m *Marks) settle(ctx context.Context, of name) error {
 		answer = native.Answer{}
 	}
 	work := &work{Marks: m, of: of, known: known, stored: stored, answer: answer}
-	work.reading, err = m.store.Read(ctx, of.owner, of.session)
+	if *outage != nil {
+		return work.silent(ctx)
+	}
+	work.reading, err = m.store.Read(ctx, of.Owner, of.Session)
 	switch {
 	case errors.Is(err, bus.ErrUnreadableSubject):
 		return work.unknown(ctx)
 	case err != nil:
-		return err
+		*outage = err
+		return work.silent(ctx)
 	}
 	standing, mark := work.reading.Judge(nil)
 	switch standing {
@@ -100,10 +151,10 @@ func (m *Marks) settle(ctx context.Context, of name) error {
 	}
 }
 
-func (m *Marks) snapshot(of name) (mark, bool) {
+func (m *Marks) snapshot(of Name) (mark, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	known := m.sessions[of.session][of.owner]
+	known := m.sessions[of.Session][of.Owner]
 	if known == nil {
 		return mark{}, false
 	}
@@ -112,7 +163,7 @@ func (m *Marks) snapshot(of name) (mark, bool) {
 
 type work struct {
 	*Marks
-	of      name
+	of      Name
 	known   mark
 	stored  markstore.Value
 	answer  native.Answer
@@ -127,12 +178,12 @@ func (w *work) gone(ctx context.Context) error {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if known := w.sessions[w.of.session][w.of.owner]; known != nil && known.asks != w.known.asks {
+	if known := w.sessions[w.of.Session][w.of.Owner]; known != nil && known.asks != w.known.asks {
 		return nil
 	}
-	delete(w.sessions[w.of.session], w.of.owner)
-	if len(w.sessions[w.of.session]) == 0 {
-		delete(w.sessions, w.of.session)
+	delete(w.sessions[w.of.Session], w.of.Owner)
+	if len(w.sessions[w.of.Session]) == 0 {
+		delete(w.sessions, w.of.Session)
 	}
 	return nil
 }
@@ -140,8 +191,7 @@ func (w *work) gone(ctx context.Context) error {
 func (w *work) unknown(ctx context.Context) error {
 	next := mark{answer: w.answer, asked: w.known.asks}
 	if w.answer.State == native.AnswerStateNone {
-		next.answer = native.Answer{ID: w.answer.ID, State: native.AnswerStateWaits, Since: w.now()}
-		if err := w.write(ctx, Change{Answer: &next.answer}); err != nil {
+		if err := w.wakes(ctx, &next); err != nil {
 			return err
 		}
 	}
@@ -149,11 +199,34 @@ func (w *work) unknown(ctx context.Context) error {
 	return nil
 }
 
+func (w *work) silent(ctx context.Context) error {
+	next := w.known
+	next.answer = w.answer
+	if w.answer.State == native.AnswerStateNone {
+		newest, isKnown := w.slice.Newest(w.of.Session)
+		switch {
+		case w.answer.UpTo.Stores != w.slice.Stores().Digest() || isKnown && w.answer.UpTo.Copy != newest:
+			if err := w.wakes(ctx, &next); err != nil {
+				return err
+			}
+		case !isKnown:
+			next.waitsID = w.answer.ID
+		}
+	}
+	w.keep(next)
+	return errSilent
+}
+
+func (w *work) wakes(ctx context.Context, next *mark) error {
+	next.answer = native.Answer{ID: w.answer.ID, State: native.AnswerStateWaits, Since: w.now()}
+	return w.write(ctx, Change{Answer: &next.answer})
+}
+
 func (w *work) stands(ctx context.Context, standing native.Mark) error {
 	next := mark{stands: true, at: standing.At, answer: w.answer, asked: w.known.asks}
 	isAnswered := w.answer.ID == standing.ID
 	stores := w.slice.Stores()
-	list := w.slice.List(w.of.session)
+	list := w.slice.List(w.of.Session)
 	if list.IsEnded {
 		ended, err := w.end(ctx, stores)
 		if ended || err != nil {
@@ -183,7 +256,7 @@ func (w *work) stands(ctx context.Context, standing native.Mark) error {
 }
 
 func (w *work) end(ctx context.Context, stores Stores) (bool, error) {
-	last, err := w.slice.LastOfList(ctx, w.of.session)
+	last, err := w.slice.LastOfList(ctx, w.of.Session)
 	if err != nil || !last.IsEnded || last.Log != stores.Log {
 		return false, err
 	}
@@ -199,14 +272,9 @@ func (w *work) end(ctx context.Context, stores Stores) (bool, error) {
 
 func (w *work) judge(ctx context.Context, standing native.Mark, isAnswered bool, stores Stores, list List, next *mark) (native.Answer, bool, error) {
 	waits := native.Answer{ID: standing.ID, State: native.AnswerStateWaits, Since: w.now()}
-	refused := func(reason string) (native.Answer, bool, error) {
-		return native.Answer{ID: standing.ID, State: native.AnswerStateRefused, Reason: reason}, true, nil
-	}
 	switch {
-	case !isAnswered && !w.roomIsLeft():
-		return refused(native.AnswerRefusalNoRoom)
-	case list.IsStated && list.Owner != w.of.owner:
-		return refused(native.AnswerRefusalNotOwner)
+	case list.IsStated && list.Owner != w.of.Owner:
+		return native.Answer{ID: standing.ID, State: native.AnswerStateRefused, Reason: native.AnswerRefusalNotOwner}, true, nil
 	case !list.IsStated || list.Log != stores.Log:
 		return waits, true, nil
 	case isAnswered && w.answer.UpTo.Stores != stores.Digest():
@@ -220,18 +288,19 @@ func (w *work) judge(ctx context.Context, standing native.Mark, isAnswered bool,
 				return native.Answer{}, false, err
 			}
 		}
-		if !w.slice.Passed(w.of.session, end) {
+		if !w.slice.Passed(w.of.Session, end) {
 			next.waitsFor, next.waitsID, next.asked = end, standing.ID, w.known.asked
 			return native.Answer{}, false, nil
 		}
 	}
-	newest, isKnown := w.slice.Newest(w.of.session)
+	newest, isKnown := w.slice.Newest(w.of.Session)
 	if !isKnown {
 		next.waitsFor, next.waitsID, next.asked = end, standing.ID, w.known.asked
 		return native.Answer{}, false, nil
 	}
 	none := native.Answer{ID: standing.ID, State: native.AnswerStateNone, UpTo: &native.MailCopy{Copy: newest, Stores: stores.Digest()}}
-	if isAnswered && w.known.asked == w.known.asks && w.answer.UpTo.Copy == newest {
+	isCompared := w.known.asked == w.known.asks && w.known.answer.State == native.AnswerStateNone
+	if isAnswered && isCompared && w.answer.UpTo.Copy == newest {
 		return none, true, nil
 	}
 	doesWait, err := w.mailWaits(ctx, newest, stores)
@@ -245,12 +314,21 @@ func (w *work) judge(ctx context.Context, standing native.Mark, isAnswered bool,
 }
 
 func (w *work) mailWaits(ctx context.Context, newest uint64, stores Stores) (bool, error) {
-	record, err := w.records.Record(ctx, w.of.session)
-	if err != nil {
-		return false, err
-	}
-	if record != (Record{}) && (record.IsUnfinished || record.Store != stores.Records) {
+	record, err := w.records.Record(ctx, w.of.Session)
+	switch {
+	case errors.Is(err, bus.ErrUnreadableSubject):
 		return true, nil
+	case err != nil:
+		return false, err
+	case record.IsMissing || record.IsUnfinished || record.Store != stores.Records:
+		return true, nil
+	}
+	isServed, err := w.records.IsServedByListener(ctx, w.of.Session)
+	switch {
+	case errors.Is(err, bus.ErrUnreadableSubject):
+		return true, nil
+	case isServed || err != nil:
+		return isServed, err
 	}
 	copied := marks.Copy{}
 	if newest > 0 {
@@ -265,21 +343,15 @@ func (w *work) mailWaits(ctx context.Context, newest uint64, stores Stores) (boo
 	return marks.Waits(copied, record.Place, firstHeld), nil
 }
 
-func (w *work) roomIsLeft() bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.hasRoom
-}
-
 func (w *work) write(ctx context.Context, change Change) error {
-	change.Owner, change.Session, change.Revision = w.of.owner, w.of.session, w.stored.Revision
+	change.Owner, change.Session, change.Revision = w.of.Owner, w.of.Session, w.stored.Revision
 	return w.slice.Write(ctx, change)
 }
 
 func (w *work) keep(next mark) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if known := w.sessions[w.of.session][w.of.owner]; known != nil {
+	if known := w.sessions[w.of.Session][w.of.Owner]; known != nil {
 		next.asks = known.asks
 		*known = next
 	}

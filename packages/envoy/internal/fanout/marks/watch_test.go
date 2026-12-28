@@ -65,9 +65,9 @@ func (r *rig) looksAt() []string {
 func TestTheWatchGivesEachSliceTheNewMarksOfItsSessions(t *testing.T) {
 	r, other := newRig(t), newRig(t)
 	news := &fakeNews{complete: "marks-1", news: []markstore.News{
-		{IsWhole: true, HasRoom: true, Next: at(3), Entries: entriesOf("ses_a", "ses_b")},
-		{HasRoom: true, Next: at(4), Entries: entriesOf("ses_a")},
-		{HasRoom: true, Next: at(4)},
+		{IsWhole: true, Next: at(3), Entries: entriesOf("ses_a", "ses_b")},
+		{Next: at(4), Entries: entriesOf("ses_a")},
+		{Next: at(4)},
 	}}
 	watch := marks.NewWatch(news, nil, time.Now)
 	watch.Attach(r.marks, func(session string) bool { return session == "ses_a" })
@@ -87,7 +87,7 @@ func TestTheWatchGivesEachSliceTheNewMarksOfItsSessions(t *testing.T) {
 
 func TestASliceThatStartsGetsTheKnownMarksAtOnceAndHasTheStoreReadWhole(t *testing.T) {
 	r := newRig(t)
-	news := &fakeNews{complete: "marks-1", news: []markstore.News{{IsWhole: true, HasRoom: true, Next: at(3), Entries: entriesOf("ses_a")}}}
+	news := &fakeNews{complete: "marks-1", news: []markstore.News{{IsWhole: true, Next: at(3), Entries: entriesOf("ses_a")}}}
 	watch := marks.NewWatch(news, nil, time.Now)
 	ctx := context.Background()
 	require.NoError(t, watch.Ask(ctx))
@@ -99,22 +99,34 @@ func TestASliceThatStartsGetsTheKnownMarksAtOnceAndHasTheStoreReadWhole(t *testi
 	require.Equal(t, []markstore.Position{{}, {}, {}}, news.asked, "a whole reading that failed is tried again")
 }
 
+func TestAnAnswerOfTheStoreBringsBackTheMarksThatItSaidNothingAbout(t *testing.T) {
+	r := newRig(t)
+	watch := marks.NewWatch(&fakeNews{complete: "marks-1", news: []markstore.News{{Next: at(3)}}}, nil, time.Now)
+	watch.Attach(r.marks, func(string) bool { return true })
+	r.store.isDown = true
+	r.set(first)
+	require.Error(t, r.marks.Work(context.Background()))
+	require.Empty(t, r.looksAt())
+	require.NoError(t, watch.Ask(context.Background()))
+	r.store.isDown = false
+	require.Equal(t, []string{session}, r.looksAt())
+}
+
 func TestAWholeReadingGivesTheMarksThatHaveGoneOrCannotBeRead(t *testing.T) {
 	r := newRig(t)
 	news := &fakeNews{complete: "marks-1", news: []markstore.News{
-		{IsWhole: true, HasRoom: true, Next: at(3), Entries: entriesOf("ses_a", "ses_b")},
-		{IsWhole: true, HasRoom: true, Next: at(3), Entries: entriesOf("ses_a"), Unreadable: entriesOf("ses_c")},
-		{HasRoom: true, Next: at(3)},
+		{IsWhole: true, Next: at(3), Entries: entriesOf("ses_a", "ses_b")},
+		{IsWhole: true, Next: at(3), Entries: entriesOf("ses_a"), Unreadable: entriesOf("ses_c")},
+		{Next: at(3)},
 	}}
 	watch := marks.NewWatch(news, nil, time.Now)
 	watch.Attach(r.marks, func(string) bool { return true })
 	ctx := context.Background()
 	require.NoError(t, watch.Ask(ctx))
 	r.looksAt()
-	watch.AskWhole()
 	require.NoError(t, watch.Ask(ctx))
 	require.Equal(t, []string{"ses_a", "ses_b", "ses_c"}, r.looksAt())
-	require.Equal(t, []markstore.Position{{}, {}}, news.asked)
+	require.Equal(t, []markstore.Position{{}, at(3)}, news.asked)
 
 	late := newRig(t)
 	watch.Attach(late.marks, func(string) bool { return true })
@@ -123,7 +135,7 @@ func TestAWholeReadingGivesTheMarksThatHaveGoneOrCannotBeRead(t *testing.T) {
 
 func TestTheMetricsAreThereFromTheStartAndFollowTheMarks(t *testing.T) {
 	r := newRig(t)
-	quiet := markstore.News{HasRoom: true, Next: at(3)}
+	quiet := markstore.News{Next: at(3)}
 	news := &fakeNews{complete: "marks-0", news: []markstore.News{quiet, quiet}}
 	watch := marks.NewWatch(news, rules.Owners{owner: {}}, func() time.Time { return r.now })
 	registry := metrics.New()
