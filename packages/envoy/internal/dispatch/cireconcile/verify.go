@@ -42,9 +42,10 @@ const (
 	// server serves a new watch by walking the CI stream from its oldest read message, which an
 	// answered request leaves as a delete marker for the bucket's seven days; the verify requests
 	// are listed from one watch kept for the process's life (cistore.VerifyWatch) for that reason.
-	// A read request is written only after ten minutes with no event and holds no settlement, so
-	// with a zero VerifyEvery a listing a minute costs one walk a minute in each process, and a
-	// head waits at most a minute more for its read.
+	// With a zero VerifyEvery a listing a minute costs one walk a minute in each process, and a
+	// head waits at most a minute more for its read: a run whose end may be lost has then been
+	// quiet for ten minutes already, and a head whose failed jobs alone ran again settles about a
+	// minute later than one whose jobs all ran again.
 	ReadRequestInterval = time.Minute
 
 	// VerifyLease names the lease a verify pass answers its requests under, apart from Lease, so a
@@ -210,13 +211,24 @@ func (r *Reconciler) every(def time.Duration) time.Duration { return cmp.Or(r.Ve
 //
 // A read request (cistore's read requests): the listener holds the head on a run or a suite that
 // has not finished, or for what a suite of it lacks, quiet long enough that the webhook of its end
-// may be lost. Where Dispatch's own row of the pull request says it closed, merged or moved on to
-// another head commit, nothing waits on the head, and the request is deleted with no GitHub read
-// (openHead). Otherwise the answer
+// may be lost, or on a suite whose re-run ended short of the runs GitHub counts in it. Where
+// Dispatch's own row of the pull request says it closed, merged or moved on to another head commit,
+// nothing waits on the head, and the request is deleted with no GitHub read (openHead). Otherwise
+// the answer
 // reads the head whole and writes what it read, as a verify answer does, and deletes the request
 // where the key still holds it at the revision listed (cistore.Writer.DoneReading). A run GitHub
 // has finished then reaches the record and the head settles; one GitHub still runs leaves the
 // record as it was, and the listener asks again later.
+//
+// For a suite short in a later attempt (cistore.HeadRecord.ShortReruns) the answer also lists the
+// jobs of its workflow run's latest attempt, once, and writes onto each check run it read the
+// attempt GitHub gives the job of the same id. A re-run that keeps jobs of the attempt before is
+// short so: GitHub gives each job it keeps a new id in the new attempt and sends no webhook of it,
+// and the check run says nothing of its attempt. An attempt that starts between the two lists has
+// other ids, so it places none of the runs read, and the head stays held. A job list GitHub
+// refuses for good (a 403 that is no rate limit, a 404) is logged and leaves the runs unplaced:
+// what was read is written, and the listener asks again on its own waits. Given up as a failed
+// read, it would delete every read request of the head unread for verifyForget.
 //
 // Neither request of a former head of an open pull request, a head a `synchronize` push replaced
 // (pull_request_former_heads), is read from GitHub: a read request is deleted unread, and a verify
@@ -602,6 +614,9 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 	if err == nil {
 		held, _ := writer.ReadHead(head.Owner, head.Repo, head.Number, head.SHA)
 		err = r.readWorkflowRuns(ctx, pull, held, &answer, c)
+		if err == nil {
+			err = r.readRerunJobs(ctx, pull, held, &answer, c)
+		}
 	}
 	if err != nil {
 		if at := r.stopAt(err, scope); at != nil {

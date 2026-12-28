@@ -1184,6 +1184,23 @@ func (r HeadRecord) HoldsSuite(suiteID string) bool {
 	return r.state.HoldsSuite(suiteID)
 }
 
+// ShortReruns names each check suite whose newest attempt, above the first, is short of the runs
+// GitHub counts in it (membershipGaps), with the id of its workflow run, "" where the record does
+// not know it. It names none where a run has not ended, a hidden one included, or a suite lacks
+// more than runs. A re-run that keeps jobs of the attempt before holds its head so: GitHub gives
+// each job it keeps a new id in the new attempt and sends no webhook of it, so the record learns
+// those runs and their attempt from a read of the run's jobs alone.
+func (r HeadRecord) ShortReruns(verdictApp string) map[string]string {
+	if !readyWithRuns(r.state, observedRuns(r.state, currentRuns(r.state))) {
+		return nil
+	}
+	runs := map[string]string{}
+	for _, suite := range shortReruns(membershipGaps(r.state, verdictApp)) {
+		runs[suite] = r.state.SuiteFacts[suite].RunID
+	}
+	return runs
+}
+
 // ReadHead reads the bucket's record of one head under the key of the spelling it is asked alone
 // (Key(owner, repo, number, sha)), with one KV Get, and for a stopped record the stream identity
 // and then the record again from the leader (CarriesHead), and answers what CarriesHead leaves out
