@@ -457,17 +457,16 @@ export const REFERENCE_TARGETS_MAX = 256;
 /**
  * The request header that names one write's intent: the same on every retry of that write, and
  * different for every new press. Dispatch accepts it, optionally, on every `POST` and `PATCH`
- * route but those declared `NoRequestKey`, such as those of `session-moves` and `delivery-rank`
- * (of `PUT` and `DELETE`, only routes of `/api/v2` take it, and not all of them): a repeat with
- * the same key and the same request, once the first has finished, is answered from the first's
- * stored answer, with `IDEMPOTENCY_REPLAYED_HEADER`; the same key with a different request is
- * `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first is still running is
- * `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client asks again after. A 5xx,
- * 401, 408, 429 or `403 ISSUE_CREATE_SCOPE_REQUIRED` is not stored, so the next attempt runs the
- * request again - unless the first attempt's write committed, which a repeat
- * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. A `POST /api/v1/definitions` keeps a 5xx
- * given once it has begun to record the definition, so a repeat can receive that answer or the
- * definition it committed. `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's
+ * route (`PUT` and `DELETE` are idempotent already): a repeat with the same key and the same
+ * request, once the first has finished, is answered with the first's stored status and body and
+ * `IDEMPOTENCY_REPLAYED_HEADER`, and runs nothing again; the same key with a different request is
+ * `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first is still running (within
+ * `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
+ * asks again after. A 5xx, 401, 408 or 429 is not stored, so the next attempt runs the request
+ * again - unless the first attempt's write committed before its answer was lost, which a repeat
+ * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. A `POST /api/v1/definitions` that has called
+ * its model keeps its 5xx answer, so a repeat receives that answer or the definition it committed,
+ * without another model call. `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's
  * verdict that its wait ran out, from a release whose `test` handoff waits for its issue's check
  * states. A repeat under that key receives the refusal again and never writes the handoff after a
  * later settle.
@@ -564,10 +563,12 @@ export const RESULT_CARRY_REASON_MAX = 300;
  * 5xx, a 408 or a 429, which Dispatch does not store, `IDEMPOTENCY_KEY_HEADER`), or
  * `409 IDEMPOTENCY_KEY_IN_FLIGHT` (the first request under the key is still running), which is
  * Dispatch's keyed-write layer rather than an outage. `503 CHECK_STATES_UNSETTLED` is a stored
- * verdict, so this rule does not retry it. It does not retry
- * `403 ISSUE_CREATE_SCOPE_REQUIRED` either, which Dispatch does not store, since the grant that it
- * lacked can be turned on. The page and the `dispatch` command both retry by this rule. The page
- * first classifies a Define's stored 5xx as Dispatch's refusal, before
+ * verdict, so this rule does not retry it. Any other answer outside those outage statuses is
+ * Dispatch's verdict, and the same key would be answered with it again, except
+ * `403 ISSUE_CREATE_SCOPE_REQUIRED`: Dispatch does not store it, since it wrote nothing and the
+ * grant it lacked can be turned on, so a repeat under the same key runs the create again; this rule
+ * still does not retry it. The page and the `dispatch` command both retry by this rule. The page
+ * first classifies a Define's stored 5xx after its model call as Dispatch's refusal, before
  * consulting this rule.
  */
 export function retriesUnderKey(status: number, code: string | undefined): boolean {
