@@ -98,9 +98,19 @@ func TestCIReceiptFilterUpgradeKeepsPendingCopies(t *testing.T) {
 	run := runSeed{id: 991, suite: 1991, sha: repairSHA(99), status: "completed", conclusion: "success", at: time.Now().UTC()}
 	seq := publishTTLCheck(t, rig, run, "pending-at-filter-upgrade", "2m")
 	receipt := publishTTLReceipt(t, rig, contracts.GithubCheckRun, seq)
-	before := rig.consumer()
+	before := testwait.Until(t, "the legacy durable to count the pending copy", func() (*natsgo.ConsumerInfo, bool) {
+		read := rig.consumer()
+		return read, read.NumPending >= 1
+	})
 	if before.NumPending != 1 || slices.Contains(before.Config.FilterSubjects, contracts.GitHubCIReceiptFilter) {
 		t.Fatalf("legacy durable: %+v; want the pending copy but not the receipt filter", before)
+	}
+	stream, err := rig.js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read the notification stream before the filter upgrade: %v", err)
+	}
+	if stream.State.Msgs != 2 {
+		t.Fatalf("the notification stream holds %d messages before the filter upgrade, want one copy and one receipt", stream.State.Msgs)
 	}
 	_, stop := rig.start()
 	defer stop()
