@@ -42,6 +42,8 @@ Readers must match the producer, run and revision and reject versions they do no
 The reader rejects a stream whose Bazel `COMMIT_SHA` metadata disagrees with `head_sha`.
 `command` identifies `build` or `test`, or is null if that command did not start.
 `termination` is `exited`, `timed_out`, `interrupted` or `not_started`; `exit_code` is the observed code when available.
+With `timed_out`, `exit_code` is 124, or 137 if Bazel did not stop within 5 seconds and was killed.
+A client that something else killed is `interrupted` with 137.
 `event_file` is `complete`, `incomplete` or `missing`.
 `complete` describes the event stream, not how many requested targets ran.
 An exited Bazel client with a cut event file can still report a confirmed result from the readable prefix.
@@ -55,6 +57,7 @@ The `phase` of a row is `test-build` for a pull request's first build, `test` or
 A build failure that `bazel test` repeats has one row, with the phase `test`.
 `first_error` has the phase and the text of the first error that Bazel printed, with the output of the action that failed.
 It is null if there is none: Bazel prints no such text for a failed test.
+The text can also hold the log of a test that failed at the same time, and it ends early if the action printed a line that starts like one of Bazel's own, such as `INFO` or `Target`.
 A text over 4,000 characters loses its middle.
 `test_summaries` includes judged Bazel statuses, including `FLAKY` separately from a target failure.
 `unjudged_targets` lists explicit aborts and test summaries that did not give a test verdict.
