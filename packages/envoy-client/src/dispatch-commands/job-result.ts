@@ -51,7 +51,8 @@ export async function jobResultCommand(
   env: Readonly<Record<string, string>>,
   io: JobResultIo,
   print: (text: string) => void,
-  refuse: (text: string, code: number, tool?: string) => number
+  refuse: (text: string, code: number, tool?: string) => number,
+  refuseUnset: (text: string, tool?: string) => number
 ): Promise<number> {
   const resolution = ownIdentityDispatch(env);
   const checked = await checkDispatchCall({
@@ -73,9 +74,8 @@ export async function jobResultCommand(
     return OK;
   }
   if (!resolution.enabled) {
-    return refuse(
+    return refuseUnset(
       `dispatch: ${printable(resolution.error ?? resolution.notice)}`,
-      USAGE,
       parsed.tool
     );
   }
