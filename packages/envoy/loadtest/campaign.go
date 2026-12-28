@@ -8947,22 +8947,22 @@ func (podCampaignTools) StoreMigrations(ctx context.Context, repo, commit string
 		}
 		return string(out), nil
 	}
-	list, err := git("ls-tree", "-r", "--name-only", commit, "--", campaignMigrations)
-	if err != nil {
+	migrations := map[string]string{}
+	list, err := git("grep", "-lF", "related_checks", commit, "--", campaignMigrations+"/*.up.sql")
+	var none *exec.ExitError
+	switch {
+	case errors.As(err, &none) && none.ExitCode() == 1:
+		return migrations, nil
+	case err != nil:
 		return nil, err
 	}
-	migrations := map[string]string{}
-	for _, path := range strings.Fields(list) {
-		if !strings.HasSuffix(path, ".up.sql") {
-			continue
-		}
-		text, err := git("show", commit+":"+path)
+	for _, blob := range strings.Fields(list) {
+		text, err := git("show", blob)
 		if err != nil {
 			return nil, err
 		}
-		if strings.Contains(text, "related_checks") {
-			migrations[path] = text
-		}
+		_, path, _ := strings.Cut(blob, ":")
+		migrations[path] = text
 	}
 	return migrations, nil
 }
