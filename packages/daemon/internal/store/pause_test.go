@@ -359,3 +359,51 @@ func TestTheLastPauseIsTheNewestTheResumeEnded(t *testing.T) {
 		t.Fatalf("OpenOrLastPauseTx while the third pause stands = pause %d ended %s; want the open pause %d", got.ID, got.EndedAt, third.ID)
 	}
 }
+
+func TestAPausesOwedLaunchOfAClaimAStopFencesIsNotOwed(t *testing.T) {
+	t.Parallel()
+	const token = claim.Token("legion-legion-legion-208-architect")
+	for _, tc := range []struct {
+		name          string
+		last, stopped int64
+		owed          int
+	}{
+		{name: "a stop with no later start fences the claim", stopped: 40},
+		{name: "a start at the stop's own row", last: 40, stopped: 40},
+		{name: "control: a start after the stop", last: 41, stopped: 40, owed: 1},
+		{name: "control: no stop", owed: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			st := migratedStore(t)
+			seedPauseClaims(t, st)
+			pause, _ := pauseLegion(t, st, pausedAt)
+			if _, err := st.Pool().Exec(ctx, `update claims set last_start_row = $2, stopped_start_row = $3 where token = $1`,
+				string(token), tc.last, tc.stopped); err != nil {
+				t.Fatal(err)
+			}
+			if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				return OwePauseLaunchTx(ctx, tx, pause, PauseStopClaim{Claim: token, Tree: "LEGION-208", Issue: "LEGION-208",
+					Role: claim.RoleArchitect, Generation: 1}, pausedAt.Add(time.Minute))
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			owed, err := st.PauseLaunches(ctx, pause.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got := 0
+			for _, launch := range owed {
+				if launch.Claim == token {
+					got++
+				}
+			}
+			if got != tc.owed {
+				t.Fatalf("pause %d owes %s %d launches with last start %d and stop %d, want %d", pause.ID, token, got, tc.last, tc.stopped, tc.owed)
+			}
+		})
+	}
+}

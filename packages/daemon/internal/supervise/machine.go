@@ -1050,7 +1050,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, matches func(Claim) bool
 	if m.claim.State == StateFailed || ClaimOver(&m.claim) || m.claim.UnfinishedLaunch() {
 		return fmt.Errorf("the task claim is %s", m.claim.State)
 	}
-	if m.claim.stopFenced() {
+	if m.claim.StopFenced() {
 		return m.stopFenceRefusal("task process start")
 	}
 	if m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {
@@ -2334,7 +2334,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			if class := m.claim.Held; class != "" {
 				return m.holdHeldTry(starting, l, class)
 			}
-			if m.claim.stopFenced() {
+			if m.claim.StopFenced() {
 				return m.refuseStopFencedTry(starting)
 			}
 			var err error
@@ -3754,6 +3754,8 @@ func (m *Machine) fire(ev Timer) {
 		m.log.Debug("supervise: a timer's decision ended its launch for a start its issue left", "timer", string(ev.Kind), "error", err)
 	case errors.Is(err, ErrLaunchWaits):
 		m.log.Warn("supervise: a timer's relaunch waits again", "timer", string(ev.Kind), "error", err)
+	case stopFencedAlone(err):
+		m.log.Debug("supervise: a stop refused a timer's launch", "timer", string(ev.Kind), "error", err)
 	default:
 		m.log.Log(ctx, DecisionErrorLevel(err), timerLine, "timer", string(ev.Kind), "error", err)
 	}

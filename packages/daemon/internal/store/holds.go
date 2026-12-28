@@ -318,3 +318,62 @@ func orNoneHeld(value string) string {
 	}
 	return value
 }
+
+// OwedHoldLaunch is a claim whose newest hold a consumption took while the claim, queued, has
+// not launched since: the consumption committed and the launch it lets out was not made. Stale
+// is the reason the claim's issue no longer stands as the consumption found it, so the launch is
+// not owed; nil when it stands.
+type OwedHoldLaunch struct {
+	Token claim.Token
+	By    HoldClass
+	Stale error
+}
+
+// OwedHoldLaunches reads each claim that a hold's consumption owes a launch: its newest hold is
+// consumed, and the claim is queued with no process at the generation the hold captured, which
+// every launch raises. It checks each claim's issue with the consumption's rule, stands.
+func OwedHoldLaunches(ctx context.Context, pool TxPool, stands func(issuePhase, status string) bool) ([]OwedHoldLaunch, error) {
+	var owed []OwedHoldLaunch
+	err := TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		owed = nil
+		rows, err := tx.Query(ctx, `select h.id, h.consumed_by from claim_holds h join claims c on c.token = h.token
+			where h.consumed_at is not null and h.id = (select max(l.id) from claim_holds l where l.token = h.token)
+				and c.state = 'queued' and c.locator is null and not c.over and c.generation = h.claim_generation
+			order by h.token`)
+		if err != nil {
+			return err
+		}
+		type consumed struct {
+			id int64
+			by string
+		}
+		taken, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (consumed, error) {
+			var c consumed
+			err := row.Scan(&c.id, &c.by)
+			return c, err
+		})
+		if err != nil {
+			return err
+		}
+		for _, c := range taken {
+			hold, err := scanClaimHold(tx.QueryRow(ctx, `select `+claimHoldColumns+` from claim_holds where id = $1`, c.id))
+			if err != nil {
+				return err
+			}
+			launch := OwedHoldLaunch{Token: hold.Token, By: HoldClass(c.by)}
+			if err := holdIssueStands(ctx, tx, hold, stands); err != nil {
+				var stale *HoldStaleError
+				if !errors.As(err, &stale) {
+					return err
+				}
+				launch.Stale = err
+			}
+			owed = append(owed, launch)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the launches consumed holds owe: %w", err)
+	}
+	return owed, nil
+}

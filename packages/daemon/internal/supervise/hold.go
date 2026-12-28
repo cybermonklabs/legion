@@ -9,10 +9,14 @@ import (
 // ConsumeHold tells the machine that the claim's hold of the upgrade repair is consumed: it clears
 // the hold and lets out the launch the hold held, once. A queued worker whose hold held no launch
 // starts once in its kept session, as the resume of the release before started it; By names who
-// consumed the hold.
+// consumed the hold. Owed marks a let-out a boot makes for a consumption an earlier daemon
+// committed and whose claim has not launched since: the machine read no standing hold, and the
+// queued worker starts as the consumption would have started it. The let-out releases no stop
+// (Claim.StopFenced): a stop that fences the claim refuses its launch.
 type ConsumeHold struct {
 	Claim claim.Token
 	By    Asker
+	Owed  bool
 }
 
 func (m *Machine) holdHeldTry(ctx context.Context, l launchTry, class string) error {
@@ -27,13 +31,15 @@ func (m *Machine) holdHeldTry(ctx context.Context, l launchTry, class string) er
 }
 
 func consumeHold(m *Machine, ctx context.Context, ev Event) error {
-	consumed := m.claim.Held != ""
+	consume := ev.(ConsumeHold)
+	consumed := m.claim.Held != "" || consume.Owed
 	m.claim.Held = ""
 	waiting := m.wake
 	if waiting == nil || waiting.held == "" {
 		if consumed && m.claim.State == StateQueued && m.claim.Role != claim.RoleController {
-			m.log.Info("supervise: the claim's hold is consumed and held no launch; the queued claim starts once in its kept session")
-			return retry(m, ctx, RequestAskedRetry{Claim: m.claim.Token, By: ev.(ConsumeHold).By})
+			m.log.Info("supervise: the claim's hold is consumed and held no launch; the queued claim starts once in its kept session",
+				"owed", consume.Owed)
+			return retryReleasing(m, ctx, RequestAskedRetry{Claim: m.claim.Token, By: consume.By}, false)
 		}
 		return m.sendPending(ctx)
 	}
