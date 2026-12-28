@@ -21,7 +21,7 @@ func TestEveryFieldOfTheCompletionReachesTheReport(t *testing.T) {
 		Report: `{"head":"h1"}`, Session: "ses-tester", PlanRating: &record.PlanRating{Rating: 4, Reason: "it fit"},
 		ReturnTo: 2, Entry: 5, FailedTasks: []string{"b"}, Received: time.UnixMilli(1811840460000).UTC(),
 		AttestationRead: &intake.AttestationRead{Task: "a", Position: 2, Entry: 5, Attempt: 1, Head: "h1", Inputs: map[string]string{"c": "h2", "b": "h0"}},
-		AssignedReview: true}
+		AssignedReview:  true}
 	reachesNoField := map[string]bool{"Issue": true, "Received": true}
 	for _, field := range reflect.VisibleFields(reflect.TypeFor[intake.HandoffComplete]()) {
 		if reflect.ValueOf(fact).FieldByIndex(field.Index).IsZero() {
