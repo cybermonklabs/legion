@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func privateExpiryRig(t *testing.T) (*privateRig, *expiryRig) {
@@ -770,6 +772,99 @@ func TestATellingToASessionWithNoEntryClearsNothing(t *testing.T) {
 	rig.leave(t)
 	rig.relays.expiryTold(testwait.Context(t), rig.sessionID, notice.key)
 	rig.requireLoss(t, "to the next host", expiryReturn{epoch: "epoch-2"}, lost)
+}
+
+func TestAListenerWhoseCopyOfTheEntryIsOldClearsNoLossOfAHostThatConfirms(t *testing.T) {
+	t.Parallel()
+	rig := newExpiryRig(t)
+	lost := rig.store(t, rig.inbox())
+	rig.pass(t, walkedAge)
+	rig.ageOut(t, lost)
+
+	entry := rig.entry(t, rig.sessionID)
+	rig.deps.sessions.StopWatch()
+	kv, err := rig.harness.client.JS().KeyValue(bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("open the session bucket: %v", err)
+	}
+	entry.ConfirmsGap = true
+	if _, err := kv.Put(rig.sessionID, mustJSON(t, entry)); err != nil {
+		t.Fatalf("write the entry as another listener: %v", err)
+	}
+	if stored := rig.entryConfirms(t); !stored || rig.entry(t, rig.sessionID).ConfirmsGap {
+		t.Fatalf("UNKNOWN: the bucket's entry confirms: %t, and this listener's copy is not older", stored)
+	}
+
+	standIn := rig.attach(t, func(relayedFrame) []string { return nil })
+	rig.store(t, rig.inbox())
+	rig.store(t, rig.inbox())
+	frames := standIn.receive(t, 2)
+	if header := frames[0].msg.Header; header.Get(bus.RelayHeaderGap) != "true" || header.Get(bus.RelayHeaderGapStreamSeq) != "" {
+		t.Fatalf("UNKNOWN: the first frame carries the headers %v, want a gap without a key", header)
+	}
+	requireFrameWithoutGap(t, frames[1])
+	rig.requireLoss(t, "to the host that follows one that showed nothing", expiryReturn{epoch: "epoch-2"}, lost)
+}
+
+func TestATellingClearsNothingWhereTheLeaderHasNoAnswer(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	leader := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket)
+	client := relayRigClient(t, leader.URL(), bus.WithKeepInterval(backgroundReadsHeld))
+	rig := expiryRigOn(t, newRelayRigUnownedOn(t, client, url, relayPauseFirst, relayPauseMax))
+	rig.join(t, expirySession)
+	lost := rig.store(t, rig.inbox())
+	rig.pass(t, walkedAge)
+	rig.ageOut(t, lost)
+	notice, err := rig.relays.expiryNotice(testwait.Context(t), rig.sessionID, rig.streamID(t), nil, nil)
+	if err != nil || notice == nil || notice.confirms {
+		t.Fatalf("UNKNOWN: the relay's notice of the loss is %+v (%v), want one without a key", notice, err)
+	}
+	leader.Misdirect(0, 100, leader.Subject()+"_MISDIRECTED")
+	rig.relays.expiryTold(testwait.Context(t), rig.sessionID, notice.key)
+	asked := leader.Sent()
+	leader.Arm(0)
+	rig.requireLoss(t, "to the next host", expiryReturn{epoch: "epoch-2"}, lost)
+	if asked == 0 {
+		t.Fatal("UNKNOWN: the telling did not ask the leader for the entry")
+	}
+	warned := map[string]any{"level": "WARN", "session_id": rig.sessionID}
+	if lines := linesIn(rig.harness.logs.String(), "listener could not record that a session was told of missing messages; it can be told again", warned); len(lines) != 1 {
+		t.Fatalf("the listener warned %d times that it could not record the telling, want 1", len(lines))
+	}
+}
+
+func TestAClientHasTheWholeAnswerBeforeItsNoticeEnds(t *testing.T) {
+	t.Parallel()
+	answer := listenerwire.SubscribeResponse{Interest: listenerwire.Interest{SessionID: expirySession}}
+	read := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeToldAnswer(w, r, answer, func() {
+			select {
+			case <-read:
+			case <-r.Context().Done():
+			}
+		})
+	}))
+	t.Cleanup(server.Close)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := server.Client().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("the client read %d bytes and waits for the end of its answer while the notice ends: %v", len(body), err)
+	}
+	close(read)
+	var got listenerwire.SubscribeResponse
+	if err := json.Unmarshal(body, &got); err != nil || got.SessionID != expirySession {
+		t.Fatalf("the client read %s (%v), want the answer of %s", body, err, expirySession)
+	}
 }
 
 func TestAPositionReadAcrossAReplacedStreamSettlesNothing(t *testing.T) {

@@ -162,17 +162,20 @@ func hasCaseVariantSibling(keys map[string]json.RawMessage, exact string) bool {
 }
 
 func writeJSON(w http.ResponseWriter, status int, value interface{}) {
-	_ = writeJSONAnswer(w, status, value)
-}
-
-func writeJSONAnswer(w http.ResponseWriter, status int, value any) error {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	return json.NewEncoder(w).Encode(value)
+	_ = json.NewEncoder(w).Encode(value)
 }
 
 func writeToldAnswer(w http.ResponseWriter, r *http.Request, answer listenerwire.SubscribeResponse, told func()) {
-	if err := writeJSONAnswer(w, http.StatusOK, answer); err != nil || told == nil {
+	body, err := json.Marshal(answer)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("encode the registration's answer: %v", err))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	if _, err := w.Write(body); err != nil || told == nil {
 		return
 	}
 	if err := http.NewResponseController(w).Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {

@@ -40,8 +40,8 @@ type ExpiryFollow struct {
 	AfterSequence uint64 `json:"after_sequence"`
 }
 
-// ExpiryAccessRule is one check the edge's frame rule makes of a message, in the order it makes
-// them: a project or repository the session must hold, or a reason no session may read it.
+// ExpiryAccessRule is one check the edge's frame rule makes of a message: a project or
+// repository the session must hold, or a reason no session may read it.
 type ExpiryAccessRule struct {
 	Project        string `json:"project,omitempty"`
 	Repository     string `json:"repository,omitempty"`
