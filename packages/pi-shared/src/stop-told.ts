@@ -1,5 +1,6 @@
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
 import { lazySchema } from "@legion/contracts/lazy-schema";
+import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { DispatchDelivery } from "@legion/envoy-client/delivery";
 import {
   type DispatchClient,
@@ -18,6 +19,7 @@ import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
   USER_TURN_ACCEPT_TIMEOUT_MS,
+  type UserTurnAcceptFrame,
   type UserTurnAcceptOptions,
   type UserTurnRefusal,
 } from "./accept-user-turn";
@@ -154,27 +156,31 @@ const MAY_HIDE_A_STOP: Readonly<Record<string, true>> = {
   ACCEPT_SUPERSEDED: true,
 };
 
-function mayHideAStop(refusal: UserTurnRefusal): boolean {
-  return (
-    refusal.reason === "failed" &&
-    refusal.error instanceof DispatchServiceError &&
-    refusal.error.fromDispatch &&
-    Object.hasOwn(MAY_HIDE_A_STOP, refusal.error.code)
-  );
+function mayHideAStop(refusal: UserTurnRefusal, isFirst: boolean): boolean {
+  if (refusal.reason !== "failed") return false;
+  const { error } = refusal;
+  return refusedForGood(error)
+    ? error instanceof DispatchServiceError && Object.hasOwn(MAY_HIDE_A_STOP, error.code)
+    : !isFirst;
 }
 
 export interface StoppedUserTurn {
   readonly stopped: StopOutcome;
 }
 
+interface StopAwareAcceptOptions extends UserTurnAcceptOptions {
+  readonly frame?: (UserTurnAcceptFrame & Partial<Pick<ConsumerFrame, "late">>) | undefined;
+}
+
 export async function acceptUnlessStopped(
-  options: UserTurnAcceptOptions
+  options: StopAwareAcceptOptions
 ): Promise<AcceptedUserTurnDelivery | StoppedUserTurn | undefined> {
+  const isFirst = options.frame?.late === false;
   let refused: UserTurnRefusal | undefined;
   const accepted = await acceptUserTurn({
     ...options,
     warn: (refusal) => {
-      if (mayHideAStop(refusal)) refused = refusal;
+      if (mayHideAStop(refusal, isFirst)) refused = refusal;
       else options.warn(refusal);
     },
   });

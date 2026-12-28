@@ -223,6 +223,9 @@ export function createDeliveryCoordinator(
       const released = Promise.withResolvers<void>();
       const lane = predecessor.then(() => released.promise);
       lanes.set(laneKey, lane);
+      void lane.then(() => {
+        if (lanes.get(laneKey) === lane) lanes.delete(laneKey);
+      });
       const check = () => {
         if (request.signal?.aborted === true) throw aborted(request.signal);
       };
@@ -488,7 +491,6 @@ export function createDeliveryCoordinator(
             1
           );
           if (live.length === 0) liveBindings.delete(laneKey);
-          if (lanes.get(laneKey) === lane) lanes.delete(laneKey);
         }
       })();
       return work;

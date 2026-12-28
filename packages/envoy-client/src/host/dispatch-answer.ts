@@ -4,9 +4,12 @@ import {
   DISPATCH_WRITE_RETRY,
   type DispatchClientOptions,
   DispatchServiceError,
+  DispatchUnreachableError,
   DispatchWriteLandedError,
+  DispatchWriteUnsettledError,
   refusedForGood,
   signInNotAccepted,
+  writeOutcomeUnknown,
 } from "../dispatch-http";
 import { messageFor } from "../errors";
 import { unstoredAnswerNotice, waitingAnswerNotice } from "../lost-answer";
@@ -43,6 +46,13 @@ export type DispatchAnswerEnd =
   | { readonly kind: "stored" }
   | { readonly kind: "refused"; readonly error: DispatchServiceError };
 
+function mayHaveStored(error: unknown): error is Error {
+  return (
+    writeOutcomeUnknown(error) ||
+    (error instanceof DispatchUnreachableError && !error.reachedNothing)
+  );
+}
+
 export async function sendDispatchAnswer({
   delivery,
   result,
@@ -54,8 +64,10 @@ export async function sendDispatchAnswer({
   let wait = FIRST_WAIT_MS;
   let signInLostAt: number | undefined;
   let waitTold = false;
+  let unsettled: DispatchWriteUnsettledError | undefined;
+  const { target } = delivery.replyFields;
   const answer = `${delivery.resource} ${delivery.id}`;
-  const attempt = `${answer}:${delivery.attempt}`;
+  const attempt = `${target === undefined ? answer : `${answer}:${target}`}:${delivery.attempt}`;
   const tellWaiting = async (reason: string): Promise<void> => {
     const text = waitingAnswerNotice(delivery, result, reason);
     if (text === undefined) return;
@@ -73,13 +85,14 @@ export async function sendDispatchAnswer({
     } catch (error) {
       const refused = error instanceof DispatchServiceError && refusedForGood(error);
       if (refused || error instanceof DispatchWriteLandedError) {
-        const text = unstoredAnswerNotice(delivery, result, error);
+        const text = unstoredAnswerNotice(delivery, result, refused ? (unsettled ?? error) : error);
         if (text !== undefined) {
           await tell({ id: `answer-lost:${attempt}`, text, beforeRecord: true });
         }
         return refused ? { kind: "refused", error } : { kind: "stored" };
       }
       signal.throwIfAborted();
+      if (mayHaveStored(error)) unsettled ??= new DispatchWriteUnsettledError(error, 1, undefined);
       log?.(
         `Dispatch has not confirmed the answer to ${answer}; it is sent again: ${messageFor(error)}`
       );
