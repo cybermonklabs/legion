@@ -3,7 +3,10 @@ package natscensus
 import (
 	"cmp"
 	"encoding/json"
+	"slices"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,14 +19,32 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// capturedAnswers is what the one server of a captured census answers: its CONNZ page as connz
-// changes it, for an account that graphOf holds the graph of the account named there, nothing for
-// the account mute, and no account's graph before hold of them are asked.
 type capturedAnswers struct {
 	connz   func(data map[string]any)
 	graphOf map[string]string
 	mute    string
 	hold    int
+	ended   func(alone bool)
+}
+
+const capturedWait = 250 * time.Millisecond
+
+func (given capturedAnswers) owed() func(server, subject string, answers int) bool {
+	due := int64(4)
+	if given.mute != "" {
+		due--
+	}
+	var answered atomic.Int64
+	return func(server, subject string, answers int) bool {
+		alone := server == "" || subject != natsgrant.HoldCensusAccountz
+		if given.ended != nil {
+			given.ended(alone)
+		}
+		if !alone && answers > 0 {
+			answered.Add(1)
+		}
+		return answers == 0 && (alone || answered.Load() < due)
+	}
 }
 
 func whole(data map[string]any) { data["total"] = 3 }
@@ -83,7 +104,7 @@ func readCaptured(t *testing.T, given capturedAnswers) (Census, error) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, responder.Flush())
-	return Read(testwait.Context(t), dial("census"), Options{Servers: []string{"n-1"}, Accounts: []string{"SYS", "ALPHA", "BETA"}, Wait: 250 * time.Millisecond})
+	return Read(testwait.Context(t), dial("census"), Options{Servers: []string{"n-1"}, Accounts: []string{"SYS", "ALPHA", "BETA"}, Wait: capturedWait, seam: seam{Owed: given.owed()}})
 }
 
 // A page that ends below its total, a page that lists fewer connections than it counts and the graph
@@ -124,7 +145,8 @@ func TestAMalformedAnswerRefusesAsNoSilentServer(t *testing.T) {
 }
 
 // One account that gets no answer, where every other account of the server gets one, refuses the
-// census as a silent server's.
+// census as a silent server's. The hook waits for the others however slow the machine is, and for the
+// silent one until they have answered.
 func TestAnAccountThatGetsNoAnswerRefusesAsSilent(t *testing.T) {
 	t.Parallel()
 	_, err := readCaptured(t, capturedAnswers{connz: whole, mute: "BETA"})
@@ -144,4 +166,25 @@ func TestOneServersAccountsAreAskedAtTheSameTime(t *testing.T) {
 		names = append(names, graph.Account)
 	}
 	require.Equal(t, []string{globalAccount, "ALPHA", "BETA", "SYS"}, names)
+}
+
+// The census listens for the whole of Options.Wait after each request, also once an answer has come.
+// Each wait is measured from the end of the last request that went out alone, so a slow machine only
+// lengthens the times.
+func TestTheCensusListensForTheWholeWait(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var listened []time.Duration
+	began := time.Now()
+	_, err := readCaptured(t, capturedAnswers{connz: whole, ended: func(alone bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		listened = append(listened, time.Since(began))
+		if alone {
+			began = time.Now()
+		}
+	}})
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(listened), 6)
+	require.GreaterOrEqual(t, slices.Min(listened), capturedWait)
 }
