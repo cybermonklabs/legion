@@ -83,7 +83,7 @@ var runtimeOwned = func() map[string]bool {
 		"XDG_CONFIG_HOME": true, "XDG_CACHE_HOME": true, "XDG_DATA_HOME": true, "XDG_STATE_HOME": true,
 		"TMPDIR": true, "GOCACHE": true, "GOMODCACHE": true, "BUN_INSTALL_CACHE_DIR": true,
 		"POD_UID": true, bootTokenKey + "_FILE": true, dispatchTokenKey + "_FILE": true,
-		"AGENT_SECRETS_URL": true, "AGENT_SECRETS_KEY_DIR": true, slackChannelsVariable: true,
+		"AGENT_SECRETS_URL": true, "AGENT_SECRETS_KEY_DIR": true,
 		"UV_PYTHON_INSTALL_DIR": true, "UV_CACHE_DIR": true, "UV_LINK_MODE": true,
 		"CLAUDE_CONFIG_DIR": true, "CLAUDE_CODE_DISABLE_CRON": true,
 		claudelaunch.SessionVariable: true, ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
@@ -147,8 +147,6 @@ func (r *Runtime) specOwned() map[string]bool {
 	}
 	return runtimeOwnedOrComposed
 }
-
-const slackChannelsVariable = "LEGION_SLACK_CHANNELS"
 
 const (
 	machineIdentityVariable  = "AGENT_SECRETS_MACHINE_IDENTITY"
@@ -243,6 +241,7 @@ type launch struct {
 	kept             *keptPod
 	gatewayMark      gatewayMark
 	pool             bool
+	workDiskNonce    string
 }
 
 type gatewayMark struct {
@@ -712,6 +711,9 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 	if l.virtual != nil {
 		spec.SecurityContext.SeccompProfile = &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}
 	}
+	if work := l.blockWork(); work != nil {
+		r.withIssueBlockWork(l, work, &spec)
+	}
 	for i := range spec.InitContainers {
 		kubeletLiteral(&spec.InitContainers[i])
 	}
@@ -723,6 +725,9 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 		podShapeAnnotation:        r.podShapes[l.shapeKey()],
 		contractAnnotation:        strconv.Itoa(r.contracts.Daemon),
 		gatewayClassSeqAnnotation: strconv.FormatInt(l.gatewayMark.seq, 10),
+	}
+	if l.blockWork() != nil && l.workDiskNonce != "" {
+		annotations[workDiskFormat] = l.workDiskNonce
 	}
 	if l.kind.asksExtendedRunTime(r) {
 		annotations[safeToEvictAnnotation] = "false"
@@ -737,7 +742,7 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 	}
 	if l.virtual != nil {
 		labels[labelWorkspace] = workspaceVirtual
-		labels["theorem.dev/metadata"] = "denied"
+		labels[l.virtual.MetadataDenialLabel] = metadataDenied
 	}
 	if r.leakCheck.Configured() {
 		annotations[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
@@ -1235,9 +1240,6 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	}
 	if _, issue := l.kind.(issuePod); issue && r.testPostgres {
 		add(launcher.TestPGVariable, testPGStartDSN)
-	}
-	if spec.Role == claim.RoleController {
-		add(slackChannelsVariable, r.slackChannelsValue())
 	}
 	if l.runsClaude() {
 		for _, pair := range claudelaunch.Environment(claudeConfigDir(slot)) {

@@ -1,13 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-legacy_only=false
-if [[ ${1:-} == --legacy ]]; then
-  legacy_only=true
-  shift
-fi
 if (( $# != 0 )); then
-  echo 'usage: bazel/check-inventory.sh [--legacy]' >&2
+  echo 'usage: bazel/check-inventory.sh' >&2
   exit 2
 fi
 
@@ -179,7 +174,7 @@ start=$SECONDS
 git diff --no-renames --name-only -z "$base" "$head" -- bazel/ | checker_paths > "$scratch/changed" ||
   unknown 'could not compare the committed checker paths'
 checker_changed=false
-if [[ $legacy_only == true || -s $scratch/changed ]]; then
+if [[ -s $scratch/changed ]]; then
   checker_changed=true
   head_tree=$scratch/head-tree
   graph_for_head=$scratch/candidate.rules
@@ -283,22 +278,17 @@ if [[ $checker_changed == true ]]; then
   new_findings=$(LC_ALL=C comm -23 "$scratch/base-checker-tree-errors" "$scratch/base-checker-base-errors")
 fi
 readonly new_findings
-head_status=0
-if [[ $legacy_only == false ]]; then
-  candidate_scratch=$(mktemp -d)
-  head_arguments=()
-  if [[ $checker_changed == true && $graph_compatible == true ]]; then
-    mv -- "$graph_for_head" "$graph_for_base" "$candidate_scratch/"
-    head_arguments=(--rules "$candidate_scratch/candidate.rules" --base-rules "$candidate_scratch/comparison.rules")
-  fi
-  run_inventory "$PWD" 'the candidate tree' head json "$candidate_scratch" "${head_arguments[@]}"
-  head_status=$inventory_status
-  if [[ $checker_changed == false ]]; then
-    printf 'test inventory: the checker is unchanged; elapsed %s s\n' "$((SECONDS - start))"
-    exit "$head_status"
-  fi
-else
-  printf 'test inventory: used the historical checker for both trees\n'
+candidate_scratch=$(mktemp -d)
+head_arguments=()
+if [[ $checker_changed == true && $graph_compatible == true ]]; then
+  mv -- "$graph_for_head" "$graph_for_base" "$candidate_scratch/"
+  head_arguments=(--rules "$candidate_scratch/candidate.rules" --base-rules "$candidate_scratch/comparison.rules")
+fi
+run_inventory "$PWD" 'the candidate tree' head json "$candidate_scratch" "${head_arguments[@]}"
+head_status=$inventory_status
+if [[ $checker_changed == false ]]; then
+  printf 'test inventory: the checker is unchanged; elapsed %s s\n' "$((SECONDS - start))"
+  exit "$head_status"
 fi
 
 if [[ -n $new_findings ]]; then

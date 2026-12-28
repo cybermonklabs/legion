@@ -7,6 +7,7 @@ load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")  # keep
 tool_harness_test(
     name = "loopback_dsn_test",
     size = "small",
+    timeout = "short",
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "scripts/e2e/lib",
@@ -14,8 +15,8 @@ tool_harness_test(
     ],
     data = [
         "delivery-intents-db.py",
-        "loopback-dsn.py",
         "loopback_dsn_test.py",
+        ":credential_guard",
     ],
     tools = ["postgresql"],
 )
@@ -33,32 +34,59 @@ bun_test(
     script = None,
 )
 
+_DAEMON_GO_JOB_FIXTURE_DATA = [
+    "daemon-go-job-fixtures.py",
+    "daemon-go-job-run.sh",
+    "daemon_go_job_test_selection.py",
+    "//:.github/actions/setup-bazel/downloader.cfg",
+    "//bazel:bazel_patterns.py",
+    "//bazel/go:go_build_tags.py",
+    "//bazel/go:go_name_lists.py",
+    "//packages/test-fixtures:srcs",
+]
+
 bun_test(
-    name = "bun_test_daemon_go_job_wrappers",
+    name = "bun_test_daemon_go_job_wrappers_fixtures",
     size = "small",
-    srcs = ["daemon-go-job-wrappers.test.ts"],
+    srcs = ["daemon-go-job-wrappers-fixtures.test.ts"],
     bun_args = [
         "--preload",
         "@legion/test-fixtures/row-deadline",
-        "scripts/e2e/lib/daemon-go-job-wrappers.test.ts",
+        "scripts/e2e/lib/daemon-go-job-wrappers-fixtures.test.ts",
     ],
-    data = [
-        "daemon-go-ci-only-report.jq",
-        "daemon-go-events.jq",
-        "daemon-go-job-fixtures.py",
-        "daemon-go-job-run.sh",
-        "daemon_go_job_test_selection.py",
-        "pinned-toolchain.sh",
-        "report-port.sh",
-        "//:.github/actions/setup-bazel/downloader.cfg",
-        "//bazel:bazel_patterns.py",
-        "//bazel/go:go_build_tags.py",
-        "//bazel/go:go_name_lists.py",
-        "//packages/test-fixtures:srcs",
-    ],
+    data = _DAEMON_GO_JOB_FIXTURE_DATA,
     directory = "",
     script = None,
 )
+
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = [test_file],
+        bun_args = [
+            "--preload",
+            "@legion/test-fixtures/row-deadline",
+            "--timeout",
+            timeout,
+            "scripts/e2e/lib/" + test_file,
+        ],
+        data = _DAEMON_GO_JOB_FIXTURE_DATA + [
+            "daemon-go-ci-only-report.jq",
+            "daemon-go-events.jq",
+            "daemon-go-job-steps-fixture.ts",
+            "pinned-toolchain.sh",
+            "report-port.sh",
+        ],
+        directory = "",
+        script = None,
+    )
+    for name, test_file, timeout in [
+        ("bun_test_daemon_go_job_steps", "daemon-go-job-steps.test.ts", "15000"),
+        ("bun_test_daemon_go_job_fixture_failures", "daemon-go-job-fixture-failures.test.ts", "10000"),
+        ("bun_test_daemon_go_job_fixture_overrides", "daemon-go-job-fixture-overrides.test.ts", "10000"),
+    ]
+]
 
 bun_test(
     name = "bun_test_github_relay",
@@ -85,6 +113,81 @@ bun_test(
     directory = "",
     script = None,
 )
+
+_SOURCE_SCAN_DATA = glob(
+    ["**"],
+    exclude = ["**/*.test.ts"],
+) + [
+    "//:.github/scripts/ci-tools.sh",
+    "//packages/dispatch:reads_scripts_e2e_lib_shell",
+    "//packages/envoy/deploy/scripts:compose-refusal.sh",
+    "//packages/envoy/scripts:reads_scripts_e2e_lib",
+    "//packages/pi-envoy:reads_scripts_e2e_lib_shell",
+    "//packages/test-fixtures:srcs",
+    "//scripts:e2e_files",
+    "//tools/shelltree",
+]
+
+bun_test(
+    name = "bun_test_source_scan",
+    size = "small",
+    srcs = ["source-scan.test.ts"],
+    bun_args = [
+        "--timeout",
+        "60000",
+        "scripts/e2e/lib/source-scan.test.ts",
+    ],
+    data = _SOURCE_SCAN_DATA,
+    deadline = 60,
+    directory = "",
+    env = {"LEGION_TEST_SHELLTREE": "$(rlocationpath //tools/shelltree)"},
+    script = None,
+    target_compatible_with = ["@platforms//os:linux"],
+    tools = [
+        "pyyaml",
+    ],
+)
+
+# The rows of start-settings.test.ts that read every e2e script of the checkout.
+_CHECKOUT_ROWS = "every start of an e2e script keeps its secrets out of its arguments (the scan reads|no file the scan reads|no start writes|every )"
+
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = ["start-settings.test.ts"],
+        bun_args = [
+            "--timeout",
+            "60000",
+            "scripts/e2e/lib/start-settings.test.ts",
+            "-t",
+            "'%s'" % pattern,
+        ],
+        data = _SOURCE_SCAN_DATA,
+        deadline = 60,
+        directory = "",
+        env = dict(
+            env,
+            LEGION_TEST_SHELLTREE = "$(rlocationpath //tools/shelltree)",
+        ),
+        script = None,
+        tags = ["cpu:4"] if name == "bun_test_start_settings_checkout" else [],
+        target_compatible_with = ["@platforms//os:linux"],
+        tools = ["pyyaml"],
+    )
+    for name, pattern, env in [
+        (
+            "bun_test_start_settings",
+            "^(?!%s)" % _CHECKOUT_ROWS,
+            {},
+        ),
+        (
+            "bun_test_start_settings_checkout",
+            "^" + _CHECKOUT_ROWS,
+            {"START_SETTINGS_CHECKOUT_ROWS": "1"},
+        ),
+    ]
+]
 
 bun_test(
     name = "bun_test_worker_tar",
@@ -203,6 +306,35 @@ tool_harness_test(
     name = "daemon_go_job_script_out_links_test",
     size = "small",
     src = "daemon-go-job-script-out-links.test.sh",
+    data = [
+        "daemon-go-job-out-fakes.sh",
+        ":daemon_go_job_client_fakes",
+    ],
+    tools = [
+        "jq",
+        "tar",
+    ],
+)
+
+tool_harness_test(
+    name = "daemon_go_job_script_out_namespace_test",
+    size = "small",
+    src = "daemon-go-job-script-out-namespace.test.sh",
+    data = [
+        "daemon-go-job-out-fakes.sh",
+        ":daemon_go_job_client_fakes",
+    ],
+    tags = ["requires-userns"],
+    tools = [
+        "jq",
+        "tar",
+    ],
+)
+
+tool_harness_test(
+    name = "daemon_go_job_script_out_sweep_test",
+    size = "small",
+    src = "daemon-go-job-script-out-sweep.test.sh",
     data = [
         "daemon-go-job-out-fakes.sh",
         ":daemon_go_job_client_fakes",
@@ -449,6 +581,24 @@ with_tools_test(
     ],
 )
 
+filegroup(
+    name = "credential_guard",
+    srcs = [
+        "loopback-dsn.py",
+        "loopback-dsn.sh",
+    ],
+    visibility = [
+        "//packages/envoy/scripts:__pkg__",
+        "//scripts:__pkg__",
+    ],
+)
+
+filegroup(
+    name = "dispatch_credential_settings",
+    srcs = ["dispatch-compose-credential.sh"],
+    visibility = ["//scripts:__pkg__"],
+)
+
 # keep
 filegroup(
     name = "reads_stage1_skeleton",
@@ -481,6 +631,7 @@ filegroup(
         "codex-host.sh",
         "held-port.py",
         "host-tools.sh",
+        ":credential_guard",
     ],
     visibility = ["//scripts:__pkg__"],
 )
@@ -566,10 +717,7 @@ filegroup(
 
 filegroup(
     name = "reads_delivery_rank",
-    srcs = [
-        "loopback-dsn.py",
-        "loopback-dsn.sh",
-    ],
+    srcs = [":credential_guard"],
     visibility = ["//scripts:__pkg__"],
 )
 
@@ -635,4 +783,14 @@ exports_files(
 exports_files(
     ["process-tree.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
+)
+
+filegroup(
+    name = "release_readers",
+    testonly = True,
+    srcs = [
+        "host-tools.sh",
+        "omp-home.sh",
+    ],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
 )

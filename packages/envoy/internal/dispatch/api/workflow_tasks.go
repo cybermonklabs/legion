@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -19,15 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-type issueWorkflowSnapshot struct {
-	*workflowstore.TaskWorkflow
-	workflowIssueFacts
-	Plan *model.PlanRecord `json:"plan"`
-}
-
 func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, key) {
+	if !s.requireIssueV2(w, r, key) {
 		return
 	}
 	answer, err := s.readIssueWorkflow(r.Context(), key)
@@ -38,7 +31,7 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *server) readIssueWorkflow(ctx context.Context, key string) (answer issueWorkflowSnapshot, err error) {
+func (s *server) readIssueWorkflow(ctx context.Context, key string) (answer report.IssueWorkflowSnapshot, err error) {
 	pool, err := s.readyPool()
 	if err != nil {
 		return answer, err
@@ -48,34 +41,27 @@ func (s *server) readIssueWorkflow(ctx context.Context, key string) (answer issu
 		if err != nil {
 			return err
 		}
-		answer.TaskWorkflow = workflow
 		if workflow.Plan != nil {
 			plan := planRecord(*workflow.Plan)
 			answer.Plan = &plan
 		}
-		answer.workflowIssueFacts, err = readWorkflowIssueFacts(ctx, tx, workflow)
+		answer.WorkflowIssueFacts, err = readWorkflowIssueFacts(ctx, tx, workflow)
+		answer.TaskWorkflow = &workflow.TaskWorkflow
 		return err
 	})
 	return answer, err
 }
 
-type taskCloseInput struct {
-	TeamRun string `json:"team_run" required:"true"`
-	Attempt string `json:"attempt" required:"true"`
-}
-
-type taskOpenInput struct {
-	TeamRun   string                    `json:"team_run" required:"true"`
-	ReleaseID string                    `json:"release_id" required:"true"`
-	Ended     []workflowstore.LaunchEnd `json:"ended" required:"true"`
-}
-
-type taskLaunchQuery struct {
-	Task string `query:"task" required:"true"`
-}
-
-type taskLaunchEligibility struct {
-	Eligible bool `json:"eligible"`
+func (s *server) readTaskWorkflow(ctx context.Context, key string) (workflow *workflowstore.TaskWorkflow, err error) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return nil, err
+	}
+	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		workflow, err = workflowstore.ReadTaskWorkflow(ctx, tx, key)
+		return err
+	})
+	return workflow, err
 }
 
 func taskWriteError(err error) error {
@@ -84,19 +70,17 @@ func taskWriteError(err error) error {
 		return errorf(apicode.RunReportMissing, "%s", err)
 	case errors.Is(err, workflowstore.ErrTaskStale):
 		return errorf(apicode.RunReportConflict, "%s", err)
+	case errors.Is(err, workflowstore.ErrTaskReportInput):
+		return errorf(apicode.RunReportInput, "%s", err)
+	case errors.Is(err, workflowstore.ErrTaskReportHeld):
+		return errReportHeld
 	default:
 		return err
 	}
 }
 
 func (s *server) mutateTask(w http.ResponseWriter, r *http.Request, personAllowed bool, run func(context.Context, pgx.Tx, issueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
-	var writer issueWriter
-	var err error
-	if personAllowed {
-		writer, err = s.requestWriter(r, nil)
-	} else {
-		writer, err = s.runReportWriter(r)
-	}
+	writer, err := s.requestWriter(r, nil)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
@@ -137,7 +121,8 @@ func (s *server) mutateTask(w http.ResponseWriter, r *http.Request, personAllowe
 	}
 	var appending []model.Event
 	if changed {
-		event, err := s.deps.Events.Append(ctx, tx, issueOwner(key).event(report.TaskChangedEvent, writer.actor, report.TaskChanged{Task: taskKey}))
+		slot, _ := workflow.MatchTask(taskKey)
+		event, err := s.deps.Events.Append(ctx, tx, issueOwner(key).event(report.TaskChangedEvent, writer.actor, report.TaskChanged{Task: slot.ID}))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -154,7 +139,7 @@ func (s *server) mutateTask(w http.ResponseWriter, r *http.Request, personAllowe
 
 func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 	s.mutateTask(w, r, false, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
-		input := v2Body[workflowstore.TaskTake](r)
+		input := v2Body[report.TaskTake](r)
 		var err error
 		if input.TeamRun, err = runReportUUID("team_run", input.TeamRun); err != nil {
 			return nil, false, err
@@ -169,61 +154,36 @@ func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func heldTaskRelease(writer issueWriter, workflow *workflowstore.TaskWorkflow, task, team string) (*workflowstore.TaskSlot, error) {
-	slot, plan := workflow.MatchTask(task)
-	if slot == nil || plan == nil || slot.Key != plan.TaskKey() {
-		return nil, workflowstore.ErrTaskMissing
-	}
-	owner := workflow.ReleaseOwner(slot)
-	if owner == nil || owner.TeamRun != team || writer.actor.Kind != "user" && owner.TeamProject != writer.callerProject {
-		return nil, workflowstore.ErrTaskStale
-	}
-	return slot, nil
-}
-
 func (s *server) closeTask(w http.ResponseWriter, r *http.Request) {
 	s.mutateTask(w, r, true, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
-		input := v2Body[taskCloseInput](r)
-		team, err := runReportUUID("team_run", input.TeamRun)
-		if err != nil {
+		input := v2Body[report.TaskCloseInput](r)
+		var err error
+		if input.TeamRun, err = runReportUUID("team_run", input.TeamRun); err != nil {
 			return nil, false, err
 		}
-		slot, err := heldTaskRelease(writer, workflow, task, team)
-		if err != nil {
+		if input.Attempt, err = runReportUUID("attempt", input.Attempt); err != nil {
 			return nil, false, err
 		}
-		attempt, err := runReportUUID("attempt", input.Attempt)
-		if err != nil {
-			return nil, false, err
-		}
-		if slot.Attempt != attempt {
-			return nil, false, workflowstore.ErrTaskStale
-		}
-		return workflow.CloseTask(ctx, tx, slot)
+		return workflow.CloseTask(ctx, tx, task, writer.callerProject, writer.actor.Kind == "user", input)
 	})
 }
 
 func (s *server) openTask(w http.ResponseWriter, r *http.Request) {
 	s.mutateTask(w, r, true, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
-		input := v2Body[taskOpenInput](r)
-		team, err := runReportUUID("team_run", input.TeamRun)
-		if err != nil {
+		input := v2Body[report.TaskOpenInput](r)
+		var err error
+		if input.TeamRun, err = runReportUUID("team_run", input.TeamRun); err != nil {
 			return nil, false, err
 		}
-		release, err := runReportUUID("release_id", input.ReleaseID)
-		if err != nil {
+		if input.ReleaseID, err = runReportUUID("release_id", input.ReleaseID); err != nil {
 			return nil, false, err
 		}
-		slot, err := heldTaskRelease(writer, workflow, task, team)
-		if err != nil {
-			return nil, false, err
-		}
-		return workflow.OpenTask(ctx, tx, slot, release, input.Ended)
+		return workflow.OpenTask(ctx, tx, task, writer.callerProject, writer.actor.Kind == "user", input)
 	})
 }
 
 func (s *server) getTaskLaunch(w http.ResponseWriter, r *http.Request) {
-	writer, err := s.runReportWriter(r)
+	writer, err := s.requestWriter(r, nil)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
@@ -242,14 +202,16 @@ func (s *server) getTaskLaunch(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer, err := s.readIssueWorkflow(r.Context(), target.issue)
+	workflow, err := s.readTaskWorkflow(r.Context(), target.issue)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = errorf(apicode.IssueNotFound, "issue not found")
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	workflow := answer.TaskWorkflow
 	a := workflow.Attempt(target.run)
-	slot, _ := workflow.MatchTask(v2Query[taskLaunchQuery](r).Task)
+	slot, _ := workflow.MatchTask(v2Query[report.TaskLaunchQuery](r).Task)
 	if a == nil || slot == nil || a.TaskKey != slot.Key {
 		s.writeHandlerError(w, r, errReportMissing)
 		return
@@ -263,7 +225,7 @@ func (s *server) getTaskLaunch(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, errReportSession)
 		return
 	}
-	WriteJSON(w, http.StatusOK, taskLaunchEligibility{Eligible: true})
+	WriteJSON(w, http.StatusOK, report.TaskLaunchEligibility{Eligible: true})
 }
 
 func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, binding string) (any, error) {
@@ -280,12 +242,9 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	if err != nil {
 		return nil, err
 	}
-	if a.TeamRun != team || a.TeamProject != write.writer.callerProject {
-		return nil, errReportStale
-	}
-	slot := workflow.Slot(a.TaskKey)
-	if slot == nil || input.ReadinessRevision != slot.ReadinessRevision {
-		return nil, errReportStale
+	a, err = workflow.TaskLaunchOwner(write.run, team, write.writer.callerProject, input.ReadinessRevision)
+	if err != nil {
+		return nil, taskWriteError(err)
 	}
 	if input.Start != 0 || input.Session != "" && !text.IsSessionID(input.Session) ||
 		input.AgentKey != "" && !contracts.StepAgentTextHolds(input.AgentKey) {
@@ -299,11 +258,11 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 		return nil, errReportStale
 	}
 	if input.Session != "" {
-		if err := requireTaskArchitect(ctx, write.tx, write.issue, input.Session, a.Definition); err != nil {
+		if err := requireTaskArchitect(ctx, write.tx, write.issue, input.Session, &a.Definition); err != nil {
 			return nil, err
 		}
 	}
-	if a.LatestLaunch() == nil && placement.Repository != "" && a.Definition.ProducesWork() {
+	if a.LatestLaunch() == nil && placement.Repository != "" && workflowstore.PlanTask(a.Definition).ProducesWork() {
 		if err := write.anchorTaskPlacement(placement); err != nil {
 			return nil, err
 		}
@@ -374,118 +333,33 @@ func taskLaunchPlacement(workflow *workflowstore.TaskWorkflow, a *workflowstore.
 	return place, nil
 }
 
-func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts, historical bool) (string, int64, []string, error) {
-	if facts.ReturnTo != nil || facts.Verdict != "" && facts.Verdict != "pass" && facts.Verdict != "fail" {
-		return "", 0, nil, errorf(apicode.RunReportInput, "a task report has a pass or fail verdict and no positional return")
-	}
-	if facts.Commit != "" && !commitid.Valid(facts.Commit) || a.Definition.ProducesWork() && facts.Commit == "" {
-		return "", 0, nil, errorf(apicode.RunReportInput, "the task requires an exact commit")
-	}
-	if a.Definition.Checking() && !a.Definition.ProducesWork() && placement.Revision != "" && facts.Commit != "" && facts.Commit != placement.Revision {
-		if !historical && a.Definition.Role == "reviewer" && !a.Definition.Testing() &&
-			a.Report == nil && workflow.InputsCurrent(a) {
-			return "", 0, nil, errorf(apicode.RunReportInput, "the reviewer report must name the commit bound to this launch")
-		}
-		return "", 0, nil, errReportStale
-	}
-	if a.Definition.Checking() && !a.Definition.Testing() && facts.Verdict == "" {
-		return "", 0, nil, errorf(apicode.RunReportInput, "a review or acceptance task requires its verdict")
-	}
-	decision, serial := facts.Verdict, int64(0)
-	if decision == "" {
-		decision = "pass"
-	}
-	if a.Definition.Testing() {
-		decision, serial = workflow.TestingDecision(placement.Repository, workflow.TestedHead(placement.Repository, placement.PullRequest, facts.Commit))
-	}
-	if !workflow.InputsCurrent(a) && decision == "pass" && !slices.ContainsFunc(workflow.FailureRounds, func(r workflowstore.TaskFailureRound) bool {
-		return slices.Contains(r.Members, a.ID)
-	}) {
-		decision = "stale"
-	}
-	if decision != "fail" {
-		return decision, serial, nil, nil
-	}
-	failed, valid := workflowstore.TaskFailureTargets(workflow, a, facts.FailedTasks)
-	if !valid {
-		return "", 0, nil, errorf(apicode.RunReportInput, "the failing task must name the attested tasks it failed")
-	}
-	return decision, serial, failed, nil
-}
-
-type taskReportWrite struct {
-	workflow   *workflowstore.TaskWorkflow
-	attempt    *workflowstore.TaskAttempt
-	decision   string
-	serial     int64
-	failed     []string
-	historical bool
-}
-
-func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts report.Facts) (*taskReportWrite, error) {
+func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts report.Facts) (workflowstore.TaskReportOutcome, error) {
 	ctx := write.request.Context()
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.issue)
 	if err != nil {
-		return nil, err
+		return workflowstore.TaskReportOutcome{}, err
 	}
-	a := workflow.Attempt(write.run)
-	if a == nil || launch.Session == "" {
-		return nil, errReportStale
-	}
-	slot := workflow.Slot(a.TaskKey)
-	historical := launch.Retired || !workflow.Open || slot != nil && (slot.ClosedAt != nil || slot.Cancelled)
-	if !historical && (!a.Current || a.LatestLaunch() == nil || a.LatestLaunch().Number != launch.Number) {
-		return nil, errReportStale
-	}
-	if !historical {
-		if err := requireTaskArchitect(ctx, write.tx, write.issue, launch.Session, a.Definition); err != nil {
-			return nil, err
-		}
-	}
-	if refused := report.ValidateRating(a.Definition.Role == "retro", facts); refused != nil {
-		return nil, errorf(apicode.RunReportInput, "%s", refused.Message)
-	}
-	if strings.TrimSpace(facts.Summary) == "" {
-		return nil, errorf(apicode.RunReportInput, "summary is required")
-	}
-	if phase := report.HandoffPhase(a.Definition.Role); facts.Body == "" && phase != "" || facts.Body != "" && phase == "" {
-		return nil, errorf(apicode.RunReportInput, "the task report's handoff body does not match its role")
-	}
-	if facts.Body != "" {
-		if refusal := report.ValidateBody(facts.Body); refusal != nil {
-			return nil, errorf(apicode.RunReportInput, "%s", refusal.Message)
-		}
-	}
-	decision, serial, failed, err := taskReportDecision(workflow, a, launch.Placement, facts, historical)
+	target, err := workflow.ReportTarget(launch)
 	if err != nil {
-		return nil, err
+		return workflowstore.TaskReportOutcome{}, taskWriteError(err)
 	}
-	return &taskReportWrite{workflow: workflow, attempt: a, decision: decision, serial: serial, failed: failed, historical: historical}, nil
+	if !target.Historical() {
+		if err := requireTaskArchitect(ctx, write.tx, write.issue, launch.Session, target.Definition()); err != nil {
+			return workflowstore.TaskReportOutcome{}, err
+		}
+	}
+	outcome, err := target.Decide(facts)
+	return outcome, taskWriteError(err)
 }
 
-func (s *server) historicalTaskReport(write *runReportWrite, launch workflowstore.RunLaunch, input report.Submission, task *taskReportWrite, afterReceipt string, author model.Actor) (report.Receipt, error) {
+func (s *server) historicalTaskReport(write *runReportWrite, task workflowstore.TaskReportOutcome, receipt report.Receipt, afterReceipt string, author model.Actor) (report.Receipt, error) {
 	ctx := write.request.Context()
-	if existing := task.attempt.Report; existing != nil && existing.Launch == input.Launch {
-		return report.Receipt{}, errReportHeld
-	}
-	receipt := report.Receipt{Issue: write.issue, Run: write.run, Launch: input.Launch, Session: launch.Session, Status: report.Historical, Facts: input.Facts}
-	id, err := workflowstore.InsertHistoricalRunReport(ctx, write.tx, receipt, afterReceipt)
+	receipt, err := task.RecordHistory(ctx, write.tx, receipt, afterReceipt)
 	if err != nil {
-		return report.Receipt{}, err
-	}
-	receipt.ID = id
-	if task.decision == "fail" {
-		for _, id := range task.failed {
-			if a := task.workflow.Attempt(id); a != nil && a.Delivered {
-				if _, err := write.tx.Exec(ctx, `insert into workflow_task_defects (issue_key, attempt, receipt)
-					values ($1, $2, $3) on conflict do nothing`, write.issue, id, receipt.ID); err != nil {
-					return report.Receipt{}, err
-				}
-			}
-		}
+		return report.Receipt{}, taskWriteError(err)
 	}
 	event, err := s.appendEvent(ctx, write.tx, issueOwner(write.issue).event(
-		report.TaskChangedEvent, author, report.TaskChanged{Task: task.attempt.Task}))
+		report.TaskChangedEvent, author, report.TaskChanged{Task: task.Slug()}))
 	if err != nil {
 		return report.Receipt{}, err
 	}
@@ -493,8 +367,8 @@ func (s *server) historicalTaskReport(write *runReportWrite, launch workflowstor
 	return receipt, bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: receipt.ID})
 }
 
-func requireTaskArchitect(ctx context.Context, q store.Queryer, issue, session string, task workflowstore.PlanTask) error {
-	if task.Role != "acceptance" && task.Agent != "owner" {
+func requireTaskArchitect(ctx context.Context, q store.Queryer, issue, session string, task *report.AttemptPlanTask) error {
+	if task.Role != workflowstore.RoleAcceptance && task.Agent != "owner" {
 		return nil
 	}
 	var assigned bool

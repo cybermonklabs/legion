@@ -189,13 +189,11 @@ The daemon starts each task's phase workers itself and runs the steps of the iss
 [plan](#the-plan-of-an-issue) in the order the plan names for that task. Independent tasks can run
 at the same time; a step that shares an agent with another task waits for that agent to be free.
 The table below lists the default steps. A role keeps its session between its assignments, and also
-after its issue leaves the workflow, so its next task reaches
+after its issue leaves the workflow, so its next task can reach
 the same session.
-Under the Kubernetes runtime the pod is shorter-lived than the session: an issue's pod stands while a claim of the issue is live, until the issue leaves the workflow, a launch finds the pod gone or ended, or an update round replaces it.
-The daemon releases a pod for idle time only once every claim of its issue has stopped and the pod has stood quiet for ten minutes, and only where its workspace read finds neither a working-copy change nor a commit that origin does not hold under a working copy, bookmark, local tag or locally made side head.
-A release that retains the disk follows its retained-volume rule.
-The next start of one of its roles brings a new pod and resumes the same sessions where they stopped.
-A commit that an origin fetch left visible after origin rewrote or deleted its branch may not be kept.
+Under the Kubernetes runtime, the pod and the role's session have separate lifetimes, and an admitted issue's pod is not released for idle time.
+A later launch can resume the recorded session in a new pod, or start a fresh session when the recorded session is unavailable or the launch requires a new one.
+Pod deletion does not save the working copy, so durable work belongs in pushed commits or Dispatch.
 
 Each phase in the table is the daemon's own record of where the issue stands, which
 `legion state --json` shows; the issue's **Steps** tab in Dispatch shows the step that runs. The
@@ -448,6 +446,12 @@ It sees a blocker in another project close only at its periodic turn's re-read:
 the first turn comes about a minute after the daemon starts,
 then one every `controller_wake_interval_seconds`, an hour by default.
 
+A phase worker's declared wait releases the issue's slot only when every step that takes work has a standing wait.
+The issue keeps its slot while another task has work, including a step whose start is not yet claimed.
+If such work appears after the issue released its slot, the issue takes a slot again.
+That task's start does not wait for another task's declared wait to end.
+A slot that declared waits released comes back without a free one, however the wait ends.
+
 By default, a `blocked_by` link holds an issue until its blocker is `done`.
 Enable `blocker_merge_ends_wait` only after the project records the removal of its deploy-only start holds.
 With the setting on, the daemon can also end the wait when a controller read confirms the blocker's merges.
@@ -559,8 +563,8 @@ work it out from the order.
 An issue gets the label in one of three ways:
 
 - **A person hands it over**, from the issue header in the Dispatch dashboard.
-- **A person asks the controller to**, in a message, a Slack request, or the answer to one of its
-  asks, and the controller sets the label for them.
+- **A person asks the controller to**, in a message or the answer to one of its asks, and the
+  controller sets the label for them.
 - **A Legion agent reports a clear defect**, one whose fix needs no choice of
   yours, and the controller files it with the label.
 
@@ -727,6 +731,13 @@ Legion uses GitHub's own review mechanisms rather than labels:
   input is the commit read on that pull request. If omitted, the daemon uses its recorded head.
   A supplied head the record has left is refused with `REVIEW_HEAD_MOVED`. The daemon records the review's id, claim, session, head and round entry.
   The issue's record lists these as `submittedReviews`. The reviewer then completes with its handoff.
+  The task's own pull request takes a review after it has merged too, posted at the merged head; one
+  closed without merging takes none. Where the reviewer's review assignment names a head the pull
+  request left before it merged, a review sent with no `head` is refused with `REVIEW_HEAD_MOVED`.
+  An approval of the merged head ends the round. A request for
+  changes sends nothing back, since no return can take merged work back: the reviewer completes its
+  step, a second time where it had completed before asking for changes, and Legion records a defect
+  of the issue, which its next change carries.
   The task's own pull request stays in the round even when it is a draft.
   A linked draft keeps its link, row, review decision and findings, but neither its merge state
   nor its review holds or rejects the round.
@@ -753,7 +764,9 @@ Legion uses GitHub's own review mechanisms rather than labels:
   still decide it, as a webhook delivered late can. A review the review App submitted is the reviewer's
   only where the daemon's record names it, and it decides the round only when the head that record
   holds is the pull request's current head: GitHub rewrites a review's `commit_id` to the current
-  head, so the record is the word for the code the review read. A review-App review that no record
+  head, so the record is the word for the code the review read. A submission that reached the
+  daemon before the reviewer's entry of the round was first raised decides nothing in that round, even if the
+  daemon posts it after; one GitHub never took counts from the retry that posts it. A review-App review that no record
   names is nobody's and decides nothing, and a person's review decides by its webhook alone. A
   person's approval ends the round only once the reviewer has completed its round:
   an agent can approve on a person's account, so until the completion a review the reviewer
@@ -850,10 +863,11 @@ Legion uses GitHub's own review mechanisms rather than labels:
   A step of a role the issue's plan defines moves back from `step`, the phase it
   runs as: its fail back to the implementer is `step-implementing`, and a move from one such step
   back to another is `step-step`.
-  A failed step with no implementation step before it runs again at its own place, and counts that
-  return as the pair of its phase with itself: `testing-testing`, `reviewing-reviewing`, `step-step`,
-  and `implementing-implementing` for an implementation step a failed attestation sends back to
-  itself. The `work_back` hook counts these returns as it counts every other.
+  A failed step with no implementation step before it can run again at its own place.
+  The daemon counts that return under the pair of the phase with itself, such as `testing-testing`, `reviewing-reviewing` or `step-step`.
+  It also counts `implementing-implementing` when a failed attestation sends an implementation step back to itself.
+  When a failed attestation sends an input back to its implementer, the dependent task waits for that input before it runs the step again.
+  The `work_back` hook counts these returns as it counts every other.
   `GET /legion/v1/state` serves the counts as `workers.implementer.backwardMoves`, left out for an
   issue that has had no move back.
 - **Hooks** put a deployment's own words in front of the workers on a move back. A hook is an

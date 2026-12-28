@@ -759,7 +759,7 @@ func TestAVerifiedCloseFollowsTheProtectedMergeThroughJoiners(t *testing.T) {
 			if tc.pending {
 				commit = ""
 			}
-			if got := pull.DeliveryMerge(); got != commit {
+			if got := workflow.DeliveryMerge(pull); got != commit {
 				t.Errorf("the input's delivery merge = %q, want %q", got, commit)
 			}
 			response := rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t))

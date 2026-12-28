@@ -14,6 +14,7 @@ const PublishedControllerNoticeRetention = 72 * time.Hour
 type PublishedNotice struct {
 	Issue   string
 	Payload []byte
+	Key     string
 }
 
 func RetainControllerNotice(ctx context.Context, pool TxPool, project string, id int64, issue string, notice []byte, at time.Time) error {
@@ -32,23 +33,25 @@ func RetainControllerNotice(ctx context.Context, pool TxPool, project string, id
 	})
 }
 
-func PublishedControllerNotice(ctx context.Context, pool TxPool, project string, id int64, key string, now time.Time) (PublishedNotice, bool, error) {
+func PublishedControllerNotice(ctx context.Context, pool TxPool, project string, id int64, now time.Time) (PublishedNotice, bool, error) {
 	type found struct {
 		notice PublishedNotice
 		ok     bool
 	}
 	read, err := ReadOnly(ctx, pool, "read a published controller notice", func(ctx context.Context, tx pgx.Tx) (found, error) {
-		var issue, payload string
-		err := tx.QueryRow(ctx, `select issue, payload::text from published_controller_notices
-			where id = $1 and project = $2 and published_at >= $3 and ($4 = '' or payload->>'key' = $4)`,
-			id, project, now.Add(-PublishedControllerNoticeRetention), key).Scan(&issue, &payload)
+		var notice PublishedNotice
+		var payload string
+		err := tx.QueryRow(ctx, `select issue, payload::text, coalesce(payload->>'key', '') from published_controller_notices
+			where id = $1 and project = $2 and published_at >= $3`,
+			id, project, now.Add(-PublishedControllerNoticeRetention)).Scan(&notice.Issue, &payload, &notice.Key)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return found{}, nil
 		case err != nil:
 			return found{}, fmt.Errorf("read the controller notice of outbox row %d for %s: %w", id, project, err)
 		}
-		return found{notice: PublishedNotice{Issue: issue, Payload: []byte(payload)}, ok: true}, nil
+		notice.Payload = []byte(payload)
+		return found{notice: notice, ok: true}, nil
 	})
 	return read.notice, read.ok, err
 }

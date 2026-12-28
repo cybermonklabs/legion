@@ -68,10 +68,16 @@ For work in `INFRA`, get approval through a Dispatch ask to `sami@theorem.dev` f
 
 - For portability, require Theorem deployment resource identifiers as configuration wherever executable code or a deployment manifest needs them.
   Put examples or placeholders in the local test rig.
-  For example, have Legion require the broker writer's service account in `DISPATCH_BROKER_SERVICE_ACCOUNT`, agent-infra supply its own account, and the local rig supply an example account.
+  For example, have Legion require the broker writer's service account in `DISPATCH_BROKER_SERVICE_ACCOUNT`, the operator supply its own account, and the local rig supply an example account.
   Comments and documentation may refer to deployment resources within the privacy rule above.
 
-- Do not add comments except documentation comments on exported names and tool directives.
+- Do not add comments except the ones `tools/uncomment` keeps.
+  It reads Go, TypeScript, JavaScript, Starlark and shell files.
+  In TypeScript and JavaScript, it keeps a JSDoc comment that has an `@internal`, `@deprecated`, `@overload` or `@import` tag, and it removes a JSDoc comment of prose alone, on an exported name too.
+  In JavaScript, it also keeps a JSDoc comment with a tag that TypeScript parses as a kind of its own, such as `@type`, `@param`, `@returns` or `@throws`, but not `@author` or `@see`, and it removes one whose tags are all of other kinds, such as `@example` or `@todo`.
+  In Go, it keeps the doc comment of the package and of each exported function, method, type, constant and variable, and it removes the doc comment of a struct field or an interface method, outside the few paths that `tools/uncomment/policy.go` names.
+  In each file it reads, it keeps a license header, a tool directive such as `@ts-expect-error`, `biome-ignore` or `//go:build`, a generated-file header, and markers such as `// Not parallel: <reason>` in Go, `// SLOW(>=2s): <why>` in TypeScript and the `@stack` header of an `.e2e.ts` file; `tools/uncomment` holds the whole list.
+  In a file it does not read, such as YAML, SQL or Python, add only a comment that a guide or a test asks for, a documentation comment on an exported name, or a tool directive.
   A document says what is true now, with no history and no Dispatch issue, outside `docs/plans/`, `docs/solutions/` and `docs/superpowers/`, which hold history.
   A changelog fragment says what changed.
   A commit message says what changed and why.

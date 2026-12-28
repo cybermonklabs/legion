@@ -207,7 +207,7 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 	if len(write.Tasks) == 0 {
 		return "", nil, refusal(ErrPlanInput, "tasks is empty: a plan has at least one task")
 	}
-	if taskPlan(write.Tasks) {
+	if IsTaskPlan(write.Tasks) {
 		if err := validateTaskPlan(write.Tasks); err != nil {
 			return "", nil, err
 		}

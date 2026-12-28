@@ -705,9 +705,8 @@ func TestEveryWriteAppendsOnlyTuples(t *testing.T) {
 	}
 }
 
-// workflow_nodes also carries plan_cancellation_answers, which migration 20261225092611 adds: images
-// built with that text keep accepted plan cancellations there, and 20261227072855 keeps it in step
-// with workflow_plan_cancellation_answers, so it stays while such an image can run.
+// workflow_nodes also carries plan_cancellation_answers, which migration 20261225092611 adds: a plan
+// keeps each accepted cancellation write there by document version, so a retry replays its answer.
 func TestTheTablesAreThePriorityShape(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	for _, pair := range []struct{ priority, workflow, extra string }{

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
@@ -163,7 +164,7 @@ func (c *Credential) Holds(scope string) bool {
 
 // IsPerson reports whether the credential is the person themselves: it holds the person scope
 // (ScopePerson) and is no person's pod's token (PersonPod), whose agent holds that scope but acts
-// for its person and is not that person, as the api's personPodRequest refuses it a person's own
+// for its person and is not that person, as the api's refusePersonPodDecision refuses it a person's own
 // decision. A browser's cookie, a personal token holding person and a person-scoped broker token
 // are; a pod's token, an agent's and a nil Credential are not. Every rule that asks whether a
 // write is a person's own, rather than one made for them, reads this.
@@ -211,12 +212,13 @@ type Actor struct {
 // the document rooms' lost-write notice (docs/lostedit.go), so an actor handed to the document
 // service must carry none. The store's writer compares recorded actors with == only to reuse one
 // encoding of a writer across the rows a write binds (graphstore.writerEncoder), and two equal
-// recorded actors encode alike. actorFrom drops it here, bearerSessionActor builds a session
-// actor without it, and actingPerson answers the person with its Act alone. The handlers that
-// record optionalActor's own actor for a browser caller (messages.go, message_delivery.go,
-// comment_delivery.go, issue_claim.go) keep the cookie's credential in memory and hand that actor
-// to no document write. A layer that needs the request's own credential reads it from
-// optionalActor (callerHoldsScope). Proven is a fact of the record and stays.
+// recorded actors encode alike. The api package's recordedActor drops it here, bearerSessionActor
+// builds a session actor without it, and actingPerson answers the person with its Act alone. The
+// handlers that record the caller gate's own actor for a browser caller (messages.go,
+// message_delivery.go, comment_delivery.go, issue_claim.go) keep the cookie's credential in memory
+// and hand that actor to no document write. A layer that needs the request's own credential reads
+// it from the caller the route's caller gate admitted (callerHoldsScope). Proven is a fact of the
+// record and stays.
 func (a Actor) Recorded() Actor {
 	a.Credential = nil
 	a.Viewer = nil
@@ -4076,38 +4078,7 @@ func HandoffWaitsFor(body string) []string {
 // start; null when its generation has no plan version made at or before its start, or that
 // version has no document. A run with no start takes the newest plan of its generation. A write
 // answers null because it does not read the plan.
-type StepRecord struct {
-	PlanDocument *StepPlanDocument `json:"plan_document"`
-	ID           string            `json:"id"`
-	Issue        string            `json:"issue"`
-	Task         string            `json:"task"`
-	Step         int               `json:"step"`
-	Kind         string            `json:"kind" enum:"step,retro,merge"`
-	Role         string            `json:"role"`
-	Type         string            `json:"type"`
-	Agent        string            `json:"agent"`
-	Session      string            `json:"session"`
-	Model        string            `json:"model"`
-	SetModel     string            `json:"set_model"`
-	Answers      []StepAnswer      `json:"answers"`
-	Profile      *string           `json:"profile"`
-	Generation   int64             `json:"generation"`
-	Attempt      int               `json:"attempt"`
-	StartedAt    *time.Time        `json:"started_at"`
-	EndedAt      *time.Time        `json:"ended_at"`
-	Result       string            `json:"result" enum:",passed,failed,stopped"`
-	ReturnedTo   *int              `json:"returned_to"`
-	Report       *string           `json:"report"`
-	Rating       *int              `json:"rating"`
-	RatingReason *string           `json:"rating_reason"`
-	Experiment   *string           `json:"experiment"`
-	Variant      *string           `json:"variant"`
-	StartCommit  *string           `json:"start_commit"`
-	EndCommit    *string           `json:"end_commit"`
-	FixCheck     *string           `json:"fix_check"`
-	Repo         *string           `json:"repo"`
-	PullRequest  *int              `json:"pull_request"`
-}
+type StepRecord = report.StepRecord
 
 // StepRecordedEventType and PlanRecordedEventType are the events the steps and plans routes
 // append for each write of a step record or a run's plan that sets a field (api/steps.go,
@@ -4150,16 +4121,10 @@ type StepRecordedEventPayload struct {
 
 // StepAnswer is one model that answered a step's agent, named as StepRecord.Model names one, with
 // its count of calls during the step, 1 or more.
-type StepAnswer struct {
-	Model string `json:"model"`
-	Calls int64  `json:"calls"`
-}
+type StepAnswer = report.StepAnswer
 
 // StepPlanDocument identifies the document and version a workflow plan was made from.
-type StepPlanDocument struct {
-	ArtifactID string `json:"artifact_id"`
-	Version    int    `json:"version"`
-}
+type StepPlanDocument = report.StepPlanDocument
 
 // AttestationRecord keeps the task block identities and source pull request, even when another
 // source supplies the verdict, heads and run provenance. Repo and PullRequest are both null for
@@ -4238,32 +4203,14 @@ type IssueSteps struct {
 	Tasks []StepTask `json:"tasks"`
 }
 
-// PlanTask describes either a role and its attested tasks or a list of positional steps.
-type PlanTask struct {
-	ID          string          `json:"id"`
-	BlockID     string          `json:"block_id,omitempty"`
-	Steps       []string        `json:"steps,omitempty"`
-	Needs       *[]string       `json:"needs"`
-	Attesters   *[]PlanAttester `json:"attesters"`
-	Role        string          `json:"role,omitempty"`
-	Type        string          `json:"type,omitempty"`
-	Agent       string          `json:"agent,omitempty"`
-	Model       string          `json:"model,omitempty"`
-	Attests     []string        `json:"attests,omitempty"`
-	Workspace   *string         `json:"workspace,omitempty" enum:"issue,worktree,pod"`
-	Merges      *bool           `json:"merges,omitempty"`
-	Repository  string          `json:"repository,omitempty"`
-	PullRequest int             `json:"pull_request,omitempty"`
-	FixesDefect string          `json:"fixes_defect,omitempty" format:"uuid"`
-}
+// PlanTask describes either a role and its attested tasks or a list of positional
+// steps. Omitted needs or attesters from an earlier daemon do not mean none.
+type PlanTask = report.PlanTask
 
 // PlanAttester is one step of a plan that attests a task's work: the attesting task, by its id,
 // and the place of the step in it, from 1. It is the one type of the pair in the route's body, the
 // store and the answer (workflowstore.PlanAttester), so a task converts between them whole.
-type PlanAttester struct {
-	Task  string `json:"task"`
-	Place int    `json:"place"`
-}
+type PlanAttester = report.PlanAttester
 
 // PlanRecord is the plan one run of an issue ran from, as the Legion daemon wrote it when that
 // run's work started and replaced it at each later version of the owner's plan that Legion took
@@ -4271,16 +4218,7 @@ type PlanAttester struct {
 // (Generation), its source, the owner's document and the version of it the plan was read from
 // (both null for the source default, the default steps of an issue whose owner gave none, or
 // whose experiment's group takes none from its owner), and its tasks.
-type PlanRecord struct {
-	ID         string     `json:"id"`
-	Issue      string     `json:"issue"`
-	Generation int64      `json:"generation"`
-	Source     string     `json:"source" enum:"default,owner"`
-	PlanGroup  string     `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`
-	ArtifactID *string    `json:"artifact_id"`
-	Version    *int       `json:"version"`
-	Tasks      []PlanTask `json:"tasks"`
-}
+type PlanRecord = report.PlanRecord
 
 // PlanRecordedEventPayload is `plan.recorded`: one write of the plan of one run of an issue. It
 // carries the plan as the write's route answers it (PlanRecord), and Changed, each field of the

@@ -28,9 +28,12 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 - The controller works no checkout, so the daemon sends its default repository's skills with its registration, and the entry serves them beside its row.
 
-- The daemon-launched controller's role owns its configured Slack-channel interests, so they follow its claim across relaunches rather than outlive the role as the session's own.
-
 - A prompt names a task agent only as `task(agent="<name>")` and a skill only as `skill://<name>`, the forms the daemon's boot gate checks (`skills/AGENTS.md`, "Links and names").
+
+- The vendor base prompt trial is off unless `LEGION_VENDOR_BASE_TRIAL` names a trial file, and its prompt text lives only in the module that file names, which the operator mounts: this public repository holds none of it.
+  Its arm is the issue key's, so every role of an issue and every subagent share one arm.
+  A failed Dispatch read keeps the last assignee read for the issue, also in a subagent's worker thread, so an outage does not change the prompt an issue's runs get.
+  It changes a run's blocks at `before_agent_start` and each request's system text at `before_provider_request`, so a turn Oh My Pi starts without preparing a run carries the same arm.
 
 ## Decisions
 
@@ -59,5 +62,7 @@ The daemon's profile and the operator's controller machine install both plugins,
 ## Component notes
 
 - `.dispatch/architecture/pi-legion.md` at the repository root: the Oh My Pi Legion plugin.
+
+- `.dispatch/architecture/skill-scenario-rig.md` at the repository root: the skill-scenario rig (`scripts/skill-scenarios`) and the test helpers (`test`).
 
 - `.dispatch/architecture/skills.md` at the repository root: the skill catalogs and their distribution.

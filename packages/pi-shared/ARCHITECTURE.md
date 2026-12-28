@@ -77,10 +77,18 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
   The daemon keeps the record of each step and its task and sends no task because an agent is silent.
   No task is read while a declared wait stands.
 
+- Shared real-host test caches publish under locks bounded by the test or proof's deadline.
+  Plugin-test preparation and workers use the same writable cache root inside the existing target deadline; cold extraction, plugin parsing, acquisition and normal cleanup share that boundary.
+  Ordinary OMP preparation observes direct-child completion and process-group absence before native validation or parse-database access, with finite file capture rather than an inherited pipe's EOF.
+  Group absence does not cover descendants that left the group, establish the adopting reaper's promptness or guarantee disposal by a blocked or dead preparer.
+  Exclusively owned private-build population, snapshot and metadata APIs remain test-exercised without a deadline or shared-cache lock; no plugin target consumes a private cache action.
+  Built-cache consumers leave their input immutable and serialize updates to their writable shared cache.
+  Refusing optional cache retention must not keep a fixture's server, process or scratch directory alive; its cleanup owner still releases the remaining resources and preserves the failure.
+
 ## Build and deploy
 
 Each plugin's bundle inlines this package; nothing builds it alone.
-A change here releases pi-envoy, pi-legion and claude-envoy, whose version arguments in `.github/workflows/release.yaml` name it.
+A change here releases pi-envoy, pi-legion and claude-envoy, whose entries in `.github/release-version-args.json` name it.
 
 ## Where to start
 

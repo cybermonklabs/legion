@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func planEventsOf(t *testing.T, database *store.Store, issue string) []recordedEvent[model.PlanRecordedEventPayload] {
@@ -163,7 +165,8 @@ func writePlanSightControl(t *testing.T, rig *privateProjectRig, project, issue,
 
 func TestPlanRecordEventsFollowTheirIssueVisibility(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context(), relay: true})
+	published := &recordingOutboxPublisher{}
+	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context(), relay: true, outboxPublisher: published})
 	privateLegacy := rig.issue(t, privateTestProject, "Private legacy plan", nil)
 	privateTask := rig.issue(t, privateTestProject, "Private task plan", nil)
 	publicLegacy := rig.issue(t, brokerTestProject, "Public legacy plan", nil)
@@ -185,6 +188,18 @@ func TestPlanRecordEventsFollowTheirIssueVisibility(t *testing.T) {
 	inside, outside := dial(t, namingToken), dial(t, scopedToken)
 	insideAfter := subscribeEvents(t, inside, "events", nil)
 	outsideAfter := subscribeEvents(t, outside, "events", nil)
+	issueSequence := func(issue string) int64 {
+		t.Helper()
+		var seq int64
+		if err := rig.database.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, issue).Scan(&seq); err != nil {
+			t.Fatalf("read the sequence of %s: %v", issue, err)
+		}
+		return seq
+	}
+	before := map[string]int64{
+		privateLegacy: issueSequence(privateLegacy), privateTask: issueSequence(privateTask),
+		publicLegacy: issueSequence(publicLegacy), publicTask: issueSequence(publicTask),
+	}
 	legacy := []map[string]any{{"id": "default", "steps": []string{"implementer"}}}
 	tasks := []map[string]any{{"id": "work", "role": "implementer"}}
 	privateLegacyPlan := writePlanSightControl(t, rig, privateTestProject, privateLegacy, "v1", legacy)
@@ -193,17 +208,19 @@ func TestPlanRecordEventsFollowTheirIssueVisibility(t *testing.T) {
 	publicTaskPlan := writePlanSightControl(t, rig, brokerTestProject, publicTask, "v2", tasks)
 	const markerTitle = "End of the plan event visibility control"
 	marker := rig.issue(t, brokerTestProject, markerTitle, nil)
-	for _, issue := range []struct {
-		key   string
-		id    string
-		owned bool
-	}{
-		{privateLegacy, privateLegacyPlan, false}, {privateTask, privateTaskPlan, true},
-		{publicLegacy, publicLegacyPlan, false}, {publicTask, publicTaskPlan, true},
+	for _, issue := range []struct{ key, id string }{
+		{privateLegacy, privateLegacyPlan}, {privateTask, privateTaskPlan},
+		{publicLegacy, publicLegacyPlan}, {publicTask, publicTaskPlan},
 	} {
+		if after := issueSequence(issue.key); after != before[issue.key] {
+			t.Errorf("recording plan %s moved issue %s from sequence %d to %d", issue.id, issue.key, before[issue.key], after)
+		}
 		rows := planEventsOf(t, rig.database, issue.key)
-		if len(rows) != 1 || rows[0].Record.ID != issue.id || (rows[0].IssueKey != nil) != issue.owned {
-			t.Fatalf("expected one plan.recorded for %s with issue-owned=%t, got %+v", issue.key, issue.owned, rows)
+		if len(rows) != 1 || rows[0].Record.ID != issue.id {
+			t.Fatalf("expected one plan.recorded for %s, got %+v", issue.key, rows)
+		}
+		if row := rows[0]; row.IssueKey != nil || row.Seq != 0 || row.Notify {
+			t.Errorf("plan.recorded for %s is not an ownerless, quiet record at sequence zero: %+v", issue.key, row)
 		}
 	}
 
@@ -215,7 +232,7 @@ func TestPlanRecordEventsFollowTheirIssueVisibility(t *testing.T) {
 			}
 		}
 		for _, private := range []struct{ form, issue, plan string }{
-			{"ownerless legacy", privateLegacy, privateLegacyPlan}, {"issue-owned task", privateTask, privateTaskPlan},
+			{"legacy", privateLegacy, privateLegacyPlan}, {"task", privateTask, privateTaskPlan},
 		} {
 			if strings.Contains(body, private.plan) != approved || strings.Contains(body, private.issue) != approved {
 				t.Errorf("%s plan.recorded for %s exposes plan or issue to the wrong reader (approved=%t)", private.form, private.issue, approved)
@@ -270,4 +287,37 @@ func TestPlanRecordEventsFollowTheirIssueVisibility(t *testing.T) {
 			}
 		})
 	}
+	t.Run("record family", func(t *testing.T) {
+		for _, plan := range []struct{ project, issue, id string }{
+			{privateTestProject, privateLegacy, privateLegacyPlan}, {privateTestProject, privateTask, privateTaskPlan},
+			{brokerTestProject, publicLegacy, publicLegacyPlan}, {brokerTestProject, publicTask, publicTaskPlan},
+		} {
+			event := planEventsOf(t, rig.database, plan.issue)[0]
+			testwait.Until(t, "the outbox to publish plan "+plan.id, func() (bool, bool) {
+				var done bool
+				if err := rig.database.Pool.QueryRow(t.Context(), `select published_at is not null from events where id = $1`, event.ID).Scan(&done); err != nil {
+					t.Fatalf("read publication of plan %s: %v", plan.id, err)
+				}
+				return done, done
+			})
+			topic := "notifications.dispatch.record." + plan.project + "." + plan.issue + ".plan.recorded"
+			copies := published.copiesOf(t, "plan.recorded", plan.id)
+			item, onRecordFamily := copies[topic]
+			if len(copies) != 1 || !onRecordFamily {
+				t.Errorf("plan %s was published on %v, want only %s", plan.id, published.quietOf(t, event.ID), topic)
+				continue
+			}
+			var envelope struct {
+				IssueKey string `json:"issue_key"`
+				Project  string `json:"project"`
+				Quiet    bool   `json:"quiet"`
+			}
+			if err := json.Unmarshal([]byte(item.Payload), &envelope); err != nil {
+				t.Fatal(err)
+			}
+			if envelope.IssueKey != plan.issue || envelope.Project != plan.project || !envelope.Quiet {
+				t.Errorf("plan %s envelope is %+v, want a quiet record about %s in %s", plan.id, envelope, plan.issue, plan.project)
+			}
+		}
+	})
 }
