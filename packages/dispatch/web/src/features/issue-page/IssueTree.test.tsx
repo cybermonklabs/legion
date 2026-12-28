@@ -9228,7 +9228,12 @@ async function namesLineOverView(preset: "plan" | "verification", view: string):
 }
 
 test("under the Verification view, a failed names read draws the outline's names line over the view, and its Retry reads the names again", async () => {
-  await namesLineOverView("verification", "Verification view");
+  const results = spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never);
+  try {
+    await namesLineOverView("verification", "Verification view");
+  } finally {
+    results.mockRestore();
+  }
 });
 
 test("under the Plan view, a failed names read draws the outline's names line over the view, and its Retry reads the names again", async () => {
