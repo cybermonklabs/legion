@@ -605,7 +605,16 @@ func errorCode(response *httptest.ResponseRecorder) string {
 }
 
 func natsConnect(values map[string]string, url string) error {
-	client, err := bus.Connect([]string{url}, bus.WithEnvironment(envGetter(values).lookup))
+	env := bootEnvironment(values)
+	boot, err := resolveBootConfig(env)
+	if err != nil {
+		return err
+	}
+	credential, err := busCredential(boot.NATSCredential)
+	if err != nil {
+		return err
+	}
+	client, err := bus.Connect([]string{url}, bus.WithEnvironment(env.lookup), credential)
 	if err == nil {
 		client.Close()
 	}

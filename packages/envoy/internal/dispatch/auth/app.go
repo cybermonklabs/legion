@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/githubappjwt"
@@ -51,7 +50,7 @@ func ReadApp(path string) (*AppConfig, error) {
 	return &cfg, nil
 }
 
-func LoadAppFromEnv(getenv func(string) string) (*AppConfig, error) {
+func LoadAppFromEnv(getenv func(string) string, appID int64) (*AppConfig, error) {
 	clientID := getenv("DISPATCH_APP_CLIENT_ID")
 	if clientID == "" {
 		return nil, nil
@@ -63,14 +62,6 @@ func LoadAppFromEnv(getenv func(string) string) (*AppConfig, error) {
 		if pem, err = AppKey("DISPATCH_APP_PEM_B64", value); err != nil {
 			return nil, err
 		}
-	}
-	var appID int64
-	if raw := getenv("DISPATCH_APP_ID"); raw != "" {
-		n, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("DISPATCH_APP_ID: %w", err)
-		}
-		appID = n
 	}
 	return &AppConfig{
 		ID:       appID,
