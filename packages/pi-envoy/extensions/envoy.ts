@@ -317,6 +317,12 @@ import {
 import { withDispatchFirst } from "../src/dispatch-first";
 import { sessionDispatchClient } from "../src/dispatch-session";
 import {
+  ENDED_SUBAGENT_MAIL_ENTRY,
+  EndedSubagentMail,
+  type SubagentMessage,
+  subagentMessage,
+} from "../src/ended-subagent-mail";
+import {
   createWorkerDirectReplyLink,
   reattachWorkerDirectReplyTarget,
   recordEnvoySession,
@@ -629,6 +635,7 @@ const ENVOY_ENTRY_KINDS = [
   COMMAND_RECEIPT_ENTRY,
   CONSUMER_STATE_ENTRY,
   DISPATCH_FIRST_ENTRY,
+  ENDED_SUBAGENT_MAIL_ENTRY,
   HANDLED_ATTEMPT_ENTRY,
   LEGION_MANAGED_ENTRY,
   MESSAGE_TAKEN_ENTRY,
@@ -1036,6 +1043,7 @@ interface EnvoyExtensionLater {
   ) => Promise<T>;
   makeSubagentTopicRelay: (parentID: string) => SubagentTopicRelay;
   releaseSubagentInterests: (parentID: string, topics: readonly string[]) => Promise<void>;
+  releaseEndedSubagent: (topic: string) => void;
   subagentWrites: Map<string, { written: () => void; close: () => void }>;
   carriesSession: (reason: SessionSwitchReason | undefined) => boolean;
   armAskAwarenessForPersonInput: (
@@ -4493,6 +4501,7 @@ function installDelivery(
     for (const target of subagentTargets) target.topics.clear();
     subagentTargets.clear();
     directSubagents.clear();
+    subagentMail.clear();
     vars.stopDirectRosterWatch?.();
     vars.stopDirectRosterWatch = undefined;
     pendingSubagentRemovals.clear();
@@ -4777,6 +4786,109 @@ function installDelivery(
   const closedRelayRefusal = (): CloseRefusal => (vars.shuttingDown ? "shutdown" : "switch");
   later.closedRelayRefusal = closedRelayRefusal;
 
+  const subagentMail = new EndedSubagentMail({
+    sessionFile: () => vars.activeSessionContext?.sessionManager.getSessionFile(),
+    delivered: (identity) => ledger?.delivered(identity) === true,
+    tell: async ({ text, cutMessages }, messages) => {
+      const session = vars.sessionID;
+      if (transcriptSessionID() !== session) return false;
+      const stands = Promise.withResolvers<boolean>();
+      try {
+        if (cutMessages.length > 0) {
+          pi.appendEntry(ENDED_SUBAGENT_MAIL_ENTRY, {
+            messages: cutMessages.map(({ key, from, text }) => ({ event_id: key, from, text })),
+          });
+        }
+        unwritten.sendCard(
+          session,
+          text,
+          "card",
+          { event_id: `ended-subagent.${crypto.randomUUID()}` },
+          { settle: () => stands.resolve(true), release: () => stands.resolve(false) }
+        );
+      } catch (error) {
+        logger.warn("envoy: the mail of an ended subagent could not be shown; it is tried again", {
+          error: messageFor(error),
+        });
+        return false;
+      }
+      if (!(await stands.promise)) return false;
+      for (const { identity } of messages) await ledger?.recordDeliveredFor(session, identity);
+      return true;
+    },
+    reader: () =>
+      later.registrationState.establishedFor() === vars.sessionID
+        ? vars.relay?.subscription
+        : undefined,
+    release: (topic) => later.releaseEndedSubagent(topic),
+  });
+
+  const deliverToSubagent = async (
+    owner: Relay,
+    frame: ConsumerFrame,
+    topic: string,
+    rendered: RenderInboundResult,
+    message: SubagentMessage
+  ): Promise<void> => {
+    const taken = (): void => {
+      frame.done();
+      if (relayOpen(owner)) owner.delivery.persist();
+    };
+    if (ledger?.delivered(message.identity) === true) {
+      taken();
+      return;
+    }
+    const address = topic.slice(legacyAgentSubject("").length);
+    const route = directSubagents.get(topic);
+    if (route === undefined) {
+      subagentMail.hold(subagentMail.end(topic, address), message, taken);
+      return;
+    }
+    const mail = subagentMail.arrived(topic, route.agentID ?? address, message);
+    try {
+      if (!mail.ended && route.target === undefined && route.agentID !== undefined) {
+        const parentSessionFile = vars.activeSessionContext?.sessionManager.getSessionFile();
+        if (parentSessionFile !== undefined) {
+          await pi.agents?.ensureLive(route.agentID, { parentSessionFile });
+          if (route.target === undefined && relayOpen(owner)) {
+            reattachWorkerDirectReplyTarget(route.childID, recordOwner);
+          }
+        }
+      }
+      if (!relayOpen(owner)) {
+        frame.nak(closedRelayRefusal());
+        return;
+      }
+      if (!mail.ended) {
+        const target = route.target;
+        if (target === undefined || !target.open()) {
+          throw new Error("the task subagent could not take its direct Envoy message");
+        }
+        await subagentMail.write(mail, message, () => target.deliver(frame, rendered));
+        await ledger?.recordDeliveredFor(owner.sessionID, message.identity);
+        taken();
+        return;
+      }
+    } catch (error) {
+      if (!relayOpen(owner)) {
+        frame.nak(closedRelayRefusal());
+        return;
+      }
+      if (frame.delivered === 1) {
+        logger.warn("envoy: a task subagent could not take its direct Envoy message", {
+          subject: topic,
+          error: messageFor(error),
+        });
+      }
+      subagentMail.failed(mail);
+      if (!mail.ended) {
+        frame.nak();
+        return;
+      }
+    }
+    subagentMail.hold(mail, message, taken);
+  };
+
   const deliverRelayed = async (delivery: ConsumerDelivery, frame: ConsumerFrame) => {
     const owner = vars.relay;
     if (owner?.delivery !== delivery || !relayOpen(owner)) {
@@ -4790,45 +4902,17 @@ function installDelivery(
         subject.startsWith(agentPrefix) &&
         isTaskSubagentAddress(subject.slice(agentPrefix.length))
       ) {
-        const route = directSubagents.get(subject);
         const rendered = renderInbound(frame.data, subject.slice(agentPrefix.length), subject);
         if (
-          route !== undefined &&
           !rendered.skip &&
           rendered.delivery === undefined &&
           rendered.envelope?.source === "agent" &&
           rendered.envelope.role === undefined
         ) {
           frame.release();
-          try {
-            if (route.target === undefined && route.agentID !== undefined) {
-              const parentSessionFile = vars.activeSessionContext?.sessionManager.getSessionFile();
-              if (parentSessionFile !== undefined) {
-                await pi.agents?.ensureLive(route.agentID, { parentSessionFile });
-                if (route.target === undefined && relayOpen(owner)) {
-                  reattachWorkerDirectReplyTarget(route.childID, recordOwner);
-                }
-              }
-            }
-            if (!relayOpen(owner)) {
-              frame.nak(closedRelayRefusal());
-              return;
-            }
-            const target = route.target;
-            if (target === undefined || !target.open()) {
-              throw new Error("the task subagent could not take its direct Envoy message");
-            }
-            await target.deliver(frame, rendered);
-          } catch (error) {
-            if (frame.delivered === 1) {
-              logger.warn("envoy: a task subagent could not take its direct Envoy message", {
-                subject,
-                error: messageFor(error),
-              });
-            }
-            frame.nak();
-            return;
-          }
+          const message = subagentMessage(frame, rendered.envelope);
+          await deliverToSubagent(owner, frame, subject, rendered, message);
+          return;
         }
         frame.done();
         owner.delivery.persist();
@@ -4941,6 +5025,20 @@ function installDelivery(
     const restored = consumerSnapshot(entries, id);
     if (restored !== undefined) delivery.restore(restored);
     persistedFollows = JSON.stringify(delivery.snapshot().follows);
+    for (const topic of Object.keys(restored?.follows ?? {})) {
+      const childID = topic.slice(topic.lastIndexOf("~") + 1);
+      const address = taskSubagentAddress(id, childID);
+      if (address === undefined || topic !== legacyAgentSubject(address)) continue;
+      if (directSubagents.has(topic)) continue;
+      directSubagents.set(topic, {
+        target: undefined,
+        childID,
+        agentID: undefined,
+        sessionFile: undefined,
+        opening: undefined,
+      });
+      subagentMail.end(topic, address);
+    }
     return {
       sessionID: id,
       delivery,
@@ -5088,6 +5186,7 @@ function installDelivery(
     followed,
     subagentTargets,
     directSubagents,
+    subagentMail,
     parentFollowSince,
     pendingSubagentRemovals,
     pendingSubscriptions,
@@ -7891,6 +7990,7 @@ function installSubagentRelays(
     delivered,
     subagentTargets,
     directSubagents,
+    subagentMail,
     pendingSubagentRemovals,
     childRemovalsOnWire,
     childTopicHeld,
@@ -7910,9 +8010,26 @@ function installSubagentRelays(
 
   const releaseDirectSubagent = async (parentID: string, topic: string, route: DirectSubagent) => {
     if (directSubagents.get(topic) !== route || !sessionOpen(parentID) || vars.shuttingDown) return;
+    if (subagentMail.endsWithMail(topic)) return;
     directSubagents.delete(topic);
     pendingSubagentRemovals.add(topic);
     await releaseSubagentInterests(parentID, [topic]);
+  };
+
+  const releaseInTurn = (parentID: string, topic: string, route: DirectSubagent): void => {
+    void inTopicTurns(
+      [topic],
+      () => releaseDirectSubagent(parentID, topic, route),
+      sharedInterestTurns
+    ).catch((error: unknown) =>
+      logger.warn("envoy: could not release a removed subagent's reply address", {
+        error: messageFor(error),
+      })
+    );
+  };
+  later.releaseEndedSubagent = (topic) => {
+    const route = directSubagents.get(topic);
+    if (route !== undefined) releaseInTurn(vars.sessionID, topic, route);
   };
 
   const subagentRef = (childID: string) =>
@@ -7931,15 +8048,7 @@ function installSubagentRelays(
           child.target = undefined;
           continue;
         }
-        void inTopicTurns(
-          [topic],
-          () => releaseDirectSubagent(parentID, topic, child),
-          sharedInterestTurns
-        ).catch((error: unknown) =>
-          logger.warn("envoy: could not release a removed subagent's reply address", {
-            error: messageFor(error),
-          })
-        );
+        releaseInTurn(parentID, topic, child);
       }
     });
   };
@@ -7962,9 +8071,10 @@ function installSubagentRelays(
       if (address === undefined) throw new Error(directAddressError);
       const topic = legacyAgentSubject(address);
       const existing = directSubagents.get(topic);
-      if (existing !== undefined) {
+      if (existing !== undefined && !subagentMail.ended(topic)) {
         return existing.opening ?? address;
       }
+      subagentMail.back(topic);
       const ref = subagentRef(childID);
       const child: DirectSubagent = {
         target,
@@ -8008,8 +8118,13 @@ function installSubagentRelays(
       if (vars.shuttingDown || !sessionOpen(vars.sessionID)) return;
       const address = taskSubagentAddress(vars.sessionID, childID);
       if (address === undefined) return;
-      const child = directSubagents.get(legacyAgentSubject(address));
-      if (child !== undefined) child.target = target;
+      const topic = legacyAgentSubject(address);
+      const child = directSubagents.get(topic);
+      if (child === undefined) return;
+      child.target = target;
+      // A route restored after a restart names no agent to wake once this one parks, so it stays
+      // ended until the subagent registers its address again.
+      if (child.agentID !== undefined) subagentMail.back(topic);
     },
     detachDirect: async (target, childID) => {
       const parentID = vars.sessionID;
