@@ -137,30 +137,39 @@ function sleepUntil(at: number): Promise<void> {
 }
 
 async function aPaintOfTheTurnIsPartWayThrough(page: Page): Promise<string> {
-  const ended = await page.waitForFunction(
-    () => {
-      if ((window.__heavyStreamPartBuilt ?? 0) > 0) {
-        return "a paint of it was part-way through";
+  let reached = "";
+  await expect
+    .poll(
+      async () => {
+        reached = await page.evaluate(() => {
+          if ((window.__heavyStreamPartBuilt ?? 0) > 0) {
+            return "a paint of it was part-way through";
+          }
+          const turns = document.querySelectorAll('[data-testid="agent-message-assistant"]');
+          const body = turns[turns.length - 1]?.querySelector(".dispatch-markdown") ?? null;
+          const painted = body !== null && body.querySelector("p") !== null;
+          if (painted && !body.hasAttribute("data-markdown-pending")) {
+            return "it was painted whole, so no paint of it can be caught part-way";
+          }
+          return "";
+        });
+        return reached;
+      },
+      {
+        intervals: [16],
+        message: "the page never got part-way through a paint of the turn",
+        timeout: 0,
       }
-      const turns = document.querySelectorAll('[data-testid="agent-message-assistant"]');
-      const body = turns[turns.length - 1]?.querySelector(".dispatch-markdown") ?? null;
-      const painted = body !== null && body.querySelector("p") !== null;
-      if (painted && !body.hasAttribute("data-markdown-pending")) {
-        return "it was painted whole, so no paint of it can be caught part-way";
-      }
-      return "";
-    },
-    undefined,
-    { timeout: 0 }
-  );
-  return await ended.jsonValue();
+    )
+    .not.toBe("");
+  return reached;
 }
 
 // SLOW(>=2s): the stream is the measurement. The row waits for the page to be part-way through
 test("a reader who opens the live view while a long turn streams is never shown a frame's text in front of the body @webkit @firefox", async ({
   browser,
 }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(100_000);
 
   const session = streamingSession.session_id;
   await setLiveSessions([streamingSession]);
@@ -176,7 +185,9 @@ test("a reader who opens the live view while a long turn streams is never shown 
     await recordTheStreamedTurn(page);
     await page.goto(`/agents/${session}/live`);
     const turns = page.getByTestId("agent-message-assistant");
-    await expect(turns).toHaveCount(1, { timeout: 0 });
+    await expect
+      .poll(() => turns.count(), { message: "the turn never reached the page", timeout: 0 })
+      .toBe(1);
     const turn = turns.last();
 
     const reachedAt = Date.now();
@@ -203,8 +214,13 @@ test("a reader who opens the live view while a long turn streams is never shown 
     );
 
     const body = markdownBody(turn);
-    await expect(turn.getByTestId("agent-message-running")).toHaveCount(0, { timeout: 0 });
-    await expect(body).not.toHaveAttribute("data-markdown-pending", { timeout: 0 });
+    await expect
+      .poll(
+        () =>
+          turn.locator('[data-testid="agent-message-running"], [data-markdown-pending]').count(),
+        { message: "the page never finished drawing the turn", timeout: 0 }
+      )
+      .toBe(0);
     await expect(body.locator("p")).toHaveCount(wholeTurnParagraphs);
     await expectSettled(turn);
     expect(
@@ -214,7 +230,9 @@ test("a reader who opens the live view while a long turn streams is never shown 
 
     const samples = await page.evaluate(() => window.__heavyStreamSamples ?? []);
     const inFront = samples.filter((sample) => sample.blocks > 0 && sample.raw > looseTextIsAFrame);
-    const partBuilt = samples.filter((sample) => sample.streaming && sample.grew);
+    const partBuilt = samples.filter(
+      (sample) => sample.streaming && sample.grew && sample.blocks <= streamedParagraphs
+    );
     const framesInside = partBuilt.filter((sample) =>
       publishedAt.some((at) => at > sample.paintedFrom && at < sample.at)
     );
