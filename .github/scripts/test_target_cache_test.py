@@ -83,12 +83,14 @@ class TestTargetSharedCache(unittest.TestCase):
         executable.chmod(0o755)
         return str(tools) + os.pathsep + os.environ["PATH"]
 
-    def prepare(self, tested_sha=None, succeeds=True):
+    def prepare(self, tested_sha=None, succeeds=True, evidence=None):
+        evidence_args = [] if evidence is None else [f"--evidence={evidence}"]
         self.command(
             "prepare", "--workflow-checkout", self.workflow,
             "--workflow-sha", self.workflow_sha,
             f"--tested-sha={tested_sha or self.tested_sha}",
             f"--labels={LABEL}", "--request-id=fixture-request",
+            *evidence_args,
             "--output", self.output, succeeds=succeeds,
         )
 
@@ -248,6 +250,32 @@ class TestTargetSharedCache(unittest.TestCase):
                     self.assertEqual((self.output / row["report"]).read_text(), skipped)
                 else:
                     self.assertEqual(proof["xml_skips"], [])
+
+    def test_go_report_refusal_names_the_observed_problem(self):
+        fixtures = self.root
+        skips = '<testsuite skipped="1"><testcase name="TestOptIn"><skipped/></testcase></testsuite>'
+        package = "example.com/proof"
+        for xml, problem in ((skips, "skipped"), (None, "missing or nonlocal test.xml")):
+            with self.subTest(problem):
+                self.root = fixtures / problem
+                self.output = self.root / "evidence"
+                self.prepare(evidence="go-cases")
+                self.write_test_result(xml=xml)
+                (self.output / "go-producers-query.jsonl").write_text(json.dumps({
+                    "type": "RULE", "rule": {"name": LABEL, "ruleClass": "go_test"},
+                }) + "\n")
+                (self.output / "go-producers-cquery.jsonl").write_text(json.dumps({
+                    "label": LABEL, "archives": [{"label": LABEL, "name": "proof_test", "importpath": package}],
+                }) + "\n")
+                (self.output / "go-producers.json").write_text(json.dumps({
+                    LABEL: {"kind": "go_test", "native": LABEL, "importpath": package},
+                }))
+                self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                  succeeds=False)
+                proof = json.loads((self.output / "proof.json").read_text())
+                self.assertEqual(proof["cases"], {})
+                self.assertEqual(len(proof["errors"]), 1, proof["errors"])
+                self.assertIn(problem, proof["errors"][0])
 
 
 if __name__ == "__main__":

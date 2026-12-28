@@ -971,9 +971,12 @@ def collect(args):
                 except (OSError, ValueError, ET.ParseError) as error:
                     errors.append(f"{label} run/shard/attempt {numbers}: {error}")
             if request["evidence"] == "go-cases" and summary.get("overallStatus") == "PASSED" and result.get("status") == "PASSED":
+                if label not in producers:
+                    errors.append(f"{label} run/shard/attempt {numbers}: missing Go producer binding")
+                    continue
+                if reports.keys() != {"test.log", "test.xml"}:
+                    continue
                 try:
-                    if set(reports) != {"test.log", "test.xml"} or label not in producers:
-                        raise ValueError("missing Go producer or result-bound reports")
                     cases, events_path = bind_go_cases(
                         args.tested_checkout, label, destination, identity, result, producers[label],
                         configured, completed, started,
