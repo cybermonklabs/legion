@@ -2571,7 +2571,8 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   log.
   `read the oldest waiting message: …` leaves `waiting` and `stalled` standing and the oldest
   unknown (`oldest unknown` on the text line); that read has one second of its own, and the daemon
-  makes it only when it does not hold the oldest message itself. NATS refuses a
+  makes it only when it does not hold the oldest message itself, and never with
+  `scoped_nats_intake`. NATS refuses a
   request the daemon's user has no grant for without answering it, so a missing grant shows as
   `context deadline exceeded`, with the daemon's error line `NATS refused the daemon a permission:
   its NATS user lacks that grant` naming the subject. With subject
@@ -2584,7 +2585,8 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   listing shows behind their log, and the hold poller releases them on the consumer's own count
   (WARN lines `the Dispatch consumer's next stored message could not be read` say which, naming
   both causes). That count can miss a message the server has stored and not yet counted, so a held
-  root can be released a moment early.
+  root can be released a moment early. With `scoped_nats_intake` on, the hold poller keeps the roots
+  held until a read answers.
 
 While a GitHub event waits, or was lost on its way, nothing comes round to make up for it on a
 timer. The daemon's read of an issue's pull request
@@ -2597,7 +2599,7 @@ the daemon gave up waits for a replay ([A message the intake gave up](#a-message
 ## A message the intake gave up
 
 The daemon takes each GitHub event, each Dispatch event, each wake report of the Envoy listener and
-each notice Envoy stores for it as a message of one of its four durable consumers
+each notice Envoy stores for it as a message of one of its durable intake consumers
 ([GitHub events wait](#github-events-wait)).
 When the handling of a message fails, the daemon puts the message back, and JetStream delivers it
 again: one second after the first failure, and twice as long after each later failure, up to five

@@ -1152,8 +1152,10 @@ the project works in),
 `legion-go-<project>-wake` (filtering `notifications.legion.wake`, the listener's shared wake
 subject) and
 `legion-go-<project>-kept` (filtering `notifications.envoy.kept.daemon.<project>.>`, the notices
-[above](#notices-of-a-role-message-envoy-did-not-deliver)). Each takes explicit
-acknowledgements: the daemon acknowledges a message once it has handled it.
+[above](#notices-of-a-role-message-envoy-did-not-deliver)). With `scoped_nats_intake` it opens five
+more, which read the project events of Dispatch and its own private subjects, each under its own
+filter. Each takes explicit acknowledgements: the daemon acknowledges a message once it has handled
+it.
 The listener reports three kinds of wake on `notifications.legion.wake`: `role_message` for a
 role with no live holder,
 `agent_message` for a direct message to a gone session, and `followed_topic` for a message on a
@@ -1236,7 +1238,10 @@ runs. NATS does not answer a request it refuses, so the daemon's state shows suc
 as `unavailable: read the oldest waiting message: context deadline exceeded`, its
 waiting count still shown and the other consumers unchanged; a reconcile reads the Dispatch
 consumer as not idle and holds the roots its listing shows behind their log, the hold poller
-releases them on the consumer's own count, and the daemon's log names the refused subject.
+releases them on the consumer's own count, and the daemon's log names the refused subject. A daemon
+with `scoped_nats_intake` sends no such get: it confirms the Dispatch consumer through a short-lived
+probe consumer, its hold poller holds the roots until a probe answers, and its state gives the age
+of a consumer's oldest waiting message only where the daemon holds that message.
 
 Once its consumers are open, the daemon also deletes at each start the consumers its earlier
 releases made for its project and the running release no longer opens: today
@@ -1246,7 +1251,8 @@ request for each name and nothing before it, and a delete answered "consumer not
 done. The table holds no consumer delete, since the delete names the project and
 `core.DaemonPermissions()` takes none. So a `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with
 `daemon: true` is refused the delete at every start, and so is a daemon the NATS auth service
-admits by its service token, which the service answers with the same set. A user of either hub
+admits by its service token under a `daemon/-/*` entry, which the service answers with the same set;
+a `daemon/-/-` entry grants the delete for the account's own projects. A user of either hub
 that should delete sets `permissions` in place of `daemon` (both hubs refuse a user that sets
 both): the table's entries,
 `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` for its project,
@@ -1266,14 +1272,15 @@ space- or comma-separated lists of the hub's project keys and configured listene
 For static listener ids with interior spaces or characters a service entry cannot carry, give the machine-id list as `json=` followed by a JSON string array.
 Render both before deploying a broker that requires them; it refuses absent, malformed, repeated
 or inconsistent lists.
-A daemon still reaches every project's daemon durables and unlisted consumers on the stream, so only
-each daemon's own filter keeps another project's notices from it.
+A daemon on this user or on a `daemon/-/*` entry still reaches every project's daemon durables and
+unlisted consumers on the stream, so only its own filter keeps another project's notices from it.
 It can also create a push consumer whose delivery subject is any subject at
 all, so it can send the stream's messages to subjects it may not publish to itself: role lanes,
 other clients' inboxes, `agentstream.*.control`. Treat the daemon's seed as a credential of the
 whole stream and of every subject a push consumer can deliver to. Its `_INBOX.>` subscription
 also receives every reply any client on the server gets, key-value reads and watch updates
-included, such as the listener's `envoy_roles` and `envoy_sessions` watchers.
+included, such as the listener's `envoy_roles` and `envoy_sessions` watchers. Under a `daemon/-/-`
+entry NATS itself refuses a daemon the stored notices of another project.
 
 When `envoy-infra:gcp:NatsHub` or `envoy-infra:gcp:ClusteredNatsHub` renders this user,
 `daemon: true` selects `core.DaemonPermissions()`, the table without the earlier consumers'
