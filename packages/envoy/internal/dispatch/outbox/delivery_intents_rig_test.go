@@ -451,6 +451,20 @@ func commentReceipts(t *testing.T, database *store.Store, comment, target string
 	return count
 }
 
+// messageReceipts is how many message.delivery receipts the log holds of a failed attempt of message.
+func messageReceipts(t *testing.T, database *store.Store, message string, attempt int) int {
+	t.Helper()
+	var count int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*) from events
+		where type = 'message.delivery' and payload->>'message_id' = $1 and payload->>'attempt' = $2::int::text
+		  and payload->>'state' = 'failed'
+	`, message, attempt).Scan(&count); err != nil {
+		t.Fatalf("count the failed receipts of attempt %d of message %s: %v", attempt, message, err)
+	}
+	return count
+}
+
 // diedOfSIGKILL reports whether the process exit names ended on SIGKILL.
 func diedOfSIGKILL(exit *exec.ExitError) bool {
 	status, ok := exit.Sys().(syscall.WaitStatus)
