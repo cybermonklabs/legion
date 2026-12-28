@@ -9,6 +9,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -98,9 +100,9 @@ func TestKeepForTakesOnlyWholeMinutes(t *testing.T) {
 	}
 }
 
-func keptClient(t *testing.T) *bus.Client {
+func keptClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, options...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -240,7 +242,7 @@ func TestDirectSendOnFrameRequiresOwnDispatchFormAndValidEnrollment(t *testing.T
 
 func TestDispatchDirectSendHandlingRequiresAuthenticatedOrigin(t *testing.T) {
 	t.Parallel()
-	client := keptClient(t)
+	client := keptClient(t, bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	ctx := testwait.Context(t)
 	const session = "ses_origin_receipt"
 	const message = "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a"

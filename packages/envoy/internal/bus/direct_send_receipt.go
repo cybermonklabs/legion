@@ -160,7 +160,7 @@ func writeDirectSendRecord[T comparable](ctx context.Context, c *Client, subject
 	if err != nil {
 		return err
 	}
-	writeCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	writeCtx, cancel := clock.WithShownTimeout(c.ownClock(), ctx, 250*time.Millisecond)
 	header := expectLastSubjectSequence(0)
 	header.Set(nats.MsgIdHdr, subject)
 	ack, err := c.publishStoredRaw(writeCtx, subject, data, header)

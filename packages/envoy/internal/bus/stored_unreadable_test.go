@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -343,7 +344,7 @@ func TestADirectSendRecordThatLandsAfterTheWaitsEndReadIsSeen(t *testing.T) {
 		t.Fatalf("connect through the relays: %v", err)
 	}
 	t.Cleanup(client.Close)
-	writer, err := bus.Connect([]string{url})
+	writer, err := bus.Connect([]string{url}, bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("connect the records' writer beside the relays: %v", err)
 	}

@@ -222,6 +222,11 @@ func messageIntentNamesSession(ctx context.Context, tx pgx.Tx, message model.Mes
 	return named, err
 }
 
+// DirectSendReceiptWait is how long the accept of a direct Send older than a minute waits for the
+// listener's records of it. It is exported because a test whose server runs on a held clock moves
+// that clock past the wait to make an accept find no record.
+const DirectSendReceiptWait = 750 * time.Millisecond
+
 type directSendReceiptReader interface {
 	DirectSendReceivedAt(context.Context, string, string, int, string, string) (time.Time, string, error)
 }
@@ -358,7 +363,7 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			proofCtx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
+			proofCtx, cancel := s.clock().WithTimeout(ctx, DirectSendReceiptWait)
 			at, eventID, err := reader.DirectSendReceivedAt(proofCtx, actor.ID, message.ID, number, claim.key, receipt.token)
 			cancel()
 			if err != nil || at.IsZero() || eventID == "" {

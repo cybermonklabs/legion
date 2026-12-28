@@ -669,6 +669,10 @@ func answeredPublishes(t testing.TB) bus.ConnectOption {
 	return bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t))
 }
 
+func answeredRecords(t testing.TB) []bus.ConnectOption {
+	return []bus.ConnectOption{answeredPublishes(t), bus.WithClock(heldBoundsToTheGiveUp(t))}
+}
+
 func startGuardAtGiveUp(t testing.TB) bus.ConnectOption {
 	return bus.WithStartHangGuard(untilGiveUp(t))
 }
