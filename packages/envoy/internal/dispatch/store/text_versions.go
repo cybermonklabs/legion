@@ -239,10 +239,13 @@ func (s *Store) TextVersionsReach(ctx context.Context) (reach time.Time, reached
 
 // textVersionsOpenWritersQuery reads, over the other backends of this database that can write an
 // event, the oldest start of a transaction whose start it can read, and whether one is in a
-// transaction whose start it cannot read.
+// transaction whose start it cannot read. Its parameter is the privilege on public.events that
+// makes a writer: INSERT for the keyword table's reach, whose fill reads each event its insert
+// wrote (ComputeTextVersionsReach), and UPDATE for the recipients' catch-up pass, whose events a
+// publish updates (CatchUpRecipients).
 //
-// A backend can write an event when its login is a superuser, or is a member of a role with
-// INSERT on public.events (its login included: SET ROLE works for a member whatever INHERIT
+// A backend can write an event when its login is a superuser, or is a member of a role with the
+// privilege on public.events (its login included: SET ROLE works for a member whatever INHERIT
 // says, which has_table_privilege on the login alone misses for a NOINHERIT member), or when its
 // usesysid names a role this query cannot resolve. Only client backends are read: those
 // Postgres shows as such, and, to a role without pg_read_all_stats, another role's backend, which
@@ -256,8 +259,8 @@ func (s *Store) TextVersionsReach(ctx context.Context) (reach time.Time, reached
 // began its transaction after pg_stat_activity was read, which is later than the T0 read before.
 // state is compared with `is distinct from`, since a hidden row's state is null.
 const textVersionsOpenWritersQuery = `
-with inserters as materialized (
-       select r.oid from pg_roles r where has_table_privilege(r.oid, 'public.events', 'INSERT')),
+with writers as materialized (
+       select r.oid from pg_roles r where has_table_privilege(r.oid, 'public.events', $1)),
      in_transaction as materialized (
        select distinct l.pid from pg_locks l where l.locktype = 'virtualxid')
 select min(a.xact_start) filter (where a.backend_type = 'client backend'),
@@ -269,7 +272,7 @@ select min(a.xact_start) filter (where a.backend_type = 'client backend'),
    and (a.backend_type = 'client backend' or a.backend_type is null and a.usesysid is not null)
    and case when u.oid is null then true
             when u.rolsuper then true
-            else exists (select from inserters r where pg_has_role(a.usesysid, r.oid, 'MEMBER'))
+            else exists (select from writers r where pg_has_role(a.usesysid, r.oid, 'MEMBER'))
        end`
 
 // textVersionsFillWindow is how far behind the newest event the cursor may be for the reach to be
@@ -323,7 +326,7 @@ const textVersionsReachMargin = time.Second
 //  2. pg_stat_clear_snapshot(), so the next read of pg_stat_activity is fresh rather than the
 //     transaction's copy, then A, the oldest xact_start of another backend of this database that
 //     can write an event, and whether one is in a transaction whose start cannot be read
-//     (textVersionsOpenWritersQuery).
+//     (textVersionsOpenWritersQuery, with the privilege INSERT).
 //  3. In a later statement, with a snapshot of its own: whether the cursor is still in the
 //     window, and B, the oldest created_at of the committed events above the cursor
 //     (textVersionsUnwrittenQuery).
@@ -359,7 +362,7 @@ func ComputeTextVersionsReach(ctx context.Context, tx pgx.Tx, cursor int64, marg
 	}
 	var oldestOpen *time.Time
 	var unreadable bool
-	if err := tx.QueryRow(ctx, textVersionsOpenWritersQuery).Scan(&oldestOpen, &unreadable); err != nil {
+	if err := tx.QueryRow(ctx, textVersionsOpenWritersQuery, "INSERT").Scan(&oldestOpen, &unreadable); err != nil {
 		return time.Time{}, false, fmt.Errorf("compute the keyword table's reach: read the open transactions: %w", err)
 	}
 	if unreadable {
