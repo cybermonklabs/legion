@@ -61,6 +61,8 @@ func TestProblemsNamesEachFault(t *testing.T) {
 			"the tool's supplementary groups are [0], want exactly [21003 21004]: it kept the root group"},
 		{"supplementary group missing", swap("Groups:\t21003 21004 ", "Groups:\t21003 "),
 			"the tool's supplementary groups are [21003], want exactly [21003 21004]"},
+		{"unmapped group listed twice", swap("Groups:\t21003 21004 ", "Groups:\t21003 21004 65534 65534 "),
+			"the tool's supplementary groups are [21003 21004 65534], want exactly [21003 21004]"},
 		{"root primary GID kept", swap("Gid:\t21003\t21003\t21003\t21003", "Gid:\t0\t0\t0\t0"),
 			"filesystem GIDs are 0 0 0 0, want all 21003"},
 		{"saved UID kept", swap("Uid:\t21003\t21003\t21003\t21003", "Uid:\t21003\t21003\t0\t21003"),
@@ -136,17 +138,21 @@ func TestScriptReportsTheKernelsIdentity(t *testing.T) {
 		t.Fatalf("a missing file: Problems = %q, want the read named as failing without a permission refusal", got)
 	}
 	// The probe reports a group the kernel gave this process that the configured identity does
-	// not list, as it would for a tool that kept the executor's groups.
+	// not list, as it would for a tool that kept the executor's groups. The identity leaves out
+	// every entry of one group: in a user namespace each unmapped group reads as the overflow GID
+	// 65534, so the kernel can list one group more than once (Bazel's linux-sandbox on a hosted
+	// runner listed 65534 twice).
 	t.Run("a kept group the identity does not list", func(t *testing.T) {
 		if len(ids) == 0 {
 			t.Skip("this process holds no supplementary group, so no group of the kernel's can be left out of the identity")
 		}
+		left := ids[0]
 		configured := want
-		configured.Groups = ids[1:]
+		configured.Groups = slices.DeleteFunc(slices.Clone(ids), func(g uint32) bool { return g == left })
 		got := Problems(out, configured)
-		prefix := fmt.Sprintf("the tool's supplementary groups are %v, want exactly %v", sortedSet(ids), sortedSet(ids[1:]))
+		prefix := fmt.Sprintf("the tool's supplementary groups are %v, want exactly %v", sortedSet(ids), sortedSet(configured.Groups))
 		if len(got) != 1 || !strings.HasPrefix(got[0], prefix) {
-			t.Fatalf("an identity without group %d: Problems = %q, want one problem starting %q", ids[0], got, prefix)
+			t.Fatalf("an identity without group %d: Problems = %q, want one problem starting %q", left, got, prefix)
 		}
 	})
 }
