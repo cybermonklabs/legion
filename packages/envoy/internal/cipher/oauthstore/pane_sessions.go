@@ -151,11 +151,6 @@ func (s *Store) writePaneSession(ctx context.Context, registrant PaneRegistrant,
 	if owner == "" || fold.Login(owner) != fold.Login(registrant.Person) {
 		return PaneSessionRegistration{}, &PaneSessionHeldError{Session: session, Holder: holder, Person: owner}
 	}
-	if person == "" {
-		if _, err := s.db(ctx).Exec(ctx, `update pane_session_registrars set person = $2 where session_name = $1 and person is null`, session, registrant.Person); err != nil {
-			return PaneSessionRegistration{}, fmt.Errorf("record the person the session name belongs to: %w", err)
-		}
-	}
 	var row PaneSessionRegistration
 	var live bool
 	err := s.db(ctx).QueryRow(ctx, `select expires_at, jkt, generation, expires_at > now() and released_at is null
@@ -166,6 +161,11 @@ func (s *Store) writePaneSession(ctx context.Context, registrant PaneRegistrant,
 	}
 	if found && live && generation < row.Generation {
 		return row, nil
+	}
+	if person == "" {
+		if _, err := s.db(ctx).Exec(ctx, `update pane_session_registrars set person = $2 where session_name = $1 and person is null`, session, registrant.Person); err != nil {
+			return PaneSessionRegistration{}, fmt.Errorf("record the person the session name belongs to: %w", err)
+		}
 	}
 	stored := PaneSessionRegistration{Applied: true}
 	err = s.db(ctx).QueryRow(ctx, `insert into oauth_pane_sessions (machine, session, jkt, generation, expires_at)
