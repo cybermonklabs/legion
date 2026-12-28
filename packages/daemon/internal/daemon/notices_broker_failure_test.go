@@ -141,7 +141,7 @@ func TestTheDaemonsNoticesNeverFallBackWhenItsBrokerCredentialFails(t *testing.T
 			}
 			before := len(publishesIn(listener.received()))
 			_, publishErr := publisher.Publish(t.Context(), topic, "a notice", map[string]any{}, "legion-outbox:2:2")
-			_, _, keptErr := publisher.PublishKept(t.Context(), topic, "an ask", map[string]any{}, "legion-update-ask:legion-example-architect:3:3")
+			_, keptErr := publisher.PublishKept(t.Context(), topic, "an ask", map[string]any{}, "legion-update-ask:legion-example-architect:3:3")
 			requests := listener.received()
 			sent := publishesIn(requests)[before:]
 			if tc.stored {
