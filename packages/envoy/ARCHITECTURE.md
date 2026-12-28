@@ -423,6 +423,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - The role service tells the owner of a suspend mark whether role mail waits, in the key `roles.<owner>.<session>` beside the keys of suspended roles.
   The owner freezes the agent on `none` and starts it on `waits`, so a doubt gives neither, and `waits` stays as long as its mark.
+  A mark whose value cannot be read or decoded turns `none` into `waits`: its agent would else sleep on beside an old answer.
   `none` rests on four things: each role of the session has a key that would keep it after a loss of the leases, each names the owner of the mark, both groups are on the service's side and not about to leave it, and no leases were lost within one live window.
 
 - Whoever writes such an answer reads the old one first, then looks for mail, and writes over the revision that it read.

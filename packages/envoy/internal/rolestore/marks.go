@@ -40,7 +40,7 @@ func (m suspendMarks) judged(reading markstore.Reading) rolelease.Mark {
 	case marks.Absent:
 		return rolelease.Mark{Stands: rolelease.No}
 	default:
-		return rolelease.Mark{}
+		return rolelease.Mark{Spoiled: reading.Mark.IsUnreadable || reading.Mark.Data != nil}
 	}
 }
 

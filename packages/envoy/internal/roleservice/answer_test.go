@@ -134,6 +134,12 @@ func TestWhatAPassTellsTheOwnerOfAMark(t *testing.T) {
 			s.world.Mark(markOfA, rolelease.Mark{})
 			s.stores("reviewer", "m1")
 		}, "waits", true},
+		{"nobody can read the mark after nothing waited, and no mail comes", func(s *passScene) {
+			s.quiet()
+			s.world.Mark(markOfA, rolelease.Mark{})
+		}, "none", true},
+		{"the mark is spoiled", func(s *passScene) { suspendedAgent(s); s.world.Mark(markOfA, rolelease.Mark{Spoiled: true}) }, "", true},
+		{"the mark is spoiled after nothing waited", func(s *passScene) { s.quiet(); s.world.Mark(markOfA, rolelease.Mark{Spoiled: true}) }, "waits", true},
 		{"a missing mark is unknown after nothing waited", func(s *passScene) {
 			s.quiet()
 			s.world.LoseMarks("owner-1")

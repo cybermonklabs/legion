@@ -547,6 +547,38 @@ func TestASuspendedHolderIsWoken(t *testing.T) {
 		r.pass()
 		wakes("the marks are lost, and a pass finds the first message", 2)
 	})
+	t.Run("its mark is spoiled", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t)
+		sender, a, beside := r.agent("ses_sender").by, r.holder("ses_a", "reviewer"), r.holder("ses_b", "planner")
+		r.suspends(a, beside)
+		r.pass()
+		a.ownerHears("both marks stand", nothingWaits)
+		beside.ownerHears("both marks stand", nothingWaits)
+		notWhole := func(when string) {
+			t.Helper()
+			for _, p := range r.replicas {
+				if err := p.engine.Pass(testwait.Context(t)); err == nil {
+					t.Errorf("%s: a pass is whole", when)
+				}
+			}
+		}
+		r.clock.Pass(301 * time.Second)
+		spoiledAt := r.clock.Now().Truncate(time.Millisecond)
+		r.spoilsMark(a)
+		notWhole("a mark is spoiled")
+		if told, _ := a.told(); told == nil || told.State != mailWaits || told.Since.Before(spoiledAt) {
+			t.Errorf("the owner of the spoiled mark hears %+v, want mail since %v or later", told, spoiledAt)
+		}
+		beside.ownerHears("the mark of another session is spoiled", nothingWaits)
+		a.nobodyKnows("its mark is spoiled", r.agent("ses_other"))
+
+		rolestoretest.Delete(t, r.admin, marksStore)
+		notWhole("the store of marks does not answer")
+		beside.ownerHears("the store of marks does not answer", nothingWaits)
+		r.send(sender, beside.role, "one", "one")
+		beside.ownerHears("the store of marks does not answer, and a message comes", mailWaits)
+	})
 	t.Run("a message is stored after the answer", func(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)

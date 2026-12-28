@@ -37,7 +37,8 @@ type AnswerInput struct {
 // long as its mark, since the owner may have been away when the message came and when it ended.
 //
 // A mark that nobody can read may still have its agent frozen. Mail then goes into the answer that stands,
-// under the id that it names.
+// under the id that it names. A spoiled mark starts the agent also without mail, since it would else sleep on
+// beside an old answer.
 func AnswerMark(in AnswerInput) (native.Answer, Tidy) {
 	id := in.Mark.ID
 	switch {
@@ -55,7 +56,7 @@ func AnswerMark(in AnswerInput) (native.Answer, Tidy) {
 		return *in.Given, Keep
 	case in.Waits == Yes:
 		since = in.Since
-	case !in.Served:
+	case !in.Served, in.Mark.Spoiled:
 		since = in.Now
 	case in.Mark.Stands == Yes && in.Mark.SetAt.Before(in.RestoredAt.Add(clocksApart)):
 		since = in.RestoredAt

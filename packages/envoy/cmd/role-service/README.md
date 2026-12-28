@@ -227,7 +227,7 @@ The service answers each mark that stands under `roles.<owner>.<session>` in the
 | Answer | When | What the owner does |
 | --- | --- | --- |
 | `none` | No message waits that the session may see, and no role of it can get lost while it sleeps | It freezes the agent, if fan-out answers `none` too |
-| `waits`, with a time | A message waits, a group of roles leaves this service's side, or the mail was restored after the mark was set | It starts the agent |
+| `waits`, with a time | A message waits, the value of a mark that had `none` cannot be read or decoded any more, a group of roles leaves this service's side, or the mail was restored after the mark was set | It starts the agent |
 | No answer to this mark | The service cannot tell: a store does not answer, the leases were lost less than 5 minutes ago, or a role of the session names another owner or none | It leaves the agent awake, and looks again |
 
 `waits` stays until the mark ends, also once the message has ended.

@@ -3,12 +3,13 @@ body: |-
   `envoy-role-service` reads the suspend marks of the owners that the new setting `ENVOY_MARK_OWNERS`
   names. While the mark of an agent stands, and for 5 minutes after it has ended, no soft claim takes a
   role from it. The service tells the owner under `roles.<owner>.<session>`, in the bucket
-  `envoy_role_succession`, whether role mail waits: `none` or `waits`. The new series are
-  `envoy_role_service_marks_read` and `envoy_role_service_roles_held_back`.
+  `envoy_role_succession`, whether role mail waits: `none` or `waits`. A mark that cannot be read or decoded
+  any more turns `none` into `waits`. The new series are `envoy_role_service_marks_read` and
+  `envoy_role_service_roles_held_back`.
 
   Make the bucket `envoy_session_marks` with the settings of `topology.SessionMarks` before this release,
   also on a stack without an owner. No command makes it, `envoy-infra topology apply` included. Without
-  it each call hears `unavailable`, each send goes to a listener, and an error in the log names the bucket.
+  it a new process takes no request, and an error in the log names the bucket.
 
   A soft claim, a daemon's send and the question who holds a role hear `unavailable` where they rest on
   the presence of a holder that claimed less than 2 minutes ago. While the read service is away, and for

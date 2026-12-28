@@ -32,6 +32,7 @@ func TestWhatTheOwnerOfAMarkHears(t *testing.T) {
 		in.Mark = rolelease.Mark{Stands: rolelease.No, ID: firstMark, EndedAt: now}
 	}
 	unknown := func(in *rolelease.AnswerInput) { in.Mark = rolelease.Mark{} }
+	spoiled := func(in *rolelease.AnswerInput) { in.Mark = rolelease.Mark{Spoiled: true} }
 	notServed := func(in *rolelease.AnswerInput) { in.Served = false }
 	restored := func(age time.Duration) func(*rolelease.AnswerInput) {
 		return func(in *rolelease.AnswerInput) { in.RestoredAt = ago(age) }
@@ -67,6 +68,10 @@ func TestWhatTheOwnerOfAMarkHears(t *testing.T) {
 		{"nobody can read a mark for which nothing waited", []func(*rolelease.AnswerInput){given(none), unknown, restored(minute)}, rolelease.Keep, "", time.Time{}},
 		{"nobody can read a mark for which nothing waited, and mail comes", []func(*rolelease.AnswerInput){given(none), unknown, mail}, rolelease.Write, firstMark, ago(minute)},
 		{"nobody can read a mark for which nothing waited, and a group left", []func(*rolelease.AnswerInput){given(none), unknown, notServed}, rolelease.Write, firstMark, now},
+		{"the mark is spoiled", []func(*rolelease.AnswerInput){spoiled}, rolelease.Keep, "", time.Time{}},
+		{"a mark is spoiled for which nothing waited", []func(*rolelease.AnswerInput){given(none), spoiled, restored(minute)}, rolelease.Write, firstMark, now},
+		{"a mark is spoiled for which nothing waited, and mail comes", []func(*rolelease.AnswerInput){given(none), spoiled, mail}, rolelease.Write, firstMark, ago(minute)},
+		{"a mark is spoiled for which mail waited", []func(*rolelease.AnswerInput){given(waits), spoiled}, rolelease.Keep, "", time.Time{}},
 	} {
 		in := quiet
 		for _, change := range row.change {

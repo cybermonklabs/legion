@@ -119,14 +119,14 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 		"the project": func(ctx context.Context) error { return public(ctx, stores, "ACME") },
 		"the mark": func(ctx context.Context) error {
 			mark, err := stores.Marks.Read(ctx, suspended)
-			if err == nil && mark.Stands == rolelease.Unknown {
+			if err == nil && mark == (rolelease.Mark{Spoiled: true}) {
 				return errNobodyKnows
 			}
 			return err
 		},
 	}
-	if all, err := stores.Marks.All(testwait.Context(t)); err != nil || !maps.Equal(all.Marks, map[rolelease.MarkName]rolelease.Mark{suspended: {}}) {
-		t.Errorf("the marks are listed as %+v (%v), want the one as unknown", all, err)
+	if all, err := stores.Marks.All(testwait.Context(t)); err != nil || !maps.Equal(all.Marks, map[rolelease.MarkName]rolelease.Mark{suspended: {Spoiled: true}}) {
+		t.Errorf("the marks are listed as %+v (%v), want the one as spoiled", all, err)
 	}
 	for name, read := range reads {
 		if err := read(testwait.Context(t)); !errors.Is(err, bus.ErrUnreadableSubject) && !errors.Is(err, errNobodyKnows) {

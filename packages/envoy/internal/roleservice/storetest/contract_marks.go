@@ -14,7 +14,7 @@ import (
 const MarkOwner = "owner-1"
 
 // MarkRig is an empty store of suspend marks in which MarkOwner is complete. Set writes a mark that stands or one
-// that ended, and one that cannot be read for a zero mark. Drop takes a mark away. Lose makes the store again,
+// that ended, and bytes that are no mark for a spoiled one. Drop takes a mark away. Lose makes the store again,
 // empty, and Complete says that MarkOwner has put its marks right in it.
 type MarkRig struct {
 	Store    roleservice.Marks
@@ -30,7 +30,7 @@ func TestMarks(t *testing.T, open func(t *testing.T) MarkRig) {
 	at := time.Now().UTC().Truncate(time.Second)
 	stands := rolelease.Mark{Stands: rolelease.Yes, ID: "0123456789abcdef0123456789abcdef", SetAt: at}
 	ended := rolelease.Mark{Stands: rolelease.No, ID: stands.ID, EndedAt: at.Add(time.Minute)}
-	none, unknown := rolelease.Mark{Stands: rolelease.No}, rolelease.Mark{}
+	none, unknown, spoiled := rolelease.Mark{Stands: rolelease.No}, rolelease.Mark{}, rolelease.Mark{Spoiled: true}
 	type marks = map[rolelease.MarkName]rolelease.Mark
 	for name, run := range map[string]func(t *testing.T, r MarkRig){
 		"nobody is suspended": func(t *testing.T, r MarkRig) {
@@ -51,9 +51,9 @@ func TestMarks(t *testing.T, open func(t *testing.T) MarkRig) {
 			r.Drop(ofOwner)
 			r.want(t, marks{}, nil, marks{ofOwner: none})
 		},
-		"a mark that cannot be read": func(t *testing.T, r MarkRig) {
-			r.Set(ofOwner, unknown)
-			r.want(t, marks{ofOwner: unknown}, nil, nil)
+		"a mark that is spoiled": func(t *testing.T, r MarkRig) {
+			r.Set(ofOwner, spoiled)
+			r.want(t, marks{ofOwner: spoiled}, nil, nil)
 		},
 		"after a loss a missing mark is unknown until its owner is complete": func(t *testing.T, r MarkRig) {
 			r.Set(ofOwner, stands)

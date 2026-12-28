@@ -28,9 +28,11 @@ type Presence struct {
 
 // Mark is what the store of suspend marks says about one session. Stands is Unknown if the mark cannot be
 // read, and also if it can be missing because its store was lost. No two marks have the same ID. SetAt is for
-// a mark that stands. EndedAt is for one that ended, and zero if there is none.
+// a mark that stands. EndedAt is for one that ended, and zero if there is none. Spoiled is for an Unknown one that is
+// there: its value cannot be read or decoded.
 type Mark struct {
 	Stands  Answer
+	Spoiled bool
 	ID      string
 	SetAt   time.Time
 	EndedAt time.Time
