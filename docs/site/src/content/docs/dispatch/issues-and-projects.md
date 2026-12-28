@@ -439,7 +439,9 @@ corner lists it as it lists a change you stopped, **Not confirmed: … — it ma
 … — this page was closed before it went out.** Either comes with **Retry** and **Discard**. A
 Retry of a stopped or interrupted change asks again under its first name, so it is saved at most
 once if you retry within 24 hours of the first try; after that Dispatch no longer knows the name,
-and the change may be made twice. The corner says so.
+and the change may be made twice. The corner says so. A change whose answer was lost, and whose next
+try Dispatch then refused, may have been saved too, so the corner lists it as **Not confirmed**, not
+as **Not saved**. A Retry of that one is a new change, and the corner says that it can be saved twice.
 
 A closed issue takes no upload: the Artifacts tab's **Upload** says **This issue is closed. Reopen
 it to upload.** and picks no file, no key opens a file picker there, and a file dropped on it is

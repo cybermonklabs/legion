@@ -1786,7 +1786,7 @@ test("a resent DELETE answered 404 lands", async () => {
   });
 });
 
-test("a resent DELETE that goes under its key is refused by a 404, since its key would answer for a first try that landed", async () => {
+test("a resent DELETE that goes under its key may have landed, whatever its 404 says is gone", async () => {
   await onFakeClock(async () => {
     const { writes } = storeOf();
     const remove: WriteRequest = {
@@ -1798,8 +1798,8 @@ test("a resent DELETE that goes under its key is refused by a 404, since its key
     await tick(1_500);
     const refusal = await refused;
     expect(refusal).toMatchObject({ code: "NOT_THERE", status: 404 });
-    expect(refusedByDispatch(refusal), "the 404 is no verdict").toBe(true);
-    expect(row(writes)).toMatchObject({ status: "refused" });
+    expect(refusedByDispatch(refusal), "the 404 is a verdict").toBe(false);
+    expect(row(writes)).toMatchObject({ status: "refused", unseen: "under-key" });
   });
 });
 

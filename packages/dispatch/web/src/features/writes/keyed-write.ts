@@ -9,6 +9,7 @@ import {
   isKeyCommitted,
   isKeyInFlight,
   isNotOfferedYet,
+  isSubscriberNotFound,
   isUnauthorized,
   NetworkError,
   RequestTimeoutError,
@@ -31,6 +32,7 @@ import {
   SEND_KIND_WORDS,
   STOPPED_SEND_WORDS,
   sameKeyRetryNote,
+  secondTimeNote,
   UNKEYED_CHANGE_WORDS,
   UNKEYED_RETRY_NOTE,
 } from "./write-words";
@@ -106,39 +108,59 @@ export function retriesUnderItsKey(refusal: Error | undefined): boolean {
   return refusal instanceof SendStoppedError && !(refusal instanceof SendExpiredError);
 }
 
-const refusedAfterUnanswered = new WeakSet<ApiError>();
+/** A send of a write may have reached Dispatch, and this page saw no answer to it: `under-key` where
+ *  each such send carried the write's key, `elsewhere` where one carried another key or none. */
+export type Unseen = "elsewhere" | "under-key";
 
-export function refusedByDispatch(refusal: unknown): boolean {
-  return refusal instanceof ApiError && !refusedAfterUnanswered.has(refusal);
+const unseenBefore = new WeakMap<Error, Unseen>();
+
+/** The one place that says what a write's ending leaves open: every alert, row and note reads it back
+ *  through `endedWithoutVerdict` and `retryNote`. A send that went unseen may have been saved
+ *  whatever the refusal is, but for one: Dispatch looks a key up before it looks for the
+ *  subscriber, so SUBSCRIBER_NOT_FOUND says that no send under that key was saved. */
+export function endingOf<E>(ending: E, unseen: Unseen | undefined): E {
+  if (unseen === undefined || !(ending instanceof Error)) return ending;
+  if (unseen === "under-key" && isSubscriberNotFound(ending)) return ending;
+  unseenBefore.set(ending, unseen);
+  return ending;
 }
 
 export function endedWithoutVerdict(refusal: unknown): boolean {
   return (
-    refusal instanceof SendStoppedError ||
-    (refusal instanceof ApiError && !refusedByDispatch(refusal))
+    refusal instanceof SendStoppedError || (refusal instanceof Error && unseenBefore.has(refusal))
   );
 }
 
-function endingAfter(error: unknown, unseen: boolean): unknown {
-  if (unseen && error instanceof ApiError) refusedAfterUnanswered.add(error);
-  return error;
+export function refusedByDispatch(refusal: unknown): boolean {
+  return refusal instanceof ApiError && !endedWithoutVerdict(refusal);
+}
+
+/** A kind's own words for a Retry that is a new write, and for one that can be. */
+export interface RetryWords {
+  readonly anew: string;
+  readonly perhaps: string;
 }
 
 export function retryNote(
   keyed: boolean,
   refusal: Error,
   made: string,
-  anew: string = expiredRetryNote(made)
+  words?: RetryWords
 ): string {
-  if (!keyed) {
-    return UNKEYED_RETRY_NOTE;
+  if (!keyed) return UNKEYED_RETRY_NOTE;
+  const elsewhere = unseenBefore.get(refusal) === "elsewhere";
+  if (retriesUnderItsKey(refusal)) {
+    return elsewhere ? (words?.perhaps ?? secondTimeNote(made)) : sameKeyRetryNote(made);
   }
-  return retriesUnderItsKey(refusal) ? sameKeyRetryNote(made) : anew;
+  if (words !== undefined) return words.anew;
+  return refusal instanceof SendExpiredError && !elsewhere
+    ? expiredRetryNote(made)
+    : secondTimeNote(made);
 }
 
 export type StoppedControl =
-  | { readonly method: WriteMethod; readonly stopped: SendStoppedError }
-  | { readonly again: string; readonly method: WriteMethod; readonly stopped: SendStoppedError }
+  | { readonly method: WriteMethod; readonly stopped: Error }
+  | { readonly again: string; readonly method: WriteMethod; readonly stopped: Error }
   | { readonly anew: string; readonly stopped?: SendStoppedError };
 
 export function stoppedWriteNote(what: string, made: string, control: StoppedControl): string {
@@ -155,17 +177,19 @@ export function stoppedWriteNote(what: string, made: string, control: StoppedCon
 }
 
 export interface RowWrite {
-  readonly anew?: string;
   readonly keyed: boolean;
   readonly label: string;
+  readonly lastAnswer?: string | undefined;
   readonly made: string;
+  readonly words?: RetryWords | undefined;
 }
 
 export function notConfirmedRowNote(
-  { anew, keyed, label, made }: RowWrite,
-  stopped: SendStoppedError
+  { keyed, label, lastAnswer, made, words }: RowWrite,
+  ending: Error
 ): string {
-  return `${notConfirmedRowText(label, made)} ${retryNote(keyed, stopped, made, anew)}`;
+  const last = lastAnswer === undefined ? "" : ` Dispatch's last answer: "${lastAnswer}".`;
+  return `${notConfirmedRowText(label, made)}${last} ${retryNote(keyed, ending, made, words)}`;
 }
 
 export function notSentRowNote(
@@ -232,11 +256,13 @@ function pause(
 export interface KeyedWriteOptions {
   readonly carried: WriteMethod | null;
   readonly failed?: () => void;
+  readonly leftOpen?: () => void;
   readonly login?: string;
   readonly planned?: WriteRequest;
   readonly sent?: (request: WriteRequest) => void;
   readonly signal?: AbortSignal;
   readonly unauthorized?: () => Promise<boolean>;
+  readonly unseen?: Unseen;
   readonly uploading?: (loaded: number, total: number) => void;
 }
 
@@ -254,12 +280,21 @@ function requestWords({ ifMatch, method, path }: WriteRequest): string {
 export async function writeUnderKey<T>(
   attempt: (bounds: WriteBounds) => Promise<T>,
   key: string,
-  { carried, failed, login, planned, sent, signal, unauthorized, uploading }: KeyedWriteOptions
+  options: KeyedWriteOptions
 ): Promise<T | null> {
+  const { carried, failed, leftOpen, login, planned, sent, signal, unauthorized, uploading } =
+    options;
   let backoff = FIRST_BACKOFF_MS;
   let first: WriteRequest | undefined = planned;
   let underKey: SentRequest | null = carried === null ? null : { ...planned, method: carried };
+  let { unseen } = options;
   let unanswered = false;
+  const wentUnseen = () => {
+    if (unseen !== undefined) return;
+    unseen = "under-key";
+    leftOpen?.();
+  };
+  if (carried !== null) wentUnseen();
   const told = (request: WriteRequest) => {
     if (first === undefined) first = request;
     else if (
@@ -281,7 +316,7 @@ export async function writeUnderKey<T>(
   let unauthorizedWhileSignedIn = false;
   try {
     for (;;) {
-      if (keySpent(underKey, key, Date.now())) throw new SendExpiredError();
+      if (keySpent(underKey, key, Date.now())) throw endingOf(new SendExpiredError(), unseen);
       try {
         return await attempt({
           deadlineMs: KEYED_SEND_ATTEMPT_MS,
@@ -292,31 +327,34 @@ export async function writeUnderKey<T>(
         });
       } catch (error) {
         if (isKeyCommitted(error) || error instanceof AnswerNotKeptError) return null;
-        if (isNotOfferedYet(error) && (unanswered || carried !== null)) {
-          throw stoppedErrorFor(first ?? underKey);
+        if (isNotOfferedYet(error) && unseen !== undefined) {
+          throw endingOf(stoppedErrorFor(first ?? underKey), unseen);
         }
-        if (error instanceof ApiError && error.status === 404 && first?.method === "DELETE") {
-          if (goesUnderKey(first)) throw error;
-          if (unanswered) return null;
-        }
+        const gone = error instanceof ApiError && error.status === 404;
+        if (gone && unanswered && first?.method === "DELETE" && !goesUnderKey(first)) return null;
         if (regained) {
           regained = false;
           backoff = FIRST_BACKOFF_MS;
         }
         const wait = retryAfter(error, backoff);
-        if (wait === undefined) throw endingAfter(error, unanswered || carried !== null);
+        if (wait === undefined) throw endingOf(error, unseen);
         if (isUnauthorized(error)) {
           const stillSignedIn = (await unauthorized?.()) === true;
           if (stillSignedIn && unauthorizedWhileSignedIn) {
-            throw endingAfter(error, unanswered || carried !== null);
+            throw endingOf(error, unseen);
           }
           unauthorizedWhileSignedIn = stillSignedIn;
         } else {
           unauthorizedWhileSignedIn = false;
         }
         failed?.();
-        unanswered ||= !(error instanceof ApiError) || mayHaveReachedServer(error.status);
-        if (!(await pause(wait.ms, wait.wakes, signal, ownRoute))) throw new SendStoppedError();
+        if (!(error instanceof ApiError) || mayHaveReachedServer(error.status)) {
+          unanswered = true;
+          wentUnseen();
+        }
+        if (!(await pause(wait.ms, wait.wakes, signal, ownRoute))) {
+          throw endingOf(new SendStoppedError(), unseen);
+        }
         if (wait.grows) backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
       }
     }

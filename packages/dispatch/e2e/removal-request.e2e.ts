@@ -50,6 +50,7 @@ const NOT_TAKEN = "Could not request the unsubscribe.";
 const SAME_KEY =
   "Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be saved twice.";
 const NEW_REQUEST = "A Retry makes a new request, which also ends a subscription made since.";
+const PERHAPS_NEW = "A Retry can make a new request, which also ends a subscription made since.";
 const UNSUBSCRIBED = /unsubscribed/iu;
 
 const WHAT_A_REQUEST_DOES =
@@ -74,6 +75,7 @@ interface View {
 
 interface Place {
   readonly from: string;
+  readonly gone: "ARTIFACT_NOT_FOUND" | "ISSUE_NOT_FOUND";
   readonly keepsRefusals: boolean;
   readonly name: string;
   readonly open: (page: Page, seeded: Subscription) => Promise<View>;
@@ -136,7 +138,7 @@ const subscribedAgents = (scope: Page | Locator) =>
 async function openIssuePage(page: Page, { at }: Subscription): Promise<Required<View>> {
   await page.goto(`${at}/activity`);
   const details = await openIssueDetails(page);
-  await details.getByRole("button", { exact: true, name: "Subscribers: 1" }).click();
+  await details.getByRole("button", { name: /^Subscribers: [1-9]/u }).click();
   const activity = page.getByRole("list", { exact: true, name: "Issue activity" });
   return { list: subscribedAgents(page), records: activity.getByRole("listitem") };
 }
@@ -163,6 +165,7 @@ async function openQuestion(page: Page, { askId, at }: Subscription): Promise<Vi
 
 const ISSUE_PAGE: Place = {
   from: "CORE-1",
+  gone: "ISSUE_NOT_FOUND",
   keepsRefusals: false,
   name: "the issue page",
   open: openIssuePage,
@@ -170,19 +173,29 @@ const ISSUE_PAGE: Place = {
   seed: seedIssue,
 };
 
+const DETAILS: Place = {
+  ...ISSUE_PAGE,
+  name: "the issue page's Details",
+  open: openDetailsForm,
+};
+
+const DOCUMENT: Place = {
+  from: "CORE/design-notes",
+  gone: "ARTIFACT_NOT_FOUND",
+  keepsRefusals: true,
+  name: "a project document",
+  open: openDocument,
+  saved: "Design notes",
+  seed: seedDocument,
+};
+
 const PLACES: readonly Place[] = [
   ISSUE_PAGE,
-  { ...ISSUE_PAGE, name: "the issue page's Details", open: openDetailsForm },
-  {
-    from: "CORE/design-notes",
-    keepsRefusals: true,
-    name: "a project document",
-    open: openDocument,
-    saved: "Design notes",
-    seed: seedDocument,
-  },
+  DETAILS,
+  DOCUMENT,
   {
     from: "CORE-1",
+    gone: "ISSUE_NOT_FOUND",
     keepsRefusals: true,
     name: "a question",
     open: openQuestion,
@@ -191,13 +204,16 @@ const PLACES: readonly Place[] = [
   },
 ];
 
-const workerIn = (list: Locator) => list.getByRole("listitem").filter({ hasText: WORKER.title });
+const agentIn = (list: Locator, agent: FakeSession) =>
+  list.getByRole("listitem").filter({ hasText: agent.title });
 
-const unsubscribeControl = (list: Locator) =>
-  workerIn(list).getByRole("button", { name: /unsubscribe|requesting/iu });
+const workerIn = (list: Locator) => agentIn(list, WORKER);
 
-async function pressUnsubscribe(page: Page, list: Locator): Promise<void> {
-  await unsubscribeControl(list).click();
+const unsubscribeControl = (list: Locator, agent = WORKER) =>
+  agentIn(list, agent).getByRole("button", { name: /unsubscribe|requesting/iu });
+
+async function pressUnsubscribe(page: Page, list: Locator, agent = WORKER): Promise<void> {
+  await unsubscribeControl(list, agent).click();
   await page
     .getByRole("dialog", { exact: true, name: "Unsubscribe" })
     .getByRole("button", { exact: true, name: "Confirm" })
@@ -228,8 +244,11 @@ async function expectReported(view: View): Promise<void> {
 
 interface Answers {
   readonly statuses: readonly number[];
+  readonly letArrive: () => void;
   readonly letThrough: () => void;
 }
+
+const NEVER_ARRIVED = 0;
 
 const pressPath = ({ owner }: Subscription) => subscriberPath(owner, WORKER.session_id);
 
@@ -239,24 +258,32 @@ const earlierPressPath = (seeded: Subscription) =>
 async function interceptPress(
   page: Page,
   seeded: Subscription,
-  lose: "drop" | "hold",
+  lose: "arrival" | "drop" | "hold",
   paths: readonly string[] = [pressPath(seeded)]
 ): Promise<Answers> {
   const statuses: number[] = [];
   const opened = Promise.withResolvers<void>();
+  let arrives = lose !== "arrival";
   let through = false;
   await page.route(
     (url) => paths.includes(url.pathname),
     async (route) => {
       if (through || route.request().method() !== "DELETE") return route.fallback();
+      if (!arrives) {
+        statuses.push(NEVER_ARRIVED);
+        return route.abort("internetdisconnected");
+      }
       const answer = await route.fetch();
       statuses.push(answer.status());
-      if (lose === "drop") return route.abort("failed");
+      if (lose !== "hold") return route.abort("failed");
       await opened.promise;
       await route.fulfill({ response: answer }).catch(() => undefined);
     }
   );
   return {
+    letArrive: () => {
+      arrives = true;
+    },
     letThrough: () => {
       through = true;
       opened.resolve();
@@ -266,6 +293,13 @@ async function interceptPress(
 }
 
 const refusal = (page: Page) => page.getByRole("alert").filter({ hasText: /unsubscribe/iu });
+
+async function expectPendingRows(page: Page, lines: readonly string[]): Promise<void> {
+  for (const line of lines) {
+    await expect(pendingWrites(page).getByText(line, { exact: true })).toBeVisible();
+  }
+  await expect(pendingWrites(page).getByRole("listitem")).toHaveCount(lines.length);
+}
 
 for (const place of PLACES) {
   // SLOW(>=2s): a page load, a press whose answer is held past the page's deadline, and a report.
@@ -365,6 +399,65 @@ for (const place of PLACES) {
       });
     });
   }
+}
+
+const REFUSED_REPEATS = [
+  { agent: WORKER, code: () => "SESSION_SCOPE", status: 403 },
+  { agent: OTHER, code: ({ gone }: Place) => gone, status: 404 },
+] as const;
+
+for (const place of PLACES) {
+  // SLOW(>=2s): a page loads twice, and it waits before it repeats a send that got no answer.
+  test(`${place.name} and Pending changes say that a stored request whose repeat is refused may have been saved, also after a reload, and another agent waits for that answer`, async ({
+    browser,
+  }) => {
+    const seeded = await place.seed();
+    await subscribeBeforeWorker([OTHER], seeded.topic);
+    await withAlice(browser, async (page) => {
+      const { list } = await place.open(page, seeded);
+      const rows: string[] = [];
+      for (const { agent, code, status } of REFUSED_REPEATS) {
+        const line = `Unsubscribe requested for ${agent.title} from ${place.saved}`;
+        await test.step(`${agent.title}'s repeat is refused with ${status}`, async () => {
+          const path = subscriberPath(seeded.owner, agent.session_id);
+          const repeated = Promise.withResolvers<void>();
+          const refused = Promise.withResolvers<void>();
+          let sends = 0;
+          await page.route(
+            (url) => url.pathname === path,
+            async (route) => {
+              if (route.request().method() !== "DELETE") return route.fallback();
+              sends += 1;
+              if (sends === 1) {
+                expect((await route.fetch()).status()).toBe(202);
+                return route.abort("failed");
+              }
+              repeated.resolve();
+              await refused.promise;
+              await route.fulfill({ json: { code: code(place), error: "refused" }, status });
+            }
+          );
+          await pressUnsubscribe(page, list, agent);
+          await repeated.promise;
+          if (agent === WORKER) {
+            await expect(unsubscribeControl(list, OTHER)).toHaveText("Unsubscribe");
+            await expect(unsubscribeControl(list, OTHER)).toBeDisabled();
+          }
+          refused.resolve();
+          await expect(refusal(page).locator("p")).toHaveText(`${LOST} ${NEW_REQUEST}`);
+          rows.push(`Not confirmed: ${line} — it may have been saved. ${NEW_REQUEST}`);
+          await expectPendingRows(page, place.keepsRefusals ? rows : []);
+          expect(sends, "the sends of the press").toBe(2);
+        });
+      }
+      const events = ["subscription.remove_requested", "subscription.remove_requested"];
+      expect(await subscriptionEvents(seeded.owner)).toEqual(events);
+      await page.reload();
+      await expect(page.getByRole("main").first()).toBeVisible();
+      await expectPendingRows(page, place.keepsRefusals ? rows : []);
+      expect(await subscriptionEvents(seeded.owner)).toEqual(events);
+    });
+  });
 }
 
 async function loseEveryAnswer(page: Page, seeded: Subscription): Promise<Answers & View> {
@@ -490,28 +583,33 @@ test("on a question, a press on one agent leaves the other's button its words an
   });
 });
 
-// SLOW(>=2s): a page load with over 20 subscribed agents, and a request that it takes from the live socket.
-test("the issue page's Details draw an agent with an open request first, though more agents than they draw at once come before it", async ({
-  browser,
-}) => {
-  const seeded = await seedIssue();
-  const others = Array.from({ length: PAGE_SIZE + 4 }, (_, index) => ({
-    session_id: `e2e-removal-other-${index}`,
-    title: `Other ${index} (e2e)`,
-  }));
-  await subscribeBeforeWorker(others, seeded.topic);
-  await withAlice(browser, async (page) => {
-    const view = await openDetailsForm(page, seeded);
-    const rows = view.list.getByRole("listitem");
-    await expect(rows).toHaveCount(PAGE_SIZE);
-    await expect(workerIn(view.list)).toHaveCount(0);
+for (const { drawn, place } of [
+  { drawn: PAGE_SIZE, place: DETAILS },
+  { drawn: PAGE_SIZE + 5, place: DOCUMENT },
+]) {
+  // SLOW(>=2s): a page load with over 20 subscribed agents, and a request that it takes from the live socket.
+  test(`${place.name} draws an agent with an open request first, though more than ${PAGE_SIZE} agents come before it`, async ({
+    browser,
+  }) => {
+    const seeded = await place.seed();
+    const others = Array.from({ length: PAGE_SIZE + 4 }, (_, index) => ({
+      session_id: `e2e-removal-other-${index}`,
+      title: `Other ${index} (e2e)`,
+    }));
+    await subscribeBeforeWorker(others, seeded.topic);
+    await withAlice(browser, async (page) => {
+      const view = await place.open(page, seeded);
+      const rows = view.list.getByRole("listitem");
+      await expect(rows).toHaveCount(drawn);
+      await expect(rows.first()).not.toContainText(WORKER.title);
 
-    await requestElsewhere(seeded.owner, WORKER.session_id);
-    await expect(rows.first()).toContainText(WORKER.title);
-    await expect(rows).toHaveCount(PAGE_SIZE);
-    await expectRequested(page, view, 1);
+      await requestElsewhere(seeded.owner, WORKER.session_id);
+      await expect(rows.first()).toContainText(WORKER.title);
+      await expect(rows).toHaveCount(drawn);
+      await expectRequested(page, view, 1);
+    });
   });
-});
+}
 
 // SLOW(>=2s): a question's page load, and a dialog read before and after another person's request.
 test("the dialog that unfollows an agent with an open request says that answers can still reach it", async ({
@@ -639,16 +737,17 @@ test.describe("a page of the last release before unsubscribe requests", () => {
     await expect.poll(() => answers.statuses.length, "the press was repeated").toBeGreaterThan(1);
   }
 
-  for (const { earlierServer, place, stored } of [
-    ...PLACES.map((place) => ({ earlierServer: "", place, stored: [] })),
+  for (const { earlierServer, lose, place, stored } of [
+    ...PLACES.map((place) => ({ earlierServer: "", lose: "drop" as const, place, stored: [] })),
     {
-      earlierServer: " and the earlier release's server took",
+      earlierServer: " and the earlier release's server took, where no send of this build arrives",
+      lose: "arrival" as const,
       place: ISSUE_PAGE,
       stored: OLDER_REMOVAL,
     },
   ]) {
     // SLOW(>=2s): a page of each build loads, and a press is repeated past the page's deadline.
-    test(`keeps a press on ${place.name} that got no answer${earlierServer}, and all its repeats after a reload onto this build make one request`, async ({
+    test(`keeps a press on ${place.name} that got no answer${earlierServer}, says after Stop trying that a Retry can make a new request, and all its repeats after a reload onto this build make one request`, async ({
       browser,
     }) => {
       const seeded = await place.seed();
@@ -674,13 +773,13 @@ test.describe("a page of the last release before unsubscribe requests", () => {
           }),
         ]);
 
-        const answers = await interceptPress(page, seeded, "drop", bothPressPaths(seeded));
+        const answers = await interceptPress(page, seeded, lose, bothPressPaths(seeded));
         await reloadOntoThisBuild(page);
         held.letThrough();
         await repeatThePress(page, answers);
         const events = [...stored, "subscription.remove_requested"];
         expect(await subscriptionEvents(seeded.owner), "the repeats made one request").toEqual(
-          events
+          lose === "drop" ? events : stored
         );
         const label = `${REQUESTED_LINE} from ${place.saved}`;
         const pending = pendingWrites(page).getByRole("listitem");
@@ -689,13 +788,17 @@ test.describe("a page of the last release before unsubscribe requests", () => {
 
         await stopTrying(page, label).click();
         await expect(
-          pending.getByText(`Not confirmed: ${label} — it may have been saved. ${SAME_KEY}`, {
+          pending.getByText(`Not confirmed: ${label} — it may have been saved. ${PERHAPS_NEW}`, {
             exact: true,
           })
         ).toBeVisible();
-        answers.letThrough();
         const again = replayed(page, "DELETE", pressPath(seeded));
+        if (lose === "drop") answers.letThrough();
+        else answers.letArrive();
         await pending.getByRole("button", { exact: true, name: "Retry" }).click();
+        await expect.poll(() => answers.statuses.at(-1), "Dispatch has the request").toBe(202);
+        answers.letThrough();
+        await page.clock.fastForward(MAX_BACKOFF_MS);
         expect((await again).status()).toBe(202);
         await expect(pendingWrites(page)).toHaveCount(0);
         await expectRequested(page, await place.open(page, seeded), events.length);
@@ -704,7 +807,8 @@ test.describe("a page of the last release before unsubscribe requests", () => {
     });
   }
 
-  test("keeps a press that Dispatch refused, and this build says that it may have been saved, and all the repeats of its Retry make one request", async ({
+  // SLOW(>=2s): a page of each build loads, this build's a second time, and a press is repeated past the page's deadline.
+  test("keeps a press that Dispatch refused, and this build says that it may have been saved, also after a second reload and an older copy's 404, and all the repeats of its Retry make one request", async ({
     browser,
   }) => {
     const seeded = await seedDocument();
@@ -720,17 +824,29 @@ test.describe("a page of the last release before unsubscribe requests", () => {
       await expect(pending).toHaveCount(1);
 
       const answers = await interceptPress(page, seeded, "drop", bothPressPaths(seeded));
+      const mayHaveBeenSaved = [
+        `Not confirmed: ${REQUESTED_LINE} from Design notes — it may have been saved. ${NEW_REQUEST}`,
+      ];
       await reloadOntoThisBuild(page);
-      await expect(
-        pending.getByText(
-          `Not confirmed: ${REQUESTED_LINE} from Design notes — it may have been saved. ${NEW_REQUEST}`,
-          { exact: true }
-        )
-      ).toBeVisible();
+      await expectPendingRows(page, mayHaveBeenSaved);
+      await page.reload();
+      await expectPendingRows(page, mayHaveBeenSaved);
+
+      const retry = pending.getByRole("button", { exact: true, name: "Retry" });
+      await page.route(
+        (url) => url.pathname === pressPath(seeded),
+        (route) =>
+          route.fulfill({ json: { code: "SUBSCRIBER_NOT_FOUND", error: "refused" }, status: 404 }),
+        { times: 1 }
+      );
+      const olderCopy = answerTo(page, "DELETE", pressPath(seeded));
+      await retry.click();
+      expect((await olderCopy).status()).toBe(404);
+      await expectPendingRows(page, mayHaveBeenSaved);
       await expectNothingSaysUnsubscribed(page);
       expect(await subscriptionEvents(seeded.owner)).toEqual([]);
 
-      await pending.getByRole("button", { exact: true, name: "Retry" }).click();
+      await retry.click();
       await repeatThePress(page, answers);
       answers.letThrough();
       await page.clock.fastForward(MAX_BACKOFF_MS);

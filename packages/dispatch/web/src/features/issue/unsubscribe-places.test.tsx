@@ -68,6 +68,8 @@ const SAME_KEY =
 
 const NEW_REQUEST = "A Retry makes a new request, which also ends a subscription made since.";
 
+const PERHAPS_NEW = "A Retry can make a new request, which also ends a subscription made since.";
+
 const LOST = "Your unsubscribe request may have been saved.";
 
 const ISSUE: IssueDetails = { ...issueDetails(), artifacts: [] };
@@ -509,6 +511,25 @@ function alertText(page: OpenPlace): string | null {
   return alert === null ? null : (alert.querySelector("p") ?? alert).textContent;
 }
 
+function pendingRows({ client }: OpenPlace): (string | null | undefined)[] {
+  const pending = render(
+    <QueryClientProvider client={client}>
+      <PendingWritesIndicator />
+    </QueryClientProvider>
+  );
+  const rows = within(pending.container)
+    .queryAllByRole("listitem")
+    .map((row) => row.querySelector("span")?.textContent);
+  pending.unmount();
+  return rows;
+}
+
+const notSaved = ({ saved }: Pick<ListPlace, "saved">) =>
+  `Not saved: Unsubscribe requested for Planner from ${saved} — ${NOT_TAKEN}`;
+
+const notConfirmed = ({ saved }: Pick<ListPlace, "saved">, note: string) =>
+  `Not confirmed: Unsubscribe requested for Planner from ${saved} — it may have been saved. ${note}`;
+
 function feed(page: OpenPlace, event: DispatchEvent): void {
   act(() => refreshQueries(page.client, eventRefreshTargets(event, "alice")));
 }
@@ -648,21 +669,7 @@ test.each(LISTS)(
       await waitFor(() => expect(within(page.container).queryByText("Planner")).toBeNull());
       expect(alertText(page)).toBe(NOT_TAKEN);
       expect(sent).toHaveLength(1);
-      const pending = render(
-        <QueryClientProvider client={page.client}>
-          <PendingWritesIndicator />
-        </QueryClientProvider>
-      );
-      expect(
-        within(pending.container)
-          .queryAllByRole("listitem")
-          .map((row) => row.querySelector("span")?.textContent)
-      ).toEqual(
-        place.keepsRefusals
-          ? [`Not saved: Unsubscribe requested for Planner from ${place.saved} — ${NOT_TAKEN}`]
-          : []
-      );
-      pending.unmount();
+      expect(pendingRows(page)).toEqual(place.keepsRefusals ? [notSaved(place)] : []);
     } finally {
       page.close();
     }
@@ -759,12 +766,13 @@ test.each(
   LISTS.flatMap((place) =>
     [
       { code: "SESSION_SCOPE", outcome: "may have been saved", status: 403 },
+      { code: "ISSUE_NOT_FOUND", outcome: "may have been saved", status: 404 },
       { code: "SUBSCRIBER_NOT_FOUND", outcome: "was not taken", status: 404 },
     ].map((refusal) => ({ ...place, refusal }))
   )
 )(
   "$name says that a request $refusal.outcome where Dispatch refuses its repeat with $refusal.code after a lost answer",
-  async ({ refusal: { code, status }, ...place }) => {
+  async ({ refusal: { code, outcome, status }, ...place }) => {
     answer = lost;
     const page = await place.open();
     try {
@@ -775,13 +783,56 @@ test.each(
       answer = async () => Response.json({ code, error: "refused" }, { status });
       await tick(5_000);
       expect(sent).toHaveLength(2);
-      expect(alertText(page)).toBe(status === 404 ? NOT_TAKEN : `${LOST} ${NEW_REQUEST}`);
+      const taken = outcome === "may have been saved";
+      expect(alertText(page)).toBe(taken ? `${LOST} ${NEW_REQUEST}` : NOT_TAKEN);
+      const row = taken ? notConfirmed(place, NEW_REQUEST) : notSaved(place);
+      expect(pendingRows(page)).toEqual(place.keepsRefusals ? [row] : []);
     } finally {
       realClock();
       page.close();
     }
   }
 );
+
+test.each(LISTS)(
+  "$name still says that a request may have been saved where the Retry after a refused repeat is refused too",
+  async (place) => {
+    answer = lost;
+    const page = await place.open();
+    try {
+      jest.useFakeTimers();
+      const user = userOnFakeClock();
+      await confirmUnsubscribe(page, user);
+      await tick(0);
+      answer = refusedWith("SESSION_SCOPE", 403);
+      await tick(5_000);
+      expect(alertText(page)).toBe(`${LOST} ${NEW_REQUEST}`);
+      const first = sent.length;
+      answer = refusedWith("SUBSCRIBER_NOT_FOUND", 404);
+      await user.click(within(page.container).getByRole("button", { name: "Retry" }));
+      await tick(1_000);
+      expect(sent).toHaveLength(first + 1);
+      expect(sent.at(-1)?.key).not.toBe(sent[0]?.key);
+      expect(alertText(page)).toBe(`${LOST} ${NEW_REQUEST}`);
+    } finally {
+      realClock();
+      page.close();
+    }
+  }
+);
+
+test.each(LISTS)("$name lists an agent with an open request first", async (place) => {
+  listed = [TESTER, { ...PLANNER, unsubscribe_requested: true }];
+  const page = await place.open();
+  try {
+    await within(page.container).findByText("Unsubscribe requested");
+    const rows = [...page.container.querySelectorAll("li")].map((row) => row.textContent ?? "");
+    const order = rows.flatMap((row) => /Planner|Tester/u.exec(row)?.[0] ?? []);
+    expect(order).toEqual(["Planner", "Tester"]);
+  } finally {
+    page.close();
+  }
+});
 
 test.each([
   ["the usual note, and the Retry goes under the key of the press", 0, SAME_KEY, true],
@@ -956,6 +1007,33 @@ test.each([
     }
   }
 );
+
+test("a press that the earlier release kept, and that the reader stops here, says that its Retry can make a new request, and the Retry keeps the key", async () => {
+  answer = lost;
+  keepEarlierPress({ ...ON_ISSUE, name: "the issue page" }, { status: "sending" });
+  const client = signedInClient();
+  const drawPending = () =>
+    render(
+      <QueryClientProvider client={client}>
+        <PendingWritesIndicator />
+      </QueryClientProvider>
+    );
+  try {
+    jest.useFakeTimers();
+    act(() => writesOf(client).resume("alice"));
+    const page = drawPending();
+    await stopTheLateWrite(client);
+    expect(pendingLines()).toEqual([notConfirmed(ON_ISSUE, PERHAPS_NEW)]);
+    answer = taken;
+    await userOnFakeClock().click(screen.getByRole("button", { name: "Retry" }));
+    await tick(1_000);
+    expect(pendingLines()).toEqual([]);
+    expect(distinctSends()).toHaveLength(1);
+    page.unmount();
+  } finally {
+    realClock();
+  }
+});
 
 test.each<[string, KeptState, string]>([
   [

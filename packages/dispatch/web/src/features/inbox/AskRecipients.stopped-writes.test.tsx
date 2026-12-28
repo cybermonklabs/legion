@@ -1,7 +1,7 @@
 import { beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
-import type { QueryClient } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event turns React's act environment off while its press runs, so a Retry pressed through it would start its re-read outside act; each Retry below is a bare click for that reason.
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
@@ -10,6 +10,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { renderRecipients, subscriber } from "./ask-recipients-fixture";
 
 beforeAll(async () => {
@@ -47,6 +48,41 @@ test("AskRecipients says an unfollow the reader stopped may have been made, not 
         stopped: new SendStoppedError(),
       })
     );
+  } finally {
+    realClock();
+    page.unmount();
+    page.queryClient.clear();
+  }
+});
+
+test("AskRecipients and Pending changes say that an unfollow whose repeat was refused may have been made", async () => {
+  let sends = 0;
+  const page = await renderRecipients({
+    removeFollower: () => {
+      sends += 1;
+      return Promise.reject(
+        sends === 1
+          ? new NetworkError("/api/v1/asks/ask-1", new TypeError("Failed to fetch"))
+          : new ApiError(403, { code: "SESSION_SCOPE", error: "not yours to unfollow" })
+      );
+    },
+  });
+  try {
+    await unfollowFirst(page.user, true);
+    await tick(5_000);
+    expect(sends).toBe(2);
+    expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
+      "Dispatch has not confirmed the unfollow: it may have been made. A Retry sends the same change again, which is the same however often it is made."
+    );
+    const pending = render(
+      <QueryClientProvider client={page.queryClient}>
+        <PendingWritesIndicator />
+      </QueryClientProvider>
+    );
+    expect(within(pending.container).getByRole("listitem").querySelector("span")).toHaveTextContent(
+      /^Not confirmed: .* taken off this ask — it may have been saved\. Dispatch's last answer: "not yours to unfollow"\. A Retry sends the same change again/u
+    );
+    pending.unmount();
   } finally {
     realClock();
     page.unmount();

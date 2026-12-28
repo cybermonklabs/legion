@@ -9,11 +9,13 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import {
+  endingOf,
   keySpent,
   SendExpiredError,
   SendInterruptedError,
   SendStoppedError,
   stoppedErrorFor,
+  type Unseen,
 } from "./keyed-write";
 import { entryNames, pageStorage, readEntry, removeEntry, type Shape, shape } from "./tab-storage";
 import { DEFAULT_MADE } from "./write-words";
@@ -71,6 +73,7 @@ export interface KeptWrite {
   readonly request: KeptRequest | null;
   readonly sent: boolean;
   readonly carried: WriteMethod | null;
+  readonly unseen?: Unseen;
   readonly issue?: string | null;
   readonly keyed: boolean;
   readonly made: string;
@@ -137,6 +140,7 @@ const keptEntryShape = shape.record({
   state: keptStateShape,
   subject: shape.optional(shape.string),
   target: shape.nullable(shape.string),
+  unseen: shape.optional(shape.oneOf("elsewhere", "under-key")),
   version: shape.oneOf(FORMAT_VERSION),
 }) satisfies Shape<KeptEntry>;
 
@@ -154,12 +158,19 @@ export function refusalFrom(
   key: string,
   carried: SentRequest | null,
   now: number,
-  mayBeSavedAlready = false
+  unseen?: Unseen
 ): Error {
-  if (mayBeSavedAlready && (carried === null || kept.kind === "api" || kept.kind === "error")) {
-    return new SendExpiredError();
-  }
-  const spent = keySpent(carried, key, now);
+  return endingOf(rebuiltRefusal(kept, key, carried, now, unseen), unseen);
+}
+
+function rebuiltRefusal(
+  kept: KeptRefusal,
+  key: string,
+  carried: SentRequest | null,
+  now: number,
+  unseen: Unseen | undefined
+): Error {
+  const spent = keySpent(carried, key, now) || (carried === null && unseen === "elsewhere");
   switch (kept.kind) {
     case "interrupted":
       if (spent) return new SendExpiredError();

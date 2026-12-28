@@ -28,10 +28,11 @@ import { indexedDbFiles, type KeptFiles } from "./kept-files";
 import {
   endedWithoutVerdict,
   KEYED_SEND_ATTEMPT_MS,
+  type RetryWords,
   retriesUnderItsKey,
   SEND_DEADLINE_MS,
-  SendExpiredError,
   SendStoppedError,
+  type Unseen,
   WriteBoundError,
   WriteDiscardedError,
   writeUnderKey,
@@ -81,6 +82,7 @@ export interface WriteBase<D = unknown> {
   readonly retried: boolean;
   readonly resumed: boolean;
   readonly signingOutElsewhere: boolean;
+  readonly unseen: Unseen | undefined;
   readonly detail: D;
 }
 
@@ -93,7 +95,7 @@ export function isLive(write: Write): boolean {
 function baseOf<D>(write: Write<D>): WriteBase<D> {
   const { detail, id, issue, joined, key, keyed, kind, label, login, presentation } = write;
   const { made, pressedAt, pressedKey, resumed, retried, sent, signingOutElsewhere } = write;
-  const { subject, target, uploaded } = write;
+  const { subject, target, unseen, uploaded } = write;
   return {
     detail,
     id,
@@ -114,6 +116,7 @@ function baseOf<D>(write: Write<D>): WriteBase<D> {
     signingOutElsewhere,
     subject,
     target,
+    unseen,
     uploaded,
   };
 }
@@ -158,8 +161,7 @@ export interface WriteKind<D, K = D> {
     late: boolean
   ) => void;
   readonly mayHaveLanded?: (refusal: Error) => boolean;
-  readonly mayBeSavedAlready?: (detail: D) => boolean;
-  readonly retryAnewNote?: string;
+  readonly retryWords?: RetryWords;
   readonly refusalNote?: string;
 }
 
@@ -181,10 +183,6 @@ function adoptedByItsKind(kept: KeptWrite): KeptWrite {
   return kept;
 }
 
-function mayBeSavedAlready({ detail, kind }: Pick<Write, "detail" | "kind">): boolean {
-  return kinds.get(kind)?.mayBeSavedAlready?.(detail) === true;
-}
-
 export function ofKind<D, K>(write: Write, kind: WriteKind<D, K>): Write<D> | undefined {
   return write.kind === kind.name ? (write as Write<D>) : undefined;
 }
@@ -198,8 +196,8 @@ export function writeDraft(write: Write): string | undefined {
   return kind?.draft?.(write);
 }
 
-export function retryAnewNote(write: Write): string | undefined {
-  return kinds.get(write.kind)?.retryAnewNote;
+export function retryWords(write: Write): RetryWords | undefined {
+  return kinds.get(write.kind)?.retryWords;
 }
 
 export function refusalNote(write: Write): string | undefined {
@@ -251,6 +249,7 @@ interface WriteSpecBase<D, K> {
   readonly keyed?: false;
   readonly takesPlaceOf?: number;
   readonly press?: WritePress;
+  readonly unseen?: Unseen;
 }
 
 export interface UnsentClaimSpec<D, K>
@@ -549,6 +548,7 @@ export class Writes {
         status: "queued",
         subject: spec.subject,
         target: spec.target,
+        unseen: spec.unseen,
         uploaded: undefined,
       },
     };
@@ -582,6 +582,8 @@ export class Writes {
       return;
     }
     const key = newSendKey();
+    const unseen = endedWithoutVerdict(entry.write.refusal) ? "elsewhere" : undefined;
+    entry.write = { ...entry.write, unseen };
     const { file } = entry;
     const { login } = entry.write;
     if (file !== undefined && login !== undefined) {
@@ -723,6 +725,7 @@ export class Writes {
         status: "refused",
         subject: undefined,
         target: spec.target,
+        unseen: undefined,
         uploaded: undefined,
       },
     };
@@ -958,6 +961,7 @@ export class Writes {
         status: "queued",
         subject: kept.subject,
         target: kept.target ?? undefined,
+        unseen: kept.unseen,
         uploaded: undefined,
       },
     };
@@ -971,7 +975,7 @@ export class Writes {
       kept.key,
       carried === undefined ? null : { ...request, method: carried },
       now,
-      mayBeSavedAlready(entry.write)
+      entry.write.unseen
     );
     const write: Write = { ...entry.write, claimed: false, refusal, status: "refused" };
     this.#entries.set(entry.write.id, entry);
@@ -1075,6 +1079,9 @@ export class Writes {
       writeUnderKey(entry.attempt, entry.write.key, {
         carried: this.#carried.get(entry.write.key) ?? null,
         login: entry.write.login,
+        leftOpen: () => {
+          if (current()) this.#update(entry, { ...entry.write, unseen: "under-key" });
+        },
         planned: entry.request ?? undefined,
         sent: (request) => {
           this.#carried.set(entry.write.key, request.method);
@@ -1096,6 +1103,7 @@ export class Writes {
           }
         },
         signal: stop.signal,
+        unseen: entry.write.unseen,
         unauthorized: async () => {
           await askSignInAgain(this.#client);
           const state = this.#client.getQueryState<AuthenticatedUser>(["whoami"]);
@@ -1138,7 +1146,8 @@ export class Writes {
     entry.attempt = (bounds) => api.send(request, bounds);
     entry.request = request;
     const key = newSendKey();
-    this.#update(entry, { ...entry.write, detail, key, retried: false, sent: false });
+    const unseen = entry.write.unseen === undefined ? undefined : "elsewhere";
+    this.#update(entry, { ...entry.write, detail, key, retried: false, sent: false, unseen });
     return true;
   }
 
@@ -1197,25 +1206,20 @@ export class Writes {
     this.#advance(entry.write.target);
   }
 
-  #refused(entry: Entry, ending: Error): void {
-    this.#ended(entry, { refusal: ending });
+  #refused(entry: Entry, refusal: Error): void {
+    this.#ended(entry, { refusal });
     const press = entry.press;
-    press?.reject(ending);
+    press?.reject(refusal);
     entry.press = undefined;
     if (
-      ending instanceof ApiError &&
-      ending.status === 409 &&
-      ending.code === DISPATCH_LOGIN_CHANGED
+      refusal instanceof ApiError &&
+      refusal.status === 409 &&
+      refusal.code === DISPATCH_LOGIN_CHANGED
     ) {
       const login = entry.write.login;
       this.#drop([...this.#entries.values()].filter((other) => other.write.login === login));
       void askSignInAgain(this.#client);
       return;
-    }
-    let refusal = ending;
-    if (ending instanceof ApiError && mayBeSavedAlready(entry.write)) {
-      refusal = new SendExpiredError();
-      this.#carried.delete(entry.write.key);
     }
     const inline = typeof entry.inline === "function" ? entry.inline(refusal) : entry.inline;
     const stays = inline !== true && entry.write.presentation !== "quiet";
@@ -1360,6 +1364,7 @@ export class Writes {
       state,
       ...(write.subject === undefined ? {} : { subject: write.subject }),
       target: write.target ?? null,
+      ...(write.unseen === undefined ? {} : { unseen: write.unseen }),
     });
     if (!kept) return;
     const replaced =

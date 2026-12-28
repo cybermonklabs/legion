@@ -10,6 +10,10 @@ export function expiredRetryNote(made: string): string {
   return `The first try is ${KEY_HOURS} hours old or more, so a Retry is a new write. It can be ${made} a second time if the first try was.`;
 }
 
+export function secondTimeNote(made: string): string {
+  return `With a Retry, it can be ${made} twice.`;
+}
+
 export const UNKEYED_RETRY_NOTE =
   "A Retry sends the same change again, which is the same however often it is made.";
 

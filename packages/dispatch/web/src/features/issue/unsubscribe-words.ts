@@ -1,6 +1,6 @@
 import type { DispatchEvent } from "../../api/types";
 import type { SentencePart } from "../activity/SentenceParts";
-import { endedWithoutVerdict, retryNote } from "../writes/keyed-write";
+import { endedWithoutVerdict, type RetryWords, retryNote } from "../writes/keyed-write";
 import { DEFAULT_MADE } from "../writes/write-words";
 
 export const UNSUBSCRIBE = "Unsubscribe";
@@ -13,8 +13,10 @@ export const UNSUBSCRIBE_REQUESTED_NOTE = `${UNSUBSCRIBE_REQUESTED}. No released
 
 export const UNSUBSCRIBE_NOT_TAKEN = "Could not request the unsubscribe.";
 
-export const UNSUBSCRIBE_AGAIN_NOTE =
-  "A Retry makes a new request, which also ends a subscription made since.";
+export const UNSUBSCRIBE_RETRY_WORDS: RetryWords = {
+  anew: "A Retry makes a new request, which also ends a subscription made since.",
+  perhaps: "A Retry can make a new request, which also ends a subscription made since.",
+};
 
 export const UNSUBSCRIBE_WIDER =
   "Its subscription covers other issues and documents too, so it cannot be unsubscribed from this one alone.";
@@ -48,7 +50,7 @@ export function unsubscribeNameOfEarlierWrite(name: string): string {
 
 export function unsubscribeFailure(error: unknown): string {
   return error instanceof Error && endedWithoutVerdict(error)
-    ? `Your unsubscribe request may have been saved. ${retryNote(true, error, DEFAULT_MADE, UNSUBSCRIBE_AGAIN_NOTE)}`
+    ? `Your unsubscribe request may have been saved. ${retryNote(true, error, DEFAULT_MADE, UNSUBSCRIBE_RETRY_WORDS)}`
     : UNSUBSCRIBE_NOT_TAKEN;
 }
 

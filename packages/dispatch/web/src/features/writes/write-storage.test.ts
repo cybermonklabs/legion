@@ -4,8 +4,11 @@ import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants
 import { keptTab, keyMinted } from "../../__tests__/kept-sends-harness";
 import { ApiError, type SentRequest, type WriteMethod } from "../../api/client";
 import {
+  endedWithoutVerdict,
+  endingOf,
   notConfirmedRowNote,
   retriesUnderItsKey,
+  retryNote,
   SendExpiredError,
   SendInterruptedError,
   SendStoppedError,
@@ -325,19 +328,82 @@ test("a kept DELETE that went under its key comes back expired once the key is s
   expect(retriesUnderItsKey(refusalFrom(kept, KEY, carried, spent - 1))).toBe(true);
 });
 
-test("a write that an earlier send may have saved comes back with no verdict, and under its key only where that key carried a send", () => {
-  const verdict = keptRefusal(new ApiError(404, { code: "SUBSCRIBER_NOT_FOUND", error: "gone" }));
-  const stopped = keptRefusal(new SendStoppedError());
-  const interrupted = keptRefusal(new SendInterruptedError());
-  for (const [kept, carried, underItsKey] of [
-    [verdict, KEYED, false],
-    [verdict, null, false],
-    [interrupted, null, false],
-    [stopped, KEYED, true],
-  ] as const) {
-    const refusal = refusalFrom(kept, KEY, carried, PRESSED_AT, true);
-    expect(refusal).toBeInstanceOf(SendStoppedError);
-    expect(retriesUnderItsKey(refusal)).toBe(underItsKey);
+const SAME_KEY =
+  "Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be saved twice.";
+const EXPIRED =
+  "The first try is 24 hours old or more, so a Retry is a new write. It can be saved a second time if the first try was.";
+const TWICE = "With a Retry, it can be saved twice.";
+const OWN_WORDS = { anew: "It makes a new one.", perhaps: "It can make a new one." };
+
+const refused = (status: number, code: string) => () =>
+  new ApiError(status, { code, error: "refused" });
+const ENDINGS = {
+  "403": refused(403, "SESSION_SCOPE"),
+  "404 of the issue": refused(404, "ISSUE_NOT_FOUND"),
+  "404 of the subscriber": refused(404, "SUBSCRIBER_NOT_FOUND"),
+  "409": refused(409, "NOT_REMOVABLE"),
+  expired: () => new SendExpiredError(),
+  stopped: () => new SendStoppedError(),
+};
+const NOT_SAVED = { note: undefined, own: undefined };
+const ANEW = { note: TWICE, own: OWN_WORDS.anew };
+
+const LEFT_OPEN: Record<
+  "elsewhere" | "nothing" | "under-key",
+  Record<keyof typeof ENDINGS, { note: string | undefined; own: string | undefined }>
+> = {
+  elsewhere: {
+    "403": ANEW,
+    "404 of the issue": ANEW,
+    "404 of the subscriber": ANEW,
+    "409": ANEW,
+    expired: ANEW,
+    stopped: { note: TWICE, own: OWN_WORDS.perhaps },
+  },
+  nothing: {
+    "403": NOT_SAVED,
+    "404 of the issue": NOT_SAVED,
+    "404 of the subscriber": NOT_SAVED,
+    "409": NOT_SAVED,
+    expired: { note: EXPIRED, own: OWN_WORDS.anew },
+    stopped: { note: SAME_KEY, own: SAME_KEY },
+  },
+  "under-key": {
+    "403": ANEW,
+    "404 of the issue": ANEW,
+    "404 of the subscriber": NOT_SAVED,
+    "409": ANEW,
+    expired: { note: EXPIRED, own: OWN_WORDS.anew },
+    stopped: { note: SAME_KEY, own: SAME_KEY },
+  },
+};
+
+test.each(
+  Object.entries(LEFT_OPEN).flatMap(([unseen, endings]) =>
+    Object.entries(endings).map(([ending, said]) => ({ ending, said, unseen }))
+  )
+)(
+  "with $unseen unseen, a write that ended with $ending says the same before and after a reload",
+  ({ ending, said, unseen }) => {
+    const left = unseen === "nothing" ? undefined : (unseen as "elsewhere" | "under-key");
+    const before = endingOf(ENDINGS[ending as keyof typeof ENDINGS](), left);
+    const now = PRESSED_AT + (ending === "expired" ? IDEMPOTENCY_KEY_TTL_MS : 0);
+    const after = refusalFrom(keptRefusal(before), KEY, KEYED, now, left);
+    for (const refusal of [before, after]) {
+      const open = endedWithoutVerdict(refusal);
+      expect({
+        note: open ? retryNote(true, refusal, "saved") : undefined,
+        own: open ? retryNote(true, refusal, "saved", OWN_WORDS) : undefined,
+      }).toEqual(said);
+    }
+  }
+);
+
+test("a press sent elsewhere and never under this key comes back as one whose Retry is a new write", () => {
+  for (const ended of [new SendInterruptedError(), new SendStoppedError()]) {
+    const refusal = refusalFrom(keptRefusal(ended), KEY, null, PRESSED_AT, "elsewhere");
+    expect(refusal).toBeInstanceOf(SendExpiredError);
+    expect(retryNote(true, refusal, "saved", OWN_WORDS)).toBe(OWN_WORDS.anew);
   }
 });
 

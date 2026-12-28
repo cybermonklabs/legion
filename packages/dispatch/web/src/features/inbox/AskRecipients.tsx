@@ -36,7 +36,8 @@ import { unsubscribeWrite } from "../issue/unsubscribe-write";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { endedWithoutVerdict, stoppedWriteNote } from "../writes/keyed-write";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 
 const removeAskFollower = (askId: string, sessionId: string, bounds: WriteBounds): Promise<void> =>
   api.removeAskFollower(askId, sessionId, bounds);
@@ -407,7 +408,14 @@ export function AskRecipients({
       {unfollow.isError ? (
         <div className="mt-2">
           <QueryError
-            message={stoppedNote(unfollow, "the unfollow", "made") ?? "Could not unfollow."}
+            message={
+              endedWithoutVerdict(unfollow.error)
+                ? stoppedWriteNote("the unfollow", "made", {
+                    method: "DELETE",
+                    stopped: unfollow.error,
+                  })
+                : "Could not unfollow."
+            }
             onRetry={unfollow.retry}
             retrying={unfollow.isPending}
           />

@@ -8,7 +8,7 @@ import {
   useRef,
 } from "react";
 
-import { apiErrorMessage, NETWORK_ERROR_MESSAGE } from "../../api/client";
+import { ApiError, apiErrorMessage, NETWORK_ERROR_MESSAGE } from "../../api/client";
 import { ARM_ON_PRESS, causedByReader, inSightNow, outOfSight } from "../../components/focus-place";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
@@ -26,10 +26,10 @@ import { focusOnDocument } from "../shell/roving";
 import { conflictWords } from "./conflicts";
 import { discardWrite } from "./discard-write";
 import {
+  endedWithoutVerdict,
   notConfirmedRowNote,
   notSentRowNote,
   SendInterruptedError,
-  SendStoppedError,
 } from "./keyed-write";
 import { StopTrying } from "./StopTrying";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
@@ -37,7 +37,7 @@ import { EVERY_WRITE } from "./write-groups";
 import {
   ofKind,
   refusalNote,
-  retryAnewNote,
+  retryWords,
   useWriteSelection,
   useWrites,
   type Write,
@@ -58,10 +58,12 @@ function checkFailure(refusal: Error): string {
 
 function refusedLine(row: Write, refusal: Error): string {
   if (refusal instanceof SendInterruptedError) return notSentRowNote(row, refusal);
-  if (refusal instanceof SendStoppedError) {
-    return notConfirmedRowNote({ ...row, anew: retryAnewNote(row) }, refusal);
-  }
   const why = refusalNote(row) ?? apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE);
+  if (endedWithoutVerdict(refusal)) {
+    const words = retryWords(row);
+    const lastAnswer = refusal instanceof ApiError && words === undefined ? why : undefined;
+    return notConfirmedRowNote({ ...row, lastAnswer, words }, refusal);
+  }
   return `Not saved: ${row.label} — ${why}`;
 }
 
