@@ -65,7 +65,7 @@ func markdownRows(t *testing.T, markdown string) [][]byte {
 	}
 	doc := crdt.New()
 	return [][]byte{docspeer.Transact(doc, func(txn *crdt.Transaction) {
-		if err := pmdoc.Update(txn, doc.GetXmlFragment(fragmentName), tree); err != nil {
+		if err := pmdoc.Update(txn, txn.GetXmlFragment(fragmentName), tree); err != nil {
 			t.Errorf("write a document: %v", err)
 		}
 	})}
@@ -224,11 +224,10 @@ func storedMarkdownOf(t *testing.T, service *Service, id string) string {
 	return text
 }
 
-func limitParagraph(doc *crdt.Doc, text string) func(*crdt.Transaction) {
+func limitParagraph(text string) func(*crdt.Transaction) {
 	return func(txn *crdt.Transaction) {
-		fragment := doc.GetXmlFragment(fragmentName)
 		paragraph := crdt.NewYXmlElement("paragraph")
-		fragment.InsertElement(txn, 0, paragraph)
+		txn.GetXmlFragment(fragmentName).InsertElement(txn, 0, paragraph)
 		run := crdt.NewYXmlText()
 		paragraph.InsertText(txn, 0, run)
 		run.Insert(txn, 0, text, nil)
@@ -239,8 +238,8 @@ func TestTheLimitClosesNoDocumentInUse(t *testing.T) {
 	t.Parallel()
 	commitWithNoPage := func(t *testing.T, service *Service, id string) {
 		t.Helper()
-		if err := service.srv.Apply(withOwnerVerified(context.Background()), id, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
-			transact(limitParagraph(doc, "Held."))
+		if err := service.srv.Apply(withOwnerVerified(context.Background()), id, func(_ *crdt.Doc, transact func(func(*crdt.Transaction))) {
+			transact(limitParagraph("Held."))
 		}); err != nil {
 			t.Fatalf("commit to document %s: %v", id, err)
 		}
@@ -356,7 +355,7 @@ func TestADocumentClosedForTheLimitHasItsEditsAtTheNextOpen(t *testing.T) {
 	ids := denseDocuments(t, service, 2, 1)
 	page := connectBrowser(t, server.URL, ids[0], "alice")
 	for index := range 20 {
-		if _, err := page.Send(limitParagraph(page.Doc, fmt.Sprintf("Edit %d.", index))); err != nil {
+		if _, err := page.Send(limitParagraph(fmt.Sprintf("Edit %d.", index))); err != nil {
 			t.Fatalf("type edit %d: %v", index, err)
 		}
 	}
@@ -446,7 +445,7 @@ func TestTheChargeFollowsWhatAnotherProcessStores(t *testing.T) {
 	writer := connectBrowser(t, thereServer.URL, id, "bob")
 	const typed = 400
 	for index := range typed {
-		if _, err := writer.Send(limitParagraph(writer.Doc, "x")); err != nil {
+		if _, err := writer.Send(limitParagraph("x")); err != nil {
 			t.Fatalf("type %d: %v", index, err)
 		}
 	}
@@ -487,7 +486,7 @@ func TestAWriteThatPassesTheLimitClosesAnUnusedDocument(t *testing.T) {
 	ids := denseDocuments(t, service, 2, 2)
 	page := connectWriter(t, server.URL, ids[0], "alice")
 	openWithNoPage(t, service, ids[1])
-	if _, err := page.Send(limitParagraph(page.Doc, strings.Repeat("a", int(service.roomSlots.limit/roomHeapPerStoredByte)))); err != nil {
+	if _, err := page.Send(limitParagraph(strings.Repeat("a", int(service.roomSlots.limit/roomHeapPerStoredByte)))); err != nil {
 		t.Fatalf("type past the limit: %v", err)
 	}
 	testwait.Until(t, "the unused document to close once an edit passed the limit", func() ([]string, bool) {

@@ -50,7 +50,7 @@ import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "li
 import { createElement } from "react";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
-import { jump, onFakeClock, onRealTurns } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
@@ -315,21 +315,25 @@ test("a real provider's edit typed on an open socket is cleared by its own ackno
   });
 });
 
-test("a page refused as busy says so until it connects, or closes for another cause, and connects by itself", async () => {
+test("a page refused as busy says so until the server admits it, or it closes for another cause, and connects by itself", async () => {
   const artifact = artifactId();
   await withProvider(artifact, async ({ busy, socket: opened, synced }) => {
-    for (const [index, code] of [4503, 1006, 4503].entries()) {
-      const socket = await opened(index);
-      expect(busy.at(-1) ?? false).toBe(index === 1);
-      await onFakeClock(async () => {
+    let socket = await opened(0);
+    await onFakeClock(async () => {
+      for (const [index, code] of [4503, 1006, 4503].entries()) {
+        expect(busy.at(-1) ?? false).toBe(index === 1);
         socket.closeWith(code, code === 4503 ? "DOC_BUSY" : "");
         expect(busy.at(-1)).toBe(code === 4503);
-        await jump(30_000);
-      });
-    }
-    const socket = await opened(3);
+        for (let waited = 0; waited < 30_000; waited += 500) {
+          if (OpenSocket.opened.length > index + 1) break;
+          await tick(500);
+        }
+        expect(OpenSocket.opened).toHaveLength(index + 2);
+        socket = OpenSocket.opened[index + 1] as OpenSocket;
+      }
+    });
     expect(busy.at(-1)).toBe(true);
-    serveInYgoOrder(socket, new Y.Doc(), "read-write", artifact);
+    serveInYgoOrder(await opened(3), new Y.Doc(), "read-write", artifact);
     await waitFor(() => expect(synced()).toBe(true));
     expect(busy.at(-1)).toBe(false);
   });

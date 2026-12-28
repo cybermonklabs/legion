@@ -15,7 +15,7 @@ import {
   listOpenRooms,
 } from "./api";
 import { connectedDot, documentEditor, documentTransport, openSpec, typeAtEnd } from "./editor";
-import { inboxPane, inboxRow } from "./inbox-pane";
+import { inboxPane, selectRow } from "./inbox-pane";
 import { expectIssuePageDrawn, expectOpeningLanded, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { keptEditEntry, keptEditsPanel, keptKey, seedRows } from "./kept-edits";
@@ -166,7 +166,7 @@ test("a page whose document a busy server refuses says so and connects by itself
 
     const inbox = await alice.newPage();
     await inbox.goto("/?assignee=everyone");
-    await inboxRow(inbox, askId).click();
+    await selectRow(inbox, askId);
     await expect(inboxPane(inbox)).toContainText(question);
     await expect(inboxPane(inbox).locator("[data-ask-answer]")).toBeEditable();
     await expect(busyWords(inbox)).toHaveCount(0);

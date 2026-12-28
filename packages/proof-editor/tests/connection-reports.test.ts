@@ -52,6 +52,7 @@ function connectionOf(artifact: string): DocumentConnection {
     callbacks: {
       deleteCount: undefined,
       onAdmission: () => {},
+      onBusy: () => {},
       onDeletedSinceOpened: () => {},
       onOutsideSchema: () => {},
       onPending: () => {},

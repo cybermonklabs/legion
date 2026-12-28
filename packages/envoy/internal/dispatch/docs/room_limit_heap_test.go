@@ -39,7 +39,7 @@ func alternateRows(n int) [][]byte {
 	run := crdt.NewYXmlText()
 	insert := docspeer.Transact(doc, func(txn *crdt.Transaction) {
 		paragraph := crdt.NewYXmlElement("paragraph")
-		doc.GetXmlFragment(fragmentName).InsertElement(txn, 0, paragraph)
+		txn.GetXmlFragment(fragmentName).InsertElement(txn, 0, paragraph)
 		paragraph.InsertText(txn, 0, run)
 		run.Insert(txn, 0, strings.Repeat("ab", n/2), nil)
 	})
@@ -155,8 +155,8 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 			if charge := covers(t, service, id, "after its load", before); charge > reserved {
 				t.Errorf("the load raised the charge from %d to %d", reserved, charge)
 			}
-			if err := service.srv.Apply(withOwnerVerified(context.Background()), id, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
-				transact(limitParagraph(doc, "x"))
+			if err := service.srv.Apply(withOwnerVerified(context.Background()), id, func(_ *crdt.Doc, transact func(func(*crdt.Transaction))) {
+				transact(limitParagraph("x"))
 			}); err != nil {
 				t.Fatalf("edit the document: %v", err)
 			}
@@ -200,7 +200,7 @@ func typeCharacters(t *testing.T, service *Service, serverURL, id string, n int)
 	run := crdt.NewYXmlText()
 	if _, err := page.Send(func(txn *crdt.Transaction) {
 		paragraph := crdt.NewYXmlElement("paragraph")
-		page.Doc.GetXmlFragment(fragmentName).InsertElement(txn, 0, paragraph)
+		txn.GetXmlFragment(fragmentName).InsertElement(txn, 0, paragraph)
 		paragraph.InsertText(txn, 0, run)
 	}); err != nil {
 		t.Fatalf("open a paragraph: %v", err)

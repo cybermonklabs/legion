@@ -217,6 +217,7 @@ export function createDocumentConnection({
         admitted = { readOnly, socket };
       }
       sync?.authenticated(readOnly);
+      callbacks.onBusy(false);
       callbacks.onAdmission(readOnly);
       notifyAdmitted();
     },
@@ -259,12 +260,7 @@ export function createDocumentConnection({
       }
       sync?.refusalSeen(seed);
     },
-    onStatus: ({ status }) => {
-      if (status === "connected") {
-        callbacks.onBusy(false);
-      }
-      callbacks.onStatus(status === "disconnected" ? "offline" : status);
-    },
+    onStatus: ({ status }) => callbacks.onStatus(status === "disconnected" ? "offline" : status),
     onSynced: notifyAdmitted,
     preserveConnection: false,
     token: String(callbacks.schemaVersion),
