@@ -332,11 +332,13 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 	})
 }
 
-func TestReadSessionReadsALiveKeyPastAFirstPageOfMarkers(t *testing.T) {
+func TestReadSessionReadsALiveKeyPastAFirstPageOfDeleteMarkers(t *testing.T) {
 	r := startDispatchWithBucket(t)
 	ctx := testnats.Context(t)
 	const sid = "ses_paged"
 	first, _, _ := instanceVectors(t)
+	_, err := presence.Write(ctx, r.conn, "ses_a", first.record(t))
+	require.NoError(t, err)
 	record := first.record(t)
 	record.SessionID = sid
 	record.ClientInstanceID = "zzzz"
