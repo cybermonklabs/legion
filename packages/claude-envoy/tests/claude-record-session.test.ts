@@ -387,13 +387,11 @@ test.each(["a delivery that cannot end", "a slow deregistration"] as const)(
   "a shutdown waits for the store call that still runs, also beside %s",
   async (beside) => {
     const slow = beside === "a slow deregistration"
+    const removed = Promise.withResolvers<void>()
     const f = await sessionWithHeldStore({
       client: recordingClient([], {
         async unregisterSession() {
-          if (!slow) return
-          const removed = Promise.withResolvers<void>()
-          setTimeout(removed.resolve, 2 * SHUTDOWN_SETTLE_MS)
-          await removed.promise
+          if (slow) await removed.promise
         },
       }),
     })
@@ -411,11 +409,16 @@ test.each(["a delivery that cannot end", "a slow deregistration"] as const)(
       await handed.promise
     }
     const { recordsEnded } = f.stop()
-    await turnsUntil("the session's records to end", recordsEnded, eachMs)
+    const removedAt = Date.now() + 2 * SHUTDOWN_SETTLE_MS
+    const each = () => {
+      jest.advanceTimersByTime(1)
+      if (Date.now() >= removedAt) removed.resolve()
+    }
+    await turnsUntil("the session's records to end", recordsEnded, { each })
     jest.advanceTimersByTime(10)
     await turn()
     f.release()
-    await turnsUntil("the shutdown to return", () => f.left() !== undefined, eachMs)
+    await turnsUntil("the shutdown to return", () => f.left() !== undefined, { each })
     expect(f.left()?.running).toBe(0)
   },
 )
