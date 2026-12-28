@@ -558,8 +558,8 @@ func ownReset(held []*resetUsed, reset time.Time) *resetUsed {
 // Observe records GitHub's answer on resource and returns the reading to publish for it: the
 // answer's reset, or the established window's when the answer is idle or conflicts with it, with
 // the largest used count and the limit GitHub named for that exact reset alone. The counter keeps
-// no count of a reset that has passed (record), nor of a reset whose answers all named used 0, so
-// when the reading names the reset of GitHub's answer and the counter holds no count of it, the
+// no count of a reset that has passed (record), nor of a reset no answer named a used count above 0
+// for, so when the reading names the reset of GitHub's answer and the counter holds no count of it, the
 // reading carries the answer's own used count and limit, used 0 too. A bucket with a limit of 0 or
 // a used count below 0 (answerBucket's mark of a missing header) is no answer and carries nothing.
 // When no answer GitHub gave names a count for the reading's reset, Used and Limit are 0: GitHub
