@@ -107,6 +107,8 @@ type Snapshot struct {
 // Refresh captures private records before read starts its fresh source transaction, then stores
 // current visibility and exact public-release proofs. Candidate or proof failures never skip the
 // visibility write. read must begin its source observation when called, not return an older one.
+// The records' timelines are marked changed before their proofs are stored: a stored proof is never
+// captured again, so a mark that came after it and failed would be lost.
 func (s *Snapshot) Refresh(ctx context.Context, read func(context.Context) ([]Visibility, error)) (int, error) {
 	candidates, captureErr := s.captureRecords(ctx)
 	current, err := read(ctx)
@@ -196,25 +198,41 @@ FORMAT JSONEachRow`, strings.Join(projects, ", "), strings.Join(projects, ", "),
 	return captured, nil
 }
 
+type timelineMark struct {
+	Project string `json:"project"`
+	Issue   string `json:"issue_key"`
+}
+
 func (s *Snapshot) publishRecords(ctx context.Context, captured []recordPublication, public map[string]bool) error {
-	var rows strings.Builder
+	var marks, proofs strings.Builder
+	markRows, proofRows := json.NewEncoder(&marks), json.NewEncoder(&proofs)
+	marked := make(map[timelineMark]bool)
 	for _, record := range captured {
 		if !public[record.Project] {
 			continue
 		}
-		row, err := json.Marshal(record)
-		if err != nil {
+		if mark := (timelineMark{Project: record.Project, Issue: record.Issue}); !marked[mark] {
+			marked[mark] = true
+			if err := markRows.Encode(mark); err != nil {
+				return err
+			}
+		}
+		if err := proofRows.Encode(record); err != nil {
 			return err
 		}
-		rows.Write(row)
-		rows.WriteByte('\n')
 	}
-	if rows.Len() == 0 {
+	if proofs.Len() == 0 {
 		return nil
 	}
-	proofCtx, cancel := context.WithTimeout(ctx, s.proofBudget)
-	defer cancel()
-	if err := s.client.Exec(proofCtx, "INSERT INTO events.dispatch_record_publications (project, project_key, issue_key, event_id, type, subject) FORMAT JSONEachRow\n"+rows.String()); err != nil {
+	insert := func(statement string) error {
+		insertCtx, cancel := context.WithTimeout(ctx, s.proofBudget)
+		defer cancel()
+		return s.client.Exec(insertCtx, statement)
+	}
+	if err := insert("INSERT INTO events.timeline_changes (project, issue_key) FORMAT JSONEachRow\n" + marks.String()); err != nil {
+		return fmt.Errorf("mark the timelines of the records to prove: %w", err)
+	}
+	if err := insert("INSERT INTO events.dispatch_record_publications (project, project_key, issue_key, event_id, type, subject) FORMAT JSONEachRow\n" + proofs.String()); err != nil {
 		return fmt.Errorf("store exact public record proofs: %w", err)
 	}
 	return nil

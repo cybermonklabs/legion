@@ -1,22 +1,3 @@
-CREATE OR REPLACE VIEW events.dispatch_records_public_eligible
-DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at
-FROM events.dispatch_records
-WHERE startsWith(subject, 'notifications.dispatch.record.')
-    OR (project_key = project
-        AND match(project, '^[A-Z][A-Z0-9]{1,9}$')
-        AND match(issue_key, '^[A-Z][A-Z0-9]*-[0-9]+$')
-        AND type IN ('plan.recorded', 'step.recorded')
-        AND subject = concat('private.', project, '.notifications.dispatch.record.', project, '.', issue_key, '.', type)
-        AND (project, project_key, issue_key, event_id, type, subject) IN (
-            SELECT project, project_key, issue_key, event_id, type, subject FROM events.dispatch_record_publications));
-
-CREATE OR REPLACE VIEW events.dispatch_records_public
-DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at
-FROM events.dispatch_records_public_eligible
-WHERE project_key IN (SELECT project_key FROM events.public_projects);
-
 CREATE OR REPLACE VIEW events.dispatch_records_for
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT 'authorized' AS audience, event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload
@@ -721,6 +702,92 @@ ALTER TABLE events.issue_timeline_rows
     ADD COLUMN IF NOT EXISTS public_segments Array(Tuple(issue_type String, position UInt32, from_at DateTime64(3, 'UTC'), to_at DateTime64(3, 'UTC'),
         minutes Float64, kind String, segment String, state String, person String, detail String, ref String, open UInt8)) AFTER public_visits;
 
+ALTER TABLE events.visit_segment_rows
+    ADD COLUMN IF NOT EXISTS public_segments Array(Tuple(stage String, visit UInt16, vid String, started_at Nullable(DateTime64(3, 'UTC')),
+        ended_at Nullable(DateTime64(3, 'UTC')), open UInt8, sessions Array(String), segment String,
+        spans Array(Tuple(DateTime64(3, 'UTC'), DateTime64(3, 'UTC'))), cut_end DateTime64(3, 'UTC'))) AFTER segments;
+
+ALTER TABLE events.visit_segment_rows_refresh MODIFY QUERY
+WITH ['ci', 'merge_queue', 'spec_lock', 'other'] AS kinds,
+    'Tuple(is_public UInt8, stage String, visit UInt16, vid String, started_at Nullable(DateTime64(3, \'UTC\')), ended_at Nullable(DateTime64(3, \'UTC\')), open UInt8, sessions Array(String))' AS visit_row,
+    (SELECT groupArray((p, k)) FROM (
+        SELECT t.project AS p, t.issue_key AS k
+        FROM (SELECT project, issue_key, max(computed_at) AS computed_at FROM events.issue_timeline_rows GROUP BY project, issue_key) AS t
+        LEFT JOIN (SELECT project, issue_key, max(computed_at) AS computed_at FROM events.issue_ci_rows GROUP BY project, issue_key) AS c
+            ON c.project = t.project AND c.issue_key = t.issue_key
+        LEFT JOIN (
+            SELECT project, issue_key, argMax((computed_at, ci_computed_at), stored_at) AS stamps
+            FROM events.visit_segment_rows
+            GROUP BY project, issue_key
+        ) AS s ON s.project = t.project AND s.issue_key = t.issue_key
+        WHERE s.stamps != (t.computed_at, c.computed_at)
+        ORDER BY greatest(t.computed_at, c.computed_at), p, k
+        LIMIT 1000)
+    ) AS batch
+SELECT project, issue_key,
+    groupArrayIf((stage, visit, vid, started_at, ended_at, open, sessions, kinds[k],
+        arrayMap(r -> (r.1, r.2), arrayFilter(r -> r.3 = k, runs)), t1), is_public = 0 AND started_at IS NOT NULL) AS segments,
+    groupArrayIf((stage, visit, vid, started_at, ended_at, open, sessions, kinds[k],
+        arrayMap(r -> (r.1, r.2), arrayFilter(r -> r.3 = k, runs)), t1), is_public = 1 AND started_at IS NOT NULL) AS public_segments,
+    any(repos) AS repos, any(computed_at) AS computed_at, any(ci_computed_at) AS ci_computed_at, now64(3, 'UTC') AS stored_at
+FROM (
+    SELECT * EXCEPT (pieces, firsts),
+        arrayMap(n -> (pieces[firsts[n]].1, if(n = length(firsts), pieces[length(pieces)].2, pieces[firsts[n + 1]].1), pieces[firsts[n]].3),
+            arrayEnumerate(firsts)) AS runs
+    FROM (
+        SELECT *, arrayFilter(j -> j = 1 OR pieces[j].3 != pieces[j - 1].3, arrayEnumerate(pieces)) AS firsts
+        FROM (
+            SELECT * EXCEPT (ends, open_ci, open_queue, open_lock),
+                arrayFilter(p -> p.2 > p.1, arrayMap(i -> (ends[i].1, ends[i + 1].1,
+                        toUInt8(multiIf(open_ci[i] > 0, 1, open_queue[i] > 0, 2, open_lock[i] > 0, 3, 4))),
+                    range(1, length(ends)))) AS pieces
+            FROM (
+                SELECT *, arrayCumSum(arrayMap(b -> b.2, ends)) AS open_ci, arrayCumSum(arrayMap(b -> b.3, ends)) AS open_queue,
+                    arrayCumSum(arrayMap(b -> b.4, ends)) AS open_lock
+                FROM (
+                    SELECT * EXCEPT (inside),
+                        arraySort(b -> b.1, arrayConcat([(t0, toInt64(0), toInt64(0), toInt64(0)), (t1, toInt64(0), toInt64(0), toInt64(0))],
+                            arrayMap(x -> (greatest(x.1, t0), toInt64(x.3 = 1), toInt64(x.3 = 2), toInt64(x.3 = 3)), inside),
+                            arrayMap(x -> (least(x.2, t1), -toInt64(x.3 = 1), -toInt64(x.3 = 2), -toInt64(x.3 = 3)), inside))) AS ends
+                    FROM (
+                        SELECT * EXCEPT (claims), arrayFilter(x -> x.1 < t1 AND x.2 > t0, claims) AS inside
+                        FROM (
+                            SELECT project, issue_key, v.is_public AS is_public, v.stage AS stage, v.visit AS visit, v.vid AS vid, v.started_at AS started_at,
+                                v.ended_at AS ended_at, v.open AS open, v.sessions AS sessions, computed_at, ci_computed_at, repos,
+                                assumeNotNull(v.started_at) AS t0,
+                                if(v.ended_at IS NULL,
+                                    greatest(t0, arrayMax(arrayMap(x -> greatest(x.1, x.2), arrayFilter(x -> x.2 > t0, claims)))) + INTERVAL 1 MILLISECOND,
+                                    greatest(t0, assumeNotNull(v.ended_at))) AS t1,
+                                arrayConcat(arrayMap(c -> (c.from_at, c.to_at, toUInt8(1)), ci_claims), segment_claims) AS claims
+                            FROM (
+                                SELECT t.project AS project, t.issue_key AS issue_key,
+                                    arrayConcat(
+                                        arrayMap(v -> CAST((toUInt8(0), v.stage, v.visit, v.vid, v.started_at, v.ended_at, v.open, v.sessions), visit_row),
+                                            arrayFilter(v -> v.started_at IS NOT NULL, t.visits)),
+                                        arrayMap(v -> CAST((toUInt8(1), v.stage, v.visit, v.vid, v.started_at, v.ended_at, v.open, v.sessions), visit_row),
+                                            arrayFilter(v -> v.started_at IS NOT NULL, t.public_visits))) AS visits,
+                                    t.segment_claims AS segment_claims,
+                                    t.computed_at AS computed_at, c.ci_claims AS ci_claims, c.computed_at AS ci_computed_at,
+                                    arrayDistinct(arrayConcat(arrayMap(p -> p.repo, t.pull_requests), arrayMap(w -> w.repo, c.ci_waits))) AS repos
+                                FROM events.issue_timeline_rows AS t FINAL
+                                LEFT JOIN (
+                                    SELECT project, issue_key, ci_claims, ci_waits, computed_at FROM events.issue_ci_rows FINAL
+                                    WHERE (project, issue_key) IN (SELECT tupleElement(x, 1), tupleElement(x, 2) FROM (SELECT arrayJoin(batch) AS x))
+                                ) AS c ON c.project = t.project AND c.issue_key = t.issue_key
+                                WHERE (t.project, t.issue_key) IN (SELECT tupleElement(x, 1), tupleElement(x, 2) FROM (SELECT arrayJoin(batch) AS x))
+                            )
+                            LEFT ARRAY JOIN visits AS v
+                        )
+                    )
+                )
+            )
+        )
+    )
+)
+ARRAY JOIN arrayEnumerate(kinds) AS k
+GROUP BY project, issue_key
+SETTINGS join_use_nulls = 0, max_threads = 2, query_plan_join_swap_table = 0, max_memory_usage = 1000000000;
+
 ALTER TABLE events.issue_timeline_rows_refresh MODIFY QUERY
 WITH
     toDateTime64('2200-01-01 00:00:00', 3, 'UTC') AS no_end,
@@ -1059,92 +1126,6 @@ CREATE OR REPLACE VIEW events.issue_type_summaries_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT * FROM events.issue_type_summaries_of(issues = {issues:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')}, audience = 'public')
 WHERE project IN (SELECT project_key FROM events.public_projects);
-
-ALTER TABLE events.visit_segment_rows
-    ADD COLUMN IF NOT EXISTS public_segments Array(Tuple(stage String, visit UInt16, vid String, started_at Nullable(DateTime64(3, 'UTC')),
-        ended_at Nullable(DateTime64(3, 'UTC')), open UInt8, sessions Array(String), segment String,
-        spans Array(Tuple(DateTime64(3, 'UTC'), DateTime64(3, 'UTC'))), cut_end DateTime64(3, 'UTC'))) AFTER segments;
-
-ALTER TABLE events.visit_segment_rows_refresh MODIFY QUERY
-WITH ['ci', 'merge_queue', 'spec_lock', 'other'] AS kinds,
-    'Tuple(is_public UInt8, stage String, visit UInt16, vid String, started_at Nullable(DateTime64(3, \'UTC\')), ended_at Nullable(DateTime64(3, \'UTC\')), open UInt8, sessions Array(String))' AS visit_row,
-    (SELECT groupArray((p, k)) FROM (
-        SELECT t.project AS p, t.issue_key AS k
-        FROM (SELECT project, issue_key, max(computed_at) AS computed_at FROM events.issue_timeline_rows GROUP BY project, issue_key) AS t
-        LEFT JOIN (SELECT project, issue_key, max(computed_at) AS computed_at FROM events.issue_ci_rows GROUP BY project, issue_key) AS c
-            ON c.project = t.project AND c.issue_key = t.issue_key
-        LEFT JOIN (
-            SELECT project, issue_key, argMax((computed_at, ci_computed_at), stored_at) AS stamps
-            FROM events.visit_segment_rows
-            GROUP BY project, issue_key
-        ) AS s ON s.project = t.project AND s.issue_key = t.issue_key
-        WHERE s.stamps != (t.computed_at, c.computed_at)
-        ORDER BY greatest(t.computed_at, c.computed_at), p, k
-        LIMIT 1000)
-    ) AS batch
-SELECT project, issue_key,
-    groupArrayIf((stage, visit, vid, started_at, ended_at, open, sessions, kinds[k],
-        arrayMap(r -> (r.1, r.2), arrayFilter(r -> r.3 = k, runs)), t1), is_public = 0 AND started_at IS NOT NULL) AS segments,
-    groupArrayIf((stage, visit, vid, started_at, ended_at, open, sessions, kinds[k],
-        arrayMap(r -> (r.1, r.2), arrayFilter(r -> r.3 = k, runs)), t1), is_public = 1 AND started_at IS NOT NULL) AS public_segments,
-    any(repos) AS repos, any(computed_at) AS computed_at, any(ci_computed_at) AS ci_computed_at, now64(3, 'UTC') AS stored_at
-FROM (
-    SELECT * EXCEPT (pieces, firsts),
-        arrayMap(n -> (pieces[firsts[n]].1, if(n = length(firsts), pieces[length(pieces)].2, pieces[firsts[n + 1]].1), pieces[firsts[n]].3),
-            arrayEnumerate(firsts)) AS runs
-    FROM (
-        SELECT *, arrayFilter(j -> j = 1 OR pieces[j].3 != pieces[j - 1].3, arrayEnumerate(pieces)) AS firsts
-        FROM (
-            SELECT * EXCEPT (ends, open_ci, open_queue, open_lock),
-                arrayFilter(p -> p.2 > p.1, arrayMap(i -> (ends[i].1, ends[i + 1].1,
-                        toUInt8(multiIf(open_ci[i] > 0, 1, open_queue[i] > 0, 2, open_lock[i] > 0, 3, 4))),
-                    range(1, length(ends)))) AS pieces
-            FROM (
-                SELECT *, arrayCumSum(arrayMap(b -> b.2, ends)) AS open_ci, arrayCumSum(arrayMap(b -> b.3, ends)) AS open_queue,
-                    arrayCumSum(arrayMap(b -> b.4, ends)) AS open_lock
-                FROM (
-                    SELECT * EXCEPT (inside),
-                        arraySort(b -> b.1, arrayConcat([(t0, toInt64(0), toInt64(0), toInt64(0)), (t1, toInt64(0), toInt64(0), toInt64(0))],
-                            arrayMap(x -> (greatest(x.1, t0), toInt64(x.3 = 1), toInt64(x.3 = 2), toInt64(x.3 = 3)), inside),
-                            arrayMap(x -> (least(x.2, t1), -toInt64(x.3 = 1), -toInt64(x.3 = 2), -toInt64(x.3 = 3)), inside))) AS ends
-                    FROM (
-                        SELECT * EXCEPT (claims), arrayFilter(x -> x.1 < t1 AND x.2 > t0, claims) AS inside
-                        FROM (
-                            SELECT project, issue_key, v.is_public AS is_public, v.stage AS stage, v.visit AS visit, v.vid AS vid, v.started_at AS started_at,
-                                v.ended_at AS ended_at, v.open AS open, v.sessions AS sessions, computed_at, ci_computed_at, repos,
-                                assumeNotNull(v.started_at) AS t0,
-                                if(v.ended_at IS NULL,
-                                    greatest(t0, arrayMax(arrayMap(x -> greatest(x.1, x.2), arrayFilter(x -> x.2 > t0, claims)))) + INTERVAL 1 MILLISECOND,
-                                    greatest(t0, assumeNotNull(v.ended_at))) AS t1,
-                                arrayConcat(arrayMap(c -> (c.from_at, c.to_at, toUInt8(1)), ci_claims), segment_claims) AS claims
-                            FROM (
-                                SELECT t.project AS project, t.issue_key AS issue_key,
-                                    arrayConcat(
-                                        arrayMap(v -> CAST((toUInt8(0), v.stage, v.visit, v.vid, v.started_at, v.ended_at, v.open, v.sessions), visit_row),
-                                            arrayFilter(v -> v.started_at IS NOT NULL, t.visits)),
-                                        arrayMap(v -> CAST((toUInt8(1), v.stage, v.visit, v.vid, v.started_at, v.ended_at, v.open, v.sessions), visit_row),
-                                            arrayFilter(v -> v.started_at IS NOT NULL, t.public_visits))) AS visits,
-                                    t.segment_claims AS segment_claims,
-                                    t.computed_at AS computed_at, c.ci_claims AS ci_claims, c.computed_at AS ci_computed_at,
-                                    arrayDistinct(arrayConcat(arrayMap(p -> p.repo, t.pull_requests), arrayMap(w -> w.repo, c.ci_waits))) AS repos
-                                FROM events.issue_timeline_rows AS t FINAL
-                                LEFT JOIN (
-                                    SELECT project, issue_key, ci_claims, ci_waits, computed_at FROM events.issue_ci_rows FINAL
-                                    WHERE (project, issue_key) IN (SELECT tupleElement(x, 1), tupleElement(x, 2) FROM (SELECT arrayJoin(batch) AS x))
-                                ) AS c ON c.project = t.project AND c.issue_key = t.issue_key
-                                WHERE (t.project, t.issue_key) IN (SELECT tupleElement(x, 1), tupleElement(x, 2) FROM (SELECT arrayJoin(batch) AS x))
-                            )
-                            LEFT ARRAY JOIN visits AS v
-                        )
-                    )
-                )
-            )
-        )
-    )
-)
-ARRAY JOIN arrayEnumerate(kinds) AS k
-GROUP BY project, issue_key
-SETTINGS join_use_nulls = 0, max_threads = 2, query_plan_join_swap_table = 0, max_memory_usage = 1000000000;
 
 CREATE OR REPLACE VIEW events.stored_visit_segments_of
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS

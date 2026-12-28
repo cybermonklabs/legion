@@ -139,7 +139,7 @@ func TestASnapshotStoresEachProjectWhoseVisibilityOrRepositoriesChanged(t *testi
 	})
 	t.Run("proof failure follows visibility closure", func(t *testing.T) {
 		t.Parallel()
-		calls := make(chan string, 4)
+		calls := make(chan string, 5)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			body, _ := io.ReadAll(r.Body)
 			switch {
@@ -149,6 +149,11 @@ func TestASnapshotStoresEachProjectWhoseVisibilityOrRepositoriesChanged(t *testi
 				_ = json.NewEncoder(w).Encode(recordPublication{Project: "BB", ProjectKey: "BB", Issue: "BB-1", EventID: 4, Type: "step.recorded", Subject: "private.BB.notifications.dispatch.record.BB.BB-1.step.recorded"})
 			case strings.HasPrefix(string(body), "INSERT INTO events.project_visibility"):
 				calls <- "visibility"
+			case strings.HasPrefix(string(body), "INSERT INTO events.timeline_changes"):
+				calls <- "mark"
+				if strings.Contains(string(body), `"project":"BB"`) {
+					t.Error("the source-private captured row marked its timeline")
+				}
 			default:
 				calls <- "proof"
 				if strings.Contains(string(body), `"project":"BB"`) {
@@ -170,7 +175,7 @@ func TestASnapshotStoresEachProjectWhoseVisibilityOrRepositoriesChanged(t *testi
 		for call := range calls {
 			gotCalls = append(gotCalls, call)
 		}
-		if err == nil || changed != 1 || strings.Join(gotCalls, ",") != "capture,source,visibility,proof" {
+		if err == nil || changed != 1 || strings.Join(gotCalls, ",") != "capture,source,visibility,mark,proof" {
 			t.Fatalf("failed proof closure ordering: changed=%d error=%v calls=%v", changed, err, gotCalls)
 		}
 		if snapshot.rows["BB"].Visibility != "private" {
@@ -235,7 +240,7 @@ func TestASnapshotStoresEachProjectWhoseVisibilityOrRepositoriesChanged(t *testi
 	t.Run("unchanged passes capture and failed capture is not reused", func(t *testing.T) {
 		t.Parallel()
 		var mu sync.Mutex
-		captures, proofs := 0, 0
+		captures, marks, proofs := 0, 0, 0
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			body, _ := io.ReadAll(r.Body)
 			mu.Lock()
@@ -247,6 +252,10 @@ func TestASnapshotStoresEachProjectWhoseVisibilityOrRepositoriesChanged(t *testi
 				} else {
 					http.Error(w, "capture refused", http.StatusForbidden)
 				}
+				return
+			}
+			if strings.HasPrefix(string(body), "INSERT INTO events.timeline_changes") {
+				marks++
 				return
 			}
 			if strings.HasPrefix(string(body), "INSERT INTO events.dispatch_record_publications") {
@@ -267,8 +276,8 @@ func TestASnapshotStoresEachProjectWhoseVisibilityOrRepositoriesChanged(t *testi
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		if captures != 2 || proofs != 1 {
-			t.Fatalf("capture retry reused a prior list: captures=%d proofs=%d", captures, proofs)
+		if captures != 2 || marks != 1 || proofs != 1 {
+			t.Fatalf("capture retry reused a prior list: captures=%d marks=%d proofs=%d", captures, marks, proofs)
 		}
 	})
 }

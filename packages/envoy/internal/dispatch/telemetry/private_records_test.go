@@ -305,6 +305,7 @@ func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 		"CREATE USER " + withoutProofWrite.User + " IDENTIFIED WITH sha256_password BY 'test'",
 		"GRANT SELECT ON events.dispatch_records TO " + withoutProofWrite.User,
 		"GRANT SELECT ON events.dispatch_record_publications TO " + withoutProofWrite.User,
+		"GRANT INSERT ON events.timeline_changes TO " + withoutProofWrite.User,
 		"GRANT INSERT ON events.project_visibility TO " + withoutProofWrite.User,
 	} {
 		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), statement); err != nil {
@@ -481,6 +482,79 @@ func TestPrivateRecordPublicDerivativesUpgrade(t *testing.T) {
 	}
 }
 
+func TestAnUpgradeStoppedAtTheTimelineRefreshKeepsPublicVisitSegments(t *testing.T) {
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	schema := store.Client(telemetrytest.Schema)
+	if _, err := telemetry.MigrateBefore(t.Context(), schema, privateRecordDerivativesVersion); err != nil {
+		t.Fatalf("make the schema before the derived views: %v", err)
+	}
+	store.GrantReaders(t)
+	store.StartReader(t)
+	changed := privateRecordDerivativeCases[0]
+	seedPrivateRecordPublicDerivatives(t, store, []privateRecordDerivativeCase{changed})
+	refreshTimeline(t, store)
+	refreshSegments(t, store)
+
+	statements, err := telemetry.Statements(statementFile(t, privateRecordDerivativesVersion))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := slices.Index(statements, statementOf(t, statements, "ALTER TABLE events.issue_timeline_rows_refresh MODIFY QUERY"))
+	for _, statement := range statements[:stop+1] {
+		if err := schema.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("apply the upgrade up to its timeline refresh: %s: %v", statement, err)
+		}
+	}
+	refreshIssue(t, store, timelineProject, changed.issue)
+	refreshSegments(t, store)
+	if got := count(t, store, "SELECT count() FROM events.issue_timeline_rows FINAL WHERE project = 'TL' AND issue_key = '"+changed.issue+"' AND notEmpty(public_visits)"); got != 1 {
+		t.Fatalf("the stopped upgrade stored %d rows of %s with public visits, want 1", got, changed.issue)
+	}
+	clearTimelineChanges(t, store)
+
+	migrateThrough(t, store, privateRecordDerivativesVersion)
+	refreshTimeline(t, store)
+	refreshSegments(t, store)
+	assertPrivateDerivativeOutputs(t, store, changed, "withheld")
+}
+
+func TestAStoredProofMarksItsTimelineAlsoWhenItsViewFails(t *testing.T) {
+	const throwIfRaised = 395
+	store := migratedStore(t)
+	admin := store.Client(telemetrytest.Admin)
+	c := privateRecordDerivativeCases[0]
+	seedPrivateRecordPublicDerivatives(t, store, []privateRecordDerivativeCase{c})
+	publishPrivateDerivatives(t, store, c)
+	refreshTimeline(t, store)
+	refreshSegments(t, store)
+	clearTimelineChanges(t, store)
+
+	if err := admin.Exec(t.Context(), "INSERT INTO events.dispatch_record_publications (project, project_key, issue_key, event_id, type, subject) "+
+		"VALUES ('TL', 'TL', '"+c.other+"', 1, 'step.recorded', 'private.TL.notifications.dispatch.record.TL."+c.other+".step.recorded')"); err != nil {
+		t.Fatal(err)
+	}
+	assertProofMarkedTimeline(t, store, c.other)
+	clearTimelineChanges(t, store)
+
+	if err := admin.Exec(t.Context(), "ALTER TABLE events.timeline_changes_record_publications_mv MODIFY QUERY "+
+		"SELECT DISTINCT toLowCardinality(project) AS project, issue_key FROM events.dispatch_record_publications WHERE throwIf(project != '') = 0"); err != nil {
+		t.Fatal(err)
+	}
+	current := publicTimelineVisibility()
+	snapshot := telemetry.NewSnapshotForTest(store.Client(telemetrytest.Schema), current)
+	store.AwaitLaterVisibilityWrite(t)
+	if _, err := snapshot.Refresh(t.Context(), func(context.Context) ([]telemetry.Visibility, error) { return current, nil }); !telemetry.IsCode(err, throwIfRaised) {
+		t.Fatalf("a proof insert whose view fails reported %v, want ClickHouse's code %d", err, throwIfRaised)
+	}
+	if got := count(t, store, "SELECT uniqExact(event_id) FROM events.dispatch_record_publications WHERE issue_key = '"+c.issue+"'"); got != 2 {
+		t.Fatalf("the failed view left %d stored proofs of %s, want both", got, c.issue)
+	}
+	refreshDerivativeProofs(t, store, snapshot, current)
+	refreshTimeline(t, store)
+	refreshSegments(t, store)
+	assertPrivateDerivativeOutputs(t, store, c, "released")
+}
+
 func TestPrivateRecordPublicDerivatives(t *testing.T) {
 	store := migratedStore(t)
 	seedPrivateRecordPublicDerivatives(t, store, privateRecordDerivativeCases)
@@ -612,7 +686,7 @@ func refreshDerivativeProofs(t *testing.T, store *telemetrytest.Store, snapshot 
 func assertProofMarkedTimeline(t *testing.T, store *telemetrytest.Store, issue string) {
 	t.Helper()
 	if got := count(t, store, "SELECT count() FROM events.timeline_changes WHERE project = 'TL' AND issue_key = '"+issue+"'"); got == 0 {
-		t.Errorf("an unchanged public observation inserted exact proofs but marked no derived timeline changed for %s", issue)
+		t.Errorf("exact proofs of %s were stored, but its derived timeline was not marked changed", issue)
 	}
 }
 
