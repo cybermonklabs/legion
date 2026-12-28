@@ -122,7 +122,7 @@ _PLUGIN_TOOLS = [
 
 _RIG_DATA = _PLUGIN_DATA + _SCENARIO_DATA + [
     "//:.omp-pin",
-    "//packages/dispatch:e2e_files",
+    "//packages/dispatch:pi_legion_rig_inputs",
     "//packages/daemon:docker/worker.Dockerfile",
     "//packages/envoy:.gitignore",
     "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
@@ -473,8 +473,12 @@ bun_test(
     name = "bun_test_visible_world",
     size = "small",
     srcs = _VISIBLE_WORLD_TESTS,
-    # runner.sh puts this directory first on the PATH of the tests.
-    before = "ln -s \"$TEST_SRCDIR/$LEGION_TEST_BWRAP\" \"$TEST_TMPDIR/bin/bwrap\"",
+    # runner.sh puts this directory first on PATH. A link that leads nowhere would be passed over
+    # there, and the tests would take the machine's own bwrap.
+    before = """ln -s "$TEST_SRCDIR/$LEGION_TEST_BWRAP" "$TEST_TMPDIR/bin/bwrap"
+[ "$(command -v bwrap)" = "$TEST_TMPDIR/bin/bwrap" ] ||
+  { echo "bun_test_visible_world: the first bwrap on PATH is not the pinned $LEGION_TEST_BWRAP" >&2; exit 1; }
+""",
     bun_args = _VISIBLE_WORLD_TESTS,
     data = _RIG_DATA + ["@bubblewrap//:bwrap"],
     deadline = 60,
