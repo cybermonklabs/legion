@@ -326,7 +326,7 @@ func (e *stateEvent) observe() error {
 			}
 		}
 	case eventAdmission:
-		e.observations = []Observation{{IssueKey: AdmissionKey, Field: FieldAdmission, Value: admissionValue(e.Admission)}}
+		e.observations = []Observation{{IssueKey: AdmissionKey, Field: FieldAdmission, Value: AdmissionValue(e.Admission)}}
 	case eventBoot:
 		e.observations = []Observation{{IssueKey: AdmissionKey, Field: FieldSettings, Value: settingsValue(e.Settings)}}
 	}

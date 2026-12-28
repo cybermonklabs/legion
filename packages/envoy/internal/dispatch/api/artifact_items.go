@@ -36,7 +36,7 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), trees)
-	reads := shapedAsks(r.Context(), asks, reader)
+	reads := shapedAsks(asks, reader)
 	reader.resolve()
 	WriteJSON(w, http.StatusOK, reads)
 }

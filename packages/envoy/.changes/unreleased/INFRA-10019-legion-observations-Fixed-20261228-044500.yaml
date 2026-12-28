@@ -1,0 +1,7 @@
+component: Dispatch
+kind: Fixed
+body: >-
+  `GET /api/v1/projects/{key}/legion/observations` and its v2 form name no issue and no ask of a private project to a reader who may not see it. For such a reader, `total` leaves out the changes of a hidden issue, and a value that Dispatch does not know the form of is `null`. With no private project the answer is unchanged.
+time: 2026-12-28T04:45:00.000000Z
+custom:
+  Issue: INFRA-10019

@@ -58,8 +58,10 @@ func callerRowsOf(t *testing.T, tx pgx.Tx, viewer store.Viewer, identity string,
 	return rendered, byKind
 }
 
+// openRequestStore opens a request store that the policies judge.
 func openRequestStore(t *testing.T, database *store.Store) *store.Store {
 	t.Helper()
+	storetest.TurnRowSecurityOn(t, database)
 	requests, err := store.OpenRequestStore(t.Context(), database)
 	if err != nil {
 		t.Fatal(err)

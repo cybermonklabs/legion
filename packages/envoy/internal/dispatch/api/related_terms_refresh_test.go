@@ -408,7 +408,15 @@ func TestAPassDropsTheQueuedChangesThatNameNoProject(t *testing.T) {
 
 func relatedTermDF(t *testing.T, database *store.Store, project, text, excludeIssue string) map[string]int {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), relatedTermsSQL, project, text, excludeIssue, nil, text)
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	if err := store.SetViewer(t.Context(), tx, store.Viewer{Sees: []string{project}, Person: "alice", Open: true}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := tx.Query(t.Context(), relatedTermsSQL, project, text, excludeIssue, nil, text)
 	if err != nil {
 		t.Fatalf("read the related terms of %s: %v", project, err)
 	}

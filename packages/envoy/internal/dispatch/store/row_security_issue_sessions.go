@@ -79,18 +79,14 @@ func RowSecurityIssueSessionsSQL(classes RowSecurityList) (string, error) {
 	return issueSessionsParentHeader + issueSessionsParentFunctionsSQL + stamp, nil
 }
 
-// RowSecurityIssueSessionsDownSQL restores the preceding owner-run functions and unguarded stamper.
+// RowSecurityIssueSessionsDownSQL drops the stamper and restores the preceding owner-run functions.
 func RowSecurityIssueSessionsDownSQL() (string, error) {
-	stamp, err := contentSQLRegistry().stampSQL("issue_sessions")
-	if err != nil {
-		return "", err
-	}
 	source, err := migrationFiles.ReadFile("migrations/20261204124951_events_issue_sessions.up.sql")
 	if err != nil {
 		return "", err
 	}
 	var sql strings.Builder
-	sql.WriteString(stamp)
+	sql.WriteString(dropStampSQL("issue_sessions"))
 	for _, function := range []struct{ name, arguments string }{
 		{"recompute_issue_session", "text, text"},
 		{"events_issue_sessions_inserted", ""},

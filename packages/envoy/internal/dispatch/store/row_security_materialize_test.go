@@ -60,6 +60,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	}
 	matchCoverageStamps(t)
 	matchIssueListStamps(t)
+	matchIssueListPolicies(t)
 	searchPolicies, err := RowSecuritySearchPoliciesSQL()
 	if err != nil {
 		t.Fatal(err)
@@ -116,18 +117,16 @@ func heldMigration(t *testing.T, path string) string {
 
 func matchCoverageStamps(t *testing.T) {
 	t.Helper()
-	for direction, classes := range map[string]RowSecurityList{"up": RowSecurityClasses, "down": contentSQLRegistry()} {
-		path := "migrations/20261226000503_retained_search_maintenance." + direction + ".sql"
-		written, _, found := strings.Cut(heldMigration(t, path), "create or replace function public.search_coverage_issues_row_security_stamp()")
-		if !found {
-			t.Fatalf("%s has no coverage stamper", path)
-		}
-		stamp, err := classes.stampSQL("search_coverage_issues")
-		if err != nil {
-			t.Fatal(err)
-		}
-		matchContentMigration(t, path, written+stamp)
+	const path = "migrations/20261226000503_retained_search_maintenance.up.sql"
+	written, _, found := strings.Cut(heldMigration(t, path), "create or replace function public.search_coverage_issues_row_security_stamp()")
+	if !found {
+		t.Fatalf("%s has no coverage stamper", path)
 	}
+	stamp, err := RowSecurityClasses.stampSQL("search_coverage_issues")
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchContentMigration(t, path, written+stamp)
 }
 
 func matchIssueListStamps(t *testing.T) {
@@ -152,6 +151,31 @@ func matchIssueListStamps(t *testing.T) {
 		triggers.WriteString(trigger + installed)
 	}
 	matchContentMigration(t, path, written+functions.String()+triggers.String())
+}
+
+func matchIssueListPolicies(t *testing.T) {
+	t.Helper()
+	for name, tables := range map[string][]string{
+		"20261227153101_issue_folds_policy":           {"issue_folds"},
+		"20261227153102_issue_last_event_policy":      {"issue_last_event"},
+		"20261227153103_issues_never_appended_policy": {"issues_never_appended"},
+		"20261227153104_workflow_run_policies":        {"workflow_run_launch_seals", "workflow_run_launches", "workflow_run_reports"},
+	} {
+		path := "migrations/" + name + ".up.sql"
+		header, _, found := strings.Cut(heldMigration(t, path), "lock table only ")
+		if !found {
+			t.Fatalf("%s locks no table", path)
+		}
+		var policies strings.Builder
+		for _, table := range tables {
+			policy, err := rowSecurityPolicySQL(RowSecurityClasses, table)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprintf(&policies, "lock table only %s in access exclusive mode nowait;\n%s", pgx.Identifier{"public", table}.Sanitize(), policy)
+		}
+		matchContentMigration(t, path, header+policies.String())
+	}
 }
 
 func TestContentMigrationColumnsPrecedeStampers(t *testing.T) {
