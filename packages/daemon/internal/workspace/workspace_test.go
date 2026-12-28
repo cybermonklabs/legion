@@ -156,7 +156,7 @@ func (r *recordingRunner) Run(ctx context.Context, command Command) (Result, err
 		actual.Argv[3] = r.remote
 	}
 	if len(actual.Argv) > 2 && actual.Argv[0] == "git" && (slices.Contains(actual.Argv, "fetch") || slices.Contains(actual.Argv, "ls-remote")) {
-		actual = reachLocalRemote(actual, r.remote, []string{"https://github.com/acme/widgets"})
+		actual = withLocalRemote(actual, r.remote, []string{"https://github.com/acme/widgets"})
 	}
 	environ := os.Environ()
 	if len(r.env) != 0 {

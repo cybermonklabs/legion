@@ -48,7 +48,7 @@ The daemon's boot probe of a deployment that names the block runs `legion probe-
 - The provision's fetches name the repository by its URL, and so does the fetch of a checkout on such a clone.
   For a fetch with a filter git registers the URL as a promisor remote, and it would write the URL into the clone's configuration as a remote with no URL of its own, in which `legion gh` can read no repository.
   So each of these fetches tells git on its command line that the URL is a promisor already.
-  The configuration then holds no filter for the URL, so a fetch by URL into a partial clone names the filter itself (`partialCloneFetch`), however old the clone is: without one, git fetches the content of every file the branch gained.
+  The command line's settings do not stay in the configuration, so each fetch by URL into a partial clone names its own filter: without one, git fetches the content of every file the branch gained.
 
 - It takes its refs as a checkout's clone does: the default branches GitHub's HEAD and the recorded default name, working against the recorded one where GitHub still has it and else against GitHub's HEAD's, and each remote-tracking ref of the issue's family that GitHub deleted is taken away (`--prune`).
 

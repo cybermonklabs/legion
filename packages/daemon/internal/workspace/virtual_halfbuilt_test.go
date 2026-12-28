@@ -87,8 +87,8 @@ func TestACheckoutOnAVirtualCloneLeftShallowMakesItWhole(t *testing.T) {
 			}
 			probe := exec.Command("git", "cat-file", "-e", passed)
 			probe.Dir, probe.Env = next.Clone, append(setupEnvironment(), "GIT_NO_LAZY_FETCH=1")
-			if probe.Run() == nil {
-				t.Errorf("the checkout's fetch brought the content %s, which no checkout needs, want the partial clone's fetch to leave contents out", passed)
+			if err := probe.Run(); probe.ProcessState == nil || probe.ProcessState.ExitCode() != 1 {
+				t.Errorf("the read of the content %s, which no checkout needs, ended with %v, want exit 1: the partial clone's fetch leaves contents out", passed, err)
 			}
 			runIn := func(at string, args ...string) (string, error) {
 				command := exec.Command(args[0], args[1:]...)
