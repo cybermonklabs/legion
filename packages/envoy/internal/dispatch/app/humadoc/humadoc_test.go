@@ -181,6 +181,43 @@ func TestTheHumaPartsSchemasKeepTodaysRules(t *testing.T) {
 	}
 }
 
+// TestAnAnswerWithNoNameIsStatedInItsOperation has no component to refer to, and the server still adds
+// the recipients of a write to it.
+func TestAnAnswerWithNoNameIsStatedInItsOperation(t *testing.T) {
+	inputs := testInputs()
+	inputs.Operations = inputs.Operations[:2]
+	inputs.Operations[0].Responses = []routing.ResponseEntry{{Status: http.StatusOK, Bodies: []routing.StatusBody{{Body: []struct {
+		Meta *noteMeta `json:"meta"`
+	}{}}}}}
+	inputs.Operations[1].Responses = []routing.ResponseEntry{{Status: http.StatusOK, Bodies: []routing.StatusBody{{Body: struct{}{}}}, Recipients: true}}
+	part, err := Build(2, inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct{ path, method, want string }{
+		{"/api/v2/notes/{id}", "get", `{"type":["array","null"],"items":{"type":"object","additionalProperties":false,"required":["meta"],"properties":{
+			"meta":{"anyOf":[{"$ref":"#/components/schemas/NoteMeta"},{"type":"null"}]}}}}`},
+		{"/api/v2/notes", "post", `{"type":"object","additionalProperties":false,"properties":{"write_recipients":{"$ref":"#/components/schemas/WriteRecipients"}}}`},
+	} {
+		var stated struct {
+			Responses map[string]struct {
+				Content map[string]struct {
+					Schema json.RawMessage `json:"schema"`
+				} `json:"content"`
+			} `json:"responses"`
+		}
+		if err := json.Unmarshal(part.Paths[test.path][test.method], &stated); err != nil {
+			t.Fatal(err)
+		}
+		requireJSON(t, "answer of "+test.method+" "+test.path, stated.Responses["200"].Content["application/json"].Schema, test.want)
+	}
+	for name := range part.Schemas {
+		if routing.IsUnnamed(name) {
+			t.Errorf("the part holds a component of a struct with no name: %s", name)
+		}
+	}
+}
+
 func quoted(t *testing.T, text string) string {
 	t.Helper()
 	encoded, err := json.Marshal(text)

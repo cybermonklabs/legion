@@ -38,6 +38,9 @@ func TestTheRegistryKeepsTodaysSchemas(t *testing.T) {
 
 type loanedPaint struct {
 	Lender *scratchops.Finish `json:"lender"`
+	Terms  []struct {
+		Note *string `json:"note"`
+	} `json:"terms"`
 }
 
 func (loanedPaint) SchemaName() (string, reflect.Type) {
@@ -135,7 +138,7 @@ func registryDifferences(t *testing.T, values []any, moved []routing.OperationFa
 	}
 	places := humadoc.Places()
 	var differences []string
-	for _, name := range slices.Sorted(maps.Keys(built)) {
+	for _, name := range slices.DeleteFunc(slices.Sorted(maps.Keys(built)), routing.IsUnnamed) {
 		committed, held := today[name]
 		_, isMoved := reached[name]
 		switch {

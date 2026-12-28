@@ -171,11 +171,20 @@ type aboveALostNamesake struct {
 	Head Head `json:"head"`
 }
 
-// besideUnnamed points to a struct with no name, which has a component under a name that Huma makes.
+// besideUnnamed points to a struct with no name, which the document states in place.
 type besideUnnamed struct {
 	Suggestion *struct {
 		Owner *Head `json:"owner"`
 	} `json:"suggestion"`
+}
+
+// unnamedByHand states such a struct itself, and forgets the null in it.
+type unnamedByHand struct{ besideUnnamed }
+
+func (unnamedByHand) Schema(r huma.Registry) *huma.Schema {
+	return &huma.Schema{Type: huma.TypeObject, Properties: map[string]*huma.Schema{"suggestion": {
+		Type: huma.TypeObject, Nullable: true, Properties: map[string]*huma.Schema{"owner": r.Schema(reflect.TypeFor[Head](), true, "")},
+	}}}
 }
 
 type linesByHand struct {
@@ -326,6 +335,12 @@ func TestAMemberThatTheDocumentStatesOtherwiseIsNamed(t *testing.T) {
 			"GET /notes: humadoctest.aboveALostNamesake writes held, and the schema AboveALostNamesake does not state it",
 		}, nil},
 		{"a pointer to a struct with no name", read(besideUnnamed{}), nil, nil},
+		{"an answer that is one", read([]struct {
+			Owner *Head `json:"owner"`
+		}{}), nil, nil},
+		{"a null that is forgotten in one", read(unnamedByHand{}), []string{
+			"GET /notes: humadoctest.unnamedByHand at suggestion writes null for owner where it is empty, and its schema allows none",
+		}, nil},
 		{"a struct that an earlier answer could not be compared for", append(read(besideARefusalOfAll{}), operationOf(http.MethodPost,
 			routing.RequestBody{Kind: routing.BodyJSON, Type: statedByHand{}}, routing.AnswerSet{Status: http.StatusOK, Response: shownHead{}})...), []string{
 			"POST /notes: humadoctest.statedByHand at inline writes null for owner where it is empty, and its schema allows none",
