@@ -57,8 +57,6 @@ func (c countingOwnerReads) QueryRow(ctx context.Context, sql string, args ...an
 	return c.Queryer.QueryRow(ctx, sql, args...)
 }
 
-const levelTwoWorkGrowth = 6
-
 func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
