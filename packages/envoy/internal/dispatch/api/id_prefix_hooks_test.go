@@ -36,7 +36,7 @@ func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 		path = strings.ReplaceAll(path, "{number}", "1")
 		return strings.ReplaceAll(path, "{attempt}", "1")
 	}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{deps: Deps{TestHooks: TestHooks{Enabled: true}}}).routes() {
 		name := route.Method + " " + route.Pattern
 		if route.Version != apiV1 || route.IDs == nil || !route.IDs.resolves() {
 			continue

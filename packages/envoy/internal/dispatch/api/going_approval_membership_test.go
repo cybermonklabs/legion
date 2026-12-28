@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +21,20 @@ import (
 )
 
 const commandApproverSubject = "command-approver-subject"
+
+var (
+	signInPoolKeyOnce sync.Once
+	signInPoolKey     *oidctest.Key
+)
+
+func documentSocketSigningKey(t *testing.T) *oidctest.Key {
+	t.Helper()
+	signInPoolKeyOnce.Do(func() { signInPoolKey = oidctest.NewKey(t, "signing-key") })
+	if signInPoolKey == nil {
+		t.Fatal("the sign-in pool's signing key was never generated: the rig that generated it failed first")
+	}
+	return signInPoolKey
+}
 
 func newRenewableCommandWitness(t *testing.T) (commandWitness, *oidctest.Issuer) {
 	t.Helper()

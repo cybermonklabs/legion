@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
+const readersFirstVersion = 12
+
 func useReadersFirstSchema(t *testing.T) {
 	t.Helper()
 	var schema pmdoc.BlockSchema

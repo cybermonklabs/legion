@@ -13,9 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The caller tests' declarations that the untagged build compiles too. The other route_callers
-// files build only under testhooks, since their world is the route tour's; these name neither,
-// and route_callers_test.go, no_reach_test.go and read_class_drive_seed_test.go use them.
+// The caller tests' declarations that the untagged build compiles too: route_callers_test.go,
+// no_reach_test.go and read_class_drive_seed_test.go use them. The route_callers files that need
+// the route tour's world build only under testhooks.
 
 var callerDaemonMounts = []string{
 	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",

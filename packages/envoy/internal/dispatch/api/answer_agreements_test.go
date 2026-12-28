@@ -828,7 +828,7 @@ func requireRecordedAnswersRead(t *testing.T, path string, got []byte) {
 		t.Logf("wrote %s", path)
 		return
 	}
-	const rewrite = "go test ./internal/dispatch/api -run '^TestTheAnswersReadRecordsTheRowsTheDoneViewDraws$' -update"
+	const rewrite = "go test -tags testhooks ./internal/dispatch/api -run '^TestTheAnswersReadRecordsTheRowsTheDoneViewDraws$' -update"
 	want, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s (%s writes it): %v", path, rewrite, err)

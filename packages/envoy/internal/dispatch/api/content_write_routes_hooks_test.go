@@ -3,6 +3,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -324,7 +325,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	}
 
 	table := map[string]bool{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{deps: everyRouteDeps()}).routes() {
 		table[route.Method+" "+route.Pattern] = true
 	}
 	declared, undeclared := declaredContentWriteRoutes(), undeclaredDocumentRoutes()
@@ -394,4 +395,21 @@ func undeclaredDocumentRoutes() map[string]bool {
 		}
 	}
 	return routes
+}
+
+// The test hooks' operations are described in their own committed document, and are held there to
+// the rule TestEveryContentWriteRouteTakesTheDeleteCount holds the public routes to: a hook declared
+// WritesContent takes delete_count, and no other hook's body names it.
+func TestEveryContentWriteHookTakesTheDeleteCount(t *testing.T) {
+	t.Parallel()
+	var document contentWriteDocument
+	if err := json.Unmarshal(committedOpenAPIAt(t, OpenAPITestHooksDocumentPath), &document); err != nil {
+		t.Fatalf("read the committed %s: %v", OpenAPITestHooksDocumentPath, err)
+	}
+	hooks := openAPIHookDocumentRoutes((&server{deps: everyRouteDeps()}).routes())
+	declared, bodies := requireTheDeleteCount(t, hooks, func(apiRoute) contentWriteDocument { return document })
+	if bodies == 0 {
+		t.Fatalf("UNKNOWN: no request body of the %d hooks was read, so no hook was held to the rule", len(hooks))
+	}
+	t.Logf("%d hooks declared WritesContent and %d request bodies of the other hooks, each read in %s", declared, bodies, OpenAPITestHooksDocumentPath)
 }

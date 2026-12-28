@@ -32,7 +32,7 @@ func withThrowawayToolRoutes(t *testing.T, tool string, rows ...goingtools.Route
 
 //nolint:paralleltest // it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every server of the package reads at Register.
 func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
-	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+	routes := (&server{deps: everyRouteDeps()}).routes()
 	t.Run("a tool naming a row the table does not hold fails the build", func(t *testing.T) {
 		withThrowawayToolRoutes(t, "dispatch_whoami", goingtools.Route{
 			Method: http.MethodPost, Pattern: "/api/v1/widgets/{id}/paint",

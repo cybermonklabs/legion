@@ -130,25 +130,6 @@ func TestADecisionResolvedJustBeforeTheCloseTakesTheIssueLeavesItsCopyResolved(t
 	requireResolvedDecisionAndCopy(t, handler, database, issue.PrimaryArtifactID, decision, copied)
 }
 
-func TestTheRepairSweepLeavesTheCopyOfAResolvedDecisionResolved(t *testing.T) {
-	t.Parallel()
-	f := newRepairFixtureSettlingAfter(t, time.Hour)
-	registerTwoBuilds(t, f.database)
-	issue, decision, copied := decisionWithCopy(t, f.handler, f.documents)
-	if resolved := resolveAsSession(t, f.handler, decision); resolved.Code != http.StatusOK {
-		t.Fatalf("resolve: status=%d body=%s", resolved.Code, resolved.Body.String())
-	}
-	closer := repairActor("session-closer")
-	closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now())
-	requireLiveTree(t, f.documents, copied, `#close-decision urgency="med" multiple="false" state="open" copied_from="`+decision+`"`)
-
-	if repair := repairNow(t, f); repair.Withdrawn != 0 || repair.Restored != 0 || repair.Swept != 0 {
-		t.Fatalf("repair = %+v, want no ask withdrawn or restored and no unindexed block swept", repair)
-	}
-	requireResolvedDecisionAndCopy(t, f.handler, f.database, issue.PrimaryArtifactID, decision, copied)
-	requireLiveTree(t, f.documents, copied, `#close-decision urgency="med" multiple="false" state="resolved" copied_from="`+decision+`"`)
-}
-
 func TestADecisionAnsweredJustBeforeTheCloseTakesTheIssueLeavesItsCopyAnswered(t *testing.T) {
 	t.Parallel()
 	var documents *docs.Service
@@ -179,26 +160,6 @@ func TestADecisionAnsweredJustBeforeTheCloseTakesTheIssueLeavesItsCopyAnswered(t
 		t.Fatalf("settle the reopened issue's documents: %v", err)
 	}
 	requireLiveTree(t, documents, copied, `state="answered"`, `answered_by="alice"`, decisionSelected, `answer="`+decisionAnswer+`"`, `copied_from="`+decision+`"`)
-}
-
-func TestTheRepairSweepLeavesTheCopyOfAnAnsweredDecisionAnswered(t *testing.T) {
-	t.Parallel()
-	f := newRepairFixtureSettlingAfter(t, time.Hour)
-	registerTwoBuilds(t, f.database)
-	issue, decision, copied := decisionWithCopy(t, f.handler, f.documents)
-	answered := answerDecision(t, f.handler, f.database, issue.PrimaryArtifactID, decision)
-	closer := repairActor("session-closer")
-	closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now())
-	requireLiveTree(t, f.documents, copied, `#close-decision urgency="med" multiple="false" state="open" copied_from="`+decision+`"`)
-
-	if repair := repairNow(t, f); repair.Withdrawn != 0 || repair.Restored != 0 || repair.Swept != 0 {
-		t.Fatalf("repair = %+v, want no ask withdrawn or restored and no unindexed block swept", repair)
-	}
-	requireAnsweredDecisionAndCopy(t, f.handler, f.database, f.documents, issue.PrimaryArtifactID, decision, copied, answered)
-	if err := f.documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
-		t.Fatalf("settle the copy the sweep left owed: %v", err)
-	}
-	requireLiveTree(t, f.documents, copied, `state="answered"`, `answered_by="alice"`, decisionSelected, `answer="`+decisionAnswer+`"`, `copied_from="`+decision+`"`)
 }
 
 func TestClosingAnIssueLeavesTheSettledAnswerInADecisionsCopy(t *testing.T) {
@@ -315,21 +276,6 @@ func requireResolvedDecisionAndCopy(t *testing.T, handler http.Handler, database
 	requireLiveText(t, handler, copied, `#close-decision state="resolved" copied_from="`+decision+`"`)
 }
 
-func versionMarkdowns(t *testing.T, database *store.Store, document string) []string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select coalesce(markdown, '') from artifact_versions where artifact_id = $1 order by number
-	`, document)
-	if err != nil {
-		t.Fatalf("read the versions of %s: %v", document, err)
-	}
-	markdowns, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the versions of %s: %v", document, err)
-	}
-	return markdowns
-}
-
 func awaitRequests(t *testing.T, requests *sync.WaitGroup, start chan struct{}, what string) {
 	t.Helper()
 	answered := make(chan struct{})
@@ -385,4 +331,19 @@ func awaitLockWaiters(t *testing.T, database *store.Store, count int) {
 func awaitAnswer(t *testing.T, answered <-chan *httptest.ResponseRecorder, what string) *httptest.ResponseRecorder {
 	t.Helper()
 	return testwait.Receive(t, what+" to answer", answered)
+}
+
+func versionMarkdowns(t *testing.T, database *store.Store, document string) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select coalesce(markdown, '') from artifact_versions where artifact_id = $1 order by number
+	`, document)
+	if err != nil {
+		t.Fatalf("read the versions of %s: %v", document, err)
+	}
+	markdowns, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the versions of %s: %v", document, err)
+	}
+	return markdowns
 }

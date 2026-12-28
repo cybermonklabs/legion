@@ -68,7 +68,8 @@ func eachOpenAPIVersion(t *testing.T, check func(t *testing.T, version apiVersio
 
 // The documents are committed artifacts and a generator's input, so two runs on one tree must
 // write the same bytes: a map walked in its own order would make every run a diff, and no reader
-// could tell a real change from the walk.
+// could tell a real change from the walk. A run renders one public document per version, and in
+// the testhooks build the test hooks' own after them (openAPIHookDocuments).
 func TestOpenAPIDocumentIsTheSameBytesEveryRun(t *testing.T) {
 	t.Parallel()
 	first, err := RenderOpenAPI()
@@ -79,16 +80,17 @@ func TestOpenAPIDocumentIsTheSameBytesEveryRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RenderOpenAPI: %v", err)
 	}
-	if len(first) != len(openAPIVersions) || len(second) != len(first) {
-		t.Fatalf("two runs rendered %d and %d documents, want one per version, %d", len(first), len(second), len(openAPIVersions))
+	if want := len(openAPIVersions) + openAPIHookDocuments; len(first) != want || len(second) != len(first) {
+		t.Fatalf("two runs rendered %d and %d documents, want one per version and %d of the test hooks, %d",
+			len(first), len(second), openAPIHookDocuments, want)
 	}
 	for index := range first {
 		if !bytes.Equal(first[index].Bytes, second[index].Bytes) {
-			t.Errorf("two runs wrote different bytes for the /api/v%d document: %d and %d bytes",
-				first[index].Version, len(first[index].Bytes), len(second[index].Bytes))
+			t.Errorf("two runs wrote different bytes for %s: %d and %d bytes",
+				first[index].Path, len(first[index].Bytes), len(second[index].Bytes))
 		}
 		if !bytes.HasSuffix(first[index].Bytes, []byte("\n")) {
-			t.Errorf("the /api/v%d document does not end with a newline", first[index].Version)
+			t.Errorf("%s does not end with a newline", first[index].Path)
 		}
 	}
 }
@@ -208,7 +210,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	}
 	plain := openAPISchemaPrefix + "ErrorBody"
 	checked := 0
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{}).routes() {
 		paths := documents[route.Version]
 		name, method, pattern, shape := route.Method+" "+route.Pattern, route.Method, route.Pattern, route.Shape
 		for _, refusal := range route.richRefusals(shape) {
@@ -290,26 +292,31 @@ func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	})
 }
 
-var committedOpenAPIEntries = sync.OnceValues(func() (map[apiVersion][]byte, error) {
-	documents := make(map[apiVersion][]byte, len(openAPIVersions))
-	for _, version := range openAPIVersions {
-		path := filepath.Join("..", "..", "..", "..", "..", filepath.FromSlash(openAPIDocumentPathOf(version)))
-		data, err := openapifiles.Read(path)
+var committedOpenAPIEntries = sync.OnceValues(func() (map[string][]byte, error) {
+	paths := []string{OpenAPIDocumentPath, OpenAPIV2DocumentPath, OpenAPITestHooksDocumentPath}
+	documents := make(map[string][]byte, len(paths))
+	for _, path := range paths {
+		data, err := openapifiles.Read(filepath.Join("..", "..", "..", "..", "..", filepath.FromSlash(path)))
 		if err != nil {
 			return nil, err
 		}
-		documents[version] = data
+		documents[path] = data
 	}
 	return documents, nil
 })
 
 func committedOpenAPIOf(t testing.TB, version apiVersion) []byte {
 	t.Helper()
+	return committedOpenAPIAt(t, openAPIDocumentPathOf(version))
+}
+
+func committedOpenAPIAt(t testing.TB, path string) []byte {
+	t.Helper()
 	documents, err := committedOpenAPIEntries()
 	if err != nil {
-		t.Fatalf("read the committed /api/v%d document: %v", version, err)
+		t.Fatalf("read the committed %s: %v", path, err)
 	}
-	return documents[version]
+	return documents[path]
 }
 
 // An `enum` tag states the values a field takes, and for a slice field those are the values of

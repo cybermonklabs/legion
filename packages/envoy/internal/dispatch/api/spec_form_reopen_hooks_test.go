@@ -16,6 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
 
+const withdrawnDecision = "\n:::ask{#close-decision urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
+
+const specFormTreeTemplate = "api spec form tree under ACME-1 (clonedSpecFormTree)"
+
 // If this test fails because it is brittle, delete it.
 func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 	t.Parallel()

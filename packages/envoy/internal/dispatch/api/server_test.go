@@ -97,7 +97,6 @@ func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{C
 // run. DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora made before the tests
 // (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's.
 func TestMain(m *testing.M) {
-	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
@@ -345,12 +344,6 @@ func newTestHandlerWithStore(t *testing.T) (http.Handler, *store.Store) {
 	return handler, database
 }
 
-func newTestHandlerWithTestHooks(t *testing.T) (http.Handler, *store.Store) {
-	t.Helper()
-	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
-	return handler, database
-}
-
 func countRows(t *testing.T, database *store.Store, statement string, args ...any) int64 {
 	t.Helper()
 	var count int64
@@ -475,7 +468,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Origins: origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
 		ShutdownLeavesOwedSettlements: leaveOwed,
 		NoCompactionQueue:             options.noCompactionQueue,
-		SafeDeleteHooks:               safeDeleteHooks, TestHooks: options.documentTestHooks,
+		SafeDeleteHooks:               safeDeleteHooks, TestHooks: testDocumentHooks(options),
 	})
 	atEnd(func() {
 		finishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)
@@ -486,11 +479,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		people = options.identity
 	}
 	agentPublisher := options.agentPublisher
-	switch {
-	case options.noAgentPublisher:
+	if options.noAgentPublisher {
 		agentPublisher = nil
-	case agentPublisher == nil:
-		agentPublisher = NewAgentPublishRecorder()
 	}
 	agentSecretsTokenFile := ""
 	if options.agentSecretsURL != "" {
@@ -500,7 +490,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if questionMapKeys == nil {
 		questionMapKeys = testSigningKey.Derive(QuestionMapETagKeyInfo)
 	}
-	deps, err := NewDeps(DepsInput{
+	input := DepsInput{
 		Store:                    database,
 		Identity:                 people,
 		IdentityCache:            options.identityCache,
@@ -525,11 +515,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		ResultsGitHubTokenSource: options.resultsGitHubTokenSource,
 		GitHubTokenKeys:          testSigningKey,
 		GitHubOAuth:              options.githubOAuth,
-		TestHooksEnabled:         options.testHooks,
 		CredentialCheck:          options.credentialCheck,
 		EnvoyURL:                 options.envoyURL,
 		EnvoyTimeout:             options.envoyTimeout,
-		SafeDeleteHooks:          safeDeleteHooks,
 		EnvoyAccountTokenFile:    testEnvoyAccountTokenFile(t, options.envoyURL),
 		ListenerTakeoverWindow:   cmp.Or(options.takeoverWindow, testTakeoverWindow),
 		DefineBound:              options.defineBound,
@@ -552,7 +540,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		LargeFileStorage:         options.largeFileStorage,
 		DashboardEntry:           options.dashboardEntry,
 		RewriteDefine:            options.rewriteDefine,
-		TestModels:               options.testModels,
 		BuildCommit:              options.buildCommit,
 		QuestionMapETagKeys:      questionMapKeys,
 		DashboardAssets:          options.dashboardAssets,
@@ -578,7 +565,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		StagedCI:                     options.stagedCI,
 		CIRecords:                    options.ciRecords,
 		CheckStatesCurrentHeadExpiry: options.checkStatesCurrentHeadExpiry,
-	})
+	}
+	applyTestServerHooks(&input, options, safeDeleteHooks)
+	deps, err := NewDeps(input)
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
@@ -2857,7 +2846,7 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 			continue
 		}
 		joined[quiet.documents] = true
-		if err := quiet.documents.IdleForTest(ctx); err != nil {
+		if err := documentsIdle(t, ctx, quiet.documents); err != nil {
 			return at + ": its document service: " + err.Error()
 		}
 	}

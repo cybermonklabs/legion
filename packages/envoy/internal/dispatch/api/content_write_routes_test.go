@@ -81,7 +81,7 @@ func contentWritesUnder(route, document string) int {
 
 func declaredContentWriteRoutes() map[string]bool {
 	declared := map[string]bool{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{deps: everyRouteDeps()}).routes() {
 		if route.WritesContent {
 			declared[route.Method+" "+route.Pattern] = true
 		}
@@ -211,15 +211,25 @@ func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 		}
 		documents[version] = document
 	}
-	served := &server{deps: Deps{TestHooksEnabled: true}}
-	declared, bodies := 0, 0
-	for _, route := range served.routes() {
+	declared, bodies := requireTheDeleteCount(t, (&server{}).routes(), func(route apiRoute) contentWriteDocument {
+		return documents[route.Version]
+	})
+	if declared == 0 || bodies == 0 {
+		t.Fatalf("UNKNOWN: %d routes declared WritesContent and %d bodies of the others were read, so the field was not held to both", declared, bodies)
+	}
+	t.Logf("%d routes declared WritesContent, each read in the committed documents, and %d request bodies of the other routes", declared, bodies)
+}
+
+func requireTheDeleteCount(t *testing.T, routes []apiRoute, documentOf func(apiRoute) contentWriteDocument) (declared, bodies int) {
+	t.Helper()
+	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
-		operation, held := documents[route.Version].Paths[route.Pattern][strings.ToLower(route.Method)]
+		document := documentOf(route)
+		operation, held := document.Paths[route.Pattern][strings.ToLower(route.Method)]
 		if !route.WritesContent {
 			for media, body := range operation.RequestBody.Content {
 				bodies++
-				if _, named := documents[route.Version].requestProperties(t, body.Schema)["delete_count"]; named {
+				if _, named := document.requestProperties(t, body.Schema)["delete_count"]; named {
 					t.Errorf("%s is not declared WritesContent and its %s body names delete_count", name, media)
 				}
 			}
@@ -231,7 +241,7 @@ func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 			continue
 		}
 		for media, body := range operation.RequestBody.Content {
-			field, named := documents[route.Version].requestProperties(t, body.Schema)["delete_count"]
+			field, named := document.requestProperties(t, body.Schema)["delete_count"]
 			if !named {
 				t.Errorf("%s writes content and its %s body names no delete_count", name, media)
 				continue
@@ -248,10 +258,7 @@ func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 			}
 		}
 	}
-	if declared == 0 || bodies == 0 {
-		t.Fatalf("UNKNOWN: %d routes declared WritesContent and %d bodies of the others were read, so the field was not held to both", declared, bodies)
-	}
-	t.Logf("%d routes declared WritesContent, each read in the committed documents, and %d request bodies of the other routes", declared, bodies)
+	return declared, bodies
 }
 
 var reachedRoutes = struct {

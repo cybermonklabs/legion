@@ -223,8 +223,12 @@ func personPageRequest(t *testing.T, handler http.Handler, target, credential st
 
 func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
 	t.Helper()
+	deps := Deps{}
+	if testHooks {
+		deps = everyRouteDeps()
+	}
 	var rows []apiRoute
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: testHooks}}).routes() {
+	for _, route := range (&server{deps: deps}).routes() {
 		if route.Method+" "+route.Pattern == personNodesRoute {
 			continue
 		}
