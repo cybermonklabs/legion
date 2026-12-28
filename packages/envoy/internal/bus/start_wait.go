@@ -99,7 +99,7 @@ func awaitStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCont
 		case unread:
 			return fmt.Errorf("%s %s: the wait ended: %s: %w", step, stream, behind, cause)
 		case inFlight:
-			return fmt.Errorf("%s %s: the last read that answered: %s; the next read did not answer before the wait ended: %w", step, stream, behind, cause)
+			return fmt.Errorf("%s %s: the last read that answered: %s: %s; the next read did not answer before the wait ended: %w", step, stream, want, behind, cause)
 		}
 		return fmt.Errorf("%s %s: %s when the wait ended: %s: %w", step, stream, want, behind, cause)
 	}
