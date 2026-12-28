@@ -26,16 +26,18 @@ func engineNotices(t *testing.T) []string {
 	t.Helper()
 	var subjects []string
 	for _, role := range []rolelease.Role{plainRole, legionRole} {
-		for _, from := range []rolelease.Sender{
-			{Kind: rolelease.CallerSession, Principal: "ann", Session: "ses_a"},
-			{Kind: rolelease.CallerDispatch, Principal: "dispatch"},
-		} {
-			copied, err := rolelease.NewCopy(rolelease.Message{
-				To: role, From: from, ID: "m1", Origin: "notifications.role.ACME.reviewer",
-				NoticeID: strings.Repeat("a", 32), NoticeEventID: strings.Repeat("b", 32),
-			})
-			require.NoError(t, err)
-			subjects = append(subjects, copied.NoticeTo)
+		for _, public := range []rolelease.Answer{rolelease.Yes, rolelease.No} {
+			for _, from := range []rolelease.Sender{
+				{Kind: rolelease.CallerSession, Principal: "ann", Session: "ses_a"},
+				{Kind: rolelease.CallerDispatch, Principal: "dispatch"},
+			} {
+				copied, err := rolelease.NewCopy(rolelease.Message{
+					To: role, Public: func(string) rolelease.Answer { return public }, From: from, ID: "m1", Origin: "notifications.role.ACME.reviewer",
+					NoticeID: strings.Repeat("a", 32), NoticeEventID: strings.Repeat("b", 32),
+				})
+				require.NoError(t, err)
+				subjects = append(subjects, copied.NoticeTo)
+			}
 		}
 		subjects = append(subjects, bus.KeptDaemonPrefix+"ACME."+role.Key())
 	}
