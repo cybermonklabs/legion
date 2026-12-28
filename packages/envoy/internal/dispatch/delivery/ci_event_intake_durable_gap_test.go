@@ -1160,6 +1160,8 @@ func TestAJumpHeldPastTheCopyAgeIsRecordedThoughOthersArePending(t *testing.T) {
 // last copies this lane handed back. Their applies fail, they expire before a retry applies them,
 // and no later copy arrives: the broker holds nothing for any reader, so the lane's own record of
 // the hand-back is stale, and the tail runs from the first copy it handed back.
+// The applies fail until the span is recorded: a copy the lane still held when the stream dropped
+// it would apply once commits work again, and the tail would rightly start after it.
 // Mutants: hand-backs kept until a gap is found (no tail; fails); the tail starting after the
 // copies the lane fetched (no tail; fails).
 func TestAHandedBackCopyThatExpiresWithNothingAfterItIsAnUnprovedTail(t *testing.T) {
@@ -1179,7 +1181,6 @@ func TestAHandedBackCopyThatExpiresWithNothingAfterItIsAnUnprovedTail(t *testing
 			info.Delivered.Stream >= last && info.NumRedelivered > 0
 	})
 	r.expire(last)
-	r.tuning.beforeCommit.Store(nil)
 	r.awaitUnprovedSpan(first, last)
 }
 
