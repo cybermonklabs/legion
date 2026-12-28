@@ -2693,3 +2693,77 @@ func TestAPendingPodsEventsNameTheSettingOfAMissingProvidersKey(t *testing.T) {
 		}
 	}
 }
+
+func TestADiskReplacementKeepsTheSuccessorCreatedByItsOwnSandbox(t *testing.T) {
+	t.Parallel()
+	const original = "uid-pod-old"
+	const operation = "operation-which-owns-the-original"
+	const decided = types.UID("uid-sandbox-superseded")
+	type deleteSeen struct {
+		mode     string
+		standing types.UID
+	}
+	name := SandboxName(workerToken)
+	var g *rig
+	var mu sync.Mutex
+	var seen []deleteSeen
+	hooks := &sandboxHooks{afterGet: func(string) {}, beforeDelete: func(deleted string) {
+		if deleted != name {
+			return
+		}
+		s := g.sandbox(name)
+		if s == nil || s.UID != decided {
+			return
+		}
+		pod := g.pod(name)
+		if s.mode() == modeRunning && !ownedBy(pod, decided) {
+			pod = testwait.Until(t, "the pod the controller makes for Running Sandbox "+string(decided)+" once its pod went", func() (*corev1.Pod, bool) {
+				made := g.pod(name)
+				return made, ownedBy(made, decided)
+			})
+		}
+		var standing types.UID
+		if ownedBy(pod, decided) {
+			standing = pod.UID
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, deleteSeen{mode: s.mode(), standing: standing})
+	}}
+	deletes := func() []deleteSeen {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(seen)
+	}
+	g = supersededIssue(t, withSandboxHooks(hooks), withTestBootTimeout())
+	spec := workerSpec(t)
+	spec.ReviewHead = strings.Repeat("b", 40)
+	g.connectRunning(otherToken, 1)
+	held := g.sandbox(name)
+	if pod := g.pod(name); held == nil || held.UID != decided || pod == nil || string(pod.UID) != original {
+		t.Fatal("missing the superseded Sandbox and its original Pod")
+	}
+	if _, err := g.r.annotate(g.ctx, held, map[string]*string{
+		roundDisplacedAnnotation: new(original), roundOperationAnnotation: new(operation),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	g.launcher(spec.Claim)
+	spec.RoundFence = &runtime.RoundFence{PodUID: original, Operation: "a-different-operation"}
+	if loc, err := g.r.Spawn(g.ctx, spec); !errors.Is(err, runtime.ErrAwaitingPodRound) || loc.Sandbox != nil ||
+		len(deletes()) != 0 || g.pod(name) == nil || string(g.pod(name).UID) != original {
+		t.Fatalf("the wrong-operation control reached replacement: locator=%+v deletes=%+v err=%v", loc, deletes(), err)
+	}
+	spec.RoundFence.Operation = operation
+	spec.Generation++
+	loc, err := g.r.Spawn(g.ctx, spec)
+	wrote := deletes()
+	if i := slices.IndexFunc(wrote, func(d deleteSeen) bool { return d.mode != modeSuspended || d.standing != "" }); i >= 0 {
+		t.Fatalf("the disk replacement deleted Sandbox %s in mode %s with pod %q standing, which its controller made once the judged pod %s went, so the delete ends a pod the launch never judged; deletes=%+v locator=%+v err=%v",
+			decided, wrote[i].mode, wrote[i].standing, original, wrote, loc, err)
+	}
+	s, pod := g.sandbox(name), g.pod(name)
+	if err != nil || loc.Sandbox == nil || s == nil || s.UID == decided || pod == nil || loc.Sandbox.PodUID != string(pod.UID) || len(wrote) != 1 {
+		t.Fatalf("the disk replacement did not land on a new Sandbox and its pod: locator=%+v Sandbox=%+v pod=%+v deletes=%+v err=%v", loc, s, pod, wrote, err)
+	}
+}
