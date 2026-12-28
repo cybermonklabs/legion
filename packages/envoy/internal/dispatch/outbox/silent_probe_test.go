@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -46,19 +46,29 @@ func (p *heldProbe) Probe(timeout time.Duration) error {
 	return p.silentConnection.Probe(timeout)
 }
 
-type failsNextStatement struct {
+type failsNextAcquire struct {
 	statementTracer
-	armed atomic.Bool
+	armed  atomic.Bool
+	asked  atomic.Int32
+	second chan struct{}
 }
 
-func (f *failsNextStatement) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	ctx = f.statementTracer.TraceQueryStart(ctx, conn, data)
-	if !f.armed.CompareAndSwap(true, false) {
+func (f *failsNextAcquire) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	if !f.armed.Load() {
 		return ctx
 	}
-	ended, cancel := context.WithDeadline(ctx, time.Time{})
-	cancel()
-	return ended
+	switch f.asked.Add(1) {
+	case 1:
+		ended, cancel := context.WithDeadline(ctx, time.Time{})
+		cancel()
+		return ended
+	case 2:
+		close(f.second)
+	}
+	return ctx
+}
+
+func (*failsNextAcquire) TraceAcquireEnd(context.Context, *pgxpool.Pool, pgxpool.TraceAcquireEndData) {
 }
 
 func appendMessage(t *testing.T, database *store.Store, issue string) {
@@ -143,15 +153,12 @@ func requireEndOnceAnotherBatchFails(t *testing.T, publisher *heldProbe, want sc
 	ctx := poolguard.WithTransactionTracking(testwait.Context(t))
 	answer := sync.OnceFunc(func() { close(publisher.answer) })
 	defer answer()
-	tracer := &failsNextStatement{}
+	tracer := &failsNextAcquire{second: make(chan struct{})}
 	outbox, scanned := scanUntilItsProbe(ctx, t, tracedStore(t, messageToSend(t), tracer), publisher)
 
 	tracer.armed.Store(true)
 	outbox.wake <- struct{}{}
-	testwait.Until(t, "the first batch to write its record with its probe unanswered", func() (int, bool) {
-		records := len(tracer.matching(batchRecord))
-		return records, records == 1
-	})
+	testwait.Receive(t, "the first batch to ask for the connection of its record with its probe unanswered", tracer.second)
 	answer()
 
 	if got := testwait.Receive(t, "the scan to return", scanned); got != want {
