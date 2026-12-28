@@ -343,7 +343,9 @@ takes any write a listed key signs. So a rotation goes in this order:
    the newest private key. Then, in a routine rotation, run one hold under the new key, which
    re-signs the hold row, and within it re-sign each family's cutover row with `PutCutover` at the
    state it holds, so the first read in step 3 lists neither and step 4 deletes neither.
-3. Read which stored rows the old key signed, by its id (`<old>` below). A signature written before
+3. Read which stored rows the old key signed, by its id (`<old>` below), in the login's database: the
+   one that `BROKER_NATS_LOGIN_DATABASE_URL` names, or the broker's own where it is unset. In the
+   other one the read lists nothing, or rows that nobody reads any more. A signature written before
    signatures named their key has no dot, so `split_part` gives the whole signature and the read
    lists it too:
 
@@ -370,8 +372,8 @@ takes any write a listed key signs. So a rotation goes in this order:
    grep -rlE --include=manifest.sig '^(<old>\.|[^.]+$)' <copies> )
    ```
 
-4. The hand repair, which removes the old key. With no hold live, a database admin deletes by name
-   every row the first read lists, the hold row and the cutover rows included, and for each log
+4. The hand repair, which removes the old key. With no hold live, a database admin deletes by name,
+   in the same database, every row the first read lists, the hold row and the cutover rows included, and for each log
    entry it lists, first the journal of that entry's hold, since the journal names the entry (one
    the new key wrote last, of a hold that began under the old key, still names rows the old key
    signed, and the restore reads a journal naming rows its log does not hold as unknown):

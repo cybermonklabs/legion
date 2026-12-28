@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, jest, test } from "bun:test";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { refusingOrigin } from "@legion/test-fixtures/refused-port";
 import { recordTimers } from "@legion/test-fixtures/timer-record";
 import { type ConnectionOptions, connect, Events, type NatsConnection } from "nats";
 import { NatsConnectionImpl } from "nats/lib/nats-base-client/nats";
@@ -790,4 +791,75 @@ describe("a broker-token session's first dials refused by its hub", () => {
       hub.stop();
     }
   }, 30_000);
+
+  async function roundsRefused(servers: readonly string[], rounds: number) {
+    const broker = stubBroker(600);
+    const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_two_servers");
+    await credential.ready();
+    const presenting = { kind: "broker", broker: credential } as const;
+    const waits: number[] = [];
+    const dropped: unknown[] = [];
+    let began = 0;
+    await connectNats(
+      (options) => {
+        began += 1;
+        return connect(options);
+      },
+      {
+        ...natsConnectionOptions({ servers, name: "two-servers", credential: presenting }),
+        noRandomize: true,
+      },
+      { ...NATS_DIAL_PLAN, budgetMs: Number.POSITIVE_INFINITY },
+      {
+        credential: presenting,
+        random: () => 0,
+        delay: (ms) => {
+          waits.push(ms);
+          return credential.ready();
+        },
+        stopped: () => began >= rounds,
+        onTokenDropped: (error, round) =>
+          dropped.push([round, (error as { code?: unknown }).code]),
+      }
+    ).catch(() => undefined);
+    return { waits, dropped };
+  }
+
+  const tokensAt = (hub: AuthHub) => hub.answered.map((one) => one.token);
+
+  test.each([
+    ["before", (hub: string, down: string) => [hub, down]],
+    ["after", (hub: string, down: string) => [down, hub]],
+  ] as const)("count the refusal of a hub listed %s a server that is down", async (_where, listed) => {
+    const hub = startAuthHub();
+    hub.refuseAndDrop();
+    const down = `nats://${new URL(refusingOrigin()).host}`;
+    try {
+      const run = await roundsRefused(listed(hub.url, down), 3);
+      expect(tokensAt(hub)).toEqual([1, 1, 2]);
+      expect(run.waits).toEqual([2_000, 4_000]);
+      expect(run.dropped).toEqual([[2, "AUTHORIZATION_VIOLATION"]]);
+    } finally {
+      hub.stop();
+    }
+  });
+
+  test("count each of two hubs that refuse in one round, and wait once for the round", async () => {
+    const hubs = [startAuthHub(), startAuthHub()] as const;
+    for (const hub of hubs) hub.refuseAndDrop();
+    try {
+      const run = await roundsRefused(
+        hubs.map((hub) => hub.url),
+        3
+      );
+      expect(hubs.map(tokensAt)).toEqual([
+        [1, 2, 2],
+        [1, 2, 2],
+      ]);
+      expect(run.waits).toEqual([2_000, 4_000]);
+      expect(run.dropped).toEqual([[1, "AUTHORIZATION_VIOLATION"]]);
+    } finally {
+      for (const hub of hubs) hub.stop();
+    }
+  });
 });

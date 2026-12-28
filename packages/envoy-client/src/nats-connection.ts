@@ -70,6 +70,9 @@ export function natsConnectionOptions(input: {
     }
     for (const server of input.servers) wssServerUrl(server);
   }
+  const asksForTls = input.servers.some(
+    (server) => /^tls:/i.test(server.trim()) && server.includes("://")
+  );
   return {
     servers: [...input.servers],
     ...(websocket
@@ -80,6 +83,7 @@ export function natsConnectionOptions(input: {
           transportFactory: () => new WsTransport(),
         }
       : {}),
+    ...(asksForTls ? { tls: {} } : {}),
     name: input.name,
     ...natsAuthOptions(input.credential),
     timeout: NATS_DIAL_TIMEOUT_MS,
