@@ -40,7 +40,5 @@ case $bunx in
   *) fail "declared bunx check: bunx is $bunx, not a runfile under $TEST_SRCDIR" ;;
 esac
 bun=$(command -v bun) || fail 'declared bunx check: no bun on PATH'
-# @bun//:bunx is a symlink to bun. Remote execution sends a symlinked source file as a copy of
-# its target, so there bunx is a file of its own, and only its bytes show it is the declared bun.
 cmp -s -- "$bunx" "$bun" || fail "declared bunx check: $bunx is not the declared bun, $bun"
 bunx --help >/dev/null || fail 'declared bunx check: bunx --help failed'
