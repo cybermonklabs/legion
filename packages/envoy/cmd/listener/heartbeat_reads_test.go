@@ -108,6 +108,24 @@ func unchangedHeartbeatRequests(sessionID string, renewed, lanes []string) map[s
 	return want
 }
 
+func statedHeartbeatRequests(t *testing.T, sessionID, instance string, superseded, renewed []string) map[string]int {
+	t.Helper()
+	presenceKey, err := native.PresenceKey(sessionID, instance)
+	if err != nil {
+		t.Fatalf("name the presence record of %s's process %s: %v", sessionID, instance, err)
+	}
+	want := unchangedHeartbeatRequests(sessionID, nil, nil)
+	delete(want, "write "+testnats.KVSubject(native.PresenceBucket, sessionID+"._"))
+	want["write "+testnats.KVSubject(native.PresenceBucket, presenceKey)] = 1
+	for _, role := range slices.Concat(superseded, renewed) {
+		want["leader read "+testnats.KVSubject(bus.RoleClaimBucket, store.RoleClaimKeyOf(role))]++
+	}
+	for _, role := range renewed {
+		want["write "+testnats.KVSubject(bus.RoleClaimBucket, store.RoleClaimKeyOf(role))]++
+	}
+	return want
+}
+
 func requireHeartbeatRequests(t *testing.T, c *causeCase, s *causeSession, what string, want map[string]int) (subscribeAnswer, map[string]int) {
 	t.Helper()
 	answer := c.register(t, s, what, wantUnchangedPath)
