@@ -1,12 +1,6 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
-  "ignore": [
-    "docs/research/**",
-    "**/testdata/**",
-    "**/fixtures/**",
-    "**/__fixtures__/**",
-    "**/__recordings__/**"
-  ],
+  "ignore": ["**/testdata/**", "**/fixtures/**", "**/__fixtures__/**", "**/__recordings__/**"],
   "workspaces": {
     ".": {
       "entry": [

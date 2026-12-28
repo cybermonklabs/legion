@@ -280,6 +280,11 @@ text. Other messages stay cards unless the recipient check stops an accept for a
 candidate. The attempt record keys on the attempt a frame names. A client on the bus that
 reads the `message.created` event and names that attempt first can prevent the person's turn.
 
+A post of the session's direct conversation can also be a comment, in a `comment.created` frame that names the session in `direct_session_id`, or that names no issue and no document.
+It is taken the same way, at `PUT /api/v2/comments/{id}/deliveries/{attempt}/state`.
+While a Dispatch process without that route answers, the take is sent again after about 1, 2 and 4 s, and then the post arrives as a card.
+Every other comment stays a card.
+
 If Pi closes the relay before handing an accepted plain Send or Aside to the host, it replies
 from the original session. The message can still appear as a card when that session resumes,
 without a second accept.
@@ -557,8 +562,10 @@ reuse the tests' results. The build starts Oh My Pi twice, to unpack its natives
 plugin, and kills either start after 300 s. The load took 23 s in a busy pod and the unpacking less,
 so only a hang reaches that.
 Bazel declares the `omp` tool for linux x86_64 alone (the pinned release's only Linux archive is
-linux-x64), so Bazel skips these targets on another machine. `extensions/envoy.test.ts` runs in
-three targets, each a part of its rows by name:
+linux-x64), so Bazel skips these targets on another machine. Every test file that no other target
+names runs in `bun_test`. `bun_test_lifecycle` and `bun_test_registration` name their files, because
+one 60 s target does not hold them all on a busy machine. The three are `small`, with
+`--timeout 50000`. `extensions/envoy.test.ts` runs in three targets, each a part of its rows by name:
 `bun_test_envoy_host_switches`, `bun_test_envoy_a_rows` and `bun_test_envoy`.
 
 ## Published package
