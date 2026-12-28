@@ -247,7 +247,7 @@ function Excerpt({
   rendered: boolean;
   source: TextSource | undefined;
   text: string;
-  tokens: { readonly excerpt: string; readonly link: string };
+  tokens: { readonly excerpt: string };
   tree: DisplayTree | undefined;
   whole?: boolean;
   wholeText: boolean;
