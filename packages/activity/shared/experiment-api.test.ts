@@ -114,7 +114,13 @@ function item() {
         },
       ],
     },
-    per_proof: { work_ms: 1_000, usd: 41.203117, proofs: 1 },
+    per_proof: {
+      work_ms: 1_000,
+      work_ms_reason: null,
+      usd: 41.203117,
+      usd_reason: null,
+      proofs: 1,
+    },
     grades: {
       repositories: [
         {
@@ -204,10 +210,18 @@ describe("the item's answer", () => {
       usd_unknown: "3 sessions made tool calls and no model call.",
     });
     Object.assign(unknown.delivered, { proofs: null, reason: "A merge's kind is unknown." });
-    Object.assign(unknown.per_proof, { work_ms: null, usd: null, proofs: null });
+    Object.assign(unknown.per_proof, {
+      work_ms: null,
+      work_ms_reason: "A merge's kind is unknown.",
+      usd: null,
+      usd_reason: "3 sessions made tool calls and no model call.",
+      proofs: null,
+    });
     expect(accepts(experimentItemSchema, unknown)).toBe(true);
     const { usd: _, ...withoutUsd } = item().cost;
     expect(accepts(experimentItemSchema, { ...item(), cost: withoutUsd })).toBe(false);
+    const { usd_reason: __, ...withoutUsdReason } = item().per_proof;
+    expect(accepts(experimentItemSchema, { ...item(), per_proof: withoutUsdReason })).toBe(false);
     const zero = item();
     Object.assign(zero.cost, { usd: 0 });
     expect(accepts(experimentItemSchema, zero)).toBe(true);

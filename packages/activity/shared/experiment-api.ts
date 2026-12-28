@@ -223,9 +223,12 @@ export const experimentItemSchema = z.strictObject({
       })
     ),
   }),
+  /** Each reason names why its number is null, and is null when the number is known. */
   per_proof: z.strictObject({
     work_ms: milliseconds.nullable(),
+    work_ms_reason: reason,
     usd: dollars.nullable(),
+    usd_reason: reason,
     proofs: count.nullable(),
   }),
   grades: z.strictObject({
