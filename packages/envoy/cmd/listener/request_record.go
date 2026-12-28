@@ -242,9 +242,8 @@ func (rec *requestRecord) refuseSenderRateLimited(w http.ResponseWriter, refusal
 }
 
 func (rec *requestRecord) tried(err error) {
-	var unread keptCopyUnread
 	rec.mayBeStored = rec.mayBeStored || mayHaveStored(err) || earlierAttemptInProcess(err) ||
-		errors.Is(err, errStoredCopyUnread) || errors.Is(err, bus.ErrDuplicateWithoutSequence) || errors.As(err, &unread)
+		errors.Is(err, errStoredCopyUnread) || errors.Is(err, bus.ErrDuplicateWithoutSequence)
 }
 
 func (rec *requestRecord) turns(status int) bool {

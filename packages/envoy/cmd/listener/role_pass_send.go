@@ -211,12 +211,13 @@ func (s *roleSend) behindKept(ctx context.Context) bool {
 }
 
 func (s *roleSend) readOlderKept(ctx context.Context) (*olderKept, error) {
-	client, lane := s.d.delivery.client, keptLane{role: s.role}
-	head, err := readKeptLaneHead(ctx, client, lane)
+	cfg, lane := *s.d.delivery, keptLane{role: s.role}
+	head, err := readKeptLaneHead(ctx, cfg.client, lane)
 	if err != nil || !head.left {
 		return nil, err
 	}
-	stored, err := nextKeptCopyOn(ctx, client, lane, head.cursor.Kept)
+	stored, searched, err := nextKeptCopyOn(ctx, cfg, lane, head.cursor.Kept, s.searched)
+	s.searched = searched
 	if err != nil {
 		return nil, err
 	}
