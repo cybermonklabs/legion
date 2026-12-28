@@ -195,6 +195,10 @@ That section also owns the shared retry budget and selective lock-watch semantic
 The vacuum after a baseline sets `statement_timeout`, and `transaction_timeout` on a server that has it, to 0 on a session that the key's release resets (`vacuumRewritten` in `store.go`).
 The [operating-limits reference](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) owns registered values; [`pgmigrate/lock.go`](../../pgmigrate/lock.go) owns other bounds, including `MigrationStatementTimeout`.
 
+`20261225194950_issue_row_security` needs the exclusive lock on `issues`, which waits for each open read of the table.
+It sets its own `lock_timeout` of three seconds, so a later read waits behind a try for no longer than that.
+The runner's first lock comes before it, for up to two seconds, and has a routine autovacuum of `issues` cancelled.
+
 The runner takes the exclusive lock for `20261223223505_document_block_position` with `NOWAIT`.
 If a transaction holds `document_blocks`, the attempt rolls back without queuing an exclusive lock and retries within the migration budget.
 The recorded SQL and schema stay unchanged.
@@ -337,6 +341,74 @@ A rollback that runs the down files of `20261224090108_issue_folds` and `2026122
 
 See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up.sql) for the database encoding and collation requirements.
 
+**Row security on `issues` holds the role `dispatch_app` alone, and no server runs a statement as that role.**
+A server opens one shared pool (`Open`), the system pool, at the whole size of `DISPATCH_POOL_SIZE_SHARED`.
+Each request reads and writes on it as the login that owns the tables, so no policy holds a request, and the server's own access checks decide what an answer shows.
+Migration `20261225163000_request_roles` makes the role `dispatch_app` and grants it each table and sequence of schema `public`.
+Migration `20261225194950_issue_row_security` enables row-level security on `issues` without `FORCE`.
+One policy admits `dispatch_app` only to projects returned by `dispatch_viewer_projects()`; its first condition spares an open viewer the look into that list while privacy is not active.
+The other, `not (select dispatch_request_role())`, gives every other login each row that it had.
+`dispatch_request_role()` also reads `session_user`, because a function that runs as its owner sees neither `current_user` nor the `role` setting of a connection that logged in as `dispatch_app`.
+On a deployment whose service login is `NOCREATEROLE`, a database administrator creates `dispatch_app` and `dispatch_row_limited` and grants `dispatch_app` to the service login (`WITH SET TRUE, INHERIT FALSE`) before the migrations run.
+A login that does not own the tables dumps the database with `pg_dump --enable-row-security`: `pg_dump` switches row security off by default, and PostgreSQL then refuses such a login the table `issues`.
+
+**`OpenRequestPool` opens a pool that runs as `dispatch_app` under the viewer its context carries.**
+It opens beside the system pool, once the migrations have made the role, and only tests open one.
+`divideShared` says how many connections of a shared pool of at least four each of the two would take, and `Open` does not apply it, so a server that opens a request pool must first give its system pool the smaller size.
+`OpenRequestPool` refuses unless its role is `dispatch_app`, no superuser, cannot bypass row security, cannot create or administer roles, cannot replicate, holds no server-file or program role, cannot `CREATE` in schema `public`, has no direct or inherited ownership of any relation or function in schema `public`, and holds no `TRUNCATE`, `TRIGGER` or `REFERENCES` privilege on a row-secured relation in schema `public`.
+Each connection of the request pool starts as `dispatch_app`, and each transaction sets the role again, so a reset of a connection gives no request the owner's rights.
+A transaction takes the role that `dispatch_role_for_build()` names for the step of its build (`buildStep` in `viewer.go`), so a later release can take a right from `dispatch_app` while servers of an earlier step still answer.
+
+Each transaction of a request pool carries the viewer in the five `dispatch.viewer_*` settings, which end with it, and a policy reads them through the `dispatch_viewer_*` functions (migration `20261225163001_viewer_functions`).
+`dispatch_viewer_projects()` answers the installed projects, and for an open viewer every project of the statement's snapshot while privacy is not active in it.
+A policy or an owner-run function reads `dispatch_viewer_projects()` in a subquery, `project_key in (select unnest((select dispatch_viewer_projects())))`, which Postgres runs once for each place in a statement that reads the table, and keeps as a hash table.
+Without the inner `select`, the planner also runs the function while it plans, to guess how many rows `unnest` gives.
+`= any((select dispatch_viewer_projects())::text[])` also runs it once there, but compares each row with each project of the list in turn, so a read of the whole table takes time with the number of rows times the number of projects.
+
+`dispatch_privacy_active()` answers whether privacy is active: a project is private, or some project's newest row of `project_privacy_preparations` is `preparing` or `committed`.
+Both functions read `projects` as their owner: a policy on `projects` can call them, and such a policy cannot hide from `dispatch_app` the private project that `dispatch_privacy_active()` looks for.
+
+On a request pool, `Query`, `QueryRow`, `Exec` and `SendBatch` each run in a transaction of their own, with settings in the statement's round trip; an explicit repeatable-read transaction also resolves its authoritative grants and installs the fresh settings before returning.
+A statement whose arguments name an execution mode or a result format takes two more, since pgx puts neither in a batch.
+A context with no viewer is refused before any SQL (`ErrNoViewer`).
+A context marked as the server's own work (`WithSystemWork`) runs its statements on the system pool.
+The request pool hands out no connection, copy or separate pool, since a statement on one would run outside the viewer.
+It opens under the system pool's decorators, and the transaction that a read at a past time runs in (`Conn.BeginRead`) takes the viewer and the role as every other statement does.
+A caller that holds a connection of either pool is refused one of the other.
+
+**Every repeatable-read transaction of a request pool resolves its viewer inside that snapshot.**
+`WithTransactionViewerSource` registers a callback that `BeginTx` invokes inside the opened repeatable-read transaction, before handing the transaction to the caller.
+The callback resolves authoritative grants on that transaction, restores `dispatch_app` and returns the transaction's fresh raw viewer and context (`TransactionContext`); any grant or setting error rolls back the transaction before `BeginTx` returns.
+`ReadSnapshot` opens the same way on a request pool, so it sends its first batch after the viewer is installed, in a round trip of its own.
+`SetViewer` replaces all five `dispatch.viewer_*` settings on an already-open transaction without changing its role.
+
+**A policy also changes which index a statement can search.**
+This holds for each login that does not own the tables, the read role among them.
+Postgres tests a condition ahead of the policy only where it knows that the condition cannot disclose a hidden row, and only such a condition can search an index.
+Such a condition uses a leakproof operator, as `=` on text is, and compares the column with another column, a parameter or a value that is already computed.
+`issues.key = coalesce(a.issue_key, b.issue_key)` and `issues.key = payload->>'issue'` are not such conditions, so they search no index and can read every issue: compute the value first, in a subquery with `offset 0`, and compare the column with that.
+A text match (`search @@ query`) is not leakproof in any form, so a statement of a request pool finds issues by text through `dispatch_issue_search_keys()` (migration `20261225194953_issue_search_function`), which searches as the owner and returns only the keys of issues the viewer can read.
+
+**A function that a policy or a request pool's statement calls says whether it is `parallel safe`.**
+Postgres takes a function with no parallel word as unsafe, and then runs no part of a statement that calls it in parallel.
+A function is safe where it and each function it calls only read; `stable` does not say so.
+
+**A request reads or writes as the tables' owner on a request pool only under a rule that its route declares.**
+Some statements of a request must reach rows that its caller does not see, such as the check that a new parent link makes no cycle.
+`AsOwnerIn`, `QueueAsOwner` and `AsOwner` run them as the owner inside the request's transaction and then give it back to `dispatch_app`; a transaction they cannot give back is rolled back.
+Each names an `OwnerRule`, whose comment gives the reason, and a rule that the route's declaration does not list in `OwnerRules` is refused as it runs (`ErrOwnerRuleNotDeclared`).
+No route lists a rule, and no request calls these functions.
+An instrumented read decorator implements `OwnerReadProvider`, delegating to its underlying reader while preserving its counters, bounds and error injection around the authorized reader.
+A decorator that wraps a transaction implements `WrappedTx`, or the store cannot find the transaction's role and runs a rule without switching to the owner.
+Raw inheritance traversal is not executable by `dispatch_app`.
+Its request-readable counterpart, `dispatch_issue_inherited_values`, accepts only currently readable subjects and returns permitted derived values, never the hidden ancestor rowset.
+The request pool holds each statement that calls it to `OwnerReadsIssueInheritance`.
+
+**A view reads as its caller, and an owner-run function is closed to `PUBLIC`.**
+A view without `security_invoker` reads its tables as its owner, past every policy, so each view sets it, also one that a later migration replaces.
+A `security definer` function reads past every policy too, and Postgres lets `PUBLIC` run each new function.
+So a migration that makes one revokes `EXECUTE` from `PUBLIC`, grants it only where required (`dispatch_app`), and pins `search_path` to `pg_catalog, public, pg_temp`.
+
 **Copied approvals retain the review's carried version.**
 Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `approval.approved.carries_version` from the one matching approved review.
 It backfills existing requests and fills older builds' later writes, without overwriting an explicit member or rewriting events.
@@ -466,7 +538,7 @@ A statement that `Bind` changes holds the cut in its text, so the decorator send
 pgx sends a batch in the mode of its connection's configuration, and has no mode for one batch, so the decorator sends the statements of a batch under a cut one at a time, in order: one round trip for each statement, where pgx sends a batch in one.
 The first error of a statement stops the batch, and `Close` runs the callbacks of the statements not read yet, as pgx does.
 Under a cut the pool refuses each connection that it hands out and each copy, because a connection sends statements that nothing binds, and a copy writes: the pool asks its decorators first (`Conn.CheckContext`), and the cut decorator answers `asof.RefusedAtCutError`.
-`Acquire`, `AcquireFunc`, `ReadSnapshot`, `Listener`, `Dedicated`, `CopyFrom`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, a transaction's `Conn` and `LargeObjects` panic with it, and `AcquireAllIdle` takes no connection.
+`Acquire`, `AcquireFunc`, `ReadSnapshot` on the system pool, `Listener`, `Dedicated`, `CopyFrom`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, a transaction's `Conn` and `LargeObjects` panic with it, and `AcquireAllIdle` takes no connection.
 The pools that `Outbox` and `TextTrees` hand out, and the delivery relay's, send through the shared pool's decorators.
 Every other pool that `Pool` opens hands out pgx connections that no decorator sees, so it gives none under a cut: it asks `Conn.CheckContext` at each acquire (`refusePrepared`), and a caller whose own bookkeeping needs one takes the cut off its context first (`asof.WithoutCut`).
 Two rows of the table (`PoolTable`) are no pool: the health retirement is an allowance of connections that are closing, and the HNSW freeze's connection is one that `hnswfreeze` dials for its own loop, which runs under no cut.
