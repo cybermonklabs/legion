@@ -1363,6 +1363,10 @@ What each part is for:
   of the token
   ([Configuration](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/configuration.md#configuration)
   in docs/kubernetes/configuration.md).
+  The broker's auth service requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS`,
+  nonempty space- or comma-separated lists of the hub's project keys and configured listener machine ids.
+  Use `json=` followed by a JSON string array for machine ids with interior spaces or characters a service entry cannot carry.
+  Render both before deploying a broker that requires them; a missing, malformed, repeated or inconsistent list refuses its start.
 - **`runtime.kubernetes.agent_secrets`** (optional) enrolls every pod with the
   [Secrets Broker](/legion/broker/): `url` is the broker, and `token_file` is where the daemon's own
   projected ServiceAccount token for the broker's audience is mounted. The daemon logs in with that
@@ -2687,7 +2691,7 @@ the controller does through its `legion` tool's `set_status`. Read the issue fir
 reading, and pass its `last_seq` as `--sequence`:
 
 ```sh
-dispatch api --path /api/v1/issues/WIDGETS-12 | jq '{status, last_seq}'
+dispatch api --path '/api/v1/issues/WIDGETS-12?referenced_by_count=none' | jq '{status, last_seq}'
 legion issue status WIDGETS-12 backlog --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
 ```
 

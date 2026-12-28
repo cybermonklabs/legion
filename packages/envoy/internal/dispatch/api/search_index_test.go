@@ -155,7 +155,7 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 	ctx := context.Background()
 	const commentWindows = 20000
 	random := rand.New(rand.NewPCG(8426, 6601))
-	vector := queryVector()
+	vector := queryVector()[:64]
 	vectors := make([]string, 5201+commentWindows)
 	for index := range vectors {
 		for axis := 1; axis < 64; axis++ {
@@ -163,6 +163,7 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 		}
 		vectors[index] = embed.Literal(vector)
 	}
+	padding := strings.Repeat(",0.00000000", embed.Dimension-len(vector))
 	identity := (&fakeEmbedder{}).Identity()
 	withEmbeddingsGraphsBuiltAfter(t, ctx, database, func() {
 		setEmbeddingsTriggers(t, ctx, database, "disable", "meaning_vectors_insert", "meaning_vectors_update")
@@ -187,25 +188,25 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 				  from projects where key like 'CACHES%'`, nil, 5100},
 			{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 				  select 'message_block', 'message/' || m.id || '#b1', m.body, md5(m.body), md5(m.body),
-				         $1, v.embedding::vector, now(), array['b1']
+				         $1, (left(v.embedding, -1) || $3 || ']')::vector, now(), array['b1']
 				  from (select m.*, row_number() over (order by m.issue_key, m.body) as n
 				          from messages m join issues i on i.key = m.issue_key
 				         where i.project_key = 'CACHE' or i.project_key like 'CACHES%') m
 				  join unnest($2::text[]) with ordinality v(embedding, n) using (n)
-				  order by m.issue_key, m.body`, []any{identity, vectors[:5100]}, 5100},
-			{`update embeddings e set embedding = v.embedding::vector, model = $1,
+				  order by m.issue_key, m.body`, []any{identity, vectors[:5100], padding}, 5100},
+			{`update embeddings e set embedding = (left(v.embedding, -1) || $3 || ']')::vector, model = $1,
 				         embedded_hash = e.content_hash, embedded_at = now()
 				  from (select id, ($2::text[])[(row_number() over (order by id))::int] as embedding
 				          from embeddings where kind = 'issue' and (id = 'CACHE-1' or id like 'CACHES%')) v
-				  where e.kind = 'issue' and e.id = v.id`, []any{identity, vectors[5100:5201]}, 101},
+				  where e.kind = 'issue' and e.id = v.id`, []any{identity, vectors[5100:5201], padding}, 101},
 			{`insert into comments (issue_key, author, body)
 				  values ('CACHE-1', '{"kind":"user","id":"alice"}', 'Another vector kind')`, nil, 1},
 			{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 				  select 'comment_block', 'comment/' || c.id || '#b' || v.n, c.body || ' ' || v.n,
-				         md5(c.body || ' ' || v.n), md5(c.body || ' ' || v.n), $1, v.embedding::vector, now(), array['b' || v.n]
+				         md5(c.body || ' ' || v.n), md5(c.body || ' ' || v.n), $1, (left(v.embedding, -1) || $3 || ']')::vector, now(), array['b' || v.n]
 				  from comments c cross join unnest($2::text[]) with ordinality v(embedding, n)
 				  where c.issue_key = 'CACHE-1'
-				  order by v.n`, []any{identity, vectors[5201:]}, commentWindows},
+				  order by v.n`, []any{identity, vectors[5201:], padding}, commentWindows},
 		} {
 			if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
 				tag, err := tx.Exec(ctx, step.sql, step.args...)

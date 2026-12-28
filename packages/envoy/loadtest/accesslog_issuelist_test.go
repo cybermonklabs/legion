@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -599,12 +600,8 @@ func postgresSamples(cores func(i int) float64) []sample {
 // moves the highest minute less than a sustained minute does, though its 5-second peak, the one
 // summary.json keeps, is far above the sustained minute's.
 func TestTheAccessLogJudgeReportsTheStreamsCostBesideItsBudgets(t *testing.T) {
-	production, err := store.ScaledPoolSizes(store.ConnectionsPerTestProcess)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if production.Request != dispatchRequestPool {
-		t.Fatalf("the server's request pool holds %d connections and the report's budget %d", production.Request, dispatchRequestPool)
+	if requests, _ := store.SharedPartsFor(roles.All, store.PoolSizes{}); requests != dispatchRequestPool {
+		t.Fatalf("the server's request pool holds %d connections and the report's budget %d", requests, dispatchRequestPool)
 	}
 	dir := t.TempDir()
 	spikePath, sustainedPath := filepath.Join(dir, "spike.json"), filepath.Join(dir, "sustained.json")
