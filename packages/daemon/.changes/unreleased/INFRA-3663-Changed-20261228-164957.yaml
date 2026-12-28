@@ -4,12 +4,13 @@ body: |-
   Each subagent sends its own GraphQL calls one at a time.
   The prompt says that `gh api graphql` and the `gh pr`, `gh issue` and `gh repo view` commands send GraphQL calls.
   A role fetches the commits it needs into its clone with one `git fetch`, and finds git objects there with `git cat-file` or `git rev-parse`, never through GitHub's API.
-  Toward the 200-call threshold of a batch, a role counts each aliased field and each `nodes(ids:)` ID of a GraphQL query as one call.
+  Toward the 200-call threshold of a batch, a role counts a page of a list, each call of the batch's subagents, and each aliased field and `nodes(ids:)` ID of a GraphQL query as one call.
   A batch runs at most 3 of its REST calls in parallel.
-  After an answer with an error that names a rate limit or abuse detection, a role makes no GitHub call except `gh api rate_limit` until the wait ends.
-  The wait ends at the later of the `Retry-After` time and the reset of a budget at 0, which `gh api --include` and `gh api rate_limit` show.
+  An answer with HTTP 429, an answer with HTTP 403 and `Retry-After`, an error that names a rate limit or abuse detection, and an answer with `x-ratelimit-remaining: 0` each start a wait.
+  During the wait, a role sends no GitHub call except one `gh api rate_limit`.
+  The wait ends at the later of the `Retry-After` time and the reset of the call's budget at 0.
   Without either time, the wait is 60 s, doubled after each further refusal.
-  The role does other work or waits in the shell, then sends the refused call once more.
+  The role does other work or sleeps in the shell, then sends a refused call once more.
   The GitHub-call lines move from "CI reads" to "GitHub App budget".
 time: 2026-12-28T16:49:57Z
 custom:
