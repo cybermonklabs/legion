@@ -256,6 +256,9 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			q.wakeOutsideIssue(source)
 		}
 	}
+	if err := q.applyTriageLabel(ctx, hint); err != nil {
+		return err
+	}
 	return q.apply(ctx, snapshot, hint)
 }
 
