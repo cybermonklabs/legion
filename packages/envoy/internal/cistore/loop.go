@@ -339,7 +339,7 @@ func newSummarizer(store *Store, debounce time.Duration) *summarizer {
 		heldLogged: map[string]heldMark{},
 		verifying:  map[string]verifyWait{},
 		reads:      map[string]readAsk{},
-		restoring:  true,
+		restoring:  false,
 	}
 }
 
