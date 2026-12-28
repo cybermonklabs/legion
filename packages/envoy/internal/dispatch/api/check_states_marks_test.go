@@ -940,20 +940,21 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		rig.ageHead(t, 70)
 		settleOwed(t, rig.checkStatesRig)
 		rig.record(70, eachHeadH1, checkStatesJob, 701, "in_progress", "")
-		rig.awaitDueMark(t, rig.issue)
+		rig.awaitRecordProcessed(t, 70, eachHeadH1)
 		rig.awaitAcked(t, rig.pushed(t, 70, eachHeadH1, eachHeadH4, rig.issue, time.Now()), "the intake acknowledging the move to H4")
 		if head := rig.headOf(t, 70); head != eachHeadH4 {
 			t.Fatalf("#70 is at %.7s after the push, want H4", head)
 		}
 		settleOwed(t, rig.checkStatesRig)
 		rig.record(70, eachHeadH1, checkStatesJob, 701, "completed", "success")
+		wantEachMarked(t, rig, linked, 1, "the run's end at the former head")
 		reconciler := rig.reconciler(t, client, nil)
 		testwait.Until(t, "the verify pass's marks of the former head H1", func() ([2]int, bool) {
 			reconciler.Verify(t.Context())
 			marks := [2]int{dueMarksHeld(t, rig.database, rig.issue), dueMarksHeld(t, rig.database, linked)}
-			return marks, marks[0] > 0 && marks[1] > 0
+			return marks, marks[0] > 1 && marks[1] > 1
 		})
-		wantEachMarked(t, rig, linked, 1, "the verify of the former head")
+		wantEachMarked(t, rig, linked, 2, "the run's end and the verify of the former head")
 		if asked := standIn.askedAbout(eachHeadH1); asked != 0 {
 			t.Fatalf("the verify of the former head asked GitHub %d times about it, want none", asked)
 		}
