@@ -460,7 +460,7 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 				return ciResultRole, true
 			}
 			role, readable := reader.resultRoles[id]
-			return role, readable
+			return role, readable && fields[contracts.CheckResultSourcesField] != nil
 		})
 		if err != nil {
 			return nil, err

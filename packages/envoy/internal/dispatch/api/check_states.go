@@ -481,7 +481,7 @@ func holdsCheckStatesToPublish(ctx context.Context, q queryer, issue string) (bo
 
 func checkStatesSerial(ctx context.Context, q queryer, issue string) (serial int64, mayHide bool, err error) {
 	if err := q.QueryRow(ctx, `
-		select coalesce((select serial from check_state_serials where issue_key = $1), 0), `+store.MayHideSQL+`
+		select coalesce((select serial from check_state_serials where issue_key = $1), 0), coalesce(public.dispatch_privacy_active(), true)
 	`, issue).Scan(&serial, &mayHide); err != nil {
 		return 0, false, fmt.Errorf("read the check states serial of %s: %w", issue, err)
 	}

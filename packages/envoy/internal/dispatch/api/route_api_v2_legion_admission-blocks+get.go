@@ -56,6 +56,9 @@ func (s *server) getLegionAdmissionBlocks(w http.ResponseWriter, r *http.Request
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	for index := range projects {
+		projects[index].ObservedAt = nil
+	}
 	if misses {
 		var keys []string
 		for _, project := range projects {
