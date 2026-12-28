@@ -1,4 +1,4 @@
-package api
+package threads
 
 import (
 	"testing"
@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func TestDirectPersonLoginAcceptsOnlyUsersActingForThemselves(t *testing.T) {
+func TestDirectLoginAcceptsOnlyUsersActingForThemselves(t *testing.T) {
 	t.Parallel()
 	person := model.Actor{Kind: "user", ID: "Alice"}
 	for _, row := range []struct {
@@ -20,8 +20,8 @@ func TestDirectPersonLoginAcceptsOnlyUsersActingForThemselves(t *testing.T) {
 		{"agent acting for a person", model.Actor{Kind: "user", ID: person.ID, Act: &model.ActorAct{}}, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if got := directPersonLogin(row.actor); got != row.want {
-				t.Errorf("directPersonLogin = %q, want %q", got, row.want)
+			if got := DirectLogin(row.actor); got != row.want {
+				t.Errorf("DirectLogin = %q, want %q", got, row.want)
 			}
 		})
 	}

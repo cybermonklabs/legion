@@ -19,8 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -436,6 +436,7 @@ func (resolved commentResolution) routeSuppression() (suppressed bool, suppresse
 
 type commentWrite struct {
 	tx     pgx.Tx
+	lock   store.OwnerLock
 	status *string
 	commentResolution
 }
@@ -515,35 +516,35 @@ func (s *server) beginCommentWrite(ctx context.Context, owner owner, resolved co
 	if err != nil {
 		return commentWrite{}, err
 	}
-	status, err := s.lockCommentOwner(ctx, tx, owner, resolved.route, write)
+	lock, status, err := s.lockCommentOwner(ctx, tx, owner, resolved.route, write)
 	if err != nil {
 		_ = tx.Rollback(ctx)
 		return commentWrite{}, err
 	}
-	return commentWrite{tx: tx, status: status, commentResolution: resolved}, nil
+	return commentWrite{tx: tx, lock: lock, status: status, commentResolution: resolved}, nil
 }
 
 // on a closed issue, which is what write says (refuseClosed).
-func (s *server) lockCommentOwner(ctx context.Context, tx pgx.Tx, owner owner, route commentRoute, write closedWrite) (*string, error) {
-	status, err := s.lockOwnerForWrite(ctx, tx, owner, write)
+func (s *server) lockCommentOwner(ctx context.Context, tx pgx.Tx, owner owner, route commentRoute, write closedWrite) (store.OwnerLock, *string, error) {
+	lock, status, err := holdOwnerForWrite(ctx, tx, owner, write)
 	if err != nil {
-		return nil, err
+		return store.OwnerLock{}, nil, err
 	}
 	if !route.checked {
-		return status, nil
+		return lock, status, nil
 	}
 	var stored *string
 	if err := tx.QueryRow(ctx, `select route from issues where key = $1`, *owner.IssueKey).Scan(&stored); err != nil {
-		return nil, err
+		return store.OwnerLock{}, nil, err
 	}
 	locked := ""
 	if stored != nil {
 		locked = *stored
 	}
 	if locked != route.route {
-		return nil, errStaleResolution
+		return store.OwnerLock{}, nil, errStaleResolution
 	}
-	return status, nil
+	return lock, status, nil
 }
 
 func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner owner) {
@@ -736,7 +737,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	if comment.AskID != nil {
 		kind = "ask"
 	}
-	if err := queuePersonMentions(r.Context(), tx, ledger, inbox.MentionWrite{
+	if err := queuePersonMentions(r.Context(), tx, ledger, threads.Write{
 		ThreadID: commentThread(comment), Kind: kind, ItemKind: "comment", IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID,
 		ID: comment.ID, At: comment.CreatedAt, Author: actor, BodyPeople: parties.bodyPeople,
 	}, parties.people, parties.explicit, &people); err != nil {
@@ -841,6 +842,19 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 	events = append(events, event)
+	if comment.AskID != nil {
+		following, err := asks.FollowAuthor(r.Context(), ledger.Asks, start.lock, *comment.AskID, actor, comment.CreatedAt)
+		if err == nil {
+			err = ledger.Queue(func(b *store.WriteBatch) error {
+				following.QueueCaused(b, graphstore.LatestEvent)
+				return nil
+			})
+		}
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	var intentIDs []string
 	if len(resolvedMentions) > 0 {
 		if err := queueMentionIntents(ledger, comment, resolvedMentions, &intentIDs); err != nil {
@@ -1051,29 +1065,13 @@ func (s *server) queueCommentCreated(
 	if err != nil {
 		return nil, err
 	}
-	var follow asks.PlannedFollow
-	if comment.AskID != nil {
-		if follow, err = asks.PlanFollowAuthor(ctx, tx, *comment.AskID, comment.Author, comment.CreatedAt); err != nil {
-			return nil, err
-		}
+	if stored.unprojected {
+		return event, nil
 	}
-	if err := queue.Queue(func(b *store.WriteBatch) error {
-		if !stored.unprojected {
-			graphstore.QueueCaused(b, stored.written, graphstore.LatestEvent)
-			if err := graphstore.QueueAuthored(b, graphstore.KindComment, comment.ID, comment.Author, comment.CreatedAt, graphstore.LatestEvent); err != nil {
-				return err
-			}
-		}
-		if comment.AskID != nil {
-			if _, err := follow.Queue(b, graphstore.LatestEvent); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	return event, nil
+	return event, queue.Queue(func(b *store.WriteBatch) error {
+		graphstore.QueueCaused(b, stored.written, graphstore.LatestEvent)
+		return graphstore.QueueAuthored(b, graphstore.KindComment, comment.ID, comment.Author, comment.CreatedAt, graphstore.LatestEvent)
+	})
 }
 
 type commentStoreWrite struct {

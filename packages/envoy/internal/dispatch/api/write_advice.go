@@ -530,7 +530,7 @@ func readMovedApprovalRequest(ctx context.Context, q pgx.Tx, ledger *docs.Ledger
 	if ask.State != "open" || ask.Approval == nil {
 		return nil, nil
 	}
-	if !docs.ApprovalAwaitsHandBack(ask.Approval.Documents) {
+	if !asks.AwaitsHandBack(ask.Approval.Documents) {
 		return nil, nil
 	}
 	rows, err := movedApprovalArtifacts(ctx, q, ask.Approval.Documents)

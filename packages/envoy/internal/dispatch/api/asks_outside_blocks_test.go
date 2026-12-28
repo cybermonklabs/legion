@@ -1,11 +1,16 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func outsideAskOfBlock(t *testing.T, asks []outsideAsk, block string) outsideAsk {
@@ -174,6 +179,66 @@ func TestAQuestionBlockThatCannotBeAnAskKeepsItsReasonAndOpensOnceRepaired(t *te
 	if len(asks) != 1 || asks[0].State != "open" || asks[0].Question != "Which path?" ||
 		asJSON(t, asks[0].Options) != `[{"label":"Ship","description":"Release it."},{"label":"Hold","description":"Wait."}]` {
 		t.Fatalf("the repaired block opened %s, want one open ask with both options", asJSON(t, asks))
+	}
+}
+
+func TestAnAskWhoseBlockCannotBeReadStatesEachReasonOnceInTheGraph(t *testing.T) {
+	t.Parallel()
+	rig := newOutsideRig(t)
+	const noQuestion, noLabel = `ask block "path" has an empty question`, `ask block "path" has an option without a label`
+	issue := createOutsideIssue(t, rig.handler, "REASONS", "A block that a browser breaks", "A spec.\n\n"+outsideAskBlock("path", "Which path?\n\n- Ship: Release it."))
+	rig.settle(t, issue.Spec)
+	ask := outsideAskOfBlock(t, outsideAsksOf(t, rig.handler, issue.Key, "all"), "path").ID
+	write := func(question, option string) func(*pmdoc.Node) error {
+		return func(tree *pmdoc.Node) error {
+			for _, block := range tree.Children {
+				if block.ID() != "path" {
+					continue
+				}
+				block.Children[0].Children = nil
+				if question != "" {
+					block.Children[0].Children = []*pmdoc.Node{{Type: "text", Text: question}}
+				}
+				block.Children[1].Children[0].Children[0].Children = []*pmdoc.Node{{Type: "text", Text: option}}
+				return nil
+			}
+			return errors.New("the document holds no block path")
+		}
+	}
+
+	for _, step := range []struct {
+		name   string
+		change func(*pmdoc.Node) error
+		want   []string
+	}{
+		{"the question taken out", write("", "Ship: Release it."), []string{"states " + noQuestion}},
+		{"a save elsewhere", func(tree *pmdoc.Node) error {
+			tree.Children = append(tree.Children, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Typed elsewhere."}}})
+			return nil
+		}, []string{"states " + noQuestion}},
+		{"the question back and the label taken out", write("Which path?", ": Release it."), []string{"states " + noQuestion, "states " + noLabel}},
+		{"the label back", write("Which path?", "Ship: Release it."), []string{"states " + noQuestion, "states " + noLabel, "takes back " + noLabel}},
+	} {
+		peer := connectBrowserPeer(t, rig.documents, issue.Spec)
+		peer.edit(t, step.change)
+		peer.barrier(t)
+		peer.closeAndWait(t)
+		rig.settle(t, issue.Spec)
+
+		rows, err := rig.database.Pool.Query(t.Context(), `
+			select case when asserted then 'states ' else 'takes back ' end || to_id
+			from graph_tuples where from_kind = 'ask' and from_id = $1 and kind = 'invalid' order by seq
+		`, ask)
+		if err != nil {
+			t.Fatalf("after %s read the reasons in the graph: %v", step.name, err)
+		}
+		reasons, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("after %s read the reasons in the graph: %v", step.name, err)
+		}
+		if !slices.Equal(reasons, step.want) {
+			t.Fatalf("after %s the graph has the reasons %q, want %q", step.name, reasons, step.want)
+		}
 	}
 }
 

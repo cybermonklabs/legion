@@ -136,8 +136,8 @@ func (s *server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, t
 	node, err := s.blockReferenceNode(ctx, who, refs.Query{ID: target.ID}, ref)
 	if err != nil {
 		var deleted *artifactDeletedRefusal
-		var refusal *apiError
-		if errors.As(err, &deleted) || (errors.As(err, &refusal) && refusal.code == apicode.NotFound) {
+		var refusal *apicode.Refused
+		if errors.As(err, &deleted) || (errors.As(err, &refusal) && refusal.Code == apicode.NotFound) {
 			return nil
 		}
 		return err

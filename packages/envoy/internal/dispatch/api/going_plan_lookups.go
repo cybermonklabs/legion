@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -196,7 +197,7 @@ func (b *planBackend) claimPermitted(ctx context.Context, issue model.Issue, rel
 }
 
 func goingPlanPermission(err error) error {
-	var refusal *apiError
+	var refusal *apicode.Refused
 	if errors.As(err, &refusal) {
 		return goingplan.Refusal{Reason: refusal.Error()}
 	}
@@ -226,7 +227,7 @@ func (b *planBackend) document(ctx context.Context, issueRef, artifactRef string
 	if issueRef == "" {
 		artifact, err = loadLiveArtifactRowByID(ctx, b.q, artifactRef)
 		if err != nil {
-			var refused *apiError
+			var refused *apicode.Refused
 			if errors.As(err, &refused) || errors.Is(err, pgx.ErrNoRows) {
 				return issue, artifact, planTargetRefusal()
 			}

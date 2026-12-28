@@ -165,7 +165,7 @@ const reopenOwedAskDocuments = `
 						or starts_with(k.resolution->>'reason', $4))))
 	order by a.id`
 
-func (s *Service) MarkReopenOwedAskDocuments(ctx context.Context, issueKey string) error {
+func (s *Service) MarkReopenOwedAskDocuments(ctx context.Context, issueKey string, reopened []string) error {
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return errUnjoined
@@ -179,7 +179,7 @@ func (s *Service) MarkReopenOwedAskDocuments(ctx context.Context, issueKey strin
 		}
 	}
 	rows, err := tx.Query(ctx, reopenOwedAskDocuments, issueKey, SettlementActor.Kind, SettlementActor.ID, SettlementRetractionReason,
-		unsentAsks(ctx, tx).Restored(), authored)
+		reopened, authored)
 	if err != nil {
 		return fmt.Errorf("list the issue's documents whose ask blocks wait for its reopen: %w", err)
 	}
@@ -291,7 +291,7 @@ const dropSettledClosedEditSources = `
 		and not exists (select from doc_settlements_pending p where p.artifact_id = kept.artifact_id)`
 
 func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIssueVersion) error {
-	if err := moveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, latest.stored, nil, latest.mover, nil, true, s.origins); err != nil {
+	if err := moveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, latest.stored, nil, latest.mover, nil, true); err != nil {
 		return err
 	}
 	if err := refuseSecondCarry(ctx, tx, latest.artifactID); err != nil {

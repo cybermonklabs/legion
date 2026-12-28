@@ -1429,7 +1429,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	searchText := strings.TrimSpace(query.Get("q"))
 	if problem := searchTextProblem(searchText); problem != nil {
-		writeError(w, r, problem.code, problem.message)
+		writeError(w, r, problem.Code, problem.Message)
 		return
 	}
 	project := strings.TrimSpace(query.Get("project"))
@@ -1505,13 +1505,13 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, response)
 }
 
-func searchTextProblem(searchText string) *apiError {
+func searchTextProblem(searchText string) *apicode.Refused {
 	if utf8.RuneCountInString(searchText) < 2 && !searchIssueNumberPattern.MatchString(searchText) {
 		return errorf(apicode.InvalidQuery, "q must be at least 2 characters")
 	}
 	if length := text.Units16(searchText); length > contracts.SearchQueryMax {
 		tooLong := capExceededError("q", length, contracts.SearchQueryMax)
-		tooLong.message += "; " + contracts.SearchQueryHint
+		tooLong.Message += "; " + contracts.SearchQueryHint
 		return tooLong
 	}
 	return nil

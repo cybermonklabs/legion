@@ -78,16 +78,8 @@ func (s *server) newAskRewriteDrafts(run askRewriteRun) *askRewriteDrafts {
 		if err := json.Unmarshal(draft, &body); err != nil {
 			return err
 		}
-		var firstText *time.Time
-		err := s.deps.Store.Pool.QueryRow(ctx, `
-			update ask_rewrites set draft = $3,
-				first_text_at = case when $4 then coalesce(first_text_at, now()) else first_text_at end
-			where ask_id = $1 and run = $2 and state = 'rewriting'
-			returning first_text_at`, run.askID, run.run, body, first).Scan(&firstText)
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-			return nil
-		case err != nil:
+		firstText, err := run.stored().Draft(ctx, s.deps.Store.Pool, body, first)
+		if err != nil {
 			return err
 		}
 		if first && firstText != nil {

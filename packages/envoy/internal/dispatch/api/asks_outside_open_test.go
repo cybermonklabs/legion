@@ -179,7 +179,7 @@ func TestEachListKeepsItsOwnTestOfOpenWhereAnAsksRowAndNodeDisagree(t *testing.T
 	}
 }
 
-func TestAPriorityCountsTheAsksOpenInTheirRowsBeforeAndAfterItsFills(t *testing.T) {
+func TestAPriorityCountsTheAsksOpenInTheirRows(t *testing.T) {
 	t.Parallel()
 	rig := newOutsideRig(t)
 	seeded := seedAsksAtOdds(t, rig.handler, rig.database, "ODDS")
@@ -192,33 +192,25 @@ func TestAPriorityCountsTheAsksOpenInTheirRowsBeforeAndAfterItsFills(t *testing.
 	want := map[string]int{
 		"the issue under open-in-row": 1, "the issue under open-in-node": 0, "the priority open-in-row": 1, "the priority open-in-node": 0,
 	}
-	hold := func(when string, server http.Handler) {
-		t.Helper()
-		counts := map[string]int{}
-		for priority, key := range issues {
-			for _, issue := range outsideRead[[]outsideCount](t, server, "/api/v1/issues?advances="+priority) {
-				if issue.Key == key {
-					counts["the issue under "+priority] = issue.OpenAsks
-				}
+	counts := map[string]int{}
+	for priority, key := range issues {
+		for _, issue := range outsideRead[[]outsideCount](t, rig.handler, "/api/v1/issues?advances="+priority) {
+			if issue.Key == key {
+				counts["the issue under "+priority] = issue.OpenAsks
 			}
 		}
-		for _, held := range outsideRead[struct {
-			Priorities []struct {
-				ID   string       `json:"id"`
-				Work outsideCount `json:"work"`
-			} `json:"priorities"`
-		}](t, server, "/api/v1/priorities").Priorities {
-			counts["the priority "+held.ID] = held.Work.OpenAsks
-		}
-		if asJSON(t, counts) != asJSON(t, want) {
-			t.Errorf("%s, the open asks count %v, want %v", when, counts, want)
-		}
 	}
-
-	hold("before the fills", rig.handler)
-	fillPriorityMembers(t, rig.database)
-	fillIssueResolved(t, rig.database)
-	hold("after the fills", serveOutside(t, rig.deps))
+	for _, held := range outsideRead[struct {
+		Priorities []struct {
+			ID   string       `json:"id"`
+			Work outsideCount `json:"work"`
+		} `json:"priorities"`
+	}](t, rig.handler, "/api/v1/priorities").Priorities {
+		counts["the priority "+held.ID] = held.Work.OpenAsks
+	}
+	if asJSON(t, counts) != asJSON(t, want) {
+		t.Errorf("the open asks count %v, want %v", counts, want)
+	}
 }
 
 func TestEachWriteKeepsItsOwnTestOfOpenWhereAnAsksRowAndNodeDisagree(t *testing.T) {

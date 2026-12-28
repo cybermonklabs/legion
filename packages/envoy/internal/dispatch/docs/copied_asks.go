@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -66,7 +67,7 @@ func readCopiedAskSources(
 		var issueKey *string
 		var project, slug, kind string
 		var primary bool
-		ask, err := ScanAsk(found, &issueKey, &project, &slug, &kind, &primary)
+		ask, err := asks.Scan(found, &issueKey, &project, &slug, &kind, &primary)
 		if err != nil {
 			return nil, fmt.Errorf("scan copied ask source: %w", err)
 		}
@@ -141,6 +142,18 @@ func readBlockAsks(
 	if err != nil {
 		return blockAsks{}, err
 	}
+	return blockAsksOf(ctx, tx, artifactID, rows, owner, blocks, copies)
+}
+
+func blockAsksOf(
+	ctx context.Context,
+	tx pgx.Tx,
+	artifactID string,
+	rows map[string]model.Ask,
+	owner *artifactOwner,
+	blocks []askBlock,
+	copies copySourcesRead,
+) (blockAsks, error) {
 	read := blockAsks{rows: rows}
 	unindexed := unindexedAskBlockIDs(blocks, rows)
 	if len(unindexed) == 0 {
@@ -154,9 +167,11 @@ func readBlockAsks(
 		owner = &found
 	}
 	read.owner = owner
-	if read.sources, err = copies(ctx, tx, artifactID, *owner, blocks, unindexed); err != nil {
+	sources, err := copies(ctx, tx, artifactID, *owner, blocks, unindexed)
+	if err != nil {
 		return blockAsks{}, err
 	}
+	read.sources = sources
 	return read, nil
 }
 
@@ -200,7 +215,7 @@ func ownerDocuments(owner artifactOwner) (string, string) {
 func copiedAskSourcesQuery(owner artifactOwner) (string, string) {
 	documents, ownerKey := ownerDocuments(owner)
 	return `
-		select ` + AskColumns + `, place.issue_key, coalesce(place.project_key, ''), coalesce(place.slug, ''),
+		select ` + asks.Columns + `, place.issue_key, coalesce(place.project_key, ''), coalesce(place.slug, ''),
 		       coalesce(place.kind, ''), coalesce(place.is_primary, false)
 		from artifacts d
 		join asks a on a.block_artifact_id = d.id

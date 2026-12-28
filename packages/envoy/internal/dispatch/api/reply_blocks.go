@@ -72,7 +72,7 @@ func (s *server) ownerAddress(ctx context.Context, tx pgx.Tx, owner owner) (issu
 }
 
 func deferredRefusal(err error) (refusal, failure error) {
-	var refused *apiError
+	var refused *apicode.Refused
 	if errors.As(err, &refused) {
 		return err, nil
 	}

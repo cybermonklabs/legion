@@ -122,6 +122,10 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 			write: send(alice, http.MethodPut, "/api/v2/asks/{ask}/state", map[string]any{"state": "answered", "text": "East.", "expected_edited_at": nil}),
 		},
 		{
+			name: "an answer over the person's own", ask: question, answer: "answer East., answered_by alice, decided_by alice, selected []", status: http.StatusOK, events: []string{"ask.answered of the ask"},
+			write: send(alice, http.MethodPut, "/api/v2/asks/{ask}/state", map[string]any{"state": "answered", "text": "East.", "expected_edited_at": nil}),
+		},
+		{
 			name: "an answer to an ask that its node holds declined", ask: question, node: put(bob, declined), answer: "answer East., answered_by alice, decided_by alice, selected []", state: "answered declined", status: http.StatusOK, events: []string{"ask.answered of the ask"},
 			write: send(alice, http.MethodPut, "/api/v2/asks/{ask}/state", map[string]any{"state": "answered", "text": "East.", "expected_edited_at": nil}),
 		},
@@ -270,7 +274,7 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 			}
 			before := len(outsideEventsOf(t, rig.handler, issue.Key))
 			held, heldAt := answer(t, odd)
-			heldState := state(t, odd)
+			heldState, resolution := state(t, odd), facts(t, odd, "resolution")
 
 			answered := row.write(t, issue, odd)
 
@@ -294,11 +298,17 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 			if want := cmp.Or(row.answer, held); holds != want {
 				t.Errorf("the node held %q and holds %q, want %q", held, holds, want)
 			}
+			if row.answer == "none" && holdsAt != "" {
+				t.Errorf("the node holds no answer, and %q of one", holdsAt)
+			}
 			if (holdsAt != heldAt) != (row.answer != "") {
 				t.Errorf("the node held %q and holds %q, want a new time only of a new answer", heldAt, holdsAt)
 			}
 			if stands, want := state(t, odd), cmp.Or(row.state, heldState); stands != want {
 				t.Errorf("the node held the state %q and holds %q, want %q", heldState, stands, want)
+			}
+			if stands := facts(t, odd, "resolution"); row.state == "" && stands != resolution {
+				t.Errorf("the write left the state, and changed its %q to %q", resolution, stands)
 			}
 			if removed := facts(t, odd, "removed_by"); removed != row.removed {
 				t.Errorf("the graph states %q of who removed the block, want %q", removed, row.removed)

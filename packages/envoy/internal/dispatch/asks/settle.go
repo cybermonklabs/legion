@@ -61,7 +61,12 @@ func Recorded(state string, answer *model.AskAnswer, resolution *model.AskResolu
 	return Change{State: state, Answer: answer, Resolution: resolution}
 }
 
-func Settle(ctx context.Context, tx pgx.Tx, askID string, change Change) (model.Ask, error) {
+// SettleAtOnce writes a change of an ask's state at once, under the lock of the ask's row alone, and
+// appends no event. The decisions step and a seed of a test database call it, and nothing else does:
+// Settle is how the server changes a state.
+//
+// kept for one release: decisions-step
+func SettleAtOnce(ctx context.Context, tx pgx.Tx, askID string, change Change) (model.Ask, error) {
 	held, err := readHeldAnswer(ctx, tx, askID, true)
 	if err != nil {
 		return model.Ask{}, err
@@ -89,7 +94,7 @@ type Settled struct {
 	leaves     heldAnswer
 }
 
-func PlanSettle(ctx context.Context, q store.Queryer, askID string, change Change) (Settled, error) {
+func readAndPlanSettle(ctx context.Context, q store.Queryer, askID string, change Change) (Settled, error) {
 	held, err := readHeldAnswer(ctx, q, askID, false)
 	if err != nil {
 		return Settled{}, err
@@ -97,17 +102,17 @@ func PlanSettle(ctx context.Context, q store.Queryer, askID string, change Chang
 	return planSettle(askID, change, held)
 }
 
-func PlanSettleAfter(earlier Settled, change Change) (Settled, error) {
+func planSettleAfter(earlier Settled, change Change) (Settled, error) {
 	return planSettle(earlier.askID, change, earlier.leaves)
 }
 
-type HeldAnswerRead struct {
+type heldAnswerRead struct {
 	askID string
 	held  heldAnswer
 }
 
-func QueueHeldAnswer(b *pgx.Batch, askID string) *HeldAnswerRead {
-	read := &HeldAnswerRead{askID: askID}
+func queueHeldAnswer(b *pgx.Batch, askID string) *heldAnswerRead {
+	read := &heldAnswerRead{askID: askID}
 	b.Queue(heldAnswerStatement(false), heldAnswerArguments(askID)...).QueryRow(func(row pgx.Row) error {
 		var err error
 		read.held, err = scanHeldAnswer(row, askID)
@@ -116,7 +121,7 @@ func QueueHeldAnswer(b *pgx.Batch, askID string) *HeldAnswerRead {
 	return read
 }
 
-func (r *HeldAnswerRead) PlanSettle(change Change) (Settled, error) {
+func (r *heldAnswerRead) planSettle(change Change) (Settled, error) {
 	return planSettle(r.askID, change, r.held)
 }
 
@@ -416,10 +421,10 @@ func AnswerKinds() []string {
 }
 
 func NodeAnswerTuples(id string) string {
-	return NodeAnswerTuplesIn(`graph_tuples`, id)
+	return nodeAnswerTuplesIn(`graph_tuples`, id)
 }
 
-func NodeAnswerTuplesIn(table, id string) string {
+func nodeAnswerTuplesIn(table, id string) string {
 	return graphstore.CurrentTupleReadIn(table,
 		`t.kind, t.to_kind, case when t.to_kind = '`+graphstore.KindValue+`' then '' else t.to_id end`,
 		`t.kind, t.to_kind, t.to_id, t.asserted`,

@@ -175,7 +175,7 @@ const cursorCheckQuery = `
 // through a row: a follow-up under a command's waiting notice decides the command's outcome, so
 // a message the session writes names its parent's in_reply_to too, read through messages; a
 // comment the session writes in an ask's thread makes the session a follower of the ask
-// (asks.PlanFollowAuthor), which writes no ask.follower_added, so it names the ask and its thread;
+// (asks.FollowAuthor), which writes no ask.follower_added, so it names the ask and its thread;
 // a session that renews another session's approval request hands it back (ask.handed_back) and
 // follows it with no ask.follower_added either, so each of the session's own events of an ask
 // names the ask's thread; and a session's reply to a mention brings the mentioned comment into

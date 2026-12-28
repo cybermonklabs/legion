@@ -1,4 +1,6 @@
-package inbox
+// Package threads records what puts a person into a thread of the Inbox, or a thread out of it:
+// the people whom a write names, and the writer's own Reply thread.
+package threads
 
 import (
 	"time"
@@ -10,9 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
-// MentionWrite is the write, and the thread it joins, as the participation triggers see them.
+// Write is the write that names people, and the thread it joins, as the participation triggers see them.
 // An ask's question has no last_reply_id; its answer uses the ask's ID.
-type MentionWrite struct {
+type Write struct {
 	ThreadID   string
 	Kind       string
 	ItemKind   string
@@ -25,10 +27,10 @@ type MentionWrite struct {
 	BodyPeople []string
 }
 
-// RecordMentions queues enrollment after the triggering write and before the event reads the
+// Record queues enrollment after the triggering write and before the event reads the
 // thread's participants. Conflict leaves existing marks and versions to the participation trigger.
-// Result receives the eligible people in request order and the first unknown explicit target, if any.
-func RecordMentions(b *store.WriteBatch, write MentionWrite, people, explicit []string, result func([]string, *string) error) {
+// result receives the eligible people in request order and the first unknown explicit target, if any.
+func Record(b *store.WriteBatch, write Write, people, explicit []string, result func([]string, *string) error) {
 	if len(people) == 0 {
 		return
 	}
@@ -45,7 +47,7 @@ func RecordMentions(b *store.WriteBatch, write MentionWrite, people, explicit []
 	if len(explicit) == 0 {
 		bodyPeople = people
 	}
-	b.Queue("record person mentions", recordMentionsSQL, people, explicit, writer, write.ThreadID,
+	b.Queue("record person mentions", recordSQL, people, explicit, writer, write.ThreadID,
 		write.Kind, write.IssueKey, write.ArtifactID, write.At, id, write.ItemKind, write.ID, actor, bodyPeople).QueryRow(func(row pgx.Row) error {
 		var reached []string
 		var unknown *string
@@ -56,7 +58,7 @@ func RecordMentions(b *store.WriteBatch, write MentionWrite, people, explicit []
 	})
 }
 
-var recordMentionsSQL = `
+var recordSQL = `
 	with candidates as (
 		select named.login, named.position, person.email, person.member_kind
 		from unnest($1::text[]) with ordinality named(login, position)
@@ -96,3 +98,35 @@ var recordMentionsSQL = `
 		on conflict do nothing
 	)
 	select array(select login from reached order by position), (select login from unknown)`
+
+// DirectLogin is the login of a person who writes with no agent in between, or "".
+func DirectLogin(who model.Actor) string {
+	if who.Kind != "user" || who.Act != nil {
+		return ""
+	}
+	return model.CanonicalLogin(who.ID)
+}
+
+const dismissOwnReplySQL = `
+	with dismissed as (
+		update user_threads set dismissed_at = $3, read_through = greatest(read_through, now())
+		where login = $1 and thread_id = $2 and replied_at is not null
+		  and replied_at <= greatest(read_through, now())
+		returning thread_id
+	)
+	select count(*) from dismissed d
+	join user_threads prior on prior.login = $1 and prior.thread_id = d.thread_id
+	where prior.dismissed_at is null`
+
+// DismissOwnReply takes the thread out of the writer's Reply list, since the writer's own act at
+// at answers what it held. dismissed receives how many threads left the list.
+func DismissOwnReply(b *store.WriteBatch, login, thread string, at time.Time, dismissed func(int)) {
+	b.Queue("dismiss the writer's Reply thread", dismissOwnReplySQL, login, thread, at).QueryRow(func(row pgx.Row) error {
+		var count int
+		if err := row.Scan(&count); err != nil {
+			return err
+		}
+		dismissed(count)
+		return nil
+	})
+}

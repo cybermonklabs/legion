@@ -257,7 +257,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if errors.Is(err, issuetree.ErrDocumentOrderOwed) {
 		refusal := errorf(apicode.BlockIndexOwed, "the tree's document order is still being indexed")
-		refusal.retryAfter = blockIndexOwedRetryAfter
+		refusal.RetryAfter = blockIndexOwedRetryAfter
 		err = refusal
 	}
 	if err != nil {

@@ -75,6 +75,10 @@ func TestEachWriteStatesItsRelationsInTheGraph(t *testing.T) {
 			t.Helper()
 			comment(t, issue, ask, another, map[string]any{"body": "The left one."})
 		}},
+		{name: "a comment by the session that asked", want: stated(), ask: question, then: func(t *testing.T, issue outsideIssue, ask string) {
+			t.Helper()
+			comment(t, issue, ask, session, map[string]any{"body": "It has to be today."})
+		}},
 		{name: "a reply by a session that a comment names", want: joined("comment.answered"), ask: question, then: func(t *testing.T, issue outsideIssue, ask string) {
 			t.Helper()
 			named := comment(t, issue, ask, alice, map[string]any{"body": "What do you say?", "mentions": []map[string]any{{"target": "session:" + outsideOddsSession}}})

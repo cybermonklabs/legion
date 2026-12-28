@@ -3,7 +3,6 @@ package asks
 import (
 	"context"
 	"errors"
-	"reflect"
 	"slices"
 	"testing"
 
@@ -12,29 +11,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func TestAReopeningTakesBackTheAnswerQueuedBeforeIt(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	ask := seedFollowLockAsk(t, database)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	writeFollowLockNode(t, database, graphstore.AskNode(ask, "FLOCK", nil, alice, followLockAt))
-	if _, err := database.Pool.Exec(ctx, `update asks set node_kind = $2, node_address = id::text where id = $1`, ask, graphstore.KindAsk); err != nil {
-		t.Fatalf("name the ask's node on its row: %v", err)
-	}
-
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	writes := writequeue.New(tx, writequeue.Hooks{})
-	unsent := NewUnsent(writes)
+	seedIssues(t, database)
+	ask := seedAsk(t, database, question("Who follows?"))
+	x := begin(t, database)
 	for _, settlement := range []struct {
 		change Change
 		leaves string
@@ -42,21 +28,18 @@ func TestAReopeningTakesBackTheAnswerQueuedBeforeIt(t *testing.T) {
 		{Answered(model.AskAnswer{User: alice.ID, Text: new("Ship it on Monday."), At: followLockAt}), StateAnswered},
 		{Reopened(), StateOpen},
 	} {
-		settlement.change.Who, settlement.change.At = alice, followLockAt
-		settled, err := unsent.PlanSettle(ctx, ask, settlement.change)
+		settled, err := x.unsent.planSettle(ctx, ask, by(settlement.change, alice, followLockAt))
 		if err != nil {
 			t.Fatalf("plan the ask %s: %v", settlement.leaves, err)
 		}
-		if err := writes.Queue(settled.Queue); err != nil {
+		if err := x.writes.Queue(settled.Queue); err != nil {
 			t.Fatalf("queue the ask %s: %v", settlement.leaves, err)
 		}
-		if last, planned := unsent.Settled(ask); !planned || last.Ask.State != settlement.leaves {
+		if last, planned := x.unsent.Settled(ask); !planned || last.Ask.State != settlement.leaves {
 			t.Fatalf("the transaction leaves the ask %q (%t), want %s", last.Ask.State, planned, settlement.leaves)
 		}
 	}
-	if err := writes.Commit(ctx); err != nil {
-		t.Fatalf("commit: %v", err)
-	}
+	x.commit()
 
 	rows, err := database.Pool.Query(ctx, NodeAnswerTuples(`$1`), ask)
 	if err != nil {
@@ -79,71 +62,56 @@ func TestAReopeningTakesBackTheAnswerQueuedBeforeIt(t *testing.T) {
 	}
 }
 
-func TestAPartsReadMadeAheadIsNotUsedOnceTheQueueWent(t *testing.T) {
+func TestUnsentAnswersNothingOnceTheQueueWent(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	id := seedFollowLockAsk(t, database)
-	ask := model.Ask{
-		ID: id, IssueKey: new("FLOCK-1"), Author: model.Actor{Kind: "user", ID: "alice"},
-		Question: "Who follows?", State: StateOpen, Options: []model.AskOption{{Label: "The crew"}},
-	}
-	tx, err := database.Pool.Begin(ctx)
+	seedIssues(t, database)
+	document := seedDocument(t, database, "spec")
+	named := model.AskApprovalDocument{ArtifactID: document, Name: "spec", Version: 1, RequestedVersion: 1}
+	block, approval := seedAsk(t, database, blockQuestion(document)), seedAsk(t, database, request(named))
+	quoting := question("Who follows the crew?")
+	quoting.Anchor = &model.Anchor{ArtifactID: document, Quote: "the crew"}
+	quote := seedAsk(t, database, quoting)
+	settleAsk(t, database, approval, withdrawn())
+
+	x := begin(t, database)
+	x.wrote(rewordTo("Who follows the crew?")(ctx, x.unsent, x.lock, block))
+	x.wrote(settleTo(NowReopened(alice, followLockAt))(ctx, x.unsent, x.lock, approval))
+	refreshed, err := RefreshAnchors(ctx, x.unsent, x.lock, []RefreshedAnchor{{ID: quote, Quote: "a crew"}}, alice)
 	if err != nil {
-		t.Fatalf("begin: %v", err)
+		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
-	writes := writequeue.New(tx, writequeue.Hooks{})
-	unsent := NewUnsent(writes)
-	ahead := &pgx.Batch{}
-	if err := unsent.QueueReads(ahead, id); err != nil {
-		t.Fatalf("queue the reads of the ask: %v", err)
+	x.wrote(Ask{}, refreshed[0], nil)
+	kept := func() map[string]bool {
+		_, settled := x.unsent.Settled(approval)
+		return map[string]bool{
+			"Blocks": len(x.unsent.Blocks(document)) > 0, "Approval": x.unsent.Approval(document) != nil, "Settled": settled,
+			"Anchors": len(x.unsent.Anchors(document)) > 0,
+		}
 	}
-	if err := tx.SendBatch(ctx, ahead).Close(); err != nil {
-		t.Fatalf("read the ask: %v", err)
+	for reader, answers := range kept() {
+		if !answers {
+			t.Errorf("%s answers nothing while the queue waits", reader)
+		}
 	}
-	before, err := refs.ReadItemIndex(ctx, tx, refs.ItemAsk, id)
-	if err != nil {
-		t.Fatalf("read the ask's parts: %v", err)
-	}
-	reader := refs.NewReader(ctx, tx, ask.Author, "ask", id, text.Origins{})
-	parts, err := refs.PlanAskParts(before, reader, ask, refs.AskIndexedText(ask, false), followLockAt)
-	if err != nil {
-		t.Fatalf("plan the ask's parts: %v", err)
-	}
-	if err := writes.Queue(func(b *store.WriteBatch) error {
-		parts.Queue(b)
-		return nil
-	}); err != nil {
-		t.Fatalf("queue the ask's parts: %v", err)
-	}
-	if err := writes.Send(ctx); err != nil {
+	if err := x.writes.Send(ctx); err != nil {
 		t.Fatalf("send the queue: %v", err)
 	}
-	stored, err := refs.ReadItemIndex(ctx, tx, refs.ItemAsk, id)
-	if err != nil {
-		t.Fatalf("read the ask's parts after the queue went: %v", err)
+	for reader, answers := range kept() {
+		if answers {
+			t.Errorf("%s answers from the queue after it went", reader)
+		}
 	}
-	if reflect.DeepEqual(stored, before) {
-		t.Fatal("the queue changed no part of the ask")
-	}
-	got, err := unsent.Parts(ctx, tx, id)
-	if err != nil {
-		t.Fatalf("the ask's parts after the queue went: %v", err)
-	}
-	if !reflect.DeepEqual(got, stored) {
-		t.Fatalf("the ask's parts after the queue went = %+v, want what its writes left: %+v", got, stored)
+	if _, _, err := rewordTo("Who leads?")(ctx, x.unsent, x.lock, block); !errors.Is(err, writequeue.ErrSealed) {
+		t.Errorf("a write after the queue went: %v, want ErrSealed", err)
 	}
 }
 
-func TestWithoutAQueueUnsentRefusesAPlanAndKeepsNothing(t *testing.T) {
+func TestWithoutAQueueNothingIsWrittenOrKept(t *testing.T) {
 	var unsent *Unsent
-	if err := unsent.QueueReads(&pgx.Batch{}, "ask"); !errors.Is(err, writequeue.ErrNoQueue) {
-		t.Fatalf("queue reads: %v, want ErrNoQueue", err)
+	if _, _, err := rewordTo("Who leads?")(context.Background(), unsent, store.OwnerLock{}, "ask"); !errors.Is(err, writequeue.ErrNoQueue) {
+		t.Fatalf("reword without a queue: %v, want ErrNoQueue", err)
 	}
-	if _, err := unsent.PlanSettle(context.Background(), "ask", Reopened()); !errors.Is(err, writequeue.ErrNoQueue) {
-		t.Fatalf("plan a settlement: %v, want ErrNoQueue", err)
-	}
-	unsent.KeepAnchor("ask", model.Anchor{ArtifactID: "document"})
 	if kept := unsent.Anchors("document"); len(kept) != 0 {
 		t.Fatalf("anchors kept without a queue: %v", kept)
 	}
