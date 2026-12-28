@@ -418,6 +418,9 @@ for (const newPage of [false, true]) {
     );
     traffic.reset();
     const arrived = to.locator(address(moved.key));
+    const leavingControl = from.getByRole("button", { name: `Show the children of ${moved.key}` });
+    await leavingControl.focus();
+    await expect(leavingControl).toBeFocused();
     try {
       await patchIssue(moved.key, { parent: target.key });
       await expect.poll(() => [...held].sort()).toEqual([left.key, source.key].sort());
@@ -426,6 +429,9 @@ for (const newPage of [false, true]) {
         await page.locator(address(moved.key)).count(),
         "the moved child appears once while both former-branch responses are held"
       ).toBe(1);
+      await expect(arrived, "the reparented link does not take focus").not.toBeFocused();
+      await elsewhere.focus();
+      await expect(elsewhere).toBeFocused();
     } finally {
       releaseFrom.resolve();
     }
@@ -434,6 +440,10 @@ for (const newPage of [false, true]) {
       await expect(from.locator(address(moved.key))).toHaveCount(0);
     });
     await expect(page.locator(address(moved.key))).toHaveCount(1);
+    await expect(
+      elsewhere,
+      "late former-branch reads leave the reader's focus in place"
+    ).toBeFocused();
     await expect(from.getByText("0/1 done", { exact: true })).toBeVisible();
     await expect(from.getByRole("button", { name: /the children of/ })).toHaveCount(0);
     await expect(to.getByText("1/4 done", { exact: true })).toBeVisible();

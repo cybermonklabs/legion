@@ -56,15 +56,20 @@ function pagesHold(data: unknown, key: string): boolean {
   );
 }
 
+function issueState(client: QueryClient, key: string) {
+  return (
+    client.getQueryState<IssueDetails>(["issue", key]) ??
+    client.getQueryState<IssueDetails>(["issue", key, "full"])
+  );
+}
+
 // Older live removals name the former parent but not its ancestors. Ignore invalidated
 // branches: they can still contain a child from an earlier move.
 function formerChain(client: QueryClient, key: string): ReadonlySet<string> {
   const chain = new Set([key]);
   const branches = client.getQueryCache().findAll({ queryKey: childBranchKey });
   for (const item of chain) {
-    const detail =
-      client.getQueryState<IssueDetails>(["issue", item]) ??
-      client.getQueryState<IssueDetails>(["issue", item, "full"]);
+    const detail = issueState(client, item);
     const above = detail?.data?.parent;
     if (!detail?.isInvalidated && typeof above === "string") {
       chain.add(above);
@@ -79,9 +84,7 @@ function formerChain(client: QueryClient, key: string): ReadonlySet<string> {
       if (!holds && data?.pages.at(-1)?.remaining) {
         // The issue read can identify a child on an unread page. Its departure still
         // changes the remaining count.
-        const issue =
-          client.getQueryState<IssueDetails>(["issue", parent]) ??
-          client.getQueryState<IssueDetails>(["issue", parent, "full"]);
+        const issue = issueState(client, parent);
         if (!issue?.isInvalidated) {
           holds = issue?.data?.children?.some((child) => child.key === item) === true;
         }
@@ -128,11 +131,28 @@ export async function readLegacyChildRemovalAncestors(
   const cached = client.getQueryCache().findAll({ queryKey: childBranchKey });
   if (cached.length === 0) return [];
   const chain = formerChain(client, key);
+  if (
+    cached.every((branch) => {
+      const parent = branch.queryKey[childBranchKey.length];
+      const pages = (branch.state.data as InfiniteData<IssueTreeRead> | undefined)?.pages;
+      return (
+        typeof parent === "string" &&
+        !chain.has(parent) &&
+        !branch.state.isInvalidated &&
+        pages?.at(-1)?.remaining === 0 &&
+        pages.every((page) =>
+          page.nodes.every(({ child }) => child != null && child.subtree_total === 1)
+        )
+      );
+    })
+  ) {
+    return [];
+  }
   const visited = new Set(chain);
   const targets: RefreshTarget[] = [];
   let item = [...chain].at(-1);
   while (item !== undefined && !signal.aborted) {
-    const detail = client.getQueryState<IssueDetails>(["issue", item]);
+    const detail = issueState(client, item);
     if (detail?.data?.parent === null && !detail.isInvalidated) break;
     const response = await api
       .get(

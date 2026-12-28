@@ -1,7 +1,12 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 
-import { childBranchKey, refreshChildIssuePages } from "./issue-child-branch";
+import { api } from "./client";
+import {
+  childBranchKey,
+  readLegacyChildRemovalAncestors,
+  refreshChildIssuePages,
+} from "./issue-child-branch";
 import { refreshQueries } from "./query-refresh";
 import type { DispatchEvent } from "./types";
 
@@ -41,6 +46,36 @@ describe("the child branches a live event reads again", () => {
     expect(changed.map(({ queryKey }) => queryKey)).toEqual([
       [...childBranchKey, "ROOT-1", "ROOT-1"],
     ]);
+  });
+
+  test("a removal outside complete leaf pages makes no ancestry request", async () => {
+    const client = new QueryClient();
+    const key = [...childBranchKey, "VIEW-1", "VIEW-1"];
+    const cacheChild = (subtreeTotal: number) => {
+      client.setQueryData(key, {
+        pages: [{ nodes: [{ child: { key: "VIEW-2", subtree_total: subtreeTotal } }], remaining: 0 }],
+      });
+    };
+    const removed = {
+      type: "child.removed",
+      issue_key: "FROM-1",
+      payload: { child_key: "FROM-2" },
+    } as Extract<DispatchEvent, { type: "child.removed" }>;
+    const read = spyOn(api, "get").mockRejectedValue(new Error("no visible parent"));
+    const signal = new AbortController().signal;
+    try {
+      cacheChild(3);
+      await readLegacyChildRemovalAncestors(client, removed, signal);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(read.mock.calls[0]?.[1]).toEqual({ key: "FROM-1" });
+
+      read.mockClear();
+      cacheChild(1);
+      await readLegacyChildRemovalAncestors(client, removed, signal);
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      read.mockRestore();
+    }
   });
 
   test("the projected removal reaches hidden ancestors without following a stale previous home", () => {

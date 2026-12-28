@@ -502,6 +502,7 @@ filegroup(
         "e2e/harness-signin.ts",
         "e2e/harness-start.ts",
         "e2e/http-relay.ts",
+        "e2e/issue-page-option.ts",
         "e2e/keyed-writes.ts",
         "e2e/local-instance-support.ts",
         "e2e/loopback-listener.ts",
@@ -633,7 +634,7 @@ filegroup(
         "web/tsconfig.test.json",
         "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",
-        "//packages/design:contrast_inputs",
+        "//packages/design:srcs",
         "//packages/envoy-client:srcs",
         "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
         "//packages/proof-editor:srcs",
@@ -1620,7 +1621,7 @@ _CROSS_BUILD_EARLIER_INPUT = "safe delete: (earlier page keeps its rows: a page 
 
 _CROSS_BUILD_STALE_RECONNECT = "safe delete: earlier page keeps its rows: stale count-0 reconnect"
 
-_CROSS_BUILD_TRANSPORT = "works against the server"
+_CROSS_BUILD_TRANSPORT = "works against the server|W17 prior socket refreshes"
 
 _CROSS_BUILD_STORE = "while a writer holds the document|safe delete: store across processes:"
 
