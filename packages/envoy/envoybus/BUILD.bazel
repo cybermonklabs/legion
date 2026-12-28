@@ -6,11 +6,15 @@ go_library(
         "connect.go",
         "doc.go",
         "private_projects.go",
+        "requests.go",
         "rooms.go",
     ],
     importpath = "github.com/sjawhar/envoy/envoybus",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/internal/bus"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
+    ],
 )
 
 go_test(
@@ -21,6 +25,7 @@ go_test(
         "private_projects_test.go",
         "prompt_reconnect_test.go",
         "recorder_test.go",
+        "requests_test.go",
         "rooms_test.go",
     ],
     data = glob(["testdata/**"]),
@@ -31,6 +36,7 @@ go_test(
         "@com_github_stretchr_testify//require",
     ] + select({
         "@rules_go//go/platform:aix": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/goroutinetest",
@@ -45,6 +51,7 @@ go_test(
             "@org_golang_x_crypto//chacha20poly1305",
         ],
         "@rules_go//go/platform:android": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/goroutinetest",
@@ -59,6 +66,7 @@ go_test(
             "@org_golang_x_crypto//chacha20poly1305",
         ],
         "@rules_go//go/platform:darwin": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/goroutinetest",
@@ -73,6 +81,7 @@ go_test(
             "@org_golang_x_crypto//chacha20poly1305",
         ],
         "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/goroutinetest",
@@ -87,6 +96,7 @@ go_test(
             "@org_golang_x_crypto//chacha20poly1305",
         ],
         "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/goroutinetest",
@@ -101,6 +111,7 @@ go_test(
             "@org_golang_x_crypto//chacha20poly1305",
         ],
         "@rules_go//go/platform:illumos": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/goroutinetest",
@@ -115,6 +126,7 @@ go_test(
             "@org_golang_x_crypto//chacha20poly1305",
         ],
         "@rules_go//go/platform:ios": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/goroutinetest",
@@ -129,6 +141,7 @@ go_test(
             "@org_golang_x_crypto//chacha20poly1305",
         ],
         "@rules_go//go/platform:linux": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/goroutinetest",
@@ -143,6 +156,7 @@ go_test(
             "@org_golang_x_crypto//chacha20poly1305",
         ],
         "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/goroutinetest",
@@ -157,6 +171,7 @@ go_test(
             "@org_golang_x_crypto//chacha20poly1305",
         ],
         "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/goroutinetest",
@@ -171,6 +186,7 @@ go_test(
             "@org_golang_x_crypto//chacha20poly1305",
         ],
         "@rules_go//go/platform:solaris": [
+            "//packages/envoy/clock/clocktest",
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/contracts",
             "//packages/envoy/internal/goroutinetest",
