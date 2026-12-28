@@ -221,6 +221,7 @@ go_test(
         "sign_off_queue_test.go",
         "spawn_agent_test.go",
         "stale_contract_test.go",
+        "stale_relaunch_stop_test.go",
         "stallbackstop_test.go",
         "standing_test.go",
         "start_failure_test.go",

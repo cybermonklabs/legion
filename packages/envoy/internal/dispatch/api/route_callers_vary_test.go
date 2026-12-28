@@ -175,9 +175,9 @@ var callerValueChecks = []callerValueCheck{
 			return v.send(t, built.send, built.target)
 		}},
 	{code: apicode.RunReportForbidden, check: "the exact session bound to the requested task launch (getTaskLaunch)",
-		value: "the stored launch's worker session",
-		why:   "a proved session can receive work for a launch bound to that session",
-		mounts: []string{taskLaunchReadRow},
+		value:   "the stored launch's worker session",
+		why:     "a proved session can receive work for a launch bound to that session",
+		mounts:  []string{taskLaunchReadRow},
 		witness: callerMounted{mount: taskLaunchReadRow},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
@@ -196,9 +196,9 @@ var callerValueChecks = []callerValueCheck{
 			return v.send(t, built.send, built.target)
 		}},
 	{code: apicode.RunReportForbidden, check: "the daemon of the team that took the exact task attempt (RecordTaskLaunchExecution)",
-		value: "the attempt's stored team project",
-		why:   "the daemon's proven project must match the launch's executing team",
-		mounts: []string{"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution"},
+		value:   "the attempt's stored team project",
+		why:     "the daemon's proven project must match the launch's executing team",
+		mounts:  []string{"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution"},
 		witness: callerMounted{server: callerServer{public: true}, mount: "PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution"},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)

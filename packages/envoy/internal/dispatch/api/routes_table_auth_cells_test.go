@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -103,7 +104,8 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	broker := ciphertokentest.NewStubBroker(t)
+	handler, database, _ := newTestServer(t, testServerOptions{brokerTokens: stubBrokerTokens(t, broker)})
 	anonymous := authProbe{name: "anonymous caller"}
 	cookie := authProbe{name: "cookie caller", header: "X-Dispatch-User", value: "alice"}
 	bearer := authProbe{name: "shared bearer", header: "Authorization", value: "Bearer agent-token", personless: true}
@@ -120,6 +122,33 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	withSettings := token("token holding person, approve and settings", model.ScopePerson, model.ScopeApprove, model.ScopeSettings)
 	createTestProject(t, handler, "TEST")
 	document := createProjectDocument(t, handler, "TEST", "Subscriber caller rule", "# Subscribers\n")
+	issue := createTestIssue(t, handler, "AUTH", "Route caller policy")
+	signed := newBrokerCaller(t)
+	provenDaemon := authProbe{name: "broker-proven daemon of AUTH", brokerToken: "route-auth-daemon"}
+	broker.Says(provenDaemon.brokerToken, liveDaemonTokenOf(signed.jkt, "AUTH"))
+	provenWorker := authProbe{name: "broker-proven worker of AUTH", brokerToken: "route-auth-worker"}
+	worker := liveNamedToken(signed.jkt)
+	worker.Session, worker.Projects = "ses_route_auth_work01", []string{"AUTH"}
+	broker.Says(provenWorker.brokerToken, worker)
+	policyPath := strings.NewReplacer("{key}", issue, "{run}", "00000000-0000-0000-0000-000000000002", "{task}", "missing-task")
+	sendProbe := func(t *testing.T, route apiRoute, caller authProbe, target, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(route.Method, target, strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		if caller.header != "" {
+			request.Header.Set(caller.header, caller.value)
+		}
+		if caller.brokerToken != "" {
+			request = signed.presenting(t, route.Method, target, caller.brokerToken, json.RawMessage(body))
+		}
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			answered <- response
+		}()
+		return testwait.Receive(t, fmt.Sprintf("the %s's probe of %s %s to answer", caller.name, route.Method, route.Pattern), answered)
+	}
 	probe := func(t *testing.T, route apiRoute, caller authProbe) *httptest.ResponseRecorder {
 		t.Helper()
 		body := routeProbeBody(route)
@@ -130,18 +159,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		if route.Caller.Kind == callerSubscriptionRemover && patternNames(route.Pattern, "id") {
 			target = strings.Replace(target, "00000000-0000-0000-0000-000000000001", document.ID, 1)
 		}
-		request := httptest.NewRequest(route.Method, target, strings.NewReader(body))
-		request.Header.Set("Content-Type", "application/json")
-		if caller.header != "" {
-			request.Header.Set(caller.header, caller.value)
-		}
-		answered := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			answered <- response
-		}()
-		return testwait.Receive(t, fmt.Sprintf("the %s's probe of %s %s to answer", caller.name, route.Method, route.Pattern), answered)
+		return sendProbe(t, route, caller, target, body)
 	}
 	expectAdmitted := func(t *testing.T, route apiRoute, caller authProbe) {
 		t.Helper()
@@ -160,17 +178,25 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 			t.Fatalf("%s %s states %s but admits the %s: %d %s", route.Method, route.Pattern, route.Caller.Kind, caller.name, response.Code, response.Body.String())
 		}
 	}
-	expectRefusedWith := func(t *testing.T, route apiRoute, caller authProbe, status int, code apicode.Code) {
+	expectAnswer := func(t *testing.T, route apiRoute, caller authProbe, response *httptest.ResponseRecorder, status int, code apicode.Code) {
 		t.Helper()
-		response := probe(t, route, caller)
 		var body struct {
 			Code string `json:"code"`
 		}
 		_ = json.Unmarshal(response.Body.Bytes(), &body)
-		if response.Code != status || !answersCode(body.Code, code) {
+		if response.Code != status || !code.IsZero() && !answersCode(body.Code, code) {
 			t.Fatalf("%s %s states %s but answers the %s %d %s, want %d %s", route.Method, route.Pattern, route.Caller.Kind, caller.name,
 				response.Code, response.Body.String(), status, code)
 		}
+	}
+	expectRefusedWith := func(t *testing.T, route apiRoute, caller authProbe, status int, code apicode.Code) {
+		t.Helper()
+		expectAnswer(t, route, caller, probe(t, route, caller), status, code)
+	}
+	expectPolicyAnswer := func(t *testing.T, route apiRoute, caller authProbe, body string, status int, code apicode.Code) {
+		t.Helper()
+		target := routeProbePath(policyPath.Replace(route.Pattern))
+		expectAnswer(t, route, caller, sendProbe(t, route, caller, target, body), status, code)
 	}
 	for _, route := range (&server{}).routes() {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
@@ -202,7 +228,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 			case callerBearer:
 				expectRefusedWith(t, route, cookie, http.StatusForbidden, rule.refusalCode())
 				expectAdmitted(t, route, bearer)
-			case callerLegionDaemon, callerRoleHolderDaemon, callerIssuePlan:
+			case callerLegionDaemon, callerRoleHolderDaemon:
 				for _, caller := range []authProbe{cookie, personal, personOnly, withP0, bearer} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
 				}
@@ -217,11 +243,52 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				for _, caller := range []authProbe{bearer, daemon, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusBadRequest, apicode.ActorKind)
 				}
+			case callerIssuePlan:
+				const positional = `{"actor":{"kind":"session","id":"legion-daemon:AUTH"},"generation":1,"source":"default","tasks":[{"id":"legacy","steps":["tester"]}]}`
+				const task = `{"actor":{"kind":"session","id":"legion-daemon:AUTH"},"generation":2,"source":"default","tasks":[{"id":"review","role":"reviewer"}]}`
+				const taskWithoutRole = `{"actor":{"kind":"session","id":"legion-daemon:AUTH"},"generation":2,"source":"default","tasks":[{"id":"review","attests":[]}]}`
+				for _, body := range []string{positional, task, taskWithoutRole} {
+					expectPolicyAnswer(t, route, anonymous, body, http.StatusUnauthorized, apicode.NoIdentity)
+					for _, caller := range []authProbe{cookie, personal, personOnly, withP0} {
+						expectPolicyAnswer(t, route, caller, body, http.StatusForbidden, apicode.StepWriter)
+					}
+				}
+				wrongActor := strings.Replace(positional, "legion-daemon:AUTH", "s2", 1)
+				expectPolicyAnswer(t, route, bearer, wrongActor, http.StatusForbidden, apicode.StepWriter)
+				expectPolicyAnswer(t, route, bearer, positional, http.StatusOK, apicode.Code{})
+				expectPolicyAnswer(t, route, bearer, task, http.StatusForbidden, apicode.StepWriter)
+				expectPolicyAnswer(t, route, bearer, taskWithoutRole, http.StatusForbidden, apicode.StepWriter)
+				expectPolicyAnswer(t, route, provenDaemon, taskWithoutRole, http.StatusBadRequest, apicode.PlanInput)
+				for _, caller := range []authProbe{cookie, personal, personOnly, withP0, bearer} {
+					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
+				}
+				expectAdmitted(t, route, daemon)
 			case callerTaskExecutionDaemon:
+				const body = `{"binding_id":"00000000-0000-0000-0000-000000000003","team_run":"00000000-0000-0000-0000-000000000004","execution_model":"probe"}`
+				expectPolicyAnswer(t, route, anonymous, body, http.StatusUnauthorized, apicode.NoIdentity)
+				for _, caller := range []authProbe{cookie, personal, personOnly, withP0, bearer, provenWorker} {
+					expectPolicyAnswer(t, route, caller, body, http.StatusForbidden, apicode.RunReportForbidden)
+				}
+				expectPolicyAnswer(t, route, provenDaemon, body, http.StatusNotFound, apicode.RunReportMissing)
 				for _, caller := range []authProbe{cookie, bearer, daemon, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
 				}
 			case callerTaskRelease:
+				var body string
+				switch route.Pattern {
+				case "/api/v2/issues/{key}/tasks/{task}/release/close":
+					body = `{"team_run":"00000000-0000-0000-0000-000000000004","attempt":"00000000-0000-0000-0000-000000000005"}`
+				case "/api/v2/issues/{key}/tasks/{task}/release/open":
+					body = `{"team_run":"00000000-0000-0000-0000-000000000004","release_id":"00000000-0000-0000-0000-000000000005","ended":[]}`
+				default:
+					t.Fatalf("no release request fixture for %s %s", route.Method, route.Pattern)
+				}
+				expectPolicyAnswer(t, route, anonymous, body, http.StatusUnauthorized, apicode.NoIdentity)
+				for _, caller := range []authProbe{personal, personOnly, withP0, bearer, provenWorker} {
+					expectPolicyAnswer(t, route, caller, body, http.StatusForbidden, apicode.RunReportForbidden)
+				}
+				expectPolicyAnswer(t, route, cookie, body, http.StatusNotFound, apicode.RunReportMissing)
+				expectPolicyAnswer(t, route, provenDaemon, body, http.StatusNotFound, apicode.RunReportMissing)
 				expectAdmitted(t, route, cookie)
 				for _, caller := range []authProbe{bearer, daemon, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
@@ -303,7 +370,63 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	}
 }
 
+func TestPlanPutsKeepCallerAndVisibilityPrecedence(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	public := rig.issue(t, brokerTestProject, "Public plan issue", nil)
+	hidden := rig.issue(t, privateTestProject, "Private plan issue", nil)
+	rig.makePrivate(t)
+	wantStatus(t, "read the private issue as its owner", rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+hidden, nil), http.StatusOK)
+
+	const workerSession = "ses_route_plan_worker"
+	worker := liveNamedToken(rig.caller.jkt)
+	worker.Session = workerSession
+	rig.broker.Says("plan-worker", worker)
+	elsewhere := personScopedTokenAnswer(rig.caller.jkt)
+	elsewhere.Session, elsewhere.Projects = "ses_route_plan_else", []string{privateTestProject}
+	rig.broker.Says("plan-person-elsewhere", elsewhere)
+	rig.broker.Says("plan-daemon", liveDaemonTokenOf(rig.caller.jkt, brokerTestProject))
+
+	cases := []struct {
+		name, issue, token, actor string
+		status                    int
+		code                      string
+	}{
+		{"ordinary proven session", public, "plan-worker", workerSession, http.StatusForbidden, "STEP_WRITER"},
+		{"person named for another project", public, "plan-person-elsewhere", "legion-daemon:BRK", http.StatusForbidden, "STEP_WRITER"},
+		{"hidden private issue", hidden, "", "legion-daemon:" + privateTestProject, http.StatusNotFound, "ISSUE_NOT_FOUND"},
+		{"proven daemon with a different body actor", public, "plan-daemon", workerSession, http.StatusForbidden, "ACTOR_SESSION_MISMATCH"},
+	}
+	forms := []struct {
+		name string
+		task map[string]any
+	}{
+		{"positional", map[string]any{"id": "review", "steps": []string{"reviewer"}}},
+		{"task", map[string]any{"id": "review", "role": "reviewer"}},
+	}
+	for _, version := range []string{"v1", "v2"} {
+		for _, tc := range cases {
+			for _, form := range forms {
+				t.Run(version+"/"+tc.name+"/"+form.name, func(t *testing.T) {
+					path := "/api/" + version + "/issues/" + tc.issue + "/plans/00000000-0000-0000-0000-000000000001"
+					body := map[string]any{
+						"actor":      map[string]string{"kind": "session", "id": tc.actor},
+						"generation": 1, "source": "default", "tasks": []map[string]any{form.task},
+					}
+					var response *httptest.ResponseRecorder
+					if tc.token == "" {
+						response = sessionRequest(t, rig.handler, http.MethodPut, path, body)
+					} else {
+						response = rig.send(t, tc.token, http.MethodPut, path, body)
+					}
+					requireRefused(t, response, tc.status, tc.code)
+				})
+			}
+		}
+	}
+}
+
 type authProbe struct {
-	name, header, value, session string
-	personless                   bool
+	name, header, value, session, brokerToken string
+	personless                                bool
 }

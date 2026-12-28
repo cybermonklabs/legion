@@ -24450,7 +24450,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseRefusesAFootnoteDefinitionInsideAnother"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseRefusesALineTheBrowserReadsAsBlockHTML"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseRefusesAListWithNoRoomForItsItem"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseRefusesAMebibyteOfQuotesInBoundedTime"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseRefusesAReferenceMatchingItsDefinitionOnlyAsWritten"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseRefusesARowHoldingMoreCellsThanItsTable"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestParseRefusesAnUnsupportedDirectiveInTheDeepestQuoteForWhatItIs"]	300	-
@@ -26742,8 +26741,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/testtmp:testtmp_test	go	["TestPlaceFallsBackFromAFirstBaseThatHoldsNoDirectory"]	300	-
 //packages/envoy/internal/testtmp:testtmp_test	go	["TestPlaceFallsBackFromAFirstBaseTooLongAndRemovesTheDirectoryItMadeThere"]	300	-
 //packages/envoy/internal/testtmp:testtmp_test	go	["TestPlaceMakesItsDirectoryUnderTMPDIR"]	300	-
-//packages/envoy/internal/textcheck:textcheck_cipher_deps_test	go	["TestTheAgentSecretsClientEnvironmentReadsAreListed"]	900	-
-//packages/envoy/internal/textcheck:textcheck_test	go	["TestNoReaderBypassesTheSettingsTable"]	900	-
 //packages/envoy/internal/topology/realhub:realhub_test	go	["TestGoogleTopologyApplyAndReceiverOnARealHub"]	300	-
 //packages/envoy/internal/topology/realhub:realhub_test	go	["TestTopologyCommandsOnARealHub"]	300	-
 //packages/envoy/listenerwire/native:native_test	go	["TestEachRecordsEncodedMaximumIsItsMaximalRecordsLength"]	300	-

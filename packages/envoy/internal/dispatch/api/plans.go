@@ -1,9 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -93,12 +95,23 @@ func (s *server) gateIssuePlan(route apiRoute, next http.HandlerFunc) http.Handl
 		if route.decoded() {
 			input = v2Body[planRecordInput](r)
 		} else {
+			if refusal := jsonContentTypeRefusal(r); refusal != nil {
+				s.writeHandlerError(w, r, refusal)
+				return
+			}
+			data, err := readBounded(r, route.BodyLimit)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(data))
 			body, err := readJSONBody(r, &input, route.BodyLimit.Bytes, route.BodyLimit.TooLarge)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
 			logUndeclaredMembers(r, &input, body)
+			r.Body = io.NopCloser(bytes.NewReader(data))
 			r = r.WithContext(context.WithValue(r.Context(), admittedPlanBodyKey{}, input))
 		}
 		key := r.PathValue("key")

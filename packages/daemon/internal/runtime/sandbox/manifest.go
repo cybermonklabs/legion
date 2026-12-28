@@ -243,6 +243,7 @@ type launch struct {
 	kept             *keptPod
 	gatewayMark      gatewayMark
 	pool             bool
+	workDiskNonce    string
 }
 
 type gatewayMark struct {
@@ -713,6 +714,9 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 	if l.virtual != nil {
 		spec.SecurityContext.SeccompProfile = &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}
 	}
+	if work := l.blockWork(); work != nil {
+		r.withIssueBlockWork(l, work, &spec)
+	}
 	for i := range spec.InitContainers {
 		kubeletLiteral(&spec.InitContainers[i])
 	}
@@ -724,6 +728,9 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 		podShapeAnnotation:        r.podShapes[l.shapeKey()],
 		contractAnnotation:        strconv.Itoa(r.contracts.Daemon),
 		gatewayClassSeqAnnotation: strconv.FormatInt(l.gatewayMark.seq, 10),
+	}
+	if l.blockWork() != nil && l.workDiskNonce != "" {
+		annotations[workDiskFormat] = l.workDiskNonce
 	}
 	if l.kind.asksExtendedRunTime(r) {
 		annotations[safeToEvictAnnotation] = "false"

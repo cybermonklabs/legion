@@ -58,24 +58,11 @@ func (w *callerWorld) callOf(t *testing.T, mount callerMount, kind capturedCalle
 	call.hidden = w.hidesTarget(t, mount, presented, call)
 	if strings.HasPrefix(presented.Header.Get("Content-Type"), "application/json") {
 		var body struct {
-			Actor *model.Actor                `json:"actor"`
-			Tasks []map[string]json.RawMessage `json:"tasks"`
+			Actor *model.Actor `json:"actor"`
 		}
 		raw, err := io.ReadAll(presented.Body)
 		call.json = err == nil && json.Unmarshal(raw, &body) == nil
 		call.supplied = body.Actor
-		for _, task := range body.Tasks {
-			for _, name := range []string{"role", "type", "agent", "model", "attests", "workspace", "merges", "repository", "pull_request"} {
-				switch string(task[name]) {
-				case "", "null":
-				case `""`:
-					call.taskPlan = call.taskPlan || name == "workspace"
-				case "0":
-				default:
-					call.taskPlan = true
-				}
-			}
-		}
 	}
 	return call, true
 }
@@ -109,7 +96,6 @@ type callerCall struct {
 	actor    model.Actor
 	human    bool
 	dpop     bool
-	taskPlan bool
 	viewer   model.Viewer
 	hidden   bool
 	supplied *model.Actor
@@ -293,14 +279,7 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 		return callerExpect(call.provesReportSession() && !call.holds(model.ScopePerson) && call.holds(model.ScopeLegionStatus) &&
 			call.proves() == legionDaemonSessionPrefix+project && call.project() == project, true)
 	},
-	callerIssuePlan: func(w *callerWorld, mount callerMount, call callerCall) callerAdmission {
-		if !call.taskPlan || call.holds(model.ScopePerson) {
-			return callerDaemonRule(w, mount, call)
-		}
-		project, _, _ := strings.Cut(call.path["key"], "-")
-		_, namesWriter := call.writer()
-		return callerExpect(namesWriter && call.provesProjectDaemon(project), true)
-	},
+	callerIssuePlan: callerDaemonRule,
 	callerTaskExecutionDaemon: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		return callerExpect(call.provesProjectDaemon(call.project()), true)
 	},
