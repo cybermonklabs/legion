@@ -148,10 +148,24 @@ func (m *followedWakeMemo) project(interval time.Time, sessionID string, read fu
 	return pending.project
 }
 
-func followedWakeOwed(cfg listenerDeliveryHandlerConfig, interval time.Time, key followedWakeKey, overlapsPrivate bool) bool {
+// followedWakeTopic is the topic a followed-topic wake names. Dispatch stores an issue event under
+// both of its subject forms; both name the canonical form, so the two copies make one wake: one
+// memo key, one message id, one report topic, one loss key and one owed record.
+func followedWakeTopic(subject string) string {
+	canonical, _ := contracts.CanonicalTopic(subject)
+	return canonical
+}
+
+func followedWakeKeyOf(sessionID, subject string) followedWakeKey {
+	return followedWakeKey{session: sessionID, subject: followedWakeTopic(subject)}
+}
+
+// followedWakeOwed reads the private-stream check on the raw subject the copy came in on, and the
+// memo on the wake's canonical key.
+func followedWakeOwed(cfg listenerDeliveryHandlerConfig, interval time.Time, sessionID, subject string, overlapsPrivate bool) bool {
 	return cfg.edge == nil &&
-		!(overlapsPrivate && bus.ReachesPrivateStreamSubject(key.session, key.subject, nil)) &&
-		!cfg.followedWakes.stored(interval, key)
+		!(overlapsPrivate && bus.ReachesPrivateStreamSubject(sessionID, subject, nil)) &&
+		!cfg.followedWakes.stored(interval, followedWakeKeyOf(sessionID, subject))
 }
 
 func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, owned []store.Interest) (failed bool) {
@@ -177,11 +191,12 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	}
 	overlapsPrivate := bus.OverlapsPrivateStreamSubject(subject)
 	privateCopyTopic := subject != item.Topic && bus.OverlapsPrivateStreamSubject(item.Topic)
+	topic := followedWakeTopic(item.Topic)
 	wakes := cfg.handoff.wakeStore()
 	report := func(sessionID string) {
-		key := followedWakeKey{session: sessionID, subject: subject}
+		key := followedWakeKeyOf(sessionID, subject)
 		if sessionID == item.SourceSession || (privateCopyTopic && bus.ReachesPrivateStreamSubject(sessionID, item.Topic, nil)) ||
-			!followedWakeOwed(cfg, interval, key, overlapsPrivate) {
+			!followedWakeOwed(cfg, interval, sessionID, subject, overlapsPrivate) {
 			return
 		}
 		if seen != nil {
@@ -205,19 +220,19 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 				})
 				project.count(cfg.wakesWithoutProject, wakeKindFollowed)
 				err := wakes.storeKeyedWake(context.Background(), cfg.clk(), cfg.client, cfg.logger,
-					wakeReport{Kind: wakeKindFollowed, Session: sessionID, Topic: item.Topic, At: now.UnixMilli()},
-					followedWakeID(sessionID, item.Topic, interval), project, message.revisit())
+					wakeReport{Kind: wakeKindFollowed, Session: sessionID, Topic: topic, At: now.UnixMilli()},
+					followedWakeID(sessionID, topic, interval), project, message.revisit())
 				cfg.followedWakes.finish(key, pending, err)
 			} else {
 				<-pending.done
 			}
 			if pending.err != nil && !canRetry {
-				lossKey := followedWakeKey{session: sessionID, subject: item.Topic}
+				lossKey := followedWakeKeyOf(sessionID, item.Topic)
 				if !pending.canRetry && cfg.followedWakes.firstLoss(interval, lossKey, pending) {
 					wakes.countWakeLoss(wakeKindFollowed, message.wakeLossReason())
 				}
 				cfg.logger.DeliveryLog(slog.LevelWarn, "listener followed-topic wake not stored", sessionID, item.Topic, item.EventID, "wake_not_stored",
-					slog.String("dedupe_key", followedWakeID(sessionID, item.Topic, interval)), slog.String("error", pending.err.Error()))
+					slog.String("dedupe_key", followedWakeID(sessionID, topic, interval)), slog.String("error", pending.err.Error()))
 			}
 			return pending.err
 		})
