@@ -68,6 +68,11 @@ func DeclaresDeliveryMode(capabilities []string) bool {
 	return slices.ContainsFunc(capabilities, IsDeliveryMode)
 }
 
+// EnvelopeSources is every source an envelope may carry, as the envelope's schema lists them.
+func EnvelopeSources() []string {
+	return slices.Clone(envelopeWireShape.properties["source"].values)
+}
+
 const MaxSessionQueryIDs = 200
 
 const FaultStatus = http.StatusInternalServerError

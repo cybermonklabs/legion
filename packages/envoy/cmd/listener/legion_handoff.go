@@ -153,7 +153,7 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		return h.client.PublishRetained(ctx, subject, data, msgID)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("publish legion hand-off to %s: %w", subject, err)
+		return nil, &handoffFailed{session: agent.SessionID, err: fmt.Errorf("publish legion hand-off to %s: %w", subject, err)}
 	}
 	handoff.subject, handoff.ack = subject, ack
 	h.logger.Info("listener handed a message to its legion daemon",
@@ -161,6 +161,15 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		slog.Bool("duplicate", handoff.ack.Duplicate))
 	return &handoff, nil
 }
+
+type handoffFailed struct {
+	session string
+	err     error
+}
+
+func (e *handoffFailed) Error() string { return e.err.Error() }
+
+func (e *handoffFailed) Unwrap() error { return e.err }
 
 func (h *legionHandoff) mayHandOff(target legionHandoffTarget) bool {
 	return h != nil && !target.optedOut && target.envelope.Source != "envoy" &&
@@ -189,7 +198,7 @@ func (h *legionHandoff) handOffForRequest(ctx context.Context, target legionHand
 	}
 	record.charge.published(handed.ack, nil)
 	if repeat, duplicate, err = answerHandedOff(ctx, h.client, record, sender, handed, item, target.msgID != ""); err != nil {
-		return nil, nil, false, err
+		return nil, nil, false, &handoffFailed{session: handed.TargetSession, err: err}
 	}
 	if repeat != nil {
 		return nil, repeat, false, nil
