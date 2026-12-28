@@ -692,7 +692,7 @@ func TestTheIntakeMarksTheIssueAtAHeadOwedOnlyWhenItsBatchChangedTheHead(t *test
 		t.Fatalf("store octo-org/octo-repo#41 at %s: %v", head, err)
 	}
 	r.start()
-	awaitOpenHeadsMarked(t, func() []map[string]any { return loggedRecords(r.logs) }, 1)
+	awaitOpenHeadsMarked(t, func() []map[string]any { return loggedRecords(r.logs) }, ciLines, 1)
 	marks := func(delivery, body string) int {
 		t.Helper()
 		if _, err := r.pool.Exec(ctx, `delete from check_states_owed`); err != nil {
