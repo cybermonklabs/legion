@@ -13,6 +13,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight:               sightOwn,
 		Read:                readNoHistory,
 		CallerIntrospection: true,
+		Judge:               &JudgeAdmission{},
+		PublisherReads:      true,
 		Description: "The caller's own named invocation {id}, scoped to its key owner (requestKeyLogin): " +
 			"{id, digest, steps}, with no command member and no stored response body or header. " +
 			"{id} is opaque case-sensitive text of 1 to 128 letters, digits, '.', '_', ':' or '-', never " +

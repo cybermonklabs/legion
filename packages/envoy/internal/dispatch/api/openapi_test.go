@@ -247,7 +247,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 }
 
 // A route the decoder reads, at /api/v2 and at a both-version row's /api/v1 path alike, answers its
-// refusal of an undeclared query key at 400 (queryKeyUnknownBody), and its handler answers plain
+// refusal of an undeclared query key at 400 (QueryKeyUnknownBody), and its handler answers plain
 // refusals at 400 too: the commits row's 400 STEP_INPUT and INVALID_JSON at both of its paths. The
 // default answer covers only the statuses the document does not name, so each operation whose 400
 // names QueryKeyUnknownBody names ErrorBody beside it, in an anyOf, since the rich body carries
@@ -255,7 +255,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	t.Parallel()
-	unknown, plain := openAPISchemaPrefix+"QueryKeyUnknownBody", openAPISchemaPrefix+"ErrorBody"
+	unknown, plain := SchemaPrefix+"QueryKeyUnknownBody", SchemaPrefix+"ErrorBody"
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
 		tree, _ := readOpenAPITreeOf(t, version)
 		paths, _ := tree.(map[string]any)["paths"].(map[string]any)
@@ -458,7 +458,7 @@ func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 			if !names {
 				return schema
 			}
-			schema = openAPIAt(document, "components", "schemas", strings.TrimPrefix(reference, openAPISchemaPrefix))
+			schema = openAPIAt(document, "components", "schemas", strings.TrimPrefix(reference, SchemaPrefix))
 		}
 	}
 	answer := func(method, status string) map[string]any {
@@ -501,7 +501,7 @@ func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 				if !ok {
 					return schema
 				}
-				schema = openAPIAt(document, "components", "schemas", strings.TrimPrefix(ref, openAPISchemaPrefix))
+				schema = openAPIAt(document, "components", "schemas", strings.TrimPrefix(ref, SchemaPrefix))
 			}
 		}
 		prefix := versionPrefix(version)
@@ -639,11 +639,11 @@ func TestWriteRecipientObjectSchemasKeepTheirNames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		name := strings.TrimPrefix(original["$ref"].(string), openAPISchemaPrefix)
+		name := strings.TrimPrefix(original["$ref"].(string), SchemaPrefix)
 		components := emitter.reflector.SpecEns().ComponentsEns()
 		want := maps.Clone(components.Schemas[name])
 		properties := maps.Clone(want["properties"].(map[string]any))
-		properties["write_recipients"] = map[string]any{"$ref": openAPISchemaPrefix + "WriteRecipients"}
+		properties["write_recipients"] = map[string]any{"$ref": SchemaPrefix + "WriteRecipients"}
 		want["properties"] = properties
 		for attempt := range 3 {
 			answer, err := emitter.recipientAnswer(original)

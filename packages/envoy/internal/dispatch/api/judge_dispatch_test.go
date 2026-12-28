@@ -527,7 +527,7 @@ func TestCallerIntrospectionKeepsEachServiceShapeCondition(t *testing.T) {
 					request := httptest.NewRequest(route.Method, readOnlyProbePath(route.Pattern), nil)
 					request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor}))
 					ran := 0
-					gate := f.rig.served.refuseLimitedToken(name, route, func(http.ResponseWriter, *http.Request) { ran++ })
+					gate := f.rig.served.refuseLimitedToken(route, func(http.ResponseWriter, *http.Request) { ran++ })
 					response := httptest.NewRecorder()
 					withAPIVersion(route.Version, gate).ServeHTTP(response, request)
 					if got := refusalAnswered(response); got != want || ran != 0 {

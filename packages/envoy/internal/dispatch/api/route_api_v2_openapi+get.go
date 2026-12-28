@@ -12,9 +12,9 @@ const OpenAPIV2Path = "/api/v2" + openAPIV2Pattern
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: openAPIV2Pattern, Caller: callerRule{Kind: callerNone}, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/openapi", Caller: callerRule{Kind: callerNone}, Versions: onlyV2,
 		Sight: sightDeployment,
-		Read:  readNoHistory, CallerIntrospection: true,
+		Read:  readNoHistory, CallerIntrospection: true, Judge: &JudgeAdmission{}, PublisherReads: true,
 		Description: "Read the OpenAPI 3.1 document of this server's mounted /api/v2 routes, from the emitter that " +
 			"writes the committed entries: a server without test hooks lists none. The whole-document " +
 			"x-dispatch-invocations member is false in the static entries; the served document sets it from " +

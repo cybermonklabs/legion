@@ -153,35 +153,38 @@ async function landingSettled(
 }
 
 async function markLanded(page: Page, markId: string): Promise<void> {
+  await expect(markSpan(page, markId)).toBeInViewport({ timeout: 0 });
   await expect
-    .poll(async () =>
-      markSpan(page, markId)
-        .first()
-        .evaluate((element) => {
-          const toGo = (scroll: number, limit: number, offset: number) =>
-            Math.abs(Math.min(Math.max(scroll + offset, 0), Math.max(limit, 0)) - scroll);
-          const mark = element.getBoundingClientRect();
-          const middle = mark.top + mark.height / 2;
-          let offBy = toGo(
-            window.scrollY,
-            document.documentElement.scrollHeight - window.innerHeight,
-            middle - window.innerHeight / 2
-          );
-          for (let node = element.parentElement; node !== null; node = node.parentElement) {
-            const overflow = getComputedStyle(node).overflowY;
-            if (overflow !== "auto" && overflow !== "scroll" && overflow !== "overlay") continue;
-            const box = node.getBoundingClientRect();
-            offBy = Math.max(
-              offBy,
-              toGo(
-                node.scrollTop,
-                node.scrollHeight - node.clientHeight,
-                middle - (box.top + node.clientHeight / 2)
-              )
+    .poll(
+      async () =>
+        markSpan(page, markId)
+          .first()
+          .evaluate((element) => {
+            const toGo = (scroll: number, limit: number, offset: number) =>
+              Math.abs(Math.min(Math.max(scroll + offset, 0), Math.max(limit, 0)) - scroll);
+            const mark = element.getBoundingClientRect();
+            const middle = mark.top + mark.height / 2;
+            let offBy = toGo(
+              window.scrollY,
+              document.documentElement.scrollHeight - window.innerHeight,
+              middle - window.innerHeight / 2
             );
-          }
-          return offBy;
-        })
+            for (let node = element.parentElement; node !== null; node = node.parentElement) {
+              const overflow = getComputedStyle(node).overflowY;
+              if (overflow !== "auto" && overflow !== "scroll" && overflow !== "overlay") continue;
+              const box = node.getBoundingClientRect();
+              offBy = Math.max(
+                offBy,
+                toGo(
+                  node.scrollTop,
+                  node.scrollHeight - node.clientHeight,
+                  middle - (box.top + node.clientHeight / 2)
+                )
+              );
+            }
+            return offBy;
+          }),
+      { message: "the linked text did not land in the middle of what scrolls it", timeout: 0 }
     )
     .toBeLessThanOrEqual(LANDED_WITHIN_PX);
 }
@@ -368,7 +371,6 @@ test("a composer opened from the document is in the margin's view after a commen
       await expect(sheet).toHaveAttribute("data-expanded", "true");
     }
     await expect(card).toBeInViewport();
-    await expect(markSpan(page, markId)).toBeInViewport();
     await markLanded(page, markId);
     await landingSettled(sheet);
 
@@ -420,6 +422,7 @@ test("a press in the document while a comment link is still landing does not end
     await page.mouse.click(400, 400);
 
     await transport.release();
+    await markLanded(page, markId);
     await landingSettled(sheet);
     await expect(card).toBeInViewport();
 

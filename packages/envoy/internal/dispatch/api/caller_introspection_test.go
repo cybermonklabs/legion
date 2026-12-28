@@ -159,6 +159,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 						t.Errorf("GET %s = %d %d bytes, want the public document's 200 and %d identical bytes", OpenAPIV2Path, document.Code, document.Body.Len(), public[0].Body.Len())
 					}
 					requireInvocationRead(t, read(invocation), "restricted", nil, []string{}, []string{}, []*int{})
+					requireInvocationRead(t, read(invocation+"%3A1"), "restricted:1", nil, []string{}, []string{}, []*int{})
 					if me := read("/api/v2/me"); me.Code != service.status || gateRefusalOf(me).Code != service.code {
 						t.Errorf("GET /api/v2/me = %d %s, want %d %s", me.Code, me.Body, service.status, service.code)
 					}
@@ -227,7 +228,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 					t.Errorf("%s lists %s, which the route does not answer", name, code)
 				}
 			}
-			for _, callerCode := range callerCodes {
+			for _, callerCode := range CallerCodes() {
 				if _, exists := codes[callerCode.Name()]; exists == public {
 					t.Errorf("%s lists %s: %t, want %t", name, callerCode.Name(), exists, !public)
 				}
@@ -236,7 +237,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		check(introspectionDocument, operation("/api/v2/openapi").RefusalCodes, true)
 		check(introspectionInvocation, operation("/api/v2/me/invocations/{id}").RefusalCodes, false)
 		for _, route := range future[:1] {
-			check(route.Method+" "+route.Pattern, openAPIOperationCodes(route), false)
+			check(route.Method+" "+route.Pattern, RefusalCodes(mountedPolicy(route), routeFactsOf(route, false)), false)
 		}
 		me := operation("/api/v2/me")
 		for _, code := range limited[:2] {
@@ -473,7 +474,7 @@ func assertIntrospectionAdmits(t *testing.T, served *server, route apiRoute, req
 	route.Handler = recorder.handler
 	var handler http.HandlerFunc
 	if route.Method == http.MethodPost {
-		admitted := served.refuseLimitedToken(name, route, route.Handler)
+		admitted := served.refuseLimitedToken(route, route.Handler)
 		outer := served.decideBrokerToken(routeContext(served.drainBeforeAnswer(route, varyOnDisplayTrees(admitted))))
 		handler = withMountedRoute(route, loneCRWarner{callers: &served.loneCRCallers, clock: served.clock()}, accesslog.HandlerFuncOn(route.Pattern, compressAnswers(outer), served.clock(), served.deps.Logger, served.deps.Shares))
 	} else {
