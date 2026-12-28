@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -56,6 +57,13 @@ const (
 	handoverRollGateHold = pgmigrate.LockTimeout + time.Second
 	// handoverRollWriters is how many writers of the previous build run at once.
 	handoverRollWriters = 4
+	// handoverRollBatch is the fill's batch, the issues each of its transactions locks.
+	handoverRollBatch = store.IssueHandoverFactsFillBatch
+	// handoverRollFillWaitBound is the longest a write of the previous build may wait on a lock
+	// the fill holds: a batch locks its issues for a moment, and the migrations that lock a written
+	// table for a moment wait at most 500 ms (store.EmbeddingsWriteCountsTriggersLockTimeout), the
+	// bound 20261227215723 sets on its own wait for events.
+	handoverRollFillWaitBound = 500 * time.Millisecond
 	// handoverRollOldPatchApp is the application_name the previous build gives each issue
 	// write's transaction when built with testhooks, as both builds of this row are
 	// (d8e9c87e internal/dispatch/api/issue_patch.go:32, :319): a sampler that reads only
@@ -122,7 +130,7 @@ func TestThePreviousBuildServesAndKeepsItsHandoversWhileThisBuildFillsTheHandove
 	}
 
 	// Phase 1: the migration and the fill's first batch, with the previous build serving. The
-	// test holds the issue at offset 500, the first of the fill's second batch, so the second
+	// test holds the issue at offset handoverRollBatch, the first of the fill's second batch, so the second
 	// batch waits on it with its transaction open. It takes that hold while the migrate run is
 	// inside 20261227215723, after every earlier migration of the release: the hold's transaction
 	// has an xid, and CREATE INDEX CONCURRENTLY waits for every older transaction to end, so a
@@ -134,7 +142,7 @@ func TestThePreviousBuildServesAndKeepsItsHandoversWhileThisBuildFillsTheHandove
 	// while the gate holds it and until the migration commits, which the phase's longest wait
 	// includes.
 	phase1 := startHandoverRoll(t, ctx, old, dsn, "")
-	held := handoverRollAvoid(t, b, phase1, 500)
+	held := handoverRollAvoid(t, b, phase1, handoverRollBatch)
 	openGate := handoverRollGate(t, ctx, dsn)
 	page := lanePage(t)
 	migrating := time.Now()
@@ -183,8 +191,9 @@ func TestThePreviousBuildServesAndKeepsItsHandoversWhileThisBuildFillsTheHandove
 		}
 	}
 	phase1.finish(t, "the migration and the first batch")
+	phase1Ended := time.Now()
 	gateWrites, gateFailed, gateLongest := phase1.during(gated, committed)
-	waitSamples, longestOnEvents := phase1.eventWaitsDuring(gated, committed.Add(time.Second))
+	waitSamples, longestOnEvents := phase1.waitsDuring(gated, committed.Add(time.Second), handoverRollOnEvents)
 	t.Logf("from the migration's first wait on the gate to its commit, %s: the previous build had %d writes in flight, %d failed, the longest %s; in %d lock samples one of its connections waited for events, the longest %s (the migration's lock_timeout %s, its held time %s)",
 		committed.Sub(gated).Round(time.Millisecond), gateWrites, gateFailed, gateLongest.Round(time.Millisecond), waitSamples, longestOnEvents.Round(time.Millisecond),
 		handoverRollMigrationLockTimeout, heldTrigger.Round(time.Millisecond))
@@ -212,7 +221,7 @@ func TestThePreviousBuildServesAndKeepsItsHandoversWhileThisBuildFillsTheHandove
 
 	// Phase 2: the next run resumes at the cursor; its third batch waits on a held issue while
 	// the person moves the retriaged root back to triage, then the fill runs to its end.
-	heldAgain, releaseAgain := handoverRollHold(t, ctx, b, dsn, 1000)
+	heldAgain, releaseAgain := handoverRollHold(t, ctx, b, dsn, 2*handoverRollBatch)
 	phase2 := startHandoverRoll(t, ctx, old, dsn, heldAgain)
 	page = lanePage(t)
 	resuming := time.Now()
@@ -228,11 +237,19 @@ func TestThePreviousBuildServesAndKeepsItsHandoversWhileThisBuildFillsTheHandove
 	t.Logf("the resumed migrate run took %s, %s of it the test's hold of %s; its fill: %s", time.Since(resuming).Round(time.Millisecond),
 		releasedAgain.Sub(resuming).Round(time.Millisecond), heldAgain, handoverRollFillLine(resumed.Output.String()))
 	phase2.finish(t, "the resumed fill")
+	fill1Samples, fill1Longest := phase1.waitsDuring(committed, phase1Ended, handoverRollOnAnIssue)
+	fill2Samples, fill2Longest := phase2.waitsDuring(resuming, time.Now(), handoverRollOnAnIssue)
+	t.Logf("in batches of %d issues, the previous build's issue writes waited on a lock other than events in %d samples, the longest %s, during the first run's fill, and in %d, the longest %s, during the resumed fill",
+		handoverRollBatch, fill1Samples, fill1Longest.Round(time.Millisecond), fill2Samples, fill2Longest.Round(time.Millisecond))
+	if longest := max(fill1Longest, fill2Longest); longest > handoverRollFillWaitBound || (scale && fill1Samples+fill2Samples == 0) {
+		t.Errorf("in batches of %d issues, a write of the previous build waited %s on a lock during the fill, in %d samples; want none past %s, and at production volume a wait seen",
+			handoverRollBatch, longest.Round(time.Millisecond), fill1Samples+fill2Samples, handoverRollFillWaitBound)
+	}
 	if owed := migrateRead[bool](t, b.database, `select exists (select from issue_handover_facts_fill)`); owed {
 		t.Fatal("the resumed run ended with the fill still owed")
 	}
-	if filled := handoverRollFilledCount(resumed.Output.String()); filled <= 0 || filled > int64(issues+3-500) {
-		t.Fatalf("the resumed run filled %d issues; want between 1 and %d, the issues after the first run's batch:\n%s", filled, issues+3-500, resumed.Output.String())
+	if filled := handoverRollFilledCount(resumed.Output.String()); filled <= 0 || filled > int64(issues+3-handoverRollBatch) {
+		t.Fatalf("the resumed run filled %d issues; want between 1 and %d, the issues after the first run's batch:\n%s", filled, issues+3-handoverRollBatch, resumed.Output.String())
 	}
 
 	// What the previous build wrote is kept.
@@ -702,23 +719,31 @@ type handoverRoll struct {
 	mu                              sync.Mutex
 	longestWait, longestBlocked     time.Duration
 	blocker                         string
-	eventWaits                      []handoverRollEventWait
+	waits                           []handoverRollWait
 }
 
-// handoverRollEventWait is one sample of a connection of the previous build waiting for a lock on
-// events: when it was read and how long the connection had waited, from pg_locks.waitstart.
-type handoverRollEventWait struct {
-	at   time.Time
-	wait time.Duration
+// handoverRollWait is one sample of a connection of the previous build waiting for a lock: when it
+// was read, how long the connection had waited, from pg_locks.waitstart, whether the lock is on
+// events, an append's wait, and whether the connection is in an issue write's transaction
+// (handoverRollOldPatchApp), not one of the previous build's own loops, such as its index builds.
+type handoverRollWait struct {
+	at              time.Time
+	wait            time.Duration
+	onEvents, write bool
 }
 
-// eventWaitsDuring counts the samples from from to to in which a connection of the previous build
-// waited for a lock on events, and the longest such wait.
-func (r *handoverRoll) eventWaitsDuring(from, to time.Time) (samples int, longest time.Duration) {
+// handoverRollOnEvents keeps a wait for a lock on events; handoverRollOnAnIssue an issue write's
+// wait for another lock, an issue's row.
+func handoverRollOnEvents(w handoverRollWait) bool  { return w.onEvents }
+func handoverRollOnAnIssue(w handoverRollWait) bool { return w.write && !w.onEvents }
+
+// waitsDuring counts the samples from from to to in which a connection of the previous build
+// waited for a lock that keep keeps, and the longest such wait.
+func (r *handoverRoll) waitsDuring(from, to time.Time, keep func(handoverRollWait) bool) (samples int, longest time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, w := range r.eventWaits {
-		if w.at.Before(from) || w.at.After(to) {
+	for _, w := range r.waits {
+		if !keep(w) || w.at.Before(from) || w.at.After(to) {
 			continue
 		}
 		samples++
@@ -841,7 +866,7 @@ func (r *handoverRoll) fail(failure string) {
 	r.firstFailure.CompareAndSwap(nil, &failure)
 }
 
-// target picks one of the issues the fill locks next: the 500 after its cursor, or any seeded
+// target picks one of the issues the fill locks next: the handoverRollBatch after its cursor, or any seeded
 // issue before the migration and after the fill.
 func (r *handoverRoll) target(ctx context.Context, conn *pgx.Conn) (string, string, error) {
 	var cursor string
@@ -850,8 +875,8 @@ func (r *handoverRoll) target(ctx context.Context, conn *pgx.Conn) (string, stri
 		// The table goes between the check and the read only when the fill ends.
 		cursor = ""
 	}
-	rows, err := conn.Query(ctx, `select key, status from issues where key like 'SC%' and key > $1 and key <> all($2) order by key limit 500`,
-		cursor, *r.avoided.Load())
+	rows, err := conn.Query(ctx, `select key, status from issues where key like 'SC%' and key > $1 and key <> all($2) order by key limit $3`,
+		cursor, *r.avoided.Load(), handoverRollBatch)
 	if err != nil {
 		return "", "", err
 	}
@@ -872,7 +897,8 @@ const handoverRollLocks = `
 	       coalesce((select string_agg(coalesce(nullif(m.application_name, ''), m.backend_type) || ': ' ||
 	                        left(regexp_replace(m.query, '\s+', ' ', 'g'), 160), '; ')
 	                   from pg_stat_activity m where m.pid = any(pg_blocking_pids(a.pid)) and m.application_name not in ($1, $2)), ''),
-	       exists (select from pg_locks l where l.pid = a.pid and not l.granted and l.locktype = 'relation' and l.relation = 'events'::regclass)
+	       exists (select from pg_locks l where l.pid = a.pid and not l.granted and l.locktype = 'relation' and l.relation = 'events'::regclass),
+	       a.application_name = $2
 	  from pg_stat_activity a
 	 where a.datname = current_database() and a.application_name in ($1, $2) and a.wait_event_type = 'Lock'`
 
@@ -891,16 +917,14 @@ func (r *handoverRoll) sample(ctx context.Context, conn *pgx.Conn) {
 			for rows.Next() {
 				var seconds float64
 				var blocker string
-				var onEvents bool
-				if rows.Scan(&seconds, &blocker, &onEvents) != nil {
+				var onEvents, write bool
+				if rows.Scan(&seconds, &blocker, &onEvents, &write) != nil {
 					continue
 				}
 				wait := time.Duration(seconds * float64(time.Second))
 				r.mu.Lock()
 				r.longestWait = max(r.longestWait, wait)
-				if onEvents {
-					r.eventWaits = append(r.eventWaits, handoverRollEventWait{at: time.Now(), wait: wait})
-				}
+				r.waits = append(r.waits, handoverRollWait{at: time.Now(), wait: wait, onEvents: onEvents, write: write})
 				if blocker != "" && wait >= r.longestBlocked {
 					r.longestBlocked, r.blocker = wait, blocker
 				}

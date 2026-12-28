@@ -299,6 +299,12 @@ const handoverFactsFillScaleEnv = "DISPATCH_HANDOVER_FILL_SCALE"
 // 1,800 s is left to the release's other migrations and passes.
 const handoverFactsFillScaleBound = 1200 * time.Second
 
+// handoverFactsFillBatchHoldBound is the longest one batch of IssueHandoverFactsFillBatch issues may
+// hold its issues at production's volume: well under the 500 ms a write may wait on a lock a
+// migration or its fill holds for a moment, leaving room for a batch that runs slower beside the
+// previous build's writes.
+const handoverFactsFillBatchHoldBound = 250 * time.Millisecond
+
 // handoverFactsFillScaleSeed writes 13,000 issues in 20 projects and about 3,000,000 of their
 // events, production's size on 2026-12-27 (about 2.9M events, 13k issues): each issue has 10 to
 // 890 events, skewed toward few, 40% of them issue.updated with a payload of about 1 KB and 60%
@@ -463,6 +469,9 @@ func TestTheHandoverFactsFillFitsTheMigrateStepAtProductionVolume(t *testing.T) 
 	}
 	if migrated+fill > handoverFactsFillScaleBound {
 		t.Fatalf("the migration and its fill took %s, more than the %s bound", migrated+fill, handoverFactsFillScaleBound)
+	}
+	if slowest > handoverFactsFillBatchHoldBound {
+		t.Errorf("a batch of %d issues held its issues %s, more than the %s bound", IssueHandoverFactsFillBatch, slowest, handoverFactsFillBatchHoldBound)
 	}
 
 	appends := time.Now()
