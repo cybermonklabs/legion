@@ -175,7 +175,8 @@ func tourSteps() []tourStep {
 // a GET step is the same read. A subtest whose group was not running when its step was set up, as
 // under a filtered run or a -test.parallel below five, sets its step up again on its group's own
 // tour once every run is walked, and each subtest of a step set up on a tour of its own
-// (SetupIsolated) sets its step up itself. No subtest waits for another to start. The other
+// (SetupIsolated) sets its step up itself. No subtest waits for another to start, and each of the
+// five fails at its end naming each of its checks that ran other than once. The other
 // subtests run beside those walks, each on a tour of its own: replays counts the whole event log,
 // and undeclared-members sends its writes, so a write made beside them on a shared tour would read
 // as the step's own.
@@ -318,6 +319,7 @@ type tourGroupWalk struct {
 	mu       sync.Mutex
 	live     map[string]*tourGroup
 	claimed  map[[2]string]bool
+	checked  map[[2]string]int
 	runs     []bool
 	running  sync.WaitGroup
 	contract *tourContract
@@ -339,7 +341,8 @@ type tourCheck struct {
 func newTourGroupWalk(names ...string) *tourGroupWalk {
 	walk := &tourGroupWalk{
 		names: names, order: names[1:], live: map[string]*tourGroup{}, claimed: map[[2]string]bool{},
-		runs: make([]bool, len(names)),
+		checked: map[[2]string]int{},
+		runs:    make([]bool, len(names)),
 	}
 	walk.steps = walk.arrange(tourSteps())
 	return walk
@@ -378,10 +381,11 @@ func (walk *tourGroupWalk) run(t *testing.T, name string) {
 	for _, step := range walk.steps {
 		route, mounted := tour.routes[step.route()]
 		walk.mu.Lock()
-		checks := walk.checks(step, route, mounted, map[string]*tourGroup{name: group})
+		checks := walk.claim(walk.checks(step, route, mounted, map[string]*tourGroup{name: group}))
 		walk.mu.Unlock()
 		for _, check := range checks {
 			t.Run(check.name, func(t *testing.T) {
+				walk.note(check)
 				route := tour.stepRoute(t, step)
 				tour, request := step.setup(t, tour)
 				check.hold(t, tour, route, request)
@@ -392,6 +396,7 @@ func (walk *tourGroupWalk) run(t *testing.T, name string) {
 	group.closing = true
 	walk.mu.Unlock()
 	group.users.Wait()
+	walk.cover(t, tour, name, group)
 	awaitBackgroundWrites(t, tour.served)
 	for _, problem := range tour.commits.untold() {
 		t.Errorf("after the walk: %s", problem)
@@ -430,7 +435,7 @@ func (walk *tourGroupWalk) step(tour *routeTour, step tourStep) {
 			groups[name] = group
 		}
 	}
-	checks := walk.checks(step, route, mounted, groups)
+	checks := walk.claim(walk.checks(step, route, mounted, groups))
 	walk.mu.Unlock()
 	defer func() {
 		for _, group := range groups {
@@ -440,17 +445,24 @@ func (walk *tourGroupWalk) step(tour *routeTour, step tourStep) {
 	if len(checks) > 0 && checks[0].group == "contract" && step.SetupIsolated == nil {
 		contract, others := checks[0], checks[1:]
 		groups["contract"].t.Run(step.name(), func(t *testing.T) {
+			walk.note(contract)
 			route := tour.stepRoute(t, step)
 			tour, request := step.setup(t, tour)
 			for _, check := range others {
 				if !check.afterContract {
-					groups[check.group].t.Run(check.name, func(t *testing.T) { check.hold(t, tour, route, request) })
+					groups[check.group].t.Run(check.name, func(t *testing.T) {
+						walk.note(check)
+						check.hold(t, tour, route, request)
+					})
 				}
 			}
 			defer func() {
 				for _, check := range others {
 					if check.afterContract {
-						groups[check.group].t.Run(check.name, func(t *testing.T) { check.hold(t, tour, route, request) })
+						groups[check.group].t.Run(check.name, func(t *testing.T) {
+							walk.note(check)
+							check.hold(t, tour, route, request)
+						})
 					}
 				}
 			}()
@@ -460,6 +472,7 @@ func (walk *tourGroupWalk) step(tour *routeTour, step tourStep) {
 	}
 	for _, check := range checks {
 		groups[check.group].t.Run(check.name, func(t *testing.T) {
+			walk.note(check)
 			route := tour.stepRoute(t, step)
 			tour, request := step.setup(t, tour)
 			check.hold(t, tour, route, request)
@@ -510,6 +523,10 @@ func (walk *tourGroupWalk) checks(step tourStep, route apiRoute, mounted bool, g
 			}
 		}
 	}
+	return checks
+}
+
+func (walk *tourGroupWalk) claim(checks []tourCheck) []tourCheck {
 	return slices.DeleteFunc(checks, func(check tourCheck) bool {
 		key := [2]string{check.group, check.name}
 		if walk.claimed[key] {
@@ -518,6 +535,26 @@ func (walk *tourGroupWalk) checks(step tourStep, route apiRoute, mounted bool, g
 		walk.claimed[key] = true
 		return false
 	})
+}
+
+func (walk *tourGroupWalk) note(check tourCheck) {
+	walk.mu.Lock()
+	defer walk.mu.Unlock()
+	walk.checked[[2]string{check.group, check.name}]++
+}
+
+func (walk *tourGroupWalk) cover(t *testing.T, tour *routeTour, name string, group *tourGroup) {
+	walk.mu.Lock()
+	defer walk.mu.Unlock()
+	for _, step := range walk.steps {
+		route, mounted := tour.routes[step.route()]
+		for _, check := range walk.checks(step, route, mounted, map[string]*tourGroup{name: group}) {
+			if times := walk.checked[[2]string{check.group, check.name}]; times != 1 {
+				t.Errorf("%s %s was checked %d times, want once, on the shared walk or on %s's own walk",
+					check.group, check.name, times, check.group)
+			}
+		}
+	}
 }
 
 func holdUnauthenticated(t *testing.T, tour *routeTour, step tourStep, route apiRoute, request tourRequest) {
