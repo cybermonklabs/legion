@@ -109,14 +109,6 @@ func working(t *testing.T, what string, got reconcileView) {
 	}
 }
 
-func atWork(t *testing.T, what string, got reconcileView) {
-	t.Helper()
-	working(t, what, got)
-	if got.DispatchStatus != "in_progress" || got.LastDispatchSeq != 3 {
-		t.Fatalf("%s after %s = %+v, want Dispatch's in_progress recorded at 3", reconcileRunning, what, got)
-	}
-}
-
 func stoppedRoot(t *testing.T, what string, got reconcileView) {
 	t.Helper()
 	if got := readRunning(t, what, got); got.Phase == phase.Implementing || got.DispatchStatus != "backlog" {
@@ -265,14 +257,16 @@ func TestARecordMadeStaleDuringTheListingIsRepairedWithItsLine(t *testing.T) {
 		control.client.move(t, reconcileRunning, "status", backlog)
 		control.client.move(t, reconcileRunning, "status", back)
 		control.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
-		atWork(t, "the control's pass", viewOf(t, control.w.pool, reconcileRunning))
+		inProgress(t, "the control's pass", viewOf(t, control.w.pool, reconcileRunning))
 	})
 
+	// The task workflow's read reads no event log of a root it lists at a status that stops nothing
+	// (task_admission.go applyUnseenListedStatus), so the backlog arrives as the pass reads the root's row.
 	rig := newIssueReconcileRig(t)
 	toBacklog := rig.client.move(t, reconcileRunning, "status", backlog)
 	rig.client.move(t, reconcileRunning, "status", back)
 	delivered := false
-	rig.client.onLog = func(key string) {
+	rig.client.onRow = func(key string) {
 		if key == reconcileRunning {
 			rig.receive(t, toBacklog)
 			delivered = true
@@ -280,9 +274,19 @@ func TestARecordMadeStaleDuringTheListingIsRepairedWithItsLine(t *testing.T) {
 	}
 	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
 	if !delivered {
-		t.Fatalf("the pass read no event log of %s, so no backlog was delivered during it and this case decides nothing", reconcileRunning)
+		t.Fatalf("the pass read no row of %s, so no backlog was delivered during it and this case decides nothing", reconcileRunning)
 	}
-	atWork(t, "the pass with the backlog received during its log read", viewOf(t, rig.w.pool, reconcileRunning))
+	inProgress(t, "the pass with the backlog received during its row read", viewOf(t, rig.w.pool, reconcileRunning))
+}
+
+// inProgress holds the running root at work with Dispatch's in_progress. It checks no sequence: neither
+// a delivered event that leaves the status as it is nor the read records Dispatch's line (R0, spec.md:27-29).
+func inProgress(t *testing.T, what string, got reconcileView) {
+	t.Helper()
+	working(t, what, got)
+	if got.DispatchStatus != "in_progress" {
+		t.Fatalf("%s after %s = %+v, want Dispatch's in_progress", reconcileRunning, what, got)
+	}
 }
 
 func waitingRoot(t *testing.T, rig *issueReconcileRig) {
@@ -519,11 +523,14 @@ func TestAReplayOfAnUnrecordedRootsTodoAfterItsBacklogRecordsNothing(t *testing.
 	todo := func(summary *dispatch.IssueSummary) { summary.Status = "todo" }
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
 
-	t.Run("the control, the todo's replay with no backlog after it", func(t *testing.T) {
+	// The control runs no read before its replay, so the record it wants can come only from the replay.
+	t.Run("the control, the todo's replay with no backlog after it and no read before it", func(t *testing.T) {
 		control := newIssueReconcileRig(t)
 		unrecordedRoot(t, control)
 		given := control.giveUp(t, control.client.move(t, reconcileUnrecorded, "status", todo), 11)
-		control.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileUnrecorded})
+		if got := readIssue(t, control.w.pool, reconcileUnrecorded); got != nil {
+			t.Fatalf("%s before the control's replay = %+v, want it unrecorded, so the replay alone can record it", reconcileUnrecorded, got)
+		}
 		control.replay(t, given)
 		if got := readIssue(t, control.w.pool, reconcileUnrecorded); got == nil || got.DispatchStatus != "todo" {
 			t.Fatalf("%s after the control's replay of its todo = %+v, want it recorded at Dispatch's todo: the control cannot fail", reconcileUnrecorded, got)

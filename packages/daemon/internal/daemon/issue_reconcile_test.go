@@ -54,6 +54,7 @@ type droppingDispatch struct {
 	workflowReads map[string]int
 	logDelay      time.Duration
 	onLog         func(key string)
+	onRow         func(key string)
 }
 
 func (d *droppingDispatch) readWorkflow(key string) error {
@@ -73,7 +74,19 @@ func (d *droppingDispatch) ListIssues(context.Context, string, []string) ([]disp
 	return slices.Clone(d.listed), nil
 }
 
-func (d *droppingDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *droppingDispatch) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
+	row, err := d.issueRow(key)
+	d.mu.Lock()
+	hook := d.onRow
+	d.onRow = nil
+	d.mu.Unlock()
+	if hook != nil {
+		hook(key)
+	}
+	return row, err
+}
+
+func (d *droppingDispatch) issueRow(key string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.rowReads == nil {
@@ -605,8 +618,10 @@ func TestALostBacklogMoveStopsTheIssueWhenTheIntakeGivesUpItsEvent(t *testing.T)
 	t.Parallel()
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
 
+	var deliveredRows map[string]int
 	want := eventPath(t, "the delivered backlog", reconcileRunning, func(t *testing.T, delivered *issueReconcileRig) {
 		delivered.receiveThenPass(t, delivered.client.move(t, reconcileRunning, "status", backlog))
+		_, deliveredRows, _ = delivered.client.reads()
 	})
 	if want.DispatchStatus != "backlog" || want.Phase == phase.Implementing || want.StoppedBy != reconcileRunning {
 		t.Fatalf("the delivered backlog leaves %s at %+v, want it stopped by its own backlog, out of implementing with Dispatch's backlog",
@@ -621,8 +636,14 @@ func TestALostBacklogMoveStopsTheIssueWhenTheIntakeGivesUpItsEvent(t *testing.T)
 		if got := viewOf(t, rig.w.pool, reconcileRunning); got != want {
 			t.Fatalf("%s after the give-up's read = %+v, want it as the delivered event leaves it, %+v", reconcileRunning, got, want)
 		}
-		if listings, rows, _ := rig.client.reads(); listings != 0 || !maps.Equal(rows, map[string]int{reconcileRunning: 1}) {
-			t.Fatalf("the give-up's pass read %d listings and the rows %v, want no listing and %s's row once", listings, rows, reconcileRunning)
+		// The stop frees the root's slot, so the pass reads the rows the delivered backlog's own path reads
+		// (the waiting root's admission, R72): the give-up's read reads no listing and no row beyond those.
+		listings, rows, _ := rig.client.reads()
+		beyond := maps.Clone(rows)
+		maps.DeleteFunc(beyond, func(key string, _ int) bool { return deliveredRows[key] != 0 })
+		if listings != 0 || rows[reconcileRunning] == 0 || len(beyond) != 0 {
+			t.Fatalf("the give-up's pass read %d listings and the rows %v, want no listing, %s's row, and no row the delivered backlog's path does not read (it read %v)",
+				listings, rows, reconcileRunning, deliveredRows)
 		}
 		rig.client.assertNoWrite(t)
 	})
