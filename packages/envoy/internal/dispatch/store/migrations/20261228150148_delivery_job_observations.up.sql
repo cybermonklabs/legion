@@ -1,4 +1,4 @@
--- 20261222114800_delivery_job_observations.up.sql — the evidence a deploy names its job and attempt from.
+-- 20261228150148_delivery_job_observations.up.sql — the evidence a deploy names its job and attempt from.
 --
 -- delivery_run_jobs keeps one row per job name of a run, which a re-run's job replaces, so it cannot
 -- say which attempt ran a production job that passed. A re-run of the failed jobs alone also lists
@@ -42,6 +42,11 @@
 --
 -- The release before this one neither reads nor writes any of them. The four tables are new, and
 -- adding the nullable deploys column with no default writes the catalog alone.
+--
+-- The read role dispatch_reader reads only the columns a migration grants it
+-- (20261224052013_dispatch_reader_columns.up.sql). None of these columns holds a credential, a key,
+-- a token or its hash, so each is granted here. This migration is numbered after that one, so in a
+-- fresh database its grants come after that migration's revoke.
 
 create table delivery_run_attempts (
   repo text not null,
@@ -104,3 +109,19 @@ select greatest(
     where r.kind = 'deploy'));
 
 alter table deploys add column source_job_observation bigint;
+
+do $$
+begin
+  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    return;
+  end if;
+  grant select (attempt, conflicted, read_at, repo, run_id, started_at)
+    on public.delivery_run_attempts to dispatch_reader;
+  grant select (completed_at, conclusion, github_job_id, head_sha, id, listing_attempt, name, repo,
+    run_id, started_at, steps, steps_listed) on public.delivery_job_observations to dispatch_reader;
+  grant select (completed_at, id, listed_at, name, repo, run_id, started_at)
+    on public.delivery_run_relists to dispatch_reader;
+  grant select (completed_through, singleton) on public.delivery_deploy_cutover to dispatch_reader;
+  grant select (source_job_observation) on public.deploys to dispatch_reader;
+end
+$$;
