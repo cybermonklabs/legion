@@ -22,6 +22,7 @@ func TestTheServerRetriesOnlyTheLostAnswerAfterTheReceiptClaimLeaseLapses(t *tes
 		t.Fatalf("%s names no Postgres server: this test runs envoy-dispatch on a database of its own there", storetest.DatabaseURLEnv)
 	}
 	t.Parallel()
+	dispatchSlots.reserve(t, 2)
 	r := newOutageRig(t)
 	r.env["DISPATCH_SIGNING_KEY"] = multiprocessSigningKey
 	r.auditLossFinish()
