@@ -241,9 +241,9 @@ func (a *Accumulator) Retain(keep func(scope string) bool) map[string]Dropped {
 	return dropped
 }
 
-// Windows is the installation's live rate windows, one for each resource and reset GitHub named,
-// each with the largest used count GitHub named for that reset alone, by resource and then reset.
-// Resets within two seconds of the first one seen are one window, named by the latest of them.
+// Windows is the installation's live rate windows, one for each resource and exact reset GitHub
+// named, each with the largest used count GitHub named for that reset alone, by resource and then
+// reset.
 func (c *Counter) Windows(installation string) []Window {
 	c.mu.Lock()
 	defer c.mu.Unlock()

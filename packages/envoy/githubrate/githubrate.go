@@ -29,8 +29,6 @@ const (
 
 const resetDrift = 5 * time.Minute
 
-const sameReset = 2 * time.Second
-
 const Msg = "github_rate_reading"
 
 const ConflictMsg = "github_rate_conflict"
@@ -128,8 +126,8 @@ type counted struct {
 }
 
 type resetUsed struct {
-	first, reset time.Time
-	used, limit  int
+	reset       time.Time
+	used, limit int
 }
 
 func NewCounter() *Counter {
@@ -525,42 +523,42 @@ func (c *Counter) observe(installation, resource string, bucket Bucket, now time
 	return counts, true
 }
 
+// record keeps, for each reset GitHub named, the largest used count it named for that reset, and
+// drops every reset that has passed. GitHub names one counter's reset a second apart across
+// answers, so a reader groups resets; merging them here would let arrival order decide a count.
 func (c *Counter) record(key window, answer Bucket, now time.Time) {
-	held := slices.DeleteFunc(c.resets[key], func(r *resetUsed) bool { return !now.Before(r.reset) })
-	if answer.Used > 0 && !answer.Reset.IsZero() {
-		r := sameWindow(held, answer.Reset)
-		if r == nil {
-			r = &resetUsed{first: answer.Reset}
-			held = append(held, r)
-		}
-		if answer.Reset.After(r.reset) {
-			r.reset = answer.Reset
-		}
-		r.used = max(r.used, answer.Used)
-		if answer.Limit > 0 {
-			r.limit = answer.Limit
+	for k, held := range c.resets {
+		if held = slices.DeleteFunc(held, func(r *resetUsed) bool { return !now.Before(r.reset) }); len(held) == 0 {
+			delete(c.resets, k)
+		} else {
+			c.resets[k] = held
 		}
 	}
-	if len(held) == 0 {
-		delete(c.resets, key)
+	if answer.Used == 0 || !now.Before(answer.Reset) {
 		return
 	}
-	c.resets[key] = held
+	r := ownReset(c.resets[key], answer.Reset)
+	if r == nil {
+		r = &resetUsed{reset: answer.Reset}
+		c.resets[key] = append(c.resets[key], r)
+	}
+	r.used = max(r.used, answer.Used)
+	if answer.Limit > 0 {
+		r.limit = answer.Limit
+	}
 }
 
-func sameWindow(held []*resetUsed, reset time.Time) *resetUsed {
-	for _, r := range held {
-		if apart := reset.Sub(r.first); apart <= sameReset && apart >= -sameReset {
-			return r
-		}
+func ownReset(held []*resetUsed, reset time.Time) *resetUsed {
+	if i := slices.IndexFunc(held, func(r *resetUsed) bool { return r.reset.Equal(reset) }); i >= 0 {
+		return held[i]
 	}
 	return nil
 }
 
 // Observe records GitHub's answer on resource and returns the reading to publish for it: the
 // answer's reset, or the established window's when the answer is idle or conflicts with it, with
-// the largest used count GitHub named for that reset alone. Resets within two seconds of the first
-// one seen are one reset. The error says the answer's reset conflicts with the established window.
+// the largest used count GitHub named for that exact reset alone. The error says the answer's
+// reset conflicts with the established window.
 func (c *Counter) Observe(installation, resource string, bucket Bucket) (Bucket, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -573,7 +571,7 @@ func (c *Counter) Observe(installation, resource string, bucket Bucket) (Bucket,
 		reset = bucket.Reset
 	}
 	held := Bucket{Reset: reset}
-	if r := sameWindow(c.resets[window{installation: installation, counter: resource}], reset); r != nil {
+	if r := ownReset(c.resets[window{installation: installation, counter: resource}], reset); r != nil {
 		held.Used, held.Limit = r.used, r.limit
 	}
 	if !accepted {

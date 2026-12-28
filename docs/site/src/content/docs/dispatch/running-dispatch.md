@@ -833,9 +833,9 @@ its first reading, and after GitHub no longer has the repository it read before.
   the reset.
 - For the REST core counter and the GraphQL counter: `core_used`, `core_limit` and `core_reset`,
   and `graphql_used`, `graphql_limit` and `graphql_reset`, with each reset in RFC 3339 UTC. The
-  used count is the largest that the server's answers named for the line's own reset, not
-  necessarily the latest answer, and never a count of another reset, however near: resets two
-  seconds apart or less are one reset.
+  used count is the largest that the server's answers named for the line's own exact reset, not
+  necessarily the latest answer, and never a count of another reset, however near: GitHub can name
+  one counter's reset a second apart across answers, and each such reset keeps its own count.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import` and `delivery_reconcile`
   (the import a push of a source's branch starts counts as `architecture_import` too),
