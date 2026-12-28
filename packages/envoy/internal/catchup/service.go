@@ -11,12 +11,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -55,6 +52,9 @@ type Service struct {
 	places chan struct{}
 	wave   chan struct{}
 
+	waiting    string
+	recordRead bool
+
 	mu           sync.Mutex
 	first        *logins
 	logins       *logins
@@ -64,8 +64,6 @@ type Service struct {
 	failure      failure
 	recordedAt   time.Time
 	recordsSince time.Time
-	waiting      string
-	recordRead   bool
 }
 
 type failure struct {
@@ -160,10 +158,6 @@ func (l *login) trouble(limit <-chan time.Time) string {
 	case <-limit:
 		return l.user + " waits for a NATS server that does not answer"
 	}
-}
-
-func refusesSubscription(err error) bool {
-	return errors.Is(err, nats.ErrPermissionViolation) && strings.Contains(err.Error(), `Subscription to "`)
 }
 
 func (s *Service) report(status, why string) {

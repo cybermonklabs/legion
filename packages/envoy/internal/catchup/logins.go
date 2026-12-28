@@ -79,7 +79,8 @@ func (p *logins) subscribed(ctx context.Context) error {
 	if err := p.answer.FlushWithContext(ctx); err != nil {
 		return fmt.Errorf("the answering connection does not answer: %w", natsconn.ConnectionError(err))
 	}
-	if err := p.answer.LastError(); refusesSubscription(err) && refusesQueue(err) {
+	err := p.answer.LastError()
+	if _, queue, refused := bus.RefusedSubscription(err); refused && queue != "" {
 		return fmt.Errorf("the NATS server refuses the heartbeats: %w", natsconn.ConnectionError(err))
 	}
 	if !slices.ContainsFunc(p.subscriptions(), (*nats.Subscription).IsValid) {
@@ -120,10 +121,10 @@ func (s *Service) newLogins(ctx context.Context) (_ *logins, err error) {
 			p.close()
 		}
 	}()
-	if p.answer, err = s.dial(natsgrant.KindCatchupAnswer); err != nil {
+	if p.answer, err = s.dial(natsgrant.KindCatchupAnswer, natscred.CatchupAnswer); err != nil {
 		return nil, err
 	}
-	if p.store, err = s.dial(natsgrant.KindCatchupStore, bus.WithInboxPrefix(natsgrant.CatchupStoreInbox)); err != nil {
+	if p.store, err = s.dial(natsgrant.KindCatchupStore, natscred.CatchupStore, bus.WithInboxPrefix(natsgrant.CatchupStoreInbox)); err != nil {
 		return nil, err
 	}
 	s.mu.Lock()
@@ -132,7 +133,7 @@ func (s *Service) newLogins(ctx context.Context) (_ *logins, err error) {
 	}
 	s.mu.Unlock()
 	for _, l := range p.both() {
-		if err := connected(ctx, l.Conn); err != nil {
+		if err := bus.AwaitConnected(ctx, l.Conn); err != nil {
 			return nil, fmt.Errorf("sign %s in to NATS: %w", l.user, errors.Join(err, natsconn.ConnectionError(l.LastError())))
 		}
 	}
@@ -143,16 +144,20 @@ func (s *Service) newLogins(ctx context.Context) (_ *logins, err error) {
 	return p, nil
 }
 
-func (s *Service) dial(user string, options ...bus.DialOption) (*login, error) {
+type tokenReader func() (string, error)
+
+func (read tokenReader) Read() (string, error) { return read() }
+
+func (s *Service) dial(user string, credentialOf func(natscred.TokenReader) (nats.Option, natscred.Keeper), options ...bus.DialOption) (*login, error) {
 	l := &login{user: user, refusedOwn: make(chan error, 1)}
-	credential := nats.UserInfoHandler(func() (string, string) {
+	credential, _ := credentialOf(tokenReader(func() (string, error) {
 		token, err := s.token.Read()
 		if err != nil {
 			s.logger.Error("catch-up signs in with no token", "user", user, "error", err)
 		}
 		l.ends.Store(s.loginEnd(token).UnixMilli())
-		return user, token
-	})
+		return token, err
+	}))
 	noEnvironment := func(string) (string, bool) { return "", false }
 	var err error
 	l.Conn, err = bus.Dial("envoy-"+user, s.settings.NATSURLs, noEnvironment, append(options,
@@ -164,9 +169,10 @@ func (s *Service) dial(user string, options ...bus.DialOption) (*login, error) {
 	}
 	report := l.ErrorHandler()
 	l.SetErrorHandler(func(conn *nats.Conn, sub *nats.Subscription, err error) {
+		_, queue, refused := bus.RefusedSubscription(err)
 		switch p := s.standing(); {
-		case !refusesSubscription(err):
-		case user == natsgrant.KindCatchupAnswer && !refusesQueue(err):
+		case !refused:
+		case user == natsgrant.KindCatchupAnswer && queue == "":
 			select {
 			case l.refusedOwn <- err:
 			default:
@@ -193,20 +199,6 @@ func (s *Service) loginEnd(token string) time.Time {
 		return expiry
 	}
 	return end
-}
-
-func connected(ctx context.Context, conn *nats.Conn) error {
-	changed := conn.StatusChanged(nats.CONNECTED)
-	defer conn.RemoveStatusListener(changed)
-	if conn.IsConnected() {
-		return nil
-	}
-	select {
-	case <-changed:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 }
 
 func (s *Service) standing() *logins {

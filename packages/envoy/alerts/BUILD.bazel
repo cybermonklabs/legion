@@ -20,9 +20,8 @@ deadline_test(
     size = "small",
     src = "test-rules.sh",
     args = ["--bazel"],
-    data = [
+    data = glob(["*.rules.test.yaml"]) + [
         "delivery.rules.rendered.yaml",
-        "delivery.rules.test.yaml",
         "delivery.rules.yaml",
         "//:.github/ci-tools.yaml",
         "//:bazel_pins",

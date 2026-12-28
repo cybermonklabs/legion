@@ -401,7 +401,7 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 // it is, unanswered: the inner loss is read as BoundedOn's own, and is not wrapped a second time.
 //
 // Everything else is Bounded's: call starts only once kv's connection can take it, waiting within
-// ctx while nats.go reconnects it (awaitConnected), and a ctx that ends in that wait, or has ended
+// ctx while nats.go reconnects it (AwaitConnected), and a ctx that ends in that wait, or has ended
 // once it is over, starts no call and answers false with Bounded's ErrReconnecting or ctx's error
 // (endedUnsent). Once call has started, answered is false when ctx ended first, with ctx's error,
 // unless call's answer is ready when ctx ends, which wins as it does in Bounded (boundedBeside),
@@ -481,7 +481,7 @@ func awaitConnectedFor(ctx context.Context, conn *nats.Conn) error {
 		}
 		return nil
 	}
-	return awaitConnected(ctx, conn)
+	return AwaitConnected(ctx, conn)
 }
 
 // BoundedOnConnection is BoundedOn for a call on client's connection, the one client serves with
@@ -496,7 +496,7 @@ func awaitConnectedFor(ctx context.Context, conn *nats.Conn) error {
 // that ends in that wait starts no call and answers false with `bus: NATS is reconnecting` and
 // ctx's error. A call made on a closed connection starts once the client has replaced it with one
 // dialled within ctx (connectWithContext), where BoundedOn's call starts at once and fails on its
-// own (awaitConnected). A replacement that fails answers false with its own error: ctx's error when
+// own (AwaitConnected). A replacement that fails answers false with its own error: ctx's error when
 // ctx ends during the dial (connectTrying), or the dial's error. On a stopped client whose
 // connection is no longer live it answers false with errStopped and nats.ErrConnectionClosed
 // (closedIfStopped). The wait reads the connection's state within ctx (readWithin), and that read

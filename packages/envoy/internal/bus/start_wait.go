@@ -154,7 +154,7 @@ func awaitStreamReconnect(ctx context.Context, clk clock.Clock, js nats.JetStrea
 	if conn := streamConn(js); conn != nil {
 		waitCtx, cancel := clk.WithTimeout(ctx, RequestTimeout)
 		defer cancel()
-		_ = awaitConnected(waitCtx, conn)
+		_ = AwaitConnected(waitCtx, conn)
 	}
 }
 
