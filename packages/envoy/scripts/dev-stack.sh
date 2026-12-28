@@ -49,7 +49,8 @@ Build them from this revision: a natsd built before -claim-for existed refuses i
 passes it at the first start, then -a and -p at each restart.
 
 With --callout, run the hub behind the NATS auth service in two brokers, and the listener and
-Dispatch with NATS service tokens rather than no credential.
+Dispatch with NATS service tokens rather than no credential. The hub then takes WebSocket clients
+over TLS too, at DEV_STACK_NATS_WSS_URL, by a certificate that DEV_STACK_NATS_WSS_CA trusts.
 
 With --no-private-projects-bucket, leave the private-projects topology bucket absent for a
 cold-start test. Otherwise fixturebuckets provisions it before Dispatch and the listener start.
