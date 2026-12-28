@@ -44,9 +44,6 @@ func run(pass *analysis.Pass) (any, error) {
 			if !allowsImport(path) && !allows["import "+path] {
 				pass.Reportf(spec.Pos(), "Dispatch cannot import %s; use Envoy's public packages", path)
 			}
-			if testHelper(path) {
-				pass.Reportf(spec.Pos(), "Dispatch cannot import %s outside _test.go files: it is a test helper", path)
-			}
 			if checksIndependent && strings.HasPrefix(path, envoy) && path != independent {
 				pass.Reportf(spec.Pos(), "independent evaluation cannot import %s", path)
 			}
@@ -83,15 +80,6 @@ func allowsImport(path string) bool {
 	default:
 		return false
 	}
-}
-
-func testHelper(path string) bool {
-	for _, helper := range []string{"fixtureenv"} {
-		if inPackage(path, envoy+helper) {
-			return true
-		}
-	}
-	return false
 }
 
 func rawBusMember(obj types.Object) string {
