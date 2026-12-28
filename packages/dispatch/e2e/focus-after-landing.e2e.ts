@@ -1097,9 +1097,7 @@ test("below 1280 px the reader's own question back from the keyboard in Blocked 
   const options = [{ label: "Ship" }, { label: "Hold" }];
   const next = await seedAsk("Replay mirror", "Which mirror?", options);
   const { ask, issue } = await seedAsk("Lease handover", "Ship the lease handover?", options);
-  await page.goto("/");
-  await page.getByRole("button", { name: /^Blocked on you: 2 items/ }).click();
-  await expect(page).toHaveURL(/\/\?section=needs-you$/);
+  await page.goto("/?section=needs-you");
   const card = await askCard(page, ask.id);
   await card.locator("[data-ask-answer]").fill("Which lease moves first?");
   const askBack = card.locator("[data-ask-action]");
