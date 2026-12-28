@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
@@ -26,7 +27,14 @@ const bootProbeTimeout = 30 * time.Second
 func joinRegistry(ctx context.Context, database *store.Store, instance processes.Instance,
 	assets []string, gate *readinessGate) (*processes.Registration, error) {
 	precondition := func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		return readiness.CheckAssets(ctx, tx, instance.DashboardBuild, assets)
+		ready, err := readiness.CheckAssets(ctx, tx, instance.DashboardBuild, assets)
+		if err != nil || !ready {
+			return ready, err
+		}
+		// A live row of a build the CI repair fence does not count as metered closes the fence: this
+		// build joins the metered builds in the transaction that admits the process, before its row
+		// counts as live.
+		return true, githubapp.AddRepairBuild(ctx, tx, instance.Commit)
 	}
 	waitingForAssets, retryingConnection := false, false
 	for first := true; ; first = false {
