@@ -870,6 +870,9 @@ func (s *server) followAskV2(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		if err := shownAskFollowers(ctx, q, []askFollowerList{{ask: askID, followers: &followers}}); err != nil {
+			return err
+		}
 		for _, follower := range followers {
 			if follower.SessionID == sessionID {
 				answer = follower
