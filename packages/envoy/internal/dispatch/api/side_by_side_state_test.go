@@ -205,3 +205,49 @@ func TestTheRecorderSendsEachRouteOnOnePartOfItsWorld(t *testing.T) {
 		}
 	}
 }
+
+// A rebuild from given Markdown leaves a document that nobody has open owing its settlement: a settle
+// that waited for a room to make it would hold its world until the recorder's deadline. The side names
+// that document, once, and not the one an edit's own settlement settled.
+func TestASettleResumesTheDocumentNobodyHasOpenAndNamesIt(t *testing.T) {
+	t.Parallel()
+	w := newCallerWrites(t, callerServer{}, newServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
+	side := &sideBySideServed{worldParts: worldParts{served: w.served}, database: w.database, outbox: &recordingOutboxPublisher{}, agents: NewAgentPublishRecorder()}
+	resumed := func(what string) []string {
+		t.Helper()
+		if _, err := side.do(t, "POST /settle", nil); err != nil {
+			t.Fatalf("settle after %s: %v", what, err)
+		}
+		published, err := side.do(t, "GET /published", nil)
+		if err != nil {
+			t.Fatalf("read what %s left: %v", what, err)
+		}
+		return published.Resumed
+	}
+	edited, rebuilt := w.tour.document(t), w.tour.unloadableDocument(t)
+	resumed("the setup")
+	for _, write := range []struct {
+		path string
+		body map[string]any
+		want []string
+	}{
+		{"/api/v1/artifacts/" + edited + "/edits", map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "One line more."}}}, nil},
+		{"/api/v1/artifacts/" + rebuilt + "/rebuild", map[string]any{"markdown": "Rebuilt.\n"}, []string{rebuilt}},
+	} {
+		answer := dispatchRequest(t, w.handler, http.MethodPost, write.path, write.body, "alice")
+		if answer.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s", write.path, answer.Code, cutBody(answer.Body.String()))
+		}
+		if got := resumed(write.path); !slices.Equal(got, write.want) {
+			t.Errorf("after %s the side resumed %q, want %q", write.path, got, write.want)
+		}
+		if again := resumed("nothing"); len(again) != 0 {
+			t.Errorf("a settle after %s was settled resumed %q, want none", write.path, again)
+		}
+	}
+	for _, document := range []string{edited, rebuilt} {
+		if documentOwesSettlement(t, w.database, document) {
+			t.Errorf("%s still owes its settlement", document)
+		}
+	}
+}

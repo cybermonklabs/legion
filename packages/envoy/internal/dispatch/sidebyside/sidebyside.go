@@ -29,7 +29,7 @@ import (
 )
 
 // Form is the version of the files. A binary refuses a file of another form.
-const Form = 5
+const Form = 7
 
 // The flags and tests of package api's test binary.
 const (
@@ -378,6 +378,9 @@ type Ready struct {
 type Published struct {
 	Outbox []json.RawMessage `json:"outbox"`
 	Agents []json.RawMessage `json:"agents"`
+	// Resumed are the documents whose settlement the side's settles had to resume, since nothing the side
+	// did for a request had begun one.
+	Resumed []string `json:"resumed,omitempty"`
 }
 
 // Querier is a connection or a pool.

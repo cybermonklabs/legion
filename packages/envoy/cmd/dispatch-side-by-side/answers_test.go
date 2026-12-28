@@ -317,6 +317,42 @@ func TestAnEnvelopeOnlyOneSidePublishedIsNamedByItsLaneAndPlace(t *testing.T) {
 	}
 }
 
+// Both sides leave a rebuilt document's settlement to the resumption pass. A side that alone does has
+// forgotten to begin one.
+func TestASettlementOnlyOneSideHadToResumeIsADifference(t *testing.T) {
+	t.Parallel()
+	const base1, base2 = "0c5f2e5e-6f0b-4b0e-9d55-0a8f5f1f7a01", "0c5f2e5e-6f0b-4b0e-9d55-0a8f5f1f7a02"
+	const head1, head2 = "7d1b9a34-2c1e-4f43-8a56-1f0e6b2c9b01", "7d1b9a34-2c1e-4f43-8a56-1f0e6b2c9b02"
+	const where, begun = "the settlement of a document", "begun by the server"
+	for name, sides := range map[string]struct {
+		base, head []string
+		want       []difference
+	}{
+		"neither":               {},
+		"both, one document":    {base: []string{base1}, head: []string{head1}},
+		"both, in two orders":   {base: []string{base1, base2}, head: []string{head2, head1}},
+		"the base alone":        {base: []string{base1}, want: []difference{{Where: where, Base: "resumed for " + base1, Head: begun}}},
+		"the head alone":        {head: []string{head1}, want: []difference{{Where: where, Base: begun, Head: "resumed for " + head1}}},
+		"the head one more":     {base: []string{base1}, head: []string{head2, head1}, want: []difference{{Where: where, Base: begun, Head: "resumed for " + head2}}},
+		"each another document": {base: []string{base1}, head: []string{head2}, want: []difference{{Where: where, Base: "resumed for " + base1, Head: begun}, {Where: where, Base: begun, Head: "resumed for " + head2}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			run := onePlainRequest()
+			if !run.sameString(base1, head1) || !run.sameString(base2, head2) {
+				t.Fatal("the documents of the two sides do not pair")
+			}
+			if got := run.published(0, sidebyside.Published{Resumed: sides.base}, sidebyside.Published{Resumed: sides.head}); !slices.Equal(got, sides.want) {
+				t.Errorf("got %+v, want %+v", got, sides.want)
+			}
+		})
+	}
+	run := onePlainRequest()
+	if got := run.published(0, sidebyside.Published{Resumed: []string{base1}}, sidebyside.Published{Resumed: []string{head1}}); got != nil {
+		t.Errorf("a document no row named before differs: %+v", got)
+	}
+}
+
 func hexOf(text string) string { return `\x` + hex.EncodeToString([]byte(text)) }
 
 func TestAStoredAnswerOfBytesIsComparedAsTheJSONItHolds(t *testing.T) {

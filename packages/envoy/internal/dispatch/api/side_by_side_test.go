@@ -13,9 +13,12 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -121,12 +124,49 @@ func TestSideBySideList(t *testing.T) {
 // sideBySideSettle waits until the server's detached work has ended, its outbox has published what
 // it can and its documents have settled, and fills search_items with what the writes queued, as the
 // search items worker of a deployed server does.
-func sideBySideSettle(t *testing.T, served *server, database *store.Store) {
+//
+// It answers the documents it had to resume (resumeSideBySideSettlements).
+func sideBySideSettle(t *testing.T, served *server, database *store.Store) []string {
 	t.Helper()
 	awaitBackgroundWrites(t, served)
 	awaitRelayAndOutboxIdle(t, database)
+	resumed := resumeSideBySideSettlements(t, served, database)
 	awaitSettledDocuments(t, database)
 	drainSearchItems(t, context.Background(), database)
+	return resumed
+}
+
+// resumeSideBySideSettlements arms the settlement of each document that still owes one once the server's
+// other work has ended, and answers those documents. Nobody has such a document open, as after a rebuild
+// from given Markdown, so the deployed server settles it in its resumption pass
+// (docs.RunSettlementResumption), which no world runs. A server that forgot to begin a settlement leaves
+// its document so too: the run holds the two sides to have resumed the same ones.
+func resumeSideBySideSettlements(t *testing.T, served *server, database *store.Store) []string {
+	t.Helper()
+	owed := func() []string {
+		rows, err := database.Pool.Query(context.Background(), `select artifact_id::text from doc_settlements_pending order by marked_at, artifact_id`)
+		if err != nil {
+			t.Fatalf("list the documents that owe their settlement: %v", err)
+		}
+		documents, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the documents that owe their settlement: %v", err)
+		}
+		return documents
+	}
+	if len(owed()) == 0 {
+		return nil
+	}
+	awaitQuietDatabase(t, database, false)
+	left := owed()
+	if len(left) == 0 {
+		return nil
+	}
+	// A world with test hooks runs a second document service, which no request writes through.
+	if err := served.deps.Docs.(*docs.Service).ResumeOwedSettlementsForTest(testwait.Context(t), 0); err != nil {
+		t.Fatalf("resume the settlements still owed: %v", err)
+	}
+	return left
 }
 
 // sideBySideServed is a world as the serve mode serves it: its server, the fakes that hold what a
@@ -138,6 +178,7 @@ type sideBySideServed struct {
 	outbox   *recordingOutboxPublisher
 	agents   *AgentPublishRecorder
 	read     struct{ outbox, agents int }
+	resumed  []string
 	urls     map[string]string
 }
 
@@ -228,7 +269,7 @@ func (world *sideBySideServed) do(t *testing.T, call string, body []byte) (sideb
 	t.Helper()
 	switch call {
 	case "POST /settle":
-		sideBySideSettle(t, world.served, world.database)
+		world.resumed = append(world.resumed, sideBySideSettle(t, world.served, world.database)...)
 		return sidebyside.Published{}, nil
 	case "POST /state":
 		var state sidebyside.State
@@ -356,7 +397,9 @@ func (world *sideBySideServed) published(t *testing.T) sidebyside.Published {
 	world.outbox.mu.Unlock()
 	agents := world.agents.Published()
 	agents, world.read.agents = agents[world.read.agents:], len(agents)
-	return sidebyside.Published{Outbox: sideBySideEnvelopes(t, outbox), Agents: sideBySideEnvelopes(t, agents)}
+	resumed := world.resumed
+	world.resumed = nil
+	return sidebyside.Published{Outbox: sideBySideEnvelopes(t, outbox), Agents: sideBySideEnvelopes(t, agents), Resumed: resumed}
 }
 
 func sideBySideEnvelopes(t *testing.T, envelopes []contracts.Envelope) []json.RawMessage {

@@ -577,7 +577,33 @@ func (c *comparer) published(at int, left, right sidebyside.Published) []differe
 		}
 		c.values("published "+lane.name+" ", "", l, r, leftOutEnvelopeMembers, differ)
 	}
+	c.resumed(left.Resumed, right.Resumed, differ)
 	return found
+}
+
+// resumed holds the two sides to have left the same documents' settlements to the resumption pass. A side
+// that alone needed it would else look like the other, which settled the document as it served the request.
+func (c *comparer) resumed(left, right []string, differ func(where, l, r string)) {
+	const where, begun = "the settlement of a document", "begun by the server"
+	right = slices.Clone(right)
+	var alone []string
+	for _, id := range left {
+		if k := slices.Index(right, c.ids[id]); k >= 0 {
+			right = slices.Delete(right, k, k+1)
+			continue
+		}
+		alone = append(alone, id)
+	}
+	for _, id := range alone {
+		if k := slices.IndexFunc(right, func(other string) bool { return c.sameString(id, other) }); k >= 0 {
+			right = slices.Delete(right, k, k+1)
+			continue
+		}
+		differ(where, "resumed for "+id, begun)
+	}
+	for _, id := range right {
+		differ(where, begun, "resumed for "+id)
+	}
 }
 
 func decodeEnvelopes(envelopes []json.RawMessage) ([]any, error) {
