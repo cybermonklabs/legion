@@ -43,7 +43,7 @@ func documentSearchSeen() []any {
 
 func relatedMatchesOver(t testing.TB, database *store.Store, project string, viewer model.Viewer, picked relatedTerms) relatedMatches {
 	t.Helper()
-	matches, err := relatedMatchKeywords(context.Background(), database.Pool, project, viewer, picked)
+	matches, err := relatedMatchKeywords(context.Background(), database.Pool, project, viewer, picked, nil)
 	if err != nil {
 		t.Fatalf("match %s in %q: %v", picked.TSQuery, project, err)
 	}

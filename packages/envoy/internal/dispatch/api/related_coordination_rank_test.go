@@ -201,7 +201,7 @@ func TestTheKeywordMatchProbesTheWordIndexOnEveryRun(t *testing.T) {
 		explaining := explainedStore(t, ctx, database, plans.notice, settings...)
 		ran := make([]json.RawMessage, 0, runs)
 		for run := 1; run <= runs; run++ {
-			found, err := relatedMatchKeywords(ctx, explaining.Pool, nearCopyPlanProject, everyProjectViewer, picked)
+			found, err := relatedMatchKeywords(ctx, explaining.Pool, nearCopyPlanProject, everyProjectViewer, picked, nil)
 			if err != nil {
 				t.Fatalf("run %d of the match: %v", run, err)
 			}
