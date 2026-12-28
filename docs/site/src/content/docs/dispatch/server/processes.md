@@ -95,7 +95,7 @@ A standby of a fill with an end retries so a dead holder does not leave the job 
 Keep display-tree fill concurrency within the work its pool can serve: the next batch waits for the preceding store, and at most two text readings run together.
 That fill picks its batches by primary key, because no time index covers the rows that it reads.
 A batch of findings can build the full set of findings again even when its cursor is past most of them, because the limit bounds the rows returned and not that work.
-The maintenance sweep needs a timer because neither a deadline passing nor a sender dying commits a notification; its sweeps share a lease connection because each independent leased loop would need another reservation.
+The maintenance sweep needs a timer because neither a deadline passing nor a process dying commits a notification; its sweeps share a lease connection because each independent leased loop would need another reservation.
 
 **Each process holds its own database connections.**
 A process opens only the pools and listeners of its roles, at the default sizes or those its `DISPATCH_POOL_SIZE_*` settings give; [Roles](/legion/dispatch/running-dispatch/#roles) gives each pool's roles, default size and floor, and each role set's connections at the default sizes.
