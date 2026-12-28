@@ -368,6 +368,9 @@ func (p pathSession) admitted(t *testing.T, token, want string) *nats.Conn {
 		if !p.refusedUnread(t, unread) {
 			t.Fatalf("%s was refused at the hub: %v", p.name, err)
 		}
+		if took < hubPathLimit {
+			t.Fatalf("%s was refused path_try_again after %s, before a read of its path could run out of its time", p.name, took)
+		}
 		t.Logf("%s signs in again: the auth service refused it path_try_again after %s", p.name, took)
 		return false
 	})

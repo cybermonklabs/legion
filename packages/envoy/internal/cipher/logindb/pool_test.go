@@ -27,7 +27,7 @@ func pathPool(t *testing.T, login *logindb.Database, size int) *pgxpool.Pool {
 	return pool
 }
 
-func openAll(t *testing.T, pool *pgxpool.Pool) {
+func onEach(t *testing.T, pool *pgxpool.Pool, ask func(conn *pgxpool.Conn)) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -35,7 +35,23 @@ func openAll(t *testing.T, pool *pgxpool.Pool) {
 		conn, err := pool.Acquire(ctx)
 		require.NoError(t, err, "a pool of %d connections did not open them all", pool.Config().MaxConns)
 		defer conn.Release()
+		ask(conn)
 	}
+}
+
+func openAll(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	onEach(t, pool, func(*pgxpool.Conn) {})
+}
+
+func requirePrepared(t *testing.T, pool *pgxpool.Pool, when string) {
+	t.Helper()
+	onEach(t, pool, func(conn *pgxpool.Conn) {
+		var statements int
+		require.NoError(t, conn.QueryRow(t.Context(), `select count(*) from pg_prepared_statements where statement like '%session_path%'`,
+			pgx.QueryExecModeSimpleProtocol).Scan(&statements))
+		require.Equal(t, 4, statements, "the statements of a sign-in on a connection of the pool %s", when)
+	})
 }
 
 func signIn(t *testing.T, login *logindb.Database, pool *pgxpool.Pool, session string) {
@@ -126,15 +142,7 @@ func TestAPoolIsWholeAgainAfterTheServerEndedItsConnections(t *testing.T) {
 		return pool.Stat().IdleConns() == size
 	})
 	require.EqualValues(t, 2*size, pool.Stat().NewConnsCount(), "the connections that the pool opened")
-	var prepared []int
-	for _, conn := range pool.AcquireAllIdle(t.Context()) {
-		statements := -1
-		_ = conn.QueryRow(t.Context(), `select count(*) from pg_prepared_statements where statement like '%session_path%'`,
-			pgx.QueryExecModeSimpleProtocol).Scan(&statements)
-		conn.Release()
-		prepared = append(prepared, statements)
-	}
-	require.Equal(t, []int{4, 4, 4}, prepared, "the statements of a sign-in on the connections that the pool opened again")
+	requirePrepared(t, pool, "that the pool opened again")
 }
 
 func TestAPoolOpensAllItsConnectionsAtTheStart(t *testing.T) {
@@ -154,6 +162,7 @@ func TestAPoolKeepsAConnectionFromBeforeTheTablesAreMade(t *testing.T) {
 	openAll(t, pool)
 	require.NoError(t, login.Migrate(t.Context()))
 	login.PreparePools(t.Context())
+	requirePrepared(t, pool, "from before the tables were made")
 	before := made.soFar()
 	signIn(t, login, pool, "ses_after")
 	require.Equal(t, 3, made.soFar()-before, "the trips to the database of the first sign-in once the tables are made")

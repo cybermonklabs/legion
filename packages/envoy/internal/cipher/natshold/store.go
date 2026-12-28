@@ -136,14 +136,9 @@ func (s Store) inTx(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) 
 
 func scanRow(row pgx.Row, extra ...any) (Row, error) {
 	var out Row
-	var gen int64
-	if err := row.Scan(append([]any{&gen, &out.Phase, &out.HoldID, &out.Reason, &out.UpdatedAt, &out.UpdatedBy, &out.SignedAt, &out.Sig}, extra...)...); err != nil {
+	if err := row.Scan(append([]any{&out.Gen, &out.Phase, &out.HoldID, &out.Reason, &out.UpdatedAt, &out.UpdatedBy, &out.SignedAt, &out.Sig}, extra...)...); err != nil {
 		return Row{}, err
 	}
-	if gen < 0 {
-		return Row{}, pgx.ScanArgError{FieldName: "gen", Err: fmt.Errorf("natshold: the hold row's gen is %d", gen)}
-	}
-	out.Gen = uint64(gen)
 	return out, nil
 }
 
