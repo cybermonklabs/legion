@@ -83,7 +83,7 @@
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "Unfollow an ask (a credential holding the person scope for any session; every other for its own session alone). A session the caller cannot see answers 404 FOLLOWER_NOT_FOUND and stays following, also where only the request's actor names it. For a caller who does not see every project, that includes a session whose use Dispatch has not recorded, unless GET /agents lists it for them: while the Envoy listener does not answer, nothing lists it. A credential's proven session always unfollows itself.",
+    "description": "Unfollow an ask (a credential holding the person scope for any session; every other for its own session alone). A session the caller cannot see answers 404 FOLLOWER_NOT_FOUND and stays following, also where only the request's actor names it. For a caller who does not see every project, that includes a session whose use Dispatch has not recorded, unless GET /agents lists it for them: while the Envoy listener does not answer, nothing lists it. A credential's proven session always unfollows itself. An agent that the caller can see gets the same answer, and stays following, where it follows the question only through entries of its own whose writer Dispatch hides from the caller.",
     "operationId": "deleteApiV1AsksByIdFollowersBySessionId",
     "parameters": [
       {

@@ -1190,27 +1190,42 @@ func (s *server) visibleFollowerEdges(ctx context.Context, q queryer, query refs
 	if err != nil {
 		return nil, err
 	}
+	stored := map[membership]time.Time{}
 	lists := make([]askFollowerList, len(ids))
 	for index, id := range ids {
-		ask, err := s.loadAsk(ctx, q, id)
-		if err != nil {
-			return nil, err
-		}
 		listed := followers[id]
-		lists[index] = askFollowerList{ask: ask, followers: &listed}
+		for _, follower := range listed {
+			stored[membership{id, follower.SessionID}] = follower.Since
+		}
+		lists[index] = askFollowerList{ask: id, followers: &listed}
 	}
 	if err := s.projectAskFollowers(ctx, projectionViewer(ctx), lists); err != nil {
 		return nil, err
 	}
-	visible := make(map[membership]bool)
+	visible := make(map[membership]time.Time)
 	for _, list := range lists {
 		for _, follower := range *list.followers {
-			visible[membership{list.ask.ID, follower.SessionID}] = true
+			visible[membership{list.ask, follower.SessionID}] = follower.Since
 		}
 	}
-	return slices.DeleteFunc(edges, func(edge refs.Edge) bool {
-		return edge.Kind == "followed_by" && !visible[membershipOf(edge)]
-	}), nil
+	moved := false
+	shown := edges[:0]
+	for _, edge := range edges {
+		if edge.Kind == "followed_by" {
+			since, found := visible[membershipOf(edge)]
+			if !found {
+				continue
+			}
+			if !since.Equal(stored[membershipOf(edge)]) {
+				edge.CreatedAt, moved = since, true
+			}
+		}
+		shown = append(shown, edge)
+	}
+	if moved {
+		slices.SortStableFunc(shown, func(a, b refs.Edge) int { return b.CreatedAt.Compare(a.CreatedAt) })
+	}
+	return shown, nil
 }
 
 func statusReferenceBlockTexts(ctx context.Context, q store.Queryer, edges []refs.Edge) (map[string]string, error) {
