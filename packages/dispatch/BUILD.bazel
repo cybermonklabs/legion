@@ -183,6 +183,28 @@ bun_test(
 )
 
 bun_test(
+    name = "stub_known_misses_test",
+    size = "small",
+    srcs = ["e2e/stub/known-misses.test.ts"],
+    bun_args = ["e2e/stub/known-misses.test.ts"],
+    data = [
+        "e2e/configurations.ts",
+        "e2e/harness-broker.ts",
+        "e2e/harness-embedder.ts",
+        "e2e/harness-github-events.ts",
+        "e2e/harness-ports.ts",
+        "e2e/harness-processes.ts",
+        "e2e/harness-real-broker.ts",
+        "e2e/harness-signin.ts",
+        "e2e/playwright-argv.ts",
+        "e2e/stub/known-misses.ts",
+        "e2e/stub/origin.ts",
+    ],
+    install = False,
+    script = None,
+)
+
+bun_test(
     name = "release_smoke_test",
     size = "small",
     srcs = ["e2e/release-smoke.test.ts"],
@@ -1338,11 +1360,19 @@ _MULTIPROCESS_PHASES = [
     )
 ] + [
     (
-        "define_recovery",
-        ["define-recovery"],
-        ["e2e/define-lost-answer.multiprocess.e2e.ts"],
-        [],
-    ),
+        "define_recovery_" + case,
+        ["define-recovery-" + case.replace("_", "-")],
+        [
+            "e2e/define-lost-answer.multiprocess.e2e.ts",
+            ":layout_postgres_template",
+        ],
+        ["tar"],
+    )
+    for case in [
+        "committed_answer",
+        "single_loss",
+    ]
+] + [
     (
         "define_repeated_recovery",
         ["define-repeated-recovery"],
@@ -1390,7 +1420,7 @@ _MULTIPROCESS_PHASES = [
         directory = "packages/dispatch",
         env = _BUILT_RUNFILES | (_RELEASE_BROWSER_ENV if phase.startswith("two_builds_") else {
             "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
-        }),
+        }) | (_PG_TEMPLATE_RUNFILE if ":layout_postgres_template" in inputs else {}),
         env_inherit = _SEALED_BROWSER_ENV,
         overlay = ":e2e_release_web_closure" if phase.startswith("two_builds_") else API_GENERATED,
         tags = [
