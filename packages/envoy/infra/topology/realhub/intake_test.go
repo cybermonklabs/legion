@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
@@ -62,9 +64,12 @@ func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
 	tokens := natscallout.PlatformTokens{Verifiers: []platformidentity.CallerVerifier{provider.CallerVerifier([]string{intakeAudience})}}
 	services, err := config.ParseNATSServices("topology/-/*=google:"+googleWriter+" intake-receiver/-/*=google:"+googleReceiver, boot.Settings{})
 	require.NoError(t, err)
+	protected, err := natsgrant.NewProtectedConsumers([]string{"FIXTURE"}, []string{"fixture-listener"})
+	require.NoError(t, err)
 	callout, err := natscallout.Start(t.Context(), natscallout.Settings{
 		URLs: h.urls[:1], SeedFile: filepath.Join(h.keys, "service.seed"),
 		IssuerSeedFile: filepath.Join(h.keys, "issuer.seed"), XKeySeedFile: filepath.Join(h.keys, "xkey.seed"), Services: services,
+		Protected: protected,
 	}, natscallout.Deps{ServiceToken: tokens.Verify, Log: slog.Default()})
 	require.NoError(t, err)
 	t.Cleanup(callout.Close)
@@ -196,6 +201,15 @@ func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
 			require.Contains(t, scrapeMetrics(t, obs), `envoy_intake_store_differences_total{store="envoy-intake-slack",setting="max_ack_pending"} 1`)
 		})
 		require.NoError(t, js.DeleteConsumer(intakeStream, slackDurable))
+		testwait.Until(t, "every member to drop the deleted durable "+slackDurable, func() (string, bool) {
+			for i := range h.monitors {
+				held, err := h.consumersHeld(i, intakeStream)
+				if err != nil || slices.Contains(held, slackDurable) {
+					return fmt.Sprintf("member n%d holds %v, %v", i+1, held, err), false
+				}
+			}
+			return "no member holds it", true
+		})
 		host, ports, err := testport.LoopbackPorts(2)
 		require.NoError(t, err)
 		public, obs := net.JoinHostPort(host, strconv.Itoa(ports[0])), net.JoinHostPort(host, strconv.Itoa(ports[1]))

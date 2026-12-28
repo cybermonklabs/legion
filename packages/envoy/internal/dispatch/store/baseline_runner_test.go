@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -335,8 +336,12 @@ func TestMigrateVersionsRunsABaselineOnlyWhereTheListHoldsAllItRecords(t *testin
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			store := openEmptyTestStore(t)
-			if err := store.MigrateVersions(context.Background(), files, tc.listed); err != nil {
+			applied, err := store.MigrateVersions(context.Background(), files, tc.listed)
+			if err != nil {
 				t.Fatalf("MigrateVersions %v: %v", tc.listed, err)
+			}
+			if got, want := slices.Sorted(slices.Values(applied)), slices.Sorted(slices.Values(tc.listed)); !slices.Equal(got, want) {
+				t.Errorf("MigrateVersions answered %v, want every listed version, %v", got, want)
 			}
 			if ran := checkpointsRan(t, store); !slices.Equal(ran, append([]int{}, tc.ran...)) {
 				t.Errorf("baselines that ran: %v, want %v", ran, tc.ran)
@@ -428,7 +433,8 @@ func TestASecondBootReadsTheTableAgainUnderTheKeyTheFirstHeld(t *testing.T) {
 	adminURL := adminDatabaseURL(t)
 	url := testdb.DatabaseOn(t, adminURL.String(), "", "dispatch_test")
 	first, second := openStoreAt(t, url), openStoreAt(t, url)
-	fake := FakeClockForTest(second)
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	second.locking.Clock = fake
 	gate := func() (chan struct{}, func()) {
 		ch, closed := make(chan struct{}), false
 		open := func() {
@@ -496,7 +502,7 @@ func openStoreAt(t *testing.T, url string) *Store {
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the store's pool to come back, so the pool closes", store.Pool.Close)
 	})
-	return store
+	return withTestDeadline(t, store)
 }
 
 // A baseline's statements and its records commit together or not at all. The first row fails one of
@@ -636,7 +642,7 @@ func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
 			if _, err := store.prepareVersionTable(ctx, migrations); err != nil {
 				t.Fatal(err)
 			}
-			rewritten, err := store.executeBaselineWith(ctx, store.locking.ForRun(), migrations, migrations[1])
+			rewritten, _, err := store.executeBaselineWith(ctx, store.locking.ForRun(), migrations, migrations[1])
 			if err != nil {
 				t.Fatalf("run the baseline: %v", err)
 			}

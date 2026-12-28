@@ -45,7 +45,7 @@ func (h *harness) requireListingLine(listings, inWindow int) {
 
 func TestASweepWithACursorListsBackOnlyToIt(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
+	h := newHarnessWithoutRateStore(t)
 	h.sweep(redeliver.Options{})
 	cursor := h.cursor()
 	if cursor.IsZero() {
@@ -189,7 +189,7 @@ func runSweep(t *testing.T, sweeper *redeliver.Sweeper) redeliver.Report {
 
 func TestAtTwentyEightDeliveriesASecondADeliveryThatGotNoAnswerIsRedelivered(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
+	h := newHarnessWithoutRateStore(t)
 	h.sweep(redeliver.Options{})
 	h.clock.Advance(redeliver.Interval)
 	now := h.clock.Now()
@@ -208,7 +208,7 @@ func TestAtTwentyEightDeliveriesASecondADeliveryThatGotNoAnswerIsRedelivered(t *
 
 func TestAnInterruptedListingResumesAtItsFirstUnfinishedPage(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
+	h := newHarnessWithoutRateStore(t)
 	h.sweep(redeliver.Options{})
 	cursor := h.cursor()
 	h.clock.Advance(redeliver.Interval)
@@ -269,7 +269,7 @@ func TestAnInterruptedListingResumesAtItsFirstUnfinishedPage(t *testing.T) {
 
 func TestASweepGivenAWindowListsToItsOwnBoundAndLeavesTheCursor(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
+	h := newHarnessWithoutRateStore(t)
 	h.sweep(redeliver.Options{})
 	cursor := h.cursor()
 	h.clock.Advance(redeliver.Interval)
@@ -292,7 +292,7 @@ func TestASweepGivenAWindowListsToItsOwnBoundAndLeavesTheCursor(t *testing.T) {
 
 func TestASweepGivenAWindowThatStopsAtItsCapKeepsWhereItStopped(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
+	h := newHarnessWithoutRateStore(t)
 	now := h.clock.Now()
 	var burst []int64
 	for i := range 600 {
@@ -347,7 +347,7 @@ func TestASweepGivenAWindowStoppedBeforeItsFirstPageKeepsItsWindow(t *testing.T)
 
 func TestASweepGivenAWindowWhoseRecordScanFailsKeepsItsWindow(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
+	h := newHarnessWithoutRateStore(t)
 	older := h.fail("guid-older", http.StatusServiceUnavailable, 26*time.Minute)
 	newer := h.fail("guid-newer", http.StatusServiceUnavailable, 25*time.Minute)
 	if _, err := h.state.Put("guid.guid-garbled", []byte("not a record")); err != nil {
@@ -370,7 +370,7 @@ func TestASweepGivenAWindowWhoseRecordScanFailsKeepsItsWindow(t *testing.T) {
 
 func TestTheFirstSweepListsTheSeventyTwoHoursGitHubKeeps(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
+	h := newHarnessWithoutRateStore(t)
 	h.fail("guid-past-github", http.StatusServiceUnavailable, 72*time.Hour+time.Minute)
 	kept := h.fail("guid-github-keeps", http.StatusServiceUnavailable, 72*time.Hour-time.Minute)
 
@@ -385,7 +385,7 @@ func TestTheFirstSweepListsTheSeventyTwoHoursGitHubKeeps(t *testing.T) {
 
 func TestADeliveredDeliveryIsNeverAskedForAgain(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
+	h := newHarnessWithoutRateStore(t)
 	failed := h.fail("guid-delivered", http.StatusServiceUnavailable, time.Minute)
 	h.webhook.Refuse(failed.ID, http.StatusInternalServerError)
 
@@ -408,7 +408,7 @@ func TestADeliveredDeliveryIsNeverAskedForAgain(t *testing.T) {
 
 func TestAFailingDeliveryIsAskedForAgainOnItsBackoff(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t)
+	h := newHarnessWithoutRateStore(t)
 	h.webhook.SetRedeliver(func(githubtest.Attempt) int { return http.StatusServiceUnavailable })
 	h.fail("guid-failing", http.StatusServiceUnavailable, time.Minute)
 

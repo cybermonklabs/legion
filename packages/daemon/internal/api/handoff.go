@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -48,12 +49,7 @@ type HandoffCompleteRequest struct {
 	ReturnTo          *int                     `json:"returnTo,omitempty"`
 	FailedTasks       []string                 `json:"failedTasks,omitempty"`
 	MergedPullRequest *MergedPullRequestReport `json:"mergedPullRequest,omitempty"`
-	Ready             *bool                    `json:"ready,omitempty"`
 }
-
-const readyRetired = "this completion sends ready: true, which at contract 85 and below armed the daemon's merge of the pull request. " +
-	"No daemon at contract 86 or later acts on READY: the merger merges the pull request itself, and the daemon closes " +
-	"the issue when it reads that merge. Nothing was recorded. Merge the pull request, then complete again without ready"
 
 const handoffRecordRetired = "this completion names handoffId or handoffVersion, a handoff record the worker wrote itself. " +
 	"The daemon writes that record now, from the report the completion carries. Nothing was recorded. " +
@@ -134,10 +130,6 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	if grant.Controller {
 		s.writeFailure(w, r, http.StatusForbidden, "GRANT_INVALID", "grant is unavailable")
-		return
-	}
-	if req.Ready != nil && *req.Ready {
-		s.writeFailure(w, r, http.StatusBadRequest, "READY_RETIRED", readyRetired)
 		return
 	}
 	if req.HandoffID != nil || req.HandoffVersion != nil {
@@ -287,7 +279,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			received += " at commit " + req.Commit
 		}
 	}
-	completionKey := func(pass int) string {
+	completionKey := func(pass int, rejection *record.ReviewDecision) string {
 		counted := fmt.Sprint(pass)
 		if position.task != "" {
 			counted = position.task + ":" + counted
@@ -300,9 +292,27 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		if len(req.FailedTasks) > 0 {
 			key += failedTasksKey(req.FailedTasks)
 		}
+		if rejection != nil {
+			key += fmt.Sprintf("%s%d", rejectedKeyMark, rejection.ReviewID)
+		}
 		return key
 	}
-	eventID := completionKey(pass)
+	eventID := completionKey(pass, nil)
+	if record.IssueMerged(position.pullRequest) {
+		if decision := position.roleRow(role).Decision; decision != nil && decision.State == coreworkflow.DecisionChangesRequested {
+			eventID = completionKey(pass, decision)
+		} else {
+			taken, err := s.takenAs(r.Context(), eventID)
+			if err != nil {
+				s.logRequestFailure(r, err, "api: read whether this completion was taken for a rejection", "issue", issue.Key)
+				s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
+				return
+			}
+			if len(taken) > 0 {
+				eventID = taken[len(taken)-1]
+			}
+		}
+	}
 	returnTo := 0
 	if req.ReturnTo != nil {
 		returnTo = *req.ReturnTo
@@ -810,12 +820,15 @@ func (s *server) checkReport(w http.ResponseWriter, r *http.Request, grant crede
 		return
 	}
 	if req.WakeAt != nil && (req.Verdict != "pending" || check.Last) {
-		why := fmt.Sprintf("a %s report closes the check", req.Verdict)
+		why := fmt.Sprintf("and no look follows it: a %s report closes the check", req.Verdict)
 		if req.Verdict == "pending" {
-			why = fmt.Sprintf("look %d is the check's last, after which it closes as not run", check.Looks)
+			why = fmt.Sprintf("and no look follows it: look %d is the check's last, after which it closes as not run", check.Looks)
+			if recorded != nil && record.VerificationParked(*recorded) {
+				why = fmt.Sprintf("for the check's last look, look %d, which names no wake: while the issue is parked the check stays open until the issue's resume starts that look again", check.Looks)
+			}
 		}
 		s.writeFailure(w, r, http.StatusBadRequest, "CHECK_WAKE_UNEXPECTED", fmt.Sprintf(
-			"this report names wakeAt and no look follows it: %s; send it again without a time, and nothing was recorded", why))
+			"this report names wakeAt %s; send it again without a time, and nothing was recorded", why))
 		return
 	}
 	if req.Commit != "" || req.Report != "" {

@@ -1,0 +1,18 @@
+# nats-intake-fence-crossed: the deliveries export widens to the whole envoy.intake.deliveries.> prefix, so the fence publish from INTAKE, which no writer makes, is stored.
+# package: ./natslayout/
+# must fail: TestTheIntakeReceiverCrossesExactlyItsCalls
+# package: ./natslayout/verify/
+# must fail: TestTheDeclaredStepsPass
+# package: ./infra/core/
+# must fail: TestTheIntakeReceiverReachesItsStoresFromINTAKEAlone
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -100,7 +100,7 @@
+ 		switch {
+ 		case s.Stream != nil:
+ 			deliveries = s.Stream.Name
+-			routes = slices.DeleteFunc(slices.Clone(s.Stream.Subjects), func(subject string) bool { return subject == bus.IntakeDeliveryFenceSubject })
++			routes = []string{bus.IntakeDeliverySubjects + ".>"}
+ 		case s.Object != nil:
+ 			bodies = objStream + s.Object.Bucket
+ 		}

@@ -2,14 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -349,8 +350,8 @@ func TestResultGrantRejectsWorkflowCommandInProxyPassword(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestResultGrantRefusesAPlaceholderOutsideTheBrokersForm(t *testing.T) {
 	t.Parallel()
-	refusal := fmt.Sprintf(placeholderFormRefusal, cipherclient.ErrPlaceholderForm)
 	tail := resultPlaceholder[len(placeholder.MintedPrefix(oauthwire.AirlockResultsWord)):]
+	numbers := regexp.MustCompile(`[0-9]+`)
 	for _, c := range []struct{ row, name, held string }{
 		{"R7", "a line break and a workflow command after it", resultPlaceholder + "\n::warning::planted"},
 		{"R8", "a secret release's placeholder", placeholder.Prefix + tail},
@@ -363,11 +364,43 @@ func TestResultGrantRefusesAPlaceholderOutsideTheBrokersForm(t *testing.T) {
 				if exit != 1 || stdout != "" {
 					t.Errorf("%s, %q: result-grant = exit %d, stdout %q (%q); want exit 1 and nothing on stdout, no mask and nothing run", c.name, c.held, exit, stdout, stderr)
 				}
-				if stderr != refusal {
-					t.Errorf("%s, %q: result-grant's stderr = %q; want exactly %q, which quotes no part of the placeholder", c.name, c.held, stderr, refusal)
+				// The form's facts are written here, not read from the product's message, so a
+				// message that names the wrong prefix or length cannot pass by changing both sides.
+				if strings.Count(stderr, "agent-secrets-placeholder-result-") != 1 || strings.Count(stderr, "agent-secrets-placeholder-") != 1 {
+					t.Errorf("%s, %q: result-grant's stderr = %q; want the form named by the result grant's prefix agent-secrets-placeholder-result-, once, and by no other prefix", c.name, c.held, stderr)
+				}
+				if got := numbers.FindAllString(stderr, -1); !slices.Equal(got, []string{"32"}) {
+					t.Errorf("%s, %q: result-grant's stderr = %q names the numbers %q; want the form's length, 32, and no other number", c.name, c.held, stderr, got)
+				}
+				if !strings.HasSuffix(stderr, "; nothing was run\n") || strings.Count(stderr, "\n") != 1 {
+					t.Errorf("%s, %q: result-grant's stderr = %q; want one line that ends saying nothing was run", c.name, c.held, stderr)
+				}
+				if strings.Contains(stderr, tail) || strings.Contains(stderr, "::warning::") {
+					t.Errorf("%s, %q: result-grant's stderr = %q quotes the placeholder", c.name, c.held, stderr)
 				}
 			})
 		}
+	}
+}
+
+func TestRunIdentityCutsTheRunsTokenFromWhatTheCommandPrints(t *testing.T) {
+	t.Parallel()
+	// A GitHub Actions OIDC token is a JWT: three base64url parts joined by dots. It is built
+	// here rather than written out, since a written JWT reads as a leaked secret to the push check.
+	part := func(text string) string { return base64.RawURLEncoding.EncodeToString([]byte(text)) }
+	token := part(`{"alg":"RS256","typ":"JWT"}`) + "." + part(`{"repository":"cybermonklabs/legion","ref":"refs/heads/main"}`) + "." + part("signed by GitHub Actions")
+	runner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"value": token})
+	}))
+	t.Cleanup(runner.Close)
+	subject := &runIdentity{Source: &cipherclient.GitHubActionsIdentity{RequestURL: runner.URL, RequestToken: runnerRequestToken, Audience: "example-broker"}}
+	got, kind, err := subject.Token(context.Background())
+	if err != nil || got != token || kind != oauthwire.SubjectTokenTypeGitHub {
+		t.Fatalf("Token() = %q, %q, %v; want the runner's token as a workflow run's", got, kind, err)
+	}
+	printed := subject.cut("no result entry lists the run of subject token " + token + " (asked as " + token + ")")
+	if strings.Contains(printed, token) || strings.Count(printed, "[redacted]") != 2 {
+		t.Fatalf("cut() = %q; want each copy of the run's token as [redacted], and never the token", printed)
 	}
 }
 
