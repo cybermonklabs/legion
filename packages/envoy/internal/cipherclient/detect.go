@@ -12,12 +12,14 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -90,6 +92,9 @@ func externalAccountFor(audience string) (Source, string, error) {
 		return nil, "", fmt.Errorf("the credentials file %s names is not JSON", credentialsFileVar)
 	} else if repeated {
 		return nil, "", errCredentialRepeatsKey
+	}
+	if field := proxiedLocalhostField(data); field != "" {
+		return nil, "", fmt.Errorf("the credentials file %s names: its %s %w", credentialsFileVar, field, ErrProxiedLocalhost)
 	}
 	account := impersonatedAccount(head.Impersonation)
 	if account == "" {
@@ -335,6 +340,9 @@ func CredentialsFileFailure(credential []byte) string {
 	if !json.Valid(credential) {
 		return ""
 	}
+	if field := proxiedLocalhostField(credential); field != "" {
+		return "its " + field + " " + ErrProxiedLocalhost.Error()
+	}
 	var kind struct {
 		Type string `json:"type"`
 	}
@@ -354,6 +362,36 @@ func CredentialsFileFailure(credential []byte) string {
 		return ""
 	}
 	return certificateFailure(*fields.certificate())
+}
+
+func proxiedLocalhostField(credential []byte) string {
+	var file any
+	if json.Unmarshal(credential, &file) != nil {
+		return ""
+	}
+	return proxiedLocalhostIn("", file)
+}
+
+func proxiedLocalhostIn(field string, value any) string {
+	switch value := value.(type) {
+	case string:
+		if ProxiedLocalhost(value) {
+			return field
+		}
+	case []any:
+		for _, item := range value {
+			if found := proxiedLocalhostIn(field, item); found != "" {
+				return found
+			}
+		}
+	case map[string]any:
+		for _, key := range slices.Sorted(maps.Keys(value)) {
+			if found := proxiedLocalhostIn(strings.TrimPrefix(field+"."+key, "."), value[key]); found != "" {
+				return found
+			}
+		}
+	}
+	return ""
 }
 
 func certificateFailure(source certificateSource) string {
