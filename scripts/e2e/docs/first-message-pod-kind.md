@@ -6,8 +6,6 @@ It launches the issue's agents in a real Legion Sandbox pod on a private kind cl
 The model, GitHub App leases and leak-check download are test stand-ins; none supplies the message or the session transcript.
 
 Before either message, the proof checks the real pod's role-init processes, the daemon's claims and the implementer's phase task in PostgreSQL.
-The fixture installs its final plan before it queues `Implement the issue.`, binding that delivery to the current implementing run's task, generation, role and recorded entry, including an entry of zero.
-It records the run's launch-accounting baseline before the process starts, so the first actual launch establishes the run's profile.
 It then sends a retained Envoy message and a Dispatch comment, reads each resulting session through the PostgreSQL session reader, and checks the first work input and the pod's process identity.
 The Envoy publish is repeated with the same key.
 
