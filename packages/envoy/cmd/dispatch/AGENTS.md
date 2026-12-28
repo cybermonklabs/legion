@@ -14,7 +14,6 @@ The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/referen
   under jj `jj abandon @`, then `jj edit` of the merge's first parent, or `jj new` on it where it holds work), and refuses a tree that has changes, saying to commit them or stash them with `git stash -u` under git, or to describe them and run `jj new` under jj.
   Each command it names carries the tree it adopts (`git -C <tree>`, `jj -R <tree>`).
 
-- Two builds serve one database while a release rolls ([Running more than one process](../../../../docs/site/src/content/docs/dispatch/server/processes.md), "Two builds at once").
-  Remove a route only in the release after the one that stops calling it, and expand a migration in one release and contract it in the next (the store's README, "Rolling releases").
+- See [The Dispatch server](../../ARCHITECTURE.md#the-dispatch-server) for route and schema changes during rolling releases.
 
 - A deployment can run an older build than `main`, so a pull request whose behaviour needs a deployed server says so in its body.

@@ -12,6 +12,7 @@ It exports TypeScript and CSS source for consumers to build.
   A pending or refused `Button` stays focusable and suppresses activation.
 
 - `@legion/design/forms` renders typed display values such as a person, priority or timestamp.
+  Its person, priority and time displays use the shared tooltip control from `@legion/design/ui`.
 
 - `@legion/design/compositions` builds layouts such as `Row` and `CardHeader` from the display values and controls.
   Callers map their records to those values and supply links and action callbacks, keeping routing, data loading and writes in the application.

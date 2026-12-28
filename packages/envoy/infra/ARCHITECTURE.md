@@ -1,0 +1,72 @@
+# Envoy infrastructure architecture
+
+The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../ARCHITECTURE.md) through a Pulumi component plugin and supplies the `envoy-infra` command for operations outside Pulumi.
+[README.md](README.md) lists the components and operator commands, and [AGENTS.md](AGENTS.md) has the development conventions.
+
+## Layers and dependencies
+
+- `provider` registers the component types that the `host`, `aws` and `gcp` packages implement.
+  `core` holds shared validation and rendering, and the component packages turn that configuration into cloud or host resources.
+
+- `eventstore` renders the ClickHouse server and its logins, the Keeper ensemble, the backup script and login, and the bus reader's configuration and environment without cloud SDK types.
+  The AWS and Google Cloud components turn those outputs into their own resources, so both use the same files and the bus reader runs the configuration exercised by Envoy's store tests (`internal/dispatch/telemetry` in the parent module).
+
+- Go allows this module to import the parent module's internals because its import path is nested under Envoy's.
+  Packages reached by `go list -deps ./cmd/...` are release inputs, so `core` keeps small listener rules local to avoid making the rest of the listener's implementation a release dependency.
+  `core` imports Envoy's `natslayout` and its verifier so the layout ships at the infrastructure version that applies it.
+  The verifier brings in NATS server subject validation for the plugin and command.
+
+## Component contracts
+
+- Resolve and validate inputs in a pure function, such as `host.resolveListener` or `gcp.newSettings`, before checking providers or registering resources.
+  Before registering the component or any child, call `providers.Require` for each provider package the component will use.
+  Every child inherits an explicit provider from the component, with no fallback to a default provider.
+
+- Plain Go fields take values the consumer knows when its program runs.
+  An output of another resource reaches a component through a `pulumi.*Input` field.
+  Fields that hold secrets carry `provider:"secret"`.
+
+- Report invalid input fields with `core.InputError`.
+  Refuse a NATS NKey seed at the input boundary with `bus.HoldsSeed` and `core.SeedRefusal`, which names the input path and keeps the seed out of the error.
+
+- `aws:NatsService` checks the version of the consumer's explicit AWS provider before registering resources.
+  The consumer selects the patched version and its download URL on that provider, and the children inherit it.
+  Provider selection comes from that explicit registration, independent of component SDK pins and child resource versions.
+
+- The calls a `seed` store mode makes determine the secret-store permissions an operator must grant.
+
+- The `aws:Dispatch` bootstrap runs as the server's master login against a database owned by Dispatch's login.
+  It excludes `public` from its search path so a function another login defines there cannot run as the master, and it names `public` as the schema for each extension it creates.
+  A server below PostgreSQL 17 fails bootstrap before the service, backup or restore changes.
+
+## NATS authorization
+
+- The GCP hub assembly refuses static users whose rules admit a protected subject, a stream barrier or a flow-control subject.
+  `core`'s generic authorization validation leaves that check to the hub, and the ECS NATS service renders the rules in its deployment.
+  A custom static grant passes the hub check when its denies cover what its allow admits.
+
+- The deny digest has one input, the static users' names and nonempty deny sets read from the hub's `auth.conf` with the NATS server parser.
+  The held marker and layout step have their own pod-template annotations and do not change that digest by themselves.
+  The writer hold checks effective flow-control protection after apply.
+
+## Build and deploy
+
+- The repository's `go.work` gives this module and its workspace peers the dependency versions Bazel uses.
+  A workspace local to this module would select versions outside that shared build.
+  The front-door Docker build alone runs `frontdoor-tailscale/servetest`, a Go module kept outside that workspace so its newer Go and Tailscale dependencies do not change the shared selection.
+
+- The [infrastructure release workflow](../../../.github/workflows/release-envoy-infra.yaml) publishes the plugin and command under `envoy-infra-v<version>`, which `provider/provider.go` uses to advertise Pulumi's download URL.
+  The URL and archive names form the installation contract.
+  The Envoy image also carries `envoy-infra` so a deployment's Kubernetes Jobs can use the image they already pin, including for `envoy-infra buckets create`.
+  The image builds it in a workspace containing the Envoy and infrastructure modules, with the image's other binaries built from Envoy's module.
+
+- `aws-provider/` builds the corrected Pulumi AWS provider from pinned upstream sources.
+  The infrastructure release workflow publishes its platform archives and corresponding source with checksums and provenance under `envoy-infra-aws-v<version>`, separately from the component.
+  A published archive is immutable and the same version cannot publish a changed build identity.
+
+- `frontdoor-tailscale/` builds the Dispatch tailnet front door that `gcp:Dispatch` selects through `tailscaleImage`.
+  The [front-door image workflow](../../../.github/workflows/frontdoor-tailscale-image.yaml) publishes it from `main`.
+  It rebuilds `tailscaled` with upstream's Go and a patch that passes the client's `Accept-Encoding` and the app's coding and validators through the Serve proxy unchanged.
+  That preserves conditional reads with a strong `ETag` when a client sends no `Accept-Encoding`.
+
+[Envoy infrastructure component note](../../../.dispatch/architecture/envoy-infra.md)
