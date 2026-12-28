@@ -1,9 +1,10 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
-	"strings"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -11,67 +12,68 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-const cancelledCloseSeqVersion = 20261226170908
+const cancelledCloseSeqVersion = 20261228094204
 
-// cancelledCloseSeqStatement is the whole of 20261226170908 as 11ee4647 published it, before its
-// header gained the way back.
-const cancelledCloseSeqStatement = "alter table dispatch_issues add column cancelled_close_seq bigint not null default 0;\n"
+// firstCancelledCloseSeqVersion is the stamp 11ee4647 gave the file, and cancelledCloseSeqStatement
+// is the whole of the file it published at that stamp.
+const (
+	firstCancelledCloseSeqVersion = 20261226170908
+	cancelledCloseSeqStatement    = "alter table dispatch_issues add column cancelled_close_seq bigint not null default 0;\n"
+)
 
-// A store migrated with 20261226170908 as first published records its version, and this binary, whose
-// file adds only a header of comments before the same statement, skips it: the version row and the
-// column stand once, and nothing runs again.
-func TestAStoreMigratedWithTheOriginalCancelledCloseSeqFileSkipsItUnderThisBinary(t *testing.T) {
+// A store migrated with the file at its first stamp records 20261226170908 and holds the column.
+// This binary applies the restamped file over it: the file adds the column only where it is not
+// there, so the migration applies, the column stands once, and both version rows stand.
+func TestAStoreMigratedWithTheFirstStampOfCancelledCloseSeqTakesTheRestampedFile(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatal(err)
 	}
-	original := make([]migrations.Migration, 0, len(all))
+	first := make([]migrations.Migration, 0, len(all))
 	for _, m := range all {
 		if m.Version == cancelledCloseSeqVersion {
-			if !strings.HasSuffix(m.SQL, "\n"+cancelledCloseSeqStatement) || !strings.HasPrefix(m.SQL, "--") {
-				t.Fatalf("this binary's %s is not a header of comments before the published statement:\n%s", m.Name, m.SQL)
-			}
+			m.Version = firstCancelledCloseSeqVersion
+			m.Name = "20261226170908_dispatch_cancelled_close_seq.up.sql"
 			m.SQL = cancelledCloseSeqStatement
 		}
-		original = append(original, m)
+		first = append(first, m)
 	}
+	slices.SortFunc(first, func(a, b migrations.Migration) int { return cmp.Compare(a.Version, b.Version) })
 	store := emptyStore(t)
-	if _, err := store.pool.pg.Migrate(ctx, original); err != nil {
-		t.Fatalf("migrate with the published file: %v", err)
+	if _, err := store.pool.pg.Migrate(ctx, first); err != nil {
+		t.Fatalf("migrate with the file at its first stamp: %v", err)
 	}
-	counts := func() (columns, versions int) {
+	counts := func() (columns, firstRows, rows int) {
 		t.Helper()
 		if err := store.Pool().QueryRow(ctx, `select
 			(select count(*) from pg_attribute where attrelid = 'dispatch_issues'::regclass and attname = 'cancelled_close_seq' and not attisdropped),
-			(select count(*) from schema_version where version = $1)`, cancelledCloseSeqVersion).Scan(&columns, &versions); err != nil {
-			t.Fatalf("read the column and the version row: %v", err)
+			(select count(*) from schema_version where version = $1),
+			(select count(*) from schema_version where version = $2)`, firstCancelledCloseSeqVersion, cancelledCloseSeqVersion).Scan(&columns, &firstRows, &rows); err != nil {
+			t.Fatalf("read the column and the version rows: %v", err)
 		}
-		return columns, versions
+		return columns, firstRows, rows
 	}
-	if columns, versions := counts(); columns != 1 || versions != 1 {
-		t.Fatalf("after the published file the column stands %d times and the version row %d times, want 1 and 1", columns, versions)
+	if columns, firstRows, rows := counts(); columns != 1 || firstRows != 1 || rows != 0 {
+		t.Fatalf("after the first stamp the column stands %d times, its version row %d times and the restamped row %d times, want 1, 1 and 0", columns, firstRows, rows)
+	}
+	// Control: the statement as first published fails on this store, so the restamped file applies
+	// below only because it adds the column where it is not there.
+	var duplicate *pgconn.PgError
+	if _, err := store.Pool().Exec(ctx, cancelledCloseSeqStatement); !errors.As(err, &duplicate) || duplicate.Code != "42701" {
+		t.Fatalf("the first statement over the migrated store = %v, want duplicate_column (42701)", err)
 	}
 	applied, err := store.Migrate(ctx)
 	if err != nil {
-		t.Fatalf("this binary's migrate over a store the published file migrated: %v", err)
+		t.Fatalf("this binary's migrate over a store migrated with the first stamp: %v", err)
 	}
-	if columns, versions := counts(); applied != 0 || columns != 1 || versions != 1 {
-		t.Fatalf("this binary applied %d migrations and left the column %d times and the version row %d times, want 0, 1 and 1", applied, columns, versions)
-	}
-	// Control: were the version not recorded, this binary would run the statement again and fail on the
-	// column that stands, so the skip above is the recorded version at work.
-	if _, err := store.Pool().Exec(ctx, `delete from schema_version where version = $1`, cancelledCloseSeqVersion); err != nil {
-		t.Fatal(err)
-	}
-	var duplicate *pgconn.PgError
-	if _, err := store.Migrate(ctx); !errors.As(err, &duplicate) || duplicate.Code != "42701" {
-		t.Fatalf("migrate with the version row gone = %v, want the statement to run again and fail with duplicate_column (42701)", err)
+	if columns, firstRows, rows := counts(); applied != 1 || columns != 1 || firstRows != 1 || rows != 1 {
+		t.Fatalf("this binary applied %d migrations and left the column %d times, the first version row %d times and the restamped row %d times, want 1, 1, 1 and 1", applied, columns, firstRows, rows)
 	}
 }
 
-// The way back of 20261226170908 drops dispatch_issues.cancelled_close_seq and its version row, runs
+// The way back of 20261228094204 drops dispatch_issues.cancelled_close_seq and its version row, runs
 // again with no error, and leaves a store that the next Migrate brings forward again.
 func TestTheCancelledCloseSeqWayBackDropsItsColumnAndAMigrateAddsItAgain(t *testing.T) {
 	t.Parallel()

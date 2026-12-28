@@ -1,9 +1,14 @@
--- 20261226170908_dispatch_cancelled_close_seq.up.sql — the Dispatch close that cancelled an issue.
+-- 20261228094204_dispatch_cancelled_close_seq.up.sql — the Dispatch close that cancelled an issue.
 --
 -- dispatch_issues.cancelled_close_seq holds the Dispatch sequence of the close that cancelled the
 -- issue, so admission and the blocker reads tell a cancelled close from a delivered one. The column
 -- defaults to 0, which reads as no cancelled close, so no row is rewritten. A row a daemon of the
 -- release before inserts reads 0, and a row it updates keeps the value it held.
+--
+-- 11ee4647 first stamped this file 20261226170908. That sorted below main's
+-- 20261227120818_refusal_keys, so the file was restamped. No tag or release carried the first stamp,
+-- but a store migrated from a build of the branch records 20261226170908 and holds the column, so
+-- the column is added only where it is not there yet.
 --
 -- The way back, the paragraph below, run with the daemon stopped, drops the column and deletes this
 -- migration's version row, so a roll forward runs this file again. Each statement runs again with
@@ -12,5 +17,5 @@
 -- newer status of its issue.
 --
 -- alter table if exists dispatch_issues drop column if exists cancelled_close_seq;
--- delete from schema_version where version = 20261226170908;
-alter table dispatch_issues add column cancelled_close_seq bigint not null default 0;
+-- delete from schema_version where version = 20261228094204;
+alter table dispatch_issues add column if not exists cancelled_close_seq bigint not null default 0;
