@@ -293,20 +293,24 @@ const timeOlderClaims = `update ci_receipt_debts set claimed_at = clock_timestam
 	where raw_stream = $1 and claimed_through > 0 and claimed_through > answered_through
 		and (claimed_at is null or lease_through is distinct from claimed_through)`
 
-// settleMissedReceipts settles each claimed receipt on raw stream $1 that an answer of its object
-// missed: an answer through a boundary settles every receipt of its object at or before it
-// (finishReceipt), and a receipt that another intake inserts while the answer applies copies the
-// claim but not the answer. Unsettled, such a receipt keeps its commit's CI evidence incomplete.
-const settleMissedReceipts = `update ci_receipt_debts d set answered_through = (
-		select max(o.answered_through) from ci_receipt_debts o
-		where o.repo = d.repo and o.head_sha = d.head_sha and o.kind = d.kind and o.object_id = d.object_id
-			and o.context = d.context and o.attempt = d.attempt and o.stream_epoch = d.stream_epoch
-			and o.raw_stream = d.raw_stream)
-	where d.raw_stream = $1 and d.claimed_through > 0 and d.raw_seq > d.answered_through
-		and exists (select 1 from ci_receipt_debts o
-			where o.repo = d.repo and o.head_sha = d.head_sha and o.kind = d.kind and o.object_id = d.object_id
-				and o.context = d.context and o.attempt = d.attempt and o.stream_epoch = d.stream_epoch
-				and o.raw_stream = d.raw_stream and o.answered_through >= d.raw_seq)`
+// settleMissedReceipts settles each receipt on raw stream $1 that an answer of its object missed:
+// an answer through a boundary settles every receipt of its object at or before it (finishReceipt),
+// and a receipt that another intake inserts while the claim is taken or the answer applies holds the
+// claim, or none, but not the answer. Unsettled, it keeps its commit's CI evidence incomplete. Such a
+// receipt holds a claim, or the loss scan has checked it, finding the claim at or after its sequence.
+// The answer is taken only from a receipt whose answered_through is above its own sequence, as a
+// repair answer's boundary, the copy stream's last sequence when the read began, lies above a copy
+// lost from the stream's start, while the retention of applied deliveries marks a receipt whose own
+// delivery applied with its own sequence, which answers for no other receipt.
+const settleMissedReceipts = `update ci_receipt_debts d set answered_through = a.through
+	from (select repo, head_sha, kind, object_id, context, attempt, stream_epoch, max(answered_through) as through
+		from ci_receipt_debts
+		where raw_stream = $1 and answered_through > raw_seq
+		group by repo, head_sha, kind, object_id, context, attempt, stream_epoch) a
+	where d.raw_stream = $1 and d.repo = a.repo and d.head_sha = a.head_sha and d.kind = a.kind
+		and d.object_id = a.object_id and d.context = a.context and d.attempt = a.attempt and d.stream_epoch = a.stream_epoch
+		and (d.claimed_through > 0 or d.recovery_checked) and d.raw_seq > d.answered_through
+		and d.raw_seq <= a.through`
 
 // answerStart is the start of the search for a claim's read answer, over the claim's unanswered
 // receipts: the earliest of their answer_after, the earliest time the answer can have been stored,
@@ -389,7 +393,7 @@ type answerSearchKey struct {
 }
 
 // releaseLapsedClaims first times the claims that hold no lease of their own (timeOlderClaims) and
-// settles the claimed receipts an answer of their object missed (settleMissedReceipts), then,
+// settles the receipts an answer of their object missed (settleMissedReceipts), then,
 // for each claim whose lease lapsed, the longest lapsed first, looks for its read's answer on the
 // notification stream (searchStoredAnswer) from the claim's answerStart: where the broker holds it,
 // the claim's lease ends and the claim stays, so the object is not read again and the answer settles
