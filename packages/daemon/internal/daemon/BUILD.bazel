@@ -104,6 +104,7 @@ go_library(
         "//packages/envoy/httpoutage",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsconn",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/pgdsn",
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
