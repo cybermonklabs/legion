@@ -51,8 +51,8 @@ const (
 // ReferencesAccessRead is one read a references access world sends: its name, which says the read,
 // its route, the node it reads and its reader, and pairs it with the read of the same name a world
 // of the other database sends; the request; whether it is the backlinks read of an issue; whether
-// the second reader may read the node it reads; and the status the first reader's read of it
-// answers on the full seed, where she may read every row, so that a read that addresses no node
+// the second reader may read the node it reads; and, of a read the first reader sends, the status
+// it answers on the full seed, where she may read every row, so that a read that addresses no node
 // fails at once rather than answering every reader alike. A read by Windows is every window of one
 // row of its list, which Send answers as one body.
 type ReferencesAccessRead struct {
@@ -847,7 +847,11 @@ type referencesAccessNode struct {
 
 // Reads are the reads c-access sends a database of this world's seed, each addressed to the node
 // its label names as this database holds it, or, for a node only the full seed holds, at the
-// address the full seed's database holds it at, which names no row here.
+// address the full seed's database holds it at, which names no row here. The second reader sends
+// every form of each. The first sends one form for each node and issue, which shows that the seed
+// holds it and that a comparison can fail. The third, whose whole read the route refuses before it
+// looks for a node, sends every backlinks read and the whole reads of one readable and one hidden
+// node.
 func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 	var reads []ReferencesAccessRead
 	trees := []http.Header{nil, {referencesAccessTreeHeader: {"1"}}}
@@ -874,11 +878,21 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 			for _, direction := range []string{"to", "from"} {
 				for _, header := range trees {
 					for _, reader := range readers {
+						switch reader {
+						case ReferencesAccessFirstReader:
+							if version != "v1" || direction != "to" || header != nil {
+								continue
+							}
+						case ReferencesAccessThirdReader:
+							if node.label != "X" && node.label != "P3" {
+								continue
+							}
+						}
 						reads = append(reads, ReferencesAccessRead{
 							Name: fmt.Sprintf("GET /api/%s/references %s=%s as %s%s%s",
 								version, direction, node.label, reader, treesName(header), w.pairName()),
 							Method: http.MethodGet, Path: "/api/" + version + "/references?" + direction + "=" + url.QueryEscape(address),
-							Login: reader, Header: header, Readable: node.readable, FirstReaderStatus: w.firstReaderStatus(node.label, direction),
+							Login: reader, Header: header, Readable: node.readable, FirstReaderStatus: firstReaderStatus(node.label),
 						})
 					}
 				}
@@ -888,13 +902,11 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 	if w.seed == referencesAccessSeed {
 		for offset := 0; offset <= w.full.windows; offset++ {
 			for _, header := range trees {
-				for _, reader := range readers {
-					reads = append(reads, ReferencesAccessRead{
-						Name:   fmt.Sprintf("GET /api/v2/references to=X limit=1 offset=%d as %s%s", offset, reader, treesName(header)),
-						Method: http.MethodGet, Path: fmt.Sprintf("/api/v2/references?limit=1&offset=%d&to=%s", offset, url.QueryEscape(w.readAddress("X"))),
-						Login: reader, Header: header, Readable: true, FirstReaderStatus: http.StatusOK,
-					})
-				}
+				reads = append(reads, ReferencesAccessRead{
+					Name:   fmt.Sprintf("GET /api/v2/references to=X limit=1 offset=%d as %s%s", offset, ReferencesAccessSecondReader, treesName(header)),
+					Method: http.MethodGet, Path: fmt.Sprintf("/api/v2/references?limit=1&offset=%d&to=%s", offset, url.QueryEscape(w.readAddress("X"))),
+					Login: ReferencesAccessSecondReader, Header: header, Readable: true,
+				})
 			}
 		}
 	}
@@ -919,6 +931,9 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 		for _, route := range routes {
 			for _, header := range trees {
 				for _, reader := range readers {
+					if reader == ReferencesAccessFirstReader && (route.path != v1 || header != nil) {
+						continue
+					}
 					reads = append(reads, ReferencesAccessRead{
 						Name:   fmt.Sprintf("%s of %s as %s%s%s", route.name, issue, reader, treesName(header), w.pairName()),
 						Method: http.MethodGet, Path: route.path, Login: reader, Header: header, Backlinks: true, Readable: true, Windows: route.windows, FirstReaderStatus: http.StatusOK,
@@ -930,19 +945,14 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 	return reads
 }
 
-// firstReaderStatus is the status the first reader's whole read of the node at label, in
-// direction, answers on the full seed: 200, but 404 for an address no reader's read takes there. A
-// revision past the comment's current one, a block id the comment does not hold and a block of
-// the deleted comment name no block. An outbound read resolves no result node, since only an
-// inbound read asks the loaders for results (refs.WithResultNodes).
-func (w *ReferencesAccessWorld) firstReaderStatus(label, direction string) int {
+// firstReaderStatus is the status the first reader's inbound whole read of the node at label
+// answers on the full seed: 200, but 404 for an address no reader's read takes there. A revision
+// past the comment's current one, a block id the comment does not hold and a block of the deleted
+// comment name no block.
+func firstReaderStatus(label string) int {
 	switch label {
 	case "comment of P block, pinned past its revision", "comment of P, a block it does not hold", "deleted comment of P block":
 		return http.StatusNotFound
-	case "result on the child of X", "result on X":
-		if direction == "from" {
-			return http.StatusNotFound
-		}
 	}
 	return http.StatusOK
 }
