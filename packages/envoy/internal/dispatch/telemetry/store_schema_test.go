@@ -101,8 +101,9 @@ FROM events.bus WHERE JSONExtractString(body, 'event_id') = 'private-receipt'`);
 // The runner records when it applied each version: every version a run applies holds an applied_at
 // from the run, never the epoch a column with no default reads (1970-01-01), which is what a
 // version table made with no default held. The target's store holds the versions older than its
-// cutoff (clickhouse_before_starting_state), which Bazel applied with the same runner, so the run
-// applies the rest, and the table then holds the versions the store held and those the run applied.
+// cutoff (clickhouse_before_public_views_prewhere), which Bazel applied with the same runner, so the
+// run applies the rest, and the table then holds the versions the store held and those the run
+// applied.
 func TestTheRunnerRecordsWhenItAppliedEachVersion(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	held := 0

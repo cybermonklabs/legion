@@ -123,7 +123,8 @@ The migrated ClickHouse services in `//bazel/clickhouse` use a cached native bac
 They restore nothing else outside `events`, so a check of what a migration makes there, such as a settings profile, always finds none.
 The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.
 `clickhouse_migrated`, `clickhouse_migrated_in_memory`, `clickhouse_volume_migrated` and `clickhouse_volume_timeline` use `//bazel/clickhouse:state_migrated`.
-`clickhouse_before_starting_state`, `clickhouse_before_unknown_intervals` and `clickhouse_volume_before_check_attempts` each use the cutoff fixture of their name.
+`clickhouse_before_starting_state`, `clickhouse_before_public_views_prewhere`, `clickhouse_before_unknown_intervals` and `clickhouse_volume_before_check_attempts` each use the cutoff fixture of their name.
+The tests of the migration runner (`TestTheRunnerRecordsWhenItAppliedEachVersion`, `TestTheMigrationsApplyBeforeTheCIStreamExists` and `TestTwoRunnersApplyEachVersionOnceUnderTheKey`) start from `clickhouse_before_public_views_prewhere`, one test to a target, and apply the migrations that its store lacks: each new migration adds its own time to theirs, so move their cutoff forward when it grows.
 `clickhouse_claims` caps the server at 3.2 GiB of memory, the services with `volume` in their name at 1.6 GiB, and the others at 819 MiB.
 Each service that restores a state sets `TELEMETRY_CLICKHOUSE_STATE` so the first `telemetrytest.Start` keeps the restored store and `Migrate` skips migrations already applied.
 A later `Start` in the same binary, for example under `-test.count` or in a second top-level test, clears the store, and the test applies the migrations that it needs again, unless it sets `KeepSchema`.
