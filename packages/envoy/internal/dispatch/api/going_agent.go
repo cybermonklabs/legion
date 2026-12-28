@@ -22,7 +22,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -76,7 +75,7 @@ func (s *server) listenAgentAtItsDirectory(runtime string) (*AgentListener, erro
 		cancel()
 		_ = listener.Close()
 		_ = os.Remove(dir)
-		return nil, errorf(apicode.ShuttingDown, "the server is shutting down")
+		return nil, errShuttingDown
 	}
 	return a, nil
 }

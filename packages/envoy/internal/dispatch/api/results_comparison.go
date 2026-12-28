@@ -235,23 +235,20 @@ func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check disp
 }
 
 func fetchSideBySide(ctx context.Context, count int, fetch func(ctx context.Context, index int)) {
-	groupCtx, stopGroup := context.WithCancelCause(ctx)
-	defer stopGroup(nil)
-	var group duty.Work
-	slots := make(chan struct{}, resultsReadConcurrency)
+	var running duty.Work
+	group, groupCtx := running.Group(ctx, resultsReadConcurrency)
 	for index := range count {
 		if groupCtx.Err() != nil {
 			break
 		}
-		slots <- struct{}{}
-		group.Go(func() {
-			defer func() { <-slots }()
+		group.Go(func() error {
 			if fetchCtx, err := poolguard.ForConcurrentRead(groupCtx); err == nil && fetchCtx.Err() == nil {
 				fetch(fetchCtx, index)
 			}
+			return nil
 		})
 	}
-	group.Wait()
+	_ = group.Wait()
 }
 
 func (c *comparisonReader) comparedWith(ctx context.Context, check displaymodel.CheckBlock) comparison {

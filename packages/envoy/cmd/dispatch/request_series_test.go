@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -43,8 +42,8 @@ func TestObservingARequestAddsNoAllocation(t *testing.T) {
 	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
 	h := accesslog.HandlerOn("/r", ok, nil, discard, nil)
 	observer := accesslog.NewObserver(metrics.New(), []string{http.MethodGet})
-	observed := newHTTPServer(h, time.Now, observer, httpanswer.Options{})
-	bare := newHTTPServer(h, time.Now, nil, httpanswer.Options{})
+	observed := newHTTPServer(h, observer, httpanswer.Options{})
+	bare := newHTTPServer(h, nil, httpanswer.Options{})
 	observedRequest := httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(baseOf(observed))
 	bareRequest := httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(baseOf(bare))
 	allocs := func(serve func()) float64 {
@@ -92,7 +91,7 @@ func TestTheRequestSeriesIsOnMetrics(t *testing.T) {
 		observer := accesslog.NewObserver(registry, mountedMethods())
 		handler := dispatchHandler(router, registry, database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
 		server := httptest.NewUnstartedServer(nil)
-		server.Config = newHTTPServer(handler, time.Now, observer, httpanswer.Options{Metrics: registry})
+		server.Config = newHTTPServer(handler, observer, httpanswer.Options{Metrics: registry})
 		server.Start()
 		t.Cleanup(server.Close)
 		return server

@@ -610,7 +610,9 @@ func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc, sh
 	serveLogged(w, r, RefusedRoute, peerAddress, refuse, clock.Real(), nil, shares)
 }
 
-const bufferBeforeChunkingSize = 2048
+// BufferBeforeChunkingSize is how many body bytes net/http buffers before it chunks an answer: an
+// answer that ends within them goes out whole, with a Content-Length.
+const BufferBeforeChunkingSize = 2048
 
 func serveLogged(w http.ResponseWriter, r *http.Request, route string, address func(*http.Request) string, next http.Handler, clk clock.Clock, logger *slog.Logger, shares *Shares) {
 	start := clk.Now()
@@ -649,7 +651,7 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 	if rec.browserTiming && rec.status == 0 {
 		rec.startResponse(http.StatusOK)
 	}
-	if rec.hijacked || (!rec.flushed && rec.written <= bufferBeforeChunkingSize) {
+	if rec.hijacked || (!rec.flushed && rec.written <= BufferBeforeChunkingSize) {
 		completed = true
 		return
 	}
@@ -1533,7 +1535,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	if rec.observer != nil && !rec.observed {
 		observedEnd, observed := cmp.Or(rec.lastWrite, returned), status
-		if aborted && !rec.closedByClient {
+		if aborted && !closedByClient {
 			observed = http.StatusInternalServerError
 		}
 		rec.observer.observe(rec.method, rec.route, observed, observedEnd.Sub(rec.start))
@@ -1643,7 +1645,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 			attrs = append(attrs, fieldInboxQuoted, inboxQuoted)
 		}
 	}
-	if aborted && !rec.closedByClient {
+	if aborted && !closedByClient {
 		attrs = append(attrs, fieldAborted, true)
 	}
 	kind, key := caller.chargeKey(address)

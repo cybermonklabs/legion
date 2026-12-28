@@ -38,15 +38,16 @@ A header buffered by compression or conditional-read middleware has not reached 
 The handler declares another answer kind before header commitment:
 
 - A successful file-version download, or an artifact version answered as a file, has a 20 s budget for each write.
+  Each write's budget starts once its bytes are read from their source, so a slow source cuts nothing.
   It has no total duration bound.
   An error, JSON or 304 answer on the same route remains whole.
 
-- Each frame of either going-request event stream has one 10 s budget across its writes and flush.
-  The stream has no total duration bound.
+- Each frame of an event stream (the going-request and going-run streams, and the model-draft streams of a Rewrite and a Define) has one 10 s budget across its writes and flush.
+  The stream has no total duration bound, and a pause between its frames cuts nothing.
 
 - The unpaged issue listing (`GET /api/v1/issues` streamed) ends every write at its own bound, counted from the listing's start.
   The bound is 130 s unless `DISPATCH_ISSUE_STREAM_BOUND` sets another.
-  The whole-answer budget does not apply to it.
+  The whole-answer budget does not apply to it once it writes; an error it answers before its first write is a whole answer.
 
 - A socket upgrade has no HTTP write deadline.
   `/ws/live` retains its 10 s per-write bound, and `/ws/doc/{room}` retains ygo's per-write bound.
@@ -58,7 +59,8 @@ This `cut` identifies a transport failure, not the historical-read selection rec
 For a whole answer, `write_ms` measures milliseconds from header commitment to the handler's return.
 The line is written after recovery and final flushing, so a failed final flush appears on that same line.
 The deadline does not reach the next request on a reused connection.
-These observations add no access-log coverage and no second request line.
+When a handler leaves a request body unread, net/http reads and discards it as the header goes out; that read ends at the answer's own deadline.
+A cut request still has one access-log line, its own.
 
 ## Handler panics
 

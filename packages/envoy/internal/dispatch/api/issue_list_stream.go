@@ -41,7 +41,7 @@ type issueStream struct {
 	arguments              []any
 	routeStatus            string
 	roster                 routeRoster
-	now                    time.Time
+	now, deadline          time.Time
 	issues                 []displaymodel.IssueSummary
 	row                    issueSummaryRow
 	targets                []any
@@ -56,15 +56,14 @@ func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, listing st
 	line := accesslog.StartStream(r.Context())
 	bound := cmp.Or(s.deps.IssueStreamBound, DefaultIssueStreamBound)
 	deadline := time.Now().Add(bound)
-	httpanswer.DeclareUntil(w, deadline)
-	line.Deadline(deadline)
 	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
 
 	stream := &issueStream{
 		s: s, w: w, r: r, line: line, listing: listing, arguments: arguments, routeStatus: routeStatus,
-		roster: s.routeRosterOrUnknown(ctx),
-		now:    s.clock().Now(),
+		roster:   s.routeRosterOrUnknown(ctx),
+		now:      s.clock().Now(),
+		deadline: deadline,
 	}
 	stream.targets = stream.row.targets()
 	stream.actors = make(actorDecodeCache)
@@ -220,6 +219,8 @@ func (stream *issueStream) write(ctx context.Context, issues []displaymodel.Issu
 		return err
 	}
 	if !stream.began {
+		httpanswer.DeclareUntil(stream.w, stream.deadline)
+		stream.line.Deadline(stream.deadline)
 		stream.w.Header().Set("Content-Type", "application/json")
 		stream.w.WriteHeader(http.StatusOK)
 		stream.began = true

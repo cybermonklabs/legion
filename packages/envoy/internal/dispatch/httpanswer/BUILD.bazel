@@ -14,15 +14,8 @@ go_library(
 
 go_test(
     name = "httpanswer_test",
-    srcs = [
-        "httpanswer_test.go",
-        "ownership_test.go",
-    ],
-    data = [
-        "//packages/envoy/cmd/dispatch:go_tree",
-        "//packages/envoy/internal/dispatch/api:go_tree",
-        "//packages/envoy/internal/dispatch/routes:go_tree",
-    ],  # keep
+    size = "small",
+    srcs = ["httpanswer_test.go"],
     embed = [":httpanswer"],
     deps = [
         "//packages/envoy/clock/clocktest",

@@ -3,11 +3,8 @@ package api
 import (
 	"bytes"
 	"compress/gzip"
-	"context"
-	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -136,22 +133,8 @@ func TestHTTPAnswerFlushErrorsCrossEveryAPIWrapper(t *testing.T) {
 				}
 				writeResult <- nil
 			}
-			server := httptest.NewUnstartedServer(httpanswer.Wrap(accesslog.HandlerOn("/flush", http.HandlerFunc(handler), nil, logger, nil), httpanswer.Options{Bounds: httpanswer.Bounds{Whole: 150 * time.Millisecond}}))
-			server.Config.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
-				if tcp, ok := conn.(*net.TCPConn); ok {
-					_ = tcp.SetWriteBuffer(4096)
-				}
-				return ctx
-			}
-			server.Start()
-			defer server.Close()
-			conn, err := net.DialTCP("tcp", nil, server.Listener.Addr().(*net.TCPAddr))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = conn.Close() }()
-			_ = conn.SetReadBuffer(4096)
-			_, _ = fmt.Fprint(conn, "GET /flush HTTP/1.1\r\nHost: localhost\r\n\r\n")
+			server, _ := answerSocketServer(t, accesslog.HandlerOn("/flush", http.HandlerFunc(handler), nil, logger, nil), httpanswer.Options{Bounds: httpanswer.Bounds{Whole: 150 * time.Millisecond}})
+			sendAnswerRequest(t, server, "/flush")
 			expired := time.NewTimer(1150 * time.Millisecond)
 			defer expired.Stop()
 			select {

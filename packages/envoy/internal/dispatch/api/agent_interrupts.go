@@ -59,7 +59,7 @@ func (s *server) readPressTime(ctx context.Context, deadline time.Time) *pressTi
 		press.err = s.deps.Store.Pool.QueryRow(read, stopPressTimeQuery).Scan(&press.at)
 	}) {
 		cancel()
-		press.err = errorf(apicode.ShuttingDown, "the server is shutting down")
+		press.err = errShuttingDown
 		close(press.done)
 	}
 	return press
@@ -212,7 +212,7 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 		frame, err := s.deps.AgentStream.Interrupt(wait, reply, sessionID, turnID)
 		transport <- result{frame, err}
 	}) {
-		transport <- result{err: errorf(apicode.ShuttingDown, "the server is shutting down")}
+		transport <- result{err: errShuttingDown}
 	}
 	select {
 	case answer := <-answers:

@@ -414,9 +414,6 @@ func newDeliveryHub(s *server, lifetime context.Context, clock hubClock) *delive
 }
 
 func (h *deliveryHub) startLocked() *hubGeneration {
-	if h.running.Stopped() {
-		return nil
-	}
 	ctx, stop := context.WithCancel(h.lifetime)
 	g := &hubGeneration{
 		ctx: ctx, stop: stop,

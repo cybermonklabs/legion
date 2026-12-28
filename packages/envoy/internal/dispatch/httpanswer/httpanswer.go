@@ -34,12 +34,13 @@ const (
 	EventStream
 	// Upgrade leaves write deadlines to the upgraded protocol.
 	Upgrade
-	// FixedEnd ends every write at one absolute time the handler names with DeclareUntil, such as
-	// a streamed listing's bound counted from its start. Declare refuses it, since it carries no end.
-	FixedEnd
+	fixedEnd
 )
 
-// Bounds holds write budgets. Zero selects production defaults; negative disables a bound.
+// WholeBound is a whole answer's production write budget, counted from its header.
+const WholeBound = 25 * time.Second
+
+// Bounds holds write budgets. Zero selects production defaults.
 type Bounds struct {
 	Whole      time.Duration
 	Download   time.Duration
@@ -60,20 +61,13 @@ const HandlerPanicsMetric = "envoy_dispatch_handler_panics_total"
 const internalBody = "{\"code\":\"INTERNAL\",\"error\":\"internal server error\"}\n"
 const copyChunk = 64 << 10
 
-// chunkingBuffer is net/http's buffer before it chunks an answer (bufferBeforeChunkingSize): an
-// answer whose handler returns within it, unflushed, gets a Content-Length from net/http. The
-// writer holds such an answer's header and body until it outgrows the buffer, its handler flushes
-// or its handler returns, so the final flush that observes the answer's last write sends the same
-// header net/http would have sent.
-const chunkingBuffer = 2048
-
-var heldBodies = sync.Pool{New: func() any { return new([chunkingBuffer]byte) }}
+var heldBodies = sync.Pool{New: func() any { return new([accesslog.BufferBeforeChunkingSize]byte) }}
 
 var copyBuffers = sync.Pool{New: func() any { return new([copyChunk]byte) }}
 
 func (b Bounds) defaults() Bounds {
 	if b.Whole == 0 {
-		b.Whole = 25 * time.Second
+		b.Whole = WholeBound
 	}
 	if b.Download == 0 {
 		b.Download = 20 * time.Second
@@ -86,48 +80,52 @@ func (b Bounds) defaults() Bounds {
 
 // Declare names an answer before its first transport header is committed.
 func Declare(w http.ResponseWriter, kind Kind) {
-	for w != nil {
-		if answer, ok := w.(interface{ Declare(Kind) }); ok {
-			answer.Declare(kind)
-			return
-		}
-		layer, ok := w.(interface{ Unwrap() http.ResponseWriter })
-		if !ok {
-			return
-		}
-		w = layer.Unwrap()
+	answer := find(w)
+	if answer == nil {
+		return
 	}
+	if kind > Upgrade {
+		panic("httpanswer: invalid answer kind")
+	}
+	if answer.status != 0 && kind != answer.kind {
+		panic("httpanswer: answer kind declared after commitment")
+	}
+	answer.setKind(kind)
 }
 
 // BeginFrame starts one event frame's shared write-and-flush budget.
 func BeginFrame(w http.ResponseWriter) {
-	for w != nil {
-		if answer, ok := w.(interface{ BeginFrame() }); ok {
-			answer.BeginFrame()
-			return
-		}
-		layer, ok := w.(interface{ Unwrap() http.ResponseWriter })
-		if !ok {
-			return
-		}
-		w = layer.Unwrap()
+	if answer := find(w); answer != nil {
+		answer.beginFrame()
 	}
 }
 
 // DeclareUntil names an answer whose every write and flush ends at end, before its first
 // transport header is committed.
 func DeclareUntil(w http.ResponseWriter, end time.Time) {
+	answer := find(w)
+	if answer == nil {
+		return
+	}
+	if answer.status != 0 && (answer.kind != fixedEnd || !end.Equal(answer.end)) {
+		panic("httpanswer: answer kind declared after commitment")
+	}
+	answer.setKind(fixedEnd)
+	answer.end = end
+}
+
+func find(w http.ResponseWriter) *writer {
 	for w != nil {
-		if answer, ok := w.(interface{ DeclareUntil(time.Time) }); ok {
-			answer.DeclareUntil(end)
-			return
+		if answer, ok := w.(*writer); ok {
+			return answer
 		}
 		layer, ok := w.(interface{ Unwrap() http.ResponseWriter })
 		if !ok {
-			return
+			return nil
 		}
 		w = layer.Unwrap()
 	}
+	return nil
 }
 
 // Wrap applies one write-deadline and recovery boundary to every mount beneath next.
@@ -142,62 +140,13 @@ func Wrap(next http.Handler, options Options) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		answer := &writer{ResponseWriter: w, options: &options, observation: accesslog.AnswerObservation{Whole: true}}
-		defer func() {
-			recovered := recover()
-			returned := options.Clock.Now()
-			abort := false
-			if recovered != nil {
-				answer.observation.Aborted = true
-				abort = true
-				if recovered != http.ErrAbortHandler {
-					label := "aborted"
-					if answer.observation.Status == 0 && answer.hijacked == nil {
-						label = "500"
-						abort = false
-						clear(answer.Header())
-						answer.kind = Whole
-						answer.observation.Whole = true
-						answer.Header().Set("Content-Type", "application/json")
-						answer.Header().Set("X-Content-Type-Options", "nosniff")
-						answer.Header().Set("Content-Length", fmt.Sprint(len(internalBody)))
-						answer.WriteHeader(http.StatusInternalServerError)
-						_, _ = io.WriteString(answer, internalBody)
-					}
-					panics.Inc([2]string{"answer", label})
-					route := cmp.Or(answer.observation.Route, r.Pattern, "unmatched")
-					cmp.Or(options.Logger, slog.Default()).Error("dispatch: a handler panicked", "method", accesslog.Clip(r.Method), "route", accesslog.Clip(route), "panic", accesslog.Clip(fmt.Sprint(recovered)), "stack", string(debug.Stack()))
-				}
-			}
-			if answer.hijacked == nil && !abort && answer.err == nil {
-				if answer.observation.Status == 0 {
-					answer.WriteHeader(http.StatusOK)
-				}
-				if r.Method == http.MethodHead {
-					_ = answer.commit()
-				} else {
-					answer.setLength()
-					if err := answer.FlushError(); err != nil && !errors.Is(err, http.ErrNotSupported) {
-						answer.failed(err)
-					}
-				}
-				if answer.kind == EventStream {
-					answer.BeginFrame()
-				}
-				_ = answer.prepare()
-			}
-			if answer.err != nil {
-				abort = true
-			}
-			answer.releaseHeld()
-			answer.observation.ReturnedAt = returned
-			answer.observation.Complete()
-			if answer.hijacked != nil && abort {
-				_ = answer.hijacked.Close()
-			}
-			if abort {
-				panic(http.ErrAbortHandler)
-			}
-		}()
+		if r.Body != nil && r.Body != http.NoBody {
+			answer.body.ReadCloser = r.Body
+			inner := *r
+			inner.Body = &answer.body
+			r = &inner
+		}
+		defer func() { answer.finish(r, recover(), panics) }()
 		next.ServeHTTP(answer, r)
 	})
 }
@@ -206,47 +155,100 @@ type writer struct {
 	http.ResponseWriter
 	options     *Options
 	observation accesslog.AnswerObservation
+	body        requestBody
 	kind        Kind
+	status      int
 	due         time.Time
 	frame       time.Time
 	end         time.Time
 	err         error
 	hijacked    net.Conn
 	sent        bool
-	held        *[chunkingBuffer]byte
+	held        *[accesslog.BufferBeforeChunkingSize]byte
 	heldLen     int
+}
+
+type requestBody struct {
+	io.ReadCloser
+	touched bool
+}
+
+func (b *requestBody) Read(p []byte) (int, error) {
+	b.touched = true
+	return b.ReadCloser.Read(p)
+}
+
+func (w *writer) finish(r *http.Request, recovered any, panics *metrics.Counter) {
+	returned := w.options.Clock.Now()
+	answered := recovered == nil || w.answerPanic(r, recovered, panics)
+	if answered && w.hijacked == nil && w.err == nil {
+		w.flushLast(r.Method == http.MethodHead)
+	}
+	w.releaseHeld()
+	w.observation.ReturnedAt = returned
+	w.observation.Complete()
+	if answered && w.err == nil {
+		return
+	}
+	if w.hijacked != nil {
+		_ = w.hijacked.Close()
+	}
+	panic(http.ErrAbortHandler)
+}
+
+func (w *writer) answerPanic(r *http.Request, recovered any, panics *metrics.Counter) bool {
+	w.observation.Aborted = true
+	if recovered == http.ErrAbortHandler {
+		return false
+	}
+	answered := w.observation.Status == 0
+	label := "aborted"
+	if answered {
+		label = "500"
+		w.answerInternal()
+	}
+	panics.Inc([2]string{"answer", label})
+	route := cmp.Or(w.observation.Route, r.Pattern, "unmatched")
+	cmp.Or(w.options.Logger, slog.Default()).Error("dispatch: a handler panicked", "method", accesslog.Clip(r.Method), "route", accesslog.Clip(route), "panic", accesslog.Clip(fmt.Sprint(recovered)), "stack", string(debug.Stack()))
+	return answered
+}
+
+func (w *writer) answerInternal() {
+	w.status, w.heldLen = 0, 0
+	w.setKind(Whole)
+	header := w.Header()
+	clear(header)
+	header.Set("Content-Type", "application/json")
+	header.Set("X-Content-Type-Options", "nosniff")
+	header.Set("Content-Length", strconv.Itoa(len(internalBody)))
+	w.WriteHeader(http.StatusInternalServerError)
+	_, _ = io.WriteString(w, internalBody)
+}
+
+func (w *writer) flushLast(head bool) {
+	if w.status == 0 {
+		w.WriteHeader(http.StatusOK)
+	}
+	w.setLength(head)
+	_ = w.FlushError()
+	if w.kind == EventStream {
+		w.beginFrame()
+	}
+	_ = w.prepare()
 }
 
 func (w *writer) AnswerObservation() *accesslog.AnswerObservation { return &w.observation }
 
-func (w *writer) Declare(kind Kind) {
-	if kind > Upgrade {
-		panic("httpanswer: invalid answer kind")
-	}
-	if w.observation.Status != 0 && kind != w.kind {
-		panic("httpanswer: answer kind declared after commitment")
-	}
+func (w *writer) setKind(kind Kind) {
 	w.kind = kind
 	w.observation.Whole = kind == Whole
 }
 
-func (w *writer) DeclareUntil(end time.Time) {
-	if w.observation.Status != 0 && (w.kind != FixedEnd || !end.Equal(w.end)) {
-		panic("httpanswer: answer kind declared after commitment")
-	}
-	w.kind = FixedEnd
-	w.end = end
-	w.observation.Whole = false
-}
-
-func (w *writer) BeginFrame() {
+func (w *writer) beginFrame() {
 	if w.kind != EventStream {
 		panic("httpanswer: frame on a non-event answer")
 	}
-	w.frame = time.Time{}
-	if w.options.Bounds.EventFrame > 0 {
-		w.frame = w.options.Clock.Now().Add(w.options.Bounds.EventFrame)
-	}
+	w.frame = w.options.Clock.Now().Add(w.options.Bounds.EventFrame)
 }
 
 func (w *writer) setDeadline(at time.Time) error {
@@ -268,19 +270,17 @@ func (w *writer) prepare() error {
 	var due time.Time
 	switch w.kind {
 	case Whole:
-		if w.options.Bounds.Whole > 0 && !w.observation.CommittedAt.IsZero() {
+		if !w.observation.CommittedAt.IsZero() {
 			due = w.observation.CommittedAt.Add(w.options.Bounds.Whole)
 		}
 	case Download:
-		if w.options.Bounds.Download > 0 {
-			due = w.options.Clock.Now().Add(w.options.Bounds.Download)
-		}
+		due = w.options.Clock.Now().Add(w.options.Bounds.Download)
 	case EventStream:
 		if w.frame.IsZero() {
-			w.BeginFrame()
+			w.beginFrame()
 		}
 		due = w.frame
-	case FixedEnd:
+	case fixedEnd:
 		due = w.end
 	}
 	if err := w.setDeadline(due); err != nil {
@@ -305,26 +305,38 @@ func (w *writer) failed(err error) {
 }
 
 func (w *writer) WriteHeader(status int) {
-	if w.observation.Status != 0 {
+	if w.status != 0 {
 		return
 	}
-	if status >= http.StatusOK || status == http.StatusSwitchingProtocols {
+	if status >= http.StatusOK {
+		w.status = status
+		return
+	}
+	if status == http.StatusSwitchingProtocols {
+		w.status = status
 		w.observation.Status = status
 		w.observation.CommittedAt = w.options.Clock.Now()
 	}
-	if w.prepare() == nil && status < http.StatusOK {
+	if w.prepare() == nil {
 		w.sent = status == http.StatusSwitchingProtocols
 		w.ResponseWriter.WriteHeader(status)
 	}
 }
 
-// commit passes a held header and body to net/http.
 func (w *writer) commit() error {
-	if w.sent || w.observation.Status < http.StatusOK {
+	if w.sent || w.status < http.StatusOK {
 		return nil
 	}
 	w.sent = true
-	w.ResponseWriter.WriteHeader(w.observation.Status)
+	w.observation.Status = w.status
+	w.observation.CommittedAt = w.options.Clock.Now()
+	if err := w.prepare(); err != nil {
+		return err
+	}
+	if w.body.ReadCloser != nil && !w.body.touched {
+		_ = http.NewResponseController(w.ResponseWriter).SetReadDeadline(w.due)
+	}
+	w.ResponseWriter.WriteHeader(w.status)
 	if w.heldLen == 0 {
 		return nil
 	}
@@ -340,10 +352,8 @@ func (w *writer) releaseHeld() {
 	}
 }
 
-// setLength gives a held answer the Content-Length net/http gives an unflushed answer whose
-// handler returned within its buffer, under the same conditions, before the final flush commits it.
-func (w *writer) setLength() {
-	if w.sent || !bodyAllowed(w.observation.Status) {
+func (w *writer) setLength(head bool) {
+	if w.sent || !bodyAllowed(w.status) || (head && w.heldLen == 0) {
 		return
 	}
 	header := w.Header()
@@ -358,21 +368,20 @@ func (w *writer) setLength() {
 	header.Set("Content-Length", strconv.Itoa(w.heldLen))
 }
 
-// bodyAllowed is net/http's bodyAllowedForStatus.
 func bodyAllowed(status int) bool {
 	return status >= http.StatusOK && status != http.StatusNoContent && status != http.StatusNotModified
 }
 
 func (w *writer) Write(body []byte) (int, error) {
-	if w.observation.Status == 0 {
+	if w.status == 0 {
 		w.WriteHeader(http.StatusOK)
 	}
 	if w.err != nil {
 		return 0, w.err
 	}
-	if !w.sent && bodyAllowed(w.observation.Status) && w.heldLen+len(body) <= chunkingBuffer {
+	if !w.sent && bodyAllowed(w.status) && w.heldLen+len(body) <= accesslog.BufferBeforeChunkingSize {
 		if w.held == nil {
-			w.held = heldBodies.Get().(*[chunkingBuffer]byte)
+			w.held = heldBodies.Get().(*[accesslog.BufferBeforeChunkingSize]byte)
 		}
 		w.heldLen += copy(w.held[w.heldLen:], body)
 		return len(body), nil
@@ -404,7 +413,7 @@ func (w *writer) write(body []byte) (int, error) {
 }
 
 func (w *writer) FlushError() error {
-	if w.observation.Status == 0 {
+	if w.status == 0 {
 		w.WriteHeader(http.StatusOK)
 	}
 	if err := w.prepare(); err != nil {
@@ -419,6 +428,10 @@ func (w *writer) FlushError() error {
 	}
 	if err == nil && w.kind == EventStream {
 		w.frame = time.Time{}
+		if err := w.setDeadline(time.Time{}); err != nil {
+			w.failed(err)
+			return err
+		}
 	}
 	return err
 }
@@ -434,8 +447,8 @@ func (w *writer) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	}
 	conn, buffered, err := http.NewResponseController(w.ResponseWriter).Hijack()
 	if err == nil {
-		w.kind = Upgrade
-		w.observation.Whole = false
+		w.setKind(Upgrade)
+		w.status = http.StatusSwitchingProtocols
 		w.observation.Status = http.StatusSwitchingProtocols
 		w.hijacked = conn
 	}
@@ -448,37 +461,23 @@ type writerOnly struct{ io.Writer }
 
 func (w *writer) ReadFrom(source io.Reader) (int64, error) {
 	from, optimized := w.ResponseWriter.(io.ReaderFrom)
-	if !optimized {
+	if optimized {
+		if w.status == 0 {
+			w.WriteHeader(http.StatusOK)
+		}
+		if err := w.commit(); err != nil {
+			return 0, err
+		}
+	}
+	if !optimized || w.kind == Download {
 		buffer := copyBuffers.Get().(*[copyChunk]byte)
 		defer copyBuffers.Put(buffer)
 		return io.CopyBuffer(writerOnly{w}, source, buffer[:])
 	}
-	if w.observation.Status == 0 {
-		w.WriteHeader(http.StatusOK)
-	}
-	if err := w.commit(); err != nil {
+	if err := w.prepare(); err != nil {
 		return 0, err
 	}
-	if w.kind != Download {
-		if err := w.prepare(); err != nil {
-			return 0, err
-		}
-		n, err := from.ReadFrom(source)
-		w.failed(err)
-		return n, err
-	}
-	var written int64
-	limited := io.LimitedReader{R: source}
-	for {
-		if err := w.prepare(); err != nil {
-			return written, err
-		}
-		limited.N = copyChunk
-		n, err := from.ReadFrom(&limited)
-		written += n
-		w.failed(err)
-		if err != nil || n < copyChunk {
-			return written, err
-		}
-	}
+	n, err := from.ReadFrom(source)
+	w.failed(err)
+	return n, err
 }

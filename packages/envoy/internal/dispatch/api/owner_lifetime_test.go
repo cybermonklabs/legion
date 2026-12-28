@@ -29,18 +29,18 @@ func TestBackgroundWaitJoinsCredentialCheckAfterItsTimeoutAnswer(t *testing.T) {
 			t.Fatalf("startBoundedCheck answered %v, want %v", err, errCheckPastBound)
 		}
 		waited := make(chan struct{})
-		go func() { defer close(waited); served.waitBackground() }()
+		go func() { defer close(waited); served.waitBackground(); served.closeAfterDrain() }()
 		synctest.Wait()
 		select {
 		case <-waited:
-			t.Fatal("waitBackground returned while the timed-out credential check still ran")
+			t.Fatal("the background joins returned while the timed-out credential check still ran")
 		default:
 		}
 		release <- struct{}{}
 		select {
 		case <-waited:
 		case <-time.After(time.Second):
-			t.Fatal("waitBackground did not return within 1 s after the credential check returned")
+			t.Fatal("the background joins did not return within 1 s after the credential check returned")
 		}
 	})
 }
@@ -71,18 +71,18 @@ func TestBackgroundWaitJoinsSnippetFetchAfterItsCallerLeaves(t *testing.T) {
 			t.Fatalf("shared = %v, want %v", err, context.Canceled)
 		}
 		waited := make(chan struct{})
-		go func() { defer close(waited); served.waitBackground() }()
+		go func() { defer close(waited); served.waitBackground(); served.closeAfterDrain() }()
 		synctest.Wait()
 		select {
 		case <-waited:
-			t.Fatal("waitBackground returned while the departed caller's shared snippet fetch still ran")
+			t.Fatal("the background joins returned while the departed caller's shared snippet fetch still ran")
 		default:
 		}
 		release <- struct{}{}
 		select {
 		case <-waited:
 		case <-time.After(time.Second):
-			t.Fatal("waitBackground did not return within 1 s after the shared snippet fetch returned")
+			t.Fatal("the background joins did not return within 1 s after the shared snippet fetch returned")
 		}
 	})
 }

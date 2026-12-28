@@ -1,11 +1,4 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
-load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
-
-# keep
-workspace_sources(
-    name = "go_tree",
-    kind = "go",
-)
 
 go_library(
     name = "routes",

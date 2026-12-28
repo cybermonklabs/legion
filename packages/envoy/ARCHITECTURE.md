@@ -74,23 +74,33 @@ The three share one module, which pins their dependency versions, and one image;
   Handlers declare an answer's kind before its header reaches net/http, because one route can return a download or a whole answer.
   The boundary alone owns HTTP write deadlines, transport commitment, final flush observation and handler-goroutine recovery.
   A header held by compression or conditional-read middleware is not yet committed.
+  The boundary holds a whole answer's header and its first bytes until they outgrow net/http's buffer before chunking, or its handler flushes or returns, so an answer that ends within them gets the Content-Length net/http would give it.
 
 - Every answer is whole until its handler declares another kind, including JSON, errors, dashboard files, `/healthz` and `/metrics`.
-  A whole answer has one 25 s write budget starting at header commitment, not request receipt.
-  A download has a 20 s budget for each write and no total duration bound.
-  Each frame of either going-request event stream shares one 10 s budget across its writes and flush, with no total stream duration bound.
-  The unpaged issue listing ends every write at its own bound, 130 s from the listing's start unless `DISPATCH_ISSUE_STREAM_BOUND` sets another (`httpanswer.DeclareUntil`).
-  Upgrades have no HTTP write deadline: `/ws/live` retains its 10 s per-write bound, and `/ws/doc/{room}` retains ygo's per-write bound.
+  Each kind has its own write budget, so a slow client cannot hold a connection, or the HTTP drain, past the budget of what it reads.
+  A whole answer's budget starts at header commitment, not request receipt, so the time a handler spends before its header does not count.
+  A download's budget is for each write, with no total duration bound.
+  A download is copied through a buffer, so each write's budget starts after its source read, and only a write or flush to the client counts as a cut.
+  Every `text/event-stream` answer, the going-request, going-run and model-draft streams, is an event stream: each frame shares one budget across its writes and flush, with no total stream duration bound.
+  The boundary clears the connection's write deadline once a frame's flush succeeds, since HTTP/2 does not extend a deadline that has passed, so a pause between frames cuts nothing.
+  The unpaged issue listing ends every write at one absolute end, counted from the listing's start.
+  It declares that end at its first write, so an error it answers before then is a whole answer.
+  Upgrades have no HTTP write deadline: each socket keeps its own protocol's per-write bound.
   A deadline ends with its answer and does not reach the next request on the connection.
   A write-deadline cut closes the connection, so a blocked answer cannot hold HTTP drain past its own bound.
+  An answer to a request whose body nothing read carries a read deadline equal to its own from its header on, so net/http's discard of that body ends with the answer.
+  A request with no body gets none, since a passed read deadline on net/http's background read would cancel the request's context.
 
 - Recovery before transport commitment discards stale headers and returns the fixed JSON 500.
   After commitment or a socket upgrade, recovery closes the connection without sending a second status.
-  The answer boundary completes an existing access-log row after recovery and final flushing, without adding row coverage.
-  `docs/site/src/content/docs/dispatch/server/access-log.md` describes the deadline and panic fields.
+  The answer boundary completes the request's own access-log row after recovery and final flushing, so a cut or a failed final flush shows on that row.
+  `docs/site/src/content/docs/dispatch/server/access-log.md` gives each bound and describes the deadline and panic fields.
 
-- The API package starts no bare goroutine: each runs on a counted owner (`duty.Work`), and shutdown joins every one of them before the pools close, except two.
+- The API package starts no bare goroutine: each runs on a counted owner (`duty.Work`), and shutdown joins them before the pools close.
   Agent subscriptions and agent interrupts wait on the agent stream's NATS connection, which nothing in this process can cut, so shutdown waits for them until the exit deadline and then passes them with a WARN that names them.
+  Detached work, GitHub snippet fetches and read workers are closed only once HTTP has drained, since a request may start them until then; the exit deadline cancels the shared snippet fetches.
+  Shutdown runs its joins beside its database-silence probe: if the database stops answering first, one WARN names each join and each kind of work still running with its count, and the process exits without closing the pool.
+  No test refuses a bare `go` statement in the package, so a reviewer checks each new goroutine for its owner.
 
 - A Legion launch has one initial report receipt.
   A correction names its returned predecessor and has its own receipt.

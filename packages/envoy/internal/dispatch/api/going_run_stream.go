@@ -368,11 +368,11 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 				return false
 			}
 			after = frame.Sequence
-		}
-		if len(frames) > 0 {
 			if err := stream.Flush(); err != nil {
 				return false
 			}
+		}
+		if len(frames) > 0 {
 			idle.Reset(goingRunStreamIdle)
 		}
 		if len(frames) == goingrun.FrameBatch {

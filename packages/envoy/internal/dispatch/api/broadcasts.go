@@ -225,26 +225,16 @@ func (s *server) resolveBroadcastSessions(
 	var mu sync.Mutex
 	live := make(map[string]dispatchenvoy.Session, len(requested))
 	decided := 0
-	groupCtx, stopGroup := context.WithCancelCause(ctx)
-	defer stopGroup(nil)
-	var group duty.Work
-	var firstErr error
-	var failed sync.Once
-	slots := make(chan struct{}, broadcastResolveConcurrency)
+	var running duty.Work
+	group, groupCtx := running.Group(ctx, broadcastResolveConcurrency)
 	for _, sessionID := range requested {
 		if groupCtx.Err() != nil {
 			break
 		}
-		slots <- struct{}{}
-		group.Go(func() {
-			defer func() { <-slots }()
+		group.Go(func() error {
 			session, err := s.deps.Envoy.SessionIncludingStopped(groupCtx, sessionID)
 			if err != nil && !errors.Is(err, dispatchenvoy.ErrNotFound) {
-				failed.Do(func() {
-					firstErr = err
-					stopGroup(err)
-				})
-				return
+				return err
 			}
 			mu.Lock()
 			defer mu.Unlock()
@@ -252,11 +242,11 @@ func (s *server) resolveBroadcastSessions(
 			if err == nil {
 				live[sessionID] = session
 			}
+			return nil
 		})
 	}
-	group.Wait()
-	if firstErr != nil {
-		return nil, firstErr
+	if err := group.Wait(); err != nil {
+		return nil, err
 	}
 	if decided != len(requested) {
 		return nil, fmt.Errorf(

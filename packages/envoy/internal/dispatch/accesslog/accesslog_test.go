@@ -303,6 +303,29 @@ func TestARequestItsClientClosedIsLoggedAs499(t *testing.T) {
 	}
 }
 
+type observedAnswer struct {
+	http.ResponseWriter
+	answer *AnswerObservation
+}
+
+func (o observedAnswer) AnswerObservation() *AnswerObservation { return o.answer }
+
+func TestADeadlineCutAfterAClientCloseMarkIsLoggedAbortedAndCut(t *testing.T) {
+	logged := capture(t)
+	closed, closeClient := context.WithCancel(context.Background())
+	closeClient()
+	answer := &AnswerObservation{Whole: true}
+	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		if !MarkClosedByClient(w) {
+			t.Error("MarkClosedByClient = false for a request its client closed")
+		}
+		answer.Status, answer.Aborted, answer.WriteDeadline = http.StatusOK, true, true
+	}), nil).ServeHTTP(observedAnswer{httptest.NewRecorder(), answer}, httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(closed))
+	answer.Complete()
+	carries(t, line(t, logged), " status=200 ", " cut=write_deadline", " aborted=true")
+}
+
 func TestClosedByClientIsOnlyTheClientsOwnCancel(t *testing.T) {
 	if MarkedClosedByClient(context.Background()) {
 		t.Error("MarkedClosedByClient of a context no request made = true, want false")
@@ -1490,7 +1513,7 @@ func (w *flushFailing) FlushError() error {
 
 //nolint:paralleltest // its rows swap the default logger (capture, logtest.SetDefault).
 func TestAFailedLastFlushIsAnEarlyEndAndAClientsCloseIs499(t *testing.T) {
-	large := strings.Repeat("x", bufferBeforeChunkingSize+1)
+	large := strings.Repeat("x", BufferBeforeChunkingSize+1)
 	for _, row := range []struct {
 		name    string
 		handler func(fail func(), cancel func()) http.HandlerFunc
@@ -1545,7 +1568,7 @@ func TestAFailedLastFlushIsAnEarlyEndAndAClientsCloseIs499(t *testing.T) {
 		{name: "an answer of exactly the buffer's size is left to net/http",
 			handler: func(fail func(), _ func()) http.HandlerFunc {
 				return func(w http.ResponseWriter, _ *http.Request) {
-					_, _ = io.WriteString(w, large[:bufferBeforeChunkingSize])
+					_, _ = io.WriteString(w, large[:BufferBeforeChunkingSize])
 					fail()
 				}
 			},
@@ -1608,8 +1631,8 @@ func TestASmallAnswerKeepsItsContentLengthAndALargeOneStaysChunked(t *testing.T)
 		chunked bool
 	}{
 		{name: "a three byte answer", size: 3},
-		{name: "an answer of exactly the buffer's size", size: bufferBeforeChunkingSize},
-		{name: "an answer one byte over the buffer", size: bufferBeforeChunkingSize + 1, chunked: true},
+		{name: "an answer of exactly the buffer's size", size: BufferBeforeChunkingSize},
+		{name: "an answer one byte over the buffer", size: BufferBeforeChunkingSize + 1, chunked: true},
 		{name: "a small answer its handler flushed", size: 3, flushed: true, chunked: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {

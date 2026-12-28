@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -38,19 +39,35 @@ func TestBackgroundWaitJoinsAgentListenerUntilClose(t *testing.T) {
 	}
 }
 
+type probeHeldConn struct {
+	net.Conn
+	release <-chan struct{}
+}
+
+func (c probeHeldConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if err != nil {
+		<-c.release
+	}
+	return n, err
+}
+
 func TestAgentServeJoinsItsDisconnectProbeBeforeReturning(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
 		served, client := net.Pipe()
 		defer func() { _ = served.Close() }()
 		defer func() { _ = client.Close() }()
+		release := make(chan struct{})
+		releaseProbe := sync.OnceFunc(func() { close(release) })
+		defer releaseProbe()
 		secret := []byte("disconnect-probe-test")
 		listener := &AgentListener{ctx: t.Context(), secret: secret}
 		ids, done := make(chan uint64, 1), make(chan struct{})
 		go func() {
 			defer close(done)
 			ids <- goroutinetest.ID()
-			listener.serve(served)
+			listener.serve(probeHeldConn{Conn: served, release: release})
 		}()
 		id := testwait.Receive(t, "the agent call to start", ids)
 		body, err := json.Marshal(agentwire.HelloRequest{Instance: "probe-test"})
@@ -67,7 +84,14 @@ func TestAgentServeJoinsItsDisconnectProbeBeforeReturning(t *testing.T) {
 		if _, err := agentwire.ReadFrame(client, agentwire.AnswerLimit(agentwire.CallHello)); err != nil {
 			t.Fatal(err)
 		}
-		testwait.Receive(t, "the agent call to return after its answer", done)
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("the agent call returned while its disconnect probe was still reading the closed connection")
+		default:
+		}
+		releaseProbe()
+		testwait.Receive(t, "the agent call to return once its disconnect probe returned", done)
 		synctest.Wait()
 		if left := goroutinesStartedBy(id); len(left) != 0 {
 			t.Fatalf("the agent call returned with its disconnect probe still running: %v", left)
@@ -101,6 +125,7 @@ func TestBackgroundWaitClosesServerWorkerAdmission(t *testing.T) {
 	testwait.Bubble(t, func(t testing.TB) {
 		served := register(http.NewServeMux(), t.Context(), Deps{})
 		served.waitBackground()
+		served.closeAfterDrain()
 		ran := false
 		if served.goReadWorker(func() { ran = true }) {
 			t.Fatal("background wait left production read admission open")

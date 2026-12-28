@@ -28,7 +28,7 @@ func startAnswerServer(t *testing.T, handler http.Handler, options httpanswer.Op
 		t.Fatal(err)
 	}
 	listener := &answerTestListener{TCPListener: raw, accepted: make(chan *answerTestConn, 16)}
-	server := newHTTPServer(handler, time.Now, nil, options)
+	server := newHTTPServer(handler, nil, options)
 	server.ConnState = func(conn net.Conn, state http.ConnState) {
 		if state == http.StateClosed {
 			close(conn.(*answerTestConn).closed)
@@ -191,7 +191,7 @@ func TestHTTPAnswerLeavesUnloggedMountUnlogged(t *testing.T) {
 	t.Parallel()
 	logged := &logtest.Buffer{}
 	server := httptest.NewUnstartedServer(nil)
-	server.Config = newHTTPServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "unlogged") }), time.Now, nil, httpanswer.Options{Logger: slog.New(slog.NewTextHandler(logged, nil))})
+	server.Config = newHTTPServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "unlogged") }), nil, httpanswer.Options{Logger: slog.New(slog.NewTextHandler(logged, nil))})
 	server.Start()
 	defer server.Close()
 	response, err := server.Client().Get(server.URL)

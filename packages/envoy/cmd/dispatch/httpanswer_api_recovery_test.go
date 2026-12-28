@@ -1,13 +1,10 @@
 package main
 
 import (
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
@@ -44,35 +41,11 @@ func TestHTTPServerRecoversRegisteredAPIRoutes(t *testing.T) {
 				background := api.Register(mux, t.Context(), deps)
 				mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) })
 				server := httptest.NewUnstartedServer(nil)
-				server.Config = newHTTPServer(mux, time.Now, nil, httpanswer.Options{Metrics: registry, Logger: logger})
+				server.Config = newHTTPServer(mux, nil, httpanswer.Options{Metrics: registry, Logger: logger})
 				server.Start()
 				defer server.Close()
 				t.Cleanup(background.Wait)
-				request, err := http.NewRequestWithContext(t.Context(), "GET", server.URL+path, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				request.Header.Set("Accept-Encoding", encoding)
-				response, err := server.Client().Do(request)
-				if err != nil {
-					t.Fatal(err)
-				}
-				body, err := io.ReadAll(response.Body)
-				_ = response.Body.Close()
-				if err != nil || response.StatusCode != 500 || string(body) != "{\"code\":\"INTERNAL\",\"error\":\"internal server error\"}\n" {
-					t.Fatalf("registered route panic = %d %q %v", response.StatusCode, body, err)
-				}
-				if response.Header.Get("Content-Encoding") != "" || response.Header.Get("ETag") != "" {
-					t.Fatalf("recovery kept stale encoding/validator: %v", response.Header)
-				}
-				rows := waitAnswerRows(t, logged)
-				if len(rows) != 1 || !strings.Contains(rows[0], "status=500") || !strings.Contains(rows[0], "aborted=true") {
-					t.Fatalf("registered route row = %s", logged.String())
-				}
-				if strings.Count(logged.String(), `msg="dispatch: a handler panicked"`) != 1 || !strings.Contains(logged.String(), "stack=") || !strings.Contains(string(registry.Text(httpanswer.HandlerPanicsMetric)), `answer="500"} 1`) {
-					t.Fatalf("registered route panic diagnostics = %s\n%s", logged.String(), registry.Text(httpanswer.HandlerPanicsMetric))
-				}
-				assertHTTPAnswerHealth(t, server)
+				requireRecoveredPanic(t, server, path, encoding, logged, registry)
 			})
 		}
 	}

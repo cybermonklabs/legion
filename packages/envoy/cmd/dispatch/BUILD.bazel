@@ -11,12 +11,6 @@ load(":test_servers.bzl", "SERVER_TAG", "STAMPED", "dispatch_test_servers")  # k
 
 workspace_sources(name = "tree")
 
-# keep
-workspace_sources(
-    name = "go_tree",
-    kind = "go",
-)
-
 # gazelle:build_tags basebuild
 # gazelle:build_tags bazel
 # gazelle:build_tags e2e

@@ -296,12 +296,15 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		}
 
 		w.Header().Set(contracts.IdempotencyKeyHeader, key)
+		if !s.detached.Begin(1) {
+			s.refuseKeyed(w, r, route, errShuttingDown, nil)
+			return
+		}
+		defer s.detached.Done()
 		claim, answered := s.claimRequestKey(w, r, login, key, prepared.digest, route)
 		if answered {
 			return
 		}
-		s.detached.Begin(1)
-		defer s.detached.Done()
 		detached, stop := s.clock().WithTimeout(context.WithoutCancel(r.Context()), s.keyedRunLimit())
 		defer stop()
 		stopRenewing := s.renewRequestKeyLease(detached, claim)

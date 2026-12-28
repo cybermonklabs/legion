@@ -103,7 +103,7 @@ func TestWholeAnswerCutsBlockedReader(t *testing.T) {
 		t.Fatal(err)
 	}
 	listener := &answerTestListener{TCPListener: raw, accepted: make(chan *answerTestConn, 8)}
-	server := newHTTPServer(handler, time.Now, nil, httpanswer.Options{Bounds: httpanswer.Bounds{Whole: wholeBound}})
+	server := newHTTPServer(handler, nil, httpanswer.Options{Bounds: httpanswer.Bounds{Whole: wholeBound}})
 	server.ConnState = func(conn net.Conn, state http.ConnState) {
 		if state == http.StateClosed {
 			close(conn.(*answerTestConn).closed)

@@ -54,7 +54,9 @@ func (s *server) settleOwedDeliveries(ctx context.Context) error {
 		s.resumeStoppedDefinitions(ctx)
 		return nil
 	}
-	s.detached.Begin(1)
+	if !s.detached.Begin(1) {
+		return nil
+	}
 	defer s.detached.Done()
 	if err := s.settleLapsedSideQuestions(ctx); err != nil {
 		return sweepPassError(ctx, err)

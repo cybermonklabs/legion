@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"runtime"
-	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -155,27 +154,22 @@ func (s *server) writeMeInbox(w http.ResponseWriter, r *http.Request, body meInb
 	head, tail := empty[:len(opening)], append(empty[len(opening):], '\n')
 	chunks := make([][]byte, (len(body.Items)+meInboxChunkEntries-1)/meInboxChunkEntries)
 	sums := make([][sha256.Size]byte, len(chunks))
-	var group duty.Work
-	var firstErr error
-	var failed sync.Once
-	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
+	var running duty.Work
+	group, _ := running.Group(r.Context(), runtime.GOMAXPROCS(0))
 	for index := range chunks {
-		slots <- struct{}{}
-		group.Go(func() {
-			defer func() { <-slots }()
+		group.Go(func() error {
 			entries := body.Items[index*meInboxChunkEntries : min((index+1)*meInboxChunkEntries, len(body.Items))]
 			encoded, err := json.Marshal(entries)
 			if err != nil {
-				failed.Do(func() { firstErr = fmt.Errorf("encode the inbox answer: %w", err) })
-				return
+				return fmt.Errorf("encode the inbox answer: %w", err)
 			}
 			chunks[index] = encoded[1 : len(encoded)-1]
 			sums[index] = sha256.Sum256(chunks[index])
+			return nil
 		})
 	}
-	group.Wait()
-	if firstErr != nil {
-		s.writeHandlerError(w, r, firstErr)
+	if err := group.Wait(); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	tag := sha256.New()
@@ -241,22 +235,12 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	var agents []displaymodel.MyReplyRow
 	threads := make([]displaymodel.MyReplyRow, len(page.Threads))
 	threadRanks := make([]*meInboxPriorityRank, len(page.Threads))
-	groupCtx, stopGroup := context.WithCancelCause(ctx)
-	defer stopGroup(nil)
-	var group duty.Work
-	var firstErr error
-	var failed sync.Once
-	fail := func(err error) {
-		failed.Do(func() {
-			firstErr = err
-			stopGroup(err)
-		})
-	}
-	group.Go(func() {
+	var running duty.Work
+	group, groupCtx := running.Group(ctx, 0)
+	group.Go(func() error {
 		reads, ranks, err := s.decodeInboxAsks(groupCtx, page.Asks, request.RewriteBound)
 		if err != nil {
-			fail(err)
-			return
+			return err
 		}
 		for index := range reads {
 			if issue := reads[index].ask.Issue; issue != nil {
@@ -267,45 +251,41 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 		if request.Trees {
 			stored, err := decodeInboxTrees(page.Trees)
 			if err != nil {
-				fail(err)
-				return
+				return err
 			}
 			reader.primeDisplayTrees(stored)
 		}
 		asks, askRanks = shapeInboxAsks(reads, s.askRouteReachReader(groupCtx), reader), ranks
 		reader.resolve()
-		if err := s.inboxAtTheCutUnder(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries)); err != nil {
-			fail(err)
-		}
+		return s.inboxAtTheCutUnder(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries))
 	})
-	group.Go(func() {
+	group.Go(func() error {
 		shaped := make([]displaymodel.MyReplyRow, len(page.Agents))
 		for index, row := range page.Agents {
 			var err error
 			if shaped[index], err = scanMyAgentRow(row.Row, s.deps.Origins); err != nil {
-				fail(err)
-				return
+				return err
 			}
 		}
 		shapeMyReplyRows(shaped, nil, titles, request.Trees)
 		agents = shaped
+		return nil
 	})
 	for start := 0; start < len(page.Threads); start += meInboxDecodeRows {
 		end := min(start+meInboxDecodeRows, len(page.Threads))
-		group.Go(func() {
+		group.Go(func() error {
 			decoded, ranks, err := s.decodeInboxThreads(inbox.ThreadRowsApart(page.Threads[start:end]))
 			if err != nil {
-				fail(err)
-				return
+				return err
 			}
 			shapeMyReplyRows(decoded, threadGates, titles, request.Trees)
 			copy(threads[start:end], decoded)
 			copy(threadRanks[start:end], ranks)
+			return nil
 		})
 	}
-	group.Wait()
-	if firstErr != nil {
-		return meInbox{}, firstErr
+	if err := group.Wait(); err != nil {
+		return meInbox{}, err
 	}
 	_, atCut := asof.CutFrom(ctx)
 	for position, entry := range page.Entries {

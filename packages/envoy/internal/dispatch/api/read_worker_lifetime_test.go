@@ -27,18 +27,19 @@ func TestBackgroundWaitHoldsProductionReadWorkerWithoutTestCounter(t *testing.T)
 		go func() {
 			defer close(waited)
 			served.waitBackground()
+			served.closeAfterDrain()
 		}()
 		synctest.Wait()
 		select {
 		case <-waited:
-			t.Fatal("waitBackground returned while the production read worker was held without an optional test counter")
+			t.Fatal("the background joins returned while the production read worker was held without an optional test counter")
 		default:
 		}
 		release <- struct{}{}
 		select {
 		case <-waited:
 		case <-time.After(time.Second):
-			t.Fatal("waitBackground did not return within 1 s after the production read worker returned")
+			t.Fatal("the background joins did not return within 1 s after the production read worker returned")
 		}
 	})
 }

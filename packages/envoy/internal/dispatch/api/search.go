@@ -1815,19 +1815,9 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 			cancelKeyword = cancel
 		})
 	}
-	var hedging duty.Work
-	hedging.Begin(1)
-	hedge := clock.AfterFunc(s.deps.SearchHedgeAfter, func() {
-		defer hedging.Done()
-		startKeyword()
-	})
-	stopHedge := sync.OnceFunc(func() {
-		hedging.Stop()
-		if hedge.Stop() {
-			hedging.Done()
-		}
-		hedging.Wait()
-	})
+	stopHedge := joinedCallback(func(run func()) func() bool {
+		return clock.AfterFunc(s.deps.SearchHedgeAfter, run).Stop
+	}, startKeyword)
 	defer stopHedge()
 	response, err := s.runMeaningSearch(meaningCtx, parameters, embedding)
 	stopHedge()

@@ -12,12 +12,6 @@ exports_files(
     visibility = ["//packages/envoy:__pkg__"],
 )
 
-# keep
-workspace_sources(
-    name = "go_tree",
-    kind = "go",
-)
-
 # gazelle:build_tags basebuild
 
 go_library(
@@ -155,7 +149,6 @@ go_library(
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_swaggest_jsonschema_go//:jsonschema-go",
         "@com_github_swaggest_openapi_go//openapi31",
-        "@org_golang_x_sync//errgroup",
         "@org_golang_x_sync//semaphore",
         "@org_golang_x_sync//singleflight",
         "@org_golang_x_text//language",
@@ -1012,10 +1005,7 @@ go_test_part(
         "-test.run",
         anchored(_TEST_MEMBERSHIP["source_guards"]),
     ],
-    data = [
-        ":go_tree",
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",
-    ],
+    data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
     deadline = 60,
     env = _API_ENV,
     services = [],
