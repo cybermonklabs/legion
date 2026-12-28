@@ -1513,7 +1513,10 @@ exports_files(
         "send_role.go",
         "session_relay.go",
     ],
-    visibility = ["//tools/models/internal/runner:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/mergestate:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+    ],
 )
 
 # keep

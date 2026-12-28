@@ -43,14 +43,20 @@ _REPLAY = model_go_case_cap(
             model,
         ],
         data = [
-            "//tests/models:delivery_promise_model_reads",
             "//tools/models/cmd/models",
         ] + ([
             ":deliverypromise_test_inner",
             "//:bazel_pins",
             "//bazel/go:test2json",
             "//tests/models:delivery-promise/delivery_promise.qnt",
-        ] + _REPLAY.data if model == "delivery-promise" else []),
+            "//tests/models:delivery_promise_model_reads",
+        ] + _REPLAY.data if model == "delivery-promise" else [
+            "//:go_work",
+            "//packages/envoy/listenerwire/native:go_files",
+            "//tests/models:delivery_promise_files",
+            "//tests/models:manifest.json",
+            "//tests/models:matrix-leg.sh",
+        ]),
         deadline = 300,
         env = {
             "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -75,7 +81,7 @@ _REPLAY = model_go_case_cap(
         test = "//bazel/sh:checkout.sh",
         tools = [
             "git",
-            "go_sdk" if model == "delivery-promise" else "go",
+            "go_sdk",
             "jq",
             "model_tools",
             "source_tree",
