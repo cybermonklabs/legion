@@ -278,6 +278,7 @@ func (r *rigDaemon) closeMergedForRetro() {
 		r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]string{
 			"check": doneByChecksCheck, "verdict": "pass", "commit": doneByChecksMergeCommit,
 			"surface": "cli", "run": "go test ./internal/widgets/", "observed": "The widgets passed on main after the merge.",
+			"negative_control": "The widget test failed with a broken widget.",
 		}, http.StatusCreated, nil)
 	}
 	r.moveMomentIssue(r.key, "done", "done", phase.Done)

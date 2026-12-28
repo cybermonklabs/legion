@@ -13,7 +13,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/close", Auth: authAny, Versions: onlyV2, Sight: sightPath,
+		Method: http.MethodGet, Pattern: "/issues/{key}/close", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2, Sight: sightPath,
 		Read: readNoHistoryNoted("The GitHub client may record rate limits. Reading the live Verification document may queue compaction."),
 		Description: "Read what blocks the issue's verified close now (POST /api/v2/issues/{key}/close) and how it closed. " +
 			"The answer is {issue, revision, state, blockers, disposition, request}: revision is the issue's last_seq; state is open " +
@@ -36,7 +36,7 @@ var _ = declareRow(func(s *server) routeRow {
 
 func (s *server) readIssueClose(w http.ResponseWriter, r *http.Request) {
 	ctx, key := r.Context(), r.PathValue("key")
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, key) {
+	if !s.requireIssueV2(w, r, key) {
 		return
 	}
 	pool, err := s.readyPool()

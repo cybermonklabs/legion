@@ -280,11 +280,11 @@ func closeBlockers(ctx context.Context, q queryer, before model.Issue, checks []
 		switch {
 		case pull.State == "open":
 			open = append(open, name)
-		case pull.DeliveryMerge() != "":
+		case workflow.DeliveryMerge(&pull) != "":
 			protected = true
 		case pull.State == "merged":
 			intermediate = append(intermediate, name)
-			if joiner := pull.PendingJoiner(); joiner != "" {
+			if joiner := workflow.PendingJoiner(&pull); joiner != "" {
 				waitingForJoin = append(waitingForJoin, fmt.Sprintf("%s merged through %s", name, joiner))
 			} else {
 				unprotected = append(unprotected, name)
@@ -396,7 +396,7 @@ func closeProductionChecks(workflow *workflowstore.TaskWorkflow, failed, pending
 			continue
 		}
 		pull, attempt := workflow.ReportedPull(merge), workflow.TaskResultAttempt(check)
-		checksMerge := pull != nil && attempt != nil && attempt.Report != nil && attempt.Report.Commit == pull.DeliveryMerge() &&
+		checksMerge := pull != nil && attempt != nil && attempt.Report != nil && attempt.Report.Commit == workflow.DeliveryMerge(pull) &&
 			slices.ContainsFunc(attempt.Inputs, func(input workflowstore.AttemptInput) bool { return input.Attempt == merge.ID })
 		switch {
 		case checksMerge && attempt.PassStands:
@@ -425,7 +425,7 @@ func closeDefectRule(workflow *workflowstore.TaskWorkflow) []string {
 	answered := func(receipt string) bool {
 		named := false
 		for _, slot := range workflow.Tasks {
-			if !strings.EqualFold(slot.FixesDefect(), receipt) {
+			if !strings.EqualFold(workflow.FixesDefect(&slot), receipt) {
 				continue
 			}
 			named = true
@@ -530,7 +530,7 @@ func (s *server) readVerifiedCloseChecks(ctx context.Context, issueKey string) (
 		}
 		defer func() { <-s.resultsReads }()
 	}
-	reader := newComparisonReader(ctx, s, noCommitNamed, map[string]repositoryAnswer{issueKey: repo})
+	reader := newComparisonReader(s, noCommitNamed, true, map[string]repositoryAnswer{issueKey: repo})
 	reader.readOnly, reader.fills.readOnly = true, true
 	reader.learn(ctx, checks)
 	reader.headCI, err = s.deriveCIResults(ctx, reader, issueKey, checks, nil)

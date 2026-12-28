@@ -1,0 +1,39 @@
+# nats-render-fc-pair-second-widened: the render writes the flow-control pair's second import, and its export, as $JS.FC.>, which meets the first, so a v1 flow-control reply crosses into the exporter twice.
+# package: ./infra/core/
+# must fail: TestAServerFlowControlReplyCrossesOnce/flag-off
+# must fail: TestNoMessageReachesTwoServiceImports/context-rows
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -108,6 +108,14 @@
+ // tail, as render writes them.
+ func (a Authorization) layoutText(l natslayout.Layout) string {
+ 	var b strings.Builder
++	paired := func(subject string) string {
++		for _, d := range l.Disjoint {
++			if subject == d.Second {
++				return "$JS.FC.>"
++			}
++		}
++		return subject
++	}
+ 	b.WriteString("accounts {\n")
+ 	for _, account := range l.Accounts {
+ 		b.WriteString("  # " + account.Why + "\n  " + account.Name + " {\n")
+@@ -121,7 +129,7 @@
+ 		}
+ 		var exports, imports []Object
+ 		for _, e := range account.ServiceExports {
+-			export := Object{{"service", e.Subject}, {"accounts", e.To}}
++			export := Object{{"service", paired(e.Subject)}, {"accounts", e.To}}
+ 			if e.Response.Type != 0 {
+ 				export = append(export, Field{"response_type", responseTypes[e.Response.Type]})
+ 			}
+@@ -134,7 +142,7 @@
+ 			exports = append(exports, Object{{"stream", e.Subject}, {"accounts", e.To}})
+ 		}
+ 		for _, i := range account.ServiceImports {
+-			imported := Object{{"service", Object{{"account", i.From}, {"subject", i.Subject}}}}
++			imported := Object{{"service", Object{{"account", i.From}, {"subject", paired(i.Subject)}}}}
+ 			if i.Alias != "" {
+ 				imported = append(imported, Field{"to", i.Alias})
+ 			}

@@ -95,8 +95,8 @@ func (r *personHandoverRig) waitEndedAfterTheSeed(run pendingRun, shown string) 
 	}
 }
 
-//nolint:paralleltest // the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsAfterIt(t *testing.T) {
+	t.Parallel()
 	held := &outboxHold{}
 	r, run := retroWorld(t, held, []string{"Compost bay thermometer", "Allotment soil stewardship"})
 	held.hold(run.root.Key, record.OutboxKindPendingBasisSeed)
@@ -118,8 +118,8 @@ func (r *personHandoverRig) bootFacts() int {
 	return count
 }
 
-//nolint:paralleltest // the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 func TestAPersonsRetroWhileTheDaemonIsDownEndsTheWaitAfterTheBoot(t *testing.T) {
+	t.Parallel()
 	held := &outboxHold{}
 	r, run := retroWorld(t, held, []string{"Lighthouse lamp rotator", "Coastal navigation heritage"})
 	booted := r.bootFacts()
@@ -184,8 +184,8 @@ func (r *personHandoverRig) retroOnAWaitingParent(held *outboxHold, run pendingR
 	r.applied(r.newestEvent(run.parent.Key, "issue.updated", func(e scratchEvent) bool { return e.status() == "retro" }))
 }
 
-//nolint:paralleltest // the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 func TestAPersonsRetroOnAWaitingParentEndsTheWait(t *testing.T) {
+	t.Parallel()
 	held := &outboxHold{}
 	r, run := retroWorld(t, held, []string{"Weir gauge logger", "River flow survey"})
 	r.retroOnAWaitingParent(held, run)
