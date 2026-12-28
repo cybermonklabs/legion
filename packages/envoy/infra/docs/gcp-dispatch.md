@@ -290,18 +290,22 @@ promoted replica of the component's own instance holds the database and the logi
 generated password. A second Dispatch on an instance that another program owns gets a database
 and a login of its own from that program, and names them with the three inputs.
 
-When `databaseUser` on an `existingDatabaseInstance` lacks `CREATEROLE`, a database administrator must provision `dispatch_app`, `dispatch_row_limited` and the read role `dispatch_reader`, and grant `SET` membership in `dispatch_app`, before the migration Job or first server startup (connected to `databaseName` with psql variable `dispatch_service` set to `databaseUser`):
+When `databaseUser` on an `existingDatabaseInstance` lacks `CREATEROLE`, a database administrator must provision `dispatch_app`, `dispatch_open`, `dispatch_row_limited` and the read role `dispatch_reader`, and grant `SET` membership of the first two, before the migration Job or first server startup (connected to `databaseName` with psql variable `dispatch_service` set to `databaseUser`):
 
 ```sql
 BEGIN;
 SELECT format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS %s', role_name, inheritance)
-FROM (VALUES ('dispatch_app', 'NOINHERIT'), ('dispatch_row_limited', 'INHERIT'), ('dispatch_reader', 'INHERIT')) AS roles (role_name, inheritance)
+FROM (VALUES ('dispatch_app', 'NOINHERIT'), ('dispatch_open', 'NOINHERIT'), ('dispatch_row_limited', 'INHERIT'), ('dispatch_reader', 'INHERIT')) AS roles (role_name, inheritance)
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) \gexec
-SELECT format('GRANT dispatch_app TO %I WITH SET TRUE, INHERIT FALSE', :'dispatch_service') \gexec
+SELECT format('REVOKE dispatch_app FROM dispatch_open GRANTED BY %I', pg_get_userbyid(grantor))
+FROM pg_auth_members WHERE roleid = 'dispatch_app'::regrole AND member = 'dispatch_open'::regrole \gexec
+SELECT format('GRANT dispatch_app, dispatch_open TO %I WITH SET TRUE, INHERIT FALSE', :'dispatch_service') \gexec
 COMMIT;
 ```
 
-Before running that SQL on a server that already has `dispatch_app` or `dispatch_row_limited`, inspect its attributes, memberships, `public` schema ownership and `CREATE` grants (including any legacy `PUBLIC` `CREATE` grant on `public`), and `TRUNCATE`, `TRIGGER` or `REFERENCES` grants on row-secured tables: row security does not hold a role with any of those, and the migrations do not check for them.
+Before running that SQL on a server that already has `dispatch_app`, `dispatch_open` or `dispatch_row_limited`, inspect its attributes, memberships, `public` schema ownership and `CREATE` grants (including any legacy `PUBLIC` `CREATE` grant on `public`), and `TRUNCATE`, `TRIGGER` or `REFERENCES` grants on row-secured tables: row security does not hold a role with any of those, and the migrations do not check for them.
+A server that has `dispatch_app` and no `dispatch_open` needs the same SQL before the release that brings `dispatch_open`: the migration `20261225163006_open_role` changes nothing, stops the run and names the statements.
+It stops there too while `dispatch_open` is a member of `dispatch_app`, unless `databaseUser` may end that membership itself.
 
 **More than one Dispatch database on an instance.** `dispatch_app` belongs to the whole instance, and each Dispatch database grants it that database's tables.
 PostgreSQL lets every login connect to every database until `PUBLIC` loses `CONNECT`.
