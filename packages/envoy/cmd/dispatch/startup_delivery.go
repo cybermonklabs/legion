@@ -3,7 +3,9 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"os"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubrate"
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func (state *startupState) startDelivery() (waitIntakes func()) {
@@ -54,7 +57,8 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		if boot.ParentPullRequestReadEvery > 0 {
 			reconcile.ReadParentPullRequestsEvery(boot.ParentPullRequestReadEvery)
 		}
-		repair, err := ciRepairStep(state.natsClient, database, state.appCfg, boot.GitHubAPIBase, state.gitHubCalls, state.gitHubConditional, cievidence.CopiesStream)
+		repair, err := ciRepairStep(ctx, state.natsClient, database, state.appCfg, boot.GitHubAPIBase, state.gitHubCalls,
+			state.gitHubConditional, cievidence.CopiesStream, state.repairRegistration, state.met)
 		if err != nil {
 			slog.Error("dispatch: open the CI repair step", "error", err)
 			state.exitBoot()
@@ -170,16 +174,39 @@ func stopIntakesOnExit(cancel context.CancelFunc, waitIntakes func()) {
 
 const ciRepairUserAgent = "envoy-dispatch-ci-repair"
 
-func ciRepairStep(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string,
-	counted *githubrate.Counter, conditional *githubapp.ConditionalReads, rawStream string) (*cievents.RepairStep, error) {
+// ciRepairStep builds the CI repair step, whose GitHub client counts every request on a meter of
+// this process (githubapp.WithRepairMeter): registration answers this process's row in the
+// registry of server processes, "" until it has one, and its last heartbeat's error. The meter
+// adds this build to the builds the fence counts as metered.
+func ciRepairStep(ctx context.Context, natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string,
+	counted *githubrate.Counter, conditional *githubapp.ConditionalReads, rawStream string,
+	registration func() (string, error), met *metrics.Registry) (*cievents.RepairStep, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
+	host, _ := os.Hostname()
+	meter := githubapp.NewRepairMeter(database.Pool, host, buildCommit, githubapp.WithRegistrationOf(registration))
 	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(ratelimit.New(database.Pool)),
-		githubapp.WithRateCounter(counted), githubapp.WithConditionalReads(conditional), githubapp.WithUserAgent(ciRepairUserAgent))
+		githubapp.WithRateCounter(counted), githubapp.WithConditionalReads(conditional), githubapp.WithUserAgent(ciRepairUserAgent),
+		githubapp.WithRepairMeter(meter))
 	if err != nil || github == nil {
 		return nil, err
 	}
+	if err := meter.RegisterBuild(ctx); err != nil {
+		return nil, fmt.Errorf("add this build to the CI repair fence's metered builds: %w", err)
+	}
 	publisher := &lanerepair.Publisher{GitHub: github, Bus: natsClient, Readers: cievents.Readers(), RawStream: rawStream}
-	return cievents.NewRepairStep(database.Pool, publisher, slog.Default()), nil
+	step := cievents.NewRepairStep(database.Pool, publisher, slog.Default())
+	step.Meter, step.Metrics = meter, met
+	return step, nil
+}
+
+// repairRegistration is this process's row in the registry of server processes for the CI repair
+// meter: its instance id, "" before it registers, and its last heartbeat's error.
+func (state *startupState) repairRegistration() (string, error) {
+	r := state.registered.Load()
+	if r == nil {
+		return "", nil
+	}
+	return r.ID, r.HeartbeatErr()
 }
