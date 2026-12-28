@@ -2,16 +2,22 @@ package daemon
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -247,46 +253,37 @@ var comeBacks = map[string]func(*readyWorkerRig){
 
 func TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession(t *testing.T) {
 	t.Parallel()
-	for name, comeBack := range comeBacks {
+	for name, displaced := range taskComeBacks {
 		t.Run(name, func(t *testing.T) {
-			rig := newReadyWorkerRig(t)
-			rig.workTheTask()
-			if rows := outboxRows(t, rig.pool); rows != 0 {
-				t.Fatalf("the tester that worked its task was queued %d outbox rows, want none before it comes back", rows)
-			}
-			prompts := len(rig.conn.Prompts())
+			f := newTaskReadyRig(t)
+			f.work("completed")
+			f.report()
+			done, prompts, starts := f.latest(), f.prompts(), f.starts()
 
-			comeBack(rig)
+			f.pass("reconcile the reported task while its session is live")
+			f.noRepeat("on its live session", done, prompts, starts)
 
-			if relaunched := rig.relaunched(); relaunched != 1 {
-				t.Fatalf("the come-back relaunched the session %d times, want one", relaunched)
-			}
-			rig.run()
-			if held := rig.claim().Pending; held != nil {
-				t.Fatalf("after the come-back the tester holds %+v, want no repeated task", held)
-			}
-			if got := len(rig.conn.Prompts()); got != prompts {
-				t.Fatalf("the same session received %d prompts, want %d without a repeated task", got, prompts)
-			}
-			rig.gaveNoTask(workflow.ReadyNoTaskCompleted)
+			f.die(displaced)
+			f.pass("reconcile the reported task after the come-back")
+			f.noRepeat("after the come-back", done, prompts, starts)
 		})
 	}
 }
 
 func TestEveryComeBackDeliversOwedWorkWithinTwoMinutes(t *testing.T) {
 	t.Parallel()
-	for name, comeBack := range comeBacks {
+	for name, displaced := range taskComeBacks {
 		t.Run(name, func(t *testing.T) {
-			rig := newReadyWorkerRig(t)
-			rig.workTheTaskWithStatus("")
-			comeBack(rig)
-			rig.run()
-			got := rig.claim()
-			if got.Pending == nil || got.Pending.DeliveredAt.IsZero() || got.LastReady.IsZero() {
-				t.Fatalf("the returned worker has ready %v and pending %+v, want its acknowledged owed task", got.LastReady, got.Pending)
+			f := newTaskReadyRig(t)
+			f.work("")
+			f.die(displaced)
+			f.comeBack(readyTaskSession)
+			ready, notice := f.m.Claim().LastReady, f.notice()
+			if elapsed := notice.DeliveredAt.Sub(ready); ready.IsZero() || elapsed < 0 || elapsed > taskWithinOfReady {
+				t.Fatalf("the owed task's recovery notice was acknowledged %s after ready %v, want within %s", elapsed, ready, taskWithinOfReady)
 			}
-			if elapsed := got.Pending.DeliveredAt.Sub(got.LastReady); elapsed < 0 || elapsed > taskWithinOfReady {
-				t.Fatalf("the task was acknowledged %s after ready, want within %s", elapsed, taskWithinOfReady)
+			if task := f.owedTask(readyTaskText); task.TaskLaunch.Launch != 2 || task.DeliveredAt.IsZero() {
+				t.Fatalf("after its recovery notice the returned worker holds %+v, want its acknowledged owed task on launch 2", task)
 			}
 		})
 	}
@@ -294,47 +291,50 @@ func TestEveryComeBackDeliversOwedWorkWithinTwoMinutes(t *testing.T) {
 
 func TestAComeBackWithATaskStillPendingGivesNoSecondCopy(t *testing.T) {
 	t.Parallel()
-	for name, comeBack := range comeBacks {
+	for name, displaced := range taskComeBacks {
 		t.Run(name, func(t *testing.T) {
-			rig := newReadyWorkerRig(t)
-			delivered := rig.claim().Pending.ID
-			if rows := outboxRows(t, rig.pool); rows != 0 {
-				t.Fatalf("the first ready of a tester that holds its task left %d outbox rows, want none", rows)
-			}
+			f := newTaskReadyRig(t)
+			delivered, before, starts := f.m.Claim().Pending.ID, f.prompts(), f.starts()
 
-			comeBack(rig)
+			f.die(displaced)
+			f.comeBack(readyTaskSession)
+			f.pass("reconcile the come-back again")
 
-			if rows, relaunched := outboxRows(t, rig.pool), rig.relaunched(); rows != 0 || relaunched != 1 {
-				t.Fatalf("the come-back of a tester that holds its task relaunched the session %d times and left %d outbox rows, want one relaunch and no row",
-					relaunched, rows)
+			if got := f.starts(); got != starts+1 {
+				t.Fatalf("the come-back of a tester that holds its task started %d processes, want one", got-starts)
 			}
-			if held := rig.claim().Pending; held == nil || held.ID != delivered || held.Task != "Test it." {
-				t.Fatalf("after the come-back the tester holds %+v, want the one task it held, %s", held, delivered)
-			}
-			for i, prompt := range rig.conn.Prompts() {
-				if prompt.DeliveryID != delivered {
-					t.Fatalf("prompt %d carried delivery %s, want every prompt to carry the one task the tester holds, %s", i+1, prompt.DeliveryID, delivered)
+			held := f.m.Claim().Pending
+			var copies []string
+			for _, prompt := range f.conn.Prompts()[before:] {
+				if strings.Contains(prompt.Message, readyTaskText) {
+					copies = append(copies, prompt.DeliveryID)
 				}
 			}
-			rig.gaveNoTask(workflow.ReadyNoTaskHoldsWork)
+			if held == nil || !strings.Contains(held.Task, readyTaskText) || len(copies) != 1 || copies[0] != held.ID {
+				t.Fatalf("after the come-back the tester holds %+v and its task went out in deliveries %v (first delivery %s), want the one task it holds sent once",
+					held, copies, delivered)
+			}
 		})
 	}
 }
 
 func TestAReplacementWithAMissingSessionReceivesThePhaseTask(t *testing.T) {
 	t.Parallel()
-	rig := newReadyWorkerRig(t)
-	rig.workTheTask()
-	prompts := len(rig.conn.Prompts())
-	rig.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
-	rig.observe(runtime.Gone, true)
-	rig.bootSession("ses-replacement")
-	rig.run()
-	if held := rig.claim().Pending; held == nil || held.Phase != phase.Testing {
-		t.Fatalf("the replacement session holds %+v, want its testing task", held)
+	f := newTaskReadyRig(t)
+	f.work("")
+	prompts, spawns := f.prompts(), f.spawns()
+	f.issue.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
+	f.die(true)
+	f.comeBack("ses-replacement")
+	got := f.m.Claim()
+	if got.Session != "ses-replacement" || f.spawns() != spawns+1 {
+		t.Fatalf("the replacement runs session %q after %d fresh spawns, want one fresh spawn in session ses-replacement", got.Session, f.spawns()-spawns)
 	}
-	if got := len(rig.conn.Prompts()); got <= prompts {
-		t.Fatalf("the replacement received no task: %d prompts before and %d after", prompts, got)
+	if held := f.launchTask("at its ready", readyTaskText); held.TaskLaunch.Launch != 2 {
+		t.Fatalf("the replacement session holds %+v, want its testing task on launch 2", held)
+	}
+	if got := f.prompts(); got != prompts+1 {
+		t.Fatalf("the replacement received %d prompts before and %d after, want its one task", prompts, got)
 	}
 }
 
@@ -403,120 +403,76 @@ func TestAProviderErrorKeepsAndRedeliversThePhaseTask(t *testing.T) {
 
 func TestANewerPhaseEntryIsDeliveredAfterACompletedTask(t *testing.T) {
 	t.Parallel()
-	rig := newReadyWorkerRig(t)
-	rig.workTheTask()
+	f := newTaskReadyRig(t)
+	f.work("completed")
+	f.report()
+	f.pass("settle the reported task")
+	f.die(false)
 	const newTask = "Test the revised entry."
-	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := recordtest.SeedEntry(ctx, tx, record.NewStore(), rig.issue.Key, claim.RoleTester, record.RunEntry{Entry: 2, Task: newTask}, time.Time{})
-		return err
-	}); err != nil {
-		t.Fatalf("raise the tester's entry: %v", err)
+	f.grant(newTask, 7)
+	before := f.prompts()
+	f.pass("start the newer attempt's launch")
+	newer := f.latest()
+	if newer.Attempt != readyTaskAttempts[1] || newer.Launch != 1 || newer.Claim != f.worker || newer.ProcessLocator == nil {
+		t.Fatalf("the newer attempt's launch is %+v, want launch 1 of attempt %s started for the same worker %s", newer, readyTaskAttempts[1], f.worker)
 	}
-	before := len(rig.conn.Prompts())
-	comeBacks["a relaunch after a death"](rig)
-	rig.run()
-	rig.noCompletedPhase()
-	if held := rig.claim().Pending; held == nil || !strings.Contains(held.Task, newTask) || held.Entry != 2 {
-		t.Fatalf("the tester holds %+v, want the newer entry's task", held)
+	f.ready(readyTaskSession)
+	f.pass("reconcile the ready of the newer attempt's process")
+	if held := f.owedTask(newTask); *held.TaskLaunch != newer.TaskLaunch || strings.Contains(held.Task, readyTaskText) {
+		t.Fatalf("the tester holds %+v, want the newer attempt's task alone", held)
 	}
-	if got := len(rig.conn.Prompts()); got <= before {
-		t.Fatalf("the newer entry was not delivered: %d prompts before and %d after", before, got)
+	if got := f.prompts(); got != before+2 {
+		t.Fatalf("the resumed session received %d prompts, want its recovery notice and the newer attempt's task", got-before)
 	}
-}
-
-func bootAfterCompletedTask(t *testing.T, missing, legacy bool) (*readyWorkerRig, int) {
-	t.Helper()
-	rig := newReadyWorkerRig(t)
-	rig.workTheTask()
-	ctx := context.Background()
-	if err := rig.machine.Handle(ctx, supervise.RequestEnd{Claim: rig.token}); err != nil {
-		t.Fatalf("suspend the tester: %v", err)
-	}
-	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
-	if legacy {
-		var hasRevision bool
-		if err := rig.pool.QueryRow(ctx, `select exists (
-			select 1 from information_schema.columns
-			where table_schema = current_schema() and table_name = 'claims' and column_name = 'completed_phase_revision'
-		)`).Scan(&hasRevision); err != nil {
-			t.Fatalf("read the completion revision column: %v", err)
-		}
-		if hasRevision {
-			tag, err := rig.pool.Exec(ctx, `update claims set completed_phase_revision = 0 where token = $1`, string(rig.token))
-			if err != nil || tag.RowsAffected() != 1 {
-				t.Fatalf("make the completion legacy: rows %d, error %v", tag.RowsAffected(), err)
-			}
-		}
-	}
-	saved, found, err := rig.st.ReadClaim(ctx, rig.token)
-	if err != nil || !found || saved.State != supervise.StateQueued {
-		t.Fatalf("stored claim = %+v, found %v, err %v; want the suspended tester", saved, found, err)
-	}
-	rig.sup.stop()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.Runtime = rig.rt
-	sup.deps.Store = rig.st
-	sup.deps.ClaimActivity = rig.st.ClaimActivity
-	records := record.NewStore()
-	sup.deps.StepStands = (&workflowRuntime{pool: rig.pool, records: records}).stepStands
-	sup.deps.Conns.(*fake.Conns).Register(rig.token, rig.conn)
-	sup.OnDurableState((&workflowRuntime{pool: rig.pool, records: records, handlers: []intake.Handler{rig.engine}, log: quietLogger()}).claimDurableState)
-	if _, err := sup.restore(ctx, []supervise.Claim{saved}); err != nil {
-		t.Fatalf("restore the tester: %v", err)
-	}
-	rig.sup = sup
-	rig.runner.supervisor = sup
-	rig.machine, found = sup.Machine(rig.token)
-	if !found {
-		t.Fatal("the restored supervisor has no tester")
-	}
-	if missing {
-		rig.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
-	}
-	before := len(rig.conn.Prompts())
-	if _, err := intake.ApplyFact(ctx, rig.pool, "daemon", "resume-proof-boot", intake.DaemonBooted{Boot: 1}, rig.engine); err != nil {
-		t.Fatalf("apply the daemon boot: %v", err)
-	}
-	rig.run()
-	if missing {
-		rig.bootSession("ses-boot-replacement")
-	} else {
-		rig.boot()
-	}
-	rig.run()
-	return rig, before
 }
 
 func TestDaemonBootRestoresTheWorkerWithoutRepeatingItsCompletedTask(t *testing.T) {
 	t.Parallel()
-	rig, before := bootAfterCompletedTask(t, false, false)
-	if held := rig.claim().Pending; held != nil {
-		t.Fatalf("the restored tester holds %+v, want no repeated task", held)
+	f := newTaskReadyRig(t)
+	f.work("completed")
+	f.report()
+	f.pass("settle the reported task")
+	f.die(false)
+	done, prompts, starts := f.latest(), f.prompts(), f.starts()
+	f.restart()
+	if c := f.m.Claim(); c.Session != readyTaskSession {
+		t.Fatalf("the boot restored the tester in session %q, want %q", c.Session, readyTaskSession)
 	}
-	if got := len(rig.conn.Prompts()); got != before {
-		t.Fatalf("daemon boot sent %d prompts, want %d without a repeated task", got, before)
-	}
+	f.pass("reconcile the reported task at the boot")
+	f.noRepeat("after the boot", done, prompts, starts)
 }
 
 func TestDaemonBootDeliversWorkWhenTheSavedSessionIsMissing(t *testing.T) {
 	t.Parallel()
-	rig, before := bootAfterCompletedTask(t, true, false)
-	if held := rig.claim().Pending; held == nil || held.Phase != phase.Testing {
-		t.Fatalf("the replacement session holds %+v, want its testing task", held)
+	f := newTaskReadyRig(t)
+	f.work("")
+	f.die(false)
+	f.restart()
+	prompts := f.prompts()
+	f.issue.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
+	f.comeBack("ses-boot-replacement")
+	held := f.launchTask("at its ready", readyTaskText)
+	if session := f.m.Claim().Session; session != "ses-boot-replacement" || held.TaskLaunch.Launch != 2 {
+		t.Fatalf("the replacement session %q holds %+v, want its testing task on launch 2", session, held)
 	}
-	if got := len(rig.conn.Prompts()); got <= before {
-		t.Fatalf("the replacement received no task after boot: %d prompts before and %d after", before, got)
+	if got := f.prompts(); got != prompts+1 {
+		t.Fatalf("the replacement received %d prompts before and %d after boot, want its one task", prompts, got)
 	}
 }
 
 func TestDaemonBootRecoversACompletionWithNoWorkRevision(t *testing.T) {
 	t.Parallel()
-	rig, before := bootAfterCompletedTask(t, false, true)
-	if held := rig.claim().Pending; held == nil || held.Phase != phase.Testing {
-		t.Fatalf("the legacy completion left %+v, want the testing task", held)
+	f := newTaskReadyRig(t)
+	f.work("completed")
+	f.die(false)
+	f.restart()
+	prompts := f.prompts()
+	f.comeBack(readyTaskSession)
+	if held := f.owedTask(readyTaskText); held.TaskLaunch.Launch != 2 {
+		t.Fatalf("the completion Dispatch holds no report of left %+v, want the testing task on launch 2", held)
 	}
-	if got := len(rig.conn.Prompts()); got <= before {
-		t.Fatalf("the legacy completion suppressed the task: %d prompts before and %d after", before, got)
+	if got := f.prompts(); got != prompts+2 {
+		t.Fatalf("the completion Dispatch holds no report of suppressed the task: %d prompts before and %d after, want its recovery notice and its task", prompts, got)
 	}
 }
 
@@ -546,18 +502,363 @@ func TestAnUnprovenResultDoesNotSuppressTheNextPhaseTask(t *testing.T) {
 	t.Parallel()
 	for _, status := range []string{"aborted", "error", ""} {
 		t.Run(status, func(t *testing.T) {
-			rig := newReadyWorkerRig(t)
-			rig.workTheTaskWithStatus(status)
-			rig.noCompletedPhase()
-			before := len(rig.conn.Prompts())
-			comeBacks["a relaunch after a death"](rig)
-			rig.run()
-			if held := rig.claim().Pending; held == nil || held.Phase != phase.Testing {
-				t.Fatalf("after %q the claim holds %+v, want the phase task", status, held)
+			f := newTaskReadyRig(t)
+			f.work(status)
+			before := f.prompts()
+			f.die(false)
+			f.comeBack(readyTaskSession)
+			if held := f.owedTask(readyTaskText); held.TaskLaunch.Launch != 2 {
+				t.Fatalf("after %q the claim holds %+v, want the task on launch 2", status, held)
 			}
-			if got := len(rig.conn.Prompts()); got <= before {
-				t.Fatalf("after %q the phase task was not delivered: %d prompts before and %d after", status, before, got)
+			if got := f.prompts(); got != before+2 {
+				t.Fatalf("after %q the come-back received %d prompts before and %d after, want its recovery notice and its task", status, before, got)
 			}
 		})
 	}
+}
+
+// taskComeBacks name the ways a task worker's process ends before it comes back: true when a pod
+// replacement displaced it.
+var taskComeBacks = map[string]bool{
+	"a relaunch after a death":         false,
+	"a resume after a pod replacement": true,
+}
+
+const readyTaskText = "Test it."
+
+const readyTaskSession = "ses-tester"
+
+var readyTaskAttempts = []string{custodyTestAttempt, "5d0c8a35-8a3e-4f43-9a4e-1f6b8c0e2d71"}
+
+// taskReadyRig runs one worker's task through the task workflow: Dispatch grants the task,
+// launchSelectedTask starts and binds the worker's process, and the work reaches the worker as its
+// task launch's delivery. A pass is what the task reconcile runs for the issue: it settles the
+// deliveries of reported launches, then reconciles the task's slot.
+type taskReadyRig struct {
+	t        *testing.T
+	ctx      context.Context
+	st       *store.Store
+	issue    *issueRig
+	w        *workflowRuntime
+	client   *readyTaskDispatch
+	clock    *heldClock
+	snapshot dispatch.WorkflowSnapshot
+	slot     dispatch.WorkflowTaskSlot
+	worker   claim.Token
+	m        *supervise.Machine
+	conn     *fake.Conn
+}
+
+func newTaskReadyRig(t *testing.T) *taskReadyRig {
+	t.Helper()
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := &heldClock{}
+	r.rt.Now = clock.Now
+	r.sup.store, r.sup.deps.Store = st, st
+	r.sup.deps.Clock, r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = clock, st.HasTaskClaim, st.TaskProcessHeld
+	r.sup.deps.Specs = specs{project: r.project, stateDir: t.TempDir(), prompts: composer}
+	placement := report.Placement{Workspace: "worktree", PlaceKey: custodyTestIssue + "/" + secondDeathTask,
+		Repository: secondDeathRepo, PullRequest: secondDeathPull, Revision: secondDeathHead}
+	client := &readyTaskDispatch{store: st, placement: placement,
+		confirmed: map[claim.TaskLaunch]report.Binding{}, receipts: map[claim.TaskLaunch]*report.Receipt{}}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project,
+		outbox: &outbox{supervisor: r.sup}}
+	f := &taskReadyRig{t: t, ctx: ctx, st: st, issue: r, w: w, client: client, clock: clock, conn: fake.NewConn()}
+	f.snapshot = dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+		PullRequests: []dispatch.WorkflowPull{{Repository: secondDeathRepo, Number: secondDeathPull, Head: secondDeathHead}}}
+	f.grant(readyTaskText, 5)
+	f.pass("start the first launch")
+	first := f.latest()
+	if first.Launch != 1 || first.ProcessGeneration == 0 || first.ProcessLocator == nil || f.starts() != 1 {
+		t.Fatalf("first launch=%+v starts=%d, want one bound process", first, f.starts())
+	}
+	f.worker = first.Claim
+	m, unpin, found, err := r.sup.MachineOf(ctx, first.Claim)
+	if err != nil || !found {
+		t.Fatalf("load the first launch's machine: found=%t err=%v", found, err)
+	}
+	t.Cleanup(unpin)
+	f.m = m
+	f.ready(readyTaskSession)
+	f.pass("bind and deliver the first launch's task")
+	if held := f.m.Claim().Pending; held == nil || held.TaskLaunch == nil || *held.TaskLaunch != first.TaskLaunch ||
+		!strings.Contains(held.Task, readyTaskText) || f.prompts() != 1 {
+		t.Fatalf("the started tester holds %+v after %d prompts, want its task launch's task in one prompt", held, f.prompts())
+	}
+	return f
+}
+
+// grant has Dispatch grant a new attempt of the task, with the given instructions, and makes it the
+// task's current attempt.
+func (f *taskReadyRig) grant(text string, revision int64) {
+	f.t.Helper()
+	f.slot = dispatch.WorkflowTaskSlot{Key: secondDeathTask, Ready: true, ReadinessRevision: revision}
+	f.pass("take the task")
+	team, err := f.st.TaskTeamRun(f.ctx, custodyTestIssue)
+	if err != nil || team == "" || team != f.client.team || len(f.client.granted) != len(f.snapshot.Attempts)+1 {
+		f.t.Fatalf("task team = %q, Dispatch team = %q, grants %v, err = %v; want one new grant", team, f.client.team, f.client.granted, err)
+	}
+	workspace := "worktree"
+	attempt := dispatch.WorkflowAttempt{ID: f.client.granted[len(f.client.granted)-1], TaskKey: secondDeathTask, TeamRun: team, Current: true,
+		Definition: dispatch.WorkflowTask{ID: secondDeathTask, Role: "implementer", Workspace: &workspace,
+			Repository: secondDeathRepo, PullRequest: secondDeathPull, Text: text}}
+	for i := range f.snapshot.Attempts {
+		f.snapshot.Attempts[i].Current = false
+		attempt.Previous = f.snapshot.Attempts[i].ID
+	}
+	f.snapshot.Attempts = append(f.snapshot.Attempts, attempt)
+	f.slot = dispatch.WorkflowTaskSlot{Key: secondDeathTask, TeamRun: team, Attempt: attempt.ID, LaunchReady: true, ReadinessRevision: revision + 1}
+}
+
+// pass runs the task reconcile's steps for the issue, with the launches Dispatch confirmed and
+// retired written into the current attempt.
+func (f *taskReadyRig) pass(stage string) {
+	f.t.Helper()
+	if n := len(f.snapshot.Attempts); n != 0 {
+		a := &f.snapshot.Attempts[n-1]
+		a.Launches = nil
+		for number := uint64(1); ; number++ {
+			key := claim.TaskLaunch{Issue: custodyTestIssue, Task: secondDeathTask, Attempt: a.ID, Launch: number}
+			if _, confirmed := f.client.confirmed[key]; !confirmed {
+				break
+			}
+			a.Launches = append(a.Launches, dispatch.WorkflowLaunch{Number: number, Placement: &f.client.placement,
+				Retired: slices.Contains(f.client.retired, key)})
+		}
+	}
+	if err := f.w.settleTaskDeliveries(f.ctx, f.snapshot); err != nil {
+		f.t.Fatalf("%s: settle the task deliveries: %v", stage, err)
+	}
+	if err := f.w.launchSelectedTask(f.ctx, f.snapshot, f.slot); err != nil {
+		f.t.Fatalf("%s: %v", stage, err)
+	}
+	if f.m != nil {
+		testwait.Returns(f.t, "the tester's machine's decisions in flight to end", f.m.Wait)
+	}
+}
+
+func (f *taskReadyRig) latest() store.SavedTaskLaunch {
+	f.t.Helper()
+	l, found, err := f.st.LatestTaskLaunch(f.ctx, custodyTestIssue, secondDeathTask, f.slot.Attempt)
+	if err != nil || !found {
+		f.t.Fatalf("read the task's latest launch of attempt %s: found=%t err=%v", f.slot.Attempt, found, err)
+	}
+	return l
+}
+
+func (f *taskReadyRig) persisted() supervise.Claim {
+	f.t.Helper()
+	c, found, err := f.st.ReadClaim(f.ctx, f.worker)
+	if err != nil || !found {
+		f.t.Fatalf("read the durable claim: found=%t err=%v", found, err)
+	}
+	return c
+}
+
+func (f *taskReadyRig) spawns() int { return len(f.issue.rt.CallsOf("Spawn")) }
+
+func (f *taskReadyRig) starts() int { return f.spawns() + len(f.issue.rt.CallsOf("Resume")) }
+
+func (f *taskReadyRig) prompts() int { return len(f.conn.Prompts()) }
+
+func (f *taskReadyRig) handle(event supervise.Event) {
+	f.t.Helper()
+	if err := f.m.Handle(f.ctx, event); err != nil {
+		f.t.Fatalf("handle %T: %v", event, err)
+	}
+	testwait.Returns(f.t, "the tester's machine's decisions in flight to end", f.m.Wait)
+}
+
+// ready has the worker's started process register in the session and say it is ready.
+func (f *taskReadyRig) ready(session string) {
+	f.t.Helper()
+	f.issue.conns.Register(f.worker, f.conn)
+	c := f.m.Claim()
+	f.handle(supervise.RequestRegister{Claim: f.worker, Generation: c.Generation, Session: session,
+		SessionFile: "/sessions/tester.jsonl", PluginContract: api.DaemonAPIVersion()})
+	f.handle(supervise.RequestReady{Claim: f.worker, Generation: c.Generation, Session: session})
+}
+
+// work runs the turn of the task the worker holds, ending with the given result.
+func (f *taskReadyRig) work(status string) {
+	f.t.Helper()
+	pending := f.m.Claim().Pending
+	if pending == nil {
+		f.t.Fatal("the tester holds no task to work")
+	}
+	f.handle(supervise.StreamTurnStart{Claim: f.worker, DeliveryID: pending.ID})
+	f.handle(supervise.StreamTurnEnd{Claim: f.worker})
+	f.handle(supervise.StreamPromptResult{Claim: f.worker, DeliveryID: pending.ID, AgentInvoked: true, Status: status})
+}
+
+// report has Dispatch accept the worker's report of its current launch, as `dispatch report` does.
+func (f *taskReadyRig) report() {
+	f.t.Helper()
+	l := f.latest()
+	if l.Session == "" {
+		f.t.Fatalf("launch %+v recorded no session to report from", l)
+	}
+	receipt := &report.Receipt{ID: "receipt-" + l.Attempt, Issue: l.Issue, Run: l.Attempt, Launch: l.Launch, Session: l.Session,
+		Status: report.Accepted, Facts: report.Facts{Summary: "Tested."}}
+	f.snapshot.Attempts[len(f.snapshot.Attempts)-1].Report = receipt
+	f.client.receipts[l.TaskLaunch] = receipt
+}
+
+// die ends the worker's process; displaced says a pod replacement ended it.
+func (f *taskReadyRig) die(displaced bool) {
+	f.t.Helper()
+	c := f.m.Claim()
+	if c.Locator == nil {
+		f.t.Fatalf("the tester runs no process to end: %+v", c)
+	}
+	f.clock.advance(time.Second)
+	f.issue.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	f.handle(supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *c.Locator, Kind: runtime.Gone,
+		Displaced: displaced, At: f.clock.Now()}})
+	if ended := f.persisted(); ended.ProcessEndedAt().IsZero() || ended.ProcessEnded.Generation != c.Generation {
+		f.t.Fatalf("after its death the tester is %s with end %+v, want the end of its process at launch %d", ended.State, ended.ProcessEnded, c.Generation)
+	}
+}
+
+// comeBack runs the pass that starts the worker's next launch, the ready of its process in the
+// session, and the pass that delivers the launch's task.
+func (f *taskReadyRig) comeBack(session string) {
+	f.t.Helper()
+	before, starts := f.latest(), f.starts()
+	f.pass("start the come-back's launch")
+	if l := f.latest(); l.Launch != before.Launch+1 || l.Claim != f.worker || l.ProcessLocator == nil || f.starts() <= starts {
+		f.t.Fatalf("the come-back's launch is %+v after %d starts, want launch %d started for %s", l, f.starts()-starts, before.Launch+1, f.worker)
+	}
+	f.ready(session)
+	f.pass("reconcile the come-back's ready")
+}
+
+// notice fails unless the come-back's ready was given the recovery notice of its owed task, and
+// returns it.
+func (f *taskReadyRig) notice() supervise.Delivery {
+	f.t.Helper()
+	held := f.m.Claim().Pending
+	if held == nil || !held.Relaunch() || held.TaskLaunch != nil || held.DeliveredAt.IsZero() {
+		f.t.Fatalf("the come-back holds %+v, want the delivered recovery notice of its owed task", held)
+	}
+	return *held
+}
+
+// owedTask works the come-back's recovery notice and runs the pass that delivers the task of the
+// come-back's launch, and returns that task.
+func (f *taskReadyRig) owedTask(text string) supervise.Delivery {
+	f.t.Helper()
+	f.notice()
+	f.work("completed")
+	f.pass("deliver the come-back's task after its recovery notice")
+	return f.launchTask("after its recovery notice", text)
+}
+
+// launchTask fails unless the worker holds the acknowledged task of the current launch, with the
+// given instructions, and returns it.
+func (f *taskReadyRig) launchTask(stage, text string) supervise.Delivery {
+	f.t.Helper()
+	l, held := f.latest(), f.m.Claim().Pending
+	if held == nil || held.TaskLaunch == nil || *held.TaskLaunch != l.TaskLaunch || !strings.Contains(held.Task, text) || held.DeliveredAt.IsZero() {
+		f.t.Fatalf("%s the come-back holds %+v, want the acknowledged task of its launch %+v", stage, held, l.TaskLaunch)
+	}
+	return *held
+}
+
+// noRepeat fails unless the worker holds no task and nothing started, prompted or launched since
+// its reported launch done.
+func (f *taskReadyRig) noRepeat(stage string, done store.SavedTaskLaunch, prompts, starts int) {
+	f.t.Helper()
+	if l := f.latest(); l.TaskLaunch != done.TaskLaunch || f.starts() != starts {
+		f.t.Fatalf("%s the reported task has launch %+v after %d starts, want its reported launch %+v and no start", stage, l, f.starts()-starts, done.TaskLaunch)
+	}
+	if held := f.m.Claim().Pending; held != nil {
+		f.t.Fatalf("%s the tester holds %+v, want no repeated task", stage, held)
+	}
+	if got := f.prompts(); got != prompts {
+		f.t.Fatalf("%s the same session received %d prompts, want %d without a repeated task", stage, got, prompts)
+	}
+}
+
+// restart stops the supervisor and restores the worker's claim from PostgreSQL in a new one, as a
+// daemon boot does.
+func (f *taskReadyRig) restart() {
+	f.t.Helper()
+	old := f.issue.sup
+	saved := f.persisted()
+	old.stop()
+	life, cancel := context.WithCancel(f.ctx)
+	f.t.Cleanup(cancel)
+	restored := newSupervisor(life, f.st, old.project, old.dispatchProject, old.stateDir, old.log)
+	restored.deps = old.deps
+	conns := fake.NewConns()
+	restored.deps.Store, restored.deps.Conns = f.st, conns
+	f.t.Cleanup(restored.stop)
+	if _, err := restored.restore(f.ctx, []supervise.Claim{saved}); err != nil {
+		f.t.Fatalf("restore the tester from PostgreSQL: %v", err)
+	}
+	f.issue.sup, f.issue.conns, f.w.outbox.supervisor = restored, conns, restored
+	m, unpin, found, err := restored.MachineOf(f.ctx, f.worker)
+	if err != nil || !found || m == f.m {
+		f.t.Fatalf("the restored supervisor has no new machine for the tester: found=%t err=%v", found, err)
+	}
+	f.t.Cleanup(unpin)
+	f.m = m
+}
+
+// readyTaskDispatch is the task workflow's Dispatch for one task: it grants an attempt for each
+// take, confirms each launch reservation the store holds, and returns a launch's receipt when its
+// worker reported. It confirms a reported launch too, so the daemon's own refusal to give a
+// reported task again is what a test of it reads.
+type readyTaskDispatch struct {
+	dispatch.Client
+	dispatch.TaskWorkflowClient
+	dispatch.RunReports
+	store     *store.Store
+	placement report.Placement
+	team      string
+	granted   []string
+	confirmed map[claim.TaskLaunch]report.Binding
+	retired   []claim.TaskLaunch
+	receipts  map[claim.TaskLaunch]*report.Receipt
+}
+
+func (d *readyTaskDispatch) TakeTask(_ context.Context, issue, task string, input dispatch.TaskTake) (dispatch.TaskGrant, error) {
+	if issue != custodyTestIssue || task != secondDeathTask || input.RequestID == "" || input.TeamRun == "" ||
+		len(d.granted) == len(readyTaskAttempts) {
+		return dispatch.TaskGrant{}, fmt.Errorf("unexpected task take: issue=%s task=%s input=%+v granted=%v", issue, task, input, d.granted)
+	}
+	d.team = input.TeamRun
+	attempt := readyTaskAttempts[len(d.granted)]
+	d.granted = append(d.granted, attempt)
+	return dispatch.TaskGrant{Task: task, Attempt: attempt, TeamRun: d.team}, nil
+}
+
+func (d *readyTaskDispatch) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
+	key := claim.TaskLaunch{Issue: issue, Task: secondDeathTask, Attempt: attempt, Launch: number}
+	if binding.TeamRun != d.team || binding.BindingID == "" {
+		return report.Confirmation{}, fmt.Errorf("unexpected confirmation of launch %+v: binding=%+v", key, binding)
+	}
+	l, err := d.store.ReadTaskLaunch(ctx, key, d.team)
+	if err != nil || l.BindingID != binding.BindingID || l.EndedAt != nil {
+		return report.Confirmation{}, fmt.Errorf("launch %+v confirmation has no matching active reservation: launch=%+v err=%v", key, l, err)
+	}
+	d.confirmed[key] = binding
+	return report.Confirmation{Placement: &d.placement}, nil
+}
+
+func (d *readyTaskDispatch) RetireReportLaunch(ctx context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
+	key := claim.TaskLaunch{Issue: issue, Task: secondDeathTask, Attempt: attempt, Launch: number}
+	l, err := d.store.ReadTaskLaunch(ctx, key, d.team)
+	if err != nil || l.EndedAt == nil || l.BindingID != d.confirmed[key].BindingID {
+		return report.Retirement{}, fmt.Errorf("retirement of launch %+v has no matching durable end: launch=%+v err=%v", key, l, err)
+	}
+	d.retired = append(d.retired, key)
+	return report.Retirement{Receipt: d.receipts[key]}, nil
 }
