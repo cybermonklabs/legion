@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -21,10 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testforeigndelivery"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -217,8 +220,13 @@ func runnerConsumerPool(t *testing.T) *store.Pool {
 
 func (r *runnerConsumerRig) consumer(t *testing.T, repos ...string) *mergebot.RunnerConsumer {
 	t.Helper()
+	return r.consumerLogging(t, nil, repos...)
+}
+
+func (r *runnerConsumerRig) consumerLogging(t *testing.T, logger *slog.Logger, repos ...string) *mergebot.RunnerConsumer {
+	t.Helper()
 	consumer, err := mergebot.NewRunnerConsumer(r.js, mergebotstore.New(r.pool), mergebot.RunnerConsumerSettings{
-		ProjectToken: "infra", Repositories: repos, AckWait: 500 * time.Millisecond,
+		ProjectToken: "infra", Repositories: repos, AckWait: 500 * time.Millisecond, Logger: logger,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -843,4 +851,42 @@ func TestRunnerConsumerUsesDispatchGrantWithoutDelete(t *testing.T) {
 	if _, err := adminJS.ConsumerInfo(bus.Stream, "merge-bot-runner-events"); err != nil {
 		t.Fatalf("the refused delete changed the durable: %v", err)
 	}
+}
+
+// The durable starts after the first event, which another durable holds, so that event is not its own.
+func TestRunnerConsumerLeavesWhatAnotherConsumerDelivered(t *testing.T) {
+	r := newRunnerConsumerRig(t)
+	const other = "runner-events-of-another"
+	durable := func(name string, from natsgo.DeliverPolicy) {
+		t.Helper()
+		if _, err := r.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+			Durable: name, FilterSubjects: []string{contracts.MergeBotRunSubject("infra", ">")}, DeliverPolicy: from,
+			AckPolicy: natsgo.AckExplicitPolicy, AckWait: time.Hour, MaxDeliver: -1,
+		}); err != nil {
+			t.Fatalf("make %s: %v", name, err)
+		}
+	}
+	durable(other, natsgo.DeliverAllPolicy)
+	r.publish(t, "started", "run-of-another")
+	durable(bus.DispatchMergeBotRunnerDurable, natsgo.DeliverNewPolicy)
+
+	var log logtest.Buffer
+	handed := testforeigndelivery.OnNextPull(t, testnats.Connect(t, r.url), bus.Stream, bus.DispatchMergeBotRunnerDurable, other)
+	running := r.run(t, r.consumerLogging(t, slog.New(slog.NewTextHandler(&log, nil)), "acme/widgets"))
+	handed.Await(t)
+	own := r.publish(t, "started", "run-of-its-own")
+	handed.RequireLeft(t)
+	running()
+	var applied []string
+	rows, err := r.pool.Query(t.Context(), `select run_id from runner_consumer_writes`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || !slices.Equal(applied, []string{"run-of-its-own"}) {
+		t.Fatalf("the reader applied %v, %v; want its own event alone", applied, err)
+	}
+	if sequence, _ := r.position(t); uint64(sequence) != own.Sequence {
+		t.Fatalf("the reader's position is %d, want its own event's %d", sequence, own.Sequence)
+	}
+	handed.RequireOneLine(t, log.String())
 }

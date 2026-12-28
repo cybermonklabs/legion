@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/natsconn"
 )
 
 type CIMessage struct {
@@ -86,6 +87,17 @@ var errCINotConnected = errors.New("bus: no NATS connection to pull the CI durab
 
 const ciPullMargin = time.Second
 
+type pulledConsumer struct{ stream, durable string }
+
+func (c *Client) ownDeliveries(stream, durable string) *natsconn.OwnDeliveries {
+	key := pulledConsumer{stream, durable}
+	if own, ok := c.ciDeliveries.Load(key); ok {
+		return own.(*natsconn.OwnDeliveries)
+	}
+	own, _ := c.ciDeliveries.LoadOrStore(key, natsconn.NewOwnDeliveries(stream, durable, c.log(), c.ownClock()))
+	return own.(*natsconn.OwnDeliveries)
+}
+
 func (c *Client) FetchCI(ctx context.Context, durable string, max int, wait time.Duration) ([]CIMessage, error) {
 	return c.FetchCIFrom(ctx, Stream, durable, max, wait)
 }
@@ -115,6 +127,7 @@ func (c *Client) FetchCIFrom(ctx context.Context, stream, durable string, max in
 	}
 	bounded, cancel := cmp.Or(c.pullClock, clock.Real()).WithTimeout(ctx, wait+ciPullMargin)
 	defer cancel()
+	own := c.ownDeliveries(stream, durable)
 	messages := make([]CIMessage, 0, max)
 	for len(messages) < max {
 		msg, err := sub.NextMsgWithContext(bounded)
@@ -134,9 +147,9 @@ func (c *Client) FetchCIFrom(ctx context.Context, stream, durable string, max in
 				return messages, fmt.Errorf("%w: %s %s", ErrCIPullRefused, status, msg.Header.Get("Description"))
 			}
 		}
-		meta, err := msg.Metadata()
-		if err != nil {
-			return messages, fmt.Errorf("bus: read a CI message's metadata: %w", err)
+		meta, delivered := own.Of(msg)
+		if !delivered {
+			continue
 		}
 		messages = append(messages, CIMessage{
 			Subject: msg.Subject, Data: msg.Data, Header: msg.Header,

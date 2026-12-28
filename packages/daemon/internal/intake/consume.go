@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/consumernames/pgstore"
+	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/subjectforms"
@@ -1009,15 +1010,16 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 	refused := NewRecentKeys[string](DroppedSettlementsKept)
 	applied := newAppliedEvents()
 	filter := consumer.CachedInfo().Config.FilterSubject
+	own := ownDeliveries(consumer, c.spec)
 	consuming, err := consumer.Consume(func(message jetstream.Msg) {
-		metadata, err := message.Metadata()
-		if err != nil {
-			metadata = nil
+		metadata, delivered := own.OfJetStream(message)
+		if !delivered {
+			return
 		}
 		lag.observe(message, metadata)
 		progress.hold(metadata)
 		subject := message.Subject()
-		inFilter := !c.spec.Scoped || metadata == nil || metadata.NumDelivered < 2 || filterTakes(filter, subject)
+		inFilter := !c.spec.Scoped || metadata.NumDelivered < 2 || filterTakes(filter, subject)
 		repositories, wanted := c.deliveryScope(subject)
 		run := consumerRun{spec: c.spec, repositories: repositories, links: c.links, pool: c.pool, maxAge: c.maxAge, created: c.created, names: names,
 			remade: c.remade, refused: refused, applied: applied}
@@ -1071,6 +1073,11 @@ func intakeSubject(project, subject string) string {
 		}
 	}
 	return subject
+}
+
+func ownDeliveries(consumer jetstream.Consumer, spec ConsumerSpec) *natsconn.OwnDeliveries {
+	info := consumer.CachedInfo()
+	return natsconn.NewOwnDeliveries(info.Stream, info.Name, spec.Logger, spec.Clock)
 }
 
 type issueNames struct {

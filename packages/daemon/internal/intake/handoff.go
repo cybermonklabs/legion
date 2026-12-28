@@ -180,10 +180,11 @@ func (h *Handoffs) Run(ctx context.Context, handle HandoffHandler) error {
 }
 
 func (h *Handoffs) consume(ctx context.Context, handle HandoffHandler) error {
+	own := ownDeliveries(h.consumer, h.run.spec)
 	consuming, err := h.consumer.Consume(func(message jetstream.Msg) {
-		metadata, err := message.Metadata()
-		if err != nil {
-			metadata = nil
+		metadata, delivered := own.OfJetStream(message)
+		if !delivered {
+			return
 		}
 		consumeHandoff(ctx, message, metadata, h.run, h.token, handle)
 	}, jetstream.PullMaxMessages(consumerFetchBatch))

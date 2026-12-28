@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sync"
 	"testing"
@@ -13,8 +14,10 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testforeigndelivery"
 )
 
 const ciPullTestDurable = "ci-pull-test"
@@ -27,13 +30,13 @@ const ciPullTestSubject = "notifications.github.octo-org.octo-repo.ci.check_run.
 // redelivery it did not ask for, however long a loaded runner takes between a pull and its ack.
 const ciPullTestAckWait = time.Hour
 
-func ciPullClient(t *testing.T, withDurable bool) *Client {
+func ciPullClient(t *testing.T, withDurable bool, options ...ConnectOption) *Client {
 	t.Helper()
-	client, _ := ciPullClientWithMargins(t, withDurable)
+	client, _ := ciPullClientWithMargins(t, withDurable, options...)
 	return client
 }
 
-func ciPullClientWithMargins(t *testing.T, withDurable bool) (*Client, *pullMargins) {
+func ciPullClientWithMargins(t *testing.T, withDurable bool, options ...ConnectOption) (*Client, *pullMargins) {
 	t.Helper()
 	held := movedAtTheGiveUp(t, clocktest.New(time.Now()))
 	margins := &pullMargins{Fake: held}
@@ -42,8 +45,8 @@ func ciPullClientWithMargins(t *testing.T, withDurable bool) (*Client, *pullMarg
 	// the give-up: the requests and the start's guard by answered, the rest on the held clock. On it
 	// the start also arms each read's limit (WithClock, limitedRead), so no read of the start is
 	// given up and sent again: each has had its answer (Bounded) when the client is returned.
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour),
-		WithClock(held), WithPublishAcknowledgementClock(held), WithPullClock(margins))...)
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, append(options, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour),
+		WithClock(held), WithPublishAcknowledgementClock(held), WithPullClock(margins))...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -89,18 +92,23 @@ func publishCIRuns(t *testing.T, client *Client, n int) []uint64 {
 	t.Helper()
 	var seqs []uint64
 	for i := range n {
-		item := contracts.Envelope{
-			EventID: fmt.Sprintf("event-%d", i), Source: "github", SourceEventID: fmt.Sprintf("delivery-%d", i),
-			Topic: ciPullTestSubject, DedupeKey: fmt.Sprintf("github.delivery-%d", i),
-			IssuedAt: 1, PayloadSummary: "check_run completed", Payload: `{"action":"completed"}`, TraceID: "trace",
-		}
-		ack, err := client.PublishAckWithin(rowWait(t), item)
-		if err != nil {
-			t.Fatalf("publish check run %d: %v", i, err)
-		}
-		seqs = append(seqs, ack.Sequence)
+		seqs = append(seqs, publishCIRun(t, client, i))
 	}
 	return seqs
+}
+
+func publishCIRun(t *testing.T, client *Client, i int) uint64 {
+	t.Helper()
+	item := contracts.Envelope{
+		EventID: fmt.Sprintf("event-%d", i), Source: "github", SourceEventID: fmt.Sprintf("delivery-%d", i),
+		Topic: ciPullTestSubject, DedupeKey: fmt.Sprintf("github.delivery-%d", i),
+		IssuedAt: 1, PayloadSummary: "check_run completed", Payload: `{"action":"completed"}`, TraceID: "trace",
+	}
+	ack, err := client.PublishAckWithin(rowWait(t), item)
+	if err != nil {
+		t.Fatalf("publish check run %d: %v", i, err)
+	}
+	return ack.Sequence
 }
 
 type pullWatch struct {
@@ -270,5 +278,80 @@ func TestAPullReturnsOnceAMessageIsThereAndAQuietPullWaitsOutItsExpiry(t *testin
 	if got.err != nil || len(got.messages) != 1 || got.messages[0].StreamSeq != seqs[0] {
 		t.Fatalf("a pull of up to 100 beside one delivery = %d messages, %v; want the one at %d, before the pull's expiry at the give-up",
 			len(got.messages), got.err, seqs[0])
+	}
+}
+
+func TestACIPullLeavesWhatAnotherConsumerDelivered(t *testing.T) {
+	t.Parallel()
+	var log logtest.Buffer
+	client := ciPullClient(t, false, WithLogger(slog.New(slog.NewTextHandler(&log, nil))))
+	pullConsumer := func(durable string, from nats.DeliverPolicy) {
+		t.Helper()
+		if _, err := client.JS().AddConsumer(Stream, &nats.ConsumerConfig{
+			Durable: durable, AckPolicy: nats.AckExplicitPolicy, AckWait: ciPullTestAckWait, FilterSubject: ciPullTestFilter, DeliverPolicy: from,
+		}); err != nil {
+			t.Fatalf("make %s: %v", durable, err)
+		}
+	}
+	others := []string{"ci-pull-other", "ci-pull-third"}
+	for _, other := range others {
+		pullConsumer(other, nats.DeliverAllPolicy)
+	}
+	publishCIRuns(t, client, 1)
+	pullConsumer(ciPullTestDurable, nats.DeliverNewPolicy)
+	watcher := testnats.Connect(t, testnats.URL(t))
+
+	var first *testforeigndelivery.Handed
+	for i, other := range others {
+		handed := testforeigndelivery.OnNextPull(t, watcher, Stream, ciPullTestDurable, other)
+		if first == nil {
+			first = handed
+		}
+		type fetched struct {
+			messages []CIMessage
+			err      error
+		}
+		answers := make(chan fetched, 1)
+		wait := testwait.UntilGiveUp(t)
+		go func() {
+			messages, err := client.FetchCIFrom(rowWait(t), Stream, ciPullTestDurable, 1, wait)
+			answers <- fetched{messages, err}
+		}()
+		handed.Await(t)
+		own := publishCIRun(t, client, i+1)
+		got := testwait.Receive(t, "the pull's answer", answers)
+		if got.err != nil || len(got.messages) != 1 || got.messages[0].StreamSeq != own {
+			t.Fatalf("a pull of 1 that %s's message reached first = %+v, %v; want the durable's own message %d", other, got.messages, got.err, own)
+		}
+		if err := got.messages[0].Ack(); err != nil {
+			t.Fatalf("ack: %v", err)
+		}
+		handed.RequireLeft(t)
+	}
+	first.RequireOneLine(t, log.String())
+}
+
+func TestTwoDurablesOnTwoStreamsAreReadThroughOneClient(t *testing.T) {
+	t.Parallel()
+	client := ciPullClient(t, true)
+	const copies, copied = "CI_PULL_COPIES", "ci.pull.copies"
+	if _, err := client.JS().AddStream(&nats.StreamConfig{Name: copies, Subjects: []string{copied}, Storage: nats.MemoryStorage}); err != nil {
+		t.Fatalf("make %s: %v", copies, err)
+	}
+	if _, err := client.JS().AddConsumer(copies, &nats.ConsumerConfig{Durable: ciPullTestDurable, AckPolicy: nats.AckExplicitPolicy}); err != nil {
+		t.Fatalf("make %s on %s: %v", ciPullTestDurable, copies, err)
+	}
+	seqs := publishCIRuns(t, client, 2)
+	if _, err := client.JS().Publish(copied, []byte("copy")); err != nil {
+		t.Fatalf("publish on %s: %v", copies, err)
+	}
+	for _, pull := range []struct {
+		stream, subject string
+		seq             uint64
+	}{{Stream, ciPullTestSubject, seqs[0]}, {copies, copied, 1}, {Stream, ciPullTestSubject, seqs[1]}} {
+		got, err := client.FetchCIFrom(rowWait(t), pull.stream, ciPullTestDurable, 1, testwait.UntilGiveUp(t))
+		if err != nil || len(got) != 1 || got[0].Subject != pull.subject || got[0].StreamSeq != pull.seq {
+			t.Fatalf("a pull of %s on %s = %+v, %v; want its message %d on %s", ciPullTestDurable, pull.stream, got, err, pull.seq, pull.subject)
+		}
 	}
 }

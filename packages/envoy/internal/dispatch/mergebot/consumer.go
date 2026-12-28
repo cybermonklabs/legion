@@ -2,6 +2,7 @@
 package mergebot
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,11 +17,13 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natsconn"
 )
 
 // RunnerEventStore commits the handlers, identity and stream position in one transaction. The
@@ -45,12 +48,14 @@ type RunnerEventStore interface {
 
 // RunnerConsumerSettings supplies the deployment's project token and repositories whose runner
 // setting is shadow or runner. Repository names are matched case-insensitively against payloads.
-// Parked counts the events parked after their last failed apply; nil counts nothing.
+// Parked counts the events parked after their last failed apply; nil counts nothing. Logger takes the
+// consumer's lines; nil is slog's default as NewRunnerConsumer finds it.
 type RunnerConsumerSettings struct {
 	ProjectToken string
 	Repositories []string
 	AckWait      time.Duration
 	Parked       *metrics.Counter
+	Logger       *slog.Logger
 }
 
 // An event whose apply fails in its decode or in a handler is sent back to the durable, to be
@@ -93,6 +98,8 @@ type RunnerConsumer struct {
 	filters        []string
 	repositories   map[string]struct{}
 	parked         *metrics.Counter
+	logger         *slog.Logger
+	own            *natsconn.OwnDeliveries
 	handlerTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 	nakWithDelay   func(*natsgo.Msg, time.Duration, ...natsgo.AckOpt) error
 
@@ -122,11 +129,13 @@ func NewRunnerConsumer(js natsgo.JetStreamContext, store RunnerEventStore, setti
 		}
 		repositories[strings.ToLower(repo)] = struct{}{}
 	}
+	logger := cmp.Or(settings.Logger, slog.Default())
 	// The durable's one filter is the deployment's run subject, kept as FilterSubjects (Bind).
 	filters := []string{contracts.MergeBotRunSubject(settings.ProjectToken, ">")}
 	return &RunnerConsumer{
 		js: js, store: store, projectToken: settings.ProjectToken, ackWait: settings.AckWait,
-		filters: filters, repositories: repositories, parked: settings.Parked,
+		filters: filters, repositories: repositories, parked: settings.Parked, logger: logger,
+		own:            natsconn.NewOwnDeliveries(bus.Stream, bus.DispatchMergeBotRunnerDurable, logger, clock.Real()),
 		handlerTimeout: context.WithTimeout, nakWithDelay: (*natsgo.Msg).NakWithDelay,
 		handlers: make(map[string][]RunnerEventHandler),
 	}, nil
@@ -242,7 +251,9 @@ var errStream = errors.New("the runner durable's stream")
 
 // ReadOne reads one message, applies it and acknowledges it only after the apply commits. A message
 // of a stream whose identity is not the bound one, which another reader's bind on a stream created
-// again can serve, goes back to the durable at once and answers errStream. A failed apply returns the
+// again can serve, goes back to the durable at once and answers errStream. A message that another
+// consumer delivered is left as it is and answers nats.ErrTimeout, as a pull that got none does: its
+// pull stays open, and the next call reads it. A failed apply returns the
 // message to the durable, to be delivered again after applyRetryDelay, and answers an applyError;
 // once poisonBound of its applies failed in its decode or a handler, counted in the store across
 // every reader, the message is parked with its last error and acknowledged, and ReadOne answers nil.
@@ -261,6 +272,9 @@ func (c *RunnerConsumer) ReadOne(ctx context.Context) error {
 		return errors.New("runner durable returned no message")
 	}
 	msg := messages[0]
+	if _, own := c.own.Of(msg); !own {
+		return natsgo.ErrTimeout
+	}
 	stream, err := c.js.StreamInfo(bus.Stream, natsgo.Context(ctx))
 	if err != nil {
 		_ = msg.Nak()
@@ -313,7 +327,7 @@ func (c *RunnerConsumer) applyFailed(ctx context.Context, msg *natsgo.Msg, apply
 		return applyError{errors.Join(applyErr, fmt.Errorf("park the event: %w", err))}
 	}
 	c.parked.Inc()
-	slog.Error("merge bot runner events: an event failed its apply too often and is parked; the events behind it are read on",
+	c.logger.Error("merge bot runner events: an event failed its apply too often and is parked; the events behind it are read on",
 		"subject", msg.Subject, "stream_id", streamID, "stream_sequence", sequence, "failures", failures, "deliveries", metadata.NumDelivered, "error", applyErr)
 	if err := msg.AckSync(natsgo.Context(ctx)); err != nil {
 		return errors.Join(errAck, err)
@@ -421,7 +435,7 @@ func (c *RunnerConsumer) Run(ctx context.Context) error {
 				wait = pullRetryFirst
 				continue
 			case errors.As(err, &failed):
-				slog.Warn("merge bot runner events: an event failed to apply; the durable delivers it again", "error", err)
+				c.logger.Warn("merge bot runner events: an event failed to apply; the durable delivers it again", "error", err)
 				continue
 			case !errors.Is(err, errAck) && !errors.Is(err, errStream) && (errors.Is(err, natsgo.ErrTimeout) || errors.Is(err, context.DeadlineExceeded)):
 				continue
@@ -430,7 +444,7 @@ func (c *RunnerConsumer) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		slog.Warn("merge bot runner events: the durable cannot be read; it is bound again after a wait", "error", err, "wait", wait)
+		c.logger.Warn("merge bot runner events: the durable cannot be read; it is bound again after a wait", "error", err, "wait", wait)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
