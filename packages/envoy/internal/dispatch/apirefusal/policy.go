@@ -38,10 +38,13 @@ type Violation struct {
 	Detail string
 }
 
-// RoutePolicy is the set of codes a route's refusals may carry, by scope. A route that mounts
-// one puts it on its requests' context (WithRoutePolicy), and the writer checks each code it
-// writes for such a request against the set of the scope the write is made in. Membership is by
-// the typed code, not its wire name, since two codes may share a name.
+// RoutePolicy is the set of codes a route's refusals may carry, by scope: HandlerCodes for a
+// write inside the route's handler, LayerCodes for a write by a layer. A route that mounts one
+// puts it on its requests' context (WithRoutePolicy), and the writer checks each code it writes
+// for such a request against the set of the scope the write is made in. A layer's write is
+// checked only where CheckLayer is true; a route whose layers answer codes no set names leaves
+// it false, and its layers' writes go unchecked. Membership is by the typed code, not its wire
+// name, since two codes may share a name.
 //
 // A write of a code outside its scope's set is a violation: the writer still answers it
 // unchanged, and reports it. Where Report is set it is the report, and the writer logs nothing;
