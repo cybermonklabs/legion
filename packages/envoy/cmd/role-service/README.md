@@ -305,7 +305,7 @@ The engine has these series, and each replica reports its own:
 
 | Series | Meaning |
 | --- | --- |
-| `envoy_role_service_pass_completed_timestamp_seconds` | When the last whole minute pass ended. It stands still while a pass fails, and the log says why. |
+| `envoy_role_service_pass_completed_timestamp_seconds` | When the last whole minute pass ended. It stands still while a pass fails, and the log says why. Watch it for each replica: one that is ready (`envoy_role_service_ready` is 1) and whose last whole pass is older than 5 minutes still takes calls, and the others hide it. |
 | `envoy_role_service_oldest_unread_seconds` | The age of the oldest unread role message. |
 | `envoy_role_service_live_oldest_unread_seconds` | The age of the oldest one that a holder that runs may see. Above an hour, that agent's library is stuck, or the session does not know that it holds the role. |
 | `envoy_role_service_suspended_oldest_unread_seconds` | The age of the oldest one that a suspended holder may see. A message counts also while Dispatch does not say whether its project is private. The owner of the agent reads `waits` and starts the agent, so above a few minutes, look at the owner. Above an hour the alert `envoy_suspended_role_mail_waits` fires (`alerts/README.md`). |
@@ -325,10 +325,16 @@ A damaged NATS server can name an older lease of a role than the newest, or none
 Each process remembers the newest revision that it has seen of each lease, also when it changes its connections.
 Where the leader names an older one, every act on that role hears `unavailable`, the log says `the leader names an older lease than this process has seen`, and no owner of a suspended agent hears that nothing waits.
 
-1. Let each of the other servers lead the stream `KV_envoy_role_leases` in turn. The errors end once a server leads that holds the newest lease.
-2. If they go on under each server, none holds the newest lease any more. Delete the leases that the log names, and at once set `leases_lost_at` to the present time in both records of `envoy_role_groups`. Do this only while the leader names no older lease but those that you delete, since each process then forgets what it has seen. The agents then claim their roles again.
+1. Let each of the other servers lead the stream `KV_envoy_role_leases` in turn.
+   The errors end once a server leads that holds the newest lease.
 
-A bucket of leases that somebody made anew needs the same note of the time. Until then each role that a process has seen in the old bucket is `unavailable`.
+2. If they go on under each server, none holds the newest lease any more.
+   Delete the leases that the log names, and at once set `leases_lost_at` to the present time in both records of `envoy_role_groups`.
+   Do this only while the leader names no older lease but those that you delete, since each process then forgets what it has seen.
+   The agents then claim their roles again.
+
+A bucket of leases that somebody made anew needs the same note of the time.
+Until then each role that a process has seen in the old bucket is `unavailable`.
 A process that has just started has seen nothing, and believes what the leader names.
 So does one that could not follow the leases for 50 minutes, since the note of a deletion ends after one hour.
 
