@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/dispatch/api/operation_document.go b/packages/envoy/internal/dispatch/api/operation_document.go
+index 6bfc7bb..cc990b2 100644
+--- a/packages/envoy/internal/dispatch/api/operation_document.go
++++ b/packages/envoy/internal/dispatch/api/operation_document.go
+@@ -50,7 +50,9 @@ func (operation StampedOperation) route(version int) apiRoute {
+ func (operation StampedOperation) Document(version int) (extensions map[string]any, answers []routing.ResponseEntry) {
+ 	route := operation.route(version)
+ 	facts := routeFactsOf(route, operation.Facts.Policy.TestHook)
+-	return Extensions(mountedPolicy(route), facts), ResponseSet(answerSetOf(route.shape()), facts)
++	extensions = Extensions(mountedPolicy(route), facts)
++	delete(extensions, "x-refusal-codes")
++	return extensions, ResponseSet(answerSetOf(route.shape()), facts)
+ }
+ 
+ // SchemaNames are the schema names that a type's own name and name method do not give

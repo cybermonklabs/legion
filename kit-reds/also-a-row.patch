@@ -1,0 +1,20 @@
+diff --git a/packages/envoy/internal/dispatch/api/route_api_v2_openapi+get.go b/packages/envoy/internal/dispatch/api/route_api_v2_openapi+get.go
+index ffb05e5..078b0b5 100644
+--- a/packages/envoy/internal/dispatch/api/route_api_v2_openapi+get.go
++++ b/packages/envoy/internal/dispatch/api/route_api_v2_openapi+get.go
+@@ -10,6 +10,15 @@ const openAPIV2Pattern = "/openapi"
+ 
+ const OpenAPIV2Path = "/api/v2" + openAPIV2Pattern
+ 
++var _ = declareRow(func(s *server) routeRow {
++	return routeRow{
++		Method: http.MethodGet, Pattern: "/scratch/paints/{name}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
++		Sight: sightDeployment, Read: readNoHistory, Description: "Read a paint by its name.", Handler: s.getOpenAPIV2,
++		Resource: "scratch-paints", Kind: kindItem, Key: "{name}",
++		Shape: routeShape{Status: http.StatusOK, Opaque: "a paint", OpaqueContentTypes: []string{"text/plain"}},
++	}
++})
++
+ var _ = declareRow(func(s *server) routeRow {
+ 	return routeRow{
+ 		Method: http.MethodGet, Pattern: "/openapi", Caller: callerRule{Kind: callerNone}, Versions: onlyV2,

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/app/compose.go b/packages/envoy/internal/dispatch/app/compose.go
+index 8c9be40..d3bdf3e 100644
+--- a/packages/envoy/internal/dispatch/app/compose.go
++++ b/packages/envoy/internal/dispatch/app/compose.go
+@@ -160,7 +160,6 @@ func BuildSets(modules []Module, sets []*routing.Set, deps api.Deps) Composition
+ 			}
+ 		}
+ 	}
+-	faults = append(faults, unboundFaults(sets, composition.built)...)
+ 	for _, key := range slices.Sorted(maps.Keys(boundBy)) {
+ 		if !named[key] {
+ 			faults = append(faults, fmt.Sprintf("%s binds the handler key %s, which no frozen row names", boundBy[key], key))
