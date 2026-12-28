@@ -8,31 +8,78 @@ export type ExecFn = (
   options: { readonly cwd: string; readonly signal: AbortSignal }
 ) => Promise<{ readonly stdout: string }>;
 
+const OUTPUT_LIMIT_BYTES = 1024 * 1024;
+
+function abortError(signal: AbortSignal): Error {
+  return Object.assign(new Error("The operation was aborted", { cause: signal.reason }), {
+    name: "AbortError",
+    code: "ABORT_ERR",
+  });
+}
+
 export const defaultExec: ExecFn = async (file, args, { cwd, signal }) => {
+  if (signal.aborted) throw abortError(signal);
   const child = Bun.spawn([file, ...args], {
     cwd,
     env: { ...process.env },
-    signal,
-    killSignal: "SIGKILL",
     stdin: "ignore",
     stdout: "pipe",
-    stderr: "ignore",
+    stderr: "pipe",
   });
-  const [stdout] = await Promise.all([new Response(child.stdout).text(), child.exited]);
-  if (signal.aborted) {
-    throw Object.assign(new Error("The operation was aborted", { cause: signal.reason }), {
-      name: "AbortError",
-      code: "ABORT_ERR",
-    });
+  const out = child.stdout.getReader();
+  const err = child.stderr.getReader();
+  const answer = Promise.withResolvers<{ readonly stdout: string }>();
+  const stop = (why: Error) => {
+    child.kill("SIGKILL");
+    void out.cancel();
+    void err.cancel();
+    answer.reject(why);
+  };
+  const aborted = () => stop(abortError(signal));
+  signal.addEventListener("abort", aborted, { once: true });
+  const collect = async (reader: ReadableStreamDefaultReader<Uint8Array>, stream: string) => {
+    const chunks: Uint8Array[] = [];
+    let length = 0;
+    for (let read = await reader.read(); !read.done; read = await reader.read()) {
+      length += read.value.byteLength;
+      if (length > OUTPUT_LIMIT_BYTES) {
+        stop(
+          Object.assign(new RangeError(`${file} wrote more than ${OUTPUT_LIMIT_BYTES} bytes to ${stream}`), {
+            code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
+          })
+        );
+        break;
+      }
+      chunks.push(read.value);
+    }
+    return Buffer.concat(chunks).toString("utf8");
+  };
+  Promise.all([collect(out, "stdout"), collect(err, "stderr"), child.exited]).then(
+    ([stdout, stderr]) => {
+      if (child.exitCode === 0) {
+        answer.resolve({ stdout });
+        return;
+      }
+      const how =
+        child.signalCode === null
+          ? `exited ${child.exitCode}`
+          : `was killed by signal ${child.signalCode}`;
+      answer.reject(
+        Object.assign(new Error(`${file} ${how}`), {
+          code: child.exitCode,
+          signal: child.signalCode,
+          stdout,
+          stderr,
+        })
+      );
+    },
+    (error: unknown) => answer.reject(error)
+  );
+  try {
+    return await answer.promise;
+  } finally {
+    signal.removeEventListener("abort", aborted);
   }
-  if (child.exitCode !== 0) {
-    const how =
-      child.signalCode === null
-        ? `exited ${child.exitCode}`
-        : `was killed by signal ${child.signalCode}`;
-    throw new Error(`${file} ${how}`);
-  }
-  return { stdout };
 };
 
 const REMOTE_LOOKUP_MS = 5_000;

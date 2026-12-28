@@ -110,3 +110,12 @@ test(
   },
   20_000
 );
+
+test(
+  "goOutput keeps a byte-order mark at the start of what go printed",
+  async () => {
+    const command = standInGo("printf '\\357\\273\\277ok'");
+    expect(await goOutput(["version"], command)).toBe("\uFEFFok");
+  },
+  20_000
+);

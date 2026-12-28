@@ -29,11 +29,16 @@ export async function goOutput(
       errors.push(read.value);
     }
   };
-  const [out] = await Promise.all([new Response(child.stdout).text(), teeErrors(), child.exited]);
+  const [out] = await Promise.all([
+    new Response(child.stdout).arrayBuffer(),
+    teeErrors(),
+    child.exited,
+  ]);
+  const stdout = Buffer.from(out).toString("utf8");
   if (child.exitCode !== 0) {
-    throw failure(args, command, child, out, Buffer.concat(errors).toString());
+    throw failure(args, command, child, stdout, Buffer.concat(errors).toString());
   }
-  return out;
+  return stdout;
 }
 
 export type GoCommandSync = GoCommand & {

@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it, jest } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canonicalRepo } from "@legion/contracts/repo";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { settled } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import {
   defaultExec,
   type ExecFn,
@@ -401,6 +401,93 @@ describe("defaultExec", () => {
         signal: new AbortController().signal,
       });
       expect(await call.then(() => "resolved", (error: unknown) => String(error))).toEndWith(why);
+    },
+    20_000
+  );
+
+  it.each([
+    ["stdout", "head -c 1048577 /dev/zero"],
+    ["stderr", "head -c 1048577 /dev/zero >&2"],
+  ])(
+    "refuses a child whose %s passes 1 MiB",
+    async (_stream, script) => {
+      const call = defaultExec("sh", ["-c", script], {
+        cwd: makeDirectory(),
+        signal: new AbortController().signal,
+      });
+      expect(await call.then(() => "resolved", (error: unknown) => error)).toMatchObject({
+        code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
+      });
+    },
+    20_000
+  );
+
+  it(
+    "returns a child's stdout of exactly 1 MiB",
+    async () => {
+      const call = defaultExec("sh", ["-c", "head -c 1048576 /dev/zero"], {
+        cwd: makeDirectory(),
+        signal: new AbortController().signal,
+      });
+      expect((await call).stdout.length).toBe(1048576);
+    },
+    20_000
+  );
+
+  it(
+    "rejects when its signal aborts, though a process its child started still holds stdout open",
+    async () => {
+      const dir = makeDirectory();
+      const record = join(dir, "descendant");
+      const controller = new AbortController();
+      const call = defaultExec("sh", ["-c", 'sleep 60 & echo $! > "$0"; wait', record], {
+        cwd: dir,
+        signal: controller.signal,
+      });
+      const pid = Number(
+        await until("the descendant's pid", () => existsSync(record) && readFileSync(record, "utf8").trim())
+      );
+      try {
+        controller.abort();
+        const rejection = await settled(
+          "the aborted call's rejection",
+          call.then(
+            () => undefined,
+            (error: unknown) => error
+          )
+        );
+        expect(rejection).toMatchObject({ name: "AbortError", code: "ABORT_ERR" });
+        expect(process.kill(pid, 0)).toBe(true);
+      } finally {
+        process.kill(pid, "SIGKILL");
+      }
+    },
+    20_000
+  );
+
+  it(
+    "keeps a byte-order mark at the start of a child's stdout",
+    async () => {
+      const call = defaultExec("sh", ["-c", "printf '\\357\\273\\277ok'"], {
+        cwd: makeDirectory(),
+        signal: new AbortController().signal,
+      });
+      expect(await call).toMatchObject({ stdout: "\uFEFFok" });
+    },
+    20_000
+  );
+
+  it(
+    "gives the exit status and standard error of a child that fails",
+    async () => {
+      const call = defaultExec("sh", ["-c", "echo nope >&2; exit 3"], {
+        cwd: makeDirectory(),
+        signal: new AbortController().signal,
+      });
+      expect(await call.then(() => "resolved", (error: unknown) => error)).toMatchObject({
+        code: 3,
+        stderr: "nope\n",
+      });
     },
     20_000
   );
