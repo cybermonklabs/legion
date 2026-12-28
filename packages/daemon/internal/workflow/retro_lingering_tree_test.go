@@ -96,9 +96,6 @@ func assertNoRetroOfTheRunOpen(t *testing.T, r *retroRig) {
 			t.Fatalf("the run_retros row of %s run %d = %+v, want no retro of no phase opened", returnedMember, row.generation, row)
 		}
 	}
-	if bounds := rowsSince(t, r.pool, returnedMember, string(record.OutboxKindRetroBound), 0); len(bounds) != 0 {
-		t.Fatalf("retro_bound rows of %s = %+v, want none", returnedMember, bounds)
-	}
 }
 
 var retroLines = []struct {

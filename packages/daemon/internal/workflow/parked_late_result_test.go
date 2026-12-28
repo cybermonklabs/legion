@@ -354,7 +354,7 @@ func checkerClaimFails(rig *waitRig, _ record.ProductionCheck) {
 }
 
 func checkerStartHeld(rig *waitRig, check record.ProductionCheck) {
-	rig.fact(intake.CheckLookEnded{Issue: waitChild, Look: check.Looks, Cause: "the pod cannot start.", OpenedAt: check.OpenedAt, StartHeld: true})
+	rig.fact(intake.CheckLookEnded{Issue: waitChild, Look: check.Looks, Cause: "the pod cannot start.", OpenedAt: check.OpenedAt})
 }
 
 func (r *waitRig) workerDied() string {

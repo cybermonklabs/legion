@@ -224,12 +224,12 @@ type Store interface {
 	MarkRetroStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) error
 
 	OpenRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string,
-		openedAt, boundAt time.Time, agent claim.Token, entry int64) error
+		openedAt time.Time, agent claim.Token, entry int64) error
 	EndRetroAfterClose(ctx context.Context, tx pgx.Tx, issue string, generation uint64,
 		endedAt time.Time, outcome RetroOutcome, cause RetroEndCause) (RunRetro, bool, error)
 
 	RunRetro(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*RunRetro, error)
-	OpenTaskRetro(ctx context.Context, tx pgx.Tx, key TaskRetroKey, tree string, startedAt, openedAt, boundAt time.Time, agent claim.Token, entry int64) error
+	OpenTaskRetro(ctx context.Context, tx pgx.Tx, key TaskRetroKey, tree string, startedAt, openedAt time.Time, agent claim.Token, entry int64) error
 	EndTaskRetro(ctx context.Context, tx pgx.Tx, key TaskRetroKey, endedAt time.Time, outcome RetroOutcome, cause RetroEndCause) (RunRetro, bool, error)
 	DropTaskRetroQueued(ctx context.Context, tx pgx.Tx, key TaskRetroKey) error
 	RetroOfTask(ctx context.Context, tx pgx.Tx, key TaskRetroKey) (*RunRetro, error)

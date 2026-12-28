@@ -589,11 +589,11 @@ func TestAStartOfALeftIssueLeavesBothRetrosUnstartedClaimsAlone(t *testing.T) {
 		if err := records.MarkRetroStarted(ctx, tx, issue.Key, 1, started); err != nil {
 			return err
 		}
-		if err := records.OpenRetroAfterClose(ctx, tx, issue.Key, 1, issue.Tree, started, started.Add(time.Hour), retroToken, 0); err != nil {
+		if err := records.OpenRetroAfterClose(ctx, tx, issue.Key, 1, issue.Tree, started, retroToken, 0); err != nil {
 			return err
 		}
 		return records.OpenTaskRetro(ctx, tx, record.TaskRetroKey{Issue: issue.Key, Generation: 1, Task: "b"}, issue.Tree,
-			started, started.Add(time.Minute), started.Add(time.Hour), siblingToken, 1)
+			started, started.Add(time.Minute), siblingToken, 1)
 	}); err != nil {
 		t.Fatalf("open the retros after the close: %v", err)
 	}

@@ -85,19 +85,18 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 			},
 		},
 		{
-			name:         "look bound",
+			name:         "held start",
 			issue:        "LEGION-209",
 			wantRole:     claim.RoleTester,
 			wantLook:     1,
 			wantReported: []bool{false},
 			run: func(t *testing.T) (*pgxpool.Pool, int, time.Time) {
 				rig := childCheckRig(t)
-				rig.clock.now = checkOpened.Add(CheckLookBound)
 				before := len(superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look"))
-				if res := rig.apply("look-bound", intake.CheckLookEnded{
-					Issue: "LEGION-209", Look: 1, OpenedAt: checkOpened, Cause: "look bound",
+				if res := rig.apply("held", intake.CheckLookEnded{
+					Issue: "LEGION-209", Look: 1, OpenedAt: checkOpened, Cause: heldStartCause,
 				}); res.Refusal != nil {
-					t.Fatalf("look bound refused: %+v", res.Refusal)
+					t.Fatalf("held start refused: %+v", res.Refusal)
 				}
 				return rig.pool, before, checkOpened
 			},

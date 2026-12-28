@@ -218,14 +218,11 @@ func TestTaskRetroRecordsSurviveRollingBackStepRecords(t *testing.T) {
 			Issue: root.Key, Generation: root.Generation, Task: tc.task, Claim: agentClaim(t, root.Key, tc.agent),
 		}))
 	}
-	if bounds := rowsSince(t, r.pool, root.Key, string(record.OutboxKindRetroBound), mark); len(bounds) != 2 {
-		t.Fatalf("before the rollback, queued retro bounds = %d; want both settled retros' bounds still queued", len(bounds))
+	if bounds := rowsSince(t, r.pool, root.Key, "retro_bound", mark); len(bounds) != 0 {
+		t.Fatalf("before the rollback, queued retro bounds = %d; want none: no clock ends a retro", len(bounds))
 	}
 
 	rollBackStepRecords(t, r.pool)
-	if bounds := rowsSince(t, r.pool, root.Key, string(record.OutboxKindRetroBound), mark); len(bounds) != 0 {
-		t.Fatalf("after the rollback, queued retro bounds = %d; the older daemon cannot run either task's bound", len(bounds))
-	}
 	rollForwardStepRecords(t, r.pool)
 
 	seedRecord(t, r.pool, func(tx pgx.Tx) error {

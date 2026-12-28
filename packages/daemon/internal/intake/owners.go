@@ -29,7 +29,7 @@ func Vocabulary() []Fact {
 		PullRequestMergeStateUnread{}, PullRequestMergeability{}, PullRequestMerged{}, PullRequestMissing{},
 		PullRequestOpened{}, PullRequestReview{}, PullRequestReviewRequests{}, PullRequestStreamRead{},
 		PullRequestSynchronized{}, PullRequestUnwatched{}, Push{}, RankDecisionRead{}, RankExpired{}, RankOrder{},
-		ReparentRead{}, RestartPhase{}, RetroBoundEnded{}, RetroReport{},
+		ReparentRead{}, RestartPhase{}, RetroReport{},
 		SessionLost{}, SessionStoreFault{}, SignOff{}, SignalDeadline{}, TaskConfirmed{}, TaskJoined{},
 		TaskStopped{}, VolumeNearFull{}, WaitDeclared{}, WaitDue{}, WaitNews{},
 	}
@@ -125,7 +125,6 @@ var owned = []engine.Owned{
 	engine.Own[Push](OwnerWorkflow, engine.Final),
 	engine.Own[ReparentRead](OwnerWorkflow, engine.Final),
 	engine.Own[RestartPhase](OwnerWorkflow, engine.Final),
-	engine.Own[RetroBoundEnded](OwnerWorkflow, engine.Final),
 	engine.Own[SessionLost](OwnerWorkflow, engine.Final),
 	engine.Own[SessionStoreFault](OwnerWorkflow, engine.Final),
 	engine.Own[VolumeNearFull](OwnerWorkflow, engine.Final),

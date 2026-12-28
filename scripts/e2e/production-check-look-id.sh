@@ -43,7 +43,6 @@ base_failures=(
   'late turn|part 3 report|409 CHECK_LOOK_NOT_SERVED'
   'testing turn behind the close|no-id-refusal|409 CHECK_LOOK_NOT_SERVED'
   'ended look|part 1 report|409 CHECK_LOOK_NOT_SERVED'
-  'task ends with its look|part 2 next-look|a delivery is already pending'
   'task ends with its look|part 4 next-look|a delivery is already pending'
   'upgrade|part 1 seeded-text|reached the connection of the tester'
   'upgrade|part 2 seeded-text|reached the connection of the tester'

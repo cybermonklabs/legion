@@ -38,7 +38,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const lookIDBaseEnv = "PRODUCTION_CHECK_LOOK_ID_BASE"
@@ -356,6 +355,10 @@ func (f *lookIDFixture) seedImplementing() {
 			State: record.PullRequestOpen, Issue: f.key, Repo: liveRepo, Number: f.number, Branch: claim.IssueBranch(f.key),
 			HeadSHA: lookIDHead, Base: lookIDBranch, Failing: []string{},
 		})
+	})
+	f.write("the approved design the child's holders took", func(tx pgx.Tx) error {
+		return f.records.RaiseTold(ctx, tx, f.key, record.AudienceHolder, "",
+			[]record.NewsItem{{Step: f.rootGate.Step, To: *f.rootGate.ApprovedVersion}}, time.Now().UTC())
 	})
 	f.openLifecycle()
 	if _, err := f.st.AdmitClaim(ctx, supervise.Claim{
@@ -1188,7 +1191,6 @@ func (f *lookIDFixture) seedImplementerCheck() time.Time {
 	rows := []record.OutboxRow{
 		mustOutboxRow(t, f.key, record.SuperviseRequest{Op: "start", Tree: f.root, Role: claim.RoleImplementer, Generation: 1,
 			CheckLook: 1, CheckOpenedAt: opened, Task: task}, opened),
-		mustOutboxRow(t, f.key, record.CheckLook{Look: 1, OpenedAt: opened}, opened.Add(2*time.Hour)),
 		mustOutboxRow(t, f.key, record.CheckBound{}, bound),
 	}
 	f.seedRoot()
@@ -1329,14 +1331,12 @@ func (r *lookIDLive) endedLook() {
 	task := tester.prompt("the look-1 task", checkTaskLeadText)
 	r.lateSend(f, tester, task)
 	read := tester.readLook(task)
-	ended := f.boundComesDue()
-	r.note("part 1: while the late turn runs, look 1's bound came due and ended it; the check is at look 1, the look closed, its next wake at %v", ended.WakeAt)
 	wake := time.Now().UTC().Add(30 * time.Minute).Truncate(time.Microsecond)
 	status, failure := tester.report(read.opened, read.id, "pending", &wake)
 	r.note("part 1: from that turn, a pending with wake %s, check_opened_at %s and look 1's id: %d %s %s",
 		wake.Format(time.RFC3339Nano), read.opened.UTC().Format(time.RFC3339Nano), status, failure.Code, failure.Error)
 	if status != http.StatusOK {
-		r.fails("part 1 report", "the report of look 1, which its bound ended, = %d %s %s, want 200", status, failure.Code, failure.Error)
+		r.fails("part 1 report", "the report of look 1 = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
 	recorded := f.check()
 	if f.lookReports(1, "pending") != 1 || recorded.Looks != 1 || recorded.LookOpen || recorded.WakeAt == nil || !recorded.WakeAt.Equal(wake) {
@@ -1344,7 +1344,7 @@ func (r *lookIDLive) endedLook() {
 			recorded, f.lookReports(1, "pending"), wake.Format(time.RFC3339Nano))
 	}
 	r.note("part 1: the report is recorded against look 1: the intake took it as look 1's pending, and the check names its wake %s", recorded.WakeAt.UTC().Format(time.RFC3339Nano))
-	f.surfaces("after the report of look 1, which its bound had ended")
+	f.surfaces("after the report of look 1")
 	tester.finish()
 	f.awaitWaiting(claim.RoleTester, "the pending report to keep the tester live between looks")
 	f.wakeComesDue(2)
@@ -1391,7 +1391,6 @@ func (r *lookIDLive) taskEndsWithItsLook() {
 	} else {
 		r.part(1, "look 1 ends by its report, made in the late turn of its task", r.endsByReport)
 	}
-	r.part(2, "look 1 ends by its bound, brought forward while a turn the daemon took for no task's runs", r.endsByBound)
 	r.part(4, "look 1 ends with the tester's claim, failed once its prompt failures and its prompt retirements ran out", r.endsByFailedClaim)
 	if r.base {
 		return
@@ -1403,7 +1402,7 @@ func (r *lookIDLive) taskEndsWithItsLook() {
 	r.part(9, "a merged root whose todo closed its check merges the next pull request of its change", r.rootMergesAgain)
 	r.part(10, "first half: a merged child whose todo closed its check moves to backlog before any merge of its change", r.childParked)
 	r.part(10, "second half: a merged root whose todo closed its check moves to backlog before any merge of its change", r.rootParked)
-	r.part(11, "look 1 ends by its bound while the agent refuses each send of its task with an answer", r.endsByBoundRefused)
+	r.part(11, "look 1 ends by its report, made after the agent refused each send of its task with an answer", r.endsByReportAfterRefusals)
 	r.partNamed("fresh session", "the tester's claim gets a fresh session after look 1 ended", r.freshSessionReady)
 }
 
@@ -1585,12 +1584,6 @@ func (f *lookIDFixture) startRowError(n int) string {
 	return why
 }
 
-func (f *lookIDFixture) boundComesDue() record.ProductionCheck {
-	f.t.Helper()
-	f.exec("bring look 1's bound forward", "update outbox set next_at = now() where issue = $1 and kind = $2", f.key, string(record.OutboxKindCheckLook))
-	return f.awaitCheck("look 1's bound to end it", func(c record.ProductionCheck) bool { return c.Looks == 1 && !c.LookOpen })
-}
-
 func (f *lookIDFixture) wakeComesDue(n int) {
 	f.t.Helper()
 	f.exec(fmt.Sprintf("bring the wake of look %d forward", n), "update outbox set next_at = now() where issue = $1 and kind = $2", f.key, string(record.OutboxKindCheckWake))
@@ -1649,20 +1642,7 @@ func (r *lookIDLive) endsByReport() {
 	r.nextLookOnWaitingTester(f, tester, 2, check.OpenedAt, ended, read.id)
 }
 
-func (r *lookIDLive) endsByBound() {
-	f, tester, check := r.firstLook("task ends with its look part 2", nil)
-	task := tester.prompt("the look-1 task", checkTaskLeadText)
-	r.busyTurn(f, tester, task)
-	read := tester.readLook(task)
-	r.note("look 1's task reached the tester, which began a turn of its own while that send was in flight and answered it busy")
-	ended := time.Now()
-	f.boundComesDue()
-	tester.finish()
-	r.note("look 1's bound, brought forward while that turn ran, ended it; the turn then ended")
-	r.nextLookOnWaitingTester(f, tester, 2, check.OpenedAt, ended, read.id)
-}
-
-func (r *lookIDLive) endsByBoundRefused() {
+func (r *lookIDLive) endsByReportAfterRefusals() {
 	f, tester, check := r.firstLook("task ends with its look part 11", nil)
 	launched, limit := f.launches(claim.RoleTester), f.cfg.PromptFailureLimit
 	task := tester.prompt("the look-1 task", checkTaskLeadText)
@@ -1689,9 +1669,15 @@ func (r *lookIDLive) endsByBoundRefused() {
 		r.fails("open", "after %d refused sends the check is at look %d (open: %t), want look 1 open", limit, now.Looks, now.LookOpen)
 	}
 	r.note("the agent refused %d sends of look 1's task with an answer; the daemon charged none, kept the process and the task, and look 1 stayed open", limit)
+	tester.begin("")
+	wake := time.Now().UTC().Add(30 * time.Minute).Truncate(time.Microsecond)
 	ended := time.Now()
-	f.boundComesDue()
-	r.note("look 1's bound, brought forward, ended it")
+	if status, failure := tester.report(read.opened, read.id, "pending", &wake); status != http.StatusOK {
+		r.fails("report", "the report of look 1 = %d %s %s, want 200", status, failure.Code, failure.Error)
+	}
+	f.awaitCheck("the report to end look 1", func(c record.ProductionCheck) bool { return c.Looks == 1 && !c.LookOpen })
+	tester.finish()
+	r.note("in a turn of its own the tester reported look 1 pending with the look id from the refused task, which ended it; the turn then ended")
 	r.nextLookOnWaitingTester(f, tester, 2, check.OpenedAt, ended, read.id)
 }
 
@@ -1952,14 +1938,18 @@ func (r *lookIDLive) freshSessionReady() {
 	task := tester.prompt("the look-1 task", checkTaskLeadText)
 	r.busyTurn(f, tester, task)
 	read := tester.readLook(task)
+	wake := time.Now().UTC().Add(30 * time.Minute).Truncate(time.Microsecond)
 	ended := time.Now()
-	f.boundComesDue()
+	if status, failure := tester.report(read.opened, read.id, "pending", &wake); status != http.StatusOK {
+		r.fails("report", "the report of look 1 = %d %s %s, want 200", status, failure.Code, failure.Error)
+	}
+	f.awaitCheck("the report to end look 1", func(c record.ProductionCheck) bool { return c.Looks == 1 && !c.LookOpen })
 	tester.finish()
 	f.awaitWaiting(claim.RoleTester, "the end of look 1 to leave the tester live between looks")
 	launched := f.launches(claim.RoleTester)
 	notRestarted := f.freshSession(claim.RoleTester)
 	f.stopAgent(tester)
-	r.note("look 1 ended by its bound; the controller then gave the tester's claim a fresh session (phaseNotRestarted %q)", notRestarted)
+	r.note("the tester's pending report from that turn ended look 1; the controller then gave the tester's claim a fresh session (phaseNotRestarted %q)", notRestarted)
 	fresh := f.comeUp(claim.RoleTester, "ses_tester_fresh", "", launched, "the fresh session's start of the tester")
 	quiet := lookIDQuietSends * f.cfg.WorkerRPCTimeout
 	r.staysSilent("ready-silent", quiet, ended, tester, fresh)
@@ -2367,9 +2357,6 @@ func (f *lookIDFixture) olderLookStarts(check record.ProductionCheck, n int, rea
 	f.exec(fmt.Sprintf("count look %d of the check open from now", n), `update production_checks set looks = $2, look_open = true, look_wake_at = now(),
 		last_wake_kind = 'check wake', last_wake_detail = $3, last_wake_at = now(), wake_at = null, last = false where issue = $1 and opened_at = $4`,
 		f.key, n, reason, check.OpenedAt)
-	f.write(fmt.Sprintf("the bound row of look %d", n), func(tx pgx.Tx) error {
-		return f.records.Enqueue(context.Background(), tx, mustOutboxRow(f.t, f.key, record.CheckLook{Look: n, OpenedAt: check.OpenedAt}, time.Now().Add(workflow.CheckLookBound)))
-	})
 }
 
 func (r *lookIDLive) bootOver(f *lookIDFixture, tester *lookIDAgent, seed lookIDSeed, more func()) (time.Time, int) {

@@ -585,7 +585,7 @@ func seedNoPhaseRetroWait(t *testing.T, pool *pgxpool.Pool, issue, tree, session
 		if err := records.MarkRetroStarted(ctx, tx, issue, generation, at); err != nil {
 			return err
 		}
-		if err := records.OpenRetroAfterClose(ctx, tx, issue, generation, tree, at, at.Add(time.Hour), agent, run.Entry.Entry); err != nil {
+		if err := records.OpenRetroAfterClose(ctx, tx, issue, generation, tree, at, agent, run.Entry.Entry); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
