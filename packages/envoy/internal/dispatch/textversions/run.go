@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -83,9 +82,10 @@ type Config struct {
 	Leases Leases
 	// Horizon is the process's one event horizon, which every pass reads the log up to.
 	Horizon *events.Horizon
-	// Latency is the statistic of the answers reads this process serves, which the server
-	// records and the fill pauses on before each batch (sessionanswers.Pause).
-	Latency *sessionanswers.Latency
+	// LoadSignal counts the clients of the database that are busy, and the fill pauses before a batch
+	// while they are PauseBackends or more.
+	LoadSignal    LoadSignal
+	PauseBackends int
 	// Serving is closed once this process serves: it listens and the registry of live server
 	// processes admitted it (cmd/dispatch). Run takes nothing and writes nothing before, and
 	// nothing at all in a process the registry refuses.
@@ -119,9 +119,7 @@ type Config struct {
 	// renewals and its loss deadline (duty.HoldOptions.Clock), the passes' waits (await), the check
 	// of the hold's loss deadline (lost), the caught-up line's pace, the filler's re-reads of the
 	// horizon and its rest after a batch, the spec vector pass's rest after a batch and the pace of
-	// its lines, and the pause before each batch: the times it asks whether the answers reads are
-	// slow at and its waits between asks (sessionanswers.Pause), so any read Latency records must
-	// be timed on this clock too. Nil is the wall clock (clock.Real), and no deployment sets it:
+	// its lines, and the waits of the pause before each batch (pauser). Nil is the wall clock (clock.Real), and no deployment sets it:
 	// cmd/dispatch passes none, as it passes no Logger. A test sets a clocktest.Fake, so the waits
 	// it asserts come at the moments it moves the fake to.
 	Clock clock.Clock
@@ -163,8 +161,7 @@ func (c Config) releaseBound() time.Duration {
 
 // Run fills search_text_versions under fillHoldName until ctx ends. It waits for cfg.Serving
 // (the server is listening and cmd/dispatch's joinRegistry admitted it); it neither writes
-// during migrations nor takes a hold in a refused process. A hold rather than a pass lease
-// keeps the writing process the same one whose answer reads the fill watches.
+// during migrations nor takes a hold in a refused process.
 //
 // A standby tries immediately, on cfg.Released (dispatch_duty_holds) and at standbyRetry
 // by default. The holder runs a pass immediately and on cfg.Events (dispatch_events). Each pass
@@ -177,10 +174,9 @@ func (c Config) releaseBound() time.Duration {
 // It checks the hold in each batch (filler.batch, filler.sweep); losing the hold stops writes.
 // A failed spec-vector batch is logged and retried after the next fill pass.
 //
-// Before each batch it consults sessionanswers.Latency for the answer routes this process
-// serves, timed from the handler chain's start. A batch already in flight is not paused;
-// sessionanswers.Pause defers the next one using sessionanswers.SlowRead,
-// sessionanswers.SlowWithin and sessionanswers.PauseAskEvery.
+// Before each batch it asks Config.LoadSignal how many other clients of the database are in a
+// transaction, and waits while they are Config.PauseBackends or more. A batch already in flight is
+// not paused.
 // In one transaction filler.batch locks or creates search_text_versions_fill, checks the live
 // duty_holds row, writes versions, stores reach and advances event_id. A new holder resumes from
 // that cursor. A lost hold writes no further batches. A reset clears both tables and the
@@ -190,7 +186,7 @@ func (c Config) releaseBound() time.Duration {
 //
 // The fill logs hold changes, pauses, log resets and cut bodies; it reports catch-up progress
 // at most every progressEvery and reports reach, lag and events behind at most every
-// caughtUpEvery. ReserveLeases names its work connection (fillCaller) and distinct renewal
+// caughtUpEvery. LeaseCallers names its work connection (fillCaller) and distinct renewal
 // connection (fillRenewalCaller).
 //
 // On cancellation the batch in flight commits or rolls back, then the holder releases its hold
@@ -219,8 +215,10 @@ func newRunner(cfg Config) (*runner, error) {
 		return nil, errors.New("keyword fill: no lease pool to take the hold on")
 	case cfg.Horizon == nil:
 		return nil, errors.New("keyword fill: no event horizon to read the log up to")
-	case cfg.Latency == nil:
-		return nil, errors.New("keyword fill: no answers read latency to pause on")
+	case cfg.LoadSignal == nil:
+		return nil, errors.New("keyword fill: no database load signal to pause on")
+	case cfg.PauseBackends < 1:
+		return nil, errors.New("keyword fill: pause bound must be a positive backend count")
 	case cfg.Serving == nil:
 		return nil, errors.New("keyword fill: no channel that says the process serves")
 	}
@@ -240,7 +238,8 @@ func newRunner(cfg Config) (*runner, error) {
 	fill := newFiller(cfg.Leases, cfg.Horizon, c, 0, versions.HeadForm)
 	fill.logger = logger
 	fill.holder = uuid.New()
-	fill.pause = sessionanswers.Pause(cfg.Latency, c.Now, c.Sleep, logger, keywordPauseLines)
+	pause := &pauser{signal: cfg.LoadSignal, bound: cfg.PauseBackends, clock: c, logger: logger}
+	fill.pause = pause.waitUntilBelowBound
 	// The fill runs the spec vector pass, so it keeps the keys of the issues it writes for it.
 	fill.kept = map[string]struct{}{}
 	fill.maxSweepRows = cmp.Or(cfg.sweepRows, sweepRows)

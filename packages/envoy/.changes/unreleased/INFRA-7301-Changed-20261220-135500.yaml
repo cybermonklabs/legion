@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The regression proof of the Legion outage route checks issue, specification and comment embeddings and coverage with the compatibility triggers present and after their removal.
+time: 2026-12-20T13:55:00Z
+custom:
+    Issue: INFRA-7301
