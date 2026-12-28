@@ -2268,9 +2268,9 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	done := state.failedDone
 	state.roomGeneration = s.nextRoomGeneration()
 	s.stopSettleTimer(state.settle)
-	s.purgeSuppressedPersistence(room)
 	failed := s.liveInstance(room)
 	failed.failDelivery(cause)
+	s.purgeSuppressedPersistence(room)
 	state.shadow = nil
 	tracked := s.admit(&s.evictions)
 	go func() {
