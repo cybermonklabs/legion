@@ -838,6 +838,7 @@ COPY --from=toolchain /opt/language-servers/node_modules/typescript-language-ser
 COPY --from=toolchain /opt/language-servers/node_modules/pyright/LICENSE.txt /in/pyright-LICENSE.txt
 COPY --from=toolchain /opt/language-servers/node_modules/pyright/dist/typeshed-fallback/LICENSE /in/pyright-typeshed-LICENSE
 COPY --from=virtual-git /out/opt/legion/virtual-git/source.txt /in/virtual-git-source
+COPY --from=plugin-deps --chmod=0644 /repo/node_modules/@biomejs/biome/LICENSE-MIT /in/biome-LICENSE-MIT
 RUN set -eu; mkdir -p /out; . /in/tags.env; \
     azure_cli_version=$(sed -n 's/^azure-cli==//p' /in/azure-cli/requirements.in); \
     : "${azure_cli_version:?azure-cli pin not read from /in/azure-cli/requirements.in}"; \
@@ -1141,7 +1142,7 @@ COPY --from=go /out/agent-secrets /opt/legion/bin/agent-secrets
 COPY --from=go /out/legion-carry /opt/legion/bin/legion-carry
 COPY --from=go-tools /out/buildozer /out/buildifier /opt/legion/bin/
 COPY --from=plugin-deps --chmod=0755 /repo/node_modules/@biomejs/cli-linux-x64/biome /opt/legion/bin/biome
-COPY --from=plugin-deps --chmod=0644 /repo/node_modules/@biomejs/biome/LICENSE-MIT /in/biome-LICENSE-MIT
+
 COPY --from=virtual-git /out/opt/legion/virtual-git /opt/legion/virtual-git
 RUN --mount=type=bind,source=packages/daemon/docker/virtual-git/check.sh,target=/tmp/virtual-git-check.sh \
     set -eu; \
@@ -1263,7 +1264,7 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     bazel_version="$(cd /tmp && USE_BAZEL_VERSION="$BAZEL_VERSION" HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 bazel --version)"; \
     echo "bazel --version: $bazel_version"; test "$bazel_version" = "bazel ${BAZEL_VERSION}"; \
     biome="$(command -v biome)"; echo "biome: $biome"; test "$biome" = /opt/legion/bin/biome; \
-    biome_version="$(biome --version)"; echo "biome --version: $biome_version"; \
+    biome_version="$(biome --version)"; echo "biome --version: $biome_version"; test "$biome_version" = "Version: 2.5.15"; \
     DISPATCH_HOST=omp DISPATCH_SESSION_ID=image-check HOME=/tmp \
       /opt/legion/pi-envoy/bin/dispatch --help > /tmp/dispatch-help; \
     echo "dispatch: $(sed -n 1p /tmp/dispatch-help)"; grep -q '^Usage: dispatch ' /tmp/dispatch-help; \
