@@ -87,7 +87,7 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 				opened := openKeyWindow(t, key, window.writes, tour.served)
 				window.send(t)
 				found, _ := opened.problems(t, nil, "", "")
-				opened.close()
+				opened.hold.Release()
 				problems := strings.Join(found, "; ")
 				if len(window.want) == 0 && problems != "" {
 					t.Fatalf("the census judged %s: %s, want nothing", window.name, problems)
@@ -125,10 +125,10 @@ func holdKeyOwner(t *testing.T, database *store.Store, key string) *lockstep.Hol
 	return lockstep.HoldOwner(t, database, &lockstep.Hold{Name: key + "'s owner lock"}, store.IssueOwner(key))
 }
 
-func answeredWhileHeld(t *testing.T, database *store.Store, deps Deps, key string, request *http.Request, what string) *httptest.ResponseRecorder {
+func answeredWhileHeld(t *testing.T, deps Deps, key string, request *http.Request, what string) *httptest.ResponseRecorder {
 	t.Helper()
-	_, handler, pid := oneConnectionServerOn(t, deps, deps.Store.Pool.Config())
-	hold := holdKeyOwner(t, database, key)
+	handler, pid := oneConnectionHandler(t, deps)
+	hold := holdKeyOwner(t, deps.Store, key)
 	defer hold.Release()
 	return answeredAtOnce(t, hold, handler, pid, request, what)
 }
@@ -154,31 +154,29 @@ func readWindowState(t *testing.T, database *store.Store) windowState {
 }
 
 type keyWindow struct {
-	servers []*server
-	hold    *lockstep.Hold
-	key     keyNaming
-	writes  []string
-	before  windowState
-	named   []string
+	database *store.Store
+	servers  []*server
+	hold     *lockstep.Hold
+	key      keyNaming
+	writes   []string
+	before   windowState
+	named    []string
 }
 
 func openKeyWindow(t *testing.T, key string, writes []string, served *server, calls ...*server) *keyWindow {
 	t.Helper()
-	database := served.deps.Store
-	window := &keyWindow{servers: append([]*server{served}, calls...), key: newKeyNaming(key), writes: writes}
-	window.hold = holdKeyOwner(t, database, key)
+	window := &keyWindow{database: served.deps.Store, servers: append([]*server{served}, calls...), key: newKeyNaming(key), writes: writes}
+	window.hold = holdKeyOwner(t, window.database, key)
 	if queued := window.drain(t); queued != "" {
 		t.Fatalf("before the window opened, %s", queued)
 	}
-	window.before = readWindowState(t, database)
-	window.named = window.key.values(t, database, writes)
+	window.before = readWindowState(t, window.database)
+	window.named = window.key.values(t, window.database, writes)
 	return window
 }
 
-func (w *keyWindow) close() { w.hold.Release() }
-
 func (w *keyWindow) since(state windowState) *keyWindow {
-	return &keyWindow{servers: w.servers, hold: w.hold, key: w.key, before: state}
+	return &keyWindow{database: w.database, servers: w.servers, hold: w.hold, key: w.key, before: state}
 }
 
 func (w *keyWindow) drain(t *testing.T) string {
@@ -208,7 +206,7 @@ func (w *keyWindow) drain(t *testing.T) string {
 	for _, served := range w.servers {
 		awaitBackgroundWrites(t, served)
 	}
-	awaitRelayAndOutboxIdle(t, w.servers[0].deps.Store)
+	awaitRelayAndOutboxIdle(t, w.database)
 	return ""
 }
 
@@ -238,10 +236,9 @@ func (w *keyWindow) problems(t *testing.T, sending *http.Request, tie, keptRun s
 	if queued := w.drain(t); queued != "" {
 		return []string{queued}, windowState{}
 	}
-	database := w.servers[0].deps.Store
-	after := readWindowState(t, database)
+	after := readWindowState(t, w.database)
 	judgedBefore, judgedAfter := maps.Clone(w.before.tables), maps.Clone(after.tables)
-	for _, table := range append(slices.Clone(w.writes), partitionsOf(t, database, w.writes)...) {
+	for _, table := range append(slices.Clone(w.writes), partitionsOf(t, w.database, w.writes)...) {
 		delete(judgedBefore, table)
 		delete(judgedAfter, table)
 	}
@@ -251,9 +248,9 @@ func (w *keyWindow) problems(t *testing.T, sending *http.Request, tie, keptRun s
 		proof, carried = dpopProofOf(t, sending)
 	}
 	problems := refusedWriteProblems(judgedBefore, judgedAfter, w.before.proofs, after.proofs, w.before.owners, after.owners, proof, carried, tie)
-	named := w.key.values(t, database, w.writes)
+	named := w.key.values(t, w.database, w.writes)
 	if keptRun != "" {
-		kept, problem := w.keptContext(t, database, keptRun)
+		kept, problem := w.keptContext(t, keptRun)
 		if problem != "" {
 			problems = append(problems, problem)
 		}
@@ -284,15 +281,15 @@ func (w *keyWindow) problems(t *testing.T, sending *http.Request, tie, keptRun s
 			}
 		}
 		problems = append(problems, fmt.Sprintf("the values naming %s in the tables it changed: %s", w.key.key,
-			strings.Join(w.key.values(t, database, changed), "; ")))
+			strings.Join(w.key.values(t, w.database, changed), "; ")))
 	}
 	return problems, after
 }
 
-func (w *keyWindow) keptContext(t *testing.T, database *store.Store, run string) (string, string) {
+func (w *keyWindow) keptContext(t *testing.T, run string) (string, string) {
 	t.Helper()
 	var runContext map[string]any
-	if err := database.Pool.QueryRow(context.Background(), `select context from going_runs where id::text = $1`, run).Scan(&runContext); err != nil {
+	if err := w.database.Pool.QueryRow(context.Background(), `select context from going_runs where id::text = $1`, run).Scan(&runContext); err != nil {
 		return "", fmt.Sprintf("read the context of its run %q: %v", run, err)
 	}
 	if issue, _ := runContext["issue"].(string); issue != w.key.key {
@@ -304,7 +301,11 @@ func (w *keyWindow) keptContext(t *testing.T, database *store.Store, run string)
 		return "", ""
 	}
 	text, _ := readableText(runContext)
-	return "going_runs.context = " + text, ""
+	return namedValue("going_runs", "context", text), ""
+}
+
+func namedValue(table, column, text string) string {
+	return table + "." + column + " = " + text
 }
 
 type keyNaming struct {
@@ -334,7 +335,7 @@ func (n keyNaming) values(t *testing.T, database *store.Store, tables []string) 
 			}
 			for index, value := range row {
 				if text, readable := readableText(value); readable && n.in(text) {
-					named = append(named, table+"."+columns[index].Name+" = "+text)
+					named = append(named, namedValue(table, columns[index].Name, text))
 				}
 			}
 		}
