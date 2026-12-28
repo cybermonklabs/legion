@@ -2654,13 +2654,33 @@ test("Approve by Enter on the header's chip leaves the focus on the approved chi
       `while the review was written the focus was on ${written.what}, not on Approve`
     ).toBeFocused();
 
+    const gone = Promise.withResolvers<void>();
+    let heldAsks = 0;
+    await page.route(/\/issues\/[^/]+\/asks\?.*state=open/, async (route) => {
+      heldAsks += 1;
+      await gone.promise;
+      await route.continue().catch(() => {});
+    });
+    const moved = Promise.withResolvers<void>();
+    let heldCoverage = 0;
+    await page.route(/\/issues\/[^/]+\/coverage/, async (route) => {
+      heldCoverage += 1;
+      await moved.promise;
+      await route.continue().catch(() => {});
+    });
     review.release();
     await expect
       .poll(async () => (await getArtifact(seeded.specArtifactId)).approval?.state, {
         message: "Approve by Enter recorded no approval",
       })
       .toBe("approved");
+    await expect(approve).toHaveCount(0);
+    console.log(`HELD ${heldAsks} asks reads; ${await reviewActions(header).count()} actions still drawn`);
+    gone.resolve();
     await expect(reviewActions(header), "the header still draws an action").toHaveCount(0);
+    await page.waitForFunction(() => document.activeElement !== document.body);
+    console.log(`MOVED to ${await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 160))}; ${heldCoverage} coverage reads held`);
+    moved.resolve();
     await framesDrawn(page, 2);
     const focus = await focusNow(page);
     await expect(
