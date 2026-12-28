@@ -65,8 +65,8 @@ import (
 
 type options struct {
 	base, head, out, databaseURL, subject, plan string
-	routes                                []string
-	recordBound, bootBound                time.Duration
+	routes                                      []string
+	recordBound, bootBound                      time.Duration
 }
 
 func main() {

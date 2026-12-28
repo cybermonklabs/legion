@@ -18,8 +18,29 @@ type Plan struct {
 	// Mix is the sha256 of the mix's file.
 	Mix    string      `json:"mix_sha256"`
 	Routes []PlanRoute `json:"routes"`
-	// Unknown counts the mix's routes that this checkout's API documents and MixedElsewhere do not hold.
-	Unknown int `json:"unknown_routes"`
+	// Mixed counts the mix's routes.
+	Mixed   int     `json:"mixed_routes"`
+	LeftOut LeftOut `json:"left_out"`
+}
+
+// LeftOut counts what a mix holds and its plan does not. It names none of it: a text that no
+// declaration holds can be a production value.
+type LeftOut struct {
+	// Routes are those that neither the checkout's API documents nor MixedElsewhere hold, and Answers
+	// the answers the mix counts of them.
+	Routes  int `json:"routes"`
+	Answers int `json:"answers"`
+	// PathValues are the values the mix names of its wildcards, of which the plan keeps the weights.
+	PathValues int `json:"path_values"`
+	// Wildcards, CallerKinds, SearchShapes and StatusClasses are those that no closed set holds, each
+	// counted once for each route: the plan keeps their share under Other.
+	Wildcards     int `json:"wildcards"`
+	CallerKinds   int `json:"caller_kinds"`
+	SearchShapes  int `json:"search_shapes"`
+	StatusClasses int `json:"status_classes"`
+	// QueryForms are the forms of a route's query, which the plan does not hold: each request carries
+	// the query of the route's own valid request.
+	QueryForms int `json:"query_forms"`
 }
 
 // PlanRoute is one route's shares, each a part of 1.
@@ -83,16 +104,16 @@ var MixStatuses = []string{"1xx", "2xx", "3xx", "4xx", "5xx"}
 
 // MixedElsewhere are the routes a mix can hold that no server of the run mounts, each with why.
 var MixedElsewhere = map[string]string{
-	"GET unmatched":                "a request no route takes",
-	"POST unmatched":               "a request no route takes",
-	"PUT unmatched":                "a request no route takes",
-	"PATCH unmatched":              "a request no route takes",
-	"DELETE unmatched":             "a request no route takes",
-	"GET /auth/callback":           elsewhere,
-	"GET /auth/start":              elsewhere,
-	"GET /auth/whoami":             elsewhere,
-	"GET /api/github/rest/":        elsewhere,
-	"POST /api/v2/rum/forward":     elsewhere,
+	"GET unmatched":                 "a request no route takes",
+	"POST unmatched":                "a request no route takes",
+	"PUT unmatched":                 "a request no route takes",
+	"PATCH unmatched":               "a request no route takes",
+	"DELETE unmatched":              "a request no route takes",
+	"GET /auth/callback":            elsewhere,
+	"GET /auth/start":               elsewhere,
+	"GET /auth/whoami":              elsewhere,
+	"GET /api/github/rest/":         elsewhere,
+	"POST /api/v2/rum/forward":      elsewhere,
 	"GET /api/v1/delivery/pipeline": elsewhere,
 	"GET /api/v1/delivery/timeline": elsewhere,
 }

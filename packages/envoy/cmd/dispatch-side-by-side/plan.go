@@ -8,6 +8,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -20,8 +22,8 @@ import (
 // mixSchema is the version of INFRA-7159's mix file that the plan step reads.
 const mixSchema = 1
 
-// mixFile is the part of a mix the plan is made from: a member it does not name here is not read,
-// and each text it does name reaches the plan only as one of a closed set (planOf).
+// mixFile is the part of a mix the plan is made from: a member it does not name here is not read.
+// planOf looks each text it does name up in what the code declares, and copies none.
 type mixFile struct {
 	Schema int `json:"schema"`
 	Routes []struct {
@@ -38,6 +40,7 @@ type mixFile struct {
 		NotModifiedShare float64            `json:"not_modified_share"`
 		SearchShapes     map[string]float64 `json:"search_shapes"`
 		Statuses         map[string]int     `json:"statuses"`
+		Forms            []struct{}         `json:"forms"`
 	} `json:"routes"`
 }
 
@@ -84,8 +87,8 @@ func writePlan(mix, out, checkout string, stdout io.Writer) error {
 	if err := os.WriteFile(out, encoded, 0o600); err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "dispatch-side-by-side plan: %d routes, and %d of the mix that are none of the checkout's; mix sha256 %s; plan sha256 %s\n",
-		len(plan.Routes), plan.Unknown, plan.Mix, sumOf(encoded))
+	fmt.Fprintf(stdout, "dispatch-side-by-side plan: it holds %d of the mix's %d routes and leaves out %s; mix sha256 %s; plan sha256 %s\n",
+		len(plan.Routes), plan.Mixed, leftOutSaid(plan.LeftOut), plan.Mix, sumOf(encoded))
 	return nil
 }
 
@@ -119,10 +122,27 @@ func sumOf(text []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// documentedRoutes answers the routes the checkout's two API documents hold, and the two sockets,
-// each "METHOD pattern".
-func documentedRoutes(checkout string) (map[string]bool, error) {
-	routes := map[string]bool{"GET /ws/live": true, "GET /ws/doc/{room}": true}
+// leftOutSaid is what a plan leaves out of its mix, by count alone.
+func leftOutSaid(left sidebyside.LeftOut) string {
+	return fmt.Sprintf("%d routes that no API document of its checkout holds (%d answers), %d path values, of which it keeps the shares, %d wildcards, "+
+		"%d caller kinds, %d search shapes and %d status classes it does not know, and %d query forms",
+		left.Routes, left.Answers, left.PathValues, left.Wildcards, left.CallerKinds, left.SearchShapes, left.StatusClasses, left.QueryForms)
+}
+
+// documentedRoutes answers the routes a plan can hold, by name: those of the checkout's two API
+// documents, the two sockets, and those of sidebyside.MixedElsewhere.
+func documentedRoutes(checkout string) (map[string]sidebyside.PlanRoute, error) {
+	routes := map[string]sidebyside.PlanRoute{}
+	add := func(method, pattern string) {
+		route := sidebyside.PlanRoute{Method: method, Pattern: pattern}
+		routes[route.Name()] = route
+	}
+	add(http.MethodGet, "/ws/live")
+	add(http.MethodGet, "/ws/doc/{room}")
+	for name := range sidebyside.MixedElsewhere {
+		method, pattern, _ := strings.Cut(name, " ")
+		add(method, pattern)
+	}
 	for _, document := range []string{"dispatch-openapi", "dispatch-openapi-v2"} {
 		dir := filepath.Join(checkout, "packages", "contracts", "schemas", document, "paths")
 		files, err := os.ReadDir(dir)
@@ -139,17 +159,18 @@ func documentedRoutes(checkout string) (map[string]bool, error) {
 				return nil, err
 			}
 			for method := range operations {
-				routes[strings.ToUpper(method)+" "+pattern] = true
+				add(strings.ToUpper(method), pattern)
 			}
 		}
 	}
 	return routes, nil
 }
 
-// planOf makes a plan of a mix. No text of the mix reaches it, or an error, unless it is one of a
-// closed set: a route of routes or of sidebyside.MixedElsewhere, a wildcard of that route's pattern,
-// and the caller kinds, search shapes and status classes that package sidebyside lists.
-func planOf(text []byte, routes map[string]bool) (sidebyside.Plan, error) {
+// planOf makes a plan of a mix out of what the code declares: the routes given, the wildcards of a
+// route's pattern, and package sidebyside's caller kinds, search shapes and status classes. It copies
+// no string of the mix, into the plan or into an error: a text of the mix only picks the declared one it
+// equals, and one that picks none is counted (sidebyside.LeftOut).
+func planOf(text []byte, routes map[string]sidebyside.PlanRoute) (sidebyside.Plan, error) {
 	var mix mixFile
 	if err := json.Unmarshal(text, &mix); err != nil {
 		return sidebyside.Plan{}, errors.New("the mix is not JSON of the form this step reads" + placeIn(err))
@@ -157,36 +178,48 @@ func planOf(text []byte, routes map[string]bool) (sidebyside.Plan, error) {
 	if mix.Schema != mixSchema {
 		return sidebyside.Plan{}, fmt.Errorf("the mix is not of schema %d, the one this step reads", mixSchema)
 	}
-	plan := sidebyside.Plan{Form: sidebyside.PlanForm, Mix: sumOf(text)}
+	plan := sidebyside.Plan{Form: sidebyside.PlanForm, Mix: sumOf(text), Mixed: len(mix.Routes)}
+	left := &plan.LeftOut
 	for _, mixed := range mix.Routes {
-		route := sidebyside.PlanRoute{Method: mixed.Method, Pattern: mixed.Route}
-		if _, known := sidebyside.MixedElsewhere[route.Name()]; !known && !routes[route.Name()] {
-			plan.Unknown++
+		left.QueryForms += len(mixed.Forms)
+		for _, key := range mixed.Keys {
+			left.PathValues += len(key.Top)
+		}
+		route, declared := routes[mixed.Method+" "+mixed.Route]
+		if !declared {
+			left.Routes++
+			for _, count := range mixed.Statuses {
+				left.Answers += count
+			}
 			continue
 		}
+		wildcards := sidebyside.PathNames(route.Pattern)
 		for _, key := range mixed.Keys {
-			hole := sidebyside.PlanHole{Name: sidebyside.Other, Weights: []float64{}, Rest: key.RestWeight}
-			if slices.Contains(sidebyside.PathNames(route.Pattern), key.Hole) {
-				hole.Name = key.Hole
-			}
+			hole := sidebyside.PlanHole{Name: declaredName(key.Hole, wildcards, &left.Wildcards), Weights: []float64{}, Rest: key.RestWeight}
 			for _, value := range key.Top {
 				hole.Weights = append(hole.Weights, value.Weight)
 			}
 			route.Holes = append(route.Holes, hole)
 		}
-		route.Callers = sharesOf(mixed.CallerKinds, func(kind string) bool { _, known := sidebyside.MixCallers[kind]; return known })
-		route.Searches = sharesOf(mixed.SearchShapes, func(shape string) bool { _, known := sidebyside.MixSearches[shape]; return known })
+		route.Callers = sharesOf(mixed.CallerKinds, slices.Collect(maps.Keys(sidebyside.MixCallers)), &left.CallerKinds)
+		route.Searches = sharesOf(mixed.SearchShapes, slices.Collect(maps.Keys(sidebyside.MixSearches)), &left.SearchShapes)
 		route.NotModified = mixed.NotModifiedShare
 		route.Statuses = map[string]int{}
 		for class, count := range mixed.Statuses {
-			if !slices.Contains(sidebyside.MixStatuses, class) {
-				class = sidebyside.Other
-			}
-			route.Statuses[class] += count
+			route.Statuses[declaredName(class, sidebyside.MixStatuses, &left.StatusClasses)] += count
 		}
 		plan.Routes = append(plan.Routes, route)
 	}
 	return plan, nil
+}
+
+// declaredName is the declared name a text of the mix equals, or Other, counted.
+func declaredName(text string, declared []string, unknown *int) string {
+	if at := slices.Index(declared, text); at >= 0 {
+		return declared[at]
+	}
+	*unknown++
+	return sidebyside.Other
 }
 
 // placeIn is where the mix breaks its form: the decoder's own words can quote it.
@@ -202,7 +235,8 @@ func placeIn(err error) string {
 	return ""
 }
 
-func sharesOf(counts map[string]float64, known func(string) bool) map[string]float64 {
+// sharesOf splits a mix's counts into the shares of the declared names they are counted under.
+func sharesOf(counts map[string]float64, declared []string, unknown *int) map[string]float64 {
 	total := 0.0
 	for _, count := range counts {
 		total += count
@@ -211,11 +245,8 @@ func sharesOf(counts map[string]float64, known func(string) bool) map[string]flo
 		return nil
 	}
 	shares := map[string]float64{}
-	for name, count := range counts {
-		if !known(name) {
-			name = sidebyside.Other
-		}
-		shares[name] += count / total
+	for text, count := range counts {
+		shares[declaredName(text, declared, unknown)] += count / total
 	}
 	return shares
 }
