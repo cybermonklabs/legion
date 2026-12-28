@@ -18,14 +18,15 @@ const (
 )
 
 type SettlementCandidate struct {
-	Head       string                `json:"head"`
-	CheckRuns  []record.AttemptRun   `json:"checkRuns"`
-	Generation int64                 `json:"generation"`
-	Snapshot   string                `json:"snapshot"`
-	Failing    []string              `json:"failing"`
-	Cancelled  []string              `json:"cancelled"`
-	Concluded  []record.AttemptRun   `json:"concluded,omitempty"`
-	Statuses   []record.CommitStatus `json:"statuses,omitempty"`
+	Head       string                 `json:"head"`
+	CheckRuns  []record.AttemptRun    `json:"checkRuns"`
+	Generation int64                  `json:"generation"`
+	Snapshot   string                 `json:"snapshot"`
+	Report     *record.CheckRunReport `json:"report,omitempty"`
+	Failing    []string               `json:"failing"`
+	Cancelled  []string               `json:"cancelled"`
+	Concluded  []record.AttemptRun    `json:"concluded,omitempty"`
+	Statuses   []record.CommitStatus  `json:"statuses,omitempty"`
 }
 
 type CiOutcome struct {

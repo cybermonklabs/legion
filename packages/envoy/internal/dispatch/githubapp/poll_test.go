@@ -238,8 +238,8 @@ func TestHeadWorkflowRunsReadsTheHeadsRuns(t *testing.T) {
 		t.Fatalf("HeadWorkflowRuns request = %+v, want GET of the repository's runs at head c0ffee, 100 a page, page 1 and no ETag", sent)
 	}
 	want := []HeadWorkflowRun{
-		{ID: 48668131083, CheckSuiteID: 131569176232, Event: "pull_request", Path: ".github/workflows/pull-request.yaml", RunAttempt: 1, RunStartedAt: "2026-12-11T05:00:00Z"},
-		{ID: 48668178799, CheckSuiteID: 131569297724, Event: "workflow_dispatch", Path: ".github/workflows/run-required-jobs.yaml", RunAttempt: 2, RunStartedAt: "2026-12-11T06:30:00Z"},
+		{ID: 48668131083, CheckSuiteID: 131569176232, Event: "pull_request", Name: "Pull request", Path: ".github/workflows/pull-request.yaml", RunAttempt: 1, RunStartedAt: "2026-12-11T05:00:00Z"},
+		{ID: 48668178799, CheckSuiteID: 131569297724, Event: "workflow_dispatch", Name: "Run required jobs", Path: ".github/workflows/run-required-jobs.yaml", RunAttempt: 2, RunStartedAt: "2026-12-11T06:30:00Z"},
 	}
 	if !slices.Equal(runs, want) {
 		t.Fatalf("HeadWorkflowRuns = %+v, want %+v", runs, want)
