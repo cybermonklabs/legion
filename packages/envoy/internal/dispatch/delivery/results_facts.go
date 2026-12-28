@@ -897,3 +897,6 @@ func ResultsWriterBound(registry *metrics.Registry) *metrics.Counter {
 	}))
 	return counter.(func() *metrics.Counter)()
 }
+
+// nogoControl is only on a control branch: nogo's printf analyzer must refuse its format.
+func nogoControl() string { return fmt.Sprintf("%d", "not a number") }
