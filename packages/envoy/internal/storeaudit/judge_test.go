@@ -119,6 +119,11 @@ func judgeStores(p process, r report) []string {
 			problems = append(problems, fmt.Sprintf("the process asked for %s, which no maker made on a filled hub", store))
 		}
 	}
+	for _, store := range slices.Concat(r.Counted, r.Unheld) {
+		if slices.Contains(p.neverAsks, store) {
+			problems = append(problems, fmt.Sprintf("the process asked for %s, which its settings turn off", store))
+		}
+	}
 	return append(problems, perStart(r, func(start startReport) []string {
 		var named []string
 		for _, n := range start.Named {

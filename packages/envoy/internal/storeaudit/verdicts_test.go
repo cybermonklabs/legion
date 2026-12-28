@@ -11,7 +11,7 @@ import (
 )
 
 var judged = process{
-	name: "judged", stores: 2, readsUnheld: "KV_unmade", leavesUnnamed: "KV_state",
+	name: "judged", stores: 2, readsUnheld: "KV_unmade", leavesUnnamed: "KV_state", neverAsks: []string{"KV_off"},
 	durables: []string{"ENVOY_NOTIFICATIONS/reader", "ENVOY_CI_COPIES/reader"},
 	passes:   []pass{{done: "opened"}, {done: "swept", failed: "sweep failed", paced: true}},
 }
@@ -89,6 +89,9 @@ func TestEachJudgementFindsItsFault(t *testing.T) {
 		{"a store asked for that no maker made", filled, servedReport(), func(r *report) {
 			r.Unheld = append(r.Unheld, "KV_c")
 		}, "asked for KV_c"},
+		{"a store asked for that a setting turns off", filled, servedReport(), func(r *report) {
+			r.Counted = append(r.Counted, "KV_off")
+		}, "asked for KV_off, which its settings turn off"},
 		{"a floor not reached", filled, servedReport(), func(r *report) {
 			r.Counted = []string{"KV_a"}
 		}, "1 stores that the hub holds, fewer than 2: [KV_a]"},

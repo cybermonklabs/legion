@@ -32,7 +32,6 @@ TESTS = [
     ("TestTheListenerBesideDispatchNamesItsMissingStore05", 360, False),
     ("TestTheListenerBesideDispatchNamesItsMissingStore06", 360, False),
     ("TestTheListenerBesideDispatchNamesItsMissingStore07", 360, False),
-    ("TestTheListenerBesideDispatchNamesItsMissingStore08", 360, False),
     ("TestDispatchWritesNoStoreOnTheFirstHub", 330, True),
     ("TestDispatchWritesNoStoreOnTheAppliedHub", 330, True),
     ("TestDispatchNamesAStoreOnTheEmptyHub", 255, True),

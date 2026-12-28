@@ -41,6 +41,7 @@ type process struct {
 	stores         int
 	makes          string
 	readsUnheld    string
+	neverAsks      []string
 	leavesUnnamed  string
 	grant          func(machine string) natsgrant.Permissions
 	privateGrant   func() []string
@@ -90,17 +91,18 @@ func processes() []process {
 			kind: "dispatch", machine: "dispatch-listener", serviceAccount: "system:serviceaccount:dispatch:dispatch-listener",
 			servingPoint: "/v1/sessions", readiness: probe{"/healthz", 6 * time.Second},
 			settings: map[string]string{
-				bus.StreamsOperatorMadeEnvVar: "1",
-				"ENVOY_MACHINE_ID":            "dispatch-listener",
-				"ENVOY_NATS_REPLICAS":         "3",
-				"HOME":                        perLaunch,
+				bus.StreamsOperatorMadeEnvVar:    "1",
+				bus.NoSessionConsumerGrantEnvVar: "true",
+				"ENVOY_MACHINE_ID":               "dispatch-listener",
+				"ENVOY_NATS_REPLICAS":            "3",
+				"HOME":                           perLaunch,
 			},
 			events:       []event{reconnect},
 			durables:     []string{notifications + "listener-dispatch-listener"},
 			passes:       []pass{registry},
-			stores:       8,
+			stores:       7,
 			makes:        "KV_" + bus.LegionAgentBucket,
-			readsUnheld:  "KV_" + consumernames.SessionBucket,
+			neverAsks:    []string{"KV_" + bus.PrivateProjectsBucket, "KV_" + consumernames.SessionBucket},
 			grant:        natsgrant.Dispatch,
 			privateGrant: natsgrant.PrivateProjectsWrite,
 		},

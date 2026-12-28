@@ -22,7 +22,6 @@
 ["TestTheListenerBesideDispatchNamesItsMissingStore05"]	300
 ["TestTheListenerBesideDispatchNamesItsMissingStore06"]	300
 ["TestTheListenerBesideDispatchNamesItsMissingStore07"]	300
-["TestTheListenerBesideDispatchNamesItsMissingStore08"]	300
 ["TestTheListenerBesideDispatchServesOnTheStartHub"]	360
 ["TestTheListenerBesideDispatchServesOnTheStartHubUnderTheReducedGrant"]	360
 ["TestTheListenerBesideDispatchWritesAStoreWithTheVariableUnset"]	180

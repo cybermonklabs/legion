@@ -128,10 +128,6 @@ func TestTheListenerBesideDispatchNamesItsMissingStore07(t *testing.T) {
 	namesItsMissingStore(t, "dispatch-listener", 7)
 }
 
-func TestTheListenerBesideDispatchNamesItsMissingStore08(t *testing.T) {
-	namesItsMissingStore(t, "dispatch-listener", 8)
-}
-
 func TestDispatchWritesNoStoreOnTheFirstHub(t *testing.T) {
 	writesNoStoreOnAFilledHub(t, "dispatch", "first")
 }
