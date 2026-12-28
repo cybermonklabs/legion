@@ -233,7 +233,10 @@ type issueWriteRead struct {
 	parentKey                     string
 	targets                       issueWaitsInput
 	closes                        bool
-	p0                            p0Write
+}
+
+func (read issueWriteRead) p0() p0Write {
+	return p0Write{priority: read.priority, namesPriority: read.priorityProvided, parent: read.parent, namesParent: read.parentProvided}
 }
 
 func readIssueWrite(ctx context.Context, q queryer, call issueWriteCall) (issueWriteRead, error) {
@@ -340,7 +343,6 @@ func readIssueWrite(ctx context.Context, q queryer, call issueWriteCall) (issueW
 		}
 	}
 	read.closes = input.Status != nil && read.status == "done"
-	read.p0 = p0Write{priority: read.priority, namesPriority: read.priorityProvided, parent: read.parent, namesParent: read.parentProvided}
 	return read, nil
 }
 
@@ -365,7 +367,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	parent, parentProvided, components, componentsProvided := read.parent, read.parentProvided, read.components, read.componentsProvided
 	repo, repoProvided, dueDate, dueDateProvided := read.repo, read.repoProvided, read.dueDate, read.dueDateProvided
 	key, parentKey, targets, callerProject := call.key, read.parentKey, read.targets, call.writer.callerProject
-	closes, p0 := read.closes, read.p0
+	closes, p0 := read.closes, read.p0()
 	if closes {
 		if err := probeEqualMove(ctx, pool, call); err != nil {
 			return issueWriteResult{}, err

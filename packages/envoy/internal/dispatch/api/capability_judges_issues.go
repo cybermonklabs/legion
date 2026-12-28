@@ -132,7 +132,7 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 			return nil, err
 		}
 		moveAtCall := closeMoveAtCall(call)
-		if err := refuseP0BeforeSettlement(ctx, q, call.writer, key, read.p0); err != nil {
+		if err := refuseP0BeforeSettlement(ctx, q, call.writer, key, read.p0()); err != nil {
 			return nil, err
 		}
 		if !personOrStatusRepair(call.writer) {
@@ -161,7 +161,7 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 	}
 	var move priorityMove
 	if read.priorityProvided || read.parentProvided {
-		if move, err = readPriorityMove(ctx, q, key, read.p0); err != nil {
+		if move, err = readPriorityMove(ctx, q, key, read.p0()); err != nil {
 			return nil, err
 		}
 	}
@@ -175,7 +175,7 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 	if err != nil {
 		return nil, err
 	}
-	decision, err := decidePatchP0(ctx, q, call.writer, before.Project, key, read.p0, before.Priority, move)
+	decision, err := decidePatchP0(ctx, q, call.writer, before.Project, key, read.p0(), before.Priority, move)
 	if err != nil {
 		return nil, err
 	}
@@ -295,7 +295,7 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 			return nil, err
 		}
 	}
-	if _, err := recheckPatchP0(ctx, q, readProjectP0ControllerMatch, decision, before.Project, key, call.writer.actor.ID, read.p0, move); err != nil {
+	if _, err := recheckPatchP0(ctx, q, readProjectP0ControllerMatch, decision, before.Project, key, call.writer.actor.ID, read.p0(), move); err != nil {
 		return nil, err
 	}
 	if _, err := recheckStatusController(ctx, q, projectStatusControllerMatches, call.writer, before, reopen, authority, labelController); err != nil {
