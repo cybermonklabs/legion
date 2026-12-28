@@ -68,7 +68,16 @@ func startFailureLine(err error, start *natsStart, environment func(string) (str
 
 func startSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, stream *bus.Client, logger *logging.Logger, edge *edgeGrant, start *natsStart) (*sessionDelivery, error) {
 	options := append(append(edge.connectOptions(), start.options()...), sessionPullExpiresOptions()...)
-	return connectSessionDelivery(cfg.NATSURLs, inactiveThreshold, stream, logger, options...)
+	delivery, err := connectSessionDelivery(cfg.NATSURLs, inactiveThreshold, stream, logger, options...)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.NoSessionConsumerGrant {
+		delivery.noConsumerGrant = true
+		logger.Info("the NATS user holds no session-consumer grant, so this listener makes none of the calls the setting names (deploy/README.md)",
+			slog.String("setting", bus.NoSessionConsumerGrantEnvVar))
+	}
+	return delivery, nil
 }
 
 func (s *natsStart) healthz(next http.Handler, issuers func(*listenerwire.Health)) http.Handler {

@@ -1203,6 +1203,9 @@ func (m *sessionRelays) wanted(sessionID string) (bool, relayCancelReason, uint6
 	if !m.owned.Load() {
 		return false, relayCancelTermEnded, 0
 	}
+	if m.delivery.configuredNoGrant() {
+		return false, relayCancelNotOurs, 0
+	}
 	entry, revision, err := m.sessions.GetRevision(sessionID)
 	if err != nil {
 		return false, relayCancelSessionGone, revision
@@ -1306,6 +1309,9 @@ func (m *sessionRelays) proofForFrame(ctx context.Context, run *relayRun, key re
 }
 
 func (m *sessionRelays) listConsumers() (map[string]*jetstream.ConsumerInfo, bool) {
+	if m.delivery.configuredNoGrant() {
+		return nil, false
+	}
 	ctx, cancel := clock.WithShownTimeout(m.clk(), m.ctx, sessionConsumerCallTimeout)
 	defer cancel()
 	listed, complete, err := m.delivery.consumers.ListSessionConsumers(ctx)
@@ -3031,7 +3037,7 @@ func (m *sessionRelays) recordFirstHandlingLocked(attempt bus.DirectSendAttempt,
 	m.lines.Add()
 	go func() {
 		defer m.lines.Done()
-		ctx, cancel := context.WithTimeout(context.Background(), directSendProofWriteBudget)
+		ctx, cancel := clock.WithShownTimeout(m.cfg.clk(), context.Background(), directSendProofWriteBudget)
 		defer cancel()
 		if err := m.cfg.client.RecordDirectSendHandling(ctx, attempt, publication, requestKey, token, at); err != nil &&
 			!errors.Is(err, bus.ErrCursorMoved) {

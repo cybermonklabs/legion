@@ -73,7 +73,7 @@ func TestARelaySocketForwardsAFrameAndPublishesItsReceipt(t *testing.T) {
 
 func TestAReconnectedRelaySocketCarriesOnlyItsSessionsOutstandingFirstClaim(t *testing.T) {
 	t.Parallel()
-	rig := newRelaySocketRig(t)
+	rig := newRelaySocketRig(t, withOwnerClient(eventPublisherBounds(t)...), withOwnerClock(clocktest.New(time.Unix(0, 0))))
 	const alice, bob = "ses_socket_first_alice", "ses_socket_first_bob"
 	const epoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	const key = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
@@ -84,7 +84,7 @@ func TestAReconnectedRelaySocketCarriesOnlyItsSessionsOutstandingFirstClaim(t *t
 		socket, bearer := rig.open(t, sessionID)
 		socket.subscribeOwn(sessionID)
 		send := rig.owner.storeEnrolledSend(t, sessionID, epoch, message, contracts.LegacyAgentSubject(sessionID))
-		frame := socket.next(5 * time.Second)
+		frame := socket.next(untilGiveUp(t))
 		var item contracts.Envelope
 		if frame.Op != "msg" || frame.Subject != bus.DeliverSubject(sessionID) ||
 			!slices.Equal(frame.Headers[relayHeaderFirstHandling], []string{epoch}) ||
@@ -105,7 +105,7 @@ func TestAReconnectedRelaySocketCarriesOnlyItsSessionsOutstandingFirstClaim(t *t
 	}
 	proof, otherProof := proofOf(frame, alice), proofOf(other, bob)
 	old.pub(frame.Reply, claim)
-	if got := old.next(5 * time.Second); got.Op != "err" || got.Code != relayErrPublishNotGranted {
+	if got := old.next(untilGiveUp(t)); got.Op != "err" || got.Code != relayErrPublishNotGranted {
 		t.Fatal("the socket accepted a first claim on the forwarded transport reply")
 	}
 	before := rig.owner.sessionConsumer(t, alice)
@@ -121,7 +121,7 @@ func TestAReconnectedRelaySocketCarriesOnlyItsSessionsOutstandingFirstClaim(t *t
 		{otherProof, claim, "another session's exact first claim"},
 	} {
 		socket.pub(denied.subject, denied.word)
-		if got := socket.next(5 * time.Second); got.Op != "err" || got.Code != relayErrPublishNotGranted {
+		if got := socket.next(untilGiveUp(t)); got.Op != "err" || got.Code != relayErrPublishNotGranted {
 			t.Fatalf("the socket did not deny %s", denied.what)
 		}
 	}

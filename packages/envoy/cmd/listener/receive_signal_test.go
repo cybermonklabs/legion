@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -200,7 +201,7 @@ func TestAReplacedConnectionBehindAFailingHookStillDelivers(t *testing.T) {
 			leaseTiming.renewEvery = 500 * time.Millisecond
 			rig := newReceiverRig(t, uri, row.machineID, "pod-a", handle, testReceiveTiming(), leaseTiming)
 			gated := []gatedConnection{{name: "durable", connection: rig.client}}
-			if err := guardFixedNaming(testwait.Context(t), false, gated, rig.receiver.logger, fixedNamingRetry, func(err error) {
+			if err := guardFixedNaming(testwait.Context(t), config.Service{}, gated, rig.receiver.logger, fixedNamingRetry, func(err error) {
 				t.Errorf("the reconnect stopped the listener: %v", err)
 			}); err != nil {
 				t.Fatalf("gate the durable's connection on the marker, as the start does: %v", err)

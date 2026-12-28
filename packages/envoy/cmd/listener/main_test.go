@@ -2990,6 +2990,7 @@ type listenerDeliveryHarness struct {
 	handler      natsgo.MsgHandler
 	coreHandler  natsgo.MsgHandler
 	logs         *cmdtest.LockedBuffer
+	clock        *heldBounds
 	config       listenerDeliveryHandlerConfig
 }
 
@@ -3045,8 +3046,10 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 			t.Logf("listener log:\n%s", logs.String())
 		}
 	})
+	held := heldBoundsToTheGiveUp(t)
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
+		clock:                 held,
 		forwardRole:           startRoleForward(client, clock.Real()),
 		registry:              registry,
 		sessions:              sessions,
@@ -3094,6 +3097,7 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		handler:      durableTestHandler(t, deliveryConfig),
 		coreHandler:  coreTestHandler(t, deliveryConfig),
 		logs:         logs,
+		clock:        held,
 		config:       deliveryConfig,
 	}
 }
