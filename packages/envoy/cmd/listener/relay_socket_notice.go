@@ -32,7 +32,7 @@ func (socket *relaySocket) frameVerdict(subject string, msg *nats.Msg) (frameVer
 }
 
 func (socket *relaySocket) judge(subject string, data []byte) frameVerdict {
-	return edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, subject, data).withoutListenerFields(data)
+	return edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, subject, data)
 }
 
 func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {

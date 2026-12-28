@@ -130,7 +130,7 @@ func outcomeOf(err error) outcome {
 // Private answers the keys of the projects q holds private, sorted, and whether anything may be hidden from anybody.
 func Private(ctx context.Context, q store.Queryer) (keys []string, mayHide bool, err error) {
 	if err := q.QueryRow(ctx, `
-		select coalesce(array_agg(key order by key), '{}'), `+store.MayHideSQL+`
+		select coalesce(array_agg(key order by key), '{}'), coalesce(public.dispatch_privacy_active(), true)
 		from projects where visibility = 'private'
 	`).Scan(&keys, &mayHide); err != nil {
 		return nil, false, fmt.Errorf("read the private projects: %w", err)
