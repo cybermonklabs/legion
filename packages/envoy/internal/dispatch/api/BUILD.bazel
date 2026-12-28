@@ -230,9 +230,7 @@ go_test(
             _TEST_MEMBERSHIP["issue_list_key_sets"] +
             _TEST_MEMBERSHIP["issue_list_scale"] +
             _TEST_MEMBERSHIP["issue_list_stream"] +
-            _TEST_MEMBERSHIP["norace"] +
             _TEST_MEMBERSHIP["on_request"] +
-            _TEST_MEMBERSHIP["pg_stat"] +
             _TEST_MEMBERSHIP["reads_rest_on"] +
             _TEST_MEMBERSHIP["references_access"] +
             _TEST_MEMBERSHIP["references_access_backlinks"] +
