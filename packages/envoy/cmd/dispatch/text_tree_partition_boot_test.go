@@ -169,9 +169,6 @@ func holdTextTreesParent(t *testing.T, database *store.Store) (release func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := storetest.LetSitIdle(ctx, held); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := held.Exec(ctx, `lock table only public.text_trees in share update exclusive mode`); err != nil {
 		t.Fatalf("hold text_trees: %v", err)
 	}
@@ -301,9 +298,6 @@ func holdOldTransaction(t *testing.T, database *store.Store) pgx.Tx {
 	t.Cleanup(func() { _ = old.Close(context.Background()) })
 	snapshot, err := old.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := storetest.LetSitIdle(ctx, snapshot); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := snapshot.Exec(ctx, `select 1`); err != nil {

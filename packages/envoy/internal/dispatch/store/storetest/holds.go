@@ -23,6 +23,14 @@ func LetSitIdle(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
+var storesSitIdle bool
+
+// LetStoresSitIdle takes store.IdleTransactionTimeout off the sessions of each store that this package gives a test, for a
+// package whose tests hold a transaction open while a server starts. Its TestMain calls it before the tests. Product code
+// that runs on such a store has no limit either, so a test that passes there does not show that a transaction ends in time.
+// A server started from the store's connection string keeps the limit.
+func LetStoresSitIdle() { storesSitIdle = true }
+
 type AdvisoryHold struct {
 	PID         uint32
 	XactStart   time.Time

@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -1152,9 +1151,6 @@ func holdDocUpdates(t *testing.T, pair *dispatchPair) pgx.Tx {
 		t.Fatalf("begin the transaction that holds doc_updates: %v", err)
 	}
 	t.Cleanup(func() { _ = gate.Rollback(ctx) })
-	if err := storetest.LetSitIdle(ctx, gate); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := gate.Exec(ctx, `lock table doc_updates in share mode`); err != nil {
 		t.Fatalf("lock doc_updates: %v", err)
 	}

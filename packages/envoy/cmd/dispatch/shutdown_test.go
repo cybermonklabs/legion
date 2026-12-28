@@ -951,9 +951,6 @@ func lockIssue(t *testing.T, database *store.Store, key string) pgx.Tx {
 		t.Fatalf("begin the lock holder: %v", err)
 	}
 	t.Cleanup(func() { _ = holder.Rollback(ctx) })
-	if err := storetest.LetSitIdle(ctx, holder); err != nil {
-		t.Fatal(err)
-	}
 	if err := store.LockOwner(ctx, holder, store.IssueOwner(key)); err != nil {
 		t.Fatalf("lock the issue: %v", err)
 	}

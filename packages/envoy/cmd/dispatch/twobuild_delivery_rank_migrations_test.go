@@ -118,9 +118,6 @@ func holdInTransaction(t *testing.T, database *store.Store, statement string) pg
 		t.Fatalf("begin the transaction for %q: %v", statement, err)
 	}
 	t.Cleanup(func() { _ = holder.Rollback(ctx) })
-	if err := storetest.LetSitIdle(ctx, holder); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := holder.Exec(ctx, statement); err != nil {
 		t.Fatalf("%s: %v", statement, err)
 	}

@@ -538,6 +538,12 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 	if err != nil {
 		t.Fatalf("open isolated database: %v", err)
 	}
+	if storesSitIdle {
+		database.Pool.Close()
+		return Reopened(t, database, func(config *pgxpool.Config) {
+			config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "0"
+		})
+	}
 	closeThroughTheSharedWait(t, "the test's database pool", database.Pool)
 	return withTestDeadline(t, database)
 }
