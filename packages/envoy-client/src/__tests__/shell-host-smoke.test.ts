@@ -59,6 +59,7 @@ function makeHostAdapter(
   callbacks?: {
     onCommandStarted?: (resolve: () => void) => ShellHostAdapter["onCommandStarted"];
     onReport?: ShellHostAdapter["onReport"];
+    onContextInject?: ShellHostAdapter["onContextInject"];
   },
 ): ShellHostAdapter {
   const session: ShellSessionState = {
@@ -79,6 +80,7 @@ function makeHostAdapter(
       () => {},
     ),
     onReport: callbacks?.onReport,
+    onContextInject: callbacks?.onContextInject,
   };
 }
 
@@ -392,6 +394,106 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
     expect(reports).toHaveLength(1);
     expect(reports[0].sessionId).toBe(hostState.sessionId);
     expect(reports[0].messageId).toBe(`msg_${host}_123`);
+  });
+
+  test("authorization: unauthorized senderId refused at execution", async () => {
+    const adapter = makeHostAdapter(host, hostState);
+    const outcome = await executeShellCommand(
+      adapter,
+      hostState.sessionId,
+      "printf should_not_run",
+      "!printf should_not_run",
+      { messageId: "msg_auth_test", senderId: "stranger_session" },
+    );
+    expect(outcome.refusal).toBe("unauthorized");
+    expect(outcome.result).toBeUndefined();
+    expect(outcome.report).toContain("not an authorized viewer");
+  });
+
+  test("authorization: control — authorized senderId runs the command", async () => {
+    // This control proves the authorization check can pass: the same adapter
+    // that refused "stranger_session" above accepts "user_owner".
+    const adapter = makeHostAdapter(host, hostState);
+    const outcome = await executeShellCommand(
+      adapter,
+      hostState.sessionId,
+      "printf auth_ok",
+      "!printf auth_ok",
+      { messageId: "msg_auth_ok", senderId: "user_owner" },
+    );
+    expect(outcome.refusal).toBeUndefined();
+    expect(outcome.result?.output).toBe("auth_ok");
+  });
+
+  test("authorization: no senderId runs the command (backward compat)", async () => {
+    const adapter = makeHostAdapter(host, hostState);
+    const outcome = await executeShellCommand(
+      adapter,
+      hostState.sessionId,
+      "printf no_sender",
+      "!printf no_sender",
+    );
+    expect(outcome.refusal).toBeUndefined();
+    expect(outcome.result?.output).toBe("no_sender");
+  });
+
+  test("context injection: onContextInject called when session is open", async () => {
+    const injections: { sessionId: string; report: string; messageId: string }[] = [];
+    const adapter = makeHostAdapter(host, hostState, {
+      onContextInject: async (sid, report, mid) => {
+        injections.push({ sessionId: sid, report, messageId: mid });
+      },
+    });
+    const outcome = await executeShellCommand(
+      adapter,
+      hostState.sessionId,
+      "printf injected_context",
+      "!printf injected_context",
+      { messageId: `msg_inject_${host}` },
+    );
+    expect(outcome.injected).toBe(true);
+    expect(injections).toHaveLength(1);
+    expect(injections[0].report).toContain("injected_context");
+    expect(injections[0].messageId).toBe(`msg_inject_${host}`);
+  });
+
+  test("context injection: control — not called when session closed (withheld)", async () => {
+    // This control proves the injection check can fail: the same callback
+    // that fires above is not called when the session closes.
+    const injections: string[] = [];
+    const { promise: started, resolve: onStarted } = Promise.withResolvers<void>();
+    const adapter = makeHostAdapter(host, hostState, {
+      onCommandStarted: () => () => { onStarted(); },
+      onContextInject: async (_sid, _report, mid) => { injections.push(mid); },
+    });
+    const running = executeShellCommand(
+      adapter,
+      hostState.sessionId,
+      "sleep 0.05 && printf withheld_inject",
+      "!sleep 0.05 && printf withheld_inject",
+      { limitMs: 10_000, messageId: "msg_withheld" },
+    );
+    await started;
+    hostState.open = false;
+    const outcome = await running;
+    expect(outcome.injected).toBeFalsy();
+    expect(injections).toHaveLength(0);
+    expect(outcome.report).toContain(SHELL_COMMAND_REPORT_TEXT.withheld);
+  });
+
+  test("stale identity: executeShellCommand refuses and returns stale refusal", async () => {
+    hostState.current = false;
+    const adapter = makeHostAdapter(host, hostState);
+    const outcome = await executeShellCommand(
+      adapter,
+      hostState.sessionId,
+      "printf stale_should_not_run",
+      "!printf stale_should_not_run",
+      { messageId: "msg_stale" },
+    );
+    expect(outcome.refusal).toBe("stale");
+    expect(outcome.result).toBeUndefined();
+    expect(outcome.report).toContain("not run");
   });
 });
 

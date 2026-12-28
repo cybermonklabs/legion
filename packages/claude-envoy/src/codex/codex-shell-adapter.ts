@@ -28,6 +28,14 @@ export interface CodexShellState {
 }
 
 export interface CodexShellCallbacks {
+  /**
+   * Inject the report into the model's next-turn context.  Called when the
+   * command finishes and the session is still open.
+   */
+  onContextInject?(threadId: string, report: string, messageId: string): Promise<void>
+  /**
+   * Record the report to the agent stream so it appears in the live view.
+   */
   onReport?(threadId: string, report: string, messageId: string): void
   onCommandStarted?(threadId: string, command: string): void
   warn?(text: string): void
@@ -45,7 +53,8 @@ export function createCodexShellAdapter(
     getWorkingDirectory: () => state.workingDirectory(),
   }
   const viewer: ShellViewerState = {
-    isAuthorizedViewer: (_senderId, threadId) => state.threadId() === threadId,
+    isAuthorizedViewer: (senderId, threadId) =>
+      state.threadId() === threadId && senderId === threadId,
   }
   return {
     session,
@@ -54,6 +63,7 @@ export function createCodexShellAdapter(
     onCommandStarted: (threadId, claim) => {
       callbacks?.onCommandStarted?.(threadId, claim.command)
     },
+    onContextInject: callbacks?.onContextInject,
     onReport: callbacks?.onReport,
   }
 }
@@ -73,6 +83,7 @@ export async function runCodexShellCommand(
   body: string,
   options?: {
     readonly messageId?: string
+    readonly senderId?: string
     readonly limitMs?: number
   },
 ): Promise<ShellCommandOutcome | undefined> {
@@ -81,6 +92,7 @@ export async function runCodexShellCommand(
   return executeShellCommand(adapter, threadId, command, body, {
     limitMs: options?.limitMs ?? SHELL_COMMAND_LIMIT_MS,
     messageId: options?.messageId,
+    senderId: options?.senderId,
   })
 }
 

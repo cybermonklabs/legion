@@ -78,6 +78,7 @@ import {
   type ShellSessionState,
   type ShellViewerState,
 } from "@legion/envoy-client/shell-host"
+import { shellCommandMessage } from "@legion/envoy-client/typed-shell"
 import {
   namedShortRegistryRemovals,
   registrationTopics,
@@ -3620,14 +3621,30 @@ export async function runEnvoyChannelServer(): Promise<void> {
     const session: ShellSessionState = {
       sessionId: identity.id,
       isShuttingDown: () => vars.shuttingDown,
-      isSessionOpen: (sid) => !vars.shuttingDown && vars.relay !== undefined && vars.relay.sessionID === sid,
+      isSessionOpen: (sid) =>
+        !vars.shuttingDown && vars.relay !== undefined && vars.relay.sessionID === sid,
       isSessionCurrent: (sid) => !vars.shuttingDown && identity.id === sid,
       getWorkingDirectory: () => claudeProjectDirectory() ?? process.cwd(),
     }
     const viewer: ShellViewerState = {
-      isAuthorizedViewer: (_senderId, sessionId) => identity.id === sessionId,
+      isAuthorizedViewer: (senderId, sessionId) =>
+        identity.id === sessionId && senderId === sessionId,
     }
-    return { session, viewer, shellConfig: () => ({ shell: process.env.SHELL ?? "/bin/bash", env: { ...process.env } as Record<string, string | undefined> }) }
+    return {
+      session,
+      viewer,
+      shellConfig: () => ({
+        shell: process.env.SHELL ?? "/bin/bash",
+        env: { ...process.env } as Record<string, string | undefined>,
+      }),
+      async onContextInject(_sessionId, report, messageId) {
+        await claude.show({
+          content: [{ type: "text", text: shellCommandMessage(report) }],
+          text: shellCommandMessage(report),
+          dispatchMessageId: messageId,
+        })
+      },
+    }
   }
 
   const router = (
@@ -3645,8 +3662,8 @@ export async function runEnvoyChannelServer(): Promise<void> {
       reply,
       session: claude,
       sessionId: () => identity.id,
-      shellCommand: (command, line, messageId) =>
-        executeShellCommand(adapter, identity.id, command, line, { messageId }),
+      shellCommand: (command, line, messageId, senderId) =>
+        executeShellCommand(adapter, identity.id, command, line, { messageId, senderId }),
       state,
       taken,
       tell,

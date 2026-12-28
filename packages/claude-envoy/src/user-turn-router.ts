@@ -207,6 +207,7 @@ export interface UserTurnRouterOptions {
     command: string,
     line: string,
     messageId: string,
+    senderId: string | undefined,
   ) => Promise<ShellCommandOutcome>
   readonly commandWaitingMs?: number
 }
@@ -608,8 +609,9 @@ export function createModUserTurnRouter<Effort>(
     body: string,
     command: string,
     acceptingSessionId: string,
+    senderId: string | undefined,
   ): Promise<void> => {
-    const outcome = await options.shellCommand!(command, body, delivery.id)
+    const outcome = await options.shellCommand!(command, body, delivery.id, senderId)
     const commandOutcome = outcome.refusal !== undefined ? "refused" : "ran"
     await answer(delivery, outcome.report, { acceptingSessionId, outcome: commandOutcome })
   }
@@ -638,10 +640,12 @@ export function createModUserTurnRouter<Effort>(
       const { delivery, turn } = accept
       const shellCmd = options.shellCommand !== undefined ? shellCommandFrom(turn.body) : undefined
       if (shellCmd !== undefined) {
+        const actor = rendered.dispatchActor
+        const senderId = actor?.kind === "session" ? actor.id : actor?.act?.session
         return {
           acceptedKind: "command",
           handoff: () => {
-            void runShell(delivery, turn.body, shellCmd, acceptingSessionId).catch(
+            void runShell(delivery, turn.body, shellCmd, acceptingSessionId, senderId).catch(
               (error: unknown) => {
                 warn(`a shell command from Dispatch failed — ${messageFor(error)}`)
               },

@@ -28,6 +28,17 @@ export interface ClaudeShellState {
 }
 
 export interface ClaudeShellCallbacks {
+  /**
+   * Inject the report into the model's next-turn context.  Called when the
+   * command finishes and the session is still open (the result was not
+   * withheld).  Claude Code implements this via `session.show()`.
+   */
+  onContextInject?(sessionId: string, report: string, messageId: string): Promise<void>
+  /**
+   * Record the report to the agent stream so it appears in the live view
+   * and conversation replay.  Called after the command finishes regardless
+   * of whether the session is still open.
+   */
   onReport?(sessionId: string, report: string, messageId: string): void
   onCommandStarted?(sessionId: string, command: string): void
   onCommandFinished?(sessionId: string, command: string): void
@@ -46,7 +57,8 @@ export function createClaudeShellAdapter(
     getWorkingDirectory: () => state.workingDirectory(),
   }
   const viewer: ShellViewerState = {
-    isAuthorizedViewer: (_senderId, sessionId) => state.sessionId() === sessionId,
+    isAuthorizedViewer: (senderId, sessionId) =>
+      state.sessionId() === sessionId && senderId === sessionId,
   }
   return {
     session,
@@ -55,6 +67,10 @@ export function createClaudeShellAdapter(
     onCommandStarted: (sessionId, claim) => {
       callbacks?.onCommandStarted?.(sessionId, claim.command)
     },
+    onCommandFinished: (_sessionId, command) => {
+      callbacks?.onCommandFinished?.(_sessionId, command)
+    },
+    onContextInject: callbacks?.onContextInject,
     onReport: callbacks?.onReport,
   }
 }
@@ -80,6 +96,7 @@ export async function runClaudeShellCommand(
   body: string,
   options?: {
     readonly messageId?: string
+    readonly senderId?: string
     readonly limitMs?: number
   },
 ): Promise<ShellCommandOutcome | undefined> {
@@ -88,6 +105,7 @@ export async function runClaudeShellCommand(
   return executeShellCommand(adapter, sessionId, command, body, {
     limitMs: options?.limitMs ?? SHELL_COMMAND_LIMIT_MS,
     messageId: options?.messageId,
+    senderId: options?.senderId,
   })
 }
 
