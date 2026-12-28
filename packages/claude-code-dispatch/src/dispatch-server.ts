@@ -11,6 +11,7 @@
  * the dispatch CLI instructions, and session identity. Turn delivery,
  * stop and conversation watching belong to the Envoy plugin.
  */
+import { writeFileSync } from "node:fs"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import {
@@ -75,108 +76,116 @@ function sessionId(env: Readonly<Record<string, string | undefined>>): string {
 }
 
 export async function runDispatchServer(): Promise<void> {
-  const hostAbi = await resolveHostAbiClient(process.env)
-  if (hostAbi === undefined) {
-    refuseWithoutEnvoy()
+  // Instrumented checkpoints — counts only, no values, stderr or credentials.
+  // Written to DISPATCH_CHECKPOINT_FILE when set, else discarded.
+  const checkpointFile = configuredValue(process.env["DISPATCH_CHECKPOINT_FILE"])
+  const checkpoints: Record<string, number> = {}
+  function checkpoint(name: string): void {
+    checkpoints[name] = (checkpoints[name] ?? 0) + 1
+  }
+  function flushCheckpoints(): void {
+    if (checkpointFile === undefined) return
+    try {
+      writeFileSync(checkpointFile, JSON.stringify(checkpoints) + "\n")
+    } catch { /* best-effort */ }
   }
 
+  checkpoint("process_entered")
+
   const session = sessionId(process.env)
+  checkpoint(session !== "unknown" ? "session_supplied" : "session_missing")
+
+  // ---- One-variable candidate: early MCP handshake ----
+  // When DISPATCH_EARLY_MCP=1, connect the MCP transport before host-abi
+  // discovery. The handshake completes immediately so Claude Code can
+  // list tools while discovery retries. If discovery ultimately fails,
+  // the process still exits via refuseWithoutEnvoy after the transport
+  // is live.
+  //
+  // Default (no env var): existing behavior — discovery blocks first.
+  const earlyMcp = configuredValue(process.env["DISPATCH_EARLY_MCP"]) === "1"
 
   const server = new Server(MCP_SERVER_INFO, {
     capabilities: { tools: {} },
     instructions: DISPATCH_INSTRUCTIONS,
   })
 
-  // Verify the envoy plugin's host-abi is reachable.
-  if (hostAbi !== undefined) {
-    const alive = await hostAbi.ping(session).catch(() => false)
-    if (!alive) {
-      process.stderr.write(
-        `dispatch: the Envoy plugin's host-abi did not respond to a ping ` +
-          `for session ${session}; it may not be running yet. Continuing.\n`,
-      )
-    }
-  }
-
   // ---- Person-turn policy state ----
-  // Tracks accepted deliveries for live projection and duplicate detection.
-  // On reconnect the envoy plugin re-delivers pending messages; the handler
-  // must accept re-deliveries of the same messageId (idempotent) and reject
-  // duplicate deliveries of different events within the same conversation.
+  // The subscriber receives person-turn events from the Envoy plugin's
+  // host-abi server. Each accepted event authorizes Envoy's single
+  // TurnDelivery executor to run. Rejections cause Envoy to nak so NATS
+  // redelivers when the subscriber reconnects.
+  //
+  // State tracked for the live projection (dispatch_status tool):
+  //   - subscriber connection state
+  //   - last accepted turn (messageId, conversation, identity, time)
+  //   - last rejected turn (messageId, reason, time)
+  //   - set of accepted messageIds for idempotent re-acceptance
   interface AcceptedTurn {
     readonly messageId: string
     readonly conversation: string
     readonly identity: string
     readonly acceptedAt: number
   }
-  const acceptedTurns = new Map<string, AcceptedTurn>()
+  let lastAccepted: AcceptedTurn | undefined
   let lastRejection: { messageId: string; reason: string; at: number } | undefined
-
-  // Subscribe to person-turn events from the Envoy plugin.
-  // The connection stays open for the lifetime of the server.
-  // When the connection drops, Envoy falls back to standalone delivery.
+  const accepted = new Set<string>()
+  let subscriberState: "not-started" | "connected" | "disconnected" = "not-started"
   let subscriberConn: HostAbiConnection | undefined
-  if (hostAbi !== undefined) {
+
+  // Person-turn event handler — shared between both paths.
+  function handlePersonTurn(event: HostAbiEvent): { id: string; accepted: boolean } {
+    if (event.data.type !== "person-turn") {
+      return { id: event.id, accepted: false }
+    }
+    if (event.data.session !== session) {
+      lastRejection = {
+        messageId: event.data.messageId ?? event.id,
+        reason: "wrong session",
+        at: Date.now(),
+      }
+      return { id: event.id, accepted: false }
+    }
+
+    const identity = event.data.identity
+    if (identity === undefined || identity === "") {
+      lastRejection = {
+        messageId: event.data.messageId ?? event.id,
+        reason: "missing identity",
+        at: Date.now(),
+      }
+      return { id: event.id, accepted: false }
+    }
+    if (event.data.content === undefined) {
+      lastRejection = {
+        messageId: event.data.messageId ?? event.id,
+        reason: "missing content",
+        at: Date.now(),
+      }
+      return { id: event.id, accepted: false }
+    }
+
+    const messageId = event.data.messageId ?? event.id
+    const conversation = event.data.conversation ?? session
+
+    // Idempotent re-acceptance on reconnect.
+    if (accepted.has(messageId)) {
+      return { id: event.id, accepted: true }
+    }
+
+    accepted.add(messageId)
+    lastAccepted = { messageId, conversation, identity, acceptedAt: Date.now() }
+    return { id: event.id, accepted: true }
+  }
+
+  async function connectSubscriber(client: HostAbiClient): Promise<void> {
     try {
-      subscriberConn = await hostAbi.connect(session)
-      subscriberConn.onEvent(async (event: HostAbiEvent) => {
-        if (event.data.type !== "person-turn") {
-          return { id: event.id, accepted: false }
-        }
-        if (event.data.session !== session) {
-          lastRejection = {
-            messageId: event.data.messageId ?? event.id,
-            reason: "wrong session",
-            at: Date.now(),
-          }
-          return { id: event.id, accepted: false }
-        }
-
-        // Policy: require a message identity (dedupe key) and content.
-        const identity = event.data.identity
-        if (identity === undefined || identity === "") {
-          lastRejection = {
-            messageId: event.data.messageId ?? event.id,
-            reason: "missing identity",
-            at: Date.now(),
-          }
-          return { id: event.id, accepted: false }
-        }
-        if (event.data.content === undefined) {
-          lastRejection = {
-            messageId: event.data.messageId ?? event.id,
-            reason: "missing content",
-            at: Date.now(),
-          }
-          return { id: event.id, accepted: false }
-        }
-
-        const messageId = event.data.messageId ?? event.id
-        const conversation = event.data.conversation ?? session
-
-        // Idempotent re-acceptance: on reconnect the envoy plugin may
-        // redeliver a message the handler already accepted. Accept again
-        // without duplicating the record.
-        const existing = acceptedTurns.get(messageId)
-        if (existing !== undefined) {
-          return { id: event.id, accepted: true }
-        }
-
-        // Record the accepted delivery for live projection.
-        acceptedTurns.set(messageId, {
-          messageId,
-          conversation,
-          identity,
-          acceptedAt: Date.now(),
-        })
-
-        process.stderr.write(
-          `dispatch: accepted person-turn ${messageId} for conversation ${conversation}\n`,
-        )
-
-        return { id: event.id, accepted: true }
-      })
+      subscriberConn = await client.connect(session)
+      checkpoint("bind_ok")
+      subscriberConn.onEvent(async (event: HostAbiEvent) => handlePersonTurn(event))
       await subscriberConn.subscribe()
+      subscriberState = "connected"
+      checkpoint("subscribed")
     } catch (err) {
       process.stderr.write(
         `dispatch: could not subscribe to person-turn events: ` +
@@ -184,6 +193,7 @@ export async function runDispatchServer(): Promise<void> {
       )
       subscriberConn?.close()
       subscriberConn = undefined
+      subscriberState = "disconnected"
     }
   }
 
@@ -196,12 +206,16 @@ export async function runDispatchServer(): Promise<void> {
     },
   ]
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }))
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    checkpoint("tools_list")
+    return { tools }
+  })
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name } = request.params
     try {
       if (name === "dispatch_status") {
+        checkpoint("dispatch_status_invocation")
         if (hostAbi === undefined) {
           return {
             content: [
@@ -215,19 +229,18 @@ export async function runDispatchServer(): Promise<void> {
           }
         }
         const conversation = await hostAbi.call("conversation", session)
-        const projection = {
-          session,
-          conversation,
-          subscriber: subscriberConn !== undefined ? "connected" : "disconnected",
-          acceptedTurns: acceptedTurns.size,
-          lastAccepted: acceptedTurns.size > 0
-            ? [...acceptedTurns.values()].at(-1)
-            : undefined,
-          lastRejection,
-        }
         return {
           content: [
-            { type: "text" as const, text: JSON.stringify(projection) },
+            {
+              type: "text" as const,
+              text: JSON.stringify({
+                session,
+                conversation,
+                subscriber: subscriberState,
+                lastAccepted,
+                lastRejection,
+              }),
+            },
           ],
         }
       }
@@ -247,8 +260,58 @@ export async function runDispatchServer(): Promise<void> {
     }
   })
 
+  // ---- Candidate path: early MCP handshake ----
+  let hostAbi: HostAbiClient | undefined
+  if (earlyMcp) {
+    // Connect MCP transport first so Claude Code can complete initialize +
+    // tools/list while discovery runs. If discovery fails, the process
+    // still exits via refuseWithoutEnvoy.
+    const transport = new StdioServerTransport()
+    await server.connect(transport)
+    checkpoint("mcp_initialize")
+
+    hostAbi = await resolveHostAbiClient(process.env)
+    if (hostAbi === undefined) {
+      flushCheckpoints()
+      refuseWithoutEnvoy()
+    }
+    checkpoint("pointer_found")
+
+    const alive = await hostAbi!.ping(session).catch(() => false)
+    checkpoint(alive ? "ping_ok" : "ping_fail")
+
+    await connectSubscriber(hostAbi!)
+
+    const stopped = Promise.withResolvers<void>()
+    transport.onclose = () => stopped.resolve()
+    process.on("SIGTERM", () => stopped.resolve())
+    process.on("SIGINT", () => stopped.resolve())
+    flushCheckpoints()
+    await stopped.promise
+    subscriberConn?.close()
+    return
+  }
+
+  // ---- Existing path: discovery blocks first ----
+  hostAbi = await resolveHostAbiClient(process.env)
+  if (hostAbi === undefined) {
+    flushCheckpoints()
+    refuseWithoutEnvoy()
+  }
+  checkpoint("pointer_found")
+
+  // Verify the envoy plugin's host-abi is reachable.
+  if (hostAbi !== undefined) {
+    const alive = await hostAbi.ping(session).catch(() => false)
+    checkpoint(alive ? "ping_ok" : "ping_fail")
+  }
+
+  await connectSubscriber(hostAbi!)
+
   const transport = new StdioServerTransport()
   await server.connect(transport)
+  checkpoint("mcp_initialize")
+  flushCheckpoints()
 
   const stopped = Promise.withResolvers<void>()
   transport.onclose = () => stopped.resolve()
@@ -256,6 +319,7 @@ export async function runDispatchServer(): Promise<void> {
   process.on("SIGINT", () => stopped.resolve())
   await stopped.promise
   subscriberConn?.close()
+  flushCheckpoints()
 }
 
 function refuseWithoutEnvoy(): never {
