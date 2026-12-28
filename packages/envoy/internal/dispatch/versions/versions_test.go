@@ -1187,8 +1187,8 @@ func TestATaskRunStartsWriteAfterAVersionWithNoStartsStoresNoneAndReadsNoEarlier
 				read = append(read, sql)
 			}
 		}
-		if len(read) != 1 {
-			t.Fatalf("after %s, %d statements ran on artifact_versions, want only the read of version 3's stored starts: %q", after, len(read), read)
+		if len(read) != 1 || strings.Contains(read[0], "artifact_version_text") {
+			t.Fatalf("after %s, %d statements ran on artifact_versions, want only the read of version 3's stored starts, which loads no text: %q", after, len(read), read)
 		}
 	}
 

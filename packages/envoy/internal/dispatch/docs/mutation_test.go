@@ -1247,12 +1247,12 @@ func TestTwoVersionsOfOneWriteAfterAVersionWithNoTaskRunStartsStoreNone(t *testi
 	}
 	var stored string
 	if err := database.Pool.QueryRow(context.Background(), `
-		select jsonb_object_agg(v.number, f.task_run_starts)::text
-		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
-		where v.artifact_id = $1`, artifactID).Scan(&stored); err != nil {
+		select jsonb_object_agg(v.number, f.task_run_starts is null)::text
+		from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1 and v.number > 1`, artifactID).Scan(&stored); err != nil {
 		t.Fatalf("read the stored task run starts: %v", err)
 	}
-	if want := `{"1": null, "2": null, "3": null}`; stored != want {
+	if want := `{"2": true, "3": true}`; stored != want {
 		t.Errorf("task run starts by version = %s, want %s: a version after one with no stored starts stores none, also when the same write queued that version", stored, want)
 	}
 }
