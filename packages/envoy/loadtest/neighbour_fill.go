@@ -39,7 +39,7 @@ const (
 	// neighbourRareBytes is the bytes a table's row takes of an index on a column's rows that are not
 	// null under which few rows have the column. neighbourRareRows is how many rows hold one that does,
 	// and how many hold one whose flag is not its default: nobody reads how many of production's are.
-	// A flag that a check reads holds both, since the check can refuse each row of one.
+	// A flag of which a check asks the other value holds both, since the check can refuse each row of one.
 	neighbourRareBytes = 32
 	neighbourRareRows  = 200
 )
@@ -119,10 +119,18 @@ type fillCheck struct {
 	def  string
 }
 
-func (t *fillTable) checked(column string) bool {
+// asksOtherFlag is whether a check of t asks for the value of flag c that is not its default, as
+// "known or rank is null" does of one that is false; "not moved or place > 1" asks nothing of its default.
+func (t *fillTable) asksOtherFlag(c *fillColumn) bool {
+	read := regexp.MustCompile(`(?i)(\bnot )?\(*"?\b` + regexp.QuoteMeta(c.name) + `\b`)
 	for _, k := range t.checks {
-		if slices.Contains(k.cols, column) {
-			return true
+		if !slices.Contains(k.cols, c.name) {
+			continue
+		}
+		for _, m := range read.FindAllStringSubmatch(k.def, -1) {
+			if (m[1] == "") == (c.def == "false") {
+				return true
+			}
 		}
 	}
 	return false
@@ -930,7 +938,7 @@ func (f *neighbourFill) rowsSQL(t *fillTable, join func(i int, fk fillFK, alias 
 					}
 				}
 				expr, ok = f.valueExpr(t, c, x)
-				if ok && (c.def == "true" || c.def == "false") && !t.checked(c.name) {
+				if ok && (c.def == "true" || c.def == "false") && !t.asksOtherFlag(c) {
 					expr = fmt.Sprintf("((((g * %d) / 7) %% %d = 0) <> %s)", c.prime, neighbourRareRows, c.def)
 				}
 				if ok && c.wide && t.pad > 0 {

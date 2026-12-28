@@ -360,7 +360,7 @@ create table issue_plans (issue text not null, generation bigint not null, versi
 create table holds (issue text not null, generation bigint not null, primary key (issue, generation));
 create table starts (id bigint primary key, issue text not null, kind text not null, task text not null, record jsonb, expires_at timestamptz not null, wait jsonb, active boolean not null,
   moved boolean not null default false, known boolean not null default true,
-  ranked boolean not null default false, rank text not null default '', constraint starts_ranked check (ranked or rank = ''));
+  ranked boolean not null default false, rank text not null default '', constraint starts_ranked check (ranked or rank = ''), constraint starts_moved check (not moved or id > 1));
 create index starts_kind on starts (kind);
 create index starts_wait on starts ((wait ->> 'id')) where (wait is not null);
 create table logs (id bigint primary key, note text not null, spare text not null);
