@@ -49,33 +49,23 @@ var hiddenRowsMeasured = map[string][]string{
 	"GET /api/v2/related-check-stats":         relatedCheckPercentiles,
 }
 
-func TestV1ReadsKeepValuesBelowAHiddenParentBeforeTheFills(t *testing.T) {
+func TestV1ReadsKeepValuesBelowAHiddenParent(t *testing.T) {
 	t.Parallel()
-	compareReadsBelowAHiddenParent(t, false, false)
+	compareReadsBelowAHiddenParent(t, false)
 }
 
-func TestV1ReadsKeepValuesBelowAHiddenParentAfterTheFills(t *testing.T) {
+func TestV2ReadsKeepValuesBelowAHiddenParent(t *testing.T) {
 	t.Parallel()
-	compareReadsBelowAHiddenParent(t, true, false)
-}
-
-func TestV2ReadsKeepValuesBelowAHiddenParentBeforeTheFills(t *testing.T) {
-	t.Parallel()
-	compareReadsBelowAHiddenParent(t, false, true)
-}
-
-func TestV2ReadsKeepValuesBelowAHiddenParentAfterTheFills(t *testing.T) {
-	t.Parallel()
-	compareReadsBelowAHiddenParent(t, true, true)
+	compareReadsBelowAHiddenParent(t, true)
 }
 
 // compareReadsBelowAHiddenParent sends every GET row of /api/v2, or every other one, to two servers
 // over one store, one reading as the owner and one as the request role, for a caller who cannot see
 // the parent that each visible issue takes its priority and one of its priorities' advances from. The
 // answers may differ only where the owner's names the hidden project or is worked out from its rows.
-func compareReadsBelowAHiddenParent(t *testing.T, filled, v2 bool) {
+func compareReadsBelowAHiddenParent(t *testing.T, v2 bool) {
 	in := func(pattern string) bool { return strings.HasPrefix(pattern, "/api/v2/") == v2 }
-	world := newWorldBelowAnotherProject(t, filled)
+	world := newWorldBelowAnotherProject(t)
 	pair := newAllPublicPair(t, world)
 	drives := maps.Clone(readRowDrives)
 	maps.Copy(drives, getWriteDrives)
@@ -148,7 +138,7 @@ func compareReadsBelowAHiddenParent(t *testing.T, filled, v2 bool) {
 	t.Logf("%d reads answered, %d routes with an inherited priority", answered, len(inherited))
 }
 
-func newWorldBelowAnotherProject(t *testing.T, filled bool) *driveWorld {
+func newWorldBelowAnotherProject(t *testing.T) *driveWorld {
 	t.Helper()
 	world := newDriveWorld(t)
 	handler := world.rig.handler
@@ -174,10 +164,6 @@ func newWorldBelowAnotherProject(t *testing.T, filled bool) *driveWorld {
 		t.Fatal("the seeded project has no component to attach an issue to")
 	}
 	requireTaken(t, "attach a component", patchComponents(t, handler, boarded, map[string]any{"mode": "explicit", "ids": []string{architecture.Components[0].ID}}), http.StatusOK)
-	if filled {
-		fillPriorityMembers(t, world.raw)
-		fillIssueResolved(t, world.raw)
-	}
 	return world
 }
 

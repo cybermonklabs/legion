@@ -3,6 +3,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -103,7 +104,7 @@ const priorityListProbeBlocks = 3
 
 const viewerProjectsReads = 2
 
-var viewerProjectsPlan = regexp.MustCompile(`(?:= ANY \(|<@ )\((InitPlan \d+)\)\.col1`)
+var viewerProjectsPlan = regexp.MustCompile(`(?:= ANY \(|<@ )\((InitPlan \d+)\)\.col1|\((InitPlan \d+)\)\.col1 OR \(ANY \((?:\w+\.)?project_key = \(hashed SubPlan \d+\)\.col1\)\)`)
 
 var initPlanName = regexp.MustCompile(`InitPlan \d+`)
 
@@ -213,7 +214,7 @@ func (c listCorpus) tableBlocks(t *testing.T, reading forcedPlanReading) (map[st
 	conditions := func(node analyzedNode) string { return node.Filter + " " + node.IndexCond + " " + node.OneTimeFilter }
 	for _, node := range reading.top.everyNode() {
 		for _, named := range viewerProjectsPlan.FindAllStringSubmatch(conditions(node), -1) {
-			viewerProjects[named[1]] = true
+			viewerProjects[cmp.Or(named[1], named[2])] = true
 		}
 		if name := initPlanName.FindString(node.SubplanName); name != "" {
 			initPlans[name] = node.SharedHitBlocks + node.SharedReadBlocks

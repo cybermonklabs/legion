@@ -24,9 +24,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"the report counts the rows that the caller may read, so a row hidden from the caller changes no count " +
 			"and no age. One statement reads every number, so they all read " +
 			"one snapshot, under a 10 s statement_timeout. A statement that runs past it does not finish, so its " +
-			"counts are unknown, and answers 503 SEARCH_COVERAGE_TIMEOUT, which is no count of zero; until the " +
-			"server's first fill of the counts since they were made has ended, the route answers 503 " +
-			"SEARCH_COVERAGE_NOT_FILLED; and with more than 100,000 rows of writes not yet " +
+			"counts are unknown, and answers 503 SEARCH_COVERAGE_TIMEOUT, which is no count of zero; " +
+			"and with more than 100,000 rows of writes not yet " +
 			"folded into the kept counts, a report read from them answers 503 SEARCH_COVERAGE_FOLD_BEHIND. Each is " +
 			"to be asked again later. " +
 			"The report is answered only to a caller that may read every " +
@@ -40,7 +39,7 @@ var _ = declareRow(func(s *server) routeRow {
 				"while any item waits.",
 		},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, searchCoverageTimedOutRefusal,
-			searchCoverageNotFilledRefusal, searchCoverageFoldBehindRefusal,
+			searchCoverageFoldBehindRefusal,
 			{Condition: apicode.SearchCoverageOutOfReach, Code: apicode.NotFound}},
 	}
 })

@@ -1012,9 +1012,6 @@ type server struct {
 	// telemetry is Deps.Telemetry, the reads of the event store's views, nil where the deployment
 	// configures none; each read takes a Scope of one project for one caller (telemetryScope).
 	telemetry *telemetry.Reader
-	// searchItemsFilled holds that the search items fill has finished, once a search has read it
-	// so (searchItemsReady): a finished fill stays finished, so no later search reads it again.
-	searchItemsFilled atomic.Bool
 	// searchReadSettled is how a search of the present finds its keyword candidates, once a search
 	// has read that no index of the database's ranking is missing (searchRead): nothing drops one
 	// at run time, and a process that ranks with BM25 or that will never rank with it changes no

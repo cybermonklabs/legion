@@ -206,10 +206,8 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		related("relatedKeywordExcluding", relatedKeywordExcludingQuery, "OPEN", false, true),
 		related("relatedMeaning", relatedMeaningQuery, "", true, false),
 		related("relatedMeaningScoped", relatedMeaningScopedQuery, "OPEN", true, false),
-		related("relatedMeaningJoined", relatedMeaningJoinedQuery, "OPEN", true, false),
 		related("relatedMeaningExcluding", relatedMeaningExcludingQuery, "", true, true),
 		related("relatedMeaningScopedExcluding", relatedMeaningScopedExcludingQuery, "OPEN", true, true),
-		related("relatedMeaningJoinedExcluding", relatedMeaningJoinedExcludingQuery, "OPEN", true, true),
 		planCorpusStatement{name: "relatedOtherProjects", sql: relatedOtherProjectsSQL, arguments: relatedOtherProjectsArguments(queryVector(), "OPEN", identity, viewer)},
 	)
 	for _, ranked := range []bool{false, true} {
@@ -416,6 +414,7 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 			for _, sql := range []string{without, statement.sql} {
 				readPlanCorpusStatement(t, connection, statement.name+" before its measured reads", statement, sql, "custom")
 			}
+			readPlanCorpusStatement(t, connection, statement.name+" before its measured reads", statement, statement.sql, modes[0])
 			for _, mode := range modes {
 				with := readPlanCorpusStatement(t, connection, statement.name, statement, statement.sql, mode)
 				bare := readPlanCorpusStatement(t, connection, statement.name+" without its access tests", statement, without, mode)

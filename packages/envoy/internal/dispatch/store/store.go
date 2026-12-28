@@ -31,8 +31,6 @@ import (
 type Store struct {
 	Pool                           *Pool
 	TextVersionsReachMargin        time.Duration
-	IssueSessionsFillRows          int
-	CursorFillBatchSize            int
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
 	beforeBaseline                 func(ctx context.Context) error
 	inBaseline                     func(ctx context.Context) error
@@ -49,8 +47,6 @@ func (s *Store) RequestStore(pool *Pool) *Store {
 	return &Store{
 		Pool:                    pool,
 		TextVersionsReachMargin: s.TextVersionsReachMargin,
-		IssueSessionsFillRows:   s.IssueSessionsFillRows,
-		CursorFillBatchSize:     s.CursorFillBatchSize,
 		locking:                 s.locking,
 		system:                  s,
 	}

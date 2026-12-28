@@ -95,6 +95,7 @@ const (
 	keyFillLockSetting = `select set_config('lock_timeout',
 		(greatest(1, floor(extract(epoch from current_setting('deadlock_timeout')::interval) * 250))::bigint)::text, true)`
 	keyFillHeldTries = 60
+	keyFillXidPoll   = 50 * time.Millisecond
 )
 
 var keyFillRanOut = []string{pgerrcode.QueryCanceled, pgerrcode.LockNotAvailable, "25P04"}
@@ -112,6 +113,30 @@ func (h *heldRow) again(err error) bool {
 func keyFillTableSetting(table string) string {
 	return "set local " + keyFillTable + " = '" + table + "'"
 }
+
+const sessionTitleWritersOfEvents = `
+	with sources as materialized (
+		select title.ctid as row_place, title.session_id, title.title, title.titled_at, source.actor
+		from public.session_titles title
+		cross join lateral (
+			select event.actor
+			from public.events event
+			where event.actor->>'kind' = 'session' and event.actor->>'id' = title.session_id
+				and event.created_at = title.titled_at
+				and event.actor->'origin'->>'session_title' = title.title
+			order by event.id
+			limit 1
+		) source
+		where title.ctid >= $1::tid and title.ctid < $2::tid and title.writer_actor is null
+	), changed as (
+		update public.session_titles title set writer_actor = source.actor
+		from sources source
+		where title.ctid = source.row_place and title.writer_actor is null
+			and title.session_id = source.session_id and title.title = source.title and title.titled_at = source.titled_at
+		returning 1
+	)
+	select count(*) from changed
+`
 
 const keyFillMarkSeen = `select not exists (
 	select from pg_snapshot_xip(pg_current_snapshot()) earlier(id)
@@ -340,7 +365,7 @@ func (s *Store) prepareKeyFill(ctx context.Context, fill keyFill, progress strin
 		if err != nil || ended {
 			return false, err
 		}
-		if err := s.clk().Sleep(ctx, cursorFillXidPoll); err != nil {
+		if err := s.clk().Sleep(ctx, keyFillXidPoll); err != nil {
 			return false, err
 		}
 	}
