@@ -25,7 +25,7 @@ func Vocabulary() []Fact {
 		ListenerWake{}, MemoryGuardKill{},
 		OlderPluginTask{}, OwedPass{}, OwnersAcceptanceRepair{}, P0BoundChanged{}, PendingBasisRead{}, PlanGiven{},
 		ProjectResumed{}, ProjectUpdated{},
-		RankDecisionRead{}, RankExpired{}, ReparentRead{},
+		RankDecisionRead{}, RankExpired{}, RankOrder{}, ReparentRead{},
 		RestartPhase{}, RetroBoundEnded{}, RetroReport{}, SessionLost{}, SessionStoreFault{}, SignOff{},
 		SignalDeadline{}, StopReached{}, TaskConfirmed{}, TaskStopped{}, VolumeNearFull{}, WaitDeclared{}, WaitDue{},
 		WaitNews{},
@@ -57,6 +57,7 @@ var owned = []engine.Owned{
 	engine.Own[ProjectUpdated](OwnerAdmission, engine.Final),
 	engine.Own[RankDecisionRead](OwnerAdmission, engine.Final),
 	engine.Own[RankExpired](OwnerAdmission, engine.Final),
+	engine.Own[RankOrder](OwnerAdmission, engine.Final),
 	engine.Own[SignalDeadline](OwnerAdmission, engine.Final),
 	engine.Own[TaskConfirmed](OwnerAdmission, engine.Final),
 

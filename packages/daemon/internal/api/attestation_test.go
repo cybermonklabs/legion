@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -291,7 +292,7 @@ func assertEndedTesterDefect(t *testing.T, h *harness, facts *factRecorder, req 
 	}
 	var verdict, report string
 	pool := h.store.Pool()
-	if err := pool.QueryRow(t.Context(), `select verdict, handoff_record from phases
+	if err := pool.QueryRow(t.Context(), `select verdict, handoff_record from retained_phases
 		where issue = $1 and step_task = 'c' and step_place = 1 and role = 'tester'`, key).Scan(&verdict, &report); err != nil {
 		t.Fatal(err)
 	}
@@ -358,7 +359,7 @@ func TestMergedAttesterFallbackRecordsItsOwnFailure(t *testing.T) {
 	}
 	report := lastCompletion(t, facts).HandoffRecord
 	var kept, verdict string
-	if err := h.store.Pool().QueryRow(t.Context(), `select handoff_record, verdict from phases
+	if err := h.store.Pool().QueryRow(t.Context(), `select handoff_record, verdict from retained_phases
 		where issue=$1 and step_task='c' and step_place=1 and role='tester'`, key).Scan(&kept, &verdict); err != nil {
 		t.Fatal(err)
 	}
@@ -403,6 +404,160 @@ func mergeTaskPullRequests(t *testing.T, h *harness, key string, tasks ...string
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestAttestationFormAndReplayAreDecidedBeforeTheCompletionApplies(t *testing.T) {
+	t.Parallel()
+	var completeLegacy ReportCompleter
+	h, facts, tester, req := attestationHandoffFixtureForRun(t, claim.RoleTester, false, func(o *Options) {
+		engine := handoffEngineWithStepAgent(func(ctx context.Context, tx pgx.Tx, token claim.Token) workflow.StepAgent {
+			held, err := store.ClaimTx(ctx, tx, token)
+			if err != nil {
+				return workflow.StepAgent{}
+			}
+			return workflow.StepAgent{Session: held.Session}
+		})
+		o.Completions = coreRunner(o.Pool, o.Record, engine)
+		completeLegacy = NewReportCompleter(*o)
+	})
+	req.Verdict, req.FailedTasks = "pass", nil
+	invalid := req
+	invalid.PlanRating, invalid.PlanReason, invalid.GrantID = new(0), new("invalid"), tester.grant(t)
+	refused(t, h.complete(invalid), http.StatusBadRequest, "PLAN_RATING_INPUT")
+	if len(facts.recorded()) != 0 {
+		t.Fatal("invalid plan-rating form recorded a fact")
+	}
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{
+			Issue: tester.issue, Role: claim.RoleTester, StepTask: "c", StepPlace: 1,
+		})
+	}); err != nil {
+		t.Fatalf("record the tester's phase before the positional writer takes its report: %v", err)
+	}
+	run := entryRunOf(t, h, tester.issue, claim.RoleTester)
+	launch := giveLegacyHandoffLaunch(t, h, tester, run)
+	receipt := report.Receipt{
+		ID: "44c3fc5e-8c2e-49bf-b809-7f2552fb63b9", Issue: launch.Issue, Run: launch.Run,
+		Launch: launch.Launch, Session: launch.Session, Status: report.Accepted, Facts: req.reportFacts(),
+		HandoffID: "3de5ddd9-6b2f-43e0-8d58-015c6ee65542", HandoffVersion: 1,
+	}
+	if status, reason, err := completeLegacy(t.Context(), launch, receipt); status != report.Applied || reason != "" || err != nil {
+		t.Fatalf("the positional writer applied the first attestation: %q, %q, %v; want applied", status, reason, err)
+	}
+	if fact := lastCompletion(t, facts); fact.HandoffRecord != receipt.HandoffID || fact.Session != launch.Session ||
+		fact.Task != "c" || fact.Entry != run.Entry.Entry {
+		t.Fatalf("the first completion did not record the tester's attestation of its original run: %+v", fact)
+	}
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().SetJoinedHeads(ctx, tx, tester.issue, 1, "c", "another-joined-head", nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	recaptureLegacyHandoff(t, h, launch, receipt.HandoffID)
+	req.GrantID = tester.grant(t)
+	refused(t, h.complete(req), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+	changed := req
+	changed.GrantID, changed.Summary = tester.grant(t), "a different attestation"
+	refused(t, h.complete(changed), http.StatusConflict, retryChangedCode)
+	if len(facts.recorded()) != 1 {
+		t.Fatal("a replay applied another completion")
+	}
+	// A phase row with identical facts but another handoff ID is not
+	// the terminal report that the archived run links to.
+	tag, err := h.store.Pool().Exec(t.Context(), `update task_workflow_imports
+		set legacy = jsonb_set(legacy, '{phases}', (select jsonb_agg(
+			case when body->>'handoff_record' = $2 then jsonb_set(body, '{handoff_record}', to_jsonb($3::text))
+				else body end order by pos)
+			from jsonb_array_elements(legacy->'phases') with ordinality as p(body, pos)))
+		where issue = $1 and exists (select from jsonb_array_elements(legacy->'phases') p
+			where p->>'handoff_record' = $2)`, tester.issue, receipt.HandoffID, "62b0f7c3-d6b8-4d60-95dc-2626220db40f")
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("change only the archived phase's handoff identity: %s (%v)", tag, err)
+	}
+	if scoped, err := store.StageLegacyTaskWorkflowReport(t.Context(), h.store.Pool(), tester.issue,
+		tester.token, launch.Session, launch.Launch, req.reportFacts()); err != nil || scoped {
+		t.Fatalf("the mismatched archive consumed the report: scoped=%t, error=%v", scoped, err)
+	}
+	assertNoStagedHandoff(t, h, tester.issue)
+}
+
+func TestAnArchivedTesterReplayIsJudgedByTheRecordThatKeepsEachFact(t *testing.T) {
+	t.Parallel()
+	var completeLegacy ReportCompleter
+	h, _, tester, req := attestationHandoffFixtureForRun(t, claim.RoleTester, false, func(o *Options) {
+		engine := handoffEngineWithStepAgent(func(ctx context.Context, tx pgx.Tx, token claim.Token) workflow.StepAgent {
+			held, err := store.ClaimTx(ctx, tx, token)
+			if err != nil {
+				return workflow.StepAgent{}
+			}
+			return workflow.StepAgent{Session: held.Session}
+		})
+		o.Completions = coreRunner(o.Pool, o.Record, engine)
+		completeLegacy = NewReportCompleter(*o)
+	})
+	req.Verdict, req.FailedTasks = "pass", nil
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{
+			Issue: tester.issue, Role: claim.RoleTester, StepTask: "c", StepPlace: 1,
+		})
+	}); err != nil {
+		t.Fatalf("record the tester's phase before the positional writer takes its report: %v", err)
+	}
+	launch := giveLegacyHandoffLaunch(t, h, tester, entryRunOf(t, h, tester.issue, claim.RoleTester))
+	receipt := report.Receipt{
+		ID: "8a3f0c52-6d1e-4b7a-9f20-3c5e7d9b1a64", Issue: launch.Issue, Run: launch.Run,
+		Launch: launch.Launch, Session: launch.Session, Status: report.Accepted, Facts: req.reportFacts(),
+		HandoffID: "b41e9d07-2c6a-4f83-8e15-7a0d3f6c2b98", HandoffVersion: 1,
+	}
+	if status, reason, err := completeLegacy(t.Context(), launch, receipt); status != report.Applied || reason != "" || err != nil {
+		t.Fatalf("the positional writer applied the first attestation: %q, %q, %v; want applied", status, reason, err)
+	}
+	recaptureLegacyHandoff(t, h, launch, receipt.HandoffID)
+	refusedAs := func(base HandoffCompleteRequest, code string, change func(*HandoffCompleteRequest)) {
+		t.Helper()
+		again := base
+		again.GrantID, again.FailedTasks = tester.grant(t), slices.Clone(base.FailedTasks)
+		if change != nil {
+			change(&again)
+		}
+		refused(t, h.complete(again), http.StatusConflict, code)
+	}
+	failing := func(r *HandoffCompleteRequest) { r.FailedTasks = []string{"a"} }
+
+	refusedAs(req, "HANDOFF_ALREADY_RECORDED", nil)
+	// The archived receipt keeps neither returnTo nor failedTasks, and the
+	// earlier writer took no completion that names them.
+	refusedAs(req, "HANDOFF_NO_RUN", failing)
+	refusedAs(req, "HANDOFF_NO_RUN", func(r *HandoffCompleteRequest) { r.ReturnTo = new(1) })
+	refusedAs(req, retryChangedCode, func(r *HandoffCompleteRequest) { failing(r); r.Summary = "a different attestation" })
+	refusedAs(req, retryChangedCode, func(r *HandoffCompleteRequest) { r.Verdict = "fail" })
+
+	earlier := req
+	failing(&earlier)
+	seedPositionalHandoff(t, h, tester, claim.RoleTester, earlier)
+	refusedAs(earlier, "HANDOFF_ALREADY_RECORDED", nil)
+	refusedAs(earlier, retryChangedCode, func(r *HandoffCompleteRequest) { r.FailedTasks = []string{"b"} })
+	refusedAs(earlier, retryChangedCode, func(r *HandoffCompleteRequest) { r.FailedTasks = nil })
+	refusedAs(earlier, retryChangedCode, func(r *HandoffCompleteRequest) { r.Summary = "a different attestation" })
+
+	// A request from a process the claim no longer names is not the archived launch.
+	for _, move := range []string{
+		`update claims set generation = generation + 1 where token = $1 and generation = $2`,
+		`update claims set session = 'ses_another_process' where token = $1 and generation = $2`,
+	} {
+		moved := earlier
+		moved.GrantID = tester.grant(t)
+		tag, err := h.store.Pool().Exec(t.Context(), move, tester.token, launch.Launch)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("move the claim's persisted process: %s (%v)", tag, err)
+		}
+		refused(t, h.complete(moved), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
+		if _, err := h.store.Pool().Exec(t.Context(), `update claims set generation = $2, session = $3 where token = $1`,
+			tester.token, launch.Launch, launch.Session); err != nil {
+			t.Fatalf("restore the claim's persisted process: %v", err)
+		}
+	}
+	assertNoStagedHandoff(t, h, tester.issue)
 }
 
 func TestAttestationCompletionSharesReworkAtTheJoinedHead(t *testing.T) {

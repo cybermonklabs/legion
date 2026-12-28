@@ -49,6 +49,16 @@ var shadows = [...]shadow{
 	{Table: "check_results", Definition: createdByTheCut("check_results")},
 	{Table: "check_result_retractions", Definition: createdByTheCut("check_result_retractions")},
 	{Table: "check_result_supersessions", Definition: createdByTheCut("check_result_supersessions")},
+	// Delivery evidence outside the retained event history has no row at a historical cut.
+	// The blocker query still reads the issue and its recorded close at that cut.
+	{Table: "pull_request_heads", Definition: noRowAtAnyCut("pull_request_heads")},
+	{Table: "merge_window_repositories", Definition: noRowAtAnyCut("merge_window_repositories")},
+	{Table: "workflow_task_slots", Definition: noRowAtAnyCut("workflow_task_slots")},
+	{Table: "workflow_task_pull_requests", Definition: noRowAtAnyCut("workflow_task_pull_requests")},
+	{Table: "workflow_run_reports", Definition: noRowAtAnyCut("workflow_run_reports")},
+	{Table: "workflow_run_launches", Definition: noRowAtAnyCut("workflow_run_launches")},
+	{Table: "workflow_tuples", Definition: noRowAtAnyCut("workflow_tuples")},
+	{Table: "workflow_nodes", Definition: noRowAtAnyCut("workflow_nodes")},
 	// A read at a cut takes no fact off a tuple. It takes each ask's answer state off the asks
 	// shadow, which names no ask node (asksShadow's node_kind, which says why the tuples cannot
 	// give that state), so a statement that reads an ask's node behind its row's node_kind reads no

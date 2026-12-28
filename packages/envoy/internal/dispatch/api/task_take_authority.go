@@ -269,7 +269,7 @@ func applyTaskApprovalReadiness(ctx context.Context, tx pgx.Tx, workflow *workfl
 		slot := &workflow.Tasks[i]
 		task := workflow.PlanTask(slot.ID)
 		attempt := workflow.Attempt(slot.Attempt)
-		launchNeedsApproval := slot.LaunchReady && attempt != nil && attempt.Definition.RequiresSourceApproval() &&
+		launchNeedsApproval := slot.LaunchReady && attempt != nil && workflowstore.PlanTask(attempt.Definition).RequiresSourceApproval() &&
 			!hasBoundTaskSession(attempt, 0)
 		if !launchNeedsApproval && (!slot.Ready || task == nil || !task.RequiresSourceApproval()) {
 			continue

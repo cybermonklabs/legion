@@ -154,6 +154,8 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	}
 	var repositories []string
 	var numbers []int
+	var issueRepositories []string
+	var issueNumbers []int
 	opening := w.OpeningGitHubReference
 	if opening != nil && opening.Kind == "pull_request" && w.Plan.Source == "default" &&
 		w.Repository != nil && strings.EqualFold(*w.Repository, opening.Repository) &&
@@ -163,8 +165,12 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	}
 	for i := range w.Attempts {
 		attempt := &w.Attempts[i]
-		if attempt.Definition.ProducesWork() {
-			if pull := attempt.ResultPullRequest(); pull != nil {
+		if p := attempt.PreparedPlacement; p != nil {
+			issueRepositories = append(issueRepositories, strings.ToLower(p.Repository))
+			issueNumbers = append(issueNumbers, p.PullRequest)
+		}
+		if PlanTask(attempt.Definition).ProducesWork() {
+			if pull := ResultPullRequest(attempt); pull != nil {
 				repositories = append(repositories, strings.ToLower(pull.Repository))
 				numbers = append(numbers, pull.Number)
 				continue
@@ -176,30 +182,31 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 			numbers = append(numbers, launch.Placement.PullRequest)
 		}
 	}
-	var assignedMergerRepos []string
-	var assignedMergerPulls []int
 	for _, task := range w.Plan.Tasks {
 		if task.Role == "merger" && task.Repository != "" && task.PullRequest > 0 {
-			assignedMergerRepos = append(assignedMergerRepos, strings.ToLower(task.Repository))
-			assignedMergerPulls = append(assignedMergerPulls, task.PullRequest)
+			issueRepositories = append(issueRepositories, strings.ToLower(task.Repository))
+			issueNumbers = append(issueNumbers, task.PullRequest)
 		}
 	}
-	rows, err := q.Query(ctx, taskPullEvidenceQuery, w.Issue, repositories, numbers, assignedMergerRepos, assignedMergerPulls)
+	rows, err := q.Query(ctx, taskPullEvidenceQuery, w.Issue, repositories, numbers, issueRepositories, issueNumbers)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var p TaskPull
+		var facts taskPullState
 		var readiness *taskPullWindowReadiness
 		var configured, baseCurrent, policyCurrent bool
-		if err := rows.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected,
-			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &p.carriedReceipts, &p.joinedReceipts, &p.landedReceipts,
+		if err := rows.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.BaseCommit, &p.Protected,
+			&facts.joinedMerge, &facts.pendingJoiner,
+			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &facts.applicabilityBranch, &facts.applicabilityRepository,
+			&facts.carriedReceipts, &facts.joinedReceipts, &facts.landedReceipts,
 			&readiness, &configured, &baseCurrent, &policyCurrent); err != nil {
 			return err
 		}
 		p.GitHubReadiness = readiness.forPull(p, configured, baseCurrent, policyCurrent)
-		w.PullRequests = append(w.PullRequests, p)
+		w.addPull(p, facts)
 	}
 	return rows.Err()
 }
@@ -332,22 +339,38 @@ const taskPullEvidenceQuery = `
 	)
 	select h.repo, h.number, case when s.bound and not proof.own then '' else h.head_sha end,
 	       coalesce(h.merge_commit_sha, ''), h.state, h.base_ref,
-	       proof.own and coalesce(r.default_branch = h.base_ref, false)
-	         and h.state = 'merged' and coalesce(h.merge_commit_sha, '') <> '',
+	       case when (not s.bound or proof.own)
+	                 and not h.base_sha_unordered
+	                 and h.base_sha_head = h.head_sha and h.base_sha_ref = h.base_ref
+	                 and h.base_sha_event_at is not distinct from h.event_at
+	            then coalesce(h.base_sha, '') else '' end,
+	       proof.own and coalesce(` + store.ProtectedPullRequestMerge + `, false),
+	       coalesce(case when ` + store.RepositoryDefaultBranch + ` = h.base_ref and j.issue_key is distinct from h.issue_key
+	                     then j.delivered_merge end, ''),
+	       coalesce(case when ` + store.RepositoryDefaultBranch + ` = h.base_ref and j.state <> 'closed' and j.delivered_merge = ''
+	                          and j.issue_key is distinct from h.issue_key then j.repo || '#' || j.number end, ''),
 	       case when proof.own then h.repo else '' end,
 	       coalesce(s.original_author, ''), coalesce(s.original_branch, ''),
+	       case when pull_request_head_in_repo(h.repo, h.number) then coalesce(h.head_ref, '') else '' end,
+	       coalesce(h.read_via, h.repo),
 	       array(select c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
 	               and proof.own and c.base_ref = h.base_ref and c.head_sha = h.head_sha
-	               and not c.joined_withdrawn
-	               and (h.state = 'merged' or h.state = 'open' and r.default_branch = h.base_ref and c.base_sha = r.base_sha)),
+	               and (h.state = 'merged' and (not c.joined_withdrawn or c.landed_sha = h.merge_commit_sha)
+	                 or h.state = 'open' and not c.joined_withdrawn and ` + store.RepositoryDefaultBranch + ` = h.base_ref and c.base_sha = r.base_sha
+	                   and not exists (
+	                     select from workflow_task_carried_heads pending
+	                     where (pending.issue_key, pending.repository, pending.pull_request, pending.base_ref, pending.head_sha, pending.base_sha) =
+	                           (c.issue_key, c.repository, c.pull_request, c.base_ref, c.head_sha, c.base_sha)
+	                       and not pending.joined_withdrawn and pending.joined_scopes is not null
+	                       and pending.joined_approvals -> -1 ->> 'confirmed_at' is null))),
 	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
 	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.joined_scopes is not null),
 	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
 	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.joined_scopes is not null
-	               and not c.joined_withdrawn and c.landed_sha = h.merge_commit_sha),
+	               and c.landed_sha = h.merge_commit_sha),
 	       w.github_readiness, watched.repo is not null,
 	       coalesce(w.github_readiness->>'base' = workflow_task_readiness_base_tip(
 	           h.base_ref, tip.sha, tip.observed_at, r.default_branch, r.base_sha, greatest(r.read_at, r.base_moved_at)), false),
@@ -361,19 +384,25 @@ const taskPullEvidenceQuery = `
 	) h` + taskPullRepositoryJoins + `
 	cross join lateral (select (` + taskPullRepositoryProof + `) is true as own) proof
 	left join merge_window_repositories r on r.repo = lower(h.repo)
+	left join repository_default_branches b on b.repo = lower(h.repo)
+	` + store.PullRequestMergeTargetJoin + `
 	left join pull_request_window_facts w on w.repo = lower(h.repo) and w.number = h.number
 	left join workflow_task_readiness_base_tips tip on tip.repo = lower(h.repo) and tip.base_ref = h.base_ref
 	left join workflow_task_readiness_repositories watched on watched.repo = lower(h.repo)
 	where s.bound or h.attribution_complete and (h.issue_key = $1 or not s.needs_issue and h.issue_key is null)
 	order by h.repo, h.number`
 
-func (p *TaskPull) HasJoinedApproval(receipt string) bool {
-	return p != nil && slices.Contains(p.joinedReceipts, receipt)
+// HasJoinedApproval reports whether the pull request's joined delivery holds an
+// approval for the receipt. A nil pull request holds none.
+func (w *TaskWorkflow) HasJoinedApproval(pull *TaskPull, receipt string) bool {
+	return pull != nil && slices.Contains(w.pullFacts(pull).joinedReceipts, receipt)
 }
 
-func (p *TaskPull) JoinedDeliveryOwed(receipt *report.Receipt) bool {
-	return p != nil && p.Protected && receipt != nil &&
-		p.HasJoinedApproval(receipt.ID) && !slices.Contains(p.landedReceipts, receipt.ID)
+// JoinedDeliveryOwed reports whether the receipt's joined delivery is approved
+// on the protected pull request but has not landed.
+func (w *TaskWorkflow) JoinedDeliveryOwed(pull *TaskPull, receipt *report.Receipt) bool {
+	return pull != nil && pull.Protected && receipt != nil &&
+		w.HasJoinedApproval(pull, receipt.ID) && !slices.Contains(w.pullFacts(pull).landedReceipts, receipt.ID)
 }
 
 func (w *TaskWorkflow) readLegacyTaskPulls(ctx context.Context, q store.Queryer) error {
@@ -383,25 +412,33 @@ func (w *TaskWorkflow) readLegacyTaskPulls(ctx context.Context, q store.Queryer)
 			from pull_request_heads where issue_key = $1 and attribution_complete
 		)
 		select h.repo, h.number, h.head_sha, coalesce(h.merge_commit_sha, ''), h.state, h.base_ref,
-		       coalesce(r.default_branch = h.base_ref, false) and h.state = 'merged' and h.merge_commit_sha <> '',
+		       coalesce(`+store.ProtectedPullRequestMerge+`, false),
+		       coalesce(case when `+store.RepositoryDefaultBranch+` = h.base_ref and j.issue_key is distinct from h.issue_key
+		                     then j.delivered_merge end, ''),
+		       coalesce(case when `+store.RepositoryDefaultBranch+` = h.base_ref and j.state <> 'closed' and j.delivered_merge = ''
+		                          and j.issue_key is distinct from h.issue_key then j.repo || '#' || j.number end, ''),
 		       (`+taskPullRepositoryProof+`) is true,
 		       array(select carried.receipt_id::text from workflow_task_carried_heads carried
 		             where carried.issue_key = h.issue_key and carried.repository = lower(h.repo) and carried.pull_request = h.number
 		               and carried.base_ref = h.base_ref and carried.head_sha = h.head_sha
-		               and (h.state = 'merged' or h.state = 'open' and r.default_branch = h.base_ref and carried.base_sha = r.base_sha))
+		               and (h.state = 'merged' or h.state = 'open' and `+store.RepositoryDefaultBranch+` = h.base_ref and carried.base_sha = r.base_sha))
 		from subjects s cross join lateral (
 			select p.* from pull_request_heads p where lower(p.repo) = s.repo and p.number = s.number
 			order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1
 		) h`+taskPullRepositoryJoins+`
 		left join merge_window_repositories r on r.repo = lower(h.repo)
+		left join repository_default_branches b on b.repo = lower(h.repo)
+		`+store.PullRequestMergeTargetJoin+`
 		where h.issue_key = $1 and h.attribution_complete order by h.repo, h.number`, func(row pgx.Rows) error {
 		var p TaskPull
+		var facts taskPullState
 		var confirmed bool
-		if err := row.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected, &confirmed, &p.carriedReceipts); err != nil {
+		if err := row.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected,
+			&facts.joinedMerge, &facts.pendingJoiner, &confirmed, &facts.carriedReceipts); err != nil {
 			return err
 		}
 		p.Protected = p.Protected && confirmed && commitid.Valid(p.Head) && !commitid.Zero(p.Head)
-		w.PullRequests = append(w.PullRequests, p)
+		w.addPull(p, facts)
 		return nil
 	})
 }

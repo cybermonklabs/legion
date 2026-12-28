@@ -22,7 +22,7 @@ The target hands the script each of these instead, so the run builds nothing and
 | jj | the pinned jj (the `jj` tool), which the daemon's boot requires |
 
 `//bazel/sh:harness.sh` runs the script from a copy of the target's runfiles under `TEST_TMPDIR`.
-A script that names that copy as `LEGION_E2E_REPO_ROOT` (`left-issue-reads.sh`, `task-copies.sh`) names the test's own tree, which testbuild takes beside the declared commands; it refuses any other checkout.
+A script that names that copy as `LEGION_E2E_REPO_ROOT` (`task-copies.sh`) names the test's own tree, which testbuild takes beside the declared commands; it refuses any other checkout.
 The script still makes each of its own checks and prints its own PASS or FAIL line.
 
 `DAEMON_PROOFS` lists the entry scripts whose proof needs the daemon, its broker and its database alone, each with its size: each boots the daemon over the fake runtime, with GitHub and every agent the driver's own stand-ins.

@@ -7,10 +7,8 @@ body: |-
     pull requests, the review permission reads, the boot and handed-off pull request reads, the
     review launch's pull request reads, and the implementer completion's read of its open pull
     request.
-    `projects.<KEY>.watched_workflows` configures nothing: a `legion.yaml` that still sets it
-    loads, and boot logs one warning for each project that names it. A completion that sends
-    `mergedPullRequest` is refused `MERGE_REPORT_RETIRED` (entry 20261225082003). Rollback: a
-    release before this one hears GitHub again and reads the key.
+    A completion that sends `mergedPullRequest` is refused `MERGE_REPORT_RETIRED` (entry
+    20261225082003). Rollback: a release before this one hears GitHub again.
 time: 2026-12-25T08:21:37Z
 custom:
     Issue: INFRA-3570

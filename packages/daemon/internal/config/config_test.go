@@ -523,6 +523,18 @@ func TestATmuxDaemonTakesTheBrokerBesideTheClaudeCodePanesBearer(t *testing.T) {
 	}
 }
 
+func TestBrokeredTmuxWithCodexNeedsASharedDispatchFileOnlyForClaude(t *testing.T) {
+	const codex = "runtime: {tmux: {pane_env: {LEGION_CODEX_BASE_URL: 'https://models.example/v1', LEGION_CODEX_MODEL: codex-example, LEGION_CODEX_TOKEN_FILE: /var/run/operator/token}}}\n"
+	base := strings.Replace(minimalFile, "dispatch_token_file: /var/run/legion/DISPATCH_TOKEN\n", "", 1) + brokerOn + codex
+	cfg, err := LoadForValidation(writeConfigFile(t, base+"worker_backends: {implementer: codex}\n"), noEnv)
+	if err != nil || !cfg.DispatchTokenBroker || cfg.DispatchTokenFile != "" {
+		t.Fatalf("broker-only tmux requires no shared Dispatch file, got %v", err)
+	}
+	if _, err := LoadForValidation(writeConfigFile(t, base+"worker_backends: {implementer: codex, reviewer: claude}\n"), noEnv); err == nil || !strings.Contains(err.Error(), "needs dispatch_token_file") {
+		t.Fatalf("combined Claude and Codex tmux without the Claude bearer's path: %v", err)
+	}
+}
+
 func TestDispatchTokenTransitionFileNeedsTheBroker(t *testing.T) {
 	const transition = "dispatch_token_transition_file: tokens/DISPATCH_TOKEN\n"
 	const refusal = "dispatch_token_transition_file is set but dispatch_token_broker is not true: the file holds the shared Dispatch token a pod built before dispatch_token_broker gets, so the daemon reads it only under that setting"
@@ -606,107 +618,13 @@ func TestTheZeroValueOfGatesGatesTheSpec(t *testing.T) {
 	}
 }
 
-func TestLoadReadsProjectSlackChannels(t *testing.T) {
-	cfg, err := LoadForValidation(writeConfigFile(t, slackChannelsFile("[C00000000, G00000001]", true, true)), noEnv)
-	if err != nil {
-		t.Fatalf("Load project slack channels: %v", err)
-	}
-	if got, want := cfg.Projects["LEGSMOKE"].SlackChannels, []string{"C00000000", "G00000001"}; !reflect.DeepEqual(got, want) {
-		t.Errorf("SlackChannels = %q, want %q", got, want)
-	}
-}
-
-func slackChannelsFile(channels string, daemon, enrolled bool) string {
-	body := kubernetesWith("  LEGSMOKE: {}\n",
-		"  LEGSMOKE: { slack_channels: "+channels+" }\n")
-	if daemon {
-		body = "controller: daemon\n" + body
-	}
-	if enrolled {
-		body += "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile
-	}
-	return body
-}
-
-func TestSlackChannelsNeedTheDaemonsControllerEnrolledWithTheBroker(t *testing.T) {
-	const why = "needs controller: daemon and runtime.kubernetes.agent_secrets: Slack replies need the daemon-launched controller enrolled with the secrets broker, which grants it the Slack bot token (LEGION_SLACK_BOT_TOKEN)"
-	for _, tc := range []struct {
-		name, body, want string
-	}{
-		{"under tmux", strings.Replace(minimalFile, "DEMO: {}", "DEMO: { slack_channels: [C00000000] }", 1), "projects.DEMO.slack_channels " + why},
-		{"the operator's controller", slackChannelsFile("[C00000000]", false, true), "projects.LEGSMOKE.slack_channels " + why},
-		{"no broker", slackChannelsFile("[C00000000]", true, false), "projects.LEGSMOKE.slack_channels " + why},
-		{"neither", slackChannelsFile("[C00000000]", false, false), "projects.LEGSMOKE.slack_channels " + why},
-		{"an empty list", slackChannelsFile("[]", false, false), ""},
-		{"both", slackChannelsFile("[C00000000]", true, true), ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := LoadForValidation(writeConfigFile(t, tc.body), noEnv)
-			switch {
-			case tc.want == "" && err != nil:
-				t.Fatalf("LoadForValidation: %v, want it to load", err)
-			case tc.want != "" && (err == nil || err.Error() != tc.want):
-				t.Fatalf("LoadForValidation = %v, want %q", err, tc.want)
-			}
-		})
-	}
-}
-
-func TestLoadRefusesProjectSlackChannels(t *testing.T) {
-	for _, tc := range []struct{ name, projects, want string }{
-		{
-			name:     "not a list",
-			projects: "projects:\n  DEMO: { slack_channels: C00000000 }\n",
-			want:     "projects.DEMO.slack_channels must be an array of non-empty strings",
-		},
-		{
-			name:     "not a channel id",
-			projects: "projects:\n  DEMO: { slack_channels: [general] }\n",
-			want:     `projects.DEMO.slack_channels entry "general" is not a Slack channel id (C or G, then capital letters and digits, such as C0123ABCD)`,
-		},
-		{
-			name:     "a direct message",
-			projects: "projects:\n  DEMO: { slack_channels: [C00000000, D00000000] }\n",
-			want:     `projects.DEMO.slack_channels entry 2 is not a Slack channel id (C or G, then capital letters and digits, such as C0123ABCD)`,
-		},
-		{
-			name:     "a subject wildcard",
-			projects: "projects:\n  DEMO: { slack_channels: ['C*'] }\n",
-			want:     `projects.DEMO.slack_channels entry 1 is not a Slack channel id (C or G, then capital letters and digits, such as C0123ABCD)`,
-		},
-		{
-			name:     "twice in one project",
-			projects: "projects:\n  DEMO: { slack_channels: [C0ABCXYZ, C0ABCXYZ] }\n",
-			want:     `projects.DEMO.slack_channels names "C0ABCXYZ" twice`,
-		},
-		{
-			name: "in two projects",
-			projects: "projects:\n  DEMO: { slack_channels: [C0ABCXYZ] }\n" +
-				"  OTHER: { slack_channels: [C00000001, C0ABCXYZ] }\n",
-			want: `projects.OTHER.slack_channels names "C0ABCXYZ", which projects.DEMO.slack_channels already names: a channel's mentions reach one project's controller`,
-		},
-		{
-			name:     "twice in one project, holding a token's run",
-			projects: "projects:\n  DEMO: { slack_channels: [C00000001, C00000000, C00000000] }\n",
-			want:     `projects.DEMO.slack_channels entry 3 names the channel entry 2 names: a channel is named once`,
-		},
-		{
-			name: "in two projects, holding a token's run",
-			projects: "projects:\n  DEMO: { slack_channels: [C00000000] }\n" +
-				"  OTHER: { slack_channels: [C00000001, C00000000] }\n",
-			want: `projects.OTHER.slack_channels entry 2 names the channel projects.DEMO.slack_channels entry 1 names: a channel's mentions reach one project's controller`,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", tc.projects, 1)
-			if body == minimalFile {
-				t.Fatal("the fixture's projects block was not replaced")
-			}
-			_, err := Load(writeConfigFile(t, body), noEnv)
-			if err == nil || err.Error() != tc.want {
-				t.Fatalf("Load error = %v, want %q", err, tc.want)
-			}
-		})
+func TestLoadRefusesAProjectsSlackChannelsAndWatchedWorkflowsAsUnknownKeys(t *testing.T) {
+	for _, key := range []string{"slack_channels", "watched_workflows"} {
+		body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n  DEMO:\n    "+key+": []\n", 1)
+		_, err := Load(writeConfigFile(t, body), noEnv)
+		if want := `Unknown key "projects.DEMO.` + key + `"`; err == nil || err.Error() != want {
+			t.Errorf("Load of a project naming %s: error = %v, want %q", key, err, want)
+		}
 	}
 }
 
@@ -746,46 +664,6 @@ func TestLoadReadsNothingFromProjectDeploys(t *testing.T) {
 				t.Fatalf("Load: %v", err)
 			}
 			if len(cfg.Warnings) != 1 {
-				t.Errorf("Warnings = %#v, want the one line DEMO's key raises", cfg.Warnings)
-			}
-		})
-	}
-}
-
-func TestLoadWarnsOncePerProjectThatStillSetsWatchedWorkflows(t *testing.T) {
-	body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n"+
-		"  DEMO:\n    watched_workflows:\n"+
-		"      - acme/widgets/x.yaml@schedule,push\n"+
-		"  OTHER:\n    watched_workflows: []\n"+
-		"  QUIET: {}\n", 1)
-	cfg, err := Load(writeConfigFile(t, body), noEnv)
-	if err != nil {
-		t.Fatalf("Load a file that still sets watched_workflows: %v", err)
-	}
-	want := []string{
-		"projects.DEMO.watched_workflows is set and ignored: the daemon no longer hears GitHub's workflow runs, so no failed run of the workflows this key names is alerted on; remove it from the deployment's legion.yaml",
-		"projects.OTHER.watched_workflows is set and ignored: the daemon no longer hears GitHub's workflow runs, so no failed run of the workflows this key names is alerted on; remove it from the deployment's legion.yaml",
-	}
-	if !reflect.DeepEqual(cfg.Warnings, want) {
-		t.Errorf("Warnings = %#v, want one line for each of the two projects that set the key: %#v", cfg.Warnings, want)
-	}
-}
-
-func TestLoadReadsNothingFromProjectWatchedWorkflows(t *testing.T) {
-	for _, tc := range []struct{ name, workflows string }{
-		{"a string where the reader wanted a list", "acme/widgets/x.yaml"},
-		{"an entry of no workflow's form", "[acme/widgets]"},
-		{"an event GitHub has no trigger for", "[acme/widgets/x.yaml@nosuchevent]"},
-		{"one workflow twice", "[acme/widgets/x.yaml, Acme/Widgets/x.yaml@push]"},
-		{"the key with nothing under it", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n  DEMO:\n    watched_workflows: "+tc.workflows+"\n", 1)
-			cfg, err := Load(writeConfigFile(t, body), noEnv)
-			if err != nil {
-				t.Fatalf("Load: %v", err)
-			}
-			if len(cfg.Warnings) != 1 || !strings.Contains(cfg.Warnings[0], "projects.DEMO.watched_workflows is set and ignored") {
 				t.Errorf("Warnings = %#v, want the one line DEMO's key raises", cfg.Warnings)
 			}
 		})

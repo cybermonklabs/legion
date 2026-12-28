@@ -3,6 +3,9 @@ package workflowstore
 import (
 	"maps"
 	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
 )
 
 type TaskDependentNotice struct {
@@ -36,7 +39,7 @@ type taskNoticeCIFailure struct {
 	check      string
 }
 
-func (f TaskCIFailure) noticeKey() taskNoticeCIFailure {
+func ciFailureNoticeKey(f TaskCIFailure) taskNoticeCIFailure {
 	return taskNoticeCIFailure{f.Source, f.Repository, f.Head, f.Check}
 }
 
@@ -64,7 +67,7 @@ func (w *TaskWorkflow) TaskNoticeBasis() TaskNoticeBasis {
 	}
 	for _, a := range w.Attempts {
 		basis.attempts[a.ID] = taskNoticeAttempt{
-			current: a.Current, standing: a.PassStands, delivered: a.Delivered, failed: a.storedDecision == "fail",
+			current: a.Current, standing: a.PassStands, delivered: a.Delivered, failed: w.byAttempt[a.ID].decision == report.TaskFail,
 		}
 	}
 	for _, round := range w.FailureRounds {
@@ -73,7 +76,7 @@ func (w *TaskWorkflow) TaskNoticeBasis() TaskNoticeBasis {
 		}
 	}
 	for _, failure := range w.CIFailures {
-		basis.ci[failure.noticeKey()] = true
+		basis.ci[ciFailureNoticeKey(failure)] = true
 	}
 	for _, change := range w.taskAttestations(basis.failing) {
 		basis.attested[taskNoticeRevision{change.input.TaskKey, change.commit}] = true
@@ -138,7 +141,7 @@ func (w *TaskWorkflow) taskNoticeChanges(before TaskNoticeBasis) []taskNoticeCha
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		previous := before.attempts[a.ID]
-		if !previous.current || previous.failed || a.storedDecision != "fail" || a.Report == nil {
+		if !previous.current || previous.failed || w.byAttempt[a.ID].decision != report.TaskFail || a.Report == nil {
 			continue
 		}
 		targets, valid := TaskFailureTargets(w, a, a.Report.FailedTasks)
@@ -156,7 +159,7 @@ func (w *TaskWorkflow) taskNoticeChanges(before TaskNoticeBasis) []taskNoticeCha
 	}
 	for _, failure := range w.CIFailures {
 		input := w.Attempt(failure.Source)
-		if before.ci[failure.noticeKey()] || failed[failure.Source] || input == nil || input.Report == nil || input.Delivered {
+		if before.ci[ciFailureNoticeKey(failure)] || failed[failure.Source] || input == nil || input.Report == nil || input.Delivered {
 			continue
 		}
 		failed[input.ID] = true
@@ -200,10 +203,45 @@ func (w *TaskWorkflow) taskAttestations(failed map[string]bool) []taskNoticeChan
 	return attestations
 }
 
+// UnresolvedCIFixFailures returns the current failed jobs an unchanged fix did
+// not resolve. A different candidate or a superseded check does not qualify.
+func (w *TaskWorkflow) UnresolvedCIFixFailures(run, receipt string) []TaskCIFailure {
+	fix := w.Attempt(run)
+	if !w.Open || fix == nil || !fix.Current || fix.FixCheck == "" || fix.Report == nil ||
+		fix.Report.ID != receipt || fix.Report.Commit == "" || fix.Decision != "pass" {
+		return nil
+	}
+	var unresolved []TaskCIFailure
+	for _, failure := range w.CIFailures {
+		if failure.Fix != run || failure.Head != fix.Report.Commit {
+			continue
+		}
+		source := w.Attempt(failure.Source)
+		if source == nil || source.ID != fix.Previous || source.TaskKey != fix.TaskKey {
+			continue
+		}
+		pull := w.ReportedPull(source)
+		if pull == nil || pull.State != "open" || pull.Head != failure.Head ||
+			!strings.EqualFold(pull.Repository, failure.Repository) {
+			continue
+		}
+		set, ids, known := w.producerCIChecks(pull)
+		if !known || ids != nil && !slices.Contains(ids, failure.Check) {
+			continue
+		}
+		if slices.ContainsFunc(set.Checks, func(check TaskCheck) bool {
+			return check.ID == failure.Check && failedTaskCI(check)
+		}) {
+			unresolved = append(unresolved, failure)
+		}
+	}
+	return unresolved
+}
+
 // ActiveCIFixTargets returns the running repairs already holding the exact accepted finding.
 func (w *TaskWorkflow) ActiveCIFixTargets(attempt, receipt string) []*TaskAttempt {
 	a := w.Attempt(attempt)
-	if a == nil || a.Report == nil || a.Report.ID != receipt || a.storedDecision != "fail" {
+	if a == nil || a.Report == nil || a.Report.ID != receipt || w.byAttempt[a.ID].decision != report.TaskFail {
 		return nil
 	}
 	targets, valid := TaskFailureTargets(w, a, a.Report.FailedTasks)

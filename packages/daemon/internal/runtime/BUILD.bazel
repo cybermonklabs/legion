@@ -4,6 +4,7 @@ go_library(
     name = "runtime",
     srcs = [
         "backend.go",
+        "codex.go",
         "conn.go",
         "drift.go",
         "gateway_class.go",
@@ -26,6 +27,7 @@ go_library(
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/paneuser",
+        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/shimwire",
         "//packages/envoy/cipheraddr",

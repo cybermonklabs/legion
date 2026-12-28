@@ -228,7 +228,6 @@ type PluginsSettings struct {
 }
 
 type ProjectSettings struct {
-	SlackChannels   []string             `json:"slack_channels"`
 	Memory          MemorySettings       `json:"memory"`
 	Experiments     []ExperimentSettings `json:"experiments"`
 	ProductionCheck string               `json:"production_check"`
@@ -388,7 +387,6 @@ func SettingsOf(cfg config.Config) Settings {
 	}
 	for key, project := range cfg.Projects {
 		entry := ProjectSettings{
-			SlackChannels: stringsOf(project.SlackChannels),
 			Memory: MemorySettings{
 				Mode:         project.Memory.Mode,
 				ConfigFiles:  stringsOf(project.Memory.ConfigFiles),

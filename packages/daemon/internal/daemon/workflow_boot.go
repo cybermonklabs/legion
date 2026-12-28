@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -41,10 +42,25 @@ func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store, run s
 	if err != nil {
 		return err
 	}
+	if err := w.initFlowBoot(ctx, st, startedAt); err != nil {
+		return err
+	}
 	w.bootRecord, w.bootStore, w.bootSchemaVersion = id, st, schemaVersion
 	if reset.EarlierBoot != 0 {
 		w.log.Info("legion workflow boot found that an earlier release, or this release without the workflow, booted since this release's last boot with it, and put the project's design gates in version mode",
 			"earlierBoot", reset.EarlierBoot, "boot", id, "rowsReset", reset.Rows, "gateSeeds", reset.Seeds, "issuesWithMovedAnswers", len(reset.Moved))
+	}
+	return nil
+}
+
+// initFlowBoot records the project's first flow boot once (record.Store.InitFlowBoot). The flow
+// record begins there, and the first insert seeds the deliveries and the issues that stood before it.
+// The legacy boot fact did this; since the task workflow, the boot's record does.
+func (w *workflowRuntime) initFlowBoot(ctx context.Context, st *store.Store, at time.Time) error {
+	if err := store.TransactScoped(ctx, st.Pool(), "record the project's first flow boot", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		return w.records.InitFlowBoot(ctx, tx, w.dispatchProject, at)
+	}); err != nil {
+		return fmt.Errorf("record the first flow boot of %s: %w", w.dispatchProject, err)
 	}
 	return nil
 }

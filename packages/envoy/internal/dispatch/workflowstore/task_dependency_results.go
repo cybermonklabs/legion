@@ -119,7 +119,7 @@ func (w *TaskWorkflow) FilterTaskDependencyEvidence(ctx context.Context, q store
 		}
 	}
 	for i := range w.Attempts {
-		if err := project(&w.Attempts[i].Definition); err != nil {
+		if err := project((*PlanTask)(&w.Attempts[i].Definition)); err != nil {
 			return err
 		}
 	}
@@ -242,8 +242,8 @@ func dependencyBasisMatches(plan *Plan, selected PlanTask, attempt *TaskAttempt,
 	if exact || basis.Changed || !basis.Unchanged {
 		return exact && !basis.Changed
 	}
-	if hasTaskDependencies(selected) || hasTaskDependencies(attempt.Definition) ||
-		!slices.Equal(taskNeeds(selected), taskNeeds(attempt.Definition)) || !slices.Equal(selected.Attests, attempt.Definition.Attests) {
+	if hasTaskDependencies(selected) || hasTaskDependencies(PlanTask(attempt.Definition)) ||
+		!slices.Equal(taskNeeds(selected), taskNeeds(PlanTask(attempt.Definition))) || !slices.Equal(selected.Attests, attempt.Definition.Attests) {
 		return false
 	}
 	for _, names := range [][]string{taskNeeds(selected), selected.Attests} {
@@ -416,7 +416,7 @@ func (r *dependencyResultsReader) issueDelivery(ctx context.Context, issue strin
 				return nil, nil
 			}
 			if attempt.PassStands && attempt.Report.Commit == "" &&
-				attempt.ResultPullRequest() == nil && task.PullRequest == 0 {
+				ResultPullRequest(attempt) == nil && task.PullRequest == 0 {
 				stands, err := r.attemptInputsStand(ctx, workflow, attempt)
 				if err != nil {
 					return nil, err
@@ -442,6 +442,39 @@ func (r *dependencyResultsReader) issueDelivery(ctx context.Context, issue strin
 	return []TaskDependencyResult{*closed}, nil
 }
 
+func (w *TaskWorkflow) readSelectedDeliveryReadiness(ctx context.Context, q store.Queryer) error {
+	reader := newDependencyResultsReader(q)
+	reader.workflows[w.Issue] = w
+	for _, task := range w.Plan.Tasks {
+		slot := w.Slot(task.TaskKey())
+		if slot == nil || slot.Cancelled || !w.Plan.SeparatelyMerges(task) {
+			continue
+		}
+		slot.DeliveryReady = new(false)
+		attempt := w.TaskResultAttempt(slot)
+		if attempt == nil || attempt.Report == nil {
+			continue
+		}
+		if attempt.PassStands && attempt.Report.Commit == "" &&
+			ResultPullRequest(attempt) == nil && task.PullRequest == 0 {
+			stands, err := reader.attemptInputsStand(ctx, w, attempt)
+			if err != nil {
+				return err
+			}
+			if stands {
+				*slot.DeliveryReady = true
+				continue
+			}
+		}
+		proof, err := reader.protectedTaskFinalization(ctx, w, attempt)
+		if err != nil {
+			return err
+		}
+		*slot.DeliveryReady = proof != nil
+	}
+	return nil
+}
+
 func (r *dependencyResultsReader) protectedTaskFinalization(ctx context.Context, workflow *TaskWorkflow, attempt *TaskAttempt) (*TaskDependencyResult, error) {
 	stands, err := r.taskDeliveryStands(ctx, workflow, attempt)
 	if err != nil || !stands {
@@ -451,15 +484,28 @@ func (r *dependencyResultsReader) protectedTaskFinalization(ctx context.Context,
 	if pull == nil || pull.State != "merged" || pull.Merge == "" {
 		return nil, nil
 	}
+	// The newest pull_request.finalized outcome of the merge decides it, as for whole-issue
+	// admission (store.IssueBlockerDeliveryJoin): the issue's latest outcome of the pull request's
+	// repository, number and merged state, the key delivery's finalized writer compares each new
+	// judgment with. A later correction that judges the merge unprotected takes the delivery back.
+	// The evidence is the outcome that gave the credit standing now: the oldest protected outcome
+	// of this exact merge that no other outcome of the key follows. A replay of the same outcome
+	// keeps it, and after a correction it is the newer protected outcome that restored the credit.
 	var evidence string
 	err = r.q.QueryRow(ctx, `
-		select id::text from events
-		where issue_key = $1 and type = 'pull_request.finalized'
-			and lower(payload->>'repository') = lower($2)
-			and payload @> jsonb_build_object(
+		select credit.id::text from events credit
+		where credit.issue_key = $1 and credit.type = 'pull_request.finalized'
+			and lower(credit.payload->>'repository') = lower($2)
+			and credit.payload @> jsonb_build_object(
 				'number', $3::int, 'head', $4::text, 'merge', $5::text,
 				'state', 'merged', 'base', $6::text, 'protected', true)
-		order by seq limit 1`, workflow.Issue, pull.Repository, pull.Number, pull.Head, pull.Merge, pull.Base).
+			and not exists (select from events later
+				where later.issue_key = $1 and later.type = 'pull_request.finalized' and later.seq > credit.seq
+					and lower(later.payload->>'repository') = lower($2)
+					and later.payload @> jsonb_build_object('number', $3::int, 'state', 'merged')
+					and not later.payload @> jsonb_build_object(
+						'head', $4::text, 'merge', $5::text, 'base', $6::text, 'protected', true))
+		order by credit.seq limit 1`, workflow.Issue, pull.Repository, pull.Number, pull.Head, pull.Merge, pull.Base).
 		Scan(&evidence)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil

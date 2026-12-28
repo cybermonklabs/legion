@@ -102,7 +102,7 @@ func (r *outbox) deliverPositionalMergeRemoval(ctx context.Context, row record.O
 	return r.deliverHeld(ctx, row, heldMessage{token: at.Merger, role: claim.RoleMerger,
 		what: "the merge-queue removal of " + row.Issue, message: payload.Message(row.Issue, at.PullRequest.Repo), attributes: attributes,
 		claimEnded: "outbox merge-queue removal finished undelivered: the merger's claim has failed",
-		delivered:  "outbox merge-queue removal delivered to the merger"})
+		delivered:  "outbox merge-queue removal delivered to the merger", mergeRules: true})
 }
 
 func (r *outbox) mergingAt(ctx context.Context, key string, repoOf func(issueRepo string) string, number int, head string) (workflow.MergeAt, error) {
@@ -305,22 +305,29 @@ func (r *outbox) deliverTaskMergeRemoval(ctx context.Context, row record.OutboxR
 		return err
 	}
 	if left != "" {
-		r.log.Info("outbox merge-queue removal finished undelivered", append(attributes, "why", left)...)
-		return nil
+		return r.mergeRemovalUndelivered(attributes, left)
 	}
 	if target.launch.Number == 0 {
+		// The imported merger's claim is the merge run's (workflow.MergingAt's Merger), and only the
+		// attempt the import gave that run (its RunID) is that merger: the scheduler reads the claim's
+		// failure for that attempt alone (importedMergerFailed). A later attempt of the task, taken
+		// after a reopen, waits for its own launch, whatever became of the claim before it. The run
+		// is read from the daemon's own records, not from GitHub; a run the records cannot address
+		// names no claim, and the removal waits for the launch.
 		if imported {
-			token, err := claim.NewToken(r.project, row.Issue, claim.RoleMerger)
+			at, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
 			if err != nil {
 				return err
 			}
-			previous, found, err := st.ReadClaim(ctx, token)
-			if err != nil {
-				return err
-			}
-			if found && previous.Issue == row.Issue && previous.State == supervise.StateFailed {
-				r.log.Info("outbox merge-queue removal finished undelivered: the merger's claim has failed", append(attributes, "state", previous.State)...)
-				return nil
+			if at.NoticeLeft() == "" && at.RunID != "" && target.attempt.ID == at.RunID {
+				previous, found, err := st.ReadClaim(ctx, at.Merger)
+				if err != nil {
+					return err
+				}
+				if found && previous.Issue == row.Issue && previous.State == supervise.StateFailed {
+					r.log.Info("outbox merge-queue removal finished undelivered: the merger's claim has failed", append(attributes, "state", previous.State)...)
+					return nil
+				}
 			}
 		}
 		return wait.Errorf("the merge-queue removal of %s waits for its current merger to launch", row.Issue)
@@ -374,8 +381,7 @@ func (r *outbox) deliverTaskMergeRemoval(ctx context.Context, row record.OutboxR
 			return err
 		}
 		if !eligible {
-			r.log.Info("outbox merge-queue removal finished undelivered", append(attributes, "why", "Dispatch no longer holds the merger's launch eligible")...)
-			return nil
+			return r.mergeRemovalUndelivered(attributes, "Dispatch no longer holds the merger's launch eligible")
 		}
 		_, paused, err := st.OpenPause(ctx, r.dispatchProject)
 		if err != nil {
@@ -393,8 +399,7 @@ func (r *outbox) deliverTaskMergeRemoval(ctx context.Context, row record.OutboxR
 			return err
 		}
 		if stoppedBy != "" {
-			r.log.Info("outbox merge-queue removal finished undelivered", append(attributes, "why", "the issue is stopped by "+stoppedBy)...)
-			return nil
+			return r.mergeRemovalUndelivered(attributes, fmt.Sprintf("the issue is stopped by %s", stoppedBy))
 		}
 		if err := r.reportSender(ctx, notify.Message{Target: launch.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
 			Text: payload.Message(row.Issue, payload.Repo), IdempotencyKey: record.OutboxPublishKey(row.ID, row.CreatedAt), LiveOnly: true}); err != nil {
@@ -407,4 +412,11 @@ func (r *outbox) deliverTaskMergeRemoval(ctx context.Context, row record.OutboxR
 		return wait.Errorf("the merge-queue removal of %s waits for its merger's exact process and session", row.Issue)
 	}
 	return err
+}
+
+// mergeRemovalUndelivered records that the outbox is done with a merge-queue removal it does
+// not deliver, and why.
+func (r *outbox) mergeRemovalUndelivered(attributes []any, why string) error {
+	r.log.Info("outbox merge-queue removal finished undelivered", append(attributes, "why", why)...)
+	return nil
 }

@@ -43,7 +43,7 @@ func TestAFirstMessageStartRechecksTheTaskAndRole(t *testing.T) {
 				if !tc.remove {
 					return nil
 				}
-				_, err := tx.Exec(ctx, `delete from plan_steps where issue = $1 and generation = 1 and task = 'p' and role = 'reviewer'`, rig.issue.Key)
+				_, err := tx.Exec(ctx, `delete from retained_roles where issue = $1 and generation = 1 and task = 'p' and role = 'reviewer'`, rig.issue.Key)
 				return err
 			}); err != nil {
 				t.Fatalf("change the task after its start was queued: %v", err)

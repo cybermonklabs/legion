@@ -473,10 +473,8 @@ next refresh.
 Under `runtime: kubernetes` the bundle is each role's Secret, and each role of a pod projects the
 directories of its bundle as they were at the pod's creation.
 An issue launch names the owners for which its slot can use credentials in the pod it starts
-in. A new installation of the slot's App does not open an update round. The next pod mounts
-the new owner's files. If the slot changes Apps and lacks an owner of its new App, an update
-round replaces the pod. A pod made under narrowed credentials also opens a round if its slot
-lacks an owner of its current App.
+in. An owner that the pod lacks opens no update round. The next pod mounts the new owner's
+files.
 The controller has no update round. The daemon replaces its pod at the next launch when the
 review App gains an owner that the pod lacks.
 An uninstall opens no round and replaces no pod: the next bundle holds no directory for the
@@ -612,8 +610,9 @@ Dispatch read them, delete the files, then install every App from
   and no longer. What outlives a pod is what was pushed to the issue's branch and each agent's
   conversation, which the session database holds.
   The daemon keeps admitted issues' pods between turns.
-  Before deleting the pod of an issue that left the workflow while its tree runs on, the daemon checks for unpushed work.
-  It saves and restores nothing.
+  Ordinary issue teardown can delete the pod without reading its workspace.
+  A separate cleanup pass for a departed child's pod still standing while its tree runs on requires a clean workspace read or, when no path can read the disk, a valid recorded confirmation for that exact pod, subject to the close's pod and turn checks.
+  The daemon saves and restores no workspace.
   The daemon-launched controller's pod has a volume of its own, which its Sandbox owns and which does outlive its pods.
   A non-virtual microVM issue pod under `runtime.kubernetes.sandbox.microvm.keep_volume: true` is the
   exception: its volume is a claim that the issue's Sandbox owns, so it outlives the pod, and it
@@ -687,17 +686,7 @@ the kubeconfig it names exist and `LEGION_POSTGRES_DSN` (or `postgres_dsn`) name
 What each part is for:
 
 - **`project`** is the Dispatch project key, and it must also be a key of `projects`, which names
-  each Dispatch project the daemon runs ([its repositories](#the-projects-repositories) come from Dispatch). A project's
-  optional `slack_channels` lists Slack channel ids (`C…` or `G…`) whose
-  mentions of the Legion Slack app reach the project's controller, which answers in the thread. It
-  needs `controller: daemon` and `runtime.kubernetes.agent_secrets`, and the loader refuses it
-  otherwise: the controller replies with the Slack bot token, which the secrets broker grants it
-  only once the daemon enrolls it with the broker
-  ([Envoy](/legion/dispatch/envoy/#how-slack-mentions-arrive-and-how-an-agent-replies) says how
-  the mentions arrive and where the controller's reply token is stored). A channel belongs to one
-  project: the loader refuses one named twice. A daemon restarted with a changed list relaunches the
-  controller, which resumes its session hearing the new list, unless the session is older than
-  `controller_session_max_age_hours`, when the relaunch starts a fresh session.
+  each Dispatch project the daemon runs ([its repositories](#the-projects-repositories) come from Dispatch).
 - **`projects.<KEY>.production_check`** (optional) decides whether the close of one of the
   project's issues waits for a
   [production check](/legion/legion/concepts/#the-production-check) after its merge, and which
@@ -739,7 +728,7 @@ What each part is for:
   `legion controller start` gets the controller's file and skills from the daemon.
   The file's front matter selects `mode: overlay` or `mode: replace`.
   Overlay, the default, follows Legion's role text.
-  Replace keeps only Legion's `Working with Legion` section before the repository's text.
+  Replace keeps the pod and common parts for issue roles. Architects also keep the operations part with the root goal-check instructions. The controller keeps the common part and its headless or terminal launch part.
   [Guides for your repository](/legion/legion/repository-guides/#a-file-for-each-of-legions-roles) describes these files.
 
   A controller still running legacy is relaunched in its session after its turn ends.
@@ -928,9 +917,6 @@ What each part is for:
   The loader refuses a name that is no `owner/name` and a repository the list names twice,
   compared without case and through `repository_renames`, and a daemon that predates the key
   refuses it at boot, as it does any key it does not know.
-- **`projects.<KEY>.watched_workflows`** configures nothing: the daemon hears no GitHub workflow
-  run. A file that still sets it loads, and boot logs one warning for each project that names it;
-  remove it.
 - **`repository_renames`** (optional) tells the daemon that two names are one repository, for a
   repository that moved: after a transfer GitHub's events name the new repository while every tree
   Legion has already recorded names the old one.
@@ -1064,9 +1050,11 @@ What each part is for:
   but where a step runs again at its own place (`testing-implementing`, `reviewing-implementing`,
   `merging-implementing`, `step-implementing`, `step-step`, or any other of the 44 moves a task's
   line can make, such as `testing-reviewing` on a task whose reviewer step comes before its tester
-  step, or `testing-testing` and `reviewing-reviewing`, a tester's or a reviewer's fail with no
-  implementation step before it, which runs that step again, and `implementing-implementing`), or
+  step, or `implementing-implementing`), or
   the word `any`, which is also what a hook that leaves the key out takes.
+  A failed tester or reviewer can run again at the same step when no implementation step precedes it.
+  Use `testing-testing` to count those tester retries and `reviewing-reviewing` to count those reviewer retries.
+  [A failed attestation can send work back to an input task instead](/legion/legion/concepts/#review-signalling).
   A pair that no line makes as a move back is refused, since the hook would never
   fire: a move from `planning`, `implementing`, `testing`, `reviewing`, `accepting` or `step` into
   `retro` or `merging`, or from `retro` into `merging`, since the merge ends every line, with the
@@ -1912,9 +1900,10 @@ Closing the terminal leaves the project without one, and the daemon logs
 4. **Running agents carry on.** The restarted daemon re-adopts every running pod and its session. A
    pod keeps the image it started with until it is replaced.
    A new image opens no update round and replaces no issue pod: an issue pod on another image keeps working, and a launch into it keeps it.
-   The issue's next pod, made after a move to `backlog` and a `todo`, after a launch finds the pod gone or ended, or by an update round that drift of a kind that breaks opens, runs the new image, and each agent comes back on it in its own session.
-   A release whose daemon can no longer serve an older pod raises the floor, and the round
-   that the floor opens replaces each pod below it (`docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md` in the repository,
+   The issue's next pod, made after a move to `backlog` and a `todo`, after a launch finds the pod gone or ended, or by an update round (for a waiting role, a corrected repository or `replace_pod`), runs the new image, and each agent comes back on it in its own session.
+   A release whose daemon can no longer serve an older pod raises the floor. The daemon keeps each
+   pod below it, so have the roles of those issues push, move the issues to `backlog` before you take
+   the release and to `todo` once it runs and their old pods are gone (`docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md` in the repository,
    "Pinning a release that drops what a running pod still uses"). At a release that moves the
    daemon API contract, the daemon moves its own controller (`controller: daemon`) for you where it
    knows a plugin pair to install: it relaunches the controller at once onto the release's plugins,
@@ -2395,12 +2384,11 @@ Closing the terminal leaves the project without one, and the daemon logs
 ### Alerts
 
 The daemon sends alerts to the people who run the deployment, not to the project's controller.
-Each `claim-write-refused`,
-`session-store-fault`, `worker-stalled`, or `stall-stopped` notice has the key
-`outbox/<row id>/<created_at>`: the id and the created_at of its outbox row, in integer
-microseconds since the epoch. A store made afresh, restored or cloned counts its row ids on from a
-number the old store used, and the created_at gives each of its alerts a line of its own on the
-same day.
+Each `claim-write-refused`, `session-store-fault`, `worker-stalled`, `stall-stopped` or
+`core-obligation-alert` notice has the key `outbox/<row id>/<created_at>`: the id and the
+created_at of its outbox row, in integer microseconds since the epoch. A store made afresh,
+restored or cloned counts its row ids on from a number the old store used, and the created_at
+gives each of its alerts a line of its own on the same day.
 
 A `terminal-fact-failed` alert is a claim's ready or failure that the daemon could not apply, and a
 `launch-fact-failed` alert is a claim's launch fact that it could not apply, live or in the boot's
@@ -2413,12 +2401,11 @@ claim's stored ready or failure at that launch. A ready the claim has moved past
 applied again. A launch row whose fact fails at every boot holds its claim at every boot, until a
 release that fixes the defect, or a change of the state the fact reads, lets that row apply. The
 daemon logs each such failure at ERROR (`legion daemon left a claim's terminal
-fact unapplied`, or `... launch fact ...`, with `claim`, `launch` and `error`). It raises one
-alert of each fact for each boot, keyed by the fact's event id alone
-(`supervise:<claim>:<launch>:<state>` or `launch-started:<claim>:<launch>`), so the sink posts it
-once a day, for the first ten facts of each kind; then one alert keyed `<kind>/more` says more
-were left, and the ERROR lines name each. A fact that fails at each boot is a defect of the daemon:
-file it with the alert's text and the daemon's log.
+fact unapplied`, or `... launch fact ...`, with `claim`, `launch` and `error`). Each boot raises
+alerts for the first ten facts of each kind, using the same event key across boots
+(`supervise:<claim>:<launch>:<state>` or `launch-started:<claim>:<launch>`) so the receiver can
+deduplicate them. One alert keyed `<kind>/more` reports any remaining facts. The ERROR lines
+name each one. File a fact that fails at each boot with the alert's text and the daemon's log.
 
 A failure that is the store's and not the fact's is not one of these. One the store may clear (a
 failover, a deadlock or serialization failure, a server starting or stopping, a write pgx knows
@@ -2438,26 +2425,26 @@ Each alert is one WARN line of the daemon's log, `legion alert`, with the fields
 
 That line reaches no person by itself. Set `LEGION_ALERT_TOPIC` in the daemon's environment to a
 Pub/Sub topic's full name, `projects/<project>/topics/<topic>`, and the daemon also publishes each
-alert to that topic as a program notification, the message an alert sink posts to Slack as one
-line for each key and UTC day. The message is a JSON object of nine strings (`programNotification`,
-`packages/daemon/internal/alertline/alertline.go`): `origin`, `agent-infra`, the origin the alert
-sink reads from a program that publishes to its route; `level`, `notification`; `subject`, the
-line's text, `Legion daemon of <KEY>: ` and the summary; `url`, this part of this page; `program`,
-`Legion daemon of <KEY>`; `key`, `legion/<KEY>/<alert key>`; `state`, `firing`; `summary`,
-`<kind> on <issue>`, then `, role <role>` where the alert names a role, then `: <detail>` where
-named; and `instructions`, the whole text.
-The line names the alert's subject and link; read the whole text in the alert line of the daemon's
-log.
+alert to that topic as a program notification.
+Configure the receiver to accept the `legion` origin before updating the daemon.
+The message is a JSON object of nine strings (`programNotification` in
+`packages/daemon/internal/alertline/alertline.go`):
+`origin`, `legion`; `level`, `notification`; `subject`, `Legion daemon of <KEY>: ` and the
+summary; `url`, this section; `program`, `Legion daemon of <KEY>`; `key`,
+`legion/<KEY>/<alert key>`; `state`, `firing`; `summary`, `<kind> on <issue>`, then `, role <role>`
+where the alert names a role; and `instructions`, the whole text.
 
 The daemon publishes as its own Google identity, through Application Default Credentials: on GKE
 its pod's Workload Identity principal, which needs `roles/pubsub.publisher` on the topic. A value
 that is not a topic's full name stops the daemon at boot, naming the variable;
 `legion config check` does not read it. A publish that fails is tried again, so no alert is lost
-to it: a notice's outbox row stays for its backoff.
+to it: a notice's outbox row stays for its backoff, and the alert of a claim's fact left
+unapplied is tried again, at waits from five seconds doubling up to five minutes, until it lands
+or the daemon stops.
 With the variable unset, alerts reach no one and never the controller.
 Each alert line is followed by an ERROR line, `legion alert has no recipient: no alert topic is set`,
 naming the alert and the variable.
-The notice's outbox row ends rather than being tried again.
+Neither a notice's outbox row nor a fact's alert is tried again then.
 Set the variable before upgrading.
 
 ### Read a wait on a delivery issue

@@ -53,6 +53,75 @@ func rankBoot(t *testing.T, pool *pgxpool.Pool, a *Admission) {
 	}
 }
 
+func TestTheSlotGoesToTheIssueDispatchsOrderPlacesFirst(t *testing.T) {
+	t.Parallel()
+	const (
+		lowerKey    = "LEGION-1"
+		placedFirst = "LEGION-2"
+	)
+	pool := migratedPool(t)
+	admission := quiet(t, 1)
+	seedWaiting(t, pool, lowerKey, "a")
+	seedMirror(t, pool, lowerKey, "todo")
+	seedWaiting(t, pool, placedFirst, "b")
+	seedMirror(t, pool, placedFirst, "todo")
+
+	applyAsTheDaemon(t, pool, admission, "dispatch", "the-order", intake.RankOrder{Project: testProject, Seq: 1, Revision: 1,
+		Keys: []string{placedFirst, lowerKey}}, engineStub{})
+	observedTick(t, pool, admission, "the-pass")
+
+	assertSlots(t, pool, []record.Slot{{Issue: placedFirst, Index: 0, AdmittedAt: fixedNow}})
+	assertWaiting(t, pool, []string{lowerKey})
+}
+
+func TestACommittedOrderRejectsStaleOrdersAndOutstandingRankReplies(t *testing.T) {
+	t.Parallel()
+	pool, a := migratedPool(t), quiet(t, 0)
+	seedWaiting(t, pool, rankFirst, "A")
+	seedWaiting(t, pool, rankSecond, "B")
+	rankBoot(t, pool, a)
+	ask := rankAsk(t, a)
+	answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+	want := []string{rankSecond, rankFirst}
+	rankFact(t, pool, a, "new", intake.RankOrder{Project: testProject, Seq: 12, Revision: 8, Keys: want})
+	for id, old := range map[string]intake.RankOrder{
+		"old":   {Project: testProject, Seq: 11, Revision: 7, Keys: []string{rankFirst}},
+		"equal": {Project: testProject, Seq: 12, Revision: 8, Keys: []string{}},
+		"other": {Project: "OTHER", Seq: 13, Revision: 9, Keys: []string{"OTHER-1"}},
+	} {
+		rankFact(t, pool, a, id, old)
+	}
+	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+	got := readTestRank(t, pool, a)
+	if got.Unread != nil || got.Decision == nil || got.Decision.Committed == nil || got.Decision.Committed.Revision != 8 ||
+		!slices.Equal(got.Decision.Committed.Keys, want) {
+		t.Fatalf("Dispatch's committed order changed after an older response or another project's update: %+v", got)
+	}
+	assertWaiting(t, pool, want)
+}
+
+func TestBootOnlyReactivatesTheSameOrderAtTheSameRevision(t *testing.T) {
+	t.Parallel()
+	pool, a := migratedPool(t), quiet(t, 0)
+	seedWaiting(t, pool, rankFirst, "A")
+	seedWaiting(t, pool, rankSecond, "B")
+	order := intake.RankOrder{Project: testProject, Revision: 4, Keys: []string{rankSecond, rankFirst}}
+	applyUnsettled(t, pool, "dispatch", "previous", order, a)
+	rankBoot(t, pool, a)
+	changed := order
+	changed.Keys = []string{rankFirst, rankSecond}
+	applyUnsettled(t, pool, "dispatch", "changed", changed, a)
+	got := readTestRank(t, pool, a)
+	if got.Unread == nil || got.Decision == nil || got.Decision.Committed == nil || !slices.Equal(got.Decision.Committed.Keys, order.Keys) {
+		t.Fatalf("different keys at the same revision reactivated the previous order: %+v", got)
+	}
+	applyUnsettled(t, pool, "dispatch", "unchanged", order, a)
+	if got := readTestRank(t, pool, a); got.Unread != nil {
+		t.Fatalf("a matching boot read left the committed order unread: %+v", got)
+	}
+	assertWaiting(t, pool, order.Keys)
+}
+
 func TestRankBootPromotesByTheStoredDecisionAndReadsAgain(t *testing.T) {
 	t.Parallel()
 	pool, a := migratedPool(t), quiet(t, 1)

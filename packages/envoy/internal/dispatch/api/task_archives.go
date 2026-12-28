@@ -99,7 +99,7 @@ func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed, re
 		var attempt *workflowstore.TaskAttempt
 		for i := len(workflow.Attempts) - 1; i >= 0; i-- {
 			a := &workflow.Attempts[i]
-			if a.TaskKey == slot.Key && a.Definition.ProducesWork() && a.Report != nil && a.Report.Commit != "" {
+			if a.TaskKey == slot.Key && workflowstore.PlanTask(a.Definition).ProducesWork() && a.Report != nil && a.Report.Commit != "" {
 				attempt = a
 				break
 			}

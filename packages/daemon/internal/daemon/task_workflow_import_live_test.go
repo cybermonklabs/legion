@@ -510,6 +510,14 @@ func verifyTaskImportRollback(t *testing.T, r *lateCompletionLive, candidate, ta
 			kept.ID, run, issue.Phase, implementation)
 	}
 	r.heldTurn(claim.RoleTester, phase.Testing, r.testerCall)
+	tester := r.token(claim.RoleTester)
+	held := r.twoTree.pane(tester)
+	var testerRun string
+	if err := r.st.Pool().QueryRow(t.Context(), `select record->>'id' from step_starts
+		where issue = $1 and claim = $2 and role = 'tester' and run = 'open'`, r.key, tester).Scan(&testerRun); err != nil || testerRun == "" {
+		t.Fatalf("read the earlier daemon's tester run: %q, %v", testerRun, err)
+	}
+	testerPlace, _ := retainedWriterPlacement(t, r, testerRun, taskImportWorkspace(t, held))
 	for _, event := range daemonMessages(t, r.twoTree.logs.String(), "supervise: launched") {
 		if event["claim"] == string(worker) {
 			t.Fatalf("rollback relaunched the original implementation after receipt %s: %+v", kept.ID, event)
@@ -526,6 +534,51 @@ func verifyTaskImportRollback(t *testing.T, r *lateCompletionLive, candidate, ta
 		t.Fatal(err)
 	}
 	client := dispatch.New(r.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.dispatch.token, nil))
+	read := func() dispatch.WorkflowSnapshot {
+		t.Helper()
+		snapshot, err := client.WorkflowSnapshot(t.Context(), r.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return snapshot
+	}
+	if _, found := taskAttemptOf(read(), testerRun); found {
+		t.Fatal("the earlier tester already had native custody before re-upgrade")
+	}
+	r.d = r.twoTree.boot(candidate, candidate, nil)
+	r.await("the original tester to continue after the second upgrade", time.Minute, func() bool {
+		a, found := taskAttemptOf(read(), testerRun)
+		return found && a.Current && len(a.Launches) == 1
+	})
+	assertImportedWriterPlacement(t, read(), testerRun, held, testerPlace)
+	if !sameRollbackPane(held, r.twoTree.pane(tester)) {
+		t.Fatal("re-upgrade replaced the earlier tester process or its session")
+	}
+	r.testerCall.release()
+	if result := r.testerCall.awaitResult(t, time.Minute); result.isError {
+		t.Fatalf("the original tester could not submit its result: %s", result.text)
+	}
+	var testerReceipt string
+	r.await("Dispatch to accept the original tester's report", time.Minute, func() bool {
+		a, ok := taskAttemptOf(read(), testerRun)
+		if !ok || a.Report == nil || !a.Report.ForLaunch(r.key, testerRun, held.Claim.Generation, held.Session) {
+			return false
+		}
+		testerReceipt = a.Report.ID
+		return testerReceipt != ""
+	})
+	r.twoTree.stop()
+	r.d = r.twoTree.boot(candidate, candidate, nil)
+	replayed := read()
+	test := assertImportedWriterPlacement(t, replayed, testerRun, held, testerPlace)
+	impl, found := taskAttemptOf(replayed, run)
+	if !found || impl.Report == nil || impl.Report.ID != kept.ID || test.Report == nil || test.Report.ID != testerReceipt ||
+		len(test.Launches) != 1 || len(r.dispatch.handoffs(r.key)) != 2 || slices.ContainsFunc(replayed.Attempts, func(a dispatch.WorkflowAttempt) bool {
+		return a.Task == test.Task && a.ID != testerRun
+	}) {
+		t.Fatalf("replay lost a report or duplicated the earlier tester: %+v", replayed.Attempts)
+	}
+	r.twoTree.stop()
 	snapshot, err := client.WorkflowSnapshot(t.Context(), r.key)
 	if err != nil || snapshot.Plan == nil {
 		t.Fatalf("read the selected task plan before replacing it: %+v, %v", snapshot.Plan, err)

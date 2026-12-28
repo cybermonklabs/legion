@@ -116,7 +116,7 @@ func TestTaskLaunchDoesNotSpawnUntilDispatchConfirms(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := &taskConfirmationTestClient{team: take.TeamRun}
-	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun,
 			Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer"}}}}
@@ -173,7 +173,7 @@ func TestTaskReleaseClosesBeforeStopAndStaysClosedAfterDurableEnd(t *testing.T) 
 		taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6},
 		store:                      st, runtime: r.rt,
 	}
-	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun,
 			Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer"},
@@ -204,7 +204,7 @@ func TestTaskReleaseClosesBeforeStopAndStaysClosedAfterDurableEnd(t *testing.T) 
 		t.Fatalf("an uncertain process end let the issue resume: ended %t, %v", ended, err)
 	}
 	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-	w = &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+	w = &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	if err := w.releaseSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatalf("observe the stopped process after restart: %v", err)
 	}
@@ -268,6 +268,7 @@ type taskConfirmationTestClient struct {
 	team             string
 	acceptedRevision int64
 	confirmations    int
+	reviewBase       string
 }
 
 func (c *taskConfirmationTestClient) ConfirmTaskLaunch(_ context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
@@ -276,6 +277,6 @@ func (c *taskConfirmationTestClient) ConfirmTaskLaunch(_ context.Context, issue,
 		return report.Confirmation{}, &dispatch.Error{Status: http.StatusConflict}
 	}
 	c.confirmations++
-	return report.Confirmation{Placement: &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue,
+	return report.Confirmation{ReviewBase: c.reviewBase, Placement: &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue,
 		Repository: binding.Repository, PullRequest: binding.PullRequest, Revision: binding.Revision}}, nil
 }

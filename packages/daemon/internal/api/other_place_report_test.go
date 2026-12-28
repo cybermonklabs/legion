@@ -146,7 +146,7 @@ func TestAnotherPlacesCompletionIsRefusedUnspent(t *testing.T) {
 				var state, kind string
 				var position, pass int
 				if err := h.store.Pool().QueryRow(ctx, `select state, coalesce(running_kind::text, ''), coalesce(position, 0), pass
-					from plan_tasks where issue = $1 and generation = 1 and task = 'a'`, key).Scan(&state, &kind, &position, &pass); err != nil {
+					from retained_tasks where issue = $1 and generation = 1 and task = 'a'`, key).Scan(&state, &kind, &position, &pass); err != nil {
 					t.Fatalf("read task a: %v", err)
 				}
 				return fmt.Sprintf("%s %s/%d pass=%d", state, kind, position, pass)

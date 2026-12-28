@@ -68,6 +68,8 @@ type liveDispatch struct {
 	retainedWrites    map[string]bool
 	results           map[string]dispatch.IssueResults
 	replyHolds        map[string]*liveStatusReplyHold
+	workflows         map[string]dispatch.WorkflowSnapshot
+	taskPlans         map[string][]dispatch.TaskPlanWrite
 }
 
 func (b *liveDispatch) refuseNextStatusWrite(key string) {
@@ -83,6 +85,56 @@ func (b *liveDispatch) statusWriteRefused(key string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.refused[key]
+}
+
+func (b *liveDispatch) showWorkflow(key string, snapshot dispatch.WorkflowSnapshot) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.workflows == nil {
+		b.workflows = map[string]dispatch.WorkflowSnapshot{}
+	}
+	b.workflows[key] = snapshot
+}
+
+func (b *liveDispatch) showsWorkflow(key string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, shown := b.workflows[key]
+	return shown
+}
+
+func (b *liveDispatch) serveWorkflow(key string, req *http.Request, w http.ResponseWriter) {
+	b.mu.Lock()
+	snapshot := b.workflows[key]
+	b.mu.Unlock()
+	if err := json.NewEncoder(w).Encode(snapshot); err != nil && !clientGone(req, err) {
+		b.t.Errorf("write the Dispatch workflow of %s: %v", key, err)
+	}
+}
+
+func (b *liveDispatch) takeTaskPlan(key, id string, req *http.Request, w http.ResponseWriter) {
+	var write dispatch.TaskPlanWrite
+	if err := json.NewDecoder(req.Body).Decode(&write); err != nil {
+		b.t.Errorf("decode the task plan write %s of %s: %v", id, key, err)
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	b.mu.Lock()
+	if b.taskPlans == nil {
+		b.taskPlans = map[string][]dispatch.TaskPlanWrite{}
+	}
+	b.taskPlans[key] = append(b.taskPlans[key], write)
+	b.mu.Unlock()
+	selected := dispatch.WorkflowPlan{ID: id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group, Tasks: write.Tasks}
+	if err := json.NewEncoder(w).Encode(selected); err != nil && !clientGone(req, err) {
+		b.t.Errorf("write the task plan %s of %s: %v", id, key, err)
+	}
+}
+
+func (b *liveDispatch) taskPlansOf(key string) []dispatch.TaskPlanWrite {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.taskPlans[key])
 }
 
 type liveVerification struct {
@@ -478,6 +530,10 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.putPlan(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/plans/"), req, w)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/attestations/"):
 		b.putAttestation(key, req, w)
+	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/workflow" && b.showsWorkflow(key):
+		b.serveWorkflow(key, req, w)
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/plans/") && b.showsWorkflow(key):
+		b.takeTaskPlan(key, strings.TrimPrefix(path, "/api/v2/issues/"+key+"/plans/"), req, w)
 	default:
 		b.t.Errorf("Dispatch request = %s %s", req.Method, path)
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)

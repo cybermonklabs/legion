@@ -232,6 +232,7 @@ type WorkflowTaskSlot struct {
 	ReleaseID              string                    `json:"release_id,omitempty"`
 	ClosedAt               *time.Time                `json:"closed_at,omitempty"`
 	CompletedWithoutCommit bool                      `json:"completed_without_commit,omitempty"`
+	DeliveryReady          *bool                     `json:"delivery_ready,omitempty"`
 	Cancelled              bool                      `json:"cancelled"`
 	CancelReason           *string                   `json:"cancel_reason"`
 	Ready                  bool                      `json:"ready"`
@@ -313,6 +314,7 @@ type WorkflowPull struct {
 	Merge           string                  `json:"merge,omitempty"`
 	State           string                  `json:"state"`
 	Base            string                  `json:"base"`
+	BaseCommit      string                  `json:"base_commit,omitempty"`
 	Protected       bool                    `json:"protected"`
 	GitHubReadiness *report.GitHubReadiness `json:"github_readiness,omitempty"`
 }

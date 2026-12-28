@@ -92,6 +92,7 @@ type Deps struct {
 	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial): cmd/dispatch passes
 	// store.Pool.Listener.
 	Listen             func(ctx context.Context) (*pgx.Conn, error)
+	RunRankOrders      func(context.Context, <-chan struct{})
 	TaskPlanDependents func(ctx context.Context, q store.Queryer, source string) ([]string, error)
 	// StoodBy runs each time a standby tries to take the publisher hold and finds it
 	// held by another process. Nil calls nothing.
@@ -152,8 +153,8 @@ type Deps struct {
 	// Clock is the clock of these timers of the outbox (Outbox.clock): the retry timer its holder
 	// arms to the earliest back-off of an unpublished event or of a held fallback copy
 	// (Outbox.nextRetry), the one the intent pass beside it arms to the moment it is next due -
-	// the earliest back-off of a delivery intent it can take, or the claim's lapse of an attempt
-	// an older build left (Outbox.nextIntentPass) - the NATS-loss grace (natsLossGrace), the
+	// the earliest back-off of a delivery intent it can take, or its next adoption
+	// (Outbox.intentPasses) - the NATS-loss grace (natsLossGrace), the
 	// standby's wait for the current hold to lapse, and the kept lanes' probes: the bound of each
 	// read through KeptLanes and the expiry pass's wait for its probe (probeTimeout both). Nil is
 	// the real clock, as cmd/dispatch leaves it; a test outside this package sets a fake here and
@@ -608,11 +609,9 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	// whose intents no chain of a batch sends, and one whose chains left its intents pending),
 	// and an event it published or whose owed keys it wrote may be the earlier event the copy
 	// rule held an intent of a later one behind (relayIntentLane). A batch that wakes it for
-	// neither costs it the pass's two reads and no more: the intents due now, through
-	// delivery_intents_pending, and the two moments it is next due for, each over the pending
-	// rows of a delivery table (loadDuePassIntents, nextIntentPass). The adoption is no part of
-	// that cost: it runs in the pass of the hold's first turn and in the pass its own timer
-	// starts, never in a pass a batch woke (intentPasses).
+	// neither costs it the pass's two reads: the intents due now and the moment it is next due
+	// for, both through delivery_intents_pending (loadDuePassIntents, nextIntentPass). The
+	// adoption adds its read to one pass in adoptEvery (intentPasses).
 	if deps.wakeIntents != nil {
 		deps.wakeIntents()
 	}
@@ -1239,6 +1238,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (map[string]roleResolution, error) {
 	var resolvable []*batchEvent
 	dependencySources := make(map[string]struct{})
+	ownSources := make(map[string]struct{})
 	var taskChanges []int64
 	want := newWanted()
 	for _, event := range events {
@@ -1257,8 +1257,11 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 		}
 		event.item = item
 		resolvable = append(resolvable, event)
-		if taskDependencySource(event.event) {
-			dependencySources[*event.event.IssueKey] = struct{}{}
+		if source, wakes, own := taskDependencySource(event.event, event.record); wakes {
+			dependencySources[source] = struct{}{}
+			if own {
+				ownSources[source] = struct{}{}
+			}
 			if event.event.Type == report.TaskChangedEvent {
 				taskChanges = append(taskChanges, event.event.ID)
 			}
@@ -1278,7 +1281,8 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 			return err
 		}
 		if len(dependencySources) != 0 {
-			dependentIssues, dependencyErr = readTaskDependentIssues(ctx, deps.Store.Pool, slices.Sorted(maps.Keys(dependencySources)), deps.TaskPlanDependents)
+			dependentIssues, dependencyErr = readTaskDependentIssues(ctx, deps.Store.Pool, slices.Sorted(maps.Keys(dependencySources)),
+				slices.Sorted(maps.Keys(ownSources)), deps.TaskPlanDependents)
 		}
 		if dependencyErr == nil && len(taskChanges) != 0 {
 			grantTargets, dependencyErr = readTaskGrantWakeTargets(ctx, deps.Store.Pool, taskChanges)
@@ -1292,11 +1296,16 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	resolved := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
 	for _, event := range resolvable {
 		to, err := eventDestinations(ctx, deps, event, found)
-		if taskDependencySource(event.event) {
+		if source, wakes, own := taskDependencySource(event.event, event.record); wakes {
 			if dependencyErr != nil {
 				err = errors.Join(err, dependencyErr)
 			} else {
-				for _, target := range dependentIssues[*event.event.IssueKey] {
+				for _, target := range dependentIssues[source] {
+					// The source's own issue is among its targets only when a record about it is in
+					// the batch (readTaskDependentIssues); it is a target of that record alone.
+					if target.issue == source && !own {
+						continue
+					}
 					dest, buildErr := taskDependentDestination(event.item, event.event.ID, target)
 					if buildErr != nil {
 						err = errors.Join(err, buildErr)
@@ -1323,18 +1332,36 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	return resolved, nil
 }
 
-func taskDependencySource(event model.Event) bool {
-	if event.IssueKey == nil || event.ArtifactID != nil {
-		return false
+// taskDependencySource answers the issue whose dependents event wakes (readTaskDependentIssues,
+// taskDependentDestination), whether it wakes them at all, and whether it also wakes that issue
+// itself. An issue's own event is about the issue that owns it, and goes out on that issue's own
+// subjects, so it never wakes the issue itself here. A plan.recorded that no issue owns - the api
+// writes a plan's record so - is a record row (readBatchSQL), about the issue its payload names,
+// which record holds: it wakes that issue's dependents as a plan.recorded the issue owns does, and,
+// as it goes out on the record family alone (envelope), which the issue's own daemon does not
+// follow, it wakes that issue too. Each wake carries the record's own event id. A record of another
+// type, and any other event no issue owns, wakes nobody.
+func taskDependencySource(event model.Event, record *recordIssue) (source string, wakes, own bool) {
+	if event.ArtifactID != nil {
+		return "", false, false
+	}
+	if event.IssueKey == nil {
+		if record != nil && event.Type == model.PlanRecordedEventType {
+			return record.key, true, true
+		}
+		return "", false, false
 	}
 	switch event.Type {
 	case report.TaskChangedEvent, report.TaskGitHubReadinessChangedEvent, report.Event, model.PlanRecordedEventType, "issue.closed", "issue.pull_request_attribution_changed", "pull_request.finalized":
-		return true
+		return *event.IssueKey, true, false
 	case "issue.updated":
 		changed := payloadStrings(event.Payload, "changed")
-		return slices.Contains(changed, "status") || slices.Contains(changed, "blocked_by")
+		if !slices.Contains(changed, "status") && !slices.Contains(changed, "blocked_by") {
+			return "", false, false
+		}
+		return *event.IssueKey, true, false
 	default:
-		return false
+		return "", false, false
 	}
 }
 
@@ -1377,7 +1404,11 @@ func readTaskGrantWakeTargets(ctx context.Context, db store.Queryer, eventIDs []
 	return targets, rows.Err()
 }
 
-func readTaskDependentIssues(ctx context.Context, db store.Queryer, sources []string,
+// readTaskDependentIssues answers, for each source issue, the issues a change of it wakes: its
+// ancestors, the issues blocked by it or by an ancestor, and the issues whose selected plan depends
+// on it. A source never wakes itself, except a source in own, whose record no issue owns
+// (taskDependencySource): its own issue is one of its targets too.
+func readTaskDependentIssues(ctx context.Context, db store.Queryer, sources, own []string,
 	selectedPlanDependents func(context.Context, store.Queryer, string) ([]string, error),
 ) (map[string][]taskDependentIssue, error) {
 	var planSources, planIssues []string
@@ -1415,14 +1446,16 @@ func readTaskDependentIssues(ctx context.Context, db store.Queryer, sources []st
 			) l
 			union
 			select source, issue_key from unnest($2::text[], $3::text[]) as plan(source, issue_key)
+			union
+			select key, key from unnest($4::text[]) as own(key)
 		)
 		select a.source, i.project_key, i.key
 		from affected a cross join lateral (
 			select key, project_key from issues where key = a.issue_key limit 1
 		) i
-		where a.source <> i.key
+		where a.source <> i.key or a.source = any($4::text[])
 		order by a.source, i.key
-	`, sources, planSources, planIssues)
+	`, sources, planSources, planIssues, own)
 	if err != nil {
 		return nil, fmt.Errorf("read task dependency wake destinations: %w", err)
 	}
@@ -1483,6 +1516,9 @@ type destinations struct {
 	hasIntents    bool
 	intentTargets []string
 	commentID     string
+	// followers are the sessions the comment's thread reaches because they follow it, whose
+	// copies say so (destination.followsThread).
+	followers map[string]bool
 }
 
 // markPostIntentCopy marks dest, a copy of an event that has delivery intents, as one D4 decides
@@ -1736,11 +1772,18 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 			}
 		}
 		addClaimantRoute(event, routing.claimant, d)
+		// From here a copy to a follower of the comment's thread says so, whether the spec's
+		// credit or the thread added it: leaving the thread stops it either way, where it would
+		// stop neither the route's copy nor the claimant's, added above.
+		credited := len(d.list)
 		if err := addPrimaryDocumentAuthors(event, routing, look, d); err != nil {
 			return d, err
 		}
 		if err := addAuthorRoutes(event, routing, look, d); err != nil {
 			return d, err
+		}
+		for index := credited; index < len(d.list); index++ {
+			d.list[index].followsThread = d.followers[d.list[index].id]
 		}
 	}
 	if err := addFollowerRoutes(event, look, d); err != nil {
@@ -2214,6 +2257,14 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 				switch {
 				case !leave.keeps(recipient.sessionID):
 				case recipient.fromThread:
+					// A session that left the thread is kept here only for a mention of it that
+					// failed or is still out, so its copy does not say it follows.
+					if !leave.left[recipient.sessionID] {
+						if d.followers == nil {
+							d.followers = map[string]bool{}
+						}
+						d.followers[recipient.sessionID] = true
+					}
 					consider(recipient.sessionID)
 				default:
 					considerCredit(recipient.sessionID)

@@ -31,6 +31,8 @@ var ErrNoHolder = errors.New("no live session holds the role")
 
 var ErrHolderUnresponsive = errors.New("the role's holder is unresponsive")
 
+var ErrPublishRefused = errors.New("the listener refused the publish")
+
 const (
 	ReasonHolderLapsed = roleholder.HolderLapsed
 	StateLive          = "live"
@@ -80,17 +82,18 @@ type Publisher interface {
 }
 
 type HTTPPublisher struct {
-	baseURL string
-	token   string
-	client  *http.Client
+	baseURL       string
+	token         string
+	sourceSession string
+	client        *http.Client
 }
 
 func New(baseURL, token string) *HTTPPublisher {
 	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), token: token, client: &http.Client{Timeout: requestTimeout}}
 }
 
-func NewWithTransport(baseURL string, transport http.RoundTripper) *HTTPPublisher {
-	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), client: &http.Client{
+func NewWithTransport(baseURL string, transport http.RoundTripper, sourceSession string) *HTTPPublisher {
+	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), sourceSession: sourceSession, client: &http.Client{
 		Timeout: requestTimeout, Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
@@ -117,8 +120,12 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		return published{}, fmt.Errorf("encode notice payload for %s: %w", topic, err)
 	}
 	payloadText := string(encoded)
+	var sourceSession string
+	if strings.HasPrefix(topic, RoleTopicPrefix) {
+		sourceSession = p.sourceSession
+	}
 	body, err := json.Marshal(listenerwire.PublishRequest{
-		MessageBody: listenerwire.MessageBody{Message: message, Payload: &payloadText, DedupeKey: dedupeKey, Handoff: new(false)},
+		MessageBody: listenerwire.MessageBody{SourceSession: sourceSession, Message: message, Payload: &payloadText, DedupeKey: dedupeKey, Handoff: new(false)},
 		Topic:       topic,
 		Keep:        &keep,
 	})
@@ -151,6 +158,9 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		return published{kept: true}, nil
 	}
 	answered, cut, readErr := redact.ReadBounded(response.Body, refusalBodyLimit)
+	if readErr == nil && cut {
+		_, readErr = io.Copy(io.Discard, response.Body)
+	}
 	if readErr != nil {
 		return published{}, unreadAnswer("publish notice to "+topic, response.Status, readErr)
 	}
@@ -172,6 +182,14 @@ func storedFor(body io.Reader) string {
 
 func publishRefusal(op fault.Op, status int, body []byte, refusal error) error {
 	failure := fault.EnvoyPublishFailure(op, status, body, refusal)
+	err := typedPublishError(failure, status, refusal)
+	if failure.Refused {
+		return refusedPublish{err}
+	}
+	return err
+}
+
+func typedPublishError(failure fault.EnvoyDelivery, status int, refusal error) error {
 	switch failure.Class {
 	case fault.Gone:
 		return fmt.Errorf("%w: %w", refusal, ErrNoHolder)
@@ -192,6 +210,12 @@ func publishRefusal(op fault.Op, status int, body []byte, refusal error) error {
 	}
 	return refusal
 }
+
+type refusedPublish struct{ error }
+
+func (r refusedPublish) Unwrap() error { return r.error }
+
+func (refusedPublish) Is(target error) bool { return target == ErrPublishRefused }
 
 type SessionDeleted struct {
 	Deleted bool
@@ -382,6 +406,9 @@ type Message struct {
 }
 
 func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
+	if m.SourceSession == "" {
+		m.SourceSession = p.sourceSession
+	}
 	send := listenerwire.SendRequest{
 		MessageBody: listenerwire.MessageBody{
 			Source: "agent", SourceSession: m.SourceSession, Message: m.Text, IdempotencyKey: m.IdempotencyKey,

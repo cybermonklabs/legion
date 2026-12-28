@@ -9,7 +9,7 @@
     },
     "asks": {
       "items": {
-        "$ref": "#/components/schemas/WorkflowIssueAsk"
+        "$ref": "#/components/schemas/WorkflowIssueAskRead"
       },
       "type": "array"
     },
@@ -88,7 +88,7 @@
       ]
     },
     "people": {
-      "$ref": "#/components/schemas/WorkflowPeople"
+      "$ref": "#/components/schemas/WorkflowPeopleRead"
     },
     "plan": {
       "anyOf": [

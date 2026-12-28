@@ -1081,6 +1081,325 @@ func TestAPositionalMergersDispatchDequeueReachesItsRoleOnce(t *testing.T) {
 	}
 }
 
+// TestConvertedMergeQueueRemovalUsesOnlyTheCurrentDispatchSession is S2's test of the imported
+// merger's removal (base line, ContinueScheduler), run on this branch's Dispatch path: the removal
+// reaches only the current Dispatch session of the merge run's own attempt, never an earlier
+// session or the old role topic, and waits while the project is paused.
+func TestConvertedMergeQueueRemovalUsesOnlyTheCurrentDispatchSession(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		live bool
+	}{
+		{name: "the original worker stays live", live: true},
+		{name: "a queued claim has no process to register"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkConvertedMergeQueueRemoval(t, tc.live)
+		})
+	}
+}
+
+func checkConvertedMergeQueueRemoval(t *testing.T, live bool) {
+	t.Helper()
+	ctx := t.Context()
+	const attemptID = "6e6cd52f-3cbd-4bb4-a30e-9fb20739acba"
+	const number = 321
+	const earlierSession, replacementSession = "ses-original-merger", "ses-replacement-merger"
+	head, staleHead := dequeueHead(number), dequeueHead(number+1)
+	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	key := createScratchDispatchIssue(t, board.base, "legion")
+	dispatchCallAs(t, board.base, http.MethodPut, "/api/v1/projects/LEGION/default-repository",
+		map[string]any{"repo": startedAgainRepo}, nil, asPerson)
+	dispatchCallAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+key,
+		map[string]any{"status": "in_progress"}, nil, asPerson)
+	client := typedPlanDispatchClient(t, config.Config{Project: "LEGION", DispatchURL: board.base})
+	provider, err := pgxpool.New(ctx, board.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(provider.Close)
+	if _, err := provider.Exec(ctx, `insert into pull_request_heads
+		(repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, attribution_complete,
+		 title, url, event_at, checked_at, verified_head_repository, verified_repository_head_sha, verified_repository_event_at)
+		values ($1, $2, $3, $4, 'main', 'open', $5, 'title_body', true,
+		 $5, $6, now(), now(), $1, $3, now())`, startedAgainRepo, number, head, claim.IssueBranch(key), key,
+		fmt.Sprintf("https://github.com/%s/pull/%d", startedAgainRepo, number)); err != nil {
+		t.Fatal(err)
+	}
+
+	st, _ := storeBefore(t, migrationsFrom(t, "_task_workflow_imports.up.sql")...)
+	pool, records := st.Pool(), record.NewStore()
+	workers := newIssueRig(t)
+	workers.sup.store, workers.sup.deps.Store = st, st
+	workers.sup.deps.TaskClaim, workers.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+	workers.sup.deps.Specs = dequeuePlacementSpecs{}
+	oldToken := mustClaimToken(t, key, claim.RoleMerger)
+	worker := supervise.Claim{Token: oldToken, Project: workers.project, Tree: key, Issue: key, Role: claim.RoleMerger,
+		State: supervise.StateQueued, Generation: 1, ServingGeneration: 1, ServedEntry: 1, GivenEntry: 1,
+		Session: earlierSession, SessionFile: "/sessions/original-merger.jsonl"}
+	if live {
+		worker.State = supervise.StateWorking
+		worker.PluginContract = api.DaemonAPIVersion()
+		locator, err := workers.rt.Spawn(ctx, runtime.SpawnSpec{Claim: oldToken, Project: workers.project, Tree: key,
+			Issue: key, Role: claim.RoleMerger, Generation: worker.Generation})
+		if err != nil {
+			t.Fatal(err)
+		}
+		worker.Locator = &locator
+	}
+	branch := claim.IssueBranch(key)
+	writeRecords(t, pool, func(ctx context.Context, tx pgx.Tx, _ record.Store) error {
+		if _, err := tx.Exec(ctx, `insert into issues
+			(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, handed_over, dispatch_status, repo, default_branch, github_repo)
+			values ($1, $1, 'LEGION', 'An earlier merger', 'merging', 1, 'retro', 'A', 1, true, 'retro', $2, 'main', $2)`,
+			key, startedAgainRepo); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, 'workflow')`,
+			workers.project, key); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, key); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into claims
+			(token, project, tree, issue, role, generation, session, session_file, state, serving_generation, served_entry, given_entry,
+			tree_epoch, plugin_contract, locator, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			values ($1, $2, $3, $3, 'merger', 1, $4, $5, $6, 1, 1, 1, 1, $7, $8::jsonb, 0, 0, 0, 0)`,
+			worker.Token, worker.Project, key, worker.Session, worker.SessionFile, worker.State, worker.PluginContract, worker.Locator); err != nil {
+			return err
+		}
+		pr := mergeWakePullRequest(key, number, head)
+		pr.Generation, pr.HeadUpdatedAt = 1, time.Now().UTC()
+		if err := putLegacyOpenPullRequest(ctx, tx, pr); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into step_starts
+			(issue, generation, task, kind, place, starts, claim, started_at, run, entry, entry_task, given_task, branch, role,
+			 pr_repo, pr_number, start_commit, record)
+			values ($1, 1, 'default', 'merge', 0, 1, $2, now(), 'open', 1, 'Merge the assigned pull request.',
+			 'Merge the assigned pull request.', $3, 'merger', $4, $5, $6,
+			 jsonb_build_object('id', $7::text, 'role', 'merger', 'generation', 1, 'startCommit', $6::text))`,
+			key, oldToken, branch, startedAgainRepo, number, head, attemptID)
+		return err
+	})
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	received := make(chan listenerwire.SendRequest, 4)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var msg listenerwire.SendRequest
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" || json.NewDecoder(r.Body).Decode(&msg) != nil {
+			t.Errorf("unexpected Envoy request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		received <- msg
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(listener.Close)
+	rolePublishes := &holderPublisher{}
+	rolePublishes.holdBy(func() string { return earlierSession })
+	out := &outbox{pool: pool, records: records, dispatch: client, supervisor: workers.sup, notices: rolePublishes,
+		reportSender: notify.New(listener.URL, "").Send, log: quietLogger(), now: time.Now,
+		project: workers.project, dispatchProject: "LEGION", gatedSteps: config.DesignGateRootIssues.Steps()}
+	engine := workflow.New(records, workflow.Config{Project: workers.project, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleTester}, quietLogger(), workflowtest.Core)
+	observed := &dequeueLaunchClient{HTTPClient: client}
+	work := &workflowRuntime{pool: pool, records: records, engine: engine, bootStore: st, dispatch: observed, outbox: out,
+		projectID: workers.project, dispatchProject: "LEGION", log: quietLogger()}
+	if err := work.prepareTaskWorkflow(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	view := readTypedPlan(t, client, key)
+	a, found := taskAttemptOf(view, attemptID)
+	if !found || !a.Current || a.Definition.Role != string(claim.RoleMerger) ||
+		a.Definition.Repository != startedAgainRepo || a.Definition.PullRequest != number {
+		t.Fatalf("Dispatch imported merger %+v, found %t, want the original attempt pinned to %s#%d", a, found, startedAgainRepo, number)
+	}
+	slot := typedPlanSlot(t, view, a.Task)
+	if slot.Attempt != attemptID || !slot.LaunchReady {
+		t.Fatalf("selected merge task = %+v, want the original attempt to be launch-ready", slot)
+	}
+	if !live {
+		attribute := func(issue *string) {
+			t.Helper()
+			if _, err := provider.Exec(ctx, `update pull_request_heads set issue_key = $3
+				where repo = $1 and number = $2`, startedAgainRepo, number, issue); err != nil {
+				t.Fatal(err)
+			}
+		}
+		attribute(nil)
+		if pull := taskLaunchPull(readTypedPlan(t, client, key), startedAgainRepo, number); pull != nil {
+			t.Fatalf("the assigned merger can read a pull without issue attribution: %+v", pull)
+		}
+		attribute(&key)
+		view = readTypedPlan(t, client, key)
+	}
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, statement, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`insert into project_pauses (project, began_at, by_kind, reason) values ('LEGION', now(), 'operator', 'hold the merger')`)
+	removal := record.MergeQueueRemoval{Repo: startedAgainRepo, Number: number, Head: head}
+	at, err := out.mergingAt(ctx, key, removal.RepoOf, number, head)
+	if err != nil || at.NoticeLeft() != "" {
+		t.Fatalf("authorized predecessor merge run is not addressable: %+v, %v, refusal %q", at, err, at.NoticeLeft())
+	}
+	if pull := taskLaunchPull(view, startedAgainRepo, number); pull == nil || pull.Head != head || pull.State != "open" {
+		t.Fatalf("the selected merger has no open Dispatch pull at %s: %+v", head, pull)
+	}
+	dequeue := func(p record.MergeQueueRemoval) error {
+		t.Helper()
+		return out.mergeQueueRemoval(ctx, mustOutboxRow(t, key, p, time.Now()), p)
+	}
+	if err := work.launchSelectedTask(ctx, view, slot); err != nil {
+		t.Fatal(err)
+	}
+	if err := dequeue(removal); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("dequeue during pause = %v, want it held", err)
+	}
+	if len(workers.rt.CallsOf("Spawn")) != boolCount(live) || len(received) != 0 {
+		t.Fatal("a pause allowed a new process or a dequeue notice")
+	}
+	exec(`update project_pauses set ended_at = now(), ended_by_kind = 'operator', ended_by_session = '' where project = 'LEGION'`)
+	wantSession, wantClaim := earlierSession, oldToken
+	if !live {
+		if err := work.launchSelectedTask(ctx, view, slot); err != nil {
+			t.Fatal(err)
+		}
+		spawn := workers.rt.CallsOf("Spawn")
+		if len(spawn) != 1 || spawn[0].Spec.Claim == oldToken {
+			t.Fatalf("native reconciliation started %+v, want one new process without reviving the old claim", spawn)
+		}
+		spec := spawn[0].Spec
+		if spec.Repository.String() != startedAgainRepo || spec.ReviewHead != head {
+			t.Fatalf("the replacement started with repository %s at %s, want %s at %s",
+				spec.Repository, spec.ReviewHead, startedAgainRepo, head)
+		}
+		wantClaim, wantSession = spec.Claim, replacementSession
+		workers.conns.Register(wantClaim, fake.NewConn())
+		server := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: workers.sup, BootTokens: api.NewBootTokens(st),
+			Project: workers.project, DispatchProject: "LEGION", Pool: pool, Record: records, Trees: st, Dispatch: client,
+			Pause: retroLaunchPause{store: st}, Log: quietLogger()}).Handler
+		postDequeueRegistration(t, server, spec, wantSession)
+		machine, ok := workers.sup.Machine(wantClaim)
+		if !ok {
+			t.Fatal("the registered merger has no machine")
+		}
+		if err := machine.Handle(ctx, supervise.RequestReady{Claim: wantClaim, Generation: spec.Generation, Session: wantSession}); err != nil {
+			t.Fatal(err)
+		}
+		c := machine.View().Claim
+		if c.Session != wantSession || c.Generation != spec.Generation || c.Locator == nil ||
+			(c.State != supervise.StateReady && c.State != supervise.StateIdle) {
+			t.Fatalf("the registered replacement is not ready at its exact process: state=%s, session=%s, generation=%d, locator=%t",
+				c.State, c.Session, c.Generation, c.Locator != nil)
+		}
+		view = readTypedPlan(t, client, key)
+		slot = typedPlanSlot(t, view, a.Task)
+		if !slot.LaunchReady || slot.Attempt != attemptID {
+			t.Fatalf("the confirmed launch lost its ready slot after registration: %+v", slot)
+		}
+		a, _ := taskAttemptOf(view, attemptID)
+		bound, found, err := st.LatestTaskLaunch(ctx, key, slot.Key, attemptID)
+		if err != nil || !found {
+			t.Fatalf("read the saved pre-registration binding: %+v, found=%t, err=%v", bound, found, err)
+		}
+		binding := taskLaunchBinding(view, a, slot, bound, taskAgentKey(view, a))
+		held, err := st.TaskClaimLaunches(ctx, wantClaim)
+		if err != nil || !taskSessionPlacementMatches(view, c, held, bound, a, binding.Repository) {
+			t.Fatalf("fresh registered merger does not match original task placement: repo=%q, claim_repo=%v, placement=%+v, held=%+v, err=%v",
+				binding.Repository, c.WorkingRepository, taskBindingPlace(view, bound.TaskLaunch), held, err)
+		}
+		if err := work.launchSelectedTask(ctx, view, slot); err != nil {
+			t.Fatal(err)
+		}
+		if observed.session != wantSession || observed.err != nil {
+			t.Fatalf("native reconciliation confirmed session %q (want %q), response %v", observed.session, wantSession, observed.err)
+		}
+	}
+	view = readTypedPlan(t, client, key)
+	a, _ = taskAttemptOf(view, attemptID)
+	launch, saved, err := st.LatestTaskLaunch(ctx, key, slot.Key, attemptID)
+	if err != nil || !saved || launch.Claim != wantClaim || launch.Session != wantSession ||
+		launch.ProcessGeneration == 0 || launch.ProcessLocator == nil || launch.BindingID == "" || launch.TeamRun != slot.TeamRun {
+		t.Fatalf("saved merger launch = %+v, found %t, %v, want the exact native process and session", launch, saved, err)
+	}
+	current, ok := stashedDequeuePlacement(a, launch.Launch)
+	if !ok || current.Session != wantSession || current.Placement == nil || current.Placement.Repository != startedAgainRepo ||
+		current.Placement.PullRequest != number || current.Placement.Revision != head {
+		t.Fatalf("Dispatch launch = %+v, want the saved session and assigned pull request at %s", current, head)
+	}
+	if eligible, err := client.TaskLaunchEligible(ctx, launch.TaskLaunch, wantSession, launch.TaskLaunchProof); err != nil || !eligible {
+		t.Fatalf("Dispatch eligibility = %t, %v, want the registered merger's exact binding", eligible, err)
+	}
+	if !live {
+		eligible, err := client.TaskLaunchEligible(ctx, launch.TaskLaunch, earlierSession, launch.TaskLaunchProof)
+		var refusal *dispatch.Error
+		if eligible || !errors.As(err, &refusal) || refusal.Status != http.StatusForbidden {
+			t.Fatalf("the older merger session could use the replacement's binding: eligible=%t, response=%v", eligible, err)
+		}
+	}
+	if err := dequeue(record.MergeQueueRemoval{Repo: startedAgainRepo, Number: number, Head: staleHead}); err != nil {
+		t.Fatalf("reject the old head: %v", err)
+	}
+	if len(received) != 0 {
+		t.Fatal("the stale dequeue event received a notice")
+	}
+	moveHead := func(revision string) {
+		t.Helper()
+		if _, err := provider.Exec(ctx, `update pull_request_heads set head_sha = $3, verified_repository_head_sha = $3
+			where repo = $1 and number = $2`, startedAgainRepo, number, revision); err != nil {
+			t.Fatal(err)
+		}
+	}
+	moveHead(staleHead)
+	if err := dequeue(removal); err != nil || len(received) != 0 {
+		t.Fatalf("dequeue to the former head after Dispatch moved = %v, sent %d; want no delivery", err, len(received))
+	}
+	moveHead(head)
+	if err := dequeue(removal); err != nil {
+		t.Fatal(err)
+	}
+	if len(received) != 1 {
+		t.Fatalf("the exact current session received %d messages, want one", len(received))
+	}
+	msg := <-received
+	if msg.TargetSession != wantSession || msg.Message != removal.Message(key, startedAgainRepo) ||
+		msg.IdempotencyKey == "" || msg.Handoff == nil || *msg.Handoff {
+		t.Fatalf("native dequeue sent %+v, want a live-only notice to %s", msg, wantSession)
+	}
+	if _, err := client.CloseTaskRelease(ctx, key, slot.Key, dispatch.TaskReleaseClose{TeamRun: launch.TeamRun, Attempt: launch.Attempt}); err != nil {
+		t.Fatal(err)
+	}
+	if err := dequeue(removal); err != nil {
+		t.Fatalf("drop the released launch's notice: %v", err)
+	}
+	if attempts, _ := rolePublishes.snapshot(); len(received) != 0 || attempts != 0 {
+		t.Fatalf("a dequeue reached a stale native session or the old role topic: session sends %d, role publishes %d", len(received), attempts)
+	}
+}
+
+func boolCount(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
+}
+
+func stashedDequeuePlacement(a dispatch.WorkflowAttempt, number uint64) (dispatch.WorkflowLaunch, bool) {
+	for _, launch := range a.Launches {
+		if launch.Number == number && !launch.Retired {
+			return launch, true
+		}
+	}
+	return dispatch.WorkflowLaunch{}, false
+}
+
 type dequeuePlacementSpecs struct{}
 
 func (dequeuePlacementSpecs) SpawnSpec(ctx context.Context, _ supervise.Claim) (runtime.SpawnSpec, error) {

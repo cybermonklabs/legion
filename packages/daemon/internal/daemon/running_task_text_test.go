@@ -87,7 +87,7 @@ func (r *ownerStepsRig) taskRow(task string) string {
 	var state, kind, moves string
 	var position, pass int
 	if err := r.st.Pool().QueryRow(context.Background(), `select state, running_kind, position, pass,
-		backward_moves::text from plan_tasks where issue = $1 and task = $2`, r.key, task).
+		backward_moves::text from retained_tasks where issue = $1 and task = $2`, r.key, task).
 		Scan(&state, &kind, &position, &pass, &moves); err != nil {
 		r.t.Fatalf("read task %s of %s: %v", task, r.key, err)
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -114,6 +116,18 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 		defer mu.Unlock()
 		return append([]dispatch.CloseRequest(nil), closeRequests...)
 	}
+	withMerger := func(s *dispatch.WorkflowSnapshot) {
+		const merger = "generated/merger/1/code"
+		s.Attempts[0].Delivered = true
+		s.Tasks = append(s.Tasks, dispatch.WorkflowTaskSlot{
+			ID: merger, Key: merger, Role: "merger", Serves: new("code"), Attempt: "attempt-merger", TeamRun: "team",
+		})
+		s.Attempts = append(s.Attempts, dispatch.WorkflowAttempt{
+			ID: "attempt-merger", Task: merger, TaskKey: merger, Current: true, TeamRun: "team",
+			Inputs:   []dispatch.WorkflowInput{{Attempt: "attempt-implementation"}},
+			Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: "original-merger"}},
+		})
+	}
 	for _, tc := range []struct {
 		name   string
 		change func(*dispatch.WorkflowSnapshot)
@@ -127,9 +141,17 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 		{"only cancelled work", func(s *dispatch.WorkflowSnapshot) { s.Tasks[0].Cancelled, s.Tasks[1].Cancelled = true, true }},
 		{"unstarted", func(s *dispatch.WorkflowSnapshot) { s.Tasks[0].Attempt = "" }},
 		{"active", func(s *dispatch.WorkflowSnapshot) { s.Attempts[0].Report, s.Attempts[0].PassStands = nil, false }},
+		{"current pass without required delivery", func(s *dispatch.WorkflowSnapshot) {
+			s.Plan.Tasks[0].Merges = new(true)
+		}},
+		{"implicit merge with unresolved delivery", func(s *dispatch.WorkflowSnapshot) {
+			s.Tasks[0].DeliveryReady = new(false)
+			s.Attempts[0].Delivered = true
+		}},
 		{"check waiting", func(s *dispatch.WorkflowSnapshot) {
 			s.Attempts[1].Decision, s.Attempts[1].PassStands = "waiting", false
 		}},
+		{"the confirmed merger still owes its report", withMerger},
 		{"current task wait unresolved", func(s *dispatch.WorkflowSnapshot) {
 			s.People.Waits = append(s.People.Waits, dispatch.WorkflowWait{TaskKey: new("test"), Attempt: new("attempt-test"), Current: true})
 		}},
@@ -163,6 +185,9 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 	}
 	ready := settled()
 	ready.Revision = 12
+	ready.Plan.Tasks[0].Merges = new(true)
+	ready.Attempts[0].Delivered = true
+	ready.Tasks[0].DeliveryReady = new(true)
 	if err := read(ready, 12, http.StatusConflict, "CLOSE_CHILD_OPEN"); err != nil {
 		t.Fatalf("Dispatch's recorded refusal should settle this read: %v", err)
 	}
@@ -207,6 +232,54 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 	if len(got) != 6 || got[4].ExpectedRevision != 15 || got[5].ExpectedRevision != 16 || got[4].RequestID == got[5].RequestID {
 		t.Fatalf("close requests after all tasks were cancelled = %+v, want one at each of the new evidence revisions", got)
 	}
+	for i, completed := range []bool{true, false} {
+		snapshot := settled()
+		withMerger(&snapshot)
+		snapshot.Revision = int64(17 + i)
+		merger := &snapshot.Attempts[len(snapshot.Attempts)-1]
+		if completed {
+			merger.Report = &report.Receipt{ID: "merge-receipt", Status: report.Accepted}
+		} else {
+			merger.Launches[0].EndedAt = new(time.Now())
+		}
+		if err := read(snapshot, snapshot.Revision, http.StatusOK, ""); err != nil || len(requests()) != 7+i {
+			t.Fatalf("completed=%t: close requests %+v, error %v, want closing to proceed", completed, requests(), err)
+		}
+	}
+
+	released := settled()
+	released.Revision = 19
+	released.Plan.Tasks[0].Merges = new(true)
+	released.Tasks[0].Attempt = ""
+	released.Tasks[0].DeliveryReady = new(true)
+	released.Attempts[0].Current = false
+	released.Attempts[0].Delivered = true
+	released.Attempts = append(released.Attempts, dispatch.WorkflowAttempt{
+		ID: "different-old-result", Task: "implement", TaskKey: "code", Decision: "pass",
+		Report: &report.Receipt{ID: "different-old-report", Status: report.Historical},
+	})
+	current := released
+	current.Tasks = slices.Clone(released.Tasks)
+	current.Attempts = append(slices.Clone(released.Attempts), dispatch.WorkflowAttempt{
+		ID: "later-planner", Task: "implement", TaskKey: "code", Current: true,
+	})
+	current.Tasks[0].Attempt = "later-planner"
+	if err := read(current, 19, http.StatusOK, ""); err != nil || len(requests()) != 8 {
+		t.Fatalf("later task still holds custody: error %v, close requests %+v, want no new request", err, requests())
+	}
+	released.Revision = 20
+	if err := read(released, 20, http.StatusOK, ""); err != nil || len(requests()) != 9 {
+		t.Fatalf("released task with a selected delivered result: error %v, close requests %+v, want one new request", err, requests())
+	}
+}
+
+type twoMergeRetroSpecs struct {
+	outboxSpecs
+	head string
+}
+
+func (s twoMergeRetroSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime.SpawnSpec, error) {
+	return runtime.SpawnSpec{ReviewHead: s.head}, nil
 }
 
 func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
@@ -226,6 +299,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 			ctx := t.Context()
 			const issue, project, task = custodyTestIssue, "LEGION", "generated/retro/1/default/build"
 			const revision, eventID = 10, 12
+			const rightHead = "e7a6bac7c4d1c5dda7be69c9117095c5bdb70222"
 			now := time.Now().UTC().Truncate(time.Microsecond)
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
@@ -237,6 +311,10 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 			rig := newIssueRig(t)
 			onTheClaimsStore(rig.sup, st, true)
 			rig.sup.deps.TaskClaim, rig.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+			rig.sup.deps.Specs = twoMergeRetroSpecs{head: rightHead}
+			rig.sup.deps.RoleCommits = func(_ context.Context, _ string, role claim.Role) (bool, error) {
+				return role != claim.RoleRetro, nil
+			}
 			life, err := st.OpenTreeLifecycle(ctx, rig.project, issue, treelifecycle.AuthorityWorkflow)
 			if err != nil {
 				t.Fatal(err)
@@ -376,6 +454,12 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 			if tc.keeps {
 				if got.State != supervise.StateWorking || got.Session != c.Session || got.Pending == nil || got.Pending.ID != launch.BindingID {
 					t.Fatalf("the held retro lost its bound turn after verified close: state %s, session %s, delivery %+v", got.State, got.Session, got.Pending)
+				}
+				if got.ReviewLaunchHead != rightHead || got.ReviewLaunchGeneration != got.Generation {
+					t.Fatalf("right retro launched at %s/%d, want %s/%d", got.ReviewLaunchHead, got.ReviewLaunchGeneration, rightHead, got.Generation)
+				}
+				if held, err := st.TaskProcessHeld(ctx, got); err != nil || !held {
+					t.Fatalf("the original retro launch must still hold its process after verified close: %t, %v", held, err)
 				}
 			} else if got.State != supervise.StateQueued || !got.EndedWork.Turn {
 				t.Fatalf("the stale retro still has its turn after verified close: state %s, ended work %+v", got.State, got.EndedWork)

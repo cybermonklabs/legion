@@ -46,6 +46,7 @@ const ask = z.looseObject({
     .object({
       id: key,
       ask_revision: revision,
+      deadline: timestamp.optional(),
       task_key: key.nullable(),
       attempt: z.uuid().nullable(),
       declared: personAction,

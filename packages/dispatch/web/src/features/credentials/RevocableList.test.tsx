@@ -199,6 +199,41 @@ test("a sign-in holding approve is marked, and one without is not", async () => 
   }
 });
 
+test("Sign-ins: declining confirmation keeps the sign-in, and accepting a later press revokes it", async () => {
+  const section = sections.find((entry) => entry.heading === "Sign-ins");
+  if (section === undefined) throw new Error("the Sign-ins behavior fixture is missing");
+  const user = userEvent.setup();
+  const stubs = section.stub(async () => stubs.clearList());
+  const confirm = spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  try {
+    const button = await renderSection(section);
+    const row = button.closest("tr");
+    expect(row).toBeInTheDocument();
+    const region = within(screen.getByRole("region", { name: section.heading }));
+    const description = region.getByText(/Every machine you have signed in on with/);
+    expect(description.textContent).not.toContain("`");
+    expect(within(description).getByText("agent-secrets login").tagName).toBe("CODE");
+
+    await user.click(button);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    const question = String(confirm.mock.calls[0]?.[0]);
+    expect(question).not.toContain("`");
+    expect(question).toContain("“agent-secrets login”");
+    expect(stubs.revokeCalls()).toEqual([]);
+    expect(row).toBeInTheDocument();
+
+    await user.click(button);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(stubs.revokeCalls()).toEqual([[section.rowId, keyedAttempt]]);
+    expect(await region.findByText(section.empty)).toBeInTheDocument();
+    expect(row).not.toBeInTheDocument();
+  } finally {
+    cleanup();
+    confirm.mockRestore();
+    stubs.restore();
+  }
+});
+
 for (const section of sections) {
   test(`${section.heading}: Revoke, held while its revoke is out, keeps the focus, and a second press sends nothing`, async () => {
     const user = userEvent.setup();

@@ -191,6 +191,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 	if got, want := rowsAsText(t, store, retroBesideMergeMarks), []string{"LEGION-208 true", "LEGION-209 false", "LEGION-210 true", "LEGION-211 true"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the lines of the runs = %v, want %v: LEGION-209's run started before the migration, every other run after it", got, want)
 	}
+	restorePositionalStorage(t, store)
 	before := retroBesideMergeHolds(t, store)
 	if want := map[string]string{
 		"LEGION-208": "held merging children merge 0 held children",
@@ -401,6 +402,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 		t.Fatalf("the claims' retros before the way back = %v, want %v", got, want)
 	}
 
+	restorePositionalStorage(t, store)
 	if _, err := store.Pool().Exec(ctx, wayBackOf(t, retroEndCausesVersion, "the release that ends the retro beside the merge at each move out of it")); err != nil {
 		t.Fatalf("run the way back of the retro end causes: %v", err)
 	}

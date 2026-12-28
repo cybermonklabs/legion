@@ -36,6 +36,10 @@
 // mistake it for an unnamed verdict. Per-run nodes keep each source's corrections and give the
 // verification writer a node change even when that source's newest attestation stays unchanged.
 //
+// For task-form plans this package owns task custody, launch authorization,
+// report standing, failure rounds and evidence of delivery. A caller holds the
+// issue lock across a write's read and transition; history never grants custody.
+//
 // This package and prioritystore use graphstore's vocabulary. Their table columns match
 // the corresponding columns in graph_nodes and graph_tuples.
 package workflowstore
@@ -45,6 +49,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -303,36 +308,12 @@ type StepRead struct {
 	Attempt int
 }
 
-// PlanTask stores the task's definition in the issue's selected plan. MergesSeparately is the
-// Legion daemon's decision whether a task of a positional plan merges on its own; nil is a plan
-// from a daemon that publishes none. It is not Merges, whose presence makes a plan of tasks.
-type PlanTask struct {
-	ID               string                 `json:"id"`
-	BlockID          string                 `json:"block_id,omitempty"`
-	Steps            []string               `json:"steps,omitempty"`
-	Needs            *[]string              `json:"needs,omitempty"`
-	Attesters        *[]PlanAttester        `json:"attesters,omitempty"`
-	Role             string                 `json:"role,omitempty"`
-	Type             string                 `json:"type,omitempty"`
-	Agent            string                 `json:"agent,omitempty"`
-	Model            string                 `json:"model,omitempty"`
-	Attests          []string               `json:"attests,omitempty"`
-	Workspace        *string                `json:"workspace,omitempty" enum:"issue,worktree,pod"`
-	Merges           *bool                  `json:"merges,omitempty"`
-	MergesSeparately *bool                  `json:"merges_separately,omitempty"`
-	Repository       string                 `json:"repository,omitempty"`
-	PullRequest      int                    `json:"pull_request,omitempty"`
-	ChildIssue       string                 `json:"child_issue,omitempty"`
-	QualifiedNeeds   []TaskNeed             `json:"qualified_needs,omitempty"`
-	DependencyInputs []TaskDependencyResult `json:"dependency_inputs,omitempty"`
-	FixesDefect      string                 `json:"fixes_defect,omitempty"`
-
-	Text       string                 `json:"text,omitempty"`
-	Guidance   model.PlanTaskGuidance `json:"guidance"`
-	RolePrompt *string                `json:"role_prompt" nullable:"true"`
-
-	slotKey string
-}
+// PlanTask is the saved task definition. A nil Needs or Attesters means the
+// older daemon did not state it; an explicit empty list means none are required.
+// MergesSeparately is the Legion daemon's decision whether a task of a positional plan merges on
+// its own; nil is a plan from a daemon that publishes none. It is not Merges, whose presence makes
+// a plan of tasks.
+type PlanTask report.AttemptPlanTask
 
 // PlanAttester is one step of a plan that attests a task's work: the attesting task and the place
 // of the step in it, from 1. It is model.PlanAttester, the one type of the pair in the route's

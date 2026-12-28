@@ -44,6 +44,43 @@ func openHeldUpgradePredecessor(t *testing.T) *store.Store {
 	return st
 }
 
+func openRetainedHistory(t *testing.T, st *store.Store) func() {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == migrations.RetainedTaskHistory })
+	if at < 0 {
+		t.Fatal("no retained task history migration")
+	}
+	applyMigrationsByHand(t, st, all[at:at+1])
+	return func() {
+		t.Helper()
+		block, err := migrations.WayBack(migrations.RetainedTaskHistory)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Pool().Exec(t.Context(), block); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func predecessorEntryRun(t *testing.T, st *store.Store, key string, role claim.Role) record.Run {
+	t.Helper()
+	restore := openRetainedHistory(t, st)
+	defer restore()
+	return roleEntryRun(t, st.Pool(), key, role)
+}
+
+func predecessorIssue(t *testing.T, st *store.Store, key string) *record.Issue {
+	t.Helper()
+	restore := openRetainedHistory(t, st)
+	defer restore()
+	return readIssue(t, st.Pool(), key)
+}
+
 func applyObsoleteHoldsByHand(t *testing.T, st *store.Store) {
 	t.Helper()
 	all, err := migrations.All()
@@ -140,7 +177,7 @@ func seedHeldEntryForUpgrade(t *testing.T, st *store.Store) record.Run {
 		t.Fatalf("predecessor issue %s from %s, task %s with reason %q at %s %d; want a failed-claim hold from testing at step 2",
 			state, from, taskState, reason, kind, heldPlace)
 	}
-	held := roleEntryRun(t, pool, key, role)
+	held := predecessorEntryRun(t, st, key, role)
 	if held.Mark != record.RunOpen || held.Ref.Generation() != generation || held.Ref.Task().String() != task ||
 		held.Ref.Kind() != record.PlaceStep || held.Ref.Position() != 2 || held.Entry.Entry != entry ||
 		held.Claim != token || held.Entry.Task != work {

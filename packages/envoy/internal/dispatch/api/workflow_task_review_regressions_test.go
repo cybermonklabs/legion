@@ -526,11 +526,12 @@ func TestVisiblePlanReadsConcealAQualifiedDependencyAfterPrivacyChanges(t *testi
 		t.Helper()
 		seen := map[string]bool{}
 		for _, row := range rows {
-			if row.Type != model.PlanRecordedEventType || row.IssueKey == nil || *row.IssueKey != waiter.issue.Key {
+			// No issue owns a plan's plan.recorded: the record belongs to the issue its payload names.
+			if row.Type != model.PlanRecordedEventType {
 				continue
 			}
 			plan := eventPlan(t, row.Payload)
-			if slices.Contains(wantIDs, plan.ID) {
+			if plan.Issue == waiter.issue.Key && slices.Contains(wantIDs, plan.ID) {
 				checkPlan(t, plan, plan.ID, authorized)
 				seen[plan.ID] = true
 			}
@@ -590,7 +591,13 @@ func TestVisiblePlanReadsConcealAQualifiedDependencyAfterPrivacyChanges(t *testi
 					return decodeBody[page[model.Event]](t, response).Items
 				}
 				if strings.Contains(path, "/issues/") {
-					checkEvents(t, rows(read(t, path, authorized)), authorized, original.ID, current.ID)
+					// An issue's own feed lists only the events its issue owns, so it lists neither plan record.
+					listed := rows(read(t, path, authorized))
+					if len(listed) == 0 || slices.ContainsFunc(listed, func(row model.Event) bool {
+						return row.Type == model.PlanRecordedEventType || row.IssueKey == nil || *row.IssueKey != waiter.issue.Key
+					}) {
+						t.Fatalf("the feed of %s lists %+v, want only events it owns and no plan.recorded (approved=%t)", waiter.issue.Key, listed, authorized)
+					}
 					continue
 				}
 				target := fmt.Sprintf("%s?after=%d", path, replayAfter)
@@ -654,7 +661,7 @@ func TestWorkflowSnapshotConcealsOnlyThePrivateChildBinding(t *testing.T) {
 		}
 		task := taskSlotIn(t, *view.TaskWorkflow, "delegated")
 		if task.Key != "default/delegated" || task.Ready || view.Plan.Tasks[0].ID != "delegated" || view.Plan.Tasks[1].ChildIssue != public.issue.Key ||
-			!slices.ContainsFunc(view.Children, func(child workflowChildSnapshot) bool { return child.Issue == public.issue.Key }) {
+			!slices.ContainsFunc(view.Children, func(child report.WorkflowChildSnapshot) bool { return child.Issue == public.issue.Key }) {
 			t.Fatalf("visible binding, task key or readiness changed: %s", response.Body)
 		}
 		if work := taskSlotIn(t, *view.TaskWorkflow, "work"); work.Attempt != attempt || work.Ready {
@@ -671,7 +678,7 @@ func TestWorkflowSnapshotConcealsOnlyThePrivateChildBinding(t *testing.T) {
 		if got := view.Plan.Tasks[0].ChildIssue; got != child {
 			t.Errorf("selected task child_issue = %q, want %q for approved=%t", got, child, authorized)
 		}
-		if found := slices.ContainsFunc(view.Children, func(child workflowChildSnapshot) bool { return child.Issue == private.issue.Key }); found != authorized {
+		if found := slices.ContainsFunc(view.Children, func(child report.WorkflowChildSnapshot) bool { return child.Issue == private.issue.Key }); found != authorized {
 			t.Errorf("the top-level children result does not match caller scope: %+v", view.Children)
 		}
 		if !authorized && strings.Contains(response.Body.String(), private.issue.Key) {
@@ -767,25 +774,37 @@ func TestPublicPlanEventConcealsForeignPrivateArchitect(t *testing.T) {
 		return written
 	}
 	written := write()
-	selection := dependencyEventAfter(t, tour, source.issue.Key, model.PlanRecordedEventType, beforePlan)
+	// No issue owns a plan's plan.recorded: the selection is the record of the issue its payload names.
+	selection := planEventAfter(t, tour, source.issue.Key, beforePlan)
 	storedEvents := planEventsOf(t, tour.database, source.issue.Key)
 	index := slices.IndexFunc(storedEvents, func(row recordedEvent[model.PlanRecordedEventPayload]) bool { return row.ID == selection })
 	if index < 0 {
 		t.Fatal("the new event is absent from the persisted source plan records")
 	}
 	stored := storedEvents[index]
-	if stored.IssueKey == nil || *stored.IssueKey != source.issue.Key || !reflect.DeepEqual(stored.Record.PlanRecord, written) ||
+	if stored.Record.Issue != source.issue.Key || !reflect.DeepEqual(stored.Record.PlanRecord, written) ||
 		stored.Actor.ID != legionDaemonSessionOf(holder.issue.Key) || stored.Actor.Project == nil || *stored.Actor.Project != privateProject || !stored.Actor.Proven {
 		t.Fatalf("unexpected canonical foreign plan event: %+v", stored)
 	}
-	assertTaskDependencyReceipts(t, tour, client.JS(), selection, map[string]string{consumer.issue.Key: legionProjectOf(consumer.issue.Key)})
+	// No issue owns the selection, so it wakes the source issue itself as well as the consumer, and
+	// the wake carries no session of the private architect (assertTaskDependencyReceipts).
+	selectionRecipients := map[string]string{
+		consumer.issue.Key: legionProjectOf(consumer.issue.Key),
+		source.issue.Key:   legionProjectOf(source.issue.Key),
+	}
+	assertTaskDependencyReceipts(t, tour, client.JS(), selection, selectionRecipients)
+	recordSubject := contracts.DispatchRecordSubject(legionProjectOf(source.issue.Key), source.issue.Key, model.PlanRecordedEventType)
+	if receipts := publishedDestinations(t, tour.database, selection); !slices.Contains(receipts, recordSubject) {
+		t.Fatalf("plan event %d was published to %v, want the record subject %s of the issue and project its payload names",
+			selection, receipts, recordSubject)
+	}
 	if repeated := write(); !reflect.DeepEqual(repeated, written) {
 		t.Fatalf("idempotent plan write changed the approved receipt: initial=%+v replay=%+v", written, repeated)
 	}
-	if replayed := dependencyEventAfter(t, tour, source.issue.Key, model.PlanRecordedEventType, beforePlan); replayed != selection {
+	if replayed := planEventAfter(t, tour, source.issue.Key, beforePlan); replayed != selection {
 		t.Fatalf("replaying the PUT changed the durable wake source from %d to %d", selection, replayed)
 	}
-	assertTaskDependencyReceipts(t, tour, client.JS(), selection, map[string]string{consumer.issue.Key: legionProjectOf(consumer.issue.Key)})
+	assertTaskDependencyReceipts(t, tour, client.JS(), selection, selectionRecipients)
 	marker := tour.issue(t)
 
 	check := func(t *testing.T, rows []model.Event, token string) {
@@ -795,8 +814,10 @@ func TestPublicPlanEventConcealsForeignPrivateArchitect(t *testing.T) {
 			if row.ID != selection {
 				continue
 			}
+			// The read keeps the stored row's identity: its id, sequence and owner (no issue owns it).
+			// It names no project but that of the issue its payload names, never the private one.
 			if found || row.Seq != stored.Seq || row.Notify != stored.Notify || row.Type != model.PlanRecordedEventType ||
-				row.IssueKey == nil || *row.IssueKey != source.issue.Key || row.Project != legionProjectOf(source.issue.Key) {
+				!reflect.DeepEqual(row.IssueKey, stored.IssueKey) || (row.Project != "" && row.Project != legionProjectOf(source.issue.Key)) {
 				t.Fatalf("the visible source's event identity or order changed: %+v", row)
 			}
 			found = true
@@ -805,7 +826,7 @@ func TestPublicPlanEventConcealsForeignPrivateArchitect(t *testing.T) {
 				t.Fatal(err)
 			}
 			var record model.PlanRecordedEventPayload
-			if err := json.Unmarshal(payload, &record); err != nil || !reflect.DeepEqual(record, stored.Record) {
+			if err := json.Unmarshal(payload, &record); err != nil || record.Issue != source.issue.Key || !reflect.DeepEqual(record, stored.Record) {
 				t.Fatalf("the selected plan payload changed: %s (%v)", payload, err)
 			}
 			if token == approvedToken {
@@ -868,7 +889,14 @@ func TestPublicPlanEventConcealsForeignPrivateArchitect(t *testing.T) {
 					return decodeBody[page[model.Event]](t, response).Items
 				}
 				if strings.Contains(endpoint, "/issues/") {
-					check(t, rows(endpoint), token)
+					// An issue's own feed lists only the events its issue owns, so it lists no plan record:
+					// the selection, and the foreign architect behind it, do not show there.
+					listed := rows(endpoint)
+					if len(listed) == 0 || slices.ContainsFunc(listed, func(row model.Event) bool {
+						return row.ID == selection || row.Type == model.PlanRecordedEventType
+					}) {
+						t.Fatalf("the feed of %s lists %+v, want its own events and not plan event %d (token %s)", source.issue.Key, listed, selection, token)
+					}
 					continue
 				}
 				path := fmt.Sprintf("%s?after=%d", endpoint, min(approvedAfter, limitedAfter))
@@ -1247,6 +1275,10 @@ func TestOutsideLaunchPlacementDoesNotAuthorizeAnotherHolder(t *testing.T) {
 		TeamRun: held.grant.TeamRun, Session: held.worker.Token, BindingID: held.binding,
 		ReadinessRevision: slot.ReadinessRevision, Repository: "acme/source",
 	}
+	wantStatus(t, "the source issue's daemon cannot confirm the executing team's launch",
+		source.call(t, http.MethodPut, launch, source.daemon, binding), http.StatusForbidden)
+	wantStatus(t, "an unrelated daemon cannot confirm the executing team's launch",
+		source.call(t, http.MethodPut, launch, other.daemon, binding), http.StatusForbidden)
 	confirm := func() report.Placement {
 		t.Helper()
 		answer := decodeBody[report.Confirmation](t, wantStatus(t, "confirm the placed outside launch as its actual holder",

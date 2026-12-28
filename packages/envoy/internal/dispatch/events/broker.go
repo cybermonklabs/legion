@@ -40,6 +40,27 @@ func (b *Broker) LockOwners(ctx context.Context, tx pgx.Tx, owners ...model.Even
 	return store.LockOwners(ctx, tx, locks...)
 }
 
+func IssueEligibilityNotices(ctx context.Context, db store.Queryer, blockers []string, actor model.Actor) ([]model.Event, error) {
+	if len(blockers) == 0 {
+		return nil, nil
+	}
+	rows, err := db.Query(ctx, `
+		select distinct l.issue_key from issue_links l join issues dependent on dependent.key = l.issue_key
+		where l.kind = 'blocked_by' and l.target_key = any($1) and dependent.status <> 'done'
+		order by l.issue_key`, blockers)
+	if err != nil {
+		return nil, fmt.Errorf("read the issues blocked by %v: %w", blockers, err)
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Event, error) {
+		var key string
+		if err := row.Scan(&key); err != nil {
+			return model.Event{}, err
+		}
+		return model.Event{IssueKey: &key, Type: model.IssueEligibilityChangedEventType, Actor: actor,
+			Payload: model.IssueEligibilityChangedEventPayload{Key: key}}, nil
+	})
+}
+
 func (b *Broker) Append(ctx context.Context, tx pgx.Tx, e model.Event) (model.Event, error) {
 	var appended model.Event
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
@@ -68,10 +89,16 @@ type ownerClosedAtPayload interface {
 	WithOwnerClosedAt(closedAt *time.Time) any
 }
 
+type ownerEligibilityPayload interface {
+	WithEligibility(unmet []string) any
+}
+
 const ownerClosedAtJSON = `coalesce((
 				select to_jsonb(to_char(c.at, 'YYYY-MM-DD"T"HH24:MI:SS') || rtrim(rtrim(to_char(c.at, '.US'), '0'), '.') || 'Z')
 				from (select closed_at at time zone 'UTC' as at from issues where key = $1) c),
 				'null'::jsonb)`
+
+var issueRowNewestEvent = store.IssueNewestEventID("issue.key")
 
 func (b *Broker) QueueAppend(batch *store.WriteBatch, e model.Event, appended func(model.Event)) error {
 	return b.QueueAppendWithLogins(batch, e, nil, appended)
@@ -133,28 +160,44 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		storedPayload = `jsonb_set(` + storedPayload + `, '{closed_at}', ` + ownerClosedAtJSON + `)`
 		storedClosedAt = `(payload->>'closed_at')::timestamptz`
 	}
+	storedUnmet := `null::jsonb`
+	_, takesEligibility := e.Payload.(ownerEligibilityPayload)
+	takesEligibility = takesEligibility && e.IssueKey != nil
+	if takesEligibility {
+		storedPayload = `(` + storedPayload + `) || (select jsonb_build_object('unmet_blockers', stood.unmet, 'eligible', cardinality(stood.unmet) = 0)
+			from (select ` + store.IssueUnmetBlockersOf("$1") + ` as unmet offset 0) stood)`
+		storedUnmet = `payload->'unmet_blockers'`
+	}
 	batch.Queue("", `
 		with appended as (
 			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
 			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
 				case when $4 = 'message.withdrawn' then now() end)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
-				`+storedRankRevision+` as rank_revision
+				`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers
 		), issue as (
 			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
 				updated_at = greatest(issues.updated_at, appended.created_at)
 			from appended where issues.key = $1
+			returning issues.key, issues.project_key, appended.id
+		), issue_last as (
+			insert into issue_last_event as stored (key, project_key, last_event_id)
+			select issue.key, issue.project_key, greatest(coalesce(
+				(select s.last_event_id from issue_last_event s where s.key = issue.key), `+issueRowNewestEvent+`), issue.id)
+			from issue
+			`+store.IssueLastEventOnConflict("stored")+`
 		), artifact as (
 			update artifacts set last_seq = appended.seq from appended where artifacts.id = $2
 		), project as (
 			update projects set last_seq = appended.seq from appended where projects.key = $3
 		)
-		select id, seq, created_at, thread_logins, closed_at, rank_revision from appended
+		select id, seq, created_at, thread_logins, closed_at, rank_revision, unmet_blockers from appended
 	`, args...).QueryRow(func(row pgx.Row) error {
 		var threadLogins []string
 		var closedAt *time.Time
 		var rankRevision *int64
-		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision); err != nil {
+		var unmet []string
+		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision, &unmet); err != nil {
 			return fmt.Errorf("insert event: %w", err)
 		}
 		if logins != nil {
@@ -173,6 +216,9 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		}
 		if carrier, ok := event.Payload.(ownerClosedAtPayload); ok && takesClosedAt {
 			event.Payload = carrier.WithOwnerClosedAt(closedAt)
+		}
+		if takesEligibility {
+			event.Payload = event.Payload.(ownerEligibilityPayload).WithEligibility(unmet)
 		}
 		if event.Type != "ask.opened" {
 			appended(*event)
@@ -351,6 +397,8 @@ func Quiet(e model.Event) bool {
 		if rankCaused(e.Payload) {
 			return true
 		}
+	case "project.updated":
+		return rankOrderOnly(e.Payload)
 	case "comment.anchor_refreshed", "ask.anchor_refreshed":
 		return true
 	case "ask.rewriting", "ask.rewrite_failed":
@@ -361,7 +409,7 @@ func Quiet(e model.Event) bool {
 		"user_thread_state.updated", "decision.kept", "priority.updated",
 		"project.access_changed", "access_group.changed", "issue.role_holders_changed", "project.controller_changed",
 		"deploy.written", "merge_bot.group_recorded", "merge_window.stack_lending_changed", model.GitHubRepositoryInvalidatedEvent,
-		model.StepRecordedEventType, model.PlanRecordedEventType:
+		model.StepRecordedEventType, model.PlanRecordedEventType, model.IssueEligibilityChangedEventType:
 		return true
 	case "ask.edited":
 		if quietAskEdit(e.Payload) {
@@ -496,6 +544,18 @@ func rankCaused(payload any) bool {
 		cause, _ := update["cause"].(map[string]any)
 		kind, _ := cause["kind"].(string)
 		return kind == model.IssueEventCauseRank
+	default:
+		return false
+	}
+}
+
+func rankOrderOnly(payload any) bool {
+	switch update := payload.(type) {
+	case model.ProjectRankOrderEventPayload:
+		return true
+	case map[string]any:
+		names, _ := update["changed"].([]any)
+		return len(names) == 1 && names[0] == model.ProjectRankOrderField
 	default:
 		return false
 	}

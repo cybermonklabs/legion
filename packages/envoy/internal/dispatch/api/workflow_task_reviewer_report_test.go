@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,15 +13,17 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func TestTaskReviewerReportDecidesAtBoundHead(t *testing.T) {
 	for _, tc := range []struct {
 		verdict, externalReview string
+		decision                report.TaskDecision
 		passStands              bool
 	}{
-		{verdict: "pass", externalReview: "changes_requested", passStands: true},
-		{verdict: "fail", externalReview: "approved"},
+		{verdict: "pass", externalReview: "changes_requested", decision: report.TaskPass, passStands: true},
+		{verdict: "fail", externalReview: "approved", decision: report.TaskFail},
 	} {
 		t.Run(tc.verdict, func(t *testing.T) {
 			f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"))
@@ -80,7 +83,7 @@ func TestTaskReviewerReportDecidesAtBoundHead(t *testing.T) {
 			}
 			workflow := f.workflow(t)
 			review := taskAttemptIn(t, workflow, attempt)
-			if review.Definition.Role != "reviewer" || review.Decision != tc.verdict || review.PassStands != tc.passStands || review.Report == nil ||
+			if review.Definition.Role != "reviewer" || review.Decision != tc.decision || review.PassStands != tc.passStands || review.Report == nil ||
 				review.Report.ID != receipt.ID || review.Report.Commit != taskWorkflowHead || review.Report.Verdict != tc.verdict {
 				t.Fatalf("review = %+v, want the bound %s decision at %s from receipt %s", review, tc.verdict, taskWorkflowHead, receipt.ID)
 			}
@@ -126,6 +129,19 @@ func TestTaskPlanReviewReportRequiresItsBoundCommit(t *testing.T) {
 				t.Fatalf("audit = %+v, want the configured reviewer's pass at %s from receipt %s", audit, taskWorkflowHead, receipt.ID)
 			}
 		})
+	}
+}
+
+func TestOrdinaryReviewerStillRequiresItsCommitWithACustomType(t *testing.T) {
+	t.Parallel()
+	attempt := &workflowstore.TaskAttempt{
+		TaskKey:    "audit",
+		Definition: report.AttemptPlanTask{Role: "reviewer", Type: "production"},
+	}
+	placement := &report.Placement{Revision: taskWorkflowHead}
+	_, _, _, err := taskReportDecision(&workflowstore.TaskWorkflow{}, attempt, placement, report.Facts{Verdict: "pass"}, true, true)
+	if err == nil || !strings.Contains(err.Error(), "a review task requires the commit it reviewed") {
+		t.Fatalf("ordinary reviewer report without its commit: %v", err)
 	}
 }
 

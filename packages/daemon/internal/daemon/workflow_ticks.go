@@ -81,6 +81,17 @@ func (w *workflowRuntime) tickEntrySweep(ctx context.Context) {
 }
 
 func (w *workflowRuntime) applyEntrySweep(ctx context.Context, at time.Time) {
+	var candidates []string
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		candidates, err = w.admission.EntrySweepCandidates(ctx, tx)
+		return err
+	}); err != nil {
+		w.log.Warn("read the possible retained step entries for the entry sweep failed", "error", err)
+	}
+	if len(candidates) != 0 {
+		ctx = w.admission.ReadTaskAdmission(ctx, candidates)
+	}
 	owed, err := w.owesEntryWork(ctx)
 	if err != nil {
 		w.log.Warn("read whether any role is owed the work of its phase entry failed", "error", err)

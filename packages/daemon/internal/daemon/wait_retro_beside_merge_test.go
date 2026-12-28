@@ -128,7 +128,7 @@ func (w *retroWaitWalk) storedWait(id string) storedRetroWait {
 	var s storedRetroWait
 	if err := w.r.st.Pool().QueryRow(context.Background(), `select kind, task, place, starts, claim, run, declared_wait ? 'endedAt',
 		coalesce(declared_wait->>'endCause', ''), coalesce(declared_wait->>'endedBy', '')
-		from step_starts where issue = $1 and declared_wait->>'id' = $2`, w.r.key, id).
+		from retained_runs where issue = $1 and declared_wait->>'id' = $2`, w.r.key, id).
 		Scan(&s.kind, &s.task, &s.place, &s.starts, &s.claim, &s.mark, &s.ended, &s.cause, &s.by); err != nil {
 		t.Fatalf("read the run of wait %s of %s: %v", id, w.r.key, err)
 	}

@@ -40,6 +40,16 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 			add(blocker)
 		}
 	}
+	declared := facts.BlockerWaiters
+	slices.Sort(declared)
+	if rows, err = loadMissing(ctx, tx, store, project, declared, rows); err != nil {
+		return WaitReads{}, err
+	}
+	for _, key := range declared {
+		for _, blocker := range UnfinishedStarted(rows, key) {
+			add(blocker)
+		}
+	}
 	parents := record.StartedParents(issues, facts.Owed)
 	for _, parent := range parents {
 		for _, child := range facts.StartedParentWaits[parent].Open {
@@ -51,6 +61,24 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 	parents = slices.Compact(parents)
 	reads.ParentKeys = parents
 	return reads, nil
+}
+
+// UnfinishedStarted names the blockers of a started issue that are not done.
+// No merge ends a blocked_by wait: a link waits for its blocker to be done.
+func UnfinishedStarted(rows map[string]Row, key string) []string {
+	unfinished := []string{}
+	for _, blocker := range rows[key].Blockers {
+		if row, ok := rows[blocker]; !ok || row.Status != record.DoneStatus {
+			unfinished = append(unfinished, blocker)
+		}
+	}
+	return unfinished
+}
+
+// Blocking is what holds a declared wait of a started issue: the blockers
+// UnfinishedStarted names.
+func Blocking(rows map[string]Row, issue record.Issue) []string {
+	return UnfinishedStarted(rows, issue.Key)
 }
 
 func waitedOnJudgement(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,

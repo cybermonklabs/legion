@@ -143,7 +143,7 @@ func TestAPlanRolesReviewStepMovesNoCommitOutsideItsFences(t *testing.T) {
 				t.Fatalf("the critic's second entry is %d holding the commit %q, want an entry above %d holding %s", second.Entry, second.ReviewedHead, first.Entry, stepCommitX)
 			}
 			if tc.taskless {
-				if _, err := pool.Exec(t.Context(), "update step_starts set entry_task = '' where issue = $1 and generation = $2 and task = 'a' and kind = 'step' and place = 2 and entry = $3", key, int64(gen), second.Entry); err != nil {
+				if _, err := pool.Exec(t.Context(), "update retained_runs set entry_task = '' where issue = $1 and generation = $2 and task = 'a' and kind = 'step' and place = 2 and entry = $3", key, int64(gen), second.Entry); err != nil {
 					t.Fatalf("take the task off the critic's run: %v", err)
 				}
 			}

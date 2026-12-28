@@ -19,7 +19,9 @@ body: >-
   answer to an identical cancellation write for a plan version and refuse changed cancellations.
   Re-adding a task clears its previous cancellation reason. Block schema 24 lets plan documents
   name defect reports. A writer's results read can append `pull_request.finalized` when it stores
-  an attributed pull request in a final state.
+  an attributed pull request in a final state. A newer unprotected `pull_request.finalized` for the
+  same merge takes the credit back from the earlier protected one, and the wait on that merge holds
+  again until a protected outcome follows.
 time: 2026-12-25T05:45:52Z
 custom:
   Issue: INFRA-3570

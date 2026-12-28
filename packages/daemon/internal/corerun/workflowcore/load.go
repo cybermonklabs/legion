@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -57,13 +58,18 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err != nil {
 		return workflow.State{}, err
 	}
+	assignments, err := c.store.AssignmentsFor(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return workflow.State{}, err
+	}
 	owed, err := owedOn(ctx, tx, issue.Project, issue.Key, kept.Effects)
 	if err != nil {
 		return workflow.State{}, err
 	}
 	s := workflow.State{Issue: issue.Key, Tree: issue.Tree, Generation: int64(issue.Generation), Owner: string(owner),
 		Lingers: lingers, MergerOwed: issue.MergerCompletionOwed, Attests: stored != nil && stored.TaskAttestations,
-		MovedAt: TimeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted,
+		OwnerAlone: experiment.GroupOf(assignments[issue.Key]).OwnerAlone(),
+		MovedAt:    TimeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted,
 		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait),
 		AwaitingPerson: issue.Awaiting != nil, OwnState: string(issue.OwnState)}
 	if issue.ChildrenWaitedAt != nil {

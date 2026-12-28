@@ -133,6 +133,64 @@ func TestANoticeCarriesWhatTheCoreNames(t *testing.T) {
 	}
 }
 
+func TestTheLoaderKeepsOwnerAloneSeparateFromAttestationFormat(t *testing.T) {
+	t.Parallel()
+	at := epoch.Add(-time.Hour)
+	assigned := record.Assignment{Experiment: "planning", Unit: "issue", Variant: "solo", Mode: "on", DrawnAt: &at, Plan: "owner-alone"}
+	carried := assigned
+	carried.Carried = true
+	tree := assigned
+	tree.Unit = "tree"
+	for _, tc := range []struct {
+		name        string
+		assignments []record.Assignment
+		run         string
+		ownerAlone  bool
+		attests     bool
+	}{
+		{name: "assigned historical run", assignments: []record.Assignment{assigned}, run: "historical", ownerAlone: true},
+		{name: "unassigned historical run", run: "historical"},
+		{name: "unassigned carried plan", run: "carried"},
+		{name: "carried assignment", assignments: []record.Assignment{carried}, run: "carried"},
+		{name: "tree assignment", assignments: []record.Assignment{tree}, run: "historical"},
+		{name: "blank plan marker", assignments: []record.Assignment{{Experiment: "planning", Unit: "issue", Carried: true}}},
+		{name: "ordinary assignment takes precedence", assignments: []record.Assignment{
+			assigned, {Experiment: "earlier", Unit: "issue", Variant: "ordinary", Mode: "on", DrawnAt: &at, Plan: "default"},
+		}, run: "historical"},
+		{name: "assigned new run", assignments: []record.Assignment{assigned}, run: "new", ownerAlone: true, attests: true},
+		{name: "unassigned new run", run: "new", attests: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, phase.Reviewing)
+			records := record.NewStore()
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				n, err := records.PutAssignments(ctx, tx, issueKey, tc.assignments)
+				if err != nil {
+					return err
+				}
+				if n != len(tc.assignments) {
+					return fmt.Errorf("recorded %d assignments, want %d", n, len(tc.assignments))
+				}
+				switch tc.run {
+				case "historical", "new":
+					return records.MarkRunStarted(ctx, tx, issueKey, 7, issueKey, at, tc.run == "new")
+				case "carried":
+					if err := records.MarkRunStarted(ctx, tx, issueKey, 6, issueKey, at, false); err != nil {
+						return err
+					}
+					return records.CarryRunRules(ctx, tx, issueKey, 6, 7)
+				}
+				return nil
+			})
+			got := r.load(workflow.Event{})
+			if got.OwnerAlone != tc.ownerAlone || got.Attests != tc.attests {
+				t.Errorf("loaded OwnerAlone = %t and Attests = %t, want %t and %t", got.OwnerAlone, got.Attests, tc.ownerAlone, tc.attests)
+			}
+		})
+	}
+}
+
 func TestTheRetrosRatingAndALateReportReachTheirStepRecords(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Planning)

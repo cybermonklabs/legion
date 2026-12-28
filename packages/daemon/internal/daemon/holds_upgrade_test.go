@@ -3,9 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"slices"
 	"testing"
 	"time"
 
@@ -88,6 +86,10 @@ func heldEntryRecovery(t *testing.T, existingDebt, existingStart bool) {
 			t.Fatalf("before boot %d, start %d replaced the retained start %d", boot, id, queuedID)
 		} else {
 			queuedID = id
+		}
+		var refusals int
+		if err := pool.QueryRow(ctx, `select refusals from outbox where id=$1`, queuedID).Scan(&refusals); err != nil || refusals != 0 {
+			t.Fatalf("before boot %d, retained start %d has refusal count %d, error %v; want zero", boot, queuedID, refusals, err)
 		}
 		if got := heldUpgradeStartSnapshot(t, pool, queuedID); queuedSnapshot != "" && got != queuedSnapshot {
 			t.Fatalf("before boot %d, start %d changed: before %s; after %s", boot, queuedID, queuedSnapshot, got)
@@ -236,7 +238,7 @@ func heldEntryWithPhasesRow(t *testing.T, completed bool) {
 		t.Fatalf("the predecessor has %d implementer phases rows at step %d, completed_at at the zero time %v; want one, at the zero time %v",
 			rows, place, zeroTime, !completed)
 	}
-	held := roleEntryRun(t, pool, key, role)
+	held := predecessorEntryRun(t, st, key, role)
 	if held.Mark != record.RunOpen || held.Ref.Generation() != generation || held.Ref.Task().String() != task ||
 		held.Ref.Kind() != record.PlaceStep || held.Ref.Position() != place || held.Entry.Entry != entry ||
 		held.Claim != token || held.Entry.Task != work {
@@ -531,7 +533,7 @@ func stoppedTaskAtNoActCopy(t *testing.T, originUnknown bool, want [3]string) {
 func heldUpgradeStartSnapshot(t *testing.T, pool *store.Pool, id int64) string {
 	t.Helper()
 	var snapshot string
-	if err := pool.QueryRow(t.Context(), `select (to_jsonb(o) - 'write_mark')::text from outbox o where id=$1`, id).Scan(&snapshot); err != nil {
+	if err := pool.QueryRow(t.Context(), `select (jsonb_build_object('refusals', 0) || (to_jsonb(o) - 'write_mark'))::text from outbox o where id=$1`, id).Scan(&snapshot); err != nil {
 		t.Fatalf("read start %d: %v", id, err)
 	}
 	return snapshot
@@ -729,23 +731,17 @@ func TestAHeldAgentWaitAfterACompletedVisitGetsItsHeldStartThroughTheMigration(t
 		}); err != nil {
 			return err
 		}
-		runs, err := records.OpenRuns(ctx, tx, []string{key})
-		if err != nil {
-			return err
-		}
-		open := slices.IndexFunc(runs, func(run record.Run) bool { return run.Role == role })
-		if open < 0 {
-			return errors.New("the seed has no open testing run")
-		}
-		run := runs[open]
-		if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+		var started time.Time
+		if err := tx.QueryRow(ctx, `update step_starts set run = 'ended' where issue = $1 and generation = $2
+			and task = $3 and kind = 'step' and place = $4 and role = $5 and run = 'open' returning started_at`,
+			key, generation, task, place, role).Scan(&started); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, verdict, step_task, step_place)
 			values ($1, $2, $3, '', '', $4, $5)`, key, string(role), string(token), task, place); err != nil {
 			return err
 		}
-		completed, waited := run.StartedAt.Add(time.Second), run.StartedAt.Add(2*time.Second)
+		completed, waited := started.Add(time.Second), started.Add(2*time.Second)
 		if _, err := tx.Exec(ctx, `update phases set completed_at=$5 where (issue, role, step_task, step_place)=($1, $2, $3, $4)`,
 			key, string(role), task, place, completed); err != nil {
 			return err
@@ -758,7 +754,7 @@ func TestAHeldAgentWaitAfterACompletedVisitGetsItsHeldStartThroughTheMigration(t
 			where key=$1 and generation=$2`, key, generation); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `insert into issue_holds(issue,held_at) values ($1,$2)`, key, waited)
+		_, err := tx.Exec(ctx, `insert into issue_holds(issue,held_at) values ($1,$2)`, key, waited)
 		return err
 	}); err != nil {
 		t.Fatalf("load the predecessor's held wait for the tester after a completed visit: %v", err)

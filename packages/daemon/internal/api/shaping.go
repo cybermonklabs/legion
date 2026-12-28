@@ -214,7 +214,7 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		if strip < entryNumber(replacesContract) {
 			registration.Replaces = ""
 		}
-		if strip < entryNumber(watchedWorkflowsContract) {
+		if strip < entryNumber(watchedWorkflowsContract) || strip >= entryNumber(daemonSlackAndWatchedWorkflowsGoneContract) {
 			registration.WatchedWorkflows = nil
 		}
 		if strip < entryNumber(repositoryRoleContract) {
@@ -1161,6 +1161,17 @@ func withoutDeliveryRank(state State) (State, bool) {
 	moved := state.Admission.Rank != nil
 	state.Admission.Rank = nil
 	return state, moved
+}
+
+func withoutRankRevision(state State) (State, bool) {
+	rank := state.Admission.Rank
+	if rank == nil || rank.Revision == 0 {
+		return state, false
+	}
+	cleared := *rank
+	cleared.Revision = 0
+	state.Admission.Rank = &cleared
+	return state, true
 }
 
 func withLegacyRootRank(issue Issue) Issue {

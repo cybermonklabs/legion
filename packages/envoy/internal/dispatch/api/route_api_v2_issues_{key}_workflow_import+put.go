@@ -16,7 +16,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/import", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/import", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight:       sightPath,
 		Description: "Convert the issue's earlier daemon work under one import identity. The issue's daemon supplies its exact plan, attempts, launches, reports and pending work. An identical retry returns the saved import. A different import cannot replace converted work.",
 		Handler:     s.importTaskWorkflow, Resource: "workflow-import", Kind: kindItem,
@@ -115,10 +115,18 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, issue string, impo
 			}
 			continue
 		}
-		if attempt == nil || !attempt.Current || attempt.Report == nil || converted.Decision != "" {
+		if attempt == nil || attempt.Report == nil || converted.Decision != "" {
 			continue
 		}
 		receipt := *attempt.Report
+		if !attempt.Current {
+			// R34: the undecided report of a superseded or cancelled attempt is history only, with no
+			// decision and no defect.
+			if err := settleImportedReceipt(ctx, tx, receipt, report.Historical); err != nil {
+				return err
+			}
+			continue
+		}
 		launch, err := workflowstore.ReadRunLaunch(ctx, tx, issue, attempt.ID, int64(receipt.Launch))
 		if err != nil {
 			return err
@@ -127,7 +135,8 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, issue string, impo
 			return workflowstore.ErrTaskStale
 		}
 		if !workflow.Open || launch.Retired {
-			if err := workflowstore.SetRunReportDisposition(ctx, tx, receipt, report.Historical, ""); err != nil {
+			// History only: the receipt keeps the converted empty decision and records no defect.
+			if err := settleImportedReceipt(ctx, tx, receipt, report.Historical); err != nil {
 				return err
 			}
 			continue
@@ -154,20 +163,49 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, issue string, impo
 	return nil
 }
 
+// settleImportedReceipt sets the state of a receipt that the cutover import converted. The import
+// proves the receipt's placed launch before it calls this. It does not use
+// workflowstore.SetRunReportDisposition: that guard is for a live task launch's own report, which
+// can only be applied, and never from a retired launch. The import makes the report of a closed
+// workflow, a retired launch or a non-current attempt history only, and applies the legacy review
+// of a current attempt, whose imported launch is retired by design.
+func settleImportedReceipt(ctx context.Context, tx pgx.Tx, receipt report.Receipt, state string) error {
+	_, err := tx.Exec(ctx, `update workflow_run_reports set state = $2, reason = '' where id = $1`, receipt.ID, state)
+	return err
+}
+
+// importedReviewHistorical applies R34 to a converted legacy review: the review of a cancelled or
+// superseded attempt stays history only. It is taskReportFor's historical test without the
+// launch's retirement, because the import retires every legacy review's launch by design. A
+// closed workflow, a stopped or cancelled task, an attempt that no longer holds its task, or a
+// later launch of the same attempt makes the review history. The held-retro exception does not
+// apply, because only a reviewer's attempt carries a legacy review.
+func importedReviewHistorical(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, receipt report.Receipt) bool {
+	slot := workflow.Slot(attempt.TaskKey)
+	latest := attempt.LatestLaunch()
+	current := attempt.Current && latest != nil && uint64(latest.Number) == receipt.Launch
+	return !current || !workflow.Open || slot != nil && (slot.ClosedAt != nil || slot.Cancelled)
+}
+
+// settleImportedReview applies a converted legacy approval only while its attempt and launch are
+// current. Otherwise the review stays history only, with no decision and no defect.
 func settleImportedReview(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, converted workflowstore.TaskImportAttempt) error {
 	if converted.LegacyReviewID <= 0 || converted.Decision != "" || attempt == nil || attempt.Definition.Role != "reviewer" ||
 		converted.LegacyTask == "" || converted.LegacyPlace <= 0 || converted.Report == nil {
 		return workflowstore.ErrTaskStale
 	}
-	if !workflow.Open || !attempt.Current {
-		return nil
-	}
 	receipt, err := workflowstore.ReadRunReport(ctx, tx, workflow.Issue, attempt.ID, converted.Report.ID)
 	if err != nil {
 		return err
 	}
+	if receipt.Status != report.Historical {
+		return workflowstore.ErrTaskStale
+	}
+	if importedReviewHistorical(workflow, attempt, receipt) {
+		return nil
+	}
 	ref := receipt.PullRequest
-	if receipt.Status != report.Historical || receipt.HandoffID == "" || receipt.HandoffVersion <= 0 ||
+	if receipt.HandoffID == "" || receipt.HandoffVersion <= 0 ||
 		receipt.Session == "" || receipt.Verdict != "pass" || !commitid.Valid(receipt.Commit) ||
 		ref == nil || ref.Number <= 0 || workflow.Repository == nil || !strings.EqualFold(ref.Repository, *workflow.Repository) {
 		return workflowstore.ErrTaskStale
@@ -205,7 +243,7 @@ func settleImportedReview(ctx context.Context, tx pgx.Tx, workflow *workflowstor
 	if err != nil || decision != "pass" {
 		return err
 	}
-	if err := workflowstore.SetRunReportDisposition(ctx, tx, receipt, report.Applied, ""); err != nil {
+	if err := settleImportedReceipt(ctx, tx, receipt, report.Applied); err != nil {
 		return err
 	}
 	receipt.Status = report.Applied

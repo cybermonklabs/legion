@@ -19,7 +19,7 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 
 The header of `scripts/e2e/task-copies.sh` holds the full walk of each check and the full text of each control.
 The driver is `packages/daemon/internal/daemon/task_copies_live_test.go`.
-It shares the run around its checks (`liveTasksRun`) with the driver of [`tasks.sh`](./tasks.md#taskssh).
+It runs its checks in `liveTasksRun`, in `internal/daemon/tasks_live_test.go`.
 
 ## Prerequisites
 
@@ -54,7 +54,7 @@ Each check prints `== <name>`, notes indented by three spaces, and one result li
 
 The first result that is not `ok` ends the run.
 The run boots one daemon over two issues of one project.
-Both issues get the example plan of [`tasks.sh`](./tasks.md#the-four-issues).
+Both issues get the same example plan.
 On the second issue, `a` and `c` each change the one line of `x.txt` that `main` holds.
 
 | check | what it holds |

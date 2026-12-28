@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -51,6 +52,22 @@ func sweptStarts(t *testing.T, pool *store.Pool, issue string) []sweptStart {
 		t.Fatalf("list the start rows of %s: %v", issue, err)
 	}
 	return starts
+}
+
+func useRetainedSweepPlan(admission *admit.Admission, member record.Issue) {
+	admission.UseTaskAdmission(func(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+		if issue != member.Key {
+			return dispatch.WorkflowSnapshot{}, nil
+		}
+		return dispatch.WorkflowSnapshot{
+			Issue: issue, Project: member.Project, Open: true, Labeled: true,
+			Revision: max(member.LastDispatchSeq, 1), Status: member.DispatchStatus,
+			Plan: &dispatch.WorkflowPlan{
+				ID: workflow.PlanID(issue, member.Generation), Generation: int64(member.Generation),
+				Tasks: []dispatch.WorkflowTask{{ID: "default"}},
+			},
+		}, nil
+	}, func(string) {})
 }
 
 func TestTheEntrySweepTickConvergesARoleBehindItsEntry(t *testing.T) {
@@ -105,6 +122,7 @@ func TestTheEntrySweepTickConvergesARoleBehindItsEntry(t *testing.T) {
 	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()}, log, w.workflowCore)
 	admission := admit.New(records, engine, 1, sweepProject, log)
+	useRetainedSweepPlan(admission, member)
 	w.engine, w.admission, w.handlers = engine, admission, []intake.Handler{engine, admission}
 	swept := func() (n int) {
 		t.Helper()
@@ -211,6 +229,7 @@ func TestTheEntrySweepAppliesNoFactWhileNoRoleIsBehindItsEntry(t *testing.T) {
 	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, sweepProject, log)
+	useRetainedSweepPlan(admission, member)
 	w := &workflowRuntime{
 		pool: pool, records: tickRecords(), admission: admission, handlers: []intake.Handler{engine, admission},
 		dispatchProject: sweepProject, bootID: "test-boot", log: log, entrySweep: 10 * time.Millisecond,
@@ -320,6 +339,7 @@ func TestTheEntrySweepAppliesNoFactForARolePastThePhaseItsIssueStandsIn(t *testi
 	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, sweepProject, log)
+	useRetainedSweepPlan(admission, member)
 	w := &workflowRuntime{
 		pool: pool, records: tickRecords(), admission: admission, handlers: []intake.Handler{engine, admission},
 		dispatchProject: sweepProject, bootID: "test-boot", log: log, entrySweep: 10 * time.Millisecond,

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -48,7 +49,6 @@ type specs struct {
 	variants                func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error)
 	designSteps             []record.DesignStep
 	productionCheck         claim.Role
-	slackChannels           []string
 	commitIssueTrailerRepos []ghrepo.Repository
 	same                    func(a, b string) bool
 	identity                func(ctx context.Context, app appauth.AppRole, role claim.Role, repository ghrepo.Repository) (runtime.GitIdentity, error)
@@ -64,6 +64,7 @@ type specs struct {
 	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
 	prepareReview           func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
 	reviewGit               string
+	reviewFetchRepo         func(ghrepo.Repository) ghrepo.Repository
 	roleFile                func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
 	controllerRoleFile      func(ctx context.Context) (prompts.RepositoryRole, error)
 	repositoryRoles         func(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error)
@@ -232,17 +233,35 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	spec.IssueTrailer = s.issueTrailer(spec.Repository, issue)
 	if exact {
 		spec.ReviewHead = task.Placement.Revision
-		if taskBriefIsReview(task.Definition) {
-			spec.ReviewBase = task.ReviewBase
-		}
-		if spec.ReviewBase == "" {
+		reviewTask := taskUsesReviewRange(task.Definition)
+		spec.ReviewTask = &reviewTask
+		baseCommit := ""
+		if reviewTask || !s.hostWorkspaces {
 			for _, pull := range task.Snapshot.PullRequests {
-				if pull.Number == task.Placement.PullRequest && strings.EqualFold(pull.Repository, task.Placement.Repository) &&
-					commitid.Valid(pull.Base) {
-					spec.ReviewBase = pull.Base
-					break
+				if pull.Number != task.Placement.PullRequest || !strings.EqualFold(pull.Repository, task.Placement.Repository) ||
+					reviewTask && pull.Head != spec.ReviewHead {
+					continue
 				}
+				baseCommit = pull.BaseCommit
+				if reviewTask {
+					spec.ReviewBaseRef = pull.Base
+				}
+				break
 			}
+		}
+		if reviewTask && task.ConfirmedReviewBase != nil {
+			baseCommit = *task.ConfirmedReviewBase
+		}
+		if reviewTask && task.ReviewComparison != nil {
+			evidence, err := json.Marshal(task.ReviewComparison)
+			if err != nil {
+				return runtime.SpawnSpec{}, fmt.Errorf("encode the recorded review comparison: %w", err)
+			}
+			spec.ReviewComparison = string(evidence)
+		}
+		if len(baseCommit) == len(spec.ReviewHead) && commitid.Valid(baseCommit) {
+			spec.ReviewBase = baseCommit
+			spec.ReviewCheckoutOnly = !reviewTask
 		}
 	}
 	var reviewerEnv map[string]string
@@ -304,6 +323,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		spec.Env[runtime.RoleIdentitiesVariable] = runtime.RoleIdentities(identities)
 	}
 	maps.Copy(spec.Env, reviewerEnv)
+	if resolved.source == stepplan.SourcePlan && resolved.def.Type != "" {
+		spec.Env[runtime.RoleTypeVariable] = string(resolved.def.Type)
+	}
 	return spec, nil
 }
 
@@ -332,11 +354,21 @@ func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec 
 			return nil, fmt.Errorf("prepare review of %s: %w", c.Token, err)
 		}
 	}
-	return map[string]string{
+	env := map[string]string{
 		workspace.ReviewHeadEnv:    spec.ReviewHead,
 		workspace.ReviewBaseEnv:    spec.ReviewBase,
 		workspace.ReviewGitExecEnv: executable,
-	}, nil
+	}
+	if spec.ReviewBaseRef != "" {
+		env[workspace.ReviewBaseRefEnv] = spec.ReviewBaseRef
+	}
+	if spec.ReviewComparison != "" {
+		env[workspace.ReviewComparisonEnv] = spec.ReviewComparison
+	}
+	if spec.ReviewHead != "" && s.reviewFetchRepo != nil {
+		env[workspace.ReviewFetchRepoEnv] = s.reviewFetchRepo(spec.Repository).String()
+	}
+	return env, nil
 }
 
 func (s specs) roleIdentities(ctx context.Context, c supervise.Claim, repository ghrepo.Repository, app appauth.AppRole, own runtime.GitIdentity) (map[claim.Role]runtime.GitIdentity, error) {
@@ -454,7 +486,7 @@ var stallLimitVariables = []string{
 }
 
 func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *runtime.PluginInstall {
-	if runtime.Of(backend) == runtime.BackendClaude || s.runtimeName != "kubernetes" || s.plugins == nil {
+	if runtime.Of(backend) != runtime.BackendOmp || s.runtimeName != "kubernetes" || s.plugins == nil {
 		return nil
 	}
 	if (c.Session == "" || c.PluginContract == api.DaemonAPIVersion()) && c.SessionLost != supervise.SessionLossResumeDirectoryUnknown {
@@ -481,9 +513,6 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 		return runtime.SpawnSpec{}, err
 	}
 	addressing := DesignGateFragment(s.designSteps) + " " + RepositoriesSentence(s.ownersOf(resolved.app))
-	if len(s.slackChannels) > 0 {
-		addressing += " " + SlackChannelsFragment(s.slackChannels)
-	}
 	return runtime.SpawnSpec{
 		Env:     map[string]string{},
 		Secrets: maps.Clone(s.secrets),
@@ -499,7 +528,7 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 
 func ControllerPromptPaths(composer *prompts.Composer, headless bool, mode prompts.RepositoryRoleMode) ([]string, error) {
 	if mode == prompts.Replace {
-		return composer.ControllerWorkingWithLegion(headless)
+		return composer.ControllerReplacedPromptPaths(headless)
 	}
 	return composer.ControllerPromptPaths(headless)
 }
@@ -510,11 +539,11 @@ func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode promp
 	}
 	switch resolved.source {
 	case stepplan.SourceLegion:
-		compose := s.prompts.Compose
 		if mode == prompts.Replace {
-			compose = s.prompts.WorkingWithLegion
+			parts, err := s.prompts.ComposeReplaced(c.Role)
+			return parts.RolePromptPaths, err
 		}
-		parts, err := compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
+		parts, err := s.prompts.Compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
 		return parts.RolePromptPaths, err
 	case stepplan.SourcePlan:
 		file, err := writePlanRolePrompt(s.stateDir, c.Token, resolved.prompt, s.paneModes)
@@ -592,7 +621,7 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 		return fragment
 	}
 	fragment += " " + fmt.Sprintf("The daemon changed your issue's repository from %s at %s. "+
-		"Your issue's branch and your issue's pull request are on %s. "+
+		"Your task's branch and your issue's pull request are on %s. "+
 		"Your work on this issue is on %s now.",
 		corrected.Before, corrected.At.UTC().Format(time.RFC3339), corrected.Before, repo.String())
 	switch len(corrected.PullRequests) {
@@ -700,14 +729,4 @@ func ModelsFragment(models []string) string {
 		return "This deployment lists no model, so a role of your plan names none and starts on the default model."
 	}
 	return "The models of this deployment, which a role of your plan can name: " + strings.Join(models, ", ") + "."
-}
-
-func SlackChannelsFragment(channels []string) string {
-	named := make([]string, 0, len(channels))
-	for _, channel := range channels {
-		named = append(named, "`"+channel+"`")
-	}
-	return "Slack channels: " + strings.Join(named, ", ") +
-		": your session hears each one's app mentions while it holds the controller role; answer each in its thread, " +
-		"and nothing from any other channel."
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -33,7 +34,7 @@ type composedFailedReview struct {
 	implementation     report.Receipt
 	failure            report.Receipt
 	appApproval        githubReviewAnswer
-	ownerPrompts       <-chan shimwire.Prompt
+	ownerPrompts       <-chan composedOwnerAcceptance
 }
 
 type composedReviewInput struct {
@@ -183,9 +184,9 @@ func composedReviewPassSecond(t *testing.T, name string, ciOK, mergeBeforeComple
 	accepted := f.report(reviewer, report.Facts{Summary: "The widget correction passes review", Commit: pull.head, Verdict: "pass", Body: `{"finding":"Widget case now covered"}`})
 	requireAssessment("after-authored-pass-with-checks-pending", &accepted, !ciOK, reason, pending...)
 	starts := []composedWorkerStart{r.work.start, r.review.start, r.next.start, reviewer.start}
-	requireOwner := func(label string) {
+	requireOwner := func(label string) composedOwnerAcceptance {
 		t.Helper()
-		f.observeOwnerAcceptance(label, pull, accepted, r.ownerPrompts)
+		return f.observeOwnerAcceptance(label, pull, accepted, r.ownerPrompts)
 	}
 	if !ciOK && !t.Failed() {
 		requireOwner("owner-start-before-merge-checks-conclude")
@@ -200,6 +201,9 @@ func composedReviewPassSecond(t *testing.T, name string, ciOK, mergeBeforeComple
 			f.landDeliveryPull(listener, "merged-while-review-waits", pull, true)
 			f.waitForMergedReviewChecks(pull)
 			requireAssessment("merged-while-ci-ok-queued", &accepted, false, reason, pending...)
+			if state := f.readClose("close-held-while-ci-ok-queued", pull.issue); state.State != "open" || state.Disposition != nil {
+				t.Fatalf("the protected merge closed %s while required ci-ok was queued: %+v", pull.issue, state)
+			}
 		}
 		f.reviewPassChecks(listener, pull, []composedReviewCheck{{name: "ci-ok", state: "completed", conclusion: "success", id: 831}})
 		testwait.WithinPolling(t, 20*time.Second, testwait.Poll, "Dispatch to settle the same review after ci-ok", func() bool {
@@ -218,7 +222,10 @@ func composedReviewPassSecond(t *testing.T, name string, ciOK, mergeBeforeComple
 	requireAssessment("after-pending-required-check-concludes", &accepted, true, reason, pending...)
 	if !t.Failed() {
 		if ciOK {
-			requireOwner("owner-start-after-ci-ok-concludes")
+			frame := requireOwner("owner-start-after-ci-ok-concludes")
+			if mergeBeforeCompletion {
+				f.reportOwnerAcceptanceAndObserveClose(pull, frame)
+			}
 		}
 		f.finish(starts, []report.Receipt{r.implementation, r.failure, second, accepted})
 	}
@@ -246,7 +253,12 @@ func (f *composedOutside) waitForMergedReviewChecks(pull composedPull) {
 	})
 }
 
-func (f *composedOutside) watchOwnerPrompts(issue string) <-chan shimwire.Prompt {
+type composedOwnerAcceptance struct {
+	shimwire.Prompt
+	stream *shim
+}
+
+func (f *composedOutside) watchOwnerPrompts(issue string) <-chan composedOwnerAcceptance {
 	t := f.t
 	t.Helper()
 	owner := f.home.architects[issue]
@@ -258,7 +270,7 @@ func (f *composedOutside) watchOwnerPrompts(issue string) <-chan shimwire.Prompt
 	address := built.address
 	built.mu.Unlock()
 	stream := dialShim(t, address, owner.launch.BootToken)
-	acceptance := make(chan shimwire.Prompt, 1)
+	acceptance := make(chan composedOwnerAcceptance, 1)
 	stream.serve(func() {
 		for {
 			line, err := stream.lines.ReadBytes('\n')
@@ -280,7 +292,7 @@ func (f *composedOutside) watchOwnerPrompts(issue string) <-chan shimwire.Prompt
 				stream.send(shimwire.AgentStart{DeliveryID: frame.DeliveryID})
 				if launch := frame.TaskLaunch; launch != nil && strings.Contains(launch.Task, "#"+composedReviewOwner+"@") {
 					select {
-					case acceptance <- frame:
+					case acceptance <- composedOwnerAcceptance{Prompt: frame, stream: stream}:
 					case <-t.Context().Done():
 						return
 					}
@@ -294,12 +306,12 @@ func (f *composedOutside) watchOwnerPrompts(issue string) <-chan shimwire.Prompt
 	return acceptance
 }
 
-func (f *composedOutside) observeOwnerAcceptance(label string, pull composedPull, review report.Receipt, prompts <-chan shimwire.Prompt) {
+func (f *composedOutside) observeOwnerAcceptance(label string, pull composedPull, review report.Receipt, prompts <-chan composedOwnerAcceptance) composedOwnerAcceptance {
 	t := f.t
 	t.Helper()
 	owner := f.home.architects[pull.issue]
 	f.workflow(label+"-awaited", pull.issue)
-	var frame shimwire.Prompt
+	var frame composedOwnerAcceptance
 	testwait.WithinPolling(t, 20*time.Second, testwait.Poll, "the assigned architect to start acceptance on "+pull.issue, func() bool {
 		select {
 		case frame = <-prompts:
@@ -331,6 +343,47 @@ func (f *composedOutside) observeOwnerAcceptance(label string, pull composedPull
 		"session": owner.session, "claim": owner.launch.Claim, "launch": launch, "review": review.ID,
 		"head": pull.head, "delivery": frame.DeliveryID,
 	})
+	return frame
+}
+
+func (f *composedOutside) reportOwnerAcceptanceAndObserveClose(pull composedPull, frame composedOwnerAcceptance) {
+	t := f.t
+	t.Helper()
+	launch := frame.TaskLaunch
+	client, session := f.architectClient(composedTeam{rig: f.home, issue: pull.issue})
+	start := composedWorkerStart{Attempt: launch.Attempt, Launch: launch.Launch}
+	binding, err := composedReportBinding(frame.Message, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state := f.readClose("close-held-before-owner-acceptance", pull.issue); state.State != "open" || state.Disposition != nil {
+		t.Fatalf("Dispatch closed %s before the assigned architect reported acceptance: %+v", pull.issue, state)
+	}
+	body := f.callWith(client, "owner-acceptance-report", http.MethodPut,
+		"/api/v2/issues/"+pull.issue+"/runs/"+launch.Attempt+"/report", report.Submission{
+			Launch: launch.Launch, BindingID: binding,
+			Facts: report.Facts{Summary: "Accept the reviewed correction", Commit: pull.head, Verdict: "pass"},
+		}, http.StatusOK)
+	var receipt report.Receipt
+	if err := json.Unmarshal(body, &receipt); err != nil || receipt.ID == "" ||
+		!receipt.ForLaunch(pull.issue, launch.Attempt, launch.Launch, session) ||
+		receipt.Commit != pull.head || receipt.Verdict != "pass" || receipt.Status == report.Historical {
+		t.Fatalf("acceptance did not record the bound architect's pass: %s (%v)", body, err)
+	}
+	frame.stream.send(shimwire.AgentEnd{})
+	frame.stream.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: true, Status: "completed"})
+
+	var closed composedCloseState
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the daemon to request verified close after acceptance", func() bool {
+		closed = f.readClose("automatic-verified-close", pull.issue)
+		return closed.State == "closed"
+	})
+	actor := scratchActor{Kind: "session", ID: dispatch.DaemonSession(f.home.cfg.Project)}
+	if closed.Disposition == nil || *closed.Disposition != "verified" || closed.Request == nil ||
+		closed.Request.Outcome != "closed" || closed.Request.Issue != pull.issue || closed.Request.Actor != actor {
+		t.Fatalf("the daemon did not record verified close for the accepted change: %+v", closed)
+	}
+	f.verifiedCloseEvent(pull.issue, closed.Request.RequestID, actor)
 }
 
 type composedReviewCheck struct {
@@ -416,7 +469,7 @@ func composedReviewFailure(t *testing.T, name string) composedFailedReview {
 	f.workerRuntimes[f.home].ScriptPodRepository(f.home.architectToken(issue.Key), composedSourceRepo)
 	f.home.boot()
 	f.admitWithApprovedSpec(f.home, issue)
-	var ownerPrompts <-chan shimwire.Prompt
+	var ownerPrompts <-chan composedOwnerAcceptance
 	if name != "review-pass-first" {
 		ownerPrompts = f.watchOwnerPrompts(issue.Key)
 	}

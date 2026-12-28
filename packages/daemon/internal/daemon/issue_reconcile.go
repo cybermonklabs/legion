@@ -203,6 +203,12 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 			return issueReconcileOwed{all: true}
 		}
 		issues = listed
+		if err := w.readRankOrder(ctx); err != nil {
+			if ctx.Err() == nil {
+				w.log.Warn("could not read the committed order during issue reconciliation", "cause", cause, "error", err)
+			}
+			return issueReconcileOwed{all: true}
+		}
 	}
 	owe := func(key string) {
 		if left.issues == nil {

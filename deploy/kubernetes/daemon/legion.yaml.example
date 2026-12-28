@@ -94,9 +94,6 @@ projects:
                                        # resolves for it, and the project's default is set in Dispatch
   # WIDGETS:                           # optional: a pull request touching a by_hand path is merged by a
   #   merge: { by_hand: ['^migrations/versions/'] } # person; each pattern matches anywhere in a path, so anchor it
-  #   slack_channels: [C00000000]      # optional: Slack channels whose @Legion mentions reach this
-  #                                    # project's controller, which answers in the thread; needs
-  #                                    # controller: daemon and runtime.kubernetes.agent_secrets
   #   production_check: tester         # optional: who works the production check a merge closing
   #                                    # one of this project's issues opens: tester (the default,
   #                                    # and what a project that names no key gets) runs the check
@@ -111,24 +108,6 @@ projects:
   #                                    # The daemon compares the list with nothing at boot, so a
   #                                    # misspelled name stamps no commit and no line says so; a
   #                                    # pane of any other repository stamps nothing
-  #   watched_workflows:
-  #     - acme/widgets/release.yml     # optional: the workflows whose runs on their repository's
-  #     - acme/widgets/nightly.yaml@schedule,workflow_dispatch # default branch are watched:
-  #                                    # with LEGION_ALERT_TOPIC in the daemon's environment, the
-  #                                    # daemon sends each failed run to that topic; without it,
-  #                                    # the alert is logged as undelivered and reaches no
-  #                                    # controller. An entry is <owner>/<repo>/<file>, the file
-  #                                    # one of the
-  #                                    # repository's .github/workflows/, then optionally @ and
-  #                                    # the trigger events whose runs count, comma-separated, as
-  #                                    # a workflow's on: names them; an entry with no @ watches
-  #                                    # schedule runs alone. Write one entry a line, as here: in
-  #                                    # a [...] list a comma ends the entry. Write the owner and
-  #                                    # the repository as GitHub spells them (gh api
-  #                                    # repos/<owner>/<repo> --jq .full_name): a topic is
-  #                                    # case-sensitive, so an entry spelled otherwise hears
-  #                                    # nothing. No run a pull request names is watched. It
-  #                                    # needs no controller setting, runtime or secrets broker
   #   memory:                          # optional: what each tree this project opens runs with. The
   #                                    # block is the experiment named memory (experiments below),
   #                                    # so write the block or experiments.memory, never both; the
@@ -179,10 +158,10 @@ projects:
   #                                    # be in a pod.volume_mounts mount below: uncomment the
   #                                    # operator-experiments volume and mount there too, a
   #                                    # ConfigMap legion-operator-experiments mounted at
-  #                                    # /etc/legion-experiments. The day a project declares an arm
-  #                                    # with overlay files, every live issue pod of the deployment
-  #                                    # drifts and is replaced: a role cannot read a file its pod
-  #                                    # does not mount
+  #                                    # /etc/legion-experiments. A role cannot read a file its pod
+  #                                    # does not mount, so an issue pod made before the project
+  #                                    # declared the arm stays, and its roles run without the
+  #                                    # file until the issue's next pod
   #         - name: control            # the arm that names no file at all is the control the others
   #                                    # are measured against
   #     planning: {mode: random, unit: issue, variants: [{name: owner, plan: owner}, {name: default, plan: default}]}
@@ -524,11 +503,10 @@ runtime:
     #     disk_size: 64Gi              # the raw block device each such pod claims on the microvm
     #                                  # storage_class. The default is 64Gi.
     #     listing: whole               # whole or lazy. The default is whole.
-    #     git_cache: https://git-cache-serving.git-cache.svc.cluster.local
-    #                                  # the git cache's base URL (INFRA-4651), which serves each
-    #                                  # repository at /<owner>/<name> and checks each pod's GitHub
-    #                                  # lease; the pod trusts the CA in ConfigMap git-cache-client.
-    #                                  # The default is the value shown.
+    #     git_cache: https://git-cache.example.test
+    #                                  # required when issues or repositories are selected.
+    #                                  # The cache serves /<owner>/<name> and checks each pod's
+    #                                  # GitHub lease. The pod trusts the CA in ConfigMap git-cache-client.
     #                                  # A change applies to each issue's next pod.
     # repository_cache:                # the cache pod of each repository a live record names, which every issue pod's feed is
     #   volume: 20Gi                   # filled from before GitHub is asked for the rest: the cache's own volume,

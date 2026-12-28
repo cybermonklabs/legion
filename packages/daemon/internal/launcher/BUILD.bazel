@@ -49,6 +49,7 @@ go_library(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/redial",
         "//packages/daemon/internal/rolefile",
+        "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/sessionproxy",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/volumestat",
@@ -86,6 +87,7 @@ go_test(
     srcs = [
         "claude_opening_test.go",
         "claude_test.go",
+        "codex_test.go",
         "credential_wait_test.go",
         "daemonend_stray_test.go",
         "daemonend_test.go",
@@ -112,6 +114,7 @@ go_test(
         "packrefs_test.go",
         "pool_test.go",
         "process_linux_test.go",
+        "readiness_test.go",
         "reaporphans_test.go",
         "redial_test.go",
         "roleinit_admin_test.go",

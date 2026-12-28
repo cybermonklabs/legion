@@ -57,6 +57,7 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	tour.publishRoleHolderSessionSet(t, issue, tourSessionHolders(issue))
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": sightHidden, "title": "A finished HIDDEN issue", "spec": "# Spec\n\nHIDDEN's finished passage.",
+		"labels": []string{"HIDDEN-area"},
 	}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("file HIDDEN's finished issue: %d %s", created.Code, created.Body.String())
@@ -211,7 +212,7 @@ func (f *sightFixture) witnessRunReportRead(t *testing.T, tour *routeTour, route
 		return true, false
 	}
 	if request.Query != nil {
-		if got := decodeBody[taskLaunchEligibility](t, visible); !got.Eligible {
+		if got := decodeBody[report.TaskLaunchEligibility](t, visible); !got.Eligible {
 			t.Errorf("GET %s returned %s, want the bound launch to be eligible", route.Pattern, visible.Body.String())
 			return true, false
 		}

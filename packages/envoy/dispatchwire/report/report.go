@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -95,8 +96,55 @@ type Placement struct {
 }
 
 type Confirmation struct {
-	Placement  *Placement `json:"placement,omitempty"`
-	ReviewBase string     `json:"review_base,omitempty"`
+	Placement        *Placement        `json:"placement,omitempty"`
+	ReviewBase       string            `json:"review_base,omitempty"`
+	ReviewComparison *ReviewComparison `json:"review_comparison,omitempty"`
+	PrecedingReview  *Receipt          `json:"preceding_review,omitempty"`
+}
+
+const (
+	ReviewComparisonProved      = "proved"
+	ReviewComparisonAmbiguous   = "ambiguous"
+	ReviewComparisonUnavailable = "unavailable"
+)
+
+// ReviewComparison binds an authoritative Git comparison to the confirmed pull and previous report.
+// Absence of the whole record means the launch predates comparison evidence.
+type ReviewComparison struct {
+	Repository       string `json:"repository"`
+	RepositoryID     int64  `json:"repository_id,omitempty"`
+	PullRequest      int    `json:"pull_request"`
+	Base             string `json:"base,omitempty"`
+	Head             string `json:"head"`
+	PreviousReceipt  string `json:"previous_receipt,omitempty"`
+	Previous         string `json:"previous,omitempty"`
+	State            string `json:"state" enum:"proved,ambiguous,unavailable"`
+	MergeBase        string `json:"merge_base,omitempty"`
+	PreviousAncestor *bool  `json:"previous_is_ancestor,omitempty"`
+}
+
+// Matches names the exact checkout subject this evidence was issued for.
+func (c ReviewComparison) Matches(p Placement, base string) bool {
+	return p.PullRequest > 0 && c.PullRequest == p.PullRequest && c.Head == p.Revision && c.Base == base &&
+		p.Repository != "" && strings.EqualFold(c.Repository, p.Repository)
+}
+
+// ProvesFull reports whether the record proves one exact comparison from a unique merge base.
+func (c ReviewComparison) ProvesFull() bool {
+	return c.State == ReviewComparisonProved && c.RepositoryID > 0 &&
+		commitid.Valid(c.Base) && !commitid.Zero(c.Base) && commitid.Valid(c.Head) && !commitid.Zero(c.Head) &&
+		commitid.Valid(c.MergeBase) && !commitid.Zero(c.MergeBase) &&
+		len(c.Base) == len(c.Head) && len(c.MergeBase) == len(c.Head)
+}
+
+// SameReviewComparison compares confirmation evidence across independent wire decodes.
+func SameReviewComparison(left, right *ReviewComparison) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	a, b := *left, *right
+	a.PreviousAncestor, b.PreviousAncestor = nil, nil
+	return a == b && sameOptional(left.PreviousAncestor, right.PreviousAncestor)
 }
 
 type LaunchExecution struct {
@@ -260,4 +308,13 @@ func ValidateBody(body string) *Refusal {
 		return &Refusal{"HANDOFF_REPORT_INVALID", "the report is not one JSON object: send the handoff as one JSON object written as text and complete again; nothing was recorded"}
 	}
 	return nil
+}
+
+func IsReviewTaskRole(role, roleType string) bool {
+	switch {
+	case role == "acceptance", role == "tester", roleType == "testing":
+		return false
+	default:
+		return role == "reviewer" || roleType == "review" || roleType == "reviewing"
+	}
 }

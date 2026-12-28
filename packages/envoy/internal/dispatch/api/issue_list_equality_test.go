@@ -86,6 +86,31 @@ const mainIssueSummaryHead = `
 	       coalesce((select array_agg(l.target_key order by l.target_key) from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'), '{}'),
 	       i.assignee, i.route, i.updated_at, i.last_seq,
 	       coalesce((select r.revision from delivery_rank_issue_revisions r where r.issue_key = i.key), 0),
+	       issue_unmet_blockers((select jsonb_object_agg(l.target_key, jsonb_build_object(
+	                 'status', t.status,
+	                 'close', (select e.payload #>> '{close,disposition}' from events e
+	                            where t.status = 'done' and e.issue_key = t.key and e.type = 'issue.closed'
+	                              and e.seq <= t.last_seq
+	                            order by e.seq desc limit 1),
+	                 'delegated', t.parent_key = i.key,
+	                 'integrations', (select count(*) from pull_request_heads h
+	                                    left join merge_window_repositories r on r.repo = lower(h.repo)
+	                                   where h.issue_key = t.key
+	                                     and not (h.attribution_complete and h.state = 'merged' and h.merge_commit_sha <> ''
+	                                              and h.base_ref <> '' and r.default_branch is not null
+	                                              and r.default_branch <> h.base_ref)),
+	                 'qualified', (select count(*) from pull_request_heads h
+	                                 left join merge_window_repositories r on r.repo = lower(h.repo)
+	                                where h.issue_key = t.key and h.attribution_complete and h.state = 'merged'
+	                                  and h.merge_commit_sha <> '' and r.default_branch = h.base_ref),
+	                 'owed', greatest((select count(*) from workflow_task_slots s
+	                                    where s.issue_key = t.key and s.merges and not s.cancelled)
+	                                  - (select count(*) from pull_request_heads h
+	                                       left join merge_window_repositories r on r.repo = lower(h.repo)
+	                                      where h.issue_key = t.key and h.attribution_complete and h.state = 'merged'
+	                                        and h.merge_commit_sha <> '' and r.default_branch = h.base_ref), 0)))
+	                 from issue_links l join issues t on t.key = l.target_key
+	                 where l.issue_key = i.key and l.kind = 'blocked_by')),
 	       i.created_by, i.created_at,
 	       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and a.is_primary), ''),
 	       i.claimed_by, i.claimed_at,
@@ -286,6 +311,9 @@ func listingWithPerRowResolution(t *testing.T, sent speedStatement) speedStateme
 	return speedStatement{sql: perRow, arguments: sent.arguments}
 }
 
+// Base verdict: passes at the base commit, whose own copy of this test finishes each listing's
+// rows as the listing handler does.
+//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // each count is two reads of one plan that must agree to the buffer, with no allowance (countSpeedStatement), and a reset of the backend's catalog caches between them, which the package's parallel tests cause as they create and drop databases on the same Postgres server, charges a scan node with the catalog pages it reads again.

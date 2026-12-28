@@ -21,7 +21,7 @@ type workflowWaitRequest struct {
 
 func (s *server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, proof report.TaskWaitProof, declaration *report.TaskWaitDeclaration) {
 	issue := r.PathValue("key")
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, issue) {
+	if !s.requireIssueV2(w, r, issue) {
 		return
 	}
 	id, err := runReportUUID("wait id", r.PathValue("id"))

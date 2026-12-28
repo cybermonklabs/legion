@@ -163,6 +163,7 @@ type CheckBlock struct {
 	CIRepo          string             `json:"ci_repo,omitempty"`
 	Subject         string             `json:"subject,omitempty" enum:"code,production,graph"`
 	Program         string             `json:"program,omitempty"`
+	RequiredWords   string             `json:"-"`
 	CI              *model.CheckCI     `json:"ci,omitempty"`
 	Version         int                `json:"version"`
 	SHA256          string             `json:"sha256"`

@@ -80,7 +80,8 @@ func (s *Postgres) StartSubmittedReview(ctx context.Context, tx pgx.Tx, submitte
 		return SubmittedReview{}, fmt.Errorf("record the review submission of %s: %w", submitted.Issue, err)
 	}
 	if _, err := tx.Exec(ctx, `insert into submitted_reviews (request, issue, repo, number, head, event, claim, session, entry, recorded_at, before_reviews)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict (request) do nothing`,
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict (request) do update set recorded_at = excluded.recorded_at
+		where submitted_reviews.review_id is null and submitted_reviews.attempted_at is null`,
 		submitted.Request, submitted.Issue, submitted.Repo, submitted.Number, submitted.Head, submitted.Event, string(submitted.Claim),
 		submitted.Session, submitted.Entry, submitted.RecordedAt.UTC(), submitted.Before); err != nil {
 		return SubmittedReview{}, fmt.Errorf("record the review submission of %s: %w", submitted.Issue, err)

@@ -648,3 +648,156 @@ func TestOrdinaryPlanWritesStillUseKeyedReplay(t *testing.T) {
 		})
 	}
 }
+
+func TestTaskCutoverContinuesOriginalTesterOnce(t *testing.T) {
+	for _, competing := range []bool{false, true} {
+		t.Run("native-take-first="+strconv.FormatBool(competing), func(t *testing.T) {
+			rig := newTaskWorkflowRig(t)
+			issue := rig.issue.Key
+			team, plan, imported := uuid.NewString(), uuid.NewString(), uuid.NewString()
+			original := map[string]any{
+				"import_id": imported,
+				"plan": map[string]any{"id": plan, "source": "default", "generation": 1,
+					"tasks": []map[string]any{{"id": "build", "role": "implementer", "merges": false},
+						{"id": "default", "role": "tester", "type": "testing", "merges": false}}},
+				"attempts": []map[string]any{{"id": uuid.NewString(), "task": "build", "team_run": team, "current": true}},
+			}
+			checkImportReceipt(t, rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, original), imported, plan, 1)
+			worker := rig.worker(t, "session-0123456789abcdef")
+			const agent = "legion-leg-leg-1-tester"
+			namespace := uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record"))
+			run := uuid.NewSHA1(namespace, []byte(issue+"/1/default/step/2/1"))
+			rig.writeStep(t, rig.issue, run.String(), withFields(implementerStart(daemonSessionOf(legionProjectOf(issue))),
+				map[string]any{"role": "tester", "type": "testing", "agent": agent}))
+			binding := uuid.NewSHA1(run, []byte("launch/1")).String()
+			launch := map[string]any{"number": 1, "session": worker.Token, "binding_id": binding, "agent_key": agent,
+				"placement": map[string]any{"workspace": "issue", "place_key": "legion/" + issue, "revision": taskWorkflowHead}}
+			attempt := map[string]any{"id": run.String(), "task": "default", "team_run": team, "current": true,
+				"role": "tester", "type": "testing", "legacy_task": "default", "legacy_place": 2, "started_at": stepStart,
+				"launches": []map[string]any{launch}}
+			body := map[string]any{"import_id": imported, "plan_id": plan, "generation": 1, "start": 1, "attempt": attempt}
+			put := func(b map[string]any) *httptest.ResponseRecorder {
+				return rig.call(t, http.MethodPut, "/workflow/import/continuation", rig.daemon, b)
+			}
+			if competing {
+				winner := rig.take(t, "default", team)
+				before := rig.snapshot(t)
+				wantStatus(t, "a native take already won", put(body), http.StatusConflict)
+				if got := rig.snapshot(t); !reflect.DeepEqual(before, got) {
+					t.Fatalf("continuation replaced native attempt %s: %+v", winner, got)
+				}
+			} else {
+				wantStatus(t, "a different team cannot continue", put(withFields(body, map[string]any{
+					"attempt": withFields(attempt, map[string]any{"team_run": uuid.NewString()}),
+				})), http.StatusConflict)
+				checkImportReceipt(t, put(body), imported, plan, 1)
+				checkImportReceipt(t, put(body), imported, plan, 0)
+				changed := withFields(attempt, map[string]any{"launches": []map[string]any{withFields(launch, map[string]any{"session": "another-session"})}})
+				wantStatus(t, "another session cannot replay the continuation", put(withFields(body, map[string]any{"attempt": changed})), http.StatusConflict)
+				facts := report.Facts{Summary: "Test passed", Commit: taskWorkflowHead, Verdict: "pass", Body: "{}"}
+				first := decodeBody[report.Receipt](t, wantStatus(t, "original tester reports", rig.submit(t, run.String(), binding, worker, facts), http.StatusOK))
+				replay := decodeBody[report.Receipt](t, wantStatus(t, "same tester retries", rig.submit(t, run.String(), binding, worker, facts), http.StatusOK))
+				if first.ID == "" || first.ID != replay.ID || first.Session != worker.Token || first.Launch != 1 || first.Run != run.String() {
+					t.Fatalf("continuation lost the tester's report: %+v, %+v", first, replay)
+				}
+				checkImportReceipt(t, put(body), imported, plan, 0)
+			}
+			checkImportReceipt(t, rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, original), imported, plan, 0)
+		})
+	}
+}
+
+func TestTaskCutoverContinuationRequiresTheExactImplementation(t *testing.T) {
+	for _, mode := range []string{"live", "earlier pass", "native winner", "empty plan"} {
+		t.Run(mode, func(t *testing.T) {
+			rig := newTaskWorkflowRig(t)
+			issue := rig.issue.Key
+			team, plan, imported, build := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+			actor := rig.worker(t, "session-0123456789abcdef")
+			var task string
+			if err := rig.database.Pool.QueryRow(t.Context(), `select 'converted-' || md5(jsonb_build_array($1::text, 1, 'default', 2)::text)`, issue).Scan(&task); err != nil {
+				t.Fatal(err)
+			}
+			tester := map[string]any{"id": task, "role": "tester", "type": "testing", "merges": false, "workspace": "issue", "model": "provider/test"}
+			tasks := []map[string]any{tester}
+			var attempts, inputs []map[string]any
+			if mode != "empty plan" {
+				tester["needs"], tester["attests"] = []string{"default"}, []string{"default"}
+				tasks = append([]map[string]any{{"id": "default", "role": "implementer", "merges": false}}, tasks...)
+				attempts = []map[string]any{{"id": build, "task": "default", "team_run": team, "current": true, "decision": "pass",
+					"launches": []map[string]any{{"number": 1, "session": "session-first-worker", "binding_id": uuid.NewString(),
+						"agent_key": "implementer", "placement": map[string]any{"workspace": "issue", "place_key": "legion/" + issue}}},
+					"report": map[string]any{"id": uuid.NewString(), "issue": issue, "run": build, "launch": 1, "session": "session-first-worker",
+						"status": "applied", "summary": "Built", "body": "", "commit": taskWorkflowHead}}}
+				inputs = []map[string]any{{"attempt": build, "attests": true}}
+			} else {
+				attempts = []map[string]any{}
+			}
+			original := map[string]any{"import_id": imported, "team_run": team,
+				"plan": map[string]any{"id": plan, "source": "default", "generation": 1, "tasks": tasks}, "attempts": attempts}
+			checkImportReceipt(t, rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, original), imported, plan, 1)
+			id := uuid.NewSHA1(uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record")), []byte(issue+"/1/default/step/2/1"))
+			binding := uuid.NewSHA1(id, []byte("launch/1")).String()
+			agent := "legion-leg-leg-1-tester"
+			step := withFields(implementerStart(daemonSessionOf(legionProjectOf(issue))), map[string]any{
+				"role": "tester", "type": "testing", "agent": agent})
+			place := map[string]any{"workspace": "issue", "place_key": "legion/" + issue, "revision": taskWorkflowHead}
+			launch := map[string]any{"number": 1, "binding_id": binding, "agent_key": agent, "session": actor.Token, "placement": place}
+			attempt := map[string]any{"id": id.String(), "task": task, "team_run": team, "current": true, "role": "tester", "type": "testing",
+				"legacy_task": "default", "legacy_place": 2, "started_at": stepStart, "launches": []map[string]any{launch}}
+			if len(inputs) > 0 {
+				attempt["inputs"] = inputs
+			}
+			var handoff string
+			if mode == "earlier pass" {
+				if err := rig.database.Pool.QueryRow(t.Context(), `insert into handoffs (issue_key, phase, version, body, author, step_session)
+					values ($1,'test',1,'{"tested":"HEAD"}',jsonb_build_object('kind','session','id',$2::text),$2) returning id::text`, issue, actor.Token).Scan(&handoff); err != nil {
+					t.Fatal(err)
+				}
+				step = withFields(step, map[string]any{"ended_at": stepEnd, "result": "passed", "report": handoff, "session": actor.Token})
+				attempt["report"] = map[string]any{"id": uuid.NewSHA1(id, []byte("settled report")).String(), "run": id.String(), "issue": issue,
+					"launch": 1, "session": actor.Token, "summary": "Tested", "body": `{"tested":"HEAD"}`, "verdict": "pass", "commit": taskWorkflowHead,
+					"status": "applied", "handoff_id": handoff, "handoff_version": 1}
+			}
+			rig.writeStep(t, rig.issue, id.String(), step)
+			commits := map[string]any{"start_commit": taskWorkflowHead}
+			if handoff != "" {
+				commits["end_commit"] = taskWorkflowHead
+			}
+			written := rig.send(t, rig.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/commit-set"}),
+				stepWriteOf(rig.issue, id.String(), commits), "")
+			wantStatus(t, "publish the earlier daemon's exact checkout commits", written, http.StatusOK)
+			put := func(a map[string]any) *httptest.ResponseRecorder {
+				return rig.call(t, http.MethodPut, "/workflow/import/continuation", rig.daemon, map[string]any{
+					"import_id": imported, "plan_id": plan, "generation": 1, "start": 1, "attempt": a})
+			}
+			if mode == "native winner" {
+				rig.take(t, task, team)
+				before := rig.snapshot(t)
+				wantStatus(t, "native winner", put(attempt), http.StatusConflict)
+				if !reflect.DeepEqual(before, rig.snapshot(t)) {
+					t.Fatal("the native winner lost custody")
+				}
+				return
+			}
+			wantStatus(t, "foreign team", put(withFields(attempt, map[string]any{"team_run": uuid.NewString()})), http.StatusConflict)
+			wantStatus(t, "stale parent", put(withFields(attempt, map[string]any{"inputs": []map[string]any{{"attempt": uuid.NewString(), "attests": true}}})), http.StatusConflict)
+			for _, changed := range []map[string]any{{"revision": "abcdabcdabcdabcdabcdabcdabcdabcdabcdabcd"}, {"workspace": "worktree"}, {"place_key": "another"}} {
+				wrong := withFields(launch, map[string]any{"placement": withFields(place, changed)})
+				wantStatus(t, "wrong placement", put(withFields(attempt, map[string]any{"launches": []map[string]any{wrong}})), http.StatusConflict)
+			}
+			if report, ok := attempt["report"].(map[string]any); ok {
+				wantStatus(t, "changed earlier report", put(withFields(attempt, map[string]any{"report": withFields(report, map[string]any{"body": "different"})})), http.StatusConflict)
+			}
+			checkImportReceipt(t, put(attempt), imported, plan, 1)
+			checkImportReceipt(t, put(attempt), imported, plan, 0)
+			if handoff != "" {
+				var saved, session string
+				if err := rig.database.Pool.QueryRow(t.Context(), `select handoff_id::text, session from workflow_run_reports join workflow_run_launches
+					using (issue_key,run_id,launch) where issue_key = $1 and run_id = $2`, issue, id.String()).Scan(&saved, &session); err != nil || saved != handoff || session != actor.Token {
+					t.Fatalf("saved handoff %q and worker %q, want %q and %q: %v", saved, session, handoff, actor.Token, err)
+				}
+			}
+		})
+	}
+}

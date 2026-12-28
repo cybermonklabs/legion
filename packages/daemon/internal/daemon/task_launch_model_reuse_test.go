@@ -17,6 +17,7 @@ import (
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -25,15 +26,19 @@ import (
 func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 	t.Parallel()
 	const firstModel, changedModel = "old-provider/old-model", "new-provider/new-model"
+	const repo = "acme/widgets"
 	for _, tc := range []struct {
 		name, model                                          string
 		reuse, confirmed, transportLost, endsWhileConfirming bool
+		missingWorkspace, differentWorkspace                 bool
 	}{
 		{name: "compatible worker keeps its process", model: firstModel, reuse: true},
 		{name: "different model needs a fresh process", model: changedModel},
 		{name: "old process ends while confirmation is held", model: changedModel, endsWhileConfirming: true},
 		{name: "an already confirmed launch keeps its binding", model: changedModel, confirmed: true, reuse: true},
 		{name: "lost confirmation leaves the old process running", model: changedModel, transportLost: true},
+		{name: "missing workspace binding needs a fresh process", model: firstModel, missingWorkspace: true},
+		{name: "mismatched workspace binding needs a fresh process", model: firstModel, differentWorkspace: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -42,9 +47,15 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			r.sup.store, r.sup.deps.Store = st, st
 			r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
 			r.sup.deps.Specs = reuseModelSpecs{specs{models: []string{firstModel, changedModel}}}
-			loss := make(chan string, 1)
-			r.sup.deps.SessionLost = func(c supervise.Claim, cause supervise.SessionLoss, detail string) {
-				loss <- string(cause) + ": " + c.Abandoned.Session + ": " + detail
+			type replacementNotice struct {
+				worker     claim.Token
+				session    string
+				generation uint64
+				detail     string
+			}
+			loss := make(chan replacementNotice, 1)
+			r.sup.deps.SessionLost = func(c supervise.Claim, _ supervise.SessionLoss, detail string) {
+				loss <- replacementNotice{c.Token, c.Abandoned.Session, c.Generation, detail}
 			}
 			life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 			if err != nil {
@@ -63,15 +74,17 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			}
 			conn := fake.NewConn()
 			r.conns.Register(worker, conn)
-			priorTask := dispatch.WorkflowTask{ID: "previous", Role: "implementer", Type: "implementation", Agent: agent, Model: firstModel}
-			spawn := withTaskLaunch(ctx, taskLaunchSpec{Definition: priorTask})
+			issuePlace := report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: repo}
+			priorTask := dispatch.WorkflowTask{ID: "previous", Role: "implementer", Type: "implementation", Agent: agent, Model: firstModel, Repository: repo}
+			spawn := withTaskLaunch(ctx, taskLaunchSpec{Definition: priorTask, Placement: issuePlace})
 			if err := prior.Handle(spawn, supervise.RequestSpawn{Claim: worker}); err != nil {
 				t.Fatal(err)
 			}
 			r.sayReady(worker, prior)
 			held := prior.Claim()
-			if held.State != supervise.StateReady || held.Session == "" || held.Locator == nil || held.Pending != nil {
-				t.Fatalf("existing worker must be ready, registered, and free: %+v", held)
+			if held.State != supervise.StateReady || held.Session == "" || held.Locator == nil || held.Pending != nil ||
+				held.WorkingRepository == nil || held.WorkingRepository.String() != repo {
+				t.Fatalf("existing worker must be ready, registered, and free in %s: %+v", repo, held)
 			}
 			spawns := r.rt.CallsOf("Spawn")
 			if len(spawns) != 1 {
@@ -86,6 +99,11 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			if got := prior.LastAnswer().Model; got != firstModel {
 				t.Fatalf("existing worker reported model %q, want %q", got, firstModel)
 			}
+			priorPlace := &issuePlace
+			if tc.missingWorkspace {
+				priorPlace = nil
+			}
+			previous := recordReadyTaskLaunch(t, st, held, priorTask, priorPlace)
 
 			take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
 			if err != nil {
@@ -94,25 +112,30 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
 				t.Fatal(err)
 			}
-			definition := dispatch.WorkflowTask{ID: task, Role: "implementer", Type: "implementation", Agent: agent, Model: tc.model}
-			resolved, err := (specs{models: []string{firstModel, changedModel}}).resolveTaskRole(ctx, held, taskLaunchSpec{Definition: definition}, ghrepo.Repository{}, "")
+			definition := dispatch.WorkflowTask{ID: task, Role: "implementer", Type: "implementation", Agent: agent, Model: tc.model, Repository: repo}
+			placement := issuePlace
+			if tc.differentWorkspace {
+				workspace := "worktree"
+				definition.Workspace = &workspace
+				placement.Workspace, placement.PlaceKey = workspace, custodyTestIssue+"/"+task
+			}
+			resolved, err := (specs{models: []string{firstModel, changedModel}}).resolveTaskRole(ctx, held, taskLaunchSpec{Definition: definition}, *held.WorkingRepository, "")
 			if err != nil || resolved.def.Model != tc.model {
 				t.Fatalf("new task resolves to model %q, want %q: %v", resolved.def.Model, tc.model, err)
 			}
 			attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun, Definition: definition, Current: true}
 			if tc.confirmed {
-				attempt.Launches = []dispatch.WorkflowLaunch{{Number: 1, Session: held.Session,
-					Placement: &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue}}}
+				attempt.Launches = []dispatch.WorkflowLaunch{{Number: 1, Session: held.Session, Placement: &placement}}
 			}
-			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{attempt}}
+			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{attempt, previous}}
 			slot := dispatch.WorkflowTaskSlot{ID: task, Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, ReadinessRevision: 6, LaunchReady: true}
-			client := &holdReuseConfirmation{team: take.TeamRun, entered: make(chan report.Binding, 1), proceed: make(chan struct{})}
+			client := &holdReuseConfirmation{team: take.TeamRun, placement: placement, entered: make(chan report.Binding, 1), proceed: make(chan struct{})}
 			if tc.transportLost {
 				client.failure = io.ErrUnexpectedEOF
 			}
 			unblock := sync.OnceFunc(func() { close(client.proceed) })
 			defer unblock()
-			w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}}
+			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}}
 			done := make(chan error, 1)
 			go func() { done <- w.launchSelectedTask(ctx, snapshot, slot) }()
 			var binding report.Binding
@@ -165,9 +188,10 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			}
 			if tc.reuse {
 				view := prior.Claim()
+				prompts := conn.Prompts()
 				if bound.Session != held.Session || bound.ProcessGeneration != held.Generation || view.Locator == nil ||
 					view.Locator.Incarnation != held.Locator.Incarnation || len(r.rt.CallsOf("Stop")) != 0 ||
-					len(r.rt.CallsOf("Spawn")) != 1 || len(conn.Prompts()) != 1 {
+					len(r.rt.CallsOf("Spawn")) != 1 || len(prompts) != 1 || prompts[0].DeliveryID != bound.BindingID {
 					t.Fatalf("compatible session did not receive its exact launch on the original process: launch %+v, claim %+v, prompts %d", bound, view, len(conn.Prompts()))
 				}
 				return
@@ -187,12 +211,16 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 					len(stops), len(probes), len(spawns))
 			}
 			select {
-			case detail := <-loss:
-				if !strings.Contains(detail, held.Session) || !strings.Contains(detail, firstModel) || !strings.Contains(detail, tc.model) {
-					t.Fatalf("architect notice did not name the changed model: %q", detail)
+			case notice := <-loss:
+				if notice.worker != held.Token || notice.session != held.Session || notice.generation != held.Generation {
+					t.Fatalf("replacement notice named %s session %q at generation %d; want %s session %q at generation %d",
+						notice.worker, notice.session, notice.generation, held.Token, held.Session, held.Generation)
+				}
+				if tc.model != firstModel && (!strings.Contains(notice.detail, firstModel) || !strings.Contains(notice.detail, tc.model)) {
+					t.Fatalf("replacement notice omitted either model %q or %q: %q", firstModel, tc.model, notice.detail)
 				}
 			case <-time.After(5 * time.Second):
-				t.Fatal("the architect did not receive a replacement reason")
+				t.Fatal("the replaced session produced no session-loss notice")
 			}
 
 			const freshSession = "ses-fresh-implementer"
@@ -205,18 +233,50 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			if err := prior.Handle(ctx, supervise.RequestReady{Claim: worker, Generation: bound.ProcessGeneration, Session: freshSession}); err != nil {
 				t.Fatalf("ready the replacement: %v", err)
 			}
+			snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: bound.Launch, Agent: agent, Placement: &client.placement}}
 			if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 				t.Fatal(err)
 			}
 			testwait.Returns(t, "the replacement delivery to settle", prior.Wait)
 			current, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
+			prompts := fresh.Prompts()
 			if err != nil || !found || current.BindingID != bound.BindingID || current.Launch != bound.Launch ||
-				current.ProcessGeneration != bound.ProcessGeneration || current.Session != freshSession || len(fresh.Prompts()) != 1 ||
-				len(conn.Prompts()) != 0 || len(r.rt.CallsOf("Spawn")) != 2 {
+				current.ProcessGeneration != bound.ProcessGeneration || current.Session != freshSession ||
+				len(prompts) != 1 || prompts[0].DeliveryID != current.BindingID || len(conn.Prompts()) != 0 || len(r.rt.CallsOf("Spawn")) != 2 {
 				t.Fatalf("the new session did not receive the same confirmed launch: before %+v, after %+v, err %v, old/fresh prompts %d/%d",
 					bound, current, err, len(conn.Prompts()), len(fresh.Prompts()))
 			}
 		})
+	}
+}
+
+func recordReadyTaskLaunch(t *testing.T, st *store.Store, worker supervise.Claim, definition dispatch.WorkflowTask, placement *report.Placement) dispatch.WorkflowAttempt {
+	t.Helper()
+	ctx := t.Context()
+	const priorAttempt = "29abebe8-06c5-4da2-8bba-034ba682eb19"
+	take, err := st.ReserveTaskTake(ctx, worker.Issue, definition.ID, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, priorAttempt); err != nil {
+		t.Fatal(err)
+	}
+	identity := claim.TaskLaunch{Issue: worker.Issue, Task: definition.ID, Attempt: priorAttempt, Launch: 1}
+	launch, err := st.ReserveTaskLaunch(ctx, identity, take.TeamRun, worker.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.BindTaskProcess(ctx, launch, worker.Generation); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskSession(ctx, launch, worker.Session); err != nil {
+		t.Fatal(err)
+	}
+	return dispatch.WorkflowAttempt{
+		ID: launch.Attempt, TaskKey: launch.Task, TeamRun: launch.TeamRun, Current: true, Definition: definition,
+		Launches: []dispatch.WorkflowLaunch{{Number: launch.Launch, Session: worker.Session, Agent: definition.Agent, Placement: placement}},
+		Report: &report.Receipt{ID: "previous-workspace-receipt", Issue: launch.Issue, Run: launch.Attempt, Launch: launch.Launch,
+			Session: worker.Session, Status: report.Accepted},
 	}
 }
 
@@ -244,7 +304,7 @@ func TestTaskSessionReuseKeepsTheActualRepositoryRoleType(t *testing.T) {
 			if reason != "" || roleType != recorded {
 				t.Fatalf("compatible session with type %q: reason %q, type %q", recorded, reason, roleType)
 			}
-		} else if !strings.Contains(reason, "repository role type") || roleType != "" {
+		} else if reason == "" || roleType != "" {
 			t.Fatalf("session with type %q would be reused: reason %q, type %q", recorded, reason, roleType)
 		}
 	}
@@ -257,23 +317,29 @@ func (s reuseModelSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runt
 	if !found {
 		return runtime.SpawnSpec{}, errors.New("missing exact task model input")
 	}
-	role, err := s.resolveTaskRole(ctx, c, launch, ghrepo.Repository{}, "")
-	return runtime.SpawnSpec{Model: role.def.Model, Backend: runtime.Backend(role.def.Backend)}, err
+	repo, err := ghrepo.Parse("task placement repository", launch.Placement.Repository)
+	if err != nil {
+		return runtime.SpawnSpec{}, err
+	}
+	role, err := s.resolveTaskRole(ctx, c, launch, repo, "")
+	return runtime.SpawnSpec{Model: role.def.Model, Backend: runtime.Backend(role.def.Backend), Repository: repo}, err
 }
 
 type holdReuseConfirmation struct {
 	dispatch.Client
 	dispatch.TaskWorkflowClient
-	team    string
-	entered chan report.Binding
-	proceed chan struct{}
-	first   sync.Once
-	failure error
+	team      string
+	placement report.Placement
+	entered   chan report.Binding
+	proceed   chan struct{}
+	first     sync.Once
+	failure   error
 }
 
 func (c *holdReuseConfirmation) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
 	if issue != custodyTestIssue || attempt != custodyTestAttempt || number != 1 || binding.TeamRun != c.team ||
-		binding.BindingID == "" || binding.ReadinessRevision != 6 || binding.AgentKey != "same-worker" || binding.Start != 0 {
+		binding.BindingID == "" || binding.ReadinessRevision != 6 || binding.AgentKey != "same-worker" || binding.Start != 0 ||
+		binding.Repository != c.placement.Repository {
 		return report.Confirmation{}, fmt.Errorf("confirmation did not use the selected attempt's exact fence: %+v", binding)
 	}
 	c.first.Do(func() { c.entered <- binding })
@@ -282,7 +348,7 @@ func (c *holdReuseConfirmation) ConfirmTaskLaunch(ctx context.Context, issue, at
 		if c.failure != nil {
 			return report.Confirmation{}, c.failure
 		}
-		return report.Confirmation{Placement: &report.Placement{Workspace: "issue", PlaceKey: issue}}, nil
+		return report.Confirmation{Placement: &c.placement}, nil
 	case <-ctx.Done():
 		return report.Confirmation{}, ctx.Err()
 	}

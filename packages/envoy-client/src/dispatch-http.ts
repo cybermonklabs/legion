@@ -168,6 +168,9 @@ import {
   type WorkflowRunReportInput,
   type WorkflowRunReportReceipt,
   WorkflowRunReportReceiptSchema,
+  type WorkflowWait,
+  type WorkflowWaitAcknowledgement,
+  type WorkflowWaitRequest,
 } from "@legion/contracts/dispatch-api-v2";
 import { holdSecret, holdUrlUserinfo, scrubError } from "@legion/contracts/held-secrets";
 import {
@@ -712,6 +715,7 @@ export interface DispatchWriteRetry {
   readonly inFlightWithinMs: number;
   readonly runPauseMs: number;
   readonly runWithinMs: number;
+  readonly lastAskAt?: number;
   readonly pause?: (ms: number, signal: AbortSignal) => Promise<void>;
   readonly now?: () => number;
   readonly armSilence?: (ms: number, cut: () => void) => () => void;
@@ -2091,7 +2095,7 @@ export class DispatchClient {
       readonly body?: string;
       readonly replace_with: string;
     }
-  ): Promise<WithWriteRecipients<Advised<Comment>>> {
+  ): Promise<WithWriteRecipients<Advised<CommentWriteResponse>>> {
     const { replace_with, ...comment } = input;
     return this.#write(
       "POST",
@@ -2126,7 +2130,7 @@ export class DispatchClient {
       readonly body?: string;
       readonly replace_with: string;
     }
-  ): Promise<WithWriteRecipients<Advised<Comment>>> {
+  ): Promise<WithWriteRecipients<Advised<CommentWriteResponse>>> {
     const { replace_with, ...comment } = input;
     return this.#write(
       "POST",
@@ -2251,7 +2255,8 @@ export class DispatchClient {
     timing?: {
       readonly envoy_stored_at: string;
       readonly plugin_receipt_to_accept_ms: number;
-    }
+    },
+    retainedKey?: string
   ): Promise<AcceptedMessageDelivery> {
     const proof = input.firstHandling;
     const body = proof === undefined ? input : { actor: input.actor, first_handling: proof.token };
@@ -2260,7 +2265,7 @@ export class DispatchClient {
       ["api", "v1", "messages", id, "deliveries", String(attempt), "accept"],
       WRITE_ROWS.acceptMessageDelivery,
       timing === undefined ? body : { ...body, ...timing },
-      { beforeFirstSend, key: proof?.key }
+      { beforeFirstSend, key: proof?.key ?? retainedKey }
     );
   }
 
@@ -2624,6 +2629,36 @@ export class DispatchClient {
       return { state: "unverified" };
     }
     return { repo: pull.repository, number: pull.number, state: "merged", head: pull.head };
+  }
+
+  async writePersonWait(
+    issue: string,
+    id: string,
+    input:
+      | Required<Pick<WorkflowWaitRequest, "ask_id" | "ask_revision" | "deadline">>
+      | (WorkflowWaitAcknowledgement & { disposition: "received" }),
+    signal?: AbortSignal
+  ): Promise<WorkflowWait> {
+    const path = ["api", "v2", "issues", issue, "workflow", "waits", id];
+    if ("disposition" in input) path.push("acknowledgement");
+    const wait = await this.#json<WorkflowWait>("PUT", path, input, undefined, signal);
+    if (
+      wait?.id !== id ||
+      !wait.declared?.event_id ||
+      ("disposition" in input
+        ? !wait.acknowledged_event_id ||
+          wait.disposition !== input.disposition ||
+          (input.answer_event_id !== undefined
+            ? wait.answered?.event_id !== input.answer_event_id
+            : wait.declared.event_id !== input.deadline_event_id || wait.answered != null)
+        : wait.ask_id !== input.ask_id ||
+          wait.ask_revision !== input.ask_revision ||
+          !wait.deadline ||
+          Date.parse(wait.deadline) !== Date.parse(input.deadline))
+    ) {
+      throw new Error("Dispatch did not confirm the requested wait. Retry with the same wait_id.");
+    }
+    return wait;
   }
 
   async reportWorkflowRun(
@@ -3480,6 +3515,7 @@ export class DispatchClient {
       silenceMs,
       inFlightPauseMs,
       inFlightWithinMs,
+      lastAskAt,
       runPauseMs,
       runWithinMs,
     } = this.writeRetry;
@@ -3491,7 +3527,7 @@ export class DispatchClient {
           ? Buffer.byteLength(body.content)
           : body.content.byteLength;
     const upload = bodyBytes >= STREAMED_BODY_MIN;
-    const lastAsk = this.#madeAt + inFlightWithinMs;
+    const lastAsk = lastAskAt ?? this.#madeAt + inFlightWithinMs;
     const routeWaits = this.#retryNoRoute ? [...NO_ROUTE_RETRY_DELAYS_MS] : [];
     let state: WriteState = "nothing-sent";
     let deadTokenTold = false;
@@ -3503,6 +3539,7 @@ export class DispatchClient {
     let inFlight = false;
     let credentialFailure: unknown;
     let login: string | undefined;
+    const pastLastAsk = (): boolean => this.#now() > (runUntil ?? lastAsk);
     const attempt = async (): Promise<WriteAttempt> => {
       let presented: Readonly<Record<string, string>> | undefined;
       try {
@@ -3640,6 +3677,10 @@ export class DispatchClient {
         case "retry-at-once":
           deadTokenTold = true;
           credential.stale?.(undefined, last.sent?.with);
+          if (pastLastAsk()) {
+            event = "exhausted";
+            continue;
+          }
           last = await next();
           event = last.event;
           continue;
@@ -3654,6 +3695,10 @@ export class DispatchClient {
           } catch (error) {
             last = waitStopped(error);
             event = last.event;
+            continue;
+          }
+          if (pastLastAsk()) {
+            event = "exhausted";
             continue;
           }
           started = this.#now();

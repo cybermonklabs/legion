@@ -143,16 +143,15 @@ export async function startObservationOf(
   return kept.length > 0 ? { startObservations: [...kept] } : {};
 }
 
-async function registerWhileDaemonStarts(
-  host: LegionClaimHost,
-  registration: RegisterInput,
+export async function registerWhileDaemonStarts(
+  host: Pick<LegionClaimHost, "daemon" | "registration" | "log">,
   signal: AbortSignal
 ): Promise<LegionRegistration> {
   let waiting = false;
   for (;;) {
     signal.throwIfAborted();
     try {
-      return await host.daemon.register(registration, signal);
+      return await host.daemon.register(host.registration, signal);
     } catch (error) {
       if (signal.aborted || !(error instanceof LegionRegistrationNotSentError)) throw error;
       if (!waiting) {
@@ -175,7 +174,7 @@ export async function bootLegionClaim(host: LegionClaimHost): Promise<LegionClai
     const registration = workspaceHead
       ? { ...host.registration, workspaceHead }
       : host.registration;
-    claim = await registerWhileDaemonStarts(host, registration, signal);
+    claim = await registerWhileDaemonStarts({ daemon, registration, log: host.log }, signal);
   } catch (error) {
     if (!host.signal?.aborted) {
       if (deadline.aborted) {

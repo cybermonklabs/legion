@@ -30,6 +30,74 @@ import (
 
 const dispatchToken = "dispatch-test-token"
 
+func TestRankOrderReadsDispatchsCommittedOrderOfTheProject(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		reply string
+		want  RankOrder
+	}{
+		{
+			name:  "placed keys",
+			reply: `{"project":"LEGION","revision":7,"keys":["LEGION-9","LEGION-1","LEGION-4"]}`,
+			want:  RankOrder{Project: "LEGION", Revision: 7, Keys: []string{"LEGION-9", "LEGION-1", "LEGION-4"}},
+		},
+		{
+			name:  "no key placed",
+			reply: `{"project":"LEGION","revision":8,"keys":[]}`,
+			want:  RankOrder{Project: "LEGION", Revision: 8, Keys: []string{}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/projects/LEGION/rank-order" || r.URL.RawQuery != "" {
+					t.Errorf("request = %s %s, want GET /api/v2/projects/LEGION/rank-order", r.Method, r.URL)
+				}
+				assertBearer(t, r)
+				writeJSON(t, w, json.RawMessage(tc.reply))
+			}))
+			defer server.Close()
+			got, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).RankOrder(context.Background(), "LEGION")
+			if err != nil || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("RankOrder = %#v, %v, want %#v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestRankOrderRefusesAnAnswerForAnotherProjectOrWithNullKeys(t *testing.T) {
+	for _, tc := range []struct{ name, reply string }{
+		{"another project", `{"project":"OTHER","revision":7,"keys":["OTHER-1"]}`},
+		{"no project", `{"revision":7,"keys":["LEGION-1"]}`},
+		{"null keys", `{"project":"LEGION","revision":7,"keys":null}`},
+		{"unread", `{"project":"LEGION","revision":7,"unread":{"code":"RANK_BOUND","reason":"cycle"}}`},
+		{"no revision", `{"project":"LEGION","keys":[]}`},
+		{"negative revision", `{"project":"LEGION","revision":-1,"keys":[]}`},
+		{"no keys", `{"project":"LEGION","revision":7}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(t, w, json.RawMessage(tc.reply))
+			}))
+			defer server.Close()
+			got, err := New(server.URL, dispatchtest.Contract, nil).RankOrder(context.Background(), "LEGION")
+			if err == nil || !reflect.DeepEqual(got, RankOrder{}) {
+				t.Fatalf("RankOrder answered with %s = %#v, %v; want it refused with no order", tc.reply, got, err)
+			}
+		})
+	}
+	t.Run("refusal", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": "PROJECT_NOT_FOUND", "error": "project not found"})
+		}))
+		defer server.Close()
+		got, err := New(server.URL, dispatchtest.Contract, nil).RankOrder(context.Background(), "LEGION")
+		var refusal *Error
+		if !reflect.DeepEqual(got, RankOrder{}) || !errors.As(err, &refusal) || refusal.Code != "PROJECT_NOT_FOUND" {
+			t.Fatalf("RankOrder = %#v, %v; want Dispatch's PROJECT_NOT_FOUND refusal", got, err)
+		}
+	})
+}
+
 func TestDeliveryRankDecodesDecisionAndUnread(t *testing.T) {
 	for _, tc := range []struct {
 		name                                 string

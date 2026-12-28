@@ -82,6 +82,7 @@ type githubReviewCreate struct {
 }
 
 func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
+	asked := s.now().UTC()
 	var req ReviewSubmitRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}) {
 		return
@@ -160,8 +161,15 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 			req.Head, target.HeadSHA))
 		return
 	}
+	if req.Head == "" && target.assignedBeforeMerge != "" {
+		s.writeFailure(w, r, http.StatusConflict, "REVIEW_HEAD_MOVED", fmt.Sprintf(
+			"your review assignment names head %s, and the pull request merged at head %s; nothing was posted or recorded. "+
+				"Read %s and submit the review again, naming the pull request and that head.",
+			target.assignedBeforeMerge, target.HeadSHA, target.HeadSHA))
+		return
+	}
 	submitted := record.SubmittedReview{Issue: grant.Issue, Repo: target.Repo, Number: target.Number, Head: target.HeadSHA, Event: req.Event,
-		Claim: grant.Claim, Session: c.Session, Entry: entry, RecordedAt: s.now().UTC()}
+		Claim: grant.Claim, Session: c.Session, Entry: entry, RecordedAt: asked}
 	submitted.Request = reviewRequestKey(submitted, req)
 	defer s.reviewSubmissions.Lock(strings.ToLower(target.Repo) + ":" + fmt.Sprint(target.Number))()
 	if err := store.TransactScoped(ctx, s.pool, "start a review submission", treelock.ForIssues(submitted.Issue), func(ctx context.Context, tx pgx.Tx) error {
@@ -309,7 +317,8 @@ func reviewRequestKey(submitted record.SubmittedReview, req ReviewSubmitRequest)
 
 type reviewSubmissionTarget struct {
 	record.PullRequest
-	assignment *record.ReviewAssignment
+	assignment          *record.ReviewAssignment
+	assignedBeforeMerge string
 }
 
 func (s *server) reviewTarget(ctx context.Context, position completionPosition, role claim.Role, named *ReviewPullRequest) (reviewSubmissionTarget, *intake.Refusal, error) {
@@ -324,9 +333,9 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 		case own == nil:
 			return reviewSubmissionTarget{}, &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_NO_PULL_REQUEST", Message: fmt.Sprintf(
 				"the record holds no pull request of this claim's task of %s; nothing was posted", issue.Key)}, nil
-		case own.State != record.PullRequestOpen || !commitid.Valid(own.HeadSHA):
+		case own.State != record.PullRequestOpen && own.State != record.PullRequestMerged || !commitid.Valid(own.HeadSHA):
 			return reviewSubmissionTarget{}, &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_NO_PULL_REQUEST", Message: fmt.Sprintf(
-				"the record holds pull request %s#%d of %s %s at head %q, and only an open pull request at a full head takes a review; nothing was posted",
+				"the record holds pull request %s#%d of %s %s at head %q, and only an open or merged pull request at a full head takes a review; nothing was posted",
 				own.Repo, own.Number, issue.Key, own.State, own.HeadSHA)}, nil
 		}
 		if role != claim.RoleReviewer {
@@ -335,6 +344,7 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 		target = own
 	}
 	var completing *record.ReviewAssignment
+	var assignedBeforeMerge string
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		if target == nil && worksLinks(position) {
 			link, err := s.records.PullRequestLinkOf(ctx, tx, named.Repo, named.Number)
@@ -359,9 +369,14 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 		case target != nil && role == claim.RoleReviewer:
 			assigned, err = record.ActiveReviewAssignment(ctx, s.records, tx, issue.Key)
 		}
-		if named == nil {
-			if assigned != nil && assigned.Number == own.Number && strings.EqualFold(assigned.Repo, own.Repo) && assigned.Head == own.HeadSHA {
-				completing = assigned
+		if named == nil || target != nil && target.State == record.PullRequestMerged {
+			if assigned != nil && assigned.Number == own.Number && strings.EqualFold(assigned.Repo, own.Repo) {
+				switch {
+				case assigned.Head == own.HeadSHA:
+					completing = assigned
+				case own.State == record.PullRequestMerged:
+					assignedBeforeMerge = assigned.Head
+				}
 			}
 			return err
 		}
@@ -379,7 +394,7 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 		return reviewSubmissionTarget{}, nil, err
 	}
 	if target != nil {
-		return reviewSubmissionTarget{PullRequest: *target, assignment: completing}, nil, nil
+		return reviewSubmissionTarget{PullRequest: *target, assignment: completing, assignedBeforeMerge: assignedBeforeMerge}, nil, nil
 	}
 	return reviewSubmissionTarget{}, &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_PULL_REQUEST_NOT_ASSIGNED", Message: fmt.Sprintf(
 		"%s#%d is neither the pull request of this claim's task of %s, an open pull request the issue links that the task works, nor the pull request a review assignment of the issue records; nothing was posted",

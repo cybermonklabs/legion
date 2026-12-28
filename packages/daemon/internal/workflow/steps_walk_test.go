@@ -62,7 +62,7 @@ func describeWrites(writes []walkedWrite) string {
 
 func stepStartCounts(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select distinct on (task, kind, place) task, kind, place, starts from step_starts where issue = $1
+	rows, err := pool.Query(t.Context(), `select distinct on (task, kind, place) task, kind, place, starts from retained_runs where issue = $1
 		order by task, kind, place, starts desc`, key)
 	if err != nil {
 		t.Fatalf("read the starts of %s: %v", key, err)

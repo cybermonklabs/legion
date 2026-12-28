@@ -247,6 +247,84 @@ func TestWaitSettlementUsesConstantSQLForStandingRuns(t *testing.T) {
 	}
 }
 
+func TestSessionNewsEndsADeclaredWaitBeforeItsBlockerCloses(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	run := declareBlockedWait(t, rig, firstBlocker)
+	news := intake.WaitNews{Issue: run.Ref.Issue(), Claim: run.Claim, Session: run.Wait.Session, ID: run.Wait.ID}
+	if !applyWaitFacts(t, rig.pool, rig.engine, "wake-news", news).WaitEnded {
+		t.Fatal("news delivered to the waiting session did not end the wait")
+	}
+	blockerMoves(t, rig, firstBlocker, "done", 2)
+	if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+		t.Fatalf("news already reached the session; got extra starts: %+v", starts)
+	}
+}
+
+func TestNewsWakesEndDeclaredWaitsAndQueueTheirOwnTasks(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"role message", "session message"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeRig(t)
+			token := wakeToken(t, claim.RoleImplementer)
+			changed, err := rig.pool.Exec(t.Context(), `update claims set state = 'working' where token = $1`, string(token))
+			if err != nil || changed.RowsAffected() != 1 {
+				t.Fatalf("make the implementer's claim live: %d rows, %v", changed.RowsAffected(), err)
+			}
+			run := claimRunOf(t, rig.pool, "LEGION-208", wakeIssueGeneration, token)
+			run = declareWaitOn(t, rig.pool, rig.engine, run, "session-implementer", "wake-wait", wakeAt)
+			var fact intake.Fact
+			switch name {
+			case "role message":
+				fact = intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: wakeAt, Report: "role-news"}
+			case "session message":
+				fact = intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-implementer", At: wakeAt, Report: "session-news"}
+			}
+			applyWaitFacts(t, rig.pool, rig.engine, "wake-news", fact)
+			if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+				t.Fatalf("%s queued worker starts: %+v", name, starts)
+			}
+			if marked := messageMarked(t, rig.pool); !slices.Contains(marked, string(token)) {
+				t.Fatalf("%s did not mark the implementer's message: %v", name, marked)
+			}
+			kept := runWaitOf(t, rig.pool, run.Ref)
+			if kept.Wait == nil || kept.Wait.EndedAt != nil {
+				t.Fatalf("%s ended the wait before session receipt: %+v", name, kept.Wait)
+			}
+			for _, unmatched := range []intake.WaitNews{
+				{Issue: "LEGION-208", Claim: token, Session: "old-session", ID: run.Wait.ID},
+				{Issue: "LEGION-208", Claim: token, Session: "session-implementer", ID: "old-wait"},
+			} {
+				result := applyWaitFacts(t, rig.pool, rig.engine, unmatched.Session+":"+unmatched.ID, unmatched)
+				kept = runWaitOf(t, rig.pool, run.Ref)
+				if result.WaitEnded || kept.Wait == nil || kept.Wait.EndedAt != nil {
+					t.Fatalf("unmatched receipt %+v ended the wait: result %+v, wait %+v", unmatched, result, kept.Wait)
+				}
+			}
+			news := applyWaitFacts(t, rig.pool, rig.engine, "wait-news", intake.WaitNews{
+				Issue: "LEGION-208", Claim: token, Session: "session-implementer", ID: run.Wait.ID,
+			})
+			kept = runWaitOf(t, rig.pool, run.Ref)
+			if !news.WaitEnded || kept.Wait == nil || kept.Wait.EndedAt == nil ||
+				kept.Wait.EndCause != "news reached the session" || kept.Wait.EndedBy != "news:"+run.Wait.ID {
+				t.Fatalf("the session's receipt did not end its wait: result %+v, wait %+v", news, kept.Wait)
+			}
+			current := claimRunOf(t, rig.pool, "LEGION-208", wakeIssueGeneration, token)
+			if current.Ref != run.Ref || current.Entry.Entry != run.Entry.Entry || current.Mark != record.RunOpen ||
+				current.Wait == nil || current.Wait.ID != run.Wait.ID {
+				t.Fatalf("session receipt changed the worker's run: before %+v, after %+v", run, current)
+			}
+			if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+				t.Fatalf("session receipt queued worker starts: %+v", starts)
+			}
+			if issue := issueRecord(t, rig.pool, "LEGION-208"); issue == nil || issue.Phase != phase.Implementing {
+				t.Fatalf("news changed the issue's phase: %+v", issue)
+			}
+		})
+	}
+}
+
 func TestDeclaredWaitTimeStartsTheClaimButAReplacedTimeSendsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)

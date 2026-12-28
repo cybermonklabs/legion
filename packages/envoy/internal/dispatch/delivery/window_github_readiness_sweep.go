@@ -87,7 +87,10 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 		where repo = $1 and recorded_at < clock_timestamp() - $2::interval`, repo.full, windowGapKeep); err != nil {
 		return err
 	}
-	scope := windowReadinessRepo{windowRepo: repo, trunk: queue.branch}
+	scope, err := r.readinessRepo(ctx, repo, queue.branch, nil)
+	if err != nil {
+		return err
+	}
 	var cursor *string
 	seen := map[int]bool{}
 	candidates := make([]int, 0, windowReadinessCheckBatch)
@@ -178,7 +181,43 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 
 type windowReadinessRepo struct {
 	windowRepo
-	trunk string
+	trunk        string
+	taskSubjects map[int]windowReadinessTaskSubject
+}
+
+type windowReadinessTaskSubject struct{ head, base string }
+
+func (r *WindowReconcile) readinessRepo(ctx context.Context, repo windowRepo, trunk string, numbers []int) (windowReadinessRepo, error) {
+	scope := windowReadinessRepo{windowRepo: repo, trunk: trunk}
+	// Resolve the current head before checking the same task ownership as the readiness wake writer.
+	rows, err := r.pool.Query(ctx, `
+		select h.number, h.head_sha, h.base_ref
+		from (
+			select distinct on (number) number, head_sha, base_ref, state, issue_key, attribution_complete
+			from pull_request_heads where lower(repo) = $1 and ($2::integer[] is null or number = any($2))
+			order by number, event_at desc nulls last, checked_at desc nulls last, repo collate "C"
+		) h
+		join workflow_task_readiness_repositories watched on watched.repo = $1
+		left join workflow_task_pull_requests b on b.repo = $1 and b.number = h.number
+		join issues i on i.key = coalesce(b.issue_key, case when h.attribution_complete then h.issue_key end)
+		where h.state = 'open' and h.head_sha <> '' and h.base_ref <> '' and i.closed_at is null
+			and exists (select from workflow_task_slots s where s.issue_key = i.key)`, repo.full, numbers)
+	if err != nil {
+		return scope, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var number int
+		var subject windowReadinessTaskSubject
+		if err := rows.Scan(&number, &subject.head, &subject.base); err != nil {
+			return scope, err
+		}
+		if scope.taskSubjects == nil {
+			scope.taskSubjects = make(map[int]windowReadinessTaskSubject)
+		}
+		scope.taskSubjects[number] = subject
+	}
+	return scope, rows.Err()
 }
 
 func windowReadinessRulesRef(p windowGitHubPull) string {
@@ -192,9 +231,17 @@ func windowReadinessRulesRef(p windowGitHubPull) string {
 }
 
 func (repo windowReadinessRepo) candidate(p windowGitHubPull) bool {
-	review := windowReviewDecision(p.ReviewDecision)
-	return p.State == "OPEN" && !p.Draft && p.Mergeable != "CONFLICTING" &&
-		(review == "APPROVED" || review == "NONE") && windowReadinessRulesRef(p) != ""
+	review, ref := windowReviewDecision(p.ReviewDecision), windowReadinessRulesRef(p)
+	if p.State != "OPEN" || p.Draft || p.Mergeable == "CONFLICTING" ||
+		(review != "APPROVED" && review != "NONE") || ref == "" {
+		return false
+	}
+	if ref == repo.trunk {
+		return true
+	}
+	// Other policy refs need a full read only for an exact current native task pull.
+	task, ok := repo.taskSubjects[p.Number]
+	return ok && task.head == p.Head && task.base == p.BaseRef
 }
 
 type windowReadinessSubject struct {

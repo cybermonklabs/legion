@@ -343,6 +343,7 @@ func TestATokenCommandDaemonsStopReadsItsSetWithoutAFailedRead(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 func TestAKeyedDaemonsSetIsTheRateReadingsLastList(t *testing.T) {
 	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets"}
 	initech := rateInstallation{id: "78", owner: "initech", repository: "initech/gadgets"}
@@ -369,6 +370,7 @@ func TestAKeyedDaemonsSetIsTheRateReadingsLastList(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 func TestAKeyedDaemonsSetTakesEachListBeforeItsReads(t *testing.T) {
 	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets"}
 	initech := rateInstallation{id: "78", owner: "initech", repository: "initech/gadgets"}
@@ -475,6 +477,7 @@ func callsBy(payload githubrateevents.Payload) map[string]int {
 	return calls
 }
 
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, through rateTokens).
 func TestTheAppMessageCarriesTheCallsItsJWTSignedUnderTheirCaller(t *testing.T) {
 	github := rateStandIn(t, rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: time.Hour})
 	app := config.GitHubApp{AppID: "1", PrivateKey: github.key}
@@ -571,6 +574,7 @@ func (c *watchedContext) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
+//nolint:paralleltest // it sets the REST client transport of the whole process (githubrest.SetTransport, in the boot's countingTokens).
 func TestABootedDaemonStoresItsGithubRateMessages(t *testing.T) {
 	t.Cleanup(func() { githubrest.SetTransport(nil) })
 	began := time.Now()

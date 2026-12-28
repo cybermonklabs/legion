@@ -36,7 +36,7 @@ func TestEveryNameARecordWriteChangesIsAFieldOfItsRecord(t *testing.T) {
 		if err != nil {
 			t.Fatalf("state the step write %+v: %v", write, err)
 		}
-		requireRecordFields(t, "model.StepRecord", reflect.TypeFor[model.StepRecord](), stated)
+		requireRecordFields(t, "model.StepRecord", reflect.TypeFor[model.StepRecord](), stated, "project", "start_ordinal")
 	}
 
 	owner := PlanWrite{
@@ -46,18 +46,43 @@ func TestEveryNameARecordWriteChangesIsAFieldOfItsRecord(t *testing.T) {
 	}
 	grouped := PlanWrite{
 		ID: uuid.NewString(), Issue: "LEG-1", Group: "owner", Source: new(PlanSourceOwner), Generation: new(int64(1)),
-		Document: PlanDocument{ArtifactID: uuid.NewString(), Version: 2},
-		Tasks:    []PlanTask{{ID: "default", Role: "implementer"}},
+		ProductionCheckRole: new("tester"),
+		Document:            PlanDocument{ArtifactID: uuid.NewString(), Version: 2},
+		Tasks:               []PlanTask{{ID: "default", Role: "implementer"}},
 	}
-	requireEveryFieldStated(t, []any{owner, grouped})
+	edited := grouped
+	edited.TextEditBaseVersion = new(1)
+	cancelled := grouped
+	cancelled.Tasks, cancelled.CancelAll = []PlanTask{}, true
+	requireEveryFieldStated(t, []any{owner, grouped, edited, cancelled})
 	defaulted := owner
 	defaulted.Source, defaulted.Document = new(PlanSourceDefault), PlanDocument{}
-	for _, write := range []PlanWrite{owner, defaulted, grouped} {
+	taskPlan := owner
+	taskPlan.Group = "owner"
+	taskPlan.Tasks = []PlanTask{{ID: "work", Role: "implementer"}}
+	for _, write := range []PlanWrite{owner, defaulted, taskPlan, grouped, edited, cancelled} {
 		_, stated, err := write.attributes()
 		if err != nil {
 			t.Fatalf("state the plan write %+v: %v", write, err)
 		}
-		requireRecordFields(t, "model.PlanRecord", reflect.TypeFor[model.PlanRecord](), stated)
+		if write.Group != "" && !slices.ContainsFunc(stated, func(a attribute) bool {
+			return a.name == "plan_group" && a.value == write.Group
+		}) {
+			t.Error("a task-form write did not state its plan_group")
+		}
+		for _, field := range []struct {
+			name   string
+			stated bool
+		}{
+			{"production_check_role", write.ProductionCheckRole != nil},
+			{"text_edit_receipt", write.TextEditBaseVersion != nil},
+		} {
+			if got := slices.ContainsFunc(stated, func(a attribute) bool { return a.name == field.name }); got != field.stated {
+				t.Errorf("plan write %+v states %s: %t, want %t", write, field.name, got, field.stated)
+			}
+		}
+		// The node keeps the versioned receipt; the record projects its base version, not the receipt.
+		requireRecordFields(t, "model.PlanRecord", reflect.TypeFor[model.PlanRecord](), stated, "project", "text_edit_receipt")
 	}
 }
 
@@ -71,7 +96,7 @@ func requireEveryFieldStated(t *testing.T, writes []any) {
 	}
 }
 
-func requireRecordFields(t *testing.T, name string, record reflect.Type, stated []attribute) {
+func requireRecordFields(t *testing.T, name string, record reflect.Type, stated []attribute, nodeOnly ...string) {
 	t.Helper()
 	fields := []string{}
 	for index := range record.NumField() {
@@ -80,7 +105,7 @@ func requireRecordFields(t *testing.T, name string, record reflect.Type, stated 
 	names, want := []string{}, []string{}
 	for _, field := range stated {
 		names = append(names, field.name)
-		if field.name != AttributeProject && field.name != AttributeStartOrdinal {
+		if !slices.Contains(nodeOnly, field.name) {
 			want = append(want, field.name)
 		}
 	}

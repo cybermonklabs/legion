@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/google/uuid"
@@ -41,8 +42,8 @@ func TestLegacyPlanWriteCannotReplaceSelectedTaskPlan(t *testing.T) {
 				t.Fatalf("legacy replay returned %s, want %s", replayed.ID, original.ID)
 			}
 			newPath := "/plans/" + uuid.NewString()
-			wantStatus(t, "refuse a legacy plan for a newer generation", rig.serve(put(newPath,
-				withFields(legacy, map[string]any{"generation": 3}))), http.StatusForbidden)
+			requireRefused(t, rig.serve(put(newPath, withFields(legacy, map[string]any{"generation": 3}))),
+				http.StatusBadRequest, "PLAN_INPUT")
 		})
 	}
 	after := decodeBody[issueWorkflowSnapshot](t, wantStatus(t, "read the plan after legacy requests",
@@ -107,4 +108,53 @@ func TestUnselectedTaskPlanWriteStillRefusesDependencyCycle(t *testing.T) {
 		t.Fatalf("refused plan was stored: found=%t plan=%+v err=%v", found, plan, err)
 	}
 	a.assertSelected(t, active)
+}
+
+func TestFixedPlanOnlyTheDefaultWorkTextCanChange(t *testing.T) {
+	for _, group := range []string{"default", "owner-alone"} {
+		t.Run(group, func(t *testing.T) {
+			rig := newTaskWorkflowRig(t)
+			path := "/plans/" + uuid.NewString()
+			tasks := []map[string]any{
+				{"id": "implementer", "role": "implementer", "type": "implementation", "agent": "owner"},
+				{"id": "acceptance", "role": "acceptance", "agent": "owner", "needs": []string{"implementer"}},
+			}
+			put := func(body map[string]any) *httptest.ResponseRecorder {
+				t.Helper()
+				return rig.call(t, http.MethodPut, path, rig.daemon, body)
+			}
+			seed := map[string]any{"source": "default", "generation": 1, "plan_group": group, "tasks": tasks}
+			wantStatus(t, "record the fixed plan from the issue's assigned group", put(seed), http.StatusOK)
+			read := func() *workflowstore.Plan {
+				t.Helper()
+				p, err := workflowstore.NewestPlan(t.Context(), rig.database.Pool, rig.issue.Key)
+				if err != nil || p == nil || p.Group != group || len(p.Tasks) != 2 {
+					t.Fatalf("read the selected fixed plan: %+v (%v)", p, err)
+				}
+				return p
+			}
+			held := read()
+			writeDoc := func(name, work, acceptance string, definitions []map[string]any) *httptest.ResponseRecorder {
+				t.Helper()
+				doc := createIssueDocument(t, rig.handler, rig.issue.Key, name,
+					":::plan_task{#implementer role=\"implementer\"}\n"+work+"\n:::\n\n"+
+						":::plan_task{#acceptance role=\"acceptance\"}\n"+acceptance+"\n:::\n")
+				return put(withFields(seed, map[string]any{
+					"source": "owner", "artifact_id": doc.ID, "version": 1, "tasks": definitions,
+				}))
+			}
+			wantStatus(t, "acceptance text is not the default work", writeDoc("wrong.md", "", "Accept without evidence.", tasks), http.StatusBadRequest)
+			structural := []map[string]any{withFields(tasks[0], map[string]any{"merges": false}), tasks[1]}
+			wantStatus(t, "the assigned plan structure cannot change", writeDoc("graph.md", "Refine implementation.", "", structural), http.StatusBadRequest)
+			if after := read(); after.Document != nil || after.Tasks[0].TaskKey() != held.Tasks[0].TaskKey() {
+				t.Fatalf("a refused edit replaced selected work: %+v", after)
+			}
+			wantStatus(t, "revise the default work's text", writeDoc("work.md", "Refine implementation.", "", tasks), http.StatusOK)
+			after := read()
+			if after.Document == nil || after.Tasks[0].Text != "Refine implementation." || after.Tasks[1].Text != "" ||
+				after.Tasks[0].TaskKey() != held.Tasks[0].TaskKey() || after.Tasks[1].TaskKey() != held.Tasks[1].TaskKey() {
+				t.Fatalf("reloading the edit did not keep the fixed task identities: %+v", after)
+			}
+		})
+	}
 }

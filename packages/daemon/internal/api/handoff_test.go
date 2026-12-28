@@ -204,8 +204,12 @@ func newWorkflowHandoffHarness(t *testing.T, github *handoffGitHub, logs io.Writ
 }
 
 func handoffEngine() *workflow.Engine {
-	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()},
-		slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
+	return handoffEngineWithStepAgent(nil)
+}
+
+func handoffEngineWithStepAgent(read func(context.Context, pgx.Tx, claim.Token) workflow.StepAgent) *workflow.Engine {
+	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), StepAgent: read}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 }
 
 func seedIssueAt(t *testing.T, h *harness, key string, at phase.Phase) {
@@ -401,6 +405,7 @@ func TestUnboundHandoffRequiresAnImportedClaim(t *testing.T) {
 		t.Errorf("handoff for an unimported claim = %d %s, want conflict", answer.Code, answer.Body)
 	}
 	assertIssuePhase(t, h, phase.Implementing)
+	assertNoStagedHandoff(t, h, key)
 	if writes := h.handoffs.written; len(writes) != 0 {
 		t.Errorf("handoff for an unimported claim wrote %+v, want no report", writes)
 	}
@@ -443,7 +448,8 @@ func TestARatedImportedCompletionStagesTheOriginalAttemptOnlyOnce(t *testing.T) 
 	const originalAttempt = "4ba073b6-6dda-4e4e-aec2-04aee6742c24"
 	github := newHandoffGitHub(t)
 	var records handoffRecordsWithoutPlan
-	h := newWorkflowHandoffHarness(t, github, io.Discard, func(opts *Options) {
+	var logs bytes.Buffer
+	h := newWorkflowHandoffHarness(t, github, &logs, func(opts *Options) {
 		records.Store = opts.Record
 		opts.Record = &records
 	})
@@ -456,7 +462,9 @@ func TestARatedImportedCompletionStagesTheOriginalAttemptOnlyOnce(t *testing.T) 
 		PlanRating: new(3), PlanReason: new("The plan fit the work.")}
 	retryGrant := worker.grant(t)
 	records.planUnavailable.Store(true)
-	completion(t, h.complete(request))
+	if response := h.complete(request); response.Code != http.StatusOK {
+		t.Fatalf("rated imported completion = %d %s; server log:\n%s", response.Code, response.Body, &logs)
+	}
 	assertStaged := func() {
 		t.Helper()
 		reports, err := store.ReadTaskWorkflowReports(t.Context(), h.store.Pool(), key)
@@ -476,6 +484,175 @@ func TestARatedImportedCompletionStagesTheOriginalAttemptOnlyOnce(t *testing.T) 
 	assertIssuePhase(t, h, phase.Implementing)
 	if len(h.handoffs.written) != 0 || len(github.serves()) != 0 {
 		t.Fatal("the authenticated imported completion also reached the old workflow")
+	}
+}
+
+func TestAnImportedLaunchDoesNotRestageAnAcceptedLegacyReport(t *testing.T) {
+	t.Parallel()
+	for _, sealed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("sealed=%t", sealed), func(t *testing.T) {
+			h, _, _ := newEntryHarness(t)
+			const key, attempt = "LEGION-208", "4ba073b6-6dda-4e4e-aec2-04aee6742c24"
+			seedIssueAt(t, h, key, phase.Reviewing)
+			worker := newLiveClaim(t, h, key, claim.RoleReviewer)
+			generation := seedImportedHandoffClaim(t, h, worker, claim.RoleReviewer, attempt)
+			body := worker.report("review", 2)
+			at := time.Now()
+			// The released writer retained the review before the decision arrived.
+			// Its run, and therefore the captured launch, can still be open.
+			if _, err := h.store.Pool().Exec(t.Context(), `
+				update task_workflow_imports set legacy = jsonb_set(
+					jsonb_set(jsonb_set(legacy, '{runs,0,entry}', '1'), '{runs,0,started_at}', to_jsonb($5::timestamptz)),
+					'{phases}', jsonb_build_array(jsonb_build_object(
+						'step_task', 'default', 'step_place', 1, 'entry', 1, 'role', 'reviewer', 'claim', $2::text,
+						'handoff_session', $3::text, 'handoff_commit', $4::text, 'completed_at', $5::timestamptz,
+						'handoff_record', '3ee813a5-bad3-4cd5-a214-d9907c4412dd', 'handoff_version', 1,
+						'handoff_report', $6::text, 'summary', 'reviewed')))
+				where issue = $1`, key, worker.token, worker.session, headSHA, at, body); err != nil {
+				t.Fatal(err)
+			}
+			if sealed {
+				if _, err := h.store.Pool().Exec(t.Context(), `update task_workflow_imports set payload = jsonb_build_object('attempts',
+					jsonb_build_array(jsonb_build_object('id', $2::text, 'current', true, 'launches',
+						jsonb_build_array(jsonb_build_object('number', $3::bigint, 'session', $4::text, 'agent_key', $5::text)))))
+					where issue = $1`, key, attempt, generation, worker.session, worker.token); err != nil {
+					t.Fatal(err)
+				}
+			}
+			answer := h.complete(HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "reviewed", Commit: headSHA, Report: body})
+			refused(t, answer, http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+			changed := HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "a different review", Commit: headSHA, Report: body}
+			refused(t, h.complete(changed), http.StatusConflict, retryChangedCode)
+			assertNoStagedHandoff(t, h, key)
+		})
+	}
+}
+
+func TestAnImportedReplayIsJudgedByTheRecordThatKeepsEachFact(t *testing.T) {
+	t.Parallel()
+	h, _, facts := newEntryHarness(t)
+	const key, attempt = "LEGION-208", "4ba073b6-6dda-4e4e-aec2-04aee6742c24"
+	seedIssueAt(t, h, key, phase.Testing)
+	seedPullRequest(t, h, key, headSHA)
+	seedEntry(t, h, key, claim.RoleTester, 1)
+	tester := newLiveClaim(t, h, key, claim.RoleTester)
+	takeTask(t, h, tester.token, "outbox:77", "test "+key, 1, 1)
+	generation := seedImportedHandoffClaim(t, h, tester, claim.RoleTester, attempt)
+	body := tester.report("test", 1)
+	at := time.Now()
+	// The released writer kept this failing report while the tester's run,
+	// and so the captured launch, was still open.
+	if _, err := h.store.Pool().Exec(t.Context(), `
+		update task_workflow_imports set legacy = jsonb_set(
+			jsonb_set(jsonb_set(legacy, '{runs,0,entry}', '1'), '{runs,0,started_at}', to_jsonb($5::timestamptz)),
+			'{phases}', jsonb_build_array(jsonb_build_object(
+				'step_task', 'default', 'step_place', 1, 'entry', 1, 'role', 'tester', 'claim', $2::text,
+				'handoff_session', $3::text, 'handoff_commit', $4::text, 'completed_at', $5::timestamptz,
+				'handoff_record', '3ee813a5-bad3-4cd5-a214-d9907c4412dd', 'handoff_version', 1,
+				'handoff_report', $6::text, 'summary', 'tests fail', 'verdict', 'fail')))
+		where issue = $1`, key, tester.token, tester.session, headSHA, at, body); err != nil {
+		t.Fatal(err)
+	}
+	earlier := HandoffCompleteRequest{Summary: "tests fail", Verdict: "fail", Commit: headSHA, Report: body,
+		ReturnTo: new(1), FailedTasks: []string{"default"}}
+	refusedAs := func(code string, change func(*HandoffCompleteRequest)) {
+		t.Helper()
+		again := earlier
+		again.GrantID, again.FailedTasks = tester.grant(t), slices.Clone(earlier.FailedTasks)
+		if change != nil {
+			change(&again)
+		}
+		refused(t, h.complete(again), http.StatusConflict, code)
+	}
+
+	// The archived phase row keeps neither returnTo nor failedTasks, and the
+	// earlier writer has taken no completion at this place yet.
+	refusedAs("HANDOFF_NO_RUN", nil)
+	refusedAs("HANDOFF_NO_RUN", func(r *HandoffCompleteRequest) { r.FailedTasks = nil })
+	refusedAs("HANDOFF_NO_RUN", func(r *HandoffCompleteRequest) { r.ReturnTo = nil })
+	refusedAs(retryChangedCode, func(r *HandoffCompleteRequest) { r.Summary = "tests still fail" })
+	refusedAs(retryChangedCode, func(r *HandoffCompleteRequest) { r.Verdict, r.ReturnTo, r.FailedTasks = "pass", nil, nil })
+
+	seedPositionalHandoff(t, h, tester, claim.RoleTester, earlier)
+	refusedAs("HANDOFF_ALREADY_RECORDED", nil)
+	refusedAs(retryChangedCode, func(r *HandoffCompleteRequest) { r.FailedTasks = []string{"another"} })
+	refusedAs(retryChangedCode, func(r *HandoffCompleteRequest) { r.ReturnTo = new(2) })
+	refusedAs(retryChangedCode, func(r *HandoffCompleteRequest) { r.ReturnTo, r.FailedTasks = nil, nil })
+	refusedAs(retryChangedCode, func(r *HandoffCompleteRequest) { r.Summary = "tests still fail" })
+
+	// The same claim in another process is not the archived launch.
+	archivedProcess := func(generation uint64, session string) {
+		t.Helper()
+		if _, err := h.store.Pool().Exec(t.Context(), `update task_workflow_imports set legacy = jsonb_set(jsonb_set(legacy,
+			'{claims,0,generation}', to_jsonb($2::bigint)), '{claims,0,session}', to_jsonb($3::text)) where issue = $1`,
+			key, generation, session); err != nil {
+			t.Fatalf("set the archived launch's process: %v", err)
+		}
+	}
+	archivedProcess(generation+1, tester.session)
+	refusedAs("HANDOFF_NO_RUN", nil)
+	archivedProcess(generation, "ses_another_process")
+	refusedAs("HANDOFF_NO_RUN", nil)
+	archivedProcess(generation, tester.session)
+	moved := earlier
+	moved.GrantID = tester.grant(t)
+	tag, err := h.store.Pool().Exec(t.Context(), `update claims set generation = generation + 1 where token = $1 and generation = $2`, tester.token, generation)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("advance the persisted process generation: %s (%v)", tag, err)
+	}
+	refused(t, h.complete(moved), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
+
+	assertNoStagedHandoff(t, h, key)
+	for _, fact := range facts.recorded() {
+		if completed, ok := fact.(intake.HandoffComplete); ok && completed.Role == claim.RoleTester {
+			t.Fatalf("a replay of the imported launch reached the old phase writer: %+v", completed)
+		}
+	}
+}
+
+// seedPositionalHandoff records that the earlier positional writer took this
+// completion from the claim at its current place, under the key it gave it.
+func seedPositionalHandoff(t *testing.T, h *harness, worker liveClaim, role claim.Role, earlier HandoffCompleteRequest) {
+	t.Helper()
+	location := completionLocation{pool: h.store.Pool(), records: record.NewStore(), project: testProject}
+	grant := credential.Grant{Issue: worker.issue, Claim: worker.token, Role: role}
+	key, place, current, err := location.positionalHandoff(t.Context(), grant, h.stored(worker.token), earlier)
+	if err != nil || !current || place == "" || key == place {
+		t.Fatalf("the earlier writer's key for %s = %q at %q, current %t (%v); want a key with returnTo or failedTasks at the claim's place",
+			worker.token, key, place, current, err)
+	}
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := record.NewStore().MarkProcessed(ctx, tx, "api", key)
+		return err
+	}); err != nil {
+		t.Fatalf("record the earlier writer's completion: %v", err)
+	}
+}
+
+func TestTheImportedReportCannotStageAfterItsProcessGenerationMoves(t *testing.T) {
+	t.Parallel()
+	h, _, _ := newEntryHarness(t)
+	const key, attempt = "LEGION-208", "4ba073b6-6dda-4e4e-aec2-04aee6742c24"
+	seedIssueAt(t, h, key, phase.Implementing)
+	worker := newLiveClaim(t, h, key, claim.RoleImplementer)
+	generation := seedImportedHandoffClaim(t, h, worker, claim.RoleImplementer, attempt)
+	request := HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "implemented", Commit: headSHA, Report: worker.report("implement", 2)}
+	// Persist the new generation without a new launch. The in-memory snapshot
+	// and its request grant still name the original process.
+	tag, err := h.store.Pool().Exec(t.Context(), `update claims set generation = generation + 1 where token = $1 and generation = $2`, worker.token, generation)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("advance the persisted process generation: %s (%v)", tag, err)
+	}
+	refused(t, h.complete(request), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
+	assertNoStagedHandoff(t, h, key)
+}
+
+func assertNoStagedHandoff(t *testing.T, h *harness, issue string) {
+	t.Helper()
+	var count int
+	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from task_workflow_import_reports
+		where issue = $1`, issue).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("staged %d reports for %s (%v), want none", count, issue, err)
 	}
 }
 
@@ -510,7 +687,9 @@ func seedImportedHandoffClaim(t *testing.T, h *harness, worker liveClaim, role c
 	}
 	if _, err := h.store.Pool().Exec(t.Context(), `
 		insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
-		values ($1, 'LEGION', '9d774929-dd26-4dee-b6ea-32ea949b3da7', 1, '[]'::jsonb, $2::jsonb)`, worker.issue, legacy); err != nil {
+		values ($1, 'LEGION', '9d774929-dd26-4dee-b6ea-32ea949b3da7', 1,
+			jsonb_build_array(jsonb_build_object('id', 'retained', 'generation', 1, 'legacy_task', 'default', 'legacy_place', 1, 'role', $3::text)),
+			$2::jsonb)`, worker.issue, legacy, role); err != nil {
 		t.Fatalf("retain the imported %s: %v", role, err)
 	}
 	return generation

@@ -6,6 +6,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+type RankOrder struct {
+	Project  string
+	Seq      int64
+	Revision int64
+	Keys     []string
+}
+
+func (RankOrder) namedIssue() (string, bool) { return "", false }
+
 type ProjectUpdated struct {
 	Project      string
 	Seq          int64

@@ -121,7 +121,8 @@ type Outbox struct {
 	token    string
 	// wake is the holder's one-slot wake channel: every source of a scan (signal) sends to it
 	// without blocking, so wakes that come while one is pending fold into it.
-	wake chan struct{}
+	wake     chan struct{}
+	rankWake chan struct{}
 	// intentWake is the one-slot wake channel of the intent pass, which runs beside the scan
 	// (signalIntents): a dispatch_delivery_intents notice, every batch that got as far as its
 	// record (publishBatch, whose doc holds what such a record frees for the pass), and a new
@@ -142,11 +143,12 @@ type Outbox struct {
 	// wait it armed, and when - rather than measuring the wall clock the publish landed on. Set
 	// it only before Run starts, so nothing races it.
 	afterRetryArmed func(wait time.Duration)
-	// afterIntentPassArmed is given the wait the intent pass armed its back-off timer for, each
-	// time it arms one (intentPasses, intentPassDue.relay); the adoption's timer beside it is no
-	// part of it. Nil in production; a test uses it to read what the pass decided to wait for, a
-	// pass that arms no wait at all being one that runs again at once, over and over. Set it
-	// only before Run starts, so nothing races it.
+	// afterIntentPassArmed is given the wait until the earliest back-off of a pending intent, each
+	// time the intent pass arms its timer while an intent waits on one (intentPasses,
+	// intentPassDue.relay). The timer itself ends sooner where the next adoption is due before
+	// that. Nil in production; a test uses it to read what the pass decided to wait for, a pass
+	// that arms no wait at all being one that runs again at once, over and over. Set it only
+	// before Run starts, so nothing races it.
 	afterIntentPassArmed func(wait time.Duration)
 	// afterIntentSend and afterIntentSettle are the relay's two kill points
 	// (dispatch://INFRA-7343, plan v9 Decision 2), each given the delivery intent the relay is
@@ -212,6 +214,7 @@ func New(deps Deps) *Outbox {
 		instance:    uuid.New(),
 		token:       fmt.Sprintf("%s/%d", host, os.Getpid()),
 		wake:        make(chan struct{}, 1),
+		rankWake:    make(chan struct{}, 1),
 		intentWake:  make(chan struct{}, 1),
 		standbyWake: make(chan struct{}, 1),
 		clock:       clock.Real(),
@@ -266,8 +269,9 @@ func (o *Outbox) Publishing() bool {
 // connection redials), the NATS connection changing (the prompt resend of the events a lost
 // connection released), and the holder's one retry timer, armed to the earliest back-off due
 // (nextRetry), which the intent pass beside it is no part of (nextIntentPass). Nothing scans on
-// a period: the one read on a period is the expiry notices'
-// (keptExpiryReadEvery, passKeptExpiries), which the listeners write to NATS and no insert wakes.
+// a period. Two other reads run on one: the expiry notices' (keptExpiryReadEvery,
+// passKeptExpiries), which the listeners write to NATS and no insert wakes, and the intent pass's
+// of the attempts an older build left (adoptEvery).
 //
 // On ctx's end the holder takes no further batch. In each batch in flight it makes no further
 // send, settles the sends still in flight as lost (sendChains), records what NATS already
@@ -279,6 +283,9 @@ func (o *Outbox) Run(ctx context.Context) {
 	defer wg.Wait()
 	// None of these carries the publisher's marker below: a connection one of them holds must
 	// never count as one the publisher holds.
+	if o.deps.RunRankOrders != nil {
+		wg.Go(func() { o.deps.RunRankOrders(ctx, o.rankWake) })
+	}
 	wg.Go(func() { o.listen(ctx) })
 	wg.Go(func() { o.wakeOnCommits(ctx) })
 	if o.deps.Publisher != nil {
@@ -304,6 +311,13 @@ func (o *Outbox) signal() {
 	}
 }
 
+func (o *Outbox) signalRankOrders() {
+	select {
+	case o.rankWake <- struct{}{}:
+	default:
+	}
+}
+
 func (o *Outbox) signalStandby() {
 	select {
 	case o.standbyWake <- struct{}{}:
@@ -319,9 +333,10 @@ func (o *Outbox) listen(ctx context.Context) {
 	listener := &pglisten.Listener{
 		Owner:    "dispatch",
 		Dial:     o.deps.Listen,
-		Channels: []string{eventsChannel, intentsChannel, duty.HoldReleasedChannel},
+		Channels: []string{eventsChannel, intentsChannel, "dispatch_rank_orders", duty.HoldReleasedChannel},
 		OnConnected: func() {
 			o.signal()
+			o.signalRankOrders()
 			o.signalIntents()
 			o.signalStandby()
 			if o.afterListening != nil {
@@ -332,6 +347,8 @@ func (o *Outbox) listen(ctx context.Context) {
 			switch {
 			case channel == eventsChannel:
 				o.signal()
+			case channel == "dispatch_rank_orders":
+				o.signalRankOrders()
 			case channel == intentsChannel:
 				o.signalIntents()
 			case payload == publisherHold:

@@ -8,14 +8,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -191,4 +195,152 @@ func TestAnOpenReviewerCompletesItsAssignedPullAcrossUpgrade(t *testing.T) {
 	}
 	assertCount(pending, 1)
 	t.Log("contract 426: assignment 200, unassigned submission 409 with no write, assigned submission and replay 200, one GitHub review and one receipt on the original entry")
+}
+
+// retainedReviewGitHub answers the review routes' GitHub calls for acme/widgets#42: the list of its
+// reviews and the creation of one. Any other call fails the test. creates returns each created review's request.
+func retainedReviewGitHub(t *testing.T) (url string, creates func() []map[string]any) {
+	t.Helper()
+	var mu sync.Mutex
+	var created []map[string]any
+	url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		const reviews = "/repos/acme/widgets/pulls/42/reviews"
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == reviews:
+			_, _ = io.WriteString(w, `[]`)
+		case r.Method == http.MethodPost && r.URL.Path == reviews:
+			var asked map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
+				t.Errorf("decode the review create: %v", err)
+			}
+			mu.Lock()
+			created = append(created, asked)
+			id := 4200 + len(created)
+			mu.Unlock()
+			review, err := json.Marshal(map[string]any{"id": id, "user": map[string]string{"login": "legion-reviewer[bot]"},
+				"body": asked["body"], "state": map[string]string{"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED",
+					"COMMENT": "COMMENTED"}[fmt.Sprint(asked["event"])],
+				"commit_id": asked["commit_id"], "submitted_at": time.Now().UTC().Truncate(time.Second).Format(time.RFC3339)})
+			if err != nil {
+				t.Errorf("encode the created review: %v", err)
+			}
+			_, _ = w.Write(review)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, reviews+"/") && strings.HasSuffix(r.URL.Path, "/comments"):
+			_, _ = io.WriteString(w, `[]`)
+		default:
+			githubtest.Unexpected(t, w, r)
+		}
+	}})
+	return url, func() []map[string]any {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]map[string]any(nil), created...)
+	}
+}
+
+func newRetainedReviewHarness(t *testing.T, github string) *harness {
+	t.Helper()
+	h, _, _ := newArchitectHarnessGating(t, config.DesignGateRootIssues.Steps(), nil, nil, func(opts *Options) {
+		opts.Tokens, opts.GitHubAPI = tokenSource{}, github
+		opts.Deployment = plan.Deployment{Roles: plan.BuiltinRoles()}
+	})
+	return h
+}
+
+func TestAPlansReviewStepSubmitsItsReviewOfItsMergedPullRequest(t *testing.T) {
+	t.Parallel()
+	const key, critic = "LEGION-208", claim.Role("critic")
+	github, creates := retainedReviewGitHub(t)
+	h := newRetainedReviewHarness(t, github)
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+			GivenBy: "legion-legion-" + key + "-architect"}
+		task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
+		steps := []record.PlanStep{
+			{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation},
+			{Issue: key, Generation: 1, Task: "a", Position: 2, Role: string(critic), Type: plan.TypeReview},
+		}
+		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil {
+			return err
+		}
+		return records.PutPlanRoles(ctx, tx, key, 1, 1, []record.PlanRole{
+			{Issue: key, Generation: 1, Role: string(critic), PlanVersion: 1, Type: plan.TypeReview, Prompt: "# Critic"},
+		})
+	}); err != nil {
+		t.Fatalf("seed the plan with its review step: %v", err)
+	}
+	seedIssueAt(t, h, key, phase.Step)
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: key, Repo: "acme/widgets",
+			Number: 42, Branch: "legion/" + key, HeadSHA: headSHA})
+	}); err != nil {
+		t.Fatalf("seed the merged pull request: %v", err)
+	}
+	seedEntry(t, h, key, critic, 1)
+	worker := newLiveClaim(t, h, key, critic)
+	takeTask(t, h, worker.token, "outbox:77", "review "+key, 1, 1)
+
+	submitted := h.request(http.MethodPost, "/legion/v1/reviews/submit",
+		map[string]any{"grantId": worker.grant(t), "event": "approve", "body": "Sound.", "head": headSHA}, nil)
+
+	if submitted.Code != http.StatusOK {
+		t.Fatalf("the review submission = %d %s, want 200", submitted.Code, submitted.Body)
+	}
+	var answer ReviewSubmitResponse
+	decodeInto(t, submitted, &answer)
+	if created := creates(); answer.Head != headSHA || len(created) != 1 || created[0]["commit_id"] != headSHA {
+		t.Fatalf("the submission answered %+v and asked GitHub for %+v, want one review of the merged head %s", answer, created, headSHA)
+	}
+}
+
+func TestAReviewNamingNoHeadIsRefusedWhereTheMergeLeftTheAssignedHead(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	for _, tc := range []struct {
+		name  string
+		named bool
+	}{{"naming the pull request", true}, {"naming none", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			github, creates := retainedReviewGitHub(t)
+			h := newRetainedReviewHarness(t, github)
+			seedIssueAt(t, h, key, phase.Reviewing)
+			seedEntry(t, h, key, claim.RoleReviewer, 1)
+			reviewer := newLiveClaim(t, h, key, claim.RoleReviewer)
+			takeTask(t, h, reviewer.token, "outbox:77", "review "+key, 1, 1)
+			// The assignment names the head the reviewer was given; the pull request then merged at a later head.
+			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				var generation, treeGeneration int64
+				if err := tx.QueryRow(ctx, `select i.generation, r.tree_generation from issues i join issues r on r.key = i.tree where i.key = $1`, key).
+					Scan(&generation, &treeGeneration); err != nil {
+					return err
+				}
+				records := record.NewStore()
+				if err := records.PutReviewAssignment(ctx, tx, record.ReviewAssignment{Issue: key, Generation: uint64(generation),
+					TreeGeneration: uint64(treeGeneration), OwnPullRequest: 42, Repo: "acme/widgets", Number: 42, Head: headSHA,
+					AssignedBy: "legion-legion-legion-208-architect", AssignedAt: time.Now().UTC()}); err != nil {
+					return err
+				}
+				return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: key, Repo: "acme/widgets",
+					Number: 42, Branch: "legion/" + key, HeadSHA: pushedSHA})
+			}); err != nil {
+				t.Fatalf("seed the assignment and the later merge: %v", err)
+			}
+			request := map[string]any{"grantId": reviewer.grant(t), "event": "approve", "body": "Ship it."}
+			if tc.named {
+				request["pullRequest"] = map[string]any{"repo": "acme/widgets", "number": 42}
+			}
+
+			message := refused(t, h.request(http.MethodPost, "/legion/v1/reviews/submit", request, nil), http.StatusConflict, "REVIEW_HEAD_MOVED")
+
+			if !strings.Contains(message, headSHA) || !strings.Contains(message, pushedSHA) {
+				t.Fatalf("the refusal = %q, want both the assigned head %s and the merged head %s", message, headSHA, pushedSHA)
+			}
+			if created := creates(); len(created) != 0 {
+				t.Fatalf("a review of a head nobody read posted %+v", created)
+			}
+			assertIssuePhase(t, h, phase.Reviewing)
+		})
+	}
 }

@@ -31,7 +31,7 @@ func TestAReportIsReadOnItsClaimsRunWhatEverItsEntry(t *testing.T) {
 	if answer := workflowcore.AnswerOf(got); answer != (workflowcore.Answer{}) || !got.Spent {
 		t.Fatalf("the implementer's report was answered %+v (effects %+v), want it taken", answer, got.Effects)
 	}
-	if n := r.count(`select count(*) from phases where issue = $1 and role = 'implementer' and handoff_commit = 'c2' and step_task = 'default'`,
+	if n := r.count(`select count(*) from retained_phases where issue = $1 and role = 'implementer' and handoff_commit = 'c2' and step_task = 'default'`,
 		issueKey); n != 1 {
 		t.Fatalf("implementer rows of task default at c2 = %d, want the report's one", n)
 	}

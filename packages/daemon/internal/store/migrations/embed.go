@@ -40,6 +40,10 @@ const ExplicitNonMergingTasks = 20261224173145
 
 const TaskRetros = 20261224173806
 
+const RetainedTaskHistory = 20261225051501
+
+const MergeHeadConfirmation = 20261225095322
+
 var ErrNoWayBack = errors.New("the migration carries no way back")
 
 const noWayBack = "carries no way back"

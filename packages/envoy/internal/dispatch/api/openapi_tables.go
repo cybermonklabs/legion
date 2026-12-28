@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var schemaNames = map[reflect.Type]string{
@@ -30,7 +29,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(openAskOwner{}):                    "OpenAskItemOwner",
 	reflect.TypeOf(displaymodel.MyAnswerItem{}):       "MyAnswerRow",
 	reflect.TypeOf(page[displaymodel.MyAnswerItem]{}): "PageOfMyAnswerRow",
-	reflect.TypeOf(workflowstore.PlanTask{}):          "AttemptPlanTask",
+	reflect.TypeOf(issueWorkflowRead{}):               "IssueWorkflowSnapshot",
 
 	reflect.TypeOf(acceptedComment{}):          "AcceptSuggestionResponse",
 	reflect.TypeOf(acceptedDelivery{}):         "AcceptedMessageDelivery",

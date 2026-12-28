@@ -248,7 +248,7 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 			sup.stop()
 		})
 		s.relaunchUnfinished([]claim.Token{mustClaimToken(t, "LEGION-208", claim.RoleTester)}, nil, false)
-		time.Sleep(100 * time.Millisecond)
+		testwait.Holds(100*time.Millisecond, testwait.Poll, func() bool { return len(rt.CallsOf("ReconcileOrphans")) != 0 })
 		if calls := rt.CallsOf("ReconcileOrphans"); len(calls) != 0 {
 			t.Fatalf("the relaunch reconciled the boot's orphans %d times while the release holds, want never", len(calls))
 		}
@@ -357,7 +357,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindStepRecord:               {{"a step record's write", record.StepRecord{}, false}},
 		record.OutboxKindPlanRecord:               {{"a plan record's write", record.PlanRecord{}, false}},
 		record.OutboxKindAttestationRecord:        {{"a verdict written to Dispatch", record.AttestationRecord{}, false}},
-		record.OutboxKindTaskLaunchExecution:      {{"a launch's execution observation sent to Dispatch, which starts no role", record.TaskLaunchExecution{}, false}},
+		record.OutboxKindTaskLaunchExecution:      {{"a task launch's observed model and process end, which starts no role", record.TaskLaunchExecution{}, false}},
 		record.OutboxKindIssueSuspend:             {{"a closed issue's pod deleted", record.IssueSuspend{}, false}},
 		record.OutboxKindLingerClose:              {{"a linger's close", record.LingerClose{}, false}},
 		record.OutboxKindWorkspaceRemove:          {{"a workspace's removal", record.WorkspaceRemove{}, false}},

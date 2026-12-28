@@ -133,16 +133,18 @@ var Allowed = []Exception{
 // WritingSQLFunctions is every SQL function the migrations of internal/dispatch/store/migrations
 // create whose body, as the latest migration to define it leaves it, writes a row: a write
 // statement of its own, or a call of another such function. A statement that selects one writes
-// as an insert does. The list is sorted, and api's
-// TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList
-// (internal/dispatch/api/keyed_write_guard_test.go) holds it to the migrations.
+// as an insert does. The list is sorted.
 var WritingSQLFunctions = []string{
 	"artifact_deletions_question_revisions", "artifact_reviews_event_seq",
 	"artifact_versions_document_search", "artifact_versions_file_text", "artifact_versions_issues_search",
 	"artifact_versions_question_revisions", "artifacts_question_revisions", "asks_question_revisions",
-	"asks_search_term_queue", "attribution_database_refusal", "block_grammar_owe", "check_states_owe",
+	"asks_search_term_queue", "attribution_database_refusal", "block_grammar_owe",
+	"check_scope_owe_applicability", "check_scope_owe_document_version", "check_scope_owe_head",
+	"check_scope_owe_issue", "check_scope_owe_link", "check_scope_owe_pull", "check_scope_owe_repo_window",
+	"check_scope_owe_window_repository", "check_states_owe",
 	"check_states_owe_check_block", "check_states_owe_commit", "check_states_owe_external_link",
 	"check_states_owe_former_head", "check_states_owe_head", "check_states_owe_issue_tree",
+	"check_states_owe_merge_basis",
 	"check_states_owe_project", "check_states_owe_project_approval_requirement",
 	"check_states_owe_pull_request", "check_states_owe_reparented_approval", "check_states_owe_result",
 	"check_states_owe_retraction", "check_states_owe_verification_approval",
@@ -151,7 +153,8 @@ var WritingSQLFunctions = []string{
 	"comments_question_revisions", "comments_search_term_queue", "comments_watermark",
 	"dashboard_builds_last_live", "delivery_change_log", "delivery_change_log_pending",
 	"delivery_changes_drain", "delivery_pull_requests_changed", "delivery_rank_advance_issue",
-	"delivery_rank_advance_project", "delivery_rank_issue_revision", "delivery_rank_link_revision",
+	"delivery_rank_advance_project", "delivery_rank_commit_inputs", "delivery_rank_issue_revision",
+	"delivery_rank_link_revision", "delivery_rank_queue_inputs",
 	"delivery_rank_setting_revision", "delivery_rank_visibility_revision",
 	"delivery_run_jobs_changed", "delivery_runs_changed", "delivery_session_groups_changed",
 	"delivery_settings_changed", "document_block_versions_owe", "document_blocks_owe_asks_added",
@@ -159,7 +162,8 @@ var WritingSQLFunctions = []string{
 	"document_search_items_queue", "document_search_term_queue", "embeddings_enqueue",
 	"embeddings_enqueue_ask", "embeddings_enqueue_comment", "embeddings_enqueue_document",
 	"embeddings_enqueue_issue", "embeddings_enqueue_issue_spec", "embeddings_enqueue_message",
-	"embeddings_enqueue_window", "events_issue_sessions_deleted", "events_issue_sessions_inserted",
+	"embeddings_enqueue_window", "events_issue_last_event_delete", "events_issue_last_event_insert",
+	"events_issue_last_event_truncate", "events_issue_sessions_deleted", "events_issue_sessions_inserted",
 	"events_issue_sessions_truncated", "events_issue_sessions_updated", "events_session_title",
 	"graph_nodes_question_revisions", "graph_tuples_question_revisions",
 	"issue_components_issue_resolved", "issue_facts_changed", "issue_filings_changed",
@@ -171,6 +175,7 @@ var WritingSQLFunctions = []string{
 	"merge_window_event_rows", "merge_window_group_rows",
 	"merge_window_journal_claimed_dispatch_changes", "merge_window_journal_dispatch_changes",
 	"merge_window_workflow_rows", "messages_search_items_queue", "messages_search_term_queue",
+	"owe_workflow_task_readiness", "owe_workflow_task_readiness_trunk", "owe_workflow_task_readiness_write",
 	"priority_members_recompute", "priority_tuples_priority_members_recompute",
 	"project_access_question_revisions", "projects_question_revisions",
 	"projects_session_projects_swept", "pull_request_former_heads_close",
@@ -186,7 +191,9 @@ var WritingSQLFunctions = []string{
 	"refs_forms_owe_deleted_message_block_refs", "refs_forms_owe_version", "refs_grammar_owe",
 	"refs_grammar_owe_ask_scope", "refs_grammar_owe_version", "refs_one_source_relay", "refs_result_forms_relay",
 	"refs_store_forms_relay", "role_holders_mirror", "search_items_bm25_counts_write",
-	"search_items_queue_by_id", "sync_route_roster_session_projects", "task_progress_owe",
+	"search_items_queue_by_id", "search_items_word_counts_after_delete",
+	"search_items_word_counts_after_insert", "search_items_word_counts_after_update",
+	"search_word_counts_add", "sync_route_roster_session_projects", "task_progress_owe",
 	"user_agent_thread_dismissed_clear", "user_threads_ask", "user_threads_comment",
 	"user_threads_message", "user_threads_record",
 }

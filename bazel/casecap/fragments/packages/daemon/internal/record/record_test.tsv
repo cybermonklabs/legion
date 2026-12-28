@@ -229,7 +229,6 @@
 ["TestAnIssueStartsOutsideTheCapByItsOwnP0UnderARuleThatSaysSo"]	300
 ["TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved"]	300
 ["TestAnIssuesStepRoleIsGatedByItsRowsAndNotTheCopyOfItsPhase"]	300
-["TestAnOutboxKeyNamesItsRowAndItsCreatedAt"]	300
 ["TestAnOwedHolderKeepsTheRecordedWorkerAndEntryWithoutPlanRows"]	300
 ["TestAnOwedStartTheReleaseBeforeWroteWithItsAssignmentStillDecodes"]	300
 ["TestAnUnreadReviewHistoryIsRecordedPerQuestionUntilItIsRead"]	300

@@ -151,7 +151,6 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 	}
 	upper := strings.ToUpper
 	asVariable := func(token string) bool { return providerVarName.MatchString("AGENT_SECRETS_" + upper(token)) }
-	asChannel := func(token string) bool { return slackChannelPattern.MatchString("C" + upper(token)) }
 	asIssue := func(token string) bool { return claim.IsIssueKey(upper(token) + "-7") }
 	sessionLogin := func(account string) string {
 		return withSessionStore("    session_store: cloudsql-iam\n" +
@@ -197,8 +196,6 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 				place: "controller has no key's shape"},
 			"project": {body: strings.Replace(minimalFile, "project: DEMO\n", "project: "+token.text+"\n", 1),
 				place: "project is no Dispatch project key"},
-			"a project's slack_channels": {body: project("slack_channels: [" + token.text + "]"),
-				place: "projects.DEMO.slack_channels entry 1 "},
 			"a project's commit_issue_trailer_repos": {body: project("commit_issue_trailer_repos: [" + token.text + "]"),
 				place: "projects.DEMO.commit_issue_trailer_repos[0] must be "},
 			"a project's commit_issue_trailer_repos, ending in .git": {body: project("commit_issue_trailer_repos: [acme/" + token.text + ".git]"),
@@ -292,10 +289,6 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 				place: "projects.DEMO.experiments.memory names the variants memory, variants[1]: ", takes: asExperimentName},
 			"the overlays of a variant the token names": {body: kubernetesExperimentsFile("{alpha: {variants: [{name: "+token.text+", config_files: [/etc/nowhere/x.yml]}]}}", ""),
 				place: "projects.LEGSMOKE.experiments.alpha.variants[0].config_files entry /etc/nowhere/x.yml is under no ", kubernetes: true, takes: asExperimentName},
-			"a project's slack_channels twice": {body: project("slack_channels: [C" + upper(token.text) + ", C" + upper(token.text) + "]"),
-				place: "projects.DEMO.slack_channels entry 2 names the channel entry 1 names", takes: asChannel},
-			"a slack channel two projects name": {body: strings.Replace(minimalFile, "  DEMO: {}\n", "  DEMO: {slack_channels: [C"+upper(token.text)+"]}\n  OTHER: {slack_channels: [C"+upper(token.text)+"]}\n", 1),
-				place: "projects.OTHER.slack_channels entry 1 names the channel projects.DEMO.slack_channels entry 1 names", takes: asChannel},
 			"an AGENT_SECRETS_ provider variable": {body: minimalFile + "provider_keys: {AGENT_SECRETS_" + upper(token.text) + ": A_KEY}\n",
 				place: "provider_keys names the variable of entry 1: an AGENT_SECRETS_* variable", takes: asVariable},
 			"a provider variable twice": {body: minimalFile + "provider_keys: {" + upper(token.text) + ": A_KEY, " + upper(token.text) + ": B_KEY}\n",
@@ -368,11 +361,10 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 			return strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n  DEMO: {}\n"+lines, 1)
 		}
 		for name, reader := range map[string]struct{ body, place string }{
-			"a refusal of the project":     {projects("  " + key + ": {production_check: bogus}\n"), `projects[1].production_check must be off or tester (got "bogus")`},
-			"the project's key twice":      {projects("  " + key + ": {}\n  " + key + ": {}\n"), "projects[2] names the project projects[1] names: "},
-			"the project's default_steps":  {projects("  " + key + ": {default_steps: [implementer, checker]}\n"), "projects[1].default_steps: step 2 of task default names the role checker"},
-			"the project's slack_channels": {projects("  " + key + ": {slack_channels: [C0ABCXYZ]}\n"), "projects[1].slack_channels needs controller: daemon"},
-			"the project's memory":         {projects("  " + key + ": {memory: {mode: on}}\n"), "projects[1].memory is on and names no config_files"},
+			"a refusal of the project":    {projects("  " + key + ": {production_check: bogus}\n"), `projects[1].production_check must be off or tester (got "bogus")`},
+			"the project's key twice":     {projects("  " + key + ": {}\n  " + key + ": {}\n"), "projects[2] names the project projects[1] names: "},
+			"the project's default_steps": {projects("  " + key + ": {default_steps: [implementer, checker]}\n"), "projects[1].default_steps: step 2 of task default names the role checker"},
+			"the project's memory":        {projects("  " + key + ": {memory: {mode: on}}\n"), "projects[1].memory is on and names no config_files"},
 			"two of the project's experiments that set plan": {projects("  " + key + ": {experiments: {alpha: {unit: issue, variants: [{name: a, plan: default}]}, beta: {unit: issue, variants: [{name: b, plan: owner}]}}}\n"),
 				"projects[1].experiments.alpha and projects[1].experiments.beta both set plan"},
 			"two of the project's trailer repositories a rename makes one": {projects("  "+key+": {commit_issue_trailer_repos: [acme/widgets, acme/gadgets]}\n") +

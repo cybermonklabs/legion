@@ -156,8 +156,10 @@ A reused agent runs one task at a time.
 The project default runs a planner, then an implementer, then a tester and reviewer together, then the architect's acceptance.
 A custom plan runs the tasks it names.
 
-Under Kubernetes, the daemon keeps the issue's pod between turns.
-A worker can keep its saved session across assignments and pod replacements.
+Under Kubernetes, the pod and the role's session have separate lifetimes.
+The daemon keeps an admitted issue's pod between turns and does not release it for idle time.
+A worker can keep its saved session across assignments and pod replacements: a later launch can resume the recorded session in a new pod, or start a fresh session when the recorded session is unavailable or the launch requires a new one.
+Pod deletion does not save the working copy, so durable work belongs in pushed commits or Dispatch.
 When a claim is over, it is `queued` and no longer holds its role.
 
 An architect can ask the Legion tool to `take_task` on another issue by giving the original issue key and task key.
@@ -286,6 +288,12 @@ It sees a blocker in another project close only at its periodic turn's re-read:
 the first turn comes about a minute after the daemon starts,
 then one every `controller_wake_interval_seconds`, an hour by default.
 
+A phase worker's declared wait releases the issue's slot only when every step that takes work has a standing wait.
+The issue keeps its slot while another task has work, including a step whose start is not yet claimed.
+If such work appears after the issue released its slot, the issue takes a slot again.
+That task's start does not wait for another task's declared wait to end.
+A slot that declared waits released comes back without a free one, however the wait ends.
+
 A `blocked_by` link holds an issue until its blocker is `done`.
 
 Three started issues keep their slot although a wait
@@ -362,8 +370,8 @@ Issues outside the workflow carry no `why`.
 An issue gets the label in one of three ways:
 
 - **A person hands it over**, from the issue header in the Dispatch dashboard.
-- **A person asks the controller to**, in a message, a Slack request, or the answer to one of its
-  asks, and the controller sets the label for them.
+- **A person asks the controller to**, in a message or the answer to one of its asks, and the
+  controller sets the label for them.
 - **A Legion agent reports a clear defect**, one whose fix needs no choice of
   yours, and the controller files it with the label.
 
@@ -516,6 +524,18 @@ For work limited to an external record, see [The next change without a pull requ
 - After three failed rounds, the assigned workers plan the next fix together.
   Each returned task keeps its branch and its available agent. Checkers continue reporting their actual verdicts at the revision checked.
   See [Task workers](#task-workers) for how findings are grouped.
+- Each move back is counted by its kind, as the pair `<from>-<to>` of the phase it leaves
+  and the phase it goes to, such as `testing-implementing` or `reviewing-implementing`.
+  A step of a role the issue's plan defines moves back from `step`, the phase it
+  runs as: its fail back to the implementer is `step-implementing`, and a move from one such step
+  back to another is `step-step`.
+  A failed step with no implementation step before it can run again at its own place.
+  The daemon counts that return under the pair of the phase with itself, such as `testing-testing`, `reviewing-reviewing` or `step-step`.
+  It also counts `implementing-implementing` when a failed attestation sends an implementation step back to itself.
+  When a failed attestation sends an input back to its implementer, the dependent task waits for that input before it runs the step again.
+  The `work_back` hook counts these returns as it counts every other.
+  `GET /legion/v1/state` serves the counts as `workers.implementer.backwardMoves`, left out for an
+  issue that has had no move back.
 - **Hooks** put a deployment's own words in front of the workers on a move back. A hook is an
   entry of `hooks:` in [legion.yaml](/legion/legion/running-legion/#legionyaml): the moves it
   selects, how many of them fire it, the roles it writes to, and the words. A move back the hook

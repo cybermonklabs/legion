@@ -62,6 +62,7 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 	}
 	queue.life = w.life
 	queue.ready = w.taskReady
+	queue.bootPass = w.bootRecord
 	w.taskIssues = queue
 	w.admission.UseTaskReader(w.readAdmittedTask)
 	w.admission.UseTaskAdmission(client.WorkflowSnapshot, w.wakeIssueReconcile)

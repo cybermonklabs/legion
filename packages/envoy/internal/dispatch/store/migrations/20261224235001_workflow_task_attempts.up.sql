@@ -1,14 +1,5 @@
 -- replaces: 20261224235001_workflow_task_attempts.up.sql sha256:fe9f52650a0d5b124e1632a8096097493bc535a2215de85846317ac89d0ed083
 -- Keep task custody, immutable attempt inputs and release proofs under the workflow's issue lock.
---
---   merges  whether the task merges its own work separately, as the plan's own rule decides it
---           (workflowstore.Plan.SeparatelyMerges), written by the writer of the slot
---           (workflowstore.SyncTaskPlan) at every plan write, so the rule keeps one owner.
---           issue_unmet_blockers reads it to count a blocker's planned merges that have not
---           landed (store.IssueBlockerFact): a plan task that merges nothing owes no delivery,
---           and one that merges owes it until a merge of the issue reaches its protected base.
---           The column is born with the table and the next plan write of each issue stamps its
---           slots, so no release carries the text this one replaces and nothing is backfilled.
 create table workflow_task_slots (
     issue_key text not null references issues(key) on delete cascade,
     task_key text not null,
@@ -18,7 +9,6 @@ create table workflow_task_slots (
     release_id uuid,
     closed_at timestamptz,
     cancelled boolean not null default false,
-    merges boolean not null default false,
     archive jsonb,
     primary key (issue_key, task_key)
 );
@@ -104,17 +94,33 @@ create table workflow_task_defects (
 alter table workflow_run_launches
     add column placement jsonb,
     add column agent_key text not null default '',
+    -- A task launch is written before its worker's session is known, and the session is filled in
+    -- when it arrives (workflowstore.ConfirmTaskLaunch), so session can be empty; agent_key names
+    -- the launch until then.
+    -- squawk-ignore ban-drop-constraint
     drop constraint workflow_run_launches_session_check;
 
 alter table workflow_run_reports
     add column historical_body text,
     add column check_serial bigint,
     add column task_decision text,
+    -- The same statement puts the check back with 'historical' added, so no row escapes it.
+    -- squawk-ignore ban-drop-constraint
     drop constraint workflow_run_reports_state_check,
     add constraint workflow_run_reports_state_check
         check (state in ('accepted', 'returned', 'applied', 'historical')) not valid;
 
 -- Historical receipts must neither block a later launch nor occupy its active result.
+-- Retiring the old uniqueness rule and putting the current and the historical one in force stay
+-- in the transaction that widens the state check, so no writer meets the state between them.
+-- CONCURRENTLY is refused there, and a marked non-transactional migration carries one concurrent
+-- statement alone (README.md, "An index on a large table can be built concurrently"). The alter
+-- table above already holds workflow_run_reports ACCESS EXCLUSIVE to the commit, so these three
+-- exclude no access it does not; what they add is how long the lock is held, the scans of the two
+-- builds.
+-- squawk-ignore require-concurrent-index-deletion
 drop index workflow_run_reports_standing;
+-- squawk-ignore require-concurrent-index-creation
 create unique index workflow_run_reports_standing on workflow_run_reports (issue_key, run_id) where state in ('accepted', 'applied');
+-- squawk-ignore require-concurrent-index-creation
 create unique index workflow_run_reports_historical on workflow_run_reports (issue_key, run_id, launch) where state = 'historical';

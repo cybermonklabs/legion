@@ -6,9 +6,9 @@ When a patch no longer applies, or its mutant no longer compiles, the driver sto
 `composed-workflows.sh` runs a control only when a person gives it `--control`.
 So without the tests below, a broken control shows only when its driver next runs.
 
-Most control patches have a test in the build graph that applies the patch to a copy of what it mutates and builds the copy, with no run.
+Some control patches have a test in the build graph that applies the patch to a copy of what it mutates and builds the copy, with no run.
 A pull request that changes the patch, its driver, or the code the patch applies to runs that test, so the break fails the pull request and names the control.
-The test runs in the test legs of `ci.yaml`, which select it from the graph like any other test.
+The test runs in the `ci` job of `ci.yaml`, which selects it from the graph like any other test.
 
 ## The tests
 
@@ -30,19 +30,27 @@ Analysis refuses one whose tags, services or env differ from the test it runs; t
 
 | Driver | Controls | Tests |
 | --- | --- | --- |
-| [`issue-create-clients.sh`](issue-create-clients.md#controls) | `edit-drops`, `mint-authority`, `p0`, `read-beside`, `read-only` | `//packages/envoy/internal/dispatch/api:control_issue_create_clients_*` |
-| | `old-constraint` | `//packages/envoy/internal/dispatch/store:control_issue_create_clients_old_constraint` |
-| [`issue-create-receiver.sh`](issue-create-receiver.md) | `no-person`, `other-project`, `owner`, `v1-only` | `//packages/envoy/internal/dispatch/api:control_issue_create_receiver_*` |
-| | `backfill` | `//packages/envoy/internal/dispatch/store:control_issue_create_receiver_backfill` |
+| [`issue-create-clients.sh`](issue-create-clients.md#controls) | `old-constraint` | `//packages/envoy/internal/dispatch/store:control_issue_create_clients_old_constraint` |
+| [`issue-create-receiver.sh`](issue-create-receiver.md) | `backfill` | `//packages/envoy/internal/dispatch/store:control_issue_create_receiver_backfill` |
 | | `pod-name` | `//packages/envoy/internal/cipher/identity/kubernetes:control_issue_create_receiver_pod_name` |
 | | `unknown-off` | `//packages/envoy/cmd/dispatch:control_issue_create_receiver_unknown_off` |
-| [`issue-create-scope.sh`](issue-create-scope.md#controls) | `no-refusal`, `skip-v1` | `//packages/envoy/internal/dispatch/api:control_issue_create_scope_*` |
-| | `fixed-session` | `//packages/envoy/internal/cipher/identity/kubernetes:control_issue_create_scope_fixed_session` |
-| | `v1-only`, `other-project`, `pod-name` | The receiver targets above |
+| [`issue-create-scope.sh`](issue-create-scope.md#controls) | `fixed-session` | `//packages/envoy/internal/cipher/identity/kubernetes:control_issue_create_scope_fixed_session` |
+| | `pod-name` | The receiver's `pod-name` target above |
 | [`composed-workflows.sh`](composed-workflows.md) | `drop-client-issue` | `//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue` |
 | | `remove-issue` | `//packages/envoy/internal/dispatch/pmdoc:control_composed_workflows_remove_issue` |
 | | `v87-drop-owner-hint` | `//packages/daemon/internal/prompts:control_composed_workflows_v87_drop_owner_hint` |
 | | `accept-dependency-cycle`, `access-bypass`, `drop-removal-notice`, `management-fence`, `parent-approval` | `//packages/envoy/internal/dispatch/api:control_composed_workflows_*` |
 | | `live-manager` | `//packages/envoy/internal/dispatch/workflowstore:control_composed_workflows_live_manager` |
 
-Six patches under those directories have no control test: `settings-drops` and `signin-scopes` of `issue-create-clients.sh` and `send-order-case1` and `send-order-case3` of `live-conversation.ts`, which their drivers apply when they run; `hook-prompt-two-builds-legacy.patch`, which applies only to the archived base tree; and `daemon-go-job-planted.patch`, which only adds two test files, so only a new file of one of those names stops it applying, and `go_control_test` refuses a patch that adds files.
+## The controls without a test
+
+Only their drivers apply these patches when they run:
+
+| Driver | Controls without a control test |
+| --- | --- |
+| `issue-create-clients.sh` | `edit-drops`, `mint-authority`, `p0`, `read-beside`, `read-only`, `settings-drops`, `signin-scopes` |
+| `issue-create-receiver.sh` | `no-person`, `other-project`, `owner`, `v1-only` |
+| `issue-create-scope.sh` | The receiver's `other-project` and `v1-only`, and `no-refusal`, `skip-v1` |
+| `live-conversation.ts` | `send-order-case1`, `send-order-case3` |
+| `hook-prompt-two-builds.sh` | `hook-prompt-two-builds-legacy.patch`, which applies only to the archived base tree |
+| `daemon-go-job.sh` | `daemon-go-job-planted.patch`, which adds two test files: only a new file of one of those names stops it applying, and `go_control_test` refuses a patch that adds files |

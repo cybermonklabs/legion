@@ -254,7 +254,7 @@ func ranBefore(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 
 func stepRowsOf(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...string) []string {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select task || ' ' || position || ' ' || role || ' ' || agent from plan_steps
+	rows, err := pool.Query(t.Context(), `select task || ' ' || position || ' ' || role || ' ' || agent from retained_roles
 		where issue = $1 and generation = $2 and task = any($3) order by task, position`, key, int64(generation), tasks)
 	if err != nil {
 		t.Fatalf("read the steps of %v of %s: %v", tasks, key, err)
@@ -268,7 +268,7 @@ func stepRowsOf(t *testing.T, pool *pgxpool.Pool, key string, generation uint64,
 
 func runRowsOf(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, task string) []string {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select row(kind, place, starts, claim, run, record)::text from step_starts
+	rows, err := pool.Query(t.Context(), `select row(kind, place, starts, claim, run, record)::text from retained_runs
 		where issue = $1 and generation = $2 and task = $3 order by kind, place, starts`, key, int64(generation), task)
 	if err != nil {
 		t.Fatalf("read the runs of %s of %s: %v", task, key, err)

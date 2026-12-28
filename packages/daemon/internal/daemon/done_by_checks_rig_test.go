@@ -51,7 +51,6 @@ const doneByChecksVerification = "# Verification\n\n:::check{#" + doneByChecksCh
 type doneByChecksOptions struct {
 	production          claim.Role
 	controllerWake      time.Duration
-	natsURL             string
 	issues              []doneByChecksIssueSpec
 	tune                func(*overrides)
 	dispatchURL         func(scratch string) string

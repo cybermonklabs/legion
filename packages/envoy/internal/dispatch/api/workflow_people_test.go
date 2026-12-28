@@ -409,14 +409,23 @@ func newPeopleReviewFixture(t *testing.T) peopleReviewFixture {
 	t.Helper()
 	tour := newRouteTour(t)
 	issue := tour.issue(t)
+	return peopleReviewFixtureFor(t, tour, issue, tourSession, peopleSession(t, tour, issue, tourSession))
+}
+
+func peopleReviewFixtureFor(t *testing.T, tour *routeTour, issue tourIssue, session string, architect tourCaller) peopleReviewFixture {
+	t.Helper()
 	path := "/api/v2/issues/" + issue.Key
-	architect := peopleSession(t, tour, issue, tourSession)
 	daemon := outageByItsDaemon(t, tour, legionProjectOf(issue.Key), nil).As
-	wantStatus(t, "publish architect", peopleRequest(t, tour, http.MethodPut, path+"/role-holder-session-set", daemon, map[string]any{
-		"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: tourSession}},
-		"actor":   map[string]string{"kind": "session", "id": legionDaemonSessionOf(issue.Key)},
-	}), http.StatusOK)
+	publishPeopleArchitect(t, tour, issue.Key, session, daemon)
 	return peopleReviewFixture{tour: tour, issue: issue, architect: architect, daemon: daemon, person: tourPerson("alice"), path: path}
+}
+
+func publishPeopleArchitect(t *testing.T, tour *routeTour, issue, session string, daemon tourCaller) {
+	t.Helper()
+	wantStatus(t, "publish architect", peopleRequest(t, tour, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-session-set", daemon, map[string]any{
+		"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: session}},
+		"actor":   map[string]string{"kind": "session", "id": legionDaemonSessionOf(issue)},
+	}), http.StatusOK)
 }
 
 func (f peopleReviewFixture) open(t *testing.T) model.Ask {
@@ -542,19 +551,33 @@ func TestWorkflowPeopleAnswerReplacementOwesTheCurrentEvent(t *testing.T) {
 	}
 }
 
-func TestWorkflowPeopleWaitHasNoDeadline(t *testing.T) {
+func TestWorkflowPeopleDeadlineWinsBeforeALateAnswer(t *testing.T) {
 	f := newPeopleReviewFixture(t)
 	ask, wait := f.open(t), uuid.NewString()
-	reply := wantStatus(t, "declare from a request carrying the former field", f.declaration(t, ask, wait, map[string]any{
-		"deadline": "2000-01-01T00:00:00Z",
-	}), http.StatusOK)
-	body := decodeBody[map[string]any](t, reply)
-	if deadline, present := body["deadline"]; present {
-		t.Errorf("the receipt still exposes the former deadline: %v", deadline)
+	deadline := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
+	input := map[string]any{"deadline": deadline}
+	reply := wantStatus(t, "declare a due deadline", f.declaration(t, ask, wait, input), http.StatusOK)
+	var saved struct {
+		Deadline time.Time         `json:"deadline"`
+		Declared *peopleTestSource `json:"declared"`
 	}
+	if err := json.Unmarshal(reply.Body.Bytes(), &saved); err != nil || !saved.Deadline.Equal(deadline) || saved.Declared == nil {
+		t.Fatalf("deadline receipt = %s, want %s and its declaration event: %v", reply.Body, deadline, err)
+	}
+	wantStatus(t, "reject a changed deadline on the same id", f.declaration(t, ask, wait, nil), http.StatusConflict)
 	f.answer(t, ask, f.person, "The release branch.", nil)
-	f.requireOwed(t, wait, peopleAskEvent(t, f.tour, f.issue.Key, ask.ID, "ask.answered"))
-	wantStatus(t, "read the same declaration after its answer", f.declaration(t, ask, wait, nil), http.StatusOK)
+	late := peopleAskEvent(t, f.tour, f.issue.Key, ask.ID, "ask.answered")
+	ack := func(body map[string]any) *httptest.ResponseRecorder {
+		return peopleRequest(t, f.tour, http.MethodPut, f.path+"/workflow/waits/"+wait+"/acknowledgement", f.architect, body)
+	}
+	wantStatus(t, "refuse a later answer", ack(map[string]any{"answer_event_id": late.ID, "disposition": "received"}), http.StatusConflict)
+	wantStatus(t, "reject an unrelated declaration", ack(map[string]any{"deadline_event_id": late.ID, "disposition": "received"}), http.StatusConflict)
+	receipt := map[string]any{"deadline_event_id": saved.Declared.ID, "disposition": "received"}
+	first := decodeBody[peopleTestWait](t, wantStatus(t, "receive the deadline", ack(receipt), http.StatusOK))
+	again := decodeBody[peopleTestWait](t, wantStatus(t, "repeat the deadline receipt", ack(receipt), http.StatusOK))
+	if first.ID != wait || first.Answer != nil || first.Acknowledged == nil || again.Acknowledged == nil || first.Acknowledged.ID != again.Acknowledged.ID {
+		t.Fatalf("deadline acknowledgement = %+v then %+v", first, again)
+	}
 }
 
 func TestWorkflowPeopleLeavesDeletedDocumentOutOfStandingApprovals(t *testing.T) {

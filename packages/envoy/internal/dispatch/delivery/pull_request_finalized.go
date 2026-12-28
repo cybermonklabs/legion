@@ -58,6 +58,20 @@ func finalizedEvents(ctx context.Context, tx pgx.Tx, repos []string, numbers []i
 	})
 }
 
+func finalizedWithEligibilityNotices(ctx context.Context, tx pgx.Tx, finalized []model.Event) ([]model.Event, error) {
+	var blockers []string
+	for _, event := range finalized {
+		if event.Payload.(PullRequestFinalizedEventPayload).Protected {
+			blockers = append(blockers, *event.IssueKey)
+		}
+	}
+	notices, err := events.IssueEligibilityNotices(ctx, tx, blockers, FinalizedEventActor)
+	if err != nil {
+		return nil, err
+	}
+	return append(finalized, notices...), nil
+}
+
 func appendStoredFinalized(ctx context.Context, tx pgx.Tx, broker *events.Broker, judged []storedJudgement) ([]model.Event, error) {
 	if broker == nil {
 		return nil, nil
@@ -71,6 +85,10 @@ func appendStoredFinalized(ctx context.Context, tx pgx.Tx, broker *events.Broker
 	}
 	finalized, err := finalizedEvents(ctx, tx, repos, numbers)
 	if err != nil || len(finalized) == 0 {
+		return nil, err
+	}
+	finalized, err = finalizedWithEligibilityNotices(ctx, tx, finalized)
+	if err != nil {
 		return nil, err
 	}
 	if err := broker.LockOwners(ctx, tx, finalized...); err != nil {

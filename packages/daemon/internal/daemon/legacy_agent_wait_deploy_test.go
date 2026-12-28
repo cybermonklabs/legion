@@ -78,6 +78,7 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 var planColumnMigrations = map[int]bool{
 	20261224115612: true, 20261224115613: true, 20261224115614: true, issueStoppedByMigration: true,
 	20261227062810: true, 20261227074556: true,
+	migrations.MergeHeadConfirmation: true,
 }
 
 func TestALegacyWaitForAnAgentIsHeldOverTheDeployAndStartsOnceItsAgentIsFree(t *testing.T) {

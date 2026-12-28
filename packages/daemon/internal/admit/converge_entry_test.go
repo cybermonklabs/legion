@@ -11,11 +11,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -252,17 +254,75 @@ func applySweep(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID 
 	}
 }
 
+func sweepPlanRead(t *testing.T, pool *pgxpool.Pool, admission *Admission, keys []string, input string) context.Context {
+	t.Helper()
+	admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+		stored := issue(t, pool, key)
+		view := dispatch.WorkflowSnapshot{
+			Issue: key, Project: testProject, Open: true, Status: stored.Status,
+			Revision: stored.LastDispatchSeq, Labeled: stored.HandedOver,
+			Plan: &dispatch.WorkflowPlan{ID: workflow.PlanID(key, stored.Generation), Generation: int64(stored.Generation),
+				Source: record.PlanSourceDefault, Tasks: []dispatch.WorkflowTask{{ID: "default"}}},
+		}
+		switch input {
+		case "native-selected":
+			view.Plan.Tasks[0].Role = string(claim.RoleTester)
+		case "stale-plan-read":
+			view.Revision--
+		case "superseded-plan":
+			view.Plan.Version = new(2)
+		}
+		return view, nil
+	}, func(string) {})
+	if input == "missing-plan-read" {
+		return t.Context()
+	}
+	return admission.ReadTaskAdmission(t.Context(), keys)
+}
+
+func applyConvergence(t *testing.T, pool *pgxpool.Pool, admission *Admission, cases []convergeCase, source, id string, fact intake.Fact) {
+	t.Helper()
+	keys := make([]string, len(cases))
+	for i, c := range cases {
+		keys[i] = c.key
+	}
+	ctx := sweepPlanRead(t, pool, admission, keys, "")
+	if _, err := applyRankedFact(t, ctx, pool, source, id, fact, engineStub{}, admission); err != nil {
+		t.Fatalf("apply %s/%s: %v", source, id, err)
+	}
+}
+
+func applyStepSweep(t *testing.T, ctx context.Context, pool *pgxpool.Pool, id string, engine *workflow.Engine, admission *Admission) {
+	t.Helper()
+	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "entry-sweep", id, intake.EntrySweep{}, engine, admission); err != nil {
+		t.Fatalf("apply entry-sweep/%s: %v", id, err)
+	}
+}
+
+func stepSweepGateOpens(t *testing.T, ctx context.Context, pool *pgxpool.Pool, admission *Admission) bool {
+	t.Helper()
+	var owed bool
+	if err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var err error
+		owed, err = admission.OwesEntryWork(ctx, tx)
+		return err
+	}); err != nil {
+		t.Fatalf("read the entry sweep gate: %v", err)
+	}
+	return owed
+}
+
 func TestAnAdmissionPassConvergesEveryRoleBehindTheEntryItsRunNames(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	cases, slots := seedConvergeRows(t, pool, convergeRows())
 	admission := quiet(t, slots)
 
-	tick(t, pool, admission, "converge-pass-1")
+	applyConvergence(t, pool, admission, cases, "controller", "converge-pass-1", intake.ControllerTick{})
 	assertConverged(t, pool, cases)
 
 	written := startsNow(t, pool, cases)
-	tick(t, pool, admission, "converge-pass-2")
+	applyConvergence(t, pool, admission, cases, "controller", "converge-pass-2", intake.ControllerTick{})
 	assertNoSecondStart(t, pool, cases, written)
 }
 
@@ -272,11 +332,11 @@ func TestTheEntrySweepConvergesEveryRoleBehindItsEntryWithNoFactArriving(t *test
 	cases, slots := seedConvergeRows(t, pool, convergeRows())
 	admission := quiet(t, slots)
 
-	applySweep(t, pool, admission, "converge-sweep-1")
+	applyConvergence(t, pool, admission, cases, "entry-sweep", "converge-sweep-1", intake.EntrySweep{})
 	assertConverged(t, pool, cases)
 
 	written := startsNow(t, pool, cases)
-	applySweep(t, pool, admission, "converge-sweep-2")
+	applyConvergence(t, pool, admission, cases, "entry-sweep", "converge-sweep-2", intake.EntrySweep{})
 	assertNoSecondStart(t, pool, cases, written)
 }
 
@@ -289,6 +349,11 @@ func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
 	}{
 		{name: "already-given", given: 1, send: true},
 		{name: "behind", given: 0, send: true},
+		{name: "native-selected", given: 0},
+		{name: "missing-plan-read", given: 0},
+		{name: "stale-plan-read", given: 0},
+		{name: "superseded-plan", given: 0},
+		{name: "retired-claim", given: 0},
 		{name: "queued", given: 1},
 		{name: "queued-level-resume", given: 1},
 		{name: "pending", given: 1},
@@ -317,7 +382,9 @@ func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
 			const role = claim.RoleTester
 			const subject = key + "/default/3/tester/1"
 			ctx := t.Context()
-			seedSlottedInPhase(t, pool, testProject, key, "U", phase.Testing, nil)
+			seedSlottedInPhase(t, pool, testProject, key, "U", phase.Testing, func(i *record.Issue) {
+				i.DispatchStatus, i.LastDispatchSeq = "in_progress", 2
+			})
 			state := supervise.StateFailed
 			switch tc.name {
 			case "live":
@@ -402,6 +469,8 @@ func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
 				execSweepFixture(t, pool, `update tree_lifecycles set cleanup_started = true where project = 'legion' and tree = $1`, key)
 			case "removed-label":
 				execSweepFixture(t, pool, `update issues set handed_over = false where key = $1`, key)
+			case "retired-claim":
+				execSweepFixture(t, pool, `update claims set over = true where token = $1`, token)
 			}
 			before := convergeStarts(t, pool, key)
 			wantBefore := 0
@@ -427,8 +496,20 @@ func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
 			}
 			admission := New(records, engine, 1, testProject, nil)
 			admission.now = func() time.Time { return sweepAt }
-			gate := entrySweepGateOpens(t, pool, admission)
-			applyUnsettled(t, pool, "entry-sweep", "textless-owe", intake.EntrySweep{}, engine, admission)
+			sweepCtx := sweepPlanRead(t, pool, admission, []string{key}, tc.name)
+			if tc.send {
+				if err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+					keys, err := admission.EntrySweepCandidates(ctx, tx)
+					if err == nil && !slices.Equal(keys, []string{key}) {
+						t.Fatalf("the sweep would read Dispatch for %v, want exactly %s", keys, key)
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			gate := stepSweepGateOpens(t, sweepCtx, pool, admission)
+			applyStepSweep(t, sweepCtx, pool, "textless-owe", engine, admission)
 			rows := convergeStarts(t, pool, key)
 			if !tc.send {
 				if gate || !slices.Equal(rows, before) {
@@ -454,10 +535,10 @@ func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
 				!start.ResendEntry || start.ResumeTask || start.FreshSession || !strings.Contains(start.Task, "Resume the existing phase work.") {
 				t.Fatalf("ordinary entry sweep queued %+v on %s (%v), gate open: %t; want rendered same-entry work on %s carrying %+v", start, gotClaim, err, gate, token, want)
 			}
-			if entrySweepGateOpens(t, pool, admission) {
+			if stepSweepGateOpens(t, sweepCtx, pool, admission) {
 				t.Fatal("the sweep gate still sees work after the start was queued")
 			}
-			applyUnsettled(t, pool, "entry-sweep", "textless-owe-again", intake.EntrySweep{}, engine, admission)
+			applyStepSweep(t, sweepCtx, pool, "textless-owe-again", engine, admission)
 			if got := convergeStarts(t, pool, key); len(got) != 1 || got[0] != rows[0] {
 				t.Fatalf("second sweep queued or replaced the deliverable start: before %+v, after %+v", rows, got)
 			}
@@ -556,8 +637,8 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 			tester := putWorkerClaim(t, pool, key, key, claim.RoleTester, 1, supervise.StateIdle)
 			reviewer := putWorkerClaim(t, pool, key, key, claim.RoleReviewer, 1, supervise.StateFailed)
 			markGivenEntry(t, pool, reviewer, 4)
-			execSweepFixture(t, pool, `update plan_steps set together = true
-				where issue = $1 and generation = 1 and task = 'default' and position = 4`, key)
+			execSweepFixture(t, pool, `update retained_task_roles set member.together = true
+				where issue = $1 and generation = 1 and task = 'default' and (member).position = 4`, key)
 			const head = "joined-review-head"
 			if tc.technical {
 				execSweepFixture(t, pool, `update claims set served_entry = given_entry where token = $1`, reviewer)
@@ -630,7 +711,8 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 
 			engine := twoStepsEngine()
 			admission := New(records, engine, 1, testProject, nil)
-			applyUnsettled(t, pool, "entry-sweep", "joined-entry-owe", intake.EntrySweep{}, engine, admission)
+			sweepCtx := sweepPlanRead(t, pool, admission, []string{key}, "")
+			applyStepSweep(t, sweepCtx, pool, "joined-entry-owe", engine, admission)
 			if tc.technical {
 				var given, served int64
 				if err := pool.QueryRow(ctx, `select given_entry, served_entry from claims where token = $1`, reviewer).Scan(&given, &served); err != nil {
@@ -652,7 +734,7 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 							and issue = $1 and subject = $3 and episode = $4),
 						exists(select 1 from core_live_obligations where core = 'workflow' and project = $2
 							and issue = $1 and subject = $5 and episode = $6)
-					from plan_tasks where issue = $1 and generation = 1 and task = 'default'`,
+					from retained_tasks where issue = $1 and generation = 1 and task = 'default'`,
 					key, testProject, subject, int64(episode), testerSubject, int64(testerEpisode)).
 					Scan(&leadUnchanged, &nothingTaken, &reviewOwed, &testerOwed); err != nil {
 					t.Fatal(err)
@@ -667,7 +749,7 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 				if got := issue(t, pool, key); got.Phase != phase.Testing || len(got.Running) != 2 {
 					t.Fatalf("the sweep changed the group: phase %s, running %+v", got.Phase, got.Running)
 				}
-				applyUnsettled(t, pool, "entry-sweep", "joined-entry-owe-again", intake.EntrySweep{}, engine, admission)
+				applyStepSweep(t, sweepCtx, pool, "joined-entry-owe-again", engine, admission)
 				if again := convergeStarts(t, pool, key); !slices.Equal(again, before) {
 					t.Fatalf("another sweep changed the joined starts: before %+v, after %+v", before, again)
 				}

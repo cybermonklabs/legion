@@ -39,11 +39,16 @@ func newReportReadWorker(t *testing.T, rig *brokerTokenRig, project, person stri
 
 func seedStepReportRead(t *testing.T, rig *brokerTokenRig, issue, person, body string) stepReportRead {
 	t.Helper()
+	worker := newReportReadWorker(t, rig, legionProjectOf(issue), person)
+	return seedStepReportForWorker(t, rig, issue, body, worker.Token, worker)
+}
+
+func seedStepReportForWorker(t *testing.T, rig *brokerTokenRig, issue, body, session string, worker tourCaller) stepReportRead {
+	t.Helper()
 	project := legionProjectOf(issue)
 	daemon := newBrokerCaller(t)
 	daemonToken := "report-read-daemon-" + daemon.jkt
 	rig.broker.Says(daemonToken, liveDaemonTokenOf(daemon.jkt, project))
-	worker := newReportReadWorker(t, rig, project, person)
 	run, binding := uuid.NewString(), uuid.NewString()
 	issuePath := "/api/v2/issues/" + issue
 	runPath := issuePath + "/runs/" + run
@@ -51,15 +56,15 @@ func seedStepReportRead(t *testing.T, rig *brokerTokenRig, issue, person, body s
 		rig.serve(daemon.presenting(t, http.MethodPut, issuePath+"/steps/"+run, daemonToken, implementerStart(daemonSessionOf(project)))), http.StatusOK)
 	wantStatus(t, "bind the report probe's worker",
 		rig.serve(daemon.presenting(t, http.MethodPut, runPath+"/launches/1", daemonToken,
-			report.Binding{Session: worker.Token, Start: 1, BindingID: binding})), http.StatusOK)
+			report.Binding{Session: session, Start: 1, BindingID: binding})), http.StatusOK)
 	const commit = "0123456789abcdef0123456789abcdef01234567"
 	facts := report.Facts{Summary: "Work for the report read probes", Commit: commit, Body: body}
 	submission := report.Submission{Launch: 1, BindingID: binding, Facts: facts}
 	receipt := decodeBody[report.Receipt](t, wantStatus(t, "accept the report probe's submission",
 		rig.serve(worker.Broker.presenting(t, http.MethodPut, runPath+"/report", worker.Token, submission)), http.StatusOK))
-	if !receipt.ForLaunch(issue, run, 1, worker.Token) || receipt.Status != report.Accepted ||
+	if !receipt.ForLaunch(issue, run, 1, session) || receipt.Status != report.Accepted ||
 		receipt.HandoffID == "" || !receipt.Facts.SameAs(facts) {
-		t.Fatalf("seeded report receipt = %+v, want the accepted report and handoff of %s/%s/1 from %s", receipt, issue, run, worker.Token)
+		t.Fatalf("seeded report receipt = %+v, want the accepted report and handoff of %s/%s/1 from %s", receipt, issue, run, session)
 	}
 	return stepReportRead{Receipt: receipt, worker: worker}
 }
@@ -246,6 +251,17 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 	}
 	wantStatus(t, "refuse the same owner's other session replaying the first HTTP key",
 		rig.serve(reportRequest(other, "other-worker", path, report, key)), http.StatusForbidden)
+	for _, repeat := range []string{key, uuid.NewString()} {
+		owner := newDispatchRequest(t, http.MethodPut, path, report, brokerTestPerson)
+		owner.Header.Set(contracts.IdempotencyKeyHeader, repeat)
+		refused := wantStatus(t, "refuse the worker's owner at a browser under the key "+repeat, rig.serve(owner), http.StatusForbidden)
+		if code := decodeBody[refusalAnswer](t, refused).Code; code != "RUN_REPORT_FORBIDDEN" || replayed(refused) || refused.Header().Get(contracts.IdempotencyKeyHeader) != "" {
+			t.Fatalf("the owner's repeat of a worker's report = %q, replayed = %t, want RUN_REPORT_FORBIDDEN naming no key", code, replayed(refused))
+		}
+	}
+	if got := countRows(t, rig.database, `select count(*) from request_keys where path = $1`, path); got != 1 {
+		t.Fatalf("the refused repeats left %d request keys, want the worker's one", got)
+	}
 	lost, err := rig.database.Pool.Exec(t.Context(), `
 		update request_keys set status = null, headers = null, response = null, leased_at = now() - interval '1 hour'
 		where idempotency_key = $1 and committed_at is not null

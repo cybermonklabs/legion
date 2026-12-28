@@ -256,16 +256,8 @@ func approvedCheckResolution(ctx context.Context, q queryer, ref checkBlockRef, 
 	}, true, nil
 }
 
-const projectRequiresDesignApproval = `cardinality(p.gated_steps) > 0`
-
-const verificationApprovalApplies = "(not " + inboxsql.IssueGateRoot + " or " + projectRequiresDesignApproval + ")"
-
-var latestVerificationApprovalSQL = docs.StandingDesignVersionSQL(
-	"(case when " + verificationApprovalApplies + " then a.id end)",
-)
-
 var approvedCheckCandidateSQL = `
-	select approved.version from (` + latestVerificationApprovalSQL + `) approved
+	select approved.version from (` + inboxsql.VerificationApprovalSQL + `) approved
 	where not exists (
 		select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = approved.version
 	) or coalesce((
@@ -281,11 +273,11 @@ func approvedVerificationVersion(ctx context.Context, q queryer, artifactID stri
 
 func readVerificationApproval(ctx context.Context, q queryer, artifactID string) (version int, required bool, err error) {
 	err = q.QueryRow(ctx, `
-		select coalesce(approved.version, 0), `+verificationApprovalApplies+`
+		select coalesce(approved.version, 0), `+inboxsql.VerificationApprovalApplies+`
 		from artifacts a
 		join issues i on i.key = a.issue_key
 		join projects p on p.key = i.project_key
-		left join lateral (`+latestVerificationApprovalSQL+`) approved on true
+		left join lateral (`+inboxsql.VerificationApprovalSQL+`) approved on true
 		where a.id = $1
 	`, artifactID).Scan(&version, &required)
 	if errors.Is(err, pgx.ErrNoRows) {

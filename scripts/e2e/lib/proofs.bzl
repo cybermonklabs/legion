@@ -44,7 +44,6 @@ _ENVOY_COMMANDS = {
 }
 
 _DAEMON_PROOF_ENVOY = {
-    "left-issue-reads.sh": ["LEGION_TEST_BUILD_DISPATCH"],
     "task-copies.sh": ["LEGION_TEST_BUILD_DISPATCH"],
 }
 
@@ -122,7 +121,6 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
 
 DAEMON_PROOFS = {
     "child-adoption.sh": "medium",
-    "left-issue-reads.sh": "large",
     "phase-entry-converge.sh": "medium",
     "sub-architect.sh": "small",
     "task-copies.sh": "medium",

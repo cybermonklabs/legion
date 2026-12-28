@@ -43,19 +43,19 @@ insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, 
 	('legion-legion-legion-7-implementer', 'delivery-kept', 'the task', now(), now());
 insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at) values
 	('LEGION-41', 1, 1, 'owner', 'doc-legion-41', 'legion-legion-legion-41-architect', now());
-insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position, step_wait, step_wait_since) values
-	('LEGION-41', 1, 'a', 1, 'Build the part.', 'running', 'step', 1, '', null),
-	('LEGION-41', 1, 'b', 1, 'Test the part.', 'running', 'step', 1, 'agent', now()),
-	('LEGION-41', 1, 'c', 1, 'Ship the part.', 'running', 'step', 1, '', null);
-insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent) values
-	('LEGION-41', 1, 'a', 1, 'implementer', 'implementation', 'impl', 'implementer'),
-	('LEGION-41', 1, 'a', 2, 'acceptance', 'review', 'owner', ''),
-	('LEGION-41', 1, 'b', 1, 'implementer', 'implementation', 'impl', 'implementer'),
-	('LEGION-41', 1, 'b', 2, 'acceptance', 'review', 'owner', ''),
-	('LEGION-41', 1, 'c', 1, 'implementer', 'implementation', '', 'implementer-2'),
-	('LEGION-41', 1, 'c', 2, 'acceptance', 'review', 'owner', '');
+insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, progress, step_wait, step_wait_since) values
+	('LEGION-41', 1, 'a', 1, 'Build the part.', 'running', 'step', row(1, '{}'::integer[], 0), '', null),
+	('LEGION-41', 1, 'b', 1, 'Test the part.', 'running', 'step', row(1, '{}'::integer[], 0), 'agent', now()),
+	('LEGION-41', 1, 'c', 1, 'Ship the part.', 'running', 'step', row(1, '{}'::integer[], 0), '', null);
+insert into retained_task_roles (issue, generation, task, member, role, type, agent_key, agent) values
+	('LEGION-41', 1, 'a', row(1, false), 'implementer', 'implementation', 'impl', 'implementer'),
+	('LEGION-41', 1, 'a', row(2, false), 'acceptance', 'review', 'owner', ''),
+	('LEGION-41', 1, 'b', row(1, false), 'implementer', 'implementation', 'impl', 'implementer'),
+	('LEGION-41', 1, 'b', row(2, false), 'acceptance', 'review', 'owner', ''),
+	('LEGION-41', 1, 'c', row(1, false), 'implementer', 'implementation', '', 'implementer-2'),
+	('LEGION-41', 1, 'c', row(2, false), 'acceptance', 'review', 'owner', '');
 insert into plan_key_names (issue, name, agent_key, generation) values ('LEGION-41', 'implementer', 'impl', 1);
-insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
+insert into step_starts (issue, generation, task, kind, attempt.place, attempt.starts, claim, started_at, run, record, entry, branch, role)
 	select 'LEGION-41', 1, r.task, 'step', 1, 1, 'legion-legion-legion-41-' || r.agent, timestamptz '2026-12-09T10:00:00Z', 'open',
 		jsonb_build_object('task', r.task, 'kind', 'step', 'step', 1, 'generation', 1), 0, 'legion/LEGION-41',
 		step_run_role('LEGION-41', 1, r.task, 'step', 1)
@@ -64,7 +64,7 @@ analyze claims;
 analyze issues;
 analyze issue_plans;
 analyze plan_tasks;
-analyze plan_steps`
+analyze retained_task_roles`
 
 const (
 	planLive       = pgplan.FixtureLive + 3
@@ -166,7 +166,8 @@ func (f *planFixture) inTx(ctx context.Context, body func(ctx context.Context, t
 
 type planBound struct {
 	pgplan.Bound
-	claimsMayBePruned bool
+	claimsMayBePruned     bool
+	independentScanBounds bool
 }
 
 type planRow struct {
@@ -232,6 +233,11 @@ func runPlanRows(t *testing.T, f *planFixture, rows []planRow) []string {
 			for i, statement := range statements {
 				key := row.keys[min(i, len(row.keys)-1)]
 				pgplan.Require(t, key, statement, "claims", row.bounds[i].Bound)
+				if row.bounds[i].independentScanBounds {
+					for _, measured := range statement.Measured {
+						requireIndependentClaimScans(t, key, measured, row.bounds[i].Scans)
+					}
+				}
 				if row.bounds[i].SeqRows == 0 && len(row.bounds[i].Scans) > 0 {
 					for _, measured := range statement.Measured {
 						if len(pgplan.IndexScans(t, measured.Plan, "claims")) == 0 {
@@ -250,6 +256,25 @@ func runPlanRows(t *testing.T, f *planFixture, rows []planRow) []string {
 		})
 	}
 	return keys
+}
+
+func requireIndependentClaimScans(t *testing.T, key string, measured pgplan.Measurement, bounds []pgplan.Scan) {
+	t.Helper()
+	scans := pgplan.IndexScans(t, measured.Plan, "claims")
+	for _, bound := range bounds {
+		var read float64
+		var found bool
+		for _, scan := range scans {
+			if scan.Index == bound.Index && scan.Loops > 0 {
+				found = true
+				read += scan.Loops * (scan.Rows + scan.RowsRemovedByFilter + scan.RowsRemovedByIndexRecheck)
+			}
+		}
+		if !found || read > float64(bound.Rows) {
+			t.Errorf("%s: %s plan read %g rows through %s (present: %t); want that scan present and at most %d rows\n%s",
+				key, measured.Form, read, bound.Index, found, bound.Rows, pgplan.Outline(t, measured.Plan))
+		}
+	}
 }
 
 type inventoryLine struct {
@@ -519,10 +544,16 @@ func fixtureRows(t *testing.T) []planRow {
 			_, err := f.st.PodKeepOf(ctx, "legion", "LEGION-41")
 			return err
 		}),
-		one("internal/store Store.PlanAgents 1", byAgentTokens(2), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.PlanAgents(ctx, "legion", "LEGION-41")
-			return err
-		}),
+		{
+			keys: []string{"internal/store Store.PlanAgents 1"},
+			// Two retained agent tokens and two claims of LEGION-41 are separate reads.
+			bounds: []planBound{{Bound: scans(pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: 2}, byIssueScan(2)),
+				independentScanBounds: true}},
+			call: func(ctx context.Context, f *planFixture) error {
+				_, err := f.st.PlanAgents(ctx, "legion", "LEGION-41")
+				return err
+			},
+		},
 		one("internal/store recordDecline 1", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := recordDecline(ctx, tx, "legion", planIssue, noReader)
 			return err

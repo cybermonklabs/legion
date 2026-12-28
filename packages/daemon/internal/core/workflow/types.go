@@ -62,7 +62,8 @@ type State struct {
 	Lingers     bool
 	MergerOwed  bool
 	Receipts    []MergerReceipt
-	Attests     bool
+	Attests     bool // The run records task attestations.
+	OwnerAlone  bool // The issue's recorded experiment assignment waives independence.
 	Evidence    []Attestation
 	Told        []Told
 	PullRequest PullRequest

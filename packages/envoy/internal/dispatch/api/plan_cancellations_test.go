@@ -33,7 +33,7 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 			}
 			put := func(body map[string]any) *httptest.ResponseRecorder { return putWithKey(body, "") }
 			first := wantStatus(t, "remove the task with its reason", put(removal), http.StatusOK).Body.String()
-			before := rig.eventCount(t, rig.issue.Key, model.PlanRecordedEventType)
+			before := len(planEventsOf(t, rig.database, rig.issue.Key))
 			assertReplay := func() {
 				t.Helper()
 				again := put(removal)
@@ -65,7 +65,7 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 				where issue_key = $1 and task_id = 'drop' and cancelled`, rig.issue.Key).Scan(&stored); err != nil || stored != reason {
 				t.Fatalf("the removed slot holds reason %q (%v), want %q", stored, err, reason)
 			}
-			if after := rig.eventCount(t, rig.issue.Key, model.PlanRecordedEventType); after != before {
+			if after := len(planEventsOf(t, rig.database, rig.issue.Key)); after != before {
 				t.Errorf("replays left %d plan events, want the original %d", after, before)
 			}
 			document := uploadVersionsTo(t, rig.handler, rig.issue.Key, "plan.md", ":::plan_task{#keep}\nKeep the work.\n:::\n")
@@ -210,7 +210,7 @@ func selectCancelAllPlan(t *testing.T, rig closeRig) {
 		{Task: "keep", Reason: "The protected merge already delivers the change."},
 		{Task: "drop", Reason: "The agreed check still applies without this task."},
 	}
-	eventsBefore := rig.events(t, model.PlanRecordedEventType)
+	eventsBefore := len(planEventsOf(t, rig.database, rig.issue))
 	for _, invalid := range []struct {
 		name string
 		body map[string]any
@@ -223,7 +223,7 @@ func selectCancelAllPlan(t *testing.T, rig closeRig) {
 		wantStatus(t, invalid.name, rig.putPlan(t, plan, invalid.body), http.StatusBadRequest)
 	}
 	if selected, err := workflowstore.NewestPlan(t.Context(), rig.database.Pool, rig.issue); err != nil || selected == nil || selected.ID != prior ||
-		rig.events(t, model.PlanRecordedEventType) != eventsBefore {
+		len(planEventsOf(t, rig.database, rig.issue)) != eventsBefore {
 		t.Fatalf("refused amendments changed the selected plan or wrote an event: %+v, %v", selected, err)
 	}
 	input := map[string]any{"tasks": []any{}, "cancellations": cancellations}
@@ -234,7 +234,7 @@ func selectCancelAllPlan(t *testing.T, rig closeRig) {
 	if replay := wantStatus(t, "repeat the cancellation", rig.putPlan(t, plan, input), http.StatusOK); replay.Body.String() != first.Body.String() {
 		t.Fatalf("cancellation replay = %s, want the original %s", replay.Body, first.Body)
 	}
-	if after := rig.events(t, model.PlanRecordedEventType); after != eventsBefore+1 {
+	if after := len(planEventsOf(t, rig.database, rig.issue)); after != eventsBefore+1 {
 		t.Fatalf("cancel-all and replay wrote %d plan events, want one", after-eventsBefore)
 	}
 	selected, err := workflowstore.NewestPlan(t.Context(), rig.database.Pool, rig.issue)

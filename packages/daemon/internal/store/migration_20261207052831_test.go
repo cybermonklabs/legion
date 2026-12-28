@@ -355,7 +355,7 @@ func TestTheStepRunMigrationNamesEachRunsTaskOwnPullRequest(t *testing.T) {
 				"LEGION-221 1 ended acme/gadgets 11", "LEGION-221 2 open acme/gadgets 11",
 			}
 			if got := rowsAsText(t, store, `select concat_ws(' ', issue, place, run, coalesce(pr_repo, '-'), coalesce(pr_number::text, '-'))
-				from step_starts where issue in ('LEGION-220', 'LEGION-221') order by issue, place`); !reflect.DeepEqual(got, filled) {
+				from retained_runs where issue in ('LEGION-220', 'LEGION-221') order by issue, place`); !reflect.DeepEqual(got, filled) {
 				t.Fatalf("the runs' pull requests after the upgrade = %q, want each run's task-own pull request: %q", got, filled)
 			}
 			read := []string{
@@ -679,7 +679,7 @@ func TestTheStepRunTableRefusesAnEmptyClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
-	const insert = `insert into step_starts (issue, generation, task, kind, place, starts, claim, run, entry, branch, role)
+	const insert = `insert into step_starts (issue, generation, task, kind, attempt.place, attempt.starts, claim, run, entry, branch, role)
 		values ('LEGION-1', 1, 'default', 'step', 3, $1, $2, 'ended', 0, 'legion/LEGION-1', 'tester')`
 	if _, err := store.Pool().Exec(ctx, insert, 1, ""); !refusedBy(err, "23514", "step_starts_claim_check") {
 		t.Fatalf("a run of no claim = %v, want step_starts_claim_check to refuse it (23514)", err)

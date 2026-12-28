@@ -83,8 +83,8 @@ func (r *personHandoverRig) observedPersonRetro(run pendingRun) {
 	}))
 }
 
-//nolint:paralleltest // Each scratch Dispatch uses its own service and holds its boot and request bounds.
 func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsAfterPsStatusWrite(t *testing.T) {
+	t.Parallel()
 	held := &outboxHold{}
 	r, run := retroWorld(t, held, true)
 	writes := r.parentStatusWrites(run.parent.Key)
@@ -96,8 +96,8 @@ func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsAfterPsStatusWrite(t *testing.T)
 	r.noParentStatusWrite(run.parent.Key, writes)
 }
 
-//nolint:paralleltest // Each scratch Dispatch uses its own service and holds its boot and request bounds.
 func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsBeforePsStatusWrite(t *testing.T) {
+	t.Parallel()
 	r, run := retroWorld(t, &outboxHold{}, false)
 	writes := r.parentStatusWrites(run.parent.Key)
 	r.setStatus(run.parent.Key, "retro")
@@ -106,8 +106,8 @@ func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsBeforePsStatusWrite(t *testing.T
 	r.noParentStatusWrite(run.parent.Key, writes)
 }
 
-//nolint:paralleltest // Each scratch Dispatch uses its own service and holds its boot and request bounds.
 func TestAPersonsRetroWhileTheDaemonIsDownEndsTheWaitAfterTheBoot(t *testing.T) {
+	t.Parallel()
 	held := &outboxHold{}
 	r, run := retroWorld(t, held, false)
 	writes, boots := r.parentStatusWrites(run.parent.Key), r.bootFacts()
@@ -123,8 +123,8 @@ func TestAPersonsRetroWhileTheDaemonIsDownEndsTheWaitAfterTheBoot(t *testing.T) 
 	r.noParentStatusWrite(run.parent.Key, writes)
 }
 
-//nolint:paralleltest // Each scratch Dispatch uses its own service and holds its boot and request bounds.
 func TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheStatusRepairsTick(t *testing.T) {
+	t.Parallel()
 	r, run := retroWorld(t, &outboxHold{}, false)
 	writes := r.parentStatusWrites(run.parent.Key)
 	r.setStatus(run.parent.Key, "retro")
@@ -135,8 +135,8 @@ func TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheStatusRepairsTick(t *t
 	r.checkRetroQuestion(run)
 }
 
-//nolint:paralleltest // Each scratch Dispatch uses its own service and holds its boot and request bounds.
 func TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheBootsStatusRepair(t *testing.T) {
+	t.Parallel()
 	r, run := retroWorld(t, &outboxHold{}, false)
 	writes, boots := r.parentStatusWrites(run.parent.Key), r.bootFacts()
 	r.setStatus(run.parent.Key, "retro")
@@ -148,8 +148,8 @@ func TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheBootsStatusRepair(t *t
 	r.checkRetroQuestion(run)
 }
 
-//nolint:paralleltest // Each scratch Dispatch uses its own service and holds its boot and request bounds.
 func TestAPersonsRetroAfterAHeldSessionSetBackEndsTheWait(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		restart bool

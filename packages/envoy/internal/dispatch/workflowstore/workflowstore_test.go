@@ -36,8 +36,14 @@ func TestReviewChecksUseTheBoundHeadEvenAfterMerge(t *testing.T) {
 	const repo = "example-org/source"
 	const original = "1111111111111111111111111111111111111111"
 	const corrected = "2222222222222222222222222222222222222222"
-	w := TaskWorkflow{PullRequests: []TaskPull{{Repository: repo, Number: 1, Head: corrected, State: "open"}}}
-	a := TaskAttempt{Definition: PlanTask{Role: "reviewer"}, storedDecision: "waiting"}
+	a := TaskAttempt{ID: "review-run", Definition: report.AttemptPlanTask{Role: "reviewer"}}
+	w := TaskWorkflow{
+		TaskWorkflow: report.TaskWorkflow{
+			Attempts:     []TaskAttempt{a},
+			PullRequests: []TaskPull{{Repository: repo, Number: 1, Head: corrected, State: "open"}},
+		},
+		byAttempt: map[string]taskAttemptState{a.ID: {decision: report.TaskWaiting}},
+	}
 	placement := report.Placement{Repository: repo, PullRequest: 1, Revision: corrected}
 	record := func(id int, head, name, state, conclusion string) {
 		t.Helper()
@@ -766,8 +772,14 @@ func TestTheTablesAreThePriorityShape(t *testing.T) {
 		if !slices.Equal(workflow.columns, priority.columns) {
 			t.Errorf("%s carries the columns\n%v\nwant %s's\n%v", pair[1], workflow.columns, pair[0], priority.columns)
 		}
-		if !slices.Equal(workflow.indexes, priority.indexes) {
-			t.Errorf("%s carries the indexes\n%v\nwant %s's\n%v", pair[1], workflow.indexes, pair[0], priority.indexes)
+		wantIndexes := priority.indexes
+		if pair[1] == "workflow_nodes" {
+			// Reverse lookups of plans with qualified needs or child issues use this index.
+			wantIndexes = append(wantIndexes, "CREATE INDEX <table>_nodes_plan_dependencies ON public.<table>_nodes "+
+				"USING gin (attributes jsonb_path_ops) WHERE (kind = 'plan'::text)")
+		}
+		if !slices.Equal(workflow.indexes, wantIndexes) {
+			t.Errorf("%s carries the indexes\n%v\nwant\n%v", pair[1], workflow.indexes, wantIndexes)
 		}
 	}
 }

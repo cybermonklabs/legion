@@ -37,6 +37,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	)
 	deps := startup.roleHolderDeps(&store.Store{Pool: outboxPool})
 	deps.Broker, deps.Listen = broker, database.Pool.Listener
+	deps.RunRankOrders = startup.background.RunRankOrders
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
 	if natsClient != nil {
 		deps.Publisher = natsClient

@@ -60,11 +60,7 @@ issue_worker_live() {
 }
 claim_token() { printf 'legion-%s-%s-%s' "${project,,}" "${1,,}" "$2"; }
 db_value() {
-  if command -v docker >/dev/null; then
-    docker exec "$pg_container" psql -U legion -d legion -tAc "$1"
-  else
-    psql -X -w -tAq "$pg_url/legion?sslmode=disable" -c "$1"
-  fi
+  psql -X -w -tAq "$(pg_dsn legion)" -c "$1"
 }
 
 
@@ -209,23 +205,28 @@ close_run_pull_requests() {
 
 
 
+phase_relation() {
+  db_value "select case when to_regclass('retained_phases') is null then 'phases' else 'retained_phases' end"
+}
 role_handoff() {
-  local issue=$1 role=$2 phases='' p
+  local issue=$1 role=$2 phases='' p relation
+  relation=$(phase_relation) || return 1
   shift 2
   for p in "$@"; do phases="$phases${phases:+, }'$p'"; done
-  db_value "select p.handoff_commit from phases p join issues i on i.key = p.issue
+  db_value "select p.handoff_commit from $relation p join issues i on i.key = p.issue
     where p.issue = '$issue' and p.role = '$role' and p.handoff_commit <> ''${phases:+ and i.phase in ($phases)}
     order by p.entry desc, p.step_task collate \"C\" desc, p.step_place desc limit 1"
 }
 review_round() {
-  local planned
+  local planned relation
   planned=$(db_value "select exists (select 1 from issue_plans p join issues i on i.key = p.issue and i.generation = p.generation
     where p.issue = '$1')")
   if [ "$planned" = t ]; then
     db_value "select coalesce((select (t.backward_moves->>'reviewing-implementing')::int from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation
       where t.issue = '$1' and t.state = 'running'), 0)"
   else
-    db_value "select coalesce((select (backward_moves->>'reviewing-implementing')::int from phases where issue = '$1' and role = 'implementer' and step_task = '' and step_place = 0), 0)"
+    relation=$(phase_relation) || return 1
+    db_value "select coalesce((select (backward_moves->>'reviewing-implementing')::int from $relation where issue = '$1' and role = 'implementer' and step_task = '' and step_place = 0), 0)"
   fi
 }
 handoff_word() {

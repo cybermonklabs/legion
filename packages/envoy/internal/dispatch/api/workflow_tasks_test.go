@@ -68,10 +68,7 @@ type taskWorkflowSnapshot struct {
 	} `json:"failure_rounds"`
 }
 
-type taskTakeResult struct {
-	Attempt string `json:"attempt"`
-	TeamRun string `json:"team_run"`
-}
+type taskTakeResult = report.TaskGrant
 
 type taskWorkflowRig struct {
 	*routeTour
@@ -683,6 +680,124 @@ func TestUntakenTaskStaysMutedUntilTheExactOpen(t *testing.T) {
 	rig.take(t, "work", rig.team)
 	wantStatus(t, "a stale untaken close cannot close a taken task",
 		rig.call(t, http.MethodPost, closePath, rig.daemon, closeBody), http.StatusConflict)
+}
+
+func TestTaskRetakeRefusesStaleActionsButKeepsLateEvidence(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	rig.setPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	team := uuid.NewString()
+	oldTake := takeTaskBody(team, uuid.NewString(), rig.revision(t, "work"))
+	attempt := decodeBody[report.TaskGrant](t, wantStatus(t, "take as first team",
+		rig.call(t, http.MethodPost, "/tasks/work/take", rig.daemon, oldTake), http.StatusOK)).Attempt
+	worker := rig.worker(t, "session-first-worker")
+	binding := rig.confirm(t, attempt, team, worker)
+	closed := decodeBody[report.TaskRelease](t, wantStatus(t, "close the original task", rig.call(t, http.MethodPost,
+		"/tasks/work/release/close", rig.daemon, report.TaskCloseInput{TeamRun: team, Attempt: attempt}), http.StatusOK))
+	open := report.TaskOpenInput{TeamRun: team, ReleaseID: closed.ReleaseID, Ended: []report.LaunchEnd{{Attempt: attempt, Number: 1}}}
+	wantStatus(t, "release the first team's task", rig.call(t, http.MethodPost, "/tasks/work/release/open", rig.daemon, open), http.StatusOK)
+	next := rig.take(t, "work", uuid.NewString())
+	revision := rig.launchRevision(t, next)
+	requireRefused(t, rig.call(t, http.MethodPost, "/tasks/work/take", rig.daemon, oldTake), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	requireRefused(t, rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", rig.daemon, report.Binding{
+		TeamRun: team, Session: worker.Token, BindingID: binding, ReadinessRevision: revision,
+	}), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	requireRefused(t, rig.call(t, http.MethodPost, "/tasks/work/release/open", rig.daemon, open), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	wantStatus(t, "the old team may still record execution of its own retired launch",
+		rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1/execution", rig.daemon, report.LaunchExecution{
+			TeamRun: team, BindingID: binding, ExecutionModel: new("observed-model"),
+		}), http.StatusOK)
+	old := decodeBody[report.Receipt](t, wantStatus(t, "retain a bound late report from the old worker",
+		rig.submit(t, attempt, binding, worker, report.Facts{Summary: "Old work", Body: "{}", Commit: taskWorkflowHead}), http.StatusOK))
+	if old.Status != "historical" || old.Run != attempt || rig.launchRevision(t, next) != revision {
+		t.Fatalf("an old action changed the new team's custody or did not keep its own evidence: %+v", old)
+	}
+}
+
+func TestTaskCustodyWakeNamesTheSlugEvenWhenAddressedByKey(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	rig.setPlan(t, map[string]any{"id": "work", "block_id": "b-work-identity", "role": "implementer"})
+	wantStatus(t, "take by its stable task key", rig.call(t, http.MethodPost, "/tasks/b-work-identity/take", rig.daemon,
+		takeTaskBody(uuid.NewString(), uuid.NewString(), rig.revision(t, "work"))), http.StatusOK)
+	feed := "/api/v1/issues/" + rig.issue.Key + "/events"
+	events := decodeBody[[]model.Event](t, wantStatus(t, "read the task wake",
+		dispatchRequest(t, rig.handler, http.MethodGet, feed, nil, "alice"), http.StatusOK))
+	for _, event := range events {
+		if event.Type == "workflow.task.changed" {
+			payload, ok := event.Payload.(map[string]any)
+			if !ok || payload["task"] != "work" {
+				t.Fatalf("the take woke readers with the path key instead of the task slug: %+v", event.Payload)
+			}
+			return
+		}
+	}
+	t.Fatal("the take wrote no task wake")
+}
+
+func TestTaskLaunchDistinguishesMissingIssueFromMissingLaunch(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	worker := rig.worker(t, "session-check-launch")
+	suffix := "/runs/" + uuid.NewString() + "/launches/1?task=work"
+	requireRefused(t, rig.call(t, http.MethodGet, suffix, worker, nil), http.StatusNotFound, "RUN_REPORT_NOT_FOUND")
+	absent := rig
+	absent.issue.Key = legionProjectOf(rig.issue.Key) + "-999999"
+	requireRefused(t, absent.call(t, http.MethodGet, suffix, worker, nil), http.StatusNotFound, "ISSUE_NOT_FOUND")
+}
+
+func TestTaskWorkflowWireKeepsSelectedAndSavedDependencyFieldsDistinct(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	rig.setPlan(t, map[string]any{"id": "work", "role": "implementer"},
+		map[string]any{"id": "explicit", "role": "implementer", "needs": []string{}})
+	team := uuid.NewString()
+	rig.take(t, "work", team)
+	rig.take(t, "explicit", team)
+	answer := wantStatus(t, "read the public snapshot", rig.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK)
+	snapshot := decodeBody[report.IssueWorkflowSnapshot](t, answer)
+	if snapshot.TaskWorkflow == nil || snapshot.Plan == nil || len(snapshot.Plan.Tasks) != 2 || len(snapshot.Attempts) != 2 ||
+		snapshot.Plan.Tasks[0].ID != "work" || snapshot.Plan.Tasks[0].Needs != nil ||
+		snapshot.Plan.Tasks[1].ID != "explicit" || snapshot.Plan.Tasks[1].Needs == nil || len(*snapshot.Plan.Tasks[1].Needs) != 0 {
+		t.Fatalf("public workflow did not retain omitted and explicitly empty needs: %+v", snapshot)
+	}
+	fields := decodeBody[struct {
+		Plan struct {
+			Tasks []map[string]json.RawMessage `json:"tasks"`
+		} `json:"plan"`
+		Attempts []struct {
+			Definition map[string]json.RawMessage `json:"definition"`
+		} `json:"attempts"`
+	}](t, answer)
+	if string(fields.Plan.Tasks[0]["needs"]) != "null" || string(fields.Plan.Tasks[0]["attesters"]) != "null" {
+		t.Fatalf("selected plan did not name unknown legacy lists as null: %+v", fields.Plan.Tasks[0])
+	}
+	for _, attempt := range fields.Attempts {
+		definition := attempt.Definition
+		switch string(definition["id"]) {
+		case `"work"`:
+			if definition["needs"] != nil || definition["attesters"] != nil {
+				t.Fatalf("the saved definition added an unstated list: %+v", definition)
+			}
+		case `"explicit"`:
+			if string(definition["needs"]) != "[]" || definition["attesters"] != nil {
+				t.Fatalf("the saved definition lost its stated empty list: %+v", definition)
+			}
+		default:
+			t.Fatalf("unexpected attempt definition: %+v", definition)
+		}
+	}
+}
+
+func TestTaskRenameKeepsTheOriginalGrantConfirmableByStableIdentity(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	const key = "b-owned-task"
+	rig.setPlan(t, map[string]any{"id": "old-name", "block_id": key, "role": "implementer"})
+	team := uuid.NewString()
+	attempt := decodeBody[report.TaskGrant](t, wantStatus(t, "take by its block identity", rig.call(t, http.MethodPost, "/tasks/"+key+"/take",
+		rig.daemon, report.TaskTake{TeamRun: team, RequestID: uuid.NewString(), ReadinessRevision: rig.revision(t, "old-name")}), http.StatusOK)).Attempt
+	wantStatus(t, "select a new slug for the same task identity", rig.call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.daemon,
+		map[string]any{"source": "default", "generation": 2, "tasks": []map[string]any{{"id": "new-name", "block_id": key, "role": "implementer"}}}), http.StatusOK)
+	worker := rig.worker(t, "session-retained-worker")
+	binding := rig.confirm(t, attempt, team, worker)
+	wantStatus(t, "the original attempt still accepts its exact work", rig.submit(t, attempt, binding, worker,
+		report.Facts{Summary: "The original attempt completed", Commit: taskWorkflowHead, Body: "{}"}), http.StatusOK)
 }
 
 func TestTaskMergeRequiresIndependentPassForEveryContributor(t *testing.T) {

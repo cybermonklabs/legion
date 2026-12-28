@@ -419,6 +419,48 @@ func TestOutsideSpawnKeepsTheSelectedTeamPodAndItsArchitect(t *testing.T) {
 	}
 }
 
+func TestLocalOwnerReviewReservesTheSelectedRoleBeforeItsStart(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("the exact review lost its launch")
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "bind the exact role", want: "start 1"},
+		{name: "a refused binding sends no start", err: refused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t, nil)
+			spec := rootSpec(t)
+			spec.TaskScope, spec.ReviewTask = true, new(true)
+			g.launcher(spec.Claim)
+			var prepared []runtime.Locator
+			spec.PrepareTaskPodStart = func(_ context.Context, loc runtime.Locator) error {
+				prepared = append(prepared, loc)
+				if commandsOf(g.sent(spec.Claim)) != "" {
+					t.Error("the launcher started before the task bound its role")
+				}
+				return tc.err
+			}
+			loc, err := g.r.Spawn(g.ctx, spec)
+			if !errors.Is(err, tc.err) || tc.err != nil && !errors.Is(err, runtime.ErrTaskPreparation) {
+				t.Fatalf("spawn = %v, want %v", err, tc.err)
+			}
+			if commands := commandsOf(g.sent(spec.Claim)); commands != tc.want ||
+				len(prepared) != 1 || prepared[0].Sandbox == nil || prepared[0].Claim != spec.Claim ||
+				prepared[0].Sandbox.Generation != spec.Generation {
+				t.Fatalf("start commands = %q, prepared = %+v, want %q and one binding for %s generation %d",
+					commands, prepared, tc.want, spec.Claim, spec.Generation)
+			}
+			if tc.err == nil && (loc.Sandbox == nil || prepared[0].Sandbox.PodUID != loc.Sandbox.PodUID ||
+				prepared[0].Incarnation != loc.Incarnation) {
+				t.Fatalf("reserved role = %+v, started role = %+v", prepared[0], loc)
+			}
+		})
+	}
+}
+
 func TestAnArchitectStoppedWhileItsPodPreparesSendsNoStartFrame(t *testing.T) {
 	t.Parallel()
 	stop := errors.New("the architect lost its admission while its pod prepared")

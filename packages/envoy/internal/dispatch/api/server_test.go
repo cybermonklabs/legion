@@ -42,7 +42,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -70,6 +69,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	sharedwait "github.com/sjawhar/envoy/testwait"
 )
 
 const apiTestParallelism = 8
@@ -83,7 +83,9 @@ const apiTestParallelism = 8
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
 // run. Once the tests end it removes the counted test binary that the walks of the list of terms
 // share if they built it under go test (removeCountedWalkBuild). Under Bazel the tests run the
-// binary their target declares and leave it in place.
+// binary their target declares and leave it in place. DISPATCH_API_ISSUE_LIST_CORPORA names the
+// issue-list corpora made before the tests (eagerIssueListCorpora), whose seeds then spend the
+// target's time and not a case's.
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
@@ -93,7 +95,12 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
 	}
-	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
+	filled, from, err := eagerIssueListCorpora()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
+		os.Exit(1)
+	}
+	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, from, filled...)
 	removeCountedWalkBuild()
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
@@ -332,6 +339,15 @@ func newTestHandlerWithTestHooks(t *testing.T) (http.Handler, *store.Store) {
 	return handler, database
 }
 
+func withAdmittedCaller(t testing.TB, served *server, request *http.Request) *http.Request {
+	t.Helper()
+	actor, human, err := served.optionalActor(request)
+	if err != nil {
+		t.Fatalf("the caller of %s %s does not resolve, so the caller gate would refuse it: %v", request.Method, request.URL.Path, err)
+	}
+	return request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: actor, human: human}))
+}
+
 func testEnvoyAccountTokenFile(t testing.TB, envoyURL string) string {
 	t.Helper()
 	if envoyURL == "" {
@@ -428,9 +444,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		SafeDeleteHooks:   safeDeleteHooks, TestHooks: options.documentTestHooks,
 	})
 	atEnd(func() {
-		if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
+		finishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)
 	})
 	seedPeople(t, database, "alice", "bob")
 	var people identity.Identity = headerIdentity(database)
@@ -660,19 +674,48 @@ func (h testServerHandler) WithGroup(name string) slog.Handler {
 	}
 }
 
-func waitBackgroundOf(t testing.TB, served *server) {
-	releaseHeld(t)
-	test, ok := t.(*testing.T)
-	if !ok {
-		served.waitBackground()
+func finishTestServerCleanup(t testing.TB, what string, finish func(context.Context) error) {
+	t.Helper()
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		if err := finish(context.Background()); err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
 		return
 	}
-	waited := make(chan struct{})
-	go func() {
+	began := time.Now()
+	share := testwait.CleanupShare()
+	deadline := testwait.DeadlineGivingUpAt(end)
+	if late := began.Add(share); late.After(end) {
+		end = late
+	}
+	report := share / 2
+	if latest := deadline.Add(-share - report); latest.Before(end) {
+		end = latest
+	}
+	waitEnd := end.Add(report)
+	ctx, cancel := context.WithDeadline(context.Background(), end)
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() { finished <- finish(ctx) }()
+	err, answered := testwait.Within(finished, time.Until(waitEnd))
+	if !answered {
+		sharedwait.Fail(t, fmt.Sprintf("testwait: %s: %s did not return within its cleanup allowance", t.Name(), what),
+			sharedwait.Wait{What: what, Began: began, End: waitEnd,
+				EndDescription: sharedwait.DeadlineLess(deadline.Sub(waitEnd))})
+		return
+	}
+	if err != nil {
+		t.Errorf("%s: %v", what, err)
+	}
+}
+
+func waitBackgroundOf(t testing.TB, served *server) {
+	releaseHeld(t)
+	finishTestServerCleanup(t, "wait for the server's background work", func(context.Context) error {
 		served.waitBackground()
-		close(waited)
-	}()
-	testwait.Receive(test, "the server's background work to end", waited)
+		return nil
+	})
 }
 
 func directServer(deps Deps) *server {
@@ -1261,7 +1304,7 @@ func TestExternalIssueResolutionAndAutoCreation(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestExternalIssueReferenceResolvesBothGitHubURLShapes(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database, _ := newTestServer(t, testServerOptions{})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
@@ -1307,7 +1350,11 @@ func TestExternalIssueReferenceResolvesBothGitHubURLShapes(t *testing.T) {
 		t.Fatalf("resolved issue key = %q, want %q", got, issueLink.Key)
 	}
 
-	link(pullLink.Key, "https://github.com/owner/repo/pull/42")
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into issue_external_links (issue_key, url, kind) values ($1, 'https://github.com/owner/repo/pull/42', 'url')
+	`, pullLink.Key); err != nil {
+		t.Fatalf("store historical pull request link on %s: %v", pullLink.Key, err)
+	}
 	resolvedPull := dispatchRequest(
 		t,
 		handler,
@@ -1400,7 +1447,7 @@ func TestExternalIssueRejectsAMissingProject(t *testing.T) {
 }
 
 // An external ref already linked to an issue of one project is not imported into another: the
-// refusal names the issue it is linked to.
+// refusal names the issue it is linked to, that issue's project and the project asked for.
 func TestExternalIssueLinkedInAnotherProjectIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -1422,6 +1469,12 @@ func TestExternalIssueLinkedInAnotherProjectIsRefused(t *testing.T) {
 	if refused.Code != http.StatusBadRequest || responseCode(t, refused) != "EXTERNAL_PROJECT_MISMATCH" ||
 		!strings.Contains(refused.Body.String(), key) {
 		t.Fatalf("import owner/repo#1 into OTHER: status=%d body=%s, want 400 EXTERNAL_PROJECT_MISMATCH naming %s", refused.Code, refused.Body.String(), key)
+	}
+	besideTheKey := strings.ReplaceAll(refused.Body.String(), key, "")
+	for _, project := range []string{"CORE", "OTHER"} {
+		if !strings.Contains(besideTheKey, project) {
+			t.Errorf("import owner/repo#1 into OTHER: body=%s, want project %s named beside the issue %s", refused.Body.String(), project, key)
+		}
 	}
 	var issues int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from issues`).Scan(&issues); err != nil {
@@ -1786,23 +1839,26 @@ func TestBearerReadRoutesDoNotRequireActor(t *testing.T) {
 		t.Fatalf("create comment: status=%d body=%s", comment.Code, comment.Body.String())
 	}
 
-	for _, target := range []string{
-		"/api/v1/projects",
-		"/api/v1/issues",
-		"/api/v1/issues/resolve?ref=" + issue.Key,
-		"/api/v1/issues/" + issue.Key,
-		"/api/v1/issues/" + issue.Key + "/events",
-		"/api/v1/issues/" + issue.Key + "/artifacts",
-		"/api/v1/asks/" + ask.ID,
-		"/api/v1/issues/" + issue.Key + "/comments",
-		"/api/v1/artifacts/" + issue.PrimaryArtifactID,
-		"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text",
-		"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/versions/1",
+	for _, read := range []struct {
+		name   string
+		target string
+	}{
+		{name: "the project list", target: "/api/v1/projects"},
+		{name: "the issue list", target: "/api/v1/issues"},
+		{name: "the issue reference lookup", target: "/api/v1/issues/resolve?ref=" + issue.Key},
+		{name: "the issue", target: "/api/v1/issues/" + issue.Key},
+		{name: "the issue's events", target: "/api/v1/issues/" + issue.Key + "/events"},
+		{name: "the issue's artifacts", target: "/api/v1/issues/" + issue.Key + "/artifacts"},
+		{name: "the ask", target: "/api/v1/asks/" + ask.ID},
+		{name: "the issue's comments", target: "/api/v1/issues/" + issue.Key + "/comments"},
+		{name: "the primary document", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID},
+		{name: "the primary document's text", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text"},
+		{name: "the primary document's first version", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/versions/1"},
 	} {
-		t.Run(target, func(t *testing.T) {
-			response := agentRequest(t, handler, http.MethodGet, target, nil, "agent-token")
+		t.Run(read.name, func(t *testing.T) {
+			response := agentRequest(t, handler, http.MethodGet, read.target, nil, "agent-token")
 			if response.Code != http.StatusOK {
-				t.Fatalf("bearer read: status=%d body=%s", response.Code, response.Body.String())
+				t.Fatalf("bearer read %s: status=%d body=%s", read.target, response.Code, response.Body.String())
 			}
 		})
 	}
@@ -2473,7 +2529,7 @@ func TestRevokedCookieIsRejectedAcrossDispatchSurfaces(t *testing.T) {
 }
 
 // The document socket refuses the shared agent token the HTTP API accepts: that token acts for no
-// person, and a personal bearer needs the person scope (decideDocumentSocketCaller). The
+// person, and a personal bearer needs the person scope (refuseDocumentSocketCredential). The
 // same room admits the person's cookie, and the token sent beside that cookie decides, so it is
 // refused too: a bearer is the connection's credential whatever rides beside it.
 func TestTheDocumentSocketRefusesTheSharedAgentToken(t *testing.T) {

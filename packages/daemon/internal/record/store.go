@@ -46,7 +46,7 @@ func (s *Postgres) PublishState(run string, queued func(ctx context.Context)) {
 func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 
 var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
-	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "claims", "step_starts", "admission_rank"}
+	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "retained_task_roles", "claims", "step_starts", "admission_rank"}
 
 func (s *Postgres) JudgedWrites(ctx context.Context, tx pgx.Tx) (count int64, ok bool, err error) {
 	if err = tx.QueryRow(ctx, `select current_setting('track_counts')::boolean,
@@ -231,13 +231,13 @@ var handedOffSQL = builtSQL(("select issue.*, " + planTaskColumns +
 	", run.kind, run.place, run.starts, run.pr_repo, run.pr_number, f.handoff_commit, steps.roles, steps.keys" +
 	" from (select " + string(issueColumns) + " from issues where project = $1 and github_repo <> '') issue") +
 	(" join plan_tasks on plan_tasks.issue = issue.key and plan_tasks.generation = issue.generation" +
-		" join lateral (select r.kind, r.place, r.starts, r.role, r.pr_repo, r.pr_number, r.started_at from step_starts r" +
+		" join lateral (select r.kind, r.place, r.starts, r.role, r.pr_repo, r.pr_number, r.started_at from retained_runs r" +
 		" where r.issue = plan_tasks.issue and r.generation = plan_tasks.generation and r.task = plan_tasks.task" +
-		" and r.kind = plan_tasks.running_kind and r.place = plan_tasks.position order by r.starts desc limit 1) run on true" +
-		" join phases f on f.issue = plan_tasks.issue and f.role = " + runRoleSQL("run") +
+		" and r.kind = plan_tasks.running_kind and r.place = (plan_tasks.progress).position order by r.starts desc limit 1) run on true" +
+		" join retained_phases f on f.issue = plan_tasks.issue and f.role = " + runRoleSQL("run") +
 		" and f.step_task = plan_tasks.task and f.step_place = run.place") +
 	(" join lateral (select coalesce(array_agg(s.role order by s.position), '{}') roles," +
-		" coalesce(array_agg(s.agent_key order by s.position), '{}') keys from plan_steps s where s.issue = plan_tasks.issue" +
+		" coalesce(array_agg(s.agent_key order by s.position), '{}') keys from retained_roles s where s.issue = plan_tasks.issue" +
 		" and s.generation = plan_tasks.generation and s.task = plan_tasks.task) steps on true") +
 	(" where plan_tasks.state = '" + string(TaskRunning) + "' and plan_tasks.running_kind = '" + PlaceStep + "'" +
 		" and plan_tasks.step_wait = '" + string(StepWaitNone) + "' and " + runRoleSQL("run") + " = '" + string(claim.RoleImplementer) + "'" +

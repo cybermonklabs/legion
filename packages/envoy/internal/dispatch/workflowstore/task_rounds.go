@@ -9,6 +9,9 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 )
 
+// TaskFailureTargets names the attested input attempts that a failing report
+// failed, or the attempt itself when it attests none. It refuses a named task
+// that is not an attested input, or one named twice.
 func TaskFailureTargets(w *TaskWorkflow, a *TaskAttempt, named []string) ([]string, bool) {
 	targets := make([]string, 0, len(a.Inputs))
 	for _, edge := range a.Inputs {
@@ -46,26 +49,29 @@ func taskIDOverlap(a, b []string) bool {
 	return slices.ContainsFunc(a, func(id string) bool { return slices.Contains(b, id) })
 }
 
-func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *TaskAttempt, r report.Receipt, decision string, serial int64, failed []string) error {
-	if _, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = $2, check_serial = nullif($3, 0) where id = $1`, r.ID, decision, serial); err != nil {
-		return err
-	}
-	a.Report, a.Decision, a.CheckSerial = &r, decision, serial
-	a.storedDecision = decision
-	if decision == "fail" {
-		_, production := w.ProductionSource(a)
-		unmerged := make([]string, 0, len(failed))
+// RecordTaskDecision records a report's decision and the failure round it opens.
+// It is the one recorder for a live report, a settled check and an import. A
+// failed delivered input records a defect against the receipt; when every failed
+// input was delivered, the decision stands as a pass while the attempt and its
+// inputs stay current, except for a production check.
+func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *TaskAttempt, r report.Receipt, decision report.TaskDecision, serial int64, failed []string) error {
+	var unmerged []string
+	delivered := false
+	_, production := w.ProductionSource(a)
+	if decision == report.TaskFail {
 		for _, target := range failed {
 			input := w.Attempt(target)
 			if input == nil {
 				continue
 			}
-			if input.Delivered {
-				if _, err := tx.Exec(ctx, `insert into workflow_task_defects (issue_key, attempt, receipt) values ($1, $2, $3) on conflict do nothing`,
-					w.Issue, target, r.ID); err != nil {
-					return err
-				}
-			} else if input.Current || input.PassStands || input.storedDecision == "pass" && w.TaskResultAttempt(w.Slot(input.TaskKey)) == input {
+			defect, err := w.recordDeliveredDefect(ctx, tx, input, r.ID)
+			if err != nil {
+				return err
+			}
+			if defect {
+				delivered = true
+			} else if input.Current || input.PassStands ||
+				w.byAttempt[input.ID].decision == report.TaskPass && w.TaskResultAttempt(w.Slot(input.TaskKey)) == input {
 				unmerged = unionTaskIDs(unmerged, []string{target})
 			} else if index := slices.IndexFunc(w.FailureRounds, func(round TaskFailureRound) bool {
 				return slices.Contains(round.Failed, target) && slices.Contains(round.Members, a.ID)
@@ -80,25 +86,34 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
 				}
 			}
 		}
-		if len(unmerged) > 0 && a.Current {
-			if err := w.captureFailureRound(ctx, tx, a, r.ID, unmerged); err != nil {
-				return err
-			}
-		} else if !production && len(failed) > 0 && len(unmerged) == 0 {
-			delivered := slices.ContainsFunc(failed, func(id string) bool { return w.Attempt(id).Delivered })
-			if delivered && a.Current && w.InputsCurrent(a) {
-				if _, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = 'pass' where id = $1`, r.ID); err != nil {
-					return err
-				}
-				a.Decision = "pass"
-				a.storedDecision = "pass"
-			}
+	}
+	if !production && delivered && len(unmerged) == 0 && a.Current && w.InputsCurrent(a) {
+		decision = report.TaskPass
+	}
+	if _, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = $2, check_serial = nullif($3, 0) where id = $1`,
+		r.ID, decision, serial); err != nil {
+		return err
+	}
+	a.Report, a.Decision, a.CheckSerial = &r, decision, serial
+	w.rememberTaskDecision(a.ID, decision)
+	if len(unmerged) > 0 && a.Current {
+		if err := w.captureFailureRound(ctx, tx, a, r.ID, unmerged); err != nil {
+			return err
 		}
 	}
 	if err := w.FinishFailureRounds(ctx, tx); err != nil {
 		return err
 	}
-	return TaskReadinessChanged(ctx, tx, w.Plan, []string{a.Task})
+	return TaskReadinessChanged(ctx, tx, w.Plan, []string{w.Slot(a.TaskKey).ID})
+}
+
+func (w *TaskWorkflow) recordDeliveredDefect(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt, receipt string) (bool, error) {
+	if attempt == nil || !attempt.Delivered {
+		return false, nil
+	}
+	_, err := tx.Exec(ctx, `insert into workflow_task_defects (issue_key, attempt, receipt) values ($1, $2, $3) on conflict do nothing`,
+		w.Issue, attempt.ID, receipt)
+	return true, err
 }
 
 func (w *TaskWorkflow) captureFailureRound(ctx context.Context, tx pgx.Tx, a *TaskAttempt, receipt string, failed []string) error {
@@ -113,7 +128,7 @@ func (w *TaskWorkflow) captureFailureRound(ctx context.Context, tx pgx.Tx, a *Ta
 	}
 	for i := range w.Attempts {
 		other := &w.Attempts[i]
-		if other.ID == a.ID || !other.Current || other.Report != nil || !other.Definition.Checking() {
+		if other.ID == a.ID || !other.Current || other.Report != nil || !PlanTask(other.Definition).Checking() {
 			continue
 		}
 		if latest := other.LatestLaunch(); latest != nil && !latest.Retired && slices.ContainsFunc(other.Inputs, func(in AttemptInput) bool {
@@ -175,13 +190,13 @@ func (w *TaskWorkflow) captureFailureRound(ctx context.Context, tx pgx.Tx, a *Ta
 	var changed []string
 	for _, id := range r.Failed {
 		input := w.Attempt(id)
-		if slot := w.Slot(input.TaskKey); slot.selects(input) && slot.ClosedAt != nil {
-			changed = append(changed, input.Task)
+		if slot := w.Slot(input.TaskKey); selectedAttempt(slot, input) && slot.ClosedAt != nil {
+			changed = append(changed, slot.ID)
 		}
 	}
 	for _, task := range w.Plan.Tasks {
 		if slices.ContainsFunc(task.Attests, func(slug string) bool {
-			return slices.ContainsFunc(r.Inputs, func(id string) bool { return w.Attempt(id).Task == slug })
+			return w.roundAttestsTask(r, slug)
 		}) {
 			changed = append(changed, task.ID)
 		}
@@ -202,6 +217,7 @@ func (w *TaskWorkflow) saveFailureRound(ctx context.Context, tx pgx.Tx, r TaskFa
 	return err
 }
 
+// FinishFailureRounds reopens failed, undelivered work only once all owed checks have settled.
 func (w *TaskWorkflow) FinishFailureRounds(ctx context.Context, tx pgx.Tx) error {
 	var changed []string
 	var finished []string
@@ -222,7 +238,7 @@ func (w *TaskWorkflow) FinishFailureRounds(ctx context.Context, tx pgx.Tx) error
 				}
 				continue
 			}
-			if a.Report == nil || a.Decision == "waiting" {
+			if a.Report == nil || a.Decision == report.TaskWaiting {
 				waiting = true
 				continue
 			}
@@ -238,7 +254,7 @@ func (w *TaskWorkflow) FinishFailureRounds(ctx context.Context, tx pgx.Tx) error
 			a := w.Attempt(id)
 			slot := w.Slot(a.TaskKey)
 			task := w.PlanTask(slot.ID)
-			if w.Open && slot.Attempt == id && !slot.Cancelled && slot.ClosedAt == nil && task != nil && !a.Delivered {
+			if w.Open && selectedAttempt(slot, a) && slot.ClosedAt == nil && task != nil && task.TaskKey() == slot.Key && !a.Delivered {
 				attempt, err := w.newTaskAttempt(ctx, tx, slot, *task, a.TeamRun, a.TeamProject, a.Inputs, "")
 				if err != nil {
 					return err
@@ -247,24 +263,26 @@ func (w *TaskWorkflow) FinishFailureRounds(ctx context.Context, tx pgx.Tx) error
 					return err
 				}
 				slot.Attempt = attempt
-				changed = append(changed, a.Task)
+				changed = append(changed, slot.ID)
 			} else if w.releasedTaskAttempt(slot) == a {
-				changed = append(changed, a.Task)
+				changed = append(changed, slot.ID)
 			}
-			if slot.Attempt == id && slot.ClosedAt != nil && !slot.Cancelled && a.storedDecision == "pass" && !a.Delivered {
+			if slot.Attempt == id && slot.ClosedAt != nil && !slot.Cancelled && w.byAttempt[a.ID].decision == report.TaskPass && !a.Delivered {
 				if _, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = 'stale' where id = $1`, a.Report.ID); err != nil {
 					return err
 				}
-				a.Decision, a.storedDecision, a.PassStands = "stale", "stale", false
-				changed = append(changed, a.Task)
+				a.Decision, a.PassStands = report.TaskStale, false
+				w.rememberTaskDecision(a.ID, report.TaskStale)
+				changed = append(changed, slot.ID)
 			}
-			if slot.resultAttempt == id && !slot.Cancelled && !a.Delivered {
+			if w.byTaskKey[slot.Key].resultAttempt == id && !slot.Cancelled && !a.Delivered {
 				if _, err := tx.Exec(ctx, `update workflow_task_slots set result_attempt = null
 					where issue_key = $1 and task_key = $2 and result_attempt = $3`, w.Issue, slot.Key, id); err != nil {
 					return err
 				}
-				slot.resultAttempt, a.PassStands = "", false
-				changed = append(changed, a.Task)
+				w.setSlotResultAttempt(slot, "")
+				a.PassStands = false
+				changed = append(changed, slot.ID)
 			}
 		}
 		if _, err := tx.Exec(ctx, `update workflow_task_failure_rounds set finished_at = clock_timestamp() where issue_key = $1 and id = $2`, w.Issue, r.ID); err != nil {
@@ -273,7 +291,7 @@ func (w *TaskWorkflow) FinishFailureRounds(ctx context.Context, tx pgx.Tx) error
 		finished = append(finished, r.ID)
 		for _, task := range w.Plan.Tasks {
 			if slices.ContainsFunc(task.Attests, func(slug string) bool {
-				return slices.ContainsFunc(r.Inputs, func(id string) bool { return w.Attempt(id).Task == slug })
+				return w.roundAttestsTask(r, slug)
 			}) {
 				changed = append(changed, task.ID)
 			}
@@ -283,6 +301,13 @@ func (w *TaskWorkflow) FinishFailureRounds(ctx context.Context, tx pgx.Tx) error
 		return slices.Contains(finished, round.ID)
 	})
 	return TaskReadinessChanged(ctx, tx, w.Plan, changed)
+}
+
+func (w *TaskWorkflow) roundAttestsTask(r TaskFailureRound, slug string) bool {
+	task := w.PlanTask(slug)
+	return task != nil && slices.ContainsFunc(r.Inputs, func(id string) bool {
+		return w.Attempt(id).TaskKey == task.TaskKey()
+	})
 }
 
 func (w *TaskWorkflow) linkRound(ctx context.Context, tx pgx.Tx, attempt, round string) error {

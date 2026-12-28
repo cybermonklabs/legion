@@ -5,6 +5,11 @@
       "minimum": 1,
       "type": "integer"
     },
+    "deadline_event_id": {
+      "format": "int64",
+      "minimum": 1,
+      "type": "integer"
+    },
     "disposition": {
       "enum": [
         "received",

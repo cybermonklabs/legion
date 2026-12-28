@@ -175,9 +175,15 @@ func TestImportedReviewKeepsItsReviewIDAndLaunchPlacement(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		current bool
+		// relaunched adds a later launch of the same attempt, which supersedes the review's launch.
+		relaunched bool
+		// applied means the review stands as the attempt's pass. Otherwise R34 keeps it history
+		// only, with no decision and no defect.
+		applied bool
 	}{
-		{name: "current", current: true},
+		{name: "current", current: true, applied: true},
 		{name: "archived"},
+		{name: "superseded launch", current: true, relaunched: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newPreparedPlacementFixture(t)
@@ -196,12 +202,21 @@ func TestImportedReviewKeepsItsReviewIDAndLaunchPlacement(t *testing.T) {
 			f.queued["current"] = tc.current
 			f.queued["legacy_task"], f.queued["legacy_place"], f.queued["legacy_review_id"] = "d", 1, legacyReviewID
 			f.queued["inputs"] = []map[string]any{{"attempt": source["id"], "attests": true}}
-			f.queued["launches"] = []map[string]any{{
+			imported := []map[string]any{{
 				"number": 1, "session": worker.Token, "retired": true,
 				"binding_id": uuid.NewString(), "agent_key": "reviewer", "placement": f.want,
 			}}
+			if tc.relaunched {
+				relaunch := f.worker(t, "session-relaunched-reviewer")
+				imported = append(imported, map[string]any{
+					"number": 2, "session": relaunch.Token, "retired": true,
+					"binding_id": uuid.NewString(), "agent_key": "reviewer", "placement": f.want,
+				})
+			}
+			f.queued["launches"] = imported
+			review := uuid.NewString()
 			f.queued["report"] = map[string]any{
-				"id": uuid.NewString(), "issue": f.issue.Key, "run": f.attempt, "launch": 1,
+				"id": review, "issue": f.issue.Key, "run": f.attempt, "launch": 1,
 				"session": worker.Token, "status": report.Historical, "summary": "Reviewed the change",
 				"verdict": "pass", "commit": f.want.Revision, "pull_request": pull,
 				"handoff_id": handoff, "handoff_version": 1,
@@ -219,17 +234,86 @@ func TestImportedReviewKeepsItsReviewIDAndLaunchPlacement(t *testing.T) {
 				Number    int               `json:"number"`
 				Placement *report.Placement `json:"placement"`
 			}
-			if err := json.Unmarshal(got["launches"], &launches); err != nil || len(launches) != 1 ||
+			if err := json.Unmarshal(got["launches"], &launches); err != nil || len(launches) != len(imported) ||
 				launches[0].Number != 1 || launches[0].Placement == nil || *launches[0].Placement != f.want {
 				t.Fatalf("workflow launch placement = %s (%v), want launch 1 at %+v", got["launches"], err, f.want)
 			}
 			if _, found := got["prepared_placement"]; found || f.savedImport(t) != frozen {
 				t.Fatal("readback or replay changed the archived import")
 			}
-			if tc.current && string(got["decision"]) != `"pass"` {
+			if tc.applied && string(got["decision"]) != `"pass"` {
 				t.Fatalf("valid current legacy review has decision %s, want pass", got["decision"])
 			}
+			var state, decision string
+			var defects int
+			if err := f.database.Pool.QueryRow(t.Context(), `select r.state, coalesce(r.task_decision, ''),
+				(select count(*) from workflow_task_defects d where d.issue_key = r.issue_key)
+				from workflow_run_reports r where r.issue_key = $1 and r.run_id = $2::uuid and r.id = $3::uuid`,
+				f.issue.Key, f.attempt, review).Scan(&state, &decision, &defects); err != nil {
+				t.Fatalf("read the imported review receipt %s: %v", review, err)
+			}
+			wantState, wantDecision := report.Historical, ""
+			if tc.applied {
+				wantState, wantDecision = report.Applied, "pass"
+			}
+			if state != wantState || decision != wantDecision || defects != 0 {
+				t.Fatalf("review receipt %s is %s with decision %q and %d defects, want %s with decision %q and no defect",
+					review, state, decision, defects, wantState, wantDecision)
+			}
+			if tc.applied {
+				var standing report.Receipt
+				if err := json.Unmarshal(got["report"], &standing); err != nil || standing.ID != review || standing.Status != report.Applied {
+					t.Fatalf("workflow report = %s (%v), want applied review %s", got["report"], err, review)
+				}
+				return
+			}
+			if _, found := got["report"]; found {
+				t.Fatalf("history-only review stands as the attempt's report: %s", got["report"])
+			}
+			if _, found := got["decision"]; found {
+				t.Fatalf("history-only review has decision %s", got["decision"])
+			}
 		})
+	}
+}
+
+// R34 on import: the undecided report of an attempt that no longer holds its task stays history
+// only, with no decision and no defect, while the current attempt's decided report keeps its state.
+// Red control: remove the !attempt.Current branch in settleImportedRunReports; the superseded
+// receipt keeps the imported applied state and the state check fails.
+func TestImportedReportOfASupersededAttemptStaysHistory(t *testing.T) {
+	f := newPreparedPlacementFixture(t)
+	delete(f.queued, "prepared_placement")
+	old := f.worker(t, "session-superseded-implementer")
+	superseded, oldReport := uuid.NewString(), uuid.NewString()
+	source := f.body["attempts"].([]map[string]any)[0]
+	f.body["attempts"] = append([]map[string]any{{
+		"id": superseded, "task": "i", "team_run": f.team, "current": false,
+		"launches": []map[string]any{{"number": 1, "session": old.Token, "retired": true, "binding_id": uuid.NewString(),
+			"placement": report.Placement{Workspace: "issue", PlaceKey: f.issue.Key, Repository: preparedFixtureRepo}}},
+		"report": map[string]any{"id": oldReport, "issue": f.issue.Key, "run": superseded, "launch": 1,
+			"session": old.Token, "status": report.Applied, "summary": "Implemented an earlier version", "commit": preparedFixtureI},
+	}}, f.body["attempts"].([]map[string]any)...)
+	f.importWorkflow(t, 1)
+	f.importWorkflow(t, 0)
+	receipt := func(run, id string) (string, string) {
+		t.Helper()
+		var state, decision string
+		if err := f.database.Pool.QueryRow(t.Context(), `select state, coalesce(task_decision, '') from workflow_run_reports
+			where issue_key = $1 and run_id = $2::uuid and id = $3::uuid`, f.issue.Key, run, id).Scan(&state, &decision); err != nil {
+			t.Fatalf("read the imported receipt %s: %v", id, err)
+		}
+		return state, decision
+	}
+	if state, decision := receipt(superseded, oldReport); state != report.Historical || decision != "" {
+		t.Fatalf("superseded attempt's receipt %s is %s with decision %q, want %s with no decision", oldReport, state, decision, report.Historical)
+	}
+	if defects := countRows(t, f.database, `select count(*) from workflow_task_defects where issue_key = $1`, f.issue.Key); defects != 0 {
+		t.Fatalf("the imported history recorded %d defects, want none", defects)
+	}
+	current := source["report"].(map[string]any)["id"].(string)
+	if state, decision := receipt(source["id"].(string), current); state != report.Applied || decision != "pass" {
+		t.Fatalf("current attempt's receipt %s is %s with decision %q, want %s with pass", current, state, decision, report.Applied)
 	}
 }
 
@@ -286,11 +370,22 @@ func TestPreparedPlacementConfirmFirstLaunch(t *testing.T) {
 			binding := f.binding(t)
 			issue := f.issue.Key
 			status := http.StatusConflict
+			wantBase := ""
+			const observedBase = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+			recordBase := func(base string) {
+				t.Helper()
+				seedExec(t, f.database, "record the prepared pull's exact base", `
+					update pull_request_heads
+					set base_sha = $3, base_sha_head = head_sha, base_sha_ref = base_ref, base_sha_event_at = event_at
+					where repo = $1 and number = $2`, preparedFixtureRepo, preparedPlacementNumber, base)
+			}
 			switch name {
 			case "absent":
 				status = http.StatusOK
 			case "matching":
 				f.observePull(t, preparedFixtureRepo, preparedFixtureHead, "open", &issue, true)
+				recordBase(observedBase)
+				wantBase = observedBase
 				status = http.StatusOK
 			case "moved":
 				f.observePull(t, preparedFixtureRepo, preparedMovedHead, "open", &issue, true)
@@ -330,9 +425,19 @@ func TestPreparedPlacementConfirmFirstLaunch(t *testing.T) {
 				if got.Placement == nil || *got.Placement != f.want {
 					t.Fatalf("launch placement = %+v, want %+v", got.Placement, f.want)
 				}
+				if got.ReviewBase != wantBase {
+					t.Fatalf("prepared launch review base = %q, want %q", got.ReviewBase, wantBase)
+				}
 			}
 			assertPlacement()
 			f.launchCount(t, 1)
+			if name == "matching" {
+				recordBase(preparedMovedHead)
+				binding.Session = f.worker(t, "session-prepared-launch").Token
+				res = wantStatus(t, "attach after the pull's observed base changes", f.call(t, http.MethodPut, path, f.daemon, binding), http.StatusOK)
+				assertPlacement()
+				f.launchCount(t, 1)
+			}
 			if name != "absent" {
 				return
 			}
@@ -343,6 +448,8 @@ func TestPreparedPlacementConfirmFirstLaunch(t *testing.T) {
 				preparedFixtureRepo, preparedPlacementNumber, issue).Scan(&heads, &subjects); err != nil || heads != 0 || subjects != 0 {
 				t.Fatalf("confirmation produced %d pull heads and %d subject bindings (error %v), want none", heads, subjects, err)
 			}
+			f.observePull(t, preparedFixtureRepo, preparedFixtureHead, "open", &issue, true)
+			recordBase(observedBase)
 			binding.Session = f.worker(t, "session-prepared-launch").Token
 			wrong := binding
 			wrong.BindingID = uuid.NewString()

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -29,8 +30,24 @@ func composedWholeIssueDelivery(t *testing.T) {
 	})
 }
 
+func enableComposedPlannedBlockerDelivery(t *testing.T, board *scratchDispatch) {
+	t.Helper()
+	db, err := pgx.Connect(t.Context(), board.database)
+	if err != nil {
+		t.Fatalf("connect to scratch Dispatch for the delivery cutover: %v", err)
+	}
+	defer db.Close(t.Context())
+	if _, err := db.Exec(t.Context(), `
+		create or replace function issue_planned_blocker_delivery_enabled() returns boolean
+		language sql immutable parallel safe as $$ select true $$
+	`); err != nil {
+		t.Fatalf("enable planned blocker delivery in scratch Dispatch: %v", err)
+	}
+}
+
 func composedWholeIssueDeliveryAfter(t *testing.T, name string, changePlan bool) {
 	f := newComposedOutside(t, name)
+	enableComposedPlannedBlockerDelivery(t, f.board)
 	producer := f.issue(f.home, "Original issue with two planned merges", "backlog", "")
 	qualified := f.issue(f.other, "Only the declared task waits for whole delivery", "backlog", "")
 	blocked := f.issue(f.other, "Issue blocker waits for the original whole delivery", "backlog", "")
@@ -90,7 +107,7 @@ func composedWholeIssueDeliveryAfter(t *testing.T, name string, changePlan bool)
 	firstReport := f.report(a, report.Facts{Summary: "First original planned merge", Commit: first.head, Body: `{}`, PullRequest: first.result()})
 	secondReport := f.report(b, report.Facts{Summary: "Second original planned merge", Commit: second.head, Body: `{}`, PullRequest: second.result()})
 
-	assertAdmission := func(label string, want bool) {
+	assertEligibility := func(label string, want bool) {
 		t.Helper()
 		raw := f.callWith(f.clients[f.other], label+"-admission-"+blocked.Key, http.MethodGet,
 			"/api/v2/issues/"+blocked.Key+"/workflow", nil, http.StatusOK)
@@ -101,15 +118,26 @@ func composedWholeIssueDeliveryAfter(t *testing.T, name string, changePlan bool)
 		if err := json.Unmarshal(raw, &facts); err != nil || facts.Issue != blocked.Key || facts.State == nil {
 			t.Fatalf("missing Dispatch admission facts for %s: %s (%v)", blocked.Key, raw, err)
 		}
+		if facts.State.Eligible != want {
+			t.Fatalf("%s: Dispatch eligibility for %s is %t, want %t (blockers: %v)",
+				label, blocked.Key, facts.State.Eligible, want, facts.State.BlockedBy)
+		}
+	}
+	assertAdmissionSlot := func(label string, want bool) {
+		t.Helper()
 		var holdsSlot bool
 		if err := f.other.pool.QueryRow(t.Context(), `select exists(select 1 from slots where issue = $1)`,
 			blocked.Key).Scan(&holdsSlot); err != nil {
 			t.Fatal(err)
 		}
-		if facts.State.Eligible != want || holdsSlot != want {
-			t.Fatalf("Dispatch eligibility and daemon slot for %s: eligible=%t, slot=%t, want both %t",
-				blocked.Key, facts.State.Eligible, holdsSlot, want)
+		if holdsSlot != want {
+			t.Fatalf("%s: daemon admission slot for %s is %t, want %t", label, blocked.Key, holdsSlot, want)
 		}
+	}
+	assertHeldAdmission := func(label string) {
+		t.Helper()
+		assertEligibility(label, false)
+		assertAdmissionSlot(label, false)
 	}
 
 	assertHeld := func(label string, issues ...scratchIssue) {
@@ -126,19 +154,19 @@ func composedWholeIssueDeliveryAfter(t *testing.T, name string, changePlan bool)
 			}
 		}
 	}
-	assertAdmission("reports-only", false)
+	assertHeldAdmission("reports-only")
 	assertHeld("reports-only", qualified, blocked, sibling)
 	f.landDeliveryPull(listener, "intermediate", intermediate, false)
 	assertHeld("intermediate-merge-only", qualified, blocked, sibling)
-	assertAdmission("intermediate-merge-only", false)
+	assertHeldAdmission("intermediate-merge-only")
 	f.landDeliveryPull(listener, "wrong-owner-protected", wrongOwner, true)
 	assertHeld("protected-merge-of-another-issue", qualified, blocked, sibling)
-	assertAdmission("protected-merge-of-another-issue", false)
+	assertHeldAdmission("protected-merge-of-another-issue")
 	landedFirst := f.landDeliveryPull(listener, "first-protected", first, true)
 	siblingWorker := f.worker(f.other, sibling.Key, claim.RoleImplementer)
 	f.assertStart(siblingWorker, sibling.Key, f.workflow("first-task-dependent-start", sibling.Key).slot(t, "dependent"))
 	assertHeld("one-protected-merge", qualified, blocked)
-	assertAdmission("one-protected-merge", false)
+	assertHeldAdmission("one-protected-merge")
 	deliveries := []composedFinalization{landedFirst}
 	if changePlan {
 		team := f.planTeam(f.home, producer.Key)
@@ -154,8 +182,9 @@ func composedWholeIssueDeliveryAfter(t *testing.T, name string, changePlan bool)
 		deliveries = append(deliveries, f.landDeliveryPull(listener, "second-protected", second, true))
 	}
 	qualifiedWorker := f.worker(f.other, qualified.Key, claim.RoleImplementer)
+	assertEligibility("whole-delivery", true)
 	blockedWorker := f.worker(f.other, blocked.Key, claim.RoleImplementer)
-	assertAdmission("whole-delivery", true)
+	assertAdmissionSlot("whole-delivery", true)
 	for _, consumer := range []composedWorker{qualifiedWorker, blockedWorker} {
 		view := f.workflow("whole-delivery-start-"+consumer.start.Issue, consumer.start.Issue)
 		f.assertStart(consumer, view.Issue, view.slot(t, "dependent"))

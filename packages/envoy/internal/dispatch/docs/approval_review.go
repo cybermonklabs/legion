@@ -52,20 +52,31 @@ const HistoricalDesignReviewSQL = `((kind = '` + ReviewKindPerson + `' and actor
 	and state = 'approved') or ` + recordedParentApprovalSQL + `)`
 
 // DesignReviewAuthoritySQL selects reviews that can decide a design version.
-const DesignReviewAuthoritySQL = `(
+const DesignReviewAuthoritySQL = designPersonReviewSQL + " or (" + recordedParentApprovalSQL + " and " + currentParentSQL + "))"
+
+const designPersonReviewSQL = `(
 	(kind = '` + ReviewKindPerson + `' and actor->>'kind' = 'user' and actor->>'id' <> ''
-		and state in ('approved', 'changes_requested')) or
-	(` + recordedParentApprovalSQL + ` and ` + currentParentSQL + `)
-)`
+		and state in ('approved', 'changes_requested'))`
 
 // StandingDesignVersionSQL selects the highest version whose newest authorized verdict approves it.
 func StandingDesignVersionSQL(artifactID string) string {
+	return standingDesignVersionSQL(artifactID, "", DesignReviewAuthoritySQL)
+}
+
+// StandingDesignVersionAtSQL reads the standing approval through an owner event sequence.
+func StandingDesignVersionAtSQL(artifactID, sequence, parent string) string {
+	authority := designPersonReviewSQL + " or (" + recordedParentApprovalSQL + " and parent_issue_key = " + parent + "))"
+	return standingDesignVersionSQL(artifactID, "and (event_seq is null or event_seq <= "+sequence+")", authority)
+}
+
+func standingDesignVersionSQL(artifactID, cutoff, authority string) string {
 	return `
 		select version
 		from (
 			select distinct on (version) version, state
 			from artifact_reviews
-			where artifact_id = ` + artifactID + ` and ` + DesignReviewAuthoritySQL + `
+			where artifact_id = ` + artifactID + ` and ` + authority + `
+				` + cutoff + `
 			order by version, ` + ReviewOrder + `
 		) latest
 		where state = 'approved'
@@ -217,7 +228,9 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 		return nil
 	})
 	b.Queue("record the sequence of "+eventType, `
-		update artifact_reviews set event_seq = (select seq from events where id = `+store.LatestEventID+`)
+		update artifact_reviews
+		set event_seq = (select seq from events where id = `+store.LatestEventID+`),
+		    recorded_at = clock_timestamp()
 		where id = $1
 	`, id).Exec(func(pgconn.CommandTag) error {
 		seq := int64(event.Seq)

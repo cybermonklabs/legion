@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,7 +40,7 @@ func (s laterFinish) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64
 func noticeEndedOf(t *testing.T, pool *store.Pool, key string, starts int64) time.Time {
 	t.Helper()
 	var at *time.Time
-	if err := pool.QueryRow(context.Background(), `select owner_notice_ended_at from step_starts where issue = $1 and kind = 'step' and place = 5 and starts = $2`,
+	if err := pool.QueryRow(context.Background(), `select owner_notice_ended_at from retained_runs where issue = $1 and kind = 'step' and place = 5 and starts = $2`,
 		key, starts).Scan(&at); err != nil {
 		t.Fatalf("read the end of the owner-step of %s run %d: %v", key, starts, err)
 	}
@@ -126,7 +127,7 @@ func (c *endCase) deliver(notice record.Notice, publisher outboxNotices) {
 
 func (c *endCase) rehold() {
 	c.t.Helper()
-	reported := reportedNotice{issue: c.key, notice: ownerStepOf("default", 1, 0), row: 1, architect: c.architect}
+	reported := reportedNotice{issue: c.key, notice: ownerStepOf("default", 1, 0), key: record.OutboxKey(1), architect: c.architect}
 	if err := ownerRunner(c.pool, c.records, &outboxPublisher{}, c.sup, c.clock.Now).reholdNotice(context.Background(), reported,
 		notify.ReasonReceiptTimeout, "ses-owner"); err != nil {
 		c.t.Fatalf("re-hold the owner-step: %v", err)
@@ -333,6 +334,12 @@ func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 	published := publisher.publishes()
 	if len(published) != 2 || published[1].topic != own || published[1].message != "owner-step on "+c.key {
 		t.Fatalf("once the child's own architect runs the outbox published %+v, want the owner-step on %s to %s", published, c.key, own)
+	}
+	for _, sent := range published {
+		got := sent.payload.(record.Notice).Reason
+		if !strings.HasPrefix(got, "Accept the widget.") || strings.Count(got, "`request_backward_move`") != 1 {
+			t.Fatalf("the saved owner-step lost its task or did not get one current acceptance instruction: %q", got)
+		}
 	}
 	if rows := outboxRows(t, c.pool); rows != 0 {
 		t.Fatalf("%d rows are left after the publish, want none", rows)

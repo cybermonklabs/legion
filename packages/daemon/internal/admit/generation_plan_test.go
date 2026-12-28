@@ -422,8 +422,8 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		lingeringRoot(t, pool)
 		seedDefaultPlan(t, pool, pathsRoot, 1)
-		if _, err := pool.Exec(t.Context(), `update plan_steps set together = true
-			where issue = $1 and generation = 1 and task = 'default' and position = 4`, pathsRoot); err != nil {
+		if _, err := pool.Exec(t.Context(), `update retained_task_roles set member.together = true
+			where issue = $1 and generation = 1 and task = 'default' and (member).position = 4`, pathsRoot); err != nil {
 			t.Fatalf("seed the earlier generation's stored join: %v", err)
 		}
 		old := storedPlanAt(t, pool, pathsRoot, 1)

@@ -36,6 +36,9 @@
       },
       "type": "array"
     },
+    "team_run": {
+      "type": "string"
+    },
     "waits": {
       "items": {
         "$ref": "#/components/schemas/TaskImportWait"

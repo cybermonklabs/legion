@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -34,6 +36,7 @@ import (
 type taskHintRead struct {
 	hint            intake.IssueHint
 	discoverOutside bool
+	refreshRank     bool
 	complete        []func(error)
 }
 
@@ -60,6 +63,10 @@ type taskIssueQueue struct {
 	roster            chan struct{}
 	retryRoster       bool
 	retryReads        map[string]int64
+	// bootPass is the boot whose first roster pass still owes its durable mark, and pass counts the
+	// reconciles that pass offers while it reads the roster.
+	bootPass int64
+	pass     *rosterPass
 
 	// The notice composition offers delivery only while this exact parent task owns the remedy.
 	offerClosedChildCheckNotice func(context.Context, pgx.Tx, string, record.ClosedChildCheckNotice) error
@@ -83,9 +90,13 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 	if pending == nil {
 		pending = &pendingTaskIssue{}
 	}
-	discoverOutside := hint.Kind == report.TaskDependencyChangedEvent && claim.KeyOfProject(q.work.dispatchProject, hint.Issue)
+	local := claim.KeyOfProject(q.work.dispatchProject, hint.Issue)
+	discoverOutside := local && hint.Kind == report.TaskDependencyChangedEvent
+	refreshRank := local && (discoverOutside || hint.Kind == "plan.recorded" || hint.Kind == "pull_request.finalized" ||
+		hint.Kind == "issue.pull_request_attribution_changed")
 	if hint.Reload && pending.reload != nil {
 		pending.reload.discoverOutside = pending.reload.discoverOutside || discoverOutside
+		pending.reload.refreshRank = pending.reload.refreshRank || refreshRank
 		if hint.Revision > pending.reload.hint.Revision {
 			pending.reload.hint = hint
 		}
@@ -99,7 +110,7 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 		q.mu.Unlock()
 		return false
 	}
-	item := &taskHintRead{hint: hint, discoverOutside: discoverOutside}
+	item := &taskHintRead{hint: hint, discoverOutside: discoverOutside, refreshRank: refreshRank}
 	if complete != nil {
 		item.complete = append(item.complete, complete)
 	}
@@ -110,9 +121,21 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 			if pending.reload == item {
 				pending.reload = nil
 			}
-			current, discoverOutside := item.hint, item.discoverOutside
+			current, discoverOutside, refreshRank := item.hint, item.discoverOutside, item.refreshRank
 			q.mu.Unlock()
 			ctx = pg.ForConcurrentWorker(ctx)
+			if q.ready != nil {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-q.ready:
+				}
+			}
+			if refreshRank && q.work.admission != nil {
+				if err := q.work.readRankOrder(ctx); err != nil {
+					return err
+				}
+			}
 			err := q.reconcile(ctx, current)
 			if discoverOutside && ctx.Err() == nil {
 				err = errors.Join(err, q.discoverOutsideGrants(ctx, current.Issue))
@@ -152,13 +175,6 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 }
 
 func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) error {
-	if q.ready != nil {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-q.ready:
-		}
-	}
 	if q.prepare != nil && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
 		if err := q.prepare(ctx, hint.Issue); err != nil {
 			return err
@@ -1056,14 +1072,102 @@ func (q *taskIssueQueue) runRoster(ctx context.Context) {
 		}
 		q.mu.Lock()
 		q.retryRoster = false
+		pass := q.beginBootPassLocked()
 		q.mu.Unlock()
-		if err := q.readRoster(ctx); err != nil && ctx.Err() == nil {
+		err := q.readRoster(ctx)
+		q.endBootPass(ctx, pass, err)
+		if err != nil && ctx.Err() == nil {
 			q.work.log.Warn("could not reconcile the task issue roster", "project", q.work.dispatchProject, "error", err)
 			q.mu.Lock()
 			q.retryRoster = true
 			q.mu.Unlock()
 			wake(q.work.issueReconcileWake)
 		}
+	}
+}
+
+// rosterPass is the boot's first roster pass: the boot it marks, and the reconciles it offered.
+type rosterPass struct {
+	boot    int64
+	offered sync.WaitGroup
+	failed  atomic.Int64
+}
+
+const bootPassLine = "legion workflow boot finished its first task roster pass"
+
+// bootPassEvent is the processed event that marks the end of a boot's first roster pass: every issue
+// the pass offered has had its reconcile, its task import among them.
+func bootPassEvent(project string, boot int64) string {
+	return fmt.Sprintf("boot:%s:%d", project, boot)
+}
+
+func (q *taskIssueQueue) beginBootPassLocked() *rosterPass {
+	if q.bootPass == 0 {
+		return nil
+	}
+	q.pass = &rosterPass{boot: q.bootPass}
+	return q.pass
+}
+
+// endBootPass marks the boot's first roster pass once each reconcile it offered has ended. A pass
+// whose roster read failed leaves the mark to the next pass.
+func (q *taskIssueQueue) endBootPass(ctx context.Context, pass *rosterPass, err error) {
+	if pass == nil {
+		return
+	}
+	q.mu.Lock()
+	q.pass = nil
+	if err == nil {
+		q.bootPass = 0
+	}
+	q.mu.Unlock()
+	if err != nil {
+		return
+	}
+	go func() {
+		pass.offered.Wait()
+		if ctx.Err() != nil {
+			return
+		}
+		if err := q.markBootPass(ctx, pass); err != nil && ctx.Err() == nil {
+			q.work.log.Warn("could not mark the end of the boot's first task roster pass", "project", q.work.dispatchProject,
+				"boot", pass.boot, "error", err)
+		}
+	}()
+}
+
+func (q *taskIssueQueue) markBootPass(ctx context.Context, pass *rosterPass) error {
+	event := bootPassEvent(q.work.dispatchProject, pass.boot)
+	if err := store.Transact(ctx, q.work.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `insert into processed_events (source, event_id) values ('daemon', $1) on conflict do nothing`, event)
+		return err
+	}); err != nil {
+		return err
+	}
+	q.work.log.Info(bootPassLine, "project", q.work.dispatchProject, "boot", pass.boot, "event", event, "failedReconciles", pass.failed.Load())
+	return nil
+}
+
+// countInPass counts a reconcile that the boot's first roster pass offers. The returned func ends it,
+// once, with the reconcile's error.
+func (q *taskIssueQueue) countInPass() func(error) {
+	q.mu.Lock()
+	pass := q.pass
+	if pass != nil {
+		pass.offered.Add(1)
+	}
+	q.mu.Unlock()
+	if pass == nil {
+		return func(error) {}
+	}
+	var once sync.Once
+	return func(err error) {
+		once.Do(func() {
+			if err != nil {
+				pass.failed.Add(1)
+			}
+			pass.offered.Done()
+		})
 	}
 }
 
@@ -1113,6 +1217,10 @@ func (q *taskIssueQueue) readRoster(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var orderErr error
+	if q.work.admission != nil {
+		orderErr = q.work.readRankOrder(ctx)
+	}
 	kept := make(map[string]int64, len(listed))
 	for _, issue := range listed {
 		if issue.HandedOver && issue.Status != "done" && !dispatch.Parked(issue.Status) {
@@ -1156,7 +1264,7 @@ func (q *taskIssueQueue) readRoster(ctx context.Context) error {
 		delete(kept, issue.Key)
 		q.offerRosterIssue(ctx, issue.Key, revision)
 	}
-	return errors.Join(ctx.Err(), err)
+	return errors.Join(ctx.Err(), err, orderErr)
 }
 
 func (q *taskIssueQueue) outsideGrants(ctx context.Context) ([]dispatch.OutsideTaskGrant, error) {
@@ -1201,10 +1309,16 @@ func (q *taskIssueQueue) discoverOutsideGrants(ctx context.Context, team string)
 
 func (q *taskIssueQueue) offerRosterIssue(ctx context.Context, issue string, revision int64) {
 	hint := intake.IssueHint{Issue: issue, Revision: revision, Reload: true}
-	if !q.offer(ctx, hint, q.retryAfter(ctx, hint)) && ctx.Err() == nil {
-		q.deferRead(hint)
+	complete, counted := q.retryAfter(ctx, hint), q.countInPass()
+	if !q.offer(ctx, hint, func(err error) { complete(err); counted(err) }) {
+		counted(errTaskRosterOfferRefused)
+		if ctx.Err() == nil {
+			q.deferRead(hint)
+		}
 	}
 }
+
+var errTaskRosterOfferRefused = errors.New("the reconcile queue held two reconciles of the issue")
 
 func (q *taskIssueQueue) enqueue(ctx context.Context, hint intake.IssueHint, complete func(error)) error {
 	if !claim.KeyOfProject(q.work.dispatchProject, hint.Issue) && !q.tracksOutsideIssue(hint.Issue) {
@@ -1279,6 +1393,9 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	if err := w.scheduleTaskWaits(ctx, snapshot, team); err != nil {
 		return err
 	}
+	if err := w.reconcilePersonWaits(ctx, snapshot); err != nil {
+		return err
+	}
 	local, err := w.readLocalTaskIssueFacts(ctx, snapshot.Issue)
 	if err != nil {
 		return err
@@ -1289,7 +1406,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	if local.stoppedBy == "" && (waitingForAdmission || admittedWithBlockers) {
 		w.wakeIssueReconcile(snapshot.Issue)
 	}
-	facts, slots, waitingOn := taskGraphInputs(snapshot, local, team)
+	facts, slots, waitingOn := taskGraphInputs(snapshot, local, team, w.clockNow())
 	if w.admission != nil && facts.Runnable && waitingOn != "" {
 		cleared, err := w.clearedOutsideTakes(ctx, plans, snapshot.Issue, team)
 		if err != nil {
@@ -1348,7 +1465,7 @@ func (w *workflowRuntime) readLocalTaskIssueFacts(ctx context.Context, issue str
 	})
 }
 
-func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, team string) (taskgraph.Issue, map[string]dispatch.WorkflowTaskSlot, string) {
+func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, team string, now time.Time) (taskgraph.Issue, map[string]dispatch.WorkflowTaskSlot, string) {
 	managed := snapshot.Labeled || snapshot.Parent != nil
 	closed := snapshot.Status == "done"
 	stopped := local.stoppedBy != "" || dispatch.Parked(snapshot.Status) || !managed && !closed
@@ -1360,7 +1477,7 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 		Admitted:       local.admitted,
 		Approved:       !snapshot.Approval.Required || snapshot.Approval.Approved,
 		Selected:       snapshot.Plan != nil || snapshot.PlanTask != nil && snapshot.PlanTask.TeamRun != "" && snapshot.PlanTask.TeamRun != team,
-		DefaultBlocked: origin != nil && origin.Kind != "issue" && snapshot.OpeningPullRequest == nil || awaitingIssueAnswer(snapshot),
+		DefaultBlocked: origin != nil && origin.Kind != "issue" && snapshot.OpeningPullRequest == nil || awaitingIssueAnswer(snapshot, now),
 		TeamRun:        team,
 		Slots:          make([]taskgraph.Slot, 0, len(snapshot.Tasks)),
 		SelectedWork:   selectedTaskWork(snapshot),
@@ -1403,7 +1520,7 @@ func (w *workflowRuntime) taskWorkNeedsSlot(ctx context.Context, snapshot dispat
 		return false, err
 	}
 	local.admitted = true
-	facts, _, _ := taskGraphInputs(snapshot, local, team)
+	facts, _, _ := taskGraphInputs(snapshot, local, team, w.clockNow())
 	return slices.ContainsFunc(taskgraph.Decide(facts), func(action taskgraph.Action) bool {
 		return action.Kind == taskgraph.Launch
 	}), nil
@@ -1416,30 +1533,29 @@ func taskPlanAttempt(snapshot dispatch.WorkflowSnapshot) string {
 	return snapshot.PlanTask.Attempt
 }
 
-func awaitingIssueAnswer(snapshot dispatch.WorkflowSnapshot) bool {
-	if snapshot.People == nil {
-		return false
-	}
-	return slices.ContainsFunc(snapshot.People.Waits, func(wait dispatch.WorkflowWait) bool {
-		return wait.Current && wait.AskID != "" && wait.TaskKey == nil && wait.Attempt == nil && wait.Answered == nil
-	})
-}
-
 func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettlement {
 	if snapshot.Plan == nil {
 		return nil
 	}
-	type taskAttempt struct{ task, attempt string }
-	finished := make(map[taskAttempt]bool)
-	for _, attempt := range snapshot.Attempts {
-		if attempt.Current && attempt.PassStands {
-			finished[taskAttempt{attempt.TaskKey, attempt.ID}] = true
+	finished := make(map[string]*dispatch.WorkflowAttempt)
+	for i := range snapshot.Attempts {
+		attempt := &snapshot.Attempts[i]
+		if !attempt.PassStands || attempt.TaskKey == "" || attempt.ID == "" {
+			continue
+		}
+		// Dispatch sets PassStands on only the selected result, including after release.
+		if _, duplicate := finished[attempt.TaskKey]; duplicate {
+			finished[attempt.TaskKey] = nil
+		} else {
+			finished[attempt.TaskKey] = attempt
 		}
 	}
 	if snapshot.People != nil {
 		for _, wait := range snapshot.People.Waits {
 			if wait.Current && wait.AcknowledgedEventID == nil && wait.TaskKey != nil && wait.Attempt != nil {
-				delete(finished, taskAttempt{*wait.TaskKey, *wait.Attempt})
+				if attempt := finished[*wait.TaskKey]; attempt != nil && attempt.ID == *wait.Attempt {
+					delete(finished, *wait.TaskKey)
+				}
 			}
 		}
 	}
@@ -1453,13 +1569,37 @@ func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettle
 			continue
 		}
 		slot := slots[task.ID]
-		done := !slot.Ready && !slot.LaunchReady && finished[taskAttempt{slot.Key, slot.Attempt}]
+		attempt := finished[slot.Key]
+		held := slot.Attempt != ""
+		if attempt != nil && (attempt.Current != held || held && attempt.ID != slot.Attempt) {
+			attempt = nil
+		}
+		// Older Dispatch versions omit the selected delivery decision.
+		deliveryReady := task.Merges == nil || !*task.Merges || attempt != nil && attempt.Delivered
+		if slot.DeliveryReady != nil {
+			deliveryReady = *slot.DeliveryReady
+		}
+		done := !slot.Ready && !slot.LaunchReady && attempt != nil && deliveryReady
 		if child := slot.Child; child != nil {
 			done = !child.Open && child.Status == "done"
 		}
 		selected = append(selected, taskgraph.TaskSettlement{
 			Finished: slot.CompletedWithoutCommit || done && slot.ClosedAt == nil, Cancelled: slot.Cancelled,
 		})
+	}
+	for _, slot := range snapshot.Tasks {
+		if slot.Role != "merger" || slot.Serves == nil || slot.Cancelled || slot.ClosedAt != nil || slot.ReleaseID != "" {
+			continue
+		}
+		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
+		if !found || !attempt.Current || attempt.TaskKey != slot.Key || attempt.TeamRun != slot.TeamRun ||
+			attempt.Report != nil || len(attempt.Launches) == 0 {
+			continue
+		}
+		launch := attempt.Launches[len(attempt.Launches)-1]
+		if launch.Session != "" && !launch.Retired && launch.EndedAt == nil {
+			return append(selected, taskgraph.TaskSettlement{})
+		}
 	}
 	return selected
 }
@@ -1495,7 +1635,11 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 		if err != nil {
 			return basis{}, err
 		}
-		read := basis{group: experiment.GroupOf(rows[issue]).Plan}
+		assigned := experiment.GroupOf(rows[issue])
+		read := basis{group: assigned.Plan}
+		if read.group == string(config.PlanGroupOwnerAlone) && !assigned.OwnerAlone() {
+			read.group = ""
+		}
 		if attempt == "" {
 			return read, nil
 		}

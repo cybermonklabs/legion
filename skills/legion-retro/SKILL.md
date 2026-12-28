@@ -1,44 +1,54 @@
 ---
 name: legion-retro
-description: "Use when Legion assigns you a retro for an issue's delivery or close."
+description: "Use when Legion assigns a retro for an issue's delivery or close, including before or alongside the merge."
 ---
 
 # Legion retro
 
-Report what the change left, and record what it taught. The retro returns no work, and it holds neither the merge nor the close.
+Record defects and reusable lessons. The retro itself neither returns work nor holds the merge or close.
 
 **Done when:**
 
-- each defect that you found is recorded with `report_defect` or sent to the architect as step 6 says
-- the learnings that passed a cross-check, the declined bot threads and the runs still going are one comment on the issue
-- your `handoff_complete` rates the plan
+- Every defect follows step 6's reporting route.
+- One issue comment records step 7's entries, if any.
+- `handoff_complete` accepts the summary and rating.
 
-Use the assigned delivery and its revision from the task brief. A retro can work beside the merger or after close. Keep the workspace, commits and branch as you found them.
+Run every step in your own session, even for a small change. A retro can work beside the merger or after close.
+Use the delivery and revision in the task brief. Do not edit the working copy, move a branch or bookmark, commit or push.
+Only the assigned merger may integrate the base during the merge.
+For read failures or refused Dispatch or GitHub writes, follow [When the retro stops](#when-the-retro-stops).
 
 ## Steps
 
-1. **Read the work.** Read the issue, agreed spec, selected plan, assigned pull request, task reports, reviews, threads and `dispatch results`. Read a named handoff with `dispatch handoff-read`.
-   - Keep `<head>` as the exact head named for the delivery. If the pull request moved, assess and report the assigned revision.
-   - Check standing `before_merge` results for the assigned pull request at its required head. Once it merges, find that pull request in `dispatch results --json` under `compared_with` when the ordinary output omits it.
-   - A check with `ci_check` takes its pass from CI's result. A fail, and a run that concluded `skipped`, `neutral` or `cancelled`, are no pass. A failed `ci_check` is the merger's: it decides at the merge whether the base or the change broke it.
-   - Put still-running checks in the issue comment in step 7. Continue the retro while they run.
-2. **Check the goal when the plan has no acceptance for this work.** Give `task(agent="goal-red-team")` the goal, each requirement of the agreed spec, the plan, the pull request body and the diff for `<head>`. Read its answer with `wait` in step 5.
-3. **Answer the bot threads when the plan has no reviewer for this work.** On a thread that needs a fix, report the defect under step 6 and leave the thread open. On each other bot thread reply `Declined: <reason>` and resolve it with `gh api graphql -f owner=<owner>` (`resolveReviewThread`), since a node ID does not select Legion's credential owner. In step 7 give its thread ID and the reason. Include each still-running check and the time you read it.
-4. **List the learnings.** Write what this issue taught that no skill says yet. It can be a constraint that the spec did not state, or a choice between two working options. It can also be an approach that failed, or reusable code.
-   - Keep a point only if it changes what a later agent does.
-   - Search Dispatch with two or three query words. Search the repository's docs, and the skills and role prompts that the point would change. Use `dispatch search --help` for query arguments. Drop a point that one of them holds.
-   - Each point cites evidence of this change: the file and symbol, or text quoted from the file. It names the commit that you read it at. Never a line number, which the next edit above it moves.
-5. **Cross-check the learnings.** Give `task(agent="fresh-reader")` the issue, the body, the diff and your points. Ask it to show each point wrong, or true of this issue alone. Ask it also to name a reusable learning that you missed. Then read its answer, and the answer of step 2, with `wait`. Drop each point that it shows to be wrong or true only here.
-6. **Report each defect** by the route your task gives. On an open issue use `report_defect`. On a closed issue send the findings to the root architect's topic named in the task. Report each of these:
-   - each requirement that step 2 found unmet, except one another open sibling carries, which stays pending
-   - a `before_merge` check of step 1 with no pass at that head, other than a failed `ci_check`. A `ci_check` that names `ci-ok`, a test job or a name that no run answers, and a check whose `run` is a whole test suite, have wrong words: send each to the architect's topic on your `Legion addressing` line as a finding instead.
-   - a defect that you see in the work, such as a bot thread that needs a fix
-   - a finding that a review named as a defect of the change and that the work did not fix. A smaller finding is no defect, since a defect holds the close: step 7 records it in the learnings comment.
+1. **Read the work.** Read the issue, agreed spec, selected plan and its task threads, assigned pull request, task reports, reviews, threads and `dispatch results`. Read a named handoff with `dispatch handoff-read`.
+   - Use the exact assigned delivery revision as `<head>`, not the merge commit. Read the change at `<head>` and give each reader that diff, even if the merger has already pushed. If the pull request's head moved, assess and report the assigned revision.
+   - For each `before_merge` check on the assigned pull request, read the standing result at its required head. Match `#<n>` in the issue's repository, otherwise `<owner>/<repo>#<n>`. After a merge, use `dispatch results --json` and its `compared_with` field if the ordinary output omits it. Do not use `--at` to make a result stand.
+   - A `ci_check` derives its result from CI. A failure, skip, neutral or cancelled run is no pass. Record unfinished runs for step 3. Do not wait for them or treat them as successes or failures.
+2. **Start the goal check if the plan assigns no acceptance for this work.** Give `task(agent="goal-red-team")` the goal, each requirement of the agreed spec, the plan, the pull request body and the diff at `<head>`.
+3. **Account for bot threads and unfinished runs.**
+   - If the plan assigns no reviewer for this work, read the unresolved bot threads. Leave each thread that needs a fix open and report its defect in step 6.
+   - Reply `Declined: <reason>` to each other bot thread. Resolve it with `gh api graphql -f owner=<owner>` (`resolveReviewThread`). Use the pull request repository's owner, because a thread node ID does not select Legion's credential owner.
+   - Record each declined thread's node ID and reason for step 7. Record each unfinished run from step 1 and when you read it, even if the plan assigns a reviewer.
+4. **List reusable lessons.** Keep only what changes what a later agent does: a constraint the spec did not state, a choice between working options, a failed approach or reusable code.
+   - Search Dispatch with two or three query words. Use `dispatch search --help` for the arguments. Search the repository's docs and the skills and prompts the lesson would change. Drop lessons those sources already hold.
+   - Cite a file and symbol or quote the relevant text. Name the commit you read. Do not cite a line number.
+5. **Cross-check the lessons.** Give `task(agent="fresh-reader")` the issue, pull request body, diff and your lessons. Ask it which are wrong or true only here, and which reusable lesson you missed. Use `wait` to read its answer and the goal check's answer if you started one. Drop each point it shows to be wrong or true only here.
+6. **Report each defect.** Use the route for your assignment:
 
-   For `report_defect`, give the issue, affected work, defect evidence and exact revision. For a check defect, include the check block ID.
-   A recorded defect is evidence for the architect to use in a new task on the same issue.
-   Finish the retro without waiting for that task.
-7. **Record the learnings** as one comment on the issue, with the declined threads and the runs still going of step 3 and the smaller findings of step 6. Where the deployment's instructions name another destination for learnings, send them there too. With nothing to record, write no comment. Use `dispatch comment --help` for the write. Give each point this form, and after the points add `## Declined threads`, `## Runs still going` and `## Smaller findings` where steps 3 and 6 name any:
+   - On an open issue, use `report_defect` only if you have the daemon's retained retro assignment or phase that authorizes it. This includes an authorized retro after the pull request merges.
+   - A `Task report identity:` line does not authorize `report_defect`. Without a retained assignment, preserve the evidence and send the finding to the root architect's topic on your `Legion addressing` line. Do not say that Dispatch recorded a defect.
+   - If the issue closed, or the merge went into another issue's branch or a join branch, send the findings to the root architect instead. That architect puts an unmet requirement to the person as one decision. If `report_defect` returns `DEFECT_ISSUE_CLOSED` because the issue closed during the retro, use the same route and continue.
+
+   | What you found | What to do |
+   | --- | --- |
+   | An unmet requirement | Report it unless another open child of the same parent carries it. If so, leave it pending without a report. |
+   | A failed `ci_check` | Leave it to the merger. |
+   | A `ci_check` that names `ci-ok`, a test job or a name no run can answer, or a check that runs a full suite | Send a finding to the architect's topic on your `Legion addressing` line. |
+   | An applicable `before_merge` check with no qualifying pass | Report the defect, except for unfinished runs and the cases above. |
+   | A defect you see or a review found that remains unfixed | Report it. Put smaller findings in the step 7 comment instead. |
+
+   For either route, give the issue, affected task, exact assigned revision and evidence. For a check defect, include its block ID. In `report_defect`, use `head` for the full commit ID, `defect` for the problem and evidence, and `check` for the block ID if applicable. Only `recorded`, `same` or `joined` confirm a defect record for a later change. Do not return work or wait for a fix.
+7. **Post one comment with the lessons and other findings.** Use `dispatch comment --help` for the write. If the deployment names another destination for lessons, send them there too. If there is nothing to record, skip the comment. Use the form below for each lesson. Add only the headings with entries: `## Declined threads`, `## Runs still going` and `## Smaller findings`.
 
    ```md
    ## Retro learnings
@@ -47,21 +57,44 @@ Use the assigned delivery and its revision from the task brief. A retro can work
 
    <what a later agent does differently, and why, in a few lines about the work, never about this pull request>
 
-   Evidence: <file and symbol, or quoted text, with its commit, and what went wrong>.
+   Evidence: <file and symbol or quoted text, with the commit and, if anything failed, what failed>.
    Belongs in: <the path of the file: a skill, a role prompt or a repository guide>.
-   Replaces: <a wrong instruction and its path>, or nothing.
+   Replaces: <a wrong instruction and its path, or leave empty>.
    ```
 
-8. **Update the body.** Where the repository requires body lines derived from changed paths, update only those lines using the assigned delivery's head.
-
-   Skip this step if the repository requires no such lines. Save the current body to a private `mktemp -d` directory. Read it before you write the revised body through GitHub's API. Use `gh api --help` for the write.
-9. **Complete** with `handoff_complete` and a summary. Give `plan_rating` from 1 (the plan cost the work) to 5 (the plan fit the work) and a `plan_reason` that cites the tasks or reports behind your rating.
+8. **Update required path lines.** Read the pull request template, contributing guide, agent guide and workflow that reads the body. If the repository requires lines based on changed paths, follow `skill://legion-retro/references/update-body.md`. Write only when the pull request's current head is the assigned `<head>`. Otherwise leave the body unchanged.
+9. **Complete the retro.** Apply [Before you complete](#before-you-complete). Call `handoff_complete` with a two-sentence `summary` for the architect. If the task has a `Task report identity:` line, copy its JSON unchanged into `task_report`. Send no `verdict`, `report` or `failed_tasks`. Rate how well the plan's tasks and assigned roles fit the work:
+   - `plan_rating`: 1 (the plan hindered the work) to 5 (the plan fit the work).
+   - `plan_reason`: one nonblank sentence of at most 2,000 characters. Cite the tasks or reports behind the rating.
+   Send both fields together. Omit them only if the tool accepts neither. If the tool or daemon refuses the rating, correct it and try again.
 
 ## When the retro stops
 
-When a step fails, because a read fails or Dispatch or GitHub refuses a write, do not complete. Send the command and its output to the architect's topic on your `Legion addressing` line.
+If a read fails or Dispatch or GitHub refuses a write, stop before completion. The close race in step 6 uses that step's alternate route.
+Send the command and its output to the architect's topic on your `Legion addressing` line.
 
 ## Before you complete
 
-- Each defect is recorded at the affected task's revision.
-- The comment is posted, or your summary says that it had nothing to record.
+- Each defect is recorded or sent to the architect at the affected revision.
+- The comment is posted, or your summary says there was nothing to record.
+- You did not move or push the branch.
+
+If any check below fails or evidence is missing, follow [When the retro stops](#when-the-retro-stops).
+Never move the checkout.
+
+1. **Identify the revision.** Without a pull request, set `<revision>` to `<head>` and go to step 3.
+   Otherwise read the current pull request head from GitHub as `<revision>`.
+   If it equals `<head>`, go to step 3.
+2. **Verify each update.** Stop unless your task says “the merger merges its pull request beside this retro”.
+   - Trace every push from `<head>` to `<revision>` using the assigned merger's records or direct confirmation from that merger.
+     Match the task, pull request, previous head, new head, base branch and base tip at each push.
+   - Require exactly two parents per update: the previous head first and that base tip second.
+     Run `git show --remerge-diff --format= --no-ext-diff --no-textconv <new-head>` in the backing Git repository for each update.
+     Require success with no diff.
+   - Name `<head>` and `<revision>` in the summary.
+     Keep the assessment, checks and plan rating on `<head>`, the original assignment revision. Never transfer a pass to the integration commit.
+3. **Check the working copy.** Use the directory on the task's `Working copy:` line as `<copy>`.
+   Use `$LEGION_WORKSPACE` if the line names none.
+   Require `@` to be `<revision>` or its direct child with no other parent.
+   `jj -R "<copy>" diff --from <revision> --to @ --name-only` must succeed and list no paths: the working copy has no edits from your retro.
+4. **Confirm stability.** If there is a pull request, read its head again and require it to equal `<revision>`.

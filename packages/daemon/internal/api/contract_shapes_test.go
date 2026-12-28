@@ -394,7 +394,8 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 			FirstBootAt:   time.Date(2026, 9, 18, 14, 3, 27, 0, time.UTC),
 			StartedAt:     time.Date(2026, 9, 22, 9, 15, 2, 0, time.UTC),
 		},
-		Admission:     Admission{Cap: 1, Waiting: keys, Trees: keys, Held: held},
+		Admission: Admission{Cap: 1, Waiting: keys, Trees: keys, Held: held,
+			Rank: &record.AdmissionRank{Setting: record.BoardRankAlone, Revision: 7, Order: keys}},
 		Issues:        issues,
 		WakesWaiting:  wakes,
 		Repositories:  RepositoriesView{Live: live},
@@ -561,6 +562,7 @@ func answerRetired(answer Answer) bool {
 }
 
 func TestAnAnswerIsRetiredOnceEveryRouteThatWritesItIsRemoved(t *testing.T) {
+	t.Parallel()
 	const removed, live = "POST /legion/v1/claims/release-records", "POST /legion/v1/grants"
 	for _, tc := range []struct {
 		name    string
@@ -1185,6 +1187,7 @@ const heldPodsNoLongerWritten = "idle-release-removed (20261225163405): no pause
 	"reads a refusal's code and sentence alone)"
 
 func TestEveryOptionalKeyNoLongerWrittenIsDescribedAndUnwritten(t *testing.T) {
+	t.Parallel()
 	records := shapeRecordsOfBuild(t)
 	served := servedShapes(t, callerKinds[0])
 	for exempt := range optionalKeysNoLongerWritten {

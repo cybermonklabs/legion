@@ -698,12 +698,12 @@ func (r *tasksRig) taskStates() map[string]record.TaskState {
 func (r *tasksRig) taskRows() map[string]taskRow {
 	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), `select t.task, t.state, t.position, t.step_wait,
-			runs.open, runs.implementing from plan_tasks t
+			runs.open, runs.implementing from retained_tasks t
 		cross join lateral (
 			select count(*) > 0 as open, coalesce(bool_or(s.role = 'implementer'), false) as implementing
 			from step_starts s where s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.run = $2
 		) runs
-		where t.issue = $1 and t.generation = (select max(generation) from plan_tasks where issue = $1)`,
+		where t.issue = $1 and t.generation = (select max(generation) from retained_tasks where issue = $1)`,
 		r.key, string(record.RunOpen))
 	if err != nil {
 		r.t.Fatalf("read the tasks of %s: %v", r.key, err)
@@ -921,7 +921,7 @@ func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 		}
 		r.waitProcessed(fmt.Sprintf("%s-pr-%d-opened", r.cfg.Project, pull))
 		var nextStarted bool
-		if err := r.st.Pool().QueryRow(t.Context(), `select exists (select 1 from step_starts
+		if err := r.st.Pool().QueryRow(t.Context(), `select exists (select 1 from retained_runs
 			where issue = $1 and task = $2 and kind = 'step' and place > $3)`, r.key, step.task, step.place).Scan(&nextStarted); err != nil {
 			t.Fatalf("read whether task %s started its next step during preparation: %v", step.task, err)
 		}
@@ -1057,6 +1057,20 @@ func (r *tasksRig) diagnose() string {
 		fmt.Fprintf(&out, "the daemon's log, its last %d lines:\n%s\n", len(lines), strings.Join(lines, "\n"))
 	}
 	return out.String()
+}
+
+func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
+	t.Helper()
+	proof := newLiveProofOn(t, workflowNATS(t))
+	r := newTasksPodRig(t, &proof, conflicting)
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, nil)
+	r.boot()
+	r.registerArchitects()
+	architect := r.worker(claim.RoleArchitect)
+	architect.walksSteps.Store(true)
+	architect.turnsAtArrival.Store(true)
+	r.keepSessionFile(r.key, architect.session)
+	return r
 }
 
 func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig {

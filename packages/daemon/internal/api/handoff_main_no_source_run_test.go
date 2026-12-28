@@ -105,7 +105,7 @@ func TestMainFailureCompletionWithNoSourceRun(t *testing.T) {
 			testerRuns := func() string {
 				var runs string
 				if err := h.store.Pool().QueryRow(t.Context(), `select coalesce(string_agg(place::text || '@' || entry::text || ':' || run::text, ',' order by starts), '')
-					from step_starts where issue = $1 and generation = 1 and task = $2 and role = 'tester'`, key, plan.DefaultTask).Scan(&runs); err != nil {
+					from retained_runs where issue = $1 and generation = 1 and task = $2 and role = 'tester'`, key, plan.DefaultTask).Scan(&runs); err != nil {
 					t.Fatal(err)
 				}
 				return runs

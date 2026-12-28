@@ -67,7 +67,7 @@ func AdmissionOf(issues []record.Issue, slots []record.Slot, rows map[string]Row
 			Trees:     slices.Sorted(maps.Keys(live)),
 			Blocked:   Blocked(rows, issues, line, facts),
 			Held:      record.HeldList(issues, slots, line, dropped, facts),
-			Rank:      admissionRank(facts),
+			Rank:      admissionRank(facts, waiting),
 		},
 		Issues: issues,
 		Line:   line,
@@ -77,11 +77,15 @@ func AdmissionOf(issues []record.Issue, slots []record.Slot, rows map[string]Row
 	}
 }
 
-func admissionRank(facts record.LineFacts) record.AdmissionRank {
+func admissionRank(facts record.LineFacts, waiting []string) record.AdmissionRank {
 	rank := record.AdmissionRank{Order: []string{}, Unread: facts.RankState.Unread}
 	decision := facts.RankState.Decision
 	if decision != nil {
 		rank.Setting = decision.Setting
+		if decision.Committed != nil && facts.RankCurrent {
+			rank.Revision, rank.Order = decision.Committed.Revision, waiting
+			return rank
+		}
 		if !decision.ReadAt.IsZero() {
 			rank.ReadAt = &decision.ReadAt
 		}

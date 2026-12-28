@@ -135,8 +135,8 @@ func provisionOutsideRepository(ctx context.Context, dir, name string) error {
 	_, err = workspace.ProvisionOutsideRepository(ctx, run, workspace.Request{
 		StateDir: root, Repo: repo, Issue: issue, DefaultBranch: os.Getenv(workspace.TaskDefaultBranchVariable),
 		CredentialHelper: workspace.GitHubCredentialHelper,
-		Source: workspace.ForIssuePod(token, os.TempDir(), "", "", clock.Real(), 0, procgroup.NoReaper, log),
-		Log: log, Origin: origin,
+		Source:           workspace.ForIssuePod(token, os.TempDir(), "", "", clock.Real(), 0, procgroup.NoReaper, log),
+		Log:              log, Origin: origin,
 	})
 	return err
 }
@@ -152,6 +152,12 @@ func prepareReviewObjects(ctx context.Context, dir string) error {
 	}
 	run := workspace.NewPodRunnerEntering(roleSetupStarter, workspace.CommandTimeout, map[string]string{"git": git}, enterRoleUserNamespace(0))
 	base := os.Getenv(workspace.ReviewBaseEnv)
+	if os.Getenv(workspace.ReviewCheckoutOnlyEnv) == "1" {
+		base = ""
+		if err := os.Unsetenv(workspace.ReviewBaseEnv); err != nil {
+			return err
+		}
+	}
 	if err := workspace.PreparePodReviewObjects(ctx, run, dir, base, head, os.Getenv(workspace.GitBaseURLVariable)); err != nil {
 		return fmt.Errorf("prepare the recorded review commits: %w", err)
 	}
@@ -867,7 +873,7 @@ func hideAdminSocket(dir string) error {
 	return verifyAdminSocketCover(dir)
 }
 
-func mountAdminDir(dir string) error {
+func mountEmptyReadOnlyDir(dir string) error {
 	return unix.Mount("tmpfs", dir, "tmpfs", unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "size=4k,mode=0555")
 }
 

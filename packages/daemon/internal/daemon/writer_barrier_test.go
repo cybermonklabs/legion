@@ -3,7 +3,10 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -372,10 +375,13 @@ var writerRows = []writerRow{
 	onOwner("daemon: the rename pass", renameWriteOwner),
 	onOwner("daemon: the backfill's fill of the records' repositories", backfillOwner("fill")),
 	onOwner("daemon: the backfill's naming of the records' repositories", backfillOwner("name")),
-	onBarrierRig("boot: OpenUncountedRuns", nil, func(ctx context.Context, rig *barrierRig) error {
+	onBarrierRig("boot: OpenUncountedRuns", withWorkflowEngine, func(ctx context.Context, rig *barrierRig) error {
 		return rig.w.openUncountedRuns(ctx)
 	}),
-	onBarrierRig("boot: RepairOpenChecks", nil, func(ctx context.Context, rig *barrierRig) error {
+	onBarrierRig("boot: RepairOpenChecks", func(t *testing.T, rig *barrierRig) {
+		withWorkflowEngine(t, rig)
+		rig.w.bootRecord = recordedBoot(t, rig.pool)
+	}, func(ctx context.Context, rig *barrierRig) error {
 		return rig.w.repairOpenChecks(ctx)
 	}),
 	onBarrierRig("boot: the recovery of the late counts (recoverLateCounts)", withWorkflowEngine, func(ctx context.Context, rig *barrierRig) error {
@@ -418,4 +424,147 @@ func TestEveryTreeWriterTakesTheSharedBarrier(t *testing.T) {
 			})
 		})
 	}
+}
+
+type barrierDiagnostics struct {
+	testing.TB
+	errors    []string
+	arguments [][]any
+	logs      []string
+}
+
+func (r *barrierDiagnostics) Errorf(format string, args ...any) {
+	r.errors = append(r.errors, fmt.Sprintf(format, args...))
+	r.arguments = append(r.arguments, args)
+}
+
+func (r *barrierDiagnostics) Logf(format string, args ...any) {
+	r.logs = append(r.logs, fmt.Sprintf(format, args...))
+}
+
+func TestBarrierChecksDistinguishPanicsFromWriterReturns(t *testing.T) {
+	t.Parallel()
+	injected := errors.New("injected barrier writer failure")
+	refused := errors.New("panic: an ordinary writer refusal")
+	for _, path := range []struct {
+		name         string
+		held, behind bool
+	}{
+		{name: "unheld"},
+		{name: "held early", held: true},
+		{name: "held after release", held: true, behind: true},
+	} {
+		for _, outcome := range []struct {
+			name   string
+			err    error
+			panics bool
+		}{
+			{name: "nil"},
+			{name: "ordinary error", err: refused},
+			{name: "recovered panic", panics: true},
+		} {
+			t.Run(path.name+"/"+outcome.name, func(t *testing.T) {
+				t.Parallel()
+				var rig *barrierRig
+				if path.held {
+					rig = newBarrierRig(t)
+				}
+				var writing context.Context
+				unwound := false
+				write := func(ctx context.Context) error {
+					writing = ctx
+					defer func() { unwound = true }()
+					if path.behind {
+						tx, err := rig.pool.BeginTx(context.Background(), pgx.TxOptions{})
+						if err != nil {
+							return err
+						}
+						defer tx.Rollback(context.Background())
+						if err := treelock.HoldExclusiveForTests(context.Background(), tx, testpg.Project); err != nil {
+							return err
+						}
+						if ctx.Err() != context.Canceled {
+							return errors.New("the writer crossed the held barrier before its context ended")
+						}
+					}
+					if outcome.panics {
+						panic(injected)
+					}
+					return outcome.err
+				}
+				recorded := &barrierDiagnostics{TB: t}
+				var accepted bool
+				if path.held {
+					accepted = testpg.WaitsBehindTheBarrier(recorded, rig.pool, write)
+				} else {
+					accepted = testpg.ReturnsUnheld(recorded, write)
+				}
+				want := !outcome.panics && (!path.held || path.behind)
+				if accepted != want {
+					t.Errorf("the barrier check returned %t, want %t", accepted, want)
+				}
+				if !unwound || writing == nil || writing.Err() != context.Canceled {
+					t.Fatal("the barrier check returned before the writer unwound and its context was canceled")
+				}
+				if outcome.panics {
+					if len(recorded.errors) != 1 || len(recorded.arguments) != 1 || len(recorded.arguments[0]) != 3 {
+						t.Fatal("the recovered writer did not independently report exactly one failure with its value and stack")
+					}
+					args := recorded.arguments[0]
+					if args[1] != injected {
+						t.Fatalf("the recovered value = %v, want the original injected value", args[1])
+					}
+					stack, ok := args[2].([]byte)
+					if !ok || !strings.Contains(string(stack), "TestBarrierChecksDistinguishPanicsFromWriterReturns") ||
+						!strings.Contains(string(stack), "runtime/debug.Stack") || !strings.Contains(string(stack), "panic(") {
+						t.Fatal("the recovered writer's failure has no recovery-time writer stack")
+					}
+					if !strings.Contains(recorded.errors[0], injected.Error()) || len(recorded.logs) != 0 {
+						t.Fatal("the recovered writer lost its diagnostic or was also logged as an ordinary return")
+					}
+				} else {
+					if len(recorded.errors) != 0 {
+						t.Fatalf("an ordinary writer return reported failures: %v", recorded.errors)
+					}
+					if len(recorded.logs) != 1 || !strings.Contains(recorded.logs[0], fmt.Sprint(outcome.err)) {
+						t.Fatal("the ordinary writer return was not retained in the diagnostic")
+					}
+				}
+				if path.held {
+					ctx, cancel := context.WithTimeout(context.Background(), testpg.BarrierWaitBound)
+					defer cancel()
+					tx, err := rig.pool.BeginTx(ctx, pgx.TxOptions{})
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer tx.Rollback(context.Background())
+					if err := treelock.HoldExclusiveForTests(ctx, tx, testpg.Project); err != nil {
+						t.Fatalf("the barrier check left its holder or writer transaction open: %v", err)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestAnUnheldWriterPanicDuringCancellationStillFailsTheCheck(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		injected := errors.New("injected cancellation failure")
+		recorded := &barrierDiagnostics{TB: t}
+		unwound := false
+		if testpg.ReturnsUnheld(recorded, func(ctx context.Context) error {
+			defer func() { unwound = true }()
+			<-ctx.Done()
+			panic(injected)
+		}) {
+			t.Fatal("the unheld writer returned before its cancellation bound")
+		}
+		if !unwound || len(recorded.errors) != 1 || len(recorded.logs) != 0 {
+			t.Fatal("the unheld check did not drain and report the canceled writer's recovered failure")
+		}
+		if len(recorded.arguments) != 1 || len(recorded.arguments[0]) != 3 || recorded.arguments[0][1] != injected {
+			t.Fatal("the unheld check lost the original cancellation failure")
+		}
+	})
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -297,27 +299,157 @@ func TestABehindCompletionAtTheRecordedHeadIsTaken(t *testing.T) {
 	if got := machine.Claim().ServingEntry(claim.RoleTester); got != 1 {
 		t.Fatalf("the tester serves entry %d, want the 1 its task carried while the row is on 2", got)
 	}
+	const original = "d9493f36-131d-49ae-b7ce-a8e4d57aad83"
+	generation := seedImportedHandoffClaim(t, h, tester, claim.RoleTester, original)
+	complete := func(summary string) *httptest.ResponseRecorder {
+		return h.complete(HandoffCompleteRequest{
+			GrantID: tester.grant(t), Summary: summary, Verdict: "pass",
+			Commit: headSHA, Report: tester.report("test", 1),
+		})
+	}
 
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
-		Commit: headSHA, Report: tester.report("test", 1)}))
+	if response := complete("tests pass"); response.Code != http.StatusOK {
+		t.Fatalf("imported completion = %d %s; server errors: %v", response.Code, response.Body, h.serverLog.lines("level=ERROR"))
+	}
 
-	assertIssuePhase(t, h, phase.Reviewing)
-	testers := 0
+	// The imported launch keeps its original report. Only Dispatch can decide
+	// whether it advances the selected task, so the old phase writer stays idle.
+	assertIssuePhase(t, h, phase.Testing)
+	reports, err := store.ReadTaskWorkflowReports(t.Context(), h.store.Pool(), tester.issue)
+	if err != nil || len(reports) != 1 {
+		t.Fatalf("the imported completion was not retained once: %+v (%v)", reports, err)
+	}
+	got := reports[0]
+	if got.Attempt != original || got.Session != tester.session || got.Launch != generation ||
+		got.Facts.Commit != headSHA || got.Facts.Verdict != "pass" || got.Facts.Summary != "tests pass" {
+		t.Fatalf("the retained report changed its original binding or verdict: %+v", got)
+	}
 	for _, fact := range facts.recorded() {
-		completed, ok := fact.(intake.HandoffComplete)
-		if !ok || completed.Role != claim.RoleTester {
-			continue
-		}
-		testers++
-		if completed.Commit != headSHA || completed.Verdict != "pass" {
-			t.Fatalf("the completion the workflow saw = %#v, want the pass at %s this turn reported", completed, headSHA)
+		if completed, ok := fact.(intake.HandoffComplete); ok && completed.Role == claim.RoleTester {
+			t.Fatalf("the imported completion also used the old phase writer: %+v", completed)
 		}
 	}
-	if testers != 1 {
-		t.Fatalf("the workflow saw %d tester completions, want the one this turn reported", testers)
+	if got := recordedCompletions(t, h, claim.RoleTester); got != 0 {
+		t.Fatalf("%d positional completions were recorded for an imported task, want none", got)
 	}
-	if got := recordedCompletions(t, h, claim.RoleTester); got != 1 {
-		t.Fatalf("%d tester completions are recorded, want the one that was taken", got)
+
+	team, err := store.ReserveImportedTaskTeam(t.Context(), h.store.Pool(), tester.issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := h.store.ReserveTaskLaunch(t.Context(), claim.TaskLaunch{
+		Issue: tester.issue, Task: "default", Attempt: "acad34d4-8a9a-4611-a3b1-be527bb9837e", Launch: 1,
+	}, team, tester.token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.BindTaskProcess(t.Context(), replacement, generation); err != nil {
+		t.Fatal(err)
+	}
+	bound, err := h.store.ReadTaskLaunch(t.Context(), replacement.TaskLaunch, team)
+	if err != nil || bound.ProcessGeneration != generation || bound.Session != "" {
+		t.Fatalf("replacement before its session is recorded = %+v (%v), want process generation %d and no session", bound, err, generation)
+	}
+	refused(t, complete("tests pass"), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
+	if err := h.store.RecordTaskSession(t.Context(), replacement, tester.session); err != nil {
+		t.Fatal(err)
+	}
+	refused(t, complete("not a report of the replacement"), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
+	held, err := store.ReadTaskWorkflowReports(t.Context(), h.store.Pool(), tester.issue)
+	if err != nil || len(held) != 1 || held[0].Attempt != original || held[0].Facts.Summary != "tests pass" {
+		t.Fatalf("the refused completion changed the retained report: %+v (%v)", held, err)
+	}
+}
+
+func giveLegacyHandoffLaunch(t *testing.T, h *harness, worker liveClaim, run record.Run) record.ReportLaunch {
+	t.Helper()
+	held := h.stored(worker.token)
+	if run.Mark != record.RunOpen || run.Kept.ID == "" || run.Entry.Entry != held.ServingEntry(run.Role) ||
+		run.Ref.Generation() != held.ServingRun() || held.Session != worker.session {
+		t.Fatalf("the original run %+v is not served by %s in session %s", run, worker.token, worker.session)
+	}
+	launch := record.ReportLaunch{Issue: worker.issue, Run: run.Kept.ID, Launch: held.Generation,
+		Claim: string(worker.token), Role: string(run.Role), Session: held.Session,
+		BindingID: "c4d17402-3db1-4a93-87d8-f51027385642"}
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, prepared, err := record.PrepareReportLaunch(ctx, tx, launch); err != nil || !prepared {
+			return fmt.Errorf("prepare the original report launch: %t, %v", prepared, err)
+		}
+		if acknowledged, err := record.AcknowledgeReportLaunch(ctx, tx, launch); err != nil || !acknowledged {
+			return fmt.Errorf("acknowledge the original report launch: %t, %v", acknowledged, err)
+		}
+		chosen, given, err := record.ChooseReportLaunch(ctx, tx, launch)
+		if err != nil || !given || chosen.BindingID != launch.BindingID {
+			return fmt.Errorf("give the original report launch: %+v, %t, %v", chosen, given, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return launch
+}
+
+func recaptureLegacyHandoff(t *testing.T, h *harness, launch record.ReportLaunch, handoffID string) {
+	t.Helper()
+	ctx := t.Context()
+	before, err := store.ReadTaskWorkflowImport(ctx, h.store.Pool(), launch.Issue)
+	if err != nil || before.ID != "" {
+		t.Fatalf("before capture, import = %+v (%v), want no import", before, err)
+	}
+	// The API fixture uses the current schema. Fold its positional writes
+	// back to the earlier shape, then let the migration capture them.
+	back, err := migrations.WayBack(migrations.RetainedTaskHistory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.Pool().Exec(ctx, back); err != nil {
+		t.Fatalf("restore the schema that the import captures: %v", err)
+	}
+	if _, err := h.store.Migrate(ctx); err != nil {
+		t.Fatalf("capture the original run and its receipt: %v", err)
+	}
+	stage, err := store.ReadTaskWorkflowImport(ctx, h.store.Pool(), launch.Issue)
+	if err != nil || stage.ID == "" {
+		t.Fatalf("after capture, import = %+v (%v), want the original run", stage, err)
+	}
+	var source store.LegacyTaskSource
+	if err := json.Unmarshal(stage.Legacy, &source); err != nil {
+		t.Fatal(err)
+	}
+	source, err = source.WithEndedReports(launch.Issue)
+	if err != nil {
+		t.Fatalf("read the positional writer's terminal report: %v", err)
+	}
+	var keptRun bool
+	for _, run := range source.Runs {
+		if run.ID(launch.Issue) == launch.Run && run.Claim == launch.Claim && run.Role == launch.Role {
+			if run.State != "ended" || run.Record.Report != handoffID || run.Record.Session != launch.Session ||
+				run.Record.Result != "passed" {
+				t.Fatalf("run %s has no terminal report from the original launch: %+v", launch.Run, run)
+			}
+			keptRun = true
+			break
+		}
+	}
+	if !keptRun {
+		t.Fatalf("capture lost run %s of %s", launch.Run, launch.Claim)
+	}
+	var keptReport bool
+	for _, phase := range source.Phases {
+		if phase.Handoff == handoffID && phase.Claim == launch.Claim && phase.Session == launch.Session &&
+			phase.Role == launch.Role && phase.CompletedAt != nil {
+			keptReport = true
+			break
+		}
+	}
+	if !keptReport {
+		t.Fatalf("capture lost accepted report %s from %s in session %s", handoffID, launch.Claim, launch.Session)
+	}
+	bindings, err := store.ReadLegacyTaskBindings(ctx, h.store.Pool(), launch.Issue)
+	if err != nil || len(bindings) != 1 || !bindings[0].Given || bindings[0].ID != launch.BindingID ||
+		bindings[0].Run != launch.Run || bindings[0].Claim != launch.Claim ||
+		bindings[0].Number != launch.Launch || bindings[0].Session != launch.Session {
+		t.Fatalf("retained launch = %+v (%v), want the given launch %+v", bindings, err, launch)
 	}
 }
 

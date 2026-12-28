@@ -8,7 +8,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -16,51 +18,91 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 func TestTaskMergeGateKeepsJoinedComponentReviews(t *testing.T) {
-	testJoinedComponentContent(t, false)
+	testJoinedComponentContent(t, false, false)
 }
 
 func TestNativeJoinedTaskProofWithoutMergeBot(t *testing.T) {
-	testJoinedComponentContent(t, true)
+	testJoinedComponentContent(t, true, false)
 }
 
-func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
+func TestNativeJoinedDeliveryUsesVerificationAtProtectedWrite(t *testing.T) {
+	testJoinedComponentContent(t, true, true)
+}
+
+func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTiming bool) {
 	t.Helper()
 	cases := []struct {
-		name          string
-		joinRunner    bool
-		changeRunner  bool
-		advanceBase   bool
-		pendingTester bool
-		stalePlan     bool
-		directOnly    bool
-		wantFailing   []string
-		wantCarries   int
+		name             string
+		joinRunner       bool
+		changeRunner     bool
+		advanceBase      bool
+		pendingTester    bool
+		stalePlan        bool
+		promotedMerge    bool
+		directOnly       bool
+		headChange       string
+		editVerification string
+		editBeforeWrite  bool
+		legacyApproval   bool
+		ciVerification   bool
+		liveVerification bool
+		concurrentReview string
+		wantDelivered    bool
+		wantFailing      []string
+		wantCarries      int
 	}{
 		{name: "missing_runner", wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "changed_runner", joinRunner: true, changeRunner: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "advanced_base", joinRunner: true, changeRunner: true, advanceBase: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "complete_join", joinRunner: true, wantCarries: 5},
+		{name: "completed_join_promoted_to_merge", joinRunner: true, promotedMerge: true, wantCarries: 5},
 		{name: "pending_runner_tester", joinRunner: true, pendingTester: true, wantCarries: 5},
 		{name: "stale_plan_version", joinRunner: true, stalePlan: true, directOnly: true},
 		{name: "retargeted_base_ref", joinRunner: true, directOnly: true},
 		{name: "retracted_verification_result", joinRunner: true, directOnly: true, wantCarries: 5},
 		{name: "wrong_preview_parents", joinRunner: true, directOnly: true},
+		{name: "forward_merge_ours", joinRunner: true, directOnly: true, headChange: "ours", wantCarries: 5},
+		{name: "forward_merge_theirs", joinRunner: true, directOnly: true, headChange: "theirs", wantCarries: 5},
+		{name: "forward_merge_extra_edit", joinRunner: true, directOnly: true, headChange: "extra edit", wantCarries: 5},
+		{name: "forward_merge_keeps_intermediate_verification_failure", joinRunner: true, directOnly: true, headChange: "extra edit", wantCarries: 5},
+		{name: "ordinary_commit_after_approval", joinRunner: true, directOnly: true, headChange: "ordinary commit", wantCarries: 5},
+		{name: "forward_merge_with_replaced_runner_input", joinRunner: true, directOnly: true, wantCarries: 5},
+		{name: "changed_before_write", joinRunner: true, editVerification: "check", editBeforeWrite: true, wantCarries: 5},
+		{name: "changed_after_write", joinRunner: true, editVerification: "check", wantDelivered: true, wantCarries: 5},
+		{name: "unchanged_check_before_write", joinRunner: true, editVerification: "prose", editBeforeWrite: true, wantDelivered: true, wantCarries: 5},
+		{name: "legacy_changed_before_write", joinRunner: true, editVerification: "check", editBeforeWrite: true, legacyApproval: true, wantCarries: 5},
+		{name: "legacy_changed_after_write", joinRunner: true, editVerification: "check", legacyApproval: true, wantDelivered: true, wantCarries: 5},
+		{name: "legacy_ci_only_prose_before_write", joinRunner: true, editVerification: "prose", editBeforeWrite: true, legacyApproval: true, ciVerification: true, wantDelivered: true, wantCarries: 5},
+		{name: "legacy_words_restored_before_joined_approval", joinRunner: true, editVerification: "restore", editBeforeWrite: true, legacyApproval: true, wantDelivered: true, wantCarries: 5},
+		{name: "live_changed_before_write_restored_after", joinRunner: true, editVerification: "check", editBeforeWrite: true, liveVerification: true, wantCarries: 5},
+		{name: "live_changed_after_write", joinRunner: true, editVerification: "check", liveVerification: true, wantDelivered: true, wantCarries: 5},
+		{name: "review_transaction_started_before_write", joinRunner: true, editVerification: "check", concurrentReview: "append after", wantDelivered: true, wantCarries: 5},
+		{name: "review_commit_overlaps_write", joinRunner: true, editVerification: "check", concurrentReview: "append before", wantCarries: 5},
 	}
 	for _, tc := range cases {
-		if tc.pendingTester && !settleWithoutBot || tc.directOnly && settleWithoutBot {
+		if verificationTiming != (tc.editVerification != "") {
+			continue
+		}
+		if (tc.pendingTester || tc.promotedMerge) && !settleWithoutBot || tc.directOnly && settleWithoutBot {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
@@ -158,15 +200,22 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 				}
 				currentBase = head
 			}
-			openPull := func(number int, branch, head string) {
+			openPull := func(number int, branch, head, observedBase string) {
 				t.Helper()
 				push(branch, head)
 				h.Open(number, f.issue.Key, head, branch, "main")
 				verifyFixturePullRepository(t, f.database, repo, number)
+				h.Exec(`update pull_request_heads
+					set base_sha = $3, base_sha_head = head_sha, base_sha_ref = base_ref, base_sha_event_at = event_at
+					where repo = $1 and number = $2`, repo, number, observedBase)
 			}
-			openPull(apiPull, "joined-gate-api", apiHead)
-			openPull(runnerPull, runnerBranch, runnerHead)
-			openPull(joinPull, sinkBranch, joinHead)
+			runnerReviewBase := base
+			if tc.advanceBase {
+				runnerReviewBase = fork
+			}
+			openPull(apiPull, "joined-gate-api", apiHead, base)
+			openPull(runnerPull, runnerBranch, runnerHead, runnerReviewBase)
+			openPull(joinPull, sinkBranch, joinHead, base)
 			t.Logf("%s %s#%d base=%s head=%s API=%s runner=%s", f.issue.Key, repo, joinPull, base, joinHead, apiHead, runnerHead)
 
 			runnerCheckTask, runnerCheckRole := "runner-review", "reviewer"
@@ -182,6 +231,9 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 				withFields(joinedTask(), map[string]any{"needs": []string{"api", "runner"}}),
 				reviewOfJoin("final-review"),
 				{"id": "accept", "role": "acceptance", "needs": []string{"final-review"}},
+			}
+			if tc.promotedMerge {
+				tasks[4]["merges"] = false
 			}
 			const extraReview = "new-review"
 			var planMarkdown, planID, planArtifact string
@@ -199,7 +251,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 				return selected
 			}
 			var firstPlan model.PlanRecord
-			if tc.stalePlan {
+			if tc.stalePlan || tc.promotedMerge {
 				for _, definition := range tasks {
 					id := definition["id"].(string)
 					planMarkdown += fmt.Sprintf(":::plan_task{#%s}\nComplete %s.\n:::\n\n", id, id)
@@ -214,10 +266,27 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 				t.Helper()
 				attempt := takeGeneratedRolesTask(t, f, taskSlotIn(t, f.workflow(t), task))
 				binding := uuid.NewString()
-				wantStatus(t, "confirm "+task+" at its exact head", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", f.daemon, report.Binding{
+				path := "/runs/" + attempt + "/launches/1"
+				input := report.Binding{
 					TeamRun: f.team, Session: worker.Token, AgentKey: worker.Token, BindingID: binding,
 					Repository: repo, PullRequest: pull, Revision: head, ReadinessRevision: f.launchRevision(t, attempt),
-				}), http.StatusOK)
+				}
+				confirm := func() report.Confirmation {
+					t.Helper()
+					return decodeBody[report.Confirmation](t, wantStatus(t, "confirm "+task+" at its exact head",
+						f.call(t, http.MethodPut, path, f.daemon, input), http.StatusOK))
+				}
+				got := confirm()
+				if tc.advanceBase && task == runnerCheckTask {
+					if got.ReviewBase != runnerReviewBase {
+						t.Fatalf("runner review froze %s, want its observed pull base %s", got.ReviewBase, runnerReviewBase)
+					}
+					h.Exec(`update pull_request_heads set base_sha = $3 where repo = $1 and number = $2`, repo, pull, base)
+					if replay := confirm(); replay.Placement == nil || got.Placement == nil ||
+						*replay.Placement != *got.Placement || replay.ReviewBase != runnerReviewBase {
+						t.Fatalf("runner review replay returned %+v, want the same placement and %s", replay, runnerReviewBase)
+					}
+				}
 				return f.reportFor(t, attempt, binding, worker, report.Facts{Summary: "Finished " + task, Verdict: "pass", Commit: head, Body: body})
 			}
 			apiWork := run("api", f.worker(t, "session-joined-api"), apiHead, apiPull, "{}")
@@ -317,18 +386,24 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 				}
 			}
 			var ci *ciRecordRig
-			if tc.pendingTester {
+			if tc.pendingTester || tc.name == "forward_merge_with_replaced_runner_input" {
 				doc := uploadDocument(t, f.handler, "/api/v1/issues/"+f.issue.Key, "verification.md",
 					checkStatesBlock(runnerCICheck, ciCheckOrdinary+` ci_check="`+runnerCIJob+`" branches="`+runnerBranch+`"`,
 						"CI tests the runner component at its pull request head."))
 				awaitSettled(t, f.database, doc.Artifact.ID)
 				ci = newCIRecordRig(t)
 				ci.attach(f.database.Pool)
+			}
+			if tc.pendingTester {
 				ci.webhook(repo, runnerHead, runnerCIJob, runnerCIRun, "in_progress", "", "")
 				settle("publish the pending runner check")
 				requireRunnerCI("no", ciCaseNotCompleted)
 				runnerCheck = run(runnerCheckTask, f.worker(t, runnerCheckSession), runnerHead, runnerPull, "{}")
 				f.requireStoredDecision(t, runnerCheck.ID, "waiting")
+			} else if ci != nil {
+				ci.webhook(repo, runnerHead, runnerCIJob, runnerCIRun, "completed", "success", ciRunCompletedAt)
+				settle("publish the original runner's successful CI")
+				requireRunnerCI("yes", "success")
 			}
 			if !settleWithoutBot {
 				before, err := gate.ResultsAt(t.Context(), f.issue.Key, joinHead, repo, base, joinPull)
@@ -345,9 +420,22 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 				clearMarks("before owner acceptance")
 			}
 			accept := run("accept", owner, joinHead, joinPull, "")
+			if tc.promotedMerge {
+				before := taskAttemptIn(t, f.workflow(t), join.Run)
+				if before.Definition.Merges == nil || *before.Definition.Merges || before.Report == nil || before.Report.ID != join.ID ||
+					!before.PassStands {
+					t.Fatalf("first plan did not keep the original nonmerging completed join: %+v", before)
+				}
+				editToVersion(t, f.handler, planArtifact, 2, map[string]any{"op": "replace", "find": "Complete join.", "with": "Deliver the completed join."})
+				tasks[4] = withFields(tasks[4], map[string]any{"merges": true})
+				selected := selectPlan(2, tasks)
+				if selected.Tasks[4].BlockID != firstPlan.Tasks[4].BlockID || selected.Tasks[4].Merges == nil || !*selected.Tasks[4].Merges {
+					t.Fatalf("the newly merging plan task must retain its original block: %+v", selected.Tasks[4])
+				}
+			}
 			if settleWithoutBot {
 				if marks := dueMarks(); len(marks) == 0 {
-					t.Fatal("the owner receipt did not wake the existing check settler")
+					t.Fatal("neither owner acceptance nor selection of the newly merging task woke the check settler")
 				}
 			}
 			if tc.advanceBase {
@@ -365,9 +453,9 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 				t.Logf("main advanced from %s to %s; its runner merge-base is now %s", base, currentBase, runnerParent)
 			}
 
-			assertStanding := func(stage string, standing workflowstore.TaskWorkflow, runnerWaiting bool) {
+			assertStanding := func(stage, currentHead string, standing workflowstore.TaskWorkflow, runnerWaiting bool) {
 				t.Helper()
-				if pull := standing.Pull(repo, joinPull); pull == nil || pull.Head != joinHead || pull.State != "open" || pull.Base != "main" {
+				if pull := standing.Pull(repo, joinPull); pull == nil || pull.Head != currentHead || pull.State != "open" || pull.Base != "main" {
 					t.Fatalf("%s: native workflow did not observe the exact open sink targeting main: %+v", stage, pull)
 				}
 				for _, check := range []struct {
@@ -386,10 +474,10 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 					input := taskAttemptIn(t, standing, check.input.Run)
 					launch := a.LatestLaunch()
 					pass := !runnerWaiting || check.receipt.ID != runnerCheck.ID
-					decision := "pass"
+					decision := report.TaskPass
 					var independent []string
 					if !pass {
-						decision = "waiting"
+						decision = report.TaskWaiting
 					} else if check.attests {
 						independent = []string{input.TaskKey}
 					}
@@ -408,7 +496,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 					pull    int
 				}{{apiWork, apiHead, apiPull}, {runnerWork, runnerHead, runnerPull}, {join, joinHead, joinPull}} {
 					producer := taskAttemptIn(t, standing, work.receipt.Run)
-					target := producer.ResultPullRequest()
+					target := workflowstore.ResultPullRequest(&producer)
 					if !producer.PassStands || producer.Report == nil || producer.Report.ID != work.receipt.ID ||
 						producer.Report.Commit != work.head || target == nil || target.Repository != repo || target.Number != work.pull {
 						t.Fatalf("%s: work receipt %s did not stand for %s#%d at %s: %+v",
@@ -417,7 +505,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 				}
 			}
 			standing := f.workflow(t)
-			assertStanding("before joined verification", standing, tc.pendingTester)
+			assertStanding("before joined verification", joinHead, standing, tc.pendingTester)
 			sink := taskAttemptIn(t, standing, join.Run)
 			wantInputs := []string{apiWork.Run, runnerWork.Run}
 			slices.Sort(wantInputs)
@@ -473,6 +561,125 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 				wantMergers = 1
 			}
 
+			if tc.headChange != "" {
+				h.Approve(joinPull, joinHead)
+				h.Settle(joinPull, joinHead)
+			}
+			const (
+				forwardManual     = "sink-verification"
+				originalWords     = "Verify the joined components at the pull request head."
+				revisedWords      = "Verify the joined components and record the runner receipt."
+				originalNote      = "This document records Verification for the joined components."
+				verificationCIJob = "joined-sink-unit"
+				verificationCIRun = 902
+			)
+			var originalManual, originalResult, verificationArtifact string
+			var verificationDocument model.Artifact
+			ctx, pool := t.Context(), f.database.Pool
+			assertVerification := func(version, checkVersion int, wantPass bool) {
+				t.Helper()
+				selected, required, err := readVerificationApproval(ctx, pool, verificationArtifact)
+				if err != nil || required == tc.liveVerification || selected != version {
+					t.Fatalf("selected Verification approval version %d required=%t err=%v, want version %d required=%t",
+						selected, required, err, version, !tc.liveVerification)
+				}
+				check := checkOf(t, readResults(t, f.handler, f.issue.Key), forwardManual)
+				wantAnswer, resultVersion := model.PassStandsNo, 1
+				if wantPass {
+					wantAnswer = model.PassStandsYes
+				}
+				if tc.ciVerification {
+					resultVersion = checkVersion
+					if check.CI == nil || check.CI.State != model.CIStatePass || check.CI.Commit != joinHead || check.CI.Result != originalResult {
+						t.Fatalf("Verification must be proved by the original CI job at %s: %+v", joinHead, check.CI)
+					}
+				}
+				if check.Version != checkVersion || check.PassStands.Answer != wantAnswer ||
+					len(check.Results) != 1 || check.Results[0].ID != originalResult || check.Results[0].CheckVersion != resultVersion ||
+					check.Results[0].CommitSHA != joinHead || check.Results[0].Verdict != "pass" || check.Results[0].Retracted != nil {
+					t.Fatalf("selected document v%d, want check v%d with answer %s and original result %s at %s, got %+v",
+						version, checkVersion, wantAnswer, originalResult, joinHead, check)
+				}
+				if len(check.PassStands.Subjects) != 1 || check.PassStands.Subjects[0].Basis.Commit != joinHead {
+					t.Fatalf("want only the joined pull's exact head %s as the Verification basis: %+v", joinHead, check.PassStands)
+				}
+				subject := check.PassStands.Subjects[0]
+				if wantPass && !slices.Equal(subject.Results, []string{originalResult}) ||
+					!wantPass && (subject.Reason != model.PassSubjectReasonNoResult || len(subject.Results) != 0) {
+					t.Fatalf("Verification at the same head has the wrong effective result: %+v", subject)
+				}
+				t.Logf("Verification selected approval version %d (required=%t), check version %d, result %s, standing=%s",
+					selected, required, check.Version, originalResult, subject.Answer)
+			}
+			editVerification := func(version int, find, replace string) {
+				t.Helper()
+				editToVersion(t, f.handler, verificationArtifact, version, map[string]any{"op": "replace", "find": find, "with": replace})
+				awaitSettled(t, f.database, verificationArtifact)
+			}
+			approveVerification := func(version int) time.Time {
+				t.Helper()
+				review := reviewDocument(t, f.handler, verificationArtifact, "alice", "approved", "")
+				if review.Version != version || review.Actor.ID != "alice" || review.CarriesVersion != nil {
+					t.Fatalf("want Alice's own approval of Verification v%d, got %+v", version, review)
+				}
+				var at time.Time
+				if err := pool.QueryRow(ctx, `
+					select e.created_at from artifact_reviews r
+					join events e on e.issue_key = $1 and e.seq = r.event_seq
+					where r.id = $2 and e.type = 'artifact.approved'`, f.issue.Key, review.ID).Scan(&at); err != nil {
+					t.Fatalf("read the event of the Verification v%d approval: %v", version, err)
+				}
+				return at
+			}
+			var beforeJoinChange, beforeJoinRestore time.Time
+			if tc.headChange == "extra edit" || verificationTiming {
+				attrs := ciCheckOrdinary + ` branches="` + sinkBranch + `"`
+				if tc.ciVerification {
+					attrs += ` ci_check="` + verificationCIJob + `"`
+				}
+				content := checkStatesBlock(forwardManual, attrs, originalWords)
+				if verificationTiming {
+					project := legionProjectOf(f.issue.Key)
+					steps := []string{model.GatedStepSpec}
+					if tc.liveVerification {
+						steps = []string{}
+					}
+					wantStatus(t, "set the project's Verification approval authority", dispatchRequest(t, f.handler, http.MethodPut,
+						"/api/v1/projects/"+project+"/gated-steps", map[string]any{"steps": steps}, "alice"), http.StatusOK)
+					content += "\n" + originalNote + "\n"
+				}
+				doc := uploadDocument(t, f.handler, "/api/v1/issues/"+f.issue.Key, "verification.md", content)
+				verificationArtifact = doc.Artifact.ID
+				verificationDocument = doc.Artifact
+				awaitSettled(t, f.database, doc.Artifact.ID)
+				if !tc.liveVerification {
+					approveVersion(t, f.handler, verificationArtifact, "alice", doc.Version.Number)
+				}
+				if tc.ciVerification {
+					proofCI := newCIRecordRig(t)
+					proofCI.attach(pool)
+					proofCI.webhook(repo, joinHead, verificationCIJob, verificationCIRun, "completed", "success", ciRunCompletedAt)
+					originalResult = fmt.Sprintf("ci-run:%d", verificationCIRun)
+					if n := countRows(t, f.database, `select count(*) from check_results where check_artifact_id = $1`,
+						verificationArtifact); n != 0 {
+						t.Fatalf("want verification from CI alone, found %d stored manual results", n)
+					}
+				} else {
+					readSink("before recording the required Verification pass", []string{forwardManual})
+					originalManual = recordJoinedVerification(t, f, forwardManual, joinHead, "pass", "The joined components passed verification.")
+					originalResult = originalManual
+				}
+				if tc.editVerification == "restore" {
+					assertVerification(1, 1, true)
+					editVerification(2, originalWords, revisedWords)
+					beforeJoinChange = approveVerification(2)
+					assertVerification(2, 2, false)
+					editVerification(3, revisedWords, originalWords)
+					beforeJoinRestore = approveVerification(3)
+					assertVerification(3, 3, true)
+				}
+			}
+
 			assertCarries("before joined verification", joinHead, 0, nil)
 			assertMergers("before joined verification", 0)
 			switch tc.name {
@@ -526,13 +733,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 				ci.webhook(repo, joinHead, ciJob, runnerCIRun, "completed", "success", ciRunCompletedAt)
 				recordPass := func(observed string) string {
 					t.Helper()
-					response := recordResult(t, f.handler, f.issue.Key, resultBody(manual, "pass", joinHead,
-						map[string]any{"role": "", "observed": observed}))
-					result := decodeBody[recordedResult](t, wantStatus(t, "record the exact Verification pass", response, http.StatusCreated)).Result
-					if result.ID == "" || result.CommitSHA != joinHead || result.Verdict != "pass" {
-						t.Fatalf("recorded Verification result at %s: %+v", joinHead, result)
-					}
-					return result.ID
+					return recordJoinedVerification(t, f, manual, joinHead, "pass", observed)
 				}
 				retract := func(id string) {
 					t.Helper()
@@ -577,7 +778,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 				settle("withdraw joined approval after the Verification retraction")
 				assertCarries("after the settler withdrew the prior approval", joinHead, tc.wantCarries, nil)
 				assertMergers("after the settler withdrew the prior approval", 0)
-				assertStanding("after the Verification retraction", f.workflow(t), false)
+				assertStanding("after the Verification retraction", joinHead, f.workflow(t), false)
 				readSink("after withdrawing the prior approval", []string{manual})
 				return
 			case "wrong_preview_parents":
@@ -648,7 +849,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 					t.Fatalf("plan version 2 must require %s to review the join: %+v", extraReview, selected)
 				}
 				revised := f.workflow(t)
-				assertStanding("after selecting version 2", revised, false)
+				assertStanding("after selecting version 2", joinHead, revised, false)
 				if reviewer := taskSlotIn(t, revised, extraReview); reviewer.Attempt != "" ||
 					slices.ContainsFunc(revised.Attempts, func(a workflowstore.TaskAttempt) bool { return a.TaskKey == reviewer.Key }) {
 					t.Fatalf("the reviewer added in plan version 2 must have no attempt or result: %+v", reviewer)
@@ -673,6 +874,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 			runnerComparisons := transport.comparisons(joinHead, runnerHead)
 			apiBaseComparisons := transport.comparisons(base, apiHead)
 			runnerBaseComparisons := transport.comparisons(base, runnerHead)
+			runnerReviewBaseComparisons := transport.comparisons(runnerReviewBase, runnerHead)
 			currentRunnerBaseComparisons := transport.comparisons(currentBase, runnerHead)
 			switch {
 			case tc.pendingTester:
@@ -686,7 +888,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 				more := settle("publish the successful runner check")
 				requireRunnerCI("yes", "success")
 				f.requireStoredDecision(t, runnerCheck.ID, "pass")
-				assertStanding("after the runner tester was promoted", f.workflow(t), false)
+				assertStanding("after the runner tester was promoted", joinHead, f.workflow(t), false)
 				assertCarries("after the first settlement promoted the runner tester", joinHead, 0, nil)
 				assertMergers("after the first settlement promoted the runner tester", 0)
 				fresh := dueMarks()
@@ -710,14 +912,240 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 				t.Fatalf("exact comparisons made by verification: sink/API=%d sink/runner=%d base/API=%d base/runner=%d (runner ancestor=%t)",
 					apiSinkReads, runnerSinkReads, apiBaseReads, runnerBaseReads, tc.joinRunner)
 			}
-			if tc.advanceBase && transport.comparisons(currentBase, runnerHead) != currentRunnerBaseComparisons {
-				t.Fatal("the gate used the advanced main commit as the basis for the earlier runner report")
+			if tc.advanceBase {
+				if transport.comparisons(runnerReviewBase, runnerHead) == runnerReviewBaseComparisons {
+					t.Fatalf("the gate never compared the runner head %s against its frozen review base %s", runnerHead, runnerReviewBase)
+				}
+				if transport.comparisons(currentBase, runnerHead) != currentRunnerBaseComparisons {
+					t.Fatal("the gate used the advanced main commit as the basis for the earlier runner report")
+				}
 			}
 			assertCarries("after joined verification", joinHead, tc.wantCarries, wantReceipts)
 			assertMergers("after joined verification", wantMergers)
 			t.Logf("joined verification left %d exact carries and %d ready mergers", tc.wantCarries, wantMergers)
 			if settleWithoutBot {
 				readSink("read after native settlement", tc.wantFailing)
+			}
+			if verificationTiming {
+				selected, checkVersion := 1, 1
+				switch {
+				case tc.liveVerification:
+					selected = 0
+				case tc.editVerification == "restore":
+					selected, checkVersion = 3, 3
+				}
+				assertVerification(selected, checkVersion, true)
+				requireJoinedProtectedReadiness(t, h, joinPull, currentBase, joinHead)
+				assertStanding("before changing Verification", joinHead, f.workflow(t), false)
+
+				tree := git("merge-tree", "--write-tree", currentBase, joinHead)
+				merge := git("commit-tree", tree, "-p", currentBase, "-p", joinHead, "-m", "Merge the joined pull into protected main")
+				if parents := git("show", "-s", "--format=%P", merge); parents != currentBase+" "+joinHead || tree != git("rev-parse", joinHead+"^{tree}") {
+					t.Fatalf("protected merge %s has parents %q and tree %s, want base %s and the reviewed head %s with its exact tree",
+						merge, parents, tree, currentBase, joinHead)
+				}
+				var confirmedAt time.Time
+				var approvedTree string
+				var heldResults []string
+				var firstJoinedApproval time.Time
+				var approvalCount int
+				var wantHeldResults []string
+				if originalManual != "" {
+					wantHeldResults = []string{originalManual}
+				}
+				if err := pool.QueryRow(ctx, `
+					select (joined_approvals -> -1 ->> 'confirmed_at')::timestamptz,
+					       joined_approvals -> -1 ->> 'tree',
+					       array(select jsonb_array_elements_text(joined_approvals -> -1 -> 'verification')),
+					       (joined_approvals -> 0 ->> 'approved_at')::timestamptz, jsonb_array_length(joined_approvals)
+					from workflow_task_carried_heads
+					where issue_key = $1 and receipt_id = $2 and repository = $3 and pull_request = $4
+					  and base_ref = 'main' and base_sha = $5 and head_sha = $6
+					  and not joined_withdrawn and landed_sha is null
+					  and joined_approvals -> -1 ->> 'ended_at' is null`,
+					f.issue.Key, join.ID, repo, joinPull, currentBase, joinHead).Scan(&confirmedAt, &approvedTree, &heldResults, &firstJoinedApproval, &approvalCount); err != nil ||
+					confirmedAt.IsZero() || approvedTree != tree || !slices.Equal(heldResults, wantHeldResults) {
+					t.Fatalf("the original joined approval must hold the reviewed tree %s and manual results %v: confirmed=%v tree=%s results=%v err=%v",
+						tree, wantHeldResults, confirmedAt, approvedTree, heldResults, err)
+				}
+				if tc.editVerification == "restore" &&
+					(approvalCount != 1 || !beforeJoinChange.Before(beforeJoinRestore) || !beforeJoinRestore.Before(firstJoinedApproval)) {
+					t.Fatalf("want both approved wording transitions before the sole joined approval: changed=%v restored=%v first joined=%v count=%d",
+						beforeJoinChange, beforeJoinRestore, firstJoinedApproval, approvalCount)
+				}
+				if tc.legacyApproval {
+					changed, err := pool.Exec(ctx, `
+						update workflow_task_carried_heads
+						set joined_approvals = (
+							select jsonb_agg(approval - 'verification_basis' order by position)
+							from jsonb_array_elements(joined_approvals) with ordinality as proofs(approval, position))
+						where issue_key = $1 and receipt_id = $2 and repository = $3 and pull_request = $4
+						  and base_sha = $5 and head_sha = $6
+						  and (joined_approvals -> -1) ? 'verification_basis'`,
+						f.issue.Key, join.ID, repo, joinPull, currentBase, joinHead)
+					if err != nil || changed.RowsAffected() != 1 {
+						t.Fatalf("retain the original approval in the earlier draft's format: %v, %v", changed, err)
+					}
+				}
+				clock := func() time.Time {
+					t.Helper()
+					var at time.Time
+					if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {
+						t.Fatal(err)
+					}
+					return at
+				}
+				liveVersionAt := func(version int) time.Time {
+					t.Helper()
+					var at time.Time
+					if err := pool.QueryRow(ctx, `
+						select created_at from events
+						where issue_key = $1 and type = 'artifact.version'
+						  and payload->>'artifact_id' = $2 and payload->'version'->>'number' = $3`,
+						f.issue.Key, verificationArtifact, fmt.Sprint(version)).Scan(&at); err != nil {
+						t.Fatalf("read the published live Verification v%d event: %v", version, err)
+					}
+					return at
+				}
+				selectV2 := func() time.Time {
+					t.Helper()
+					find, replace, version := originalWords, revisedWords, 2
+					if tc.editVerification == "prose" {
+						find, replace, version = originalNote, "This document describes the joined pull request's Verification.", 1
+					}
+					editVerification(2, find, replace)
+					if tc.liveVerification {
+						assertVerification(0, 2, false)
+						return liveVersionAt(2)
+					}
+					assertVerification(1, 1, true)
+					at := approveVerification(2)
+					assertVerification(2, version, version == 1)
+					return at
+				}
+				var reviewTx pgx.Tx
+				var appended model.Event
+				var reviewAppendedAt time.Time
+				appendReview := func() {
+					t.Helper()
+					if err := store.LockOwners(ctx, reviewTx, store.IssueOwner(f.issue.Key)); err != nil {
+						t.Fatal(err)
+					}
+					var err error
+					_, appended, err = writeReviewInTx(ctx, reviewTx, f.served.deps.Events, verificationDocument, 2,
+						"approved", docs.ReviewKindPerson, model.Actor{Kind: "user", ID: "alice"}, nil, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					reviewAppendedAt = clock()
+				}
+				if tc.concurrentReview != "" {
+					editVerification(2, originalWords, revisedWords)
+					assertVerification(1, 1, true)
+					var err error
+					reviewTx, err = pool.Begin(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer reviewTx.Rollback(ctx)
+					if _, err := reviewTx.Exec(ctx, `select transaction_timestamp()`); err != nil {
+						t.Fatal(err)
+					}
+					if tc.concurrentReview == "append before" {
+						appendReview()
+					}
+				}
+				effectiveAt := beforeJoinRestore
+				if tc.editVerification != "restore" && tc.editBeforeWrite {
+					effectiveAt = selectV2()
+				}
+				writeStarted := clock()
+				push("main", merge)
+				mergedAt := clock()
+				if reviewTx != nil {
+					if appended.ID == 0 {
+						appendReview()
+					}
+					if err := reviewTx.Commit(ctx); err != nil {
+						t.Fatal(err)
+					}
+					effectiveAt = clock()
+					if !appended.CreatedAt.Before(writeStarted) ||
+						(tc.concurrentReview == "append before" && !reviewAppendedAt.Before(writeStarted)) ||
+						(tc.concurrentReview == "append after" && !mergedAt.Before(reviewAppendedAt)) {
+						t.Fatalf("review transaction started %v and appended by %v, Git write [%v,%v]",
+							appended.CreatedAt, reviewAppendedAt, writeStarted, mergedAt)
+					}
+					assertVerification(2, 2, false)
+				} else if !tc.editBeforeWrite {
+					effectiveAt = selectV2()
+				}
+				var liveRestoreAt time.Time
+				if tc.liveVerification && tc.editBeforeWrite {
+					editVerification(3, revisedWords, originalWords)
+					assertVerification(0, 3, true)
+					liveRestoreAt = liveVersionAt(3)
+					if !mergedAt.Before(liveRestoreAt) {
+						t.Fatalf("live words were restored at %v, want strictly after protected write %v", liveRestoreAt, mergedAt)
+					}
+				}
+				if tc.editVerification != "restore" && !confirmedAt.Before(effectiveAt) ||
+					!confirmedAt.Before(writeStarted) || !writeStarted.Before(mergedAt) ||
+					tc.editBeforeWrite && !effectiveAt.Before(writeStarted) || !tc.editBeforeWrite && !mergedAt.Before(effectiveAt) {
+					t.Fatalf("wrong order (edit before write=%t): joined approval=%v Verification selection=%v Git write=[%v,%v]",
+						tc.editBeforeWrite, confirmedAt, effectiveAt, writeStarted, mergedAt)
+				}
+				assertStanding("after the Git write and Verification edits, while finalization is delayed", joinHead, f.workflow(t), false)
+				if count := countRows(t, f.database, `select count(*) from events where issue_key = $1 and type = $2`,
+					f.issue.Key, delivery.FinalizedEventType); count != 0 {
+					t.Fatalf("protected finalization was supposed to be delayed, found %d finalization events", count)
+				}
+				h.PushMain(currentBase, merge)
+				checkedAt := clock()
+				if err := delivery.UpsertPullRequestHead(ctx, pool, f.served.deps.Events, delivery.PullRequestHead{
+					Repo: repo, Number: joinPull, HeadSHA: joinHead, HeadRef: sinkBranch, BaseRef: "main",
+					IssueKey: &f.issue.Key, AttributionSource: "title", AttributionComplete: true, VerifiedHeadRepository: repo,
+					State: "merged", MergeCommitSHA: merge, MergedAt: &mergedAt, EventAt: &mergedAt, CheckedAt: &checkedAt,
+				}); err != nil {
+					t.Fatalf("record the exact protected merge: %v", err)
+				}
+				var final delivery.PullRequestFinalizedEventPayload
+				var finalizedAt, storedMergeAt time.Time
+				wantFinal := delivery.PullRequestFinalizedEventPayload{
+					Repository: repo, Number: joinPull, Head: joinHead, Merge: merge, State: "merged", Base: "main", Protected: true,
+				}
+				if err := pool.QueryRow(ctx, `
+					select e.payload, e.created_at, h.merged_at
+					from events e join pull_request_heads h on h.repo = $3 and h.number = $4
+					where e.issue_key = $1 and e.type = $2`, f.issue.Key, delivery.FinalizedEventType, repo, joinPull).
+					Scan(&final, &finalizedAt, &storedMergeAt); err != nil || final != wantFinal || !storedMergeAt.Equal(mergedAt) ||
+					!effectiveAt.Before(finalizedAt) || !mergedAt.Before(finalizedAt) ||
+					!liveRestoreAt.IsZero() && !liveRestoreAt.Before(finalizedAt) {
+					t.Fatalf("delayed finalization %+v at %v, stored merge time %v, err=%v; want %+v after Verification selection %v, protected write %v and any live restore %v",
+						final, finalizedAt, storedMergeAt, err, wantFinal, effectiveAt, mergedAt, liveRestoreAt)
+				}
+				t.Logf("Verification result %s at %s; first joined approval %v confirmed %v; earlier B approval %v; effective edit or approval %v; live restore %v; protected ref write [%v,%v] to %s; finalization event %v",
+					originalResult, joinHead, firstJoinedApproval, confirmedAt, beforeJoinChange, effectiveAt, liveRestoreAt, writeStarted, mergedAt, merge, finalizedAt)
+				before, err := workflowstore.ReadTaskWorkflow(ctx, pool, f.issue.Key)
+				if err != nil {
+					t.Fatalf("read the persisted joined delivery evidence: %v", err)
+				}
+				held := taskAttemptIn(t, *before, join.Run)
+				if pull := before.Pull(repo, joinPull); held.Delivered || held.Report == nil || held.Report.ID != join.ID ||
+					pull == nil || !before.JoinedDeliveryOwed(pull, held.Report) {
+					t.Fatalf("the finalized pull must still owe delivery of source receipt %s: delivered=%t pull=%+v", join.ID, held.Delivered, pull)
+				}
+				if due := dueMarks(); len(due) == 0 {
+					t.Fatal("the protected merge and Verification approval left no due work for native settlement")
+				}
+				if err := gate.settleJoinedTaskMerges(ctx, f.issue.Key); err != nil {
+					t.Fatalf("settle the finalized protected merge: %v", err)
+				}
+				if got := taskAttemptIn(t, f.workflow(t), join.Run); got.Delivered != tc.wantDelivered {
+					t.Fatalf("native delivery=%t, want %t for source receipt %s with Verification result %s at protected merge %s",
+						got.Delivered, tc.wantDelivered, join.ID, originalResult, merge)
+				}
+				return
 			}
 			assertUnbound(apiPull, apiHead)
 			assertUnbound(runnerPull, runnerHead)
@@ -731,8 +1159,273 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 				assertMergers("after the pending tester pull-scope controls", 1)
 				return
 			}
+			if tc.name == "forward_merge_with_replaced_runner_input" {
+				advanceMain(h.Origin.Commit(t, work, base, "Advance main without changing the runner",
+					map[string]string{"main-only-content.txt": "main\n"}))
+				git("checkout", "--quiet", "--detach", joinHead)
+				git("merge", "--quiet", "--no-ff", "-m", "Merge protected main into the joined task", currentBase)
+				forward := git("rev-parse", "HEAD")
+				if parents := git("show", "-s", "--format=%P", forward); parents != joinHead+" "+currentBase {
+					t.Fatalf("forward merge %s has parents %s, want %s and %s", forward, parents, joinHead, currentBase)
+				}
+				push(sinkBranch, forward)
+				h.Push(joinPull, forward)
+				verifyFixturePullRepository(t, f.database, repo, joinPull)
+				result, err := gate.ResultsAt(t.Context(), f.issue.Key, forward, repo, currentBase, joinPull)
+				if err != nil || !result.Read || !result.AcceptancePassed || len(result.Failing) != 0 {
+					t.Fatalf("gate at the forward merge with the original runner still current: %+v, err=%v", result, err)
+				}
+				assertMergers("before the runner is replaced", 1)
 
-			openPull(wrongPull, "joined-gate-wrong-target", joinHead)
+				ci.webhook(repo, runnerHead, runnerCIJob, runnerCIRun+1, "completed", "failure", ciRunCompletedAt)
+				settle("publish the runner's required CI failure")
+				requireRunnerCI("no", "failure")
+				failures := f.workflow(t).CIFailures
+				if len(failures) != 1 || failures[0].Source != runnerWork.Run || failures[0].Head != runnerHead {
+					t.Fatalf("runner CI did not reopen the original component work: %+v", failures)
+				}
+				fix := failures[0].Fix
+				worker := f.worker(t, "session-joined-runner-fix")
+				binding := uuid.NewString()
+				wantStatus(t, "confirm the runner fix at its failing head", f.call(t, http.MethodPut,
+					"/runs/"+fix+"/launches/1", f.daemon, report.Binding{
+						TeamRun: f.team, Session: worker.Token, AgentKey: worker.Token, BindingID: binding,
+						Repository: repo, PullRequest: runnerPull, Revision: runnerHead, ReadinessRevision: f.launchRevision(t, fix),
+					}), http.StatusOK)
+				replacement := h.Origin.Commit(t, work, runnerHead, "Fix the runner component",
+					map[string]string{runnerPath: "fixed runner\n"})
+				fixReceipt := f.reportFor(t, fix, binding, worker, report.Facts{
+					Summary: "Fixed the runner component", Verdict: "pass", Commit: replacement, Body: "{}",
+				})
+				push(runnerBranch, replacement)
+				h.Push(runnerPull, replacement)
+				verifyFixturePullRepository(t, f.database, repo, runnerPull)
+				review := run(runnerCheckTask, f.worker(t, "session-joined-replacement-review"), replacement, runnerPull, "{}")
+				ci.webhook(repo, replacement, runnerCIJob, runnerCIRun+2, "completed", "success", ciRunCompletedAt)
+				settle("publish the replacement runner's successful CI")
+				if row, held := publishedRow(t, f.database, f.issue.Key, repo, replacement, runnerCICheck); !held || row.state != "yes" || row.ciCase != "success" {
+					t.Fatalf("the replacement runner's check must pass at %s: %+v (published=%t)", replacement, row, held)
+				}
+
+				after := f.workflow(t)
+				fixed, reviewed := taskAttemptIn(t, after, fixReceipt.Run), taskAttemptIn(t, after, review.Run)
+				if fixed.Previous != runnerWork.Run || !fixed.PassStands || fixed.Report.ID != fixReceipt.ID || fixed.Report.Commit != replacement ||
+					!reviewed.PassStands || reviewed.Report.ID != review.ID || reviewed.Report.Commit != replacement ||
+					!slices.Equal(reviewed.Inputs, []workflowstore.AttemptInput{{Attempt: fixed.ID, Attests: true}}) ||
+					!slices.Equal(reviewed.Independent, []string{fixed.TaskKey}) {
+					t.Fatalf("the replacement runner and its independent review must stand at %s: work=%+v review=%+v", replacement, fixed, reviewed)
+				}
+				if pull := after.Pull(repo, joinPull); pull == nil || pull.Head != forward || pull.Base != "main" {
+					t.Fatalf("the sink changed while the runner was replaced: %+v", pull)
+				}
+				if ancestor := git("merge-base", forward, replacement); ancestor != runnerHead {
+					t.Fatalf("forward sink has runner merge-base %s, want old runner %s without replacement %s", ancestor, runnerHead, replacement)
+				}
+				for _, receipt := range []report.Receipt{join, finalReview, accept} {
+					stale := taskAttemptIn(t, after, receipt.Run)
+					if stale.PassStands || stale.Report == nil || stale.Report.ID != receipt.ID || stale.Report.Commit != joinHead {
+						t.Fatalf("replacing the runner must make the original sink receipt %s stale: %+v", receipt.ID, stale)
+					}
+				}
+				assertMergers("after the runner is replaced", 0)
+				result, err = gate.ResultsAt(t.Context(), f.issue.Key, forward, repo, currentBase, joinPull)
+				if err != nil || !result.Read || result.AcceptancePassed || !slices.Equal(result.Failing, []string{"task_pull_request_binding"}) {
+					t.Fatalf("gate at the same forward merge with the newer runner omitted: %+v, err=%v, want task_pull_request_binding", result, err)
+				}
+				return
+			}
+
+			if tc.headChange != "" {
+				reports := func() int64 {
+					t.Helper()
+					return countRows(t, f.database, `select count(*) from workflow_run_reports where issue_key = $1`, f.issue.Key)
+				}
+				originalReports := reports()
+				wantForward := tc.headChange != "ordinary commit"
+				var next string
+				if wantForward {
+					next = mergeJoinedFixtureMain(t, h, work, joinHead, currentBase, runnerPath, tc.headChange, advanceMain)
+				} else {
+					const extraPath = "sink-only-content.txt"
+					next = h.Origin.Commit(t, work, joinHead, "Add unreviewed sink work", map[string]string{extraPath: "new sink work\n"})
+					if parents, paths := git("show", "-s", "--format=%P", next), git("diff", "--name-only", joinHead, next); parents != joinHead || paths != extraPath {
+						t.Fatalf("ordinary commit %s has parents %s and changes %q, want sole parent %s and path %s", next, parents, paths, joinHead, extraPath)
+					}
+				}
+				push(sinkBranch, next)
+				h.Push(joinPull, next)
+				verifyFixturePullRepository(t, f.database, repo, joinPull)
+				assertStanding("after observing the new sink head", next, f.workflow(t), false)
+				assertCarries("before verifying the new head", next, tc.wantCarries, nil)
+				t.Logf("observed %s#%d at %s with protected main %s and original sink reports on %s", repo, joinPull, next, currentBase, joinHead)
+
+				pair := conflicts.ForwardMergePair{From: joinHead, To: next}
+				proof, err := h.Evaluator.Worker.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{
+					Repo: repo, FetchToken: token, Base: currentBase, Pairs: []conflicts.ForwardMergePair{pair},
+				})
+				if err != nil || len(proof.Answers) != 1 || proof.Answers[0].Pair != pair ||
+					proof.Answers[0].Error != "" || proof.Answers[0].BaseMergesOnly != wantForward {
+					t.Fatalf("the real conflict worker on %s..%s: got %+v, err=%v, want base merges only=%t", joinHead, next, proof, err, wantForward)
+				}
+
+				result, err := gate.ResultsAt(t.Context(), f.issue.Key, next, repo, currentBase, joinPull)
+				var wantFailing []string
+				if !wantForward {
+					wantFailing = []string{"task_delivery_head"}
+				}
+				if err != nil || !result.Read || !result.AcceptanceRequired || result.AcceptancePassed != wantForward ||
+					!slices.Equal(result.Failing, wantFailing) {
+					t.Fatalf("gate at observed sink %s: got %+v, err=%v, want original acceptance=%t and failing=%v", next, result, err, wantForward, wantFailing)
+				}
+				var forwardedReceipts []string
+				wantTotal := tc.wantCarries
+				if wantForward {
+					forwardedReceipts = append(slices.Clone(wantReceipts), finalReview.ID, accept.ID)
+					slices.Sort(forwardedReceipts)
+					wantTotal += len(forwardedReceipts)
+					assertCarries("after verifying the forward merge", next, wantTotal, forwardedReceipts)
+					assertMergers("after verifying the forward merge", 1)
+				} else {
+					assertCarries("after refusing the ordinary commit", next, tc.wantCarries, nil)
+					assertMergers("after refusing the ordinary commit", 0)
+				}
+				assertStanding("after deciding the current gate", next, f.workflow(t), false)
+				if got := reports(); got != originalReports {
+					t.Fatalf("deciding the current gate wrote report receipts: before %d, after %d", originalReports, got)
+				}
+
+				h.GitHub.Edit(joinPull, func(p *mergewindowtest.Pull) { p.Mergeable = "MERGEABLE" })
+				checkReadiness := func(result mergebot.IssueResults) mergebot.Readiness {
+					t.Helper()
+					h.Reconcile()
+					snapshot, err := h.Evaluator.Load(t.Context(), repo, h.Clock.Now())
+					if err != nil || snapshot.DefaultBranch != "main" || snapshot.BaseSHA != currentBase ||
+						!slices.Contains(snapshot.RequiredChecks, mergebot.CIOKCheck) {
+						t.Fatalf("repository protection at %s: %+v, err=%v, want protected main and ci-ok", currentBase, snapshot, err)
+					}
+					for _, pull := range snapshot.PullRequests {
+						if pull.Number == joinPull {
+							if pull.Head != next || pull.ChecksHead != next || len(pull.Approvals) != 1 || pull.Approvals[0].Commit != joinHead {
+								t.Fatalf("checks for #%d at %s and original GitHub approval at %s: %+v", joinPull, next, joinHead, pull)
+							}
+							return mergebot.Ready(pull, mergewindow.Admission{Number: joinPull, Head: next, Kind: mergewindow.Free},
+								result, snapshot.RequiredChecks, snapshot.Rules.CheckApps, snapshot.DefaultBranch, snapshot.ApprovalCheck)
+						}
+					}
+					t.Fatalf("the protection snapshot has no sink #%d at %s", joinPull, next)
+					return mergebot.Readiness{}
+				}
+				h.CI.Running(next, mergebot.CIOKCheck)
+				h.SettleAsRecorded(joinPull, next)
+				if pending := checkReadiness(result); pending.Ready || pending.Reason != mergebot.LeftOutCIOKNotPassed {
+					t.Fatalf("current head %s with its required check still running: %+v, want ci-ok hold", next, pending)
+				}
+				h.Settle(joinPull, next)
+				if checked := checkReadiness(result); checked.Ready != wantForward || !wantForward && checked.Reason != mergebot.LeftOutIssueAcceptanceNotPassed {
+					t.Fatalf("current head %s after its required check passed: %+v, want ready=%t", next, checked, wantForward)
+				}
+				if originalManual != "" {
+					assertVerification := func(stage string, failing []string, active []string, mergers int) {
+						t.Helper()
+						current, err := gate.ResultsAt(t.Context(), f.issue.Key, next, repo, currentBase, joinPull)
+						if err != nil || !current.Read || !current.AcceptancePassed || !slices.Equal(current.Failing, failing) {
+							t.Fatalf("%s: gate at %s returned %+v, err=%v, want original acceptance and failing=%v", stage, next, current, err, failing)
+						}
+						assertCarries(stage, next, wantTotal, active)
+						assertMergers(stage, mergers)
+						if readiness := checkReadiness(current); readiness.Ready != (mergers == 1) ||
+							mergers == 0 && readiness.Reason != mergebot.LeftOutIssueResultsNotPassed {
+							t.Fatalf("%s: protected readiness at %s was %+v, want %d ready mergers", stage, next, readiness, mergers)
+						}
+					}
+					retract := func(id string) {
+						t.Helper()
+						wantStatus(t, "retract the exact Verification result", retractAsPerson(t, f.handler, id, "Withdraw this Verification result."), http.StatusCreated)
+					}
+					currentFailure := recordJoinedVerification(t, f, forwardManual, next, "fail", "The check found a failure at the forward merge.")
+					assertVerification("with a failure at the current head and an earlier pass", []string{forwardManual}, nil, 0)
+					if tc.name == "forward_merge_keeps_intermediate_verification_failure" {
+						intermediate := next
+						const secondMainPath = "second-main-only-content.txt"
+						advanceMain(h.Origin.Commit(t, work, currentBase, "Advance protected main again",
+							map[string]string{secondMainPath: "second main advance\n"}))
+						git("checkout", "--quiet", "--detach", intermediate)
+						git("merge", "--quiet", "--no-ff", "-m", "Merge the second protected main head", currentBase)
+						next = git("rev-parse", "HEAD")
+						if parents, paths := git("show", "-s", "--format=%P", next), git("diff", "--name-only", intermediate, next); parents != intermediate+" "+currentBase || paths != secondMainPath {
+							t.Fatalf("second merge %s has parents %s and changes %q, want %s and %s and only %s changed", next, parents, paths, intermediate, currentBase, secondMainPath)
+						}
+						push(sinkBranch, next)
+						h.Push(joinPull, next)
+						verifyFixturePullRepository(t, f.database, repo, joinPull)
+						assertStanding("after observing the second forward head", next, f.workflow(t), false)
+						assertCarries("before checking the second forward head", next, wantTotal, nil)
+
+						pairs := []conflicts.ForwardMergePair{{From: joinHead, To: next}, {From: intermediate, To: next}}
+						proof, err := h.Evaluator.Worker.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{
+							Repo: repo, FetchToken: token, Base: currentBase, Pairs: pairs,
+						})
+						if err != nil || len(proof.Answers) != len(pairs) {
+							t.Fatalf("classify forward history through %s: %+v, err=%v", next, proof, err)
+						}
+						for i, answer := range proof.Answers {
+							if answer.Pair != pairs[i] || answer.Error != "" || !answer.BaseMergesOnly {
+								t.Fatalf("forward history for %+v must contain only protected base merges: %+v", pairs[i], answer)
+							}
+						}
+
+						checks, _, err := gate.s.readIssueChecks(t.Context(), f.issue.Key, next, false, newCIGate(repo, joinPull), nil)
+						if err != nil {
+							t.Fatal(err)
+						}
+						var oldPass, intermediateFail bool
+						var observations int
+						for _, check := range checks.Checks {
+							if check.BlockID != forwardManual {
+								continue
+							}
+							observations += len(check.Results)
+							for _, observed := range check.Results {
+								switch observed.ID {
+								case originalManual:
+									oldPass = observed.CommitSHA == joinHead && observed.Verdict == "pass" && observed.Retracted == nil
+								case currentFailure:
+									intermediateFail = observed.CommitSHA == intermediate && observed.Verdict == "fail" && observed.Retracted == nil
+								}
+							}
+						}
+						if observations != 2 || !oldPass || !intermediateFail {
+							t.Fatalf("at %s want only the recorded pass %s at %s and failure %s at %s, got %d results (pass=%t failure=%t)",
+								next, originalManual, joinHead, currentFailure, intermediate, observations, oldPass, intermediateFail)
+						}
+						t.Logf("original Verification pass %s at %s, later failure %s at %s, no result at %s", originalManual, joinHead, currentFailure, intermediate, next)
+						h.Settle(joinPull, next)
+						assertVerification("second forward merge after an unretracted intermediate Verification failure", []string{forwardManual}, nil, 0)
+
+						retract(currentFailure)
+						wantTotal += len(forwardedReceipts)
+						assertVerification("after retracting the intermediate failure with the original pass still recorded", nil, forwardedReceipts, 1)
+
+						intermediatePass := recordJoinedVerification(t, f, forwardManual, intermediate, "pass", "A new Verification run passed at the first forward merge.")
+						retract(originalManual)
+						assertVerification("with only the intermediate pass standing", nil, forwardedReceipts, 1)
+						assertStanding("after carrying the intermediate pass", next, f.workflow(t), false)
+						if got := reports(); got != originalReports {
+							t.Fatalf("carrying the Verification pass wrote task report receipts: before %d, after %d", originalReports, got)
+						}
+						retract(intermediatePass)
+						assertVerification("after retracting the sole intermediate pass", []string{forwardManual}, nil, 0)
+						return
+					}
+					retract(currentFailure)
+					assertVerification("after retracting the current failure", nil, forwardedReceipts, 1)
+					retract(originalManual)
+					assertVerification("after retracting the original pass", []string{forwardManual}, nil, 0)
+				}
+				return
+			}
+
+			openPull(wrongPull, "joined-gate-wrong-target", joinHead, base)
 			events := func() int64 {
 				t.Helper()
 				return countRows(t, f.database, `select count(*) from events where issue_key = $1`, f.issue.Key)
@@ -745,6 +1438,9 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 			}
 			assertCarries("after replay", joinHead, tc.wantCarries, wantReceipts)
 			assertMergers("after replay", 1)
+			if tc.promotedMerge {
+				return
+			}
 
 			if settleWithoutBot {
 				clearMarks("before advancing main")
@@ -781,7 +1477,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 			if unchanged != "reviewed first change" || merged != "runner file changed on main" {
 				t.Fatalf("dirty base control: unchanged sink kept %q and test-merge kept %q", unchanged, merged)
 			}
-			assertStanding("after main advanced with a runner edit", f.workflow(t), false)
+			assertStanding("after main advanced with a runner edit", joinHead, f.workflow(t), false)
 			assertCarries("before verification on dirty main", joinHead, 2*tc.wantCarries, nil)
 			assertMergers("before verification on dirty main", 0)
 			result, err := gate.ResultsAt(t.Context(), f.issue.Key, joinHead, repo, currentBase, joinPull)
@@ -812,6 +1508,100 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 			assertMergers("after reading the moved sink", 0)
 		})
 	}
+}
+
+func requireJoinedProtectedReadiness(t *testing.T, h *mergewindowtest.Harness, number int, base, head string) {
+	t.Helper()
+	h.RequireCodeOwnerReview("* @alice\n")
+	h.GitHub.Edit(number, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableYes })
+	h.Settle(number, head)
+	h.Approve(number, head)
+	h.Reconcile()
+	snapshot, err := h.Evaluator.Load(t.Context(), mergewindowtest.Repo, h.Clock.Now())
+	if err != nil || snapshot.DefaultBranch != "main" || snapshot.BaseSHA != base ||
+		!slices.Contains(snapshot.RequiredChecks, mergebot.CIOKCheck) {
+		t.Fatalf("protected branch readiness has base %s and checks %v, err=%v, want main at %s requiring ci-ok",
+			snapshot.BaseSHA, snapshot.RequiredChecks, err, base)
+	}
+	for _, pull := range snapshot.PullRequests {
+		if pull.Number != number {
+			continue
+		}
+		if pull.Head != head || pull.ChecksHead != head || pull.Mergeable != mergewindow.MergeableYes ||
+			!pull.ReviewRules.CodeOwners || len(pull.CodeOwners) == 0 || len(pull.Approvals) != 1 ||
+			pull.Approvals[0].Reviewer != "alice" || pull.Approvals[0].Commit != head {
+			t.Fatalf("want required checks and Alice's code-owner approval at the exact head %s: %+v", head, pull)
+		}
+		if r := mergewindow.ApprovalReadiness(pull, snapshot.RequiredChecks, snapshot.Rules.CheckApps, snapshot.ApprovalCheck); !r.Ready {
+			t.Fatalf("the protected repository's reviews and checks should stand at %s: %+v", head, r)
+		}
+		return
+	}
+	t.Fatalf("the protection snapshot has no pull #%d at %s", number, head)
+}
+
+func recordJoinedVerification(t *testing.T, f taskSettlementFixture, check, head, verdict, observed string) string {
+	t.Helper()
+	response := recordResult(t, f.handler, f.issue.Key, resultBody(check, verdict, head,
+		map[string]any{"role": "", "observed": observed}))
+	result := decodeBody[recordedResult](t, wantStatus(t, "record the exact Verification result", response, http.StatusCreated)).Result
+	if result.ID == "" || result.CommitSHA != head || result.Verdict != verdict {
+		t.Fatalf("recorded Verification result at %s: %+v", head, result)
+	}
+	return result.ID
+}
+
+func mergeJoinedFixtureMain(t *testing.T, h *mergewindowtest.Harness, work, joined, base, runnerPath, change string, advanceMain func(string)) string {
+	t.Helper()
+	git := func(args ...string) string { return h.Origin.Git(t, work, args...) }
+	files := map[string]string{"main-only-content.txt": "main\n"}
+	conflict := change == "ours" || change == "theirs"
+	if conflict {
+		files[runnerPath] = "runner on main\n"
+	}
+	main := h.Origin.Commit(t, work, base, "Advance protected main", files)
+	advanceMain(main)
+
+	first, second := joined, main
+	wantRunner := "runner"
+	if conflict {
+		git("checkout", "--quiet", "--detach", first)
+		cmd := exec.CommandContext(t.Context(), "git", "-c", "user.name=CI test", "-c", "user.email=ci-test@example.com",
+			"merge", "--no-ff", "--no-commit", second)
+		cmd.Dir, cmd.Env = work, h.Origin.Environment()
+		out, err := cmd.CombinedOutput()
+		var status *exec.ExitError
+		if !errors.As(err, &status) || status.ExitCode() != 1 ||
+			git("diff", "--name-only", "--diff-filter=U") != runnerPath ||
+			git("show", ":2:"+runnerPath) != "runner" || git("show", ":3:"+runnerPath) != "runner on main" {
+			t.Fatalf("merge of %s into %s must conflict on the two runner versions: %v\n%s", second, first, err, out)
+		}
+		git("checkout", "--quiet", "--"+change, "--", runnerPath)
+		if change == "theirs" {
+			wantRunner = "runner on main"
+		}
+	} else {
+		first, second = main, joined
+		git("checkout", "--quiet", "--detach", first)
+		git("merge", "--quiet", "--no-ff", "--no-commit", second)
+		if got := git("show", ":"+runnerPath); got != wantRunner {
+			t.Fatalf("clean merge stages %q for %s, want %q before the extra edit", got, runnerPath, wantRunner)
+		}
+		wantRunner = "runner edited in the merge"
+		if err := os.WriteFile(filepath.Join(work, runnerPath), []byte(wantRunner+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("add", "--", runnerPath)
+	git("commit", "--quiet", "-m", "Merge the joined task and protected main")
+	head := git("rev-parse", "HEAD")
+	if parents := git("show", "-s", "--format=%P", head); parents != first+" "+second {
+		t.Fatalf("forward merge %s has parents %s, want %s and %s", head, parents, first, second)
+	}
+	if runner, mainOnly := git("show", head+":"+runnerPath), git("show", head+":main-only-content.txt"); runner != wantRunner || mainOnly != "main" {
+		t.Fatalf("forward merge %s has runner %q and main-only content %q, want %q and main", head, runner, mainOnly, wantRunner)
+	}
+	return head
 }
 
 type joinedGateCIReader func(context.Context, string, string) (cievents.Head, error)

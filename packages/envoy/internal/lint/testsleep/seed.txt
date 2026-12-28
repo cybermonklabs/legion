@@ -37,8 +37,6 @@ packages/daemon/internal/daemon/child_adoption_live_test.go 4
 packages/daemon/internal/daemon/claim_compaction_live_test.go 4
 packages/daemon/internal/daemon/clean_session_stop_test.go 2
 packages/daemon/internal/daemon/completion_rollback_live_test.go 3
-packages/daemon/internal/daemon/conflict_merger_live_test.go 2
-packages/daemon/internal/daemon/conflict_no_takeover_live_test.go 1
 packages/daemon/internal/daemon/controller_launch_test.go 3
 packages/daemon/internal/daemon/controller_sandbox_test.go 1
 packages/daemon/internal/daemon/controller_sweep_live_test.go 3
@@ -56,7 +54,6 @@ packages/daemon/internal/daemon/gateway_class_row_test.go 1
 packages/daemon/internal/daemon/gateway_class_turn_test.go 1
 packages/daemon/internal/daemon/handoff_compaction_test.go 2
 packages/daemon/internal/daemon/handoff_records_live_test.go 1
-packages/daemon/internal/daemon/held_merge_close_live_test.go 1
 packages/daemon/internal/daemon/hold_release_second_hold_test.go 1
 packages/daemon/internal/daemon/idle_release_and_wake_test.go 1
 packages/daemon/internal/daemon/idle_release_reminder_test.go 1
@@ -64,19 +61,12 @@ packages/daemon/internal/daemon/idle_rig_agent_test.go 7
 packages/daemon/internal/daemon/idle_rig_controller_test.go 1
 packages/daemon/internal/daemon/inflight_test.go 3
 packages/daemon/internal/daemon/issue_branch_after_merge_live_test.go 1
-packages/daemon/internal/daemon/issue_reads_test.go 2
 packages/daemon/internal/daemon/issue_reconcile_test.go 1
 packages/daemon/internal/daemon/late_completion_live_test.go 1
 packages/daemon/internal/daemon/late_count_fact_turn_test.go 1
-packages/daemon/internal/daemon/left_issue_reads_live_test.go 7
 packages/daemon/internal/daemon/left_session_claims_live_test.go 1
 packages/daemon/internal/daemon/listener_credential_test.go 1
 packages/daemon/internal/daemon/live_agent_proof_test.go 1
-packages/daemon/internal/daemon/merge_state_batches_test.go 6
-packages/daemon/internal/daemon/merge_state_gate_test.go 1
-packages/daemon/internal/daemon/merge_state_reads_test.go 4
-packages/daemon/internal/daemon/merge_state_review_requests_test.go 1
-packages/daemon/internal/daemon/merge_wait_readable_live_test.go 1
 packages/daemon/internal/daemon/message_refused_live_test.go 1
 packages/daemon/internal/daemon/notice_exceptions_test.go 1
 packages/daemon/internal/daemon/obligation_sweep_test.go 1
@@ -94,7 +84,6 @@ packages/daemon/internal/daemon/pause_rig_test.go 1
 packages/daemon/internal/daemon/pause_test.go 5
 packages/daemon/internal/daemon/plan_roles_live_test.go 1
 packages/daemon/internal/daemon/pod_wait_rig_test.go 2
-packages/daemon/internal/daemon/production_check_look_id_live_test.go 6
 packages/daemon/internal/daemon/project_lock_test.go 2
 packages/daemon/internal/daemon/project_move_test.go 1
 packages/daemon/internal/daemon/project_release_gate_test.go 1
@@ -108,7 +97,6 @@ packages/daemon/internal/daemon/repository_limits_test.go 1
 packages/daemon/internal/daemon/repository_preparation_test.go 3
 packages/daemon/internal/daemon/repository_refresh_test.go 14
 packages/daemon/internal/daemon/resume_rule_test.go 1
-packages/daemon/internal/daemon/retro_after_close_live_test.go 14
 packages/daemon/internal/daemon/review_permission_test.go 2
 packages/daemon/internal/daemon/rig_smoke_live_test.go 1
 packages/daemon/internal/daemon/role_holders_real_sessions_live_test.go 18
@@ -120,7 +108,6 @@ packages/daemon/internal/daemon/step_models_live_test.go 1
 packages/daemon/internal/daemon/stranded_test.go 1
 packages/daemon/internal/daemon/sub_architect_live_test.go 1
 packages/daemon/internal/daemon/supervision_test.go 1
-packages/daemon/internal/daemon/tasks_joined_live_test.go 2
 packages/daemon/internal/daemon/tasks_live_test.go 2
 packages/daemon/internal/daemon/two_tree_live_test.go 1
 packages/daemon/internal/daemon/wake_test.go 1
@@ -128,7 +115,6 @@ packages/daemon/internal/ghtool/standin_test.go 1
 packages/daemon/internal/intake/ackprogress_test.go 1
 packages/daemon/internal/intake/cutcontext_test.go 1
 packages/daemon/internal/intake/durable_names_reader_close_test.go 1
-packages/daemon/internal/intake/kept_hold_delivery_test.go 1
 packages/daemon/internal/launcher/claude_test.go 2
 packages/daemon/internal/launcher/memoryguard_linux_test.go 1
 packages/daemon/internal/launcher/memoryguard_live_test.go 3

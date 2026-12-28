@@ -193,6 +193,58 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 	}
 }
 
+func TestGitHubReadinessCensusReadsNonTrunkRulesOnlyForExactTaskHead(t *testing.T) {
+	t.Parallel()
+	const repo, branch = "acme/widgets", "release"
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	seedWindowRepository(t, ctx, r.pool)
+	seedLinkIssues(t, ctx, r.pool, 1)
+	seedWindowHead(t, ctx, r.pool, repo, 8, branch)
+	if err := ConfigureTaskReadinessRepositories(ctx, r.pool, []string{repo}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `
+		update pull_request_heads set base_ref = 'release' where repo = 'acme/widgets' and number = 7;
+		insert into workflow_task_slots (issue_key, task_key, task_id) values ('LINK-1', 'default/work', 'work');
+		insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
+		values ('acme/widgets', 7, 'LINK-1', 'default/work'), ('acme/widgets', 8, 'LINK-1', 'default/work')`); err != nil {
+		t.Fatal(err)
+	}
+
+	exact := readinessTestPull("MERGEABLE", "base")
+	exact["baseRefName"] = branch
+	moved := windowTestPull(8, branch)
+	moved["headRefOid"] = "new-head-8"
+	moved["reviewDecision"], moved["mergeable"], moved["readinessHead"] = "APPROVED", "UNKNOWN", nil
+	moved["baseRef"] = map[string]any{"target": map[string]any{"oid": "base"}}
+	fake.pulls = []map[string]any{exact, moved}
+	fake.readinessRuleTime = func(ref string) {
+		if ref != branch {
+			t.Errorf("the census read rules on %q, want %q", ref, branch)
+		}
+	}
+	if err := r.sweepGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var ref, head, merge, movedHead, movedRules *string
+	if err := r.pool.QueryRow(ctx, `
+		select exact.github_readiness#>>'{rules,ref}', exact.github_readiness#>>'{head_checks,commit}',
+			exact.github_readiness#>>'{merge_checks,commit}', moved.github_readiness->>'head',
+			moved.github_readiness#>>'{rules,ref}'
+		from pull_request_window_facts exact join pull_request_window_facts moved using (repo)
+		where exact.repo = $1 and exact.number = 7 and moved.number = 8`, repo).
+		Scan(&ref, &head, &merge, &movedHead, &movedRules); err != nil {
+		t.Fatal(err)
+	}
+	if ref == nil || *ref != branch || head == nil || *head != "head-7" || merge == nil || *merge != "test-merge" {
+		t.Fatalf("exact task pull: rules ref %v, head checks %v, merge checks %v; want release, head-7, test-merge", ref, head, merge)
+	}
+	if movedHead == nil || *movedHead != "new-head-8" || movedRules != nil {
+		t.Fatalf("moved task pull: head %v, rules ref %v; want its new head recorded without expanding checks", movedHead, movedRules)
+	}
+}
+
 // TestGitHubReadinessLeavesLegacyRepositoryQueriesUnchanged checks that only
 // the configured repository gets the independent observation.
 func TestGitHubReadinessLeavesLegacyRepositoryQueriesUnchanged(t *testing.T) {

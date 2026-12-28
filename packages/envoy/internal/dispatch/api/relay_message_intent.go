@@ -273,6 +273,23 @@ func (m *messageRelay) settled(row model.MessageDelivery) settledAttempt {
 	}
 }
 
+func (m *messageRelay) endUnreadable(ctx context.Context, tx pgx.Tx, failure string) (state string, lastError *string, err error) {
+	err = tx.QueryRow(ctx, `
+		with ended as (
+			update message_deliveries
+			set state = 'failed', error = $2, claimed_at = null
+			where message_id = $3 and attempt = $4 and state = 'pending' and `+intentClaimHeldHere("$1")+`
+			returning state, error
+		)
+		select state, error from ended
+		union all
+		select state, error from message_deliveries
+		where message_id = $3 and attempt = $4 and not exists (select 1 from ended)
+	`,
+		m.intent.ID, failure, m.intent.PostID, m.intent.Attempt).Scan(&state, &lastError)
+	return state, lastError, err
+}
+
 func (s *server) prepareMessageIntentSend(
 	ctx context.Context,
 	intent model.DeliveryIntent,

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -40,6 +41,21 @@ type TaskProcessFinder interface {
 type MissingCheckout interface {
 	error
 	CheckoutMismatchRevision() string
+}
+
+// SessionAdopter can verify a session before the claim records it and return an action to run after the record is durable.
+type SessionAdopter interface {
+	PrepareSessionAdoption(context.Context, SessionAdoption) (func(context.Context) error, error)
+}
+
+// SessionAdoption names the recorded launch and the session it asks the claim to adopt.
+type SessionAdoption struct {
+	Locator             Locator
+	Backend             Backend
+	Generation          uint64
+	Session             string
+	SessionFile         string
+	PreviousSessionFile string
 }
 
 type RepositoryCacheSweeper interface {
@@ -488,8 +504,10 @@ func RegistrationDeadline(boot time.Duration, intervals int, grace time.Duration
 }
 
 type Known struct {
-	Claim   claim.Token
-	Locator *Locator
+	Claim      claim.Token
+	Locator    *Locator
+	Backend    Backend
+	Generation uint64
 }
 
 func (k Known) Validate() error {
@@ -550,35 +568,51 @@ type SpawnSpec struct {
 	CheckProcessStart        func(context.Context) error          `json:"-"`
 	OrderProcessStart        OrderProcessStart                    `json:"-"`
 
-	TaskScope         bool
-	Claim             claim.Token
-	Project           string
-	Tree              string
-	Issue             string
-	Role              claim.Role
-	RoleType          string
-	Generation        uint64
-	BootToken         string
-	Env               map[string]string
-	Secrets           map[string]string
-	Prompt            PromptParts
-	Repository        ghrepo.Repository
-	DefaultBranch     string
-	ResumeSessionFile string
-	ResumeSessionID   string
-	ResumeSession     string
-	ResumeByAgent     bool
-	Plugins           *PluginInstall
-	InPlaceOfResume   bool
-	Variants          []Variant
-	IssueTrailer      string
-	Backend           Backend
-	ReviewHead        string
-	ReviewBase        string
-	Model             string
-	MergedHeads       []string
-	PlanRole          bool
-	PhaseCommits      PhaseCommits
+	TaskScope          bool
+	Claim              claim.Token
+	Project            string
+	Tree               string
+	Issue              string
+	Role               claim.Role
+	RoleType           string
+	Generation         uint64
+	BootToken          string
+	Env                map[string]string
+	Secrets            map[string]string
+	Prompt             PromptParts
+	Repository         ghrepo.Repository
+	DefaultBranch      string
+	ResumeSessionFile  string
+	ResumeSessionID    string
+	ResumeSession      string
+	ResumeByAgent      bool
+	Plugins            *PluginInstall
+	InPlaceOfResume    bool
+	Variants           []Variant
+	IssueTrailer       string
+	Backend            Backend
+	ReviewHead         string
+	ReviewBase         string
+	ReviewBaseRef      string
+	ReviewComparison   string
+	ReviewCheckoutOnly bool
+	// ReviewTask is the classification of a native task. A nil value uses the phase role.
+	ReviewTask   *bool
+	Model        string
+	MergedHeads  []string
+	PlanRole     bool
+	PhaseCommits PhaseCommits
+
+	CodexFreshGeneration uint64
+	CodexHomeGeneration  uint64
+}
+
+// ReviewsRecordedCommits reports whether the launch needs review worker capabilities.
+func (s SpawnSpec) ReviewsRecordedCommits() bool {
+	if s.ReviewTask != nil {
+		return *s.ReviewTask
+	}
+	return s.PhaseCommits.Known && plan.ReviewWorker(s.Role, s.PhaseCommits.Commits)
 }
 
 type PhaseCommits struct {
@@ -614,6 +648,8 @@ func (s SpawnSpec) RoleProfile() string {
 	}
 	return LegacyRoleProfile
 }
+
+const RoleTypeVariable = "LEGION_ROLE_TYPE"
 
 type Variant struct {
 	Experiment       string
