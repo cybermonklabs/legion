@@ -53,6 +53,7 @@ type neighbourCPUFile struct {
 	Sources             []neighbourSourceShare `json:"sources"`
 	Meets               bool                   `json:"meets"`
 	Misses              []string               `json:"misses,omitempty"`
+	SlowMinutes         []neighbourSlowMinute  `json:"slow_minutes,omitempty"`
 	Tier                *neighbourTier         `json:"tier,omitempty"`
 	OwnWorkTier         *neighbourTier         `json:"own_work_tier,omitempty"`
 }
@@ -65,7 +66,9 @@ type neighbourCPUDatabase struct {
 	WorkTarget        neighbourMinutes     `json:"work_target_s_per_s"`
 	ReadsServerMs     neighbourMinutes     `json:"reads_server_ms"`
 	WritesServerMs    neighbourMinutes     `json:"writes_server_ms"`
+	CallsScheduled    neighbourMinutes     `json:"calls_scheduled_per_s"`
 	CallsSent         neighbourMinutes     `json:"calls_sent_per_s"`
+	ListValues        map[string]int       `json:"list_values,omitempty"`
 	CPU               neighbourMinutes     `json:"cpu_s_per_s"`
 	CPUTarget         neighbourMinutes     `json:"cpu_target_s_per_s"`
 	Disk              neighbourMinutes     `json:"disk_per_s"`
@@ -138,7 +141,7 @@ I/O − lock, the profile's measure) and each database's blocks read by source (
 It writes each database's work in each minute (µs at the run's multiple: databases, work_us) and,
 from neighbour.json's own server figures, the time its reads took there and the time its writes and
 unnamed calls took (reads_server_ms, writes_server_ms: server_calls times server_mean_ms), the calls the run sent of it a
-second, its writes too (calls_sent_per_s), and,
+second, its writes too (calls_sent_per_s, of calls_scheduled_per_s), and,
 for each group and each database, its test databases' CPU in each minute (their share of the work
 times the instance's CPU) and block accesses by source beside the targets neighbour.json carries
 from the profile (cpu_s_per_s, disk_per_s and buffer_cache_per_s beside cpu_target_s_per_s,
@@ -288,8 +291,8 @@ shape-price prices the neighbours' own instance at tier.`)
 	return nil
 }
 
-// errNeighbourLate is a read of a window that Cloud Monitoring holds in part: a sample ends some seconds
-// past the full minute, and Google holds each some minutes later.
+// errNeighbourLate is a read of a window that Cloud Monitoring holds in part: a sample of Query Insights
+// ends some seconds past the full minute, and Google holds each sample some minutes later.
 var errNeighbourLate = errors.New("Cloud Monitoring holds the window in part")
 
 const (
@@ -469,7 +472,14 @@ func readNeighbourCPU(ctx context.Context, api string, tokens oauth2.TokenSource
 		w.ReadsServerMs, w.WritesServerMs = neighbourServerMs(d, first, n)
 		for _, s := range d.Statements {
 			for m := first; m < first+n; m++ {
+				w.CallsScheduled[m] += float64(s.Scheduled[m]) / 60
 				w.CallsSent[m] += float64(s.Sent[m]) / 60
+			}
+			if s.ListValues > 0 {
+				if w.ListValues == nil {
+					w.ListValues = map[string]int{}
+				}
+				w.ListValues[s.Hash] = s.ListValues
 			}
 		}
 		w.CPU, w.Disk, w.BufferCache = readingOf(d.TestDatabase)
@@ -506,6 +516,7 @@ func readNeighbourCPU(ctx context.Context, api string, tokens oauth2.TokenSource
 		f.Misses = append(f.Misses, judgeNeighbourCPUGroup(&g, ws, run.Hour, first, n)...)
 		f.Groups = append(f.Groups, g)
 	}
+	f.SlowMinutes = neighbourSlowMinutes(run, f.CPUSecondsPerSecond)
 	least := first
 	for _, row := range run.ScheduleMinutes {
 		if row.Minute >= first && row.Minute < first+n {

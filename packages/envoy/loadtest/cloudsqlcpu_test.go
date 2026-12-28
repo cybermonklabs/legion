@@ -36,6 +36,11 @@ func TestCloudSQLIOReadsTheWritesTheMemorysComponentsAndEachMinute(t *testing.T)
 				"Usage": minutePoints(40, 60, 50), "Free": minutePoints(10, 10, 10)}))
 			return
 		}
+		if metric == cloudsqlSentBytesMetric {
+			fmt.Fprint(w, cloudsqlLabeledAnswer(metric, "destination", map[string][]cloudsqlPoint{
+				"inside": minutePoints(60e9, 120e9), "outside": minutePoints(6e9, 0, 3e9)}))
+			return
+		}
 		if points, ok := series[metric]; ok {
 			fmt.Fprint(w, cloudsqlSeriesAnswer(metric, true, "", points...))
 			return
@@ -53,6 +58,9 @@ func TestCloudSQLIOReadsTheWritesTheMemorysComponentsAndEachMinute(t *testing.T)
 	}
 	if f.WriteBytes.Total != 180e6 || len(f.WriteBytes.Points) != 2 {
 		t.Errorf("write_bytes is %+v, want 180 MB over two minutes", f.WriteBytes)
+	}
+	if f.SentBytes.Total != 189e9 || len(f.SentBytes.Points) != 3 || f.SentBytes.Points[0].Delta != 66e9 || f.SentBytes.PerSMax1m == nil || *f.SentBytes.PerSMax1m != 2e9 {
+		t.Errorf("sent_bytes is %+v, want 66, 120 and 3 GB in the three minutes, both destinations together", f.SentBytes)
 	}
 	got := map[string][2]float64{}
 	for _, c := range f.MemoryComponents.Components {

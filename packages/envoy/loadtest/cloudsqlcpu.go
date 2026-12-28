@@ -28,6 +28,8 @@ const cloudsqlMemoryQuotaMetric = "cloudsql.googleapis.com/database/memory/quota
 const (
 	cloudsqlDiskReadBytesMetric    = "cloudsql.googleapis.com/database/disk/read_bytes_count"
 	cloudsqlDiskWriteBytesMetric   = "cloudsql.googleapis.com/database/disk/write_bytes_count"
+	cloudsqlSentBytesMetric        = "cloudsql.googleapis.com/database/network/sent_bytes_count"
+	cloudsqlSentBytesLabel         = "destination"
 	cloudsqlMemoryComponentsMetric = "cloudsql.googleapis.com/database/memory/components"
 	cloudsqlMemoryComponentLabel   = "component"
 	cloudsqlDataCacheUsedMetric    = "cloudsql.googleapis.com/database/data_cache/bytes_used"
@@ -330,6 +332,7 @@ type cloudsqlIOFile struct {
 	ReadBytes        cloudsqlRate             `json:"read_bytes"`
 	WriteOps         cloudsqlRate             `json:"write_ops"`
 	WriteBytes       cloudsqlRate             `json:"write_bytes"`
+	SentBytes        cloudsqlRate             `json:"sent_bytes"`
 	Memory           cloudsqlIOMemory         `json:"memory"`
 	MemoryComponents cloudsqlMemoryComponents `json:"memory_components"`
 	DataCache        cloudsqlDataCache        `json:"data_cache"`
@@ -417,6 +420,11 @@ func readCloudSQLIOForWindow(ctx context.Context, api string, tokens oauth2.Toke
 		}
 		*r.into = cloudsqlRateOf(r.metric, points)
 	}
+	sent, err := readCloudSQLSeriesBy(ctx, shortClient, api, tokens, project, cloudsqlSentBytesMetric, cloudsqlAlignSum, databaseID, cloudsqlSentBytesLabel, ws, we)
+	if err != nil {
+		return cloudsqlIOFile{}, err
+	}
+	f.SentBytes = cloudsqlRateOf(cloudsqlSentBytesMetric, sumCloudSQLSeries(sent))
 	components, err := readCloudSQLSeriesBy(ctx, shortClient, api, tokens, project, cloudsqlMemoryComponentsMetric, cloudsqlAlignMean, databaseID, cloudsqlMemoryComponentLabel, ws, we)
 	if err != nil {
 		return cloudsqlIOFile{}, err
@@ -467,6 +475,20 @@ func readCloudSQLIOForWindow(ctx context.Context, api string, tokens oauth2.Toke
 	}
 	f.DataCache.HitRatioPoints = hitRatioPoints(hits, misses)
 	return f, nil
+}
+
+func sumCloudSQLSeries(series map[string][]cloudsqlPoint) []cloudsqlPoint {
+	by := map[time.Time]float64{}
+	for _, points := range series {
+		for _, p := range points {
+			by[p.At] += p.Value
+		}
+	}
+	out := make([]cloudsqlPoint, 0, len(by))
+	for _, at := range slices.SortedFunc(maps.Keys(by), time.Time.Compare) {
+		out = append(out, cloudsqlPoint{At: at, Value: by[at]})
+	}
+	return out
 }
 
 func gaugePoints(points []cloudsqlPoint) []cloudsqlGaugePoint {

@@ -233,6 +233,7 @@ packages/envoy/loadtest/cluster/cluster.sh all \
 Choose the full profile for the longer windows and refinement steps.
 The cluster copy uses a runner pod for load and a separate Postgres pod, listener, and three-pod NATS hub.
 Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-compute-class`), and Dispatch to production's CPU and `--dispatch-memory`.
+The runner takes 8 CPU and 16 Gi, or `up --runner-cpu`, `--runner-memory` and `--runner-compute-class`: a neighbour load at ten times receives some 80 GB a minute, more than a shared node gives one pod with room to spare.
 `--pg-volume`, or `--source-size-gib` × `--claim-multiple`, sizes the Postgres claim with 30% free.
 With `up --database cloudsql`, the run's database is one outside the pod, named by `--db-host`, `--db-port`, `--db-instance` and the login Secret `--db-login-secret`; the target guard refuses production's address and any instance outside `--instance-prefix`.
 The runner uses credentials made for this copy.

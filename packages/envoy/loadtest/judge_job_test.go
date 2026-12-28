@@ -40,6 +40,8 @@ func fakeJudgeMonitoring(dataCache bool) http.Handler {
 			_, _ = io.WriteString(w, cloudsqlSeriesAnswer(cloudsqlDiskReadBytesMetric, true, "", pts(6e6, 12e6)...))
 		case cloudsqlDiskWriteBytesMetric:
 			_, _ = io.WriteString(w, cloudsqlSeriesAnswer(cloudsqlDiskWriteBytesMetric, true, "", pts(3e6, 6e6)...))
+		case cloudsqlSentBytesMetric:
+			_, _ = io.WriteString(w, cloudsqlSeriesAnswer(cloudsqlSentBytesMetric, true, "", pts(60e9, 120e9)...))
 		case cloudsqlMemoryComponentsMetric:
 			_, _ = io.WriteString(w, cloudsqlLabeledAnswer(cloudsqlMemoryComponentsMetric, cloudsqlMemoryComponentLabel,
 				map[string][]cloudsqlPoint{"Usage": pts(40, 60), "Cache": pts(30, 30)}))

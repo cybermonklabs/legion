@@ -22,6 +22,8 @@ spec:
       annotations:
         cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
     spec:
+      nodeSelector:
+        cloud.google.com/compute-class: __RUNNER_COMPUTE_CLASS__
       automountServiceAccountToken: false
       enableServiceLinks: false
       restartPolicy: Never
@@ -59,12 +61,12 @@ spec:
               value: "__DSN_INSTANCE__"
           resources:
             requests:
-              cpu: "8"
-              memory: 16Gi
+              cpu: "__RUNNER_CPU__"
+              memory: __RUNNER_MEMORY__
               ephemeral-storage: 5Gi
             limits:
-              cpu: "8"
-              memory: 16Gi
+              cpu: "__RUNNER_CPU__"
+              memory: __RUNNER_MEMORY__
               ephemeral-storage: 5Gi
           volumeMounts:
             - name: work

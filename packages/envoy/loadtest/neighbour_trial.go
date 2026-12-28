@@ -134,14 +134,19 @@ type neighbourTrial struct {
 	DiskShares        []float64                `json:"disk_shares"`
 	FactorStartMinute int                      `json:"factor_start_minute"`
 	FactorMinutes     int                      `json:"factor_minutes"`
-	SentShare         float64                  `json:"sent_share"`
 	Aim               float64                  `json:"aim"`
 	CPUPerWork        float64                  `json:"cpu_s_per_work_s"`
 	Forecast          []neighbourForecast      `json:"forecast"`
 	Databases         []neighbourTrialDatabase `json:"databases,omitempty"`
-	Idle              *neighbourIdleMinute     `json:"idle,omitempty"`
-	Alone             []neighbourAloneRun      `json:"alone,omitempty"`
-	Fit               *neighbourCostFit        `json:"fit,omitempty"`
+	// MinuteReadings are the factors' minutes, one each but those in which all of the server was slow,
+	// over every database whose reads are scheduled. Cloud Monitoring's work of a minute covers part of
+	// the one before it, and the CPU and the calls do not, so each database's work is shared between the
+	// minutes by the server's time in its statements, which the driver reads at the minutes' ends.
+	MinuteReadings   []neighbourAloneMeans `json:"minute_readings,omitempty"`
+	Idle             *neighbourIdleMinute  `json:"idle,omitempty"`
+	Alone            []neighbourAloneRun   `json:"alone,omitempty"`
+	Fit              *neighbourCostFit     `json:"fit,omitempty"`
+	SlowMinuteRuling string                `json:"slow_minute_ruling,omitempty"`
 	// ProductionCost is in the order of Forecast.
 	ProductionCost []neighbourProductionCost `json:"production_cost,omitempty"`
 	Outcome        string                    `json:"outcome"`
@@ -154,7 +159,7 @@ type neighbourTrialDatabase struct {
 	Name   string  `json:"name"`
 	Factor float64 `json:"factor"`
 	// MinuteFactors is Factor moved between the minutes, each minute's reads making up what its writes
-	// leave of the aim, times the common share where the reads are raised.
+	// leave of the aim, times the share that raises that minute's reads where the reads are raised.
 	MinuteFactors neighbourMinutes `json:"minute_factors"`
 	WorkShare     float64          `json:"work_share"`
 	WorkTarget    float64          `json:"work_target_s_per_s"`
@@ -164,7 +169,10 @@ type neighbourTrialDatabase struct {
 	Calls      float64             `json:"calls_per_s"`
 	CPU        float64             `json:"cpu_s_per_s"`
 	Blocks     neighbourCallBlocks `json:"call_blocks"`
-	Ruling     string              `json:"ruling,omitempty"`
+	// UnansweredShare is the calls that were not sent or failed, of those scheduled.
+	UnansweredShare float64        `json:"unanswered_share"`
+	ListValues      map[string]int `json:"list_values,omitempty"`
+	Ruling          string         `json:"ruling,omitempty"`
 }
 
 // neighbourForecast is a group's CPU, of its target, over the hour and in the two minutes that its
@@ -187,8 +195,10 @@ func (f neighbourForecast) shares() [3]float64 { return [3]float64{f.Hour, f.P95
 
 func (f neighbourForecast) least() float64 { return min(f.Hour, f.P95, f.Peak) }
 
+func (f neighbourForecast) most() float64 { return max(f.Hour, f.P95, f.Peak) }
+
 func (f neighbourForecast) over() bool {
-	return max(f.Hour, f.P95, f.Peak) > 1+neighbourCPUTolerance+neighbourLimitSlack
+	return f.most() > 1+neighbourCPUTolerance+neighbourLimitSlack
 }
 
 func (f neighbourForecast) String() string {
@@ -340,13 +350,16 @@ func (d neighbourDatabase) schedulesReads() bool {
 	return calls > 0
 }
 
-func takeNeighbourTrial(path, idle string, alone []string, out string, p *neighbourProfile, rulings neighbourRulings, logger *log.Logger) error {
+func takeNeighbourTrial(path, idle string, alone []string, out string, p *neighbourProfile, rulings neighbourRulings, slowRuling string, logger *log.Logger) error {
 	trial, err := readNeighbourTrial(path, *p)
 	if err != nil {
 		return err
 	}
-	if err := trial.readRunsAlone(idle, alone); err != nil {
+	if err := trial.readRunsAlone(idle, alone, slowRuling); err != nil {
 		return err
+	}
+	if slowRuling != "" && trial.SlowMinuteRuling == "" {
+		logger.Printf("-slow-minute-ruling %s leaves no minute out: it takes the runs alone to hold one slow minute in all, in a run that keeps at least %d minutes without it", slowRuling, neighbourFitMinutesLeast)
 	}
 	trial.fit(*p)
 	trial.raise(*p)
@@ -447,18 +460,17 @@ func readNeighbourTrial(path string, p neighbourProfile) (neighbourTrial, error)
 	if t.FactorMinutes < neighbourInMemoryMinutes {
 		return t, nil
 	}
-	for m := t.FactorStartMinute; m < t.FactorStartMinute+t.FactorMinutes; m++ {
-		t.SentShare += f.SentShare[m] / float64(t.FactorMinutes)
-	}
+	readingsBy := make([]neighbourAloneMeans, t.FactorMinutes)
 	for _, d := range p.Databases {
 		if !d.schedulesReads() {
 			continue
 		}
 		got := readings[d.Name]
-		var cpu, work, calls, reads, writes float64
+		var cpu, work, calls, scheduled, unanswered, reads, writes float64
 		for m := t.FactorStartMinute; m < t.FactorStartMinute+t.FactorMinutes; m++ {
 			cpu, work = cpu+got.CPU[m]/float64(t.FactorMinutes), work+got.WorkUs[m]/60e6/float64(t.FactorMinutes)
 			calls, reads, writes = calls+got.CallsSent[m]/float64(t.FactorMinutes), reads+got.ReadsServerMs[m], writes+got.WritesServerMs[m]
+			scheduled, unanswered = scheduled+got.CallsScheduled[m], unanswered+got.CallsScheduled[m]-got.CallsSent[m]
 		}
 		if work == 0 || reads == 0 {
 			return refuse("%s's reads are scheduled and took no time in %s, so no factor can be set for it: it did %.4f s/s of work there, and the server timed %.0f ms of its reads and %.0f ms of its writes",
@@ -467,7 +479,18 @@ func readNeighbourTrial(path string, p neighbourProfile) (neighbourTrial, error)
 		if got.CallBlocks == nil {
 			return refuse("it holds no blocks for each call of %s, whose reads ran", d.Name)
 		}
-		t.Databases = append(t.Databases, neighbourTrialDatabase{Name: d.Name, CPU: cpu, Work: work, WritesWork: work * writes / (reads + writes), Calls: calls, Blocks: *got.CallBlocks})
+		for i := range readingsBy {
+			r, m := &readingsBy[i], t.FactorStartMinute+i
+			r.CPU, r.Calls = r.CPU+got.CPU[m], r.Calls+got.CallsSent[m]
+			r.Work += work * float64(t.FactorMinutes) * (got.ReadsServerMs[m] + got.WritesServerMs[m]) / (reads + writes)
+		}
+		t.Databases = append(t.Databases, neighbourTrialDatabase{Name: d.Name, CPU: cpu, Work: work, WritesWork: work * writes / (reads + writes), Calls: calls, Blocks: *got.CallBlocks,
+			UnansweredShare: ratio(unanswered, scheduled), ListValues: got.ListValues})
+	}
+	for i, r := range readingsBy {
+		if !slices.ContainsFunc(f.SlowMinutes, func(s neighbourSlowMinute) bool { return s.Minute == t.FactorStartMinute+i }) {
+			t.MinuteReadings = append(t.MinuteReadings, r)
+		}
 	}
 	err = t.setFactors(p)
 	return t, err
@@ -562,9 +585,19 @@ func (t *neighbourTrial) hourWork(d neighbourDatabase) neighbourMinutes {
 }
 
 func (t *neighbourTrial) forecast(p neighbourProfile) {
-	var cpu, work, calls float64
+	var costs *neighbourCosts
+	if t.Fit != nil && t.Fit.NoFit == "" {
+		costs = &t.Fit.neighbourCosts
+	}
+	t.forecastBy(p, costs)
+}
+
+// forecastBy forecasts each group's CPU by what a second of work and a call cost, times what the trial
+// cost beside those, or by what a second of the trial's work cost where costs is nil.
+func (t *neighbourTrial) forecastBy(p neighbourProfile, costs *neighbourCosts) {
+	var cpu, work float64
 	for _, d := range t.Databases {
-		cpu, work, calls = cpu+d.CPU, work+d.Work, calls+d.Calls
+		cpu, work = cpu+d.CPU, work+d.Work
 	}
 	t.CPUPerWork, t.Forecast = ratio(cpu, work), nil
 	var perWork, all, sent neighbourMinutes
@@ -576,8 +609,8 @@ func (t *neighbourTrial) forecast(p neighbourProfile) {
 	}
 	for m := range perWork {
 		perWork[m] = t.CPUPerWork
-		if t.Fit != nil && t.Fit.NoFit == "" {
-			perWork[m] = ratio(cpu, t.fitted(work, calls)) * ratio(t.fitted(all[m], sent[m]), all[m])
+		if costs != nil {
+			perWork[m] = t.trialOf(*costs) * ratio(t.Idle.CPU+costs.of(all[m], sent[m]), all[m])
 		}
 	}
 	for _, g := range neighbourGroupCosts(p, func(d neighbourDatabase) neighbourMinutes { return t.hourWork(d).times(perWork) }) {
@@ -646,10 +679,10 @@ func (t neighbourTrial) stop() string {
 			t.FactorMinutes, t.Minutes, neighbourInMemoryMinutes, 100*neighbourInMemoryDiskShare, strings.Join(shares, ", "))
 	}
 	var outside []string
-	if t.SentShare < neighbourMinuteSentFloor {
-		outside = append(outside, fmt.Sprintf("the load sent %.3f of its calls in the minutes that the factors come from, under %g of them, so its work looks less than it is", t.SentShare, neighbourMinuteSentFloor))
-	}
 	for _, d := range t.Databases {
+		if answered := 1 - d.UnansweredShare; answered < neighbourMinuteSentFloor {
+			outside = append(outside, fmt.Sprintf("%s: %.3f of its calls were sent and answered in the minutes that the factors come from, under %g of them, so its work looks less than it is", d.Name, answered, neighbourMinuteSentFloor))
+		}
 		if d.Blocks.outside() {
 			outside = append(outside, d.Name+": "+d.Blocks.String())
 		}
@@ -718,6 +751,7 @@ func (p *neighbourProfile) carry(t neighbourTrial) {
 		}
 		for j := range d.Statements {
 			d.Statements[j].Calls = roundMinutes(d.Statements[j].Calls.times(set.MinuteFactors))
+			d.Statements[j].ListValues = set.ListValues[d.Statements[j].Hash]
 		}
 		if d.Fitted != nil {
 			d.Fitted.Selects = roundMinutes(d.Fitted.Selects.times(set.MinuteFactors))

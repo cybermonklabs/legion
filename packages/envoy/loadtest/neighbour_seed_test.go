@@ -443,9 +443,9 @@ create table duties (id bigint primary key, data jsonb, branch text not null, bl
 			t.Errorf("%s gives %d, want %d", query, got, want)
 		}
 	}
-	probed, _, err := (&neighbourDrivenStatement{s: neighbourStatement{Text: "select task from starts"}}).probe(ctx, conn, mrand.New(mrand.NewPCG(1, 1)))
-	if err != nil || probed < 3<<20/8192 {
-		t.Errorf("a statement that returns starts' 4 MiB is probed at %g blocks (%v), want its rows' width read too", probed, err)
+	probed, err := (&neighbourDrivenStatement{s: neighbourStatement{Text: "select task from starts"}}).probe(ctx, conn, mrand.New(mrand.NewPCG(1, 1)))
+	if err != nil || probed.blocks < 3<<20/8192 {
+		t.Errorf("a statement that returns starts' 4 MiB is probed at %g blocks (%v), want its rows' width read too", probed.blocks, err)
 	}
 	if s, b := seededTable(t, db, "starts"), seededTable(t, db, "beats"); s.Wide != "task" || s.Rewritten || b.Wide != "" || !b.Rewritten {
 		t.Errorf("starts, of few updates, is %+v and beats, of thousands a row, %+v; want the width in starts' task and dead space in beats alone", s, b)

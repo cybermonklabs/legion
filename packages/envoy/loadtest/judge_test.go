@@ -2318,7 +2318,9 @@ func TestJudgeGivesTheDiskAtTenTimes(t *testing.T) {
 
 // The resource that limits the shape is read by minute of the window: the CPU's share, the disk's
 // highest share of a given limit, and the active backends by wait-event type, the larger share
-// limiting; a point outside the window is left out. With no disk limit no minute holds both shares,
+// limiting; a point outside the window is left out. The network limits a minute that sends within a
+// twentieth of the window's most bytes while more backends wait to send than run on the CPU: neither
+// the bytes nor the waits alone tell that. With no disk limit no minute holds both shares,
 // and with no activity the backends' line is unmeasured.
 func TestJudgeGivesTheResourceThatLimitsTheShapeByMinute(t *testing.T) {
 	ws := winStart
@@ -2329,7 +2331,8 @@ func TestJudgeGivesTheResourceThatLimitsTheShapeByMinute(t *testing.T) {
 		}},
 		CloudSQLIO: &cloudsqlIOFile{WriteOps: cloudsqlRate{Points: []cloudsqlDeltaPoint{
 			{At: ws.Add(time.Minute), Delta: 0.8 * 600 * 60}, {At: ws.Add(2 * time.Minute), Delta: 0.5 * 600 * 60}, {At: ws.Add(3 * time.Minute), Delta: 0.6 * 600 * 60},
-		}}},
+		}}, SentBytes: cloudsqlRateOf(cloudsqlSentBytesMetric, []cloudsqlPoint{
+			{At: ws.Add(time.Minute), Value: 180e9}, {At: ws.Add(2 * time.Minute), Value: 174e9}, {At: ws.Add(3 * time.Minute), Value: 120e9}})},
 		DiskLimits: diskLimits{WriteIOPS: 600, WriteMiBps: 600},
 		Activity: &pgActivityWindow{IntervalS: 60, Samples: []pgActivitySample{
 			{At: ws.Add(10 * time.Second), Active: 9, Waiting: map[string]int{"IO": 6}},
@@ -2371,8 +2374,29 @@ func TestJudgeGivesTheResourceThatLimitsTheShapeByMinute(t *testing.T) {
 		t.Errorf("report.json's readings are %+v, want the three limiting minutes", r)
 	}
 
+	in.Activity.Samples = []pgActivitySample{
+		{At: ws.Add(10 * time.Second), Active: 9, Waiting: map[string]int{"Client": 4}, Sending: 4},
+		{At: ws.Add(70 * time.Second), Active: 9, Waiting: map[string]int{"Client": 5, "IO": 1}, Sending: 5},
+		{At: ws.Add(130 * time.Second), Active: 9, Waiting: map[string]int{"Client": 8}, Sending: 8},
+	}
+	var limiting []string
+	for _, r := range limitingMinutesOf(in) {
+		limiting = append(limiting, r.Limiting)
+	}
+	if want := []string{"disk", "network", "disk"}; !slices.Equal(limiting, want) {
+		t.Errorf("the minutes are limited by %q, want %q: in the first more backends run than send, and the last sends far below the most", limiting, want)
+	}
+	ms = runJudgeMeasures(in)
+	ungatedValue(t, ms, "db.limiting.network_minutes", 1)
+	ungatedValue(t, ms, "db.network.sent_bytes.max_1m", 3e9)
+	ungatedValue(t, ms, "db.backends.sending.max_1m", 8)
+	if md := renderReportMarkdown(reportOf(in, reportRun{}, ms)); !strings.Contains(md, "| 174.0 | 9 | Client 5 IO 1 | 5 | network |") {
+		t.Errorf("REPORT.md gives no minute of 174 GB with 5 of 9 active backends sending")
+	}
+
 	in.DiskLimits, in.Activity = diskLimits{}, nil
 	ms = runJudgeMeasures(in)
+	ungatedUnmeasured(t, ms, "db.limiting.network_minutes", "activity")
 	ungatedUnmeasured(t, ms, "db.limiting.cpu_minutes", "no minute")
 	ungatedUnmeasured(t, ms, "db.backends.active.max_1m", "activity")
 }

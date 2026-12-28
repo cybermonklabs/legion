@@ -95,9 +95,25 @@ func renderNeighbourFactors(md *markdown, run neighbourFile) {
 			costs = append(costs, fmt.Sprintf("%s's %.3f CPU s/s of a target of %.3f", f.Group, f.Hour*target, target))
 		}
 		md.line("\n## The common share of the reads\n")
-		md.line("With each database's work and calls at %g times production's, the hour's CPU was forecast below its target: %s. "+
-			"So every read runs %.3f times as often again, one common share, at most %g, that brings the forecast to %g of the targets together. "+
+		md.line("With each database's work and calls at %g times production's, the CPU was forecast below a target of the hour, its p95 minute or its highest minute: over the hour, %s. "+
+			"So the hour's reads run %.3f times as often again, one common share, at most %g, that is to put the lowest and the highest figure of the forecasts below equally far from %g. "+
 			"That share is no part of a database's factor.\n", run.Multiple, strings.Join(costs, "; "), r.Share, neighbourCommonShareMost, neighbourTrialAim)
+		if r.Needed > 0 {
+			md.line("That would need a share of %.3f.\n", r.Needed)
+		}
+		down, up := 1.0, 1.0
+		for _, d := range t.Databases {
+			for _, k := range d.MinuteFactors {
+				if d.Factor > 0 {
+					down, up = min(down, k/(d.Factor*r.Share)), max(up, k/(d.Factor*r.Share))
+				}
+			}
+		}
+		md.line("Before the hour, each minute's reads were set so that the minute costs one share of its target, its writes and calls included, at %s. That keeps the hour's CPU; beside its factor times the common share, a database's reads of a minute move by %+.1f%% to %+.1f%%.\n", r.Costs, 100*(down-1), 100*(up-1))
+		md.header("Costs by", "A second of work, CPU seconds", "A call, µs", "The forecast")
+		for _, u := range r.Under {
+			md.row(u.What, fmt.Sprintf("%.3f", u.Costs.WorkCPU), fmt.Sprintf("%.1f", 1e6*u.Costs.CallCPU), mdCell(neighbourForecastsText(u.Forecast)))
+		}
 	}
 	renderNeighbourFit(md, run)
 }
@@ -132,6 +148,13 @@ func renderNeighbourCalibration(md *markdown, f neighbourCPUFile) {
 	}
 	if len(f.Misses) > 0 {
 		md.line("")
+	}
+	if len(f.SlowMinutes) > 0 {
+		var slow []string
+		for _, m := range f.SlowMinutes {
+			slow = append(slow, m.String())
+		}
+		md.line("All of the server was slow in %d of the minutes, each kept here: %s.\n", len(slow), strings.Join(slow, "; "))
 	}
 	held := func(of float64, within bool) string {
 		switch {
