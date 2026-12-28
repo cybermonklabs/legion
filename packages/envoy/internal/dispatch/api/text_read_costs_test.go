@@ -48,11 +48,15 @@ type scopedReadCount struct {
 var scopedReadCostsGoldenMu sync.Mutex
 
 // TestScopedReadInventoryAndCostBudgetMatchParts checks without a database that the text-read
-// inventory covers every mounted text-bearing GET route, that every display tree in the committed
-// OpenAPI schemas maps to an inventory case, holder or exclusion, that the route-group parts
-// partition scopedReadInventory() + scopedCostOnlyReads() exhaustively and disjointly, that each
-// part of each route group has a test function that measures it and selects reads, and that
-// scopedReadCostsGolden holds the exact variant key set of their union.
+// inventory covers every mounted text-bearing GET route, that each display tree in the committed
+// OpenAPI GET answers of the inventory's routes maps to an inventory case, holder or exclusion,
+// that the route-group parts partition scopedReadInventory() + scopedCostOnlyReads() exhaustively
+// and disjointly, that, unless -update-text-read-costs is set, scopedReadCostsGolden holds the
+// exact variant key set of their union, that each part of each route group selects reads, and that
+// scopedCostPartTests lists a function under the name scopedCostPartTestName gives each part, and
+// no function of another name. Of the listed functions it checks only the names, not the bodies: a
+// listed function that does not call runScopedReadCostsPart does not by itself make it fail, so it
+// does not show that any part's reads are measured.
 func TestScopedReadInventoryAndCostBudgetMatchParts(t *testing.T) {
 	t.Parallel()
 	inventory := scopedReadInventory()
@@ -131,12 +135,12 @@ func TestScopedReadInventoryAndCostBudgetMatchParts(t *testing.T) {
 		for part := 1; part <= scopedCostPartsPerGroup; part++ {
 			name, ok := scopedCostPartTestName(group, part)
 			if !ok {
-				t.Errorf("route group %q has no name in scopedReadGroupTestNames, so no part test measures its reads", group)
+				t.Errorf("route group %q has no name in scopedReadGroupTestNames", group)
 				break
 			}
 			wanted[name] = true
 			if !tests[name] {
-				t.Errorf("part %d of route group %q has no test function %s in scopedCostPartTests, so no test measures its reads",
+				t.Errorf("part %d of route group %q has no test function named %s in scopedCostPartTests",
 					part, group, name)
 			}
 			if counts[group] != 0 && parts[group][part] == 0 {
@@ -146,7 +150,7 @@ func TestScopedReadInventoryAndCostBudgetMatchParts(t *testing.T) {
 	}
 	for _, name := range slices.Sorted(maps.Keys(tests)) {
 		if !wanted[name] {
-			t.Errorf("scopedCostPartTests holds %s, which measures no part of a route group of scopedReadGroups", name)
+			t.Errorf("scopedCostPartTests holds %s, which matches no expected part test name", name)
 		}
 	}
 
@@ -192,7 +196,8 @@ func TestScopedReadInventoryAndCostBudgetMatchParts(t *testing.T) {
 // the setup again (the clone and seedScopedReads, 7.1 to 11.4 s there) and stays far inside the 60 s
 // case cap. The part tests are declared one after another, and api_test's shards deal top-level
 // tests by their place in the binary's list, so each part runs on a shard of its own.
-// TestScopedReadInventoryAndCostBudgetMatchParts requires a test for each part of each group.
+// TestScopedReadInventoryAndCostBudgetMatchParts requires scopedCostPartTests to list, for each
+// part of each group, a function of the name scopedCostPartTestName gives it.
 //
 // The budget (scopedReadCostsGolden) holds the count of each read, and each part compares its own
 // entries with it exactly: a change that intends to move a count writes it again with
