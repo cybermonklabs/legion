@@ -106,7 +106,7 @@ func keyCounts(t *testing.T, q Queryer) []keyCount {
 	seen := map[string]bool{}
 	for _, name := range append(order, slices.Sorted(maps.Keys(RowSecurityClasses))...) {
 		table, found := RowSecurityClasses[name]
-		if !found || seen[name] || table.View || table.PartitionOf != "" || !table.Keyed() || slices.Contains(storeNoKeys, name) {
+		if !found || seen[name] || !table.installed() || slices.Contains(storeNoKeys, name) {
 			continue
 		}
 		seen[name] = true
@@ -280,12 +280,18 @@ func TestTheKeyCountReadsEveryTableThatStoresKeys(t *testing.T) {
 			t.Errorf("%s is left out of the counts as a table without keys: in the registry %t, with keys %t", name, found, slices.Contains(stamped, name))
 		}
 	}
+	var later []string
 	for name, table := range RowSecurityClasses {
-		if table.Keyed() && !table.View && table.PartitionOf == "" && !slices.Contains(counted, name) && !slices.Contains(storeNoKeys, name) {
+		if !table.Keyed() || table.View || table.PartitionOf != "" || slices.Contains(counted, name) || slices.Contains(storeNoKeys, name) {
+			continue
+		}
+		if !table.Unkeyed {
 			t.Errorf("the registry says that %s stores keys, and no count reads them", name)
 		}
+		later = append(later, name)
 	}
-	t.Logf("%d tables are counted, %d of them for their targets alone", len(counted), len(targetOnlyRelations(RowSecurityClasses)))
+	slices.Sort(later)
+	t.Logf("%d tables are counted, %d of them for their targets alone; the registry holds these as unkeyed, and they store no key: %s", len(counted), len(targetOnlyRelations(RowSecurityClasses)), strings.Join(later, " "))
 }
 
 // TestAWrongValueInEachStoredKeyIsCountedAndStampedAgain plants one wrong value at a time in each column that the count
