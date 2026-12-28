@@ -4637,6 +4637,12 @@ func startWorkloadTestListeners(ctx context.Context, t *testing.T, run *workload
 		stored := info.State.Subjects[bus.LegionWakeTopic]
 		return fmt.Sprintf("%d stored", stored), stored >= reports
 	})
+	if reports > 0 {
+		testwait.Until(t, "a listener to make "+bus.MergeStateBucket+", which it does beside its readiness", func() (string, bool) {
+			_, err := run.rig.js.KeyValue(bus.MergeStateBucket)
+			return fmt.Sprint(err), err == nil
+		})
+	}
 	return w, commands
 }
 
