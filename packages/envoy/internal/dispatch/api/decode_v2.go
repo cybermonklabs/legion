@@ -180,7 +180,7 @@ type v2Decoder struct {
 	v2DecoderKey
 	arms     map[string]reflect.Type
 	query    QuerySchema
-	tooLarge *apiError
+	tooLarge *apicode.Refused
 }
 
 var (
