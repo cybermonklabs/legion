@@ -646,6 +646,7 @@ type v1Members map[string]bool
 func v1IssueMembers() v1Members {
 	members := v1Members{}
 	members.declare(reflect.TypeFor[displaymodel.IssueSummary](), "")
+	delete(members, "billing_owner_email")
 	return members
 }
 
