@@ -1065,31 +1065,6 @@ func recordUpkeepHandoff(t *testing.T, p *dispatchProcess, key string) {
 	}
 }
 
-func upkeepExec(t *testing.T, db *store.Store, sql string, args ...any) {
-	t.Helper()
-	_, err := db.Pool.Exec(t.Context(), sql, args...)
-	upkeepRequire(t, err)
-}
-
-func upkeepRequire(t *testing.T, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
-func upkeepSQLBool(t *testing.T, db *store.Store, sql string, args ...any) bool {
-	t.Helper()
-	var yes bool
-	upkeepRequire(t, db.Pool.QueryRow(t.Context(), sql, args...).Scan(&yes))
-	return yes
-}
-
-func upkeepWaitFor(t *testing.T, db *store.Store, what, sql string, args ...any) {
-	t.Helper()
-	testwait.Eventually(t, what, func() bool { return upkeepSQLBool(t, db, sql, args...) })
-}
-
 func upkeepBlockIndexWake() map[string]string {
 	return map[string]string{blockIndexWakeSetting: "1"}
 }
@@ -1117,46 +1092,6 @@ func waitForUpkeepDeath(t *testing.T, db *store.Store, table, key string) {
 			returning 1
 		) select pg_notify('dispatch_embeddings','') from due`, key, retry.DeadLetterAttempts-1)
 		return false
-	})
-}
-
-func readUpkeepCoverage(t *testing.T, p *dispatchProcess, path string) model.SearchCoverage {
-	t.Helper()
-	answer := p.send(t, http.MethodGet, path, "", upkeepAgent())
-	if answer.status != http.StatusOK {
-		t.Fatalf("%s: %s", path, answer)
-	}
-	var report model.SearchCoverage
-	upkeepRequire(t, json.Unmarshal(answer.body, &report))
-	return report
-}
-
-func upkeepAgent() http.Header {
-	return http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}}
-}
-
-func assertUpkeepRoutes(t *testing.T, db *store.Store, source string, ps ...*dispatchProcess) {
-	t.Helper()
-	storetest.WithCoverageComparison(t, db, source == upkeepCoverageSource(t), func(time.Time) {
-		gate, err := upkeep.ReadGate(t.Context(), db.Pool)
-		if err != nil || gate.On != (source == upkeepCoverageSource(t)) {
-			t.Fatalf("the selected oracle and protected coverage path disagree: gate=%+v, %v", gate, err)
-		}
-		tx, err := db.Pool.BeginTx(t.Context(), pgx.TxOptions{AccessMode: pgx.ReadOnly})
-		upkeepRequire(t, err)
-		defer tx.Rollback(t.Context())
-		for _, p := range ps {
-			for _, path := range upkeepCoveragePaths {
-				report := readUpkeepCoverage(t, p, path)
-				identity := ""
-				if report.Identity != nil {
-					identity = *report.Identity
-				}
-				if difference := statementDifference(t, tx, "source", source, identity, report); len(difference) != 0 {
-					t.Errorf("%s: %s", path, strings.Join(difference, "; "))
-				}
-			}
-		}
 	})
 }
 

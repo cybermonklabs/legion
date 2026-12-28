@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 var (
@@ -18,7 +17,7 @@ var (
 
 type TestWorker struct{ runner }
 
-func NewTestWorker(leases *pgxpool.Pool, holder uuid.UUID) *TestWorker {
+func NewTestWorker(leases Leases, holder uuid.UUID) *TestWorker {
 	return &TestWorker{runner{Config: Config{Leases: leases, Logger: slog.Default()}, holder: holder}}
 }
 

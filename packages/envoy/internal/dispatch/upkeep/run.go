@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,12 +29,23 @@ func rollback(ctx context.Context, tx pgx.Tx) {
 	_ = tx.Rollback(bounded)
 }
 
-func ReserveLeases(callers *store.LeaseCallers) (*pgxpool.Pool, error) {
-	return callers.ForAll("search upkeep", "search upkeep hold renewal")
+// LeaseCallers returns the names that boot reserves for the search upkeep: its work and its hold's
+// renewal.
+func LeaseCallers() []string { return []string{"search upkeep", "search upkeep hold renewal"} }
+
+func ReserveLeases(callers *store.LeaseCallers) (*store.RawLeasePool, error) {
+	return callers.ForAll(LeaseCallers()...)
+}
+
+// Leases is what the search upkeep takes, renews and works under its hold through.
+type Leases interface {
+	duty.Holds
+	store.Queryer
+	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
 }
 
 type Config struct {
-	Leases         *pgxpool.Pool
+	Leases         Leases
 	Wake           <-chan struct{}
 	Logger         *slog.Logger
 	ReleaseTimeout time.Duration
