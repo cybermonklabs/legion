@@ -13,7 +13,7 @@ mkdir -p "$W/home" "$W/rt"; export HOME=$W/home RUNNER_TEMP=$W/rt TESTED_SHA=$ba
 X=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph
 hash_base() { bazel-diff generate-hashes --workspacePath "$W/base" --bazelPath "$W/bin/bazel" --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$W/base-output" --fineGrainedHashExternalRepos=$X --bazelCommandOptions=--config=ci --partialGraph "$1"; }
 hash_head() { bazel-diff generate-hashes --workspacePath "$W/head" --bazelPath "$W/bin/bazel" --bazelStartupOptions="--output_base=$W/head-output" --fineGrainedHashExternalRepos=$X --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$1" --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$2"; }
-clean() { git -C "$W/$1" reset --quiet --hard "$base"; git -C "$W/$1" clean -fdq; }
+clean() { [[ $1 != head ]] || (cd "$W/head" && bazel --output_base="$W/head-output" shutdown) >/dev/null 2>&1 || true; git -C "$W/$1" reset --quiet --hard "$base"; git -C "$W/$1" clean -fdq; }
 count() { # name, base hashes
   local n=$1 s; s=$(date +%s)
   if ! hash_head "$2" "$W/$n.json" > "$W/$n.log" 2>&1; then echo "COUNT $n FAILED"; tail -15 "$W/$n.log"; return 0; fi
@@ -26,7 +26,7 @@ date -u +%T; hash_base "$W/base.json" > "$W/base.log" 2>&1 || { tail -40 "$W/bas
 git -C "$W/head" apply --index --binary "$P/1-all.patch"; echo "HEAD tree $(git -C "$W/head" write-tree)"
 (cd "$W/head" && bazel --output_base="$W/head-output" query --config=ci --noshow_progress 'tests(//...)' 2>/dev/null | sort -u > "$W/tests"; bazel --output_base="$W/head-output" query --config=ci --noshow_progress 'attr(size, small, tests(//...))' 2>/dev/null | sort -u > "$W/small") || true
 echo "TESTS $(wc -l < "$W/tests") small $(wc -l < "$W/small")"; clean head
-for n in 1-all 2-no-contracts 3a-no-models 3b-no-contracts-no-models 4-holders 4b-holders-with-contracts 5-store 6-only-contracts 7-only-models 8-only-api 9-only-the-rest; do
+for n in 2-no-contracts 3a-no-models 3b-no-contracts-no-models 4-holders 4b-holders-with-contracts 5-store 6-only-contracts 7-only-models 8-only-api 9-only-the-rest; do
   git -C "$W/head" apply --index --binary "$P/$n.patch" || { echo "COUNT $n PATCH FAILED"; clean head; continue; }
   count "$n" "$W/base.json"; clean head
 done
