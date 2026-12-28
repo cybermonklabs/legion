@@ -90,13 +90,37 @@ func (m *Machine) owePauseLaunch(ctx context.Context, pause int64) error {
 	if m.deps.PauseLaunchOwed == nil || claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree) {
 		return nil
 	}
-	writing, cancel := m.bounded(ctx)
-	defer cancel()
-	if err := m.deps.PauseLaunchOwed(writing, StoredClaim(m.claim), pause); err != nil {
-		return fmt.Errorf("record that pause %d owes %s its launch: %w", pause, m.claim.Token, err)
+	if m.deps.PauseStands != nil {
+		checking, cancel := m.bounded(ctx)
+		defer cancel()
+		if err := m.deps.PauseStands(checking, pause); err != nil {
+			return fmt.Errorf("record that pause %d owes %s its launch: %w", pause, m.claim.Token, err)
+		}
 	}
-	m.log.Info("supervise: the pause owes this claim its launch at the pause's end", "pause", pause)
+	m.pauseOwed = pause
 	return nil
+}
+
+func (m *Machine) withPauseOwed(write func(context.Context) error) func(context.Context) error {
+	pause := m.pauseOwed
+	if pause == 0 || m.claim.State != StateQueued || m.deps.PauseLaunchOwed == nil {
+		return write
+	}
+	c := StoredClaim(m.claim)
+	return func(ctx context.Context) error {
+		err := m.deps.PauseLaunchOwed(ctx, c, pause, write)
+		switch {
+		case err == nil:
+			m.pauseOwed = 0
+			m.log.Info("supervise: the pause owes this claim its launch at the pause's end; the record committed with the claim's end", "pause", pause)
+			return nil
+		case errors.Is(err, ErrPauseEnded):
+			m.pauseOwed = 0
+			m.log.Info("supervise: the pause ended before the claim's end was written; it owes the claim nothing, and the end is written alone", "pause", pause)
+			return write(ctx)
+		}
+		return err
+	}
 }
 
 func (m *Machine) letOutHeldLaunch(ctx context.Context) error {

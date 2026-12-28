@@ -445,6 +445,7 @@ var rebuildFields = map[string]string{
 	"admitted":              built,
 	"stale":                 built,
 	"endRetires":            built,
+	"pauseOwed":             built + ": the pause's end that armed it asks again, and arms it again, until the end is written",
 }
 
 func fieldValue(v reflect.Value, i int) any {

@@ -59,10 +59,10 @@ func (m *Machine) writeClaim(ctx context.Context, call func(context.Context) (bo
 		return err
 	}
 	var over bool
-	err := m.write(ctx, func(ctx context.Context) (err error) {
+	err := m.write(ctx, m.withPauseOwed(func(ctx context.Context) (err error) {
 		over, err = call(ctx)
 		return err
-	})
+	}))
 	if err == nil {
 		m.claim.Over = over
 	}

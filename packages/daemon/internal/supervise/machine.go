@@ -445,7 +445,8 @@ type Deps struct {
 	ClaimWriteRefused       func(WriteRefusal)
 	Paused                  func() (int64, bool)
 	PausedController        func() (int64, bool)
-	PauseLaunchOwed         func(ctx context.Context, c Claim, pause int64) error
+	PauseStands             func(ctx context.Context, pause int64) error
+	PauseLaunchOwed         func(ctx context.Context, c Claim, pause int64, write func(context.Context) error) error
 	Worker                  func(context.Context) context.Context
 	BoundWrite              func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
 }
@@ -632,6 +633,7 @@ type Machine struct {
 	helloKey              helloKey
 	stale                 map[string]bool
 	endRetires            string
+	pauseOwed             int64
 	goroutines            int
 	idle                  *sync.Cond
 	registrationEvents    atomic.Int64

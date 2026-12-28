@@ -18,20 +18,33 @@ type owedLaunches struct {
 	onAsk  func(asked int)
 }
 
-func (o *owedLaunches) deps(d *Deps) { d.PauseLaunchOwed = o.record }
+func (o *owedLaunches) deps(d *Deps) { d.PauseStands, d.PauseLaunchOwed = o.stands, o.record }
 
-func (o *owedLaunches) record(_ context.Context, _ Claim, pause int64) error {
+func (o *owedLaunches) stands(_ context.Context, _ int64) error {
 	o.mu.Lock()
 	o.asked++
 	asked, refuse, onAsk := o.asked, o.refuse, o.onAsk
-	if refuse == nil {
-		o.pauses = append(o.pauses, pause)
-	}
 	o.mu.Unlock()
 	if onAsk != nil {
 		onAsk(asked)
 	}
 	return refuse
+}
+
+func (o *owedLaunches) record(ctx context.Context, _ Claim, pause int64, write func(context.Context) error) error {
+	o.mu.Lock()
+	refuse := o.refuse
+	o.mu.Unlock()
+	if refuse != nil {
+		return refuse
+	}
+	if err := write(ctx); err != nil {
+		return err
+	}
+	o.mu.Lock()
+	o.pauses = append(o.pauses, pause)
+	o.mu.Unlock()
+	return nil
 }
 
 func (o *owedLaunches) askedTimes() int {
