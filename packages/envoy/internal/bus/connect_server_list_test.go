@@ -4,14 +4,17 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
@@ -34,7 +37,12 @@ func TestAConnectionRedialsEachServerByTheSchemeOfItsFirstDial(t *testing.T) {
 	require.NoError(t, err)
 	server, _ := testnats.StartConfig(t, fmt.Sprintf(`websocket { host: "127.0.0.1", port: -1, tls { cert_file: %q, key_file: %q } }`,
 		written("cert.pem", "CERTIFICATE", pair.Certificate[0]), written("key.pem", "PRIVATE KEY", key)), nil, true)
-	hub := "ws" + server.NATSServer().WebsocketURL()[len("wss"):]
+	response, err := http.Get(server.MonitorURL() + "/varz")
+	require.NoError(t, err)
+	defer response.Body.Close()
+	var runs natsserver.Varz
+	require.NoError(t, json.NewDecoder(response.Body).Decode(&runs))
+	hub := fmt.Sprintf("ws://%s:%d", runs.Websocket.Host, runs.Websocket.Port)
 
 	conn, err := connectTrying(context.Background(), 1, 0, clock.Real(), newCallbackLines(slog.Default(), "server-list"), "server-list",
 		[]string{hub, "second.example.invalid", "wss://third.example.invalid"}, nats.Secure(&tls.Config{InsecureSkipVerify: true}), nil,
