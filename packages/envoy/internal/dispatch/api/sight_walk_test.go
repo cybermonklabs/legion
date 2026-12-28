@@ -391,10 +391,11 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 //     of it. A sightUntilPrivate row is not held to reading HIDDEN: the walk checks no full
 //     member's answer there for a leak, so reading HIDDEN would prove nothing of it.
 //
-// The walk is dealt to sightWalkParts parts, each a test of its own (sightWalkPartOf says which
-// rows each walks), and each part holds the deal to the rows the server mounts: every row the
-// server lists is dealt to one of the parts, the part walks or leaves out as a test hook every row
-// dealt to it, and it walks each report row dealt to it (holdSightWalkPart).
+// The walk is dealt to sightWalkParts parts, each a test of its own (sightWalkDeal says which
+// rows each walks: by each row's measured seconds, with the search and related rows together in
+// one part), and each part holds the deal to the rows the server mounts: every row the server
+// lists is dealt to exactly one of the parts, the part walks or leaves out as a test hook every
+// row dealt to it, and it walks each report row dealt to it (holdSightWalkPart).
 //
 // newSightWalk seeds a part's tour, server, database and fixture, as above, and walkSightPart walks
 // the rows of one part in the order the server lists them.
@@ -438,7 +439,7 @@ type sightWalk struct {
 	reportMarkers []string
 }
 
-func walkSightPart(t *testing.T, walk *sightWalk, part int) sightWalkTally {
+func walkSightPart(t *testing.T, walk *sightWalk, part int, mine map[string]bool) sightWalkTally {
 	f, seenChild, privateReport, otherWorker, reportMarkers := walk.f, walk.seenChild, walk.privateReport, walk.otherWorker, walk.reportMarkers
 	reportPaths := maps.Clone(walk.reportPaths)
 	markers := f.hiddenMarkers()
@@ -458,11 +459,11 @@ func walkSightPart(t *testing.T, walk *sightWalk, part int) sightWalkTally {
 	child := f.seen
 	child.issue = seenChild
 	routes := f.rig.served.routes()
-	for at, route := range routes {
-		if sightWalkPartOf(at, route) != part {
+	for _, route := range routes {
+		name := route.Method + " " + route.Pattern
+		if !mine[name] {
 			continue
 		}
-		name := route.Method + " " + route.Pattern
 		if strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") {
 			hooks++
 			continue
@@ -611,20 +612,73 @@ func walkSightPart(t *testing.T, walk *sightWalk, part int) sightWalkTally {
 }
 
 // sightWalkParts is how many parts the sight walk deals its rows to: the tests
-// TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1 to Part5.
-const sightWalkParts = 5
+// TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1 to Part8.
+const sightWalkParts = 8
 
-// sightWalkPartOf names the part that walks the row at the given place in the server's list. No
-// walked write is admitted, but some reads store what later reads answer: a search stores a search
-// record, which the search-records rows list, and a related read refreshes the term statistics that
-// later search and related reads rank by. So every row whose pattern names search or related goes
-// to the last part, which walks them in the server's order, as one walk of every row does. The
-// other rows are dealt round robin to the other parts.
-func sightWalkPartOf(at int, route apiRoute) int {
-	if strings.Contains(route.Pattern, "search") || strings.Contains(route.Pattern, "related") {
-		return sightWalkParts - 1
+// sightSecondsPath holds each row's walk seconds on a hosted runner: the median of the seconds
+// between the row's start and the next row's start in the hosted sight walks that INFRA-9347's
+// pull request names. sightWalkDeal weighs the rows by it.
+const sightSecondsPath = "testdata/sight_walk_seconds.tsv"
+
+func sightPartName(part int) string {
+	return fmt.Sprintf("part %d of %d", part+1, sightWalkParts)
+}
+
+// sightWalkDeal deals the rows the server lists (names, in the server's order, of routes) to the
+// parts. No walked write is admitted, but some reads store what later reads answer: a search
+// stores a search record, which the search-records rows list, and a related read refreshes the
+// term statistics that later search and related reads rank by. So every row whose pattern names
+// search or related goes to the last part, which walks them in the server's order, as one walk
+// of every row does. Of the other rows, the heaviest walks alone in the first part: the OpenAPI
+// document's first render, whose seconds vary most from runner to runner, so no other row waits
+// on it. The rest are dealt to the parts between by their measured seconds (dealBySeconds), and
+// each part walks its rows in the server's order.
+func sightWalkDeal(names []string, routes []apiRoute, seconds rowSeconds) [][]string {
+	dealt := make([][]string, sightWalkParts)
+	var rest []string
+	for at, route := range routes {
+		if strings.Contains(route.Pattern, "search") || strings.Contains(route.Pattern, "related") {
+			dealt[sightWalkParts-1] = append(dealt[sightWalkParts-1], names[at])
+		} else {
+			rest = append(rest, names[at])
+		}
 	}
-	return at % (sightWalkParts - 1)
+	if len(rest) == 0 {
+		return dealt
+	}
+	weigh := seconds.weigh(rest)
+	heaviest := 0
+	for at, name := range rest {
+		if weigh(name) > weigh(rest[heaviest]) {
+			heaviest = at
+		}
+	}
+	dealt[0] = []string{rest[heaviest]}
+	copy(dealt[1:], dealBySeconds(slices.Delete(slices.Clone(rest), heaviest, heaviest+1), sightWalkParts-2, weigh))
+	return dealt
+}
+
+// sightHeaviestShares is what is wrong where the heaviest row dealt to the parts before the last
+// shares its part with another row, and empty where it walks alone.
+func sightHeaviestShares(dealt [][]string, seconds rowSeconds) string {
+	var others []string
+	for _, held := range dealt[:sightWalkParts-1] {
+		others = append(others, held...)
+	}
+	weigh := seconds.weigh(others)
+	heaviest, part := "", -1
+	for at, held := range dealt[:sightWalkParts-1] {
+		for _, name := range held {
+			if part < 0 || weigh(name) > weigh(heaviest) {
+				heaviest, part = name, at
+			}
+		}
+	}
+	if part < 0 || len(dealt[part]) == 1 {
+		return ""
+	}
+	return fmt.Sprintf("the heaviest row of the parts before the last, %s (%.2f s), shares %s with %d other rows, want it alone",
+		heaviest, weigh(heaviest), sightPartName(part), len(dealt[part])-1)
 }
 
 // sightWalkTally is what one part of the sight walk counted: the rows it walked, the test hooks it
@@ -645,6 +699,12 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart4(t *testing.T) { holdS
 
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart5(t *testing.T) { holdSightWalkPart(t) }
 
+func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart6(t *testing.T) { holdSightWalkPart(t) }
+
+func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart7(t *testing.T) { holdSightWalkPart(t) }
+
+func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart8(t *testing.T) { holdSightWalkPart(t) }
+
 // sightWalkTests is the sight walk's parts in their order, which testPartOf holds to
 // sightWalkParts.
 func sightWalkTests() []func(*testing.T) {
@@ -654,15 +714,19 @@ func sightWalkTests() []func(*testing.T) {
 		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart3,
 		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart4,
 		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart5,
+		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart6,
+		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart7,
+		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart8,
 	}
 }
 
 // holdSightWalkPart takes its part's place from the running test's name among the parts
 // (sightWalkTests, testPartOf), seeds a sight walk (newSightWalk), deals every row its server
-// lists to the parts, walks the rows dealt to part (walkSightPart) and holds them to the deal: the
-// server lists every row it mounts, each is dealt to one of the sightWalkParts parts, each report
-// row is one of them, and the part walks or leaves out as a test hook every row dealt to it and
-// walks each report row dealt to it.
+// lists to the parts (sightWalkDeal), walks the rows dealt to part (walkSightPart) and holds them
+// to the deal: the server lists every row it mounts, the deal deals each row to exactly one part
+// and leaves no part empty (dealProblems), the heaviest row of the parts before the last walks
+// alone (sightHeaviestShares), each report row is a listed row, and the part walks or leaves out
+// as a test hook every row dealt to it and walks each report row dealt to it.
 func holdSightWalkPart(t *testing.T) {
 	t.Parallel()
 	part := testPartOf(t, sightWalkParts, sightWalkTests())
@@ -673,27 +737,36 @@ func holdSightWalkPart(t *testing.T) {
 	if len(routes) != mounted {
 		t.Fatalf("the server lists %d rows and mounts %d, want a list of every row it mounts", len(routes), mounted)
 	}
-	dealt := make([]int, sightWalkParts)
-	unlisted, reportsHere := maps.Clone(walk.reportPaths), map[string]bool{}
+	names := make([]string, len(routes))
 	for at, route := range routes {
-		name := route.Method + " " + route.Pattern
-		to := sightWalkPartOf(at, route)
-		if to < 0 || to >= sightWalkParts {
-			t.Fatalf("%s is dealt to part %d, want one of the %d parts", name, to+1, sightWalkParts)
-		}
-		dealt[to]++
+		names[at] = route.Method + " " + route.Pattern
+	}
+	seconds := readRowSeconds(t, sightSecondsPath)
+	dealt := sightWalkDeal(names, routes, seconds)
+	if problems := dealProblems(sightSecondsPath, names, dealt, seconds, sightPartName); len(problems) != 0 {
+		t.Fatalf("the deal of the %d rows the server lists to the %d parts: %s", len(names), sightWalkParts, strings.Join(problems, "; "))
+	}
+	if problem := sightHeaviestShares(dealt, seconds); problem != "" {
+		t.Fatal(problem)
+	}
+	mine := map[string]bool{}
+	for _, name := range dealt[part] {
+		mine[name] = true
+	}
+	unlisted, reportsHere := maps.Clone(walk.reportPaths), map[string]bool{}
+	for _, name := range names {
 		if _, report := unlisted[name]; report {
 			delete(unlisted, name)
-			reportsHere[name] = to == part
+			reportsHere[name] = mine[name]
 		}
 	}
 	if len(unlisted) != 0 {
 		t.Errorf("the report rows %v are no rows the server lists, so no part walks them", slices.Sorted(maps.Keys(unlisted)))
 	}
-	tally := walkSightPart(t, walk, part)
-	if tally.walked == 0 || tally.walked+tally.hooks != dealt[part] {
+	tally := walkSightPart(t, walk, part, mine)
+	if tally.walked == 0 || tally.walked+tally.hooks != len(dealt[part]) {
 		t.Fatalf("part %d of %d walked %d rows and left out %d test hooks, want every one of the %d dealt to it of the %d the server mounts",
-			part+1, sightWalkParts, tally.walked, tally.hooks, dealt[part], mounted)
+			part+1, sightWalkParts, tally.walked, tally.hooks, len(dealt[part]), mounted)
 	}
 	for name, here := range reportsHere {
 		if _, unwalked := tally.unwalkedReports[name]; here && unwalked {
@@ -701,5 +774,5 @@ func holdSightWalkPart(t *testing.T) {
 		}
 	}
 	t.Logf("part %d of %d walked %d rows, left out %d test hooks of the %d dealt to it; %d blind; %d held by no statement yet, whose answer to a full member may name HIDDEN",
-		part+1, sightWalkParts, tally.walked, tally.hooks, dealt[part], tally.blind, len(tally.unheld))
+		part+1, sightWalkParts, tally.walked, tally.hooks, len(dealt[part]), tally.blind, len(tally.unheld))
 }
