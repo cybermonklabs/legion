@@ -35,8 +35,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"meaning_timeout, its meaning statement ended at its bound and the one keyword read after it ran, " +
 			"whether that read found hits or none; null where its meaning half did not fall back). A search canceled " +
 			"while embedding has fallback_reason embed_cancelled, status canceled and no answer. degraded is the " +
-			"mark its answer carried: embedder_unavailable, meaning_timeout or indexes_building; " +
-			"null where it answered no page or carried none. degraded_cause is the mark's cause: " +
+			"mark of the page it found: embedder_unavailable, meaning_timeout or indexes_building, kept where a " +
+			"later read of the search failed; null where it found no page or its page carried none. degraded_cause is the mark's cause: " +
 			"beside embedder_unavailable, slots_busy where every meaning slot is held, otherwise " +
 			"the fallback_reason no_embedder, embed_timeout, embed_cancelled or embed_failed; null for any other mark and where it carried none. The vector " +
 			"set its meaning statement read (embedder and text_version, both null where it read none or fell " +

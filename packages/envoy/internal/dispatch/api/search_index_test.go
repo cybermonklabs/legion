@@ -175,14 +175,6 @@ func withEmbeddingsGraphsBuiltAfter(t *testing.T, ctx context.Context, database 
 	}
 }
 
-func withMeaningVectorsFilledAfter(t testing.TB, ctx context.Context, database *store.Store, write func()) {
-	t.Helper()
-	setEmbeddingsTriggers(t, ctx, database, "disable", "meaning_vectors_insert")
-	write()
-	setEmbeddingsTriggers(t, ctx, database, "enable", "meaning_vectors_insert")
-	fillMeaningVectors(t, ctx, database)
-}
-
 func setEmbeddingsTriggers(t testing.TB, ctx context.Context, database *store.Store, action string, triggers ...string) {
 	t.Helper()
 	actions := make([]string, len(triggers))
@@ -423,8 +415,6 @@ func (tree searchPlanTree) throughCTEs(root int) []int {
 	}
 	return nodes
 }
-
-var searchIndexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Index Scan"}
 
 var searchMeaningArmKinds = map[string]string{
 	"issue": "issue", "document": "document_block", "comment": "comment_block", "ask": "ask_part", "message": "message_block",

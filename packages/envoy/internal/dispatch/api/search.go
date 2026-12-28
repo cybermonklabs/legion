@@ -785,13 +785,6 @@ func (r searchReads) left() time.Duration {
 	return r.deadline.Sub(r.clock.Now())
 }
 
-func (r searchReads) within(d time.Duration) searchReads {
-	if limit := r.clock.Now().Add(d); limit.Before(r.deadline) {
-		r.deadline = limit
-	}
-	return r
-}
-
 func (r searchReads) afterPage() searchReads {
 	if own := r.clock.Now().Add(searchAfterPageBound); own.After(r.deadline) {
 		r.deadline = own
@@ -837,7 +830,7 @@ func (s *server) openSnapshot(ctx context.Context, reads searchReads) (searchRea
 	if left < time.Millisecond {
 		return reads, model.Viewer{}, errSearchDeadlinePassed
 	}
-	tx, err := s.beginSearchScanAt(ctx, nil, left, pgx.RepeatableRead)
+	tx, err := s.beginSearchScan(ctx, nil, left)
 	if err != nil {
 		return reads, model.Viewer{}, err
 	}
@@ -948,7 +941,7 @@ func (s *server) beginKeywordRead(ctx context.Context, parameters searchParamete
 }
 
 func (s *server) beginMeaningRead(ctx context.Context, parameters searchParameters, bound time.Duration) (pgx.Tx, error) {
-	return s.beginSearchScanAt(ctx, parameters.readScan(searchMeaningScan), bound, pgx.RepeatableRead)
+	return s.beginSearchScan(ctx, parameters.readScan(searchMeaningScan), bound)
 }
 
 func (p searchParameters) readScan(scan []string) []string {
@@ -981,13 +974,9 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 }
 
 func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {
-	return s.beginSearchScanAt(ctx, scan, bound, "")
-}
-
-func (s *server) beginSearchScanAt(ctx context.Context, scan []string, bound time.Duration, isolation pgx.TxIsoLevel) (pgx.Tx, error) {
 	settings := searchScanSettings(scan, bound)
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: isolation})
+		tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 		if err != nil {
 			return nil, err
 		}

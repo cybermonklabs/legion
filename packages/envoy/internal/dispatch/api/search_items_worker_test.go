@@ -623,6 +623,9 @@ func queuedInTransaction(ctx context.Context, tx pgx.Tx, key searchItemKey) (boo
 // fails after the commit sent its item's notice, at a deferred unique check queued after the
 // write's stamp, logs no line either, and its transaction answers the commit's error.
 //
+// Last, a write through a store opened on a database whose own client_min_messages is warning logs
+// its line too: the notice that names the item reaches the store at whatever level the database sets.
+//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which the store writes its lines to.
 func TestEachSearchableWriteLogsItsCommitOnceItHasReturned(t *testing.T) {
 	logged := &logtest.Buffer{}
@@ -738,6 +741,18 @@ func TestEachSearchableWriteLogsItsCommitOnceItHasReturned(t *testing.T) {
 		if stamps := committed(key); len(stamps) > 0 {
 			t.Errorf("%s %s, whose write rolled back, logged %v", key.kind, key.id, stamps)
 		}
+	}
+
+	seedExec(t, database, "set the database's client_min_messages to warning", `do $$ begin execute format('alter database %I set client_min_messages = warning', current_database()); end $$`)
+	quiet := storetest.SecondProcess(t, database)
+	heard := searchItemKey{"comment", uuid.NewString()}
+	if err := pgx.BeginFunc(ctx, quiet.Pool, func(tx pgx.Tx) error {
+		return searchItemsRun(ctx, tx, []searchItemsStatement{insertSearchComment(heard.id, "A comment on a quiet database.")})
+	}); err != nil {
+		t.Fatalf("write a comment on a database that sends no notice: %v", err)
+	}
+	if stamps := committed(heard); len(stamps) != 1 {
+		t.Errorf("the comment written on a database whose client_min_messages is warning logged %v, want one line", stamps)
 	}
 }
 

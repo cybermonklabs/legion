@@ -336,13 +336,6 @@ func searchStatementSent(t *testing.T, statements *statementCounter, handler htt
 	return explaintest.Statement{SQL: matched[0].sql, Args: args}
 }
 
-func cutReadsMeaningStatement(t *testing.T, statements *statementCounter, handler http.Handler, target string, cut asof.Cut) explaintest.Statement {
-	t.Helper()
-	return searchStatementSent(t, statements, handler, withAsOf(t, target, cut), cut.String(), "meaning statements",
-		func(sql string) bool { return strings.Contains(sql, "meaning_message_candidates") },
-		cutRoutedPageCheck(0))
-}
-
 type cutReadsArm struct {
 	blocks, rows                float64
 	walk, checked, versionReads float64
@@ -353,12 +346,6 @@ type cutReadsArm struct {
 var cutReadsVersionTables = map[string]string{"issue": "search_text_versions"}
 
 var cutReadsWalkLevel = regexp.MustCompile(`^e(_[0-9]+)?$`)
-
-func explainSearch(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, runs int) json.RawMessage {
-	t.Helper()
-	plan, _ := explainSearchSamples(t, database, statement, scan, options, what, runs-1, 1)
-	return plan
-}
 
 const explainSearchStatement = "explain_search_statement"
 
