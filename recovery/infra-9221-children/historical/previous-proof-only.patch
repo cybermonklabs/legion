@@ -1,0 +1,100 @@
+diff --git a/packages/dispatch/BUILD.bazel b/packages/dispatch/BUILD.bazel
+index 11edef39f..b43907f5d 100644
+--- a/packages/dispatch/BUILD.bazel
++++ b/packages/dispatch/BUILD.bazel
+@@ -1620,7 +1620,7 @@ _CROSS_BUILD_EARLIER_INPUT = "safe delete: (earlier page keeps its rows: a page
+ 
+ _CROSS_BUILD_STALE_RECONNECT = "safe delete: earlier page keeps its rows: stale count-0 reconnect"
+ 
+-_CROSS_BUILD_TRANSPORT = "works against the server"
++_CROSS_BUILD_TRANSPORT = "W17 prior socket refreshes"
+ 
+ _CROSS_BUILD_STORE = "while a writer holds the document|safe delete: store across processes:"
+ 
+diff --git a/packages/dispatch/e2e/cross-build.multiprocess.e2e.ts b/packages/dispatch/e2e/cross-build.multiprocess.e2e.ts
+index 20baf05a4..4c7712afc 100644
+--- a/packages/dispatch/e2e/cross-build.multiprocess.e2e.ts
++++ b/packages/dispatch/e2e/cross-build.multiprocess.e2e.ts
+@@ -43,6 +43,7 @@ import {
+   getIssueEvents,
+   getMyState,
+   listComments,
++  patchIssue,
+   putIssueState,
+   rotateLiveSockets,
+   userHeaders,
+@@ -3810,3 +3811,74 @@ test("safe delete: earlier page keeps its rows: stale count-0 reconnect after re
+ }) => {
+   await earlierInput(browser, true);
+ });
++
++for (const newPage of [false, true]) {
++  const name = newPage ? "new" : "current";
++  test(`W17 prior socket refreshes the unread former parent on the ${name} page`, async ({ browser }) => {
++    expect(binaryB, "the prior release supplies a distinct server binary").toBeDefined();
++    const onA = { process: "a" } as const;
++    await createProject({ key: "FOLDED", name: "Folded children" }, onA);
++    const add = (title: string, parent?: string) =>
++      createIssue({ project: "FOLDED", title, ...(parent === undefined ? {} : { parent }) }, onA);
++    const root = await add("Children root");
++    const left = await add("Expanded branch", root.key);
++    const folded = await add("Folded branch", left.key);
++    const hidden = await add("Unread former parent", folded.key);
++    const moved = await add("Moving leaf", hidden.key);
++    const other = await add("Unaffected branch", root.key);
++    const kept = await add("Stays put", other.key);
++    const outside = await add("Outside the tree");
++
++    const context = await splitContext(browser, "a", "b");
++    try {
++      const page = await context.newPage();
++      await page.route((url) => url.origin === new URL(baseUrl).origin, (route) =>
++        route.continue({ headers: { ...route.request().headers(), ...pinnedTo("a") } })
++      );
++      if (newPage) {
++        await page.goto("/settings");
++        await page.getByRole("region", { name: "Preview" })
++          .getByRole("checkbox", { name: "New issue page", exact: true }).check();
++      }
++      const frames = watchLiveSocket(page);
++      const opened = (await liveSocketsProxied()).length;
++      await page.goto(`/issues/${root.key}/children`);
++      await expect(page.locator('head > script[type="module"][src^="/assets/"]')).toHaveAttribute(
++        "src", entryChunkOf(webDistOf("a"))
++      );
++      const show = (key: string) => page.getByRole("button", { name: `Show the children of ${key}`, exact: true });
++      for (const key of [left.key, other.key]) await show(key).click();
++      const foldedRow = page.locator(`li:has(> div > a[href="/issues/${folded.key}"])`);
++      const keptLink = page.locator(`a[href="/issues/${kept.key}"]`);
++      await expect(foldedRow.getByText("0/3 done", { exact: true })).toBeVisible();
++      await expect(keptLink).toBeVisible();
++      await expect.poll(() => frames.received.some(({ type }) => type === "events_start")).toBe(true);
++      expect((await liveSocketsProxied()).slice(opened).map(({ upstream }) => upstream)).toEqual(["b"]);
++      const initialReads = (await proxiedRequests()).filter(({ method, path }) => method === "GET" && path.includes("/tree?"));
++      expect(initialReads.some(({ path }) => new URL(path, baseUrl).searchParams.get("branch") === hidden.key)).toBe(false);
++      const beforeMove = (await proxiedRequests()).length;
++      await patchIssue(moved.key, { parent: outside.key }, onA);
++      const olderRemoval = () => frames.received
++        .filter((frame) => frame.type === "event")
++        .map((frame) => frame.event as { type?: string; issue_key?: string; payload?: Record<string, unknown> })
++        .find((event) => event.type === "child.removed" && event.issue_key === hidden.key && event.payload?.child_key === moved.key);
++      await expect.poll(olderRemoval, { message: "the signed older server delivers the removal" }).toBeDefined();
++      expect(olderRemoval()?.payload).not.toHaveProperty("ancestors");
++      await expect(
++        foldedRow.getByText("0/2 done", { exact: true }),
++        "the real prior socket refreshes unread former-parent progress"
++      ).toBeVisible();
++      await expect(show(folded.key)).toHaveAttribute("aria-expanded", "false");
++      await expect(keptLink).toBeVisible();
++      const branchReads = (await proxiedRequests()).slice(beforeMove).flatMap(({ method, path, upstream }) => {
++        const url = new URL(path, baseUrl);
++        if (method !== "GET" || url.pathname !== `/api/v2/issues/${root.key}/tree` || url.searchParams.get("kind") !== "issue") return [];
++        expect(upstream).toBe("a");
++        return [url.searchParams.get("branch") ?? root.key];
++      });
++      expect(branchReads.sort()).toEqual([left.key, root.key].sort());
++    } finally {
++      await context.close();
++    }
++  });
++}

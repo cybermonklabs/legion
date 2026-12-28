@@ -1,0 +1,257 @@
+{
+  "inputs": [
+    {
+      "path": "W17Behavior57.worker.sh",
+      "sha256": "baccc56739692e7b16b5fdf873bd1d4e07b8c6c137d0c11f8e2b5aea48fae899",
+      "original_sha256": "baccc56739692e7b16b5fdf873bd1d4e07b8c6c137d0c11f8e2b5aea48fae899"
+    },
+    {
+      "path": "W17Integrated57-api-0c3a3c60.worker.sh",
+      "sha256": "08196a0f6c00157c129a77b798d0f2b684e5611793aeb5d08deb5283a3a6703a",
+      "original_sha256": "08196a0f6c00157c129a77b798d0f2b684e5611793aeb5d08deb5283a3a6703a"
+    },
+    {
+      "path": "W17Integrated57-api-ef8719df.worker.sh",
+      "sha256": "ce4ba48fda6fb8161d6879906e0d98e9b716600fbeb83e4f10a5ff4ca41b05a6",
+      "original_sha256": "ce4ba48fda6fb8161d6879906e0d98e9b716600fbeb83e4f10a5ff4ca41b05a6"
+    },
+    {
+      "path": "W17Integrated57-baseline_lint-ef8719df.worker.sh",
+      "sha256": "fc0d92b4cf23ad1f27da6a60f349adfbf1f3dc3972343348a9463a63a60d9111",
+      "original_sha256": "fc0d92b4cf23ad1f27da6a60f349adfbf1f3dc3972343348a9463a63a60d9111"
+    },
+    {
+      "path": "W17Integrated57-baseline_lint_retry-ef8719df.worker.sh",
+      "sha256": "6227cc331b788f27d017b135082b365b245e86ccc860bfc22b2126579388795b",
+      "original_sha256": "6227cc331b788f27d017b135082b365b245e86ccc860bfc22b2126579388795b"
+    },
+    {
+      "path": "W17Integrated57-browser-0c3a3c60.worker.sh",
+      "sha256": "f6899eb25d2b0c915b7d0e001aa04538242aee5c24d32cd7a87b2ffd3f1b1734",
+      "original_sha256": "f6899eb25d2b0c915b7d0e001aa04538242aee5c24d32cd7a87b2ffd3f1b1734"
+    },
+    {
+      "path": "W17Integrated57-browser-ef8719df.worker.sh",
+      "sha256": "d8da2be3d70752d09cea9ff4fbee36ba03ee44fc2c39fb3f695a7ef1043b3e93",
+      "original_sha256": "d8da2be3d70752d09cea9ff4fbee36ba03ee44fc2c39fb3f695a7ef1043b3e93"
+    },
+    {
+      "path": "W17Integrated57-dashboard-ef8719df.worker.sh",
+      "sha256": "42b901064dfa9581582ccc350977ac86b86e235dd7b86bf907d8701ab7cf2533",
+      "original_sha256": "42b901064dfa9581582ccc350977ac86b86e235dd7b86bf907d8701ab7cf2533"
+    },
+    {
+      "path": "W17Integrated57-fault-0c3a3c60.worker.sh",
+      "sha256": "50200b43af022fafde0ea4937ae43e30cd1146f56c68e6d335dc7e99536d3971",
+      "original_sha256": "50200b43af022fafde0ea4937ae43e30cd1146f56c68e6d335dc7e99536d3971"
+    },
+    {
+      "path": "W17Integrated57-fault-ef8719df.worker.sh",
+      "sha256": "de4b0c28886f602abd2c90a4724c1e8e7c9665d589a1fdda0583a54366b8af98",
+      "original_sha256": "de4b0c28886f602abd2c90a4724c1e8e7c9665d589a1fdda0583a54366b8af98"
+    },
+    {
+      "path": "W17Integrated57-parent_probe-ef8719df.worker.sh",
+      "sha256": "c6c4d940353ae49fd4ed0cfbf524b2f65671269aba9c44097c0f86cb5271591a",
+      "original_sha256": "c6c4d940353ae49fd4ed0cfbf524b2f65671269aba9c44097c0f86cb5271591a"
+    },
+    {
+      "path": "W17Integrated57-quality-0c3a3c60.worker.sh",
+      "sha256": "e8db0d2e88da947fd82e4c9a960219f25daac6f5fe36cb0b62fac7b2941fa5b1",
+      "original_sha256": "e8db0d2e88da947fd82e4c9a960219f25daac6f5fe36cb0b62fac7b2941fa5b1"
+    },
+    {
+      "path": "W17Integrated57-quality-9bb921ef.worker.sh",
+      "sha256": "cb722d92d37d07b9697d89d5bdfd56cf5ba161a3ef182549b33036011c830b7a",
+      "original_sha256": "cb722d92d37d07b9697d89d5bdfd56cf5ba161a3ef182549b33036011c830b7a"
+    },
+    {
+      "path": "W17Integrated57-quality-ef8719df.worker.sh",
+      "sha256": "4b205ce0819b4dae679de87fa7c184fe250d8c4262c7364d1441dbf2a625119a",
+      "original_sha256": "4b205ce0819b4dae679de87fa7c184fe250d8c4262c7364d1441dbf2a625119a"
+    },
+    {
+      "path": "W17Integrated57-reread_fault-ef8719df.worker.sh",
+      "sha256": "733884c0b6fc65d622904bcea9b613c37cf3a7a387b28413529b76cb8a9a9892",
+      "original_sha256": "733884c0b6fc65d622904bcea9b613c37cf3a7a387b28413529b76cb8a9a9892"
+    },
+    {
+      "path": "W17Replay57.worker.sh",
+      "sha256": "a3663e7da9e0e9aa101a42afdb7caecbf9cf6287313802090d69a62f63407266",
+      "original_sha256": "a3663e7da9e0e9aa101a42afdb7caecbf9cf6287313802090d69a62f63407266"
+    },
+    {
+      "path": "W17Replay57RealClosure.worker.sh",
+      "sha256": "482ee198044d17f50c553b070036fbf106529bb8ca80c8d37bf842572acc005e",
+      "original_sha256": "482ee198044d17f50c553b070036fbf106529bb8ca80c8d37bf842572acc005e"
+    },
+    {
+      "path": "W17Replay57Record.worker.sh",
+      "sha256": "e65bc59689dc5d27c233b2e1594101ab75f3e1f78b63c3d3d55737b57d9016de",
+      "original_sha256": "e65bc59689dc5d27c233b2e1594101ab75f3e1f78b63c3d3d55737b57d9016de"
+    },
+    {
+      "path": "W17Replay57Recovery.worker.sh",
+      "sha256": "fb6b4597adc293cc74b0c3cfc2f1c9d8f45a3c84ca6a9dce7e7fbd6844f8a289",
+      "original_sha256": "fb6b4597adc293cc74b0c3cfc2f1c9d8f45a3c84ca6a9dce7e7fbd6844f8a289"
+    },
+    {
+      "path": "W17Transport57-a6edee68.worker.sh",
+      "sha256": "221737ca439c45b1e32ee0c625640f90347bb9193393cab24af1b7df0cb67331",
+      "original_sha256": "221737ca439c45b1e32ee0c625640f90347bb9193393cab24af1b7df0cb67331"
+    },
+    {
+      "path": "W17Transport57Retry-a6edee68.worker.sh",
+      "sha256": "a73905418ea47a977456dd04190d7ca19af14fbe5c1b1c93a6de4a802873023e",
+      "original_sha256": "a73905418ea47a977456dd04190d7ca19af14fbe5c1b1c93a6de4a802873023e"
+    },
+    {
+      "path": "W17Visibility57-7c8e759e.worker.sh",
+      "sha256": "217fa19bb859284c8ecb4dd7203d548b2ef2eb15f835bebe83ce904058d12d26",
+      "original_sha256": "217fa19bb859284c8ecb4dd7203d548b2ef2eb15f835bebe83ce904058d12d26"
+    },
+    {
+      "path": "W17Behavior57.py",
+      "sha256": "41d514c5d43fa5a32a72c1b9f6d8638779e2cd6eeb77b68eed6d82a0b290a6ea",
+      "original_sha256": "d99000a38bdf14184e74468ff89a4b0b810be33e634ac0e755588c0c18821d5d"
+    },
+    {
+      "path": "W17FixtureRepair57.py",
+      "sha256": "d5953c32361813ac15920fa36dfcf6271d392bd52beaf2c12632c46ffa12e7dd",
+      "original_sha256": "b71669c569d49622cc829c18e49aaecb7003c73f698fac7d740b9c703afa9b41"
+    },
+    {
+      "path": "W17Integrated57.py",
+      "sha256": "4eae4a13df7ff9b1b7c9eb52152391faa4b82ac63747f13cedf483ad8c3ad5f6",
+      "original_sha256": "6f076d6bd060822208a93127c1e318b8c865c5eba88ea0f7ca752af751f0ae47"
+    },
+    {
+      "path": "W17Replay57.py",
+      "sha256": "f4312fd67580b671eed6809ac1c210e6a2df6485cfda37cee5c22b1b14b3640b",
+      "original_sha256": "96b1186d610f6a2f2dd6eb6fbbeea64a3dd6118b96d4d3aea95266d3bcfaa042"
+    },
+    {
+      "path": "W17Transport57.py",
+      "sha256": "8dcf62e445da3b5184de7e1fdebdd85a78c8a11e91985e0641ed805f07bd5658",
+      "original_sha256": "76142773694319345ba7ab7981e8d6cdb85fcc3cb67249f0351737ced12f7fa7"
+    },
+    {
+      "path": "W17VerifyReplay57.py",
+      "sha256": "308ad974d9729b7cf015b7949cb5dabe422ab07b47c7a7f22889789070d7d98f",
+      "original_sha256": "350c8b2160af697542d7b8e09269bee768991b9123c01535d1d82f2fed6727d5"
+    },
+    {
+      "path": "W17Visibility57.py",
+      "sha256": "5ecf47709c49507dd384606ac9735b7cd344069724aaedb4581f270ddede9b7e",
+      "original_sha256": "65c1530fe42ac8d297e2cdc7d7acd109b68901995dac631cbcce14537784ea5d"
+    },
+    {
+      "path": "W17-dashboard-transport-a6edee68.patch",
+      "sha256": "b09e73b9dee5ff787a722dfc618670a2f4b6b943022cd6929ad31d2eb8477bad",
+      "original_sha256": "b09e73b9dee5ff787a722dfc618670a2f4b6b943022cd6929ad31d2eb8477bad"
+    },
+    {
+      "path": "W17-df022970-source.patch",
+      "sha256": "76678ccf2d41237c579376f6f96bbf0dabf62ff8c4479222f8d472468020cfae",
+      "original_sha256": "76678ccf2d41237c579376f6f96bbf0dabf62ff8c4479222f8d472468020cfae"
+    },
+    {
+      "path": "W17-fixture-candidate-fdf4646f-ef8719df.patch",
+      "sha256": "52394e9b2b0fd33fee1ed593b36a59b8787b9a2fb86f8f34226f0d36337e53b3",
+      "original_sha256": "52394e9b2b0fd33fee1ed593b36a59b8787b9a2fb86f8f34226f0d36337e53b3"
+    },
+    {
+      "path": "W17-integrated-fb444f57-0c3a3c60.patch",
+      "sha256": "8a9a449c9fbf8cc683b9d32cf91f59105ddc377111a48bf65c4127155d74534c",
+      "original_sha256": "8a9a449c9fbf8cc683b9d32cf91f59105ddc377111a48bf65c4127155d74534c"
+    },
+    {
+      "path": "W17-integrated-fb444f57-9bb921ef.patch",
+      "sha256": "187fc75898fad22c0ab435ff6d7aa576e0d3cc6eb43d488d97ebf00003e46335",
+      "original_sha256": "187fc75898fad22c0ab435ff6d7aa576e0d3cc6eb43d488d97ebf00003e46335"
+    },
+    {
+      "path": "W17-observed-fixture-candidate-fdf4646f-352b28ab.patch",
+      "sha256": "cebc965bb2a2aa9026ed65395e13b8ddb7381d16509e7558e06ad2fae764d532",
+      "original_sha256": "cebc965bb2a2aa9026ed65395e13b8ddb7381d16509e7558e06ad2fae764d532"
+    },
+    {
+      "path": "W17-recorded-route-09daf391.patch",
+      "sha256": "74923764f9a916f6debdcec8c78073e3766e889b73570bc63c7448db96c41f31",
+      "original_sha256": "74923764f9a916f6debdcec8c78073e3766e889b73570bc63c7448db96c41f31"
+    },
+    {
+      "path": "W17-rolling-pin.patch",
+      "sha256": "821d6ff01fa7a77edb40059c5a59bdffd330b094587f4d205401c8eb285b4f49",
+      "original_sha256": "821d6ff01fa7a77edb40059c5a59bdffd330b094587f4d205401c8eb285b4f49"
+    },
+    {
+      "path": "W17-source-c79f2488-to-5eb65b7d.patch",
+      "sha256": "77c1b4749f2d6a42e6052ce036653a9775eba067401ae77e38a38819c1c6d751",
+      "original_sha256": "77c1b4749f2d6a42e6052ce036653a9775eba067401ae77e38a38819c1c6d751"
+    },
+    {
+      "path": "W17FixtureRepair57.b5ad78fd.patch",
+      "sha256": "e1224e906188e697a64193d1ad8dc7ea6638c6bec45bc3b28e664011c77c7e43",
+      "original_sha256": "e1224e906188e697a64193d1ad8dc7ea6638c6bec45bc3b28e664011c77c7e43"
+    },
+    {
+      "path": "W17FixtureRepair57.patch",
+      "sha256": "f7664cea458f2c8609d8e0ff69636454fce83474500ab9c9390fef7a4c289794",
+      "original_sha256": "f7664cea458f2c8609d8e0ff69636454fce83474500ab9c9390fef7a4c289794"
+    },
+    {
+      "path": "historical/candidate.patch",
+      "sha256": "b074e552be840a66ebdd46e20cd6eeb9c4bc983cdd6d5eecf5ab884f5a4e1ea1",
+      "original_sha256": "b074e552be840a66ebdd46e20cd6eeb9c4bc983cdd6d5eecf5ab884f5a4e1ea1"
+    },
+    {
+      "path": "historical/control.patch",
+      "sha256": "36b6a87ecc12e97150a6d37f0d65fe6f2fedc2f6c28b079e3371311752d6d9ef",
+      "original_sha256": "36b6a87ecc12e97150a6d37f0d65fe6f2fedc2f6c28b079e3371311752d6d9ef"
+    },
+    {
+      "path": "historical/previous-control.patch",
+      "sha256": "3a0f34cf362d4bd7997383d5566b2ecbf51ff0ea88c436de23547b5de735e21f",
+      "original_sha256": "3a0f34cf362d4bd7997383d5566b2ecbf51ff0ea88c436de23547b5de735e21f"
+    },
+    {
+      "path": "historical/previous-fix.patch",
+      "sha256": "4b7de018f600016cc7c0de034ccaa8a19c840fa1d900bd6ef1d95462448f8f62",
+      "original_sha256": "4b7de018f600016cc7c0de034ccaa8a19c840fa1d900bd6ef1d95462448f8f62"
+    },
+    {
+      "path": "historical/previous-proof-only.patch",
+      "sha256": "3faa830ced0fe29f2122620152383913c52dba5acf85f8eb142ff460e8a30ad3",
+      "original_sha256": "3faa830ced0fe29f2122620152383913c52dba5acf85f8eb142ff460e8a30ad3"
+    },
+    {
+      "path": "historical/queue-control.patch",
+      "sha256": "ea74e353f402b27461c17c131eb08b38a6a258375b07fb2ec49c44460f3c99af",
+      "original_sha256": "ea74e353f402b27461c17c131eb08b38a6a258375b07fb2ec49c44460f3c99af"
+    },
+    {
+      "path": "historical/queue-fix.patch",
+      "sha256": "4b7de018f600016cc7c0de034ccaa8a19c840fa1d900bd6ef1d95462448f8f62",
+      "original_sha256": "4b7de018f600016cc7c0de034ccaa8a19c840fa1d900bd6ef1d95462448f8f62"
+    },
+    {
+      "path": "historical/queue-proof-only.patch",
+      "sha256": "25761051188c74c73be69be087b845e36f211d5ff0dc336bde5fe4412607776c",
+      "original_sha256": "25761051188c74c73be69be087b845e36f211d5ff0dc336bde5fe4412607776c"
+    },
+    {
+      "path": "historical/repair.patch",
+      "sha256": "4b7de018f600016cc7c0de034ccaa8a19c840fa1d900bd6ef1d95462448f8f62",
+      "original_sha256": "4b7de018f600016cc7c0de034ccaa8a19c840fa1d900bd6ef1d95462448f8f62"
+    },
+    {
+      "path": "historical/selector.patch",
+      "sha256": "9320207ee95c96c6ab92384f57fd0245055af544f25a35adb350fcc1e46680e4",
+      "original_sha256": "9320207ee95c96c6ab92384f57fd0245055af544f25a35adb350fcc1e46680e4"
+    }
+  ],
+  "workspace_and_runner_settings": "Set W17_REPO, W17_BUILD_KUBECONFIG, W17_BUILD_MANAGER, W17_BUILD_RUNNER, W17_BUILD_OWNER, W17_BUILD_PROJECT, W17_BUILD_NAMESPACE and W17_BUILD_CLASS before running the relevant generator.",
+  "manifests_and_native_archives": "Job manifests and native results are retained separately.",
+  "omitted_input_names": []
+}

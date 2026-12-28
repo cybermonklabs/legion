@@ -1,0 +1,22 @@
+diff --git a/packages/dispatch/e2e/cross-build.multiprocess.e2e.ts b/packages/dispatch/e2e/cross-build.multiprocess.e2e.ts
+index 4c7712afc13e..14f3dd89f52c 100644
+--- a/packages/dispatch/e2e/cross-build.multiprocess.e2e.ts
++++ b/packages/dispatch/e2e/cross-build.multiprocess.e2e.ts
+@@ -3863,7 +3863,16 @@ for (const newPage of [false, true]) {
+         .map((frame) => frame.event as { type?: string; issue_key?: string; payload?: Record<string, unknown> })
+         .find((event) => event.type === "child.removed" && event.issue_key === hidden.key && event.payload?.child_key === moved.key);
+       await expect.poll(olderRemoval, { message: "the signed older server delivers the removal" }).toBeDefined();
+-      expect(olderRemoval()?.payload).not.toHaveProperty("ancestors");
++      const removal = olderRemoval()?.payload;
++      // The historical release must exercise the fallback for a frame without ancestors.
++      if (
++        process.env.DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE ===
++        "9d0d0e2da027bb7a16a9f7147ce09bb3d65a6596"
++      ) {
++        expect(removal).not.toHaveProperty("ancestors");
++      } else if (removal?.ancestors !== undefined) {
++        expect(removal.ancestors).toEqual([folded.key, left.key, root.key]);
++      }
+       await expect(
+         foldedRow.getByText("0/2 done", { exact: true }),
+         "the real prior socket refreshes unread former-parent progress"

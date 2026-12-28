@@ -1,0 +1,78 @@
+diff --git a/packages/dispatch/e2e/__recordings__/stub/issue-header-layout/every-issue-tab-lies-inside-the-tab-list-and-the-viewport-and-opens-its-panel-at-360-and-1280-px.har b/packages/dispatch/e2e/__recordings__/stub/issue-header-layout/every-issue-tab-lies-inside-the-tab-list-and-the-viewport-and-opens-its-panel-at-360-and-1280-px.har
+index 9988b8aa1..cdadb4888 100644
+--- a/packages/dispatch/e2e/__recordings__/stub/issue-header-layout/every-issue-tab-lies-inside-the-tab-list-and-the-viewport-and-opens-its-panel-at-360-and-1280-px.har
++++ b/packages/dispatch/e2e/__recordings__/stub/issue-header-layout/every-issue-tab-lies-inside-the-tab-list-and-the-viewport-and-opens-its-panel-at-360-and-1280-px.har
+@@ -7377,6 +7377,73 @@
+           "status": 200,
+           "statusText": "OK"
+         }
++      },
++      {
++        "request": {
++          "headers": [
++            {
++              "name": "Accept",
++              "value": "*/*"
++            },
++            {
++              "name": "Accept-Language",
++              "value": "en-US"
++            },
++            {
++              "name": "Dispatch-Trees",
++              "value": "1"
++            },
++            {
++              "name": "Dispatch-Web-Build",
++              "value": "/assets/index-pmNfFK9s.js"
++            },
++            {
++              "name": "Dispatch-Web-Capabilities",
++              "value": "document-delete,send-at-commit"
++            }
++          ],
++          "method": "GET",
++          "url": "http://dispatch.stub/api/v2/issues/CORE-1/tree?branch=CORE-1&kind=issue"
++        },
++        "response": {
++          "content": {
++            "mimeType": "application/json",
++            "size": 6196,
++            "text": "{\"issue\":\"CORE-1\",\"converted\":false,\"documents\":null,\"nodes\":[{\"child_count\":0,\"child\":{\"key\":\"CORE-2\",\"title\":\"Seed the local corpus\",\"status\":\"triage\",\"subtree_done\":0,\"subtree_total\":1,\"active_at\":\"2026-12-28T18:53:58.642203Z\",\"external_links\":[],\"blockers\":[]},\"kind\":\"issue\",\"id\":\"CORE-2\",\"supertag\":\"issue\",\"role\":\"tree\",\"parent\":{\"kind\":\"issue\",\"id\":\"CORE-1\",\"supertag\":\"issue\",\"first_line\":\"\"},\"rank\":null,\"author\":[],\"state\":\"live\",\"visibility\":\"project\",\"made_at\":null,\"attributes\":{},\"text\":\"Seed the local corpus\",\"text_tree\":{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Seed the local corpus\"}]}]}},{\"child_count\":0,\"child\":{\"key\":\"CORE-6217\",\"title\":\"Child 1: one surface of the layout rule - measured on production at every width from 360 to 1920 pixels, where\",\"status\":\"todo\",\"subtree_done\":0,\"subtree_total\":1,\"active_at\":\"2026-12-28T18:54:01.210899Z\",\"external_links\":[{\"url\":\"https://docs.example.com/dispatch/child-1/the-layout-rule-and-its-browser-test-1\",\"kind\":\"url\"},{\"url\":\"https://docs.example.com/dispatch/child-1/the-layout-rule-and-its-browser-test-2\",\"kind\":\"url\"},{\"url\":\"https://docs.example.com/dispatch/child-1/the-layout-rule-and-its-browser-test-3\",\"kind\":\"url\"},{\"url\":\"https://docs.example.com/dispatch/child-1/the-layout-rule-and-its-browser-test-4\",\"kind\":\"url\"},{\"url\":\"https://docs.example.com/dispatch/child-1/the-layout-rule-and-its-browser-test-5\",\"kind\":\"url\"},{\"url\":\"https://docs.example.com/dispatch/child-1/the-layout-rule-and-its-browser-test-6\",\"kind\":\"url\"},{\"url\":\"https://docs.example.com/dispatch/child-1/the-layout-rule-and-its-browser-test-7\",\"kind\":\"url\"},{\"url\":\"https://docs.example.com/dispatch/child-1/the-layout-rule-and-its-browser-test-8\",\"kind\":\"url\"},{\"url\":\"https://github.com/acme/layout-stress/pull/16\",\"kind\":\"github_pr\"},{\"url\":\"https://github.com/acme/layout-stress/pull/17\",\"kind\":\"github_pr\"},{\"url\":\"https://github.com/acme/layout-stress/pull/18\",\"kind\":\"github_pr\"},{\"url\":\"https://github.com/acme/layout-stress/pull/19\",\"kind\":\"github_pr\"}],\"blockers\":[]},\"kind\":\"issue\",\"id\":\"CORE-6217\",\"supertag\":\"issue\",\"role\":\"tree\",\"parent\":{\"kind\":\"issue\",\"id\":\"CORE-1\",\"supertag\":\"issue\",\"first_line\":\"\"},\"rank\":null,\"author\":[],\"state\":\"live\",\"visibility\":\"project\",\"made_at\":null,\"attributes\":{},\"text\":\"Child 1: one surface of the layout rule - measured on production at every width from 360 to 1920 pixels, where\",\"text_tree\":{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Child 1: one surface of the layout rule - measured on production at every width from 360 to 1920 pixels, where\"}]}]}},{\"child_count\":0,\"child\":{\"key\":\"CORE-6218\",\"title\":\"Child 2: one surface of the layout rule - measured on production at every width from 360 to 1920 pixels, where\",\"status\":\"in_progress\",\"subtree_done\":0,\"subtree_total\":1,\"active_at\":\"2026-12-28T18:54:01.233045Z\",\"external_links\":[{\"url\":\"https://github.com/acme/layout-stress/pull/20\",\"kind\":\"github_pr\"},{\"url\":\"https://github.com/acme/layout-stress/pull/21\",\"kind\":\"github_pr\"},{\"url\":\"https://github.com/acme/layout-stress/pull/22\",\"kind\":\"github_pr\"},{\"url\":\"https://github.com/acme/layout-stress/pull/23\",\"kind\":\"github_pr\"}],\"blockers\":[]},\"kind\":\"issue\",\"id\":\"CORE-6218\",\"supertag\":\"issue\",\"role\":\"tree\",\"parent\":{\"kind\":\"issue\",\"id\":\"CORE-1\",\"supertag\":\"issue\",\"first_line\":\"\"},\"rank\":null,\"author\":[],\"state\":\"live\",\"visibility\":\"project\",\"made_at\":null,\"attributes\":{},\"text\":\"Child 2: one surface of the layout rule - measured on production at every width from 360 to 1920 pixels, where\",\"text_tree\":{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Child 2: one surface of the layout rule - measured on production at every width from 360 to 1920 pixels, where\"}]}]}},{\"child_count\":0,\"child\":{\"key\":\"CORE-6219\",\"title\":\"Child 3: one surface of the layout rule - measured on production at every width from 360 to 1920 pixels, where\",\"status\":\"todo\",\"subtree_done\":0,\"subtree_total\":1,\"active_at\":\"2026-12-28T18:54:01.254957Z\",\"external_links\":[{\"url\":\"https://github.com/acme/layout-stress/pull/24\",\"kind\":\"github_pr\"},{\"url\":\"https://github.com/acme/layout-stress/pull/25\",\"kind\":\"github_pr\"},{\"url\":\"https://github.com/acme/layout-stress/pull/26\",\"kind\":\"github_pr\"},{\"url\":\"https://github.com/acme/layout-stress/pull/27\",\"kind\":\"github_pr\"}],\"blockers\":[]},\"kind\":\"issue\",\"id\":\"CORE-6219\",\"supertag\":\"issue\",\"role\":\"tree\",\"parent\":{\"kind\":\"issue\",\"id\":\"CORE-1\",\"supertag\":\"issue\",\"first_line\":\"\"},\"rank\":null,\"author\":[],\"state\":\"live\",\"visibility\":\"project\",\"made_at\":null,\"attributes\":{},\"text\":\"Child 3: one surface of the layout rule - measured on production at every width from 360 to 1920 pixels, where\",\"text_tree\":{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Child 3: one surface of the layout rule - measured on production at every width from 360 to 1920 pixels, where\"}]}]}},{\"child_count\":0,\"child\":{\"key\":\"CORE-6220\",\"title\":\"Child 4: one surface of the layout rule - measured on production at every width from 360 to 1920 pixels, where\",\"status\":\"in_progress\",\"subtree_done\":0,\"subtree_total\":1,\"active_at\":\"2026-12-28T18:54:01.311903Z\",\"external_links\":[{\"url\":\"https://github.com/acme/layout-stress/pull/28\",\"kind\":\"github_pr\"},{\"url\":\"https://github.com/acme/layout-stress/pull/29\",\"kind\":\"github_pr\"},{\"url\":\"https://github.com/acme/layout-stress/pull/30\",\"kind\":\"github_pr\"},{\"url\":\"https://github.com/acme/layout-stress/pull/31\",\"kind\":\"github_pr\"}],\"blockers\":[]},\"kind\":\"issue\",\"id\":\"CORE-6220\",\"supertag\":\"issue\",\"role\":\"tree\",\"parent\":{\"kind\":\"issue\",\"id\":\"CORE-1\",\"supertag\":\"issue\",\"first_line\":\"\"},\"rank\":null,\"author\":[],\"state\":\"live\",\"visibility\":\"project\",\"made_at\":null,\"attributes\":{},\"text\":\"Child 4: one surface of the layout rule - measured on production at every width from 360 to 1920 pixels, where\",\"text_tree\":{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Child 4: one surface of the layout rule - measured on production at every width from 360 to 1920 pixels, where\"}]}]}}],\"document_nodes\":[],\"tuples\":[],\"cursor\":null,\"remaining\":null,\"comments_before\":null}\n"
++          },
++          "headers": [
++            {
++              "name": "Cache-Control",
++              "value": "private, no-cache"
++            },
++            {
++              "name": "Content-Type",
++              "value": "application/json"
++            },
++            {
++              "name": "Etag",
++              "value": "\"25097e702a7630325d4aa20570a09b8c7a3be53eb3bb47174d21473acfc468e3\""
++            },
++            {
++              "name": "Link",
++              "value": "</api/v2/openapi>; rel=\"service-desc\""
++            },
++            {
++              "name": "Vary",
++              "value": "Accept-Encoding"
++            },
++            {
++              "name": "Vary",
++              "value": "Dispatch-Trees"
++            },
++            {
++              "name": "X-Content-Type-Options",
++              "value": "nosniff"
++            }
++          ],
++          "status": 200,
++          "statusText": "OK"
++        }
+       }
+     ],
+     "version": "1.2"

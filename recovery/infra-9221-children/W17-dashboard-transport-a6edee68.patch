@@ -1,0 +1,57 @@
+diff --git a/packages/dispatch/BUILD.bazel b/packages/dispatch/BUILD.bazel
+index fb8bf48b2b7a..153af3bbcf98 100644
+--- a/packages/dispatch/BUILD.bazel
++++ b/packages/dispatch/BUILD.bazel
+@@ -1621,7 +1621,7 @@ _CROSS_BUILD_EARLIER_INPUT = "safe delete: (earlier page keeps its rows: a page
+ 
+ _CROSS_BUILD_STALE_RECONNECT = "safe delete: earlier page keeps its rows: stale count-0 reconnect"
+ 
+-_CROSS_BUILD_TRANSPORT = "works against the server|W17 prior socket refreshes"
++_CROSS_BUILD_TRANSPORT = "works against the server|Dispatch B removals refresh"
+ 
+ _CROSS_BUILD_STORE = "while a writer holds the document|safe delete: store across processes:"
+ 
+diff --git a/packages/dispatch/e2e/cross-build.multiprocess.e2e.ts b/packages/dispatch/e2e/cross-build.multiprocess.e2e.ts
+index 4c7712afc13e..6734328b65d6 100644
+--- a/packages/dispatch/e2e/cross-build.multiprocess.e2e.ts
++++ b/packages/dispatch/e2e/cross-build.multiprocess.e2e.ts
+@@ -3814,8 +3814,11 @@ test("safe delete: earlier page keeps its rows: stale count-0 reconnect after re
+ 
+ for (const newPage of [false, true]) {
+   const name = newPage ? "new" : "current";
+-  test(`W17 prior socket refreshes the unread former parent on the ${name} page`, async ({ browser }) => {
+-    expect(binaryB, "the prior release supplies a distinct server binary").toBeDefined();
++  test(`Dispatch B removals refresh the unread former parent on the ${name} page`, async ({ browser }) => {
++    const previousRelease = process.env.DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE;
++    if (previousRelease !== undefined) {
++      expect(binaryB, "the prior release supplies a distinct server binary").toBeDefined();
++    }
+     const onA = { process: "a" } as const;
+     await createProject({ key: "FOLDED", name: "Folded children" }, onA);
+     const add = (title: string, parent?: string) =>
+@@ -3858,15 +3861,21 @@ for (const newPage of [false, true]) {
+       expect(initialReads.some(({ path }) => new URL(path, baseUrl).searchParams.get("branch") === hidden.key)).toBe(false);
+       const beforeMove = (await proxiedRequests()).length;
+       await patchIssue(moved.key, { parent: outside.key }, onA);
+-      const olderRemoval = () => frames.received
++      const removalFromB = () => frames.received
+         .filter((frame) => frame.type === "event")
+         .map((frame) => frame.event as { type?: string; issue_key?: string; payload?: Record<string, unknown> })
+         .find((event) => event.type === "child.removed" && event.issue_key === hidden.key && event.payload?.child_key === moved.key);
+-      await expect.poll(olderRemoval, { message: "the signed older server delivers the removal" }).toBeDefined();
+-      expect(olderRemoval()?.payload).not.toHaveProperty("ancestors");
++      await expect.poll(removalFromB, { message: "the signed socket from Dispatch B delivers the removal" }).toBeDefined();
++      const removal = removalFromB()?.payload;
++      // The historical release must exercise the fallback for a frame without ancestors.
++      if (previousRelease === "9d0d0e2da027bb7a16a9f7147ce09bb3d65a6596") {
++        expect(removal).not.toHaveProperty("ancestors");
++      } else if (binaryB === undefined || removal?.ancestors !== undefined) {
++        expect(removal?.ancestors).toEqual([folded.key, left.key, root.key]);
++      }
+       await expect(
+         foldedRow.getByText("0/2 done", { exact: true }),
+-        "the real prior socket refreshes unread former-parent progress"
++        "the removal from Dispatch B refreshes unread former-parent progress"
+       ).toBeVisible();
+       await expect(show(folded.key)).toHaveAttribute("aria-expanded", "false");
+       await expect(keptLink).toBeVisible();

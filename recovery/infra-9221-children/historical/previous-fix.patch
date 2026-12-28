@@ -1,0 +1,430 @@
+diff --git a/packages/dispatch/web/src/__tests__/responsive-shell.test.tsx b/packages/dispatch/web/src/__tests__/responsive-shell.test.tsx
+index 8f1c67ecf..2f2ee5e40 100644
+--- a/packages/dispatch/web/src/__tests__/responsive-shell.test.tsx
++++ b/packages/dispatch/web/src/__tests__/responsive-shell.test.tsx
+@@ -2,6 +2,7 @@ import { afterEach, beforeAll, expect, spyOn } from "bun:test";
+ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+ import userEvent from "@testing-library/user-event";
++import { http } from "msw";
+ import { MemoryRouter } from "react-router-dom";
+ 
+ import { ApiError, api } from "../api/client";
+@@ -9,10 +10,12 @@ import type { Agent, IssueDetails, UserAgentState } from "../api/types";
+ import { AuthGate } from "../app";
+ import { CONTROL } from "../components/control-names";
+ import { armHeldControl, pressArmed, pressOfWrite, pressWriteOut } from "../components/focus-place";
++import { childBranchPage } from "./child-branch-fixture";
+ import { controlBar } from "./chips-line";
+ import { commentThreadPage } from "./comment-fixture";
+ import { jump, onFakeClock } from "./fake-clock";
+ import { nextFrame } from "./frames";
++import { answerRequests } from "./network";
+ import { statesOf } from "./registry-states";
+ import { installResizeObserver } from "./scroll-box";
+ import { answerAgentStates } from "./send-answers";
+@@ -186,6 +189,11 @@ function renderShellAt(
+     "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
+   });
+   api.getIssue = readIssue;
++  answerRequests(
++    http.get(`/api/v2/issues/${issue.key}/tree`, () =>
++      Response.json(childBranchPage(issue.key, []))
++    )
++  );
+   api.getAsksWaitingCount = async () => ({ count: waiting });
+   api.listProjects = async () => [
+     {
+diff --git a/packages/dispatch/web/src/api/event-feed.ts b/packages/dispatch/web/src/api/event-feed.ts
+index 9f08d11fa..fe47ae6f3 100644
+--- a/packages/dispatch/web/src/api/event-feed.ts
++++ b/packages/dispatch/web/src/api/event-feed.ts
+@@ -12,6 +12,7 @@ import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
+ import { markCorrectedPost } from "./corrected-post";
+ import { requireEventReload } from "./event-compatibility";
+ import { askThreadsIssue, eventRefreshTargets, unknownEventTargets } from "./event-refresh";
++import { readLegacyChildRemovalAncestors, removeCachedChildRow } from "./issue-child-branch";
+ import { liveSocketFor } from "./live-socket";
+ import { inboxQuery } from "./queries";
+ import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
+@@ -120,6 +121,7 @@ export function useEventFeed({
+ 
+   useEffect(() => {
+     const signedIn = queryClient.getQueryData<AuthenticatedUser>(["whoami"]);
++    const stopChildAncestry = new AbortController();
+     let cursor = signedIn === undefined ? null : eventPosition(signedIn.event_head);
+     let flush: number | undefined;
+     let pendingAll = false;
+@@ -214,6 +216,13 @@ export function useEventFeed({
+           return;
+         }
+         try {
++          if (event.type === "child.removed") {
++            removeCachedChildRow(queryClient, event);
++            const { signal } = stopChildAncestry;
++            void readLegacyChildRemovalAncestors(queryClient, event, signal).then((found) => {
++              if (!signal.aborted && found.length > 0) queueRefresh(found);
++            });
++          }
+           prependEventToLog(queryClient, event);
+           hearLiveEvent(queryClient, event, viewer);
+           markCorrectedPost(queryClient, event, viewer);
+@@ -230,6 +239,7 @@ export function useEventFeed({
+ 
+     return () => {
+       stop();
++      stopChildAncestry.abort();
+       stopFocus();
+       window.clearTimeout(flush);
+       window.clearTimeout(wholeCacheTrailing);
+diff --git a/packages/dispatch/web/src/api/issue-child-branch.ts b/packages/dispatch/web/src/api/issue-child-branch.ts
+index ccb8ed183..e983227c9 100644
+--- a/packages/dispatch/web/src/api/issue-child-branch.ts
++++ b/packages/dispatch/web/src/api/issue-child-branch.ts
+@@ -1,5 +1,5 @@
+ import type { IssueTreeRead } from "@legion/contracts/dispatch-api-v2";
+-import { type QueryClient, useInfiniteQuery } from "@tanstack/react-query";
++import { type InfiniteData, type QueryClient, useInfiniteQuery } from "@tanstack/react-query";
+ import { useMemo } from "react";
+ 
+ import { api } from "./client";
+@@ -94,6 +94,66 @@ function formerChain(client: QueryClient, key: string): ReadonlySet<string> {
+   return chain;
+ }
+ 
++export function removeCachedChildRow(
++  client: QueryClient,
++  event: Extract<DispatchEvent, { type: "child.removed" }>
++): void {
++  const child = event.payload.child_key;
++  if (event.issue_key === null || typeof child !== "string") return;
++  for (const branch of client.getQueryCache().findAll({
++    queryKey: [...childBranchKey, event.issue_key],
++  })) {
++    if (branch.state.fetchStatus !== "idle") void branch.cancel({ revert: true });
++    if (!pagesHold(branch.state.data, child)) continue;
++    const pages = branch.state.data as InfiniteData<IssueTreeRead>;
++    const stale = branch.state.isInvalidated;
++    client.setQueryData<InfiniteData<IssueTreeRead>>(branch.queryKey, {
++      ...pages,
++      pages: pages.pages.map((page) => ({
++        ...page,
++        nodes: page.nodes.filter((node) => node.child?.key !== child),
++      })),
++    });
++    if (stale) branch.invalidate();
++  }
++}
++
++export async function readLegacyChildRemovalAncestors(
++  client: QueryClient,
++  event: Extract<DispatchEvent, { type: "child.removed" }>,
++  signal: AbortSignal
++): Promise<RefreshTarget[]> {
++  const key = event.issue_key;
++  if (key === null || Array.isArray(event.payload.ancestors)) return [];
++  const cached = client.getQueryCache().findAll({ queryKey: childBranchKey });
++  if (cached.length === 0) return [];
++  const chain = formerChain(client, key);
++  const visited = new Set(chain);
++  const targets: RefreshTarget[] = [];
++  let item = [...chain].at(-1);
++  while (item !== undefined && !signal.aborted) {
++    const detail = client.getQueryState<IssueDetails>(["issue", item]);
++    if (detail?.data?.parent === null && !detail.isInvalidated) break;
++    const response = await api
++      .get(
++        "/api/v2/issues/{key}",
++        { key: item },
++        { exclude: ["artifacts"] },
++        { signal, trees: false }
++      )
++      .catch(() => undefined);
++    const parent = response?.parent;
++    if (typeof parent !== "string" || visited.has(parent)) break;
++    for (const ancestor of formerChain(client, parent)) {
++      if (visited.has(ancestor)) continue;
++      visited.add(ancestor);
++      item = ancestor;
++      targets.push({ queryKey: [...childBranchKey, ancestor] });
++    }
++  }
++  return targets;
++}
++
+ export function refreshChildIssuePages(event: DispatchEvent): RefreshTarget[] {
+   const key = event.issue_key;
+   if (
+@@ -110,13 +170,15 @@ export function refreshChildIssuePages(event: DispatchEvent): RefreshTarget[] {
+   // A move also emits child.removed on the former parent, including a move that closes
+   // the child. No child page needs to contain the moved key for that event to reach us.
+   const removed = event.type === "child.removed";
+-  const moved =
+-    (event.type === "issue.updated" || event.type === "issue.closed") &&
+-    event.payload.changed?.includes("parent") === true;
++  const issueWrite = event.type === "issue.updated" || event.type === "issue.closed";
++  const changed = issueWrite ? event.payload.changed : undefined;
++  const moved = changed?.includes("parent") === true;
+   const ancestors = Array.isArray(event.payload.ancestors) ? event.payload.ancestors : undefined;
++  const titleOnly =
++    event.type === "issue.updated" && changed?.length === 1 && changed[0] === "title";
+   if (!removed && ancestors === undefined) return [{ queryKey: childBranchKey }];
+   const parents = new Set([
+-    key,
++    ...(titleOnly ? [] : [key]),
+     ...(ancestors ?? []).filter((item): item is string => typeof item === "string"),
+   ]);
+   const targets: RefreshTarget[] = [...parents].map((parent) => ({
+@@ -137,7 +199,10 @@ export function refreshChildIssuePages(event: DispatchEvent): RefreshTarget[] {
+       },
+     });
+   }
+-  if (event.type === "issue.updated" || event.type === "issue.closed") {
++  if (
++    issueWrite &&
++    (!Array.isArray(changed) || changed.includes("title") || changed.includes("status"))
++  ) {
+     targets.push({
+       queryKey: childBranchKey,
+       when: (data) =>
+diff --git a/packages/dispatch/web/src/features/issue-page/IssueChildren.tsx b/packages/dispatch/web/src/features/issue-page/IssueChildren.tsx
+index 9644e32c1..77ca14244 100644
+--- a/packages/dispatch/web/src/features/issue-page/IssueChildren.tsx
++++ b/packages/dispatch/web/src/features/issue-page/IssueChildren.tsx
+@@ -5,7 +5,7 @@ import type { IssueChild } from "../../api/types";
+ import { HolderLine } from "../../components/list/holder";
+ import { StatusWord } from "../../components/list/status";
+ import { pageKindTag } from "../../theme/classes";
+-import { pageQuietText } from "../../theme/shell-classes";
++import { pageInkText, pageQuietText } from "../../theme/shell-classes";
+ import { ChildBlockers } from "../issue/ChildRows";
+ import { buildIssuePath } from "../refs/page-routes";
+ import { PAGE_WORDS } from "./NoTooltips";
+@@ -45,8 +45,15 @@ export function ChildIssueFacts({
+       data-child-status={child.status}
+     >
+       <StatusWord status={child.status} wording="page" words={PAGE_WORDS} {...pageChrome} />
+-      <ChildBlockers child={child} tabStops={tabStops} />
+-      {}
++      {" · "}
++      <span>
++        {child.subtree_done}/{child.subtree_total} done
++      </span>
++      <ChildBlockers
++        child={child}
++        linkClass={`dispatch-inline-link underline decoration-page-bullet underline-offset-[3px] ${pageInkText}`}
++        tabStops={tabStops}
++      />
+       {child.claim == null ? null : <HolderLine claim={child.claim} words={PAGE_WORDS} />}
+     </span>
+   );
+diff --git a/packages/dispatch/web/src/features/issue/ChildRows.tsx b/packages/dispatch/web/src/features/issue/ChildRows.tsx
+index 31184c893..f49799678 100644
+--- a/packages/dispatch/web/src/features/issue/ChildRows.tsx
++++ b/packages/dispatch/web/src/features/issue/ChildRows.tsx
+@@ -20,9 +20,11 @@ export const ChildBranchOwner = createContext<string | undefined>(undefined);
+ 
+ export function ChildBlockers({
+   child,
++  linkClass = `${linkText} ${linkHoverText}`,
+   tabStops = true,
+ }: {
+   child: IssueChild;
++  linkClass?: string;
+   tabStops?: boolean;
+ }): ReactNode {
+   const blockers = openChildBlockers(child);
+@@ -37,7 +39,7 @@ export function ChildBlockers({
+         <span className="inline-flex flex-wrap items-baseline gap-x-1" key={key}>
+           {index === 0 ? null : ", "}
+           <Link
+-            className={`min-w-0 [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
++            className={`min-w-0 [overflow-wrap:anywhere] ${linkClass}`}
+             tabIndex={tabStops ? undefined : -1}
+             to={buildIssuePath({ key, kind: "issue" })}
+             {...referenceTriggerProps({ key, kind: "issue" })}
+@@ -129,12 +131,13 @@ export function ChildRows({
+   return (
+     <ul
+       aria-label="Child issues"
+-      className={
+-        level === 0 ? "min-w-0 space-y-2" : "ml-3 min-w-0 border-l border-page-line pl-2"
+-      }
++      className={level === 0 ? "min-w-0 space-y-2" : "ml-3 min-w-0 border-l border-page-line pl-2"}
+     >
+       {items.map((child, index) => (
+-        <li className={level === 0 ? `min-w-0 rounded-lg p-3 ${card}` : "min-w-0 py-2"} key={child.key}>
++        <li
++          className={level === 0 ? `min-w-0 rounded-lg p-3 ${card}` : "min-w-0 py-2"}
++          key={child.key}
++        >
+           <div
+             className={`flex flex-wrap gap-x-3 gap-y-1 ${level === 0 ? "items-center" : "items-baseline"}`}
+           >
+diff --git a/packages/envoy/internal/dispatch/api/event_parent_visibility_test.go b/packages/envoy/internal/dispatch/api/event_parent_visibility_test.go
+index 985096c63..572fecdac 100644
+--- a/packages/envoy/internal/dispatch/api/event_parent_visibility_test.go
++++ b/packages/envoy/internal/dispatch/api/event_parent_visibility_test.go
+@@ -268,6 +268,7 @@ func TestChildRemovalReplaysAndRereadsAfterAccessChanges(t *testing.T) {
+ 	t.Parallel()
+ 	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context()})
+ 	root := rig.issue(t, brokerTestProject, "Visible ancestor", nil)
++	newRoot := rig.issue(t, brokerTestProject, "New visible ancestor", nil)
+ 	middle := rig.issue(t, privateTestProject, "Private ancestor", map[string]any{"parent": root})
+ 	parent := rig.issue(t, brokerTestProject, "Visible parent", map[string]any{"parent": middle})
+ 	child := rig.issue(t, brokerTestProject, "Departing child", map[string]any{"parent": parent})
+@@ -292,6 +293,9 @@ func TestChildRemovalReplaysAndRereadsAfterAccessChanges(t *testing.T) {
+ 	if len(frames) != 1 || !strings.Contains(string(frames[0].wire.Event), middle) {
+ 		t.Fatalf("expected one queued removal naming %s before revocation, got %+v", middle, frames)
+ 	}
++	requireTaken(t, "move the private ancestor after the removal was queued",
++		rig.asPerson(t, http.MethodPatch, "/api/v2/issues/"+middle,
++			map[string]any{"parent": newRoot}), http.StatusOK)
+ 	rig.makePrivate(t)
+ 	requireTaken(t, "read the ancestor after revocation",
+ 		rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+middle, nil), http.StatusNotFound)
+@@ -308,8 +312,8 @@ func TestChildRemovalReplaysAndRereadsAfterAccessChanges(t *testing.T) {
+ 			t.Fatal(err)
+ 		}
+ 		if event.IssueKey != parent || event.Payload.Child != child || len(event.Payload.Ancestors) != 1 ||
+-			event.Payload.Ancestors[0] != root || strings.Contains(string(frame.Event), middle) {
+-			t.Fatalf("removal must name parent %s, child %s and only ancestor %s: %s", parent, child, root, frame.Event)
++			event.Payload.Ancestors[0] != newRoot || strings.Contains(string(frame.Event), middle) {
++			t.Fatalf("removal must name parent %s, child %s and only the current visible ancestor %s: %s", parent, child, newRoot, frame.Event)
+ 		}
+ 	}
+ 	t.Run("replay", func(t *testing.T) {
+diff --git a/packages/envoy/internal/dispatch/api/event_visibility.go b/packages/envoy/internal/dispatch/api/event_visibility.go
+index 371c0495c..5f9371464 100644
+--- a/packages/envoy/internal/dispatch/api/event_visibility.go
++++ b/packages/envoy/internal/dispatch/api/event_visibility.go
+@@ -22,6 +22,26 @@ func (s *server) eventSeesUnknownReplySource(ctx context.Context, viewer model.V
+ 	})
+ }
+ 
++func socketChildEventVisible(event model.Event, viewer model.Viewer) bool {
++	if !contracts.IsDispatchChildEvent(event.Type) {
++		return true
++	}
++	raw, ok := event.Payload.(json.RawMessage)
++	if !ok {
++		return false
++	}
++	var fields map[string]json.RawMessage
++	if err := json.Unmarshal(raw, &fields); err != nil {
++		return false
++	}
++	var child string
++	if err := json.Unmarshal(fields[contracts.DispatchChildKeyField], &child); err != nil {
++		return false
++	}
++	project, valid := contracts.IssueProject(child)
++	return valid && slices.Contains(viewer.Sees, project)
++}
++
+ func projectEventRelationships(event *model.Event, viewer model.Viewer, seesUnknownReplySource func() bool) (bool, error) {
+ 	if contracts.IsDispatchChildEvent(event.Type) {
+ 		hidden := projectChildEventParent(event, viewer)
+@@ -32,26 +52,39 @@ func projectEventRelationships(event *model.Event, viewer model.Viewer, seesUnkn
+ 		if !ok {
+ 			return false, fmt.Errorf("event %d has no JSON payload to project", event.ID)
+ 		}
+-		var removal struct {
+-			Child     string   `json:"child_key"`
+-			Ancestors []string `json:"ancestors,omitzero"`
+-		}
+-		if err := json.Unmarshal(raw, &removal); err != nil {
++		var fields map[string]json.RawMessage
++		if err := json.Unmarshal(raw, &fields); err != nil {
+ 			return false, fmt.Errorf("decode removal %d: %w", event.ID, err)
+ 		}
+-		count := len(removal.Ancestors)
++		chain, hasChain := fields["ancestors"]
++		if !hasChain {
++			return hidden, nil
++		}
++		var ancestors []string
++		if err := json.Unmarshal(chain, &ancestors); err != nil {
++			return false, fmt.Errorf("decode removal %d ancestors: %w", event.ID, err)
++		}
++		count := len(ancestors)
+ 		if hidden {
+-			removal.Ancestors = nil
++			ancestors = nil
+ 		} else {
+-			removal.Ancestors = slices.DeleteFunc(removal.Ancestors, func(key string) bool {
++			ancestors = slices.DeleteFunc(ancestors, func(key string) bool {
+ 				project, valid := contracts.IssueProject(key)
+ 				return !valid || !slices.Contains(viewer.Sees, project)
+ 			})
+ 		}
+-		if len(removal.Ancestors) == count {
++		if len(ancestors) == 0 {
++			delete(fields, "ancestors")
++		} else if len(ancestors) == count {
+ 			return hidden, nil
++		} else {
++			encoded, err := json.Marshal(ancestors)
++			if err != nil {
++				return false, fmt.Errorf("project removal %d ancestors: %w", event.ID, err)
++			}
++			fields["ancestors"] = encoded
+ 		}
+-		projected, err := json.Marshal(removal)
++		projected, err := json.Marshal(fields)
+ 		if err != nil {
+ 			return false, fmt.Errorf("project removal %d: %w", event.ID, err)
+ 		}
+diff --git a/packages/envoy/internal/dispatch/api/events.go b/packages/envoy/internal/dispatch/api/events.go
+index f3940bc6c..ff24b025a 100644
+--- a/packages/envoy/internal/dispatch/api/events.go
++++ b/packages/envoy/internal/dispatch/api/events.go
+@@ -42,7 +42,7 @@ const eventFrom = `
+ // Only the live feed needs the former parent's current chain for refreshing subtree
+ // counts. Do not persist it in activity or send it through the outbox. Socket delivery
+ // projects these keys for each viewer, including on replay and after an access change.
+-var liveEventSelect = eventHeaderColumns + `case when e.type = '` + contracts.DispatchChildRemoved + `'
++var liveEventSelect = eventHeaderColumns + `case when e.type = '` + contracts.DispatchChildRemoved + `' and i.parent_key is not null
+ 	then e.payload || jsonb_build_object('ancestors', ` + refs.IssueAncestorsTerm("i.parent_key") + `)
+ 	else e.payload end` + eventFrom
+ 
+diff --git a/packages/envoy/internal/dispatch/api/live_events.go b/packages/envoy/internal/dispatch/api/live_events.go
+index 0b10c3056..5f6e065c2 100644
+--- a/packages/envoy/internal/dispatch/api/live_events.go
++++ b/packages/envoy/internal/dispatch/api/live_events.go
+@@ -195,6 +195,10 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events
+ 				resolved, resolvedEpoch = true, d.epoch
+ 			}
+ 			if seesUnknownReplySource != nil {
++				if !socketChildEventVisible(event.Event, viewer) {
++					after = event.Event.ID
++					continue
++				}
+ 				changed, err := projectEventRelationships(&event.Event, viewer, seesUnknownReplySource)
+ 				if err == nil && changed {
+ 					event.Encoded, err = encodeLiveEvent(event.Event)
+@@ -360,6 +364,10 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
+ 			resolved = true
+ 		}
+ 		if seesUnknownReplySource != nil {
++			if !socketChildEventVisible(event, viewer) {
++				frames[i].wire.Event = nil
++				continue
++			}
+ 			if _, err := projectEventRelationships(&event, viewer, seesUnknownReplySource); err != nil {
+ 				return err
+ 			}
+diff --git a/packages/envoy/internal/dispatch/api/private_project_rig_test.go b/packages/envoy/internal/dispatch/api/private_project_rig_test.go
+index d615b6b9d..a01a337f6 100644
+--- a/packages/envoy/internal/dispatch/api/private_project_rig_test.go
++++ b/packages/envoy/internal/dispatch/api/private_project_rig_test.go
+@@ -58,6 +58,9 @@ func TestLiveRemovalNamesOnlyVisibleAncestorsOfTheFormerParent(t *testing.T) {
+ 					if payload.Child != leaf || !slices.Equal(payload.Ancestors, want) {
+ 						t.Errorf("removal = %+v, want child %s and ancestors %v", payload, leaf, want)
+ 					}
++					if len(want) == 0 && strings.Contains(string(e.Payload.(json.RawMessage)), `"ancestors"`) {
++						t.Errorf("removal with no visible ancestors must omit the field: %s", e.Payload)
++					}
+ 				}
+ 				check(event, middle, root)
+ 				limited := event

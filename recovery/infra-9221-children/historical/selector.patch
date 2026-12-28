@@ -1,0 +1,17 @@
+diff --git a/packages/dispatch/e2e/children-rows.e2e.ts b/packages/dispatch/e2e/children-rows.e2e.ts
+index a72dc7de3..8da19078f 100644
+--- a/packages/dispatch/e2e/children-rows.e2e.ts
++++ b/packages/dispatch/e2e/children-rows.e2e.ts
+@@ -283,9 +283,9 @@ for (const newPage of [false, true]) {
+     await documentRoot.evaluate((element) =>
+       element.setAttribute("data-outline-move", "same-document")
+     );
+-    const movedRowLink = page.locator(
+-      `${address(moved.key)}:not([data-testid="issue-child-blocked-by"] a)`
+-    );
++    const movedRowLink = page
++      .getByRole("main")
++      .locator(`${address(moved.key)}:not([data-testid="issue-child-blocked-by"] a)`);
+     for (const destination of [root.key, source.key]) {
+       traffic.reset();
+       await patchIssue(moved.key, { parent: destination });
