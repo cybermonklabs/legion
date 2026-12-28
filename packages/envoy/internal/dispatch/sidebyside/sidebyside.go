@@ -208,7 +208,8 @@ type Record struct {
 	Worlds []World `json:"worlds"`
 	// Keys is the PKCS #8 PEM of each key a broker token of the recording is bound to.
 	Keys map[string]string `json:"keys"`
-	// Unbuilt is each mount of a world whose drive failed to build its request.
+	// Unbuilt is each mount of a world whose drive failed to build its request, or that the recorder
+	// sends nothing.
 	Unbuilt []Unbuilt `json:"unbuilt,omitempty"`
 }
 

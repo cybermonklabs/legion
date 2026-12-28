@@ -115,19 +115,17 @@ func TestSideBySideRecord(t *testing.T) {
 	worlds := 0
 	for _, server := range callerServers {
 		for _, reads := range []bool{true, false} {
-			var sent []callerMount
-			for _, mount := range mounts {
-				if slices.Contains(selection.Mounts, mount.name()) && server.sends(mount) && (mount.method == http.MethodGet) == reads {
-					sent = append(sent, mount)
-				}
+			name := "writes, " + server.String()
+			if reads {
+				name = "reads, " + server.String()
+			}
+			sent, unsent := sideBySideSends(selection, server, reads, mounts)
+			for _, mount := range slices.Sorted(maps.Keys(unsent)) {
+				record.Unbuilt = append(record.Unbuilt, sidebyside.Unbuilt{World: name, Mount: mount, Reason: unsent[mount]})
 			}
 			tour := !reads && server == callerServer{} && len(steps) > 0
 			if len(sent) == 0 && !tour {
 				continue
-			}
-			name := "writes, " + server.String()
-			if reads {
-				name = "reads, " + server.String()
 			}
 			note("world %s: start", name)
 			var world *callerWorld
@@ -184,6 +182,35 @@ func TestSideBySideRecord(t *testing.T) {
 	if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
 		t.Errorf("read standard input to its end: %v", err)
 	}
+}
+
+// sideBySideUnsettled are the hooks whose write leaves a document that no settlement of this build
+// ends: the settlement skips a document holding an element this build cannot read, or one outside
+// the Proof schema, and leaves it owed (docs.skipUnreadableSettlement), so the settle after every
+// later request of its world would wait for ever. The recorder sends them nothing and says why.
+var sideBySideUnsettled = map[string]string{
+	"POST /api/v1/artifacts/{id}/_test/newer-content": "its write leaves a document holding an element this build cannot read, " +
+		"which this build never settles, so no settle of its world after it would end",
+	"POST /api/v1/artifacts/{id}/_test/outside-schema": "its write leaves a document outside the Proof schema, " +
+		"which this build never settles, so no settle of its world after it would end",
+}
+
+// sideBySideSends answers the selected mounts a world sends, in the order of mounts, and the
+// selected mounts it serves but sends nothing (sideBySideUnsettled), with the reason.
+func sideBySideSends(selection sidebyside.Selection, server callerServer, reads bool, mounts []callerMount) ([]callerMount, map[string]string) {
+	var sent []callerMount
+	unsent := map[string]string{}
+	for _, mount := range mounts {
+		if !slices.Contains(selection.Mounts, mount.name()) || !server.sends(mount) || (mount.method == http.MethodGet) != reads {
+			continue
+		}
+		if why, unsettled := sideBySideUnsettled[mount.name()]; unsettled {
+			unsent[mount.name()] = why
+			continue
+		}
+		sent = append(sent, mount)
+	}
+	return sent, unsent
 }
 
 // sideBySideRecording records each request a world's servers serve while a drive runs: the drive,
