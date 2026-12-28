@@ -47,9 +47,9 @@ var (
 var (
 	// DocNewerContent can come from a newer build serving the same database during a release. Retry
 	// in one minute, a keyed write under a new key, or after a rollback serve a build that knows the
-	// element; replacing or rebuilding the document would lose the unknown element. A document that
-	// also holds a known element in a broken shape can answer [DocSchema] instead, whose repair
-	// deletes the unknown element.
+	// element; replacing or rebuilding the document would lose the unknown element. This code wins over
+	// [DocSchema] when a known element also has a broken shape, except where the stored tree is
+	// refused before it is validated. The repair for [DocSchema] deletes the unknown element.
 	DocNewerContent = both("DOC_NEWER_CONTENT", http.StatusConflict)
 	// DocServiceUnavailable usually calls for a retry, not the destructive rebuild used for
 	// [DocumentUnloadable].

@@ -527,12 +527,11 @@ export const IDEMPOTENCY_ANSWER_NOT_KEPT = "ANSWER_NOT_KEPT";
  * The request header a page puts on every `/api` write it makes but the RUM forward (`POST`,
  * `PATCH`, `PUT`, `DELETE`): the login of the person who pressed it. Dispatch answers `409
  * DISPATCH_LOGIN_CHANGED` before anything runs, its key untouched, when the request's caller is
- * another person or no person at all, so, unless that read of the caller fails, such a write that
- * one person pressed does not run under another's session - another tab signs in in place, and this
- * tab's retry goes out on the new cookie before it learns of it. A caller that resolves to nobody
- * (a lapsed cookie) is answered by the `401` written further in: the keyed layer's for a keyed
- * write, the handler's for any other. A write without the header (the
- * `dispatch` command, an agent) is not checked.
+ * another person or no person at all, so such a write that one person pressed does not run under
+ * another's session - another tab signs in in place, and this tab's retry goes out on the new
+ * cookie before it learns of it. A caller that resolves to nobody (a lapsed cookie) is answered
+ * `401` before this check and before the key is read. A write without the header (the `dispatch`
+ * command, an agent) is not checked.
  */
 export const DISPATCH_LOGIN_HEADER = "Dispatch-Login";
 
@@ -818,8 +817,8 @@ export const AUTH_NO_IDENTITY = "NO_IDENTITY";
  * class and its caller-introspection routes. Every token that holds `read` is read-only: one
  * the secrets broker minted from a read entry or narrowed when its trade asked for `read`,
  * and a personal token minted with `read`.
- * Dispatch refuses the token on such a route, on `GET /ws/live` and on `GET /ws/doc/{room}`, before
- * the handler runs and before the idempotency key is read. The
+ * Dispatch refuses the token on such a route, on `GET /ws/live` and, for a broker-issued token, on
+ * `GET /ws/doc/{room}`, before the handler runs and before the idempotency key is read. The
  * refused request claims no key and writes only the record of the token's use: a broker token's
  * spent DPoP proof and, where the Dispatch process holds no memory of the tie, its session's tie
  * to the token's person (on the first request of its session in the process, when the token
@@ -866,8 +865,8 @@ export const DISPATCH_DELEGATION_ONLY_TOKEN = "DELEGATION_ONLY_TOKEN";
  * `/api/v2` routes, `GET /api/v2/me/inbox` alone answers `as_of`. Dispatch refuses the request
  * and names the cut rather than answering with the present. Outside the read class and the
  * caller-introspection routes, it refuses the same token with `DISPATCH_READ_ONLY_TOKEN`, except on
- * `GET /auth/whoami`, `GET /ws/live` and
- * `GET /ws/doc/{room}` as above.
+ * `GET /ws/live` and `GET /ws/doc/{room}` as above, and on `GET /auth/whoami`, which answers `401
+ * UNAUTHORIZED` to a token without `person`.
  */
 export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
 
