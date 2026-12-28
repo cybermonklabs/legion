@@ -90,12 +90,13 @@ func refuse(code apicode.Code, format string, args ...any) *Refusal {
 type nodeKey struct{ kind, id string }
 
 type batch struct {
-	tx      pgx.Tx
-	writer  model.Actor
-	issue   string
-	project string
-	at      time.Time
-	touched []nodeKey
+	tx       pgx.Tx
+	writer   model.Actor
+	issue    string
+	project  string
+	at       time.Time
+	touched  []nodeKey
+	restored []nodeKey
 }
 
 // Apply applies ops for writer to the issue in tx, in order, and answers the node each op leaves,
@@ -228,6 +229,7 @@ func (b *batch) apply(ctx context.Context, op NodeOperation) (nodeKey, error) {
 	case OpDelete:
 		return key, b.writeState(ctx, key, held, graphstore.StateGone)
 	case OpRestore:
+		b.restored = append(b.restored, key)
 		return key, b.writeState(ctx, key, held, held.RestoresTo())
 	}
 	return key, refuse(apicode.NodeOperationInput, "op %q is none of create, text, set, move, settle, unsettle, delete, restore", op.Op)
@@ -251,20 +253,21 @@ func refuseHeldState(op NodeOperation, key nodeKey, held graphstore.Conversation
 }
 
 func (b *batch) lock(ctx context.Context, key nodeKey) (graphstore.ConversationHeld, error) {
-	var locked string
-	err := b.tx.QueryRow(ctx, `select id from graph_nodes where kind = $1 and id = $2 for update`, key.kind, key.id).Scan(&locked)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return graphstore.ConversationHeld{}, refuse(apicode.NotFound, "no %s %s on issue %s", key.kind, Address(key.kind, key.id), b.issue)
+	missing := refuse(apicode.NotFound, "no %s %s on issue %s", key.kind, Address(key.kind, key.id), b.issue)
+	if held, found, err := graphstore.ReadConversationNode(ctx, b.tx, key.kind, key.id); err != nil {
+		return graphstore.ConversationHeld{}, err
+	} else if !found || held.Issue != b.issue {
+		return graphstore.ConversationHeld{}, missing
 	}
-	if err != nil {
+	if _, err := b.tx.Exec(ctx, graphstore.NodeRowLockSQL, key.kind, key.id); err != nil {
 		return graphstore.ConversationHeld{}, fmt.Errorf("lock the %s %s: %w", key.kind, key.id, err)
 	}
 	held, found, err := graphstore.ReadConversationNode(ctx, b.tx, key.kind, key.id)
 	if err != nil {
 		return graphstore.ConversationHeld{}, err
 	}
-	if !found || held.Issue != b.issue {
-		return graphstore.ConversationHeld{}, refuse(apicode.NotFound, "no %s %s on issue %s", key.kind, Address(key.kind, key.id), b.issue)
+	if !found {
+		return graphstore.ConversationHeld{}, missing
 	}
 	return held, nil
 }
@@ -472,7 +475,31 @@ func (b *batch) judgeEnd(ctx context.Context) error {
 			}
 		}
 	}
-	return RefuseChecksServingNothing(ctx, b.tx, b.issue)
+	if err := RefuseChecksServingNothing(ctx, b.tx, b.issue); err != nil {
+		return err
+	}
+	return b.judgeRestored(ctx)
+}
+
+func (b *batch) judgeRestored(ctx context.Context) error {
+	var back [][2]string
+	for _, key := range b.restored {
+		held, _, err := graphstore.ReadConversationNode(ctx, b.tx, key.kind, key.id)
+		if err != nil {
+			return err
+		}
+		if held.State != graphstore.StateGone && !slices.Contains(back, [2]string{key.kind, key.id}) {
+			back = append(back, [2]string{key.kind, key.id})
+		}
+	}
+	err := graphstore.RefuseLostSources(ctx, b.tx, back)
+	var link *graphstore.ConversationLinkError
+	if errors.As(err, &link) {
+		return refuse(apicode.NodeNeedsSource, "the restored %s %s comes back only under a source that is there now: %s; "+
+			"move it in the same write",
+			link.Kind, Address(link.Kind, link.ID), link.Error())
+	}
+	return err
 }
 
 // RefuseChecksServingNothing refuses, with 409 REQUIREMENT_HAS_CHECKS, a write that leaves a check of

@@ -11,7 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -162,8 +166,23 @@ func TestANodeStandsOnlyUnderASourceOfItsIssue(t *testing.T) {
 			t.Fatalf("%s: the requirement is %s, want settled", name, written.State)
 		}
 	}
+	forAlice := personalTokenOwnedBy(t, rig.database, "alice", model.ScopePerson)
+	bySession := func(kind, path string, body map[string]any) string {
+		t.Helper()
+		response := agentRequest(t, rig.handler, http.MethodPost, path+"?session="+actingSession, body, forAlice)
+		if response.Code != http.StatusCreated {
+			t.Fatalf("a session writes the %s for alice: status=%d body=%s", kind, response.Code, response.Body.String())
+		}
+		return decodeBody[struct {
+			ID string `json:"id"`
+		}](t, response).ID
+	}
+	messages, comments := "/api/v1/issues/"+rig.issue+"/messages", "/api/v1/issues/"+rig.issue+"/comments"
 
 	takes("a person's message", rig.source())
+	needs("a message a session made for alice", "dispatch://"+rig.issue+"/message/"+bySession("message", messages, map[string]any{"body": "Keep the order."}))
+	takes("a comment alice made", rig.comment("alice", map[string]any{"body": "Keep the order."}))
+	needs("a comment a session made for alice", "dispatch://"+rig.issue+"/comment/"+bySession("comment", comments, map[string]any{"body": "Keep the order."}))
 	targeted := rig.source()
 	if _, err := rig.database.Pool.Exec(context.Background(), `update messages set target = 'session:s1' where id = $1::uuid`,
 		targeted[len(targeted)-36:]); err != nil {
@@ -173,24 +192,39 @@ func TestANodeStandsOnlyUnderASourceOfItsIssue(t *testing.T) {
 
 	agentMessage := rig.message(nodeOperationsAgent, map[string]any{"body": "I would keep the order."})
 	needs("an agent's message no person replied to", agentMessage)
+	bySession("reply", messages, map[string]any{"body": "Yes, keep it.", "in_reply_to": agentMessage[len(agentMessage)-36:]})
+	needs("an agent's message a session replied to for alice", agentMessage)
 	rig.message("alice", map[string]any{"body": "Yes, keep it.", "in_reply_to": agentMessage[len(agentMessage)-36:]})
 	takes("an agent's message a person replied to", agentMessage)
 
 	agentComment := rig.comment(nodeOperationsAgent, map[string]any{"body": "The order matters."})
 	needs("an agent's comment no person replied to", agentComment)
+	bySession("reply", comments, map[string]any{"body": "Agreed.", "reply_to": agentComment[len(agentComment)-36:]})
+	needs("an agent's comment a session replied to for alice", agentComment)
 	rig.comment("alice", map[string]any{"body": "Agreed.", "reply_to": agentComment[len(agentComment)-36:]})
 	takes("an agent's comment a person replied to", agentComment)
 	needs("a comment anchored to the spec", rig.comment("alice", map[string]any{
 		"body": "On the fox.", "anchor": map[string]string{"artifact": "spec", "quote": "brown fox"},
 	}))
 
-	ask := rig.item("ask", "/api/v1/issues/"+rig.issue+"/asks", map[string]any{
-		"question": "Keep the order?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
-	}, nodeOperationsAgent)
-	needs("an ask no one answered", "dispatch://"+rig.issue+"/ask/"+ask)
-	wantStatus(t, "alice answers the ask", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer",
-		map[string]any{"selected": []string{"Yes"}}, "alice"), http.StatusOK)
-	takes("an ask a person answered", "dispatch://"+rig.issue+"/ask/"+ask)
+	answered := func(name, login string) string {
+		t.Helper()
+		ask := rig.item("ask", "/api/v1/issues/"+rig.issue+"/asks", map[string]any{
+			"question": "Keep the order?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
+		}, nodeOperationsAgent)
+		needs("an ask no one answered", "dispatch://"+rig.issue+"/ask/"+ask)
+		path, body := "/api/v1/asks/"+ask+"/answer", map[string]any{"selected": []string{"Yes"}}
+		if strings.HasPrefix(login, "dsp_") {
+			wantStatus(t, name, agentRequest(t, rig.handler, http.MethodPost, path+"?session="+actingSession, body, login), http.StatusOK)
+		} else {
+			wantStatus(t, name, dispatchRequest(t, rig.handler, http.MethodPost, path, body, login), http.StatusOK)
+		}
+		return "dispatch://" + rig.issue + "/ask/" + ask
+	}
+	takes("an ask a person answered", answered("alice answers the ask", "alice"))
+	needs("an ask a session answered for alice without approve", answered("a session answers for alice without approve", forAlice))
+	takes("an ask a session answered for alice with approve", answered("a session answers for alice with approve",
+		personalTokenOwnedBy(t, rig.database, "alice", model.ScopePerson, model.ScopeApprove)))
 
 	constraint := func(issue string, extra map[string]any) string {
 		body := map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"}
@@ -446,6 +480,12 @@ func TestEveryCheckKeepsARequirementItServes(t *testing.T) {
 	source := rig.source()
 	requirement := rig.requirement("alice", source)
 	check := rig.check(nodeOperationsAgent, requirement.Address)
+	if placed := countRows(t, rig.database, `
+		select count(*) from graph_nodes n join issues i on i.key = '`+rig.issue+`'
+		where n.id in ('`+requirement.Address[len(requirement.Address)-36:]+`', '`+check.Address[len(check.Address)-36:]+`')
+		  and n.project_key = i.project_key`); placed != 2 {
+		t.Fatalf("%d of the requirement and the check are stored in their issue's project, want both", placed)
+	}
 	nodes, tuples := rig.storedNodes()
 
 	alone := rig.send("alice", nodeOp("delete", requirement))
@@ -489,5 +529,112 @@ func TestEveryCheckKeepsARequirementItServes(t *testing.T) {
 		map[string]any{"op": "move", "node": shared.Address, "under": third.Address})
 	if moved[1].State != graphstore.StateSettled || moved[1].Revision == shared.Revision {
 		t.Fatalf("the check whose serves and place moved answers %+v, want settled at a new revision", moved[1])
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestARestoredNodeComesBackOnlyWhereAWriteCouldPlaceIt(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	state := func(node nodeOperationAnswer) string {
+		t.Helper()
+		var held string
+		if err := rig.database.Pool.QueryRow(context.Background(), `select state from graph_nodes where id = $1`,
+			node.Address[len(node.Address)-36:]).Scan(&held); err != nil {
+			t.Fatalf("read the state of %s: %v", node.Address, err)
+		}
+		return held
+	}
+	comment := rig.comment("alice", map[string]any{"body": "Keep every write in order."})
+	requirement, stays := rig.requirement("alice", comment), rig.requirement("alice", comment)
+	gone := rig.write("delete the requirement", "alice", nodeOp("delete", requirement))[0]
+	wantStatus(t, "alice deletes the comment", dispatchRequest(t, rig.handler, http.MethodDelete,
+		"/api/v1/comments/"+comment[len(comment)-36:], nil, "alice"), http.StatusOK)
+	if held := state(stays); held != graphstore.StateSettled {
+		t.Fatalf("a requirement whose source was deleted later is %s, want settled as it was", held)
+	}
+	nodes, tuples := rig.storedNodes()
+	rig.refused("restore a requirement whose source was deleted while it was gone", rig.send("alice", nodeOp("restore", gone)),
+		http.StatusBadRequest, "NODE_NEEDS_SOURCE")
+	if afterNodes, afterTuples := rig.storedNodes(); afterNodes != nodes || afterTuples != tuples || state(gone) != graphstore.StateGone {
+		t.Fatalf("a refused restore left %d nodes and %d tuples and the requirement %s, want %d, %d and gone",
+			afterNodes, afterTuples, state(gone), nodes, tuples)
+	}
+	moved := rig.write("restore it and move it under a message", "alice",
+		nodeOp("restore", gone), map[string]any{"op": "move", "node": gone.Address, "under": rig.source()})
+	if moved[1].State != graphstore.StateSettled {
+		t.Fatalf("the requirement restored and moved is %s, want settled", moved[1].State)
+	}
+
+	first, second := rig.requirement("alice", rig.source()), rig.requirement("alice", rig.source())
+	check := rig.check("alice", first.Address, second.Address)
+	firstGone := rig.write("delete the requirement the check stands under, which serves another too", "alice", nodeOp("delete", first))[0]
+	revision, err := graphstore.NodeRevision(context.Background(), rig.database.Pool, graphstore.KindCheck, check.Address[len(check.Address)-36:])
+	if err != nil || revision != check.Revision || state(check) != graphstore.StateSettled {
+		t.Fatalf("the check under the deleted requirement is %s at %q (%v), want settled at %s as it was", state(check), revision, err, check.Revision)
+	}
+	rig.refused("create a check under the deleted requirement", rig.send("alice", map[string]any{
+		"op": "create", "kind": "check", "text": "Under a gone rule.", "under": first.Address, "serves": []string{second.Address},
+		"fields": map[string]string{"when": "after_merge"},
+	}), http.StatusBadRequest, "NODE_NEEDS_SOURCE")
+	checkGone := rig.write("delete the check", "alice", nodeOp("delete", check))[0]
+	if back := rig.write("restore the check under its deleted requirement", "alice", nodeOp("restore", checkGone))[0]; back.State != graphstore.StateSettled {
+		t.Fatalf("the restored check is %s, want settled as before its delete", back.State)
+	}
+	rig.write("restore the requirement", "alice", nodeOp("restore", firstGone))
+	placed, err := graphstore.CurrentOut(context.Background(), rig.database.Pool, graphstore.KindCheck, check.Address[len(check.Address)-36:],
+		[]string{graphstore.TuplePartOf})
+	if err != nil || len(placed) != 1 || placed[0].ToKind != graphstore.KindRequirement || conversationnodes.Address(placed[0].ToKind, placed[0].ToID) != first.Address {
+		t.Fatalf("the check stands under %+v (%v), want the requirement %s as before", placed, err, first.Address)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTwoWritesNamingEachOthersNodesAreRefusedWithoutWaiting(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	ctx := context.Background()
+	other := createTestIssue(t, rig.handler, "ELSE", "Another issue")
+	ours := rig.requirement("alice", rig.source())
+	theirs := decodeBody[nodeOperationsAnswer](t, rig.sendTo(other, "alice", map[string]any{
+		"op": "create", "kind": "requirement", "text": "Its own rule.",
+		"under": "dispatch://" + other + "/message/" + rig.item("message", "/api/v1/issues/"+other+"/messages", map[string]any{"body": "There."}, "alice"),
+	})).Nodes
+	if len(theirs) != 1 {
+		t.Fatalf("the other issue's requirement was not written")
+	}
+	edit := func(tx pgx.Tx, issue string, node nodeOperationAnswer, words string) error {
+		_, err := conversationnodes.Apply(ctx, tx, model.BrowserActor("alice"), issue,
+			[]conversationnodes.NodeOperation{{Op: conversationnodes.OpText, Node: node.Address, Text: words}})
+		return err
+	}
+	writers := make([]pgx.Tx, 2)
+	for index, own := range []struct {
+		issue string
+		node  nodeOperationAnswer
+	}{{rig.issue, ours}, {other, theirs[0]}} {
+		tx, err := rig.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if err := edit(tx, own.issue, own.node, "Each edits its own first."); err != nil {
+			t.Fatalf("edit the node of %s: %v", own.issue, err)
+		}
+		writers[index] = tx
+	}
+	answers := make(chan error, 2)
+	go func() { answers <- edit(writers[0], rig.issue, theirs[0], "Named from the other issue.") }()
+	go func() { answers <- edit(writers[1], other, ours, "Named from the other issue.") }()
+	for range 2 {
+		select {
+		case err := <-answers:
+			var refusal *conversationnodes.Refusal
+			if !errors.As(err, &refusal) || refusal.Code != apicode.NotFound {
+				t.Errorf("a write naming a node of another issue, whose writer holds that node, answers %v, want 404 NOT_FOUND", err)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatal("a write naming a node of another issue waits on that issue's writer")
+		}
 	}
 }

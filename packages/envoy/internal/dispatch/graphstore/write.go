@@ -68,7 +68,8 @@ func QueueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) {
 		queueRefusal(b, err)
 		return
 	}
-	if !queueConversationRules(b, nodes, tuples) {
+	conversation, ok := queueConversationRules(b, nodes, tuples)
+	if !ok {
 		return
 	}
 	mark := int64(0)
@@ -82,6 +83,7 @@ func QueueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) {
 		tuples: len(tuples), tuple: func(index int) Tuple { return tuples[index] }, nodes: nodes, mark: mark,
 		run: b.Run(), changes: changedByRunMarks(b.Run(), nodes, nil, tuples),
 	})
+	queueConversationShape(b, conversation)
 }
 
 type Uncaused struct {
@@ -444,6 +446,13 @@ const (
 			then graph_nodes.state else incoming.state end`
 	writtenAttributes = `case when incoming.restates then graph_nodes.attributes else incoming.attributes end`
 )
+
+func storedState(held, written string, restates bool) string {
+	if restates && held != "" && written != StateGone && held != StateGone {
+		return held
+	}
+	return written
+}
 
 func valueTupleOf(node Node, attribute, value string) Tuple {
 	return Tuple{

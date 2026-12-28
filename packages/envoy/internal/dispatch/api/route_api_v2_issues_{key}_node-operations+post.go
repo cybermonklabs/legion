@@ -4,7 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/conversationnodes"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -25,7 +25,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"restores any node; another writes proposed, deletes a proposal of the author its credential proves (the shared " +
 			"bearer proves none), restores what that author deleted, and its edit of a settled node makes it proposed again; " +
 			"else 403 SETTLE_NOT_PERMITTED or DELETE_NOT_PERMITTED. delete and " +
-			"restore act on the node alone, and restore brings back the state the node held before its delete. Every op but " +
+			"restore act on the node alone, and restore brings back the state the node held before its delete. A node a write " +
+			"restores must, once its last op is applied, stand under a source a create could name, or for a check under a " +
+			"requirement it serves, else 400 NODE_NEEDS_SOURCE: one whose source went while it was gone comes back with a move in the same write. Every op but " +
 			"create takes the node's revision, and a revision that is not current is 409 NODE_CHANGED with the node and its " +
 			"current_revision. A write that leaves a check of the issue serving no requirement that is not gone is 409 " +
 			"REQUIREMENT_HAS_CHECKS naming the checks, so a requirement and the checks that serve it alone are deleted, and " +

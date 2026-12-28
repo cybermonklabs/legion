@@ -290,17 +290,14 @@ func planConversationRules(nodes []Node, tuples []Tuple) ([]conversationChange, 
 	return changes, links, nil
 }
 
-func queueConversationRules(b *store.WriteBatch, nodes []Node, tuples []Tuple) bool {
+func queueConversationRules(b *store.WriteBatch, nodes []Node, tuples []Tuple) ([]conversationChange, bool) {
 	changes, links, err := planConversationRules(nodes, tuples)
 	if err != nil {
 		queueRefusal(b, err)
-		return false
+		return nil, false
 	}
 	if len(changes) > 0 {
-		kinds, ids := make([]string, len(changes)), make([]string, len(changes))
-		for index, change := range changes {
-			kinds[index], ids[index] = change.kind, change.id
-		}
+		kinds, ids := conversationKeys(changes)
 		const what = "read the requirements and checks the write changes"
 		b.Queue(what, conversationHeldSQL, kinds, ids).Query(func(rows pgx.Rows) error {
 			held, err := scanConversationHeld(rows)
@@ -313,7 +310,15 @@ func queueConversationRules(b *store.WriteBatch, nodes []Node, tuples []Tuple) b
 	if len(links) > 0 {
 		queueConversationLinks(b, links)
 	}
-	return true
+	return changes, true
+}
+
+func conversationKeys(changes []conversationChange) (kinds, ids []string) {
+	kinds, ids = make([]string, len(changes)), make([]string, len(changes))
+	for index, change := range changes {
+		kinds[index], ids[index] = change.kind, change.id
+	}
+	return kinds, ids
 }
 
 func judgeConversationChanges(changes []conversationChange, held map[[2]string]ConversationHeld) error {
@@ -324,7 +329,8 @@ func judgeConversationChanges(changes []conversationChange, held map[[2]string]C
 			from = &stored
 		}
 		if change.node != nil {
-			if err := ConversationStateRefusal(change.kind, change.id, from, change.node.State, change.writer, change.content); err != nil {
+			to := storedState(stored.State, change.node.State, change.node.Restates)
+			if err := ConversationStateRefusal(change.kind, change.id, from, to, change.writer, change.content); err != nil {
 				return err
 			}
 			continue
@@ -337,6 +343,56 @@ func judgeConversationChanges(changes []conversationChange, held map[[2]string]C
 		}
 	}
 	return nil
+}
+
+// ConversationShapeError refuses a write that leaves a requirement or a check naming other than
+// one issue by of_issue, or, while it is not gone, standing under other than one node by part_of.
+type ConversationShapeError struct {
+	Kind, ID      string
+	Parts, Issues int
+}
+
+func (e *ConversationShapeError) Error() string {
+	return fmt.Sprintf("the write leaves the %s %s under %d nodes by %s and naming %d issues by %s: "+
+		"one that is not gone stands under one node, and each names the one issue it was written on", e.Kind, e.ID, e.Parts, TuplePartOf, e.Issues, TupleOfIssue)
+}
+
+var conversationShapeSQL = `
+	select key.kind, key.id, parts.count, issues.count
+	from unnest($1::text[], $2::text[]) with ordinality as key(kind, id, position)
+	join graph_nodes held on held.kind = key.kind and held.id = key.id
+	cross join lateral (
+		select count(*) filter (where placed.asserted) as count from (
+			` + CurrentTupleRead(`t.to_kind, t.to_id`, `t.asserted`,
+	`t.from_kind = key.kind and t.from_id = key.id and t.kind = '`+TuplePartOf+`' and t.to_kind <> '`+KindValue+`'`) + `
+		) placed
+	) parts
+	cross join lateral (
+		select count(*) filter (where named.asserted) as count from (
+			` + CurrentTupleRead(`t.to_kind, t.to_id`, `t.asserted`,
+	`t.from_kind = key.kind and t.from_id = key.id and t.kind = '`+TupleOfIssue+`'`) + `
+		) named
+	) issues
+	where issues.count <> 1 or held.state <> '` + StateGone + `' and parts.count <> 1
+	order by key.position
+	limit 1`
+
+func queueConversationShape(b *store.WriteBatch, changes []conversationChange) {
+	if len(changes) == 0 {
+		return
+	}
+	kinds, ids := conversationKeys(changes)
+	const what = "read the parent and the issue of each requirement and check the write changes"
+	b.Queue(what, conversationShapeSQL, kinds, ids).QueryRow(func(row pgx.Row) error {
+		var refused ConversationShapeError
+		switch err := row.Scan(&refused.Kind, &refused.ID, &refused.Parts, &refused.Issues); {
+		case errors.Is(err, pgx.ErrNoRows):
+			return nil
+		case err != nil:
+			return fmt.Errorf("%s: %w", what, err)
+		}
+		return &refused
+	})
 }
 
 func personAuthoredSQL(author string) string {
@@ -373,9 +429,9 @@ var conversationLinksSQL = `
 		when linked.to_kind = '` + KindComment + `' then exists (
 			select 1 from comments c
 			where c.id = linked.to_id::uuid and c.issue_key = issue.key and c.deleted_at is null
-			  and c.anchor is null and c.artifact_id is null
+			  and c.anchor is null
 			  and (c.reply_to is null or exists (
-				select 1 from comments root where root.id = c.reply_to and root.anchor is null and root.artifact_id is null))
+				select 1 from comments root where root.id = c.reply_to and root.anchor is null))
 			  and (` + personAuthoredSQL("c.author") + `
 			       or exists (select 1 from comments r where r.reply_to = c.id and r.deleted_at is null and ` + personAuthoredSQL("r.author") + `)
 			       or exists (select 1 from comments r where r.answers = c.id and r.deleted_at is null and ` + personAuthoredSQL("r.author") + `)))
@@ -398,25 +454,61 @@ var conversationLinksSQL = `
 	order by linked.position
 	limit 1`
 
-func queueConversationLinks(b *store.WriteBatch, links []conversationLink) {
+func conversationLinkArgs(links []conversationLink) []any {
 	columns := make([][]string, 6)
 	for _, link := range links {
 		for index, value := range []string{link.kind, link.id, link.link, link.toKind, link.toID, link.issue} {
 			columns[index] = append(columns[index], value)
 		}
 	}
-	const what = "read the sources and the requirements the write names"
-	b.Queue(what, conversationLinksSQL, columns[0], columns[1], columns[2], columns[3], columns[4], columns[5]).QueryRow(func(row pgx.Row) error {
-		var position int64
-		switch err := row.Scan(&position); {
-		case errors.Is(err, pgx.ErrNoRows):
-			return nil
-		case err != nil:
-			return fmt.Errorf("%s: %w", what, err)
-		}
-		link := links[position-1]
-		return &ConversationLinkError{Kind: link.kind, ID: link.id, Link: link.link, ToKind: link.toKind, ToID: link.toID}
+	return []any{columns[0], columns[1], columns[2], columns[3], columns[4], columns[5]}
+}
+
+const conversationLinksRead = "read the sources and the requirements the write names"
+
+func conversationLinkRefusal(links []conversationLink, row pgx.Row) error {
+	var position int64
+	switch err := row.Scan(&position); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("%s: %w", conversationLinksRead, err)
+	}
+	link := links[position-1]
+	return &ConversationLinkError{Kind: link.kind, ID: link.id, Link: link.link, ToKind: link.toKind, ToID: link.toID}
+}
+
+func queueConversationLinks(b *store.WriteBatch, links []conversationLink) {
+	b.Queue(conversationLinksRead, conversationLinksSQL, conversationLinkArgs(links)...).QueryRow(func(row pgx.Row) error {
+		return conversationLinkRefusal(links, row)
 	})
+}
+
+// RefuseLostSources is the ConversationLinkError of the first requirement or check of keys whose
+// current part_of names an ask, a comment, a message or a constraint a write may not place it
+// under now, nil where none does. A write that brings a node back from gone is judged by it once
+// its last change is written, so the node comes back only under a source that is there now, never
+// under one deleted while it was gone; a node that stayed live while its source went is not
+// judged, as nothing wrote it. A check under a requirement is judged instead by the requirements
+// it serves: that one among them, and one that is not gone (ChecksServingNothing), so it comes
+// back under a requirement deleted beside it while another it serves stayed.
+func RefuseLostSources(ctx context.Context, q store.Queryer, keys [][2]string) error {
+	var links []conversationLink
+	for _, key := range keys {
+		placed, err := CurrentOut(ctx, q, key[0], key[1], []string{TuplePartOf})
+		if err != nil {
+			return err
+		}
+		for _, tuple := range placed {
+			if tuple.ToKind != KindRequirement {
+				links = append(links, conversationLink{kind: key[0], id: key[1], link: tuple.Kind, toKind: tuple.ToKind, toID: tuple.ToID})
+			}
+		}
+	}
+	if len(links) == 0 {
+		return nil
+	}
+	return conversationLinkRefusal(links, q.QueryRow(ctx, conversationLinksSQL, conversationLinkArgs(links)...))
 }
 
 var checksServingNothingSQL = `

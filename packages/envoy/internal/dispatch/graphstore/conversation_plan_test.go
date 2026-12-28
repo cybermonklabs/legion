@@ -50,6 +50,16 @@ func seedConversationPlan(t *testing.T, ctx context.Context, exec func(string) e
 				('of_issue', 'issue', issue), ('part_of', 'requirement', requirement), ('serves', 'requirement', requirement),
 				('text', 'value', 'Check ' || k), ('rank', 'value', 'U' || k), ('when', 'value', 'after_merge')) t(kind, to_kind, to_id)
 			order by id, t.kind`},
+		{"store a constraint of each issue", `
+			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			select 'constraint', md5('constraint-' || i)::uuid::text, 'constraint', 'project', 'live',
+			       now(), '{"kind":"user","id":"alice"}'::jsonb, 0
+			from generate_series(1, ` + issues + `) i`},
+		{"state the constraints' tuples", `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			select 'constraint', md5('constraint-' || i)::uuid::text, 'part_of', 'issue', 'SEED-' || i,
+			       now(), '{"kind":"user","id":"alice"}'::jsonb, 0, true
+			from generate_series(1, ` + issues + `) i`},
 	} {
 		if err := exec(step.statement); err != nil {
 			t.Fatalf("%s: %v", step.what, err)
@@ -71,12 +81,15 @@ func TestTheConversationReadsRunThroughTheTupleIndexes(t *testing.T) {
 		_, err := tx.Exec(ctx, statement)
 		return err
 	})
-	var probeSource, probeGone string
+	var probeSource, probeGone, probeRequirement, probeCheck, probeConstraint string
 	if err := tx.QueryRow(ctx, `
 		select (select source from seed_requirements where issue = $1 limit 1),
-		       (select string_agg(id, ',' order by id) from seed_checks where issue = $1 and n = $2)
-	`, conversationPlanProbe, conversationPlanRequirements).Scan(&probeSource, &probeGone); err != nil {
-		t.Fatalf("read the probe issue's source and stranded checks: %v", err)
+		       (select string_agg(id, ',' order by id) from seed_checks where issue = $1 and n = $2),
+		       (select id from seed_requirements where issue = $1 and n = 1),
+		       (select id from seed_checks where issue = $1 and n = 1 and k = 1),
+		       md5('constraint-' || substr($1, length('SEED-') + 1))::uuid::text
+	`, conversationPlanProbe, conversationPlanRequirements).Scan(&probeSource, &probeGone, &probeRequirement, &probeCheck, &probeConstraint); err != nil {
+		t.Fatalf("read the probe issue's nodes: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the seed: %v", err)
@@ -131,25 +144,50 @@ func TestTheConversationReadsRunThroughTheTupleIndexes(t *testing.T) {
 			tb.Errorf("under %s, %s holds no scan of a tuple index, so the test judges none", mode, name)
 		}
 	}
+	link := func(kind, id, tuple, toKind, toID string) []any {
+		return []any{[]string{kind}, []string{id}, []string{tuple}, []string{toKind}, []string{toID}, []string{""}}
+	}
+	unheld := "00000000-0000-4000-8000-000000000001"
+	beneath := func(kind, id string) explaintest.Statement {
+		return explaintest.Statement{SQL: nodesBeneathStatement, Args: []any{kind, id, StateGone}}
+	}
+	links := func(args []any) explaintest.Statement {
+		return explaintest.Statement{SQL: conversationLinksSQL, Args: args}
+	}
+	keys := []any{[]string{KindRequirement, KindCheck}, []string{probeRequirement, probeCheck}}
 	for _, read := range []struct {
 		name      string
 		statement explaintest.Statement
-		blind     string
+		blinds    []string
 	}{
-		{"SiblingRankSQL", explaintest.Statement{SQL: SiblingRankSQL, Args: []any{conversationPlanProbe, KindMessage, probeSource}}, "o.to_id = $1"},
-		{"ChecksServingNothing", explaintest.Statement{SQL: checksServingNothingSQL, Args: []any{conversationPlanProbe}}, "o.to_id = $1"},
+		{"SiblingRankSQL", explaintest.Statement{SQL: SiblingRankSQL, Args: []any{conversationPlanProbe, KindMessage, probeSource}}, []string{"o.to_id = $1"}},
+		{"ChecksServingNothing", explaintest.Statement{SQL: checksServingNothingSQL, Args: []any{conversationPlanProbe}}, []string{"o.to_id = $1"}},
+		{"conversationHeldSQL", explaintest.Statement{SQL: conversationHeldSQL, Args: keys}, []string{"o.from_id = key.id", "s.from_id = key.id"}},
+		{"conversationShapeSQL", explaintest.Statement{SQL: conversationShapeSQL, Args: keys}, []string{"t.from_id = key.id"}},
+		{"conversationLinksSQL of a part_of to an ask", links(link(KindRequirement, probeRequirement, TuplePartOf, KindAsk, unheld)), []string{"o.from_id = linked.id"}},
+		{"conversationLinksSQL of a part_of to a comment", links(link(KindRequirement, probeRequirement, TuplePartOf, KindComment, unheld)), []string{"o.from_id = linked.id"}},
+		{"conversationLinksSQL of a part_of to a message, as RefuseLostSources judges a restored node", links(link(KindRequirement, probeRequirement, TuplePartOf, KindMessage, probeSource)), []string{"o.from_id = linked.id"}},
+		{"conversationLinksSQL of a part_of to a constraint", links(link(KindRequirement, probeRequirement, TuplePartOf, KindConstraint, probeConstraint)), []string{"p.from_id = k.id", "p.to_id = issue.key"}},
+		{"conversationLinksSQL of a check's part_of to a requirement", links(link(KindCheck, probeCheck, TuplePartOf, KindRequirement, probeRequirement)), []string{"o.from_id = q.id", "o.to_id = issue.key"}},
+		{"conversationLinksSQL of a serves", links(link(KindCheck, probeCheck, TupleServes, KindRequirement, probeRequirement)), []string{"o.from_id = q.id", "o.to_id = issue.key"}},
+		{"nodesBeneath a requirement, as WriteState writes it gone", beneath(KindRequirement, probeRequirement), []string{"t.to_id = walked.node_id"}},
+		{"nodesBeneath the requirements' source, as WriteState writes it gone", beneath(KindMessage, probeSource), []string{"t.to_id = walked.node_id"}},
 	} {
-		if !strings.Contains(read.statement.SQL, read.blind) {
-			t.Fatalf("%s holds no %q for the control to rewrite", read.name, read.blind)
+		control := explaintest.Statement{SQL: read.statement.SQL, Args: read.statement.Args}
+		for _, blind := range read.blinds {
+			if !strings.Contains(control.SQL, blind) {
+				t.Fatalf("%s holds no %q for the control to rewrite", read.name, blind)
+			}
+			column, key, _ := strings.Cut(blind, " = ")
+			control.SQL = strings.ReplaceAll(control.SQL, blind, column+" || '' = "+key)
 		}
-		control := explaintest.Statement{SQL: strings.Replace(read.statement.SQL, read.blind, "o.to_id || '' = $1", 1), Args: read.statement.Args}
 		for _, mode := range explaintest.PlanCacheModes {
 			plan := json.RawMessage(explaintest.ExplainBuffered(t, ctx, database.Pool, read.statement, mode, "json"))
 			t.Logf("%s under %s:\n%s", read.name, mode, explaintest.ExplainBuffered(t, ctx, database.Pool, read.statement, mode, "text"))
 			check(t, read.name, mode, plan)
 			controlPlan := json.RawMessage(explaintest.ExplainBuffered(t, ctx, database.Pool, control, mode, "json"))
-			explaintest.RequireControlFails(t, read.name+" finding the issue's nodes by an expression of to_id, under "+mode,
-				"the control", "a read of the issue's nodes through the tuple indexes from one that reads the whole log",
+			explaintest.RequireControlFails(t, read.name+" with "+strings.Join(read.blinds, " and ")+" read through an expression, under "+mode,
+				"the control", "a read through the tuple indexes from one that reads the whole log",
 				controlPlan, func(tb testing.TB) { check(tb, read.name+"'s control", mode, controlPlan) })
 		}
 	}
