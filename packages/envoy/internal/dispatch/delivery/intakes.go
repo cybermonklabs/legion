@@ -66,11 +66,11 @@ func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableL
 	return leases, nil
 }
 
-func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, windowCI CIRecords, cancels []cancel.Entry, options ...IntakeOption) (stop func(), err error) {
-	return startIntakes(ctx, tunedBy(options), connect, pool, leases, github, broker, settingsWake, pushes, attributor, windowRepos, windowCI, cancels)
+func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, windowCI CIRecords, cancels []cancel.Entry, projections *ProjectionTimer, options ...IntakeOption) (stop func(), err error) {
+	return startIntakes(ctx, tunedBy(options), connect, pool, leases, github, broker, settingsWake, pushes, attributor, windowRepos, windowCI, cancels, projections)
 }
 
-func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, windowCI CIRecords, cancels []cancel.Entry) (stop func(), err error) {
+func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, windowCI CIRecords, cancels []cancel.Entry, projections *ProjectionTimer) (stop func(), err error) {
 	if github == nil {
 		if connect == nil || pool == nil {
 			tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle")
@@ -93,6 +93,7 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name s
 	intake.windowRepos = windowRepos
 	intake.windowCI = windowCI
 	intake.cancels = cancels
+	intake.projections = projections
 	job := newJobIntake(tuning, jobClient, pool, leases.jobs, github, tuning.clock, settings)
 	var running sync.WaitGroup
 	running.Go(func() { settings.Run(ctx) })

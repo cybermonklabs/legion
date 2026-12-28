@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -495,7 +496,15 @@ func e2eProof(t *testing.T, caller *ciphertokentest.Caller, origin, token string
 func e2eDispatchCLI(t *testing.T) (bun, cli string) {
 	t.Helper()
 	cli = os.Getenv(e2eDispatchCLIEnv)
-	if cli == "" {
+	if root := os.Getenv("TEST_SRCDIR"); root != "" {
+		if cli == "" {
+			t.Fatal("missing declared Dispatch command bundle")
+		}
+		if !filepath.IsLocal(filepath.FromSlash(cli)) {
+			t.Fatalf("%s must name a declared runfile", e2eDispatchCLIEnv)
+		}
+		cli = filepath.Join(root, filepath.FromSlash(cli), "dispatch.js")
+	} else if cli == "" {
 		var err error
 		if cli, err = filepath.Abs("../../../envoy-client/bin/dispatch.ts"); err != nil {
 			t.Fatal(err)
@@ -604,6 +613,16 @@ func (s *e2eServer) logLines(since int, message string) []map[string]string {
 	output := s.process.Output.String()
 	var lines []map[string]string
 	for line := range strings.Lines(output[min(since, len(output)):]) {
+		if strings.HasPrefix(line, "{") {
+			if accesslogtest.Field(line, "message") == message {
+				fields := map[string]string{}
+				for _, member := range accesslogtest.Members(line) {
+					fields[member[0]] = member[1]
+				}
+				lines = append(lines, fields)
+			}
+			continue
+		}
 		if msg, _ := horizontest.Field(line, "msg"); msg == message {
 			lines = append(lines, e2eLogFields(line))
 		}
@@ -765,7 +784,7 @@ func TestServedAddressesLive(t *testing.T) {
 		output := server.process.Output.String()
 		var naming []string
 		for line := range strings.Lines(output[signIn.beforeCallback:]) {
-			if strings.Contains(line, e2ePerson) {
+			if strings.Contains(line, e2ePerson) && len(accesslogtest.ShareLines(line)) == 0 {
 				naming = append(naming, strings.TrimSpace(line))
 			}
 		}
