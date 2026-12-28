@@ -144,10 +144,13 @@ func (w *world) judgeRelease(c call, repeats bool) {
 			want = native.RoleReleaseModeHandBack
 		}
 	}
-	if again && c.mode != want {
+	if r.barred && r.wanted {
+		want = native.RoleReleaseModeRelease
+	}
+	if again && c.mode != want && (r.wanted || !r.barred) {
 		w.fail("the end", "the release of %s goes again as %s, and it should as %s", l, c.mode, want)
-	} else if c.mode != want && !r.wanted && !r.barred && r.gone != c.epoch {
-		w.fail("the end", "role %s goes by %s, and the host handed it back: %v", l, c.mode, r.handsBack)
+	} else if !again && c.mode != want && r.barred == r.wanted && r.gone != c.epoch {
+		w.fail("the end", "role %s goes by %s, and it should by %s", l, c.mode, want)
 	}
 	if w.stopping && r.wanted && !r.lost {
 		w.fail("the end", "role %s is released at the program's end", l)
@@ -249,7 +252,7 @@ func (w *world) judgeGoes(l string) {
 		if out != w.out || modeAt != r.modeAt || heard != r.heard || r.wanted || w.stopping || !w.mine(l) || r.lease.epoch != heard || r.goes == heard {
 			return
 		}
-		if !w.up || !w.beaten || w.asksStill(l) || w.endsFirst(l) || time.Since(w.upAt) < soonWithin {
+		if !w.up || !w.beaten || w.asksStill(l) || w.endsFirst(l) || time.Now().Before(w.mayWait[key(native.RoleCallVerbRelease, l, "")]) || time.Since(w.upAt) < soonWithin {
 			w.later(soonWithin, look)
 			return
 		}
@@ -608,8 +611,13 @@ func (w *world) judgeHolder(c call, a answer, stands bool) {
 	case a.holder.ClientInstanceID != env.Process:
 		r.mayPend = true
 		r.mayLose = r.mayLose && !(stands && a.holder.HolderState == native.HolderLive)
-	case asked && r.lost:
-		w.judgeLate(c.l)
+	case asked:
+		if a.epoch != r.heard {
+			r.mayHear = a.epoch
+		}
+		if r.lost {
+			w.judgeLate(c.l)
+		}
 	}
 }
 
