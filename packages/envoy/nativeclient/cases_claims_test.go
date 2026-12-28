@@ -1590,6 +1590,9 @@ func TestCase_K14_ALateHeldNamesTheDeadEpoch(t *testing.T) {
 						if q.Verb == native.RoleCallVerbClaim && n == 2 {
 							return &treatment{delay: 3 * time.Second, answer: claimAnswer(native.RoleClaimAnswer{Result: native.RoleClaimResultHeld, HolderEpoch: old})}
 						}
+						if q.Verb == native.RoleCallVerbRead {
+							return &treatment{loseAnswer: true}
+						}
 						return nil
 					}
 				})
@@ -2626,11 +2629,14 @@ func TestCase_K11_TheReadFindsALeaseAfterTheWordLost(t *testing.T) {
 					r := newRig(t, reviewer)
 					r.start(t)
 					after(10 * time.Second)
-					lossy, slow := false, false
+					lossy, silent, slow := false, false, false
 					r.svc.treat = func(q request, _ int) *treatment {
 						switch {
 						case lossy && q.Verb == native.RoleCallVerbClaim:
 							lossy = false
+							return &treatment{loseAnswer: true}
+						case silent && q.Verb == native.RoleCallVerbRead:
+							silent = false
 							return &treatment{loseAnswer: true}
 						case slow && q.Verb == native.RoleCallVerbRead:
 							slow = false
@@ -2639,9 +2645,9 @@ func TestCase_K11_TheReadFindsALeaseAfterTheWordLost(t *testing.T) {
 						return nil
 					}
 					r.svc.take(reviewer)
-					r.svc.with(func() { r.svc.leases[reviewer].free, lossy, slow = true, true, true })
+					r.svc.with(func() { r.svc.leases[reviewer].free, lossy, silent, slow = true, true, true, true })
 					r.svc.lose(nil)
-					after(15 * time.Second)
+					after(2 * time.Minute)
 					wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
 					tenureCount(t, r, native.RoleCallVerbRelease, reviewer, 1)
 					if l := r.svc.leaseOf(reviewer); !l.free {
@@ -3193,7 +3199,7 @@ func TestAnOlderHeldBringsNoDeadEpochBack(t *testing.T) {
 				t.Errorf("the mail is read under the epoch %d %s after a receipt of it was answered superseded", old, q.At.Sub(late))
 			}
 		}
-		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost, nativeclient.WordLost)
 	})
 }
 
@@ -3386,4 +3392,38 @@ func TestAnOlderLookGivesNoEpochForAClaimByForce(t *testing.T) {
 			t.Errorf("the host has asked by force after the role changed hands, and does not get it: %+v; it hears %q", l, r.host.heard(reviewer))
 		}
 	})
+}
+
+func TestCase_K3_TheAnswerToItsOwnClaimIsLost(t *testing.T) {
+	t.Parallel()
+	for _, mail := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mail waits %t", mail), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = func(*given) *nativeclient.Answer { return nil }
+				if mail {
+					r.svc.store(reviewer, "one")
+				}
+				r.start(t)
+				after(3 * time.Second)
+				first := r.svc.leaseOf(reviewer).epoch
+				r.svc.with(func() { delete(r.svc.leases, reviewer) })
+				r.svc.treat = func(q request, n int) *treatment {
+					switch {
+					case q.Verb == native.RoleCallVerbClaim && n == 2:
+						return &treatment{loseAnswer: true}
+					case q.Verb == native.RoleCallVerbRead:
+						return &treatment{delay: time.Second}
+					}
+					return nil
+				}
+				r.svc.lose(nil)
+				after(10 * time.Minute)
+				if l := r.svc.leaseOf(reviewer); !tenureMine(l) || l.epoch <= first {
+					t.Errorf("the session has lost the role by its own claim: %+v", l)
+				}
+				wantHeard(t, r, reviewer, nativeclient.WordHeld)
+			})
+		})
+	}
 }

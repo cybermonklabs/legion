@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -1464,15 +1465,19 @@ func TestCase_E3_NoMessageStartsAfterTheRelease(t *testing.T) {
 					for i := range 20 {
 						r.svc.store(reviewer, fmt.Sprint("m", i))
 					}
-					began := 0
+					var calls atomic.Int64
+					started := make(chan struct{})
 					r.host.answers = func(*given) *nativeclient.Answer {
-						if began++; began == 1 {
+						<-started
+						if calls.Add(1) == 1 {
 							gone(r)
 						}
 						return &nativeclient.Handled
 					}
 					r.start(t)
+					close(started)
 					after(10 * time.Minute)
+					began := int(calls.Load())
 					late += began - 1
 					if left := r.svc.unread(reviewer); left != 20-began {
 						t.Errorf("the host has handled %d of 20 messages, and %d are left", began, left)

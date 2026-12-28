@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -21,18 +22,22 @@ const (
 	orderAnswer = "the oldest answer arrives"
 	orderNewest = "the newest answer arrives"
 	orderBreak  = "the connection breaks"
+	orderLost   = "the leases are lost"
+	orderNever  = "the oldest answer never arrives"
 
 	startHeld      = "the session holds the role"
 	startReconnect = "its claim on a new connection is open"
 	startFirst     = "its first claim is open"
 	startFree      = "nobody has the role"
 	startOther     = "another session has the role"
+	startLost      = "the leases are lost"
+	startLostAnew  = "the leases are lost, and its claim on a new connection is open"
 )
 
 type lateAnswer struct {
 	raw     []byte
 	arrives chan struct{}
-	over    bool
+	over    atomic.Bool
 }
 
 func (a *lateAnswer) Answer(ctx context.Context) ([]byte, error) {
@@ -40,7 +45,7 @@ func (a *lateAnswer) Answer(ctx context.Context) ([]byte, error) {
 	case <-a.arrives:
 		return a.raw, nil
 	case <-ctx.Done():
-		a.over = true
+		a.over.Store(true)
 		return nil, nativeclient.ErrNoAnswer
 	}
 }
@@ -104,18 +109,20 @@ func (o *ordered) with(do func()) {
 	do()
 }
 
-func (o *ordered) arrives(newest bool) (one bool) {
+func (o *ordered) ends(event string) (one bool) {
 	o.with(func() {
-		late := slices.DeleteFunc(slices.Clone(o.late), func(a *lateAnswer) bool { return a.over })
+		late := slices.DeleteFunc(slices.Clone(o.late), func(a *lateAnswer) bool { return a.over.Load() })
 		if one = len(late) > 0; !one {
 			return
 		}
 		a := late[0]
-		if newest {
+		if event == orderNewest {
 			a = late[len(late)-1]
 		}
-		a.over = true
-		close(a.arrives)
+		a.over.Store(true)
+		if event != orderNever {
+			close(a.arrives)
+		}
 	})
 	return one
 }
@@ -149,7 +156,15 @@ func playOrder(t *testing.T, start string, order []string, mail bool) (wrong str
 	}
 	synctest.Wait()
 	o.with(func() { o.holds = true })
-	if start == startReconnect {
+	losses, silent := 0, 0
+	loses := func() {
+		losses++
+		r.svc.with(func() { delete(r.svc.leases, reviewer) })
+	}
+	if start == startLost || start == startLostAnew {
+		loses()
+	}
+	if start == startReconnect || start == startLostAnew {
 		r.svc.lose(nil)
 		synctest.Wait()
 	}
@@ -170,8 +185,13 @@ func playOrder(t *testing.T, start string, order []string, mail bool) (wrong str
 					l.free = true
 				}
 			})
-		case orderAnswer, orderNewest:
-			if !o.arrives(event == orderNewest) {
+		case orderLost:
+			loses()
+		case orderAnswer, orderNewest, orderNever:
+			if event == orderNever {
+				silent++
+			}
+			if !o.ends(event) {
 				o.with(func() { o.holds = false })
 				return ""
 			}
@@ -192,7 +212,7 @@ func playOrder(t *testing.T, start string, order []string, mail bool) (wrong str
 		synctest.Wait()
 	}
 	o.with(func() { o.event, o.holds = len(order), false })
-	for o.arrives(false) {
+	for o.ends(orderAnswer) {
 		synctest.Wait()
 	}
 	after(10 * time.Minute)
@@ -204,7 +224,7 @@ func playOrder(t *testing.T, start string, order []string, mail bool) (wrong str
 	if len(words) > 0 {
 		last = words[len(words)-1]
 	}
-	mine := tenureMine(l)
+	mine, unknown := tenureMine(l), losses > 1 || silent > 1
 	switch {
 	case mine && mail && r.svc.unread(reviewer) > 0:
 		return "the session holds the role, and mail is left"
@@ -221,6 +241,8 @@ func playOrder(t *testing.T, start string, order []string, mail bool) (wrong str
 			return "the host hears a word about a hold that it gave up"
 		}
 		return ""
+	case takenAt < 0 && start != startOther && !unknown && !slices.Contains(order, wordForce) && slices.Contains(words, nativeclient.WordLost):
+		return "the host hears a loss, and no other session has had the role"
 	case mine && last != nativeclient.WordHeld:
 		return "the session holds the role, and the host last heard " + string(last)
 	case mine:
@@ -236,9 +258,9 @@ func playOrder(t *testing.T, start string, order []string, mail bool) (wrong str
 		refused = refused || c.event >= wordAt && !c.got && word == wordClaim
 	}
 	switch {
-	case got >= 0 && takenAt >= got, word == wordForce && takenAt >= wordAt, refused:
+	case got >= 0 && takenAt >= got, word == wordForce && takenAt >= wordAt, refused, unknown:
 		return ""
-	case l.free:
+	case l.free, l.epoch == 0:
 		return "the host asked for a role that is free, and nobody has it"
 	}
 	return "the host asked for the role, and another session has it"
@@ -247,16 +269,15 @@ func playOrder(t *testing.T, start string, order []string, mail bool) (wrong str
 func TestEveryOrderOfEventsOnARole(t *testing.T) {
 	t.Parallel()
 	events := []string{wordClaim, wordForce, wordRelease, wordBack, orderTaken, orderFreed, orderAnswer}
+	rare := append(slices.Clone(events), orderBreak, orderNewest, orderLost, orderNever)
 	sets := []struct {
 		name   string
 		events []string
 		most   int
 		mail   bool
-	}{{"without mail", events, 3, false}, {"with mail", events, 2, true}}
+	}{{"without mail", events, 3, false}, {"with mail", events, 2, true}, {"with losses", rare, 2, false}}
 	if *everyCall {
-		sets[0].most, sets[1].most = 5, 4
-		sets = append(sets, sets[0])
-		sets[2].name, sets[2].events, sets[2].most = "with breaks", append(slices.Clone(events), orderBreak, orderNewest), 4
+		sets[0].most, sets[1].most, sets[2].most = 5, 4, 4
 	}
 	for _, set := range sets {
 		var orders [][]string
@@ -272,7 +293,7 @@ func TestEveryOrderOfEventsOnARole(t *testing.T) {
 			}
 		}
 		grow(nil)
-		for _, start := range []string{startHeld, startReconnect, startFirst, startFree, startOther} {
+		for _, start := range []string{startHeld, startReconnect, startFirst, startFree, startOther, startLost, startLostAnew} {
 			t.Run(set.name+", "+start, func(t *testing.T) {
 				t.Parallel()
 				plays, first := map[string]int{}, map[string]string{}

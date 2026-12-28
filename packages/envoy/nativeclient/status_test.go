@@ -792,8 +792,7 @@ func TestAWaitThatIsOverDoesNotCountForALaterHold(t *testing.T) {
 		r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
 		after(time.Second)
 		silent := true
-		r.svc.with(func() { delete(r.svc.leases, reviewer) })
-		r.svc.treat = func(q request, _ int) *treatment {
+		treat := func(q request, _ int) *treatment {
 			switch {
 			case silent && q.Verb == native.RoleCallVerbClaim:
 				return &treatment{loseRequest: true}
@@ -802,6 +801,10 @@ func TestAWaitThatIsOverDoesNotCountForALaterHold(t *testing.T) {
 			}
 			return nil
 		}
+		r.svc.with(func() {
+			delete(r.svc.leases, reviewer)
+			r.svc.treat = treat
+		})
 		after(30 * time.Minute)
 		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordStill)
 		r.svc.with(func() { silent = false })

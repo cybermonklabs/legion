@@ -257,7 +257,7 @@ func (h *holder) calls() (all []*call) {
 func (h *holder) mayAsk() bool { return h.asking == nil && h.losing == nil }
 
 func (h *holder) freeAt() time.Time {
-	if h.asking == nil || h.asking.open == 0 {
+	if h.asking == nil || h.asking.open == 0 || h.asking.verb == native.RoleCallVerbClaim && h.asking.why != beforeForce {
 		return time.Time{}
 	}
 	return h.asking.went.Add(h.s.times.Repeat)
@@ -343,7 +343,7 @@ func (h *holder) react(c *call, v verdict) {
 		h.forbid(now)
 	case claimSoftly:
 		h.suspend()
-		h.askLoss = false
+		h.askLoss, h.lossBy = false, time.Time{}
 		if claims {
 			h.claimSoon(now, routine)
 		}
