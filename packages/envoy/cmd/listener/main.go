@@ -807,7 +807,11 @@ var (
 )
 
 func listenerDialOptions() []bus.ConnectOption {
-	options := []bus.ConnectOption{bus.WithPromptReconnect()}
+	return append(listenerBuildDialOptions(), bus.WithPromptReconnect())
+}
+
+func listenerBuildDialOptions() []bus.ConnectOption {
+	var options []bus.ConnectOption
 	if listenerSilentCutPingInterval > 0 {
 		options = append(options, bus.WithSilentCutPingInterval(listenerSilentCutPingInterval))
 	}

@@ -321,7 +321,7 @@ func (s *Server) Connz() (*natsserver.Connz, error) {
 	if srv == nil {
 		return nil, errors.New("the NATS server is stopped")
 	}
-	return srv.Connz(&natsserver.ConnzOptions{})
+	return srv.Connz(&natsserver.ConnzOptions{Username: true})
 }
 
 func (s *Server) Stop(t testing.TB) {

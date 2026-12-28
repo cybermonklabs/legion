@@ -74,15 +74,16 @@ func (e *EndingLogins) Environment(name string) (string, bool) {
 	return "", false
 }
 
-// Holds reports whether the hub has an open connection of that name, for a program that does not
-// show its own.
+// Holds reports whether the hub has admitted a connection of that name and still has it, for a
+// program that does not show its own. The hub also lists a login that the auth service still judges,
+// under the user it presented, which the auth service's answer replaces.
 func (e *EndingLogins) Holds(name string) bool {
 	connections, err := e.server.Connz()
 	if err != nil {
 		return false
 	}
 	for _, connection := range connections.Conns {
-		if connection.Name == name {
+		if connection.Name == name && !natscred.IsServiceUser(connection.AuthorizedUser) {
 			return true
 		}
 	}
@@ -90,25 +91,24 @@ func (e *EndingLogins) Holds(name string) bool {
 }
 
 // RequireBackAfterTwoCuts fails the test unless the program is connected again after each of the
-// next two logins that the hub ends, and logs how long each cut left it without a connection.
+// next two logins that the hub ends, and logs the time from the last look that found it connected
+// to the first one after the hub admitted it again, so a cut between two looks counts too.
 func (e *EndingLogins) RequireBackAfterTwoCuts(t testing.TB, connected func() bool) {
 	t.Helper()
 	testwait.Eventually(t, "the program's first connection", connected)
 	for cut := 1; cut <= 2; cut++ {
-		admitted := e.admitted.Load()
-		var lost time.Time
+		admitted, held := e.admitted.Load(), time.Now()
 		gap := testwait.UntilPolling(t, time.Millisecond, fmt.Sprintf("the program to be connected again after the hub ended login %d", cut), func() (time.Duration, bool) {
-			if !connected() {
-				if lost.IsZero() {
-					lost = time.Now()
+			look, up := time.Now(), connected()
+			if e.admitted.Load() == admitted {
+				if up {
+					held = look
 				}
-				return time.Since(lost), false
+				return time.Since(held), false
 			}
-			if e.admitted.Load() == admitted || lost.IsZero() {
-				return 0, false
-			}
-			return time.Since(lost), true
+			back := connected()
+			return time.Since(held), back
 		})
-		t.Logf("cut %d left the program without a connection for %s", cut, gap.Round(time.Millisecond))
+		t.Logf("cut %d left the program without a connection for at most %s", cut, gap.Round(time.Millisecond))
 	}
 }

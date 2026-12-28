@@ -3,6 +3,10 @@ package main
 import (
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -86,13 +91,14 @@ func TestAListenersConnectionIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 	}
 }
 
-func TestAListenerWhoseSeedIsRefusedTwiceComesBackByItself(t *testing.T) {
+func admittingUsers(users ...string) string {
+	return fmt.Sprintf("jetstream {}\nauthorization {\n  users = [ %s ]\n}\n", strings.Join(users, ", "))
+}
+
+func TestAListenerWhoseSeedIsRefusedTwiceStillTakesBrokerTokens(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
 	_, other := testnats.User(t)
-	admitting := func(users ...string) string {
-		return fmt.Sprintf("jetstream {}\nauthorization {\n  users = [ %s ]\n}\n", strings.Join(users, ", "))
-	}
 	server, uri := testnats.StartNkeyAuthorizedServer(t, public)
 	start := newNATSStart(listenerCredentialWait)
 	start.extra = plainWaitOfAnHour(testnats.SeedOnly(seed))
@@ -103,10 +109,61 @@ func TestAListenerWhoseSeedIsRefusedTwiceComesBackByItself(t *testing.T) {
 	t.Cleanup(client.Close)
 	first := client.Connection()
 
-	server.Restart(t, admitting(nkeyUser(other)))
-	testwait.Until(t, "the connection whose seed the server refuses twice to close for good", func() (nats.Status, bool) {
+	broker, caller := ciphertokentest.NewStubBroker(t), ciphertokentest.NewCaller(t)
+	const token = "access-token"
+	broker.Says(token, sessionAnswer("ses_refused_seed", "ada@example.com", caller.JKT()))
+	accountFile := filepath.Join(t.TempDir(), "account-token")
+	if err := os.WriteFile(accountFile, []byte("listener-account-token\n"), 0o600); err != nil {
+		t.Fatalf("write the listener's own account token: %v", err)
+	}
+	tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: broker.Server.URL, AccountTokenFile: accountFile, Origin: listenerBrokerOrigin})
+	if err := tokens.open(t.Context(), client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t))); err != nil {
+		t.Fatalf("open the spent-proof bucket: %v", err)
+	}
+	handler := apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test", io.Discard)},
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	requireTaken := func(when string) {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, brokerTokenRequest(t, caller, http.MethodGet, "/v1/sessions", token, ""))
+		if recorder.Code != http.StatusNoContent {
+			t.Fatalf("%s a request with a broker token answered %d %s, want 204", when, recorder.Code, recorder.Body)
+		}
+	}
+	requireTaken("before the refusals")
+
+	before := strings.Count(server.Log(), "authentication error")
+	server.Restart(t, admittingUsers(nkeyUser(other)))
+	testwait.Until(t, "the server to refuse the listener's seed twice", func() (int, bool) {
+		refusals := strings.Count(server.Log(), "authentication error") - before
+		return refusals, refusals >= 2
+	})
+	server.Restart(t, admittingUsers(nkeyUser(public), nkeyUser(other)))
+	testwait.Eventually(t, "the listener's client to be connected again once the server admits its seed", client.Connected)
+	if client.Connection() != first {
+		t.Error("the listener's client left the connection of its start, which its store of used broker tokens holds")
+	}
+	requireTaken("after two refusals of its seed")
+}
+
+func TestRaiseHolderEpochsLosesItsConnectionOnceItsSeedIsRefusedTwice(t *testing.T) {
+	t.Parallel()
+	seed, public := testnats.User(t)
+	_, other := testnats.User(t)
+	server, uri := testnats.StartNkeyAuthorizedServer(t, public)
+	options, err := raiseHolderEpochsDialOptions(config.Service{})
+	if err != nil {
+		t.Fatalf("read the command's dial options: %v", err)
+	}
+	client, err := bus.Connect([]string{uri}, append(options, bus.WithEnvironment(testnats.SeedOnly(seed)))...)
+	if err != nil {
+		t.Fatalf("connect the command with a seed: %v", err)
+	}
+	t.Cleanup(client.Close)
+	first := client.Connection()
+
+	server.Restart(t, admittingUsers(nkeyUser(other)))
+	testwait.Until(t, "the command's connection to close, which ends the command, after the server refuses its seed twice", func() (nats.Status, bool) {
 		return first.Status(), first.IsClosed()
 	})
-	server.Restart(t, admitting(nkeyUser(public), nkeyUser(other)))
-	testwait.Eventually(t, "the listener's client to be connected again once the server admits its seed", client.Connected)
 }
