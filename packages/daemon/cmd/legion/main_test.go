@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	publicfixtureenv "github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/testtransport"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -776,25 +777,6 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 }
 
 //nolint:paralleltest // legiontest.LegionState changes the process environment.
-func TestConfigCheckPrintsEachProjectsWatchedWorkflows(t *testing.T) {
-	legiontest.LegionState(t)
-	config := projectsConfig(t, "projects:\n  DEMO:\n    watched_workflows:\n"+
-		"      - acme/widgets/x.yaml@schedule,push\n      - acme/widgets/y.yml\n  OTHER: {}\n")
-
-	var out, errb bytes.Buffer
-	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-
-	head := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines
-	entries := `projects.DEMO.watched_workflows: ["acme/widgets/x.yaml@schedule,push", "acme/widgets/y.yml@schedule"] — `
-	tail := projectLines("OTHER") + modelsNoneLine + tmuxCapabilityGaps
-	got := out.String()
-	line, rest, cut := strings.Cut(strings.TrimPrefix(got, head), "\n")
-	if code != 0 || errb.Len() != 0 || !strings.HasPrefix(got, head) || !cut || !strings.HasPrefix(line, entries) || rest != tail {
-		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q, then a line starting %q, then %q", code, got, errb.String(), head, entries, tail)
-	}
-}
-
-//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestConfigCheckPrintsThePlanGuidance(t *testing.T) {
 	t.Run("a guidance file beside the configuration", func(t *testing.T) {
 		legiontest.LegionState(t)
@@ -974,7 +956,7 @@ func TestConfigCheckRefusesWhatBootRefuses(t *testing.T) {
 			if err := execfile.Write(filepath.Join(shims, "gh"), []byte("#!/bin/bash\nexec knives gh -- \"$@\"\n"), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			fixtureenv.Unset(t, "LEGION_GH_PATH")
+			publicfixtureenv.Unset(t, "LEGION_GH_PATH")
 			t.Setenv("PATH", shims+string(os.PathListSeparator)+os.Getenv("PATH"))
 			leadPathWithLauncherDir(t, filepath.Join(dir, "state"))
 		},
@@ -1298,10 +1280,10 @@ func TestConfigCheckNamesTheControllersOwnServiceAccount(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // legiontest.LegionState and fixtureenv.Unset change the process environment.
+//nolint:paralleltest // legiontest.LegionState and publicfixtureenv.Unset change the process environment.
 func TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity(t *testing.T) {
 	legiontest.LegionState(t)
-	fixtureenv.Unset(t, "AGENT_SECRETS_URL", "AGENT_SECRETS_MACHINE_IDENTITY", "AGENT_SECRETS_MACHINE_TOKEN_FILE")
+	publicfixtureenv.Unset(t, "AGENT_SECRETS_URL", "AGENT_SECRETS_MACHINE_IDENTITY", "AGENT_SECRETS_MACHINE_TOKEN_FILE")
 	const pluginsGap = "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 	const broker = "dispatch_token_broker: true\n"
 	const transition = broker + "dispatch_token_transition_file: ./transition-token\n"

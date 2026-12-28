@@ -56,6 +56,7 @@ const ASK_QUESTION = "Ship the mirror cutover?";
 
 interface Drawn {
   readonly box: Locator;
+  readonly choices?: readonly string[];
   readonly folded: number;
   readonly name: string;
   readonly replies: readonly string[];
@@ -123,6 +124,9 @@ async function seedThreads(): Promise<Seeded> {
 function parts(thread: Drawn): Record<string, Locator> {
   const named: Record<string, Locator> = {};
   if (thread.root !== undefined) named.root = thread.scope.getByText(thread.root).first();
+  thread.choices?.forEach((label, index) => {
+    named[`option-${index + 1}`] = thread.scope.getByRole("radio", { exact: true, name: label });
+  });
   thread.replies.forEach((line, index) => {
     named[`reply-${index + 1}`] = thread.scope.getByText(line).first();
   });
@@ -132,8 +136,11 @@ function parts(thread: Drawn): Record<string, Locator> {
 
 function placesIn(thread: Drawn, order: Order): string[] {
   const root = thread.root === undefined ? [] : ["root"];
+  const choices = thread.choices?.map((_, index) => `option-${index + 1}`) ?? [];
   const replies = thread.replies.map((_, index) => `reply-${index + 1}`);
-  return order === "oldest" ? [...root, ...replies, "box"] : [...root, "box", ...replies.reverse()];
+  return order === "oldest"
+    ? [...root, ...choices, ...replies, "box"]
+    : [...root, ...choices, "box", ...replies.reverse()];
 }
 
 async function expectOrder(thread: Drawn, order: Order): Promise<void> {
@@ -260,6 +267,7 @@ test("the thread order switch reorders the open thread with no reload", async ({
         seeded.askId,
         {
           box: paneCard.getByRole("textbox", { name: "Ask a question back" }),
+          choices: ["Ship", "Hold"],
           folded: 1,
           name: "the open ask's thread",
           replies: replyLines("Ask", 3),
