@@ -946,11 +946,20 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 	}
 	if k.Locator != nil {
 		if err := r.Stop(ctx, *k.Locator); err != nil {
-			return err
+			state, connected := r.launchers.state(k.Claim, k.Locator.Sandbox.PodUID)
+			if !connected || !exitedGeneration(state, k.Locator.Sandbox.Generation) {
+				return err
+			}
+			r.log.Warn("sandbox runtime: released a claim whose process has exited, though its launcher cannot tell that nothing of it still runs; the launcher starts no other generation of the role until it can, and the pod's end ends what is left",
+				"claim", k.Claim, "sandbox", k.Locator.Sandbox.Name, "pod", k.Locator.Sandbox.PodUID, "generation", k.Locator.Sandbox.Generation, "error", err)
 		}
 	}
 	r.forget(k.Claim)
 	return r.releaseControllerSandbox(ctx, k.Claim)
+}
+
+func exitedGeneration(state shimwire.LauncherState, generation uint64) bool {
+	return state.LastExit != nil && state.LastExit.Generation == generation
 }
 
 func (r *Runtime) ReleaseProjectController(ctx context.Context, token claim.Token) error {
