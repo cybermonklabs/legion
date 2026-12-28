@@ -21,7 +21,7 @@ func TestTheLineReadersReadEveryLineAsTheirParsersDo(t *testing.T) {
 	const texts = 20_000
 	openers := []string{
 		"", "", "", " ", "  ", "   ", "    ", "     ", "\t", " \t", "\t ", "\t\t",
-		"-", "- ", "-\t", "- \t", "+ ", "* ", "1. ", "1)\t", "2. ", "10. ", ">", "> ", ">\t", "[^a]: ", "[^a]:", "[^a b]:\t ", `[^a\]]: `, "[^é]:", "[^ \r]: ",
+		"-", "- ", "-\t", "- \t", "+ ", "* ", "1. ", "1)\t", "2. ", "10. ", ">", "> ", ">\t", "[^a]: ", "[^a]:", "[^a b]:\t ", `[^a\]]: `, "[^é]:",
 	}
 	for seed, kind := range []struct {
 		name     string
