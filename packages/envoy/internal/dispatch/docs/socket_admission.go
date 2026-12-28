@@ -318,7 +318,7 @@ func (w *upgradeHeaderWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return &upgradeHeaderConn{Conn: conn, line: w.line}, buffered, nil
+	return UpgradeLineConn(conn, w.line), buffered, nil
 }
 
 func (w *upgradeHeaderWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -352,6 +352,14 @@ func (c *upgradeHeaderConn) Write(p []byte) (int, error) {
 		written -= len(line)
 	}
 	return written, err
+}
+
+// UpgradeLineConn is conn with line, one header line ending in "\r\n", added after the status line
+// of the websocket upgrade's answer, which is the first write made on it. It is for a writer whose
+// Hijack hands the connection to an upgrader that reads no header of the writer's
+// (upgradeHeaderWriter here, and the caller header's in internal/dispatch/api).
+func UpgradeLineConn(conn net.Conn, line []byte) net.Conn {
+	return &upgradeHeaderConn{Conn: conn, line: line}
 }
 
 func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func(), documentSince int, err error) {

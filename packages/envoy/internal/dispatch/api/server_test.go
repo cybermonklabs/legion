@@ -114,6 +114,7 @@ func TestMain(m *testing.M) {
 	store.ObserveUndeclaredRulesForTest(recordUndeclaredRule)
 	observeSnapshotOnceBegan = recordSnapshotOnceBegan
 	lostReaderObserver = recordLostReader
+	from = append(from, listPagesFrom(os.Getenv(listPagesTemplateBeforeTests))...)
 	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, from, filled...)
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",

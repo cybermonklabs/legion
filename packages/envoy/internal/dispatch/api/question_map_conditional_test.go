@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -121,20 +122,11 @@ func require304(t *testing.T, s conditionalQuestionMapServer, login, kind, id, t
 	if got := res.Header().Get("ETag"); got != tag {
 		t.Errorf("%s: 304 ETag=%q, want %q", what, got, tag)
 	}
-	if kind != "artifact" {
-		if got := res.Header().Get("Cache-Control"); got != sourceQuestionsCacheControl {
-			t.Errorf("%s: 304 Cache-Control=%q, want %q", what, got, sourceQuestionsCacheControl)
-		}
-		if !variesOnCookie(res.Header()) {
-			t.Errorf("%s: 304 Vary=%q missing Cookie", what, res.Header().Values("Vary"))
-		}
-	} else {
-		if got := res.Header().Get("Cache-Control"); got != "" {
-			t.Errorf("%s: artifact 304 Cache-Control=%q, want empty", what, got)
-		}
-		if variesOnCookie(res.Header()) {
-			t.Errorf("%s: artifact 304 Vary=%q should not name Cookie", what, res.Header().Values("Vary"))
-		}
+	if got := res.Header().Get("Cache-Control"); got != taggedAnswerCacheControl {
+		t.Errorf("%s: 304 Cache-Control=%q, want %q", what, got, taggedAnswerCacheControl)
+	}
+	if !variesOnCookie(res.Header()) {
+		t.Errorf("%s: 304 Vary=%q missing Cookie", what, res.Header().Values("Vary"))
 	}
 }
 
@@ -1585,7 +1577,7 @@ func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 		return fmt.Sprintf("%d %s etag=%q cache-control=%q vary=%q",
 			res.Code, body, res.Header().Get("ETag"), res.Header().Get("Cache-Control"), res.Header().Values("Vary"))
 	}
-	const emptyUntagged = `200 {"document":"<id>","questions":[]} etag="" cache-control="" `
+	const emptyUntagged = `200 {"document":"<id>","questions":[]} etag="" cache-control="private, no-cache" `
 	askOn := func(t *testing.T, issueKey, doc, blockID string) string {
 		t.Helper()
 		id := uuid.NewString()
@@ -1654,8 +1646,8 @@ func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 		if got := res.Header().Get("ETag"); got != "" {
 			t.Errorf("%s: ETag=%q, want none", what, got)
 		}
-		if got := res.Header().Get("Cache-Control"); got != "" {
-			t.Errorf("%s: Cache-Control=%q, want none", what, got)
+		if got := res.Header().Get("Cache-Control"); !slices.Contains(strings.Split(got, ", "), "no-store") {
+			t.Errorf("%s: Cache-Control=%q, want no-store", what, got)
 		}
 	}
 
