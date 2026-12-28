@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -53,23 +54,17 @@ const taskRunStartsStillBlocked = `
 	left join public.artifact_version_forms pf on pf.version_id = p.id
 	where v.id = any($1::uuid[]) and pf.task_run_starts is null`
 
-const taskRunStartsLockRecords = `
-	select u.version_id::text
-	from unnest($1::uuid[], $2::integer[]) as t (artifact_id, number)
-	join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.number
-	join public.task_run_starts_fill_unreadable u on u.version_id = v.id
-	order by t.artifact_id, t.number
-	for share of u`
-
 const taskRunStartsFormWrite = `
 	insert into public.artifact_version_forms (version_id, task_run_starts)
 	select v.id, t.starts::jsonb
-	from unnest($1::uuid[], $2::integer[], $3::text[]) as t (artifact_id, number, starts)
+	from (select * from unnest($1::uuid[], $2::integer[], $3::text[])
+	      union all
+	      select *, null from unnest($4::uuid[], $5::integer[])) as t (artifact_id, number, starts)
 	join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.number
 	order by t.artifact_id, t.number
 	on conflict (version_id) do update set task_run_starts = excluded.task_run_starts
 	where artifact_version_forms.task_run_starts is null
-	returning version_id::text, task_run_starts is not null, xmax = 0`
+	returning version_id::text, task_run_starts is null and xmax = 0`
 
 const taskRunStartsDropHeld = `delete from public.artifact_version_forms where version_id = any($1::uuid[])`
 
@@ -103,15 +98,17 @@ type TaskRunStartsFill struct {
 }
 
 // TaskRunStartsFiller is one process's background fill of the task run starts that document
-// versions owe. Its zero value is ready. It keeps two things in memory for the life of the
-// process. One is each document whose owed version a pass ended in during the pass's first read,
-// which takes that version alone and stores it before the next read, when that read began within
-// 5 s of the pass's start; its later passes leave that document out, so that the other documents
-// are filled, and the version stays owed. The other is each version that it read and that stores
-// no value because the version before it has a text and no value; its later passes leave that
-// version unread while the version before it still holds no value. Use it from one goroutine at a
-// time.
+// versions owe. Its zero value is ready. It keeps three things in memory for the life of the
+// process. One is where its last pass ran out of time: just before the first version that the
+// batch the deadline rolled back read, or, where that batch read none, the last version its
+// selections reached; the next pass starts there. Another is each document whose owed version a
+// pass ran out of time in while it read that version alone, when that pass started just before
+// the version; its later passes leave that document out, so that the other documents are filled,
+// and the version stays owed. The last is each version that it read and that stores no value
+// because the version before it has a text and no value; its later passes leave that version
+// unread while the version before it still holds no value. Use it from one goroutine at a time.
 type TaskRunStartsFiller struct {
+	resume     taskRunStartsKey
 	passedOver []string
 	blocked    map[string]bool
 }
@@ -123,7 +120,9 @@ type TaskRunStartsFiller struct {
 // class of its error, never its text; the next version starts its runs again while the unreadable
 // version holds no value. A deadline or a cancel records nothing.
 //
-// The pass keeps its position in memory only. Its first read takes one version and its batch
+// The pass starts where the filler's last pass ran out of time, or else at the first document. A
+// pass that started past the first document goes on, once it has read the last owed version, from
+// the first document up to where it started. Its first read takes one version and its batch
 // commits before the second read starts. After that a read takes twice as many versions as the
 // last, up to 16, while twice the pass's longest read takes less than 5 s. A selection that finds
 // versions the filler leaves unread skips them, and each next selection asks for twice as many
@@ -133,25 +132,30 @@ type TaskRunStartsFiller struct {
 // version and commits alone, until deadline ends the pass. A zero deadline never ends it. The
 // caller ends ctx at deadline. A batch a deadlock ended runs again, and so does a batch in which,
 // before it committed, another writer gave a value to a version of the batch or to a version after
-// which the batch started a version's runs again, deleted the unreadable record of such a version,
-// or deleted a version of the batch.
+// which the batch started a version's runs again, or in which a version of the batch was deleted
+// before the batch's write began.
 //
-// The pass ends once it has read the last owed version, and then reads TaskRunStartsOwed: Ended
-// is whether that read found no version owed.
+// Once the pass has read every owed version it reaches, it reads TaskRunStartsOwed: Ended is
+// whether that read found no version owed.
 func (f *TaskRunStartsFiller) Fill(ctx context.Context, pool *Pool, now func() time.Time, deadline time.Time) (TaskRunStartsFill, error) {
 	if f.blocked == nil {
 		f.blocked = map[string]bool{}
 	}
-	p := &taskRunStartsPass{filler: f, pool: pool, now: now, begun: now(), deadline: deadline, size: 1, key: taskRunStartsFirstKey}
+	from := cmp.Or(f.resume, taskRunStartsFirstKey)
+	f.resume = taskRunStartsKey{}
+	p := &taskRunStartsPass{filler: f, pool: pool, now: now, deadline: deadline, from: from, cursor: taskRunStartsCursor{key: from}, size: 1}
 	for {
 		ranOff, err := p.batch(ctx)
 		if err != nil {
-			p.endedAlone(ctx)
 			return p.fill, err
 		}
-		if ranOff {
+		if !ranOff {
+			continue
+		}
+		if p.wrapped || from == taskRunStartsFirstKey {
 			break
 		}
+		p.wrapped, p.cursor = true, taskRunStartsCursor{key: taskRunStartsFirstKey}
 	}
 	owed, err := TaskRunStartsOwed(ctx, pool)
 	if err != nil {
@@ -190,6 +194,14 @@ type taskRunStartsKey struct {
 	number     int
 }
 
+func (k taskRunStartsKey) previous() taskRunStartsKey {
+	return taskRunStartsKey{k.artifactID, k.number - 1}
+}
+
+func (k taskRunStartsKey) after(other taskRunStartsKey) bool {
+	return k.artifactID > other.artifactID || k.artifactID == other.artifactID && k.number > other.number
+}
+
 var taskRunStartsFirstKey = taskRunStartsKey{artifactID: "00000000-0000-0000-0000-000000000000"}
 
 type owedTaskRunStarts struct {
@@ -210,36 +222,41 @@ type unreadableTaskRunStarts struct {
 	class   string
 }
 
-type taskRunStartsForm struct {
+type taskRunStartsValue struct {
 	key    taskRunStartsKey
-	starts *string
+	starts string
 }
 
 type writtenTaskRunStartsForm struct {
-	id       string
-	valued   bool
-	inserted bool
+	id           string
+	insertedHold bool
 }
 
 type taskRunStartsBatch struct {
 	computed   map[taskRunStartsKey]map[string]int
 	restarted  map[taskRunStartsKey]bool
-	forms      []taskRunStartsForm
-	records    []taskRunStartsKey
+	values     []taskRunStartsValue
+	holds      []taskRunStartsKey
 	unreadable []unreadableTaskRunStarts
+	first      *taskRunStartsKey
 	read       int
 	reads      int
+}
+
+type taskRunStartsCursor struct {
+	key  taskRunStartsKey
+	skip int
 }
 
 type taskRunStartsPass struct {
 	filler   *TaskRunStartsFiller
 	pool     *Pool
 	now      func() time.Time
-	begun    time.Time
 	deadline time.Time
-	key      taskRunStartsKey
+	from     taskRunStartsKey
+	wrapped  bool
+	cursor   taskRunStartsCursor
 	size     int
-	skip     int
 	longest  time.Duration
 	started  bool
 	alone    *owedTaskRunStarts
@@ -252,15 +269,8 @@ func newTaskRunStartsBatch() *taskRunStartsBatch {
 	return &taskRunStartsBatch{computed: map[taskRunStartsKey]map[string]int{}, restarted: map[taskRunStartsKey]bool{}}
 }
 
-func (p *taskRunStartsPass) fits() bool {
-	return p.deadline.IsZero() || p.deadline.Sub(p.now()) >= p.longest+taskRunStartsFillMargin
-}
-
-func (p *taskRunStartsPass) readSize() int {
-	if !p.started || !p.fits() {
-		return 1
-	}
-	return p.size
+func (p *taskRunStartsPass) readsAlone() bool {
+	return !p.started || !p.deadline.IsZero() && p.deadline.Sub(p.now()) < p.longest+taskRunStartsFillMargin
 }
 
 func (p *taskRunStartsPass) grow() {
@@ -270,14 +280,14 @@ func (p *taskRunStartsPass) grow() {
 }
 
 func (p *taskRunStartsPass) batch(ctx context.Context) (bool, error) {
-	start := p.key
+	start := p.cursor
 	for {
 		b := newTaskRunStartsBatch()
+		p.cursor = start
 		var ranOff bool
 		var filled int64
 		var recorded []unreadableTaskRunStarts
 		err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
-			p.key = start
 			var err error
 			if ranOff, err = p.readBatch(ctx, tx, b); err != nil {
 				return err
@@ -295,6 +305,7 @@ func (p *taskRunStartsPass) batch(ctx context.Context) (bool, error) {
 				"batches", p.fill.Batches)
 			continue
 		case err != nil:
+			p.stopped(ctx, b)
 			return false, err
 		}
 		p.committed(filled, recorded)
@@ -304,35 +315,40 @@ func (p *taskRunStartsPass) batch(ctx context.Context) (bool, error) {
 
 func (p *taskRunStartsPass) readBatch(ctx context.Context, tx pgx.Tx, b *taskRunStartsBatch) (bool, error) {
 	for b.read < taskRunStartsFillBatch {
-		if b.reads > 0 && (!p.started || !p.fits()) {
-			return false, nil
+		size := p.size
+		if p.readsAlone() {
+			if b.reads > 0 {
+				return false, nil
+			}
+			size = 1
 		}
-		size := min(p.readSize(), taskRunStartsFillBatch-b.read)
-		limit := min(size+p.skip, taskRunStartsFillBatch)
+		size = min(size, taskRunStartsFillBatch-b.read)
+		limit := min(size+p.cursor.skip, taskRunStartsFillBatch)
 		started := p.now()
-		selected, err := selectOwedTaskRunStarts(ctx, tx, p.key, p.filler.passedOver, "", limit)
+		selected, err := selectOwedTaskRunStarts(ctx, tx, p.cursor.key, p.filler.passedOver, "", limit)
 		if err != nil {
 			return false, err
+		}
+		last := len(selected) < limit
+		if p.wrapped {
+			if past := slices.IndexFunc(selected, func(version owedTaskRunStarts) bool { return version.key.after(p.from) }); past >= 0 {
+				selected, last = selected[:past], true
+			}
 		}
 		if len(selected) == 0 {
 			return true, nil
 		}
-		owed, used, err := p.filler.unblocked(ctx, tx, b, selected, size)
+		stillBlocked, err := readStillBlockedTaskRunStarts(ctx, tx, p.filler.remembered(selected))
 		if err != nil {
 			return false, err
 		}
-		p.key = selected[used-1].key
-		if used > len(owed) {
-			p.skip = min(max(2*p.skip, 1), taskRunStartsFillBatch)
-		} else {
-			p.skip = 0
-		}
+		owed, used := p.choose(b, selected, size, stillBlocked)
 		if len(owed) != 0 {
 			if err := p.readOwed(ctx, tx, b, owed, started); err != nil {
 				return false, err
 			}
 		}
-		if used == len(selected) && len(selected) < limit {
+		if used == len(selected) && last {
 			return true, nil
 		}
 	}
@@ -340,6 +356,9 @@ func (p *taskRunStartsPass) readBatch(ctx context.Context, tx pgx.Tx, b *taskRun
 }
 
 func (p *taskRunStartsPass) readOwed(ctx context.Context, tx pgx.Tx, b *taskRunStartsBatch, owed []owedTaskRunStarts, started time.Time) error {
+	if b.first == nil {
+		b.first = &owed[0].key
+	}
 	if !p.started {
 		p.alone, p.aloneAt = &owed[0], p.now()
 	}
@@ -361,46 +380,70 @@ func (p *taskRunStartsPass) readOwed(ctx context.Context, tx pgx.Tx, b *taskRunS
 	return nil
 }
 
-func (f *TaskRunStartsFiller) unblocked(ctx context.Context, tx pgx.Tx, b *taskRunStartsBatch, selected []owedTaskRunStarts, size int) ([]owedTaskRunStarts, int, error) {
-	var remembered []string
+func (f *TaskRunStartsFiller) remembered(selected []owedTaskRunStarts) []string {
+	var ids []string
 	for _, version := range selected {
 		if f.blocked[version.id] && !version.afterUnreadable {
-			remembered = append(remembered, version.id)
+			ids = append(ids, version.id)
 		}
 	}
-	stillBlocked := map[string]bool{}
-	if len(remembered) != 0 {
-		rows, err := tx.Query(ctx, taskRunStartsStillBlocked, remembered)
-		if err != nil {
-			return nil, 0, fmt.Errorf("read which versions still follow a version with a text and no task run starts: %w", err)
-		}
-		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return nil, 0, fmt.Errorf("read which versions still follow a version with a text and no task run starts: %w", err)
-		}
-		for _, id := range ids {
-			stillBlocked[id] = true
-		}
+	return ids
+}
+
+func readStillBlockedTaskRunStarts(ctx context.Context, tx pgx.Tx, ids []string) (map[string]bool, error) {
+	if len(ids) == 0 {
+		return nil, nil
 	}
+	rows, err := tx.Query(ctx, taskRunStartsStillBlocked, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read which versions still follow a version with a text and no task run starts: %w", err)
+	}
+	blocked, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which versions still follow a version with a text and no task run starts: %w", err)
+	}
+	stillBlocked := make(map[string]bool, len(blocked))
+	for _, id := range blocked {
+		stillBlocked[id] = true
+	}
+	return stillBlocked, nil
+}
+
+func (p *taskRunStartsPass) choose(b *taskRunStartsBatch, selected []owedTaskRunStarts, size int, stillBlocked map[string]bool) ([]owedTaskRunStarts, int) {
 	taken := map[taskRunStartsKey]bool{}
 	var owed []owedTaskRunStarts
+	used := len(selected)
 	for i, version := range selected {
-		previous := taskRunStartsKey{version.key.artifactID, version.key.number - 1}
+		previous := version.key.previous()
 		if stillBlocked[version.id] && !taken[previous] && !b.gives(previous) {
 			continue
 		}
-		delete(f.blocked, version.id)
+		delete(p.filler.blocked, version.id)
 		owed = append(owed, version)
 		taken[version.key] = true
 		if len(owed) == size {
-			return owed, i + 1, nil
+			used = i + 1
+			break
 		}
 	}
-	return owed, len(selected), nil
+	p.cursor.key = selected[used-1].key
+	if used > len(owed) {
+		p.cursor.skip = min(max(2*p.cursor.skip, 1), taskRunStartsFillBatch)
+	} else {
+		p.cursor.skip = 0
+	}
+	return owed, used
 }
 
-func (p *taskRunStartsPass) endedAlone(ctx context.Context) {
-	if p.alone == nil || !errors.Is(ctx.Err(), context.DeadlineExceeded) || p.aloneAt.Sub(p.begun) > taskRunStartsFillMargin {
+func (p *taskRunStartsPass) stopped(ctx context.Context, b *taskRunStartsBatch) {
+	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return
+	}
+	p.filler.resume = p.cursor.key
+	if b.first != nil {
+		p.filler.resume = b.first.previous()
+	}
+	if p.alone == nil || p.alone.key.previous() != p.from {
 		return
 	}
 	slog.Warn("dispatch: a task run starts pass ended while it read one version alone; the fill passes over its document for the rest of this process",
@@ -525,7 +568,7 @@ func (b *taskRunStartsBatch) computeOne(ctx context.Context, tx pgx.Tx, read tas
 		b.computed[version.key] = nil
 		return false, nil
 	}
-	previous := taskRunStartsKey{version.key.artifactID, version.key.number - 1}
+	previous := version.key.previous()
 	pending, restarts := b.pending(version, previous)
 	starts, err := versions.TaskRunStartsForWrite(ctx, taskRunStartsReads{tx}, version.key.artifactID, version.key.number, read.text, pending)
 	if _, fromDatabase := errors.AsType[taskRunStartsReadError](err); fromDatabase || err != nil && ctx.Err() != nil {
@@ -540,17 +583,13 @@ func (b *taskRunStartsBatch) computeOne(ctx context.Context, tx pgx.Tx, read tas
 		return true, nil
 	}
 	if restarts && len(starts) != 0 {
-		b.forms = append(b.forms, taskRunStartsForm{key: previous})
-		if !b.restarted[previous] {
-			b.records = append(b.records, previous)
-		}
+		b.holds = append(b.holds, previous)
 	}
 	encoded, err := json.Marshal(starts)
 	if err != nil {
 		return false, err
 	}
-	value := string(encoded)
-	b.forms = append(b.forms, taskRunStartsForm{key: version.key, starts: &value})
+	b.values = append(b.values, taskRunStartsValue{key: version.key, starts: string(encoded)})
 	return false, nil
 }
 
@@ -578,10 +617,7 @@ func (b *taskRunStartsBatch) recordUnreadable(version owedTaskRunStarts, class s
 }
 
 func (b *taskRunStartsBatch) write(ctx context.Context, tx pgx.Tx) (int64, []unreadableTaskRunStarts, error) {
-	if err := lockTaskRunStartsRecords(ctx, tx, b.records); err != nil {
-		return 0, nil, err
-	}
-	filled, err := writeTaskRunStartsForms(ctx, tx, b.forms)
+	filled, err := writeTaskRunStartsForms(ctx, tx, b.values, b.holds)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -589,65 +625,43 @@ func (b *taskRunStartsBatch) write(ctx context.Context, tx pgx.Tx) (int64, []unr
 	return filled, recorded, err
 }
 
-func lockTaskRunStartsRecords(ctx context.Context, tx pgx.Tx, keys []taskRunStartsKey) error {
-	if len(keys) == 0 {
-		return nil
-	}
-	artifacts, numbers := taskRunStartsKeyColumns(keys, func(key taskRunStartsKey) taskRunStartsKey { return key })
-	rows, err := tx.Query(ctx, taskRunStartsLockRecords, artifacts, numbers)
-	if err != nil {
-		return fmt.Errorf("lock the records of the unreadable versions after which the batch starts runs again: %w", err)
-	}
-	locked, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return fmt.Errorf("lock the records of the unreadable versions after which the batch starts runs again: %w", err)
-	}
-	if len(locked) < len(keys) {
-		return errTaskRunStartsChanged
-	}
-	return nil
-}
-
-func writeTaskRunStartsForms(ctx context.Context, tx pgx.Tx, forms []taskRunStartsForm) (int64, error) {
-	if len(forms) == 0 {
+func writeTaskRunStartsForms(ctx context.Context, tx pgx.Tx, values []taskRunStartsValue, holds []taskRunStartsKey) (int64, error) {
+	if len(values) == 0 {
 		return 0, nil
 	}
-	artifacts, numbers := taskRunStartsKeyColumns(forms, func(form taskRunStartsForm) taskRunStartsKey { return form.key })
-	starts := make([]*string, len(forms))
-	for i, form := range forms {
-		starts[i] = form.starts
+	artifacts, numbers := taskRunStartsKeyColumns(values, func(value taskRunStartsValue) taskRunStartsKey { return value.key })
+	starts := make([]string, len(values))
+	for i, value := range values {
+		starts[i] = value.starts
 	}
-	rows, err := tx.Query(ctx, taskRunStartsFormWrite, artifacts, numbers, starts)
+	heldArtifacts, heldNumbers := taskRunStartsKeyColumns(holds, func(key taskRunStartsKey) taskRunStartsKey { return key })
+	rows, err := tx.Query(ctx, taskRunStartsFormWrite, artifacts, numbers, starts, heldArtifacts, heldNumbers)
 	if err != nil {
 		return 0, fmt.Errorf("store task run starts: %w", err)
 	}
 	written, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (writtenTaskRunStartsForm, error) {
 		var form writtenTaskRunStartsForm
-		err := row.Scan(&form.id, &form.valued, &form.inserted)
+		err := row.Scan(&form.id, &form.insertedHold)
 		return form, err
 	})
 	if err != nil {
 		return 0, fmt.Errorf("store task run starts: %w", err)
 	}
-	if len(written) < len(forms) {
+	if len(written) < len(values)+len(holds) {
 		return 0, errTaskRunStartsChanged
 	}
-	var filled int64
-	var held []string
+	var inserted []string
 	for _, form := range written {
-		switch {
-		case form.valued:
-			filled++
-		case form.inserted:
-			held = append(held, form.id)
+		if form.insertedHold {
+			inserted = append(inserted, form.id)
 		}
 	}
-	if len(held) != 0 {
-		if _, err := tx.Exec(ctx, taskRunStartsDropHeld, held); err != nil {
+	if len(inserted) != 0 {
+		if _, err := tx.Exec(ctx, taskRunStartsDropHeld, inserted); err != nil {
 			return 0, fmt.Errorf("delete the empty form rows the batch held: %w", err)
 		}
 	}
-	return filled, nil
+	return int64(len(values)), nil
 }
 
 func recordUnreadableTaskRunStarts(ctx context.Context, tx pgx.Tx, found []unreadableTaskRunStarts) ([]unreadableTaskRunStarts, error) {

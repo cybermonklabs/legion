@@ -1652,43 +1652,42 @@ of 128 versions), so a server that takes over after another dies starts from wha
   the stored value of the version before it, whether or not that version's text reads, and start
   again where the version before it holds no stored value because it is unreadable or has no text.
   After an unreadable version that holds no value, a save of a version with a plan task stores no
-  value, and the fill stores one. The fill keeps no position: each attempt selects the owed
-  versions in the order of their document and number. The first read of an attempt takes one
-  version and is stored before the second read starts. Each later read takes twice as many
-  versions, up to 16, while twice the attempt's longest read is less than 5 seconds. A batch
-  covers at most 128 versions and stores its values and records in one transaction before a read
-  that would leave less than 5 seconds and the attempt's longest read; from then on the attempt
-  reads and stores one version at a time until its 30 seconds end. So a server killed in a batch
-  loses that batch alone, and the next attempt reads no version that holds its value. A batch runs
-  again when another writer, before the batch commits, gives a value to one of its versions or to
-  a version after which the batch starts a version's runs again, deletes the unreadable record of
-  such a version, or deletes one of its versions.
+  value, and the fill stores one. Each attempt selects the owed versions in the order of their
+  document and number. A server keeps in memory where its last attempt's 30 seconds ended: just
+  before the first version of the batch that the end rolled back, or, where that batch read no
+  version, the last version its selections reached. Its next attempt starts there, and otherwise
+  at the first document; an attempt that started past the first document goes on, once it has read
+  the last owed version, from the first document up to where it started. The first read of an
+  attempt takes one version and is stored before the second read starts. Each later read takes
+  twice as many versions, up to 16, while twice the attempt's longest read is less than 5 seconds.
+  A batch covers at most 128 versions and stores its values and records in one transaction before
+  a read that would leave less than 5 seconds and the attempt's longest read; from then on the
+  attempt reads and stores one version at a time until its 30 seconds end. So a server killed in a
+  batch loses that batch alone, and the next attempt reads no version that holds its value. A
+  batch runs again when another writer, before the batch commits, gives a value to one of its
+  versions or to a version after which the batch starts a version's runs again, or when one of its
+  versions is deleted before the batch's write begins.
   A version whose text the build cannot get, or whose text holds `plan_task` and does not parse, is
   recorded in `task_run_starts_fill_unreadable` with the class of its error rather than its text:
   the SQLSTATE where the build cannot get the text, and otherwise the class of the parse error, or
   `unclassified`. The log names the first such version of each document that an attempt records
   (`dispatch: record a version whose task run starts cannot be read`). A text without `plan_task`
-  reads, and its version stores an empty value. A version that the first read of an attempt takes
-  alone, when that read begins within 5 seconds of the attempt's start, and that the attempt ends
-  in during that read or while it parses that text, stays owed: the log names it with the time
-  spent (`dispatch: a task run starts pass ended while it read one version alone`), and that server
-  passes over its document from then on, so that the other documents are filled. An attempt that
-  ends while it stores that version passes over nothing. A version that stores no value because
-  the version before it has a text and no value is read once, and the later attempts of that
-  server leave it unread until the version before it holds a value; each selection after one that
-  skipped such versions takes twice as many more, up to 128. An attempt that finds only
-  versions it cannot fill stores nothing, and the repair waits before its next attempt. An attempt
-  that has read the last owed version reads `store.TaskRunStartsOwed`, whether any version is
-  still owed, such as one that an earlier build wrote during a roll or after a rollback, or one
-  written behind the attempt. That read is the fill's end. The repair logs `dispatch: no stored
-  document version owes its task run starts` once none is owed, and a process that has logged it
-  does not run the repair again: a version that an older build writes after that is filled at the
-  next start of a server whose roles include `worker`.
-  Once an unreadable version's text reads, from a corrected text or delta or from a build that
-  reads it, an operator repairs it by deleting its row in `task_run_starts_fill_unreadable` and
-  setting `task_run_starts` back to null for the later versions of that document, in one
-  transaction; `fill-task-run-starts` fills them at the next start of a server. Deleting the row of
-  a version that still cannot be read gets it recorded and logged again.
+  reads, and its version stores an empty value. A version that an attempt which started just
+  before it reads first, alone, and that the attempt ends in during that read or while it parses
+  that text, stays owed: the log names it with the time spent (`dispatch: a task run starts pass
+  ended while it read one version alone`), and that server passes over its document from then on,
+  so that the other documents are filled. An attempt that ends while it stores that version, or
+  that ends in the read of a version it did not start just before, passes over nothing. A version
+  that stores no value because the version before it has a text and no value is read once, and the
+  later attempts of that server leave it unread until the version before it holds a value; each
+  selection after one that skipped such versions takes twice as many more, up to 128. An attempt
+  that finds only versions it cannot fill stores nothing, and the repair waits before its next
+  attempt. An attempt that has read every owed version it reaches reads `store.TaskRunStartsOwed`,
+  whether any version is still owed, such as one that an earlier build wrote during a roll or after
+  a rollback, or one written behind the attempt. That read is the fill's end. The repair logs
+  `dispatch: no stored document version owes its task run starts` once none is owed, and a process
+  that has logged it does not run the repair again: a version that an older build writes after
+  that is filled at the next start of a server whose roles include `worker`.
 - The fifth, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
   tries again when another server holds its lease at startup, and then runs every 10 minutes.
   Each of its passes stops after 5 minutes.

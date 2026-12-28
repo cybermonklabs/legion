@@ -199,9 +199,15 @@ func storeRunStartsForm(t *testing.T, db *store.Store, artifactID string, number
 			select id, $3, $4::jsonb from artifact_versions where artifact_id = $1 and number = $2`,
 			artifactID, number, pmdoc.SchemaVersion()+1, stored)
 	case version.stored != "":
-		runStartsExec(t, db, `insert into artifact_version_forms (version_id, task_run_starts)
-			select id, $3::jsonb from artifact_versions where artifact_id = $1 and number = $2`, artifactID, number, version.stored)
+		storeRunStartsValue(t, db, artifactID, number, version.stored)
 	}
+}
+
+func storeRunStartsValue(t *testing.T, db *store.Store, artifactID string, number int, value string) {
+	t.Helper()
+	runStartsExec(t, db, `insert into artifact_version_forms (version_id, task_run_starts)
+		select id, $3::jsonb from artifact_versions where artifact_id = $1 and number = $2
+		on conflict (version_id) do update set task_run_starts = excluded.task_run_starts`, artifactID, number, value)
 }
 
 type runStartsOutcome struct {
@@ -320,49 +326,41 @@ func requireRunStarts(t *testing.T, db *store.Store, artifactID string, history 
 type runStartsTrace struct {
 	mu         sync.Mutex
 	statements []pgx.TraceQueryStartData
-	backend    uint32
-	onStart    func(pgx.TraceQueryStartData)
-	onEnd      func(pgx.TraceQueryEndData)
+	onStart    func(data pgx.TraceQueryStartData, backend uint32)
+	onEnd      func(data pgx.TraceQueryEndData, backend uint32)
 }
 
 func (r *runStartsTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	r.mu.Lock()
 	r.statements = append(r.statements, data)
-	r.backend = conn.PgConn().PID()
 	onStart := r.onStart
 	r.mu.Unlock()
 	if onStart != nil {
-		onStart(data)
+		onStart(data, conn.PgConn().PID())
 	}
 	return ctx
 }
 
-func (r *runStartsTrace) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+func (r *runStartsTrace) TraceQueryEnd(_ context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
 	r.mu.Lock()
 	onEnd := r.onEnd
 	r.mu.Unlock()
 	if onEnd != nil {
-		onEnd(data)
+		onEnd(data, conn.PgConn().PID())
 	}
 }
 
-func (r *runStartsTrace) watch(onStart func(pgx.TraceQueryStartData)) int {
+func (r *runStartsTrace) watch(onStart func(data pgx.TraceQueryStartData, backend uint32)) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.onStart = onStart
 	return len(r.statements)
 }
 
-func (r *runStartsTrace) watchEnds(onEnd func(pgx.TraceQueryEndData)) {
+func (r *runStartsTrace) watchEnds(onEnd func(data pgx.TraceQueryEndData, backend uint32)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.onEnd = onEnd
-}
-
-func (r *runStartsTrace) lastBackend() uint32 {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.backend
 }
 
 func (r *runStartsTrace) since(mark int) []pgx.TraceQueryStartData {
@@ -390,14 +388,16 @@ func runStartsTextReads(statements []pgx.TraceQueryStartData) []runStartsPositio
 }
 
 func runStartsWritten(data pgx.TraceQueryStartData) []runStartsPosition {
-	numbers, starts := data.Args[1].([]int), data.Args[2].([]*string)
-	var written []runStartsPosition
+	numbers := data.Args[1].([]int)
+	written := make([]runStartsPosition, len(numbers))
 	for i, artifactID := range data.Args[0].([]string) {
-		if starts[i] != nil {
-			written = append(written, runStartsPosition{artifactID, numbers[i]})
-		}
+		written[i] = runStartsPosition{artifactID, numbers[i]}
 	}
 	return written
+}
+
+func runStartsValueWriteOf(data pgx.TraceQueryStartData, position runStartsPosition) bool {
+	return runStartsValueWrite.sent(data) && slices.Contains(runStartsWritten(data), position)
 }
 
 func runStartsSelections(statements []pgx.TraceQueryStartData) []int {
@@ -422,19 +422,20 @@ func fillRunStarts(t *testing.T, ctx context.Context, filler *store.TaskRunStart
 }
 
 type runStartsClock struct {
-	fake  *clocktest.Fake
-	bound time.Duration
-	cost  func(position runStartsPosition) time.Duration
+	fake      *clocktest.Fake
+	bound     time.Duration
+	selection time.Duration
+	cost      func(position runStartsPosition) time.Duration
 }
 
 func newRunStartsClock(bound time.Duration, cost func(runStartsPosition) time.Duration) runStartsClock {
-	return runStartsClock{fake: clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)), bound: bound, cost: cost}
+	return runStartsClock{fake: clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)), bound: bound, selection: runStartsSelectionCost, cost: cost}
 }
 
 func (c runStartsClock) charge(data pgx.TraceQueryStartData) {
 	switch {
 	case runStartsSelection.sent(data):
-		c.fake.Advance(runStartsSelectionCost)
+		c.fake.Advance(c.selection)
 	case runStartsTextRead.sent(data):
 		var took time.Duration
 		for _, position := range runStartsTextReads([]pgx.TraceQueryStartData{data}) {
@@ -446,15 +447,15 @@ func (c runStartsClock) charge(data pgx.TraceQueryStartData) {
 	}
 }
 
-func (c runStartsClock) pass(t *testing.T, filler *store.TaskRunStartsFiller, traced *store.Store, trace *runStartsTrace, also func(pgx.TraceQueryStartData)) (store.TaskRunStartsFill, []pgx.TraceQueryStartData, error) {
+func (c runStartsClock) pass(t *testing.T, filler *store.TaskRunStartsFiller, traced *store.Store, trace *runStartsTrace, also func(data pgx.TraceQueryStartData, backend uint32)) (store.TaskRunStartsFill, []pgx.TraceQueryStartData, error) {
 	t.Helper()
 	deadline := c.fake.Now().Add(c.bound)
 	ctx, cancel := c.fake.WithTimeout(testwait.Context(t), c.bound)
 	defer cancel()
-	mark := trace.watch(func(data pgx.TraceQueryStartData) {
+	mark := trace.watch(func(data pgx.TraceQueryStartData, backend uint32) {
 		c.charge(data)
 		if also != nil {
-			also(data)
+			also(data, backend)
 		}
 	})
 	fill, err := filler.Fill(ctx, traced.Pool, c.fake.Now, deadline)
