@@ -3942,7 +3942,7 @@ describe("a read that gets no answer is asked once more", () => {
         scheme: "Bearer",
         headers: () => ({ Authorization: `Bearer sent-token-${++made}` }),
         secret: () => "secret",
-        stale: () => {},
+        stale: () => false,
       },
     });
     const read = dispatch.client.readRoute("/api/v1/projects").catch((error: unknown) => error);

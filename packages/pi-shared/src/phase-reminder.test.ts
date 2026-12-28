@@ -1789,7 +1789,7 @@ test("a notice the listener refuses with a final 4xx is not published again", as
 });
 
 function architectRetryClient(refusal: Response) {
-  const keys: string[] = [];
+  const keys: (string | undefined)[] = [];
   const client = createEnvoyClient({
     baseUrl: "http://listener.test",
     retryDelayMs: 0,
