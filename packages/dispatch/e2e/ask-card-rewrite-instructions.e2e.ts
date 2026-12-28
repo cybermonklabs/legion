@@ -106,6 +106,25 @@ async function expectOpenAboveQuestion(hand: Hand): Promise<void> {
     .toBe(true);
 }
 
+async function badgeWords(hand: Hand): Promise<() => Promise<string[]>> {
+  const badge = badgeOf(hand.frame);
+  await badge.evaluate((element) => {
+    const said: string[] = [];
+    const read = (): void => {
+      const words = element.textContent?.trim() ?? "";
+      if (words !== "" && words !== said.at(-1)) said.push(words);
+    };
+    read();
+    new MutationObserver(read).observe(element, {
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+    (element as unknown as { __said: string[] }).__said = said;
+  });
+  return () => badge.evaluate((element) => (element as unknown as { __said: string[] }).__said);
+}
+
 async function sendsRewrite(
   page: Page,
   hand: Hand,
@@ -115,6 +134,7 @@ async function sendsRewrite(
   line: string
 ): Promise<void> {
   const answered = page.waitForResponse((response) => isRewriteOf(askId, response.request()));
+  const said = await badgeWords(hand);
   await press();
   const response = await answered;
   expect(response.status()).toBe(202);
@@ -124,8 +144,10 @@ async function sendsRewrite(
   await expect(instructionsBox(hand).box).toHaveCount(0);
   if (body !== null) await expect(rewriteControl(hand)).toBeFocused();
   const badge = badgeOf(hand.frame);
-  await expect(badge).toHaveText("Rewriting…");
   await expect(badge).toHaveText("Rewritten", { timeout: 20_000 });
+  expect(await said(), "the badge said it was rewriting before it said it had").toContain(
+    "Rewriting…"
+  );
   await expect(hand.question).toContainText(line);
 }
 
