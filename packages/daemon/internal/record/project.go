@@ -227,13 +227,6 @@ func Ancestors(issue Issue, byKey map[string]Issue) []Issue {
 	return above
 }
 
-func OwnsUnder(members []Issue, tree, architectIssue string, target Issue) bool {
-	if claim.IsTreeRoot(architectIssue, tree) {
-		return true
-	}
-	return target.Key != architectIssue && descends(target, architectIssue, byKey(members))
-}
-
 func chainOf(byKey, above map[string]Issue) map[string]Issue {
 	chain := make(map[string]Issue, len(byKey)+len(above))
 	maps.Copy(chain, byKey)

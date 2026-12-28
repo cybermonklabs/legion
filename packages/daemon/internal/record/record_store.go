@@ -737,10 +737,6 @@ type Store interface {
 
 	DeleteHandoverAt(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64) error
 
-	ReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) (*ReleaseRetry, error)
-	PutReleaseRetry(ctx context.Context, tx pgx.Tx, retry ReleaseRetry) error
-	DeleteReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) error
-
 	HandedOverRoot(ctx context.Context, tx pgx.Tx, issue string) (*HandedOverRoot, error)
 	PutHandedOverRoot(ctx context.Context, tx pgx.Tx, root HandedOverRoot) error
 	WaitingNotices(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]OutboxRow, error)

@@ -148,10 +148,6 @@ func ArchitectOfTree(ctx context.Context, store Store, tx pgx.Tx, architect clai
 	return architectOfTree(architect, issue, func() ([]Issue, error) { return store.TreeIssues(ctx, tx, issue.Tree) })
 }
 
-func ArchitectOfTreeIn(architect claim.Token, issue Issue, members []Issue) (bool, error) {
-	return architectOfTree(architect, issue, func() ([]Issue, error) { return members, nil })
-}
-
 func architectOfTree(architect claim.Token, issue Issue, members func() ([]Issue, error)) (bool, error) {
 	if _, agent, ok := architect.Cut(); !ok || agent != claim.Agent(claim.RoleArchitect) {
 		return false, nil

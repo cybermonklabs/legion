@@ -994,7 +994,7 @@ func TestAnOlderEventLeavesEachReadsResolvedPriority(t *testing.T) {
 					HandedOver: true, LastSeq: 5, ResolvedRepo: "acme/widgets", Resolved: served}))
 				keeps(t, pool, admission, "LEGION-9")
 			})
-			t.Run("release_children's observed child", func(t *testing.T) {
+			t.Run("the view of an unrecorded child", func(t *testing.T) {
 				pool := migratedPool(t)
 				admission := quiet(t, 1)
 				p0Holder(t, pool, "LEGION-1", "A", record.P1)
@@ -1002,8 +1002,8 @@ func TestAnOlderEventLeavesEachReadsResolvedPriority(t *testing.T) {
 				parent := "LEGION-500"
 				child := intake.ObservedIssue(dispatch.Issue{Key: "LEGION-501", Title: "LEGION-501", Status: "todo", Parent: &parent, Rank: "B1",
 					LastSeq: 5, ResolvedRepo: "acme/widgets", Resolved: served})
-				if _, err := applyRankedFact(t, context.Background(), pool, "api", "waves/release", child, admission.engine, admission); err != nil {
-					t.Fatalf("apply the released child: %v", err)
+				if _, err := applyRankedFact(t, context.Background(), pool, "api", "child-view", child, admission.engine, admission); err != nil {
+					t.Fatalf("apply the view of the child: %v", err)
 				}
 				keeps(t, pool, admission, "LEGION-501", childAdmissionFixture{"LEGION-501", parent, 5})
 			})

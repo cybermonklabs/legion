@@ -202,6 +202,19 @@ func scratchEventsOf(t *testing.T, baseURL, key string) []scratchEvent {
 	return events
 }
 
+func requireEventsUnchanged(t *testing.T, baseURL, key, after string, before []scratchEvent) {
+	t.Helper()
+	now := scratchEventsOf(t, baseURL, key)
+	if len(now) != len(before) {
+		t.Fatalf("Dispatch holds %d events of %s after %s, want the %d it held before: %+v", len(now), key, after, len(before), now)
+	}
+	for i := range now {
+		if now[i].ID != before[i].ID || now[i].Seq != before[i].Seq || now[i].Type != before[i].Type {
+			t.Fatalf("Dispatch's events of %s after %s are %+v, want %+v, those it held before", key, after, now, before)
+		}
+	}
+}
+
 type scratchReview struct {
 	Version        int          `json:"version"`
 	State          string       `json:"state"`

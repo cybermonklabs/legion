@@ -499,8 +499,6 @@
 ["TestARefusedClaimWriteIsToldOnce"]	120
 ["TestARefusedCloseRootReopensItsDispatchChild"]	120
 ["TestARefusedHandOverWaitsOnTheFactLockAndAnOrdinaryStatusRowDoesNot"]	120
-["TestARefusedRouteFencesAFinishedWriteAtItsReadingAgainstScratchDispatch"]	120
-["TestARefusedRouteLeavesActiveDaemonWritersUnfencedAgainstScratchDispatch"]	120
 ["TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinishedLaunch"]	120
 ["TestARegistrationOnAnAncestorAnotherProjectsDaemonRecordsAcceptedIsRefused"]	120
 ["TestAReholdOfANoticeOfAPodNoPathCanReadRecordsHowItEnded"]	120
@@ -725,7 +723,6 @@
 ["TestAdmissionRefillsFreedSlotsFromItsDecisionWhenDispatchStopsAnswering"]	120
 ["TestAdmissionStartsWaitingRootsWhileUnrelatedEditsOutpaceDispatchsAnswers"]	120
 ["TestAgentModelRefusalReadsTheProbesAnswer"]	120
-["TestAnAcceptanceFenceOrdersAnInFlightRouteAgainstScratchDispatch"]	120
 ["TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTheUpgrade"]	120
 ["TestAnAcceptanceWritesNothingOverAPersonsMoveTheConsumerHasNotApplied"]	120
 ["TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone"]	120
@@ -767,7 +764,6 @@
 ["TestAnEvictedStoppedClaimKeepsItsWaitingLaunchPlace"]	120
 ["TestAnExchangeIdentityDriftBreaksThePodOnlyWhereALaunchIntoItIsRefused"]	120
 ["TestAnExperimentReachesOnlyTheRolesItNames"]	120
-["TestAnExpiredKeysFreshRefusalKeepsTheOriginalRequestAgainstScratchDispatch"]	120
 ["TestAnHourAfterTheNewestPushAHeadReadNamingAnotherCommitIsLearned"]	120
 ["TestAnIdlePreImplementationCriticFollowsOnlyItsOwnTasksLaterPullRequest"]	120
 ["TestAnIdleReviewRoleLaunchesWithoutAPullRequest"]	120
@@ -793,7 +789,7 @@
 ["TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain"]	120
 ["TestAnOperatorsStopOfAClaimAnOutboxStartLaunchesHoldsWhenTheOutboxRunsAgain"]	120
 ["TestAnOrdinaryCatchUpAndAHandOversAreNotDelayed"]	120
-["TestAnOutboxFenceOrdersAnInFlightRouteAgainstScratchDispatch"]	120
+["TestAnOutboxFenceOrdersAnInFlightStatusWriteAgainstScratchDispatch"]	120
 ["TestAnOutboxStartTheReleaseRefusesAtTheRuntimeLogsNoError"]	120
 ["TestAnOutboxWaitWithAFaultJoinedToTheReleasesWaitWarns"]	120
 ["TestAnOutboxWriteFencesAnUnsettledWriteAtItsReading"]	120
@@ -1184,7 +1180,6 @@
 ["TestStartFailureRetryDoesNotBlockANewerLaunch"]	120
 ["TestStartWaitsDecidesEachWait"]	120
 ["TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence"]	120
-["TestStatusRoutesAgainstScratchDispatch"]	120
 ["TestStepStandsAnswersFromTheClaimsCustomStep"]	120
 ["TestSuperviseStartKeyedClaimStartsItsOwnClaim"]	120
 ["TestSupervisedReadersRaceWithNoAdd"]	120
