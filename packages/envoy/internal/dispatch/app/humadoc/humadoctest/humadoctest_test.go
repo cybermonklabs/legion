@@ -177,6 +177,47 @@ type linesByHand struct {
 	Lines []*statedByHand `json:"lines"`
 }
 
+// besideARefusalOfAll holds statedByHand in an answer that has no JSON at all.
+type besideARefusalOfAll struct {
+	Held   refusesAll   `json:"held"`
+	Stated statedByHand `json:"stated"`
+}
+
+type aside struct {
+	Aside string `json:"aside,omitempty"`
+}
+
+type hiddenAside struct {
+	aside
+	ID string `json:"id"`
+}
+
+// pickyNote refuses the filled value's kind, and its empty value leaves members out.
+type pickyNote struct {
+	Kind string      `json:"kind"`
+	Held hiddenAside `json:"held"`
+	Note string      `json:"note,omitempty"`
+}
+
+func (note pickyNote) MarshalJSON() ([]byte, error) {
+	if note.Kind != "" {
+		return nil, errors.New("the kind " + note.Kind + " is none")
+	}
+	type plain pickyNote
+	return json.Marshal(plain(note))
+}
+
+type besideAPickyNote struct {
+	Picky pickyNote   `json:"picky"`
+	Plain hiddenAside `json:"plain"`
+}
+
+// besideItsNamesake holds a member that is never null, and an unexported field of the same name.
+type besideItsNamesake struct {
+	Guest *Head `json:"guest" nullable:"false"`
+	guest string
+}
+
 type recipients struct {
 	Known bool `json:"known"`
 }
@@ -243,6 +284,21 @@ func TestAMemberThatTheDocumentStatesOtherwiseIsNamed(t *testing.T) {
 			"GET /notes: humadoctest.aboveALostNamesake writes held, and the schema AboveALostNamesake does not state it",
 		}, nil},
 		{"a pointer to a struct with no name", read(besideUnnamed{}), nil, nil},
+		{"a struct that an earlier answer could not be compared for", append(read(besideARefusalOfAll{}), operationOf(http.MethodPost,
+			routing.RequestBody{Kind: routing.BodyJSON, Type: statedByHand{}}, routing.AnswerSet{Status: http.StatusOK, Response: shownHead{}})...), []string{
+			"POST /notes: humadoctest.statedByHand at inline writes null for owner where it is empty, and its schema allows none",
+			"POST /notes: humadoctest.statedByHand writes null for counts where it is empty, and its schema allows none",
+			"POST /notes: humadoctest.statedByHand writes null for owner where it is empty, and its schema allows none",
+		}, []string{
+			"GET /notes: humadoctest.besideARefusalOfAll at held: humadoctest.refusesAll writes its own JSON, and refuses a filled value: it has no JSON",
+			"GET /notes: humadoctest.besideARefusalOfAll: no member of it is compared, since a type in it refuses its empty value too: it has no JSON",
+		}},
+		{"a struct below a type that refuses the filled value, and beside it", read(besideAPickyNote{}), []string{
+			"GET /notes: humadoctest.besideAPickyNote at plain writes aside, and the schema HiddenAside does not state it",
+		}, []string{
+			"GET /notes: humadoctest.besideAPickyNote at picky: humadoctest.pickyNote writes its own JSON, and refuses a filled value: the kind x is none",
+		}},
+		{"a member beside an unexported field of its name", read(besideItsNamesake{guest: ""}), nil, nil},
 		{"a request body", operationOf(http.MethodPost, routing.RequestBody{Kind: routing.BodyJSON, Type: hiddenHead{}},
 			routing.AnswerSet{Status: http.StatusOK, Response: shownHead{}}), []string{
 			"POST /notes: humadoctest.hiddenHead writes owner, and the schema HiddenHead does not state it",

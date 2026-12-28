@@ -75,6 +75,7 @@ type comparison struct {
 	compared           map[string]bool
 	root               string
 	structs            []reached
+	refused            []string
 	emptied            map[reflect.Type]bool
 	faults, uncompared []string
 }
@@ -94,7 +95,7 @@ func (c *comparison) schemaOf(t reflect.Type) (schema map[string]any, err error)
 }
 
 func (c *comparison) compareType(t reflect.Type) {
-	c.structs = nil
+	c.structs, c.refused = nil, nil
 	value := reflect.New(t).Elem()
 	c.reach(t, "")
 	c.fill(value, "", map[reflect.Type]int{})
@@ -119,6 +120,9 @@ func (c *comparison) compareType(t reflect.Type) {
 		components[c.registry.TypeFromRef(routing.SchemaPrefix+name)] = name
 	}
 	for _, held := range c.structs {
+		if c.emptied[held.t] {
+			continue
+		}
 		// A struct below a member that the document lacks has no schema there to compare, and the
 		// name it wants can be another type's. The filled value has named the member.
 		if name, ok := components[held.t]; ok {
@@ -139,15 +143,15 @@ func statesItsOwnSchema(t reflect.Type) bool {
 	return t.Implements(provider) || reflect.PointerTo(t).Implements(provider)
 }
 
-// reach notes t, where it is a struct that no earlier value held, for its empty value to be compared.
+// reach notes t, where it is a struct, for its empty value to be compared.
 func (c *comparison) reach(t reflect.Type, place string) {
-	if t.Kind() == reflect.Struct && t != reflect.TypeFor[time.Time]() && !c.emptied[t] {
-		c.emptied[t] = true
+	if t.Kind() == reflect.Struct && t != reflect.TypeFor[time.Time]() {
 		c.structs = append(c.structs, reached{t: t, place: place})
 	}
 }
 
 func (c *comparison) compareEmpty(held reached, schema map[string]any) {
+	c.emptied[held.t] = true
 	written, err := encode(reflect.New(held.t).Elem())
 	if err != nil {
 		c.leave(held.place, routing.GoTypeName(held.t)+" refuses its empty value: "+err.Error())
@@ -168,7 +172,9 @@ func (c *comparison) compareNulls(t reflect.Type, members, schema map[string]any
 	c.read(schema, &stated)
 	fields := map[string]reflect.StructField{}
 	for _, field := range reflect.VisibleFields(t) {
-		fields[strings.TrimPrefix(placeOf(field), ".")] = field
+		if field.IsExported() {
+			fields[strings.TrimPrefix(placeOf(field), ".")] = field
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(members)) {
 		property, ok := stated.properties[name]
@@ -317,6 +323,7 @@ func (c *comparison) fill(value reflect.Value, place string, open map[reflect.Ty
 	if writesItsOwnJSON(t) && value.CanInterface() {
 		if _, err := encode(value); err != nil {
 			c.leave(place, routing.GoTypeName(t)+" writes its own JSON, and refuses a filled value: "+err.Error())
+			c.refused = append(c.refused, place)
 			value.SetZero()
 		}
 	}
@@ -426,18 +433,32 @@ func (c *comparison) compare(written any, schema map[string]any, place string) {
 	}
 }
 
+// isEmptied reports whether the value at place is, or is held by, one that refused to be filled.
+func (c *comparison) isEmptied(place string) bool {
+	return slices.ContainsFunc(c.refused, func(refused string) bool {
+		return strings.HasPrefix(place+".", refused+".") || strings.HasPrefix(place, refused+"[")
+	})
+}
+
 func (c *comparison) compareObject(written map[string]any, stated form, place string) {
-	schema := "its schema"
-	if len(stated.names) > 0 {
-		names := strings.Join(stated.names, " and ")
+	// An empty value shows what it writes and nothing of what it leaves out, so another place has to
+	// show the rest of its schema.
+	filled := !c.isEmptied(place)
+	names, schema := strings.Join(stated.names, " and "), "its schema"
+	if names != "" {
 		if c.compared[names] {
 			return
 		}
-		c.compared[names], schema = true, "the schema "+names
+		schema = "the schema " + names
 	}
 	if len(written) == 0 && len(stated.properties) > 0 {
-		c.leave(place, "a filled value writes no member, and "+schema+" states some")
+		if filled {
+			c.leave(place, "a filled value writes no member, and "+schema+" states some")
+		}
 		return
+	}
+	if names != "" && filled {
+		c.compared[names] = true
 	}
 	for _, name := range slices.Sorted(maps.Keys(written)) {
 		property, ok := stated.properties[name]
@@ -449,6 +470,9 @@ func (c *comparison) compareObject(written map[string]any, stated form, place st
 		case !stated.open:
 			c.faults = append(c.faults, fmt.Sprintf("%s writes %s, and %s does not state it", c.at(place), name, schema))
 		}
+	}
+	if !filled {
+		return
 	}
 	for name := range stated.properties {
 		if _, ok := written[name]; !ok && name != writeRecipients {
