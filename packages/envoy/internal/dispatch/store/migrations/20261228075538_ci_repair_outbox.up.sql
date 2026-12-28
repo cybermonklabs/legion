@@ -56,7 +56,7 @@ do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     grant select (message_id, subject, answer, repo, head_sha, kind, object_id, context, attempt,
-      stream_epoch, raw_stream, claimed_through, notification_epoch, stored_at, state, failures,
+      stream_epoch, raw_stream, claimed_through, notification_epoch, stored_at, state,
       retry_at) on public.ci_repair_outbox to dispatch_reader;
   end if;
 end
