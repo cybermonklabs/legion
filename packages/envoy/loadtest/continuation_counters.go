@@ -232,27 +232,3 @@ type walReading struct {
 var walColumns = []string{"at", "wal_records", "wal_fpi", "wal_bytes"}
 
 func walBytesBetween(before, after walReading) int64 { return after.WALBytes - before.WALBytes }
-
-func readWALReadings(r io.Reader) ([]walReading, error) {
-	scanner := bufio.NewScanner(r)
-	if !scanner.Scan() || scanner.Text() != strings.Join(walColumns, "\t") {
-		return nil, fmt.Errorf("pg-stat-wal.tsv does not start with its columns %s", strings.Join(walColumns, ","))
-	}
-	var readings []walReading
-	for line := 2; scanner.Scan(); line++ {
-		cells := strings.Split(scanner.Text(), "\t")
-		if len(cells) != len(walColumns) {
-			return nil, fmt.Errorf("pg-stat-wal.tsv line %d holds %d cells, not %d", line, len(cells), len(walColumns))
-		}
-		reading := walReading{At: cells[0]}
-		for i, into := range []*int64{&reading.WALRecords, &reading.WALFPI, &reading.WALBytes} {
-			n, err := strconv.ParseInt(cells[i+1], 10, 64)
-			if err != nil {
-				return nil, fmt.Errorf("pg-stat-wal.tsv line %d: %s %q is no number", line, walColumns[i+1], cells[i+1])
-			}
-			*into = n
-		}
-		readings = append(readings, reading)
-	}
-	return readings, scanner.Err()
-}

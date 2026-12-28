@@ -698,8 +698,6 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 	return writeContinuationVerdict(os.Stdout, verdict)
 }
 
-// ignoreClosedOutput keeps a write to a closed stdout or stderr, whose reader died, from ending the
-// run by SIGPIPE before it puts back the settings it changed.
 func ignoreClosedOutput() { signal.Ignore(syscall.SIGPIPE) }
 
 func loopbackBase(raw string) (string, error) {
