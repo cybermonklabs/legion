@@ -36,6 +36,7 @@ const (
 // If this test fails because it is brittle, delete it.
 func TestEveryUploadAtTheCapStaysWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
+
 	for _, shape := range capShapes() {
 		modes := []string{"json"}
 		if shape.name == ")_" {
