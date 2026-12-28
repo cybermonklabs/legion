@@ -6,6 +6,23 @@
 // while the record has it as marks.AgentSuspended, and starts each one that the record has as
 // marks.AgentStarting. The loop knows nothing of how a program freezes or starts an agent.
 //
+// # A pass
+//
+// The loop makes a pass when it starts and every 30 seconds:
+//
+//  1. It asks which store of marks there is. Where the record names another one, its marks are lost: the loop
+//     writes each again under a new id, then the complete key, and then the store's identity into the record.
+//     Each of these agents is started.
+//  2. It looks at the complete key, and writes it again where it does not name the store.
+//  3. It looks at the mark and at both answers of each agent that is not at rest.
+//  4. It has its reader bring every mark from the first one again, and ends those that no record expects.
+//
+// It judges what its readers bring between two passes in the same way. It finds a key first, then reads the
+// record, and then does what marks.Agent says about the two: with the other order, a paused process of the
+// owner could end a mark that its successor has set since.
+//
+// # More than one process
+//
 // Any number of processes of one owner may run the loop side by side: each change of a record and each write of
 // a key is conditional on what was read.
 package markowner
