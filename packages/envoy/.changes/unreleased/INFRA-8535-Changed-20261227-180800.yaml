@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The rule that finds the projects a message names, and the rule that cuts another private
+  project's details out of a Dispatch event, move from the listener's program to the package
+  `internal/frameprojects`, so that a second program can use them. The listener withholds, cuts and
+  passes the same frames as before, under the same reasons.
+time: 2026-12-27T18:15:00Z
+custom:
+  Issue: INFRA-8535
