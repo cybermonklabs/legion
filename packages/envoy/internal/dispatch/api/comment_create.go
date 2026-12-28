@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -558,7 +559,7 @@ func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner 
 func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, input commentInput) {
 	input.Body = pmdoc.LineFeeds(input.Body)
 	if input.Suggestion != nil {
-		input.Suggestion.ReplaceWith = pmdoc.LineFeeds(input.Suggestion.ReplaceWith)
+		input.Suggestion.ReplaceWith = lineending.ToLF(input.Suggestion.ReplaceWith)
 	}
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -604,6 +605,11 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	if len(mentionTargets) > 0 {
 		if err := s.refuseOwnerBeforeResolving(r.Context(), owner, write); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	} else if owner.IssueKey != nil {
+		if err := s.refuseMissingIssueOnPool(r.Context(), *owner.IssueKey); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -912,19 +918,18 @@ type issueComment struct {
 }
 
 func (s *server) queueIssueComment(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, key string, author model.Actor, body string,
+	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, owner owner, author model.Actor, body string,
 ) (*model.Event, string, error) {
-	body = pmdoc.LineFeeds(body)
+	body = lineending.ToLF(body)
 	if strings.TrimSpace(body) == "" {
-		return nil, "", fmt.Errorf("the comment that %s leaves on %s has no body", author.ID, key)
+		return nil, "", fmt.Errorf("the comment that %s leaves on %s%s has no body", author.ID, deref(owner.IssueKey), deref(owner.ArtifactID))
 	}
 	if err := blockBoundError(itemblocks.Check("body", body)); err != nil {
 		return nil, "", err
 	}
 	id := commentRowID()
-	owner := issueOwner(key)
 	comment := model.Comment{
-		ID: id, IssueKey: owner.IssueKey, Author: author, Body: body,
+		ID: id, IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID, Author: author, Body: body,
 		Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{},
 	}
 	reads, err := readNewComment(ctx, tx, comment)

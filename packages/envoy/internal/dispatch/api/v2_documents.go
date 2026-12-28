@@ -264,7 +264,7 @@ type artifactListV2Query struct {
 
 type projectArtifactsV2Query struct {
 	pageQuery
-	Issue          queryFilter[string] `query:"issue"`
+	Issue          QueryFilter[string] `query:"issue"`
 	Slug           string              `query:"slug"`
 	Reference      *string             `query:"reference"`
 	IncludeDeleted bool                `query:"include_deleted"`
@@ -731,7 +731,12 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 			}
 		}
 	} else {
-		referencedBy, err := refs.ReferencedBy(r.Context(), s.deps.Store.Pool, s.requestReader(r), artifact.RefKey, s.deps.Origins)
+		reader, err := s.graphReader(r.Context(), s.requestReader(r))
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		referencedBy, err := refs.ReferencedBy(r.Context(), s.deps.Store.Pool, reader, artifact.RefKey, s.deps.Origins)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -829,7 +834,7 @@ func (s *server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Req
 
 type artifactVersionsV2Query struct {
 	pageQuery
-	Sort querySort `query:"sort" enum:"number" default:"number"`
+	Sort QuerySort `query:"sort" enum:"number" default:"number"`
 }
 
 func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) {

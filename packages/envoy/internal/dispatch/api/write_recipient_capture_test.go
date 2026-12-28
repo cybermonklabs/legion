@@ -57,7 +57,7 @@ func TestWriteRecipientsCanonicalArrayNegotiation(t *testing.T) {
 			for _, preference := range []bool{false, true, false, true} {
 				request.Header.Del("Prefer")
 				if preference {
-					request.Header.Set("Prefer", recipientPreference)
+					request.Header.Set("Prefer", RecipientPreference)
 				}
 				response := httptest.NewRecorder()
 				if err := deliverWriteAnswer(response, request, canonical.finalStatus(), canonical.Header(), stored, canonical.recipients); err != nil {
@@ -95,7 +95,7 @@ func TestWriteRecipientsCanonical204Negotiation(t *testing.T) {
 	for _, firstPrefers := range []bool{false, true} {
 		request := httptest.NewRequest(http.MethodDelete, "/api/v2/follower", nil)
 		if firstPrefers {
-			request.Header.Set("Prefer", recipientPreference)
+			request.Header.Set("Prefer", RecipientPreference)
 		}
 		canonical := &keyedAnswer{w: httptest.NewRecorder(), request: request}
 		(&server{}).nameWriteRecipients(func(w http.ResponseWriter, _ *http.Request) {
@@ -107,7 +107,7 @@ func TestWriteRecipientsCanonical204Negotiation(t *testing.T) {
 		for _, preferred := range []bool{false, true} {
 			request.Header.Del("Prefer")
 			if preferred {
-				request.Header.Set("Prefer", recipientPreference)
+				request.Header.Set("Prefer", RecipientPreference)
 			}
 			response := httptest.NewRecorder()
 			if err := deliverWriteAnswer(response, request, canonical.finalStatus(), canonical.Header(), canonical.body.Bytes(), canonical.recipients); err != nil {
@@ -136,7 +136,7 @@ func TestWriteAnswerMergesVaryWithoutLeakingMetadata(t *testing.T) {
 	for _, preferred := range []bool{false, true} {
 		request := httptest.NewRequest(http.MethodPost, "/", nil)
 		if preferred {
-			request.Header.Set("Prefer", recipientPreference)
+			request.Header.Set("Prefer", RecipientPreference)
 		}
 		response := httptest.NewRecorder()
 		response.Header().Add("Vary", "Accept-Encoding")
@@ -199,7 +199,7 @@ func TestKeyedRecipientAnswersKeepRollbackWireShape(t *testing.T) {
 					request.Header.Set("X-Dispatch-User", "alice")
 					request.Header.Set("Idempotency-Key", "wire-shape")
 					if preferred {
-						request.Header.Set("Prefer", recipientPreference)
+						request.Header.Set("Prefer", RecipientPreference)
 					}
 					response := httptest.NewRecorder()
 					handler.ServeHTTP(response, request)
@@ -255,7 +255,7 @@ func TestWriteRecipientsDeliverAnArrayPastTheKeptLimit(t *testing.T) {
 	for _, preferred := range []bool{false, true} {
 		request := httptest.NewRequest(http.MethodPost, "/array", nil)
 		if preferred {
-			request.Header.Set("Prefer", recipientPreference)
+			request.Header.Set("Prefer", RecipientPreference)
 		}
 		response := httptest.NewRecorder()
 		answer := &keyedAnswer{w: response, request: request}

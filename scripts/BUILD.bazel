@@ -80,6 +80,7 @@ tool_harness_test(
     tags = ["x86_64"],
     tools = [
         "jq",
+        "loopback_libpq",
         "postgresql",
         "tmux",
     ],
@@ -108,6 +109,7 @@ tool_harness_test(
     tools = [
         "jj",
         "jq",
+        "loopback_libpq",
         "postgresql",
         "tmux",
     ],
@@ -196,6 +198,21 @@ harness_test(
     ],
 )
 
+harness_test(
+    name = "merger_role_probe_test",
+    size = "small",
+    timeout = "short",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/merger-role",
+        "test_probe",
+    ],
+    data = [
+        "e2e/merger-role/probe.py",
+        "e2e/merger-role/test_probe.py",
+    ],
+)
+
 tool_harness_test(
     name = "dispatch_compose_credential_live_test",
     size = "small",
@@ -210,11 +227,11 @@ tool_harness_test(
         "LEGION_CALLOUT_BIN": "$(rlocationpath //packages/envoy:callout_binaries)",
         "LEGION_HARNESS_READONLY_RUNFILES": "yes",
         "LEGION_TEST_BUSYBOX_IMAGE": IMAGE_TAGS["//bazel/images:ci_busybox"],
-        "LEGION_TEST_DISPATCH_IMAGE": built_image_tag("//packages/envoy:smoke_image_built_load"),
+        "LEGION_TEST_DISPATCH_IMAGE": built_image_tag("//packages/envoy:dispatch_proof_image_built_load"),
     },
     images = [
         "//bazel/images:ci_busybox",
-        "//packages/envoy:smoke_image_built_load",
+        "//packages/envoy:dispatch_proof_image_built_load",
     ],
     services = ["postgres"],
     shard_count = 1,
@@ -251,6 +268,7 @@ with_tools_test(
         "bun",
         "bun_checkout",
         "jq",
+        "loopback_libpq",
         "postgresql",
         "source_tree",
     ],
@@ -313,6 +331,7 @@ bun_build(
         tools = [
             "bun",
             "git",
+            "loopback_libpq",
             "postgresql",
         ],
     )
@@ -345,6 +364,7 @@ bun_build(
 
 _BROKER_PROOFS = {
     "daemon": "TestTheDaemonWritesAsItselfOnlyInItsProject",
+    "role": "TestARoleWritesEveryKindWithItsOwnToken",
     "controller": "TestBrokerDaemonPublishesProjectController",
     "tmux_pane": "TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession",
 }
@@ -381,6 +401,7 @@ _BROKER_PROOFS = {
             "bun",
             "git",
             "jj",
+            "loopback_libpq",
             "postgresql",
             "tmux",
         ],
@@ -412,7 +433,10 @@ DELIVERY_INTENTS_CASES = [
 # keep
 bun_build(
     name = "delivery_intents_driver_bundle",
-    srcs = ["e2e/dispatch-delivery-intents.ts"],
+    srcs = [
+        "e2e/dispatch-delivery-intents.ts",
+        "//scripts/e2e/lib:dispatch-request-line.ts",
+    ],
     command = [
         "bun",
         "build",
@@ -449,7 +473,7 @@ bun_build(
         test = "//bazel/sh:checkout.sh",
         tools = [
             "bun",
-            "postgresql",
+            "loopback_libpq",
             "source_tree",
         ],
     )
@@ -588,22 +612,11 @@ bun_test(
         "markdown-tree.ts",
         "semantic-line-breaks.ts",
         ":e2e_files",
+        "//:architecture_tree",
         "//:reads_scripts_guides",
         "//docs/site:reads_scripts_guides",
-        "//packages/cipher-client:ARCHITECTURE.md",
-        "//packages/claude-envoy:ARCHITECTURE.md",
-        "//packages/contracts:ARCHITECTURE.md",
-        "//packages/daemon:ARCHITECTURE.md",
-        "//packages/dispatch:ARCHITECTURE.md",
-        "//packages/envoy:ARCHITECTURE.md",
         "//packages/envoy:reads_scripts_guides",
-        "//packages/envoy-client:ARCHITECTURE.md",
         "//packages/envoy/cmd/dispatch:reads_scripts_guides",
-        "//packages/pi-envoy:ARCHITECTURE.md",
-        "//packages/pi-legion:ARCHITECTURE.md",
-        "//packages/pi-shared:ARCHITECTURE.md",
-        "//packages/proof-editor:ARCHITECTURE.md",
-        "//packages/test-fixtures:ARCHITECTURE.md",
     ],
     directory = "",
     script = None,
@@ -725,9 +738,6 @@ exports_files(
     [
         "e2e/daemon-go-job.sh",
         "e2e/daemon-go-job.yaml",
-        "e2e/docs/daemon-go-job.md",
-        "e2e/docs/results-many-heads.md",
-        "e2e/docs/verification-results.md",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )

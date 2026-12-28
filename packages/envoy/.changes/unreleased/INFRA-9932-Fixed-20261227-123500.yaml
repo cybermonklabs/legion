@@ -1,5 +1,0 @@
-kind: Fixed
-body: Use migrated ClickHouse test services for telemetry_containers_timeline_refresh_test and 12 other telemetry container targets that previously migrated an empty database inside their test budget.
-time: 2026-12-27T12:35:00Z
-custom:
-  Issue: INFRA-9932

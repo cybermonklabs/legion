@@ -36,10 +36,10 @@ func newHTTPServer(handler http.Handler, now func() time.Time, observer *accessl
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       idleTimeout,
 	}
+	base := accesslog.WithCommit(context.Background(), buildCommit)
 	if observer != nil {
-		server.BaseContext = func(net.Listener) context.Context {
-			return accesslog.WithObserver(context.Background(), observer)
-		}
+		base = accesslog.WithObserver(base, observer)
 	}
+	server.BaseContext = func(net.Listener) context.Context { return base }
 	return server
 }

@@ -6,15 +6,15 @@
 # must fail: TestTheVerifierRefuses/alias-reserved-token-event
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -963,6 +963,7 @@
+@@ -864,6 +864,7 @@
+ 
  func jsapiAlias(j *judge) {
- 	// No domain is reserved: the hub's chart refuses every JetStream domain (infra/core/chart_domain.go).
  	reserved := []string{"ACK", "FC", "SNAPSHOT", "EVENT"}
 +	_ = reserved
  	for _, a := range j.l.Accounts {
  		if a.JetStream == nil {
  			continue
-@@ -983,8 +984,6 @@
+@@ -884,8 +885,6 @@
  				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias %s lies under no $JS.<alias>.API. prefix", alias)
  			case !server.IsValidPublishSubject(tokens[1]):
  				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias token %q is no subject token", tokens[1])
