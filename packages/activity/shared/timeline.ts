@@ -4,6 +4,7 @@ import {
   issueKeySchema,
   pageSchema,
   receiptSchema,
+  sessionCutCoverageSchema,
   timestampSchema,
 } from "./contract";
 
@@ -201,6 +202,7 @@ export const sessionRowSchema = z.strictObject({
   ...measures,
   partialWorkSessions: count.max(1),
   workBeingMeasuredAgain: z.literal(true).optional(),
+  cutCoverage: sessionCutCoverageSchema.optional(),
 });
 /** A marker label holds at most this many characters (Unicode code points). */
 export const markerLabelCharacters = 600;

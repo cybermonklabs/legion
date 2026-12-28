@@ -286,8 +286,9 @@ const workHistory: Migration = {
   sql: workHistoryMigrationSql + workComparisonMigrationSql,
 };
 
-// Sessions a refresh kept with their last data because the store showed no row for them at the
-// cut (their newest batch was loading). A session leaves after three refreshes or an hour.
+// Sessions a refresh kept with their last data because the store showed no row of a committed batch
+// for them at the cut (their newest batch was loading, or a later batch replaced their committed
+// rows). A session leaves after three refreshes or an hour.
 const heldSessions: Migration = {
   id: "core.020",
   sql: `CREATE TABLE held_sessions (
@@ -371,6 +372,15 @@ const cutHeldSessions: Migration = {
   ) WITHOUT ROWID, STRICT;`,
 };
 
+const sessionCutNotes: Migration = {
+  id: "core.030",
+  sql: `CREATE TABLE session_cut_notes (
+    host TEXT NOT NULL, session_id TEXT NOT NULL, generation_id TEXT NOT NULL,
+    state TEXT NOT NULL, reason TEXT NOT NULL, data_at INTEGER,
+    PRIMARY KEY (host, session_id)
+  ) WITHOUT ROWID, STRICT;`,
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -402,6 +412,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     linkRows,
     visibleProjects,
     cutHeldSessions,
+    sessionCutNotes,
     ...migrations,
   ];
   const ids = new Set<string>();

@@ -12,6 +12,7 @@ import {
 import { fixtureQuery } from "./sql-controls";
 import { at, experimentHost, legacyHost, legacyRoot, recordSql, replaySql } from "./sql-workload";
 import { createReader, formFieldLimitBytes } from "./store";
+import { storeAnswer } from "./store.fixture";
 
 const cut = {
   from: 1_900_000_000_000,
@@ -47,7 +48,7 @@ async function* collectHttp(raw: unknown[], requests: FormData[]) {
     port: 0,
     async fetch(request) {
       requests.push(await request.formData());
-      return new Response(raw.map((row) => JSON.stringify(row)).join("\n"));
+      return storeAnswer(raw.map((row) => JSON.stringify(row)).join("\n"));
     },
   });
   try {
@@ -63,8 +64,8 @@ test("streams separate host-qualified rows and binds the legacy and observation 
   const actual = await Array.fromAsync(
     collectHttp(
       [
-        { ...modernRow, startedAt: String(modernRow.startedAt), ignored: true },
-        { ...legacyRow, endedAt: String(legacyRow.endedAt) },
+        { ...modernRow, startedAt: String(modernRow.startedAt), ignored: true, state: "exact" },
+        { ...legacyRow, endedAt: String(legacyRow.endedAt), state: "exact" },
       ],
       requests
     )
@@ -99,9 +100,12 @@ test("returns the first membership before the HTTP response ends", async () => {
       return new Response(
         new ReadableStream({
           start(stream) {
-            stream.enqueue(new TextEncoder().encode(`${JSON.stringify(modernRow)}\n`));
+            stream.enqueue(
+              new TextEncoder().encode(`${JSON.stringify({ ...modernRow, state: "exact" })}\n`)
+            );
           },
-        })
+        }),
+        { headers: { "X-ClickHouse-Summary": '{"result_rows":"1"}' } }
       );
     },
   });
@@ -134,7 +138,7 @@ test("a read of given sessions sends parts whose form fields fit the store's lim
     port: 0,
     async fetch(request) {
       forms.push(await request.formData());
-      return new Response("");
+      return storeAnswer("");
     },
   });
   try {
@@ -196,8 +200,8 @@ test("a release whose experiment read has other SQL has another source definitio
       "other",
       `import * as current from ${JSON.stringify(queriesPath)};
 export * from ${JSON.stringify(queriesPath)};
-export const latestVisibleSessions = (...args: Parameters<typeof current.latestVisibleSessions>) =>
-  \`\${current.latestVisibleSessions(...args)}\\n\`;`
+export const sessionRowsAtCut = (...args: Parameters<typeof current.sessionRowsAtCut>) =>
+  \`\${current.sessionRowsAtCut(...args)}\\n\`;`
     );
     expect(same.experimentMembershipQuery(cut, trials).sql).toBe(
       experimentMembershipQuery(cut, trials).sql
@@ -395,7 +399,7 @@ test("a read of given sessions answers for exactly those sessions, as a whole re
         key.slice(6),
         String(value),
       ]);
-      return new Response(await fixture.read(sql, params));
+      return storeAnswer(await fixture.read(sql, params));
     },
   });
   const config = { host: legacyHost, root: legacyRoot };

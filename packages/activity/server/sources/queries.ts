@@ -44,30 +44,75 @@ const loadingSessions = `SELECT host, session_id FROM events.session_batches
     )`;
 const invalidatedSessions = `SELECT host, session_id FROM events.session_invalidations WHERE at >= ${previous}`;
 
-export function latestVisibleSessions(
-  fields: readonly string[],
-  sessionFilter: string,
-  loadFilter?: string
-) {
-  // Apply the load cut before choosing a row. The raw table can only supply revisions it retains.
-  const columns = fields.map((field, i) => `snapshot.${i + 1} AS ${field}`).join(", ");
-  return `SELECT host, session_id, ${columns}
-  FROM (
-    SELECT host, session_id, argMax(tuple(${fields.join(", ")}), batch) AS snapshot
-    FROM transcripts.sessions
-    WHERE ${sessionFilter} AND (host, batch) IN (
-      SELECT host, batch FROM transcripts.loads FINAL WHERE loaded_at < ${observed}${loadFilter ? ` AND ${loadFilter}` : ""}
+/**
+ * The transcript row at the cut of each session `keys` names (a subquery of `(host, session_id)`),
+ * one row per session, with its `row_state`:
+ * - `exact`: the newest present committed row, when there is no row from outside the cut or its
+ *   batch matches the newest committed touch in `events.session_batches`.
+ * - `approximate`: a committed row and a row from outside the cut are present, but the newest
+ *   committed row does not match a committed touch at the latest batch. A touch may come from a
+ *   message, call or reset, so it cannot prove that a merge replaced a row. A span uses the newest
+ *   present row's bounds clipped to the cut. Membership reads use the committed values.
+ * - `replaced`: no row of a committed batch is present, every present row is of a batch the cut did
+ *   not commit, and `events.session_batches` names the session in a committed batch. The index
+ *   proves a write of the session, not a session row, so the session's existence at the cut is
+ *   unknown; it has no values.
+ * - `rowless`: no row of the session is present at all, though `events.session_batches` names it in
+ *   a committed batch (a reset, or a batch that wrote only its messages or calls). Its existence at
+ *   the cut is unknown; it has no values.
+ * A key with no committed row or committed name has no proof of existence at the cut.
+ * Existence and every field that decides a membership or visibility come only from committed rows;
+ * a later row only gives approximate values to a session a committed row proves.
+ */
+export function sessionRowsAtCut(fields: readonly string[], keys: string, committedValues = false) {
+  const committedBatches = `(SELECT host, batch FROM transcripts.loads FINAL WHERE loaded_at < ${observed})`;
+  const clipped = fields.map((field) =>
+    field === "started_at" || field === "ended_at"
+      ? `if(isNull(${field}), NULL, least(${field}, ${observed}))`
+      : field
+  );
+  const values = fields
+    .map(
+      (field, i) =>
+        `multiIf(row_state = 'exact', at_cut.${i + 1}, row_state = 'approximate', ${committedValues ? "at_cut" : "newest"}.${i + 1}, NULL) AS ${field}`
     )
-    GROUP BY host, session_id
+    .join(",\n    ");
+  return `SELECT host, session_id, row_state,
+    ${values}
+  FROM (
+    SELECT if(r.session_id = '', n.host, r.host) AS host,
+      if(r.session_id = '', n.session_id, r.session_id) AS session_id,
+      multiIf(isNotNull(r.kept) AND (r.newer = 0 OR r.kept = n.named), 'exact',
+        isNotNull(r.kept), 'approximate', r.newer > 0, 'replaced', 'rowless') AS row_state,
+      r.at_cut AS at_cut, r.newest AS newest
+    FROM (
+      SELECT host, session_id, maxOrNullIf(batch, committed) AS kept, countIf(NOT committed) AS newer,
+        argMaxIf(tuple(${fields.join(", ")}), batch, committed) AS at_cut,
+        argMax(tuple(${clipped.join(", ")}), batch) AS newest
+      FROM (
+        SELECT host, session_id, batch, ${fields.join(", ")},
+          (host, batch) IN ${committedBatches} AS committed
+        FROM transcripts.sessions WHERE (host, session_id) IN ${keys}
+      )
+      GROUP BY host, session_id
+    ) AS r
+    FULL OUTER JOIN (
+      SELECT host, session_id, maxOrNull(batch) AS named FROM events.session_batches
+      WHERE (host, session_id) IN ${keys} AND (host, batch) IN ${committedBatches}
+      GROUP BY host, session_id
+    ) AS n ON (r.host, r.session_id) = (n.host, n.session_id)
+    WHERE isNotNull(r.kept) OR isNotNull(n.named)
   )`;
 }
 
 function transcriptSpans(selected: string) {
+  const overlaps = `started_at < ${upper} AND ended_at > ${lower} AND ended_at > started_at`;
   return `SELECT toString(host) AS host, session_id AS sessionId,
-    toUnixTimestamp64Milli(assumeNotNull(started_at)) AS \`from\`,
-    toUnixTimestamp64Milli(assumeNotNull(ended_at)) AS \`to\`
-  FROM (${latestVisibleSessions(["started_at", "ended_at"], `(host, session_id) IN ${selected}`)})
-  WHERE started_at < ${upper} AND ended_at > ${lower} AND ended_at > started_at
+    if(${overlaps}, toUnixTimestamp64Milli(started_at), NULL) AS \`from\`,
+    if(${overlaps}, toUnixTimestamp64Milli(ended_at), NULL) AS \`to\`,
+    row_state AS state
+  FROM (${sessionRowsAtCut(["started_at", "ended_at"], selected)})
+  WHERE row_state != 'exact' OR (${overlaps})
   ORDER BY host, sessionId`;
 }
 
@@ -163,11 +208,8 @@ export const revisionFloorRuns = 64n;
 // and each session's transcript end (`transcriptTo`), so the writer can tell whether a link it
 // keeps is still in a later window without reading it again. The store keeps links by issue, so a
 // filter on the session reads every link's key columns; the read finds the named links' keys that
-// way, then reads their rows by key, each link's newest row by version, which is the row FINAL
-// keeps. The session's title and folder and its transcript end come from one read of its
-// transcript rows: the newest batch's title and folder (the row the store's latest view keeps),
-// and the latest end of the rows from batches loaded before the observation that started before
-// the window's end, which is after the window's start exactly when such a row overlaps it.
+// way, then reads their rows by key and version. The named read also returns the latest end of
+// present committed transcript rows that started before the window's end.
 function members(claimPeriods: boolean, named = false) {
   const periods = claimPeriods ? ", claim_periods" : "";
   const sources = named
@@ -180,7 +222,7 @@ function members(claimPeriods: boolean, named = false) {
     ) AND ${issueFilter}
     GROUP BY issue_key, host, session_id
   ), spans AS (
-    SELECT host, session_id, argMax(tuple(title, cwd), batch) AS meta,
+    SELECT host, session_id,
       maxIf(ended_at, started_at < ${upper} AND (host, batch) IN (
         SELECT host, batch FROM transcripts.loads FINAL WHERE loaded_at < ${observed}
       )) AS transcript_to
@@ -190,7 +232,7 @@ function members(claimPeriods: boolean, named = false) {
     SELECT l.issue_key AS issue_key, l.host AS host, l.session_id AS session_id,
       l.row.1 AS started_at, l.row.2 AS ended_at, l.row.3 AS found_by, l.row.4 AS worker_role,
       l.row.5 AS role${claimPeriods ? ", l.row.7 AS claim_periods" : ""},
-      t.meta.1 AS title, t.meta.2 AS cwd, t.transcript_to AS transcript_to
+      t.transcript_to AS transcript_to
     FROM links AS l LEFT JOIN spans AS t ON (l.host, l.session_id) = (t.host, t.session_id)
     WHERE l.row.6 = 0 AND ((l.row.1 < ${upper} AND (l.row.2 IS NULL OR l.row.2 > ${lower}))
       OR t.transcript_to > ${lower})
@@ -198,25 +240,24 @@ function members(claimPeriods: boolean, named = false) {
     : `WITH members AS (
     SELECT issue_key, host, session_id, started_at, ended_at, found_by, worker_role, role${periods}
     ${liveMembers}
-  ), metadata AS (
-    SELECT host, session_id, title, cwd
-    FROM transcripts.sessions_latest
-    WHERE (host, session_id) IN (SELECT host, session_id FROM members)
   )`;
-  const s = named ? "m" : "s";
-  return `${sources}
+  const keys = named ? pairs : "(SELECT host, session_id FROM members)";
+  return `${sources}, metadata AS (
+    ${sessionRowsAtCut(["title", "cwd"], keys, true)}
+  )
   SELECT m.issue_key AS issueKey, toString(m.host) AS host, m.session_id AS sessionId,
-    nullIf(${s}.title, '') AS title,
+    nullIf(s.title, '') AS title,
+    nullIf(coalesce(nullIf(s.row_state, ''), 'loading'), 'exact') AS sessionRowState,
     coalesce(nullIf(toString(m.worker_role), ''), nullIf(m.role, '')) AS role,
     toUnixTimestamp64Milli(m.started_at) AS startedAt, toUnixTimestamp64Milli(m.ended_at) AS endedAt,
     intDiv(toUnixTimestamp64Nano(m.started_at) + 999999, 1000000) AS claimFrom,
     if(isNull(m.ended_at), NULL,
       intDiv(toUnixTimestamp64Nano(assumeNotNull(m.ended_at)) + 999999, 1000000)) AS claimTo,
     arrayFilter(x -> x != '', [
-      if(m.found_by = 'title' OR extract(ifNull(${s}.title, ''), '^Legion [a-z][a-z0-9-]* · ([A-Z][A-Z0-9]*-[0-9]+)$') = m.issue_key, 'title', ''),
-      if(m.found_by = 'cwd' OR upper(extract(ifNull(${s}.cwd, ''),
+      if(m.found_by = 'title' OR extract(ifNull(s.title, ''), '^Legion [a-z][a-z0-9-]* · ([A-Z][A-Z0-9]*-[0-9]+)$') = m.issue_key, 'title', ''),
+      if(m.found_by = 'cwd' OR upper(extract(ifNull(s.cwd, ''),
         '^/legion/workspaces/[^/]+/[^/]+/([a-z][a-z0-9]*-[0-9]+)(?:/|$)')) = m.issue_key
-        OR upper(extract(ifNull(${s}.cwd, ''), '/agents/farm/([a-z][a-z0-9]*-[0-9]+)(?:[-/]|$)')) = m.issue_key, 'folder', ''),
+        OR upper(extract(ifNull(s.cwd, ''), '/agents/farm/([a-z][a-z0-9]*-[0-9]+)(?:[-/]|$)')) = m.issue_key, 'folder', ''),
       if(m.found_by = 'parent', 'parent', ''),
       if(m.found_by = 'claim'${claimPeriods ? " OR length(m.claim_periods) > 0" : ""}, 'claim', ''),
       if(m.found_by NOT IN ('title', 'cwd', 'parent', 'claim')${claimPeriods ? " AND length(m.claim_periods) = 0" : ""}, 'other', '')
@@ -228,7 +269,7 @@ function members(claimPeriods: boolean, named = false) {
         toUnixTimestamp64Milli(assumeNotNull(tupleElement(p, 'released_at'))))), m.claim_periods) AS claimPeriods`
         : ""
     }${named ? ",\n    toUnixTimestamp64Milli(m.transcript_to) AS transcriptTo" : ""}
-  FROM members AS m${named ? "" : "\n  LEFT JOIN metadata AS s ON (m.host, m.session_id) = (s.host, s.session_id)"}
+  FROM members AS m LEFT JOIN metadata AS s ON (m.host, m.session_id) = (s.host, s.session_id)
   ORDER BY issueKey, host, sessionId`;
 }
 
@@ -632,11 +673,14 @@ export const queries = {
     AND i.started_at < ${upper} AND i.ended_at > ${lower}`,
 
   transcriptSpans: transcriptSpans(pairs),
-  // Of the given sessions, those the store shows at the cut. The store keeps one row per session,
-  // its newest batch's, so a session whose newest batch is still loading, or loaded after the cut,
-  // has no visible row at the cut.
-  visibleSessions: `SELECT DISTINCT toString(host) AS host, session_id AS sessionId
-  FROM (${latestVisibleSessions(["started_at"], `(host, session_id) IN ${pairs}`)})
+  /**
+   * Of the given sessions, each the store proves at the cut (`exact` or `approximate`: a row of a
+   * batch the cut committed is present) and each whose existence at the cut is `unknown` (the
+   * session batch index names it in a committed batch, and no committed row is left), by
+   * `sessionRowsAtCut`. A session with neither did not exist at the cut and has no row.
+   */
+  visibleSessions: `SELECT toString(host) AS host, session_id AS sessionId, row_state AS state
+  FROM (${sessionRowsAtCut(["started_at"], pairs)})
   ORDER BY host, sessionId`,
   allTranscriptSpans: transcriptSpans(memberPairs),
   compactions: compactions(namedMemberRows, pairs),

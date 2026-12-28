@@ -21,7 +21,8 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   The membership read returns those links too; the reader tells the writer each link it does not publish, why, and its stored span, and counts them with the hosts of every link.
   The writer gives the coverage read those counts and hosts from the links it read and kept; the coverage read reads no link rows itself.
   Without them (no membership read of the whole window), issue-link coverage says the rejected links and their hosts are unknown, never zero.
-  A read of named sessions (`cut.sessions`) takes their links by the same rules, in parts that fit the store's form-field limit. Each part finds the named links' keys by session, reads each link's newest row by version, and reads the sessions' transcript rows once, for their title, folder and transcript end (`transcriptTo`).
+  A read of named sessions (`cut.sessions`) takes their links by the same rules, in parts that fit the store's form-field limit.
+  Each part finds the named links' keys by session, reads each link's newest row by version, and reads the committed transcript metadata and transcript end (`transcriptTo`).
   After a generation whose writer kept its links, rejected links, transcript ends, waiting sessions' rows and claims, the writer reads only the sessions the change read names, the held ones, and those with a kept link that gained a claim, that it could not read, or whose stored span is out of the window while it knows no transcript end that decides it. Every other kept link stays while its stored span or its kept transcript end is in the window, and leaves when both are out. Past `memberKeyedSessions` (6,000) sessions it reads every link.
   A claim adds evidence to a matching issue link. Which claim-linked sessions exist depends on the store's membership index.
   A date on a claim does not turn folder or parent evidence into a time allocation.
@@ -34,8 +35,8 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   A membership row the reader cannot read at all is dropped and counted; the log names the count and the field the first row failed at, and the issue-link coverage names the count.
   A read that drops more than a thousand rows fails instead, because that is a change of the answer and not a bad row.
 - Experiment membership uses the transcript path on the modern host and the working directory under the configured legacy root.
-  Both sources select each session's newest retained metadata row from batches committed before the observation, then apply path and window rules.
-  A read of given sessions names them in parts whose form fields fit the store's limit, each source taking only its own hosts' sessions, and takes for each the same newest row a read of every session takes.
+  The modern host, configured trial folder and experiment workspace sources apply the path and window rules to the newest surviving row of a committed batch.
+  Each source takes only its own hosts' keys and applies the same rule to a named read and a whole-window read.
 - Activity counts assistant messages, compactions and tool starts in minute buckets.
   It keeps the first and last native event times in each session-minute so a display bucket can start between them.
   This preserves counts across each full minute but does not locate middle events in a sub-minute selection.
@@ -55,8 +56,6 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   A refusal on one session, a partial response, or another error fails the refresh and keeps the last good generation.
   The reader asks the store to send an answer only after its query ends (`wait_end_of_query`), so a query that fails after many rows answers with an error status before any row, and the login throws on every overflow, so the store never returns part of an answer as a success.
   A response that ends with fewer rows than the server counted for it (`result_rows` in `X-ClickHouse-Summary`) fails as `StoreIncompleteError`; so does exception text at the end of a body, which is not a row, and a connection that closes before its last chunk.
-  Transcript spans use the newest retained metadata from a committed batch, not membership lifetimes.
-  The writer joins each session's transcript span, activity points and counted intervals into the observed span that places the session in time.
 - Markers use Dispatch receipts, recorded stage visits, pull request milestones and native compactions.
   If Dispatch repeats an event identity, the marker uses the latest receipt within the observation cut.
   Only transcript compactions carry a host and session; issue-level markers make no session attribution.
@@ -101,9 +100,29 @@ Each interval identifies the exact classifier revision it came from; a certifica
 An uncertified part of the window is unknown. The receipt identifies earlier work that a reset, invalidation or revised call may change.
 These frontiers certify the imports the store knows about, not that every native transcript has arrived.
 The generation observation bounds committed transcript imports and public Dispatch receipts.
-The transcript session table can discard older revisions during merges. Experiment memberships and spans cannot recover a row that is no longer retained.
-Issue memberships and their transcript titles and folders, classifier rows and lag, stage visits, and pull request milestones reflect current rows at refresh time.
+Issue link updates, classifier rows and lag, stage visits, and pull request milestones reflect the store's current rows at refresh time.
+The transcript metadata used to derive title and folder evidence for an issue link comes from a committed session row.
 Dispatch, membership, stage and pull request receipts report the observation without claiming completeness.
+
+### Session rows at the cut
+
+A present `transcripts.sessions` row from a batch committed before the observation proves that the session existed at the cut.
+`events.session_batches` records touches by session and batch and helps detect a replaced session row.
+A committed touch alone gives no proof of existence, membership or visibility.
+The read compares the newest surviving committed session row, the latest committed touch, and the presence of rows from batches outside the cut.
+
+- **Exact.** The newest surviving committed row agrees with the latest committed touch, or no row outside the cut is present.
+- **Approximate.** A committed row and a row outside the cut are present, but the newest committed row does not match the latest committed touch.
+  Membership and visibility use the surviving committed metadata.
+  When both endpoints are recorded, the reader clips them to the cut and returns the span if it overlaps the window.
+- **Replaced.** A committed touch exists and all surviving rows are outside the cut.
+- **Rowless.** A committed touch exists and the store holds no session row for the key.
+
+The last two states give unknown transcript values.
+A refresh may keep an affected member's prior data, with the reason and its age.
+When no prior data is available, coverage gives the unknown reason by host.
+Timeline skills refuses a live subagent or workflow-session list when it cannot establish a required session row.
+The writer combines the transcript span with activity points and measured intervals to place the session in time.
 
 Transcript pages bind `(host, sessionId)`, the event window, the generation observation and the `(time, id)` cursor.
 Transcript entry identifiers distinguish different native rows even when their sequence and timestamp match.
@@ -115,9 +134,10 @@ The caller signal cancels the HTTP read and row iteration.
 The reader caps each live query at the whole seconds left in its request deadline.
 The store may continue an aborted query until its execution limit if the deployed profile does not cancel on disconnect.
 
-The cut guard (`cut-guard.ts`) proves that a read of the transcript store at its observation, its cut, gives the answer the store had at that cut.
-Before the read's first statement on a host, and again after the read's last statement, it reads each required host's loads committed before the cut.
-A host with no such load, with a load that started and has not committed, or whose committed loads differ between the two checks makes the whole read unproven.
+The cut guard (`cut-guard.ts`) checks each logical read that uses it at the read's observation.
+Before the first statement on a host and after the last statement, it compares the host's loads committed before the cut.
+A host with no such load, an open load or different committed loads between checks makes the whole read unproven.
+For an open load alone the refresh reader can wait for it to commit, checking every five seconds at the same cut, up to three waits and at most until the cut is 30 minutes old or the reader is cancelled.
 A session is unproven when a batch the cut did not commit holds a non-usage reset of its files or, for a read that depends on those rows, a newer row of the session or a row of one of its calls that started before the cut or has no start.
 A reset deletes the earlier rows of its files from every table.
 The guard reads the reset's own row, so a session batch index that has not named the reset's batch yet does not hide it, and a reset that left a file empty has its row too.

@@ -1,5 +1,12 @@
 import { expect, test } from "bun:test";
-import { cutGuard, cutGuardPartKeys, cutHostsSql, cutSessionsSql, refuseCut } from "./cut-guard";
+import {
+  cutGuard,
+  cutGuardPartKeys,
+  cutHostsSql,
+  cutSessionsSql,
+  type OpenLoadWait,
+  refuseCut,
+} from "./cut-guard";
 import { createSources } from "./index";
 import { queries } from "./queries";
 import {
@@ -288,4 +295,192 @@ test("the points read gives every point and then names the sessions a later batc
   expect(rows.map(({ sessionId }) => sessionId)).toEqual(["s1", "s2"]);
   expect(error).toBeInstanceOf(SessionCoverageError);
   expect((error as SessionCoverageError).keys).toEqual([key("a", "s2")]);
+});
+
+function waitClock(start = observedAt + 60_000) {
+  let now = start;
+  const lines: string[] = [];
+  const wait: OpenLoadWait = {
+    waits: 3,
+    intervalMs: 5_000,
+    cutAgeMs: 30 * 60_000,
+    now: () => now,
+    sleep: async (ms, sleepSignal) => {
+      sleepSignal.throwIfAborted();
+      now += ms;
+    },
+    log: (line) => lines.push(line),
+  };
+  return { wait, lines, now: () => now };
+}
+
+test("an open load at the before-check that commits after the cut lets the read go on at the same cut", async () => {
+  const clock = waitClock();
+  const { read, calls } = fakeStore([
+    [committed("a", 3), open("a", 4)],
+    [committed("a", 3), open("a", 4)],
+    [committed("a", 3)],
+  ]);
+  const guard = cutGuard(read, { observedAt, depends: { messages: true }, wait: clock.wait });
+  expect(await guard.before([key("a", "s1")], signal)).toEqual({ proven: true });
+  expect(await guard.after(signal)).toEqual({ proven: true });
+  expect(calls.filter(({ sql }) => sql === cutHostsSql).length).toBe(4);
+  expect(new Set(calls.map(({ params }) => params.observedAt))).toEqual(new Set([observedAt]));
+  expect(clock.now()).toBe(observedAt + 70_000);
+  expect(clock.lines).toEqual([
+    "Activity waited 10 s at the cut for the load of a (batch 4) to commit (wait 1 of 3).",
+  ]);
+});
+
+test("a load still open when the cut is 30 minutes old refuses the read, and the refusal says how long it waited", async () => {
+  const clock = waitClock(observedAt + 29 * 60_000);
+  const { read } = fakeStore([[committed("a", 3), open("a", 4)]]);
+  const guard = cutGuard(read, { observedAt, depends: { messages: true }, wait: clock.wait });
+  const verdict = await guard.before([key("a", "s1")], signal);
+  expect(verdict).toEqual({
+    proven: false,
+    hosts: [{ host: "a", status: "open_load" }],
+    sessions: [],
+    waitedMs: 60_000,
+  });
+  expect(clock.now()).toBe(observedAt + 30 * 60_000);
+  expect(clock.lines).toEqual([
+    "Activity stopped waiting at the cut for the load of a (batch 4) to commit after 60 s: the cut is 30 minutes old.",
+  ]);
+  const error = (() => {
+    try {
+      refuseCut(verdict);
+    } catch (cause) {
+      return cause;
+    }
+  })();
+  expect(error).toBeInstanceOf(HostCoverageError);
+  expect((error as HostCoverageError).waitedMs).toBe(60_000);
+});
+
+test("a guard without a wait refuses an open load at once", async () => {
+  const { read, calls } = fakeStore([[committed("a", 3), open("a", 4)], [committed("a", 3)]]);
+  const guard = cutGuard(read, { observedAt, depends: { messages: true } });
+  expect((await guard.before([key("a", "s1")], signal)).proven).toBe(false);
+  expect(calls.length).toBe(1);
+});
+
+test("an open load at the after-check that commits with a reset of a read session refuses only that session", async () => {
+  const clock = waitClock();
+  const { read, calls } = fakeStore(
+    [[committed("a", 3)], [committed("a", 3), open("a", 4)], [committed("a", 3)]],
+    [{ host: "a", sessionId: "s2", reason: "reset" }]
+  );
+  const guard = cutGuard(read, { observedAt, depends: { messages: true }, wait: clock.wait });
+  expect(await guard.before([key("a", "s1"), key("a", "s2")], signal)).toEqual({ proven: true });
+  expect(await guard.after(signal)).toEqual({
+    proven: false,
+    hosts: [],
+    sessions: [{ host: "a", sessionId: "s2", reason: "reset" }],
+  });
+  expect(calls.map(({ sql }) => (sql === cutHostsSql ? "hosts" : "sessions"))).toEqual([
+    "hosts",
+    "hosts",
+    "hosts",
+    "sessions",
+  ]);
+});
+
+test("the generation must stay the same through a wait", async () => {
+  const clock = waitClock();
+  const { read } = fakeStore([
+    [committed("a", 3)],
+    [committed("a", 3), open("a", 4)],
+    [committed("a", 3, 41, "restored")],
+  ]);
+  const guard = cutGuard(read, { observedAt, depends: { messages: true }, wait: clock.wait });
+  await guard.before([key("a", "s1")], signal);
+  expect(await guard.after(signal)).toEqual({
+    proven: false,
+    hosts: [{ host: "a", status: "generation_changed" }],
+    sessions: [],
+    waitedMs: 5_000,
+  });
+});
+
+test("a read waits at most its fixed number of times", async () => {
+  const clock = waitClock();
+  const { read, calls } = fakeStore([
+    [committed("a", 3), open("a", 4)],
+    [committed("a", 3), open("a", 5)],
+    [committed("a", 3), open("a", 6)],
+    [committed("a", 3), open("a", 7)],
+    [committed("a", 3)],
+  ]);
+  const guard = cutGuard(read, { observedAt, depends: { messages: true }, wait: clock.wait });
+  expect(await guard.before([key("a", "s1")], signal)).toEqual({
+    proven: false,
+    hosts: [{ host: "a", status: "open_load" }],
+    sessions: [],
+    waitedMs: 15_000,
+  });
+  expect(calls.length).toBe(4);
+});
+
+test("a read whose cut is already 30 minutes old does not wait", async () => {
+  const clock = waitClock(observedAt + 30 * 60_000);
+  const { read, calls } = fakeStore([[committed("a", 3), open("a", 4)], [committed("a", 3)]]);
+  const guard = cutGuard(read, { observedAt, depends: { messages: true }, wait: clock.wait });
+  expect(await guard.before([key("a", "s1")], signal)).toEqual({
+    proven: false,
+    hosts: [{ host: "a", status: "open_load" }],
+    sessions: [],
+  });
+  expect(calls.length).toBe(1);
+});
+
+test("an aborted signal ends the wait", async () => {
+  const clock = waitClock();
+  const controller = new AbortController();
+  const { read } = fakeStore([[committed("a", 3), open("a", 4)]]);
+  const guard = cutGuard(read, {
+    observedAt,
+    depends: { messages: true },
+    wait: {
+      ...clock.wait,
+      sleep: async (ms, sleepSignal) => {
+        controller.abort(new Error("refresh ended"));
+        await clock.wait.sleep(ms, sleepSignal);
+      },
+    },
+  });
+  await expect(guard.before([key("a", "s1")], controller.signal)).rejects.toThrow("refresh ended");
+});
+
+test("a host refused for another reason is not waited for", async () => {
+  const clock = waitClock();
+  const { read, calls } = fakeStore([[committed("a", 3), open("a", 4)]]);
+  const guard = cutGuard(read, { observedAt, depends: { messages: true }, wait: clock.wait });
+  const verdict = await guard.before([key("a", "s1"), key("never-captured", "s2")], signal);
+  expect(verdict).toEqual({
+    proven: false,
+    hosts: [
+      { host: "a", status: "open_load" },
+      { host: "never-captured", status: "no_baseline" },
+    ],
+    sessions: [],
+  });
+  expect(calls.length).toBe(1);
+});
+
+test("the points read waits for an open load at its after-check and gives each point once", async () => {
+  const clock = waitClock();
+  const store = pointsStore([
+    [committed("a", 3)],
+    [committed("a", 3), open("a", 4)],
+    [committed("a", 3)],
+  ]);
+  const points = await Array.fromAsync(
+    createSources({}, store.read, { openLoadWait: clock.wait }).activity(
+      pointsCut([key("a", "s1"), key("a", "s2")]),
+      signal
+    )
+  );
+  expect(points.map(({ sessionId }) => sessionId)).toEqual(["s1", "s2"]);
+  expect(store.order).toEqual(["hosts", "activity", "hosts", "hosts", "sessions"]);
 });

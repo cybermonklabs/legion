@@ -16,6 +16,7 @@ import {
   type Params,
   type StoreReader,
 } from "../../sources/store";
+import { storeAnswer } from "../../sources/store.fixture";
 import { changesSql, migrations, planRead, refresh } from "./storage";
 
 const at = (iso: string) => Date.parse(iso);
@@ -233,7 +234,7 @@ async function withChangesFixture(
         key.slice("param_".length),
         String(value),
       ]);
-      return new Response(await fixture.read(sql, params));
+      return storeAnswer(await fixture.read(sql, params));
     },
   });
   try {
@@ -640,6 +641,51 @@ describe("an Experiment refresh after a kept read", () => {
       last
     );
     expect(rows(db)).not.toEqual(before);
+  });
+
+  test("an open load at the host check that commits after the cut lets the step read at the same cut", async () => {
+    const db = model();
+    const before = rows(db);
+    let checks = 0;
+    let now = cut.observedAt + 60_000;
+    const store = fakeStore(
+      {
+        "cut:hosts": () => [
+          { host: "h1", state: "committed", loads: 1, batch: 1, at: 1, block: 1, hash: "1" },
+          ...(++checks === 1
+            ? [{ host: "h1", state: "open", loads: 1, batch: 2, at: 2, block: 0, hash: "" }]
+            : []),
+        ],
+        "experiment:changes": () => [{ host: "h1", sessionId: "B", days: [], whole: 0 }],
+        "experiment:cost": () => [
+          { host: "h1", sessionId: "B", hour: hour("2026-12-27T11:00:00Z"), usd: 4, unpriced: 0 },
+        ],
+      },
+      []
+    );
+    const [step] = refresh(store, {
+      openLoadWait: {
+        waits: 3,
+        intervalMs: 5_000,
+        cutAgeMs: 30 * 60_000,
+        now: () => now,
+        sleep: async (ms) => {
+          now += ms;
+        },
+        log: () => undefined,
+      },
+    });
+    if (step === undefined) throw new Error("The Experiment surface has no refresh step.");
+    const result = await step.prepare(cut, AbortSignal.timeout(5_000), {
+      db,
+      generation: surfaceGenerationRead(db, "experiment_memberships"),
+      last,
+      budgetEndsAt: Date.now() + 60_000,
+    });
+    const write: WriteGeneration = typeof result === "function" ? result : result.write;
+    db.transaction(() => write(db, "g2"))();
+    expect(rows(db)).not.toEqual(before);
+    expect(now).toBe(cut.observedAt + 65_000);
   });
 });
 

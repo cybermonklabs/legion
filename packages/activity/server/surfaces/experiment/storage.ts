@@ -7,7 +7,7 @@ import type {
   SurfaceStepContext,
   WriteGeneration,
 } from "../../model";
-import { cutGuard, refuseCut } from "../../sources/cut-guard";
+import { cutGuard, type OpenLoadWait, openLoadWait, refuseCut } from "../../sources/cut-guard";
 import {
   type Params,
   partsWithinFieldLimit,
@@ -34,9 +34,9 @@ import type { ReadCut } from "../../sources/types";
  * sort key only with the pair: with the day in the tuple alone it scans every session of the day.
  * Each read's statements, the change read's too, run between two checks of their hosts by the cut
  * guard at the cut's observation: a host whose loads before the cut it does not prove (none, one
- * still loading, or a change between the checks) fails the step, so the kept rows and the last kept
- * read stay. After a reset of one of a session's files, the refresh reads that session's tool time
- * on every day of the window again.
+ * still loading when the cut is 30 minutes old, or a change between the checks) fails the step, so
+ * the kept rows and the last kept read stay. After a reset of one of a session's files, the refresh
+ * reads that session's tool time on every day of the window again.
  */
 export const experimentSurface = "experiment";
 
@@ -357,12 +357,17 @@ const floorHour = (ms: number) => Math.floor(ms / hourMs) * hourMs;
 
 async function atCut<T>(
   store: StoreReader,
+  wait: OpenLoadWait | null,
   hosts: readonly string[],
   observed: number,
   signal: AbortSignal,
   read: () => Promise<T>
 ): Promise<T> {
-  const guard = cutGuard(store, { observedAt: observed, depends: {} });
+  const guard = cutGuard(store, {
+    observedAt: observed,
+    depends: {},
+    ...(wait === null ? {} : { wait }),
+  });
   refuseCut(await guard.hosts(hosts, signal));
   const result = await read();
   refuseCut(await guard.after(signal));
@@ -423,7 +428,14 @@ const keepWindow = (writer: Database, from: number, to: number) =>
     [from, to]
   );
 
-export function refresh(store: StoreReader): readonly RefreshStep[] {
+/**
+ * The Experiment surface's refresh step. A host check that finds only open loads waits for them to
+ * commit as `openLoadWait` says (`null`: refuse at once); the step's budget ends its signal.
+ */
+export function refresh(
+  store: StoreReader,
+  { openLoadWait: loadWait = openLoadWait }: { openLoadWait?: OpenLoadWait | null } = {}
+): readonly RefreshStep[] {
   return [
     {
       surface: experimentSurface,
@@ -451,7 +463,7 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
           writer.run("DELETE FROM experiment_cost_hours WHERE hour < ?", [windowStart]);
         };
         if (plan.fresh) {
-          const part = await atCut(store, hosts, observed, signal, () =>
+          const part = await atCut(store, loadWait, hosts, observed, signal, () =>
             readPart(store, hosts, plan.from, cut.to, observed, signal)
           );
           const write: WriteGeneration = (writer) => {
@@ -470,36 +482,43 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
           `SELECT DISTINCT hour / ${dayMs} * ${dayMs} AS day FROM experiment_tool_hours
            WHERE host = ? AND session_id = ? AND hour >= ? ORDER BY day`
         );
-        const { changes, read } = await atCut(store, hosts, observed, signal, async () => {
-          const changes = changedDays(
-            await collect(
-              store(
-                changesSql,
-                { hosts, since: plan.since, observed },
-                decoder("change", changeRow),
-                signal,
-                executionSeconds
-              )
-            ),
-            windowStart,
-            cut.to,
-            (host, sessionId, since) =>
-              keptDays
-                .all(host, sessionId, since)
-                .map(({ day }) => day)
-                .filter((day) => day < cut.to)
-          );
-          const read = await readChanges(
-            store,
-            hosts,
-            changes,
-            windowStart,
-            cut.to,
-            observed,
-            signal
-          );
-          return { changes, read };
-        });
+        const { changes, read } = await atCut(
+          store,
+          loadWait,
+          hosts,
+          observed,
+          signal,
+          async () => {
+            const changes = changedDays(
+              await collect(
+                store(
+                  changesSql,
+                  { hosts, since: plan.since, observed },
+                  decoder("change", changeRow),
+                  signal,
+                  executionSeconds
+                )
+              ),
+              windowStart,
+              cut.to,
+              (host, sessionId, since) =>
+                keptDays
+                  .all(host, sessionId, since)
+                  .map(({ day }) => day)
+                  .filter((day) => day < cut.to)
+            );
+            const read = await readChanges(
+              store,
+              hosts,
+              changes,
+              windowStart,
+              cut.to,
+              observed,
+              signal
+            );
+            return { changes, read };
+          }
+        );
         return (writer) => {
           dropOld(writer);
           const tools = writer.query(
@@ -525,7 +544,7 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
         if (from >= to) return null;
         const hosts = checkExperimentHosts(generation, readKeptHosts(db));
         const observed = cut.observedAt ?? cut.to;
-        const part = await atCut(store, hosts, observed, signal, () =>
+        const part = await atCut(store, loadWait, hosts, observed, signal, () =>
           readPart(store, hosts, from, to, observed, signal)
         );
         const write: WriteGeneration = (writer) => {

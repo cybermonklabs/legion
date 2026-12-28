@@ -39,8 +39,9 @@ The published experiment table has three members before legacy configuration and
 The first generation has the modern `runner` and two lower-bound members: one ends at `from`, and one starts at `from` without an end.
 The next generation adds the legacy trial and a modern session whose batch committed between observations.
 One millisecond after the second observation, a newly committed member appears, and an existing member disappears when its replacement path no longer qualifies.
-An older committed row still supplies the modern `runner` and its closed transcript span while newer rows are not visible.
-One millisecond after the replacement commits, the reader returns its new experiment and title and no longer reports the old closed span. A later uncommitted row does not win either read.
+An older committed row supplies the modern `runner`'s membership metadata.
+Its span uses the newest row clipped to the cut and is approximate because a later committed touch names a different batch.
+One millisecond after the replacement commits, the reader returns its new experiment and title and no longer reports the old closed span.
 The source excludes a session that starts at `to`, rows with no time evidence at or after `from`, and a candidate in an uncommitted batch.
 
 The fixture rejects a loose `linux-experiments/trials` path, an uppercase modern identifier, and a `notes` path.
@@ -48,7 +49,9 @@ It also rejects a valid modern path on the legacy host and a valid legacy workin
 The legacy source rejects the container name `trials`, a nested path, and a sibling of the configured root.
 The membership receipt names the modern host. It names the legacy host only when configured, and otherwise says the legacy source is unavailable.
 
-Neither replay nor the live workload tests production counts, parent agreement, or the physical `FINAL` behavior of MergeTree tables.
+The metadata control checks whole and named issue links with a post-cut title and folder, and checks that Timeline skills label older committed metadata or refuse when a committed row is absent.
+The inline fixtures exercise the queries against synthetic rows.
+The query tests below exercise physical merges.
 
 ## Experiment membership
 
@@ -58,7 +61,9 @@ Neither replay nor the live workload tests production counts, parent agreement, 
 ## What a read reads
 
 `query-reads.json` holds ClickHouse's answers, with the rows and bytes it read, for the reads `server/sources/queries.test.ts` measures; `bun test server/sources/queries.test.ts` replays them.
-That test runs the production SQL over the store's tables made as MergeTree tables with the store's sort keys, one row to a granule, with stored versions left unmerged, so the rows and bytes read are those a read cannot skip by its key.
+The test runs the production SQL over MergeTree tables with the store's sort keys and one row to a granule.
+The cost fixtures leave versions unmerged.
+The session fixtures also force replacement and partial merges with `OPTIMIZE TABLE ... FINAL`.
 It checks each claim about cost as a difference between two fixtures that differ only in rows the read must skip or must read once.
 `ACTIVITY_CLICKHOUSE=<path of a clickhouse binary> ACTIVITY_RECORD_SYNTHETIC_SQL=1 bun test --timeout 120000 server/sources/queries.test.ts` runs the same SQL on `clickhouse local` and replaces the recordings after all assertions pass; without `ACTIVITY_RECORD_SYNTHETIC_SQL=1` it runs on ClickHouse and writes nothing.
 It reads no store.

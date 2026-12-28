@@ -12,7 +12,11 @@ import {
   experimentListSchema,
   experimentSchema,
 } from "../../../../server/surfaces/experiment/contract";
-import { type Selection, selectionParams } from "../../../../shared/contract";
+import {
+  type Selection,
+  selectionParams,
+  sessionCutCoverageSources,
+} from "../../../../shared/contract";
 import { hours, type TimeParts } from "../../../../shared/timeline";
 import { readActivity } from "../../api";
 import { LoadError } from "../../receipt";
@@ -143,6 +147,14 @@ function ToolTable({
 
 function ExperimentPage({ experiment }: { experiment: Experiment }) {
   const { delivered, graded, total, roles, receipt } = experiment;
+  const sessionCoverage = receipt.coverage.filter(({ source }) =>
+    sessionCutCoverageSources.includes(source)
+  );
+  const unknownCount =
+    total.sessions === 0 && sessionCoverage.some(({ state }) => state === "unknown");
+  const sessionCount = unknownCount
+    ? "Session count unknown"
+    : `${count.format(total.sessions)} ${sessionCoverage.length > 0 ? "confirmed sessions" : "sessions"}`;
   const waiting = timeOf(total.parts, "waiting");
   const work = timeOf(total.parts, "work");
   return (
@@ -175,7 +187,7 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
           <Stat
             label="Agent work"
             value={work === null ? "Unknown" : hours(work)}
-            detail={`${count.format(total.sessions)} sessions; ${waiting === null ? "waiting unknown" : `${hours(waiting)} waiting`}`}
+            detail={`${sessionCount} · ${waiting === null ? "waiting unknown" : `${hours(waiting)} waiting`}`}
           />
           <Stat
             label="Work per graded function"
@@ -198,6 +210,13 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
             }
           />
         </dl>
+        {sessionCoverage.length > 0 && (
+          <ul className="mt-3 grid gap-1 text-sm" aria-label="Session coverage">
+            {sessionCoverage.map(({ source, detail }) => (
+              <li key={JSON.stringify([source, detail])}>{detail}</li>
+            ))}
+          </ul>
+        )}
       </section>
 
       <section className={panel} aria-labelledby="experiment-roles">
@@ -271,8 +290,10 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
                           {[
                             session.usd === null ? "cost unknown" : dollars.format(session.usd),
                             ...session.tools.map((tool) => `${tool.class} ${hours(tool.ms)}`),
+                            session.cutCoverage &&
+                              `${session.cutCoverage.state}. ${session.cutCoverage.detail}`,
                           ]
-                            .filter((part) => part !== null)
+                            .filter(Boolean)
                             .join(" · ")}
                         </span>
                       </li>

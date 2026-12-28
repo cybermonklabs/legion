@@ -54,11 +54,14 @@ Every read-model connection waits up to 5 s for a lock.
 When the last connection closes, SQLite removes the WAL index, and the next connection to open the file rebuilds it; read workers that start together wait for that one instead of failing with `SQLITE_BUSY_RECOVERY`.
 A failed refresh leaves the last complete generation available and records the refresh error separately.
 That rule holds for the core's own reads.
-The store keeps one row per session, so while a session's newest batch loads, the store shows no row for it at the cut, and the membership reads miss it.
-A session that the last generation had as a member in the window, and that a membership row of this refresh lacks, is therefore checked with one small read of the store's rows for those sessions only.
-When the store shows no row for it, the refresh keeps all its last data (memberships, claims, experiment memberships, activity, markers, spans and work), reads none of it again, and the coverage says for each host how many sessions were loading and of when their data is.
-In the third refresh in a row without a row, or an hour after the first, the session leaves, and the writer's log names it; a session the store shows that is no member any more leaves at once.
-The next refresh reads a held session as usual once its batch is in `loads`, because that batch's load time falls in the next change window.
+The observation cut includes loads committed before it.
+A present session row from one of those batches proves the session existed at the cut.
+The session batch index records touches, including resets and writes to messages and calls, so it can help identify a replaced row but cannot establish existence or membership.
+When the store cannot prove the membership of a previous member, the writer keeps that member's preceding data, including when a partial merge leaves only an older committed row that cannot prove whether the member still belongs.
+Coverage groups those sessions by host and reason, gives the age of the held data, and reports a host's affected sessions as unknown when no earlier data is available.
+After three consecutive refreshes or an hour without proving membership, the session leaves and the writer logs its name.
+A session whose exact committed row no longer meets the membership rule leaves at once.
+The change read names held sessions as their batches commit so the writer can read them again.
 A refresh reads each new member's whole window, so a refresh that reads only what changed adds at most `newMemberRefreshLimit` (3,000) sessions that were no members of the last generation, those with the newest work first.
 The others are no members of that generation: the writer keeps the membership rows this refresh read for them (`waiting_memberships`, `waiting_membership_claims` and `waiting_experiment_memberships`, stamped with `waiting_rows_generation_id`) and reads nothing else of them; the coverage says how many are being added, and the next refreshes add them.
 A session that waits this way is not a held session: a held one was a member of the last generation and keeps its data, while a waiting one has only its membership rows.
@@ -68,7 +71,8 @@ While that coverage line is there, the Timeline says "Partial coverage", because
 A full refresh reads every experiment member of the window.
 A refresh after a generation whose writer kept its experiment keys and its waiting sessions' rows (`experiment_keys_generation_id` and `waiting_rows_generation_id`), from a source of the same definition (`experiment_definition`: the legacy trial host and root and a hash of the read's SQL, from `experimentSourceDefinition`), reads only the members that the change read names and the held ones.
 Every other member of that generation, and every waiting session, keeps its row while its stored start and end overlap the window, because a member's row changes only with a new batch.
-That read goes in parts whose form fields fit the store's limit, and each branch of it (modern host, legacy host, Legion workspaces) takes only its own hosts' sessions, so the store reads the blocks of a named session once; past `experimentKeyedSessions` (10,240) sessions the refresh reads every member instead.
+That read splits named sessions into parts whose form fields fit the store's limit, and each membership source reads only its own hosts.
+Past `experimentKeyedSessions` (10,240), the refresh reads every member.
 A source that states no definition is read whole on every refresh, and a writer that restarts with another definition refreshes at once instead of waiting for its next refresh.
 A full refresh reads every issue link of the window.
 A refresh after a generation whose writer kept its links, the links it rejected and the transcript ends of the sessions it read by name (`rejected_links` and `transcript_ends`, stamped with `link_rows_generation_id`), its waiting sessions' rows and its claims, reads the links of these sessions only: those the change read names, the held ones, and those with a kept link that gained a claim, that the writer could not read, or whose stored span left the window while it knows no transcript end that decides it.
@@ -78,6 +82,8 @@ The writer gives the coverage read the window's rejected-link counts and link ho
 The change read takes the store's writes from `storeVisibilityMarginMs` (15 minutes) before the last window's end, not from its observation, and has no upper bound: it names a session that started after that end and loaded before that observation (a session loads after it starts), a write the store's replica showed late, and a batch that committed after this refresh's observation and before the change read ran.
 It also names a session whose newest batch is loading, so such a member is read, missed and held as above.
 The activity read goes through the cut guard (`server/sources/cut-guard.ts`), which proves for each host and session of the read that the store's answer is the one it had at the cut.
+When the only problem is an open host load, the guard checks again at the same cut until that load commits, the cut is 30 minutes old, or the read ends.
+It checks again at most three times for successive open loads and reports waits in the refresh log.
 When the guard refuses a host, the refresh fails as any failed read does, and its recorded failure names each refused host and why ("The transcript store did not prove <host> at the cut (a load has not committed), so the activity data refresh failed."); the receipt shows those words, and fixed words for any other recorded failure.
 When it refuses sessions, the refresh discards their points of this read and keeps their points of the last generation in the window, with the time of that data: an earlier refusal's, or the last generation's observation (`cut_held_sessions`); a first refresh has none of them to keep.
 The coverage says for each host how many sessions changed in the store after the cut, and of when the activity the page shows of them is, or that it is unknown when the writer has none of it.
@@ -172,6 +178,12 @@ The writer keeps experiment membership separate from issue links.
 Both populations use the same host-qualified activity and interval facts.
 Modern experiment IDs come from transcript paths on the experiment host.
 Legacy trial IDs come from the configured host and working directory.
+Path, folder, title and parent metadata that decide membership or visibility come from committed rows.
+When the store cannot prove that the retained row is the one at the cut, membership uses the newest surviving committed row and marks its metadata approximate.
+Transcript spans use the newest available values clipped to the observation in that case, with their own approximate label.
+Issue links remain an independent source of membership evidence.
+The writer publishes the session labels with the same generation as its rows.
+Experiment and Timeline show the labels beside affected sessions and report the affected hosts in coverage beside the totals.
 Lack of an issue link does not exclude a session from an experiment.
 A bucket counts sessions with recorded activity, not agents simultaneously at work.
 The source preserves counts per minute and the first and last event times in each minute.
@@ -181,6 +193,7 @@ The read model keeps no raw intervals.
 For each session, state and UTC hour it stores the elapsed milliseconds and the changes inside that hour.
 A read sums the whole hours in a window and decodes only the two edge hours, so any window is exact.
 The writer derives time outside the classifier from each session's transcript span before it discards the intervals.
+The span read classifies the session row as exact, approximate, replaced or rowless using the source rule in `server/sources/README.md`.
 A gap at a window edge counts as residual when the classifier's whole result covers time beyond that edge.
 The writer checks each session's classifier revision against the committed transcript inputs and active classifier epoch.
 A full refresh, and one after a new classifier epoch, reads every member's revision; a refresh after a generation whose writer kept the read's answers (`revision_answers`) reads only the members a store write moved since: those with a new batch, load, reset or invalidation (`changed_sessions`), those the classifier change read names, and those with no kept answer.
@@ -229,7 +242,7 @@ Issues and experiments are ordered by their active effort in the window.
 At each publish, the writer stores every issue's and experiment's effort for the last day and the last 7 days (`timeline_target_ranks`; each window is stamped with the generation in `timeline_rank_windows`), so a page of those rolling windows ranks its rows without reading every target's work; another window ranks them from the work sums.
 It stores each of those windows with the part that first covers it, so a window that a fill has not reached yet ranks its rows from the work sums until it does.
 An opened row's roles are ordered by their active effort in the window, then by name, and come one page at a time with the number of roles, because an experiment can have thousands of roles and most of them hold little of its effort.
-The order reads every role's work, but the read measures only the page's roles; each role row and the issue's hours measure all of their sessions, not the page.
+For an experiment's last day and last 7 days, the Timeline publishes each role's active effort with the part that first covers the window. The roles read uses those ranks only when the generation and window bounds match. Otherwise it ranks roles from the current work sums. Each listed role and the issue's hours cover all of their sessions.
 A pointer can open the events near a mark without overlapping click targets.
 On a narrow screen, the inspector opens as a dialog so the selected issue stays in place.
 A session's inspector starts reading the first transcript page when it opens, and the Transcript tab shows that same read.

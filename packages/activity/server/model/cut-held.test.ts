@@ -13,6 +13,7 @@ function store(state: {
   changed?: Set<string>;
   refused?: Set<string>;
   hostRefused?: HostCoverageStatus;
+  hostWaitedMs?: number;
 }): Sources {
   const sessions = ["steady", "moved"];
   const wanted = (cut: { sessions?: readonly SessionKey[] }, sessionId: string) =>
@@ -42,7 +43,8 @@ function store(state: {
           for (const at of state.points[sessionId] ?? [])
             if (at >= cut.from && at < cut.to) yield { host, sessionId, at, count: 1 };
         }
-      if (state.hostRefused) throw new HostCoverageError([{ host, status: state.hostRefused }]);
+      if (state.hostRefused)
+        throw new HostCoverageError([{ host, status: state.hostRefused }], state.hostWaitedMs);
       const refused = read.filter(({ sessionId }) => state.refused?.has(sessionId));
       if (refused.length > 0)
         throw new SessionCoverageError(refused.map((key) => ({ ...key, reason: "reset" })));
@@ -95,6 +97,27 @@ test("a refresh after a generation whose points read a host refuses publishes no
     const second = await model.refresh(store(state), c1, signal());
     expect(second.id).not.toBe(first.id);
     expect(points(model, "steady")).toEqual([30, 60, 90]);
+  } finally {
+    errors.mockRestore();
+    model.close();
+  }
+});
+
+test("a refusal after waiting for a load to commit says how long the refresh waited", async () => {
+  const model = openModel(":memory:");
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  const state: Parameters<typeof store>[0] = { points: { steady: [30, 60], moved: [40] } };
+  try {
+    await model.refresh(store(state), c0, signal());
+    state.changed = new Set(["steady"]);
+    state.hostRefused = "open_load";
+    state.hostWaitedMs = 1_795_400;
+    await expect(model.refresh(store(state), c1, signal())).rejects.toThrow(
+      "The transcript store did not prove east at the cut (a load has not committed after 1,795 s of waiting)"
+    );
+    expect(model.current()?.refreshError).toBe(
+      "The transcript store did not prove east at the cut (a load has not committed after 1,795 s of waiting), so the activity data refresh failed."
+    );
   } finally {
     errors.mockRestore();
     model.close();

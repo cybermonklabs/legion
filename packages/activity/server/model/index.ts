@@ -25,6 +25,7 @@ import type {
   RejectedLink,
   SessionIntervals,
   SessionKey,
+  SessionRowNote,
   Sources,
   TranscriptSpan,
   VisibleProject,
@@ -262,9 +263,16 @@ const hostRefusalWords: Record<HostCoverageStatus, string> = {
 };
 
 function hostRefusalReason(error: HostCoverageError) {
+  const waited =
+    error.waitedMs > 0
+      ? ` after ${Math.round(error.waitedMs / 1_000).toLocaleString("en-US")} s of waiting`
+      : "";
   const hosts = new Map<string, string[]>();
   for (const { host, status } of error.hosts)
-    hosts.set(host, [...(hosts.get(host) ?? []), hostRefusalWords[status]]);
+    hosts.set(host, [
+      ...(hosts.get(host) ?? []),
+      `${hostRefusalWords[status]}${status === "open_load" ? waited : ""}`,
+    ]);
   const named = [...hosts].map(([host, words]) => `${host} at the cut (${words.join("; ")})`);
   return `${hostRefusal}${named.join(", ")}, so the activity data refresh failed.`;
 }
@@ -395,8 +403,9 @@ export function openReadModel(path: string, { preload = true } = {}): ReadModel 
 }
 
 /**
- * A session the store shows no row for at the cut keeps its last data, but not for ever: in the
- * third refresh in a row without a row, or an hour after the first, it leaves (a load takes less).
+ * A session the store shows no row of a committed batch for at the cut keeps its last data, but not
+ * for ever: in the third refresh in a row without a row, or an hour after the first, it leaves (a
+ * load takes less).
  */
 export const heldRefreshLimit = 3;
 export const heldTimeLimitMs = 60 * 60_000;
@@ -409,13 +418,123 @@ const heldTime = new Intl.DateTimeFormat("en-GB", {
   timeZone: "UTC",
 });
 
+/**
+ * Why the store showed a held session no row of a committed batch at the cut:
+ * - `loading`: no committed batch named it; its first rows had not loaded.
+ * - `replaced`: a committed batch named it, and every row the store holds of it is of a batch the cut
+ *   did not commit.
+ * - `rowless`: a committed batch named it, and the store holds no session row of it.
+ * - `membership`: a committed row survives, but the current read could not prove membership.
+ */
+export type HeldReason = "loading" | "replaced" | "rowless" | "membership";
+
+/** The coverage source of the sessions of each held reason. */
+export const heldSessionsSource: Record<HeldReason, string> = {
+  loading: "sessions loading",
+  replaced: "sessions replaced after the cut",
+  rowless: "sessions with no session row",
+  membership: "session membership uncertain at the cut",
+};
+
 /** The coverage line for the sessions of one host that a refresh kept with their last data. */
-export function heldSessionsDetail(host: string, sessions: number, dataAt: number) {
+export function heldSessionsDetail(
+  host: string,
+  sessions: number,
+  dataAt: number,
+  reason: HeldReason = "loading"
+) {
   const count = sessions === 1 ? "1 session" : `${sessions.toLocaleString("en-US")} sessions`;
   const were = sessions === 1 ? "was" : "were";
   const their = sessions === 1 ? "its" : "their";
-  return `${count} on ${host} ${were} loading; the page shows ${their} data of ${heldTime.format(dataAt)} UTC.`;
+  const why = {
+    loading: `${were} loading`,
+    replaced: `${were} named by a committed batch and the store holds only later session rows`,
+    rowless: `${were} named by a batch the cut committed, but the store holds no session row of ${sessions === 1 ? "it" : "them"}`,
+    membership: `${were} missing from the read and their membership at the cut could not be proved`,
+  }[reason];
+  return `${count} on ${host} ${why}; the page shows ${their} data of ${heldTime.format(dataAt)} UTC.`;
 }
+
+/** The most sessions one session row line names; it counts the rest. */
+export const sessionRowNamesLimit = 20;
+
+function namedSessions(sessions: readonly string[]) {
+  const shown = sessions.slice(0, sessionRowNamesLimit).join(", ");
+  const more = sessions.length - sessionRowNamesLimit;
+  return more > 0 ? `${shown}, and ${more.toLocaleString("en-US")} more` : shown;
+}
+
+/**
+ * The coverage line for sessions of one host whose transcript values are incomplete at the cut:
+ * - `approximate`: an earlier committed row proves the session's existence. The page shows its
+ *   newest transcript times clipped to the cut.
+ * - `approximate_membership`: the page uses the membership metadata of an older committed row.
+ * - `approximate_both`: both the transcript times and the membership metadata are approximate.
+ * - `replaced`: a committed batch names the session and only rows from outside the cut survive.
+ *   Its span at the cut is unknown.
+ * - `rowless`: a batch the cut committed names the session, but the store holds no session row of
+ *   it; its span at the cut is unknown.
+ */
+export function sessionRowsDetail(
+  state:
+    | SessionRowNote["state"]
+    | "approximate_membership"
+    | "approximate_both"
+    | "loading"
+    | "unknown_membership",
+  host: string,
+  sessions: readonly string[]
+) {
+  const one = sessions.length === 1;
+  const count = one ? "1 session" : `${sessions.length.toLocaleString("en-US")} sessions`;
+  const their = one ? "its" : "their";
+  const names = namedSessions(sessions);
+  if (state === "approximate_membership" || state === "approximate_both") {
+    const span =
+      state === "approximate_both" ? " and clips the newest transcript times to the cut" : "";
+    return `On ${host}, ${count} ${one ? "uses" : "use"} older committed membership metadata${span}, so ${their} values are approximate: ${names}.`;
+  }
+  if (state === "approximate")
+    return `On ${host}, the store could not prove the session row at the cut for ${count}. When both endpoints are recorded, the page shows the newest times clipped to the cut as approximate: ${names}.`;
+  if (state === "unknown_membership")
+    return `On ${host}, the older committed rows could not establish experiment membership at the cut for ${count}: ${names}.`;
+  const unknown = `so ${their} ${one ? "span" : "spans"} at the cut ${one ? "is" : "are"} unknown: ${names}.`;
+  if (state === "replaced")
+    return `On ${host}, the store has only later session rows for ${count} named by a committed batch, ${unknown}`;
+  if (state === "loading")
+    return `On ${host}, the store has no committed session row for ${count}, ${unknown}`;
+  return `On ${host}, a batch the cut committed names ${count}, but the store holds no session row of ${one ? "it" : "them"}, ${unknown}`;
+}
+
+/** The reason a row uses approximate values, keeps earlier data, or lacks a span at the cut. */
+export function readSessionCutCoverage(
+  db: Database,
+  generation: string,
+  host: string,
+  sessionId: string
+) {
+  if (!db.query("SELECT 1 FROM sqlite_schema WHERE name = 'session_cut_notes'").get())
+    return undefined;
+  const row = db
+    .query<
+      | { state: "held"; reason: HeldReason; dataAt: number }
+      | { state: "approximate" | "unknown"; reason: Parameters<typeof sessionRowsDetail>[0] },
+      [string, string, string]
+    >(`SELECT state, reason, data_at AS dataAt FROM session_cut_notes
+    WHERE host = ? AND session_id = ? AND generation_id = ?`)
+    .get(host, sessionId, generation);
+  if (row === null) return undefined;
+  const detail =
+    row.state === "held"
+      ? heldSessionsDetail(host, 1, row.dataAt, row.reason)
+      : sessionRowsDetail(row.reason, host, [sessionId]);
+  return { state: row.state, detail };
+}
+
+/** The coverage source of the sessions shown with approximate values (`sessionRowsDetail`). */
+export const approximateSessionsSource = "approximate session rows";
+/** The coverage source of the sessions whose span at the cut is unknown (`sessionRowsDetail`). */
+export const unknownSessionsSource = "sessions unknown at the cut";
 
 /**
  * The coverage line for the sessions of one host whose points a refresh kept from an earlier
@@ -494,10 +613,16 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     db.run(`CREATE TEMP TABLE changed_sessions (
       host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
     ) WITHOUT ROWID, STRICT`);
-    // Sessions this refresh keeps with their last data: the store showed no row for them at the cut.
+    // Sessions this refresh keeps with their last data: the store showed no row of a committed batch
+    // for them at the cut.
     db.run(`CREATE TEMP TABLE stage_held_sessions (
       host TEXT NOT NULL, session_id TEXT NOT NULL, first_held_at INTEGER NOT NULL,
-      refreshes INTEGER NOT NULL, data_at INTEGER NOT NULL, PRIMARY KEY (host, session_id)
+      refreshes INTEGER NOT NULL, data_at INTEGER NOT NULL, reason TEXT NOT NULL,
+      PRIMARY KEY (host, session_id)
+    ) WITHOUT ROWID, STRICT`);
+    db.run(`CREATE TEMP TABLE stage_session_rows (
+      host TEXT NOT NULL, session_id TEXT NOT NULL, state TEXT NOT NULL,
+      PRIMARY KEY (host, session_id)
     ) WITHOUT ROWID, STRICT`);
     // Sessions that are members in this refresh's reads and wait for a later refresh to be added,
     // and the rows of them this refresh read.
@@ -613,9 +738,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     [string, string]
   >(`SELECT first_held_at AS firstHeldAt, refreshes, data_at AS dataAt FROM held_sessions
     WHERE host = ? AND session_id = ?`);
-  const holdSession = db.query("INSERT OR REPLACE INTO stage_held_sessions VALUES (?, ?, ?, ?, ?)");
+  const holdSession = db.query(
+    "INSERT OR REPLACE INTO stage_held_sessions VALUES (?, ?, ?, ?, ?, ?)"
+  );
   const heldKeys = "SELECT host, session_id FROM stage_held_sessions";
-  const keepHeldMemberships = () => {
+  const keepHeldMemberships = (previousGeneration: string) => {
     db.run(`INSERT INTO stage_membership_claims (${tableColumns.membership_claims})
       SELECT ${tableColumns.membership_claims} FROM membership_claims c
       WHERE (c.host, c.session_id) IN (${heldKeys}) AND NOT EXISTS (
@@ -626,14 +753,34 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     db.run(`INSERT OR IGNORE INTO stage_experiment_memberships (${tableColumns.experiment_memberships})
       SELECT ${tableColumns.experiment_memberships} FROM experiment_memberships
       WHERE (host, session_id) IN (${heldKeys})`);
+    if (spansDescribe(db, previousGeneration))
+      db.run(`INSERT OR IGNORE INTO stage_session_spans
+        SELECT s.host, s.session_id, s.from_at, s.to_at FROM ${sessionSpans(db, previousGeneration)} s
+        JOIN stage_held_sessions h USING (host, session_id) WHERE h.reason <> 'loading'`);
   };
   // A held session keeps all its rows: it is not a changed session of this refresh.
   const releaseHeldChanges = () => {
     db.run(`DELETE FROM changed_sessions WHERE (host, session_id) IN (${heldKeys})`);
     db.run(`DELETE FROM stage_changed_work WHERE (host, session_id) IN (${heldKeys})`);
   };
-  const heldByHost = db.query<{ host: string; sessions: number; dataAt: number }, []>(
-    "SELECT host, count(*) AS sessions, min(data_at) AS dataAt FROM stage_held_sessions GROUP BY host ORDER BY host"
+  const heldByHost = db.query<
+    { host: string; reason: HeldReason; sessions: number; dataAt: number },
+    []
+  >(`SELECT host, reason, count(*) AS sessions, min(data_at) AS dataAt FROM stage_held_sessions
+    GROUP BY host, reason ORDER BY reason, host`);
+  const noteSessionRow = db.query(`INSERT INTO stage_session_rows VALUES (?1, ?2, ?3)
+    ON CONFLICT (host, session_id) DO UPDATE SET state = CASE
+      WHEN excluded.state IN ('replaced', 'rowless') THEN excluded.state
+      WHEN stage_session_rows.state = 'approximate_membership' AND excluded.state = 'approximate'
+        THEN 'approximate_both'
+      ELSE stage_session_rows.state END`);
+  const sessionRowsByHost = db.query<
+    { host: string; state: Parameters<typeof sessionRowsDetail>[0]; sessions: string },
+    []
+  >(
+    `SELECT host, state, json_group_array(session_id) AS sessions FROM (
+      SELECT host, state, session_id FROM stage_session_rows ORDER BY host, state, session_id
+    ) GROUP BY host, state ORDER BY state, host`
   );
   const cutHeld = db.query(`INSERT OR IGNORE INTO stage_cut_held
     SELECT ?1, ?2, CASE
@@ -1217,9 +1364,33 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       db.query(`INSERT INTO ${table} (${columns}) SELECT ${columns} FROM stage_${table}`).run();
     }
     db.run("DELETE FROM held_sessions");
-    db.run("INSERT INTO held_sessions SELECT * FROM stage_held_sessions");
+    db.run(`INSERT INTO held_sessions SELECT host, session_id, first_held_at, refreshes, data_at
+      FROM stage_held_sessions`);
     db.run("DELETE FROM cut_held_sessions");
     db.run("INSERT INTO cut_held_sessions SELECT host, session_id, data_at FROM stage_cut_held");
+    if (incremental && previous) {
+      db.run(
+        `DELETE FROM session_cut_notes WHERE generation_id <> ? OR (host, session_id) IN (
+        SELECT host, session_id FROM changed_sessions
+        UNION SELECT host, session_id FROM stage_changed_work
+      ) OR (host, session_id) NOT IN (
+        SELECT host, session_id FROM memberships UNION SELECT host, session_id FROM experiment_memberships
+      )`,
+        [previous.id]
+      );
+      db.run("UPDATE session_cut_notes SET generation_id = ?", [id]);
+    } else db.run("DELETE FROM session_cut_notes");
+    db.run(
+      `INSERT OR REPLACE INTO session_cut_notes
+      SELECT host, session_id, ?, CASE WHEN state LIKE 'approximate%' THEN 'approximate' ELSE 'unknown' END,
+        state, NULL FROM stage_session_rows`,
+      [id]
+    );
+    db.run(
+      `INSERT OR REPLACE INTO session_cut_notes
+      SELECT host, session_id, ?, 'held', reason, data_at FROM stage_held_sessions`,
+      [id]
+    );
     db.run("DELETE FROM waiting_members");
     db.run("INSERT INTO waiting_members SELECT * FROM stage_waiting_members");
     for (const table of waitingTables) {
@@ -1317,6 +1488,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         db.query("DELETE FROM stage_interval_sessions").run();
         db.query("DELETE FROM stage_session_spans").run();
         db.run("DELETE FROM stage_held_sessions");
+        db.run("DELETE FROM stage_session_rows");
         db.run("DELETE FROM stage_cut_held");
         db.run("DELETE FROM stage_link_keys");
         let sessionCut = cut;
@@ -1438,6 +1610,15 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         )) {
           signal.throwIfAborted();
           if (!isNamed(row)) continue;
+          const sessionRowState = row.sessionRowState;
+          if (sessionRowState)
+            staged.add(() =>
+              noteSessionRow.run(
+                row.host,
+                row.sessionId,
+                sessionRowState === "approximate" ? "approximate_membership" : sessionRowState
+              )
+            );
           const span = row.claimSpan ?? { from: row.startedAt, to: row.endedAt };
           const evidence =
             !row.evidence.includes("claim") &&
@@ -1478,9 +1659,23 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           const experimentCut = keyed ? { ...cut, sessions: rereads } : cut;
           if (keyed) keepExperiments.run(from, to);
           const rows =
-            experimentCut.sessions?.length === 0 ? [] : sources.experiments(experimentCut, signal);
+            experimentCut.sessions?.length === 0
+              ? []
+              : sources.experiments(experimentCut, signal, ({ host, sessionId, state }) =>
+                  staged.add(() =>
+                    noteSessionRow.run(
+                      host,
+                      sessionId,
+                      state === "approximate" ? "unknown_membership" : state
+                    )
+                  )
+                );
           for await (const row of staged.read(rows)) {
             signal.throwIfAborted();
+            if (row.approximate)
+              staged.add(() =>
+                noteSessionRow.run(row.host, row.sessionId, "approximate_membership")
+              );
             staged.add(() =>
               putExperiment.run(
                 row.experimentId,
@@ -1540,21 +1735,28 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             );
           }
         }
-        // The store keeps one row per session, its newest batch's, so a session whose newest batch
-        // is still loading, or loaded after the cut, has no visible row at the cut, and the
-        // membership reads miss it. Its absence is no end:
+        // A session that a committed batch names keeps no committed row at the cut when a later
+        // batch's row replaced them; one that no committed batch names has not loaded its first
+        // rows. Either way the membership reads miss it. Its absence is no end:
         // the session keeps its last data (memberships, claims, activity, markers, spans, work),
-        // and the coverage says so. A session the store shows that is no member any more leaves.
-        // A full refresh reads every member again, held sessions with them, so their data is
-        // then of this cut and the coverage says that.
+        // and the coverage says so with the reason. A session the store shows that is no member any
+        // more leaves. A full refresh reads every member again, held sessions with them, so their
+        // data is then of this cut and the coverage says that.
         if (previous && sources.visibleSessions) {
           const missing = missingMembers.all(from);
           if (missing.length > 0) {
             operation = stage("reading which sessions the store shows");
             const shown = new Set<string>();
+            const unproven = new Map<string, HeldReason>();
             for await (const row of sources.visibleSessions(
               { ...cut, sessions: missing },
-              signal
+              signal,
+              ({ host, sessionId, state }) => {
+                unproven.set(
+                  `${host}\u0000${sessionId}`,
+                  state === "approximate" ? "membership" : state
+                );
+              }
             )) {
               signal.throwIfAborted();
               shown.add(`${row.host}\u0000${row.sessionId}`);
@@ -1562,7 +1764,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             const released: string[] = [];
             const previousObservedAt = previous.observedAt;
             stageEach(missing, ({ host, sessionId }) => {
-              if (shown.has(`${host}\u0000${sessionId}`)) return;
+              const key = `${host}\u0000${sessionId}`;
+              const reason = unproven.get(key);
+              if (shown.has(key) && reason === undefined) return;
               const before = heldBefore.get(host, sessionId);
               const firstHeldAt = before?.firstHeldAt ?? observedAt;
               const refreshes = (before?.refreshes ?? 0) + 1;
@@ -1575,22 +1779,25 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
                 sessionId,
                 firstHeldAt,
                 refreshes,
-                delta === null ? observedAt : (before?.dataAt ?? previousObservedAt)
+                delta === null && reason === undefined
+                  ? observedAt
+                  : (before?.dataAt ?? previousObservedAt),
+                reason ?? "loading"
               );
             });
             if (released.length > 0)
               console.warn(
-                `Activity let ${released.length} sessions leave that the store has shown no row for in ${heldRefreshLimit} refreshes or for an hour: ${released.join(", ")}`
+                `Activity let ${released.length} sessions leave after ${heldRefreshLimit} refreshes or an hour without proving their membership: ${released.join(", ")}`
               );
-            keepHeldMemberships();
-            // One line for each host; the receipt shows lines without a host in every scope.
-            for (const { host, sessions, dataAt } of heldByHost.all())
+            keepHeldMemberships(previous.id);
+            // One line for each host and reason; the receipt shows lines without a host in every scope.
+            for (const { host, reason, sessions, dataAt } of heldByHost.all())
               coverage.run(
-                "sessions loading",
+                heldSessionsSource[reason],
                 null,
                 null,
                 "partial",
-                heldSessionsDetail(host, sessions, dataAt),
+                heldSessionsDetail(host, sessions, dataAt, reason),
                 null
               );
           }
@@ -2163,7 +2370,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           const observe = createSpanStager(db);
           if (sources.transcriptSpans) {
             operation = stage("reading transcript spans");
-            for await (const row of staged.read(sources.transcriptSpans(spanCut, signal))) {
+            for await (const row of staged.read(
+              sources.transcriptSpans(spanCut, signal, ({ host, sessionId, state }) =>
+                staged.add(() => noteSessionRow.run(host, sessionId, state))
+              )
+            )) {
               signal.throwIfAborted();
               const key = `${row.host}\u0000${row.sessionId}`;
               if (spans.has(key)) throw new Error("A transcript span repeats a session.");
@@ -2173,6 +2384,15 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             }
           }
         }
+        for (const { host, state, sessions } of sessionRowsByHost.all())
+          coverage.run(
+            state.startsWith("approximate") ? approximateSessionsSource : unknownSessionsSource,
+            null,
+            null,
+            state.startsWith("approximate") ? "partial" : "unknown",
+            sessionRowsDetail(state, host, JSON.parse(sessions) as string[]),
+            null
+          );
         const intervalCut = readProofs
           ? { ...sessionCut, sessions: freshKeys }
           : unresolvedRecovery.size > 0

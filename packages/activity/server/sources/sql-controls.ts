@@ -1,12 +1,21 @@
 import assert from "node:assert/strict";
 import { parseSkillLoads } from "../skill-loads";
 import {
+  readSkillSubagents,
+  readWorkflowSkillSessions,
   skillCallsQuery,
   skillHistoryCallsQuery,
   skillPriorCallsQuery,
+  transcriptSubagentsQuery,
   workflowSkillSessionsQuery,
 } from "../surfaces/timeline/skills";
-import { cutGuardStatements, cutHostsSql, cutSessionsSql } from "./cut-guard";
+import {
+  cutGuardStatements,
+  cutHostsSql,
+  cutSessionsSql,
+  type OpenLoadWait,
+  openLoadWait,
+} from "./cut-guard";
 import { experimentMembershipQuery } from "./experiments";
 import { createSources } from "./index";
 import { queries } from "./queries";
@@ -29,7 +38,8 @@ import {
   s,
   sqlCut,
 } from "./sql-workload";
-import { HostCoverageError, SessionCoverageError } from "./store";
+import { HostCoverageError, type Param, SessionCoverageError, type StoreReader } from "./store";
+import { storeAnswer } from "./store.fixture";
 import type { MembershipRecord, ReadCut, RejectedLink, SessionKey, Sources } from "./types";
 
 const time = (offset: number) => `fromUnixTimestamp64Milli(${at + offset}, 'UTC')`;
@@ -65,7 +75,7 @@ const tables: Record<string, string> = {
     ('uncovered','farm',1,NULL,'/example/agents/farm/demo-1-implementer',NULL,NULL,${time(11)},NULL),
     ('${experimentHost}','${experimentSession}',1,'',NULL,'${modernRoot}/${experimentId}/omp/run.jsonl','${experimentRole}',${time(59_000)},${time(61_000)}),
     ('${experimentHost}','${experimentSession}',3,'Replacement title',NULL,'${modernRoot}/fixture-renamed/omp/run.jsonl','new-role',${time(59_100)},NULL),
-    ('${experimentHost}','${experimentSession}',4,NULL,NULL,'${modernRoot}/fixture-pending/omp/run.jsonl',NULL,${time(59_200)},NULL),
+    ('${experimentHost}','${experimentSession}',4,NULL,NULL,'${modernRoot}/fixture-pending/omp/run.jsonl',NULL,${time(59_200)},${time(170_000)}),
     ('${experimentHost}','fixture-loose-path',1,'${experimentId}',NULL,'/fixture/linux-experiments/trials/Example',NULL,${time(100)},${time(200)}),
     ('${experimentHost}','fixture-uppercase-id',1,NULL,NULL,'${modernRoot}/Fixture-Upper/codex/run.jsonl',NULL,${time(100)},${time(200)}),
     ('${experimentHost}','fixture-notes-path',1,NULL,'${modernRoot}/${experimentId}/omp/run.jsonl','${modernRoot}/fixture-notes/notes/run.jsonl',NULL,${time(100)},${time(200)}),
@@ -175,8 +185,8 @@ tables["transcripts.tool_calls"] = tables["transcripts.calls"] ?? "";
 const localFunctions = new Set(
   `and any argmax argmaxif argmaxornull arraydistinct arrayexists arrayfilter arrayfirst arrayjoin arraymap arraymax arraymin arraypushback arrayzip
    as assumenotnull cast char cityhash64 coalesce concat count countif distinct empty extract extractall from greatest
-   fromunixtimestamp64milli grouparray groupuniqarray has hex if ifnull in intdiv isnull join jsonextract jsonextractstring
-   least leftpad length match max maxif maxornull min minornull multiif not nullif on or over position qualify row_number select sha256 startswith substring substringutf8
+   fromunixtimestamp64milli grouparray groupuniqarray has hex if ifnull in intdiv isnotnull isnull join jsonextract jsonextractstring
+   least leftpad length match max maxif maxornull maxornullif min minornull multiif not nullif on or over position qualify row_number select sha256 startswith substring substringutf8
    sum todatetime64 toint64 tojsonstring tonullable tostartofminute tostring touint8 touint64 touint64ornull tounixtimestamp64milli tounixtimestamp64nano tuple
    tupleelement upper using nullable prewhere where with`.split(/\s+/)
 );
@@ -217,6 +227,9 @@ export function fixtureQuery(
     ...(resetFixture ? recoveryResetRelations : {}),
     ...(changeFixture ? changeRelations : {}),
     ...(revisionFixture ? revisionRelations : {}),
+    ...(metadataObservations.includes(Number(params.find(([name]) => name === "observedAt")?.[1]))
+      ? metadataRelations(Number(params.find(([name]) => name === "observedAt")?.[1]))
+      : {}),
     ...(guardFixture ? guardRelations : {}),
     ...replaced,
   };
@@ -577,7 +590,8 @@ export async function verifyRecoveryResets(
 
 async function withLoopbackSources<T>(
   read: (sql: string, params: BoundParameters) => string | Promise<string>,
-  use: (sources: Sources) => Promise<T>
+  use: (sources: Sources) => Promise<T>,
+  options: Parameters<typeof createSources>[2] = {}
 ): Promise<T> {
   let failure: unknown;
   const store = Bun.serve({
@@ -592,7 +606,7 @@ async function withLoopbackSources<T>(
           key.slice("param_".length),
           String(value),
         ]);
-        return new Response(await read(sql, params));
+        return storeAnswer(await read(sql, params));
       } catch (error) {
         failure ??= error;
         return new Response(null, { status: 422 });
@@ -600,7 +614,9 @@ async function withLoopbackSources<T>(
     },
   });
   try {
-    return await use(createSources({ ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href }));
+    return await use(
+      createSources({ ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href }, undefined, options)
+    );
   } catch (error) {
     throw failure ?? error;
   } finally {
@@ -836,6 +852,100 @@ export async function verifyNamedMembers(
   });
 }
 
+const metadataCut = {
+  from: at + 800_000,
+  to: at + 850_000,
+  observedAt: at + 860_000,
+};
+const metadataObservations = [
+  metadataCut.observedAt,
+  metadataCut.observedAt + 1,
+  metadataCut.observedAt + 2,
+];
+const metadataHost = "fixture-meta";
+
+function metadataRelations(observedAt: number) {
+  const phase = metadataObservations.indexOf(observedAt);
+  const rows = ["issue-link", "child", "visit"].flatMap((id) =>
+    [100, 102, 105]
+      .filter((batch) => batch === 105 || (phase !== 2 && batch === 100) || phase === 1)
+      .map((batch) => {
+        const after = batch === 105;
+        return `('${metadataHost}','${id}',${batch},${time(801_000)},${time(845_000)},'${after ? "/legion/workspaces/example/repo/demo-1" : "/fixture/other"}','${after ? "Legion worker · DEMO-1" : "Committed title"}','${after ? "future-role" : "worker"}','root')`;
+      })
+  );
+  return {
+    "transcripts.loads": `values('host String, batch Int32, loaded_at DateTime64(3)',
+      ('${metadataHost}',100,${time(820_000)}), ('${metadataHost}',102,${time(840_000)}), ('${metadataHost}',105,${time(870_000)}))`,
+    "transcripts.sessions": `values('host String, session_id String, batch Int32, started_at DateTime64(3), ended_at DateTime64(3), cwd String, title String, role String, parent_session String', ${rows.join(",")})`,
+    "events.session_batches": `values('host String, batch Int32, session_id String',
+      ${["issue-link", "child", "visit"].flatMap((id) => [100, 102, 105].map((batch) => `('${metadataHost}',${batch},'${id}')`)).join(",")})`,
+    "events.issue_sessions": `values('issue_key String, host String, session_id String, started_at DateTime64(9), ended_at DateTime64(9), found_by String, role String, worker_role String, version UInt64, is_deleted UInt8',
+      ('DEMO-1','${metadataHost}','issue-link',${time(801_000)},${time(845_000)},'claim','worker','',1,0))`,
+    "events.stage_visits_public": `values('issue_key String, started_at DateTime64(3), ended_at DateTime64(3), vid String, stage String, session String, sessions Array(String)',
+      ('DEMO-1',${time(801_000)},${time(845_000)},'step/one','worker','visit',[]))`,
+  };
+}
+
+function fixtureParam(value: Param, item = false): string {
+  if (typeof value === "number") return String(value);
+  if (typeof value === "string") return item ? quote(value) : value;
+  return `[${value.map((entry) => fixtureParam(entry, true)).join(",")}]`;
+}
+
+/** Check committed link metadata, the session labels on both skills readers, and their refusals. */
+export async function verifySessionMetadataAtCut(
+  read: (sql: string, params: BoundParameters) => string | Promise<string>
+) {
+  const store: StoreReader = async function* (sql, params, decode) {
+    const bound = Object.entries(params).map(([key, value]) => [key, fixtureParam(value)] as const);
+    for (const line of (await read(sql, bound)).split("\n"))
+      if (line.trim()) yield decode(JSON.parse(line));
+  };
+  const cut = {
+    ...metadataCut,
+    hosts: [metadataHost],
+    sessions: ["issue-link"],
+    issueKeys: ["DEMO-1"],
+  };
+  const signal = AbortSignal.timeout(60_000);
+  for (const sql of [queries.members, queries.namedMembers]) {
+    const [row] = await Array.fromAsync(
+      store(sql, cut, (value) => value as MembershipRecord, signal)
+    );
+    assert.equal(row?.title, "Committed title");
+    assert.deepEqual(row.evidence, ["claim"]);
+    assert.equal(row.sessionRowState, "approximate");
+  }
+  const skillCut = { ...metadataCut, host: metadataHost };
+  for (const [phase, observedAt] of metadataObservations.entries()) {
+    const children = readSkillSubagents(
+      store,
+      { ...skillCut, issue: "", observedAt, session: "root", child: "child", limit: 1, offset: 0 },
+      signal
+    );
+    const visits = readWorkflowSkillSessions(
+      store,
+      { ...skillCut, issue: "DEMO-1", observedAt, session: "" },
+      5,
+      signal
+    );
+    if (phase === 2) {
+      await Promise.all([
+        assert.rejects(children, /cannot prove a subagent's session row at the cut/),
+        assert.rejects(visits, /cannot prove a workflow session row at the cut/),
+      ]);
+    } else {
+      const [[child], [visit]] = await Promise.all([children, visits]);
+      assert.equal(child?.sessionId, "child");
+      assert.equal(child.role, "worker");
+      assert.equal(visit?.sessionId, "visit");
+      assert.equal(child.cutCoverage?.state, phase === 0 ? "approximate" : undefined);
+      assert.equal(visit.cutCoverage?.state, phase === 0 ? "approximate" : undefined);
+    }
+  }
+}
+
 /**
  * The cut guard control's cut, which selects that control's rows by its observation alone. Host
  * `fixture-guard` committed batches 1 and 2 before the cut; its batch 3 loaded after it. No session
@@ -946,50 +1056,68 @@ export async function verifyCutGuard(
       ["session-row", "newer_session_row"],
     ]
   );
-  await withLoopbackSources(read, async (sources) => {
-    const signal = AbortSignal.timeout(60_000);
-    const points = async (sessions: SessionKey[]) => {
-      const published: [string, number, number][] = [];
-      try {
-        for await (const { sessionId, at: point, count } of sources.activity(
-          { ...guardCut, sessions },
-          signal
-        ))
-          published.push([sessionId, point - at, count]);
-        return { published };
-      } catch (error) {
-        return { published, error };
-      }
-    };
-    const steady = { host: guardHost, sessionId: "steady" };
-    const never = await points([steady, { host: "fixture-guard-never", sessionId: s }]);
-    assert.deepEqual(never.published, []);
-    assert(never.error instanceof HostCoverageError);
-    assert.deepEqual(never.error.hosts, [{ host: "fixture-guard-never", status: "no_baseline" }]);
-    assert.deepEqual(await points([steady]), { published: [["steady", 705_000, 2]] });
-    const coverage = await sources.coverage(guardCut, signal, {
-      invalidKey: 0,
-      noHost: 0,
-      unreadable: 0,
-      hosts: [guardHost, "fixture-guard-link"],
-    });
-    const link = coverage.find(
-      (row) => row.source === "transcripts" && row.host === "fixture-guard-link"
-    );
-    assert.deepEqual([link?.state, link?.detail], ["unknown", "No committed transcript load."]);
-    const open = await points([{ host: "fixture-guard-open", sessionId: s }]);
-    assert(open.error instanceof HostCoverageError);
-    assert.deepEqual(open.error.hosts, [{ host: "fixture-guard-open", status: "open_load" }]);
-    const changed = await points([steady, { host: guardHost, sessionId: "call" }]);
-    assert.deepEqual(changed.published, [
-      ["call", 760_000, 1],
-      ["steady", 705_000, 2],
-    ]);
-    assert(changed.error instanceof SessionCoverageError);
-    assert.deepEqual(changed.error.keys, [{ host: guardHost, sessionId: "call" }]);
-  });
+  let clock = guardCut.observedAt + openLoadWait.cutAgeMs - 10_000;
+  const waits: string[] = [];
+  const wait: OpenLoadWait = {
+    ...openLoadWait,
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += ms;
+    },
+    log: (line) => waits.push(line),
+  };
+  await withLoopbackSources(
+    read,
+    async (sources) => {
+      const signal = AbortSignal.timeout(60_000);
+      const points = async (sessions: SessionKey[]) => {
+        const published: [string, number, number][] = [];
+        try {
+          for await (const { sessionId, at: point, count } of sources.activity(
+            { ...guardCut, sessions },
+            signal
+          ))
+            published.push([sessionId, point - at, count]);
+          return { published };
+        } catch (error) {
+          return { published, error };
+        }
+      };
+      const steady = { host: guardHost, sessionId: "steady" };
+      const never = await points([steady, { host: "fixture-guard-never", sessionId: s }]);
+      assert.deepEqual(never.published, []);
+      assert(never.error instanceof HostCoverageError);
+      assert.deepEqual(never.error.hosts, [{ host: "fixture-guard-never", status: "no_baseline" }]);
+      assert.deepEqual(await points([steady]), { published: [["steady", 705_000, 2]] });
+      const coverage = await sources.coverage(guardCut, signal, {
+        invalidKey: 0,
+        noHost: 0,
+        unreadable: 0,
+        hosts: [guardHost, "fixture-guard-link"],
+      });
+      const link = coverage.find(
+        (row) => row.source === "transcripts" && row.host === "fixture-guard-link"
+      );
+      assert.deepEqual([link?.state, link?.detail], ["unknown", "No committed transcript load."]);
+      const open = await points([{ host: "fixture-guard-open", sessionId: s }]);
+      assert(open.error instanceof HostCoverageError);
+      assert.deepEqual(open.error.hosts, [{ host: "fixture-guard-open", status: "open_load" }]);
+      assert.equal(open.error.waitedMs, 10_000);
+      assert.deepEqual(waits, [
+        "Activity stopped waiting at the cut for the load of fixture-guard-open (batch 2) to commit after 10 s: the cut is 30 minutes old.",
+      ]);
+      const changed = await points([steady, { host: guardHost, sessionId: "call" }]);
+      assert.deepEqual(changed.published, [
+        ["call", 760_000, 1],
+        ["steady", 705_000, 2],
+      ]);
+      assert(changed.error instanceof SessionCoverageError);
+      assert.deepEqual(changed.error.keys, [{ host: guardHost, sessionId: "call" }]);
+    },
+    { openLoadWait: wait }
+  );
   console.log(
-    "cut guard control: no-baseline member and link hosts, an open load, a same-count restore, and each session change after the cut, from ClickHouse"
+    "cut guard control: no-baseline member and link hosts, an open load waited for until the cut's age bound, a same-count restore, and each session change after the cut, from ClickHouse"
   );
 }
 
@@ -1021,6 +1149,8 @@ if (import.meta.main) {
   const names = new Set<string>([
     ...Object.values(queries),
     ...cutGuardStatements,
+    transcriptSubagentsQuery,
+    workflowSkillSessionsQuery,
     ...[undefined, []].flatMap((sessions) =>
       [undefined, { host: legacyHost, root: legacyRoot }].map(
         (legacy) => experimentMembershipQuery({ ...sqlCut, previous: null, sessions }, legacy).sql
@@ -1346,7 +1476,7 @@ if (import.meta.main) {
         key.slice("param_".length),
         String(value),
       ]);
-      return new Response(readClickHouse(tq, fixtureQuery(sql, params, claimRelations)));
+      return storeAnswer(readClickHouse(tq, fixtureQuery(sql, params, claimRelations)));
     },
   });
   try {
@@ -1398,6 +1528,7 @@ if (import.meta.main) {
   await verifyChangeSelection(recording.read);
   await verifyRevisionChanges(recording.read);
   await verifyNamedMembers(recording.read);
+  await verifySessionMetadataAtCut(recording.read);
   await verifyCutGuard(recording.read);
   const rows = recording.recordings();
   console.log(

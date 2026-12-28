@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { receiptSchema, timestampSchema } from "./contract";
+import { receiptSchema, sessionCutCoverageSchema, timestampSchema } from "./contract";
 
 const readFields = {
   id: z.string().min(1),
@@ -42,6 +42,7 @@ const sessionSkillReadsSchema = z.strictObject({
   depth: z.int().nonnegative().nullable(),
   callsObserved: z.int().nonnegative().nullable(),
   appended: z.literal(true).optional(),
+  cutCoverage: sessionCutCoverageSchema.optional(),
   reads: z.array(skillReadSchema),
   earlierReads: z.array(skillReadSchema).nullable(),
 });
@@ -53,7 +54,13 @@ export const sessionSkillsSchema = z.strictObject({
 
 export const skillSubagentsSchema = z.strictObject({
   receipt: receiptSchema,
-  subagents: z.array(z.strictObject({ sessionId: z.string(), role: z.string().nullable() })),
+  subagents: z.array(
+    z.strictObject({
+      sessionId: z.string(),
+      role: z.string().nullable(),
+      cutCoverage: sessionCutCoverageSchema.optional(),
+    })
+  ),
   total: z.int().nonnegative(),
   next: z.int().nonnegative().nullable(),
 });
@@ -62,6 +69,7 @@ export const workflowSkillSessionSchema = z.strictObject({
   host: z.string().min(1),
   sessionId: z.string().min(1),
   role: z.string().nullable(),
+  cutCoverage: sessionCutCoverageSchema.optional(),
 });
 
 export const workflowSkillSessionsSchema = z.strictObject({

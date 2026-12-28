@@ -14,6 +14,8 @@ import { registerSurfaces } from "../surface-registry";
 import * as timeline from "../surfaces/timeline";
 import { createSources, TranscriptObservationError } from "./index";
 import { createReader } from "./store";
+import { storeAnswer } from "./store.fixture";
+import type { SessionRowNote } from "./types";
 
 export const at = 1_900_000_020_000;
 export const h = "fixture-a";
@@ -107,7 +109,7 @@ export async function runSqlWorkload(read: ReadSql) {
           "Duplicate SQL parameter"
         );
         // The multipart transport encodes newlines as CRLF; the source SQL uses LF.
-        return new Response(await read(sql.replaceAll("\r\n", "\n"), params), {
+        return storeAnswer(await read(sql.replaceAll("\r\n", "\n"), params), {
           headers: { "content-type": "application/x-ndjson" },
         });
       } catch (error) {
@@ -335,8 +337,21 @@ export async function runSqlWorkload(read: ReadSql) {
       previous: null,
       sessions: [{ host: experimentHost, sessionId: experimentSession }],
     };
-    assert.deepEqual(await Array.fromAsync(sources.transcriptSpans(selected, signal)), [
-      { host: experimentHost, sessionId: experimentSession, from: at + 59_000, to: at + 61_000 },
+    const notes: SessionRowNote[] = [];
+    assert.deepEqual(
+      await Array.fromAsync(sources.transcriptSpans(selected, signal, (note) => notes.push(note))),
+      [
+        {
+          host: experimentHost,
+          sessionId: experimentSession,
+          from: at + 59_200,
+          to: sqlCut.observedAt,
+        },
+      ],
+      "A retained committed row proves the session, and a distinct committed index touch makes the clipped newest span approximate"
+    );
+    assert.deepEqual(notes, [
+      { host: experimentHost, sessionId: experimentSession, state: "approximate" },
     ]);
     assert.deepEqual(
       await Array.fromAsync(

@@ -413,6 +413,12 @@ export function Inspector({
                   <dt>Session ID</dt>
                   <dd>{target.session.sessionId}</dd>
                 </div>
+                {target.session.cutCoverage && (
+                  <div>
+                    <dt>Session data at the cut</dt>
+                    <dd>{target.session.cutCoverage.detail}</dd>
+                  </div>
+                )}
                 <div>
                   <dt>Link evidence</dt>
                   <dd>{target.session.evidence.map(linkEvidence).join(", ")}</dd>

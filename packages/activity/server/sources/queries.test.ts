@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { experimentMembershipQuery } from "./experiments";
 import { queries } from "./queries";
 import { type BoundParameters, type Recording, recordSql, replaySql } from "./sql-workload";
 import type { Param, Params } from "./store";
@@ -131,14 +132,18 @@ const blockNumbered: Partial<Record<Table, true>> = {
   "events.session_invalidations": true,
 };
 
-function fixture(rows: Partial<Record<Table, readonly string[]>>) {
+function fixture(
+  rows: Partial<Record<Table, readonly string[]>>,
+  engineOf: Partial<Record<Table, string>> = {},
+  columnsOf: Partial<Record<Table, readonly string[]>> = {}
+) {
   const tables = Object.keys(columns) as Table[];
   return [
     "CREATE DATABASE events",
     "CREATE DATABASE transcripts",
     ...tables.map(
       (table) =>
-        `CREATE TABLE ${table} (${columns[table].join(", ")}) ENGINE = ${engines[table]}
+        `CREATE TABLE ${table} (${(columnsOf[table] ?? columns[table]).join(", ")}) ENGINE = ${engineOf[table] ?? engines[table]}
   SETTINGS index_granularity = 1, min_bytes_for_wide_part = 0${blockNumbered[table] ? ", enable_block_number_column = 1" : ""}`
     ),
     "SYSTEM STOP MERGES",
@@ -386,4 +391,223 @@ test("the coverage read reads no issue link of its own", async () => {
   ]);
   expect(after.rows).toEqual(before.rows);
   expect(after.rowsRead).toBe(before.rowsRead);
+});
+
+const cut = window.observedAt;
+const sessionRows = {
+  100: { loadedAt: at + 10 * minute, startedAt: at + 5 * minute, endedAt: at + 20 * minute },
+  102: { loadedAt: at + 45 * minute, startedAt: at + 5 * minute, endedAt: at + 40 * minute },
+  105: { loadedAt: cut + minute, startedAt: at + 5 * minute, endedAt: at + 70 * minute },
+} as const;
+type Batch = keyof typeof sessionRows;
+const batchesOf = (rows: readonly Batch[], named: readonly Batch[] = rows) => ({
+  "transcripts.loads": [
+    `VALUES ${(Object.keys(sessionRows) as `${Batch}`[])
+      .map((batch) => `('${host}', ${batch}, ${time(sessionRows[batch].loadedAt)})`)
+      .join(", ")}`,
+  ],
+  "events.session_batches": named.map((batch) => `VALUES ('${host}', ${batch}, '${sessionId}')`),
+  "transcripts.sessions": rows.map(
+    (batch) =>
+      `VALUES ('${sessionId}', '${host}', ${time(sessionRows[batch].startedAt)}, ${time(sessionRows[batch].endedAt)}, ${batch})`
+  ),
+  "events.issue_sessions": [
+    `VALUES ('DEMO-1', '${host}', '${sessionId}', ${time(at + 5 * minute)}, ${time(at + 50 * minute)}, 1, 0)`,
+  ],
+});
+const replacing = "ReplacingMergeTree(batch) ORDER BY (session_id, host)";
+const batch100Apart =
+  "ReplacingMergeTree(batch) PARTITION BY batch > 100 ORDER BY (session_id, host)";
+const merged = (setup: string[], partition = "") => [
+  ...setup,
+  "SYSTEM START MERGES transcripts.sessions",
+  `OPTIMIZE TABLE transcripts.sessions${partition} FINAL`,
+];
+const atCut = {
+  control: fixture(batchesOf([100, 102, 105]), { "transcripts.sessions": replacing }),
+  replaced: merged(fixture(batchesOf([102, 105]), { "transcripts.sessions": replacing })),
+  partial: merged(
+    fixture(batchesOf([100, 102, 105]), { "transcripts.sessions": batch100Apart }),
+    " PARTITION 1"
+  ),
+  firstAfterCut: fixture(batchesOf([105]), { "transcripts.sessions": replacing }),
+  resetOnly: fixture(batchesOf([], [102]), { "transcripts.sessions": replacing }),
+};
+const spanParams = { ...window, ...named };
+
+test("with no merge after the cut, a session's span is its row at the cut, and it is exact", async () => {
+  const { rows } = await measure(atCut.control, queries.transcriptSpans, spanParams);
+  expect(rows).toEqual([
+    {
+      host,
+      sessionId,
+      from: sessionRows[102].startedAt,
+      to: sessionRows[102].endedAt,
+      state: "exact",
+    },
+  ]);
+});
+
+test("a merge after the cut that left an older committed row gives the newest row clipped to the cut, approximate, not the older row", async () => {
+  const { rows } = await measure(atCut.partial, queries.transcriptSpans, spanParams);
+  expect(rows).toEqual([
+    {
+      host,
+      sessionId,
+      from: Math.min(sessionRows[105].startedAt, cut),
+      to: Math.min(sessionRows[105].endedAt, cut),
+      state: "approximate",
+    },
+  ]);
+  expect(rows[0]?.to).not.toBe(sessionRows[100].endedAt);
+});
+
+test("a merge after the cut that left no committed row makes the session replaced, with no span", async () => {
+  const { rows } = await measure(atCut.replaced, queries.transcriptSpans, spanParams);
+  expect(rows).toEqual([{ host, sessionId, from: null, to: null, state: "replaced" }]);
+});
+
+test("a session a committed batch names with no session row is rowless, with no span", async () => {
+  const { rows } = await measure(atCut.resetOnly, queries.transcriptSpans, spanParams);
+  expect(rows).toEqual([{ host, sessionId, from: null, to: null, state: "rowless" }]);
+});
+
+test("a session whose first row loaded after the cut has no span and is not unknown", async () => {
+  const { rows } = await measure(atCut.firstAfterCut, queries.transcriptSpans, spanParams);
+  expect(rows).toEqual([]);
+});
+
+test("batch zero can prove a session exists or name it when it has no row", async () => {
+  const rowless = `${sessionId}-rowless`;
+  const setup = fixture({
+    "transcripts.loads": [`VALUES ('${host}', 0, ${time(at + minute)})`],
+    "events.session_batches": [
+      `VALUES ('${host}', 0, '${sessionId}'), ('${host}', 0, '${rowless}')`,
+    ],
+    "transcripts.sessions": [
+      `VALUES ('${sessionId}', '${host}', ${time(at + 5 * minute)}, ${time(at + 20 * minute)}, 0)`,
+    ],
+  });
+  const { rows } = await measure(setup, queries.transcriptSpans, {
+    ...window,
+    hosts: [host, host],
+    sessions: [sessionId, rowless],
+  });
+  expect(rows).toEqual([
+    { host, sessionId, from: at + 5 * minute, to: at + 20 * minute, state: "exact" },
+    { host, sessionId: rowless, from: null, to: null, state: "rowless" },
+  ]);
+});
+
+test("an approximate span retains its note when the newest row has a null endpoint", async () => {
+  const setup = fixture({
+    ...batchesOf([100, 105], [100, 102, 105]),
+    "transcripts.sessions": [
+      `VALUES ('${sessionId}', '${host}', ${time(at + 5 * minute)}, ${time(at + 20 * minute)}, 100)`,
+      `VALUES ('${sessionId}', '${host}', ${time(at + 5 * minute)}, NULL, 105)`,
+    ],
+  });
+  const { rows } = await measure(setup, queries.transcriptSpans, spanParams);
+  expect(rows).toEqual([{ host, sessionId, from: null, to: null, state: "approximate" }]);
+});
+
+test.each([
+  ["control", "exact"],
+  ["partial", "approximate"],
+  ["replaced", "replaced"],
+  ["resetOnly", "rowless"],
+] as const)("the visible sessions read gives the %s case as %s", async (fixtureName, state) => {
+  const { rows } = await measure(atCut[fixtureName], queries.visibleSessions, {
+    ...named,
+    observedAt: cut,
+  });
+  expect(rows).toEqual([{ host, sessionId, state }]);
+});
+
+test("the visible sessions read shows no session whose first row loaded after the cut", async () => {
+  const { rows } = await measure(atCut.firstAfterCut, queries.visibleSessions, {
+    ...named,
+    observedAt: cut,
+  });
+  expect(rows).toEqual([]);
+});
+
+test("a read of named sessions and a read of every member give the same spans at one cut, states included", async () => {
+  for (const setup of [atCut.control, atCut.partial, atCut.replaced, atCut.resetOnly]) {
+    const keyed = await measure(setup, queries.transcriptSpans, spanParams);
+    const all = await measure(setup, queries.allTranscriptSpans, { ...window, issueKeys: [] });
+    expect(all.rows).toEqual(keyed.rows);
+  }
+});
+
+const trials = { host, root: "/fixture-root" };
+const trialRow = (batch: Batch, cwd: string) =>
+  `(session_id, host, started_at, ended_at, batch, cwd) VALUES ('${sessionId}', '${host}', ${time(sessionRows[batch].startedAt)}, ${time(sessionRows[batch].endedAt)}, ${batch}, '${cwd}')`;
+const trialStore = (cwdOf: Partial<Record<Batch, string>>, partial = false) =>
+  fixture(
+    {
+      ...batchesOf(partial ? [100, 102, 105] : [102, 105]),
+      "transcripts.sessions": (Object.entries(cwdOf) as [`${Batch}`, string][]).map(
+        ([batch, cwd]) => trialRow(Number(batch) as Batch, cwd)
+      ),
+    },
+    { "transcripts.sessions": partial ? batch100Apart : replacing },
+    {
+      "transcripts.sessions": [
+        ...columns["transcripts.sessions"],
+        "title Nullable(String), role LowCardinality(Nullable(String)), path Nullable(String), cwd Nullable(String)",
+      ],
+    }
+  );
+
+test("control: a row of a batch the cut did not commit adds no experiment member, and a committed row does", async () => {
+  const { sql, params } = experimentMembershipQuery(
+    { ...window, previous: null, sessions: [{ host, sessionId }] },
+    trials
+  );
+  const later = await measure(
+    trialStore({ 102: "/fixture-elsewhere", 105: "/fixture-root/trial-1" }),
+    sql,
+    params
+  );
+  expect(later.rows).toEqual([]);
+  const committed = await measure(
+    trialStore({ 102: "/fixture-root/trial-1", 105: "/fixture-elsewhere" }),
+    sql,
+    params
+  );
+  expect(committed.rows).toMatchObject([
+    { experimentId: "trial-1", host, sessionId, evidence: "trial_folder", state: "exact" },
+  ]);
+});
+
+test("Experiment membership labels the older committed row after a partial merge", async () => {
+  const { sql, params } = experimentMembershipQuery(
+    { ...window, previous: null, sessions: [{ host, sessionId }] },
+    trials
+  );
+  const { rows } = await measure(
+    merged(
+      trialStore(
+        {
+          100: "/fixture-root/older-trial",
+          102: "/fixture-root/at-cut-trial",
+          105: "/fixture-root/later-trial",
+        },
+        true
+      ),
+      " PARTITION 1"
+    ),
+    sql,
+    params
+  );
+  expect(rows).toMatchObject([
+    {
+      experimentId: "older-trial",
+      host,
+      sessionId,
+      endedAt: sessionRows[100].endedAt,
+      state: "approximate",
+    },
+  ]);
 });

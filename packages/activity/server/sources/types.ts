@@ -82,6 +82,7 @@ export interface MembershipRecord extends SessionKey {
   issueKey: string;
   title: string | null;
   role: string | null;
+  sessionRowState?: SessionRowNote["state"] | "loading";
   startedAt: number;
   endedAt: number | null;
   evidence: Evidence[];
@@ -198,6 +199,21 @@ export interface CoverageRecord {
   detail: string | null;
 }
 
+/**
+ * A session whose transcript row at the cut a read could not take as the store had it then
+ * (`sessionRowsAtCut` in `server/sources/queries.ts`):
+ * - `approximate`: a later batch's row replaced the row at the cut, a committed row proves the
+ *   session, and the read took the newest row with its times clipped to the cut.
+ * - `replaced`: every row the store holds of the session is of a batch the cut did not commit,
+ *   though a committed batch names it.
+ * - `rowless`: a committed batch names the session, and the store holds no row of it.
+ * A `replaced` or `rowless` session's existence at the cut is unknown; it is no member and not
+ * visible.
+ */
+export interface SessionRowNote extends SessionKey {
+  state: "approximate" | "replaced" | "rowless";
+}
+
 export interface TranscriptCursor {
   at: number;
   id: string;
@@ -275,7 +291,11 @@ export interface Sources {
     signal: AbortSignal,
     onRejected?: (link: RejectedLink) => void
   ): AsyncIterable<MembershipRecord>;
-  experiments?(cut: ReadCut, signal: AbortSignal): AsyncIterable<ExperimentMembership>;
+  experiments?(
+    cut: ReadCut,
+    signal: AbortSignal,
+    onSessionRow?: (row: SessionRowNote) => void
+  ): AsyncIterable<ExperimentMembership>;
   experimentHosts?: { modern: string; legacy: string | null };
   /**
    * What decides the experiment read's answer besides the store's rows
@@ -313,14 +333,26 @@ export interface Sources {
    * says the rejected links and the hosts of links are unknown.
    */
   coverage(cut: ReadCut, signal: AbortSignal, links?: LinkCoverage): Promise<CoverageRecord[]>;
-  transcriptSpans?(cut: ReadCut, signal: AbortSignal): AsyncIterable<TranscriptSpan>;
   /**
-   * Of `cut.sessions`, those the store shows at the cut. A session whose newest batch is still
-   * loading, or loaded after the cut, is not shown, because the store keeps one row per session,
-   * its newest batch's; the writer then keeps its last data rather than reading its absence as an
-   * end.
+   * The transcript span of each session at the cut. A session whose row at the cut a later batch
+   * replaced takes its newest row clipped to the cut, and one with no committed row has no span;
+   * `onSessionRow` names each.
    */
-  visibleSessions?(cut: ReadCut, signal: AbortSignal): AsyncIterable<SessionKey>;
+  transcriptSpans?(
+    cut: ReadCut,
+    signal: AbortSignal,
+    onSessionRow?: (note: SessionRowNote) => void
+  ): AsyncIterable<TranscriptSpan>;
+  /**
+   * Of `cut.sessions`, those a row of a batch the cut committed proves at the cut. A session with no
+   * row of a committed batch that a committed batch names is not shown and its existence is
+   * unknown: `onSessionRow` names it. A session the store never showed at the cut is neither.
+   */
+  visibleSessions?(
+    cut: ReadCut,
+    signal: AbortSignal,
+    onSessionRow?: (note: SessionRowNote) => void
+  ): AsyncIterable<SessionKey>;
   transcript(
     host: string,
     sessionId: string,

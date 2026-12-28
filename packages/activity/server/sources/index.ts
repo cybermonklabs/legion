@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { issueKeySchema, projectKeySchema } from "../../shared/contract";
-import { cutGuard, refuseCut } from "./cut-guard";
+import { cutGuard, type OpenLoadWait, openLoadWait, refuseCut } from "./cut-guard";
 import {
   experimentSourceDefinition,
   parseLegacyExperimentConfig,
@@ -67,9 +67,11 @@ const membership = session
     claimFrom: integer,
     claimTo: nullableInteger,
     transcriptTo: nullableInteger.optional(),
+    sessionRowState: z.enum(["approximate", "replaced", "rowless", "loading"]).nullish(),
   })
-  .transform(({ claimPeriods, claimFrom, claimTo, ...row }) => ({
+  .transform(({ claimPeriods, claimFrom, claimTo, sessionRowState, ...row }) => ({
     ...row,
+    ...(sessionRowState && { sessionRowState }),
     claimPeriods: (claimPeriods ?? []).map(([from, to]) => ({ from, to })),
     claimSpan: { from: claimFrom, to: claimTo },
   }));
@@ -98,7 +100,18 @@ const recoverableInterval = interval.refine(
   (row) => row.completeThrough !== undefined && row.to <= row.completeThrough
 );
 const intervalSize = session.extend({ intervals: integer.refine((value) => value >= 0) });
-const span = session.extend({ from: integer, to: integer }).refine((row) => row.from < row.to);
+const rowState = z.enum(["exact", "approximate", "replaced", "rowless"]);
+const span = z.union([
+  session
+    .extend({ from: integer, to: integer, state: rowState.extract(["exact", "approximate"]) })
+    .refine((row) => row.from < row.to),
+  session.extend({
+    from: z.null(),
+    to: z.null(),
+    state: rowState.exclude(["exact"]),
+  }),
+]);
+const visible = session.extend({ state: rowState });
 const flag = z.union([z.literal(0), z.literal(1)]).transform((value) => value === 1);
 const revision = session.extend({ revision: revisionId, certified: flag, refused: flag });
 const recoveryProof = session.extend({ revision: revisionId, completeThrough: integer });
@@ -361,12 +374,16 @@ export const droppedMembershipLimit = 1_000;
  * The store's source readers. The points read (`activity`) is one logical read over all its parts
  * at one cut: a host the cut guard does not prove fails it whole; the sessions a batch the cut did
  * not commit can have changed come after every point, in `SessionCoverageError`, and the caller
- * decides what of them it keeps.
+ * decides what of them it keeps. When the guard finds only open loads, the read waits for them to
+ * commit as `openLoadWait` says (`null`: refuse at once).
  */
 export function createSources(
   env: NodeJS.ProcessEnv = process.env,
   read = createReader(env),
-  { revisionRetryDelays = revisionRetryDelaysMs }: { revisionRetryDelays?: readonly number[] } = {}
+  {
+    revisionRetryDelays = revisionRetryDelaysMs,
+    openLoadWait: loadWait = openLoadWait,
+  }: { revisionRetryDelays?: readonly number[]; openLoadWait?: OpenLoadWait | null } = {}
 ): Sources {
   const legacy = parseLegacyExperimentConfig(env);
   const decodeInterval = decoder("interval", interval);
@@ -655,8 +672,8 @@ export function createSources(
         );
       if (!named) lastLinks = { ...links, hosts: [...links.hosts] };
     },
-    experiments(cut, signal) {
-      return readExperimentMemberships(read, cut, legacy, signal);
+    experiments(cut, signal, onSessionRow) {
+      return readExperimentMemberships(read, cut, legacy, signal, onSessionRow);
     },
     async *markers(cut, signal) {
       const decode = decoder("marker", marker);
@@ -896,6 +913,7 @@ export function createSources(
       const guard = cutGuard(read, {
         observedAt: parameters(cut).observedAt,
         depends: { messages: true, toolCalls: true },
+        ...(loadWait === null ? {} : { wait: loadWait }),
       });
       for await (const params of batches(cut, signal)) {
         refuseCut(
@@ -948,21 +966,34 @@ export function createSources(
     previousIntervals(cut, revisions, signal) {
       return historicalIntervals({ ...cut, sessions: revisions }, signal, true);
     },
-    async *transcriptSpans(cut, signal) {
+    async *transcriptSpans(cut, signal, onSessionRow) {
       const decode = decoder("transcript span", span);
-      if (cut.sessions === undefined) {
-        yield* read(queries.allTranscriptSpans, parameters(cut), decode, signal);
-      } else {
-        for await (const params of batches(cut, signal))
-          yield* read(queries.transcriptSpans, params, decode, signal);
+      async function* spans(sql: string, params: Params) {
+        for await (const row of read(sql, params, decode, signal)) {
+          const { host, sessionId } = row;
+          if (row.state !== "exact") onSessionRow?.({ host, sessionId, state: row.state });
+          if (row.from !== null) yield { host, sessionId, from: row.from, to: row.to };
+        }
       }
+      if (cut.sessions === undefined) yield* spans(queries.allTranscriptSpans, parameters(cut));
+      else
+        for await (const params of batches(cut, signal))
+          yield* spans(queries.transcriptSpans, params);
     },
-    async *visibleSessions(cut, signal) {
+    async *visibleSessions(cut, signal, onSessionRow) {
       if (cut.sessions === undefined)
         throw new RangeError("Name the sessions whose visibility to read.");
-      const decode = decoder("visible session", session);
+      const decode = decoder("visible session", visible);
       for await (const params of batches(cut, signal))
-        yield* read(queries.visibleSessions, params, decode, signal);
+        for await (const { state, ...key } of read(
+          queries.visibleSessions,
+          params,
+          decode,
+          signal
+        )) {
+          if (state !== "exact") onSessionRow?.({ ...key, state });
+          if (state === "exact" || state === "approximate") yield key;
+        }
     },
     async coverage(cut, signal, given) {
       const links = given ?? lastLinks;

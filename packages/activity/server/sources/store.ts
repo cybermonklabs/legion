@@ -68,10 +68,14 @@ export type HostCoverageStatus = "no_baseline" | "generation_changed" | "open_lo
 
 /**
  * A read at a cut that a required host makes unproven as a whole (`server/sources/cut-guard.ts`).
- * Its caller keeps nothing of the read: no partial total, no cursor advance.
+ * Its caller keeps nothing of the read: no partial total, no cursor advance. `waitedMs` is how long
+ * the read waited for open loads to commit before it was refused.
  */
 export class HostCoverageError extends Error {
-  constructor(readonly hosts: readonly { host: string; status: HostCoverageStatus }[]) {
+  constructor(
+    readonly hosts: readonly { host: string; status: HostCoverageStatus }[],
+    readonly waitedMs = 0
+  ) {
     super(
       `The transcript store did not prove ${hosts.length} host${hosts.length === 1 ? "" : "s"} at the cut: ${hosts
         .map(({ host, status }) => `${host} (${status})`)

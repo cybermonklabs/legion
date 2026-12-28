@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { defineRoute } from "./http";
 import { runService, type ServiceEntry, start } from "./index";
+import { storeAnswer } from "./sources/store.fixture";
 import { loadSurfaceModules, type SurfaceChild, type SurfaceModule } from "./surface-modules";
 
 /**
@@ -163,7 +164,7 @@ export async function serviceSettings(directory: string, store: URL) {
 
 /** Starts the service in this process, with a store that returns no rows. */
 export async function startService(directory: string, entry?: ServiceEntry) {
-  const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
+  const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => storeAnswer("") });
   const settings = await serviceSettings(directory, store.url);
   const service = await start(settings, entry ?? (await serviceEntry()));
   await service.ready;

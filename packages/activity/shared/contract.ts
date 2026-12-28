@@ -24,6 +24,22 @@ export const workNotMeasuredSource = "work not measured yet";
 /** The coverage line for the new members that a capped refresh holds back for a later one. */
 export const sessionsBeingAddedSource = "sessions being added";
 
+/** Receipt sources for approximate, held or unknown session rows at the cut. */
+export const sessionCutCoverageSources: readonly string[] = [
+  "approximate session rows",
+  "sessions unknown at the cut",
+  "sessions loading",
+  "sessions replaced after the cut",
+  "sessions with no session row",
+  "session membership uncertain at the cut",
+];
+
+/** Data at the cut for a session whose values are incomplete or from an earlier generation. */
+export const sessionCutCoverageSchema = z.strictObject({
+  state: z.enum(["approximate", "held", "unknown"]),
+  detail: z.string().min(1),
+});
+
 export const coverageSchema = z.strictObject({
   source: z.string().min(1),
   host: z.string().min(1).nullable(),

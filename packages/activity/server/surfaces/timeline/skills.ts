@@ -3,7 +3,7 @@ import { type SessionSkills, workflowSkillSessionSchema } from "../../../shared/
 import { HttpError } from "../../http";
 import { iso } from "../../selection";
 import { parseSkillLoads, parseSkillOffers } from "../../skill-loads";
-import { latestVisibleSessions } from "../../sources/queries";
+import { sessionRowsAtCut } from "../../sources/queries";
 import {
   isRecoveryReadFailure,
   operatorCause,
@@ -16,15 +16,19 @@ const observed = "fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')";
 const upper = "fromUnixTimestamp64Milli({to:Int64}, 'UTC')";
 const lower = "fromUnixTimestamp64Milli({from:Int64}, 'UTC')";
 const onHost = "host = {host:String}";
-const transcriptChildren = latestVisibleSessions(
+const transcriptChildren = sessionRowsAtCut(
   ["parent_session", "role", "started_at"],
-  `${onHost} AND session_id IN
-    (SELECT session_id FROM transcripts.sessions WHERE ${onHost} AND parent_session = {session:String})`,
-  onHost
+  `(SELECT host, session_id FROM transcripts.sessions
+    WHERE ${onHost} AND (parent_session = {session:String} OR session_id = {child:String})
+    UNION DISTINCT SELECT {host:String}, {child:String} WHERE NOT empty({child:String}))`,
+  true
 );
 
-function childrenList(source: string) {
-  return `SELECT session_id AS sessionId, role, count() OVER () AS total
+function childrenList(source: string, marksCut = false) {
+  const coverage = marksCut
+    ? ", row_state AS state, max(toUInt8(row_state IN ('replaced', 'rowless'))) OVER () AS unproved"
+    : "";
+  return `SELECT session_id AS sessionId, role, count() OVER () AS total${coverage}
   FROM (${source})
   WHERE empty({child:String}) OR session_id = {child:String}
   ORDER BY sessionId LIMIT {limit:UInt32} OFFSET {offset:UInt32}`;
@@ -37,26 +41,42 @@ const skillSubagentsQuery = childrenList(`
     AND NOT is_deleted AND version < toUInt64({observedAt:Int64}) * 1000
     AND (started_at IS NULL OR started_at < ${upper})`);
 
-const transcriptSubagentsQuery = childrenList(`
-  SELECT session_id, nullIf(role, '') AS role
-  FROM (${transcriptChildren}) WHERE parent_session = {session:String}
-    AND (started_at IS NULL OR started_at < ${upper})`);
+/** Subagents of an experiment member, using committed parent metadata at the cut. */
+export const transcriptSubagentsQuery = childrenList(
+  `SELECT session_id, nullIf(role, '') AS role, row_state
+  FROM (${transcriptChildren})
+  WHERE row_state IN ('replaced', 'rowless') OR (
+    parent_session = {session:String} AND (started_at IS NULL OR started_at < ${upper})
+  )`,
+  true
+);
 
-export function readSkillSubagents(
+export async function readSkillSubagents(
   store: StoreReader,
   params: Omit<SkillSelection, "selectedRole"> & { child: string; limit: number; offset: number },
   signal: AbortSignal
 ) {
   const sql = params.issue ? skillSubagentsQuery : transcriptSubagentsQuery;
-  return Array.fromAsync(
-    readSkillRows(store, sql, params, subagentRow.parse, signal, "subagent metadata")
-  );
+  const rows = readSkillRows(store, sql, params, subagentRow.parse, signal, "subagent metadata");
+  return Array.fromAsync(rows, ({ state, unproved, ...row }) => {
+    if (unproved === 1)
+      throw new HttpError(
+        503,
+        "skills_cut_unknown",
+        `The store cannot prove a subagent's session row at the cut on ${params.host}.`
+      );
+    const cutCoverage = skillCutCoverage(state, params.host);
+    return { ...row, ...(cutCoverage && { cutCoverage }) };
+  });
 }
 
-const visitSessions = latestVisibleSessions(
+const visitScope =
+  "(empty({host:String}) OR host = {host:String}) AND session_id IN (SELECT session_id FROM visit_roles)";
+const visitSessions = sessionRowsAtCut(
   ["started_at", "ended_at"],
-  `(empty({host:String}) OR host = {host:String}) AND session_id IN (SELECT session_id FROM visit_roles)`,
-  "(empty({host:String}) OR host = {host:String})"
+  `(SELECT host, session_id FROM transcripts.sessions WHERE ${visitScope}
+    UNION DISTINCT SELECT host, session_id FROM events.session_batches WHERE ${visitScope})`,
+  true
 );
 
 /** Resolve visit-only IDs to committed transcripts without scanning workflow visits across issues. */
@@ -69,14 +89,15 @@ export const workflowSkillSessionsQuery = `WITH visit_roles AS (
     AND started_at < ${upper} AND (ended_at IS NULL OR ended_at >= ${lower})
   GROUP BY sid
 )
-SELECT toString(s.host) AS host, s.session_id AS sessionId, v.role AS role
+SELECT toString(s.host) AS host, s.session_id AS sessionId, v.role AS role, s.row_state AS state
 FROM (${visitSessions}) AS s INNER JOIN visit_roles AS v ON s.session_id = v.session_id
-WHERE s.host != '' AND s.started_at < ${upper} AND (s.ended_at IS NULL OR s.ended_at >= ${lower})
+WHERE s.host != '' AND (s.row_state IN ('replaced', 'rowless')
+    OR (s.started_at < ${upper} AND (s.ended_at IS NULL OR s.ended_at >= ${lower})))
   AND (s.host, s.session_id) NOT IN (
     SELECT host, session_id FROM events.issue_sessions FINAL
     WHERE issue_key = {issue:String} AND NOT is_deleted AND version < toUInt64({observedAt:Int64}) * 1000
   )
-ORDER BY sessionId, host LIMIT {limit:UInt32}`;
+ORDER BY toUInt8(state IN ('replaced', 'rowless')) DESC, sessionId, host LIMIT {limit:UInt32}`;
 
 export function readWorkflowSkillSessions(
   store: StoreReader,
@@ -84,16 +105,32 @@ export function readWorkflowSkillSessions(
   limit: number,
   signal: AbortSignal
 ) {
-  return Array.fromAsync(
-    readSkillRows(
-      store,
-      workflowSkillSessionsQuery,
-      { ...selection, limit },
-      workflowSkillSessionSchema.parse,
-      signal,
-      "workflow sessions"
-    )
+  const rows = readSkillRows(
+    store,
+    workflowSkillSessionsQuery,
+    { ...selection, limit },
+    workflowRow.parse,
+    signal,
+    "workflow sessions"
   );
+  return Array.fromAsync(rows, ({ state, ...row }) => {
+    if (state === "replaced" || state === "rowless")
+      throw new HttpError(
+        503,
+        "skills_cut_unknown",
+        `The store cannot prove a workflow session row at the cut on ${row.host}.`
+      );
+    const cutCoverage = skillCutCoverage(state, row.host);
+    return { ...row, ...(cutCoverage && { cutCoverage }) };
+  });
+}
+
+function skillCutCoverage(state: z.infer<typeof metadataState> | undefined, host: string) {
+  if (state === "approximate")
+    return {
+      state,
+      detail: `The session row at the cut was replaced on ${host}. The result uses an older committed row.`,
+    };
 }
 
 async function* readSkillRows<T>(
@@ -264,7 +301,15 @@ const int = z
       .transform(Number),
   ])
   .pipe(z.int());
-const subagentRow = z.object({ sessionId: z.string().min(1), role: text, total: int });
+const metadataState = z.enum(["exact", "approximate", "replaced", "rowless"]);
+const subagentRow = z.object({
+  sessionId: z.string().min(1),
+  role: text,
+  total: int,
+  state: metadataState.optional(),
+  unproved: z.union([z.literal(0), z.literal(1)]).optional(),
+});
+const workflowRow = workflowSkillSessionSchema.extend({ state: metadataState.optional() });
 const callGroup = z.object({
   sessionId: z.string(),
   callsObserved: int,

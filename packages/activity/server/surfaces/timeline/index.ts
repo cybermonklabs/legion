@@ -17,6 +17,7 @@ import {
 } from "../../../shared/timeline";
 import type { Parameter, Route, RouteContext } from "../../http";
 import { defineRoute, HttpError } from "../../http";
+import { readSessionCutCoverage } from "../../model";
 import { cursorParameter, identifier, param, withPage } from "../../pages";
 import { iso, type SelectionRead, staleGeneration, withSelection } from "../../selection";
 import { TranscriptObservationError } from "../../sources";
@@ -122,7 +123,7 @@ function skillsRoute(
       const period = param(context.url, "period", z.enum(["window", "before"]), false);
       const parent = param(context.url, "parent", identifier, false);
       const isIssue = context.selection.scope.kind !== "experiments";
-      const { from, to, observedAt, receipt, mapped, selectedRole } = withSelection(
+      const { from, to, observedAt, receipt, mapped, selectedRole, mappedCoverage } = withSelection(
         model,
         context.selection,
         (selection) => {
@@ -143,6 +144,14 @@ function skillsRoute(
             observedAt: selection.observedAt,
             mapped,
             selectedRole,
+            mappedCoverage: mapped
+              ? readSessionCutCoverage(
+                  model.db,
+                  selection.receipt.generation,
+                  target.host,
+                  target.session
+                )
+              : undefined,
             receipt: read.coverage(
               mapped
                 ? { issue: target.issue, host: target.host, sessionId: target.session }
@@ -192,7 +201,7 @@ function skillsRoute(
         const total = rows[0]?.total ?? offset;
         return {
           receipt,
-          subagents: rows.map(({ sessionId, role }) => ({ sessionId, role })),
+          subagents: rows.map(({ total: _, ...row }) => row),
           total,
           next: offset + rows.length < total ? offset + rows.length : null,
         };
@@ -204,7 +213,9 @@ function skillsRoute(
         period === "before" ? "before" : period === "window" ? "window" : "all"
       );
       if (model.current()?.id !== receipt.generation) throw staleGeneration();
-      return { receipt, ...result };
+      const cutCoverage = mappedCoverage ?? child?.cutCoverage ?? visit?.cutCoverage;
+      const [session] = result.sessions;
+      return { receipt, sessions: [{ ...session, ...(cutCoverage && { cutCoverage }) }] };
     },
   });
 }
@@ -465,8 +476,15 @@ export function routes({
                     throw new Error("Metrics missing for a selected session.");
                   const { buckets, timeByState, timeByPart, partialWorkSessions, activityThrough } =
                     metrics;
+                  const cutCoverage = readSessionCutCoverage(
+                    model.db,
+                    page.read.receipt.generation,
+                    row.host,
+                    row.sessionId
+                  );
                   return {
                     ...row,
+                    ...(cutCoverage && { cutCoverage }),
                     startedAt: iso(row.startedAt),
                     endedAt: iso(row.endedAt),
                     evidence: sessionRowSchema.shape.evidence.parse(JSON.parse(row.evidence)),

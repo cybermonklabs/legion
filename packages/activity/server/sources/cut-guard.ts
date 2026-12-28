@@ -7,6 +7,7 @@ import {
   SessionCoverageError,
   type SessionCoverageReason,
   type StoreReader,
+  wait,
 } from "./store";
 import type { SessionKey } from "./types";
 
@@ -31,7 +32,45 @@ export interface SessionRefusal extends SessionKey {
 
 export type CutVerdict =
   | { proven: true }
-  | { proven: false; hosts: HostRefusal[]; sessions: SessionRefusal[] };
+  | {
+      proven: false;
+      hosts: HostRefusal[];
+      sessions: SessionRefusal[];
+      /** How long the guard waited for open loads to commit before it refused the hosts. */
+      waitedMs?: number;
+    };
+
+/**
+ * How a read at a cut waits for loads that had not committed at a check. A load that commits after
+ * the cut leaves the cut's committed loads as they were, and its rows, its resets among them, are
+ * then in a batch the cut did not commit, which the session check reads. So when a check refuses a
+ * read only for open loads, the guard waits until the batch open at that check has committed, then
+ * checks those hosts again: before the read, the read goes on; after it, the session check follows.
+ */
+export interface OpenLoadWait {
+  /** The most waits of one read. */
+  waits: number;
+  /** The time between two reads of a waiting host's loads, in milliseconds. */
+  intervalMs: number;
+  /** The age of the cut, in milliseconds, at which the guard stops waiting and refuses. */
+  cutAgeMs: number;
+  /** The clock, in milliseconds since the epoch. */
+  now: () => number;
+  /** Waits `ms`, or rejects once `signal` aborts. */
+  sleep: (ms: number, signal: AbortSignal) => Promise<void>;
+  /** Writes one line of the refresh log, without query text. */
+  log: (line: string) => void;
+}
+
+/** The wait of every refresh read: up to 3 waits, a check every 5 s, until the cut is 30 minutes old. */
+export const openLoadWait: OpenLoadWait = {
+  waits: 3,
+  intervalMs: 5_000,
+  cutAgeMs: 30 * 60_000,
+  now: Date.now,
+  sleep: wait,
+  log: (line) => console.warn(line),
+};
 
 /** The most session keys in one guard statement. */
 export const cutGuardPartKeys = 2_048;
@@ -138,7 +177,7 @@ function decode<S extends z.ZodType>(name: string, schema: S) {
   };
 }
 
-type HostState = { generation: string | null; open: boolean };
+type HostState = { generation: string | null; open: boolean; openBatch: number | null };
 
 async function readHosts(
   read: StoreReader,
@@ -147,7 +186,7 @@ async function readHosts(
   signal: AbortSignal
 ) {
   const states = new Map<string, HostState>(
-    hosts.map((host) => [host, { generation: null, open: false }])
+    hosts.map((host) => [host, { generation: null, open: false, openBatch: null }])
   );
   for await (const row of read(
     cutHostsSql,
@@ -157,8 +196,10 @@ async function readHosts(
   )) {
     const state = states.get(row.host);
     if (state === undefined) throw new Error("The activity store returned an unrequested host.");
-    if (row.state === "open") state.open = true;
-    else state.generation = [row.loads, row.batch, row.at, row.block, row.hash].join(":");
+    if (row.state === "open") {
+      state.open = true;
+      state.openBatch = row.batch;
+    } else state.generation = [row.loads, row.batch, row.at, row.block, row.hash].join(":");
   }
   return states;
 }
@@ -216,23 +257,78 @@ export interface CutGuard {
  */
 export function cutGuard(
   read: StoreReader,
-  cut: { observedAt: number; depends: CutDependencies }
+  cut: { observedAt: number; depends: CutDependencies; wait?: OpenLoadWait }
 ): CutGuard {
-  const { observedAt, depends } = cut;
+  const { observedAt, depends, wait: openWait } = cut;
   if (!Number.isSafeInteger(observedAt)) throw new RangeError("Use an integer cut observation.");
   const checked = new Map<string, HostState>();
   const keys = new Map<string, SessionKey>();
   const refused: HostRefusal[] = [];
+  let waits = 0;
+  let waitedMs = 0;
   const verdict = (hosts: HostRefusal[], sessions: SessionRefusal[] = []): CutVerdict =>
     hosts.length === 0 && sessions.length === 0
       ? { proven: true }
-      : { proven: false, hosts, sessions };
+      : {
+          proven: false,
+          hosts,
+          sessions,
+          ...(hosts.length > 0 && waitedMs > 0 ? { waitedMs } : {}),
+        };
+  const onlyOpen = (refusals: readonly HostRefusal[]) =>
+    refusals.length > 0 && refusals.every(({ status }) => status === "open_load");
+  const awaitCommits = async (states: ReadonlyMap<string, HostState>, signal: AbortSignal) => {
+    if (openWait === undefined || waits >= openWait.waits) return null;
+    const start = openWait.now();
+    const deadline = observedAt + openWait.cutAgeMs;
+    if (deadline <= start) return null;
+    const pending = new Map<string, number>();
+    for (const [host, state] of states)
+      if (state.open && state.openBatch !== null) pending.set(host, state.openBatch);
+    const loads = `load${pending.size === 1 ? "" : "s"} of ${[...pending]
+      .map(([host, batch]) => `${host} (batch ${batch})`)
+      .join(", ")}`;
+    waits += 1;
+    for (;;) {
+      const left = deadline - openWait.now();
+      if (left <= 0) {
+        const took = openWait.now() - start;
+        waitedMs += took;
+        openWait.log(
+          `Activity stopped waiting at the cut for the ${loads} to commit after ${Math.round(took / 1_000)} s: the cut is ${openWait.cutAgeMs / 60_000} minutes old.`
+        );
+        return null;
+      }
+      await openWait.sleep(Math.min(openWait.intervalMs, left), signal);
+      const polled = await readHosts(read, [...pending.keys()].sort(), observedAt, signal);
+      const committed = [...pending].every(([host, batch]) => {
+        const state = polled.get(host);
+        return state === undefined || !state.open || (state.openBatch ?? batch) > batch;
+      });
+      if (committed) {
+        const took = openWait.now() - start;
+        waitedMs += took;
+        openWait.log(
+          `Activity waited ${Math.round(took / 1_000)} s at the cut for the ${loads} to commit (wait ${waits} of ${openWait.waits}).`
+        );
+        return new Map([...states, ...polled]);
+      }
+    }
+  };
   const checkHosts = async (given: readonly string[], signal: AbortSignal) => {
     const hosts = [...new Set(given)].filter((host) => !checked.has(host)).sort();
     if (hosts.length > 0) {
-      const states = await readHosts(read, hosts, observedAt, signal);
+      const first = await readHosts(read, hosts, observedAt, signal);
+      let states: ReadonlyMap<string, HostState> = first;
+      let refusals = hostRefusals(first);
+      while (onlyOpen(refusals)) {
+        const polled = await awaitCommits(states, signal);
+        if (polled === null) break;
+        states = polled;
+        refusals = hostRefusals(states, first);
+      }
       for (const [host, state] of states) checked.set(host, state);
-      refused.push(...hostRefusals(states));
+      refused.push(...refusals);
     }
     return verdict([...refused]);
   };
@@ -249,10 +345,19 @@ export function cutGuard(
     async after(signal) {
       if (refused.length > 0) return verdict([...refused]);
       if (checked.size === 0) return verdict([]);
-      const hosts = hostRefusals(
-        await readHosts(read, [...checked.keys()].sort(), observedAt, signal),
-        checked
+      let states: ReadonlyMap<string, HostState> = await readHosts(
+        read,
+        [...checked.keys()].sort(),
+        observedAt,
+        signal
       );
+      let hosts = hostRefusals(states, checked);
+      while (onlyOpen(hosts)) {
+        const polled = await awaitCommits(states, signal);
+        if (polled === null) break;
+        states = polled;
+        hosts = hostRefusals(states, checked);
+      }
       if (hosts.length > 0) return verdict(hosts);
       const sql = cutSessionsSql(depends);
       const all = [...keys.values()];
@@ -281,6 +386,6 @@ export function cutGuard(
  */
 export function refuseCut(verdict: CutVerdict) {
   if (verdict.proven) return;
-  if (verdict.hosts.length > 0) throw new HostCoverageError(verdict.hosts);
+  if (verdict.hosts.length > 0) throw new HostCoverageError(verdict.hosts, verdict.waitedMs);
   throw new SessionCoverageError(verdict.sessions);
 }

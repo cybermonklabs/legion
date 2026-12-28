@@ -15,7 +15,12 @@ import {
   useRef,
   useState,
 } from "react";
-import { type Selection, sessionsBeingAddedSource, type Window } from "../../../../shared/contract";
+import {
+  type Selection,
+  sessionCutCoverageSources,
+  sessionsBeingAddedSource,
+  type Window,
+} from "../../../../shared/contract";
 import {
   activityResolutionMs,
   type IssueHours,
@@ -337,6 +342,11 @@ function TimelineRows({
               >
                 {issue?.status && <Status value={{ domain: "issue", state: issue.status }} />}
                 <span className="row-key">{label}</span>
+                {target.kind === "session" && target.session.cutCoverage && (
+                  <span className="session-suffix" title={target.session.cutCoverage.detail}>
+                    {target.session.cutCoverage.state}
+                  </span>
+                )}
                 {issue?.title && <span className="row-description">{issue.title}</span>}
                 {target.kind === "session" && target.session.title && (
                   <span className="session-suffix">…{target.session.sessionId.slice(-6)}</span>
@@ -741,12 +751,19 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
     first?.receipt.coverage.some(
       ({ source, host }) => source === "legacy trial membership" && host === null
     );
+  const sessionCoverage =
+    first?.receipt.coverage.filter(
+      ({ source, state }) => state !== "complete" && sessionCutCoverageSources.includes(source)
+    ) ?? [];
+  const sessionCountUnknown =
+    first?.totals.sessions === 0 && sessionCoverage.some(({ state }) => state === "unknown");
   // The sources whose incomplete coverage leaves the page's own numbers short. A refresh that
   // holds new members back counts none of their work, and no row of the page marks them, so the
   // page must say so here.
   const selectionIncomplete =
     first &&
     (legacyNotConfigured ||
+      sessionCoverage.length > 0 ||
       first.totals.partialWorkSessions > 0 ||
       first.totals.activityThrough === null ||
       Date.parse(first.totals.activityThrough) < Date.parse(first.receipt.window.to) ||
@@ -796,14 +813,35 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                 groupNoun
               )}
             </span>
-            <span>{countLabel(first.totals.sessions, "linked session")}</span>
-            <ActiveEffort
-              receipt={first.receipt}
-              totals={first.totals}
-              coverageId="timeline-coverage"
-              onOpenCoverage={openCoverage}
-            />
-            <span>Classified waiting: {classifiedWaitingLabel(first.totals)}</span>
+            <span>
+              {sessionCountUnknown
+                ? "Session count unknown"
+                : countLabel(first.totals.sessions, "linked session")}
+            </span>
+            {sessionCountUnknown ? (
+              <span>Active effort: Unknown</span>
+            ) : (
+              <ActiveEffort
+                receipt={first.receipt}
+                totals={first.totals}
+                coverageId="timeline-coverage"
+                onOpenCoverage={openCoverage}
+              />
+            )}
+            <span>
+              Classified waiting:{" "}
+              {sessionCountUnknown ? "Unknown" : classifiedWaitingLabel(first.totals)}
+            </span>
+            {sessionCoverage.length > 0 && (
+              <button
+                type="button"
+                className="text-link work-coverage-link"
+                aria-controls="timeline-coverage"
+                onClick={openCoverage}
+              >
+                Session coverage
+              </button>
+            )}
             <span className="window-caption">
               {stamp(first.receipt.window.from)} – {stamp(first.receipt.window.to)} UTC
             </span>

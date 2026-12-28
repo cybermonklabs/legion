@@ -101,6 +101,11 @@ export function WorkflowSkillsPanel({
             <Button variant="secondary-compact" onClick={() => setSelected(session)}>
               {`${session.role ?? "Unknown role"} · ${session.host} · ${session.sessionId}`}
             </Button>
+            {session.cutCoverage && (
+              <p className="ins-note">
+                {session.cutCoverage.state}. {session.cutCoverage.detail}
+              </p>
+            )}
           </li>
         ))}
       </ul>
@@ -199,7 +204,7 @@ function SkillEvidence({
       </>
     );
   }
-  const [{ reads, earlierReads, offered, callsObserved, appended, workerRole }] =
+  const [{ reads, earlierReads, offered, callsObserved, appended, workerRole, cutCoverage }] =
     query.data.sessions;
   const historyChecked = earlierReads !== null;
   const priorReads = earlierReads ?? [];
@@ -217,6 +222,11 @@ function SkillEvidence({
         </h3>
         <p className="ins-note break-all">{session}</p>
         {parent && <p className="ins-note break-all">Parent session {parent}</p>}
+        {cutCoverage && (
+          <p className="ins-note">
+            {cutCoverage.state}. {cutCoverage.detail}
+          </p>
+        )}
         {!historyChecked && callsObserved !== null && (
           <p className="ins-note">Earlier reads could not be checked.</p>
         )}
@@ -332,6 +342,11 @@ function SkillSubagents({
             <Button variant="secondary-compact" onClick={() => open(child)}>
               {`${child.role ?? "Subagent"} · ${child.sessionId}`}
             </Button>
+            {child.cutCoverage && (
+              <p className="ins-note">
+                {child.cutCoverage.state}. {child.cutCoverage.detail}
+              </p>
+            )}
           </li>
         ))}
       </ul>

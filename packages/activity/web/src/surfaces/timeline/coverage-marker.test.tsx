@@ -34,6 +34,21 @@ const beingAdded: Receipt["coverage"][number] = {
     "3,000 sessions that got an issue are being added, 3,000 in each refresh; the page counts their work from the refresh that adds them.",
 };
 
+const approximate: Receipt["coverage"][number] = {
+  source: "approximate session rows",
+  host: null,
+  through: null,
+  state: "partial",
+  detail: "On fixture-host, 1 session uses times clipped to the cut: fixture-session.",
+};
+const unknown: Receipt["coverage"][number] = {
+  source: "sessions unknown at the cut",
+  host: null,
+  through: null,
+  state: "unknown",
+  detail: "On fixture-host, the span at the cut is unknown for 1 session: fixture-session.",
+};
+
 function page(coverage: readonly Receipt["coverage"][number][]): Timeline {
   return {
     receipt: {
@@ -70,12 +85,34 @@ function page(coverage: readonly Receipt["coverage"][number][]): Timeline {
 // Fails if a refresh that holds new members back leaves the page's coverage marker unchanged: the
 // page's totals then miss those sessions' work, and no row of the page says so.
 test.each([
-  { name: "with sessions still being added", coverage: [complete, beingAdded], marker: true },
-  { name: "with every source complete", coverage: [complete], marker: false },
-])("the Timeline coverage marker $name", async ({ coverage, marker }) => {
+  {
+    name: "with sessions still being added",
+    coverage: [complete, beingAdded],
+    marker: true,
+    sessionCoverage: false,
+  },
+  {
+    name: "with an approximate session span",
+    coverage: [complete, approximate],
+    marker: true,
+    sessionCoverage: true,
+  },
+  {
+    name: "with an unknown session span",
+    coverage: [complete, unknown],
+    marker: true,
+    sessionCoverage: true,
+  },
+  {
+    name: "with every source complete",
+    coverage: [complete],
+    marker: false,
+    sessionCoverage: false,
+  },
+])("the Timeline coverage marker $name", async ({ coverage, marker, sessionCoverage }) => {
   const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(Response.json(page(coverage)));
   try {
-    const { container } = render(
+    const { container, queryByRole, getByText } = render(
       <QueryClientProvider
         client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
@@ -93,9 +130,21 @@ test.each([
     const toggle = container.querySelector(".coverage-toggle");
     expect(toggle?.textContent).toBe(marker ? "Partial coverage" : "Source coverage");
     expect(toggle?.getAttribute("data-incomplete")).toBe(marker ? "true" : null);
-    // The panel names how many sessions are being added, and how many each refresh adds.
+    const link = queryByRole("button", { name: "Session coverage" });
+    if (sessionCoverage) {
+      expect(link?.closest(".scope-summary")).not.toBeNull();
+      link?.click();
+      expect(container.querySelector<HTMLDetailsElement>("#timeline-coverage")?.open).toBe(true);
+    } else {
+      expect(link).toBeNull();
+    }
+    if (coverage.includes(unknown)) {
+      expect(getByText("Session count unknown")).toBeDefined();
+      expect(getByText("Active effort: Unknown")).toBeDefined();
+      expect(getByText("Classified waiting: Unknown")).toBeDefined();
+    }
     expect(container.querySelector(".coverage-detail")?.textContent).toContain(
-      marker ? (beingAdded.detail ?? "") : "read model"
+      coverage.at(-1)?.detail ?? "read model"
     );
   } finally {
     fetchSpy.mockRestore();

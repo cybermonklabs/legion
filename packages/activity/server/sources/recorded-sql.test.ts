@@ -8,6 +8,7 @@ import {
   verifyNamedMembers,
   verifyRecoveryResets,
   verifyRevisionChanges,
+  verifySessionMetadataAtCut,
   verifyVisibleProjects,
 } from "./sql-controls";
 import { type Recording, replaySql, runSqlWorkload, sqlCut } from "./sql-workload";
@@ -29,6 +30,7 @@ test("replays exact ClickHouse responses without widening issue or experiment sc
   await verifyChangeSelection(replay.read);
   await verifyRevisionChanges(replay.read);
   await verifyNamedMembers(replay.read);
+  await verifySessionMetadataAtCut(replay.read);
   await verifyCutGuard(replay.read);
   replay.assertUsed();
 });

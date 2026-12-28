@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { type TimeParts, workTimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
-import { surfacePreparation } from "../../model";
+import { readSessionCutCoverage, surfacePreparation, unknownSessionsSource } from "../../model";
 import { readWork } from "../../model/work-sums";
 import { type Bindings, experimentScopeSql, iso, type SelectionRead } from "../../selection";
 import type { DeliveredKind, Experiment, ExperimentList } from "./contract";
@@ -125,7 +125,10 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
   const toolTo =
     observed !== null && observed < read.to ? read.to : Math.floor(read.to / hourMs) * hourMs;
   const toolThrough = observed === null ? null : Math.min(toolTo, observed);
-  const toolsRead = toolThrough !== null && toolFrom < toolThrough;
+  const unknownCount =
+    totalSessions === 0 &&
+    read.receipt.coverage.some(({ source }) => source === unknownSessionsSource);
+  const toolsRead = !unknownCount && toolThrough !== null && toolFrom < toolThrough;
   const ids = `${sessions}, ids AS (
       SELECT host, session_id, min(role) AS role FROM sessions GROUP BY host, session_id
     )`;
@@ -191,8 +194,15 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
     const role = roles.get(row.role) ?? { rows: [], top: [] };
     role.rows.push(...rows);
     const parts = workTimeParts(rows);
+    const cutCoverage = readSessionCutCoverage(
+      db,
+      read.receipt.generation,
+      row.host,
+      row.sessionId
+    );
     role.top.push({
       ...row,
+      ...(cutCoverage && { cutCoverage }),
       workMs: Math.round(parts?.work ?? 0),
       parts: rounded(parts),
       usd: sessionUsd(row.host, row.sessionId),

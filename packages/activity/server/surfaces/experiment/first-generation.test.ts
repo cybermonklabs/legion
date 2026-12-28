@@ -2,11 +2,15 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { openModel, surfacePreparation } from "../../model";
-import { cutHostsSql } from "../../sources/cut-guard";
+import { withSelection } from "../../selection";
+import { createSources } from "../../sources";
 import type { ExperimentMembership } from "../../sources/experiments";
 import type { Params, StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
 import { registerSurfaces } from "../../surface-registry";
+import { migrations as pullsMigrations } from "../pulls/schema";
+import { gradeMigrations } from "./grades";
+import { readExperiment } from "./read";
 import { migrations, refresh } from "./storage";
 
 const cut = {
@@ -30,13 +34,20 @@ const member: ExperimentMembership = {
 
 const directories = temporaryDirectories("experiment-first-generation");
 
-function sourcesFor(members: readonly ExperimentMembership[]): Sources {
+function sourcesFor(
+  members: readonly ExperimentMembership[],
+  transcriptSpans: Sources["transcriptSpans"] = async function* () {
+    for (const { host, sessionId, startedAt, endedAt } of members)
+      if (endedAt !== null) yield { host, sessionId, from: startedAt, to: endedAt };
+  }
+): Sources {
   return {
     async *issues() {},
     async *memberships() {},
     async *experiments() {
       yield* members;
     },
+    transcriptSpans,
     async *activity() {},
     async *intervals() {},
     async *markers() {},
@@ -51,7 +62,7 @@ function sourcesFor(members: readonly ExperimentMembership[]): Sources {
 
 function storeFor(reads: string[]): StoreReader {
   return async function* <T>(sql: string, params: Params, decode: (row: unknown) => T) {
-    if (sql === cutHostsSql) {
+    if (sql.startsWith("SELECT host, state, loads, top_batch AS batch")) {
       for (const host of params.hosts as string[])
         yield decode({ host, state: "committed", loads: 1, batch: 1, at: 1, block: 1, hash: "1" });
       return;
@@ -69,35 +80,53 @@ function storeFor(reads: string[]): StoreReader {
 
 async function firstGeneration(
   members: readonly ExperimentMembership[],
-  { omitHosts = false, range = cut } = {}
+  {
+    omitHosts = false,
+    range = cut,
+    transcriptSpans,
+    experimentStore,
+  }: {
+    omitHosts?: boolean;
+    range?: typeof cut;
+    transcriptSpans?: Sources["transcriptSpans"];
+    experimentStore?: StoreReader;
+  } = {}
 ) {
   const reads: string[] = [];
   const [step] = refresh(storeFor(reads));
   if (!step) throw new Error("The Experiment surface has no refresh step.");
-  const model = openModel(":memory:", migrations);
+  const model = openModel(":memory:", [...migrations, ...gradeMigrations, ...pullsMigrations]);
+  const sources = sourcesFor(members, transcriptSpans);
+  if (experimentStore) sources.experiments = createSources({}, experimentStore).experiments;
   try {
-    const generation = await model.refresh(
-      sourcesFor(members),
-      range,
-      new AbortController().signal,
-      [
-        omitHosts
-          ? {
-              ...step,
-              prepare(cut, signal, context) {
-                const brokenContext = {
-                  ...context,
-                  generation: { ...context.generation, experimentHosts: () => [] },
-                };
-                return step.prepare(cut, signal, brokenContext);
-              },
-            }
-          : step,
-      ]
-    );
+    const generation = await model.refresh(sources, range, new AbortController().signal, [
+      omitHosts
+        ? {
+            ...step,
+            prepare(cut, signal, context) {
+              const brokenContext = {
+                ...context,
+                generation: { ...context.generation, experimentHosts: () => [] },
+              };
+              return step.prepare(cut, signal, brokenContext);
+            },
+          }
+        : step,
+    ]);
     return {
       generation: generation.id,
       reads,
+      page: withSelection(
+        model,
+        {
+          scope: { kind: "experiments", ids: [member.experimentId] },
+          window: {
+            from: new Date(range.from).toISOString(),
+            to: new Date(range.to).toISOString(),
+          },
+        },
+        (selection) => readExperiment(model.db, selection)
+      ),
       preparation: surfacePreparation(model.db, step.surface),
       members: model.db
         .query("SELECT host, session_id AS sessionId FROM experiment_memberships")
@@ -132,6 +161,62 @@ test("the first generation reads Experiment hours for its new member host", asyn
     failedAt: null,
     reason: null,
   });
+});
+
+test("the first Experiment page gives the tools and cost of its new member host", async () => {
+  const { page } = await firstGeneration([member]);
+  expect({
+    sessions: page.total.sessions,
+    tools: page.tools?.classes.map(({ class: name, ms, calls }) => ({ name, ms, calls })),
+    usd: page.cost?.usd,
+  }).toEqual({
+    sessions: 1,
+    tools: [{ name: "git", ms: 1500, calls: 1 }],
+    usd: 2.75,
+  });
+});
+
+test("the first Experiment response names the host when its member's committed rows are gone", async () => {
+  const { page } = await firstGeneration([member], {
+    transcriptSpans({ sessions }, _signal, onSessionRow) {
+      for (const key of sessions ?? []) {
+        if (key.host === member.host && key.sessionId === member.sessionId)
+          onSessionRow?.({ ...key, state: "replaced" });
+      }
+      return (async function* () {})();
+    },
+  });
+  expect(page.receipt.coverage).toContainEqual({
+    source: "sessions unknown at the cut",
+    host: null,
+    through: null,
+    state: "unknown",
+    detail:
+      "On experiment-host, the store has only later session rows for 1 session named by a committed batch, so its span at the cut is unknown: session-a.",
+  });
+});
+
+test("a first-generation candidate without committed membership gives unknown coverage, tools and cost", async () => {
+  const { page, members } = await firstGeneration([], {
+    async *experimentStore(_sql, _params, decode) {
+      yield decode({
+        host: member.host,
+        sessionId: member.sessionId,
+        experimentId: "",
+        state: "replaced",
+      });
+    },
+  });
+  expect(members).toEqual([]);
+  expect(page.receipt.coverage).toContainEqual(
+    expect.objectContaining({
+      source: "sessions unknown at the cut",
+      state: "unknown",
+      detail: expect.stringContaining("On experiment-host, the store has only later session rows"),
+    })
+  );
+  expect(page.tools).toBeNull();
+  expect(page.cost).toBeNull();
 });
 
 test("a generation with members records an Experiment failure if the membership host read is empty", async () => {
