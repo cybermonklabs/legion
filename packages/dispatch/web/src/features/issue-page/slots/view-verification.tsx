@@ -78,7 +78,11 @@ export function useVerificationReads(issueKey: string): {
   reads: VerificationReads;
 } {
   const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
-  const results = useQuery({ ...issueResultsQuery(issueKey), ...EVENT_FRESH });
+  const results = useQuery({
+    ...issueResultsQuery(issueKey),
+    ...EVENT_FRESH,
+    refetchOnMount: "always",
+  });
   const checks = useMemo(() => results.data?.checks ?? [], [results.data]);
   const documentId = checks.length === 0 ? undefined : results.data?.verification_artifact_id;
   const blocks = useQuery({ ...artifactBlocksQuery(documentId ?? ""), enabled: false });
