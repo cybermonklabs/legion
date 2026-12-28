@@ -671,6 +671,8 @@ type rig struct {
 	marks                 *markTransport
 	afterEviction         func(name string, uid types.UID)
 	everLive              map[types.UID]bool
+	wrapKube              func(kubernetes.Interface) kubernetes.Interface
+	wrapDynamic           func(dynamic.Interface) dynamic.Interface
 }
 
 type rigOption func(*rig, *Options)
@@ -966,6 +968,12 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	}
 	if g.podReads != nil {
 		kube = hookedKube{kube, g.podReads}
+	}
+	if g.wrapKube != nil {
+		kube = g.wrapKube(kube)
+	}
+	if g.wrapDynamic != nil {
+		dyn = g.wrapDynamic(dyn)
 	}
 	g.clients = runtimeClients{informers: kubeClients{dyn: g.dyn, kube: g.kube}, requests: kubeClients{dyn: dyn, kube: kube}}
 	g.countWatches(&g.dyn.Fake, &g.kube.Fake)
