@@ -121,10 +121,11 @@ const (
 // ended, and done once an answer showed its rise or the attempt was not sent. Its state lives
 // under the Counter's lock, and every completion after the first changes nothing.
 type Ticket struct {
-	counter *Counter
-	key     window
-	state   ticketState
-	ended   time.Time
+	counter    *Counter
+	key        window
+	state      ticketState
+	ended      time.Time
+	admitReset time.Time
 }
 
 // End completes a ticket the Counter's count of the attempt's answer did not: an attempt that was
@@ -168,7 +169,7 @@ func (c *Counter) forgetLocked(t *Ticket) {
 func (c *Counter) chargesLocked(key window, now time.Time) int64 {
 	var n int64
 	for t := range c.charges[key] {
-		if t.state == ticketPending && !now.Before(t.ended.Add(PendingChargeLife)) {
+		if t.state == ticketPending && !now.Before(t.admitReset) {
 			t.state = ticketDone
 			c.forgetLocked(t)
 			continue
@@ -272,7 +273,7 @@ func (c *Counter) admitLocked(installation, resource string, ceiling func(Window
 		return nil, result
 	}
 	c.sweepLocked(now)
-	t := &Ticket{counter: c, key: key}
+	t := &Ticket{counter: c, key: key, admitReset: strongest.reset}
 	if c.charges == nil {
 		c.charges = map[window]map[*Ticket]struct{}{}
 	}
