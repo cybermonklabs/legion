@@ -868,6 +868,8 @@ jobs:
           ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
       - uses: ./.github/actions/setup-bazel
+        with:
+          restore-repository-cache: 'false'
       # The image's server announces the release the Go modules replace nats-server with, and the
       # image runs as the stock image runs (bazel/images/nats-hub/nats_hub_image_test.py).
       - name: Test the image
