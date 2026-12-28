@@ -172,22 +172,23 @@ func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var errs []error
+	var pulls []PullRequest
 	for _, r := range recs {
-		if r.TopicOnly || r.MovedTo != nil || len(l.Subscribers.Sessions(r.PullRequest)) == 0 {
-			continue
-		}
-		now := l.now()
-		_, _, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
-			current.Owe("")
-			current.InterestUntil = ms(now.Add(3 * ScanInterval))
-			return nil
-		})
-		if err != nil {
-			errs = append(errs, err)
+		if !r.TopicOnly && r.MovedTo == nil && len(l.Subscribers.Sessions(r.PullRequest)) != 0 {
+			pulls = append(pulls, r.PullRequest)
 		}
 	}
-	return errors.Join(errs...)
+	return onEachKey(pulls, func(p PullRequest) error {
+		_, _, err := update(l.Bucket, p, false, func(r *Record) error {
+			if len(l.Subscribers.Sessions(p)) == 0 {
+				return ErrUnchanged
+			}
+			r.Owe("")
+			r.InterestUntil = ms(l.now().Add(3 * ScanInterval))
+			return nil
+		})
+		return err
+	})
 }
 
 func onEachKey(pulls []PullRequest, work func(PullRequest) error) error {

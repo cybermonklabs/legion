@@ -50,6 +50,7 @@ type pass struct {
 
 var passes = []pass{
 	{"scan", (*Listener).Scan},
+	{"refresh at start", func(l *Listener) error { return l.RefreshSubscribed(context.Background()) }},
 }
 
 func eachPass(t *testing.T, test func(testing.TB, pass)) {
