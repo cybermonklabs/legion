@@ -41,9 +41,9 @@ old listener refuses fails its attempt, which the delivery records. The listener
 ([NATS workload identity](gcp-dispatch-inputs.md#nats-workload-identity)). Without it, an image that reads
 the variable sends one publish at a time, and `/healthz` reports `outbox_one_at_a_time` true.
 
-With more than one replica, one step comes before a rollback of the image, on a stream that allows fast batches
-(`allow_batched`): set `DISPATCH_OUTBOX_LANE_WINDOW=1` on the running deployment, and wait until no pod
-with another value is left: `/healthz` then reports `outbox_one_at_a_time` true on each pod that runs `worker`, and
+With more than one pod that runs `worker`, one step comes before a rollback of the image, on a stream that
+allows fast batches (`allow_batched`): set `DISPATCH_OUTBOX_LANE_WINDOW=1` on each running Deployment that
+runs `worker`, and wait until no pod with another value is left: `/healthz` then reports `outbox_one_at_a_time` true on each pod that runs `worker`, and
 null on a pod of `roles` without it, which runs no outbox. Dispatch then sends one publish at a time while the two builds take turns
 at the outbox.
 

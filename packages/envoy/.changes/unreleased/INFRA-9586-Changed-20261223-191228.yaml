@@ -83,7 +83,7 @@ body: |-
   answers to its sends. The image and the `gcp:Dispatch` or `aws:Dispatch` version that takes
   `ownReplyInbox` can arrive in either order. Compose passes
   `ENVOY_MACHINE_ID` from a line of its own, `DISPATCH_MACHINE_ID`, which may be missing or empty. Before a rollback of the image on a stream that
-  allows fast batches, set `DISPATCH_OUTBOX_LANE_WINDOW=1` on the running deployment and wait until no
+  allows fast batches, set `DISPATCH_OUTBOX_LANE_WINDOW=1` on each running deployment that runs the `worker` role and wait until no
   process with another value is left, so no fast batch goes while the two builds take turns at the
   outbox.
 
