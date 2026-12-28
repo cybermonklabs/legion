@@ -279,9 +279,6 @@ func issueInheritedValuesTerm(name, subjects string) string {
 	)`
 }
 
-// issueInheritedValuesTermsOn answers inherited_values for every issue that chain starts from. The
-// owner-run function reads those that end below a parent the reader cannot see, and the climb the
-// statement already made answers the others.
 func issueInheritedValuesTermsOn(chain, live string) string {
 	return refs.BelowHiddenParentTerm("values_cut", chain) + `, ` +
 		prioritystore.AdvancesTermsNamed("values_advances", prioritystore.AdvancesChainOf(chain), live) + `, ` +
