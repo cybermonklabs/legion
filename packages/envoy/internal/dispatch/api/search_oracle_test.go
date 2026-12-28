@@ -2961,19 +2961,25 @@ func searchAtACutStatementsNamed(names ...string) func(searchAtACutShape) bool {
 	return func(shape searchAtACutShape) bool { return slices.Contains(names, shape.statement.name) }
 }
 
+// searchAtACutParts deal the shapes by their hosted time: a part that read 25 s or more was split
+// again (INFRA-9347).
 var searchAtACutParts = []searchAtACutPart{
 	{"KeywordRanking", searchAtACutStatementsNamed("searchAsOfQuery ranking first", "searchAsOfKeywordQuery inlined ranking first")},
 	{"KeywordReadingWhole", searchAtACutStatementsNamed("searchAsOfQuery reading whole", "searchAsOfKeywordQuery inlined reading whole")},
-	{"Meaning", searchAtACutStatementsNamed("searchAsOfMeaningQuery ranking first", "searchAsOfMeaningQuery reading whole")},
-	{"MeaningScoped", searchAtACutStatementsNamed("searchAsOfMeaningScopedQuery ranking first", "searchAsOfMeaningScopedQuery reading whole")},
+	{"MeaningRanking", searchAtACutStatementsNamed("searchAsOfMeaningQuery ranking first")},
+	{"MeaningReadingWhole", searchAtACutStatementsNamed("searchAsOfMeaningQuery reading whole")},
+	{"MeaningScopedRanking", searchAtACutStatementsNamed("searchAsOfMeaningScopedQuery ranking first")},
+	{"MeaningScopedReadingWhole", searchAtACutStatementsNamed("searchAsOfMeaningScopedQuery reading whole")},
 }
 
 // searchAtACutPartCases are the parts' cases, in searchAtACutParts' order.
 var searchAtACutPartCases = []func(*testing.T){
 	TestASearchAtACutAnswersMainsRowsOrderTotalAndReachableKeywordRanking,
 	TestASearchAtACutAnswersMainsRowsOrderTotalAndReachableKeywordReadingWhole,
-	TestASearchAtACutAnswersMainsRowsOrderTotalAndReachableMeaning,
-	TestASearchAtACutAnswersMainsRowsOrderTotalAndReachableMeaningScoped,
+	TestASearchAtACutAnswersMainsRowsOrderTotalAndReachableMeaningRanking,
+	TestASearchAtACutAnswersMainsRowsOrderTotalAndReachableMeaningReadingWhole,
+	TestASearchAtACutAnswersMainsRowsOrderTotalAndReachableMeaningScopedRanking,
+	TestASearchAtACutAnswersMainsRowsOrderTotalAndReachableMeaningScopedReadingWhole,
 }
 
 // searchAtACutPartProblems names each shape that not exactly one part holds and each part that holds
@@ -3048,13 +3054,25 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachableKeywordReadingWhole(
 }
 
 // If this test fails because it is brittle, delete it.
-func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachableMeaning(t *testing.T) {
+func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachableMeaningRanking(t *testing.T) {
 	t.Parallel()
 	searchAtACutAnswersMains(t)
 }
 
 // If this test fails because it is brittle, delete it.
-func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachableMeaningScoped(t *testing.T) {
+func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachableMeaningReadingWhole(t *testing.T) {
+	t.Parallel()
+	searchAtACutAnswersMains(t)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachableMeaningScopedRanking(t *testing.T) {
+	t.Parallel()
+	searchAtACutAnswersMains(t)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachableMeaningScopedReadingWhole(t *testing.T) {
 	t.Parallel()
 	searchAtACutAnswersMains(t)
 }
@@ -3122,13 +3140,16 @@ func searchAtACutAnswersMains(t *testing.T) {
 	}
 	var cases []cutCase
 	var oracle []searchAtACutRead
-	for _, shape := range searchAtACutShapes(word, project, since) {
+	shapes := searchAtACutShapes(word, project, since)
+	readsMeaning := slices.ContainsFunc(shapes, func(shape searchAtACutShape) bool { return shape.statement.meaning && part.holds(shape) })
+	for _, shape := range shapes {
 		// The unfiltered first page of main's unscoped meaning statement checks the world each meaning
 		// comparison rests on: that main finds the other project's message, and that the document and
-		// comment arms change its answer. Each part checks its own world, so a part that does not hold
-		// such a shape still reads main's answer to it, with no subtest.
+		// comment arms change its answer. Each part that compares by meaning checks its own world, so
+		// such a part that does not hold one of these shapes still reads main's answer to it, with no
+		// subtest.
 		held := part.holds(shape)
-		if !held && !(shape.statement.meaning && !shape.statement.scoped && shape.unfiltered) {
+		if !held && !(readsMeaning && shape.statement.meaning && !shape.statement.scoped && shape.unfiltered) {
 			continue
 		}
 		statement, parameters := shape.statement, shape.parameters
