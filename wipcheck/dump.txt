@@ -1,0 +1,21 @@
+package verify
+
+import (
+	"os"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestZZDumpTheScan(t *testing.T) {
+	m := loadModule(t, moduleRoot(t))
+	s := m.scan(t)
+	slices.Sort(s.judged)
+	slices.Sort(s.translated)
+	slices.Sort(s.findings)
+	out := strings.Join(s.judged, "\n") + "\n== translated\n" + strings.Join(s.translated, "\n") + "\n== findings\n" + strings.Join(s.findings, "\n")
+	t.Logf("judged %d translated %d findings %d kept %d refused %d", len(s.judged), len(s.translated), len(s.findings), s.kept, s.refused)
+	if err := os.WriteFile(os.Getenv("SCAN_DUMP"), []byte(out), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

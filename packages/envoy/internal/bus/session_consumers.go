@@ -1099,10 +1099,10 @@ func withoutContained(subjects []string) []string {
 }
 
 func filterIntersection(a, b string) string {
-	left, right := strings.Split(a, "."), strings.Split(b, ".")
-	if !tokensOverlap(left, right) {
+	if !subjectsOverlap(a, b) {
 		return ""
 	}
+	left, right := strings.Split(a, "."), strings.Split(b, ".")
 	for i := range left {
 		switch {
 		case left[i] == ">":
