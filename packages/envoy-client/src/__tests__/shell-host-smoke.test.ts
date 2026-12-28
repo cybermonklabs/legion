@@ -20,6 +20,7 @@ import {
   stopAllCommands,
   stopSessionCommands,
 } from "../shell-host";
+import { until } from "@legion/test-fixtures/wait";
 
 function scratch(): string {
   return mkdtempSync(join(tmpdir(), "shell-smoke-"));
@@ -32,6 +33,22 @@ function alive(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+async function readChildPid(pidFile: string): Promise<number> {
+  return until("child PID file", async () => {
+    try {
+      const pidStr = await Bun.file(pidFile).text();
+      const pid = parseInt(pidStr.trim(), 10);
+      return isNaN(pid) ? undefined : pid;
+    } catch {
+      return undefined;
+    }
+  });
+}
+
+async function awaitProcessExit(pid: number): Promise<void> {
+  await until("child process exit", () => !alive(pid));
 }
 
 const defaultShellConfig: ShellConfig = {
@@ -95,9 +112,6 @@ function makeHostState(host: HostKind, cwd: string): HostState {
 const HOSTS: HostKind[] = ["pi", "claude", "codex"];
 
 
-// ---------------------------------------------------------------------------
-// Per-host smoke tests
-// ---------------------------------------------------------------------------
 
 describe.each(HOSTS)("host %s: shell smoke", (host) => {
   let directory: string;
@@ -113,7 +127,6 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
     rmSync(directory, { recursive: true, force: true });
   });
 
-  // --- idle session: runs command, preserves output, next-turn context -----
 
   test("idle: runs ! command and returns output", async () => {
     const adapter = makeHostAdapter(host, hostState);
@@ -167,7 +180,6 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
     expect(outcome.result?.output).toBe("no_turn");
   });
 
-  // --- viewer stream: Dispatch reply carries the report --------------------
 
   test("viewer stream: report is in outcome for Dispatch reply", async () => {
     const adapter = makeHostAdapter(host, hostState);
@@ -179,7 +191,6 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
       { messageId: "msg_viewer" },
     );
     expect(outcome.report).toContain("viewer_sees_this");
-    // The report is what the router posts as the Dispatch reply.
     expect(outcome.refusal).toBeUndefined();
   });
 
@@ -203,7 +214,6 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
     expect(reports[0].messageId).toBe(`msg_${host}_123`);
   });
 
-  // --- context injection: exactly one, zero model turn --------------------
 
   test("context injection: onContextInject fires exactly once when session is open", async () => {
     const injections: { sessionId: string; report: string; messageId: string }[] = [];
@@ -226,7 +236,6 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
   });
 
   test("context injection: control — not called when session closed (withheld)", async () => {
-    // Control: same callback that fires above does NOT fire when session closes.
     const injections: string[] = [];
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>();
     const adapter = makeHostAdapter(host, hostState, {
@@ -249,22 +258,13 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
   });
 
   test("context injection: zero model turn — the shell path returns acceptedKind command", () => {
-    // The shell detection path returns acceptedKind: "command", which means
-    // no deliver() call (no session.message with kind "person") is made.
-    // The only external call is through onContextInject, which the host
-    // must implement without triggering a turn.  This test verifies that
-    // the shellCommandFrom detection produces a command, and the router
-    // treats it as acceptedKind: "command" (no turn trigger).
     const command = shellCommandFrom("!ls -la");
     expect(command).toBe("ls -la");
-    // Commands that DO NOT start with ! return undefined and go through
-    // the normal turn path (which triggers a model turn via deliver).
     expect(shellCommandFrom("ls -la")).toBeUndefined();
     expect(shellCommandFrom("/help")).toBeUndefined();
     expect(shellCommandFrom("hello world")).toBeUndefined();
   });
 
-  // --- active session: busy refusal, sequential allowed --------------------
 
   test("active: refuses concurrent shell command", async () => {
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>();
@@ -316,7 +316,6 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
     expect(second.result?.output).toBe("second_cmd");
   });
 
-  // --- lifecycle: withheld, stop, timeout, shutdown, stale, moved ----------
 
   test("withheld: output withheld when session closes during command", async () => {
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>();
@@ -412,7 +411,6 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
     expect(refusal!.reason).toBe("moved");
   });
 
-  // --- descendant termination: child processes killed on stop ---------------
 
   test("descendant termination: descendants killed at shutdown", async () => {
     const pidFile = join(directory, `child-${host}.pid`);
@@ -432,26 +430,14 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
     );
     await started;
 
-    let childPid: number | undefined;
-    for (let i = 0; i < 20; i++) {
-      try {
-        const pidStr = await Bun.file(pidFile).text();
-        childPid = parseInt(pidStr.trim(), 10);
-        if (!isNaN(childPid)) break;
-      } catch {}
-      await Bun.sleep(25); // real-time: waiting for child process to write its PID
-    }
+    const childPid = await readChildPid(pidFile);
 
     stopAllCommands();
     await running;
 
-    if (childPid !== undefined && !isNaN(childPid)) {
-      await Bun.sleep(50); // real-time: kernel cleanup of killed process group
-      expect(alive(childPid)).toBe(false);
-    }
+    await awaitProcessExit(childPid);
   });
 
-  // --- project switch: command uses current working directory ---------------
 
   test("project switch: command uses current working directory", async () => {
     const projectA = mkdtempSync(join(tmpdir(), `${host}-project-a-`));
@@ -482,9 +468,6 @@ describe.each(HOSTS)("host %s: shell smoke", (host) => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// Cross-host isolation
-// ---------------------------------------------------------------------------
 
 describe("cross-host isolation", () => {
   let directory: string;

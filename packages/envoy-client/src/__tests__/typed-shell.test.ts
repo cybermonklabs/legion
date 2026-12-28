@@ -28,6 +28,7 @@ import {
   stopAllCommands,
   stopSessionCommands,
 } from "../shell-host";
+import { until } from "@legion/test-fixtures/wait";
 
 function scratch(): string {
   return mkdtempSync(join(tmpdir(), "shared-shell-test-"));
@@ -40,6 +41,22 @@ function alive(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+async function readChildPid(pidFile: string): Promise<number> {
+  return until("child PID file", async () => {
+    try {
+      const pidStr = await Bun.file(pidFile).text();
+      const pid = parseInt(pidStr.trim(), 10);
+      return isNaN(pid) ? undefined : pid;
+    } catch {
+      return undefined;
+    }
+  });
+}
+
+async function awaitProcessExit(pid: number): Promise<void> {
+  await until("child process exit", () => !alive(pid));
 }
 
 const testShellConfig: ShellConfig = {
@@ -564,25 +581,12 @@ describe("active vs idle session scenarios", () => {
     );
     await commandStarted;
 
-    // Integration test: wait briefly for the child to write its PID file
-    let childPid: number | undefined;
-    for (let i = 0; i < 20; i++) {
-      try {
-        const pidStr = await Bun.file(pidFile).text();
-        childPid = parseInt(pidStr.trim(), 10);
-        if (!isNaN(childPid)) break;
-      } catch {}
-      await Bun.sleep(25); // real-time poll for PID file from a separate process
-    }
+    const childPid = await readChildPid(pidFile);
 
     stopSessionCommands("ses_child_cleanup");
     await running;
 
-    if (childPid !== undefined && !isNaN(childPid)) {
-      // Brief wait for the kernel to reap the killed child
-      await Bun.sleep(50); // real-time: kernel cleanup of a killed process group
-      expect(alive(childPid)).toBe(false);
-    }
+    await awaitProcessExit(childPid);
   });
 
   test("onCommandStarted and onReport callbacks fire", async () => {
