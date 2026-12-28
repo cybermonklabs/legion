@@ -5,12 +5,15 @@ The `return-and-back` schedule of the [relay proof](../host-records-relay.md) ru
 A pod's own way back is `rollback/new-old-new` of the [pod proof](../host-records-pod-kind.md).
 
 On each build the session handles a session's message and a person's message.
+Under the head for the first time, each message has one row.
 Back on the base release, it follows a second topic and leaves the first one, both with the plugin's own tools.
-While it is away, one post is stored on each topic.
+The base release reads only its own list, so it shows a message that the head handled once more when it comes again.
+The schedule brings one such message there and waits for its second row, so that the comparison under the head again has a repeated message in it.
+While the session is away, one post is stored on each topic.
 
 Under the head again, the schedule requires:
 
-- each of the six messages stands in one row, also when it comes again through the stream and straight to the host
+- each of the six messages has as many rows as before this second upgrade, also when it comes again through the stream and straight to the host
 
 - the post on the second topic shows once, and the post on the topic that the agent left does not show
 

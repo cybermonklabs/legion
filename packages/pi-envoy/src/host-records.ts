@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
-  attemptKey,
+  findRepeat,
   type HandledIdentity,
   HandledIdentitySchema,
-  identitiesMatch,
+  heldAs,
+  namesOf,
 } from "@legion/envoy-client/host/identity";
 import { identityFromCard } from "@legion/envoy-client/host/legacy-takeover";
 import {
@@ -14,6 +15,7 @@ import {
   createRecordProjection,
   type DurableEffect,
   type DurableReceipt,
+  type FoundRow,
   type HostRead,
   type HostRecord,
   type HostRecordKind,
@@ -120,8 +122,13 @@ function entryRow(binding: Binding, entry: object, ordinal: number): RowReferenc
   };
 }
 
-const wordsOf = (content: unknown): string | undefined =>
-  readInboundCard(cardText(content))?.words?.text;
+/** When the entry was written, which is when the agent saw it, or nothing where it names no time. */
+export function entryTime(entry: unknown): number | undefined {
+  const at = Date.parse(stringField(entry, "timestamp") ?? "");
+  return Number.isNaN(at) ? undefined : at;
+}
+
+const wordsOf = (content: unknown): string | undefined => readInboundCard(cardText(content))?.said;
 
 export function cardDetails(identity: HandledIdentity, content: unknown): HandledIdentity {
   if (identity.words === undefined || wordsOf(content) !== identity.words) return identity;
@@ -152,12 +159,14 @@ const field = (holder: unknown, key: string): unknown =>
 interface CardKeys {
   readonly event?: string | undefined;
   readonly dedupe?: string | undefined;
+  readonly publication?: string | undefined;
   readonly person?: string | undefined;
 }
 
-const keysOf = ({ event, dedupe, person }: CardKeys): readonly string[] => [
+const keysOf = ({ event, dedupe, publication, person }: CardKeys): readonly string[] => [
   ...(event === undefined ? [] : [`event:${event}`]),
   ...(dedupe === undefined ? [] : [`dedupe:${dedupe}`]),
+  ...(publication === undefined ? [] : [`publication:${publication}`]),
   ...(person === undefined ? [] : [`person:${person}`]),
 ];
 
@@ -167,6 +176,7 @@ function storedCardKeys(card: object): readonly string[] {
   return keysOf({
     event: stringField(kept, "eventId") ?? stringField(details, "event_id") ?? cardEvent,
     dedupe: stringField(kept, "dedupeKey") ?? stringField(details, "dedupe_key"),
+    publication: stringField(kept, "publicationDigest"),
     person: stringField(field(kept, "person"), "id"),
   });
 }
@@ -223,6 +233,16 @@ function identityIn(records: readonly HostRecord[]): HandledIdentity | undefined
   return undefined;
 }
 
+interface AcceptedPost {
+  readonly identity: HandledIdentity;
+  readonly ordinal: number;
+}
+
+interface ShownRow {
+  readonly shown: HandledIdentity;
+  readonly stored: StoredRow;
+}
+
 interface Fold {
   length: number;
   tip: unknown;
@@ -232,7 +252,8 @@ interface Fold {
   readonly cards: StoredRow[];
   readonly cardsByKey: Map<string, StoredRow[]>;
   readonly tagged: Map<string, StoredRow[]>;
-  readonly accepted: Map<string, { readonly attempt: string; readonly ordinal: number }[]>;
+  readonly accepted: Map<string, AcceptedPost[]>;
+  readonly acceptedNames: Map<string, string[]>;
   readonly unconfirmed: Map<string, RowReference>;
   lastRecord: RowReference | undefined;
   olderEntries: number;
@@ -291,6 +312,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     cardsByKey: new Map(),
     tagged: new Map(),
     accepted: new Map(),
+    acceptedNames: new Map(),
     unconfirmed: new Map(),
     lastRecord: undefined,
     olderEntries: 0,
@@ -305,10 +327,9 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       if (stringField(record, "kind") !== "acceptance-attempt") continue;
       const identity = HandledIdentitySchema.safeParse(field(field(record, "payload"), "identity"));
       if (!identity.success || identity.data.person === undefined) continue;
-      const attempt = attemptKey(identity.data);
-      if (attempt !== undefined) {
-        push(into.accepted, identity.data.person.id, { attempt, ordinal });
-      }
+      const { id: post } = identity.data.person;
+      push(into.accepted, post, { identity: identity.data, ordinal });
+      for (const { text } of namesOf(identity.data)) push(into.acceptedNames, text, post);
     }
     const applied = into.projection.append(records as readonly (string | HostRecord)[]);
     if (applied.kind === "unavailable") into.failure = applied;
@@ -403,34 +424,57 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     }
   };
 
-  const typedRow = (into: Fold, identity: HandledIdentity): RowReference | undefined => {
-    const attempt = attemptKey(identity);
-    const person = identity.person;
-    if (attempt === undefined || !isTargetedPost(person)) return undefined;
-    const accepted = into.accepted.get(person.id) ?? [];
-    const index = accepted.findLastIndex((entry) => entry.attempt === attempt);
-    const from = accepted[index]?.ordinal;
-    if (from === undefined) return undefined;
-    const until = accepted[index + 1]?.ordinal ?? Number.POSITIVE_INFINITY;
-    return into.tagged.get(person.id)?.find(({ row }) => {
-      const { ordinal } = entryLocation(row);
-      return ordinal > from && ordinal < until;
-    })?.row;
+  const typedRows = (into: Fold, identity: HandledIdentity): readonly ShownRow[] => {
+    const posts = new Set(
+      namesOf(identity).flatMap(({ text }) => into.acceptedNames.get(text) ?? [])
+    );
+    return [...posts].flatMap((id) => {
+      const accepted = into.accepted.get(id) ?? [];
+      return accepted.flatMap(({ identity: shown, ordinal: from }, index): ShownRow[] => {
+        if (!isTargetedPost(shown.person)) return [];
+        const until = accepted[index + 1]?.ordinal ?? Number.POSITIVE_INFINITY;
+        const stored = into.tagged.get(id)?.find(({ row }) => {
+          const { ordinal } = entryLocation(row);
+          return ordinal > from && ordinal < until;
+        });
+        return stored === undefined ? [] : [{ shown, stored }];
+      });
+    });
   };
 
-  const shownRow = (into: Fold, identity: HandledIdentity): RowReference | undefined => {
+  const cardRows = (into: Fold, identity: HandledIdentity): readonly ShownRow[] => {
     const keys = keysOf({
       event: identity.eventId,
       dedupe: identity.dedupeKey,
+      publication: identity.publicationDigest,
       person: identity.person?.id,
     });
-    for (const key of keys) {
-      for (const { entry, row } of into.cardsByKey.get(key) ?? []) {
-        const shown = cardIdentity(binding.sessionId, entry);
-        if (shown !== undefined && identitiesMatch(shown, identity)) return row;
-      }
-    }
-    return undefined;
+    const cards = new Set(keys.flatMap((key) => into.cardsByKey.get(key) ?? []));
+    return [...cards].flatMap((stored): ShownRow[] => {
+      const shown = cardIdentity(binding.sessionId, stored.entry);
+      return shown === undefined ? [] : [{ shown, stored }];
+    });
+  };
+
+  const search = async (
+    address: Binding,
+    identity: HandledIdentity,
+    now: number
+  ): Promise<FoundRow> => {
+    const refused = await hostRecordsProof("findRow", { binding, identity });
+    if (refused !== undefined) return refused;
+    const walked = await walk(address);
+    if (walked.kind !== "found") return walked;
+    const found = findRepeat(
+      [...typedRows(walked.value, identity), ...cardRows(walked.value, identity)],
+      ({ shown, stored }) => heldAs(shown, entryTime(stored.entry) ?? Date.now()),
+      identity,
+      now
+    );
+    if (found === undefined) return { kind: "absent" };
+    const { entry, row } = found.stored;
+    foundFor.set(row, identity);
+    return { kind: "found", value: row, seenAt: entryTime(entry) };
   };
 
   const reader = {
@@ -440,16 +484,8 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
       const walked = await walk(address);
       return walked.kind === "found" ? walked.value.projection.read() : walked;
     },
-    async findRow(address: Binding, identity: HandledIdentity): Promise<HostRead<RowReference>> {
-      const refused = await hostRecordsProof("findRow", { binding, identity });
-      if (refused !== undefined) return refused;
-      const walked = await walk(address);
-      if (walked.kind !== "found") return walked;
-      const row = typedRow(walked.value, identity) ?? shownRow(walked.value, identity);
-      if (row === undefined) return { kind: "absent" };
-      foundFor.set(row, identity);
-      return { kind: "found", value: row };
-    },
+    findRow: (address: Binding, identity: HandledIdentity) => search(address, identity, Infinity),
+    findRepeat: search,
   };
 
   const prepare = async (
@@ -543,6 +579,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
           row,
           receipt: entryReceipt(row),
           confirmedAt: Date.now(),
+          seenAt: entryTime(entries[ordinal]),
         },
       };
     };
@@ -657,7 +694,8 @@ export function recordedCardTimes(entry: unknown): readonly (readonly [string, n
     const event = stringField(field(payload, "identity"), "eventId");
     const outcome = field(payload, "outcome");
     const effect = field(outcome, "effect") ?? field(field(outcome, "evidence"), "effect");
-    const at = field(effect, "confirmedAt") ?? field(outcome, "writtenAt");
+    const at =
+      field(effect, "seenAt") ?? field(effect, "confirmedAt") ?? field(outcome, "writtenAt");
     if (event !== undefined && typeof at === "number") times.push([event, at]);
   }
   return times;

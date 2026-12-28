@@ -34,6 +34,7 @@ export function frameIdentity(
 ): HandledIdentity {
   const { envelope, delivery } = rendered;
   const source = named(envelope?.source) ?? "envoy";
+  const senderSession = named(envelope?.source_session);
   const sourceEventId = named(envelope?.source_event_id);
   const dedupeKey = named(envelope?.dedupe_key);
   const edited = delivery === undefined ? undefined : editedAt(envelope?.payload);
@@ -52,15 +53,14 @@ export function frameIdentity(
   return {
     sessionId,
     source,
-    ...(source === "agent" || source === "envoy"
+    ...(rendered.skip ? { silent: true } : {}),
+    ...(source === "agent" ||
+    source === "envoy" ||
+    (source !== "dispatch" && senderSession !== undefined)
       ? {
           sessionMail: true,
-          sender: envelope?.source_session ?? source,
-          words:
-            readInboundCard(rendered.content)?.words?.text ??
-            envelope?.payload ??
-            envelope?.payload_summary ??
-            rendered.content,
+          sender: senderSession ?? source,
+          words: readInboundCard(rendered.content)?.said ?? rendered.content,
         }
       : {}),
     eventId:

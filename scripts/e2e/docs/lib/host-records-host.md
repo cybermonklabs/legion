@@ -15,6 +15,8 @@ Claude pods run the pinned native optional-package binary directly because `npm 
 They create a gVisor Sandbox with disposable disk, agent/DSN ConfigMap and optional read-only credential Secret.
 The launcher handshake must name the run token and a pod UID present in the isolated cluster.
 Resume obtains saved transcript or journal state from SQL rather than retaining the previous pod's disk.
+`sessionDatabase` sends one pod's launcher to the session database by another address, such as a [database route](host-records-database-gate.md).
+`pluginData` names the plugin's data directory below Claude Code's configuration directory.
 
 A start waits until the listener lists another plugin process for the session than before it (`registeredProcess`, `newRegistration`), by the registration's `client_instance_id`.
 The listener goes on listing a killed process, so its answer alone does not say that the new one runs.

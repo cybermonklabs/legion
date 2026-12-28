@@ -23,6 +23,7 @@ import {
   type RecordView,
   type RowReference,
   sameBinding,
+  type Unavailable,
 } from "@legion/envoy-client/host/records"
 import { hostRecordsProof } from "./host-records-proof"
 
@@ -30,12 +31,24 @@ export interface HostFileRecordsOptions {
   readonly file: string
   readonly binding: Binding
   readonly journal: () => Promise<HostRead<JournalIdentity>>
-  readonly findRow: (binding: Binding, identity: HandledIdentity) => Promise<HostRead<RowReference>>
-  readonly confirmRow: (binding: Binding, row: RowReference) => Promise<HostRead<DurableEffect>>
+  /** Answers both row questions of the reader. `asOf` is `Infinity` for the message's own line. */
+  readonly findRow: (
+    binding: Binding,
+    identity: HandledIdentity,
+    asOf: number,
+  ) => Promise<HostRead<RowReference>>
+  readonly confirmRows: (
+    binding: Binding,
+    rows: readonly RowReference[],
+  ) => Promise<HostRead<readonly DurableEffect[]>>
   readonly confirmRecords?: (prefix: RecordPrefixReference) => Promise<HostRead<DurableReceipt>>
   readonly steps?: HostFileSteps | undefined
 }
 export interface HostFileRecords extends ConfirmedHostRecords {
+  confirmRows(
+    binding: Binding,
+    rows: readonly RowReference[],
+  ): Promise<HostRead<readonly DurableEffect[]>>
   ensureMetadata(): Promise<HostRead<{ readonly secret: string }>>
   readRaw(): Promise<HostRead<string>>
   recoverLegacyRecords(records: readonly HostRecord[]): Promise<HostWrite>
@@ -124,18 +137,20 @@ export function withHostFileLock<T>(
   path: string,
   operation: (lock: FileHandle) => Promise<T>,
   steps?: HostFileSteps,
+  makeDirectory = true,
 ): Promise<T> {
   return steps === undefined
-    ? lockedStep(path, operation, () => undefined)
-    : steps.run(() => lockedStep(path, operation, steps.check))
+    ? lockedStep(path, operation, () => undefined, makeDirectory)
+    : steps.run(() => lockedStep(path, operation, steps.check, makeDirectory))
 }
 
 async function lockedStep<T>(
   path: string,
   operation: (lock: FileHandle) => Promise<T>,
   check: () => void,
+  makeDirectory: boolean,
 ): Promise<T> {
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+  if (makeDirectory) await mkdir(dirname(path), { recursive: true, mode: 0o700 })
   let created = false
   const lock = await open(
     `${path}.lock`,
@@ -190,6 +205,7 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
   const binding = { ...options.binding }
   const path = resolve(options.file)
   let cached: FileState | undefined
+  let recordSeen = false
   let confirmedPrefix: DurableReceipt | undefined
   let lane: Promise<unknown> = Promise.resolve()
   const lookupIdentities = new Map<string, HandledIdentity>()
@@ -202,8 +218,9 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
     kind: "unavailable" as const,
     reason: messageFor(error),
   })
+  const lost = (reason: string): Unavailable => ({ kind: "unavailable", reason, lost: true })
   const locked = <T>(operation: (lock: FileHandle) => Promise<T>) =>
-    withHostFileLock(path, operation, options.steps)
+    withHostFileLock(path, operation, options.steps, !recordSeen)
 
   async function scan(lock: FileHandle, repair: boolean): Promise<HostRead<FileDraft>> {
     const initialized = (await lock.stat()).size !== 0
@@ -213,8 +230,8 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
     } catch (error) {
       if (!hasErrnoCode(error, "ENOENT")) throw error
       cached = undefined
-      return initialized
-        ? unavailable(new Error("Initialized host record file is missing"))
+      return initialized || recordSeen
+        ? lost("Initialized host record file is missing")
         : { kind: "absent" }
     }
     try {
@@ -270,8 +287,10 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
           return unavailable(new Error("Host record metadata is corrupt"))
         secret = value
       }
-      if (secret === undefined && (initialized || pending.length !== 0))
+      if (secret === undefined && pending.length !== 0)
         return unavailable(new Error("Initialized host record metadata is missing"))
+      if (secret === undefined && (initialized || recordSeen))
+        return lost("Initialized host record file holds no whole record")
       if (repair && complete !== stamp.size) await file.truncate(complete)
       if (completeBytes !== 0 || (repair && complete !== stamp.size)) await file.sync()
       if (!initialized && secret === undefined) return { kind: "absent" }
@@ -290,6 +309,7 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
         completeBytes >= 4096
           ? Buffer.from(bytes.subarray(-4096))
           : Buffer.concat([previous?.anchor ?? Buffer.alloc(0), bytes]).subarray(-4096)
+      recordSeen ||= secret !== undefined
       return {
         kind: "found",
         value: {
@@ -346,7 +366,8 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
       let startOffset = 0
       if (!created) {
         const existing = await file.readFile()
-        if (!existing.every((byte) => byte === 10)) {
+        startOffset = existing.lastIndexOf(10) + 1
+        if (!existing.subarray(0, startOffset).every((byte) => byte === 10)) {
           return unavailable(
             new Error(
               imports !== undefined
@@ -355,7 +376,7 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
             ),
           )
         }
-        startOffset = existing.length
+        await file.truncate(startOffset)
       }
       await writeAll(file, Buffer.from(lines.join("")), startOffset)
       await file.sync()
@@ -522,6 +543,56 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
       : committed
   }
 
+  async function confirmRows(
+    address: Binding,
+    rows: readonly RowReference[],
+  ): Promise<HostRead<readonly DurableEffect[]>> {
+    if (!sameBinding(binding, address) || rows.some((row) => !sameBinding(binding, row.binding)))
+      return unavailable(new Error("Row confirmation belongs to another binding"))
+    if (rows.length === 0) return { kind: "found", value: [] }
+    try {
+      const points = rows.map((row) => {
+        const identity = lookupIdentities.get(JSON.stringify(row))
+        return { binding, row, ...(identity === undefined ? {} : { identity }) }
+      })
+      for (const point of points) {
+        const controlled = await hostRecordsProof("confirmRow", point)
+        if (controlled !== undefined) return controlled
+      }
+      const confirmed = await options.confirmRows(address, rows)
+      if (confirmed.kind !== "found") return confirmed
+      for (const point of points) {
+        const after = await hostRecordsProof("after-confirmRow", point)
+        if (after !== undefined) return after
+        lookupIdentities.delete(JSON.stringify(point.row))
+      }
+      return confirmed
+    } catch (error) {
+      return unavailable(error)
+    }
+  }
+
+  async function search(
+    address: Binding,
+    identity: HandledIdentity,
+    asOf: number,
+  ): Promise<HostRead<RowReference>> {
+    if (!sameBinding(binding, address) || identity.sessionId !== binding.sessionId)
+      return unavailable(new Error("Row lookup belongs to another binding"))
+    try {
+      const controlled = await hostRecordsProof("findRow", { binding, identity })
+      if (controlled !== undefined) return controlled
+      const found = await options.findRow(address, identity, asOf)
+      if (found.kind === "found" && process.env["LEGION_HOST_RECORDS_PROOF_DIR"]) {
+        const { words: _words, sender: _sender, ...sanitized } = identity
+        lookupIdentities.set(JSON.stringify(found.value), sanitized)
+      }
+      return found
+    } catch (error) {
+      return unavailable(error)
+    }
+  }
+
   return {
     capability: "confirmed",
     async read(address) {
@@ -576,38 +647,16 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
         return unavailable(error)
       }
     },
-    async findRow(address, identity) {
-      if (!sameBinding(binding, address) || identity.sessionId !== binding.sessionId)
-        return unavailable(new Error("Row lookup belongs to another binding"))
-      try {
-        const controlled = await hostRecordsProof("findRow", { binding, identity })
-        if (controlled !== undefined) return controlled
-        const found = await options.findRow(address, identity)
-        if (found.kind === "found" && process.env["LEGION_HOST_RECORDS_PROOF_DIR"]) {
-          const { words: _words, sender: _sender, ...sanitized } = identity
-          lookupIdentities.set(JSON.stringify(found.value), sanitized)
-        }
-        return found
-      } catch (error) {
-        return unavailable(error)
-      }
-    },
+    findRow: (address, identity) => search(address, identity, Infinity),
+    findRepeat: search,
+    confirmRows,
     async confirmRow(address, row) {
-      if (!sameBinding(binding, address) || !sameBinding(binding, row.binding))
-        return unavailable(new Error("Row confirmation belongs to another binding"))
-      try {
-        const identity = lookupIdentities.get(JSON.stringify(row))
-        const point = { binding, row, ...(identity === undefined ? {} : { identity }) }
-        const controlled = await hostRecordsProof("confirmRow", point)
-        if (controlled !== undefined) return controlled
-        const confirmed = await options.confirmRow(address, row)
-        if (confirmed.kind !== "found") return confirmed
-        const after = await hostRecordsProof("after-confirmRow", point)
-        if (after === undefined) lookupIdentities.delete(JSON.stringify(row))
-        return after ?? confirmed
-      } catch (error) {
-        return unavailable(error)
-      }
+      const confirmed = await confirmRows(address, [row])
+      if (confirmed.kind !== "found") return confirmed
+      const [effect] = confirmed.value
+      return effect === undefined
+        ? unavailable(new Error("Row confirmation names no row"))
+        : { kind: "found", value: effect }
     },
   }
 }

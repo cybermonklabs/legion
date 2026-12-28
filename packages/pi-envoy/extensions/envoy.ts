@@ -27,7 +27,6 @@ import {
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
   GITHUB_TOPIC_PREFIX,
-  githubNamedOnlyKind,
   LISTENER_CALL_ATTEMPTS,
   LISTENER_CALL_RETRY_DELAY_MS,
   LISTENER_CALL_TIMEOUT_MS,
@@ -41,8 +40,6 @@ import {
   ROLE_TOPIC_PREFIX,
   SHELL_INPUT_CAPABILITY,
   slackTopicChannel,
-  topicForms,
-  topicNamesGithubKind,
   zodSchemaApi,
 } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY, shellCommandFrom } from "@legion/contracts/agent-stream";
@@ -58,7 +55,6 @@ import {
   type ConsumerFrame,
   type ConsumerGapNotice,
   createConsumerDelivery,
-  FOLLOW_CLOCK_ALLOWANCE_MS,
   gapNoticeText,
   type RefusalClass,
 } from "@legion/envoy-client/consumer-delivery";
@@ -128,10 +124,17 @@ import {
   messageFor,
   natsFailureReason,
 } from "@legion/envoy-client/errors";
+import {
+  FOLLOW_CLOCK_ALLOWANCE_MS,
+  type Follow,
+  isFollowedMail,
+  isForMainConversation,
+} from "@legion/envoy-client/host/follows";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
-import type { HandledIdentity } from "@legion/envoy-client/host/identity";
+import { attemptKey, type HandledIdentity } from "@legion/envoy-client/host/identity";
 import { decideCommand } from "@legion/envoy-client/host/legacy-takeover";
-import type { DeliveryWork, RecordView } from "@legion/envoy-client/host/records";
+import type { CommandPayload, DeliveryWork, RecordView } from "@legion/envoy-client/host/records";
+import { type SavedFollows, savedFollows } from "@legion/envoy-client/host/saved-follows";
 import type { InboundSubscription } from "@legion/envoy-client/inbound-connection";
 import {
   type InboundUnavailable,
@@ -182,7 +185,6 @@ import {
   rememberedTopics,
   replayFollowedSubjects,
   shortKeysForRetry,
-  subjectsOverlap,
   warningsForNamedTopics,
 } from "@legion/envoy-client/stream-topics";
 import { readTmuxPlace } from "@legion/envoy-client/tmux-place";
@@ -288,12 +290,14 @@ import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import {
   acceptUnlessStopped,
   OMP_STOP_NOT_KNOWN,
-  readStopOutcome,
+  readAttempt,
+  type ShownAttempt,
   STOP_NOT_SAVED,
   STOP_NOT_SAVED_COMMAND,
   type StopOutcome,
   type StoppedUserTurn,
   StopUnreadError,
+  stopOutcome,
   untoldWithdrawals,
 } from "@legion/pi-shared/stop-told";
 import {
@@ -327,7 +331,7 @@ import {
   type CommandReceipt,
   commandReceipts,
   readLateCommandReceipt,
-  recordLateCommandReceipt,
+  startedReceipt,
 } from "../src/dispatch-command-receipts";
 import { withDispatchFirst } from "../src/dispatch-first";
 import { sessionDispatchClient } from "../src/dispatch-session";
@@ -359,7 +363,6 @@ import {
   noticeDetails,
   type RecordRuntime,
 } from "../src/record-runtime";
-import { type SavedFollows, savedFollows } from "../src/record-takeover";
 import { registrationProofStore } from "../src/registration-proof";
 import {
   createRegistrationState,
@@ -886,15 +889,8 @@ const failedOutcome = (reason: string): HandledOutcome => ({
   reason,
 });
 
-function commandNotKnownReply(state: CommandReceipt["state"] | undefined): string {
-  if (state === "shell-started") {
-    return "Pi launched the shell for this command. The original delivery ended before Dispatch confirmed its result. The result is unknown. Pi did not run the command again.";
-  }
-  if (state === "shell-launching") {
-    return "Pi could not confirm whether the shell command started. The result is unknown. Pi did not run the command again.";
-  }
-  return "This session cannot tell whether the command ran before. The result is unknown. Pi did not run it now. Send it as a new message to run it.";
-}
+const COMMAND_NOT_KNOWN_REPLY =
+  "This session cannot tell whether the command ran before. The result is unknown. Pi did not run it now. Send it as a new message to run it.";
 
 const WRITTEN_WAIT_MS = 1_000;
 
@@ -915,8 +911,16 @@ interface RelayDeliveryClaim extends TurnClaim {
   handoff(work: () => Promise<void>): Promise<void>;
 }
 
+type CommandKind = "shell" | "slash";
+type StartCommand = (kind: CommandKind, text: string) => Promise<void>;
+
 interface HandoffAcceptance extends AcceptedUserTurnDelivery {
-  readonly neverRuns?: true;
+  readonly resumed?: true;
+}
+
+interface FrameCommand {
+  readonly isCommand: boolean;
+  readonly start: StartCommand;
 }
 
 interface MovableBtw {
@@ -965,7 +969,7 @@ interface EnvoyExtensionState {
   settledDuringCheck: AskSettle | undefined;
   askCheckAbort: AbortController | undefined;
   legionManagedTranscript: boolean;
-  dispatchCommands: Map<string, CommandReceipt>;
+  olderCommands: ReadonlyMap<string, CommandReceipt>;
   stopDirectRosterWatch: (() => void) | undefined;
   hasRelayedSubagentTopics: boolean;
   shortRegistry: { sessionID: string; keys: Map<string, string> } | undefined;
@@ -1008,7 +1012,7 @@ function newEnvoyExtensionState(): EnvoyExtensionState {
     settledDuringCheck: undefined,
     askCheckAbort: undefined,
     legionManagedTranscript: false,
-    dispatchCommands: new Map<string, CommandReceipt>(),
+    olderCommands: new Map<string, CommandReceipt>(),
     stopDirectRosterWatch: undefined,
     hasRelayedSubagentTopics: false,
     shortRegistry: undefined,
@@ -1640,7 +1644,7 @@ function restoreDispatchTranscript(scope: {
 }): readonly unknown[] {
   const { vars, refreshAgentStreamBranch, bindStreamRuntimeContext, context, branch, entries } =
     scope;
-  vars.dispatchCommands = commandReceipts(entries, vars.sessionID);
+  vars.olderCommands = commandReceipts(entries, vars.sessionID);
   const live = liveContext(branch);
   refreshAgentStreamBranch(vars.sessionID, context, { branch, live, entries });
   bindStreamRuntimeContext(context);
@@ -2256,16 +2260,6 @@ function installUnwrittenFrames(
 
 type UnwrittenFramesPart = ReturnType<typeof installUnwrittenFrames>;
 
-type PendingCommand = Extract<CommandReceipt, { state: "pending" }>;
-
-interface PendingCommandHandoff {
-  readonly receipt: PendingCommand;
-  readonly delivery: DispatchDelivery;
-  readonly identity: HandledIdentity;
-  readonly kind: "shell" | "slash";
-  answer?: Promise<HandledOutcome | undefined>;
-}
-
 type MovedBtwReceipt = "pending" | "answered";
 
 function releaseWaitingHandoff(scope: {
@@ -2285,31 +2279,14 @@ function holdWaitingHandoff(scope: {
   owner.waitingHandoffs.set(claim, onReturn);
 }
 
-function pendingCommandOf(scope: {
+function takeWaitingHandoff(scope: {
   readonly owner: Relay;
-  readonly key: string;
-}): PendingCommandHandoff | undefined {
-  const { owner, key } = scope;
-  return owner.pendingCommands.get(key);
-}
-
-function holdsPendingCommand(scope: { readonly owner: Relay; readonly key: string }): boolean {
-  const { owner, key } = scope;
-  return owner.pendingCommands.has(key);
-}
-
-function holdPendingCommand(scope: {
-  readonly owner: Relay;
-  readonly key: string;
-  readonly handoff: PendingCommandHandoff;
-}): void {
-  const { owner, key, handoff } = scope;
-  owner.pendingCommands.set(key, handoff);
-}
-
-function releasePendingCommand(scope: { readonly owner: Relay; readonly key: string }): void {
-  const { owner, key } = scope;
-  owner.pendingCommands.delete(key);
+  readonly claim: FrameClaim;
+}): (() => void) | undefined {
+  const { owner, claim } = scope;
+  const onReturn = owner.waitingHandoffs.get(claim);
+  owner.waitingHandoffs.delete(claim);
+  return onReturn;
 }
 
 function pendingInputCount(scope: { readonly owner: Relay }): number {
@@ -2347,8 +2324,6 @@ function installPersonTurns(
     typedPictures,
     unwritten,
   } = scope;
-  const transcriptSessionID: EnvoyExtensionLater["transcriptSessionID"] = (...args) =>
-    later.transcriptSessionID(...args);
   const relayOpen: EnvoyExtensionLater["relayOpen"] = (...args) => later.relayOpen(...args);
   const closedRelayRefusal: EnvoyExtensionLater["closedRelayRefusal"] = (...args) =>
     later.closedRelayRefusal(...args);
@@ -2406,184 +2381,133 @@ function installPersonTurns(
     }
   };
 
-  type CommandReportAddress = CommandAddress &
-    Pick<Exclude<CommandReceipt, PendingCommand>, "command_outcome">;
-
   const answeringCommands = new Map<string, Promise<HandledOutcome>>();
   const commandAnswerKey = (address: CommandAddress): string =>
     `${address.session_id}\0${handledAttemptKey(address.message_id, address.attempt)}`;
   const answerCommand = (
-    address: CommandReportAddress,
-    post: () => Promise<HandledOutcome>,
-    privateReceipt = false
+    address: CommandAddress,
+    post: () => Promise<HandledOutcome>
   ): Promise<HandledOutcome> => {
     const key = commandAnswerKey(address);
     const existing = answeringCommands.get(key);
     if (existing !== undefined) return existing;
-    const { promise, resolve, reject } = Promise.withResolvers<HandledOutcome>();
-    answeringCommands.set(key, promise);
-    void underWay(address.session_id, async () => {
-      const outcome = await post();
-      try {
-        markCommand(address, "answered", privateReceipt);
-      } catch (error) {
-        logger.warn("envoy: Dispatch answered a command but Pi could not record its receipt", {
-          attempt: address.attempt,
-          error: messageFor(error),
-          messageID: address.message_id,
-        });
-      }
-      return outcome;
-    }).then(
-      (outcome) => {
-        answeringCommands.delete(key);
-        resolve(outcome);
-      },
-      (error: unknown) => {
-        answeringCommands.delete(key);
-        reject(error);
-      }
-    );
-    return promise;
+    const answer = underWay(address.session_id, post).finally(() => answeringCommands.delete(key));
+    answeringCommands.set(key, answer);
+    return answer;
   };
 
   const refuseCommand = (
     delivery: DispatchDelivery,
     address: CommandAddress,
-    state: "refuse" | "shell-too-late"
-  ): Promise<HandledOutcome> => {
-    const confirmed = { ...address, command_outcome: "not_sent" } as const;
-    return answerCommand(
-      confirmed,
-      async () => {
-        markCommand(confirmed, state);
-        if (state === "shell-too-late") {
-          typedPictures.withdraw(address.message_id);
-          await postTypedInputReply(
-            delivery,
-            address.session_id,
-            commandReply(SHELL_COMMAND_LATE_REPLY, confirmed.command_outcome)
-          );
-          return refusedOutcome(SHELL_COMMAND_LATE_REPLY);
-        }
-        await postDispatchReply(
-          delivery,
-          commandReply(MOVED_COMMAND_REFUSAL, confirmed.command_outcome),
-          address.session_id
-        );
-        return refusedOutcome(MOVED_COMMAND_REFUSAL);
-      },
-      true
-    );
-  };
-
-  const replyToReturnedCommand = async (
-    delivery: DispatchDelivery,
-    address: CommandAddress,
-    state: "refuse" | "shell-too-late"
-  ): Promise<void> => {
-    try {
-      await refuseCommand(delivery, address, state);
-    } catch (error) {
-      logger.warn("envoy: could not reply to a command returned by a closed relay", {
-        attempt: address.attempt,
-        error: messageFor(error),
-        messageID: address.message_id,
-      });
-    }
-  };
+    body: string,
+    outcome: DeliveryReplyArgs["command_outcome"]
+  ): Promise<HandledOutcome> =>
+    answerCommand(address, async () => {
+      typedPictures.withdraw(address.message_id);
+      await postTypedInputReply(delivery, address.session_id, commandReply(body, outcome));
+      return refusedOutcome(body);
+    });
 
   const returnedCommandReplies = new Set<Promise<void>>();
-  const startReturnedCommandReply = (
-    { delivery, receipt }: PendingCommandHandoff,
-    state: "refuse" | "shell-too-late"
-  ): void => {
-    const reply = replyToReturnedCommand(delivery, receipt, state).finally(() =>
-      returnedCommandReplies.delete(reply)
-    );
+  const refuseReturnedCommand = (
+    delivery: DispatchDelivery,
+    address: CommandAddress,
+    body: string
+  ): Promise<void> => {
+    const reply: Promise<void> = refuseCommand(delivery, address, body, "not_sent")
+      .then(
+        () => undefined,
+        (error: unknown) => {
+          logger.warn("envoy: could not reply to a command returned by a closed relay", {
+            attempt: address.attempt,
+            error: messageFor(error),
+            messageID: address.message_id,
+          });
+        }
+      )
+      .finally(() => returnedCommandReplies.delete(reply));
     returnedCommandReplies.add(reply);
+    return reply;
   };
 
   const returnedShells = new Map<
     string,
-    { readonly receipt: PendingCommand; readonly timer: NodeJS.Timeout }
+    { readonly sessionID: string; readonly timer: NodeJS.Timeout }
   >();
-  const pendingShellTimeLeft = (receipt: PendingCommand): number =>
-    receipt.confirmed_at_ms + PENDING_SHELL_MAX_AGE_MS - Date.now();
+  const shellTimeLeft = (owner: Relay, address: CommandAddress): number => {
+    const acceptedAt = owner.attempts.get(handledAttemptKey(address.message_id, address.attempt));
+    return (acceptedAt ?? 0) + PENDING_SHELL_MAX_AGE_MS - Date.now();
+  };
   const cancelReturnedShell = (key: string): void => {
     const returned = returnedShells.get(key);
     if (returned === undefined) return;
     returnedShells.delete(key);
     clearTimeout(returned.timer);
-    releaseSession(returned.receipt.session_id);
+    releaseSession(returned.sessionID);
   };
-  const returnPendingCommand = (owner: Relay, key: string): void => {
-    const command = pendingCommandOf({ owner, key });
-    if (command === undefined) return;
-    releasePendingCommand({ owner, key });
-    if (command.kind === "slash") {
-      startReturnedCommandReply(command, "refuse");
+  const returnCommand = (
+    owner: Relay,
+    delivery: DispatchDelivery,
+    address: CommandAddress,
+    kind: CommandKind
+  ): void => {
+    if (kind === "slash") {
+      void refuseReturnedCommand(delivery, address, MOVED_COMMAND_REFUSAL);
       return;
     }
     if (vars.shuttingDown) return;
-    const scoped = commandAnswerKey(command.receipt);
-    const remaining = pendingShellTimeLeft(command.receipt);
+    const remaining = shellTimeLeft(owner, address);
     if (remaining <= 0) {
-      startReturnedCommandReply(command, "shell-too-late");
+      void refuseReturnedCommand(delivery, address, SHELL_COMMAND_LATE_REPLY);
       return;
     }
-    holdSession(command.receipt.session_id);
+    const scoped = commandAnswerKey(address);
+    holdSession(address.session_id);
     const timer = setTimeout(
       () => {
-        startReturnedCommandReply(command, "shell-too-late");
+        void refuseReturnedCommand(delivery, address, SHELL_COMMAND_LATE_REPLY);
         cancelReturnedShell(scoped);
       },
       Math.min(remaining, PENDING_SHELL_MAX_AGE_MS)
     );
     timer.unref();
-    returnedShells.set(scoped, { receipt: command.receipt, timer });
+    returnedShells.set(scoped, { sessionID: address.session_id, timer });
   };
-
-  const resumeShellCommandTurn = async (
-    delivery: DispatchDelivery,
+  const holdCommand = (
     owner: Relay,
-    receipt: PendingCommand,
+    claim: FrameClaim,
+    delivery: DispatchDelivery,
+    address: CommandAddress,
+    kind: CommandKind
+  ): void =>
+    holdWaitingHandoff({
+      owner,
+      claim,
+      onReturn: () => returnCommand(owner, delivery, address, kind),
+    });
+
+  const runShellCommandTurn = async (
+    owner: Relay,
+    waiting: FrameClaim,
+    { delivery, turn, resumed }: HandoffAcceptance,
     command: string,
-    identity: HandledIdentity
+    start: StartCommand
   ): Promise<HandledOutcome | undefined> => {
-    const key = handledAttemptKey(receipt.message_id, receipt.attempt);
-    const scoped = commandAnswerKey(receipt);
-    while (relayOpen(owner)) {
-      const answering = answeringCommands.get(scoped);
-      if (answering !== undefined) return answering;
-      const current = vars.dispatchCommands.get(key);
-      if (current?.state === "answered") {
-        return { kind: "answered-command", shown: false, answer: owner.records.answered(delivery) };
-      }
-      if (current?.state !== "pending") return undefined;
-      if (!holdsPendingCommand({ owner, key })) return undefined;
-      const running = runningShellCommands.get(owner.sessionID);
-      if (running === undefined) {
-        releasePendingCommand({ owner, key });
-        return runShellCommandTurn(delivery, owner, current, command, identity);
-      }
+    const session = owner.sessionID;
+    while (resumed === true && relayOpen(owner)) {
+      const running = runningShellCommands.get(session);
+      if (running === undefined) break;
       await running.finished;
     }
-    return undefined;
-  };
-
-  const runShellCommandTurn = (
-    delivery: DispatchDelivery,
-    owner: Relay,
-    receipt: PendingCommand,
-    command: string,
-    identity: HandledIdentity
-  ): Promise<HandledOutcome> => {
-    const messageId = receipt.message_id;
+    const onReturn = takeWaitingHandoff({ owner, claim: waiting });
+    if (!relayOpen(owner)) {
+      onReturn?.();
+      return undefined;
+    }
+    const { messageId, body: line } = turn;
     typedPictures.withdraw(messageId);
-    const session = owner.sessionID;
-    return answerCommand(receipt, async () => {
-      const line = receipt.body;
+    const address = { session_id: session, message_id: messageId, attempt: delivery.attempt };
+    return await answerCommand(address, async () => {
       const closed = (): string | undefined =>
         vars.shuttingDown
           ? shellCommandShutdownReport(line)
@@ -2594,10 +2518,6 @@ function installPersonTurns(
         report: string,
         outcome: "not_sent" | "refused"
       ): Promise<HandledOutcome> => {
-        markCommand(
-          { ...receipt, command_outcome: outcome },
-          transcriptSessionID() === session ? "shell-refused" : "refuse"
-        );
         await postTypedInputReply(delivery, session, commandReply(report, outcome));
         return refusedOutcome(report);
       };
@@ -2622,13 +2542,9 @@ function installPersonTurns(
       runningShellCommands.set(session, claim);
       let report: string;
       try {
-        markCommand(receipt, "shell-launching");
-        await owner.records
-          .save("command-state", { identity, command: line, state: "started" })
-          .then(() => owner.records.reach("before-spawn", identity))
-          .catch((error: unknown) => {
-            if (closed() === undefined) throw error;
-          });
+        await start("shell", line).catch((error: unknown) => {
+          if (closed() === undefined) throw error;
+        });
         const late = closed() ?? (stopped ? shellCommandStoppedReport(line) : undefined);
         if (late !== undefined) return await refuse(late, "not_sent");
         const result = await runShellCommand(command, {
@@ -2637,15 +2553,6 @@ function installPersonTurns(
           started: (stop) => {
             started = true;
             claim.stop = stop;
-            try {
-              markCommand(receipt, "shell-started");
-            } catch (error) {
-              logger.warn("envoy: Pi launched a shell command but could not record its receipt", {
-                attempt: receipt.attempt,
-                error: messageFor(error),
-                messageID: messageId,
-              });
-            }
           },
         });
         const handed = sessionOpen(session);
@@ -2827,17 +2734,11 @@ function installPersonTurns(
     return timedDispatchClient(timeoutMs, () => owner.sessionID);
   };
 
-  const stopOutcomeOf = async (
+  const shownAttemptOf = (
     owner: Relay,
     delivery: DispatchDelivery
-  ): Promise<StopOutcome | undefined> =>
-    owner.attempts.has(handledAttemptKey(delivery.id, delivery.attempt))
-      ? await readStopOutcome(
-          async (timeoutMs) => relayDispatch(owner, timeoutMs),
-          owner.sessionID,
-          delivery
-        )
-      : undefined;
+  ): Promise<ShownAttempt | undefined> =>
+    readAttempt(async (timeoutMs) => relayDispatch(owner, timeoutMs), owner.sessionID, delivery);
 
   const acceptedUserTurn = (
     rendered: RenderInboundResult & { readonly delivery: DispatchDelivery },
@@ -2849,7 +2750,6 @@ function installPersonTurns(
       actorId: owner.sessionID,
       checkRecipient: () => {
         if (relayOpen(owner)) return;
-        if (commandKind(rendered.delivery.body) !== undefined) markCommand(input.address, "refuse");
         throw new Error("the accepting session's relay is closed");
       },
       dispatch: async (timeoutMs) =>
@@ -2858,13 +2758,11 @@ function installPersonTurns(
           : timedDispatchClient(timeoutMs, () => owner.sessionID),
       frame,
       handle: async (key) => {
+        const acceptedAt = Date.now();
         await heldByRecords(owner, input, () =>
-          owner.records.save("acceptance-attempt", {
-            identity: input.identity,
-            acceptedAt: Date.now(),
-          })
+          owner.records.save("acceptance-attempt", { identity: input.identity, acceptedAt })
         );
-        owner.attempts.add(key);
+        owner.attempts.set(key, acceptedAt);
       },
       handled: (key) => owner.attempts.has(key),
       rendered,
@@ -2904,53 +2802,6 @@ function installPersonTurns(
         );
       },
     });
-
-  const rememberCommand = (key: string, mark: CommandReceipt, privateReceipt = false): void => {
-    const transcriptOpen = transcriptSessionID() === mark.session_id;
-    if (
-      mark.state === "refuse" ||
-      mark.state === "shell-too-late" ||
-      ((privateReceipt || !transcriptOpen) && (mark.state === "spent" || mark.state === "answered"))
-    ) {
-      const { session_id, message_id, attempt, state, command_outcome } = mark;
-      if (transcriptOpen && state === "answered") vars.dispatchCommands.set(key, mark);
-      recordLateCommandReceipt(process.env, {
-        session_id,
-        message_id,
-        attempt,
-        state,
-        ...(command_outcome === undefined ? {} : { command_outcome }),
-      });
-      if (transcriptOpen && state !== "answered") vars.dispatchCommands.set(key, mark);
-    } else if (transcriptOpen) {
-      if (mark.state === "pending" || mark.state === "answered")
-        vars.dispatchCommands.set(key, mark);
-      pi.appendEntry(COMMAND_RECEIPT_ENTRY, { ...mark, host_records: true });
-      if (mark.state !== "pending" && mark.state !== "answered")
-        vars.dispatchCommands.set(key, mark);
-    } else {
-      throw new Error("the command's transcript is no longer open");
-    }
-  };
-
-  const markCommand = (
-    address: CommandReportAddress,
-    state: Exclude<CommandReceipt["state"], "pending">,
-    privateReceipt = false
-  ): void => {
-    const { session_id, message_id, attempt, command_outcome } = address;
-    rememberCommand(
-      handledAttemptKey(message_id, attempt),
-      {
-        session_id,
-        message_id,
-        attempt,
-        state,
-        ...(command_outcome === undefined ? {} : { command_outcome }),
-      },
-      privateReceipt
-    );
-  };
 
   const replyToMovedSend = (owner: Relay, delivery: DispatchDelivery): void => {
     const reply = underWay(owner.sessionID, () =>
@@ -3032,7 +2883,6 @@ function installPersonTurns(
   const acceptForHandoff = async (
     owner: Relay,
     rendered: RenderInboundResult & { readonly delivery: DispatchDelivery },
-    key: string,
     input: PendingDispatchInput,
     frame: HandledFrame
   ): Promise<HandoffAcceptance | StoppedUserTurn | undefined> => {
@@ -3054,45 +2904,60 @@ function installPersonTurns(
       return accepted;
     }
 
-    const view = await heldByRecords(owner, input, () => owner.records.view()).catch(
-      () => undefined
+    const isQueued = await heldByRecords(owner, input, () =>
+      owner.records.save("command-state", { identity, command: turn.body, state: "queued" })
+    ).then(
+      () => true,
+      (error: unknown) => {
+        if (relayOpen(owner)) throw error;
+        return false;
+      }
     );
     if (input.cancellation.signal.aborted) return undefined;
-    if (view !== undefined && relayOpen(owner)) {
-      if (decideCommand(view, identity, rendered.envelope?.issued_at).kind !== "launch") {
-        return { ...accepted, neverRuns: true };
-      }
-      const receipt: PendingCommand = {
-        ...address,
-        state: "pending",
-        body: turn.body,
-        confirmed_at_ms: Date.now(),
-        mode: turn.mode,
-      };
-      holdPendingCommand({ owner, key, handoff: { receipt, delivery, identity, kind } });
-      rememberCommand(key, receipt);
-    } else if (kind === "slash") {
-      await replyToReturnedCommand(delivery, address, "refuse");
-    } else {
-      const confirmed = { ...address, command_outcome: "not_sent" } as const;
-      markCommand(confirmed, "refuse");
-      try {
-        const body = vars.shuttingDown
-          ? shellCommandShutdownReport(turn.body)
-          : shellCommandMovedReport(turn.body);
-        await answerCommand(confirmed, async () => {
-          await postDispatchReply(delivery, commandReply(body, "not_sent"), address.session_id);
-          return refusedOutcome(body);
-        });
-      } catch (error) {
-        logger.warn("envoy: a person's shell command from Dispatch was not answered", {
-          attempt: address.attempt,
-          error: messageFor(error),
-          messageID: address.message_id,
-        });
-      }
+    if (isQueued && relayOpen(owner)) {
+      holdCommand(owner, claim, delivery, address, kind);
+      return accepted;
     }
+    await refuseReturnedCommand(
+      delivery,
+      address,
+      kind === "slash"
+        ? MOVED_COMMAND_REFUSAL
+        : vars.shuttingDown
+          ? shellCommandShutdownReport(turn.body)
+          : shellCommandMovedReport(turn.body)
+    );
     return accepted;
+  };
+
+  const olderReceiptOf = (address: CommandAddress): CommandReceipt | undefined => {
+    const receipt =
+      readLateCommandReceipt(process.env, address) ??
+      vars.olderCommands.get(handledAttemptKey(address.message_id, address.attempt));
+    return receipt?.host_records === true ? undefined : receipt;
+  };
+
+  const olderRefusalOf = (
+    receipt: CommandReceipt | undefined
+  ):
+    | { readonly body: string; readonly outcome: DeliveryReplyArgs["command_outcome"] }
+    | undefined => {
+    switch (receipt?.state) {
+      case "refuse":
+        return { body: MOVED_COMMAND_REFUSAL, outcome: receipt.command_outcome };
+      case "shell-too-late":
+        return { body: SHELL_COMMAND_LATE_REPLY, outcome: receipt.command_outcome };
+      case "shell-refused":
+        return { body: "The shell command was not run.", outcome: receipt.command_outcome };
+      case "pending":
+        if (commandKind(receipt.body) === "slash")
+          return { body: MOVED_COMMAND_REFUSAL, outcome: "not_sent" };
+        return receipt.confirmed_at_ms + PENDING_SHELL_MAX_AGE_MS <= Date.now()
+          ? { body: SHELL_COMMAND_LATE_REPLY, outcome: "not_sent" }
+          : undefined;
+      default:
+        return undefined;
+    }
   };
 
   const recoverCommand = async (
@@ -3105,18 +2970,26 @@ function installPersonTurns(
       message_id: delivery.id,
       attempt: delivery.attempt,
     };
+    const answered: HandledOutcome = {
+      kind: "answered-command",
+      shown: false,
+      answer: owner.records.answered(delivery),
+    };
     try {
       const answering = answeringCommands.get(commandAnswerKey(address));
       if (answering !== undefined) return await answering;
-      const receipt =
-        readLateCommandReceipt(process.env, address) ??
-        vars.dispatchCommands.get(handledAttemptKey(delivery.id, delivery.attempt));
-      if (receipt?.state === "answered") {
-        return { kind: "answered-command", shown: false, answer: owner.records.answered(delivery) };
-      }
-      return await underWay(owner.sessionID, async (): Promise<HandledOutcome> => {
-        const body = commandNotKnownReply(receipt?.state);
-        await postDispatchReply(delivery, { body }, owner.sessionID);
+      const older = olderReceiptOf(address);
+      if (older?.state === "answered") return answered;
+      const refusal = olderRefusalOf(older);
+      if (refusal !== undefined)
+        return await refuseCommand(delivery, address, refusal.body, refusal.outcome);
+      const shown = await shownAttemptOf(owner, delivery);
+      const stopped =
+        shown === undefined ? undefined : stopOutcome(shown, owner.sessionID, delivery);
+      if (stopped !== undefined) return stopped;
+      if (shown?.delivery.reply_id != null) return answered;
+      return await answerCommand(address, async () => {
+        await postDispatchReply(delivery, { body: COMMAND_NOT_KNOWN_REPLY }, owner.sessionID);
         return {
           kind: "answered-command",
           shown: false,
@@ -3124,6 +2997,7 @@ function installPersonTurns(
         };
       });
     } catch (error) {
+      if (error instanceof StopUnreadError) throw error;
       logger.warn("envoy: a command from Dispatch could not be settled", {
         error: messageFor(error),
         messageID: delivery.id,
@@ -3138,22 +3012,19 @@ function installPersonTurns(
     runningShellCommands,
     answeringCommands,
     commandAnswerKey,
-    answerCommand,
     refuseCommand,
     returnedCommandReplies,
     returnedShells,
-    pendingShellTimeLeft,
+    shellTimeLeft,
     cancelReturnedShell,
-    returnPendingCommand,
-    resumeShellCommandTurn,
+    holdCommand,
     runShellCommandTurn,
     runTypedInput,
     isHumanDispatchCard,
     commandKind,
     heldByRecords,
     relayDispatch,
-    stopOutcomeOf,
-    markCommand,
+    shownAttemptOf,
     movedBtwFile,
     movedBtwReplies,
     readMovedBtw,
@@ -3324,10 +3195,9 @@ interface Relay {
   readonly restored: SavedFollows;
   readonly closing: AbortController;
   readonly tellUntold: () => Promise<void>;
-  readonly attempts: Set<string>;
+  readonly attempts: Map<string, number>;
   handoff: Promise<void>;
   readonly waitingHandoffs: Map<FrameClaim, (() => void) | undefined>;
-  readonly pendingCommands: Map<string, PendingCommandHandoff>;
   readonly pendingInputs: Map<FrameClaim, PendingDispatchInput>;
   readonly frames: Set<OpenFrame>;
   readonly heldInputs: Map<FrameClaim, PendingDispatchInput>;
@@ -3481,22 +3351,33 @@ function newPendingInput(scope: {
   };
 }
 
+function queuedCommand(view: RecordView, identity: HandledIdentity): CommandPayload | undefined {
+  const key = attemptKey(identity);
+  return [...view.commands.values()].find(
+    (command) =>
+      command.state === "queued" && key !== undefined && attemptKey(command.identity) === key
+  );
+}
+
 function* acceptPersonTurn(
   scope: Pick<DispatchTurnsAndAsksPart, "acceptingDispatchAttempts"> &
     Pick<InboundDialPart, "underWay"> &
     Pick<DispatchReplyPart, "postDispatchReply"> &
     Pick<
       PersonTurnsPart,
+      | "answeringCommands"
       | "commandAnswerKey"
-      | "returnedShells"
-      | "pendingShellTimeLeft"
+      | "refuseCommand"
+      | "holdCommand"
+      | "shellTimeLeft"
       | "cancelReturnedShell"
       | "commandKind"
       | "heldByRecords"
-      | "stopOutcomeOf"
-      | "acceptForHandoff"
+      | "shownAttemptOf"
       | "recoverCommand"
+      | "acceptForHandoff"
     > & {
+      readonly logger: EnvoyExtensionSetup["logger"];
       readonly vars: EnvoyExtensionState;
       readonly relayOpen: (owner: Relay) => boolean;
       readonly closedRelayRefusal: () => CloseRefusal;
@@ -3507,13 +3388,13 @@ function* acceptPersonTurn(
       readonly session: string;
       readonly held: PendingDispatchInput | undefined;
       readonly claim: RelayDeliveryClaim | undefined;
+      readonly command: FrameCommand;
     }
 ): Generator<
   unknown,
   | {
       readonly outcome: PersonTurnOutcome;
       readonly acceptance: Promise<void> | undefined;
-      readonly resumedCommand: CommandReceipt | undefined;
     }
   | undefined,
   unknown
@@ -3522,15 +3403,18 @@ function* acceptPersonTurn(
     acceptingDispatchAttempts,
     underWay,
     postDispatchReply,
+    answeringCommands,
     commandAnswerKey,
-    returnedShells,
-    pendingShellTimeLeft,
+    refuseCommand,
+    holdCommand,
+    shellTimeLeft,
     cancelReturnedShell,
     commandKind,
     heldByRecords,
-    stopOutcomeOf,
-    acceptForHandoff,
+    shownAttemptOf,
     recoverCommand,
+    acceptForHandoff,
+    logger,
     vars,
     relayOpen,
     closedRelayRefusal,
@@ -3541,149 +3425,161 @@ function* acceptPersonTurn(
     session,
     held,
     claim,
+    command: { isCommand },
   } = scope;
   const outcome: PersonTurnOutcome = {
     accepted: undefined,
     input: undefined,
     settledHere: false,
   };
-  let resumedCommand: CommandReceipt | undefined;
   let acceptance: Promise<void> | undefined;
   if (claim !== undefined && held !== undefined && isUserTurnCandidate(rendered)) {
     const { address } = held;
+    const { delivery } = rendered;
     const key = handledAttemptKey(address.message_id, address.attempt);
     const scoped = commandAnswerKey(address);
-    const inFlight = acceptingDispatchAttempts.get(scoped);
-    if (inFlight !== undefined) yield* awaited(inFlight);
-    const tellNotKnown = async (delivery: DispatchDelivery, command: string): Promise<void> => {
-      releaseWaitingHandoff({ owner, claim });
-      claim.releaseReservation();
-      relayed.release();
-      await owner.records.save("command-state", {
-        identity,
-        command,
-        state: "result-not-known",
-      });
-      relayed.complete(await recoverCommand(owner, delivery));
-    };
+    const canWithdraw = typeof vars.activeSessionContext?.withdrawQueued === "function";
     const endAsStopped = (stopped: StopOutcome): void => {
       releaseWaitingHandoff({ owner, claim });
       void claim.settle(stopped);
     };
+    const launches = (view: RecordView): boolean =>
+      isCommand || decideCommand(view, identity, rendered.envelope?.issued_at).kind === "launch";
+    const finishCommand = (answer: Promise<HandledOutcome>): void => {
+      relayed.release();
+      commandFinishFor({ logger, owner, claim, rendered })(answer);
+    };
+    const takeCommand = (accepted: HandoffAcceptance, kind: CommandKind): void => {
+      outcome.accepted = accepted;
+      holdCommand(owner, claim, accepted.delivery, address, kind);
+      if (kind === "shell" || !canWithdraw) return;
+      held.state = "accepted";
+      outcome.input = held;
+      reservePendingInput({ owner, claim, reserved: held });
+    };
+    const inFlight = acceptingDispatchAttempts.get(scoped);
+    if (inFlight !== undefined) yield* awaited(inFlight);
+    const answering = answeringCommands.get(scoped);
+    if (answering !== undefined) {
+      finishCommand(answering);
+      return undefined;
+    }
     if (relayOpen(owner) && owner.attempts.has(key)) {
-      const { delivery } = rendered;
-      const stopped = yield* awaited(
-        heldByRecords(owner, held, () => stopOutcomeOf(owner, delivery))
+      const { shown, view } = yield* awaited(
+        heldByRecords(owner, held, async () => ({
+          shown: await shownAttemptOf(owner, delivery),
+          view: await owner.records.view(),
+        }))
       );
       if (held.cancellation.signal.aborted) return undefined;
+      const stopped = shown === undefined ? undefined : stopOutcome(shown, session, delivery);
       if (stopped !== undefined) {
         endAsStopped(stopped);
         return undefined;
       }
+      const queued = queuedCommand(view, identity);
+      const taken = shown?.delivery.accepted_at != null ? shown.body : undefined;
+      const body = queued?.command ?? taken ?? delivery.body;
+      const kind = commandKind(body);
+      if (kind !== undefined) {
+        const replying = answeringCommands.get(scoped);
+        cancelReturnedShell(scoped);
+        if (replying !== undefined) {
+          finishCommand(replying);
+        } else if (shown?.delivery.reply_id != null) {
+          releaseWaitingHandoff({ owner, claim });
+          void claim.settle({
+            kind: "answered-command",
+            shown: false,
+            answer: owner.records.answered(delivery),
+          });
+        } else if (queued === undefined && taken === undefined) {
+          finishCommand(refuseCommand(delivery, address, MOVED_COMMAND_REFUSAL, undefined));
+        } else if (kind === "shell" && shellTimeLeft(owner, address) <= 0) {
+          finishCommand(refuseCommand(delivery, address, SHELL_COMMAND_LATE_REPLY, "not_sent"));
+        } else if (launches(view)) {
+          const mode = queued?.identity.person?.mode ?? delivery.mode;
+          takeCommand(
+            {
+              delivery,
+              turn: { messageId: delivery.id, body, mode: mode === "aside" ? "aside" : "steer" },
+              resumed: true,
+            },
+            kind
+          );
+          return { outcome, acceptance };
+        } else {
+          releaseWaitingHandoff({ owner, claim });
+          finishCommand(recoverCommand(owner, delivery));
+        }
+        return undefined;
+      }
     }
     if (relayOpen(owner)) {
-      resumedCommand = vars.dispatchCommands.get(key) ?? returnedShells.get(scoped)?.receipt;
-      if (resumedCommand?.state !== "answered" && resumedCommand?.state !== "spent") {
-        const late = readLateCommandReceipt(process.env, address);
-        if (late !== undefined) {
-          vars.dispatchCommands.set(key, late);
-          resumedCommand = late;
-        }
-      }
-      if (resumedCommand === undefined) {
-        const canWithdraw = typeof vars.activeSessionContext?.withdrawQueued === "function";
-        const delivery = rendered.delivery;
-        const refuseAtBound = async (): Promise<void> => {
-          const error = `This session already holds ${AGENT_STREAM_LIMITS.withdrawnMessages} pending Dispatch messages. Please resend later.`;
+      const refuseAtBound = async (): Promise<void> => {
+        const error = `This session already holds ${AGENT_STREAM_LIMITS.withdrawnMessages} pending Dispatch messages. Please resend later.`;
+        releaseWaitingHandoff({ owner, claim });
+        relayed.release();
+        await underWay(session, () => postDispatchReply(delivery, { error }, session));
+        relayed.complete(refusedOutcome(error));
+      };
+      const needsReservation = canWithdraw && !owner.attempts.has(key);
+      let storedShell = false;
+      if (needsReservation && commandKind(delivery.body) === "shell") {
+        const dispatch = yield* awaited(timedDispatchClient(WHOLE_BODY_TIMEOUT_MS, () => session));
+        const body =
+          dispatch === undefined
+            ? undefined
+            : yield* awaited(wholeCarriedBody(dispatch, delivery, session));
+        if (!relayOpen(owner)) {
           releaseWaitingHandoff({ owner, claim });
-          relayed.release();
-          await underWay(session, () => postDispatchReply(delivery, { error }, session));
-          relayed.complete(refusedOutcome(error));
-        };
-        const needsReservation = canWithdraw && !owner.attempts.has(key);
-        let storedShell = false;
-        if (needsReservation && commandKind(rendered.delivery.body) === "shell") {
-          const dispatch = yield* awaited(
-            timedDispatchClient(WHOLE_BODY_TIMEOUT_MS, () => session)
-          );
-          const body =
-            dispatch === undefined
-              ? undefined
-              : yield* awaited(wholeCarriedBody(dispatch, rendered.delivery, session));
-          if (!relayOpen(owner)) {
-            releaseWaitingHandoff({ owner, claim });
-            relayed.nak(closedRelayRefusal());
-            return undefined;
-          }
-          storedShell = body !== undefined && commandKind(body.body) === "shell";
-        }
-        if (needsReservation && !storedShell) {
-          if (pendingInputCount({ owner }) >= AGENT_STREAM_LIMITS.withdrawnMessages) {
-            yield* awaited(refuseAtBound());
-            return undefined;
-          }
-          outcome.input = held;
-          reservePendingInput({ owner, claim, reserved: held });
-        }
-        const accepting = acceptForHandoff(owner, rendered, key, held, relayed);
-        acceptingDispatchAttempts.set(scoped, accepting);
-        acceptance = accepting
-          .finally(() => acceptingDispatchAttempts.delete(scoped))
-          .then(async (result) => {
-            if (held.cancellation.signal.aborted) {
-              outcome.settledHere = true;
-              return;
-            }
-            if (result !== undefined && "stopped" in result) {
-              outcome.settledHere = true;
-              endAsStopped(result.stopped);
-              return;
-            }
-            if (result?.neverRuns === true) {
-              outcome.settledHere = true;
-              await tellNotKnown(result.delivery, result.turn.body);
-              return;
-            }
-            outcome.accepted = result;
-            if (result === undefined || commandKind(result.turn.body) === "shell") {
-              claim.releaseReservation();
-              outcome.input = undefined;
-            } else if (outcome.input !== undefined && relayOpen(owner)) {
-              outcome.input.state = "accepted";
-            }
-            if (relayOpen(owner) && holdsPendingCommand({ owner, key })) {
-              await vars.activeSessionContext?.sessionManager.ensureOnDisk();
-            }
-          });
-        void acceptance.catch(() => undefined);
-      } else if (
-        resumedCommand.state === "pending" &&
-        commandKind(resumedCommand.body) === "shell" &&
-        !holdsPendingCommand({ owner, key }) &&
-        pendingShellTimeLeft(resumedCommand) > 0
-      ) {
-        const view = yield* awaited(heldByRecords(owner, held, () => owner.records.view()));
-        if (held.cancellation.signal.aborted) return undefined;
-        if (decideCommand(view, identity, rendered.envelope?.issued_at).kind !== "launch") {
-          yield* awaited(tellNotKnown(rendered.delivery, resumedCommand.body));
+          relayed.nak(closedRelayRefusal());
           return undefined;
         }
-        holdPendingCommand({
-          owner,
-          key,
-          handoff: {
-            receipt: resumedCommand,
-            delivery: rendered.delivery,
-            identity,
-            kind: "shell",
-          },
-        });
-        vars.dispatchCommands.set(key, resumedCommand);
-        cancelReturnedShell(scoped);
+        storedShell = body !== undefined && commandKind(body.body) === "shell";
       }
+      if (needsReservation && !storedShell) {
+        if (pendingInputCount({ owner }) >= AGENT_STREAM_LIMITS.withdrawnMessages) {
+          yield* awaited(refuseAtBound());
+          return undefined;
+        }
+        outcome.input = held;
+        reservePendingInput({ owner, claim, reserved: held });
+      }
+      const accepting = acceptForHandoff(owner, rendered, held, relayed);
+      acceptingDispatchAttempts.set(scoped, accepting);
+      acceptance = accepting
+        .finally(() => acceptingDispatchAttempts.delete(scoped))
+        .then(async (result) => {
+          if (held.cancellation.signal.aborted) {
+            outcome.settledHere = true;
+            return;
+          }
+          if (result !== undefined && "stopped" in result) {
+            outcome.settledHere = true;
+            endAsStopped(result.stopped);
+            return;
+          }
+          outcome.accepted = result;
+          const kind = result === undefined ? undefined : commandKind(result.turn.body);
+          if (result === undefined || kind === "shell") {
+            claim.releaseReservation();
+            outcome.input = undefined;
+          } else if (outcome.input !== undefined && relayOpen(owner)) {
+            outcome.input.state = "accepted";
+          }
+          if (result === undefined || kind === undefined || !relayOpen(owner)) return;
+          await vars.activeSessionContext?.sessionManager.ensureOnDisk();
+          const launched = launches(await owner.records.view());
+          if (launched || held.cancellation.signal.aborted) return;
+          outcome.settledHere = true;
+          releaseWaitingHandoff({ owner, claim });
+          finishCommand(recoverCommand(owner, result.delivery));
+        });
+      void acceptance.catch(() => undefined);
     }
   }
-  return { outcome, acceptance, resumedCommand };
+  return { outcome, acceptance };
 }
 
 function dispatchRefusalFor(
@@ -3723,158 +3619,6 @@ function commandFinishFor(scope: {
   };
 }
 
-function dispatchCommandStep(
-  scope: Pick<
-    PersonTurnsPart,
-    | "answeringCommands"
-    | "commandAnswerKey"
-    | "answerCommand"
-    | "commandKind"
-    | "refuseCommand"
-    | "cancelReturnedShell"
-    | "returnPendingCommand"
-    | "runShellCommandTurn"
-    | "resumeShellCommandTurn"
-  > &
-    Pick<DispatchReplyPart, "postDispatchReply"> &
-    Pick<InboundDialPart, "underWay"> & {
-      readonly vars: EnvoyExtensionState;
-      readonly relayOpen: (owner: Relay) => boolean;
-      readonly noteInbox: (envelope: NonNullable<RenderInboundResult["envelope"]>) => void;
-      readonly owner: Relay;
-      readonly identity: HandledIdentity;
-      readonly claim: RelayDeliveryClaim;
-      readonly session: string;
-      readonly rendered: RenderInboundResult;
-      readonly envelope: RenderInboundResult["envelope"];
-      readonly accepted: AcceptedUserTurnDelivery | undefined;
-      readonly resumedCommand: CommandReceipt | undefined;
-      readonly input: PendingDispatchInput | undefined;
-      readonly goBack: () => void;
-      readonly finishCommand: (answer: Promise<HandledOutcome | undefined>) => void;
-    }
-):
-  | "handled"
-  | { readonly commandKey: string | undefined; readonly command: CommandReceipt | undefined } {
-  const {
-    answeringCommands,
-    commandAnswerKey,
-    answerCommand,
-    commandKind,
-    refuseCommand,
-    cancelReturnedShell,
-    returnPendingCommand,
-    runShellCommandTurn,
-    resumeShellCommandTurn,
-    postDispatchReply,
-    underWay,
-    vars,
-    relayOpen,
-    noteInbox,
-    owner,
-    identity,
-    claim,
-    session,
-    rendered,
-    envelope,
-    accepted,
-    resumedCommand,
-    input,
-    goBack,
-    finishCommand,
-  } = scope;
-  if (input?.cancellation.signal.aborted) return "handled";
-  const direct = rendered.delivery;
-  const commandKey =
-    (accepted !== undefined || resumedCommand !== undefined) && direct !== undefined
-      ? handledAttemptKey(direct.id, direct.attempt)
-      : undefined;
-  const command =
-    commandKey === undefined
-      ? undefined
-      : (vars.dispatchCommands.get(commandKey) ?? resumedCommand);
-  if (commandKey !== undefined && command?.session_id === session && direct !== undefined) {
-    if (!relayOpen(owner)) {
-      returnPendingCommand(owner, commandKey);
-      releaseWaitingHandoff({ owner, claim });
-      goBack();
-      return "handled";
-    }
-    const answering = answeringCommands.get(commandAnswerKey(command));
-    if (answering !== undefined) {
-      finishCommand(answering);
-      return "handled";
-    }
-    if (command.state === "spent" || command.state === "answered") {
-      releaseWaitingHandoff({ owner, claim });
-      void claim.settle(
-        command.state === "answered"
-          ? { kind: "answered-command", shown: false, answer: owner.records.answered(direct) }
-          : {
-              kind: "passed-over",
-              shown: false,
-              reason: "this session already took the command",
-            }
-      );
-      return "handled";
-    }
-    if (command.state !== "pending") {
-      const launched = command.state === "shell-started" || command.state === "shell-launching";
-      const body = launched
-        ? commandNotKnownReply(command.state)
-        : command.state === "shell-too-late"
-          ? SHELL_COMMAND_LATE_REPLY
-          : command.state === "shell-refused"
-            ? "The shell command was not run."
-            : MOVED_COMMAND_REFUSAL;
-      finishCommand(
-        answerCommand(
-          command,
-          async () => {
-            await postDispatchReply(direct, commandReply(body, command.command_outcome), session);
-            return launched
-              ? {
-                  kind: "answered-command",
-                  shown: false,
-                  answer: { ...owner.records.answered(direct), commandOutcome: "not-known" },
-                }
-              : refusedOutcome(body);
-          },
-          command.state === "refuse" || command.state === "shell-too-late"
-        )
-      );
-      return "handled";
-    }
-    if (commandKind(command.body) === "shell") {
-      const shell = shellCommandFrom(command.body);
-      if (shell === undefined) throw new Error("a pending shell command has no command text");
-      if (envelope !== undefined) noteInbox(envelope);
-      const pending = pendingCommandOf({ owner, key: commandKey });
-      if (pending === undefined) {
-        const answer = refuseCommand(direct, command, "shell-too-late");
-        cancelReturnedShell(commandAnswerKey(command));
-        finishCommand(answer);
-        return "handled";
-      }
-      if (resumedCommand === undefined) {
-        releasePendingCommand({ owner, key: commandKey });
-        finishCommand(runShellCommandTurn(direct, owner, command, shell, identity));
-      } else {
-        pending.answer ??= underWay(session, () =>
-          resumeShellCommandTurn(direct, owner, command, shell, identity)
-        );
-        finishCommand(pending.answer);
-      }
-      return "handled";
-    }
-    if (resumedCommand !== undefined) {
-      finishCommand(refuseCommand(direct, command, "refuse"));
-      return "handled";
-    }
-  }
-  return { commandKey, command };
-}
-
 function refusedDispatchDelivery(scope: {
   readonly logger: EnvoyExtensionSetup["logger"];
   readonly publishedInterface: EnvoyExtensionSetup["publishedInterface"];
@@ -3904,6 +3648,20 @@ function refusedDispatchDelivery(scope: {
     return false;
   }
   return true;
+}
+
+async function sideQuestionAnswered(session: string, delivery: DispatchDelivery): Promise<boolean> {
+  try {
+    const shown = await readAttempt(
+      (timeoutMs) => timedDispatchClient(timeoutMs, () => session),
+      session,
+      delivery
+    );
+    return shown?.delivery.reply_id != null;
+  } catch (error) {
+    if (error instanceof StopUnreadError && error.refused) return false;
+    throw error;
+  }
 }
 
 function showLateBtw(
@@ -4039,7 +3797,7 @@ function personTurnPictures(scope: {
 }
 
 function* handPersonTurn(
-  scope: Pick<PersonTurnsPart, "returnPendingCommand" | "markCommand" | "runTypedInput"> &
+  scope: Pick<PersonTurnsPart, "commandKind" | "runTypedInput"> &
     Pick<DispatchReplyPart, "postDispatchReply"> &
     Pick<DispatchTurnsAndAsksPart, "notedSessionIDs"> &
     Pick<ShownPicturesPart, "markPicturesShown"> &
@@ -4054,8 +3812,7 @@ function* handPersonTurn(
       readonly accepted: AcceptedUserTurnDelivery;
       readonly turn: AcceptedUserTurn;
       readonly input: PendingDispatchInput | undefined;
-      readonly commandKey: string | undefined;
-      readonly command: CommandReceipt | undefined;
+      readonly startCommand: StartCommand;
       readonly delivery: Awaited<ReturnType<typeof withDeliveredPictures>> | undefined;
       readonly returnSend: (() => void) | undefined;
       readonly open: boolean;
@@ -4065,8 +3822,7 @@ function* handPersonTurn(
     }
 ): Generator<Promise<void>, void, unknown> {
   const {
-    returnPendingCommand,
-    markCommand,
+    commandKind,
     runTypedInput,
     postDispatchReply,
     notedSessionIDs,
@@ -4082,8 +3838,7 @@ function* handPersonTurn(
     accepted,
     turn,
     input,
-    commandKey,
-    command,
+    startCommand,
     delivery,
     returnSend,
     open,
@@ -4092,24 +3847,20 @@ function* handPersonTurn(
     offWorker,
   } = scope;
   if (delivery === undefined || !open) {
-    if (commandKey !== undefined) returnPendingCommand(owner, commandKey);
     returnSend?.();
     goBack();
     return;
   }
-  if (commandKey !== undefined && command?.state === "pending") {
-    yield owner.records.save("command-state", {
-      identity,
-      command: turn.body,
-      state: "started",
-    });
+  if (sendUserInput !== undefined && commandKind(turn.body) === "slash") {
+    holdWaitingHandoff({ owner, claim, onReturn: returnSend });
+    yield startCommand("slash", turn.body);
     if (inputWithdrawn({ input })) return;
+    const onReturn = takeWaitingHandoff({ owner, claim });
     if (!relayOpen(owner)) {
+      onReturn?.();
       goBack();
       return;
     }
-    releasePendingCommand({ owner, key: commandKey });
-    markCommand(command, "spent");
   }
   if (input !== undefined) input.state = "handed";
   if (sendUserInput === undefined) {
@@ -4203,21 +3954,17 @@ function installDelivery(
     noteBtw,
     answeringCommands,
     commandAnswerKey,
-    answerCommand,
     refuseCommand,
-    returnedShells,
-    pendingShellTimeLeft,
+    shellTimeLeft,
     cancelReturnedShell,
-    returnPendingCommand,
-    resumeShellCommandTurn,
+    holdCommand,
     runShellCommandTurn,
     runTypedInput,
     isHumanDispatchCard,
     commandKind,
     heldByRecords,
     relayDispatch,
-    stopOutcomeOf,
-    markCommand,
+    shownAttemptOf,
     movedBtwFile,
     readMovedBtw,
     rememberMovedBtw,
@@ -4319,11 +4066,33 @@ function installDelivery(
       admitted.reject(error);
       effect.reject(error);
     };
+    let reserve: (() => Promise<void>) | undefined;
+    const command: FrameCommand = {
+      isCommand:
+        !rendered.skip &&
+        isUserTurnCandidate(rendered) &&
+        commandKind(rendered.delivery.body) !== undefined,
+      start: async (kind, text) => {
+        const { delivery } = rendered;
+        if (delivery === undefined) throw new Error("only a person's message starts a command");
+        if (reserve !== undefined) await reserve();
+        else {
+          await owner.records.save("command-state", { identity, command: text, state: "started" });
+        }
+        const address = {
+          session_id: session,
+          message_id: delivery.id,
+          attempt: delivery.attempt,
+        };
+        await owner.records.saveEntry(COMMAND_RECEIPT_ENTRY, startedReceipt(address, kind));
+        if (kind === "shell") await owner.records.reach("before-spawn", identity);
+      },
+    };
     const handOver = (): DeliveryWork<HandledOutcome> => {
       if (claim !== undefined) owner.heldInputs.delete(claim);
       if (!ended) {
         void underWay(session, () =>
-          handFrame(owner, frame, rendered, identity, claim, input, movable)
+          handFrame(owner, frame, rendered, identity, claim, input, movable, command)
         ).then(() => {
           handed = true;
           placed.resolve();
@@ -4335,15 +4104,20 @@ function installDelivery(
       identity,
       signal: owner.closing.signal,
       effect: handOver,
-      recoverCommand: () => {
-        const { delivery } = rendered;
-        const stopped =
-          delivery === undefined ? Promise.resolve(undefined) : stopOutcomeOf(owner, delivery);
-        return {
-          admitted: Promise.resolve(),
-          effect: stopped.then((outcome) => outcome ?? recoverCommand(owner, delivery)),
-        };
-      },
+      ...(command.isCommand && {
+        command: {
+          text: rendered.delivery?.body ?? "",
+          authoritativeCreatedAt: rendered.envelope?.issued_at,
+          withStart: async (reserving: () => Promise<void>) => {
+            reserve = reserving;
+            return handOver();
+          },
+        },
+      }),
+      recoverCommand: () => ({
+        admitted: Promise.resolve(),
+        effect: recoverCommand(owner, rendered.delivery),
+      }),
     });
     const frame: HandledFrame = {
       ...relayed,
@@ -4381,11 +4155,7 @@ function installDelivery(
     if (claim !== undefined && isUserTurnCandidate(rendered)) {
       const { delivery } = rendered;
       input = newPendingInput({ session, delivery, identity, claim });
-      const receipt = vars.dispatchCommands.get(handledAttemptKey(delivery.id, delivery.attempt));
-      const joinsEarlierFrame = owner.works.has(work);
-      if (!joinsEarlierFrame && (receipt === undefined || receipt.state === "pending")) {
-        owner.heldInputs.set(claim, input);
-      }
+      if (!owner.works.has(work)) owner.heldInputs.set(claim, input);
     }
     owner.works.add(work);
     relayed.release();
@@ -4404,7 +4174,7 @@ function installDelivery(
         (error: unknown) => {
           if (owner.closing.signal.aborted) relayed.nak(closedRelayRefusal());
           else if (error instanceof FrameReturnedError) relayed.nak(error.refusal);
-          else if (error instanceof StopUnreadError) relayed.nak("other");
+          else if (error instanceof StopUnreadError && !error.refused) relayed.nak("other");
           else if (handed) relayed.nak("other");
           else {
             failedFrames.set(eventID ?? "", identity);
@@ -4424,7 +4194,8 @@ function installDelivery(
     identity: HandledIdentity,
     claim: RelayDeliveryClaim | undefined,
     held: PendingDispatchInput | undefined,
-    movable: MovableBtw | undefined
+    movable: MovableBtw | undefined,
+    command: FrameCommand
   ): Promise<void> => {
     const session = owner.sessionID;
     let rendered = first;
@@ -4457,15 +4228,18 @@ function installDelivery(
         acceptingDispatchAttempts,
         underWay,
         postDispatchReply,
+        answeringCommands,
         commandAnswerKey,
-        returnedShells,
-        pendingShellTimeLeft,
+        refuseCommand,
+        holdCommand,
+        shellTimeLeft,
         cancelReturnedShell,
         commandKind,
         heldByRecords,
-        stopOutcomeOf,
-        acceptForHandoff,
+        shownAttemptOf,
         recoverCommand,
+        acceptForHandoff,
+        logger,
         vars,
         relayOpen,
         closedRelayRefusal,
@@ -4476,6 +4250,7 @@ function installDelivery(
         session,
         held,
         claim,
+        command,
       });
       let step = turnSteps.next();
       while (step.done !== true) {
@@ -4489,7 +4264,7 @@ function installDelivery(
         step = turnSteps.next(sent);
       }
       if (step.value === undefined) return;
-      const { outcome, acceptance, resumedCommand } = step.value;
+      const { outcome, acceptance } = step.value;
       const handoff = owner.handoff.then(async () => {
         await acceptance;
         if (outcome.settledHere) return;
@@ -4501,7 +4276,7 @@ function installDelivery(
         ) {
           await closeRemovedSubscriptions(relayed);
         }
-        if (outcome.accepted === undefined && resumedCommand === undefined && !relayOpen(owner)) {
+        if (outcome.accepted === undefined && !relayOpen(owner)) {
           if (claim !== undefined) owner.waitingHandoffs.delete(claim);
           relayed.nak(closedRelayRefusal());
           if (!vars.shuttingDown && claim !== undefined && rendered.delivery !== undefined) {
@@ -4517,11 +4292,7 @@ function installDelivery(
           });
           return;
         }
-        if (
-          outcome.accepted === undefined &&
-          resumedCommand === undefined &&
-          returnBtw === undefined
-        )
+        if (outcome.accepted === undefined && returnBtw === undefined)
           owner.waitingHandoffs.delete(claim);
         return handDelivery(
           owner,
@@ -4530,7 +4301,7 @@ function installDelivery(
           identity,
           claim,
           outcome.accepted,
-          resumedCommand,
+          command.start,
           returnBtw,
           outcome.input
         );
@@ -4556,8 +4327,8 @@ function installDelivery(
     initial: RenderInboundResult,
     identity: HandledIdentity,
     claim: RelayDeliveryClaim,
-    accepted: AcceptedUserTurnDelivery | undefined,
-    resumedCommand: CommandReceipt | undefined,
+    accepted: HandoffAcceptance | undefined,
+    startCommand: StartCommand,
     returnBtw: (() => boolean) | undefined,
     input: PendingDispatchInput | undefined
   ): Promise<void> => {
@@ -4604,35 +4375,23 @@ function installDelivery(
     };
     const finishCommand = commandFinishFor({ logger, owner, claim, rendered });
     return claim.handoff(async () => {
-      const commandStep = dispatchCommandStep({
-        answeringCommands,
-        commandAnswerKey,
-        answerCommand,
-        commandKind,
-        refuseCommand,
-        cancelReturnedShell,
-        returnPendingCommand,
-        runShellCommandTurn,
-        resumeShellCommandTurn,
-        postDispatchReply,
-        underWay,
-        vars,
-        relayOpen,
-        noteInbox,
-        owner,
-        identity,
-        claim,
-        session,
-        rendered,
-        envelope,
-        accepted,
-        resumedCommand,
-        input,
-        goBack,
-        finishCommand,
-      });
-      if (commandStep === "handled") return;
-      const { commandKey, command } = commandStep;
+      if (inputWithdrawn({ input })) return;
+      const shell =
+        accepted !== undefined && commandKind(accepted.turn.body) === "shell"
+          ? shellCommandFrom(accepted.turn.body)
+          : undefined;
+      if (accepted !== undefined && shell !== undefined) {
+        if (!relayOpen(owner)) {
+          takeWaitingHandoff({ owner, claim })?.();
+          goBack();
+          return;
+        }
+        if (envelope !== undefined) noteInbox(envelope);
+        finishCommand(
+          underWay(session, () => runShellCommandTurn(owner, claim, accepted, shell, startCommand))
+        );
+        return;
+      }
       const cut = accepted === undefined ? rendered.cutItem : undefined;
       const wasOpen = sessionOpen(session);
       if (accepted === undefined) {
@@ -4652,6 +4411,14 @@ function installDelivery(
       )
         return;
       if (rendered.delivery?.mode === "btw" && relayed.late === true) {
+        if (relayOpen(owner) && (await sideQuestionAnswered(session, rendered.delivery))) {
+          void claim.settle({
+            kind: "answered-side-question",
+            shown: true,
+            answer: owner.records.answered(rendered.delivery),
+          });
+          return;
+        }
         showLateBtw({ noteBtw, vars, relayed, rendered, envelope, showCard });
       } else if (rendered.delivery?.mode === "btw") {
         noteBtw(envelope?.event_id);
@@ -4716,8 +4483,7 @@ function installDelivery(
           if (open && envelope !== undefined) noteInbox(envelope);
           const sendUserInput = pi.sendUserInput;
           for (const saving of handPersonTurn({
-            returnPendingCommand,
-            markCommand,
+            commandKind,
             runTypedInput,
             postDispatchReply,
             notedSessionIDs,
@@ -4733,8 +4499,7 @@ function installDelivery(
             accepted,
             turn,
             input,
-            commandKey,
-            command,
+            startCommand,
             delivery,
             returnSend,
             open,
@@ -4783,6 +4548,18 @@ function installDelivery(
     for (const target of subagentTargets) {
       if (target.open()) yield* target.topics.keys();
     }
+  }
+  function* parentFollows(delivery: ConsumerDelivery): Iterable<Follow> {
+    for (const topic of followed) yield [topic, { since: parentFollowSince.get(topic) ?? 0 }];
+    if (drainingFollows.size === 0) return;
+    const { follows, ended } = delivery.snapshot();
+    for (const topic of drainingFollows) {
+      const until = ended?.[topic];
+      if (until !== undefined) yield [topic, { since: follows[topic] ?? 0, until }];
+    }
+  }
+  function* subagentFollows({ topics }: SubagentTopicTarget): Iterable<Follow> {
+    for (const [topic, since] of topics) yield [topic, { since }];
   }
   const clearSubagentTopics = (): void => {
     for (const target of subagentTargets) target.topics.clear();
@@ -5176,35 +4953,19 @@ function installDelivery(
         return;
       }
       if (vars.hasRelayedSubagentTopics) {
-        const forms = topicForms(frame.subject);
-        const namedOnly = forms.map(githubNamedOnlyKind).find((kind) => kind !== undefined);
-        const sinceLimit = frame.storedAtMs + FOLLOW_CLOCK_ALLOWANCE_MS;
-        const reaches = (topic: string): boolean =>
-          (namedOnly === undefined || topicNamesGithubKind(topic, namedOnly)) &&
-          topicForms(topic).some((pattern) =>
-            forms.some((subject) => subjectsOverlap(pattern, subject))
-          );
-        let forParent = forms.includes(legacyAgentSubject(owner.sessionID));
-        if (!forParent) {
-          for (const topic of followed) {
-            if ((parentFollowSince.get(topic) ?? 0) <= sinceLimit && reaches(topic)) {
-              forParent = true;
-              break;
-            }
-          }
-        }
+        const forParent = isForMainConversation(
+          owner.sessionID,
+          parentFollows(owner.delivery),
+          frame
+        );
         let pending: Promise<void>[] | undefined;
         if (!reachesPrivateStreamSubject("", frame.subject)) {
           for (const target of subagentTargets) {
-            if (!target.open()) continue;
-            for (const [topic, since] of target.topics) {
-              if (since > sinceLimit || !reaches(topic)) continue;
-              const writing = target.deliver(frame);
-              if (writing !== undefined) {
-                pending ??= [];
-                pending.push(writing);
-              }
-              break;
+            if (!target.open() || !isFollowedMail(subagentFollows(target), frame)) continue;
+            const writing = target.deliver(frame);
+            if (writing !== undefined) {
+              pending ??= [];
+              pending.push(writing);
             }
           }
         }
@@ -5318,16 +5079,17 @@ function installDelivery(
       records,
       restored,
       closing: new AbortController(),
-      attempts: new Set(
-        [...view.attempts.values()].flatMap(({ payload }) => {
-          const person = payload.identity.person;
-          return isTargetedPost(person) ? [handledAttemptKey(person.id, person.attempt)] : [];
+      attempts: new Map(
+        [...view.attempts.values()].flatMap(({ payload: { identity, acceptedAt } }) => {
+          const { person } = identity;
+          return isTargetedPost(person)
+            ? [[handledAttemptKey(person.id, person.attempt), acceptedAt] as const]
+            : [];
         })
       ),
       delivery,
       handoff: Promise.resolve(),
       waitingHandoffs: new Map(),
-      pendingCommands: new Map(),
       pendingInputs: new Map(),
       frames: new Set(),
       heldInputs: new Map(),
@@ -5390,7 +5152,6 @@ function installDelivery(
     if (owner === undefined) return;
     vars.relay = undefined;
     if (vars.shuttingDown) vars.stoppedRelay = owner;
-    for (const key of owner.pendingCommands.keys()) returnPendingCommand(owner, key);
     for (const [claim, onReturn] of owner.waitingHandoffs) {
       onReturn?.();
       owner.pendingInputs.get(claim)?.claim.release();
@@ -5640,17 +5401,6 @@ function heldInputsIn(scope: {
   return owner?.heldInputs.values() ?? [];
 }
 
-function pendingCommandIn(
-  scope: Pick<PersonTurnsPart, "returnedShells"> & {
-    readonly vars: EnvoyExtensionState;
-    readonly key: string;
-    readonly scoped: string;
-  }
-): CommandReceipt | undefined {
-  const { returnedShells, vars, key, scoped } = scope;
-  return vars.dispatchCommands.get(key) ?? returnedShells.get(scoped)?.receipt;
-}
-
 function relayFor(scope: {
   readonly vars: EnvoyExtensionState;
   readonly session: string;
@@ -5665,14 +5415,6 @@ function dropWaitingHandoff(scope: {
 }): void {
   const { owner, claim } = scope;
   owner?.waitingHandoffs.delete(claim);
-}
-
-function dropPendingCommand(scope: {
-  readonly owner: Relay | undefined;
-  readonly key: string;
-}): void {
-  const { owner, key } = scope;
-  owner?.pendingCommands.delete(key);
 }
 
 function natsConnectionReplaced(scope: {
@@ -5716,10 +5458,6 @@ function installAgentStream(
     settleWritten,
     unwritten,
     runningShellCommands,
-    commandAnswerKey,
-    returnedShells,
-    cancelReturnedShell,
-    markCommand,
     RESUBSCRIBE_DELAY_MS,
     confirmSubscribed,
     agentStreams,
@@ -6464,21 +6202,6 @@ function installAgentStream(
           if (input === undefined) unwritten.releaseTurn(messageID);
           else input.claim.release();
           continue;
-        }
-        if (input !== undefined) {
-          const owner = relayFor({ vars, session: turn.session });
-          const key = handledAttemptKey(messageID, input.address.attempt);
-          const scoped = commandAnswerKey(input.address);
-          const command = pendingCommandIn({ returnedShells, vars, key, scoped });
-          if (command?.state === "pending") {
-            dropPendingCommand({ owner, key });
-            cancelReturnedShell(scoped);
-            try {
-              markCommand(command, "spent");
-            } catch (error) {
-              failed(messageID, error);
-            }
-          }
         }
         const reason = "a Stop withdrew the message before Oh My Pi took it";
         const recorded =

@@ -42,6 +42,7 @@ import {
   present,
   record,
   until,
+  withoutMarks,
 } from "./host-records-runtime";
 
 export type CodexMode = "shared" | "no-daemon" | "custom";
@@ -730,9 +731,7 @@ export class CodexHost {
         .map((line) => {
           if (!line.includes(eventId)) return line;
           hidden += 1;
-          const plain = line
-            .replaceAll(eventId, randomUUID())
-            .replaceAll(/mark: [0-9a-f]{64}/g, `mark: ${"0".repeat(64)}`);
+          const plain = withoutMarks(line.replaceAll(eventId, randomUUID()));
           records = records.replaceAll(digest(line), digest(plain));
           return plain;
         })

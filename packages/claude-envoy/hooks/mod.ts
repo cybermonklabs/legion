@@ -747,9 +747,7 @@ function createLink(): SessionLink {
     if (claim?.armed !== undefined) {
       send({ kind: "append", at: Date.now(), ...arrived, ...claim.stamp })
       const { recovery, result } = claim.armed
-      if (recovery.kind === "prompt" && recovery.eventId !== undefined) {
-        writer.rememberPrompt(recovery.eventId)
-      }
+      if (recovery.kind === "prompt") writer.rememberPrompt(recovery)
       result.resolve({ kind: "prompt", uuid: arrived.uuid })
       return
     }

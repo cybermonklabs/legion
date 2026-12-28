@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { decideDelivery } from "./identity";
+import { decideDelivery, type HandledIdentity } from "./identity";
 import { createDeliveryCoordinator } from "./record-delivery";
 import type { ConfirmedOutcome } from "./records";
 import { projectRecords } from "./records";
@@ -14,6 +14,7 @@ import {
   PERSON,
   T0,
 } from "./records-test-fixtures";
+import { REPEAT_CASES } from "./repeat-cases";
 
 const shown = { kind: "conversation", shown: true, effect: EFFECT } as const;
 
@@ -164,5 +165,109 @@ describe("versioned pending joins", () => {
     pending.resolve(shown);
     await Promise.all([first.effect, next.effect]);
     expect(effects).toBe(2);
+  });
+});
+
+describe("a second copy while the first is in work", () => {
+  for (const { name, held, next, hours, repeats } of REPEAT_CASES) {
+    if (hours > 72 && !repeats) continue;
+    test(`${name} ${repeats ? "waits for it and shows nothing" : "shows too"}`, async () => {
+      const store = deterministicStore(false);
+      const pending = Promise.withResolvers<ConfirmedOutcome>();
+      const coordinator = createDeliveryCoordinator({ records: store.open(), now: () => T0 });
+      const effects: string[] = [];
+      const first = coordinator.deliver({
+        binding: BINDING,
+        identity: held,
+        effect: () => {
+          effects.push("first");
+          return { admitted: Promise.resolve(), effect: pending.promise };
+        },
+      });
+      await first.admitted;
+      const second = coordinator.deliver({
+        binding: BINDING,
+        identity: next,
+        effect: () => {
+          effects.push("second");
+          return immediate(shown);
+        },
+      });
+      pending.resolve(shown);
+      await Promise.all([first.effect, second.effect]);
+      expect(effects).toEqual(repeats ? ["first"] : ["first", "second"]);
+    });
+  }
+});
+
+describe("what a hidden copy leaves on record", () => {
+  function deliveries(clock: { now: number }) {
+    const store = deterministicStore(false);
+    const coordinator = createDeliveryCoordinator({
+      records: store.open(),
+      now: () => clock.now,
+    });
+    let effects = 0;
+    return {
+      async deliver(identity: HandledIdentity, outcome: ConfirmedOutcome = shown) {
+        const before = effects;
+        await coordinator.deliver({
+          binding: BINDING,
+          identity,
+          effect: () => {
+            effects += 1;
+            return immediate(outcome);
+          },
+        }).effect;
+        return effects > before ? "handed over" : "hidden";
+      },
+      records: () => found(projectRecords(BINDING, store.raw)).completions,
+    };
+  }
+  const attempt = (number: number): HandledIdentity => ({
+    ...PERSON,
+    eventId: `event-${number}`,
+    person: { ...PERSON.person, attempt: number },
+  });
+
+  test("a later attempt hidden at 71 hours stays hidden, and starts no new 72 hours", async () => {
+    const clock = { now: T0 };
+    const { deliver, records } = deliveries(clock);
+    expect(await deliver(attempt(1))).toBe("handed over");
+    clock.now = T0 + 71 * HOUR;
+    expect(await deliver(attempt(2))).toBe("hidden");
+    expect(records().map(({ shown: seen }) => seen)).toEqual([true, false]);
+    clock.now = T0 + 73 * HOUR;
+    expect(await deliver(attempt(2))).toBe("hidden");
+    expect(await deliver(attempt(1))).toBe("hidden");
+    expect(records()).toHaveLength(2);
+    expect(await deliver(attempt(3))).toBe("handed over");
+  });
+
+  const showing: HandledIdentity = {
+    sessionId: BINDING.sessionId,
+    source: "dispatch",
+    eventId: "event-by-two-routes",
+    dedupeKey: "dispatch:session:1",
+  };
+  const silent: HandledIdentity = { ...showing, dedupeKey: "dispatch:issue:1", silent: true };
+  const nobody = { kind: "passed-over", shown: false, reason: "shows to nobody" } as const;
+
+  test("a silent copy does not hide the copy that shows, and a second silent one adds no record", async () => {
+    const { deliver, records } = deliveries({ now: T0 });
+    expect(await deliver(silent, nobody)).toBe("handed over");
+    expect(await deliver(silent, nobody)).toBe("hidden");
+    expect(records()).toHaveLength(1);
+    expect(await deliver(showing)).toBe("handed over");
+    expect(await deliver(showing)).toBe("hidden");
+    expect(await deliver(silent, nobody)).toBe("hidden");
+    expect(records()).toHaveLength(2);
+  });
+
+  test("a silent copy after the one that shows is a repeat of it", async () => {
+    const { deliver, records } = deliveries({ now: T0 });
+    expect(await deliver(showing)).toBe("handed over");
+    expect(await deliver(silent, nobody)).toBe("hidden");
+    expect(records()).toHaveLength(1);
   });
 });

@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
+import { bearerCredential } from "@legion/envoy-client/bearer";
 import { type DispatchDelivery, renderInbound } from "@legion/envoy-client/delivery";
 import {
-  type DispatchClient,
+  DispatchClient,
   DispatchNoRouteError,
   DispatchServiceError,
 } from "@legion/envoy-client/dispatch-http";
@@ -22,7 +23,6 @@ import {
   STOP_NOT_SAVED,
   STOP_NOT_SAVED_COMMAND,
   type StopOutcome,
-  StopUnreadError,
   untoldWithdrawals,
 } from "./stop-told";
 
@@ -115,26 +115,61 @@ test("reads nothing of a Stop in another failure, another attempt or another ses
   expect(await kindOf({ session_id: "ses_other", withdrawn_at: AT })).toBeUndefined();
 });
 
-test("a refusal says that Dispatch shows nothing, and no answer is an error of its own", async () => {
-  const reading = (error: Error) =>
-    readStopOutcome(
+test("a read that Dispatch refuses or does not answer is an error, which says which of the two it was", async () => {
+  for (const [refused, error] of [
+    [true, new DispatchServiceError("FORBIDDEN", 403, "this session may not read the message")],
+    [true, new DispatchServiceError("MESSAGE_NOT_FOUND", 404, "message not found")],
+    [false, new DispatchServiceError("UNAUTHORIZED", 401, "no token")],
+    [false, new DispatchServiceError("UNAVAILABLE", 503, "later")],
+    [false, new DispatchNoRouteError()],
+    [false, new Error("fetch failed")],
+  ] as const) {
+    const read = readStopOutcome(
       service(() => {
         throw error;
       }).dispatch,
       SESSION,
       attempt
     );
-  for (const status of [403, 404]) {
-    expect(await reading(new DispatchServiceError("REFUSED", status, "no"))).toBeUndefined();
+    await expect(read).rejects.toMatchObject({ name: "StopUnreadError", refused });
   }
-  for (const error of [
-    new DispatchServiceError("UNAUTHORIZED", 401, "no token"),
-    new DispatchServiceError("UNAVAILABLE", 503, "later"),
-    new DispatchNoRouteError(),
-    new Error("fetch failed"),
-  ]) {
-    await expect(reading(error)).rejects.toThrow(StopUnreadError);
+});
+
+test("a 404 of Dispatch's router is no refusal of the read, and a 404 for the message is one", async () => {
+  for (const [refused, code, error] of [
+    [false, "NOT_FOUND", `no route for GET /api/v1/messages/${MESSAGE}`],
+    [false, "NO_ROUTE", `no route for GET /api/v2/messages/${MESSAGE}`],
+    [true, "MESSAGE_NOT_FOUND", "message not found"],
+  ] as const) {
+    const client = new DispatchClient(
+      "https://dispatch.test",
+      bearerCredential("token"),
+      Object.assign(async () => Response.json({ code, error }, { status: 404 }), {
+        preconnect: fetch.preconnect,
+      }),
+      { sleep: async () => undefined }
+    );
+    const read = readStopOutcome(async () => client, SESSION, attempt);
+    await expect(read).rejects.toMatchObject({ name: "StopUnreadError", refused });
   }
+});
+
+test("an accept that hides a Stop is neither a turn nor a card where Dispatch refuses the read", async () => {
+  const refusals: UserTurnRefusal["reason"][] = [];
+  const { dispatch } = service(() => {
+    throw new DispatchServiceError("FORBIDDEN", 403, "this session may not read the message");
+  }, refusing("ACCEPT_FAILED"));
+  const accepted = acceptUnlessStopped({
+    rendered,
+    actorId: SESSION,
+    checkRecipient: () => undefined,
+    dispatch,
+    handled: () => false,
+    handle: () => undefined,
+    warn: ({ reason }) => refusals.push(reason),
+  });
+  await expect(accepted).rejects.toMatchObject({ name: "StopUnreadError", refused: true });
+  expect(refusals).toEqual([]);
 });
 
 const rendered = renderInbound(
@@ -401,6 +436,15 @@ test("one that Dispatch does not answer for is asked for again, and one it refus
   await deleted.settle();
   expect(deleted.notices).toHaveLength(1);
   expect(deleted.saved).toEqual([]);
+
+  const unreadable = start(completions({ outcome: withdrawn }), () => {
+    throw new DispatchServiceError("MESSAGE_NOT_FOUND", 404, "message not found");
+  });
+  await unreadable.settle();
+  await unreadable.settle();
+  expect(unreadable.asked).toHaveLength(1);
+  expect(unreadable.notices).toEqual([]);
+  expect(unreadable.saved).toEqual([]);
 });
 
 test("a direct post's withdrawal is told at its comment, and a mention's is not one to tell", async () => {

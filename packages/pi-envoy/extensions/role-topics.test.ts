@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHmac, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { FOLLOW_CLOCK_ALLOWANCE_MS } from "@legion/envoy-client/consumer-delivery";
+import { FOLLOW_CLOCK_ALLOWANCE_MS } from "@legion/envoy-client/host/follows";
 import {
   type EnvoyStack,
   envoyStackEnabled,

@@ -1,9 +1,26 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { appendFile, realpath, rename, writeFile } from "node:fs/promises"
+import { existsSync } from "node:fs"
+import * as fs from "node:fs/promises"
+import {
+  appendFile,
+  type FileHandle,
+  mkdir,
+  open,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises"
 import { join } from "node:path"
+import type { RowReference } from "@legion/envoy-client/host/records"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { createClaudeRecordRows, parseClaudeRecordRow } from "./claude-record-rows"
+import {
+  type ClaudeRecordRows,
+  createClaudeRecordRows,
+  parseClaudeRecordRow,
+} from "./claude-record-rows"
 
 const temp = temporaryDirectories("claude-record-rows-")
 const binding = { sessionId: "session-a", journalId: "journal-a" }
@@ -133,7 +150,7 @@ test("suffix preserves incarnation but same-size mutation and replacement invali
   await writeFile(path, line(user("one", card.replace("exact", "EXACT"))) + line(user("two")))
   const mutated = found(await rows.read())
   expect(mutated.journal.incarnation).not.toBe(initial.journal.incarnation)
-  expect((await rows.confirm(reference)).kind).toBe("unavailable")
+  expect(await rows.confirm([reference])).toEqual({ kind: "absent" })
   const replacement = join(dir, "replacement.jsonl")
   await writeFile(replacement, line(user("one")))
   await rename(replacement, path)
@@ -148,4 +165,194 @@ test("new absence differs from disappearance of an indexed transcript", async ()
   expect((await rows.read()).kind).toBe("found")
   await rename(path, path + ".moved")
   expect((await rows.read()).kind).toBe("unavailable")
+})
+
+test("a scanner that has read its transcript never makes a removed directory again, and a new one makes its own", async () => {
+  const directory = join(temp(), "workspace")
+  const path = join(directory, "transcript.jsonl")
+  const scanner = () => createClaudeRecordRows({ binding, path: async () => path })
+  const rows = scanner()
+  expect(await rows.read()).toEqual({ kind: "absent" })
+  await rm(directory, { recursive: true })
+  expect((await rows.read()).kind).toBe("unavailable")
+  expect(existsSync(directory)).toBe(false)
+  expect(await scanner().read()).toEqual({ kind: "absent" })
+  expect(existsSync(directory)).toBe(true)
+  expect(await rows.read()).toEqual({ kind: "absent" })
+})
+
+test("a cut first checkpoint is made again at the start, and later starts keep the new one", async () => {
+  const dir = temp()
+  const path = join(dir, "transcript.jsonl")
+  const metadataFile = join(dir, "journal")
+  await writeFile(path, line(user("one")))
+  const start = () => createClaudeRecordRows({ binding, path: async () => path, metadataFile })
+  for (const cut of ["", '{"incarnation":"cut","si']) {
+    await writeFile(metadataFile, cut)
+    const { journal } = found(await start().read())
+    expect(await readFile(metadataFile, "utf8")).toMatch(/^\{[^\n]*\}\n$/)
+    expect(found(await start().read()).journal).toEqual(journal)
+  }
+})
+
+test("a first checkpoint is written beside the journal file, which appears only whole", async () => {
+  const dir = temp()
+  const path = join(dir, "transcript.jsonl")
+  const metadataFile = join(dir, "journal")
+  await writeFile(path, line(user("one")))
+  const start = () => createClaudeRecordRows({ binding, path: async () => path, metadataFile })
+  await mkdir(`${metadataFile}.first`)
+  expect((await start().read()).kind).toBe("unavailable")
+  await expect(readFile(metadataFile)).rejects.toThrow("ENOENT")
+
+  await rm(`${metadataFile}.first`, { recursive: true })
+  await writeFile(`${metadataFile}.first`, '{"incarnation":"a kill cut this","size":0,"digest":')
+  expect((await start().read()).kind).toBe("found")
+  expect(await readFile(metadataFile, "utf8")).toMatch(/^\{[^\n]*\}\n$/)
+})
+
+test("a committed checkpoint is never replaced", async () => {
+  const dir = temp()
+  const path = join(dir, "transcript.jsonl")
+  const metadataFile = join(dir, "journal")
+  await writeFile(path, line(user("one")))
+  const start = () => createClaudeRecordRows({ binding, path: async () => path, metadataFile })
+  const running = start()
+  const { journal } = found(await running.read())
+  const committed = await readFile(metadataFile, "utf8")
+
+  await appendFile(metadataFile, '{"incarnation":"a later write that a kill cut')
+  await appendFile(path, line(user("two")))
+  expect(found(await start().read()).journal).toEqual(journal)
+  expect(await readFile(metadataFile, "utf8")).toStartWith(committed)
+
+  for (const damaged of [
+    "damaged\n",
+    `${committed}damaged\n`,
+    `damaged\n${committed.slice(0, 20)}`,
+  ]) {
+    await writeFile(metadataFile, damaged)
+    expect((await start().read()).kind).toBe("unavailable")
+    expect(await readFile(metadataFile, "utf8")).toBe(damaged)
+  }
+
+  await writeFile(metadataFile, "")
+  expect((await running.read()).kind).toBe("unavailable")
+  expect(await readFile(metadataFile, "utf8")).toBe("")
+})
+
+const MIB = 1024 * 1024
+
+async function listed(...lines: readonly string[]) {
+  const path = join(temp(), "transcript.jsonl")
+  await writeFile(path, lines.join(""))
+  const rows = createClaudeRecordRows({ binding, path: async () => path })
+  const references = found(await rows.read()).rows.map(({ reference }) => reference)
+  return { path: await realpath(path), rows, references }
+}
+
+const farApart = () =>
+  listed(
+    line(user("first")),
+    line({ type: "assistant", uuid: "answer", message: { content: "x".repeat(12 * MIB) } }),
+    line(user("last")),
+  )
+
+async function withTranscript<T>(
+  path: string,
+  change: (file: FileHandle) => void,
+  work: () => Promise<T>,
+): Promise<T> {
+  const { open } = fs
+  const opens = spyOn(fs, "open").mockImplementation(async (...args) => {
+    const file = await open(...args)
+    if (args[0] === path) change(file)
+    return file
+  })
+  try {
+    return await work()
+  } finally {
+    opens.mockRestore()
+  }
+}
+
+async function readLengths(
+  path: string,
+  rows: ClaudeRecordRows,
+  references: readonly RowReference[],
+): Promise<readonly number[]> {
+  const reads: { readonly mock: { readonly calls: readonly (readonly unknown[])[] } }[] = []
+  const answer = await withTranscript(
+    path,
+    (file) => reads.push(spyOn(file, "read")),
+    () => rows.confirm(references),
+  )
+  expect(answer.kind).toBe("found")
+  return reads.flatMap(({ mock }) => mock.calls.map(([, , length]) => Number(length)))
+}
+
+test("two rows far apart are confirmed without a read of what stands between them", async () => {
+  const { path, rows, references } = await farApart()
+  expect(references).toHaveLength(2)
+  const lengths = await readLengths(path, rows, references)
+  expect(lengths.length).toBeGreaterThan(0)
+  expect(lengths.reduce((sum, length) => sum + length, 0)).toBeLessThan(MIB)
+})
+
+test("rows of many MiB are confirmed in pieces, and one larger than a piece on its own", async () => {
+  const { path, rows, references } = await listed(
+    ...[3, 3, 6, 1].map((size, index) => line(user(`row-${index}`, "x".repeat(size * MIB)))),
+  )
+  expect(references).toHaveLength(4)
+  const lengths = await readLengths(path, rows, references.toReversed())
+  expect(Math.max(...lengths)).toBeLessThan(6.5 * MIB)
+})
+
+const bytesOf = (row: RowReference | undefined) => {
+  if (row?.location.kind !== "bytes") throw new Error("a Claude row is a byte range")
+  return row.location
+}
+
+test.each([
+  ["first", 0],
+  ["last", 1],
+] as const)(
+  "a changed byte in the %s of two rows far apart refuses both, also where it changes during the sync",
+  async (_, changed) => {
+    const { path, rows, references } = await farApart()
+    const other = references.map((row, index) =>
+      index === changed ? { ...row, location: { ...bytesOf(row), digest: "0".repeat(64) } } : row,
+    )
+    expect(await rows.confirm(other)).toEqual({ kind: "absent" })
+    const answer = await withTranscript(
+      path,
+      (file) => {
+        spyOn(file, "sync").mockImplementation(async () => {
+          const writer = await open(path, "r+")
+          await writer.write("X", bytesOf(references[changed]).endByteExclusive - 10)
+          await writer.close()
+        })
+      },
+      () => rows.confirm(references),
+    )
+    expect(answer).toEqual({ kind: "absent" })
+  },
+)
+
+test.each([
+  ["starts inside its line", 1, 0],
+  ["ends before its line does", 0, -1],
+] as const)("a range that %s is no row, though its digest is right", async (_, start, end) => {
+  const { path, rows, references } = await listed(line(user("one")), line(user("two")))
+  const [whole, second] = references
+  if (whole === undefined || second === undefined) throw new Error("expected two rows")
+  const location = bytesOf(second)
+  const startByte = location.startByte + start
+  const endByteExclusive = location.endByteExclusive + end
+  const digest = createHash("sha256")
+    .update((await readFile(path)).subarray(startByte, endByteExclusive))
+    .digest("hex")
+  const part = { ...second, location: { ...location, startByte, endByteExclusive, digest } }
+  expect(await rows.confirm([whole, part])).toEqual({ kind: "absent" })
+  expect((await rows.confirm([whole, second])).kind).toBe("found")
 })

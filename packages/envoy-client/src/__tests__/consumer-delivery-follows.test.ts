@@ -4,8 +4,8 @@ import {
   ConsumerDeliverySnapshotSchema,
   type ConsumerFrame,
   createConsumerDelivery,
-  FOLLOW_CLOCK_ALLOWANCE_MS,
 } from "../consumer-delivery";
+import { FOLLOW_CLOCK_ALLOWANCE_MS } from "../host/follows";
 import type { RelayMessage } from "../relay-frame";
 import type { DeliveryAnswer } from "../transport";
 import { AGENT, SESSION } from "./consumer-session";

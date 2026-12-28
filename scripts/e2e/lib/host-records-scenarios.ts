@@ -15,6 +15,12 @@ import {
   streamRestored,
   twoRoutes,
 } from "./host-records-claude-handled";
+import {
+  clearedSession,
+  savedBetweenReads,
+  upgradedWithoutRecord,
+} from "./host-records-claude-sessions";
+import { stopUnechoed } from "./host-records-claude-stop";
 import { Host, type Rig } from "./host-records-host";
 import type { Model } from "./host-records-model";
 import type { Schedule, Selection } from "./host-records-options";
@@ -59,6 +65,7 @@ import {
 import { unreadLosses } from "./host-records-unread-losses";
 
 type CrashInput = "session" | "steer" | "aside" | { readonly topic: string };
+const PLUGIN_DIR_DATA = "plugins/data/claude-envoy-inline";
 const marker = (name: string) => `HOST-RECORDS-${name}-${randomUUID()}`;
 const identityHas = (record: Json, delivery: Json) => {
   const envelope = JSON.parse(delivery.data);
@@ -430,15 +437,25 @@ export class Scenarios {
     replacement.generation = host.generation;
     await replacement.start(true);
     assert.notEqual(replacement.uid, host.uid);
+    const verdict = await this.oldSavesRefused(host, replacement);
+    record(join(host.dir, "fence-verdict.jsonl"), {
+      capability,
+      ...verdict,
+      oldUID: host.uid,
+      replacementUID: replacement.uid,
+    });
+    await replacement.capture("replacement-confirmed");
+  }
+  async oldSavesRefused(old: Host, replacement: Host): Promise<{ stale: Json; saved: Json }> {
     const held = await replacement.stored("transcript");
     const staleWords = marker("old-keeper-local-only");
-    await host.prompt(staleWords);
+    await old.prompt(staleWords);
     await until("a real stale local row", async () =>
-      matching(await host.file("transcript"), host.id, staleWords).length === 1 ? true : undefined
+      matching(await old.file("transcript"), old.id, staleWords).length === 1 ? true : undefined
     );
-    const stale = await host.socket("keeper", {
+    const stale = await old.socket("keeper", {
       operation: "capability",
-      sessionId: host.id,
+      sessionId: old.id,
       requestId: randomUUID(),
       rows: [],
     });
@@ -447,11 +464,11 @@ export class Scenarios {
       "stale-owner",
       "The old real keeper remained a save authority after replacement"
     );
-    const events = jsonl(await host.file("events"));
+    const events = jsonl(await old.file("events"));
     const row = events.find((event) => event.operation === "after-confirmRow" && event.row)?.row;
     assert(row);
-    const saved = await host.socket("keeper", {
-      sessionId: host.id,
+    const saved = await old.socket("keeper", {
+      sessionId: old.id,
       requestId: randomUUID(),
       rows: [row],
     });
@@ -463,14 +480,7 @@ export class Scenarios {
       !authoritative.includes(staleWords),
       "An old save changed the replacement's authoritative bytes"
     );
-    record(join(host.dir, "fence-verdict.jsonl"), {
-      capability,
-      stale,
-      saved,
-      oldUID: host.uid,
-      replacementUID: replacement.uid,
-    });
-    await replacement.capture("replacement-confirmed");
+    return { stale, saved };
   }
   async loss(host: Host, name: string): Promise<void> {
     const words = marker(name);
@@ -640,9 +650,10 @@ export class Scenarios {
       unfollow: (topic) => follow(this, host, topic, true),
       interests: () => interests(this, host),
       shown: (words, expected) => this.shown(host, words, expected),
-      again: async (sent) => {
-        await repeated(this, host, sent);
-        await handed(this, host, sent.delivery.data, sent.words, 1);
+      rows: async (words) => matching(await host.stored("transcript"), host.id, words).length,
+      again: async (sent, expected) => {
+        await repeated(this, host, sent, expected);
+        await handed(this, host, sent.delivery.data, sent.words, expected);
       },
     });
     await host.capture("returned-and-back");
@@ -695,21 +706,27 @@ export class Scenarios {
   }
   async run(schedule: Schedule, dir: string): Promise<void> {
     if (schedule.case === "expiry") requireKeyedGaps(this.rig);
-    if (schedule.base && !this.rig.basePlugin) {
+    const local = this.selection.placement === "local";
+    if (schedule.base && !(local ? this.rig.basePlugin : this.selection.baseImage)) {
       throw new Refusal(
-        `${schedule.case}/${schedule.name} requires --base <40-hex commit> packed by host-records-stack.sh`
+        local
+          ? `${schedule.case}/${schedule.name} requires --base <40-hex commit> packed by host-records-stack.sh`
+          : `${schedule.case}/${schedule.name} requires --base-image <image@sha256:digest>`
       );
     }
     const workload = schedule.case === "receipt-time" ? readReceiptWorkload() : undefined;
+    const cleared = local && schedule.name === "new-session";
     const terminal =
-      schedule.base ||
+      (local && schedule.base) ||
+      cleared ||
       ["terminal-retained-handle", "side-question", "terminal-save", "outage-line"].includes(
         schedule.name
       );
     const host = this.host(dir, terminal);
     host.localKeeper =
-      host.placement === "local" &&
-      ["keeper-message", "database-save", "periodic-save-control"].includes(schedule.name);
+      local && ["keeper-message", "database-save", "periodic-save-control"].includes(schedule.name);
+    if (cleared) host.pluginData = PLUGIN_DIR_DATA;
+    if (schedule.base && !local) host.image = this.selection.baseImage;
     await host.start(false, schedule.base ? this.rig.basePlugin : this.rig.plugin);
     const inputs =
       schedule.case === "handled" && this.selection.host === "claude"
@@ -788,7 +805,14 @@ export class Scenarios {
           await this.follows(host, false);
           break;
         case "new-session":
-          await this.follows(host, true);
+          if (host.placement === "pod") await this.follows(host, true);
+          else await clearedSession(this, host);
+          break;
+        case "old-pod-saves":
+          await savedBetweenReads(this, host);
+          break;
+        case "unseen-post":
+          await upgradedWithoutRecord(this, host);
           break;
         case "role-message":
           await roleMessage(
@@ -913,6 +937,9 @@ export class Scenarios {
           break;
         case "stop-not-known-retry":
           await stopRetry(this, host);
+          break;
+        case "stop-unechoed":
+          await stopUnechoed(this, host);
           break;
         case "database-restore":
           await databaseRestore(this, host);

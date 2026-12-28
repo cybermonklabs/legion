@@ -78,43 +78,55 @@ describe("durable command boundaries", () => {
     expect(recovered).toBe(1);
   });
 
-  test("answered command returns its recorded answer without launch or repeated Dispatch recovery", async () => {
-    const store = deterministicStore(false);
-    await store.open().append(BINDING, [
-      initialization,
-      {
-        format: 1,
-        required: true,
-        ...BINDING,
-        id: "answered",
-        recordedAt: T0,
+  test.each([
+    {
+      saved: "command state",
+      record: {
         kind: "command-state",
         payload: { identity: PERSON, command: "!once", state: "answered", answer: ANSWER },
       },
-    ]);
-    let launches = 0;
-    let recoveries = 0;
-    const coordinator = createDeliveryCoordinator({
-      records: store.open(),
-      now: () => T0 + 100 * HOUR,
-    });
-    expect(
-      await coordinator.deliver({
-        binding: BINDING,
-        identity: { ...PERSON, eventId: "again", person: { ...PERSON.person, attempt: 9 } },
-        effect: () => {
-          launches += 1;
-          return immediate(answer);
-        },
-        recoverCommand: () => {
-          recoveries += 1;
-          return immediate(answer);
-        },
-      }).effect
-    ).toEqual(answer);
-    expect(launches).toBe(0);
-    expect(recoveries).toBe(0);
-  });
+    },
+    {
+      saved: "completion",
+      record: {
+        kind: "completion",
+        payload: { identity: PERSON, confirmation: "confirmed", outcome: answer },
+      },
+    },
+  ] as const)(
+    "a Retry of a command answered in its $saved gets that answer, without launch or repeated Dispatch recovery",
+    async ({ record }) => {
+      const store = deterministicStore(false);
+      await store
+        .open()
+        .append(BINDING, [
+          initialization,
+          { format: 1, required: true, ...BINDING, id: "answered", recordedAt: T0, ...record },
+        ]);
+      let launches = 0;
+      let recoveries = 0;
+      const coordinator = createDeliveryCoordinator({
+        records: store.open(),
+        now: () => T0 + 100 * HOUR,
+      });
+      expect(
+        await coordinator.deliver({
+          binding: BINDING,
+          identity: { ...PERSON, eventId: "again", person: { ...PERSON.person, attempt: 9 } },
+          effect: () => {
+            launches += 1;
+            return immediate(answer);
+          },
+          recoverCommand: () => {
+            recoveries += 1;
+            return immediate(answer);
+          },
+        }).effect
+      ).toEqual(answer);
+      expect(launches).toBe(0);
+      expect(recoveries).toBe(0);
+    }
+  );
 
   test("holds failed reservation save before launch and preserves original binding", async () => {
     const store = deterministicStore(false);

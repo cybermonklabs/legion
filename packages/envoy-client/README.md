@@ -262,10 +262,16 @@ check on a client's own compiled list is `pi-envoy`'s refusal of a deployment ro
 ## Durable host records
 
 `@legion/envoy-client/host/records` defines the append-only record format and its indexed
-projection. `host/identity` owns repeat matching, `host/frame-identity` gives the identity that a
+projection. `host/identity` owns repeat matching, `host/card-correlation` puts a message's names on
+its card as marks, `host/frame-identity` gives the identity that a
 relay frame carries, `host/record-delivery` owns delivery ordering,
-and `host/legacy-takeover` imports prior host records. Storage adapters implement `HostRecords`;
-they do not decide which messages are repeats.
+`host/follows` says whether mail is for the main conversation, `host/saved-follows` reads and writes
+the records of a session's follows, and `host/legacy-takeover` imports prior host records. Storage
+adapters implement `HostRecords`; they do not decide which messages are repeats.
+
+Two processes can serve one session, such as the server and a hook. So a `follow-change` record
+holds only what its process added and removed, and `savedFollows` merges the changes. Only a
+takeover replaces the whole list.
 
 A `Binding` names the original recipient session and journal. A conversation effect includes
 the exact entry or byte range and a receipt from that journal's current incarnation. Byte
@@ -282,11 +288,13 @@ than throwing into the relay's three-failure path. The relay continues progress 
 Adapters return `found`, `absent` or `unavailable` when reading records and looking up a
 conversation row. Only a complete successful search proves absence. An initialized missing
 file, corruption or unsupported required record is unavailable, not a fresh store.
-`findRow` supplies a reference; `confirmRow` proves that exact row is durable before a recovered
+`findRow` finds the line of the message itself, and `findRepeat` any line that makes a new copy a
+repeat, such as the line of an earlier attempt. `confirmRow` proves that exact row is durable before a recovered
 effect suppresses a delivery. A committed completion remains handled even when a later rewind
 removes its row from the conversation.
 
 The projection retains records for the conversation's lifetime without count eviction.
+`repeats` in `host/identity` decides whether a copy is a repeat, from the names that `namesOf` gives.
 Source-bound event ids identify copies across delivery routes. A session publication also
 matches its sender and exact words. A person's exact attempt includes resource id, recipient,
 mode, attempt and text version; older text cannot reappear after a newer version was handled.

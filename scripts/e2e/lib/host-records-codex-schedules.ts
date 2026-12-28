@@ -32,6 +32,7 @@ export const codexSchedules: readonly CodexSchedule[] = [
   { host: "codex", case: "lost-record", name: "marked-card-fork", placement: ["local"] },
   { host: "codex", case: "lost-record", name: "record-deleted", placement: ["local"] },
   { host: "codex", case: "lost-record", name: "quoted-native-line", placement: ["local"] },
+  { host: "codex", case: "lost-record", name: "unseen-post", placement: ["local"], base: true },
   { host: "codex", case: "follows", name: "restart-backlog", placement: ["local"] },
   { host: "codex", case: "follows", name: "new-session", placement: ["local"] },
   { host: "codex", case: "follows", name: "role-message", placement: ["local"] },

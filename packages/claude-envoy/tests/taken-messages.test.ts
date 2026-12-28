@@ -225,7 +225,7 @@ for (const fresh of [
 const RECORDED = "33333333-3333-4333-8333-333333333333"
 const recordedBinding = { sessionId: RECORDED, journalId: RECORDED }
 
-test("recorded takes are the messages the agent got, never one accepted, withdrawn or not known", async () => {
+test("recorded takes are the messages the agent got and the commands with a final reply, never one accepted, withdrawn or stopped", async () => {
   const configDir = scratch()
   const transcriptPath = join(configDir, `${RECORDED}.jsonl`)
   await writeFile(transcriptPath, "")
@@ -309,7 +309,7 @@ test("recorded takes are the messages the agent got, never one accepted, withdra
     await runtime.close()
   }
   expect(await readRecordedTakes(configDir, RECORDED)).toEqual(
-    new Set(["shown", "side-question", "command-ran", "imported-take"]),
+    new Set(["shown", "side-question", "command-ran", "command-not-known", "imported-take"]),
   )
 })
 
