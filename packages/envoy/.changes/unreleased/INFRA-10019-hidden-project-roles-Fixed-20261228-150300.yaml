@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The lists of agents leave out a role whose name gives a private project that the reader may not see, in `GET /api/v1/agents`, `GET /api/v1/agents/states` and their v2 forms. A filter by such a role answers as for a role that nobody holds. The agent itself stays in the list.
+time: 2026-12-28T15:03:00Z
+custom:
+  Issue: INFRA-10019
