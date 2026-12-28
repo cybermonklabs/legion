@@ -1,7 +1,4 @@
-// Package unsubscribetest holds both ends of a person's unsubscribe for the tests that run it against
-// the real Envoy listener: a stand-in for an agent's own program (Program), and the issue as a
-// person reads it (Issue).
-package unsubscribetest
+package apitest
 
 import (
 	"bytes"
@@ -24,23 +21,25 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// Request is an open request as Dispatch names it to the program, in a message or in its answer.
-type Request struct {
+// UnsubscribeRequest is an open request as Dispatch names it to the program, in a message or in its
+// answer.
+type UnsubscribeRequest struct {
 	EventID string   `json:"event_id"`
 	Topics  []string `json:"topics"`
 }
 
-// Saved is what a program keeps from one of its starts to the next: its list of follows, the
-// requests it carried out, and the reports that Dispatch has not taken.
-type Saved struct {
+// SessionProgramSaved is what a program keeps from one of its starts to the next: its list of
+// follows, the requests it carried out, and the reports that Dispatch has not taken.
+type SessionProgramSaved struct {
 	Follows    []string
 	CarriedOut []string
 	Owed       []string
 }
 
-// Program is an agent's own program: a client of the listener and of Dispatch's two routes for a
-// session's unsubscribe requests. Each method is one step of the program, and the test orders them.
-type Program struct {
+// SessionProgram is an agent's own program: a client of the listener and of Dispatch's two routes
+// for a session's unsubscribe requests. Each method is one step of the program, and the test orders
+// them.
+type SessionProgram struct {
 	Session         string
 	Listener        string
 	Dispatch        string
@@ -49,21 +48,21 @@ type Program struct {
 	ProvesNoSession bool
 	PredatesTheRule bool
 	HoldsReports    bool
-	Saved           Saved
+	Saved           SessionProgramSaved
 
 	epoch    string
 	messages *listenertest.StandIn
 }
 
 // NameItsSession gives the program the shared agent token, which proves no session.
-func (p *Program) NameItsSession(token string) {
+func (p *SessionProgram) NameItsSession(token string) {
 	p.ProvesNoSession = true
 	p.Credential = func(request *http.Request) { request.Header.Set("Authorization", "Bearer "+token) }
 }
 
 // Start asks Dispatch for the session's open requests and carries them out, and only then registers
 // the saved list. A question that Dispatch does not answer delays nothing.
-func (p *Program) Start(t testing.TB) {
+func (p *SessionProgram) Start(t testing.TB) {
 	t.Helper()
 	p.Leave()
 	if !p.PredatesTheRule {
@@ -75,7 +74,7 @@ func (p *Program) Start(t testing.TB) {
 }
 
 // Leave ends the program with no word to the listener, as a crash does.
-func (p *Program) Leave() {
+func (p *SessionProgram) Leave() {
 	if p.messages != nil {
 		p.messages.Close()
 		p.messages = nil
@@ -83,26 +82,26 @@ func (p *Program) Leave() {
 }
 
 // Stop is a clean stop: the program leaves and takes its registration back.
-func (p *Program) Stop(t testing.TB) {
+func (p *SessionProgram) Stop(t testing.TB) {
 	t.Helper()
 	p.Leave()
 	p.listener(t, http.MethodDelete, "/v1/sessions/"+url.PathEscape(p.Session), nil)
 }
 
 // Follow adds topic to the saved list and registers the list.
-func (p *Program) Follow(t testing.TB, topic string) {
+func (p *SessionProgram) Follow(t testing.TB, topic string) {
 	t.Helper()
 	p.Saved.Follows = append(p.Saved.Follows, topic)
 	p.register(t)
 }
 
 // Follows says whether the saved list holds topic.
-func (p *Program) Follows(topic string) bool { return slices.Contains(p.Saved.Follows, topic) }
+func (p *SessionProgram) Follows(topic string) bool { return slices.Contains(p.Saved.Follows, topic) }
 
 // RecordHolds says whether the listener's record of the session holds topic.
-func (p *Program) RecordHolds(t testing.TB, topic string) bool {
+func (p *SessionProgram) RecordHolds(t testing.TB, topic string) bool {
 	t.Helper()
-	answer := send(t, http.MethodGet, p.Listener+"/v1/interests/"+url.PathEscape(p.Session), nil, nil)
+	answer := sendUnsubscribe(t, http.MethodGet, p.Listener+"/v1/interests/"+url.PathEscape(p.Session), nil, nil)
 	if answer.Status == http.StatusNotFound {
 		return false
 	}
@@ -112,17 +111,17 @@ func (p *Program) RecordHolds(t testing.TB, topic string) bool {
 }
 
 // Ask is one question: every page of Dispatch's answer, and whether Dispatch answered.
-func (p *Program) Ask(t testing.TB) ([]Request, bool) {
+func (p *SessionProgram) Ask(t testing.TB) ([]UnsubscribeRequest, bool) {
 	t.Helper()
-	var requests []Request
+	var requests []UnsubscribeRequest
 	for {
 		answer := p.AskPage(t, len(requests))
 		if answer.Status != http.StatusOK {
 			return nil, false
 		}
 		var page struct {
-			Items []Request `json:"items"`
-			Total int       `json:"total"`
+			Items []UnsubscribeRequest `json:"items"`
+			Total int                  `json:"total"`
 		}
 		answer.decode(t, http.StatusOK, &page)
 		requests = append(requests, page.Items...)
@@ -133,14 +132,14 @@ func (p *Program) Ask(t testing.TB) ([]Request, bool) {
 }
 
 // AskPage asks for the page of open requests that starts at offset.
-func (p *Program) AskPage(t testing.TB, offset int) Answer {
+func (p *SessionProgram) AskPage(t testing.TB, offset int) UnsubscribeAnswer {
 	t.Helper()
-	return send(t, http.MethodGet, fmt.Sprintf("%s?offset=%d", p.requestsURL(), offset), p.Credential, nil)
+	return sendUnsubscribe(t, http.MethodGet, fmt.Sprintf("%s?offset=%d", p.requestsURL(), offset), p.Credential, nil)
 }
 
 // CarryOut ends the follows that each request names, once for one request, and then reports it. A
 // request that Dispatch still names after the program carried it out is reported again.
-func (p *Program) CarryOut(t testing.TB, requests ...Request) {
+func (p *SessionProgram) CarryOut(t testing.TB, requests ...UnsubscribeRequest) {
 	t.Helper()
 	for _, request := range requests {
 		if !p.carriedOut(request) {
@@ -160,7 +159,7 @@ func (p *Program) CarryOut(t testing.TB, requests ...Request) {
 
 // SendReports sends each report owed, and keeps one that Dispatch neither took nor answered with a
 // request it does not know.
-func (p *Program) SendReports(t testing.TB) {
+func (p *SessionProgram) SendReports(t testing.TB) {
 	t.Helper()
 	p.HoldsReports = false
 	p.Saved.Owed = slices.DeleteFunc(p.Saved.Owed, func(eventID string) bool {
@@ -174,27 +173,27 @@ func (p *Program) SendReports(t testing.TB) {
 }
 
 // Report sends one report of the request eventID.
-func (p *Program) Report(t testing.TB, eventID string) Answer {
+func (p *SessionProgram) Report(t testing.TB, eventID string) UnsubscribeAnswer {
 	t.Helper()
 	var body any
 	if p.ProvesNoSession {
 		body = map[string]any{"actor": map[string]string{"kind": "session", "id": p.Session}}
 	}
-	return send(t, http.MethodPut, p.requestsURL()+"/"+eventID+"/report", p.Credential, body)
+	return sendUnsubscribe(t, http.MethodPut, p.requestsURL()+"/"+eventID+"/report", p.Credential, body)
 }
 
-// Message is one message of the session's own durable consumer: the envelope, and the subject that
-// the stream holds it on.
-type Message struct {
+// SessionProgramMessage is one message of the session's own durable consumer: the envelope, and the
+// subject that the stream holds it on.
+type SessionProgramMessage struct {
 	Subject  string
 	Envelope contracts.Envelope
 }
 
 // Take takes the program's next message.
-func (p *Program) Take(t testing.TB) Message {
+func (p *SessionProgram) Take(t testing.TB) SessionProgramMessage {
 	t.Helper()
 	frame := p.messages.Next(t).Msg
-	message := Message{Subject: frame.Header.Get(bus.RelayHeaderSubject)}
+	message := SessionProgramMessage{Subject: frame.Header.Get(bus.RelayHeaderSubject)}
 	if err := json.Unmarshal(frame.Data, &message.Envelope); err != nil {
 		t.Fatalf("decode %s's message on %s: %v: %s", p.Session, message.Subject, err, frame.Data)
 	}
@@ -203,7 +202,7 @@ func (p *Program) Take(t testing.TB) Message {
 
 // TakeRequest takes messages until one on the session's own agent subject asks it to end a follow,
 // acts on it and returns it. A request that the program carried out before changes nothing.
-func (p *Program) TakeRequest(t testing.TB) Request {
+func (p *SessionProgram) TakeRequest(t testing.TB) UnsubscribeRequest {
 	t.Helper()
 	for {
 		message := p.Take(t)
@@ -221,14 +220,14 @@ func (p *Program) TakeRequest(t testing.TB) Request {
 }
 
 // TakesRequest is TakeRequest, and fails t unless the message is the request eventID.
-func (p *Program) TakesRequest(t testing.TB, eventID string) {
+func (p *SessionProgram) TakesRequest(t testing.TB, eventID string) {
 	t.Helper()
 	if taken := p.TakeRequest(t); taken.EventID != eventID {
 		t.Fatalf("the message that reached %s is %s, want the request %s", p.Session, taken.EventID, eventID)
 	}
 }
 
-func (p *Program) unsubscribe(message Message) (Request, bool) {
+func (p *SessionProgram) unsubscribe(message SessionProgramMessage) (UnsubscribeRequest, bool) {
 	var event struct {
 		Type    string `json:"type"`
 		Payload struct {
@@ -237,21 +236,21 @@ func (p *Program) unsubscribe(message Message) (Request, bool) {
 		} `json:"payload"`
 	}
 	if json.Unmarshal([]byte(message.Envelope.Payload), &event) != nil {
-		return Request{}, false
+		return UnsubscribeRequest{}, false
 	}
-	return Request{EventID: message.Envelope.EventID, Topics: event.Payload.Topics},
+	return UnsubscribeRequest{EventID: message.Envelope.EventID, Topics: event.Payload.Topics},
 		event.Type == "subscription.removed" && event.Payload.SessionID == p.Session
 }
 
-func (p *Program) carriedOut(request Request) bool {
+func (p *SessionProgram) carriedOut(request UnsubscribeRequest) bool {
 	return slices.Contains(p.Saved.CarriedOut, request.EventID)
 }
 
-func (p *Program) drop(topics []string) {
+func (p *SessionProgram) drop(topics []string) {
 	p.Saved.Follows = slices.DeleteFunc(p.Saved.Follows, func(topic string) bool { return slices.Contains(topics, topic) })
 }
 
-func (p *Program) register(t testing.TB) {
+func (p *SessionProgram) register(t testing.TB) {
 	t.Helper()
 	if p.messages == nil {
 		p.messages, p.epoch = listenertest.StartStandIn(t, p.NATS, p.Session, listenertest.Done), id.New()
@@ -262,25 +261,25 @@ func (p *Program) register(t testing.TB) {
 	})
 }
 
-func (p *Program) requestsURL() string {
+func (p *SessionProgram) requestsURL() string {
 	return p.Dispatch + "/api/v2/agents/" + p.Session + "/unsubscribe-requests"
 }
 
-func (p *Program) listener(t testing.TB, method, path string, body any) {
+func (p *SessionProgram) listener(t testing.TB, method, path string, body any) {
 	t.Helper()
-	if answer := send(t, method, p.Listener+path, nil, body); answer.Status != http.StatusOK {
+	if answer := sendUnsubscribe(t, method, p.Listener+path, nil, body); answer.Status != http.StatusOK {
 		t.Fatalf("the listener answered %s %s of %s with %s", method, path, p.Session, answer)
 	}
 }
 
-// Answer is what a server answered a request with.
-type Answer struct {
+// UnsubscribeAnswer is what a server answered a request with.
+type UnsubscribeAnswer struct {
 	Status int
 	Body   []byte
 }
 
 // Code is the code of a refusal, "" where the answer names none.
-func (a Answer) Code() string {
+func (a UnsubscribeAnswer) Code() string {
 	var refusal struct {
 		Code string `json:"code"`
 	}
@@ -288,11 +287,11 @@ func (a Answer) Code() string {
 	return refusal.Code
 }
 
-func (a Answer) String() string {
+func (a UnsubscribeAnswer) String() string {
 	return fmt.Sprintf("%d %s", a.Status, strings.TrimSpace(string(a.Body)))
 }
 
-func (a Answer) decode(t testing.TB, status int, into any) {
+func (a UnsubscribeAnswer) decode(t testing.TB, status int, into any) {
 	t.Helper()
 	if a.Status != status {
 		t.Fatalf("the answer is %s, want %d", a, status)
@@ -302,29 +301,29 @@ func (a Answer) decode(t testing.TB, status int, into any) {
 	}
 }
 
-var client = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
+var unsubscribeClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
 
-func send(t testing.TB, method, address string, credential func(*http.Request), body any) Answer {
+func sendUnsubscribe(t testing.TB, method, address string, credential func(*http.Request), body any) UnsubscribeAnswer {
 	t.Helper()
-	answer, err := trySend(t, method, address, credential, body)
+	answer, err := trySendUnsubscribe(t, method, address, credential, body)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, address, err)
 	}
 	return answer
 }
 
-func trySend(t testing.TB, method, address string, credential func(*http.Request), body any) (Answer, error) {
+func trySendUnsubscribe(t testing.TB, method, address string, credential func(*http.Request), body any) (UnsubscribeAnswer, error) {
 	t.Helper()
 	var encoded []byte
 	if body != nil {
 		var err error
 		if encoded, err = json.Marshal(body); err != nil {
-			return Answer{}, err
+			return UnsubscribeAnswer{}, err
 		}
 	}
 	request, err := http.NewRequestWithContext(testwait.Context(t), method, address, bytes.NewReader(encoded))
 	if err != nil {
-		return Answer{}, err
+		return UnsubscribeAnswer{}, err
 	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
@@ -332,11 +331,11 @@ func trySend(t testing.TB, method, address string, credential func(*http.Request
 	if credential != nil {
 		credential(request)
 	}
-	response, err := client.Do(request)
+	response, err := unsubscribeClient.Do(request)
 	if err != nil {
-		return Answer{}, err
+		return UnsubscribeAnswer{}, err
 	}
 	defer response.Body.Close()
 	read, err := io.ReadAll(response.Body)
-	return Answer{Status: response.StatusCode, Body: read}, err
+	return UnsubscribeAnswer{Status: response.StatusCode, Body: read}, err
 }

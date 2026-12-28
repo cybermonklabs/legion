@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -42,7 +43,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/internal/unsubscribetest"
 )
 
 const (
@@ -87,11 +87,11 @@ func removalRow1(t *testing.T, rig *removalRig) {
 	issue := rig.issue(t, "The program runs")
 	program := rig.program(t, issue, "ses_removal_1")
 	program.Start(t)
-	rig.requireCarriedOut(t, issue, program, func() unsubscribetest.Answer { return issue.Press(t, program.Session) })
+	rig.requireCarriedOut(t, issue, program, func() apitest.UnsubscribeAnswer { return issue.Press(t, program.Session) })
 }
 
 func (rig *removalRig) requireCarriedOut(
-	t *testing.T, issue unsubscribetest.Issue, program *unsubscribetest.Program, press func() unsubscribetest.Answer,
+	t *testing.T, issue apitest.UnsubscribeIssue, program *apitest.SessionProgram, press func() apitest.UnsubscribeAnswer,
 ) []string {
 	t.Helper()
 	session, topic := program.Session, issue.Topic()
@@ -124,7 +124,7 @@ func (rig *removalRig) requireCarriedOut(
 	return issue.Subjects(t, request)
 }
 
-func requireFollow(t *testing.T, when string, program *unsubscribetest.Program, topic string, want bool) {
+func requireFollow(t *testing.T, when string, program *apitest.SessionProgram, topic string, want bool) {
 	t.Helper()
 	if saved, recorded := program.Follows(topic), program.RecordHolds(t, topic); saved != want || recorded != want {
 		t.Fatalf("%s: %s's saved list holds %s: %t, and the listener's record: %t; want %t of both",
@@ -285,8 +285,8 @@ func removalRow12(t *testing.T, rig *removalRig) {
 	database := storetest.Open(t)
 	moveEventIDs(t, database, -time.Hour)
 	server, _, stop := rig.serve(t, database)
-	unsubscribetest.NewProject(t, server, "RMB")
-	issue := unsubscribetest.NewIssue(t, server, "RMB", "A restore")
+	apitest.NewUnsubscribeProject(t, server, "RMB")
+	issue := apitest.NewUnsubscribeIssue(t, server, "RMB", "A restore")
 	program := rig.program(t, issue, "ses_removal_12")
 	program.NameItsSession(removalAgentToken)
 	program.Follow(t, issue.Topic())
@@ -349,7 +349,7 @@ func removalRow13(t *testing.T, rig *removalRig) {
 
 	intruder := *program
 	intruder.Credential = other.Credential
-	for what, answer := range map[string]unsubscribetest.Answer{
+	for what, answer := range map[string]apitest.UnsubscribeAnswer{
 		"question": intruder.AskPage(t, 0), "report": intruder.Report(t, request),
 	} {
 		if answer.Status != http.StatusForbidden || answer.Code() != apicode.SessionScope.Name() {
@@ -389,7 +389,7 @@ func removalRow15(t *testing.T, rig *removalRig) {
 			program := rig.program(t, issue, removal.session)
 			program.Start(t)
 			credential := removal.credential(t)
-			subjects := rig.requireCarriedOut(t, issue, program, func() unsubscribetest.Answer {
+			subjects := rig.requireCarriedOut(t, issue, program, func() apitest.UnsubscribeAnswer {
 				return issue.Remove(t, program.Session, credential)
 			})
 			if !slices.Contains(subjects, contracts.LegacyAgentSubject(program.Session)) ||
@@ -425,8 +425,8 @@ func removalRow16(t *testing.T, rig *removalRig) {
 		moveEventIDs(t, database, 48*time.Hour)
 		seedPeople(t, database, "alice")
 		server, process := rig.serveBuilt(t, database)
-		unsubscribetest.NewProject(t, server, "RMS")
-		issue := unsubscribetest.NewIssue(t, server, "RMS", "A stop")
+		apitest.NewUnsubscribeProject(t, server, "RMS")
+		issue := apitest.NewUnsubscribeIssue(t, server, "RMS", "A stop")
 		program := rig.program(t, issue, "ses_removal_16b")
 		program.NameItsSession(removalAgentToken)
 		program.Follow(t, issue.Topic())
@@ -499,7 +499,7 @@ func removalRow18(t *testing.T, rig *removalRig) {
 	}
 	first := program.AskPage(t, 0)
 	var page struct {
-		Items []unsubscribetest.Request `json:"items"`
+		Items []apitest.UnsubscribeRequest `json:"items"`
 	}
 	if err := json.Unmarshal(first.Body, &page); err != nil || len(page.Items) == 0 || len(page.Items) >= count {
 		t.Fatalf("the first page holds %d of %d requests (%v), want fewer than all", len(page.Items), count, err)
@@ -525,12 +525,12 @@ func removalRow18(t *testing.T, rig *removalRig) {
 func removalRow19(t *testing.T, rig *removalRig) {
 	for _, credential := range []struct {
 		name, session string
-		change        func(program *unsubscribetest.Program)
+		change        func(program *apitest.SessionProgram)
 	}{
-		{"the token lacks the project", "ses_removal_19a", func(program *unsubscribetest.Program) {
+		{"the token lacks the project", "ses_removal_19a", func(program *apitest.SessionProgram) {
 			program.Credential = rig.token(t, program.Session, "ELSE")
 		}},
-		{"the credential only names the session", "ses_removal_19b", func(program *unsubscribetest.Program) {
+		{"the credential only names the session", "ses_removal_19b", func(program *apitest.SessionProgram) {
 			program.NameItsSession(removalAgentToken)
 		}},
 	} {
@@ -556,13 +556,13 @@ func removalRow19(t *testing.T, rig *removalRig) {
 func removalRow20(t *testing.T, rig *removalRig) {
 	for _, closed := range []struct {
 		name, session string
-		press         func(t *testing.T, issue unsubscribetest.Issue, session string) unsubscribetest.Answer
+		press         func(t *testing.T, issue apitest.UnsubscribeIssue, session string) apitest.UnsubscribeAnswer
 	}{
-		{"before the press", "ses_removal_20a", func(t *testing.T, issue unsubscribetest.Issue, session string) unsubscribetest.Answer {
+		{"before the press", "ses_removal_20a", func(t *testing.T, issue apitest.UnsubscribeIssue, session string) apitest.UnsubscribeAnswer {
 			closeIssue(t, rig.handler, issue.Key)
 			return issue.Press(t, session)
 		}},
-		{"between the press and the report", "ses_removal_20b", func(t *testing.T, issue unsubscribetest.Issue, session string) unsubscribetest.Answer {
+		{"between the press and the report", "ses_removal_20b", func(t *testing.T, issue apitest.UnsubscribeIssue, session string) apitest.UnsubscribeAnswer {
 			answer := issue.Press(t, session)
 			closeIssue(t, rig.handler, issue.Key)
 			return answer
@@ -572,7 +572,7 @@ func removalRow20(t *testing.T, rig *removalRig) {
 			issue := rig.issue(t, "Closed "+closed.name)
 			program := rig.program(t, issue, closed.session)
 			program.Start(t)
-			rig.requireCarriedOut(t, issue, program, func() unsubscribetest.Answer { return closed.press(t, issue, program.Session) })
+			rig.requireCarriedOut(t, issue, program, func() apitest.UnsubscribeAnswer { return closed.press(t, issue, program.Session) })
 		})
 	}
 }
@@ -651,7 +651,7 @@ func removalRow21(t *testing.T, rig *removalRig) {
 	}
 }
 
-func requireNothingElseOfTheIssue(t *testing.T, answer unsubscribetest.Answer, names ...string) {
+func requireNothingElseOfTheIssue(t *testing.T, answer apitest.UnsubscribeAnswer, names ...string) {
 	t.Helper()
 	var page struct {
 		Items []map[string]json.RawMessage `json:"items"`
@@ -675,10 +675,10 @@ type removalRig struct {
 	natsURL  string
 	conn     *natsgo.Conn
 	listener string
-	front    *unsubscribetest.Front
+	front    *apitest.ListenerFront
 	broker   *ciphertokentest.StubBroker
 	dispatch string
-	server   unsubscribetest.Issue
+	server   apitest.UnsubscribeIssue
 	handler  http.Handler
 	refused  sync.Map
 }
@@ -733,13 +733,13 @@ func newRemovalRig(t *testing.T) *removalRig {
 	}
 	rig := &removalRig{
 		natsURL: natsURL, conn: conn, listener: listenerAs(t, listener.URL, removalListenerToken),
-		front: unsubscribetest.NewFront(t, listenerAs(t, listener.URL, dispatchIdentity)), broker: ciphertokentest.NewStubBroker(t),
+		front: apitest.NewListenerFront(t, listenerAs(t, listener.URL, dispatchIdentity)), broker: ciphertokentest.NewStubBroker(t),
 		dispatch: cmdtest.BuildCommand(t, cmdtest.Command{
 			Name: "envoy-dispatch", Dir: "../../../cmd/dispatch", Flags: []string{"-tags", "testhooks"},
 		}),
 	}
 	rig.server, rig.handler, _ = rig.serve(t, storetest.Open(t))
-	unsubscribetest.NewProject(t, rig.server, removalProject)
+	apitest.NewUnsubscribeProject(t, rig.server, removalProject)
 	return rig
 }
 
@@ -760,7 +760,7 @@ func listenerAs(t *testing.T, listener, bearer string) string {
 	return server.URL
 }
 
-func (rig *removalRig) serve(t *testing.T, database *store.Store) (unsubscribetest.Issue, http.Handler, func()) {
+func (rig *removalRig) serve(t *testing.T, database *store.Store) (apitest.UnsubscribeIssue, http.Handler, func()) {
 	t.Helper()
 	handler, deps, served, stopServer := newStoppableTestServer(t, testServerOptions{
 		store: database, envoyURL: rig.front.URL, envoyTimeout: pastAnyRun, brokerTokens: stubBrokerTokens(t, rig.broker),
@@ -784,10 +784,10 @@ func (rig *removalRig) serve(t *testing.T, database *store.Store) (unsubscribete
 		stopServer()
 	})
 	testcleanup.Add(t, stop)
-	return unsubscribetest.Issue{Dispatch: web.URL, Database: database, NATS: rig.conn, Login: "alice"}, handler, stop
+	return apitest.UnsubscribeIssue{Dispatch: web.URL, Database: database, NATS: rig.conn, Login: "alice"}, handler, stop
 }
 
-func (rig *removalRig) serveBuilt(t *testing.T, database *store.Store) (unsubscribetest.Issue, *cmdtest.Process) {
+func (rig *removalRig) serveBuilt(t *testing.T, database *store.Store) (apitest.UnsubscribeIssue, *cmdtest.Process) {
 	t.Helper()
 	cmd := exec.Command(rig.dispatch)
 	held := cmdtest.HoldPort(t)
@@ -811,7 +811,7 @@ func (rig *removalRig) serveBuilt(t *testing.T, database *store.Store) (unsubscr
 		}
 	})
 	process.WaitForOutput(t, `msg="dispatch: listening" addr=`+held.Addr)
-	server := unsubscribetest.Issue{Dispatch: "http://" + held.Addr, Database: database, NATS: rig.conn, Login: "alice"}
+	server := apitest.UnsubscribeIssue{Dispatch: "http://" + held.Addr, Database: database, NATS: rig.conn, Login: "alice"}
 	testwait.Until(t, "Dispatch to serve", func() (string, bool) {
 		status := server.Health(t)
 		return status, status == "200 OK"
@@ -819,14 +819,14 @@ func (rig *removalRig) serveBuilt(t *testing.T, database *store.Store) (unsubscr
 	return server, process
 }
 
-func (rig *removalRig) issue(t *testing.T, title string) unsubscribetest.Issue {
+func (rig *removalRig) issue(t *testing.T, title string) apitest.UnsubscribeIssue {
 	t.Helper()
-	return unsubscribetest.NewIssue(t, rig.server, removalProject, title)
+	return apitest.NewUnsubscribeIssue(t, rig.server, removalProject, title)
 }
 
-func (rig *removalRig) program(t *testing.T, issue unsubscribetest.Issue, session string) *unsubscribetest.Program {
+func (rig *removalRig) program(t *testing.T, issue apitest.UnsubscribeIssue, session string) *apitest.SessionProgram {
 	t.Helper()
-	return &unsubscribetest.Program{
+	return &apitest.SessionProgram{
 		Session: session, Listener: rig.listener, Dispatch: issue.Dispatch, NATS: rig.conn,
 		Credential: rig.token(t, session, removalProject),
 	}

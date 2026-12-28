@@ -1,4 +1,4 @@
-package unsubscribetest
+package apitest
 
 import (
 	"encoding/json"
@@ -19,9 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Issue is an issue as the person Login reads it from the server at Dispatch, beside its events in
-// that server's Database and their messages on the bus.
-type Issue struct {
+// UnsubscribeIssue is an issue as the person Login reads it from the server at Dispatch, beside its
+// events in that server's Database and their messages on the bus.
+type UnsubscribeIssue struct {
 	Dispatch string
 	Database *store.Store
 	NATS     *natsgo.Conn
@@ -30,22 +30,22 @@ type Issue struct {
 }
 
 // Health is what the server answers GET /healthz with, or why it does not answer.
-func (i Issue) Health(t testing.TB) string {
+func (i UnsubscribeIssue) Health(t testing.TB) string {
 	t.Helper()
-	answer, err := trySend(t, http.MethodGet, i.Dispatch+"/healthz", nil, nil)
+	answer, err := trySendUnsubscribe(t, http.MethodGet, i.Dispatch+"/healthz", nil, nil)
 	if err != nil {
 		return err.Error()
 	}
 	return fmt.Sprintf("%d %s", answer.Status, http.StatusText(answer.Status))
 }
 
-// NewIssue makes an issue in project.
-func NewIssue(t testing.TB, in Issue, project, title string) Issue {
+// NewUnsubscribeIssue makes an issue in project.
+func NewUnsubscribeIssue(t testing.TB, in UnsubscribeIssue, project, title string) UnsubscribeIssue {
 	t.Helper()
 	var made struct {
 		Key string `json:"key"`
 	}
-	send(t, http.MethodPost, in.Dispatch+"/api/v1/issues", in.person, map[string]any{
+	sendUnsubscribe(t, http.MethodPost, in.Dispatch+"/api/v1/issues", in.person, map[string]any{
 		"project": project, "title": title, "force": true,
 	}).decode(t, http.StatusCreated, &made)
 	in.Key = made.Key
@@ -53,35 +53,37 @@ func NewIssue(t testing.TB, in Issue, project, title string) Issue {
 }
 
 // RouteTo makes session the issue's route.
-func (i Issue) RouteTo(t testing.TB, session string) {
+func (i UnsubscribeIssue) RouteTo(t testing.TB, session string) {
 	t.Helper()
-	send(t, http.MethodPatch, i.Dispatch+"/api/v1/issues/"+i.Key, i.person, map[string]string{
+	sendUnsubscribe(t, http.MethodPatch, i.Dispatch+"/api/v1/issues/"+i.Key, i.person, map[string]string{
 		"route": "session:" + session,
 	}).decode(t, http.StatusOK, new(struct{}))
 }
 
-// NewProject makes a project.
-func NewProject(t testing.TB, in Issue, key string) {
+// NewUnsubscribeProject makes a project.
+func NewUnsubscribeProject(t testing.TB, in UnsubscribeIssue, key string) {
 	t.Helper()
-	answer := send(t, http.MethodPost, in.Dispatch+"/api/v1/projects", in.person, map[string]string{"key": key, "name": key})
+	answer := sendUnsubscribe(t, http.MethodPost, in.Dispatch+"/api/v1/projects", in.person, map[string]string{"key": key, "name": key})
 	if answer.Status != http.StatusCreated {
 		t.Fatalf("make the project %s: %s", key, answer)
 	}
 }
 
 // Topic is the topic that a follower of the issue holds.
-func (i Issue) Topic() string { return contracts.LegacyDispatchIssueSubject(i.Key, ">") }
+func (i UnsubscribeIssue) Topic() string { return contracts.LegacyDispatchIssueSubject(i.Key, ">") }
 
-func (i Issue) person(request *http.Request) { request.Header.Set("X-Dispatch-User", i.Login) }
+func (i UnsubscribeIssue) person(request *http.Request) {
+	request.Header.Set("X-Dispatch-User", i.Login)
+}
 
 // Press is the person's subscriber DELETE of session.
-func (i Issue) Press(t testing.TB, session string) Answer {
+func (i UnsubscribeIssue) Press(t testing.TB, session string) UnsubscribeAnswer {
 	t.Helper()
 	return i.Remove(t, session, i.person)
 }
 
 // PressUnder is Press under the Idempotency-Key key, as the page sends it.
-func (i Issue) PressUnder(t testing.TB, session, key string) Answer {
+func (i UnsubscribeIssue) PressUnder(t testing.TB, session, key string) UnsubscribeAnswer {
 	t.Helper()
 	return i.Remove(t, session, func(request *http.Request) {
 		i.person(request)
@@ -90,20 +92,20 @@ func (i Issue) PressUnder(t testing.TB, session, key string) Answer {
 }
 
 // TryPress is Press for a server that may end before it answers.
-func (i Issue) TryPress(t testing.TB, session string) error {
+func (i UnsubscribeIssue) TryPress(t testing.TB, session string) error {
 	t.Helper()
-	_, err := trySend(t, http.MethodDelete, i.subscribersURL()+"/"+session, i.person, nil)
+	_, err := trySendUnsubscribe(t, http.MethodDelete, i.subscribersURL()+"/"+session, i.person, nil)
 	return err
 }
 
 // Remove is the subscriber DELETE of session with credential.
-func (i Issue) Remove(t testing.TB, session string, credential func(*http.Request)) Answer {
+func (i UnsubscribeIssue) Remove(t testing.TB, session string, credential func(*http.Request)) UnsubscribeAnswer {
 	t.Helper()
-	return send(t, http.MethodDelete, i.subscribersURL()+"/"+session, credential, nil)
+	return sendUnsubscribe(t, http.MethodDelete, i.subscribersURL()+"/"+session, credential, nil)
 }
 
 // Requested is the id of the one request that answer, a 202, made of session.
-func (i Issue) Requested(t testing.TB, session string, answer Answer) string {
+func (i UnsubscribeIssue) Requested(t testing.TB, session string, answer UnsubscribeAnswer) string {
 	t.Helper()
 	var taken struct {
 		Recipients struct {
@@ -122,8 +124,8 @@ func (i Issue) Requested(t testing.TB, session string, answer Answer) string {
 	return request.EventID()
 }
 
-// Event is one event of the issue about a session's subscription.
-type Event struct {
+// UnsubscribeEvent is one event of the issue about a session's subscription.
+type UnsubscribeEvent struct {
 	ID       int64
 	Type     string
 	Names    *int64
@@ -132,10 +134,10 @@ type Event struct {
 }
 
 // EventID is the event's id as its message has it.
-func (e Event) EventID() string { return events.EnvelopeEventID(e.ID) }
+func (e UnsubscribeEvent) EventID() string { return events.EnvelopeEventID(e.ID) }
 
 // Events is each event of the issue about session's subscription, in the order of their ids.
-func (i Issue) Events(t testing.TB, session string) []Event {
+func (i UnsubscribeIssue) Events(t testing.TB, session string) []UnsubscribeEvent {
 	t.Helper()
 	rows, err := i.Database.Pool.Query(testwait.Context(t), `
 		select id, type, (payload ->> 'request_event_id')::bigint,
@@ -148,7 +150,7 @@ func (i Issue) Events(t testing.TB, session string) []Event {
 	if err != nil {
 		t.Fatalf("read %s's subscription events of %s: %v", i.Key, session, err)
 	}
-	stored, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Event])
+	stored, err := pgx.CollectRows(rows, pgx.RowToStructByPos[UnsubscribeEvent])
 	if err != nil {
 		t.Fatalf("read %s's subscription events of %s: %v", i.Key, session, err)
 	}
@@ -156,16 +158,16 @@ func (i Issue) Events(t testing.TB, session string) []Event {
 }
 
 // Reports is each event with reported: true that names the request eventID.
-func (i Issue) Reports(t testing.TB, session, eventID string) []Event {
+func (i UnsubscribeIssue) Reports(t testing.TB, session, eventID string) []UnsubscribeEvent {
 	t.Helper()
 	request, _ := events.ParseEnvelopeEventID(eventID)
-	return slices.DeleteFunc(i.Events(t, session), func(event Event) bool {
+	return slices.DeleteFunc(i.Events(t, session), func(event UnsubscribeEvent) bool {
 		return !event.Reported || event.Names == nil || *event.Names != request
 	})
 }
 
 // Marked says whether the subscriber list has session, and whether it marks it as requested.
-func (i Issue) Marked(t testing.TB, session string) (listed, requested bool) {
+func (i UnsubscribeIssue) Marked(t testing.TB, session string) (listed, requested bool) {
 	t.Helper()
 	var page struct {
 		Items []struct {
@@ -174,7 +176,7 @@ func (i Issue) Marked(t testing.TB, session string) (listed, requested bool) {
 		} `json:"items"`
 		Total int `json:"total"`
 	}
-	send(t, http.MethodGet, i.subscribersURL()+"?limit=200", i.person, nil).decode(t, http.StatusOK, &page)
+	sendUnsubscribe(t, http.MethodGet, i.subscribersURL()+"?limit=200", i.person, nil).decode(t, http.StatusOK, &page)
 	if page.Total != len(page.Items) {
 		t.Fatalf("%s's subscriber list has %d rows on its first page of %d", i.Key, len(page.Items), page.Total)
 	}
@@ -188,7 +190,7 @@ func (i Issue) Marked(t testing.TB, session string) (listed, requested bool) {
 
 // RequireRequested fails t unless session is requested: the list marks it, and no event with
 // reported: true names any of the requests.
-func (i Issue) RequireRequested(t testing.TB, when, session string, requests ...string) {
+func (i UnsubscribeIssue) RequireRequested(t testing.TB, when, session string, requests ...string) {
 	t.Helper()
 	if listed, requested := i.Marked(t, session); !requested {
 		t.Fatalf("%s: the list has %s: %t, and marks it: %t; want it marked as requested", when, session, listed, requested)
@@ -201,7 +203,7 @@ func (i Issue) RequireRequested(t testing.TB, when, session string, requests ...
 }
 
 // RequireReported fails t unless exactly one event with reported: true names each of the requests.
-func (i Issue) RequireReported(t testing.TB, when, session string, requests ...string) {
+func (i UnsubscribeIssue) RequireReported(t testing.TB, when, session string, requests ...string) {
 	t.Helper()
 	for _, request := range requests {
 		if reports := i.Reports(t, session, request); len(reports) != 1 {
@@ -211,7 +213,7 @@ func (i Issue) RequireReported(t testing.TB, when, session string, requests ...s
 }
 
 // RequireEnded is RequireReported, and the list then has session only where it follows the issue.
-func (i Issue) RequireEnded(t testing.TB, when, session string, follows bool, requests ...string) {
+func (i UnsubscribeIssue) RequireEnded(t testing.TB, when, session string, follows bool, requests ...string) {
 	t.Helper()
 	i.RequireReported(t, when, session, requests...)
 	type row struct{ listed, requested bool }
@@ -223,9 +225,9 @@ func (i Issue) RequireEnded(t testing.TB, when, session string, follows bool, re
 }
 
 // Touch writes a later event on the issue and returns its id once every destination has it.
-func (i Issue) Touch(t testing.TB) string {
+func (i UnsubscribeIssue) Touch(t testing.TB) string {
 	t.Helper()
-	answer := send(t, http.MethodPatch, i.Dispatch+"/api/v1/issues/"+i.Key, i.person, map[string]string{"title": i.Key + " touched"})
+	answer := sendUnsubscribe(t, http.MethodPatch, i.Dispatch+"/api/v1/issues/"+i.Key, i.person, map[string]string{"title": i.Key + " touched"})
 	if answer.Status != http.StatusOK {
 		t.Fatalf("write a later event on %s: %s", i.Key, answer)
 	}
@@ -238,7 +240,7 @@ func (i Issue) Touch(t testing.TB) string {
 	return events.EnvelopeEventID(id)
 }
 
-func (i Issue) awaitPublished(t testing.TB, eventID string) {
+func (i UnsubscribeIssue) awaitPublished(t testing.TB, eventID string) {
 	t.Helper()
 	id, _ := events.ParseEnvelopeEventID(eventID)
 	testwait.Until(t, "the outbox to publish "+eventID, func() (string, bool) {
@@ -252,7 +254,7 @@ func (i Issue) awaitPublished(t testing.TB, eventID string) {
 }
 
 // Subjects is each subject on which the bus holds a message of the event eventID.
-func (i Issue) Subjects(t testing.TB, eventID string) []string {
+func (i UnsubscribeIssue) Subjects(t testing.TB, eventID string) []string {
 	t.Helper()
 	var subjects []string
 	i.eachMessage(t, eventID, func(_ natsgo.JetStreamContext, message *natsgo.RawStreamMsg) {
@@ -263,7 +265,7 @@ func (i Issue) Subjects(t testing.TB, eventID string) []string {
 
 // DropMessage waits for the message of the request eventID to be published to session, and then
 // takes it out of the stream.
-func (i Issue) DropMessage(t testing.TB, session, eventID string) {
+func (i UnsubscribeIssue) DropMessage(t testing.TB, session, eventID string) {
 	t.Helper()
 	i.awaitPublished(t, eventID)
 	addressed := false
@@ -278,7 +280,7 @@ func (i Issue) DropMessage(t testing.TB, session, eventID string) {
 	}
 }
 
-func (i Issue) eachMessage(t testing.TB, eventID string, visit func(natsgo.JetStreamContext, *natsgo.RawStreamMsg)) {
+func (i UnsubscribeIssue) eachMessage(t testing.TB, eventID string, visit func(natsgo.JetStreamContext, *natsgo.RawStreamMsg)) {
 	t.Helper()
 	js, err := i.NATS.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -306,6 +308,6 @@ func (i Issue) eachMessage(t testing.TB, eventID string, visit func(natsgo.JetSt
 	}
 }
 
-func (i Issue) subscribersURL() string {
+func (i UnsubscribeIssue) subscribersURL() string {
 	return i.Dispatch + "/api/v2/issues/" + i.Key + "/subscribers"
 }
