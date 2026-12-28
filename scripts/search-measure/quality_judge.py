@@ -25,7 +25,7 @@ from quality_set import REFERENCE_SET_ISSUE, item_key, jsonl_object_lines
 DEFAULT_TOKEN_FILE = "/var/run/operator/token"
 DEFAULT_WORKERS = 4
 SECOND_JUDGE = "openai/gpt-6.2-sol"
-OPENAI_SECOND_JUDGE = "claude-opus-5-5"
+OPENAI_SECOND_JUDGE = "claude-opus-5-6"
 
 
 
