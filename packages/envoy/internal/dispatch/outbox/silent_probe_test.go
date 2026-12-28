@@ -47,7 +47,7 @@ func (p *heldProbe) Probe(timeout time.Duration) error {
 }
 
 type failsNextStatement struct {
-	statementTracer
+	storetest.StatementArgsRecorder
 	armed atomic.Bool
 }
 
