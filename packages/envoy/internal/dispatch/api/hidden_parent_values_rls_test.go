@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 const (
@@ -242,6 +244,16 @@ func TestInboxMarksFollowAPriorityFromAHiddenParent(t *testing.T) {
 	}
 }
 
+// PostgreSQL expects ten rows of a page and may join them by a loop. A few rows hash, so these settings
+// leave a small test the plan that a large page can get.
+var joinsByLoopsAlone = []string{"set local enable_hashjoin = off", "set local enable_mergejoin = off", "set local enable_material = off"}
+
+func tracedRead(t *testing.T, mounted *rlsServer, person, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := withPerson(brokerRequest(t, http.MethodGet, path, nil, "", ""), person)
+	return mounted.serve(t, request.WithContext(context.WithValue(request.Context(), countedRead{}, true)))
+}
+
 func TestTheInboxAsksOnceForTheValuesAboveHiddenParents(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -261,7 +273,7 @@ func TestTheInboxAsksOnceForTheValuesAboveHiddenParents(t *testing.T) {
 	reader := store.WithViewer(context.Background(), store.Viewer{Sees: []string{"PUB"}, Person: "alice"})
 	for _, path := range []string{"/api/v1/inbox", "/api/v2/me/inbox"} {
 		trace.take()
-		inbox := issueWriteRequest(t, mounted, "alice", http.MethodGet, path, nil)
+		inbox := tracedRead(t, mounted, "alice", path)
 		requireTaken(t, "read "+path, inbox, http.StatusOK)
 		if held := strings.Count(inbox.Body.String(), `"resolved_priority":1`); held < questions {
 			t.Errorf("%s answers %d priorities from above the hidden parent, want one for each of the %d questions: %s", path, held, questions, cutBody(inbox.Body.String()))
@@ -272,14 +284,14 @@ func TestTheInboxAsksOnceForTheValuesAboveHiddenParents(t *testing.T) {
 			if !strings.Contains(statement.sql, inheritedValuesFunction) {
 				continue
 			}
-			plan, text := analyzePlanOn(t, reader, mounted.served.deps.Store.Pool, statement.sql, statement.arguments...)
-			for _, node := range plan.everyNode() {
+			plan := explaintest.AnalyzedPlanUnder(t, reader, mounted.served.deps.Store.Pool, statement.sql, joinsByLoopsAlone, statement.arguments...)
+			for _, node := range explaintest.Nodes(t, plan) {
 				if node.FunctionName != inheritedValuesFunction || node.Loops == 0 {
 					continue
 				}
 				reads++
 				if node.Loops != 1 {
-					t.Errorf("%s asks %.0f times for the values above hidden parents, want once:\n%s", path, node.Loops, text)
+					t.Errorf("%s asks %.0f times for the values above hidden parents, want once:\n%s", path, node.Loops, plan)
 				}
 			}
 		}
@@ -400,7 +412,7 @@ func TestAPageOfThreadsReadsItsPrioritiesOnce(t *testing.T) {
 		}
 		for path, rows := range rowsOf {
 			trace.take()
-			answer := issueWriteRequest(t, mounted, "alice", http.MethodGet, path, nil)
+			answer := tracedRead(t, mounted, "alice", path)
 			requireTaken(t, "read "+path, answer, http.StatusOK)
 			sent, _ := trace.take()
 			read := rows(answer.Body.Bytes())
@@ -424,10 +436,11 @@ func TestAPageOfThreadsReadsItsPrioritiesOnce(t *testing.T) {
 				if !strings.Contains(statement.sql, "message_replies") {
 					continue
 				}
-				plan, text := analyzePlanOn(t, store.WithViewer(context.Background(), reader.viewer), mounted.served.deps.Store.Pool, statement.sql, statement.arguments...)
-				for _, node := range plan.everyNode() {
-					readsPriorities := node.CTEName == "priority_resolved" || node.NodeType == "Aggregate" && slices.ContainsFunc(node.Plans, func(child analyzedNode) bool {
-						return child.NodeType == "CTE Scan" && strings.HasPrefix(child.CTEName, "priority_resolved")
+				plan := explaintest.AnalyzedPlanUnder(t, store.WithViewer(context.Background(), reader.viewer), mounted.served.deps.Store.Pool, statement.sql, joinsByLoopsAlone, statement.arguments...)
+				nodes := explaintest.Nodes(t, plan)
+				for index, node := range nodes {
+					readsPriorities := node.CTE == "priority_resolved" || node.Type == "Aggregate" && slices.ContainsFunc(nodes, func(child explaintest.Node) bool {
+						return child.Parent == index && child.Type == "CTE Scan" && strings.HasPrefix(child.CTE, "priority_resolved")
 					})
 					if node.FunctionName == inheritedValuesFunction {
 						calls += int(node.Loops)
@@ -437,7 +450,7 @@ func TestAPageOfThreadsReadsItsPrioritiesOnce(t *testing.T) {
 					}
 					objects++
 					if node.Loops != 1 {
-						t.Errorf("%s: %s reads the priorities of its page %.0f times, want once:\n%s", reader.name, path, node.Loops, text)
+						t.Errorf("%s: %s reads the priorities of its page %.0f times, want once:\n%s", reader.name, path, node.Loops, plan)
 					}
 				}
 			}
