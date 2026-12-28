@@ -80,9 +80,9 @@ var elsewhere = map[string]struct {
 	fetcher definition
 }{
 	// deb_package of bazel/deb/repositories.bzl fetches it by bazel/deb/tar.lock.json.
-	"@tar//:files": {[]string{`"tar"`}, "1c711b4f9c4ce282", definition{"bazel/deb/repositories.bzl", "", "73eda47adf06901a"}},
+	"@tar//:files": {[]string{`"tar"`}, "1c711b4f9c4ce282", definition{"bazel/deb/repositories.bzl", "", "506527af312f0809"}},
 	// A go_module_proxy of bazel/go, from go.work's modules and those of a nats-server release (above).
-	"@go_module_proxy//:proxy": {[]string{`"go_module_proxy"`}, "8f58157d9e956872", definition{"bazel/go/module_proxy.bzl", "", "f93a86aa92659f0f"}},
+	"@go_module_proxy//:proxy": {[]string{`"go_module_proxy"`}, "8f58157d9e956872", definition{"bazel/go/module_proxy.bzl", "", "743e312e298e5cfc"}},
 	// The Go toolchain has the version of go.work, and the C one that of hermetic_cc_toolchain.
 	"@rules_go//go:toolchain": {[]string{`"go_sdk"`, "register_toolchains"}, "93bd20cd8fde275e", definition{}},
 }
@@ -142,9 +142,12 @@ func (k kind) inputs(root string, m *module, name string) (files []string, why s
 			// Its text is the one that was read, so no key needs to hold it.
 			if f := other.fetcher; f.file != "" {
 				fetched, err := whole(root, m, f.file)
-				if digest := shortDigest(fetched); err != nil || digest != f.digest {
-					return nil, fmt.Sprintf("the test runs what a rule of the kind %s makes, and the definition of %s in %s names %s. The repository rule that makes it, in %s with all that this loads, is not the one that was read for testkeys: its digest is %s, and that one's %s (%v). Read which files it reads, and correct kinds.go",
-						name, d.name, d.file, part, f.file, digest, f.digest, err)
+				if err != nil {
+					return nil, fmt.Sprintf("the test runs what a rule of the kind %s makes, and the definition of %s in %s names %s. The repository rule that makes it, in %s, or a file that this loads, cannot be read: %v", name, d.name, d.file, part, f.file, err)
+				}
+				if digest := shortDigest(fetched); digest != f.digest {
+					return nil, fmt.Sprintf("the test runs what a rule of the kind %s makes, and the definition of %s in %s names %s. The repository rule that makes it, in %s with all that this loads, is not the one that was read for testkeys: its digest is %s, and that one's %s. Read which files it reads, and correct kinds.go",
+						name, d.name, d.file, part, f.file, digest, f.digest)
 				}
 			}
 		}
@@ -166,11 +169,11 @@ func (k kind) inputs(root string, m *module, name string) (files []string, why s
 	return files, ""
 }
 
-// whole is the text of a file and of each file of the checkout that it loads, each after its name.
+// whole is the text of a file and of each file of the checkout that it loads.
 func whole(root string, m *module, file string) (text string, err error) {
 	err = eachLoaded(root, m, []string{file}, func(string) bool { return true }, func(f string) (string, error) {
 		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(f)))
-		text += f + "\n" + string(raw)
+		text += string(raw)
 		return string(raw), err
 	})
 	return text, err

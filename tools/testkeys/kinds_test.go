@@ -406,7 +406,7 @@ func TestARuleThatIsNotTheOneThatWasReadLeavesNoKey(t *testing.T) {
 		"another attr after an odd string":      {"_clickhouse_state", state, begins, "x = \"\"\"a \\\"\"\" \"\"\"\nattr = struct()\ny = \"\"\"b \\\"\"\" \"\"\"\n\n" + begins, outside("attr")},
 		"a function's own attr":                 {"_clickhouse_state", state, begins, "def f(attr, rule):\n    for None in attr:\n        attr = rule\n\n" + begins, ""},
 		"a load with a comment before it":       {"_clickhouse_state", state, begins, "load(\n    # the \"shared\" part\n    \"//x:y.bzl\",\n    \"z\",\n)\n\n" + begins, "a file that its definition loads cannot be read"},
-		"a load by a file that the rule takes":  {"extract_go_module_proxy", "bazel/deb/repositories.bzl", "def _host_runtime(", "load(\"//x:y.bzl\", \"z\")\n\ndef _host_runtime(", "bazel/deb/repositories.bzl with all that this loads, is not the one that was read"},
+		"a load by a file that the rule takes":  {"extract_go_module_proxy", "bazel/deb/repositories.bzl", "def _host_runtime(", "load(\"//x:y.bzl\", \"z\")\n\ndef _host_runtime(", "The repository rule that makes it, in bazel/deb/repositories.bzl, or a file that this loads, cannot be read"},
 		"a file that the repository rule reads": {"extract_go_module_proxy", "bazel/deb/repositories.bzl", "    machine = _ARCH.get(rctx.os.arch)", "    rctx.read(Label(\"//tools:strip.sh\"))\n    machine = _ARCH.get(rctx.os.arch)", "The repository rule that makes it, in bazel/deb/repositories.bzl"},
 		"a tool of the repository rule":         {"extract_go_module_proxy", "bazel/deb/repositories.bzl", `"executables": attr.string_dict(mandatory = True),`, `"executables": attr.string_dict(mandatory = True),` + "\n        " + `"_strip": attr.label(default = "//tools:strip.sh"),`, "The repository rule that makes it, in bazel/deb/repositories.bzl"},
 		"a file that the modules' rule reads":   {"go_coverage_test_binary", proxy, "def _go_module_proxy_repository_impl(rctx):", "def _go_module_proxy_repository_impl(rctx):\n    rctx.read(Label(\"//x:y\"))", "The repository rule that makes it, in bazel/go/module_proxy.bzl"},
@@ -429,6 +429,23 @@ func TestARuleThatIsNotTheOneThatWasReadLeavesNoKey(t *testing.T) {
 	}
 	if _, why := captured.held(dir); !strings.Contains(why, "the file that defines it cannot be read") {
 		t.Errorf("without the file that defines the rule, the test has no key because %q", why)
+	}
+}
+
+// A repository rule is read with all that its file loads of the checkout, so an edit to a file that it loads is
+// an edit to its text too.
+func TestARepositoryRuleIsReadWithAllThatItsFileLoads(t *testing.T) {
+	root := t.TempDir()
+	put(t, root, "x/BUILD.bazel", "\n")
+	put(t, root, "x/a.bzl", "load(\":b.bzl\", \"y\")\n\nfetch = repository_rule(implementation = y)\n")
+	put(t, root, "x/b.bzl", "def y(rctx):\n    pass\n")
+	before, err := whole(root, &module{}, "x/a.bzl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, root, "x/b.bzl", "def y(rctx):\n    rctx.read(Label(\"//x:z\"))\n")
+	if after, err := whole(root, &module{}, "x/a.bzl"); err != nil || after == before {
+		t.Errorf("an edit to a file that the rule loads leaves its text %q (%v)", after, err)
 	}
 }
 
