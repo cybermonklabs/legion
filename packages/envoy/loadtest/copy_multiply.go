@@ -479,6 +479,15 @@ $f$;
 create function loadtest_copy.xs(t text) returns text language sql immutable strict as $f$
 	select array_to_string(array(select repeat('x', octet_length(l)) from unnest(string_to_array(t, E'\n')) with ordinality u(l, n) order by n), E'\n')
 $f$;
+create function loadtest_copy.xtitle(t text) returns text language sql immutable strict as $f$
+	select coalesce((select m[1] || loadtest_copy.xs(m[2]) || m[3]
+		from regexp_match(t, '^(.*?session \S+ \()(.*)(\) (does not advertise |sent a delivery mode that cannot be read unambiguously).*)$') m), t)
+$f$;
+create function loadtest_copy.delivery(kind text, p jsonb) returns jsonb language sql immutable strict as $f$
+	select case when kind in ` + copyDeliveryEventTypes + ` and jsonb_typeof(p) = 'object'
+		then p || jsonb_strip_nulls(jsonb_build_object('title', loadtest_copy.xs(p ->> 'title'), 'error', loadtest_copy.xtitle(p ->> 'error')))
+		else p end
+$f$;
 create function loadtest_copy.origin(o jsonb) returns jsonb language sql immutable as $f$
 	select coalesce(jsonb_object_agg(k.key, case when jsonb_typeof(k.value) = 'string'
 		then to_jsonb(loadtest_copy.xs(k.value #>> '{}'))
@@ -918,6 +927,11 @@ func (mp *copyMultiplier) shiftTimes(ctx context.Context) error {
 			args = append(args, mp.rec.Clone.RecoveryPoint)
 		}
 		if _, err := mp.runStep(ctx, copyStepShift, table, 0, func(tx pgx.Tx) error {
+			if table == "delivery_session_groups" {
+				if err := writeCopyGroupWords(ctx, tx); err != nil {
+					return err
+				}
+			}
 			switch {
 			case len(sets) == 0:
 				return shiftTableTimes(ctx, tx, table, origins, strings.Join(held, " or "))
@@ -942,11 +956,17 @@ func copyShifted(table string, c copyColumn, expr, shift string) (out, origin st
 			return "(" + expr + ") + make_interval(secs => " + shift + ")", "", true
 		}
 		return expr, "", true
+	case table == "events" && c.Name == "payload":
+		out, origin = copyOriginRewrite(expr, c.UDT)
+		kind := quoteIdent("type")
+		return "loadtest_copy.delivery(" + kind + ", " + out + ")", "(" + origin + ") or " + kind + " in " + copyDeliveryEventTypes, false
 	case (c.UDT == "json" || c.UDT == "jsonb") && copyOriginColumn(table, c.Name):
 		out, origin = copyOriginRewrite(expr, c.UDT)
 		return out, origin, false
-	case slices.Contains(copyOriginTexts[table], c.Name):
-		return "loadtest_copy.xs(" + expr + ")", expr + " is not null", false
+	case copyOriginTexts[table][c.Name] != "":
+		return copyOriginTexts[table][c.Name] + "(" + expr + ")", expr + " is not null", false
+	case table == "delivery_session_groups" && c.Name == "name":
+		return "(select w.word from " + copyGroupWordsTable + " w where w.id = delivery_session_groups.id)", expr + " is not null", false
 	case c.Name == "to_id" && copyRules[table].ValueTuplesOf != "":
 		out, origin = copyValueOriginRewrite(expr)
 		return out, origin, false
