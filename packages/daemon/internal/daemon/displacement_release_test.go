@@ -323,3 +323,160 @@ func TestATrysOwnTakeUnderAReleaseThatKeptEveryActIsReadAndTheStartGoesOnOnceThe
 		})
 	}
 }
+
+type stoppedRelease struct {
+	*releaseRecord
+	replacementsRead func()
+	claimRead        func(supervise.Claim)
+	recorded         json.RawMessage
+}
+
+func (s *stoppedRelease) PodReplacements(ctx context.Context, project string) ([]store.PodReplacement, error) {
+	if s.replacementsRead != nil {
+		s.replacementsRead()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return s.releaseRecord.PodReplacements(ctx, project)
+}
+
+func (s *stoppedRelease) RecordProjectRelease(ctx context.Context, _ int64, result json.RawMessage) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.recorded = result
+	return nil
+}
+
+func (s *stoppedRelease) storedResult() json.RawMessage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.recorded
+}
+
+func (s *stoppedRelease) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	c, ok, err := s.releaseRecord.ReadClaim(ctx, token)
+	if s.claimRead != nil {
+		s.claimRead(c)
+	}
+	return c, ok, err
+}
+
+func releaseTheDaemonStops(t *testing.T, op string, stops func(*stoppedRelease, func()), unread bool) *stoppedRelease {
+	t.Helper()
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+		Issue: "LEGION-208", Role: claim.RoleImplementer, Generation: 1, Session: "ses_implementer", State: supervise.StateReady}); err != nil {
+		t.Fatal(err)
+	}
+	left := store.PodReplacement{Operation: op, Issue: "LEGION-208", PodUID: "uid-208", Act: runtime.VolumeAct("uid-sandbox-208")}
+	elsewhere := store.PodReplacement{Operation: "op-elsewhere", Issue: "LEGION-209", PodUID: "uid-209", Act: runtime.VolumeAct("uid-sandbox-209")}
+	records := &stoppedRelease{releaseRecord: &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1),
+		stop: []store.ProjectReleaseClaim{{Token: token, Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,
+			Session: "ses_implementer", State: supervise.StateReady}},
+		replacements: []store.PodReplacement{left, elsewhere}}}
+	if unread {
+		records.replacementsErr = errors.New("the store refused the read of the records")
+	}
+	pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-legion-208", Kind: runtime.ProjectSandboxIssue,
+		Issue: "LEGION-208", Tree: "LEGION-208", PodUID: "uid-208", ConfiguredImage: true}},
+		acts: map[runtime.RecordedAct]runtime.ActState{left.Act: runtime.ActMade, elsewhere.Act: runtime.ActUncertain}}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	stops(records, cancel)
+	if _, started, err := testReleaser(ctx, &projectRelease{}, records, sup, pods).Start(ctx, time.Second, false); err != nil || !started {
+		t.Fatalf("Start = started %v, %v; want the release started", started, err)
+	}
+	return records
+}
+
+func TestADaemonStopDuringAReleaseKeepsTheActsItLeftAndTheStoppedStartWaitsForItsAct(t *testing.T) {
+	t.Parallel()
+	this := supervise.StartWork{Generation: 7, PlanTask: "the-task-of-this-start"}
+	identity := runtime.StartIdentity{Generation: 7, PlanTask: "the-task-of-this-start"}
+	asTheClaimsStop := func(records *stoppedRelease, stop func()) {
+		records.claimRead = func(c supervise.Claim) {
+			if stopSettled(c) {
+				stop()
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		stops  func(*stoppedRelease, func())
+		unread bool
+	}{
+		{name: "the daemon stops as the release reads the records of the acts on the Sandbox it deletes",
+			stops: func(records *stoppedRelease, stop func()) { records.replacementsRead = stop }},
+		{name: "the daemon stops as the claims of the Sandbox are stored stopped", stops: asTheClaimsStop},
+		{name: "the daemon stops as the claims of the Sandbox are stored stopped, where the records of the acts cannot be read",
+			stops: asTheClaimsStop, unread: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPodUpdateRig(t, heldStartRole(claim.RoleImplementer))
+			token := rig.tokens[claim.RoleImplementer]
+			op := rig.recordStartAct(podUpdateIssue, token, rig.claimOf(claim.RoleImplementer).Generation, &identity, runtime.VolumeAct("uid-sandbox"))
+			records := releaseTheDaemonStops(t, op, tc.stops, tc.unread)
+			want := []string{op}
+			if tc.unread {
+				want = nil
+			}
+			var raw json.RawMessage
+			var stored struct {
+				LeftOver    []string `json:"leftOver"`
+				LeftOverAll bool     `json:"leftOverAll"`
+			}
+			if !testwait.Holds(10*time.Second, 10*time.Millisecond, func() bool {
+				raw = records.storedResult()
+				stored.LeftOver, stored.LeftOverAll = nil, false
+				return len(raw) > 0 && json.Unmarshal(raw, &stored) == nil && slices.Equal(stored.LeftOver, want) && stored.LeftOverAll == tc.unread
+			}) {
+				t.Fatalf("the release the daemon stopped stores %s, want it to keep the acts %v and every act %t as the acts it left the Sandbox over",
+					raw, want, tc.unread)
+			}
+			result, _, err := rig.st.StartProjectRelease(rig.ctx, "LEGION", rig.clock.Now, time.Hour)
+			if err != nil {
+				t.Fatalf("record the project release: %v", err)
+			}
+			if err := rig.st.FinishProjectRelease(rig.ctx, result.ID, raw, rig.clock.Now()); err != nil {
+				t.Fatalf("finish the project release with the result the stopped release stored: %v", err)
+			}
+			launch := newDisplacementLaunch(rig, claim.RoleImplementer, false)
+			m := rig.heldMachine(claim.RoleImplementer)
+			err = m.Handle(rig.ctx, supervise.RequestSpawn{Claim: token, Start: this})
+			testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
+			if err != nil && !errors.Is(err, wait.ErrWaiting) {
+				t.Fatalf("the start answered %v, want it held as a wait", err)
+			}
+			launch.want(t, "over the act of its stopped try, which the stopped release left the Sandbox over", 1, 0)
+			if err := launch.lastAnswer(); !displacementWaits(err) {
+				t.Fatalf("the daemon answered %v, want a wait", err)
+			}
+		})
+	}
+}
+
+func TestALaunchOverASandboxWithNoOwnedPodGoesOverItsOwnTakeUnderAReleaseThatKeptEveryAct(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, heldStartRole(claim.RoleImplementer))
+	rig.releasedOverAll()
+	launch := newDisplacementLaunch(rig, claim.RoleImplementer, false)
+	launch.generation = rig.claimOf(claim.RoleImplementer).Generation + 1
+	launch.set(func(l *displacementLaunch) {
+		l.takes = true
+		l.readsRT = true
+	})
+	err := launch.ask(rig.ctx)
+	launch.mu.Lock()
+	read := slices.Clone(launch.read)
+	launch.mu.Unlock()
+	if err != nil || len(read) != 0 {
+		t.Fatalf("the daemon answered %v and read the acts %v, want the launch let go with no read: its own take is an operation it wrote, which no release left, and the runtime cannot settle a volume act on a Sandbox with no owned pod",
+			err, read)
+	}
+}
