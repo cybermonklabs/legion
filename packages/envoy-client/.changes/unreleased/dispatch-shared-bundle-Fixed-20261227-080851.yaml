@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch configuration tests have separate Bazel targets. The config-shapes,
+  delivery-rank and next-issue tests start fresh subprocesses from the shared CLI
+  bundle. The config CLI and pipe-output tests still run the CLI entry from source.
+time: 2026-12-27T08:08:51Z

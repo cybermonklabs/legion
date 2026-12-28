@@ -3,18 +3,29 @@ import { chmod, lstat, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 
 if (import.meta.main) {
+  if (process.argv[2] === "--serve") {
+    process.on("message", async (directories: string[]) => {
+      process.send?.({ error: await removeTrees(directories) });
+    });
+  } else {
+    const failure = await removeTrees(process.argv.slice(2));
+    if (failure !== null) {
+      process.stderr.write(`${failure}\n`);
+      process.exit(1);
+    }
+  }
+}
+
+async function removeTrees(directories: string[]): Promise<string | null> {
   const failures: string[] = [];
-  for (const directory of process.argv.slice(2).reverse()) {
+  for (const directory of directories.reverse()) {
     try {
       await removeTree(directory);
     } catch (error) {
       failures.push(`${directory}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  if (failures.length > 0) {
-    process.stderr.write(`temporary directories left behind:\n  ${failures.join("\n  ")}\n`);
-    process.exit(1);
-  }
+  return failures.length === 0 ? null : `temporary directories left behind:\n  ${failures.join("\n  ")}`;
 }
 
 async function removeTree(directory: string): Promise<void> {
