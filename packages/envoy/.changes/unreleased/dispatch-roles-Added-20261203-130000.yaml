@@ -8,8 +8,7 @@ body: |-
   and the BM25 counts fill runs on `api` too, since both pause on the answers reads their process
   serves. The search word counts' walk runs on `worker`. Each of the two has a lease caller of its
   own.
-  Every role runs room sync and the private-projects bucket's writer, and serves `/healthz`,
-  `/livez` and `/metrics`. A process reserves only
+  Every role runs room sync and serves `/healthz`, `/livez` and `/metrics`. A process reserves only
   the lease callers and opens only the pools of its roles. An unknown role stops the boot
   and names the word it refused. Each pool size is a
   setting with today's size as its default and a floor below which the boot, `config check`
@@ -20,7 +19,8 @@ body: |-
   demand and its lease callers, and `dispatch: jobs`, the loops it started. The delivery resume
   runs under a lease of its own, `delivery-resume`, apart from the maintenance sweep's
   `suggestion-outcomes`. The merge window evaluator runs on `worker` under `merge-window`. The
-  boot repairs, the CI intake, the push sender and the file text extractor run on `worker`, and so do
+  boot repairs, the CI intake, the push sender, the file text extractor and the private-projects
+  bucket's writer run on `worker`, and so do
   the outbox and its relay of delivery intents, with or without NATS, on the relay's pool of 4
   connections, which a process opens only where its roles include `worker`; the GitHub
   GraphQL lanes open where their reads run, the bulk lane on `worker` and the targeted lane on

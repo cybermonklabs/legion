@@ -578,18 +578,25 @@ A key's value is the revision and the state of the switch it stands for, a row o
 
 - A key leaves the bucket only when its project's newest switch is `cancelled`, which `access.SetVisibility` writes when a person makes the project public.
 
+- A revision stands for one switch: no row changes its state, and where the clock is not ahead of a project's newest row, the next revision is that row's plus a random step, so a restored database does not give a revision that it gave out before to another switch.
+  A key whose row is missing therefore names a switch that the database lost.
+
 - Where no switch explains the key or the project, the database went back to an older backup or was changed by an SQL statement alone, and private wins.
   Dispatch makes the project private in its database again, or makes it again where the database does not have it, and logs `dispatch: restored a private project in the database` at WARN with the project's key.
+  A project that a statement alone made private gets a switch on record and no such line.
   A project that Dispatch makes again has its key as its name and is owned by the first administrator in `DISPATCH_ADMINS` who is a full member and has signed in.
   With no such administrator the key stays, and each process logs once, at WARN, that the project is missing and no administrator can own it.
 
-- A key whose value names no switch, such as `private`, counts as a private project that no switch explains, so an operator can add a project to the bucket by hand.
+- A key whose value names no switch, such as `private`, stands for a switch to private at the microsecond at which NATS stored it.
+  So an operator can add a project to the bucket by hand: a pass takes the key up once, and what a person decides after that counts.
 
-A pass reads the bucket's keys before it reads the database, and writes or deletes each key only at the revision it read, so two processes that write at once converge and a slow one undoes no newer key (`envoybus.PrivateProjects.Sync`).
-It repairs a project only as the database stands under the project's lock, so two processes make one repair and none reverses a person who has made the project public since.
+A pass reads the bucket's keys before it reads the database, and writes or deletes each key only over what it read, so two processes that write at once converge and a slow one undoes no newer key and puts back no deleted one (`envoybus.PrivateProjects.Sync`).
+It repairs a project only as the database stands under the project's lock, so two processes make one repair, and one that works from an old reading does not reverse a person who has made the project public since.
+The exception is a pass that still works on a key that it read earlier and whose row is missing, such as one that an operator has written over since: it makes the project private once more, with the line, and the person's next choice counts.
 It first repairs each project that no other transaction holds, so one that is held keeps no other open.
 A pass writes nothing where neither the bucket nor the database's answer moved since its last list, and it touches no key that cannot be a project's.
-A key that NATS refuses to write keeps no other key from being written or deleted.
+A key that the server refuses to write, as a full bucket does, keeps no other key from being written or deleted.
+A write that the grant refuses, or that gets no answer, ends the pass's writes, and its repairs still run.
 The marker goes last, and not before each private project has its key.
 
 A Dispatch that starts waits at most 5 seconds for its first comparison, with its repairs stored, before it serves a request.

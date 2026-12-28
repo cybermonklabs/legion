@@ -457,6 +457,7 @@ Alert on these three WARN lines, and after a restore read each one:
   Until the next comparison, that process shows a project as the restored database does.
 
 If the bucket was restored too, from before a project turned private, no store knows of that project: add its key to the bucket by hand with the value `private`, and Dispatch does the rest.
+Until a comparison has taken that key up, it also reverses a person who makes the project public.
 
 An SQL statement alone cannot make a project public: the next comparison makes it private again.
 Make it public through Dispatch (`PUT /api/v2/projects/{key}/access`), or write its newer `cancelled` row in `project_privacy_preparations` in the same transaction.
