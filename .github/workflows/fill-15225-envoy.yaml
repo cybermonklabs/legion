@@ -1,6 +1,6 @@
-# Scratch: build and test what `ci` of #15225 builds and tests, in main-cache.yaml's parts, so that its second
-# attempt reads every result. Each job checks out the merge commit that run 52288455666 tests, not this branch.
-name: Fill of 15225
+# Scratch: build and test the part `envoy` of what `ci` of #15225 builds and tests, so that a later attempt
+# reads every result. Each job checks out the commit under test, not this branch.
+name: Fill of 15225, envoy
 
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: legion-fill-15225
+  group: legion-fill-15225-envoy-b81c4746838e288b85cea979640b6dbad210288a
   cancel-in-progress: false
 
 jobs:
@@ -33,7 +33,7 @@ jobs:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 83e0a82c031bac324122fb0f50d472392f3a4956
+          ref: b81c4746838e288b85cea979640b6dbad210288a
           # The full worktree needs the head's blobs before it can run CI.
           fetch-depth: 1
           persist-credentials: false
@@ -42,10 +42,10 @@ jobs:
         run: |
           set -euo pipefail
           head=$(git rev-parse HEAD)
-          [[ "$head" == 83e0a82c031bac324122fb0f50d472392f3a4956 ]]
+          [[ "$head" == b81c4746838e288b85cea979640b6dbad210288a ]]
           git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$head"
-          read -r base pr_parent extra <<< "$(git show -s --format=%P "$head")"
-          [[ "$base" == 8be604bb0c0d0fc9a06fb62f7bafa4e553606c44 && "$pr_parent" == 345a0ec3cecdd574f4d27b3718a80e3aa7d5ca7f && -z "$extra" ]]
+          base=bf4546ecfa77d364a52b5856293ce6e534d37900
+          [[ "$(git show -s --format=%P "$head")" == "bf4546ecfa77d364a52b5856293ce6e534d37900 a3e0cc4ae06f116658b59141de76fca2502bfa50" ]]
           git update-ref refs/remotes/origin/main "$base"
           {
             printf 'LEGION_BASE_SHA=%s\n' "$base"
@@ -156,6 +156,8 @@ jobs:
           for name in LEGION_BASE_SHA LEGION_BASE_KIND REGISTRY_MODE REGISTRY_BASE_SHA REGISTRY_HEAD_SHA TESTED_SHA LEGION_SELECTION_COMPLETE; do
             printf '%s=%s\n' "$name" "${!name:?}"
           done > "$RUNNER_TEMP/selection/run.env"
+          [[ $parts == *'"envoy"'* ]] || parts='[]'
+          [[ $parts == '[]' ]] || parts='["envoy"]'
           printf 'parts=%s\n' "$parts" >> "$GITHUB_OUTPUT"
 
       - name: Keep the selection for the parts
@@ -168,9 +170,9 @@ jobs:
 
   main-cache:
     needs: select
+    if: needs.select.outputs.parts != '[]'
     strategy:
       fail-fast: false
-      max-parallel: 6
       matrix:
         part: ${{ fromJSON(needs.select.outputs.parts) }}
     runs-on: ubuntu-24.04
@@ -347,7 +349,8 @@ jobs:
             if [[ $phase == test-build ]]; then
               # This build has no event file, because bazel test builds a failed part again and reports it.
               ci_bazel_phase=test-build bazel build "${bazel_flags[@]}" "$patterns" --build_tests_only --test_tag_filters=-manual \
-                --test_size_filters=small --config=test-env "${sandbox_line#test }" --config=ci-test-env || status=$?
+                --test_size_filters=small --config=test-env "${sandbox_line#test }" --config=ci-test-env --keep_going \
+                --execution_log_compact_file="$BEP_DIR/test-build-exec.binpb.zst" || status=$?
               # An older ci-build-and-test.sh records this build as `build`. Its status must not stand for the last build's.
               rm -f -- "$RUNNER_TEMP/ci-build-and-test/build.exit"
             elif [[ $phase == build ]]; then
@@ -361,6 +364,20 @@ jobs:
                 --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200 \
                 --build_event_json_file="$BEP_DIR/bep.json" \
                 --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
+              if [[ $status == 3 ]]; then
+                mkdir -p "$BEP_DIR/first-red"
+                jq -r 'select(.testSummary.overallStatus // "PASSED" | . != "PASSED") | .id.testSummary.label' "$BEP_DIR/bep.json" | sort -u > "$BEP_DIR/first-red/labels" || true
+                while read -r label; do
+                  label=${label#//}; label=${label/://}
+                  mkdir -p "$BEP_DIR/first-red/$label" && cp -rL -- "$(<"$RUNNER_TEMP/testlogs-path")/$label/." "$BEP_DIR/first-red/$label/" || true
+                done < "$BEP_DIR/first-red/labels"
+                mv -- "$BEP_DIR/test-exec.binpb.zst" "$BEP_DIR/test-first-exec.binpb.zst"
+                status=0
+                bazel test "${bazel_flags[@]}" "$patterns" --jobs=8 --build_tests_only \
+                  --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200 \
+                  --build_event_json_file="$BEP_DIR/bep.json" \
+                  --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
+              fi
               # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
               # the complete selection above.
               if [[ $status == 4 ]]; then status=0; fi
@@ -552,7 +569,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 2
         env:
-          CI_TEST_HEAD: 345a0ec3cecdd574f4d27b3718a80e3aa7d5ca7f
+          CI_TEST_HEAD: a3e0cc4ae06f116658b59141de76fca2502bfa50
         run: |
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
             bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
