@@ -9,7 +9,7 @@ Give each migration's own `.up.sql` a header comment that describes it, as `0129
 This README sits beside the directory because the directory is embedded with `all:`.
 Both readers, `pgmigrate.LoadBuilt` at boot and `pgmigrate.Load` in the store's tests, refuse a set holding anything but `<version>_<name>.up.sql` or `.down.sql`.
 
-`envoy-dispatch migrate` applies each embedded forward migration that `schema_migrations` lacks in numeric version order (`Store.Migrate` and `migrateSet` in `store.go`), and so does the boot with `DISPATCH_MIGRATE_STEP` off, but for the optional index migrations (`deferredIndexVersion`), which it builds once it serves; a database that records no version starts from the baseline and then applies the files it does not name in version order (below, "An empty database starts from the baseline").
+`envoy-dispatch migrate` applies each embedded forward migration that `schema_migrations` lacks in numeric version order (`Store.Migrate` and `migrateSet` in `store.go`), and so does the boot with `DISPATCH_MIGRATE_STEP` off, but for the optional index migrations (`deferredIndexVersion`), which a process whose roles include `worker` builds as it starts serving; a database that records no version starts from the baseline and then applies the files it does not name in version order (below, "An empty database starts from the baseline").
 A release's migrate run must fit in what is left of its Job's deadline after the pod's start and any earlier attempt, and data work that could outlast it runs outside a migration, in committed batches that a later attempt resumes: the paragraph below that begins "Under `DISPATCH_MIGRATE_STEP=on`" gives the bound and where that work runs.
 Dispatch creates the table under its advisory lock so that any two runs at once, of one kind or of two (`envoy-dispatch migrate`, a step-off boot, or a database subcommand that migrates), do not race to create it.
 It records each version once even if that version merges below one already applied (`TestMigrateAppliesAMigrationThatArrivedBelowOneAlreadyApplied`).
@@ -130,6 +130,51 @@ A database that holds the extension on a server that does not load the library i
 The table `search_builtin_ranking` holds a row once a boot has ranked with PostgreSQL's built-in text search, and only that row makes a later boot with BM25 answer from the built-in read until every search index is built ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md#moving-a-database-to-bm25)).
 A failed catalog read logs a warning and does not stop startup.
 
+## Lock-wait preparation
+
+pgx prepares new statements before executing a batch.
+Preparation can wait for a relation's lock through a table reference, a composite type or function resolution, before a timeout lift queued in that batch executes.
+`SendBatch` and `WriteBatch.Send` therefore split after a lift when the part began unlifted and the following lock statement is not proved relation-free.
+A part that begins lifted prepares all its statements under that lift, even where one later restores the previous bound.
+Argument-size cuts preserve that state for the next part.
+
+The recognizer accepts a closed scalar expression or a complete reviewed query template.
+Its scalar branch accepts one `SELECT` of an advisory-lock call whose arguments contain literals, explicitly catalog-cast parameters, parentheses, closed catalog scalar casts and text concatenation through `OPERATOR(pg_catalog.||)`.
+It accepts no `FROM`, bare or dotted row name, subquery, generic output alias, `ORDER BY` or `PERFORM`.
+The permitted catalog calls are `pg_advisory_lock`, `pg_advisory_lock_shared`, `pg_advisory_xact_lock` and `pg_advisory_xact_lock_shared` with an `int8` key or two `int4` keys; `hashtext(text)`; `hashtextextended(text,int8)`; `lower(text)`; and `btrim(text)`.
+The closed types are `pg_catalog.text`, `pg_catalog.int4`, `pg_catalog.int8` and `pg_catalog.bool`.
+The type of each expression must establish the catalog signature, including the built-in widening of an `int4` key to `int8`; a Go argument's type or a pgx-inferred OID proves nothing about this boundary.
+
+The complete templates are the exclusive, shared and try modes of `public.owner_lock`.
+Each template has one SQL source shared with its production callers.
+Every owner-function argument pins the reviewed `(pg_catalog.text, pg_catalog.int4, pg_catalog.text[], pg_catalog.float8, pg_catalog.float8)` signature, including the two zero windows.
+Template comparison ignores only whitespace, comments and unquoted keyword case.
+Literals, quoted identifiers, casts, parameter positions and statement boundaries remain exact; no prefix, wildcard or extra clause matches.
+Recognition stops at 256 tokens or 16 nested expressions.
+Unknown syntax or a bound overflow takes the conservative path.
+
+`ExecSessionLockWait` runs on a connection outside a transaction and sends the lift and lock as one unprepared extended-protocol batch with one Sync.
+It executes the lift before parsing the lock, so even cold lock preparation runs under the lifted bound.
+Their implicit transaction keeps the lift in force until the batch ends, then restores the session's bound.
+Arguments remain bound parameters; their types are inferred by PostgreSQL from the lock SQL.
+The helper also accepts the exact production session forms: `select pg_advisory_lock($1)`, `select pg_advisory_lock(hashtext($1))` and the GraphQL slot statement built from `graphQLSlotSQLKey`.
+These additional forms are admitted only for execution after the lift, not for preparation before it.
+Unknown SQL, query-rewriter arguments and a connection already in a transaction are refused before sending anything and leave the session open.
+A batch failure closes the session because a lock can be granted before the statement reports an error.
+
+Lock expressions other than the three owner-lock templates retain their search-path resolution across builds, including key derivation, overload selection, try, shared, release, held-lock inspection and ordering operations.
+Transaction waits whose resolution is not proved relation-free take the conservative preparation split, including pull-request heads and the single-owner write-phase retake.
+
+## Wire-observed test fixtures
+
+The raw socket observers used by session-lock tests, `storetest.SentStore` and cancellation fixtures require a separately configured local PostgreSQL fixture with `sslmode=disable`.
+They refuse primary or fallback TLS settings before dialing, without changing certificate verification or authentication settings.
+The observers validate the entire original host and fallback set before dialing and pin any resolved `localhost` addresses; plaintext TCP destinations must resolve only to loopback addresses, and Unix sockets are local fixtures too.
+The cancel proxy retains the original upstream configuration separately from the pool configuration that it rewrites to reach its listener, binds each backend's protocol cancel identity to the peer that carried its connection, and forwards held cancels only to that peer under its bound.
+Its optional client-facing TLS protects the test client leg, not the upstream leg.
+The observers wrap the socket rather than `Frontend.Trace` because `pgconn.ExecBatch` writes directly to the connection.
+A post-TLS connection wrapper is unsuitable: pgx needs the concrete `*tls.Conn` for SCRAM channel binding.
+
 ## Migration guardrails
 
 There is no pre-deploy migration census, and the loader refuses migration-census companions.
@@ -195,13 +240,13 @@ The runner takes the exclusive lock for `20261223223505_document_block_position`
 If a transaction holds `document_blocks`, the attempt rolls back without queuing an exclusive lock and retries within the migration budget.
 The recorded SQL and schema stay unchanged.
 
-A Dispatch process whose roles include `worker` builds the optional indexes that `deferredIndexVersion` names after it starts serving.
-Until each is valid, the reads it serves use a narrower index or scan their table.
+With `DISPATCH_MIGRATE_STEP` off, a Dispatch process whose roles include `worker` builds the optional indexes that `deferredIndexVersion` names as it starts serving, and until each is valid, the reads it serves use a narrower index or scan their table.
+With it on, the migrate run builds them with the other pending migrations (`Store.Migrate`), and a serving process builds none.
 The background runner serializes these builds on their own advisory key, not the key other starting servers need to migrate.
 It logs the session, redacted query and transaction age of a lock holder while waiting.
 It keeps one `CREATE INDEX CONCURRENTLY` running until PostgreSQL finishes or the process stops: restarting the statement would take a new snapshot cutoff and could wait on a newer set of transactions.
 The migration version is recorded only after the index build succeeds.
-A failed build is reported, but the runner still tries the other deferred indexes.
+A failed build is reported, but the background runner still tries the other deferred indexes; the migrate run stops at its first failed migration.
 
 `Store.applyMigrationOnce` assigns the migration transaction's xid with `select pg_current_xact_id()` after the applied recheck and its early return, and before `Locking.Exec` takes any first-table lock or runs a migration statement.
 An already-applied migration takes no xid at that recheck.
@@ -303,6 +348,7 @@ On an empty database that file runs before the removal and passes, but in produc
 The author must check compatibility; the `twobuild` tests in `cmd/dispatch` boot and exercise the previous release on the migrated schema.
 During a roll the old build's connections may still hold locks that the new build needs, so `pgmigrate.LockTimeout` can fail a step-off boot that would succeed against an idle database after `Recreate` stopped the old pods; a migrate run meets those locks under either strategy, since its Job runs before the Deployment changes.
 The wait for a concurrent build or its leftover drop instead uses `pgmigrate.IndexBuildLockTimeout`, which allows for long-running serving queries such as those bounded by `api.SearchStatementBound`.
+A deferred index build (`deferredIndexVersion`) alone waits for its own locks with no lock timeout; the drop of its leftover keeps `pgmigrate.IndexBuildLockTimeout`.
 With the step off, a series of waits and retries can still outlast the app's startup probe in [`infra/gcp/dispatch_kube.go`](../../../infra/gcp/dispatch_kube.go), so the kubelet can restart the pod before migration finishes; with the step on, the migrate Job's deadline bounds them instead.
 The Deployment's progress deadline reports a failed rollout but does not itself cancel a build or drop.
 
@@ -708,10 +754,10 @@ The task stops with the server, or once every index is valid, logging `dispatch:
 A boot on a small table that finds the lock held waits for it, polling, since there the holder is another process building the same small table.
 
 The search index build's lock watch, which reads what a build waits for from 12 s into its statement, and a holder's diagnosis after a lock timeout borrow a second connection of the shared pool (`pgmigrate.Locking.WatchConn`), close it and release it, so the pool drops it and a build holds no connection outside `store.ConnectionsPerProcess` however long it waits (`TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool`).
-A migration's own lock watch, given no such connection, still dials one of its own, outside every pool.
+A migration's own lock watch dials a connection of its own, outside every pool, except a deferred index build's (`deferredIndexVersion`), which borrows a connection of the shared pool as the search index build's does.
 Where the shared pool gives the search index build's watch no connection within `pgmigrate.LockTimeout` ([operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/)), the watch counts that reading as failed and tries again at its next, and the build goes on (`searchIndexWatchConn`).
 `pgmigrate` restores the session settings of a concurrent build or drop that fails, of every search index build, and of every build or drop under a nonzero `pgmigrate.Locking.Deadline` (only a test sets one) with the caller's cancellation removed, under `diagnosisCleanupTimeout` (1 s) or that deadline, and Dispatch's `closeAndDrop` closes the connection under `pgmigrate.LockTimeout`.
-Only a migration or a retired index's drop (`pgmigrate.Locking.ExecIndexDrop`) that succeeds with the zero `Deadline`, as in every deployment, restores them with no timer, on its caller's context: the migrate run's, or a step-off boot's, for a migration, as the version record after it does, so a slow restore delays the migrate run, or a step-off boot's start, instead of failing a migration that applied, and a server's index retirement task's for a drop (`api.RunIndexRetirement`).
+Only a migration or a retired index's drop (`pgmigrate.Locking.ExecIndexDrop`) that succeeds with the zero `Deadline`, as in every deployment, restores them with no timer, on its caller's context: the migrate run's, or a step-off boot's, for a migration, as the version record after it does, so a slow restore delays the migrate run, a step-off boot's start or, for a deferred index build, which a step-off boot applies as it starts serving, that boot's background pass, instead of failing a migration that applied, and a server's index retirement task's for a drop (`api.RunIndexRetirement`).
 
 A build holds `SHARE UPDATE EXCLUSIVE` on `search_items`, which no read or write waits on and which holds up an autovacuum, an `ANALYZE` and DDL of the table.
 

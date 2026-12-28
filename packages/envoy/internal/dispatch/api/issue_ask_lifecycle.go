@@ -180,7 +180,7 @@ func (s *server) openRestoredRequests(ctx context.Context, tx pgx.Tx, restore re
 	opening := make([]model.Ask, 0, len(requests))
 	for _, request := range requests {
 		ask := request.ask
-		form, err := s.deps.SpecForm.specFormOf(ctx, tx, docs.FollowedDocuments(ask.Approval.Documents, restore.versions), specform.ActRestore)
+		form, err := s.deps.SpecForm.specFormOf(ctx, tx, nil, docs.FollowedDocuments(ask.Approval.Documents, restore.versions), specform.ActRestore)
 		if err != nil {
 			return restoration{}, err
 		}

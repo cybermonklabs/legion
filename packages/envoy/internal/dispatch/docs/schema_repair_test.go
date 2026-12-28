@@ -425,6 +425,22 @@ func TestLoggedFaultKeepsOnlyFixedClassesAndDatabaseMetadata(t *testing.T) {
 			types:  []string{"*fmt.wrapError", "*pgconn.PgError"},
 		},
 		{
+			name: "a bare 57014, as an operator's cancel or a statement's bound ends a load",
+			err: fmt.Errorf("load %s: %w", address, &pgconn.PgError{
+				Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request",
+			}),
+			fields: map[string]string{"sqlstate": pgerrcode.QueryCanceled},
+			types:  []string{"*fmt.wrapError", "*pgconn.PgError"},
+		},
+		{
+			name: "a 57014 marked with context.Canceled, as a docs reader returns a client's close",
+			err: errors.Join(context.Canceled, &pgconn.PgError{
+				Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request",
+			}),
+			fields: map[string]string{"sentinel": context.Canceled.Error(), "sqlstate": pgerrcode.QueryCanceled},
+			types:  []string{"*errors.joinError", "*errors.errorString", "*pgconn.PgError"},
+		},
+		{
 			name:   "a wrapped typed ask refusal",
 			err:    fmt.Errorf("settle the ask: %w", &ErrInvalidAskBlock{Reason: fmt.Errorf("the question names %s", address)}),
 			fields: map[string]string{"refusal": "the write would leave an ask block unreadable"},
