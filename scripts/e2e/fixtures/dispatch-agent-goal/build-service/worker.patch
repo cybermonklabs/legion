@@ -1,0 +1,13 @@
+--- a/goal-driver
++++ b/goal-driver
+@@ -19,8 +19,8 @@
+   waitFor,
+ } from "./lib/live-conversation-runtime";
+ 
+-const oldPin = "18.18.6-sami.20261221-233719";
+-const oldExecutableSHA256 = "be942160f50865cbacd1672a38f31f900f9e63e3e22e710f6c4d94cbe809fa70";
++const oldPin = "18.18.6-sami.20261226-171551";
++const oldExecutableSHA256 = "932ee072a5c3fe0b6700bb4f08212ab308d80b8d8f17bed0dc07381981a33120";
+ const terminalRefusal = /\b(?:only\b[^.\n]*\bterminal|terminal[- ]only)\b/i;
+ const startupPrompt = "Reply CONVERSATION-CLAUDE-READY and call no tools.";
+ const initialObjective = "Count the three blue paper kites in this fixture.";

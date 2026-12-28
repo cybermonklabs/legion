@@ -1,0 +1,40 @@
+--- a/goal-driver
++++ b/goal-driver
+@@ -787,4 +787,37 @@
+     );
+     assert.equal(cases.length, expectedCases, "The selected run accounted for every case");
++    const logText = await readFile(join(work, "stack.log"), "utf8");
++    const db = /^Dispatch database\s+(session_delivery_\d+_[a-f0-9]{6})$/m.exec(logText)?.[1];
++    assert.ok(db?.startsWith(`session_delivery_${rig.stackPid}_`));
++    const probeDsn = new URL(dsn);
++    probeDsn.pathname = `/${db}`;
++    const check = Bun.spawnSync(["psql", "-XqAt", "--dbname", probeDsn.href, "-v", "ON_ERROR_STOP=1"], {
++      env:{PATH:process.env.PATH}, stdin:Buffer.from(`BEGIN READ ONLY;
++      select coalesce(json_agg(row_to_json(q)), '[]'::json) from (
++       select m.id, m.target, m.body, d.attempt, d.session_id, d.delivery, d.accepted_at is not null as accepted,
++              d.state, d.command_outcome, d.command_outcome_at is not null as stamped, d.reply_id, r.body as reply
++       from messages m join message_deliveries d on d.message_id=m.id
++       left join messages r on r.id=d.reply_id
++       where m.body like '/goal%' or m.body in ('/model','/compact') order by d.created_at
++      ) q; COMMIT;`) });
++    assert.equal(check.exitCode,0,check.stderr.toString());
++    const saved=blocks(JSON.parse(check.stdout.toString()));
++    await writeFile(join(evidence,"durable.json"),JSON.stringify(saved,null,2));
++    assert.ok(saved.length>0);
++    const terminal=saved.filter(row=>row.command_outcome==="refused" && text(row.reply).includes("terminal"));
++    assert.equal(terminal.length,1);
++    const savedRefusal=fields(fields(cases.at(-1)?.details).refusal);
++    assert.equal(terminal[0].reply_id,savedRefusal.id);
++    assert.equal(terminal[0].stamped,true);
++    assert.equal(terminal[0].accepted,true);
++    assert.equal(terminal[0].session_id,baseline?rig.pi.id:rig.unsupportedPi?.id);
++    if(!baseline) {
++      const created=fields(fields(cases[1].details).created);
++      const found=saved.filter(row=>row.id===created.id && row.accepted && row.session_id===rig.pi.id);
++      assert.equal(found.length,1);
++      assert.ok(saved.some(row=>row.session_id===rig.pi.id && row.body==="/goal show" && row.command_outcome==="ran" && text(row.reply).includes(initialObjective)));
++    }
++    console.log(`Read ${saved.length} durable deliveries in ${db}, refusal ${terminal[0].reply_id}`);
++
+   } catch (error) {
+     status = 2;

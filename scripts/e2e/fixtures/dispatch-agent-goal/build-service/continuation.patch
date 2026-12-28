@@ -1,0 +1,92 @@
+--- a/scripts/e2e/dispatch-agent-goal.ts
++++ b/scripts/e2e/dispatch-agent-goal.ts
+@@ -432,6 +432,12 @@
+       assert.equal(await readGoal(), null);
+       record("initial /goal show reads empty goal", { advertised, empty, goal: null });
+ 
++      assert.ok(unsupportedPi);
++      const siblingState = await rpc(unsupportedPi, { type: "get_state" }, "response", signal);
++      assert.equal(siblingState.sessionId, unsupportedPi.id);
++      const siblingBefore = await readGoal(unsupportedPi);
++      assert.equal(siblingBefore, null);
++      const beforeCreation = fixture.requests.length;
+       const created = await submit(`/goal ${initialObjective}`);
+       const firstTurn = await oneTurn(initialObjective, created);
+       const firstGoal = await activeGoal(initialObjective);
+@@ -441,6 +447,21 @@
+         firstGoal,
+       });
+ 
++      const firstContinuation = await waitFor(
++        "one autonomous turn without another send",
++        async () => fixture.requests.slice(beforeCreation).find(({ input, phase }) =>
++          phase === "turn" && input.includes("Continue active goal.") && input.includes(initialObjective)),
++        timeout, signal
++      );
++      assert.notEqual(firstTurn.id, firstContinuation.id);
++      await idle(rig.pi, signal);
++      const siblingAfter = await readGoal(unsupportedPi);
++      assert.equal(siblingAfter, null);
++      assert.deepEqual(await activeGoal(initialObjective), firstGoal);
++      record("Dispatch starts a second turn without more input, sibling remains empty", {
++        target: rig.pi.id, sibling: unsupportedPi.id, siblingBefore, siblingAfter,
++        sent: created.id, firstTurn, firstGoal, continuation: firstContinuation.id,
++      });
+       const shown = await reply(await submit("/goal show"), "ran");
+       assert.ok(shown.includes(initialObjective), "Show reports the active objective");
+       assert.deepEqual(await activeGoal(initialObjective), firstGoal);
+@@ -574,6 +595,23 @@
+       assert.ok(unsupportedPi);
+       const supportedGoalBefore = await activeGoal(queuedObjective);
+       assert.deepEqual(supportedGoalBefore, beforeDenial);
++      const afterCompact = fixture.requests.length;
++      const afterPrompt = await submit(startupPrompt);
++      const afterContinuation = await waitFor(
++        "continuation after the post-compaction prompt",
++        async () => fixture.requests.slice(afterCompact).find(({ input, phase }) =>
++          phase === "turn" && input.includes("Continue active goal.") && input.includes(queuedObjective)),
++        timeout, signal
++      );
++      await idle(rig.pi, signal);
++      assert.deepEqual(await activeGoal(queuedObjective), supportedGoalBefore);
++      assert.equal(await readGoal(unsupportedPi), null);
++      assert.equal(fixture.requests.filter(({input,phase}) =>
++        phase === "turn" && input.split("\n").some(line => line.startsWith("/goal "))).length, 0);
++      record("The same goal continues after compaction and a new prompt", {
++        target: rig.pi.id, sibling: unsupportedPi.id, sent: afterPrompt.id,
++        continuing: afterContinuation.id, active: supportedGoalBefore,
++      });
+       await view.open(unsupportedPi.id);
+       assert.equal(
+         (await rpc(unsupportedPi, { type: "get_state" }, "response", signal)).sessionId,
+@@ -752,7 +790,7 @@
+   const interrupt = () => cancel.abort(new Error("The browser proof was interrupted"));
+   process.on("SIGINT", interrupt);
+   process.on("SIGTERM", interrupt);
+-  const expectedCases = baseline ? 3 : 10;
++  const expectedCases = baseline ? 3 : 12;
+   const cases: { name: string; details: unknown }[] = [];
+   const record = (name: string, details: unknown) => {
+     cases.push({ name, details });
+--- a/scripts/e2e/envoy-session-delivery.sh
++++ b/scripts/e2e/envoy-session-delivery.sh
+@@ -1369,7 +1369,7 @@
+ fi
+ if selected pi && [ -d "$natives" ]; then ln -sfT "$natives" "${home[pi]}/home/.omp/natives"; fi
+ if [[ -n "$conversation_fixtures" ]]; then
+-  printf 'async:\n  enabled: true\ncompaction:\n  keepRecentTokens: 200\n' >"${home[pi]}/config/settings.yaml"
++  printf 'async:\n  enabled: true\ncompaction:\n  keepRecentTokens: 200\ngoal:\n  continuationModes: [interactive, rpc]\n' >"${home[pi]}/config/settings.yaml"
+   pi_fixture_skill="${home[pi]}/cwd/.omp/skills/conversation-test-fixture"
+   mkdir -p "$pi_fixture_skill"
+   printf '%s\n' '---' 'name: conversation-test-fixture' \
+@@ -1416,7 +1416,9 @@
+   [[ "$label" == pi ]] || omp_bin=$unsupported_omp
+   launches[$label]=$((launches[$label] + 1))
+   open_stdin "$label"
+-  local -a args=(--mode rpc --no-ui --model "anthropic/$model" --thinking off --cwd "${home[$label]}/cwd"
++  local mode=rpc
++  if [[ "$label" == pi ]]; then mode=rpc-ui; fi
++  local -a args=(--mode "$mode" --no-ui --model "anthropic/$model" --thinking off --cwd "${home[$label]}/cwd"
+     --session-dir "${home[$label]}/sessions" --no-extensions --no-rules --no-lsp
+     --no-title --append-system-prompt "$pi_note" -e "$pi_plugin")
+   if [[ "$label" == pi && -n "$conversation_fixtures" ]]; then
