@@ -130,7 +130,7 @@ export async function runBundle(
           argv,
           dispatch_url: url,
           code,
-          signal: child.signalCode,
+          signal: child.signalCode === null ? null : String(child.signalCode),
           stdout_base64: stdoutBytes.toString("base64"),
           stderr_base64: Buffer.from(stderr).toString("base64"),
           picture_lines: pictureLines(stdoutBytes.toString("utf8")),

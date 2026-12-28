@@ -33,6 +33,7 @@ const makeDirectory = temporaryDirectories("box-key");
 const PENDING_MARKER = "enrollment.pending";
 const ENROLLMENT_FILE = "enrollment";
 const ENROLLMENT_ERROR_FILE = "enrollment.error";
+const KEY_WAIT_FILE = "enrollment.wait";
 
 async function writeEnrollment(keyDir: string, id = `${fixtureSecret("enroll")}\n`): Promise<void> {
   await writeFile(join(keyDir, ENROLLMENT_FILE), id, { mode: 0o600 });
@@ -226,6 +227,18 @@ describe("an agent box's machine trade", () => {
       ["key.pem with no enrollment", (keyDir) => writeRoleKey(keyDir), "no enrollment"],
       ["an enrollment with no key.pem", (keyDir) => writeEnrollment(keyDir), "no key.pem"],
       [
+        "an enrollment.wait alone, as enroll --pod leaves it when stopped before it writes key.pem",
+        (keyDir) =>
+          writeFile(
+            join(keyDir, KEY_WAIT_FILE),
+            '{"thumbprint":"t","made":"2026-12-28T05:08:38Z","projects":null}\n',
+            {
+              mode: 0o600,
+            }
+          ),
+        "no key.pem and no enrollment",
+      ],
+      [
         "key.pem beside an empty enrollment",
         async (keyDir) => {
           await writeRoleKey(keyDir);
@@ -233,7 +246,7 @@ describe("an agent box's machine trade", () => {
         },
         "an empty enrollment",
       ],
-      ...[PENDING_MARKER, ENROLLMENT_ERROR_FILE, ROLE_KEY_FILE, ENROLLMENT_FILE].map(
+      ...[PENDING_MARKER, ENROLLMENT_ERROR_FILE, ROLE_KEY_FILE, ENROLLMENT_FILE, KEY_WAIT_FILE].map(
         (entry): [string, (keyDir: string) => Promise<unknown>, string] => [
           `a dangling ${entry} link`,
           (keyDir) => symlink(join(keyDir, "nothing-here"), join(keyDir, entry)),
