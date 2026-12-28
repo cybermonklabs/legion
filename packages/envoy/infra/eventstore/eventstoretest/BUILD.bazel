@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "eventstoretest",
@@ -12,5 +12,16 @@ go_library(
         "//packages/envoy/infra/eventstore",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/testport",
+    ],
+)
+
+go_test(
+    name = "eventstoretest_test",
+    size = "small",
+    srcs = ["claim_test.go"],
+    deps = [
+        ":eventstoretest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_stretchr_testify//require",
     ],
 )

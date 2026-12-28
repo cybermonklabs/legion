@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/infra/eventstore"
 	"github.com/sjawhar/envoy/infra/eventstore/eventstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -182,7 +183,7 @@ func takeStores(t *testing.T, binary, archive, root string) eventstoretest.Appli
 	t.Helper()
 	started := time.Now()
 	if archive == "" {
-		built, err := eventstoretest.Build(t.Context(), binary, root)
+		built, err := eventstoretest.Build(testwait.Context(t), binary, root)
 		require.NoError(t, err)
 		t.Logf("migrating the source and the destination took %s", time.Since(started))
 		return built
@@ -199,7 +200,9 @@ func takeStores(t *testing.T, binary, archive, root string) eventstoretest.Appli
 
 func claimKeeperHosts(t *testing.T) {
 	t.Helper()
-	release, err := eventstoretest.ClaimKeeperHosts(os.Getpid())
+	release, err := eventstoretest.ClaimKeeperHosts(testwait.Context(t), testport.ClaimDir(), os.Getpid(), func(host string, holder int) {
+		t.Logf("waiting for process %d to give back the Keeper address %s", holder, host)
+	})
 	require.NoError(t, err)
 	t.Cleanup(release)
 }

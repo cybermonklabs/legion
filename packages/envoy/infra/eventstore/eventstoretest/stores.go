@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -183,24 +184,61 @@ func KeeperCommand(binary, dir string, id int) *exec.Cmd {
 	return cmd
 }
 
-// ClaimKeeperHosts claims KeeperHosts among the loopback addresses the tests of this machine hold,
-// for owner, a process ID; release gives back the claims it made.
-func ClaimKeeperHosts(owner int) (release func(), err error) {
+// ClaimKeeperHosts claims KeeperHosts in dir, the loopback claims of the machine's tests
+// (testport.ClaimDir), for owner, a process ID. While another live process holds one of them it
+// waits, telling waiting once which process it waits for, and it fails naming that process when
+// ctx ends first. release gives back the claims it made.
+func ClaimKeeperHosts(ctx context.Context, dir string, owner int, waiting func(host string, holder int)) (release func(), err error) {
 	var claimed []string
 	release = func() {
 		for _, host := range claimed {
-			_ = testport.Release(testport.ClaimDir(), host, owner)
+			_ = testport.Release(dir, host, owner)
 		}
 	}
+	told := false
 	for _, host := range KeeperHosts {
 		ip := net.ParseIP(host).To4()
-		if _, err := testport.ClaimFrom(testport.ClaimDir(), owner, func() net.IP { return ip }); err != nil {
-			release()
-			return nil, fmt.Errorf("claim the Keeper address %s, which the built destination's ensemble runs at: %w", host, err)
+		unheld := 0
+		for {
+			_, err := testport.ClaimFrom(dir, owner, func() net.IP { return ip })
+			if err == nil {
+				break
+			}
+			holder := holderOf(dir, host)
+			if holder == 0 {
+				if unheld++; unheld > 1 {
+					release()
+					return nil, fmt.Errorf("claim the Keeper address %s, which the built destination's ensemble runs at: %w", host, err)
+				}
+				continue
+			}
+			unheld = 0
+			if !told && waiting != nil {
+				waiting(host, holder)
+				told = true
+			}
+			select {
+			case <-ctx.Done():
+				release()
+				return nil, fmt.Errorf("the Keeper address %s, which the built destination's ensemble runs at, is still held by process %d: %w", host, holder, ctx.Err())
+			case <-time.After(100 * time.Millisecond):
+			}
 		}
 		claimed = append(claimed, host)
 	}
 	return release, nil
+}
+
+func holderOf(dir, host string) int {
+	text, err := os.ReadFile(filepath.Join(dir, host))
+	if err != nil {
+		return 0
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(text)))
+	if err != nil || pid <= 0 {
+		return 0
+	}
+	return pid
 }
 
 func writeFiles(dir string, files map[string]string) error {
@@ -325,7 +363,7 @@ func execAsDefault(ctx context.Context, endpoint, statement string) error {
 // versions each migration applied to AppliedFile.
 func Build(ctx context.Context, binary, root string) (Applied, error) {
 	var applied Applied
-	release, err := ClaimKeeperHosts(os.Getpid())
+	release, err := ClaimKeeperHosts(ctx, testport.ClaimDir(), os.Getpid(), nil)
 	if err != nil {
 		return applied, err
 	}
