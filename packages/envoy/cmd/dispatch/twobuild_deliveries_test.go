@@ -591,8 +591,9 @@ func TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses(t *testing.T) {
 	}
 	listener := startStoredTwoBuildListener(t, js, builds)
 	previous := builds.startPrevious(t, listener.quickSweepEnv())
+	reading := testwait.ReadingContext(t)
 	testwait.Until(t, "the previous server to take the publisher hold before the current server starts", func() (string, bool) {
-		report, err := previous.readHealthReport()
+		report, err := previous.readHealthReport(reading)
 		return fmt.Sprintf("%v error=%v", report, err), err == nil && report.publishing()
 	})
 	current := builds.startCurrent(t, listener.env())
@@ -603,8 +604,8 @@ func TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses(t *testing.T) {
 		}
 	}()
 	testwait.Until(t, "the previous publisher to hold the outbox while the current one stands by", func() (string, bool) {
-		oldReport, oldErr := previous.readHealthReport()
-		newReport, newErr := current.readHealthReport()
+		oldReport, oldErr := previous.readHealthReport(reading)
+		newReport, newErr := current.readHealthReport(reading)
 		return fmt.Sprintf("previous=%v (%v), current=%v (%v)", oldReport, oldErr, newReport, newErr),
 			oldErr == nil && newErr == nil && oldReport.publishing() && !newReport.publishing()
 	})
@@ -719,7 +720,7 @@ func TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses(t *testing.T) {
 	controlStoredTwoBuildCopies(t, js, first.sequence, session, oldKey)
 
 	testwait.Until(t, "the current server to take the publisher hold", func() (string, bool) {
-		report, err := current.readHealthReport()
+		report, err := current.readHealthReport(reading)
 		return fmt.Sprintf("%v error=%v", report, err), err == nil && report.publishing()
 	})
 	sweepLapsesAt := sweptClaim.Add(model.DeliveryClaimLapse)

@@ -315,10 +315,12 @@ func (r healthReport) String() string {
 	return fmt.Sprintf("outbox_publisher %v", *r.OutboxPublisher)
 }
 
-var healthClient = &http.Client{Transport: dispatchTestClient.Transport, Timeout: 2 * time.Second}
-
-func (p *dispatchProcess) readHealthReport() (healthReport, error) {
-	response, err := healthClient.Get(p.url("/healthz"))
+func (p *dispatchProcess) readHealthReport(ctx context.Context) (healthReport, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url("/healthz"), nil)
+	if err != nil {
+		return healthReport{}, err
+	}
+	response, err := dispatchTestClient.Do(request)
 	if err != nil {
 		return healthReport{}, err
 	}
