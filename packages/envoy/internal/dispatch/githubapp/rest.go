@@ -62,7 +62,9 @@ func (a *restAnswer) QuotaBodySnapshot() ([]byte, bool) { return a.body, a.compl
 func (*restAnswer) Close() error                        { return nil }
 
 // ResponseReadError preserves GitHub's non-2xx status when its body could not be read.
-// The cause can be a ResponseTooLargeError or a read error such as io.ErrUnexpectedEOF.
+// The cause can be a ResponseTooLargeError or a read error such as io.ErrUnexpectedEOF. A
+// refusal whose status and headers name a rate limit is that *RateLimitError instead, its body
+// read or not.
 type ResponseReadError struct {
 	Status int
 	err    error
@@ -264,7 +266,12 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 	answer := &restAnswer{body: data, status: status, header: response.Header, complete: err == nil}
 	answer.Reset(data)
 	response.Body = answer
-	if err != nil {
+	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
+		var kind githubrate.LimitKind
+		answer.limited, kind = classifyLimitAt(status, response.Header, data, c.limitNow())
+		answer.primary = kind == githubrate.PrimaryLimit
+	}
+	if err != nil && answer.limited == nil {
 		call.readErr = err
 		if status/100 != 2 {
 			call.readErr = &ResponseReadError{Status: status, err: err}
@@ -272,11 +279,6 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 		return
 	}
 	call.answer = answer
-	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
-		var kind githubrate.LimitKind
-		answer.limited, kind = classifyLimitAt(status, response.Header, data, c.limitNow())
-		answer.primary = kind == githubrate.PrimaryLimit
-	}
 }
 
 type restBody struct {
