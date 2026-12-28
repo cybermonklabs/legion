@@ -18,7 +18,7 @@ func TestTwoBuildsSettleEachOwedAttemptOnce(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuilds(t)
 	const previousTag, currentTag = "settle-previous", "settle-current"
-	const session, total = "twobuild-settle-session", 3000
+	const session, total = "twobuild-settle-session", 1000
 	ctx := testwait.Context(t)
 
 	old := builds.options(map[string]string{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": "2s"})
