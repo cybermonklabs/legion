@@ -1637,7 +1637,7 @@ func liveUpgradeHeld(t *testing.T, rig *documentSocketTokenRig, caller *brokerCa
 	})
 }
 
-// A sign-in's live socket is checked from its gate's resolution of its caller, beside the gate's
+// A sign-in's live socket is checked from its caller gate's resolution on, beside the sight gate's
 // read of the caller's viewer (liveSocketViewer), so a sign-out while that read waits refuses the
 // upgrade by the socket's own bound. On B, checkPerson's cookie dials the live socket while the read
 // waits (holdViewerGate); the first check is armed one check after the open, the sign-out commits
@@ -1786,8 +1786,8 @@ func TestAPersonalTokensLiveUpgradeIsCheckedWhileItsBuildReadWaits(t *testing.T)
 	release()
 }
 
-// A broker token's live socket is checked from its gate's resolution on, beside the gate's viewer
-// read, waking at the kept end U as an open socket does, so a revoke at the broker while that read
+// A broker token's live socket is checked from its caller gate's resolution on, beside the sight
+// gate's viewer read, waking at the kept end U as an open socket does, so a revoke at the broker while that read
 // waits refuses the upgrade 401 BROKER_TOKEN_NOT_ACTIVE, what a request with the token is answered
 // (brokerTokenRefusal). The read waits (holdViewerGate) while the server's clock moves a check at a
 // time to U, where the check asks the broker, which answers that it no longer holds the token live.

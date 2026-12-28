@@ -89,7 +89,7 @@ func profileSlackSchedule(t *testing.T) Schedule {
 	if err != nil {
 		t.Fatal(err)
 	}
-	schedule := Schedule{Seed: 841, Duration: 2 * time.Second, resolved: &resolvedSchedule{}}
+	schedule := Schedule{Seed: 841, Duration: 2 * time.Second, resolved: &resolvedSchedule{profile: &peakConstruction{}}}
 	for _, hook := range full.Webhooks {
 		if hook.Route != "slack" {
 			continue
@@ -113,6 +113,7 @@ func (r *profileSlackRuntimeRig) runBeside(ctx context.Context, events *EventCon
 }
 
 func TestProfileWebhookRuntimeSlackScheduleRetainsOriginalBodies(t *testing.T) {
+	t.Parallel()
 	rig := newProfileSlackRuntimeRig(t)
 	schedule := profileSlackSchedule(t)
 	if len(schedule.Webhooks) != 15 {
@@ -241,6 +242,7 @@ func profileSlackPair() (ProfileWebhook, ProfileWebhook) {
 }
 
 func TestProfileWebhookRuntimeSlackRefusesInvalidOriginals(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"missing", "failed", "target", "route", "body", "window", "expired", "window read"} {
 		t.Run(name, func(t *testing.T) {
 			rig := newProfileSlackRuntimeRig(t)
@@ -314,6 +316,7 @@ func TestProfileWebhookRuntimeSlackRefusesInvalidOriginals(t *testing.T) {
 // original's status, and an event that explains the original explains it, though the retry is due
 // after that event's window has closed. The control is the same pair with no event.
 func TestProfileWebhookRuntimeSlackRetryOfARefusedOriginalKeepsItsRefusal(t *testing.T) {
+	t.Parallel()
 	for _, explained := range []bool{false, true} {
 		t.Run(fmt.Sprintf("explained %t", explained), func(t *testing.T) {
 			rig := newProfileSlackRuntimeRig(t)
@@ -328,7 +331,7 @@ func TestProfileWebhookRuntimeSlackRetryOfARefusedOriginalKeepsItsRefusal(t *tes
 				over(time.Now())
 				http.Error(w, "not stored", http.StatusServiceUnavailable)
 			})
-			schedule := Schedule{Seed: 1, Duration: time.Second, Webhooks: []ProfileWebhook{original, retry}, resolved: &resolvedSchedule{}}
+			schedule := Schedule{Seed: 1, Duration: time.Second, Webhooks: []ProfileWebhook{original, retry}, resolved: &resolvedSchedule{profile: &peakConstruction{}}}
 			var kept ScheduleKept
 			if err := rig.runBeside(rig.ctx, events, schedule, &kept); err != nil {
 				t.Fatalf("the run ended with %v, want it to go on past both refusals", err)
@@ -358,6 +361,7 @@ func TestProfileWebhookRuntimeSlackRetryOfARefusedOriginalKeepsItsRefusal(t *tes
 }
 
 func TestProfileWebhookRuntimeSlackWaitsOnlyForItsOriginal(t *testing.T) {
+	t.Parallel()
 	rig := newProfileSlackRuntimeRig(t)
 	original, retry := profileSlackPair()
 	unrelated := ProfileWebhook{At: 3 * time.Millisecond, Route: "slack", Event: "event_callback", recipe: &peakWebhook{notifying: true, target: 2, serial: 3}}
@@ -384,7 +388,7 @@ func TestProfileWebhookRuntimeSlackWaitsOnlyForItsOriginal(t *testing.T) {
 			close(progressed)
 		}
 	}
-	schedule := Schedule{Seed: 1, Duration: 300 * time.Millisecond, Webhooks: []ProfileWebhook{original, retry, unrelated}, resolved: &resolvedSchedule{}}
+	schedule := Schedule{Seed: 1, Duration: 300 * time.Millisecond, Webhooks: []ProfileWebhook{original, retry, unrelated}, resolved: &resolvedSchedule{profile: &peakConstruction{}}}
 	done := make(chan error, 1)
 	go func() { done <- rig.run(rig.ctx, schedule) }()
 	select {
@@ -429,6 +433,7 @@ func TestProfileWebhookRuntimeSlackWaitsOnlyForItsOriginal(t *testing.T) {
 }
 
 func TestProfileWebhookRetryScheduleConservesStoresAndRejectsBrokenLinks(t *testing.T) {
+	t.Parallel()
 	profile := resolveTestProfile(t, committedTestProfiles(t), "1", map[string]float64{"webhook_deliveries_per_s": 2})
 	schedule, err := buildRampedSchedule(profile, 841, 97*time.Second, 20*time.Minute)
 	if err != nil {
@@ -457,7 +462,7 @@ func TestProfileWebhookRetryScheduleConservesStoresAndRejectsBrokenLinks(t *test
 	for _, name := range []string{"dangling", "cycle", "not Slack", "not earlier", "target", "action", "window", "phase", "count"} {
 		t.Run(name, func(t *testing.T) {
 			original, retry := profileSlackPair()
-			s := Schedule{Seed: 1, Duration: 100 * time.Hour, Webhooks: []ProfileWebhook{original, retry}, resolved: &resolvedSchedule{}}
+			s := Schedule{Seed: 1, Duration: 100 * time.Hour, Webhooks: []ProfileWebhook{original, retry}, resolved: &resolvedSchedule{profile: &peakConstruction{}}}
 			switch name {
 			case "dangling":
 				retry.recipe.retryOf = 99
@@ -474,7 +479,7 @@ func TestProfileWebhookRetryScheduleConservesStoresAndRejectsBrokenLinks(t *test
 			case "window":
 				retry.At = original.At + 72*time.Hour
 			case "phase":
-				s.resolved.profile = &peakConstruction{ramp: 1500 * time.Microsecond}
+				s.resolved.profile.ramp = 1500 * time.Microsecond
 			case "count":
 				original.recipe.retries++
 			}

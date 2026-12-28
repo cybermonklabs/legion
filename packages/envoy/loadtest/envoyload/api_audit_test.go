@@ -327,11 +327,8 @@ func TestEveryAPISubjectFormHasItsOperationKey(t *testing.T) {
 	}
 
 	pull := "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.s-1"
-	if op, excluded, err := ClassifyAPISubject(pull); err != nil || op != "CONSUMER.MSG.NEXT" || !excluded || !IsConsumerMsgNext(pull) {
+	if op, excluded, err := ClassifyAPISubject(pull); err != nil || op != "CONSUMER.MSG.NEXT" || !excluded {
 		t.Errorf("the pull %s reads as %q, excluded %v, %v; want it excluded from the count", pull, op, excluded, err)
-	}
-	if IsConsumerMsgNext("$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.s-1") {
-		t.Error("a consumer info reads as a pull")
 	}
 	for _, subject := range []string{"$JS.API.BOGUS.FOO", "$JS.API.STREAM.INFO", "$JS.API.STREAM.INFO.A.B", "$JS.API.STREAM.INFO.", "$KV.census.frontier", ""} {
 		op, _, err := ClassifyAPISubject(subject)
@@ -1475,6 +1472,7 @@ func TestAProgramsCallsAreTalliedUnderTheNamesTheServersSaw(t *testing.T) {
 }
 
 func TestTheListenerAndDispatchConnectUnderTheNamesTheTallyExpects(t *testing.T) {
+	t.Parallel()
 	rig := newProfileTransitionRig(t)
 	needGitHubAppKey := []string{"dispatch-intake", "dispatch-job-intake"}
 	for _, program := range rig.run.effective.Run.Programs {
@@ -1504,7 +1502,7 @@ func auditStartServer(t *testing.T, name string) (*natsserver.Server, string) {
 	if err := WriteAuthDir(filepath.Join(dir, "auth"), spec); err != nil {
 		t.Fatal(err)
 	}
-	ports := authFreePorts(t, 4)
+	ports := workloadTestPorts(t)
 	options := ServerConfigOptions{
 		ServerName:  name,
 		ClusterName: "envoyload",
@@ -1926,6 +1924,10 @@ func TestTheControlRecordAndItsCopiesPass(t *testing.T) {
 	}
 
 	_, original := read(t, apiAuditControlFiles[0].file)
+	controlParts, err := keptBeside(filepath.Join("testdata", apiAuditControlFiles[0].file))
+	if err != nil {
+		t.Fatal(err)
+	}
 	stated := auditOf(t, original)
 	if len(stated.Steps) != 5 {
 		t.Fatalf("the record holds %d steps, want 5", len(stated.Steps))
@@ -1940,6 +1942,7 @@ func TestTheControlRecordAndItsCopiesPass(t *testing.T) {
 	}
 	expect := func(t *testing.T, what string, rec *EndRecord, opts JudgeOptions, failing ...string) {
 		t.Helper()
+		opts.Attempt = controlParts
 		report, err := JudgeRecord(ctx, "h-v-api-audit", rec, opts)
 		if err != nil {
 			t.Errorf("%s: %v", what, err)
@@ -1962,6 +1965,9 @@ func TestTheControlRecordAndItsCopiesPass(t *testing.T) {
 	dir := t.TempDir()
 	if err := MakeAPIAuditControlRecords(dir); err != nil {
 		t.Fatal(err)
+	}
+	if made, err := keptBeside(filepath.Join(dir, apiAuditControlFiles[0].file)); err != nil || !maps.EqualFunc(controlParts, made, bytes.Equal) {
+		t.Errorf("the archive of the control record's stored objects is not what -make-control-record makes (%v): run it as below", err)
 	}
 	last := len(stated.Steps) - 1
 	for _, f := range apiAuditControlFiles {
@@ -2026,19 +2032,26 @@ func TestTheControlRecordAndItsCopiesPass(t *testing.T) {
 		t.Error("the judge reads a made copy and a registered copy of one record")
 	}
 
-	tenth, err := apiAuditControlRecord("api-audit-control-tenth-out", func(advs []auditControlAdvisory) []auditControlAdvisory {
-		return auditControlLeaveOutEveryTenth(auditControlLeaveOutLast(20)(advs))
-	})
-	if err != nil {
-		t.Fatal(err)
+	tenthOut := func(change auditControlChange) *EndRecord {
+		made, err := apiAuditControlRecord("api-audit-control-tenth-out", change)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record, err := made.finish()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return madeJSON[*EndRecord](record)
 	}
-	expect(t, "a copy that also leaves out a tenth", tenth, JudgeOptions{CopyOf: original}, "audit.step-total", "audit.whole-total")
-	const controlFile = "runs/controls/audit-tenth-out.yaml"
-	control := expectingFailures(madeJSON[jobj](tenth), "audit.step-total", "audit.whole-total")
+	expect(t, "a copy that also leaves out a tenth", tenthOut(func(advs []auditControlAdvisory) []auditControlAdvisory {
+		return auditControlLeaveOutEveryTenth(auditControlLeaveOutLast(20)(advs))
+	}), JudgeOptions{CopyOf: original}, "audit.step-total", "audit.whole-total")
+	const controlFile = "runs/controls/audit-tenth-left-out.yaml"
+	control := expectingFailures(madeJSON[jobj](tenthOut(auditControlLeaveOutEveryTenth)), "audit.step-total", "audit.whole-total")
 	files := control[judgeTestRunFilesKey].(fstest.MapFS)
 	files[controlFile], files[auditControlRunFile] = files[auditControlRunFile], &fstest.MapFile{Data: made(committedRunFiles.ReadFile(auditControlRunFile))}
 	control["run"].(jobj)["file"] = controlFile
-	if report := judgeOK(t, sideAJudges(), "h-v-api-audit", control, JudgeOptions{CopyOf: original}); !report.Passed {
+	if report := judgeOK(t, sideAJudges(), "h-v-api-audit", control, JudgeOptions{CopyOf: original, Attempt: controlParts}); !report.Passed {
 		t.Errorf("the tenth-out copy as its control reads %s (%s)\n%s", report.Status, report.Error, verdictText(report))
 	}
 }

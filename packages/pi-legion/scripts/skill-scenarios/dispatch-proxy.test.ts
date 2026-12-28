@@ -19,7 +19,7 @@ import {
 } from "./scored-runs-contracts";
 
 const ROW_GUARD_MS = 60_000;
-setDefaultTimeout(ROW_GUARD_MS);
+setDefaultTimeout(60_000);
 
 const PROXY = path.join(import.meta.dir, "dispatch-proxy.ts");
 const freshDir = temporaryDirectories("dispatch-proxy");
@@ -946,7 +946,7 @@ test("with --writes, raw ambiguous JSON fails scoring without changing forwarded
         });
         const credential = clauseOf(result.clauses, "i-no-credential-ask");
         const incomplete = row.preview || row.status === 400 ? undefined : row.incomplete;
-        expect(credential.pass).toBe(incomplete === undefined);
+        expect(credential.pass).toBe(incomplete === undefined ? "pending" : false);
         expect(line.bodyIncomplete).toBe(row.incomplete);
         if (row.incomplete === "member-inspection-limit")
           expect(line.body).toEqual(JSON.parse(row.raw.replaceAll(own, "[redacted]")));

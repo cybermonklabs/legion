@@ -21,7 +21,6 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bodybudget"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
@@ -57,6 +56,8 @@ func readinessCheckRollup(sha, name, state, conclusion string, id int64) map[str
 				"status": state, "conclusion": conclusion, "checkSuite": map[string]any{"app": map[string]any{"databaseId": 15368}}}}}}
 }
 
+// TestReadinessFenceCoversAppliedDismissal retains Bob's approval only once
+// GitHub confirms the specific dismissal of Alice's review.
 func TestReadinessFenceCoversAppliedDismissal(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -88,6 +89,8 @@ func TestReadinessFenceCoversAppliedDismissal(t *testing.T) {
 	}
 }
 
+// TestReadinessFenceRejectsAStalePolicyResponseStartedAfterDelivery holds rules
+// unread until the effective rules reflect the delivered edit.
 func TestReadinessFenceRejectsAStalePolicyResponseStartedAfterDelivery(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -108,6 +111,8 @@ func TestReadinessFenceRejectsAStalePolicyResponseStartedAfterDelivery(t *testin
 	}
 }
 
+// TestReadinessRecoversAnOmittedRulesetAtItsRevision rejects an older snapshot even
+// when it agrees with the effective branch rules, then accepts the delivered revision.
 func TestReadinessRecoversAnOmittedRulesetAtItsRevision(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -151,6 +156,8 @@ func TestReadinessRecoversAnOmittedRulesetAtItsRevision(t *testing.T) {
 	}
 }
 
+// TestReadinessFenceAppliesRulesetRefConditionsBeforeComparingAppPins checks
+// pins only for a ruleset that targets the default branch.
 func TestReadinessFenceAppliesRulesetRefConditionsBeforeComparingAppPins(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -205,6 +212,8 @@ func TestReadinessFenceAppliesRulesetRefConditionsBeforeComparingAppPins(t *test
 	}
 }
 
+// TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified retains check
+// events while it cannot yet determine which new runs the rules require.
 func TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -252,6 +261,8 @@ func TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified(t *testing.T) {
 	}
 }
 
+// TestReadinessFenceCoversEventsBeforeTheFirstObservation applies a dismissal or
+// policy event even when it arrived before the first readiness write.
 func TestReadinessFenceCoversEventsBeforeTheFirstObservation(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"dismissal", "policy"} {
@@ -304,6 +315,8 @@ func TestReadinessFenceCoversEventsBeforeTheFirstObservation(t *testing.T) {
 	}
 }
 
+// TestReadinessFenceRetiresStatusOnlyAfterAValidatedTestMergeReplacement keeps
+// old test-merge status evidence until the replacement's parents are verified.
 func TestReadinessFenceRetiresStatusOnlyAfterAValidatedTestMergeReplacement(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -332,6 +345,8 @@ func TestReadinessFenceRetiresStatusOnlyAfterAValidatedTestMergeReplacement(t *t
 	}
 }
 
+// TestReadinessFenceUsesChecksOfAnUnobservedTestMerge retains a check run
+// delivered before the reader knows its test merge.
 func TestReadinessFenceUsesChecksOfAnUnobservedTestMerge(t *testing.T) {
 	t.Parallel()
 	for _, replacement := range []bool{false, true} {
@@ -374,6 +389,8 @@ func TestReadinessFenceUsesChecksOfAnUnobservedTestMerge(t *testing.T) {
 	}
 }
 
+// TestReadinessFenceKeepsNewestDirectlyReadRun keeps a newer check read from
+// GitHub from being replaced by a delivery for an older run.
 func TestReadinessFenceKeepsNewestDirectlyReadRun(t *testing.T) {
 	t.Parallel()
 	r, fake := newReadinessTestReconcile(t)
@@ -399,6 +416,8 @@ func TestReadinessFenceKeepsNewestDirectlyReadRun(t *testing.T) {
 	}
 }
 
+// TestReadinessFenceAcceptsReplacementReviewWithoutReadingNegativeFirst
+// accepts a later, verified approval even if GitHub never returned the intervening denial.
 func TestReadinessFenceAcceptsReplacementReviewWithoutReadingNegativeFirst(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -448,6 +467,8 @@ func TestReadinessFenceAcceptsReplacementReviewWithoutReadingNegativeFirst(t *te
 	}
 }
 
+// TestReadinessFenceReadsReplacementApprovalPages verifies an approval beyond
+// the first page without trusting a continuation for a different head.
 func TestReadinessFenceReadsReplacementApprovalPages(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -506,6 +527,8 @@ func TestReadinessFenceReadsReplacementApprovalPages(t *testing.T) {
 	}
 }
 
+// TestReadinessFenceDoesNotPinBaseToOutOfOrderPush uses GitHub's target ref,
+// not an older delivered push, for the next observation.
 func TestReadinessFenceDoesNotPinBaseToOutOfOrderPush(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -564,29 +587,27 @@ func (sink *readinessWebhookSink) PublishStoredEachWithin(_ context.Context, e c
 	return sink.sequence, nil
 }
 
-func (readinessWebhookSink) MaxPayload(context.Context) (int64, bool) { return 1 << 20, true }
-func (readinessWebhookSink) Record(context.Context, contracts.CIObservation) (cistore.Decision, error) {
-	return cistore.DecisionNew, nil
-}
-func (readinessWebhookSink) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error) {
-	return cistore.DecisionNew, nil
-}
-func (readinessWebhookSink) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
+func (readinessWebhookSink) MaxPayload(context.Context) (int64, bool)                   { return 1 << 20, true }
+func (readinessWebhookSink) Record(context.Context, contracts.CIObservation) error      { return nil }
+func (readinessWebhookSink) RecordSuite(context.Context, contracts.CIObservation) error { return nil }
+func (readinessWebhookSink) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
 	return nil, nil
 }
 
-func (readinessWebhookSink) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) (cistore.Decision, error) {
-	return "", errors.New("unexpected suite event in a check-run delivery")
+func (readinessWebhookSink) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) error {
+	return errors.New("unexpected suite event in a check-run delivery")
 }
 
-func (readinessWebhookSink) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cistore.HeldRecord, error) {
+func (readinessWebhookSink) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
 	return nil, errors.New("unexpected held suite event in a check-run delivery")
 }
 
-func (readinessWebhookSink) RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cistore.HeldRecord, error) {
-	return nil, errors.New("unexpected status in a check-run delivery")
+func (readinessWebhookSink) RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error) {
+	return 0, errors.New("unexpected status in a check-run delivery")
 }
 
+// TestReadinessFenceUsesCheckRunIngressBeforeSettlement exercises the signed
+// webhook route and masks stale rollups before the combined check result settles.
 func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 	t.Parallel()
 	headSHA := strings.Repeat("7", 40)
@@ -703,6 +724,8 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 	}
 }
 
+// TestReadinessFenceSkipsCheckTrafficOnNonCandidates keeps check events for
+// non-candidates from scheduling a targeted readiness read.
 func TestReadinessFenceSkipsCheckTrafficOnNonCandidates(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -743,6 +766,8 @@ func TestReadinessFenceSkipsCheckTrafficOnNonCandidates(t *testing.T) {
 	}
 }
 
+// TestReadinessFenceKeepsUnreadCandidateChecksWithoutSchedulingRepair retains
+// check evidence while the rules are unread without waking another repair.
 func TestReadinessFenceKeepsUnreadCandidateChecksWithoutSchedulingRepair(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -795,6 +820,8 @@ func TestReadinessFenceKeepsUnreadCandidateChecksWithoutSchedulingRepair(t *test
 	}
 }
 
+// TestReadinessFenceUsesRepositoryRulesBeforeFirstObservation filters check
+// deliveries by the repository's already-read rules until the first observation.
 func TestReadinessFenceUsesRepositoryRulesBeforeFirstObservation(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -825,6 +852,8 @@ func TestReadinessFenceUsesRepositoryRulesBeforeFirstObservation(t *testing.T) {
 	}
 }
 
+// TestIntakeAcceptsReadinessOnItsOwnRepositoryLane verifies that the durable
+// consumer accepts the readiness subject for its configured repository.
 func TestIntakeAcceptsReadinessOnItsOwnRepositoryLane(t *testing.T) {
 	t.Parallel()
 	e := readinessQueuedRun(t, 31, "pr-title", 15368)

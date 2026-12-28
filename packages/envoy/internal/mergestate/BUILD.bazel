@@ -16,7 +16,6 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/mergestate",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
@@ -136,6 +135,7 @@ with_tools_test(
         "model": "stall-notice-envoy",
         "module": "packages/envoy",
         "package": "./internal/mergestate",
+        "run": anchored(MODEL_TESTS),
         "test2json": "$(rlocationpath //bazel/go:test2json)",
     })},
     tags = [

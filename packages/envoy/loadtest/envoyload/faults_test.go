@@ -22,6 +22,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/harnessdrop"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
@@ -72,7 +73,7 @@ func runPlantedFault(t *testing.T, e *EventContext, event ScheduledEvent, load f
 
 func faultTestCut(e *EventContext, frames []FrameTranscript, counts StorageToReceiptSummary) faultCut {
 	now := e.now()
-	return faultCut{Frames: frames, Counts: counts, Away: map[string]time.Time{}, MeasuredFrom: now.Add(-3 * time.Second),
+	return faultCut{Frames: frames, Counts: counts, Away: sessionAbsences{}, MeasuredFrom: now.Add(-3 * time.Second),
 		WorkloadStoppedAt: now.Add(-2 * time.Second), SettledAt: now.Add(-time.Second), ComparisonCutAt: now}
 }
 
@@ -188,7 +189,7 @@ func TestEachPlantedFaultIsMadeAndCompared(t *testing.T) {
 					if name == "drop_after_storage" {
 						c.StreamID = "stream-a"
 						for i := range c.Frames {
-							c.Frames[i].SessionID = strings.Replace(c.Frames[i].SessionID, "s", scheduleSessionPrefix+"0000000", 1)
+							c.Frames[i].SessionID = strings.Replace(c.Frames[i].SessionID, "s", harnessdrop.SessionPrefix+"0000000", 1)
 						}
 						for i := range 4 {
 							id := scheduleSessionID(i % 2)
@@ -332,7 +333,7 @@ func TestTheCountAtSendFaultSumsItsListenersBetweenTheirReads(t *testing.T) {
 				frame("s2", "r2", 8, bus.RelayReplyReceived, late),
 			}
 			c := faultTestCut(x.e, frames, StorageToReceiptSummary{})
-			c.Away = map[string]time.Time{"s0": {}}
+			c.Away = sessionAbsences{"s0": {{}}}
 			c.AfterMetrics, c.AfterMetricsErr = after, afterErr
 			return c
 		})
@@ -977,6 +978,7 @@ func TestALostPublishAnswerIsSeenOnlyWhereTheHopHadItWhole(t *testing.T) {
 	}{
 		{"the whole answer came before the cut", nil, true},
 		{"the answer came after the cut", func(a *HopAnswer) { a.CutAt = a.AnsweredAt.Add(-time.Millisecond) }, false},
+		{"the sender returned before the cut", func(a *HopAnswer) { a.CutAt = a.CutAt.Add(time.Millisecond) }, false},
 		{"the answer never came", func(a *HopAnswer) { a.Status, a.AnsweredAt = 0, nil }, false},
 		{"the answer broke off", func(a *HopAnswer) { a.Error = "unexpected EOF" }, false},
 		{"another route answered", func(a *HopAnswer) { a.Path = "/v1/messages/send" }, false},

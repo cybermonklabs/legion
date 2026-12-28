@@ -138,6 +138,7 @@ func TestFullDeadline(t *testing.T) {
 func TestServicesTools(t *testing.T) {
 	TestTools(t)
 	requirePostgres(t)
+	requireServerOfSmallTest(t)
 	if os.Getenv("LEGION_DEADLINE_END") == "" {
 		t.Fatal("whole-run deadline missing")
 	}
@@ -146,6 +147,24 @@ func TestServicesTools(t *testing.T) {
 func TestServicesDocker(t *testing.T) {
 	TestDocker(t)
 	requirePostgres(t)
+}
+
+// The server's launcher keeps only a small test's server in memory, so a launcher that TEST_SIZE
+// does not reach leaves every server on the disk, and no other test notices.
+func requireServerOfSmallTest(t *testing.T) {
+	t.Helper()
+	logs, err := filepath.Glob(filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "postgres-*.log"))
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("server logs = %q, %v; want one", logs, err)
+	}
+	log, err := os.ReadFile(logs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	place, _, _ := strings.Cut(string(log), "\n")
+	if !strings.HasPrefix(place, "PostgreSQL: using ") || strings.Contains(place, "TEST_SIZE") {
+		t.Fatalf("the server's log begins %q, want the place of a small test's server", place)
+	}
 }
 
 func requirePostgres(t *testing.T) {

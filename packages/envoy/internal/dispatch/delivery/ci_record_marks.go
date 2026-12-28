@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -90,7 +89,6 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 		return fmt.Errorf("open the CI bucket %s: %w", bus.CIStateBucket, err)
 	}
 	state, err := kv.ReadStreamState(ctx)
-	eventline.APIError("recordWatch.watch", "STREAM.INFO", err)
 	if err != nil {
 		return fmt.Errorf("read the age limit of the CI bucket: %w", err)
 	}
@@ -101,7 +99,7 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 		return fmt.Errorf("watch the CI records: %w", err)
 	}
 	defer func() {
-		eventline.APIError("recordWatch.watch", "CONSUMER.DELETE", watcher.Stop())
+		_ = watcher.Stop()
 		go bus.DrainWatcher(watcher)
 	}()
 	seen, err := refillRecordFacts(ctx, kv)
@@ -233,7 +231,7 @@ func refillRecordFacts(ctx context.Context, kv bus.KeyValue) (recordFacts, error
 		return nil, fmt.Errorf("read the CI records' suites: %w", err)
 	}
 	defer func() {
-		eventline.APIError("refillRecordFacts", "CONSUMER.DELETE", watcher.Stop())
+		_ = watcher.Stop()
 		go bus.DrainWatcher(watcher)
 	}()
 	seen := recordFacts{}
