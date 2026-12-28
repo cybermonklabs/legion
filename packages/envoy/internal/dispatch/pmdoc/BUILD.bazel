@@ -3,8 +3,6 @@ load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
-# gazelle:build_tags testhooks
-
 # keep
 WEB_FIXTURE = [
     "TestTheWebFixtureFindsItsFilesFromAnyDirectory",
@@ -64,6 +62,7 @@ go_library(
         "display_json.go",
         "display_places.go",
         "display_tree_version.go",
+        "display_tree_version_testhooks.go",
         "doc.go",
         "elements.go",
         "emphasis.go",
@@ -92,6 +91,7 @@ go_library(
         "nesting.go",
         "node.go",
         "node_exchange.go",
+        "nohooks.go",
         "panic.go",
         "parse.go",
         "parts_headline.go",

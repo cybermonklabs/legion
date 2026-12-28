@@ -1,7 +1,6 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:build_tags odatrace
-# gazelle:build_tags testhooks
 
 go_library(
     name = "bus",
@@ -50,6 +49,7 @@ go_library(
         "marker_gate.go",
         "nats.go",
         "no_stream.go",
+        "nohooks.go",
         "origin_fit.go",
         "payload_size.go",
         "private_projects_writer.go",

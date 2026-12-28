@@ -1,7 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 
-# gazelle:build_tags testhooks
-
 # gazelle:exclude known_memory_test.go
 
 go_library(
@@ -18,6 +16,7 @@ go_library(
         "known_jetstream.go",
         "known_open.go",
         "known_principal.go",
+        "nohooks.go",
         "observation.go",
         "reaper.go",
         "registry.go",

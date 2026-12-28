@@ -1,8 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
-# gazelle:build_tags testhooks
-
 workspace_sources(name = "tree")
 
 go_library(
@@ -120,9 +118,11 @@ go_library(
         "storedorder.go",
         "task_progress.go",
         "testhooks.go",
+        "testhooks_crafted.go",
         "testhooks_hold_verdicts.go",
         "testhooks_rooms.go",
         "testhooks_schema_admission.go",
+        "testhooks_seams.go",
         "testhooks_task_progress.go",
         "tree.go",
         "typed_sources.go",
