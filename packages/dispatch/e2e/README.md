@@ -265,7 +265,10 @@ Their assignments are in `browser-groups.bzl`; standalone targets such as
 Only groups split across multiple targets declare `e2e/shard-weights.json` as runtime data.
 The runner stages the tracked table beside `e2e/shard-reporter.ts`, without copying it into the generated import closure.
 
-Bazel runs the browser targets side by side, and none runs alone. Each full shard keeps its
+Bazel runs the browser targets side by side, except those tagged `exclusive-if-local`, which it
+starts one at a time after every other test of the command. The layout parts (`e2e_layout_shard_*`)
+carry that tag: a part uses every processor of a CI runner, and its `cpu:8` keeps other tests away
+but not Bazel's lookups of cached results, which reserve nothing. Each full shard keeps its
 writable files in its own test directory and holds its loopback ports until its services stop.
 A target's `cpu:N` tag reserves the CPUs it uses at its busiest: a full shard runs one Playwright
 worker, with its own Dispatch stack, for each CPU it reserves (`_FULL_SHARD_WORKERS`, or the
