@@ -614,6 +614,101 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // it replaces the default logger (logtest.SetDefault) to read the access-log row.
+func TestSendBatchInOneTripThroughEachWayAPoolIsMade(t *testing.T) {
+	ctx := testwait.Context(t)
+	dsn := os.Getenv(storetest.DatabaseURLEnv)
+	if dsn == "" {
+		t.Skip(storetest.DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
+	}
+	databaseURL := testdb.DatabaseOn(t, dsn, "", "dispatch_one_trip_ways")
+	plain, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, setting := range []string{
+		"datestyle = 'German, DMY'", "intervalstyle = sql_standard", "bytea_output = escape", "extra_float_digits = -12",
+	} {
+		if _, err := plain.Exec(ctx, "alter database "+pgx.Identifier{plain.Config().Database}.Sanitize()+" set "+setting); err != nil {
+			t.Fatalf("set the isolated database's default %s: %v", setting, err)
+		}
+	}
+	if err := plain.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	sent := &storetest.SentStatements{}
+	opened, err := store.Open(ctx, storetest.SentThrough(t, databaseURL, sent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(opened.Pool.Close)
+	second, err := pgxpool.NewWithConfig(ctx, opened.Pool.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapped := store.NewPool(second)
+	t.Cleanup(wrapped.Close)
+	outbox, err := opened.Pool.Outbox()
+	if err != nil {
+		t.Fatal(err)
+	}
+	textTrees, err := opened.Pool.TextTrees()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	names := []string{"datestyle", "intervalstyle", "bytea_output", "extra_float_digits"}
+	want := []string{"ISO, DMY", "postgres", "hex", "3"}
+	for _, way := range []struct {
+		name string
+		pool *store.Pool
+	}{
+		{"Open", opened.Pool}, {"NewPool", wrapped}, {"Outbox", outbox}, {"TextTrees", textTrees},
+	} {
+		t.Run(way.name, func(t *testing.T) {
+			before := len(sent.RoundTrips())
+			logged := &logtest.Buffer{}
+			logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
+			got := make([]string, len(names))
+			accesslog.Handler("/read", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				var batch pgx.Batch
+				for i, name := range names {
+					batch.Queue("select current_setting('" + name + "')").QueryRow(func(row pgx.Row) error { return row.Scan(&got[i]) })
+				}
+				if err := way.pool.SendBatchInOneTrip(r.Context(), &batch).Close(); err != nil {
+					t.Errorf("send the batch: %v", err)
+				}
+			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/read", nil))
+			if !slices.Equal(got, want) {
+				t.Errorf("the connection reads %q as %q, want %q", names, got, want)
+			}
+			lines := accesslogtest.Lines(logged.String())
+			if len(lines) != 1 || accesslogtest.Timings(t, lines[0])[1] != int64(len(names)) {
+				t.Errorf("want one access-log line with db_calls=%d, got %q", len(names), lines)
+			}
+			var exchanges []int
+			for _, trip := range sent.RoundTrips()[before:] {
+				reads := 0
+				for _, statement := range trip.Statements {
+					if strings.HasPrefix(statement.SQL, "select current_setting(") {
+						reads++
+					}
+				}
+				if reads > 0 {
+					exchanges = append(exchanges, reads)
+				}
+			}
+			if !slices.Equal(exchanges, []int{len(names)}) {
+				t.Errorf("the batch took exchanges of %v reads, want one of %d", exchanges, len(names))
+			}
+		})
+	}
+	if blind := sent.Blind(); len(blind) != 0 {
+		t.Errorf("the recorder could not read %v", blind)
+	}
+}
+
 func seedOneTripComment(t *testing.T, ctx context.Context, pool *store.Pool) string {
 	t.Helper()
 	const id = "00000000-0000-0000-0000-000000000001"
