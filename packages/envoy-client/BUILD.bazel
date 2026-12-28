@@ -596,6 +596,7 @@ exports_files(
     [
         "ARCHITECTURE.md",
         "package.json",
+        "test-inputs.bzl",
     ],
     visibility = ["//visibility:public"],
 )

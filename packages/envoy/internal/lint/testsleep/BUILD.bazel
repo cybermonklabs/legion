@@ -36,3 +36,8 @@ go_analysis_test(
     },
     deps = [":testsleep"],
 )
+
+exports_files(
+    ["defs.bzl"],
+    visibility = ["//:__pkg__"],
+)

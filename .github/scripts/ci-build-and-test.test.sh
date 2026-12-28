@@ -91,7 +91,7 @@ chmod +x "$work/bin/bazel"
 
 # run <name> <seconds> <variable>...: the build, the tests and the lint of one job, which has that many
 # seconds left when the lint starts, and then its record. `status` is the step's exit, `out` what it
-# printed. The lint keeps 30 of those seconds for its end, so 40 cut it off after 10.
+# printed. The lint keeps 30 of those seconds for its end, so 35 cut it off after 5.
 run() {
   local name=$1 seconds=$2
   shift 2
@@ -136,7 +136,7 @@ check "passes" "$(is "$status" 0)"
 check "says that the lint is whole" \
   "$(contains "$out" "$complete, 0 of them with a finding or a failure below; 2 validations ran, 0 of them with findings; 1 of the 1 tests of findings that ran passed (exits 0 and 0)")"
 check "names the targets with the build's settings for loading" \
-  "$(is "$(sed -n 3p "$root/calls" | cut -d' ' -f1-7)" 'query --lockfile_mode=error --config=ci --repo_env=BASE=1 --repository_cache=/cache //... except')"
+  "$(is "$(sed -n 3p "$root/calls" | cut -d' ' -f1-7)" 'query --lockfile_mode=error --config=ci --repo_env=BASE=1 --repository_cache=/cache let unlinted')"
 check "runs the validations of every package" \
   "$(contains "$(sed -n 4p "$root/calls")" "build --config=ci --repo_env=BASE=1 --repository_cache=/cache --jobs=1 --target_pattern_file=$root/lint-targets.txt"' --build_tag_filters=-manual --config=test-env --test_env=LEGION_TEST_SANDBOX=linux-sandbox-0123456789ab --config=ci-test-env --run_validations --output_groups=_validation')"
 check "runs the tests of findings" \
@@ -173,14 +173,14 @@ check "runs no test but those of findings" "$(is "$(cut -d' ' -f1 "$root/calls" 
 check "records the build" "$(is "$(events)|$(recorded command)|$(recorded exit_code)" 'build|"build"|1')"
 
 echo "case: a lint that is cut off"
-run cut 40 LINT=slow
+run cut 35 LINT=slow
 check "fails" "$(is "$status" 124)"
 check "says how much ran" \
   "$(contains "$out" "$partial ran out of time: 2 of 3 targets ended, 0 of them with a finding or a failure below; 1 validations ran, 0 of them with findings; 0 of the 0 tests of findings that ran passed (exits 124 and 124)")"
 check "records the time limit" "$(is "$(events)|$(recorded command)|$(recorded termination)" 'lint|"build"|"timed_out"')"
 
 echo "case: tests of findings that are cut off"
-run vet-cut 40 VET=slow
+run vet-cut 35 VET=slow
 check "fails" "$(is "$status" 124)"
 check "does not call the lint complete" \
   "$(contains "$out" "$partial ran out of time: 3 of 3 targets ended, 0 of them with a finding or a failure below; 2 validations ran, 0 of them with findings; 0 of the 0 tests of findings that ran passed (exits 0 and 124)")"
@@ -206,7 +206,7 @@ check "fails with the query's exit" "$(is "$status" 7)"
 check "lints nothing" "$(is "$(cut -d' ' -f1 "$root/calls" | tr '\n' ' ')" "build test query test ")"
 check "says that it did not start" "$(contains "$out" '::error::The lint of every package did not start: no target of it is known (exits 7 and 0)')"
 check "records that no lint ran" "$(is "$(recorded command)|$(recorded termination)|$(recorded event_file)" 'null|"not_started"|"missing"')"
-run query-cut 40 QUERY=slow
+run query-cut 35 QUERY=slow
 check "a query that is cut off fails" "$(is "$status" 124)"
 check "records the time limit" "$(is "$(recorded command)|$(recorded termination)" 'null|"timed_out"')"
 run query-empty 60 QUERY=empty
@@ -234,5 +234,32 @@ check "does not call the lint complete" "$(contains "$out" "$partial left someth
 run none 60 VET=none
 check "fails with Bazel's exit" "$(is "$status" 4)"
 check "says so" "$(contains "$out" "$partial left something out: 3 of 3 targets ended, 0 of them with a finding or a failure below; 2 validations ran, 0 of them with findings; 0 of the 0 tests of findings that ran passed (exits 0 and 4)")"
+
+echo "case: the kinds that the lint of every package leaves out"
+# linted <kinds> [directory]: those of the kinds, split by |, that could carry a lint of their own: a kind
+# that is none of Bazel's below and that no file of the repository's here defines, or whose file returns a
+# validation or changes a configuration.
+linted() {
+  local kind file
+  for kind in ${1//|/ }; do
+    case $kind in filegroup | sh_test | sh_binary | genrule | alias | int_flag) continue ;; esac
+    file=$(cd "${2:-$script_dir/../..}" && grep -lE "^$kind = rule\(" "${rule_files[@]}" | xargs -r realpath) || true
+    if [[ -z $file ]] || grep -qE '\b_validation *=|\bcfg = [^"]|\btransition\(' "$file"; then printf '%s ' "$kind"; fi
+  done
+}
+rule_files=(bazel/bun/defs.bzl bazel/go/srcs.bzl packages/envoy-client/test-inputs.bzl
+  packages/envoy/internal/lint/testsleep/defs.bzl)
+kinds=$(RUNNER_TEMP=$work bash -c 'source "$1"; printf "%s" "$ci_lint_targets"' _ "$script_dir/ci-build-and-test.sh" |
+  sed -n "1s/^let unlinted = kind('^(\([a-z_|]*\)) rule\$', .*/\1/p")
+check "are read" "$(contains "$kinds" 'filegroup|sh_test|')"
+check "carry no lint" "$(is "$(linted "$kinds")" "")"
+check "a Go rule would" "$(is "$(linted "$kinds|go_library")" "go_library ")"
+for file in "${rule_files[@]}"; do
+  mkdir -p "$(dirname "$work/rules/$file")"
+  cp "$script_dir/../../$file" "$work/rules/$file"
+done
+sed -i 's/OutputGroupInfo(go_validation =/OutputGroupInfo(_validation =/' "$work/rules/bazel/go/srcs.bzl"
+sed -i 's/cfg = "target"/cfg = _tagged/' "$work/rules/packages/envoy/internal/lint/testsleep/defs.bzl"
+check "a rule with a validation or a configuration would" "$(is "$(linted "$kinds" "$work/rules")" "go_srcs _go_sleep_test ")"
 
 summary "ci-build-and-test.sh"

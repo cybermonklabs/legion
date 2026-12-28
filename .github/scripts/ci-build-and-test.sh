@@ -29,11 +29,13 @@ ci_bazel_run() {
   return "$status"
 }
 
-# A rule of these kinds has no findings and builds no Go in a configuration of its own, so each Go package
-# below it is a target of //... too. The lint of every package leaves them out: it would analyze them for
-# nothing and download what only they read, and a failed download would fail the lint. A new kind is linted
-# until it is named here.
-ci_unlinted_kinds='filegroup|sh_test|sh_binary|genrule|alias|int_flag|go_srcs|_go_sleep_test|_runfile_kinds|e2e_import_closure|_case_script|_test_inputs|bun_build|bun_output'
+# What the lint of every package names: //... without the kinds below, which would only be analyzed for
+# nothing, and whose downloads would fail the lint where one of them failed. A rule of such a kind returns
+# no validation and gives what it holds no configuration of its own, so each package below it is linted as
+# a target of //... too. A manual target is none, so a rule that holds one with Go in it is named. A new
+# kind is linted until it is named here.
+ci_lint_targets="let unlinted = kind('^(filegroup|sh_test|sh_binary|genrule|alias|int_flag|go_srcs|_go_sleep_test|_runfile_kinds|_case_script|_test_inputs|bun_build|bun_output) rule\$', //...) \
+in //... except \$unlinted + same_pkg_direct_rdeps(attr(tags, '\bmanual\b', kind('^_?(go|lean)_', //...)))"
 
 # ci_lint_every_package <status> <bazel flag>...: run the validations of every package and the tests that
 # read lint findings (the tag lint-findings, bazel/go/vet.bzl), after a build and test that ended with
@@ -51,12 +53,12 @@ ci_lint_every_package() {
   # Bazel keeps its analysis only for a build with the test settings of the commands before it.
   while IFS= read -r flag; do settings+=("$flag"); done < <(sed -n 's/^test \(--test_env=LEGION_TEST_SANDBOX=.*\)/\1/p' "$HOME/.bazelrc")
   settings+=(--config=ci-test-env)
-  # The query loads packages with the build's own settings, so that Bazel does not load them again. The
-  # workspace's lines for --config=ci are for builds, so the one that loading reads stands above.
+  # The settings of the build that loading reads and a query takes, so that Bazel keeps what it loaded. The
+  # workspace's lines for --config=ci are for builds, so --lockfile_mode stands above.
   for flag in "$@"; do
     if [[ $flag == --config=* || $flag == --repo_env=* || $flag == --repository_cache=* ]]; then loading+=("$flag"); fi
   done
-  state=$every-targets ci_bazel_run query "${loading[@]}" "//... except kind('^($ci_unlinted_kinds) rule\$', //...)" \
+  state=$every-targets ci_bazel_run query "${loading[@]}" "$ci_lint_targets" \
     > "$RUNNER_TEMP/lint-targets.txt" || lint=$?
   # Two commands: a test command also builds the default outputs of each target it names.
   # A query that was cut off leaves the build no time, and the build's record then says so.

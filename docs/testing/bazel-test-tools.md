@@ -201,4 +201,4 @@ Repository setup writes only their generated `BUILD.bazel` files, while each gen
 In `.github/workflows/ci.yaml` and `.github/workflows/main-cache.yaml`, both `bazel-diff generate-hashes` captures of the selection step name each of these repositories in `--fineGrainedHashExternalRepos`.
 `//:check_ci_workflow_steps` fails where the option and the declarations differ: a manifest edit would select too little through a repository that the option leaves out.
 With the option, bazel-diff hashes the targets of each named repository, so a manifest edit selects the targets that use that proxy and not each target that uses another external repository.
-An edit of `packages/envoy`'s `go.mod` or `go.sum`, or of the pinned NATS reloader's, still selects nearly every target, because a `pinned_go_module_proxy` names these files.
+An edit of `packages/envoy`'s `go.mod` or `go.sum`, or of the pinned NATS reloader's, still selects about a quarter of the targets, because a `pinned_go_module_proxy` names these files.

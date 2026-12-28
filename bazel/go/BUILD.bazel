@@ -37,6 +37,7 @@ exports_files(
         "go_build_tags.py",
         "go_name_lists.py",
         "lint_repository.bzl",
+        "srcs.bzl",
     ],
     visibility = ["//visibility:public"],
 )
