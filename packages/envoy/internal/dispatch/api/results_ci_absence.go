@@ -72,6 +72,19 @@ func (s *server) resultCISubject(ctx context.Context, q queryer, check resolvedC
 	return *tested, nil
 }
 
+func (s *server) requireCIAbsence(ctx context.Context, check resolvedCheck, tested checkStateSubject) error {
+	event, err := s.deps.eventCIServing(ctx, s.deps.Store.Pool)
+	if err != nil {
+		return err
+	}
+	if event {
+		recorded, err := s.deps.ciEvidence().Read(ctx, tested.repo, tested.head)
+		return s.requireEventCIAbsence(ctx, s.deps.Store.Pool, check, tested, recorded, err)
+	}
+	bucket := readHeadCIRecords(ctx, s.deps.CIRecords, checkStateHead{repo: tested.repo, sha: tested.head, pullRequests: tested.pullRequests})
+	return s.requireListenerCIAbsence(ctx, s.deps.Store.Pool, check, tested, bucket)
+}
+
 func (d Deps) storedCIEvidence() bool {
 	switch d.CIEvidence.(type) {
 	case nil, cievents.StoreReader, *cievents.StoreReader:
@@ -106,19 +119,6 @@ func (s *server) requireEventCIAbsence(ctx context.Context, q queryer, check res
 		return refused(eventAbsenceDetail(selected))
 	}
 	return nil
-}
-
-func (s *server) requireCIAbsence(ctx context.Context, check resolvedCheck, tested checkStateSubject) error {
-	event, err := s.deps.eventCIServing(ctx, s.deps.Store.Pool)
-	if err != nil {
-		return err
-	}
-	if event {
-		recorded, err := s.deps.ciEvidence().Read(ctx, tested.repo, tested.head)
-		return s.requireEventCIAbsence(ctx, s.deps.Store.Pool, check, tested, recorded, err)
-	}
-	bucket := readHeadCIRecords(ctx, s.deps.CIRecords, checkStateHead{repo: tested.repo, sha: tested.head, pullRequests: tested.pullRequests})
-	return s.requireListenerCIAbsence(ctx, s.deps.Store.Pool, check, tested, bucket)
 }
 
 func (s *server) requireListenerCIAbsence(ctx context.Context, q queryer, check resolvedCheck, tested checkStateSubject, bucket headCIRecords) error {
