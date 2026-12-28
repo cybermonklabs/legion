@@ -169,6 +169,7 @@ func TestAPersonsCommentReachesTheClaimantAndTheThreadsSessions(t *testing.T) {
 				seedMentionDelivery(t, database, reply, rooter.ID, "failed")
 				created := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: reply, ReplyTo: &root},
 					claimant.ID, replier.ID, rooter.ID)
+				seedIntents(t, database, created, reply)
 				return []recipientCheck{{event: created, want: []string{rooter.ID}}}
 			},
 		},
@@ -361,6 +362,8 @@ func TestAPersonsCommentOnAnIssueNobodyRoutesOrClaimsReachesItsSpecsSessions(t *
 				seedMentionDelivery(t, database, failed, editor.ID, "failed")
 				onDelivered := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: delivered}, editor.ID)
 				onFailed := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: failed}, editor.ID)
+				seedIntents(t, database, onDelivered, delivered)
+				seedIntents(t, database, onFailed, failed)
 				return []recipientCheck{
 					{event: onDelivered, want: []string{specWriter.ID}},
 					{event: onFailed, want: specSessions},
@@ -806,6 +809,7 @@ func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOw
 	reached := model.Actor{Kind: "session", ID: "session-reached"}
 	unreached := model.Actor{Kind: "session", ID: "session-unreached"}
 	stalled := model.Actor{Kind: "session", ID: "session-stalled"}
+	twinOfRefused := model.Actor{Kind: "session", ID: "victim"}
 	topic := "notifications.dispatch.issue.T-1.comment.created"
 	reply := func(t *testing.T, database *store.Store, broker *events.Broker, on string, author model.Actor, members ...model.Actor) model.Event {
 		t.Helper()
@@ -830,6 +834,23 @@ func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOw
 				earlier := reply(t, database, broker, spec, reached)
 				waitOut(t, database, earlier, topic, "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(reached.ID))
 				return earlier, reply(t, database, broker, "", reached, unreached)
+			},
+			want: []string{topic, "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(reached.ID)},
+		},
+		{
+			name: "the earlier event's recipient read fails after it refused a session address the stack refuses",
+			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) (model.Event, model.Event) {
+				spec := seedDocument(t, database, new("T-1"), "spec", reached, []model.Actor{reached})
+				earlier := reply(t, database, broker, spec, reached)
+				waitOut(t, database, earlier, topic, "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(reached.ID))
+				if _, err := database.Pool.Exec(context.Background(), `
+					update events set refused_destinations = jsonb_build_object($2::text, $3::text) where id = $1
+				`, earlier.ID, contracts.LegacyAgentSubject("TT."+twinOfRefused.ID), invalidDirectSubject); err != nil {
+					t.Fatalf("record the earlier event's refusal: %v", err)
+				}
+				later := reply(t, database, broker, "", reached, twinOfRefused)
+				breakDocumentCredits(t, database, spec)
+				return earlier, later
 			},
 			want: []string{topic, "notifications.dispatch.issue.TT.T-1.comment.created", contracts.LegacyAgentSubject(reached.ID)},
 		},
