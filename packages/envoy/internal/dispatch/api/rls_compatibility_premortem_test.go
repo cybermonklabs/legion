@@ -15,6 +15,13 @@ type compatibilityPremortemFixture struct {
 	state     string
 }
 
+// keep takes the inputs as they stand for what a request must leave unchanged.
+func (fixture *compatibilityPremortemFixture) keep(t *testing.T, tour *routeTour) {
+	t.Helper()
+	fixture.state = ""
+	fixture.requireUnchanged(t, tour)
+}
+
 func (fixture *compatibilityPremortemFixture) requireUnchanged(t *testing.T, tour *routeTour) {
 	t.Helper()
 	var state string
