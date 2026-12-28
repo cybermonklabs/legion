@@ -334,6 +334,7 @@ go_test(
         "first_sync_frames_test.go",
         "flush_test.go",
         "fold_reason_test.go",
+        "footnote_reference_edit_test.go",
         "fork_client_id_test.go",
         "fork_clone_bench_test.go",
         "fork_clone_test.go",
