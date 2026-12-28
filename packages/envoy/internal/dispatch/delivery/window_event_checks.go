@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -112,12 +114,22 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 		return false, err
 	}
 	failed, _, _, _ := windowCheckLists(in)
-	tx, err := pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
 	stamp := mergewindow.CheckReads{}.Add(windowPullRequestCheckRuns(in), windowEventStatuses(in), windowObservedAt(ctx))
+	keepDelayedRead := func() (bool, error) {
+		if _, observed := ctx.Value(windowReadAtKey{}).(time.Time); !observed {
+			return false, nil
+		}
+		advanced, err := recordWindowFirstCheckRead(ctx, tx, repo, number, head, stamp)
+		if err != nil {
+			return false, err
+		}
+		return advanced, tx.Commit(ctx)
+	}
 	tag, err := tx.Exec(ctx, `
 		insert into pull_request_event_window_checks (repo, number, head_sha, settlement, failed_checks)
 		select $1, $2, $3, $4, $5 where ci_window_evidence_current($1, $3, $4)
@@ -136,7 +148,7 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 		select settlement is distinct from $4::jsonb, unread from pull_request_event_window_checks
 		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head, encoded).Scan(&replace, &unread); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
+			return keepDelayedRead()
 		}
 		return false, err
 	}
@@ -145,7 +157,7 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 		return false, fmt.Errorf("check freshness of %s#%d at %s: %w", repo, number, head, err)
 	}
 	if !current {
-		return false, nil
+		return keepDelayedRead()
 	}
 	advanced, err := recordWindowFirstCheckRead(ctx, tx, repo, number, head, stamp)
 	if err != nil {

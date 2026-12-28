@@ -14,10 +14,12 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -61,14 +63,15 @@ type holderRig struct {
 }
 
 type holderOptions struct {
-	unpinned  bool
-	mergeBot  int64
-	ciOKOnly  bool
-	ciOKApp   int64
-	ranks     bool
-	decision  string
-	first     *holderRead
-	bInFlight bool
+	unpinned    bool
+	mergeBot    int64
+	ciOKOnly    bool
+	ciOKApp     int64
+	ranks       bool
+	decision    string
+	first       *holderRead
+	bInFlight   bool
+	freezeClock bool
 }
 
 type holderRead struct {
@@ -84,6 +87,10 @@ func newHolderRig(t *testing.T, opts holderOptions) *holderRig {
 	t.Helper()
 	r := &holderRig{verdictRig: newVerdictRig(t), t: t, runs: map[string]cistore.Check{}}
 	h := r.h
+	if opts.freezeClock {
+		h.Clock = clocktest.New(h.Clock.Now().Truncate(time.Microsecond))
+		h.Evaluator.Clock = h.Clock
+	}
 	h.ReadOnClock()
 	h.Evaluator.RunningHolderLimits = mergewindow.RunningHolderLimits{mergewindowtest.Repo: holderLimit}
 	required := []string{"ci-ok", "pr-title"}
@@ -316,14 +323,30 @@ func (r *holderRig) mergeMain(head string) string {
 	return merge
 }
 
+func (r *holderRig) writeHeldLabels() {
+	r.h.Evaluator.CIGate = []string{mergewindowtest.Repo}
+	r.h.Evaluator.Labels = &heldLabels{h: r.h}
+}
+
+func (r *holderRig) requireHeldLabel(step string, want bool) {
+	r.t.Helper()
+	var held bool
+	r.h.GitHub.Edit(2, func(p *mergewindowtest.Pull) { held = slices.Contains(p.Labels, "merge-window:held") })
+	if held != want {
+		r.t.Fatalf("%s: #2 has merge-window:held = %t, want %t", step, held, want)
+	}
+}
+
 func TestMergeWindowRunningHolder(t *testing.T) {
 	t.Parallel()
 
 	t.Run("running_holds", func(t *testing.T) {
 		t.Parallel()
 		r := newHolderRig(t, holderOptions{})
+		r.writeHeldLabels()
 		r.pass(false)
 		r.requireHolds("A's ci-ok run queued", "ci-ok shows it", r.a)
+		r.requireHeldLabel("the running holder's first pass", true)
 	})
 
 	t.Run("no_run_yet_holds", func(t *testing.T) {
@@ -353,22 +376,40 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 
 	t.Run("limit_ends", func(t *testing.T) {
 		t.Parallel()
-		r := newHolderRig(t, holderOptions{})
+		r := newHolderRig(t, holderOptions{freezeClock: true})
+		r.writeHeldLabels()
 		r.pass(false)
 		start := r.requireHolds("the pass at the start", "ci-ok shows it", r.a)
-		r.at(start, 89*time.Minute)
+		r.at(start, 3*time.Minute)
+		r.pass(false)
+		var completed bool
+		if err := r.h.Store.Pool.QueryRow(t.Context(), `select completed <> '' and pending = '' and retry_at is null
+			and not exists (select from merge_window_post_attempts where repo = $1 and unresolved)
+			from merge_window_passes where repo = $1`, mergewindowtest.Repo).Scan(&completed); err != nil || !completed {
+			t.Fatalf("the pre-limit publication is still due: completed=%t, error=%v", completed, err)
+		}
+		r.at(start, holderLimit-time.Microsecond)
 		judged := r.judgements()
 		r.pass(false)
 		if r.judgements() != judged {
-			t.Fatal("the pass 89 minutes after the start, with an unchanged input, judged the repository")
+			t.Fatal("the pass just before the limit, with unchanged input, judged the repository")
 		}
-		r.requireHolds("the pass 89 minutes after the start", "ci-ok shows it", r.a)
-		r.at(start, holderLimit+time.Second)
+		r.requireHolds("the pass just before the limit", "ci-ok shows it", r.a)
+		r.requireHeldLabel("the pass just before the limit", true)
+		r.at(start, holderLimit)
+		r.pass(false)
+		if r.judgements() != judged {
+			t.Fatal("the pass exactly at the limit, with unchanged input, judged the repository")
+		}
+		r.requireHolds("the pass exactly at the limit", "ci-ok shows it", r.a)
+		r.requireHeldLabel("the pass exactly at the limit", true)
+		r.at(start, holderLimit+time.Microsecond)
 		r.pass(false)
 		if r.judgements() != judged+1 {
 			t.Fatalf("the first pass after the limit, with an unchanged input, judged the repository %d times; want once", r.judgements()-judged)
 		}
 		r.requireFreed("the first pass after the limit")
+		r.requireHeldLabel("the first pass after the limit", false)
 	})
 
 	for _, row := range []struct {
@@ -544,6 +585,37 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 			t.Fatalf("#2, a member of a group in flight that is no longer ready, has the verdict %+v (judged %t); want it not held", v, ok)
 		}
 		r.requireHeld(t, "a member of a group in flight", 1, 2)
+		r.at(r.started(r.a), holderLimit+time.Second)
+		r.pass(false)
+		r.requireHeld(t, "a member still holds after the running holder's limit", 1, 2)
+	})
+
+	t.Run("does_not_lend_rank", func(t *testing.T) {
+		t.Parallel()
+		r := newHolderRig(t, holderOptions{})
+		r.issue("ACME-3", "ACME", 3, "Z")
+		lower := r.open(3, "ACME-3", true, "t.txt")
+		r.read(3, lower, holderRead{runs: []holderRun{completedRun("pr-title", "success", holderActions), completedRun("ci-ok", "success", holderActions)}})
+		r.a = r.h.Commit(lower, "#1 edits s.txt atop #3", map[string]string{"s.txt": "#1\n"})
+		r.h.Push(1, r.a)
+		r.h.Retarget(1, "b3")
+		r.h.Stack(3, 7, "main")
+		r.h.Stack(1, 7, "main")
+		r.h.Approve(1, r.a)
+		r.read(1, r.a, holderStart())
+		r.pass(true)
+		r.requireHolds("the running upper layer", "ci-ok shows it", r.a)
+		r.requireFree(t, "the lower layer of the same stack", 3)
+		requireStackLending(t, r.h, r.h.Clock.Now(), r.h.Clock.Now())
+
+		r.read(1, r.a, holderRead{runs: []holderRun{completedRun("pr-title", "success", holderActions), completedRun("ci-ok", "success", holderActions)}})
+		started := r.h.Clock.Now()
+		r.pass(false)
+		requireStackLending(t, r.h, started, r.h.Clock.Now(), deliveryrank.StackLending{
+			Issue: "ACME-3", PullRequest: deliveryrank.PullRequestRef{Repository: mergewindowtest.Repo, Number: 3},
+			Lender: "ACME-1", LenderPullRequest: deliveryrank.PullRequestRef{Repository: mergewindowtest.Repo, Number: 1},
+			Stack: deliveryrank.StackRef{Repository: mergewindowtest.Repo, Number: 7, Trunk: "main"},
+		})
 	})
 
 	t.Run("lower_rank_holds_nothing", func(t *testing.T) {

@@ -48,6 +48,36 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 		}
 	})
 
+	t.Run("the checks that passed at the head of the legacy view", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		seedWindowRepository(t, ctx, pool)
+		seedApprovedSeven(t, ctx, pool, "h1")
+		recordWindowSettlement(t, ctx, pool, cistore.Summary{SHA: "h1", Generation: 1, Snapshot: "h1-1",
+			CheckRuns: []cistore.CheckRunRef{
+				{Name: "ci-ok", ID: 100, Conclusion: "success"},
+				{Name: "lint", ID: 101, Conclusion: "failure"},
+				{Name: "slow", ID: 102},
+				{Name: "optional", ID: 103, Conclusion: "skipped"},
+				{Name: "neutral", ID: 104, Conclusion: "neutral"},
+			},
+			Failed: cistore.StatusGroup{Count: 1, Checks: []string{"lint"}},
+			Statuses: []cistore.StatusRef{
+				{Context: "legacy", State: "success", CreatedAt: "2026-01-01T00:01:00Z"},
+				{Context: "old", State: "failure", CreatedAt: "2026-01-01T00:01:00Z"},
+			}})
+		pr := windowSnapshotPull(t, ctx, pool, 7)
+		if want := []string{"ci-ok", "legacy"}; !slices.Equal(pr.SuccessfulChecks, want) {
+			t.Errorf("the successful checks of #7 at h1 = %v, want %v", pr.SuccessfulChecks, want)
+		}
+		if want := []string{"ci-ok", "legacy", "neutral", "optional"}; !slices.Equal(pr.PassedChecks, want) {
+			t.Errorf("the window's passed checks of #7 at h1 = %v, want %v", pr.PassedChecks, want)
+		}
+		if want := []string{"lint", "old"}; !slices.Equal(pr.FailedChecks, want) {
+			t.Errorf("the failed checks of #7 at h1 = %v, want %v", pr.FailedChecks, want)
+		}
+	})
+
 	t.Run("GitHub's mergeable answer at the head and base", func(t *testing.T) {
 		t.Parallel()
 		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -251,6 +281,79 @@ func TestWindowCheckResultListsKeepIndependentContracts(t *testing.T) {
 			view := cievents.WindowView(row.record, "")
 			view.MergeStatuses(row.statuses)
 			failed, passed, running, strict := windowCheckLists(view)
+			got := lists{failed, passed, running, strict}
+			if !reflect.DeepEqual(got, row.want) {
+				t.Fatalf("check lists = %+v, want %+v", got, row.want)
+			}
+		})
+	}
+}
+
+func TestLegacyWindowCheckResultListsKeepIndependentContracts(t *testing.T) {
+	t.Parallel()
+	type lists struct {
+		failed, passed, running, strict []string
+	}
+	for _, row := range []struct {
+		name              string
+		runs              []cistore.CheckRunRef
+		statuses          []cistore.StatusRef
+		failed, cancelled []string
+		want              lists
+	}{
+		{name: "no producers", want: lists{failed: []string{}}},
+		{
+			name:     "successes are sorted and unique",
+			runs:     []cistore.CheckRunRef{{Name: "z", Conclusion: "success"}, {Name: "a", Conclusion: "success"}},
+			statuses: []cistore.StatusRef{{Context: "a", State: "success"}},
+			want:     lists{failed: []string{}, passed: []string{"a", "z"}, strict: []string{"a", "z"}},
+		},
+		{
+			name:     "neutral is a window pass only",
+			runs:     []cistore.CheckRunRef{{Name: "lint", Conclusion: "neutral"}},
+			statuses: []cistore.StatusRef{{Context: "lint", State: "success"}},
+			want:     lists{failed: []string{}, passed: []string{"lint"}},
+		},
+		{
+			name:     "skipped is a window pass only",
+			runs:     []cistore.CheckRunRef{{Name: "lint", Conclusion: "skipped"}},
+			statuses: []cistore.StatusRef{{Context: "lint", State: "success"}},
+			want:     lists{failed: []string{}, passed: []string{"lint"}},
+		},
+		{
+			name:     "a same-name pending producer refuses both passes",
+			runs:     []cistore.CheckRunRef{{Name: "ci-ok", Conclusion: "success"}},
+			statuses: []cistore.StatusRef{{Context: "ci-ok", State: "pending"}},
+			want:     lists{failed: []string{}, running: []string{"ci-ok"}},
+		},
+		{
+			name:     "the failed-list mask does not change strict success",
+			runs:     []cistore.CheckRunRef{{Name: "masked", Conclusion: "success"}},
+			statuses: []cistore.StatusRef{{Context: "masked", State: "success"}},
+			failed:   []string{"masked"},
+			want:     lists{failed: []string{"masked"}, strict: []string{"masked"}},
+		},
+		{
+			name:   "group-only names are failed but have no strict producer",
+			failed: []string{"z", "a"}, cancelled: []string{"a", "b"},
+			want: lists{failed: []string{"a", "b", "z"}},
+		},
+		{
+			name:     "failed and errored statuses mask window results",
+			runs:     []cistore.CheckRunRef{{Name: "a", Conclusion: "success"}, {Name: "b", Conclusion: "success"}},
+			statuses: []cistore.StatusRef{{Context: "a", State: "failure"}, {Context: "b", State: "error"}},
+			want:     lists{failed: []string{"a", "b"}},
+		},
+		{
+			name: "an unclassified conclusion is neither passed nor running",
+			runs: []cistore.CheckRunRef{{Name: "action", Conclusion: "action_required"}},
+			want: lists{failed: []string{}},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := cistore.Summary{CheckRuns: row.runs, Statuses: row.statuses}
+			s.Failed.Checks, s.Cancelled.Checks = row.failed, row.cancelled
+			failed, passed, running, strict := windowCheckResults(s)
 			got := lists{failed, passed, running, strict}
 			if !reflect.DeepEqual(got, row.want) {
 				t.Fatalf("check lists = %+v, want %+v", got, row.want)

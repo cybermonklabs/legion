@@ -110,173 +110,175 @@ type configCheckCase struct {
 const configCheckAt = "@"
 
 var configCheckCases = map[string]configCheckCase{
-	"DATABASE_URL":                                {"postgres://user:bad" + configCheckAt + "secret" + configCheckAt + "host/db", nil},
-	"DISPATCH_CLICKHOUSE_URL":                     {"invalid-secret", map[string]string{"DISPATCH_CLICKHOUSE_SCHEMA_USER": "legion_schema"}},
-	"DISPATCH_CLICKHOUSE_SCHEMA_USER":             {"invalid-secret", nil},
-	"DISPATCH_CLICKHOUSE_READ_USER":               {"invalid-secret", nil},
-	"DISPATCH_POD_VIEW_PROJECT":                   {"invalid_secret", nil},
-	"DISPATCH_POD_VIEW_LOCATIONS":                 {"invalid_secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
-	"DISPATCH_POD_VIEW_EVICTIONS":                 {"invalid-secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
-	"DISPATCH_POD_VIEW_OOM_KILLS":                 {"invalid-secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
-	"DISPATCH_POD_VIEW_DISK_VOLUME":               {"invalid_secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
-	"DISPATCH_POD_VIEW_SPEND_TABLE":               {"invalid-secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
-	"DISPATCH_POD_VIEW_CALLS_TABLE":               {"invalid-secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
-	"DISPATCH_LARGE_FILE_STORAGE":                 {"invalid-secret \x1b[2J", nil},
-	"DISPATCH_FILE_STORE_BUCKET":                  {"gs://bucket/hidden-path", nil},
-	"DISPATCH_DECISION_MODEL_ENDPOINT":            {"invalid-secret", map[string]string{"DISPATCH_DECISION_MODEL_TOKEN_FILE": "/fixture/decision"}},
-	"DISPATCH_DECISION_MODEL_TOKEN_FILE":          {"", map[string]string{"DISPATCH_DECISION_MODEL_ENDPOINT": "https://decide.example"}},
-	"DISPATCH_AGENT_TOKEN":                        {"duplicate duplicate", nil},
-	"DISPATCH_IDENTITY":                           {"invalid-secret", nil},
-	"DISPATCH_IAP_AUDIENCE":                       {"invalid-secret", map[string]string{"DISPATCH_IDENTITY": "iap", "DISPATCH_SIGNIN_DOMAIN": "example.com"}},
-	"DISPATCH_SIGNIN_ISSUER":                      {"https://user:secret@issuer.example", nil},
-	"DISPATCH_SIGNIN_CLIENT_ID":                   {"invalid-secret", map[string]string{"DISPATCH_IDENTITY": "iap", "DISPATCH_IAP_AUDIENCE": testIAPAudience, "DISPATCH_SIGNIN_DOMAIN": "example.com"}},
-	"DISPATCH_SIGNIN_CLIENT_SECRET":               {"invalid-secret", map[string]string{"DISPATCH_IDENTITY": "iap", "DISPATCH_IAP_AUDIENCE": testIAPAudience, "DISPATCH_SIGNIN_DOMAIN": "example.com"}},
-	"DISPATCH_SIGNIN_GROUP":                       {"invalid-secret", map[string]string{"DISPATCH_SIGNIN_ISSUER": googleIssuer, "DISPATCH_SIGNIN_CLIENT_ID": "app", "DISPATCH_SIGNIN_CLIENT_SECRET": "secret"}},
-	"DISPATCH_SIGNIN_DOMAIN":                      {"INVALID-SECRET.example", map[string]string{"DISPATCH_IDENTITY": "iap", "DISPATCH_IAP_AUDIENCE": testIAPAudience}},
-	"DISPATCH_IDENTITY_HEADER_TRUSTED":            {"invalid-secret", map[string]string{"DISPATCH_IDENTITY": "header:X-Dispatch-User"}},
-	"DISPATCH_LISTEN_HOST":                        {"invalid-secret", map[string]string{"DISPATCH_DEV_SIGNIN": "1", "DISPATCH_SERVER_URL": "http://localhost"}},
-	"DISPATCH_PORT":                               {"invalid-secret", nil},
-	"DISPATCH_LISTEN_FD":                          {"invalid-secret", nil},
-	"DISPATCH_PPROF_PORT":                         {"invalid-secret", nil},
-	"DISPATCH_MAX_LIVE_ROOMS":                     {"invalid-secret", nil},
-	"DISPATCH_MAX_DOC_CONNECTIONS":                {"invalid-secret", nil},
-	"DISPATCH_CONNECTION_BUDGET":                  {"invalid-secret", nil},
-	"DISPATCH_CONNECTION_PROCESSES":               {"invalid-secret", nil},
-	"XDG_CONFIG_HOME":                             {"invalid-path", nil},
-	"DISPATCH_SERVER_URL":                         {"https://example.com/invalid-secret", nil},
-	"DISPATCH_SERVED_ORIGINS":                     {"https://example.com/invalid-secret", nil},
-	"DISPATCH_FORMER_ORIGINS":                     {"https://example.com/invalid-secret", nil},
-	"DISPATCH_PUSH_ENDPOINT_ORIGINS":              {"http://invalid-secret.example", nil},
-	"DISPATCH_PUSH_VAPID_KEY":                     {"invalid-secret", nil},
-	"DISPATCH_CONVERSATION_FRAME_ORIGINS":         {"http://invalid-secret.example", nil},
-	"DISPATCH_TRUSTED_PROXY_RANGES":               {"invalid-secret", nil},
-	"NATS_URLS":                                   {"http://invalid-secret.example", nil},
-	"NATS_NKEY_SEED":                              {"invalid-secret", nil},
-	"NATS_SERVICE_TOKEN_FILE":                     {"unread-on-purpose", map[string]string{"NATS_SERVICE_GOOGLE_AUDIENCE": "audience"}},
-	"NATS_SERVICE_GOOGLE_AUDIENCE":                {"invalid-secret", map[string]string{"NATS_SERVICE_TOKEN_FILE": "unread-on-purpose"}},
-	"ENVOY_NATS_SOCKS5_PROXY":                     {"invalid-secret", map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"}},
-	"ENVOY_NATS_REPLICAS":                         {"invalid-secret", nil},
-	"DISPATCH_MERGE_WINDOW_REPOS":                 {"invalid-secret", nil},
-	"DISPATCH_MERGE_WINDOW_WORKER_URL":            {"https://user:secret@worker.example", nil},
-	"DISPATCH_MERGE_WINDOW_QUEUE_CAPS":            {"invalid-secret", nil},
-	"DISPATCH_MERGE_BOT_MODES":                    {"invalid-secret", nil},
-	"DISPATCH_MERGE_BOT_GROUP_SIZES":              {"invalid-secret", nil},
-	"DISPATCH_MERGE_BOT_STACKS":                   {"invalid-secret", nil},
-	"DISPATCH_MERGE_WINDOW_CI_GATE":               {"invalid-secret", nil},
-	"DISPATCH_BROKER_URL":                         {"invalid-secret", map[string]string{"DISPATCH_BROKER_PROXY_URL": "https://proxy.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
-	"DISPATCH_BROKER_PROXY_URL":                   {"https://user:secret@proxy.example", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
-	"DISPATCH_BROKER_CA_FILE":                     {"/nonexistent/invalid-secret.pem", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_PROXY_URL": "https://proxy.example"}},
-	"DISPATCH_TEST_BROKER_IAM_URL":                {"https://user:secret@iam.example", nil},
-	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":        {"invalid-secret", nil},
-	"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID":       {"invalid-secret", map[string]string{"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": "dispatch-approval"}},
-	"DISPATCH_MERGE_GROUP_CANCELS":                {"invalid-secret", nil},
-	"DISPATCH_CANCEL_APP_CLIENT_ID":               {"", map[string]string{"DISPATCH_CANCEL_APP_ID": "4242", "DISPATCH_CANCEL_APP_PEM_B64": "invalid-secret"}},
-	"DISPATCH_CANCEL_APP_ID":                      {"invalid-secret", map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": "client", "DISPATCH_CANCEL_APP_PEM_B64": "invalid-secret"}},
-	"DISPATCH_CANCEL_APP_PEM_B64":                 {"invalid-secret", map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": "client", "DISPATCH_CANCEL_APP_ID": "4242"}},
-	"ENVOY_URL":                                   {"https://user:secret@issuer.example", nil},
-	"ENVOY_ACCOUNT_TOKEN_FILE":                    {"unread-on-purpose", map[string]string{"ENVOY_ACCOUNT_GOOGLE_AUDIENCE": "audience"}},
-	"ENVOY_ACCOUNT_GOOGLE_AUDIENCE":               {"invalid-secret", map[string]string{"ENVOY_ACCOUNT_TOKEN_FILE": "unread-on-purpose"}},
-	"ENVOY_SESSION_LIVE_WINDOW":                   {"-6572ms", nil},
-	"ENVOY_SESSION_GONE_HORIZON":                  {"-6572ms", nil},
-	"DISPATCH_PROJECT_OWNER_FALLBACK":             {"invalid-secret", nil},
-	"DISPATCH_SPEC_ROOTS":                         {"invalid-secret", nil},
-	"DISPATCH_PARENT_STATUS_RULE_PROJECTS":        {"invalid-secret", nil},
-	"DISPATCH_MIGRATE_STEP":                       {"invalid-secret", nil},
-	"DISPATCH_APP_PEM_B64":                        {"invalid-secret", map[string]string{"DISPATCH_APP_CLIENT_ID": "client"}},
-	"DISPATCH_APP_ID":                             {"invalid-secret", map[string]string{"DISPATCH_APP_CLIENT_ID": "client"}},
-	"DISPATCH_VERDICT_APP_ID":                     {"invalid-secret", nil},
-	"DISPATCH_GITHUB_API_BASE":                    {"https://user:secret@github.example", nil},
-	"DISPATCH_GITHUB_WEB_ORIGIN":                  {"https://example.com/invalid-secret", nil},
-	"DISPATCH_GITHUB_LINK_CALLBACK_URL":           {"https://user:secret@callback.example/auth/github/callback", nil},
-	"DISPATCH_REDELIVERY_HOOK":                    {"invalid.secret", nil},
-	"DISPATCH_LEGION_STATE_TOKEN_URLS":            {"invalid-secret", nil},
-	"DISPATCH_SIGNING_KEY":                        {"duplicate duplicate", nil},
-	"DISPATCH_OIDC_ISSUER":                        {"https://user:secret@issuer.example", map[string]string{"DISPATCH_OIDC_AUDIENCE": "agents"}},
-	"DISPATCH_OIDC_AUDIENCE":                      {"", map[string]string{"DISPATCH_OIDC_ISSUER": "https://issuer.example"}},
-	"DISPATCH_PROJECT_REPOSITORY_READERS":         {"invalid-secret=other", nil},
-	"DISPATCH_SESSION_MOVE_CONSUMERS":             {"invalid-secret=other", nil},
-	"DISPATCH_ACCESS_ACCOUNTS":                    {"invalid-secret=other", nil},
-	"DISPATCH_PRIVACY_STORES":                     {"archive/invalid-secret=other", nil},
-	"DISPATCH_ADMINS":                             {"invalid-secret", nil},
-	"DISPATCH_EXCLUSION_ROSTER_READERS":           {"invalid-secret", nil},
-	"DISPATCH_AGENT_SECRETS_URL":                  {"https://example.com/invalid-secret", nil},
-	"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE":   {"", map[string]string{"DISPATCH_AGENT_SECRETS_URL": "https://broker.example"}},
-	"DISPATCH_PROOF_ORIGINS":                      {"https://example.com/invalid-secret", nil},
-	"DISPATCH_SEARCH_FILL":                        {"invalid-secret", nil},
-	"DISPATCH_SEARCH_HEDGE_AFTER":                 {"invalid-secret", nil},
-	"DISPATCH_TEXT_TREE_FILL":                     {"invalid-secret", nil},
-	"DISPATCH_MEANING_FILL_DUTY":                  {"invalid-secret", nil},
-	"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND":  {"invalid-secret", nil},
-	"DISPATCH_ISSUE_CREATE_SCOPE":                 {"invalid-secret", nil},
-	"DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS":       {"invalid-secret", nil},
-	"DISPATCH_EMBEDDER":                           {"invalid-secret", nil},
-	"DISPATCH_AZURE_EMBED_ENDPOINT":               {"invalid-secret", map[string]string{"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "100", "DISPATCH_AZURE_EMBED_KEY": "key"}},
-	"DISPATCH_AZURE_EMBED_DEPLOYMENT":             {"invalid-secret", nil},
-	"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE":      {"invalid-secret", map[string]string{"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "https://example.com", "DISPATCH_AZURE_EMBED_KEY": "key"}},
-	"DISPATCH_AZURE_EMBED_KEY":                    {"invalid-secret", nil},
-	"DISPATCH_AZURE_TENANT_ID":                    {"invalid-secret", nil},
-	"DISPATCH_AZURE_CLIENT_ID":                    {"invalid-secret", nil},
-	"DISPATCH_AZURE_FEDERATED_TOKEN_FILE":         {"unread-on-purpose", nil},
-	"DISPATCH_API_V1_END":                         {"invalid-secret", nil},
-	"DISPATCH_DEV_SIGNIN":                         {"invalid-secret", nil},
-	"DISPATCH_DEV_SIGNIN_SHARED_KEY":              {"invalid-secret", nil},
-	"DISPATCH_DEV_EMBEDDER":                       {"invalid-secret", nil},
-	"DISPATCH_TEST_CUTOVER_HOLD_DIR":              {"invalid-secret", nil},
-	"DISPATCH_TEST_SETTLE_DELAY":                  {"invalid-secret", nil},
-	"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD":      {"invalid-secret", nil},
-	"DISPATCH_TEST_STREAM_KEEP_PERIOD":            {"invalid-secret", nil},
-	"DISPATCH_TEST_MARK_WAIT":                     {"invalid-secret", nil},
-	"DISPATCH_TEST_UNRECORDED_MARK_TTL":           {"invalid-secret", nil},
-	"DISPATCH_TEST_ROUTE_ROSTER_TTL":              {"invalid-secret", nil},
-	"DISPATCH_TEST_CREDENTIAL_CHECK":              {"invalid-secret", nil},
-	"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW":      {"invalid-secret", nil},
-	"DISPATCH_TEST_DEFINE_BOUND":                  {"151s", nil},
-	"DISPATCH_TEST_HORIZON_STALL_AFTER":           {"invalid-secret", nil},
-	"DISPATCH_TEST_HORIZON_WARN_EVERY":            {"invalid-secret", nil},
-	"DISPATCH_TEST_EDIT_NOTICE_QUIET":             {"invalid-secret", nil},
-	"DISPATCH_TEST_ROSTER_UNCACHED":               {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
-	"DISPATCH_TEST_EMBEDDER_OFF":                  {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
-	"DISPATCH_TEST_CREATE_STAGED":                 {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
-	"DISPATCH_TEST_RECONCILE_AT_START":            {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
-	"DISPATCH_TEST_MIGRATE_WAIT_ONCE":             {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
-	"DISPATCH_TEST_HOLD_DECISIONS_STEP":           {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
-	"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START":  {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
-	"DISPATCH_TEST_CI_RECONCILE_AT_START":         {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
-	"DISPATCH_TEST_MERGE_BOT_FAST":                {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
-	"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND":       {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
-	"DISPATCH_TEST_DELIVERY_SHORT_HOLDS":          {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
-	"DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD":        {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
-	"DISPATCH_TEST_CI_RECONCILE_INTERVAL":         {"invalid-secret", nil},
-	"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE":    {"invalid-secret", nil},
-	"DISPATCH_TEST_ROOM_QUERY_DEADLINE":           {"invalid-secret", nil},
-	"DISPATCH_TEST_INTAKE_TAKE_DEADLINE":          {"invalid-secret", nil},
-	"DISPATCH_TEST_ENVOY_CALL_DEADLINE":           {"invalid-secret", nil},
-	"DISPATCH_TEST_DECISIONS_STEP_INTERVAL":       {"invalid-secret", nil},
-	"DISPATCH_TEST_REDELIVERY_INTERVAL":           {"invalid-secret", nil},
-	"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL":   {"invalid-secret", nil},
-	"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL":    {"invalid-secret", nil},
-	"DISPATCH_TEST_PROCESS_HEARTBEAT":             {"invalid-secret", nil},
-	"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT":         {"invalid-secret", nil},
-	"DISPATCH_TEST_COVERAGE_FILL_BACKOFF":         {"invalid-secret", nil},
-	"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT":    {"invalid-secret", nil},
-	"DISPATCH_TEST_COVERAGE_FILL_FAILURES":        {"invalid-secret", nil},
-	"DISPATCH_TEST_DELIVERY_COMMIT":               {"invalid-secret", nil},
-	"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT":      {"123us", nil},
-	"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT":      {"321ms", nil},
-	"DISPATCH_TEST_BOOT_REPAIR_RETRY":             {"not-a-duration", nil},
-	"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY":     {"11s", nil},
-	"DISPATCH_TEST_SEARCH_INDEX_RETRY":            {"62s", nil},
-	"DISPATCH_TEST_HTTP_DRAIN":                    {"543s", nil},
-	"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT":        {"2345ms", nil},
-	"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT":   {"5678ms", nil},
-	"DISPATCH_TEST_RATE_READING_BEFORE_RESET":     {"61s", nil},
-	"DISPATCH_TEST_OIDC_DISCOVERY_RETRY":          {"2s", nil},
-	"DISPATCH_TEST_POOL_IDLE":                     {"invalid-secret", nil},
-	"DISPATCH_TEST_HNSW_FREEZE_INTERVAL":          {"1h1ns", nil},
-	"DISPATCH_TEST_HNSW_FREEZE_THRESHOLD":         {"invalid-secret", nil},
-	"DISPATCH_TEST_GOING_FROZEN_SEARCH":           {"invalid-secret", nil},
-	"DISPATCH_TEST_RUM_INTAKE_ORIGIN":             {"http://invalid-secret.example", nil},
-	"DISPATCH_CLOSE_PULL_REQUESTS":                {"invalid-secret", nil},
+	"DATABASE_URL":                               {"postgres://user:bad" + configCheckAt + "secret" + configCheckAt + "host/db", nil},
+	"DISPATCH_CLICKHOUSE_URL":                    {"invalid-secret", map[string]string{"DISPATCH_CLICKHOUSE_SCHEMA_USER": "legion_schema"}},
+	"DISPATCH_CLICKHOUSE_SCHEMA_USER":            {"invalid-secret", nil},
+	"DISPATCH_CLICKHOUSE_READ_USER":              {"invalid-secret", nil},
+	"DISPATCH_POD_VIEW_PROJECT":                  {"invalid_secret", nil},
+	"DISPATCH_POD_VIEW_LOCATIONS":                {"invalid_secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
+	"DISPATCH_POD_VIEW_EVICTIONS":                {"invalid-secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
+	"DISPATCH_POD_VIEW_OOM_KILLS":                {"invalid-secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
+	"DISPATCH_POD_VIEW_DISK_VOLUME":              {"invalid_secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
+	"DISPATCH_POD_VIEW_SPEND_TABLE":              {"invalid-secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
+	"DISPATCH_POD_VIEW_CALLS_TABLE":              {"invalid-secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
+	"DISPATCH_LARGE_FILE_STORAGE":                {"invalid-secret \x1b[2J", nil},
+	"DISPATCH_FILE_STORE_BUCKET":                 {"gs://bucket/hidden-path", nil},
+	"DISPATCH_DECISION_MODEL_ENDPOINT":           {"invalid-secret", map[string]string{"DISPATCH_DECISION_MODEL_TOKEN_FILE": "/fixture/decision"}},
+	"DISPATCH_DECISION_MODEL_TOKEN_FILE":         {"", map[string]string{"DISPATCH_DECISION_MODEL_ENDPOINT": "https://decide.example"}},
+	"DISPATCH_AGENT_TOKEN":                       {"duplicate duplicate", nil},
+	"DISPATCH_IDENTITY":                          {"invalid-secret", nil},
+	"DISPATCH_IAP_AUDIENCE":                      {"invalid-secret", map[string]string{"DISPATCH_IDENTITY": "iap", "DISPATCH_SIGNIN_DOMAIN": "example.com"}},
+	"DISPATCH_SIGNIN_ISSUER":                     {"https://user:secret@issuer.example", nil},
+	"DISPATCH_SIGNIN_CLIENT_ID":                  {"invalid-secret", map[string]string{"DISPATCH_IDENTITY": "iap", "DISPATCH_IAP_AUDIENCE": testIAPAudience, "DISPATCH_SIGNIN_DOMAIN": "example.com"}},
+	"DISPATCH_SIGNIN_CLIENT_SECRET":              {"invalid-secret", map[string]string{"DISPATCH_IDENTITY": "iap", "DISPATCH_IAP_AUDIENCE": testIAPAudience, "DISPATCH_SIGNIN_DOMAIN": "example.com"}},
+	"DISPATCH_SIGNIN_GROUP":                      {"invalid-secret", map[string]string{"DISPATCH_SIGNIN_ISSUER": googleIssuer, "DISPATCH_SIGNIN_CLIENT_ID": "app", "DISPATCH_SIGNIN_CLIENT_SECRET": "secret"}},
+	"DISPATCH_SIGNIN_DOMAIN":                     {"INVALID-SECRET.example", map[string]string{"DISPATCH_IDENTITY": "iap", "DISPATCH_IAP_AUDIENCE": testIAPAudience}},
+	"DISPATCH_IDENTITY_HEADER_TRUSTED":           {"invalid-secret", map[string]string{"DISPATCH_IDENTITY": "header:X-Dispatch-User"}},
+	"DISPATCH_LISTEN_HOST":                       {"invalid-secret", map[string]string{"DISPATCH_DEV_SIGNIN": "1", "DISPATCH_SERVER_URL": "http://localhost"}},
+	"DISPATCH_PORT":                              {"invalid-secret", nil},
+	"DISPATCH_LISTEN_FD":                         {"invalid-secret", nil},
+	"DISPATCH_PPROF_PORT":                        {"invalid-secret", nil},
+	"DISPATCH_MAX_LIVE_ROOMS":                    {"invalid-secret", nil},
+	"DISPATCH_MAX_DOC_CONNECTIONS":               {"invalid-secret", nil},
+	"DISPATCH_CONNECTION_BUDGET":                 {"invalid-secret", nil},
+	"DISPATCH_CONNECTION_PROCESSES":              {"invalid-secret", nil},
+	"XDG_CONFIG_HOME":                            {"invalid-path", nil},
+	"DISPATCH_SERVER_URL":                        {"https://example.com/invalid-secret", nil},
+	"DISPATCH_SERVED_ORIGINS":                    {"https://example.com/invalid-secret", nil},
+	"DISPATCH_FORMER_ORIGINS":                    {"https://example.com/invalid-secret", nil},
+	"DISPATCH_PUSH_ENDPOINT_ORIGINS":             {"http://invalid-secret.example", nil},
+	"DISPATCH_PUSH_VAPID_KEY":                    {"invalid-secret", nil},
+	"DISPATCH_CONVERSATION_FRAME_ORIGINS":        {"http://invalid-secret.example", nil},
+	"DISPATCH_TRUSTED_PROXY_RANGES":              {"invalid-secret", nil},
+	"NATS_URLS":                                  {"http://invalid-secret.example", nil},
+	"NATS_NKEY_SEED":                             {"invalid-secret", nil},
+	"NATS_SERVICE_TOKEN_FILE":                    {"unread-on-purpose", map[string]string{"NATS_SERVICE_GOOGLE_AUDIENCE": "audience"}},
+	"NATS_SERVICE_GOOGLE_AUDIENCE":               {"invalid-secret", map[string]string{"NATS_SERVICE_TOKEN_FILE": "unread-on-purpose"}},
+	"ENVOY_NATS_SOCKS5_PROXY":                    {"invalid-secret", map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"}},
+	"ENVOY_NATS_REPLICAS":                        {"invalid-secret", nil},
+	"DISPATCH_MERGE_WINDOW_REPOS":                {"invalid-secret", nil},
+	"DISPATCH_MERGE_WINDOW_WORKER_URL":           {"https://user:secret@worker.example", nil},
+	"DISPATCH_MERGE_WINDOW_QUEUE_CAPS":           {"invalid-secret", nil},
+	"DISPATCH_MERGE_BOT_MODES":                   {"invalid-secret", nil},
+	"DISPATCH_MERGE_BOT_GROUP_SIZES":             {"invalid-secret", nil},
+	"DISPATCH_MERGE_BOT_STACKS":                  {"invalid-secret", nil},
+	"DISPATCH_MERGE_WINDOW_CI_GATE":              {"invalid-secret", nil},
+	"DISPATCH_BROKER_URL":                        {"invalid-secret", map[string]string{"DISPATCH_BROKER_PROXY_URL": "https://proxy.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
+	"DISPATCH_BROKER_PROXY_URL":                  {"https://user:secret@proxy.example", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
+	"DISPATCH_BROKER_CA_FILE":                    {"/nonexistent/invalid-secret.pem", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_PROXY_URL": "https://proxy.example"}},
+	"DISPATCH_TEST_BROKER_IAM_URL":               {"https://user:secret@iam.example", nil},
+	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":       {"invalid-secret", nil},
+	"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID":      {"invalid-secret", map[string]string{"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": "dispatch-approval"}},
+	"DISPATCH_MERGE_GROUP_CANCELS":               {"invalid-secret", nil},
+	"DISPATCH_CANCEL_APP_CLIENT_ID":              {"", map[string]string{"DISPATCH_CANCEL_APP_ID": "4242", "DISPATCH_CANCEL_APP_PEM_B64": "invalid-secret"}},
+	"DISPATCH_CANCEL_APP_ID":                     {"invalid-secret", map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": "client", "DISPATCH_CANCEL_APP_PEM_B64": "invalid-secret"}},
+	"DISPATCH_CANCEL_APP_PEM_B64":                {"invalid-secret", map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": "client", "DISPATCH_CANCEL_APP_ID": "4242"}},
+	"ENVOY_URL":                                  {"https://user:secret@issuer.example", nil},
+	"ENVOY_ACCOUNT_TOKEN_FILE":                   {"unread-on-purpose", map[string]string{"ENVOY_ACCOUNT_GOOGLE_AUDIENCE": "audience"}},
+	"ENVOY_ACCOUNT_GOOGLE_AUDIENCE":              {"invalid-secret", map[string]string{"ENVOY_ACCOUNT_TOKEN_FILE": "unread-on-purpose"}},
+	"ENVOY_SESSION_LIVE_WINDOW":                  {"-6572ms", nil},
+	"ENVOY_SESSION_GONE_HORIZON":                 {"-6572ms", nil},
+	"DISPATCH_PROJECT_OWNER_FALLBACK":            {"invalid-secret", nil},
+	"DISPATCH_SPEC_ROOTS":                        {"invalid-secret", nil},
+	"DISPATCH_PARENT_STATUS_RULE_PROJECTS":       {"invalid-secret", nil},
+	"DISPATCH_MIGRATE_STEP":                      {"invalid-secret", nil},
+	"DISPATCH_APP_PEM_B64":                       {"invalid-secret", map[string]string{"DISPATCH_APP_CLIENT_ID": "client"}},
+	"DISPATCH_APP_ID":                            {"invalid-secret", map[string]string{"DISPATCH_APP_CLIENT_ID": "client"}},
+	"DISPATCH_VERDICT_APP_ID":                    {"invalid-secret", nil},
+	"DISPATCH_GITHUB_API_BASE":                   {"https://user:secret@github.example", nil},
+	"DISPATCH_GITHUB_WEB_ORIGIN":                 {"https://example.com/invalid-secret", nil},
+	"DISPATCH_GITHUB_LINK_CALLBACK_URL":          {"https://user:secret@callback.example/auth/github/callback", nil},
+	"DISPATCH_REDELIVERY_HOOK":                   {"invalid.secret", nil},
+	"DISPATCH_LEGION_STATE_TOKEN_URLS":           {"invalid-secret", nil},
+	"DISPATCH_SIGNING_KEY":                       {"duplicate duplicate", nil},
+	"DISPATCH_OIDC_ISSUER":                       {"https://user:secret@issuer.example", map[string]string{"DISPATCH_OIDC_AUDIENCE": "agents"}},
+	"DISPATCH_OIDC_AUDIENCE":                     {"", map[string]string{"DISPATCH_OIDC_ISSUER": "https://issuer.example"}},
+	"DISPATCH_PROJECT_REPOSITORY_READERS":        {"invalid-secret=other", nil},
+	"DISPATCH_SESSION_MOVE_CONSUMERS":            {"invalid-secret=other", nil},
+	"DISPATCH_ACCESS_ACCOUNTS":                   {"invalid-secret=other", nil},
+	"DISPATCH_PRIVACY_STORES":                    {"archive/invalid-secret=other", nil},
+	"DISPATCH_ADMINS":                            {"invalid-secret", nil},
+	"DISPATCH_EXCLUSION_ROSTER_READERS":          {"invalid-secret", nil},
+	"DISPATCH_AGENT_SECRETS_URL":                 {"https://example.com/invalid-secret", nil},
+	"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE":  {"", map[string]string{"DISPATCH_AGENT_SECRETS_URL": "https://broker.example"}},
+	"DISPATCH_PROOF_ORIGINS":                     {"https://example.com/invalid-secret", nil},
+	"DISPATCH_SEARCH_FILL":                       {"invalid-secret", nil},
+	"DISPATCH_SEARCH_HEDGE_AFTER":                {"invalid-secret", nil},
+	"DISPATCH_ISSUE_STREAM_BOUND":                {"invalid-secret", nil},
+	"DISPATCH_SEARCH_ADDED_ISSUES":               {"invalid-secret", nil},
+	"DISPATCH_TEXT_TREE_FILL":                    {"invalid-secret", nil},
+	"DISPATCH_MEANING_FILL_DUTY":                 {"invalid-secret", nil},
+	"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND": {"invalid-secret", nil},
+	"DISPATCH_ISSUE_CREATE_SCOPE":                {"invalid-secret", nil},
+	"DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS":      {"invalid-secret", nil},
+	"DISPATCH_EMBEDDER":                          {"invalid-secret", nil},
+	"DISPATCH_AZURE_EMBED_ENDPOINT":              {"invalid-secret", map[string]string{"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "100", "DISPATCH_AZURE_EMBED_KEY": "key"}},
+	"DISPATCH_AZURE_EMBED_DEPLOYMENT":            {"invalid-secret", nil},
+	"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE":     {"invalid-secret", map[string]string{"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "https://example.com", "DISPATCH_AZURE_EMBED_KEY": "key"}},
+	"DISPATCH_AZURE_EMBED_KEY":                   {"invalid-secret", nil},
+	"DISPATCH_AZURE_TENANT_ID":                   {"invalid-secret", nil},
+	"DISPATCH_AZURE_CLIENT_ID":                   {"invalid-secret", nil},
+	"DISPATCH_AZURE_FEDERATED_TOKEN_FILE":        {"unread-on-purpose", nil},
+	"DISPATCH_API_V1_END":                        {"invalid-secret", nil},
+	"DISPATCH_DEV_SIGNIN":                        {"invalid-secret", nil},
+	"DISPATCH_DEV_SIGNIN_SHARED_KEY":             {"invalid-secret", nil},
+	"DISPATCH_DEV_EMBEDDER":                      {"invalid-secret", nil},
+	"DISPATCH_TEST_CUTOVER_HOLD_DIR":             {"invalid-secret", nil},
+	"DISPATCH_TEST_SETTLE_DELAY":                 {"invalid-secret", nil},
+	"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD":     {"invalid-secret", nil},
+	"DISPATCH_TEST_STREAM_KEEP_PERIOD":           {"invalid-secret", nil},
+	"DISPATCH_TEST_MARK_WAIT":                    {"invalid-secret", nil},
+	"DISPATCH_TEST_UNRECORDED_MARK_TTL":          {"invalid-secret", nil},
+	"DISPATCH_TEST_ROUTE_ROSTER_TTL":             {"invalid-secret", nil},
+	"DISPATCH_TEST_CREDENTIAL_CHECK":             {"invalid-secret", nil},
+	"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW":     {"invalid-secret", nil},
+	"DISPATCH_TEST_DEFINE_BOUND":                 {"151s", nil},
+	"DISPATCH_TEST_HORIZON_STALL_AFTER":          {"invalid-secret", nil},
+	"DISPATCH_TEST_HORIZON_WARN_EVERY":           {"invalid-secret", nil},
+	"DISPATCH_TEST_EDIT_NOTICE_QUIET":            {"invalid-secret", nil},
+	"DISPATCH_TEST_ROSTER_UNCACHED":              {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
+	"DISPATCH_TEST_EMBEDDER_OFF":                 {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
+	"DISPATCH_TEST_CREATE_STAGED":                {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
+	"DISPATCH_TEST_RECONCILE_AT_START":           {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
+	"DISPATCH_TEST_MIGRATE_WAIT_ONCE":            {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
+	"DISPATCH_TEST_HOLD_DECISIONS_STEP":          {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
+	"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
+	"DISPATCH_TEST_CI_RECONCILE_AT_START":        {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
+	"DISPATCH_TEST_MERGE_BOT_FAST":               {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
+	"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND":      {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
+	"DISPATCH_TEST_DELIVERY_SHORT_HOLDS":         {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
+	"DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD":       {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
+	"DISPATCH_TEST_CI_RECONCILE_INTERVAL":        {"invalid-secret", nil},
+	"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE":   {"invalid-secret", nil},
+	"DISPATCH_TEST_ROOM_QUERY_DEADLINE":          {"invalid-secret", nil},
+	"DISPATCH_TEST_INTAKE_TAKE_DEADLINE":         {"invalid-secret", nil},
+	"DISPATCH_TEST_ENVOY_CALL_DEADLINE":          {"invalid-secret", nil},
+	"DISPATCH_TEST_DECISIONS_STEP_INTERVAL":      {"invalid-secret", nil},
+	"DISPATCH_TEST_REDELIVERY_INTERVAL":          {"invalid-secret", nil},
+	"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL":  {"invalid-secret", nil},
+	"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL":   {"invalid-secret", nil},
+	"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD":    {"invalid-secret", nil},
+	"DISPATCH_TEST_PROCESS_HEARTBEAT":            {"invalid-secret", nil},
+	"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT":   {"invalid-secret", nil},
+	"DISPATCH_TEST_DELIVERY_COMMIT":              {"invalid-secret", nil},
+	"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT":     {"123us", nil},
+	"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT":     {"321ms", nil},
+	"DISPATCH_TEST_BOOT_REPAIR_RETRY":            {"not-a-duration", nil},
+	"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY":    {"11s", nil},
+	"DISPATCH_TEST_SEARCH_INDEX_RETRY":           {"62s", nil},
+	"DISPATCH_TEST_HTTP_DRAIN":                   {"543s", nil},
+	"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT":       {"2345ms", nil},
+	"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT":  {"5678ms", nil},
+	"DISPATCH_TEST_RATE_READING_BEFORE_RESET":    {"61s", nil},
+	"DISPATCH_TEST_OIDC_DISCOVERY_RETRY":         {"2s", nil},
+	"DISPATCH_TEST_OIDC_GIVE_UP":                 {"invalid-secret", nil},
+	"DISPATCH_TEST_POOL_IDLE":                    {"invalid-secret", nil},
+	"DISPATCH_TEST_HNSW_FREEZE_INTERVAL":         {"1h1ns", nil},
+	"DISPATCH_TEST_HNSW_FREEZE_THRESHOLD":        {"invalid-secret", nil},
+	"DISPATCH_TEST_GOING_FROZEN_SEARCH":          {"invalid-secret", nil},
+	"DISPATCH_TEST_RUM_INTAKE_ORIGIN":            {"http://invalid-secret.example", nil},
+	"DISPATCH_CLOSE_PULL_REQUESTS":               {"invalid-secret", nil},
+
 	"DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS": {"invalid-secret", nil},
 
 	"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY": {"invalid-secret", nil},
@@ -564,11 +566,40 @@ func requireReleaseCommandRefusal(t *testing.T, env map[string]string, want stri
 	for _, args := range [][]string{{"config", "check"}, {"migrate"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			code, out, errOut := runReleaseCommand(t, env, args...)
-			if code != 1 || out != "" || errOut != want {
-				t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 1, no stdout and the stderr %q", strings.Join(args, " "), code, out, errOut, want)
+			refused := want
+			if args[0] == "migrate" {
+				refused, errOut = migrateRefusal(t, want, errOut)
+			}
+			if code != 1 || out != "" || errOut != refused {
+				t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 1, no stdout and the stderr %q", strings.Join(args, " "), code, out, errOut, refused)
 			}
 		})
 	}
+}
+
+const migrateUnknownSettingLine = `level=WARN msg="dispatch: migrate goes on past a setting this build does not know"`
+
+func migrateRefusal(t *testing.T, want, errOut string) (string, string) {
+	t.Helper()
+	var refused, rest strings.Builder
+	warned := map[string]bool{}
+	for line := range strings.Lines(errOut) {
+		if !strings.Contains(line, migrateUnknownSettingLine) {
+			rest.WriteString(line)
+			continue
+		}
+		_, name, _ := strings.Cut(strings.TrimSpace(line), " setting=")
+		warned[name] = true
+	}
+	for line := range strings.Lines(want) {
+		name, class, _ := strings.Cut(strings.TrimSuffix(line, "\n"), ": ")
+		if class != "unknown" {
+			refused.WriteString(line)
+		} else if !warned[name] {
+			t.Errorf("migrate named no unknown setting %s at WARN:\n%s", name, errOut)
+		}
+	}
+	return refused.String(), rest.String()
 }
 
 func TestConfigCheckWeighsAGroupsCeilingBesideRefusedQuotasOrRules(t *testing.T) {
@@ -998,12 +1029,37 @@ func TestConfigCheckClassesAMissingClickHouseSchemaUserAsRequired(t *testing.T) 
 	t.Parallel()
 	var calls atomic.Int64
 	peer := releaseNetworkRecorder(t, &calls, false)
-	requireReleaseCommandRefusal(t, map[string]string{
-		"DATABASE_URL":            "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
-		"DISPATCH_CLICKHOUSE_URL": peer.URL,
-	}, "DISPATCH_CLICKHOUSE_SCHEMA_USER: required\n")
+	for _, row := range []struct {
+		name, roles string
+		required    bool
+	}{
+		{"api", "api", false},
+		{"rooms", "rooms", false},
+		{"worker", "worker", true},
+		{"all", "all", true},
+		{"unset", "", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			env := map[string]string{
+				"DATABASE_URL":            "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
+				"DISPATCH_CLICKHOUSE_URL": peer.URL,
+			}
+			if row.roles != "" {
+				env["DISPATCH_ROLES"] = row.roles
+			}
+			if row.required {
+				requireReleaseCommandRefusal(t, env, "DISPATCH_CLICKHOUSE_SCHEMA_USER: required\n")
+				env["DISPATCH_CLICKHOUSE_READ_USER"] = "legion_dispatch"
+				requireReleaseCommandRefusal(t, env, "DISPATCH_CLICKHOUSE_SCHEMA_USER: required\n")
+			} else {
+				requireConfigCheck(t, env, 0, "OK")
+				env["DISPATCH_CLICKHOUSE_READ_USER"] = "legion_dispatch"
+				requireConfigCheck(t, env, 0, "OK")
+			}
+		})
+	}
 	if n := calls.Load(); n != 0 {
-		t.Errorf("commands refusing a missing ClickHouse schema user made %d connections, want none", n)
+		t.Errorf("ClickHouse configuration checks made %d connections, want none", n)
 	}
 }
 
@@ -1162,6 +1218,11 @@ func TestConfigCheckNamesEachRefusedSettingOfAPair(t *testing.T) {
 		{"a reader naming an issuer beside a refused issuer", map[string]string{issuer: configCheckCases[issuer].value, audience: "agents", readers: "reader=cipher"}, []string{issuer}},
 		{"a broker URL, a proxy URL and a CA file", map[string]string{broker: configCheckCases[broker].value, proxy: configCheckCases[proxy].value, caFile: configCheckCases[caFile].value}, []string{caFile, proxy, broker}},
 		{"a broker URL beside a stand-in IAM without the test hooks", map[string]string{broker: configCheckCases[broker].value, proxy: "https://proxy.example", caFile: ca, iam: "http://127.0.0.1:4242"}, []string{broker, iam}},
+		{"an unknown role beside a connection budget", map[string]string{"DISPATCH_ROLES": "web", "DISPATCH_CONNECTION_BUDGET": "1000", "DISPATCH_CONNECTION_PROCESSES": "1"}, []string{"DISPATCH_ROLES"}},
+		{"a pool size below its floor for the roles, with no connection budget", map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_COMPACTION": "0"}, []string{"DISPATCH_POOL_SIZE_COMPACTION"}},
+		{"a pool size for a pool the roles do not open, with no connection budget", map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_POOL_SIZE_OUTBOX": "2"}, []string{"DISPATCH_POOL_SIZE_OUTBOX"}},
+		{"two pool sizes, one below its floor and one for a pool the roles do not open", map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_POOL_SIZE_COMPACTION": "0", "DISPATCH_POOL_SIZE_OUTBOX": "2"}, []string{"DISPATCH_POOL_SIZE_COMPACTION", "DISPATCH_POOL_SIZE_OUTBOX"}},
+		{"a pool size that is no number beside one below its floor", map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_COMPACTION": "0", "DISPATCH_POOL_SIZE_SHARED": "many"}, []string{"DISPATCH_POOL_SIZE_COMPACTION", "DISPATCH_POOL_SIZE_SHARED"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
@@ -1174,7 +1235,7 @@ func TestConfigCheckNamesEachRefusedSettingOfAPair(t *testing.T) {
 		})
 	}
 	if n := calls.Load(); n != 0 {
-		t.Errorf("commands with refused pacing or GitHub link settings made %d connections, want none", n)
+		t.Errorf("commands with a refused setting of a pair made %d connections, want none", n)
 	}
 }
 

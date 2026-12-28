@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "oauthstore",
     srcs = [
+        "actor_bindings.go",
         "approve_grants.go",
         "client.go",
         "delegation.go",
@@ -19,6 +20,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/fold",
         "@com_authelia_provider_oauth2//:oauth2",
         "@com_authelia_provider_oauth2//handler/oauth2",
         "@com_authelia_provider_oauth2//handler/rfc8628",
@@ -38,6 +40,7 @@ go_test(
     size = "small",
     srcs = [
         "access_lifetime_test.go",
+        "actor_bindings_test.go",
         "claims_store_test.go",
         "delegation_test.go",
         "exchange_internal_test.go",
@@ -48,6 +51,8 @@ go_test(
         "refresh_sweep_test.go",
         "result_grants_test.go",
         "session_actor_test.go",
+        "session_held_kind_test.go",
+        "session_signin_take_test.go",
         "store_test.go",
     ],
     data = [

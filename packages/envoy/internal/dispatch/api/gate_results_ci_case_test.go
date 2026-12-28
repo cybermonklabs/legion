@@ -59,13 +59,17 @@ func TestGateResultsCarryTheCICase(t *testing.T) {
 			if i < 0 {
 				t.Fatalf("the window's snapshot holds no #70: %+v", snapshot.PullRequests)
 			}
-			checks := mergebot.SnapshotChecksOf(snapshot.PullRequests[i])
-			failed, running, unconcluded := slices.Contains(checks.Failed, "go-checks"), slices.Contains(checks.Running, "go-checks"), slices.Contains(checks.Unconcluded, "go-checks")
+			pull := snapshot.PullRequests[i]
+			failed := slices.Contains(pull.FailedChecks, "go-checks")
+			running := slices.ContainsFunc(pull.CheckRuns, func(run mergewindow.CheckRun) bool { return run.Name == "go-checks" && run.Running })
+			unconcluded := slices.ContainsFunc(pull.CheckRuns, func(run mergewindow.CheckRun) bool {
+				return run.Name == "go-checks" && !run.Running && cievidence.Conclusion(run.Conclusion).Class() == cievidence.ClassNotCompleted
+			})
 			if want := map[string][3]bool{"running": {false, true, false}, "unconcluded": {false, false, true}, "failed": {true, false, false},
 				"failed beside running": {true, true, false}}[row.reduced]; [3]bool{failed, running, unconcluded} != want {
-				t.Fatalf("the snapshot reduction carries go-checks failed %t, running %t, unconcluded %t (%+v); want it %s", failed, running, unconcluded, checks, row.reduced)
+				t.Fatalf("the snapshot carries go-checks failed %t, running %t, unconcluded %t (%+v); want it %s", failed, running, unconcluded, pull.CheckRuns, row.reduced)
 			}
-			ctx := mergebot.WithSnapshotChecks(t.Context(), mergewindowtest.Repo, snapshot.PullRequests[i])
+			ctx := mergebot.WithWindowCheckFailures(t.Context(), mergewindowtest.Repo, pull.ChecksHead, pull.FailedChecks)
 			results, err := gate.ResultsAt(ctx, issue, head, mergewindowtest.Repo, h.Origin.SHA("main"), 70)
 			if err != nil || !results.Read || !slices.Equal(results.Failing, []string{"c1"}) {
 				t.Fatalf("the gate answers %+v (%v); want the results read, c1 failing", results, err)
@@ -83,9 +87,7 @@ func TestGateResultsCarryTheCICase(t *testing.T) {
 					{"acme/other", head},
 					{mergewindowtest.Repo, h.Origin.SHA("main")},
 				} {
-					unrelated := snapshot.PullRequests[i]
-					unrelated.ChecksHead = other.head
-					ctx := mergebot.WithSnapshotChecks(t.Context(), other.repo, unrelated)
+					ctx := mergebot.WithWindowCheckFailures(t.Context(), other.repo, other.head, pull.FailedChecks)
 					got, err := gate.ResultsAt(ctx, issue, head, mergewindowtest.Repo, h.Origin.SHA("main"), 70)
 					if err != nil || !slices.Equal(got.NotCompleted, []string{"c1"}) || !slices.Equal(got.NotCompletedRuns, []string{"go-checks"}) {
 						t.Fatalf("an unrelated check snapshot at %s %s changed the gate result: %+v (%v)", other.repo, other.head, got, err)

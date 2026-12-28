@@ -138,14 +138,6 @@ func windowCheckResults(s cistore.Summary) (failed, passed, running, strict []st
 	return failed, passed, running, strict
 }
 
-func windowStatusContexts(s cistore.Summary) []string {
-	var names []string
-	for _, status := range s.Statuses {
-		names = append(names, status.Context)
-	}
-	return names
-}
-
 func windowStatuses(s cistore.Summary) []mergewindow.CommitStatus {
 	if len(s.Statuses) == 0 {
 		return nil
@@ -156,7 +148,6 @@ func windowStatuses(s cistore.Summary) []mergewindow.CommitStatus {
 	}
 	return statuses
 }
-
 func legacyWindowCheckRuns(s cistore.Summary) []mergewindow.CheckRun {
 	refs := windowAppRuns(s)
 	if len(refs) == 0 {
@@ -176,6 +167,14 @@ func windowAppRuns(s cistore.Summary) []cistore.CheckRunRef {
 		return s.CheckRunsByApp
 	}
 	return s.CheckRuns
+}
+
+func windowSettlementAppRuns(settlement []byte) ([]cistore.CheckRunRef, error) {
+	var s cistore.Summary
+	if err := json.Unmarshal(settlement, &s); err != nil {
+		return nil, err
+	}
+	return windowAppRuns(s), nil
 }
 
 func mergeWindowAppRuns(held, incoming []cistore.CheckRunRef, incomingNewer bool) []cistore.CheckRunRef {
