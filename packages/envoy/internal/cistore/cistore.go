@@ -31,7 +31,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
@@ -474,7 +473,6 @@ type Store struct {
 	maxAge          atomic.Int64
 	casHook         func(key string)
 	queueHook       func(key string)
-	carriesHeadScan func(asked string, scanned []jetstream.KeyValueEntry) []jetstream.KeyValueEntry
 	pendingJobs     sync.Map
 }
 
@@ -760,17 +758,16 @@ func (s *Store) wholeListing(runs []contracts.CIObservation) func(*State) bool {
 func (w *Writer) recordOtherSpellings(ctx context.Context, head contracts.CIHead, runs []contracts.CIObservation) error {
 	s := w.store
 	own := Key(head.Owner, head.Repo, head.Number, head.SHA)
-	scanned, err := headKeys(ctx, s.clock, s.kv(), head.Number, head.SHA, own)
+	keys, err := headKeys(ctx, s.clock, s.kv(), head.Number, head.SHA, own)
 	if err != nil {
 		return fmt.Errorf("cistore: list the CI records of %s/%s#%s at %s under other spellings: %w", head.Owner, head.Repo, head.Number, head.SHA, err)
 	}
 	fold := s.wholeListing(runs)
-	for _, scannedEntry := range scanned {
-		key := scannedEntry.Key()
+	for _, key := range keys {
 		if key == own {
 			continue
 		}
-		entry, err := s.kv().GetFromLeader(ctx, key)
+		entry, err := kvwatch.ReadListed(ctx, s.kv(), key)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
 		}
@@ -942,26 +939,21 @@ type Carriage struct {
 //
 // The listener keys a record by the repository as each webhook spells it, so one head can have a
 // record under each spelling of its repository's name that differs in case alone. CarriesHead
-// reads every one of them (headKeys, then a read of each from the stream's leader, GetFromLeader),
+// reads every one of them (headKeys, then a read of each from the stream's leader, kvwatch.ReadListed),
 // never only the key of the spelling it was asked, and answers the latest put among those that
 // carry the head, so an older record under the asked spelling does not hide a newer one under
 // another. It reads the bucket and never a cache, so it answers from what the bucket holds rather
 // than from this process's own writes: the bucket's TTL expires a key under an unchanged head, and
-// a record may be deleted, after which the head must be read in full again. The scan and its reads
+// a record may be deleted, after which the head must be read in full again. The listing and its reads
 // share one RecordWait on the writer's clock (Store.clock), so a read the bucket does not answer
 // ends with that wait's deadline rather than the handle's RequestTimeout for each key.
 //
-// The record under the asked spelling that the scan found is read after the bucket's stream
+// The record under the asked spelling that the listing found is read after the bucket's stream
 // identity (streamIdentity), so a stopped one answers its stop with the stream read before its
 // leader read: a stream read after the record could label an old stop with a recreated stream's
 // identity. The stop and its label come from that ordered pair; a recreation between them leaves
 // an older label, which ClearVerifyStop refuses. A stopped record under another spelling carries
 // nothing and answers no stop.
-//
-// The scan can leave out a key that a write rewrote while it ran (bus.KeyValue.WatchKeys). Where it
-// left out the asked spelling's key and the records it found carry the head, CarriesHead reads that
-// key from the stream's leader too, for AskedWaits alone: that record answers no stop and joins no
-// fold.
 //
 // Even where a record carries the head, CarriesHead answers nothing carried, with no time, when the
 // head's CI as a settler's Reader folds the head's records (MergeStates) waits on an end
@@ -972,7 +964,7 @@ type Carriage struct {
 // leaves them, is such a head: the fold holds the running run, and the listener asks no read of the
 // unmarked record. Whether the listener reads at once, or stops, retries or backs off first,
 // changes nothing here; a fold that holds an overflowed record waits on nothing a read could bring.
-// The records folded are those the scan found under every spelling of the asked repository's name,
+// The records folded are those the listing found under every spelling of the asked repository's name,
 // the keys a settler's Reader folds, save a record past the bucket's MaxAge (pastMaxAge), which that
 // Reader leaves out and CarriesHead folds until the server removes it. A lone record is judged by
 // itself, with no fold.
@@ -981,35 +973,32 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 	defer cancel()
 	kv := w.store.kv()
 	asked := Key(owner, repo, number, sha)
-	scanned, err := headKeys(ctx, w.store.clock, kv, number, sha, asked)
+	keys, err := headKeys(ctx, w.store.clock, kv, number, sha, asked)
 	if err != nil {
 		return Carriage{}, err
 	}
-	if w.store.carriesHeadScan != nil {
-		scanned = w.store.carriesHeadScan(asked, scanned)
-	}
 	var carriage Carriage
 	var states []State
-	if len(scanned) > 1 {
-		states = make([]State, 0, len(scanned))
+	if len(keys) > 1 {
+		states = make([]State, 0, len(keys))
 	}
-	listenerReads, askedScanned, askedWaits := false, false, false
+	listenerReads, askedWaits := false, false
 	now := w.store.clock.Now().UnixMilli()
-	for _, found := range scanned {
-		isAsked := found.Key() == asked
+	for _, key := range keys {
+		isAsked := key == asked
 		var stream int64
 		if isAsked {
 			if stream, err = streamIdentity(ctx, kv); err != nil {
 				return Carriage{}, err
 			}
 		}
-		st, created, revision, held, err := leaderRecord(ctx, kv, found.Key())
+		st, created, revision, held, err := leaderRecord(ctx, kv, key)
 		if err != nil {
 			return Carriage{}, err
 		}
 		stopped := held && stoppedAt(st, now)
 		if isAsked {
-			askedScanned, askedWaits = true, askedRecordWaits(st, stopped)
+			askedWaits = stopped || (waitsOnAnEnd(st) && !carries(st))
 			if stopped {
 				carriage.Stopped, carriage.Stop, carriage.Stream = true, stopOf(st, revision), stream
 				carriage.Overflowed = carriage.Overflowed || st.Overflowed
@@ -1018,7 +1007,7 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 		if !held {
 			continue
 		}
-		if len(scanned) > 1 {
+		if len(keys) > 1 {
 			states = append(states, st)
 		}
 		if stopped {
@@ -1033,13 +1022,6 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 		}
 		listenerReads = listenerReads || (waitsOnAnEnd(st) && st.Webhook)
 	}
-	if carriage.Carried && !askedScanned {
-		st, _, _, held, err := leaderRecord(ctx, kv, asked)
-		if err != nil {
-			return Carriage{}, err
-		}
-		askedWaits = askedRecordWaits(st, held && stoppedAt(st, now))
-	}
 	carriage.AskedWaits = askedWaits && carriage.Carried
 	if !carriage.Carried || carriage.Overflowed || listenerReads {
 		return carriage, nil
@@ -1050,12 +1032,8 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 	return carriage, nil
 }
 
-func askedRecordWaits(st State, stopped bool) bool {
-	return stopped || (waitsOnAnEnd(st) && !carries(st))
-}
-
 func leaderRecord(ctx context.Context, kv bus.KeyValue, key string) (State, time.Time, uint64, bool, error) {
-	entry, err := kv.GetFromLeader(ctx, key)
+	entry, err := kvwatch.ReadListed(ctx, kv, key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return State{}, time.Time{}, 0, false, nil
 	}
@@ -1192,20 +1170,32 @@ func unstoppedRecord(st State, created time.Time) HeadRecord {
 
 // HasRecord answers whether the bucket holds a record of one head under any spelling of its
 // repository's name that differs in case alone, and when the newest of them was put: the latest
-// put of any of their keys, from which the bucket's MaxAge expires that key. It reads the keys
-// alone (headKeys), within ctx and RecordWait on the writer's clock (Store.clock), and asks GitHub
-// nothing.
+// put of any of their keys, from which the bucket's MaxAge expires that key. It lists the keys
+// (headKeys) and reads each from the stream's leader, within ctx and RecordWait on the writer's
+// clock (Store.clock), and asks GitHub nothing. An error is a read that failed, never an absent
+// record.
 func (w *Writer) HasRecord(ctx context.Context, owner, repo, number, sha string) (exists bool, created time.Time, err error) {
-	scanned, err := headKeys(ctx, w.store.clock, w.store.kv(), number, sha, Key(owner, repo, number, sha))
+	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
+	defer cancel()
+	kv := w.store.kv()
+	keys, err := headKeys(ctx, w.store.clock, kv, number, sha, Key(owner, repo, number, sha))
 	if err != nil {
 		return false, time.Time{}, err
 	}
-	for _, entry := range scanned {
+	for _, key := range keys {
+		entry, err := kvwatch.ReadListed(ctx, kv, key)
+		if errors.Is(err, nats.ErrKeyNotFound) {
+			continue
+		}
+		if err != nil {
+			return false, time.Time{}, err
+		}
+		exists = true
 		if entry.Created().After(created) {
 			created = entry.Created()
 		}
 	}
-	return len(scanned) > 0, created, nil
+	return exists, created, nil
 }
 
 // MaxAge answers the bucket's MaxAge, read now from its status (learnMaxAge), after which the

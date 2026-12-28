@@ -1,5 +1,6 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -8,6 +9,7 @@ import {
   LegionStateResponse,
 } from "@legion/contracts/legion-api";
 import {
+  createEnvoyClient,
   EnvoyApiError,
   type KeyTakenResult,
   type PublishInput,
@@ -164,6 +166,30 @@ test("a machine whose /proc cannot be read records that, never an empty tree", a
   }
 });
 
+test("a /proc listing that names each pid twice reads each process's stat once", async () => {
+  const realReaddir = fsPromises.readdir;
+  const listing = spyOn(fsPromises, "readdir").mockImplementation((async (
+    path: Parameters<typeof realReaddir>[0]
+  ) => {
+    const names = await realReaddir(path);
+    return [...names, ...names];
+  }) as typeof realReaddir);
+  const reads = spyOn(fsPromises, "readFile");
+  try {
+    const scan = await readStallProcesses();
+    if (!scan.read) throw new Error(`this pod's /proc could not be read: ${scan.reason}`);
+    const stats = reads.mock.calls
+      .map(([file]) => String(file))
+      .filter((file) => /^\/proc\/\d+\/stat$/.test(file));
+    expect(listing).toHaveBeenCalled();
+    expect(stats.length).toBeGreaterThan(0);
+    expect(stats.length).toBe(new Set(stats).size);
+  } finally {
+    listing.mockRestore();
+    reads.mockRestore();
+  }
+});
+
 function callOf(over: Partial<StallCall> = {}): StallCall {
   return {
     toolCallId: "toolu_stuck",
@@ -298,6 +324,7 @@ function tellerRig(
     claim?: ClaimCapability | undefined;
     project?: string;
     now?: () => number;
+    publish?: EnvoyPublish;
   } = {}
 ): TellerRig {
   const state: Omit<TellerRig, "teller"> = {
@@ -319,6 +346,7 @@ function tellerRig(
   };
   const publish: EnvoyPublish = async (input) => {
     state.published.push(input);
+    if (options.publish !== undefined) return options.publish(input);
     const answer = state.nextAnswers.shift() ?? state.publishAnswer;
     if (typeof answer === "string") throw new Error(answer);
     if (answer instanceof EnvoyApiError) throw answer;
@@ -833,6 +861,49 @@ test("a stall notice rate limited by the listener is sent again under its key af
     message: expect.stringContaining("its owner was told"),
     context: expect.objectContaining({ sends: 2 }),
   });
+});
+
+test("a stall notice whose first try may be stored and whose retry is rate limited is sent again under its key", async () => {
+  const firstTries: Record<string, () => Response> = {
+    "a 503 maybe_stored": () =>
+      Response.json({ error: "envoy: may be stored", code: "maybe_stored" }, { status: 503 }),
+    "no answer": () => {
+      throw new DOMException("The operation timed out.", "TimeoutError");
+    },
+  };
+  for (const [name, firstTry] of Object.entries(firstTries)) {
+    const keys: unknown[] = [];
+    const client = createEnvoyClient({
+      baseUrl: "http://listener.test",
+      fetch: (async (_url: unknown, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body));
+        keys.push(body.idempotency_key);
+        if (keys.length === 1) return firstTry();
+        const refusal = senderRateLimited(2).details;
+        if (keys.length === 2) {
+          return new Response(refusal.responseBody, { status: refusal.status });
+        }
+        return Response.json({
+          event_id: "event-stall",
+          source: "agent",
+          source_event_id: "agent.stall",
+          topic: body.topic,
+          dedupe_key: "stall",
+          issued_at: 1,
+          payload_summary: body.message,
+          trace_id: "trace-stall",
+        });
+      }) as unknown as typeof fetch,
+    });
+    const rig = tellerRig({ publish: client.publish });
+    expect(await rig.teller.tellOverdue(evidenceOf()), name).toEqual({
+      evidenceWritten: true,
+      ownerTold: false,
+    });
+    await resendEnded(rig, "its owner was told");
+    expect(rig.waits, name).toEqual([2 * SECOND]);
+    expect(keys, name).toEqual(Array(3).fill("legion-stall:toolu_stuck"));
+  }
 });
 
 test("a stall notice rate limited 4 times is sent 4 times and then given up", async () => {
