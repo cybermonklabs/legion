@@ -40,10 +40,14 @@ type queryer interface {
 
 func (s Store) table(name string) string { return pgx.Identifier{s.Schema, name}.Sanitize() }
 
+func (s Store) selectPath(lock string) string {
+	return `select p.path, p.link, coalesce(p.holder, ''), p.programs, p.actor, p.used_at <= clock_timestamp() - interval '1 day'
+		from ` + s.table("session_paths") + ` p where p.session = $1 and ` + counts + lock
+}
+
 func (s Store) storedPath(ctx context.Context, q queryer, session, lock string) (storedPath, bool, error) {
 	var p storedPath
-	err := q.QueryRow(ctx, `select p.path, p.link, coalesce(p.holder, ''), p.programs, p.actor, p.used_at <= clock_timestamp() - interval '1 day'
-		from `+s.table("session_paths")+` p where p.session = $1 and `+counts+lock, session).
+	err := q.QueryRow(ctx, s.selectPath(lock), session).
 		Scan(&p.path, &p.link, &p.holder, &p.programs, &p.actor, &p.usedLongAgo)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -71,9 +75,13 @@ func scanChange(row pgx.Row, before ...any) (RecordedChange, error) {
 	return c, nil
 }
 
+func (s Store) selectNewestChange() string {
+	return `select ` + changeColumns + ` from ` + s.table("session_path_changes") + ` c
+		where c.session = $1 order by c.place desc limit 1`
+}
+
 func (s Store) newestChange(ctx context.Context, q queryer, session string) (*RecordedChange, error) {
-	newest, err := scanChange(q.QueryRow(ctx, `select `+changeColumns+` from `+s.table("session_path_changes")+` c
-		where c.session = $1 order by c.place desc limit 1`, session))
+	newest, err := scanChange(q.QueryRow(ctx, s.selectNewestChange(), session))
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil, nil
@@ -194,6 +202,15 @@ func (s Store) noteRequest(ctx context.Context, r TokenRequest, programs []Path)
 	}
 }
 
+func (s Store) updateNote() string {
+	return `update ` + s.table("session_paths") + ` set
+			holder = case when holder is null or holder like 'service:%' and $3 like 'person:%' then nullif($3, '') else holder end,
+			programs = coalesce($4, programs),
+			actor = actor or $5,
+			used_at = case when $6 and used_at <= clock_timestamp() - interval '1 day' then clock_timestamp() else used_at end
+		where session = $1 and link = $2`
+}
+
 func (s Store) note(ctx context.Context, session string, stored storedPath, holder string, programs []Path, actor, used bool) (bool, error) {
 	news := takesThePlaceOf(holder, stored.holder) ||
 		programs != nil && (stored.programs == nil || !slices.Equal(stored.programs, programs)) ||
@@ -202,12 +219,7 @@ func (s Store) note(ctx context.Context, session string, stored storedPath, hold
 	if !news {
 		return true, nil
 	}
-	tag, err := s.Pool.Exec(ctx, `update `+s.table("session_paths")+` set
-			holder = case when holder is null or holder like 'service:%' and $3 like 'person:%' then nullif($3, '') else holder end,
-			programs = coalesce($4, programs),
-			actor = actor or $5,
-			used_at = case when $6 and used_at <= clock_timestamp() - interval '1 day' then clock_timestamp() else used_at end
-		where session = $1 and link = $2`, session, stored.link, holder, programs, actor, used)
+	tag, err := s.Pool.Exec(ctx, s.updateNote(), session, stored.link, holder, programs, actor, used)
 	if err != nil {
 		return false, fmt.Errorf("sessionpath: store what a program can run: %w", err)
 	}
@@ -258,18 +270,32 @@ func (s Store) replacedPath(ctx context.Context, holder string, names []string) 
 	return "", nil
 }
 
+const sharedLock = ` and set_config('synchronous_commit', 'off', true) is not null for share`
+
+// PrepareAdmit prepares each statement of Admit on conn, so that a login waits for one answer a
+// statement on it: pgx finds a statement again that was prepared with its text as its name.
+func (s Store) PrepareAdmit(ctx context.Context, conn *pgx.Conn) error {
+	for _, statement := range []string{s.selectPath(sharedLock), s.selectNewestChange(), s.insertPath(), s.updateNote()} {
+		if _, err := conn.Prepare(ctx, statement, statement); err != nil {
+			return fmt.Errorf("sessionpath: prepare the statements of a login: %w", err)
+		}
+	}
+	return nil
+}
+
 // Admit judges a login by the stored path of its session, and stores the path that its token was
 // told where there is none.
 //
 // It reads the path in one statement of its own, with a shared lock: the read waits for each change
 // that has its time and is not committed, and no login keeps a lock that the next change waits for.
+// Postgres logs that lock, which need not outlive a crash, so the statement does not wait for the disk.
 func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Refused, error) {
 	if rules.Offer == Restoring {
 		return Admission{}, &Refused{Code: RefusedTryAgain}, nil
 	}
 	programs := l.programs()
 	for {
-		stored, found, err := s.storedPath(ctx, s.Pool, l.Session, " for share")
+		stored, found, err := s.storedPath(ctx, s.Pool, l.Session, sharedLock)
 		if err != nil {
 			return Admission{}, nil, err
 		}
@@ -308,9 +334,13 @@ func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Ref
 	}
 }
 
+func (s Store) insertPath() string {
+	return `insert into ` + s.table("session_paths") + ` as p (session, path, link, set_at, used_at, holder, programs, actor)
+		values ($1, $2, $3, clock_timestamp(), clock_timestamp(), nullif($4, ''), $5, $6)` + overARowThatCountsAsNone
+}
+
 func (s Store) storeFirst(ctx context.Context, l Login, path Path, link string, programs []Path) (bool, error) {
-	tag, err := s.Pool.Exec(ctx, `insert into `+s.table("session_paths")+` as p (session, path, link, set_at, used_at, holder, programs, actor)
-		values ($1, $2, $3, clock_timestamp(), clock_timestamp(), nullif($4, ''), $5, $6)`+overARowThatCountsAsNone, l.Session, path, link, l.Holder, programs, l.Actor)
+	tag, err := s.Pool.Exec(ctx, s.insertPath(), l.Session, path, link, l.Holder, programs, l.Actor)
 	if err != nil {
 		return false, fmt.Errorf("sessionpath: store a session's first path: %w", err)
 	}

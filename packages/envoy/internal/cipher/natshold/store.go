@@ -109,6 +109,8 @@ const rowColumns = `gen, phase, hold_id, reason, updated_at, updated_by, signed_
 
 func (s Store) table(name string) string { return pgx.Identifier{s.Schema, name}.Sanitize() }
 
+const rollbackLimit = time.Second
+
 func (s Store) in(ctx context.Context, access pgx.TxAccessMode, fn func(pgx.Tx) error) error {
 	return s.inTx(ctx, pgx.TxOptions{AccessMode: access}, fn)
 }
@@ -118,7 +120,11 @@ func (s Store) inTx(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) 
 	if err != nil {
 		return fmt.Errorf("natshold: begin: %w", err)
 	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
+	defer func() {
+		ending, cancel := context.WithTimeout(ctx, rollbackLimit)
+		defer cancel()
+		_ = tx.Rollback(ending)
+	}()
 	if _, err := tx.Exec(ctx, `set local search_path = pg_catalog, pg_temp`); err != nil {
 		return fmt.Errorf("natshold: set the search path: %w", err)
 	}
@@ -135,7 +141,7 @@ func scanRow(row pgx.Row, extra ...any) (Row, error) {
 		return Row{}, err
 	}
 	if gen < 0 {
-		return Row{}, fmt.Errorf("natshold: the hold row's gen is %d", gen)
+		return Row{}, pgx.ScanArgError{FieldName: "gen", Err: fmt.Errorf("natshold: the hold row's gen is %d", gen)}
 	}
 	out.Gen = uint64(gen)
 	return out, nil
@@ -178,17 +184,6 @@ func (s Store) RowSnapshot(ctx context.Context) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	return snapshot, nil
-}
-
-func (s Store) Row(ctx context.Context) (Row, bool, error) {
-	var row Row
-	var found bool
-	err := s.in(ctx, pgx.ReadOnly, func(tx pgx.Tx) error {
-		var err error
-		row, found, err = s.currentRow(ctx, tx, "")
-		return err
-	})
-	return row, found, err
 }
 
 func moveRefusal(phase, currentHoldID, nextPhase, holdID string, used bool) error {

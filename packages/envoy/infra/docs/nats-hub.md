@@ -527,17 +527,42 @@ of projects of each session on `native`, and the key of the connections' labels.
 stand in. Unset, they stand in the broker's own database, and rows that are there stay.
 
 - **The address.** It is a URL as `BROKER_DATABASE_URL` is, and the broker signs in with it in the same
-  way. The tables stand in the one schema that its `search_path` names, or in `public`. The broker makes
-  them at its start, so its user needs the right to create tables there.
+  way. The tables stand in the one schema that its `search_path` names, or in `public`. Write that name
+  in small letters and without quotes: a start refuses each other name, since Postgres reads `Login` as
+  `login`. The broker makes the tables at its start, so its user needs the right to create tables there.
 - **While that database is away** the broker starts, and hands out secrets and tokens. A login that has
   to be read there is refused. A broker that has not read the database since its start admits the
-  operator alone, `login_database_unread` in `broker_nats_callout_decisions_total`, and tries again
-  every 2 seconds. A start waits 5 seconds for it, so that a rollout does not take logins from the older
-  pods too soon.
+  operator alone, and tries again every 2 seconds. In `broker_nats_callout_decisions_total` it then
+  refuses a service as `login_database_unread`. A session's path is read before that, so a session is
+  refused as `path_try_again` or, with `BROKER_NATS_HOLD_READ=true`, as `hold_unknown`. A start waits 5
+  seconds for the database, so that a rollout does not take logins from the older pods too soon.
+  Each try gives up a connection that does not answer for 5 seconds, and the next one takes a new
+  connection. Only where tables have to be made can a try last longer (below).
 - **Which database is away** is in `broker_nats_callout_reads_total`: `no_answer` under `stop_record`,
   `path`, `project_list` or `label_key` is the login's own database, and under `token` the broker's.
-- **A database that records other migrations** than this release has, as one that a later or another
-  build wrote to, stops the start as the broker's own does.
+- **Where tables have to be made**, at the first start with a database and at a release that adds a
+  table, a try gets 10 minutes. The copies of the broker take one lock for it, so one of them makes the
+  tables and the others wait. If the connection of that one goes silent, all of them wait, and the hub
+  admits the operator alone: a copy is healthy after its first 5 seconds, so a rollout has replaced the
+  older ones by then. In the log each copy that waits has a line `the NATS login's database` with `state`
+  `migrating`, and none with `ready` after it. A restart need not help, since the server can hold the
+  lock for a connection that is gone. End that connection on the database's server. This finds it:
+
+  ```sql
+  select a.pid, a.client_addr, a.state, a.state_change
+  from pg_locks l join pg_stat_activity a using (pid)
+  where l.locktype = 'advisory' and l.objid = 8330001 and l.granted and a.datname = current_database();
+  ```
+
+  `active` says that it still makes the tables: leave it. `idle in transaction`, with a `state_change`
+  that is minutes ago, says that the server waits for a copy that does not answer. Then run
+  `select pg_terminate_backend(<pid>);`. The next copy makes the tables at once, and the others follow.
+  The copy that had the connection may not learn that it is gone, and wait for its 10 minutes: restart
+  the one that still has no line with `ready`.
+- **A database that another build wrote to** stops the start, as the broker's own does, where it records
+  another file for a version that this release has. A later version that this release does not have stops
+  nothing, so a stack can go back to an older release. Where the database is reached only after the
+  start's first 5 seconds, such a refusal is only in the log, and the hub admits the operator alone.
 
 Rows do not follow the setting from one database to the other. So set it before the stack has rows to
 keep, in this order:
@@ -1853,6 +1878,8 @@ Unset, the hub renders one account's users with no step tag, and the auth servic
 nats-server copies the tag into each authorization request, and the auth service places each client where that server's step places it, so while a hub rolls from one step to the next, each server's connections follow its own step (the broker's settings, "The Envoy hub's NATS auth service").
 A step needs `authCallout`, since it places every client the callout admits.
 A step refuses a `clickHouse` user, naming `accountLayout`, the step and the user's index (`users[<i>]`), never its name: the step would write it into `CLIENTS`, where its subscription of every reply inbox would receive every other client's replies, so at a step the event store's reader connects through the auth service, which places it.
+A step also refuses, naming the user, a static user whose publish rules admit catch-up's session subjects, `envoy.catchup.v1.*.session.>`, which only a session's own native user, outside `CLIENTS`, may publish on.
+So before the first hold, a `permissions` user that publishes `>` needs a deny of these subjects beside the four denies every hub requires; a hub with no step asks for no such deny.
 
 Every store sits in `JETSTREAM` at the first hold, and the containment cut moves each into its store account; `envoy_merge_state` and `envoy_private_projects` move into `CISTATE` beside `envoy_ci_state`, and `envoy_consumer_repairs`, the claims of a session consumer's repair, into `STORE` beside `envoy_session_consumers`, where `CLIENTS` imports its key writes and calls but no create of its stream.
 From `CISTATE`, `CLIENTS` imports the private-projects bucket's key writes, which Dispatch makes, and the consumer create of each listing of it.
@@ -1879,7 +1906,7 @@ Set it from the same edge-listener list as the broker's `BROKER_NATS_SERVICES`, 
 It is refused without `accountLayout`.
 With a step, an id that is empty or holds a wildcard, a space or a control character, an id the edge listener refuses (one holding `%`, or one that makes its durable longer than NATS's 255-byte limit), and an id named twice are refused, naming `accountLayoutEdgeMachines[<i>]`, the refused id's index, or for a repeat its second mention's.
 
-Before it writes a step's text, the renderer runs the layout's verifier (`packages/envoy/natslayout/verify`) on that step's declaration with the grants of the hub's static users, and then its own check of the imports the text holds, read back with nats-server's parser; a refusal of either names `accountLayout` with each rule and subject it refuses, and the hub renders nothing.
+Before it writes a step's text, the renderer runs the layout's verifier (`packages/envoy/natslayout/verify`) on that step's declaration with the grants of the hub's static users, and then its own check of the text, read back with nats-server's parser: its imports, and a name of its accounts, exports or imports that nats-server would read as a wildcard; a refusal of either names `accountLayout` with each rule and subject it refuses, and the hub renders nothing.
 At the containment step the verifier judges `natslayout/reviewed`'s cut writer sets, the grants each cut leaves its writers, not the rendered listener grants, which hold more.
 The step's tag is one of the callout's lines, so a change of `accountLayout` rolls the pods through the callout annotation and leaves the deny digest unchanged ([A reload, not a replacement](#a-reload-not-a-replacement)).
 `envoy-infra step-read` runs first in each step's apply ([`envoy-infra barrier-read` and `step-read`](barrier-read.md)).
@@ -1901,7 +1928,8 @@ A `gcp:NatsHub` has no `accountLayout`: no layout step and no barrier capture ru
 - A `clickHouse` user keeps its grant, `ClickHousePermissions()`, the grant the auth service gives the reader's broker-minted credential in every phase, held included.
 
 The held render writes one comment line after the header, `# envoy-infra held render: each static writer holds its held grant until the release render`, and only a text with that line carries the pod annotation `envoy-infra.sjawhar.dev/held-render`, so applying the held render and applying the release render, `heldRender` unset or `false`, each roll the pods; the release render gives every held grant back.
-The deny digest changes with it only where a held grant adds a deny, as `natsgrant.HeldAPI`'s `$JS.API.>` and `$JS.ACK.>` do.
+A held grant keeps every deny of the grant that it replaces, those of the hub's protected consumers among them.
+The deny digest changes with the held render only where a held grant adds a deny, as `natsgrant.HeldAPI`'s `$JS.API.>` and `$JS.ACK.>` do.
 Without `heldRender` the hub writes the release render: no marker line, and every user keeps its own grant.
 It refuses a user whose kind it does not know, naming `heldRender` and the user, since it cannot tell whether that user has a stop path; every user the hub builds carries its kind.
 With a layout step, the verifier judges the held grants.

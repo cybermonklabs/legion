@@ -60,6 +60,33 @@ func (l List) projects() []string {
 
 const same = `(held.access = excluded.access and held.projects = excluded.projects and held.identity = excluded.identity)`
 
+func (s Store) holdStatement() string {
+	return `insert into ` + s.table() + ` as held (session, id, access, projects, identity, ends_at)
+		values ($1, $2, $3, $4, $5, clock_timestamp() + $6::interval)
+		on conflict (session) do update set
+			id = case when ` + same + ` then held.id else excluded.id end,
+			access = excluded.access, projects = excluded.projects, identity = excluded.identity,
+			ends_at = case when ` + same + ` then greatest(held.ends_at, excluded.ends_at) else excluded.ends_at end
+		where ` + same + ` or held.ends_at <= clock_timestamp()
+		returning id`
+}
+
+func (s Store) differsStatement() string {
+	return `select held.projects <> $2, held.access <> $3, held.identity <> $4 from ` + s.table() + ` as held
+		where held.session = $1 and held.ends_at > clock_timestamp()`
+}
+
+// PrepareHold prepares the statements of Hold and Differs on conn, so that a login waits for one answer a
+// statement on it: pgx finds a statement again that was prepared with its text as its name.
+func (s Store) PrepareHold(ctx context.Context, conn *pgx.Conn) error {
+	for _, statement := range []string{s.holdStatement(), s.differsStatement()} {
+		if _, err := conn.Prepare(ctx, statement, statement); err != nil {
+			return fmt.Errorf("sessionlist: prepare the statements of a login: %w", err)
+		}
+	}
+	return nil
+}
+
 // Hold stores l as the session's list for lasts and the reserve, and answers its id. The same list
 // keeps its id and the later end. While another list is held, Hold stores nothing and answers the
 // parts that differ. It answers an id, or the parts, or an error, and never none of them: where the
@@ -79,14 +106,7 @@ func (s Store) Hold(ctx context.Context, session string, l List, lasts time.Dura
 
 func (s Store) store(ctx context.Context, session string, l List, lasts time.Duration) (string, error) {
 	var id string
-	err := s.Pool.QueryRow(ctx, `insert into `+s.table()+` as held (session, id, access, projects, identity, ends_at)
-		values ($1, $2, $3, $4, $5, clock_timestamp() + $6::interval)
-		on conflict (session) do update set
-			id = case when `+same+` then held.id else excluded.id end,
-			access = excluded.access, projects = excluded.projects, identity = excluded.identity,
-			ends_at = case when `+same+` then greatest(held.ends_at, excluded.ends_at) else excluded.ends_at end
-		where `+same+` or held.ends_at <= clock_timestamp()
-		returning id`, session, newID(), l.Access, l.projects(), l.Identity, lasts+reserve).Scan(&id)
+	err := s.Pool.QueryRow(ctx, s.holdStatement(), session, newID(), l.Access, l.projects(), l.Identity, lasts+reserve).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -100,8 +120,7 @@ func (s Store) store(ctx context.Context, session string, l List, lasts time.Dur
 // held or the same one is.
 func (s Store) Differs(ctx context.Context, session string, l List) ([]string, error) {
 	var projects, access, identity bool
-	err := s.Pool.QueryRow(ctx, `select held.projects <> $2, held.access <> $3, held.identity <> $4 from `+s.table()+` as held
-		where held.session = $1 and held.ends_at > clock_timestamp()`, session, l.projects(), l.Access, l.Identity).Scan(&projects, &access, &identity)
+	err := s.Pool.QueryRow(ctx, s.differsStatement(), session, l.projects(), l.Access, l.Identity).Scan(&projects, &access, &identity)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

@@ -10,5 +10,5 @@
 -const same = `(held.access = excluded.access and held.projects = excluded.projects and held.identity = excluded.identity)`
 +const same = `(held.access = excluded.access and held.projects = excluded.projects)`
  
- // Hold stores l as the session's list for lasts and the reserve, and answers its id. The same list
- // keeps its id and the later end. While another list is held, Hold stores nothing and answers the
+ func (s Store) holdStatement() string {
+ 	return `insert into ` + s.table() + ` as held (session, id, access, projects, identity, ends_at)

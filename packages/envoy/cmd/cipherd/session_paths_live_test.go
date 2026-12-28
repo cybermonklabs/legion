@@ -360,12 +360,17 @@ func (p pathSession) admitted(t *testing.T, token, want string) *nats.Conn {
 	t.Helper()
 	var conn *nats.Conn
 	testwait.WithinPolling(t, time.Minute, pathAskEvery, p.name+" to be admitted at the hub", func() bool {
-		unread := p.unreadPaths(t)
+		unread, began := p.unreadPaths(t), time.Now()
 		var err error
-		if conn, err = p.signIn(token); err != nil && !p.refusedUnread(t, unread) {
+		if conn, err = p.signIn(token); err == nil {
+			return true
+		}
+		took := time.Since(began)
+		if !p.refusedUnread(t, unread) {
 			t.Fatalf("%s was refused at the hub: %v", p.name, err)
 		}
-		return err == nil
+		t.Logf("%s signs in again: the auth service refused it path_try_again after %s", p.name, took)
+		return false
 	})
 	t.Cleanup(conn.Close)
 	if got, err := pathOf(conn, p.name); err != nil || got != want {

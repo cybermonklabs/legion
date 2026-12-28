@@ -10,6 +10,9 @@ body: |-
   roll the broker back below this release once it is set: an older one reads its own database.
   `broker_nats_callout_reads_total` counts each database read that a sign-in or a token's mail path
   needs, by `read` and `result`, so an alarm can name the database that does not answer.
+  `BROKER_NATS_PATH_POOL_SIZE` (default 8) and `BROKER_NATS_HOLD_POOL_SIZE` (default 2) take up to 64
+  connections, for a database that stands far from the broker. The broker opens both pools whole at its
+  start and keeps them.
 time: 2026-12-28T06:30:00Z
 custom:
     Issue: INFRA-9351

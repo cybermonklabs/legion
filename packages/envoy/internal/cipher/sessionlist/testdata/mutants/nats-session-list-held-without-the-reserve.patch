@@ -3,12 +3,12 @@
 # must fail: TestAnotherListIsTakenOnceTheLastLoginAndTheReserveAreOver/one-login
 --- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
 +++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
-@@ -86,7 +86,7 @@
- 			access = excluded.access, projects = excluded.projects, identity = excluded.identity,
- 			ends_at = case when `+same+` then greatest(held.ends_at, excluded.ends_at) else excluded.ends_at end
- 		where `+same+` or held.ends_at <= clock_timestamp()
--		returning id`, session, newID(), l.Access, l.projects(), l.Identity, lasts+reserve).Scan(&id)
-+		returning id`, session, newID(), l.Access, l.projects(), l.Identity, lasts).Scan(&id)
+@@ -106,7 +106,7 @@
+ 
+ func (s Store) store(ctx context.Context, session string, l List, lasts time.Duration) (string, error) {
+ 	var id string
+-	err := s.Pool.QueryRow(ctx, s.holdStatement(), session, newID(), l.Access, l.projects(), l.Identity, lasts+reserve).Scan(&id)
++	err := s.Pool.QueryRow(ctx, s.holdStatement(), session, newID(), l.Access, l.projects(), l.Identity, lasts).Scan(&id)
  	if errors.Is(err, pgx.ErrNoRows) {
  		return "", nil
  	}

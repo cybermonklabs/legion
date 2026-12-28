@@ -511,6 +511,28 @@ func TestARestoreStoresThePathWhateverWasStored(t *testing.T) {
 	}
 }
 
+func TestARefusedRestoreStillReplacesAnUnknownWord(t *testing.T) {
+	const session = "example-session"
+	s := fixture(t)
+	move(t, s, restoring, restore("example-other", 1, 1, Native))
+	connect(t, s, session, Legacy)
+	newest := move(t, s, restoring, restore(session, 2, 5, Native))
+	exec(t, s, `update session_paths set path = 'example-later' where session = $1`, session)
+	changed, refused, err := s.Change(t.Context(), restoring, restore(session, 1, 6, Legacy))
+	if err != nil || refused == nil {
+		t.Fatalf("a request with another session's id = %+v, %v; want it refused", changed, err)
+	}
+	if refused.Code != RefusedTransferUsed || refused.Path != string(Native) {
+		t.Errorf("the refusal is %s and names the path %q, want %s and %s", refused.Code, refused.Path, RefusedTransferUsed, Native)
+	}
+	var path, link string
+	scan(t, s, &path, `select path from session_paths where session = $1`, session)
+	scan(t, s, &link, `select link from session_paths where session = $1`, session)
+	if path != string(Native) || link != newest.Change.Link || len(read(t, s, session).Changes) != 1 {
+		t.Errorf("after the refusal %q is stored under the link %s, want the path of the newest change, %s, under its link %s, and no other change", path, link, Native, newest.Change.Link)
+	}
+}
+
 func TestARestoreTakesNoPathFromAChangeToAnUnknownWord(t *testing.T) {
 	const session = "example-session"
 	step := ChangeRequest{Session: session, From: FromNone, To: string(Legacy), By: "example-operator", Operator: true}

@@ -57,10 +57,13 @@ func TestARecordThatDoesNotReadIsNoAnswerThatIsMissing(t *testing.T) {
 		refused bool
 	}{
 		"as-stored":                      {request: `request`, refused: false},
+		"a-null-session":                 {request: `jsonb_set(request, '{session}', 'null')`, refused: true},
 		"a-request-of-no-shape":          {request: `'"example"'`, refused: true},
 		"a-client-not-known":             {request: `jsonb_set(request, '{client_id}', '"example-client"')`, refused: true},
 		"a-claim-of-another-type":        {request: `jsonb_set(request, '{session,extra,projects}', '["ACME"]')`, refused: true},
 		"introspectors-that-do-not-read": {request: `jsonb_set(request, '{session,extra,` + oauthwire.ClaimIntrospectors + `}', '7')`},
+		"bound-to-another-reader-with-a-claim-of-another-type": {request: `jsonb_set(jsonb_set(request, '{session,extra,` + oauthwire.ClaimIntrospectors +
+			`}', '"example-reader@example-project.iam.gserviceaccount.com"'), '{session,extra,projects}', '["ACME"]')`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

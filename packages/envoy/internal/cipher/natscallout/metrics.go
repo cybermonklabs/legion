@@ -5,6 +5,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -24,8 +26,9 @@ const (
 // ReadResult is how a read ended.
 type ReadResult string
 
-// NoAnswer is also a database that answers with an error or too late. BadRow is a row that this
-// release does not take: one that does not verify, or that holds a word it does not know.
+// NoAnswer is also a database that answers with an error or too late. BadRow is a row that came and
+// that this release does not take: one that does not read, that does not verify, or that holds a word
+// it does not know.
 const (
 	ReadOK   ReadResult = "ok"
 	NoAnswer ReadResult = "no_answer"
@@ -72,8 +75,8 @@ func NewMetrics(registry *metrics.Registry) *Metrics {
 		reads: registry.NewCounter("broker_nats_callout_reads_total",
 			"Database reads of a sign-in at the hub or of a token's mail path, by read (token, stop_record, path, project_list, label_key) and "+
 				"result: ok (the database answered, whatever follows for the sign-in), no_answer (it could not be reached, was not in "+
-				"time or answered with an error), no_row (the row that has to be there is missing) and bad_row (the row does not pass "+
-				"its check). token stands in the broker's own database, the others in the login's."),
+				"time or answered with an error), no_row (the row that has to be there is missing) and bad_row (the row came, and it "+
+				"does not read or does not pass its check). token stands in the broker's own database, the others in the login's."),
 	}
 	for _, of := range readResults {
 		for _, result := range of.results {
@@ -96,7 +99,8 @@ func (m *Metrics) CountRead(read Read, result ReadResult) {
 }
 
 // Reading is called before a read under ctx. What it returns is called once the read has ended, with
-// the result of an answer or with the read's error, which counts as NoAnswer. A read is not counted
+// the result of an answer or with the read's error, which counts as BadRow where a row came and did
+// not scan, and else as NoAnswer. A read is not counted
 // where ctx had ended before it began, or where it failed since the caller left: neither says
 // anything about the database.
 func (m *Metrics) Reading(ctx context.Context, read Read) (ended func(answered ReadResult, err error)) {
@@ -104,6 +108,8 @@ func (m *Metrics) Reading(ctx context.Context, read Read) (ended func(answered R
 	return func(answered ReadResult, err error) {
 		switch {
 		case late, err != nil && errors.Is(ctx.Err(), context.Canceled):
+		case errors.As(err, new(pgx.ScanArgError)):
+			m.CountRead(read, BadRow)
 		case err != nil:
 			m.CountRead(read, NoAnswer)
 		default:

@@ -2,6 +2,7 @@ package sessionpath
 
 import (
 	"encoding/hex"
+	"fmt"
 	"net/url"
 	"reflect"
 	"strings"
@@ -32,6 +33,85 @@ func fixture(t *testing.T) Store {
 	}
 	t.Cleanup(pool.Close)
 	return Store{Pool: pool, Schema: parsed.Query().Get("search_path")}
+}
+
+func oneConnectionThatWaitsForTheDisk(t *testing.T, s Store) Store {
+	t.Helper()
+	address, err := url.Parse(s.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatal("the test database's URL does not parse")
+	}
+	query := address.Query()
+	query.Set("pool_max_conns", "1")
+	query.Set("synchronous_commit", "on")
+	address.RawQuery = query.Encode()
+	pool, err := testpool.NewPool(t.Context(), address.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return Store{Pool: pool, Schema: s.Schema}
+}
+
+func logWrites(t *testing.T, s Store) (writes int) {
+	t.Helper()
+	exec(t, s, `select pg_stat_force_next_flush()`)
+	scan(t, s, &writes, `select coalesce(sum(writes), 0) from pg_stat_get_backend_io(pg_backend_pid()) where object = 'wal'`)
+	return writes
+}
+
+func TestTheReadOfASignInWaitsForNoDiskAndEachWriteAfterItDoes(t *testing.T) {
+	t.Parallel()
+	const times = 50
+	beside := fixture(t)
+	s := oneConnectionThatWaitsForTheDisk(t, beside)
+	signIn := func(t *testing.T) { connect(t, s, "example-session", Legacy) }
+	signIn(t)
+	before := logWrites(t, s)
+	for range times {
+		signIn(t)
+	}
+	t.Run("the-read", func(t *testing.T) {
+		if waited := logWrites(t, s) - before; waited > times/10 {
+			t.Errorf("%d sign-ins on a stored path waited for the log %d times, want almost none", times, waited)
+		}
+	})
+	stored := func(t *testing.T, session string) { connect(t, beside, session, Legacy) }
+	for name, row := range map[string]struct {
+		before func(t *testing.T, session string)
+		write  func(t *testing.T, session string, n int)
+	}{
+		"a-first-path": {nil, func(t *testing.T, session string, _ int) { connect(t, s, session, Legacy) }},
+		"a-move": {stored, func(t *testing.T, session string, n int) {
+			move(t, s, offered, change(session, 100+n, Legacy, Native))
+		}},
+		"the-operators-path-for-a-session-without-one": {nil, func(t *testing.T, session string, _ int) {
+			move(t, s, offered, ChangeRequest{Session: session, From: FromNone, To: string(Legacy), By: "example-operator", Operator: true})
+		}},
+		"the-operators-step-of-a-restore": {stored, func(t *testing.T, session string, n int) {
+			move(t, s, restoring, restore(session, 200+n, 1, Native))
+		}},
+		"a-note-of-what-a-program-can-run": {stored, func(t *testing.T, session string, _ int) {
+			admit(t, s, offered, Login{Session: session, Holder: owner, Told: Told{Path: Legacy}, Programs: []Path{Legacy}})
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			session := func(n int) string { return fmt.Sprintf("example-%s-%d", name, n) }
+			if row.before != nil {
+				for n := range times {
+					row.before(t, session(n))
+				}
+			}
+			before := logWrites(t, s)
+			for n := range times {
+				signIn(t)
+				row.write(t, session(n), n)
+			}
+			if waited := logWrites(t, s) - before; waited < times/2 {
+				t.Errorf("%d of them, each after a sign-in on the same connection, waited for the log %d times, want each to wait", times, waited)
+			}
+		})
+	}
 }
 
 func exec(t *testing.T, s Store, sql string, args ...any) {
@@ -681,6 +761,11 @@ func TestASuccessorReadsNoPathOfAnotherPersonsSession(t *testing.T) {
 	request.Holder = owner
 	if told, err := s.Tell(t.Context(), offered, request); err == nil {
 		t.Fatalf("for its own person Tell = %+v, want an error", told)
+	}
+	alone := request
+	alone.Programs = []Path{Legacy}
+	if told := tell(t, s, offered, alone); told != (Told{Path: Legacy}) {
+		t.Fatalf("for a program that can run legacy alone Tell = %+v, want legacy", told)
 	}
 	stored(t, s, "example-successor", StoredNone)
 	exec(t, s, `update session_paths set path = 'native'`)

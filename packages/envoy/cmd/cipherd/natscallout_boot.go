@@ -56,7 +56,7 @@ func migratedSchema(ctx context.Context, st *store.Store) (string, error) {
 
 func holdRoutes(cfg config.Config, login *loginDatabase, services []config.NATSService, tokens natscallout.PlatformTokens, apiCallers []identity.CallerVerifier, floor *signedrecord.Floor) api.NATSHold {
 	hold := api.NATSHold{
-		Store: natshold.Store{Pool: login.Pool, Schema: login.schema}, Keys: cfg.NATS.HoldSigningKeys, RowFloor: floor,
+		Store: natshold.Store{Pool: login.Pool, Schema: login.Schema}, Keys: cfg.NATS.HoldSigningKeys, RowFloor: floor,
 		Readers: cfg.NATSHoldReaders, HoldRead: cfg.NATS.HoldRead,
 	}
 	if len(cfg.NATSHoldReaders) > 0 {
@@ -66,17 +66,6 @@ func holdRoutes(cfg config.Config, login *loginDatabase, services []config.NATSS
 		hold.OperatorToken, hold.OperatorAccount, hold.OperatorIssuers = tokens.Verify, operator.Account, operator.Issuers
 	}
 	return hold
-}
-
-func openPool(st *store.Store, use string, size int) (*pgxpool.Pool, error) {
-	cfg := st.Pool.Config().Copy()
-	cfg.MaxConns = int32(size)
-	cfg.MinConns, cfg.MinIdleConns = 0, 0
-	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
-	if err != nil {
-		return nil, fmt.Errorf("open the connection pool of %s: %w", use, err)
-	}
-	return pool, nil
 }
 
 func holdReader(pool *pgxpool.Pool, schema string) func(ctx context.Context) (natshold.Reading, bool, error) {

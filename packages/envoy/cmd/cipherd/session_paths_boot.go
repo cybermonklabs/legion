@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
@@ -17,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/natsgrant"
 )
-
-const sessionPathPoolSize = 8
 
 var nativeGrantBuild string
 
@@ -65,6 +64,15 @@ type sessionPaths struct {
 	rules   sessionpath.Rules
 	text    string
 	metrics *natscallout.Metrics
+}
+
+func preparesASignIn(schema string) func(context.Context, *pgx.Conn) error {
+	return func(ctx context.Context, conn *pgx.Conn) error {
+		if err := (sessionpath.Store{Schema: schema}).PrepareAdmit(ctx, conn); err != nil {
+			return err
+		}
+		return sessionlist.Store{Schema: schema}.PrepareHold(ctx, conn)
+	}
 }
 
 func newSessionPaths(pool *pgxpool.Pool, schema string, settings config.NATSSessionPaths, metrics *natscallout.Metrics) sessionPaths {

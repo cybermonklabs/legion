@@ -12,12 +12,18 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+const rollbackLimit = time.Second
+
 func (s Store) in(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) (commit bool, err error)) error {
 	tx, err := s.Pool.BeginTx(ctx, options)
 	if err != nil {
 		return fmt.Errorf("sessionpath: begin: %w", err)
 	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
+	defer func() {
+		ending, cancel := context.WithTimeout(ctx, rollbackLimit)
+		defer cancel()
+		_ = tx.Rollback(ending)
+	}()
 	if _, err := tx.Exec(ctx, `set local search_path = pg_catalog, pg_temp`); err != nil {
 		return fmt.Errorf("sessionpath: set the search path: %w", err)
 	}

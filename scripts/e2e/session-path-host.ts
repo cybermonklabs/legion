@@ -42,9 +42,10 @@ interface Presented {
   readonly problem: string;
   readonly listDiffers: string;
   readonly trade: number;
+  readonly tradedAtMs: number;
 }
 
-const NO_TOKEN: Presented = { path: "", problem: "", listDiffers: "", trade: 0 };
+const NO_TOKEN: Presented = { path: "", problem: "", listDiffers: "", trade: 0, tradedAtMs: 0 };
 
 function tell(event: HostEvent, details: object = {}): void {
   console.log(JSON.stringify({ event, ...details }));
@@ -88,6 +89,7 @@ const given = (token: BrokerToken): NatsToken => {
       problem: token.pathProblem,
       listDiffers: token.listDiffers,
       trade: trades.size + 1,
+      tradedAtMs: clientTime(),
     });
   }
   const renewsAt = client.renewalOf(token);

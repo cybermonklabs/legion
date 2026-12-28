@@ -10,6 +10,7 @@ go_library(
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/pgdsn",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
@@ -17,11 +18,22 @@ go_library(
 go_test(
     name = "logindb_test",
     size = "small",
-    srcs = ["logindb_test.go"],
+    srcs = [
+        "logindb_test.go",
+        "pool_test.go",
+        "silent_test.go",
+    ],
     services = ["postgres"],
     deps = [
         ":logindb",
+        "//packages/envoy/internal/cipher/natshold",
+        "//packages/envoy/internal/cipher/sessionpath",
+        "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_stretchr_testify//require",
     ],
 )

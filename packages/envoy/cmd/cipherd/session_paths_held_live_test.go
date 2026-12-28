@@ -35,8 +35,35 @@ type heldRead struct {
 }
 
 type databaseReads struct {
+	trips atomic.Int64
+
 	mu   sync.Mutex
 	next *heldRead
+	open map[*atomic.Bool]bool
+}
+
+func (d *databaseReads) opened() (silent *atomic.Bool, ended func()) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.open == nil {
+		d.open = map[*atomic.Bool]bool{}
+	}
+	silent = &atomic.Bool{}
+	d.open[silent] = true
+	return silent, func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		delete(d.open, silent)
+	}
+}
+
+func (d *databaseReads) silenceEachOpenConnection() (silenced int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for silent := range d.open {
+		silent.Store(true)
+	}
+	return len(d.open)
 }
 
 func (d *databaseReads) hold(statement ...string) *heldRead {
@@ -109,19 +136,21 @@ func (d *databaseReads) pass(ctx context.Context, process int, client net.Conn, 
 		_ = client.Close()
 		_ = server.Close()
 	})()
+	silent, ended := d.opened()
+	defer ended()
 	var held atomic.Pointer[heldRead]
 	asked := make(chan struct{})
 	go func() {
 		defer close(asked)
 		defer server.Close()
-		d.passQuestions(client, server, &held)
+		d.passQuestions(client, server, &held, silent)
 	}()
-	passAnswers(ctx, process, server, client, &held)
+	d.passAnswers(ctx, process, server, client, &held, silent)
 	_ = client.Close()
 	<-asked
 }
 
-func (d *databaseReads) passQuestions(client io.Reader, server io.Writer, held *atomic.Pointer[heldRead]) {
+func (d *databaseReads) passQuestions(client io.Reader, server io.Writer, held *atomic.Pointer[heldRead], silent *atomic.Bool) {
 	in := bufio.NewReader(client)
 	message, err := postgresMessage(in, false)
 	statements := map[string]string{}
@@ -138,13 +167,16 @@ func (d *databaseReads) passQuestions(client io.Reader, server io.Writer, held *
 				held.Store(read)
 			}
 		}
+		if silent.Load() {
+			continue
+		}
 		if _, err := server.Write(message); err != nil {
 			return
 		}
 	}
 }
 
-func passAnswers(ctx context.Context, process int, server io.Reader, client io.Writer, held *atomic.Pointer[heldRead]) {
+func (d *databaseReads) passAnswers(ctx context.Context, process int, server io.Reader, client io.Writer, held *atomic.Pointer[heldRead], silent *atomic.Bool) {
 	const readyForQuery = 'Z'
 	out := bufio.NewReader(server)
 	var answer []byte
@@ -154,6 +186,9 @@ func passAnswers(ctx context.Context, process int, server io.Reader, client io.W
 			return
 		}
 		answer = append(answer, message...)
+		if message[0] == readyForQuery {
+			d.trips.Add(1)
+		}
 		if read := held.Load(); read != nil {
 			if message[0] != readyForQuery {
 				continue
@@ -166,8 +201,10 @@ func passAnswers(ctx context.Context, process int, server io.Reader, client io.W
 				return
 			}
 		}
-		if _, err := client.Write(answer); err != nil {
-			return
+		if !silent.Load() {
+			if _, err := client.Write(answer); err != nil {
+				return
+			}
 		}
 		answer = answer[:0]
 	}
