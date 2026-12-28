@@ -186,7 +186,7 @@ A close written by a release older than the first one that answers `as_of` recor
 A shadow gives every row its table held at the cut, so a statement that keeps few of them first picks those by a test of the present rows, and then reads only the picked rows at the cut.
 The pick can hold a row too many, which the statement's own test of the row at the cut leaves out, and never one too few.
 `GET /api/v1/asks/open` picks the asks that are open now, that closed after the cut by their row's own time, or that `since` can count (`asof.OpenAskCandidates`).
-A row's time is a server's clock and an event's is the database's, so the pick keeps an ask whose row closed up to an hour before the cut.
+A row's time can be a server's clock, and an event's is the database's, so the pick keeps an ask whose row closed up to an hour before the cut.
 `GET /api/v1/agents/{session_id}/answers` picks the comments and messages with an attempt to that session (`asof.PostsAttemptedTo`).
 The state of a delivery attempt comes from its newest receipt at the cut, which the comment's id finds through `events_comment_receipts` and the message's through `events_message_copy`.
 So the events of other kinds on an issue, and the attempts on other posts, add no work to either read.
