@@ -44,12 +44,19 @@ func TestARequestReadsTheIssueAtAnEdgesEndByItsKey(t *testing.T) {
 				planned++
 				plan := explaintest.AnalyzedPlanUnder(t, ctx, request.Pool, statement.SQL,
 					[]string{"set local enable_seqscan = off", "set local enable_hashjoin = off", "set local enable_mergejoin = off"}, statement.Args...)
+				reads := 0
 				for _, node := range explaintest.Nodes(t, plan) {
-					reads := node.Relation == "issues" && node.Type != "Bitmap Heap Scan" || strings.HasPrefix(node.Index, "issues_")
-					if reads && !strings.Contains(node.IndexCond, "(key = ") && !strings.Contains(node.IndexCond, "(parent_key = ") {
+					if (node.Relation != "issues" || node.Type == "Bitmap Heap Scan") && !strings.HasPrefix(node.Index, "issues_") {
+						continue
+					}
+					reads++
+					if !strings.Contains(node.IndexCond, "(key = ") && !strings.Contains(node.IndexCond, "(parent_key = ") {
 						t.Errorf("the edges %s of a %s (whole documents %t) read issues by %s with the condition %q, want its key or its parent's",
 							direction, read.Kind, read.WholeDocuments, node, node.IndexCond)
 					}
+				}
+				if reads == 0 {
+					t.Errorf("the edges %s of a %s (whole documents %t) are checked against no issue", direction, read.Kind, read.WholeDocuments)
 				}
 			}
 			if planned != 1 {
