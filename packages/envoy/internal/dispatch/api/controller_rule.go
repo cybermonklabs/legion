@@ -64,6 +64,7 @@ func (s *server) admitController(r *http.Request, route apiRoute, caller model.A
 	if !addressed || !provesControllerSession(caller) {
 		return r, false, nil
 	}
+	defer authTimeOf(r.Context()).span()()
 	pool, err := s.readyPool()
 	if err != nil {
 		return r, false, err

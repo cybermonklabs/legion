@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -113,12 +114,92 @@ func TestServeSendsNoDraftOnceTheRunIsDone(t *testing.T) {
 	}
 }
 
-// A run that never ends ends its stream at the stream's bound, with one end frame.
+// A run that never ends ends its stream at the stream's bound, with one end frame after the drafts,
+// also where its draft changes at every read.
 func TestServeEndsAtItsBound(t *testing.T) {
 	t.Parallel()
 	got, _ := served(t, time.Second, read{draft: `{"body":"Ship"}`})
 	if want := []string{`draft {"body":"Ship"}`, `end {}`}; !slices.Equal(got, want) {
 		t.Errorf("the frames = %q, want %q", got, want)
+	}
+	got, _ = served(t, 400*time.Millisecond, read{draft: `{"body":"Ship"}`}, read{draft: `{"body":"Ship it"}`}, read{draft: `{"body":"Hold"}`}, read{draft: `{"body":"Hold it"}`})
+	if want := []string{`draft {"body":"Ship"}`, `draft {"body":"Ship it"}`, `end {}`}; !slices.Equal(got, want) {
+		t.Errorf("a draft that changes at every read: the frames = %q, want %q", got, want)
+	}
+}
+
+type heldReader struct {
+	*httptest.ResponseRecorder
+	atHeader bool
+	hold     func()
+}
+
+func (r heldReader) Write(p []byte) (int, error) {
+	if !r.atHeader {
+		defer r.hold()
+	}
+	return r.ResponseRecorder.Write(p)
+}
+
+func (r heldReader) Flush() {
+	if r.atHeader {
+		r.hold()
+	}
+}
+
+type unwrapOnly struct{ http.ResponseWriter }
+
+func (w unwrapOnly) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// A client that holds the stream gets no frame that no read permitted. The first flush sends the
+// header, which waits for the rest of the request's body, so it comes before the first read. A
+// client that takes a draft past the stream's bound gets the end from a read of its own: one that
+// fails sends none.
+//
+// Controls: a stream that flushes its header with its first frame sends the draft that was read
+// before the wait, as does one that finds no Flush on a writer that has Unwrap alone, which a
+// request that asks for a websocket's upgrade gets; and one that sends the end of the bound with the
+// draft of the same read sends it here.
+func TestServeSendsNothingThatNoReadPermitted(t *testing.T) {
+	t.Parallel()
+	const draft, end = "event: draft\ndata: {\"body\":\"Ship\"}\n\n", "event: end\ndata: {}\n\n"
+	for _, row := range []struct {
+		name        string
+		holdsHeader bool
+		unwraps     bool
+		ends        bool
+		reads       int
+		want        string
+	}{
+		{name: "the sign-in ends while the client holds the header", holdsHeader: true, ends: true, reads: 1, want: ""},
+		{name: "the sign-in ends while the client holds the header, sent through a writer that has Unwrap alone", holdsHeader: true, unwraps: true, ends: true, reads: 1, want: ""},
+		{name: "the sign-in ends while the client takes a draft past the bound", ends: true, reads: 2, want: draft},
+		{name: "the client takes a draft past the bound and is still signed in", reads: 2, want: draft + end},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC))
+			fake.MoveAtEachArm(t)
+			ended := false
+			hold := sync.OnceFunc(func() { ended = row.ends; fake.Advance(time.Minute) })
+			client := heldReader{httptest.NewRecorder(), row.holdsHeader, hold}
+			var writer http.ResponseWriter = client
+			if row.unwraps {
+				writer = unwrapOnly{client}
+			}
+			reads := 0
+			draftstream.Serve(writer, httptest.NewRequest(http.MethodGet, "/", nil), draftstream.Options{Poll: 200 * time.Millisecond, Bound: time.Minute, Clock: fake},
+				func(context.Context) (json.RawMessage, bool, error) {
+					reads++
+					if ended {
+						return nil, false, errors.New("the reader's sign-in has ended")
+					}
+					return json.RawMessage(`{"body":"Ship"}`), false, nil
+				})
+			if got := client.Body.String(); got != row.want || reads != row.reads {
+				t.Errorf("the stream read its run %d times and sent %q, want %d and %q", reads, got, row.reads, row.want)
+			}
+		})
 	}
 }
 

@@ -34,7 +34,7 @@ func (s *server) browserPrincipal(r *http.Request, person string) (principal aut
 	if !served {
 		return auth.Principal{}, false, false, nil
 	}
-	principal, verified, err = principals.Principal(r, person)
+	principal, verified, err = TimePrincipal(principals, r, person)
 	return principal, verified, true, err
 }
 
