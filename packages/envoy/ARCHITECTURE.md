@@ -229,6 +229,10 @@ The four share one module, which pins their dependency versions, and one image; 
 - Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
 
+- A check state is published from an answer, never from a failure to get one.
+  When a read of CI returns an error, the settler keeps the last published state and tries again, since publishing `unknown` and then the same state again floods every reader of the event log.
+  A CI record that is missing or overflowed is an answer, and its `unknown` is published.
+
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
