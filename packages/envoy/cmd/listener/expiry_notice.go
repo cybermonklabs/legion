@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -135,7 +137,14 @@ func (m *sessionRelays) expiryTold(ctx context.Context, sessionID string, key se
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	defer cancel()
 	if err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
-		if entry, err := m.sessions.RefreshFromLeader(ctx, sessionID); err == nil && !entry.ConfirmsGap && record.Expiry != nil {
+		entry, err := m.sessions.RefreshFromLeader(ctx, sessionID)
+		if errors.Is(err, nats.ErrKeyNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !entry.ConfirmsGap && record.Expiry != nil {
 			record.Expiry.Confirm(key)
 		}
 		return nil

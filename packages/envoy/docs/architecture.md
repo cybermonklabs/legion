@@ -1223,13 +1223,13 @@ The listener logs one INFO line for each new notice, `listener tells a session o
   A front gap has a notice of its own beside one that is silent.
 
 - Any other client is told once: the notice ends when the frame is published, or when the answer has left the listener with the client still connected (`writeToldAnswer`).
+  The answer carries its length, so the client has all of it before the listener records the telling, however long that takes.
   An answer that fails after it was buffered ends nothing, and the next registration tells the notice again.
   A listener that stops before it has recorded the telling, or cannot record it, tells the notice again too.
 
 The session's entry says whether its client confirms (`SessionEntry.ConfirmsGap`), and the relay reads it there.
 Each registration writes it before any relay can start for the new client, whether the registration's call starts it, the entry's own change or a consumer's create that lands late.
 So the first frame after a new client's registration has its key where the relay's listener has that entry, and an older client that takes the session over ends the repeats.
-Until its registration is written, a new client counts as one that does not confirm.
 A listener whose copy of the entry is behind sends that frame without the key, and the notice stands: it ends as told only where the entry at the session bucket's leader says that the client does not confirm (`expiryTold`).
 Such a client can be told twice, the first time without the key.
 A role claim's rewrite of the entry keeps it.
