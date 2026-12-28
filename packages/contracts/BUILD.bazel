@@ -237,6 +237,7 @@ filegroup(
         "fixtures/envelope-without-role.json",
         "fixtures/envoy-session-no-interests.json",
         "fixtures/github-named-only-follow.json",
+        "fixtures/launcher/lines.json",
         "fixtures/relay-too-large-notice.json",
         "fixtures/relayed-per-session-form-frames.json",
         "fixtures/session-grant.json",
