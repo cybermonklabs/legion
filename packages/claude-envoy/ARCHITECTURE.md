@@ -43,7 +43,10 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Failed writes return items to the inbox, and startup preserves unresolved handoffs owned by the same parent across Envoy and lifecycle restarts.
   Before accepting a person's managed message, Envoy retains the exact keyed Dispatch request and any known wait target in the private parent-thread journal.
   After restart, the same authenticated session can use Dispatch's retained response, after checking the accepted message, attempt, and session.
-  An acceptance without its original response remains pending because the card and the current Dispatch record can show different words.
+  If Dispatch answers that request only with "already accepted", the message comes as a card, once.
+  Nobody was shown it, and more tries would end in a notice with its summary.
+  A kept handoff serves only the event that it was made for.
+  So a Retry of a taken message, which Dispatch refuses, comes as a card of its own.
   Before inbox staging, Envoy transfers the accepted body and its wait target to one native client ID, which a server take keeps across fallback and restart.
   Receipt setup finishes before the queue attempt becomes durable.
   Envoy opens the journal on several connections from one thread, so a write transaction there never gives up the thread before it ends: a second one would block the thread that has to commit the first.
