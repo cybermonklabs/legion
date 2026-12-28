@@ -310,7 +310,7 @@ func (s *server) judgeLensInvocation(ctx context.Context, q queryer, caller rule
 	if _, err := graphstore.VisibilityFor(input.Visibility, caller.actor); err != nil {
 		return nil, err
 	}
-	key, reader := step.path.PathValue("key"), caller.actor.Recorded()
+	key, reader := step.path.PathValue("key"), boundReader(ctx, caller.actor, caller.viewer).Reader()
 	invocation, err := readLensInvocation(ctx, q, reader, key, input)
 	if err != nil {
 		return nil, missingNodeUnreadable(err)

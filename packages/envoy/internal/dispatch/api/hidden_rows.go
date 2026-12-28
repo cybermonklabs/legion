@@ -5,6 +5,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -41,7 +42,7 @@ func (s *server) callerReadsRow(r *http.Request, caller model.Actor, of projectP
 	if err != nil {
 		return false, err
 	}
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		viewer = *model.ServerViewer
 	}
 	found, sees, err := readSightRow(r.Context(), s.deps.Store.Pool, of, r, viewer)

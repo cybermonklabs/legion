@@ -81,7 +81,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			return
 		}
 		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: seen, Documents: true}
-		if !resolved || viewerSeesEveryRow(seen) {
+		if !resolved || access.SeesEveryRow(seen) {
 			viewer.Projects = *model.ServerViewer
 		}
 		missing, err := s.resolveShortIDs(r.Context(), s.deps.Store.Pool, entry, r, r.SetPathValue, id, blockID, actor.Recorded(), viewer)
@@ -158,7 +158,7 @@ func (s *server) resolveStepPrefixes(ctx context.Context, q queryer, caller rule
 		return true, nil
 	}
 	viewer := refs.Viewer{Human: caller.human, Origins: s.deps.Origins, Projects: caller.viewer}
-	if viewerSeesEveryRow(caller.viewer) {
+	if access.SeesEveryRow(caller.viewer) {
 		viewer.Projects = *model.ServerViewer
 	}
 	if id != "" && step.linked != (refs.Scope{}) {

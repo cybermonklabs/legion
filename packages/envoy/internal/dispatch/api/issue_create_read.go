@@ -107,7 +107,7 @@ func (s *server) readIssueCreate(ctx context.Context, q queryer, caller issueWri
 				return issueCreate{}, pgx.ErrNoRows
 			}
 		}
-		if !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, input.Project) {
+		if !access.SeesEveryRow(viewer) && !slices.Contains(viewer.Sees, input.Project) {
 			return issueCreate{}, pgx.ErrNoRows
 		}
 	}
