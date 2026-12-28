@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -35,7 +35,7 @@ func markdownRows(markdown string) func(t *testing.T) [][]byte {
 			t.Fatalf("parse the shape: %v", err)
 		}
 		doc := crdt.New()
-		return [][]byte{docstest.Transact(doc, func(txn *crdt.Transaction) {
+		return [][]byte{docspeer.Transact(doc, func(txn *crdt.Transaction) {
 			if err := pmdoc.Update(txn, doc.GetXmlFragment(fragmentName), tree); err != nil {
 				t.Errorf("write the shape: %v", err)
 			}
@@ -49,13 +49,13 @@ func alternateRows(n int) func(t *testing.T) [][]byte {
 	return func(t *testing.T) [][]byte {
 		doc := crdt.New()
 		run := crdt.NewYXmlText()
-		insert := docstest.Transact(doc, func(txn *crdt.Transaction) {
+		insert := docspeer.Transact(doc, func(txn *crdt.Transaction) {
 			paragraph := crdt.NewYXmlElement("paragraph")
 			doc.GetXmlFragment(fragmentName).InsertElement(txn, 0, paragraph)
 			paragraph.InsertText(txn, 0, run)
 			run.Insert(txn, 0, strings.Repeat("ab", n/2), nil)
 		})
-		deletes := docstest.Transact(doc, func(txn *crdt.Transaction) {
+		deletes := docspeer.Transact(doc, func(txn *crdt.Transaction) {
 			for at := n - 1; at > 0; at -= 2 {
 				run.Delete(txn, at, 1)
 			}
