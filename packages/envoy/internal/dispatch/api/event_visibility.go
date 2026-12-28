@@ -138,7 +138,7 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 		}
 		listed, receivers, titled = append(listed, named.listed...), append(receivers, named.receivers...), append(titled, named.titled...)
 		raw, _ := event.Payload.(json.RawMessage)
-		if agents, err = appendEventAgents(agents, event, raw, named.listed); err != nil {
+		if agents, err = appendEventAgents(agents, event, raw, slices.Concat(named.listed, named.receivers)); err != nil {
 			return eventReader{}, fmt.Errorf("decode event %d: %w", event.ID, err)
 		}
 		for _, post := range namedPosts(raw) {
