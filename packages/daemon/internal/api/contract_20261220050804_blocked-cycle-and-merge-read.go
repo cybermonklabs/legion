@@ -25,7 +25,7 @@ import (
 // knows no such word, so the daemon serves the row's `reason` as `tree_closed`, with its `heldBy`,
 // the root (shaping.go's heldReasonStandIn), the one of the two that is true in both windows: a
 // value strip that reads the word's arrival from answers.go's EnumeratedFields, to which this
-// entry adds it, and follows the contract the caller states, else its pod's lowest:
+// entry adds it, and follows the contract the caller states:
 // `withoutUnadmittedHeldWords`, 219's frozen row of shaping.go's `valueStrips`, so this entry adds
 // no strip of its own. `tree_closed` arrived with the field at heldContract, so every reader that
 // knows `admission.held` admits it.

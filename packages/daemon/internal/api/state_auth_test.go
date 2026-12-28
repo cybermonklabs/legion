@@ -33,7 +33,7 @@ func (c countedSource) State(ctx context.Context, tx pgx.Tx) (State, []supervise
 	return c.fakeSource.State(ctx, tx)
 }
 
-func (c countedSource) ObservedState(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
+func (c countedSource) ObservedState(ctx context.Context, tx pgx.Tx) (State, error) {
 	c.reads.Add(1)
 	return c.fakeSource.ObservedState(ctx, tx)
 }

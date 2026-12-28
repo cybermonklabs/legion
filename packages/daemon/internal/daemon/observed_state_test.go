@@ -414,13 +414,12 @@ func TestTheObservedViewIsTheFullStatesObservedPart(t *testing.T) {
 	r := newObservedRig(t)
 	var full api.State
 	var observed api.State
-	var fullClaims, observedClaims []supervise.Claim
 	r.readOnly(t, func(ctx context.Context, tx pgx.Tx) {
 		var err error
-		if full, fullClaims, err = r.src.State(ctx, tx); err != nil {
+		if full, _, err = r.src.State(ctx, tx); err != nil {
 			t.Fatalf("read the full state: %v", err)
 		}
-		if observed, observedClaims, err = r.src.ObservedState(ctx, tx); err != nil {
+		if observed, err = r.src.ObservedState(ctx, tx); err != nil {
 			t.Fatalf("read the observed view: %v", err)
 		}
 	})
@@ -433,17 +432,6 @@ func TestTheObservedViewIsTheFullStatesObservedPart(t *testing.T) {
 	}
 	fullAdmission.Slots = nil
 	sameJSON(t, "the admission block but its slots", fullAdmission, observed.Admission)
-	tokens := func(claims []supervise.Claim) []claim.Token {
-		listed := make([]claim.Token, len(claims))
-		for i, current := range claims {
-			listed[i] = current.Token
-		}
-		return listed
-	}
-	if got, want := tokens(observedClaims), tokens(fullClaims); len(want) == 0 || !slices.Equal(got, want) {
-		t.Errorf("the observed read answers the claims %v, the full read %v: the route places its caller by the claims of the snapshot it serves", got, want)
-	}
-
 	fullKeys, observedKeys := slices.Sorted(maps.Keys(full.Issues)), slices.Sorted(maps.Keys(observed.Issues))
 	if !slices.Equal(fullKeys, observedKeys) {
 		t.Fatalf("the observed view lists %v, the full state %v", observedKeys, fullKeys)
@@ -533,7 +521,7 @@ func TestTheObservedViewIsOneSnapshot(t *testing.T) {
 
 	read := func(tx pgx.Tx) (phase.Phase, int64) {
 		t.Helper()
-		observed, _, err := r.src.ObservedState(ctx, tx)
+		observed, err := r.src.ObservedState(ctx, tx)
 		if err != nil {
 			t.Fatalf("read the observed view: %v", err)
 		}

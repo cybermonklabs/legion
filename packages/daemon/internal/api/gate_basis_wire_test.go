@@ -71,7 +71,6 @@ func TestACallerBelowTheGateBasisContractIsServedNoTreeRunsAndNoStepOnABasis(t *
 	}{
 		{name: "a caller stating the contract just below", remote: operator, claims: podClaims(DaemonAPIVersion()), stated: entryNumber(gateBasisContract) - 1},
 		{name: "a caller stating shapedAnswersContract", remote: operator, claims: podClaims(DaemonAPIVersion()), stated: shapedAnswersContract},
-		{name: "a pod at pauseContract", remote: statePodAddr + ":41000", claims: podClaims(pauseContract)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			behind := issueViews(t, stateStating(t, stateServer(t, state, tc.claims), tc.remote, tc.stated))
@@ -100,7 +99,7 @@ func TestACallerBelowTheGateBasisContractIsServedNoTreeRunsAndNoStepOnABasis(t *
 		claims []supervise.Claim
 		stated int
 	}{
-		{name: "a caller stating the contract", remote: operator, claims: podClaims(pauseContract), stated: entryNumber(gateBasisContract)},
+		{name: "a caller stating the contract", remote: operator, claims: podClaims(ServingFloor), stated: entryNumber(gateBasisContract)},
 		{name: "a pod whose claims record the contract", remote: statePodAddr + ":41000", claims: podClaims(entryNumber(gateBasisContract))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

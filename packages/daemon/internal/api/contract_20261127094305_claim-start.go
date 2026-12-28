@@ -27,14 +27,11 @@ package api
 // operator's routes, the deliver included, answer 202 with the claim launching, the controller's
 // route 200, and `read_state` and `legion claims list` show how the start ended. A request that
 // writes no launch, such as one whose launch the wake pacing parks, is answered as before. A
-// caller whose contract (the one it states, else its pod's lowest) is below this entry's number
-// (entryNumber(claimStartContract)) is answered the first and the second as before: no sentence
-// for a start that waits for a slot, and the refusal itself (answersAsBefore, which follows
-// restore as processReadContract's decision does), and the agent actions' answer without
-// `phaseNotRestarted` (shapeAnswer's agent actions' row, which follows strip, and placedByPod
-// places the caller of an answer that carries the key by its pod). The third is served to every
-// caller, since its shape does not move and holding it back would keep the caller waiting past
-// its own timeout. The sentences are values of `phaseNotRestarted`, a string no reader enumerates.
+// caller that states a contract below this entry's number gets the first and second answers as
+// before: no sentence for a start that waits for a slot, the refusal itself, and no
+// `phaseNotRestarted` in the agent action answer. The third answer's shape stays the same for
+// every caller, since holding it back would keep the caller waiting past its own timeout.
+// The sentences are values of `phaseNotRestarted`, a string no reader enumerates.
 // Since #5399 no branch picks a number: this entry's number is its rank in main's merge order.
 //
 // claimStartContract is the daemon contract at which the operator's and the controller's claim
