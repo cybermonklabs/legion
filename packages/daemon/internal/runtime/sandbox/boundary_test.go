@@ -105,8 +105,6 @@ func newInitRigOf(t *testing.T, legion string, opts Options) *initRig {
 		if err != nil {
 			t.Fatalf("the rig drives a real %s: %v", name, err)
 		}
-		// A link, not a script that execs the tool: a pod's init runs git and jj about 120 times,
-		// and a script would start one more shell for each run.
 		if err := os.Symlink(real, filepath.Join(rig.bin, name)); err != nil {
 			t.Fatal(err)
 		}
@@ -424,10 +422,6 @@ func mountsClaim(t *testing.T, pod *rigPod, name string) {
 		t.Fatalf("the pod's disk is %+v, want the claim %s of the issue's kept volume", source, name)
 	}
 }
-
-// The three cases of the next pod are three tests, so that each runs in a Bazel target of its own
-// (KEPT_VOLUME_TESTS in BUILD.bazel) under its own 60-second deadline. Each case runs two real pod
-// inits; run at once in one test binary, each case took about 1.5 times as long as alone.
 
 func TestAKeptVolumeCarriesAMicroVMIssuesWorkspaceToItsNextPod(t *testing.T) {
 	t.Parallel()

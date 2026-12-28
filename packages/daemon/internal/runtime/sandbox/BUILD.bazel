@@ -116,8 +116,6 @@ POSTGRES_TESTS = [
     "TestTheProductionPlanInventoryBuildsAndDriftsTheOtherRoleOfASharedKey",
 ]
 
-# Each of these tests runs two real pod inits (boundary_test.go). Each has a target of its own below,
-# so that none waits on the others' inits within the 60-second deadline.
 KEPT_VOLUME_TESTS = [
     "TestAKeptVolumeCarriesAGVisorCanarysWorkspaceToItsNextPod",
     "TestAKeptVolumeCarriesAMicroVMIssuesWorkspaceToItsNextPod",
