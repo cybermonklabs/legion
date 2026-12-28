@@ -3,8 +3,10 @@
 import contextlib
 import io
 import json
+import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import slow_tests
@@ -232,6 +234,29 @@ class CaseTimes(unittest.TestCase):
         refusal = next(line for line in output.splitlines() if "TestOther took" in line)
         self.assertNotIn("cache", refusal)
 
+    def test_a_caseless_shard_without_a_time_is_unreadable(self):
+        files = {"logs/pkg/go_test/run-1-shard-1-attempt-1/test.xml": "<testsuites></testsuites>",
+                 "logs/pkg/go_test/run-1-shard-2-attempt-1/test.xml": "<testsuites></testsuites>"}
+        status, output = self.judge(files, bep=[result("//pkg:go_test", 1, testAttemptDurationMillis="31000"),
+                                                result("//pkg:go_test", 2)])
+        self.assertEqual(status, 2)
+        self.assertIn("gives no time for 1 of its 2 attempt(s)", output)
+
+    def test_an_attempt_time_that_is_no_whole_number_of_milliseconds_is_unreadable(self):
+        for millis in ("-1", True, 60000.9):
+            with self.subTest(millis=millis), tempfile.TemporaryDirectory() as top:
+                Path(top, "logs/pkg/go_test").mkdir(parents=True)
+                Path(top, "logs/pkg/go_test/test.xml").write_text("<testsuites></testsuites>")
+                Path(top, "rows.tsv").write_text("")
+                events = [result("//pkg:go_test", testAttemptDurationMillis=millis), LAST_EVENT]
+                Path(top, "bep.json").write_text("".join(json.dumps(event) + "\n" for event in events))
+                argv = ["slow_tests.py", "cases", "--bep", f"{top}/bep.json", "--exceptions", f"{top}/rows.tsv", f"{top}/logs"]
+                output = io.StringIO()
+                with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(output):
+                    status = slow_tests.main()
+                self.assertEqual(status, 2)
+                self.assertIn("no whole number of milliseconds", output.getvalue())
+
 
 def rule(label, size=None, timeout=None, shards=None, tags=()):
     attrs = [{"name": name, "stringValue": value} for name, value in (("size", size), ("timeout", timeout)) if value]
@@ -345,7 +370,7 @@ class Limits(unittest.TestCase):
         problems = self.check([rule("//pkg:a_test", "small")], [rule("//pkg:a_test", "small")],
                               {**workflow, "ci.rc": "test --test_timeout=900\n"}, {**workflow, "ci.rc": "test --test_timeout=70\n"})
         self.assertEqual(len(problems), 1)
-        self.assertIn("--bazelrc=ci.rc is new, or the file it names changed", problems[0])
+        self.assertIn("--bazelrc=ci.rc is new or on a changed line, or a file it names changed", problems[0])
 
     def test_a_row_for_a_target_time_is_added_or_moved_only_as_its_own_kind(self):
         added = LISTED + "//pkg:go_test\t*\t75\tslow\n"
@@ -369,12 +394,34 @@ class Limits(unittest.TestCase):
                               {".github/workflows/a.yaml": line, ".github/workflows/b.yaml": line},
                               {".github/workflows/a.yaml": line})
         self.assertEqual(len(problems), 1)
-        self.assertIn(".github/workflows/b.yaml: --bazelrc=config/long.rc is new", problems[0])
+        self.assertIn(".github/workflows/b.yaml: --bazelrc=config/long.rc is new or on a changed line", problems[0])
 
     def test_a_deadline_tag_raise_on_an_existing_target_is_refused(self):
         problems = self.check([rule("//pkg:a_test", "medium", tags=["deadline:250"])],
                               [rule("//pkg:a_test", "medium", tags=["deadline:70"])])
         self.assertEqual(problems, ["//pkg:a_test: its limit rose from 70 s to 250 s (deadline: tag)"])
+
+    def test_two_spellings_of_one_report_path_are_refused(self):
+        rows = "//pkg:nested/go_test\tTestWait\t75\tslow\n//pkg/nested:go_test\tTestWait\t140\tmoved from //pkg:go_test TestSlow\n"
+        problems = self.check([rule("//pkg:go_test", "small")], [rule("//pkg:go_test", "small")], {ROWS_FILE: rows},
+                              {ROWS_FILE: LISTED + "//pkg:nested/go_test\tTestWait\t75\tslow\n"})
+        self.assertEqual(len(problems), 1)
+        self.assertIn("name one report path", problems[0])
+
+    def test_a_deadline_raise_beside_a_lower_timeout_is_refused(self):
+        problems = self.check([rule("//pkg:a_test", "medium", "short", tags=["deadline:55"])],
+                              [rule("//pkg:a_test", "medium", "moderate", tags=["deadline:40"])])
+        self.assertEqual(problems, ["//pkg:a_test: its limit rose from 40 s to 55 s (deadline: tag)"])
+
+    def test_a_changed_line_or_an_imported_file_behind_a_bazelrc_is_refused(self):
+        def files(command, nested):
+            return {".github/workflows/t.yaml": f"      - run: {command} --bazelrc=outer.rc test //...\n",
+                    "outer.rc": "import %workspace%/inner.rc\n", "inner.rc": f"test --test_timeout={nested}\n"}
+        for head, base in ((files("bazel", 35), files("echo bazel", 35)), (files("bazel", 180), files("bazel", 35))):
+            with self.subTest(head=head):
+                problems = self.check([rule("//pkg:a_test", "small")], [rule("//pkg:a_test", "small")], head, base)
+                self.assertEqual(len(problems), 1)
+                self.assertIn("--bazelrc=outer.rc is new or on a changed line, or a file it names changed", problems[0])
 
 
 if __name__ == "__main__":

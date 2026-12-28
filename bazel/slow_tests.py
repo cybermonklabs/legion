@@ -58,7 +58,7 @@ CACHED = " (a cached result: this job did not run it; the time is its earlier ru
 def read_rows(text, source):
     """{(label, case): (seconds, note)} of the exceptions file's text. seconds is the case's limit,
     None for a row that moves a target's own limit (case -)."""
-    rows = {}
+    rows, spellings = {}, {}
     for number, line in enumerate(text.splitlines(), 1):
         if not line.strip() or line.startswith("#"):
             continue
@@ -74,6 +74,10 @@ def read_rows(text, source):
                              "the target itself, and covers each of its _shard_<n> parts")
         if (fields[0], fields[1]) in rows:
             raise ValueError(f"{source}:{number}: {fields[0]} {fields[1]} is listed twice")
+        other = spellings.setdefault(path_of(fields[0]), fields[0])
+        if other != fields[0]:
+            raise ValueError(f"{source}:{number}: {fields[0]} and {other} name one report path; a report "
+                             "without a build event file cannot tell them apart, so list one of them")
         rows[fields[0], fields[1]] = (None if fields[1] == TARGET else int(fields[2]), fields[3])
     return rows
 
@@ -222,6 +226,8 @@ def read_bep(path):
                 wrote = any(output.get("name") == "test.xml" for output in result.get("testActionOutput") or [])
                 cached = bool(result.get("cachedLocally") or (result.get("executionInfo") or {}).get("cachedRemotely"))
                 millis = result.get("testAttemptDurationMillis")
+                if millis is not None and (isinstance(millis, bool) or not re.fullmatch(r"\d+", str(millis))):
+                    raise ValueError(f"testAttemptDurationMillis {millis!r} is no whole number of milliseconds")
                 millis = None if millis is None else int(millis)
             except (AttributeError, KeyError, TypeError, ValueError) as error:
                 raise ValueError(f"{path}: event {read} is no build event Bazel writes ({error!r})") from error
@@ -318,10 +324,11 @@ def judge(dirs, rows, bep=None):
                     if case not in slowest or took > slowest[case][0]:
                         slowest[case] = (took, how, cached)
         if caseless:
-            times = [entry["millis"][key] for key in caseless if key in entry["millis"]]
-            times = times if len(times) == len(caseless) else list(entry["millis"].values())
-            if not times:
-                unreadable.append(f"{label}: its test.xml holds no case, and {bep} gives no time for its attempts")
+            wanted = set(caseless) if None not in caseless else set(entry["keys"])
+            times = [entry["millis"][key] for key in wanted if key in entry["millis"]]
+            if len(times) < len(wanted):
+                unreadable.append(f"{label}: its test.xml holds no case, and {bep} gives no time for "
+                                  f"{len(wanted) - len(times)} of its {len(wanted)} attempt(s)")
             else:
                 target_timed += 1
                 took, limit = max(times) / 1000, limits.get((row_label, WHOLE))
@@ -467,9 +474,23 @@ def timeout_caps(tree, problems):
     return [max(values) if values else default for values, default in zip(written, BAZEL_TIMEOUTS)]
 
 
+def rc_text(tree, name, seen=()):
+    """(text, (text of each file it imports, ...)) of the rc file name names, or None where it is not a
+    file of the tree."""
+    named = name.strip("\"'").replace("%workspace%/", "").removeprefix("./")
+    if not named or "$" in named or named.startswith("/") or named in seen:
+        return None
+    text = tree.read(named)
+    if text is None:
+        return None
+    imports = [words[1] for words in map(str.split, text.splitlines()) if words[:1] in (["import"], ["try-import"]) and words[1:]]
+    return text, tuple(rc_text(tree, nested, (*seen, named)) for nested in imports)
+
+
 def rc_switches(tree):
-    """Each rc import of .bazelrc and each --bazelrc in a workflow, counted by the file it is in, the
-    file it names and that file's text: an rc file whose --test_timeout timeout_caps does not read."""
+    """Each line with an rc import of .bazelrc or a --bazelrc in a workflow, counted by the file it is
+    in, the line and the text of the files it names (and theirs): an rc file whose --test_timeout
+    timeout_caps does not read."""
     found = Counter()
     for path in tree.paths():
         for line in (tree.read(path) or "").splitlines():
@@ -481,9 +502,7 @@ def rc_switches(tree):
             names += re.findall(r"--bazelrc(?:=|\s+)?(\"[^\"]*\"|'[^']*')", line)
             switches += [("--bazelrc", name) for name in names]
             for switch, name in switches:
-                named = name.strip("\"'").replace("%workspace%/", "").removeprefix("./")
-                text = tree.read(named) if named and "$" not in named and not named.startswith("/") else None
-                found[path, switch, name, text] += 1
+                found[path, switch, name, line.strip(), rc_text(tree, name)] += 1
     return found
 
 
@@ -546,10 +565,10 @@ def check(graph, base_graph, head=None, base=None):
     for category, new, old in zip(TIMEOUTS, head_caps, base_caps):
         if new > old:
             problems.append(f"the CI limit of {category} tests rose from {old} s to {new} s (--test_timeout)")
-    for path, switch, name, _ in sorted(rc_switches(head) - rc_switches(base), key=str):
-        problems.append(f"{path}: {switch}{'=' if switch == '--bazelrc' else ' '}{name} is new, or the file it names "
-                        "changed: this check does not compare the --test_timeout of that file; set test limits in "
-                        ".bazelrc itself")
+    for path, switch, name, _, _ in sorted(rc_switches(head) - rc_switches(base), key=str):
+        problems.append(f"{path}: {switch}{'=' if switch == '--bazelrc' else ' '}{name} is new or on a changed line, "
+                        "or a file it names changed: this check does not compare the --test_timeout of those files; "
+                        "set test limits in .bazelrc itself")
     now, before = budgets(graph, base_caps, problems), budgets(base_graph, base_caps, problems)
     for label in sorted(now.keys() & before.keys()):
         (size, timeout, limit), (old_size, old_timeout, old_limit) = now[label], before[label]
@@ -559,7 +578,7 @@ def check(graph, base_graph, head=None, base=None):
             problems.append(f"{label}: timeout rose from {old_timeout} to {timeout}")
     deadlines, old_deadlines = deadline_limits(graph, now, problems), deadline_limits(base_graph, before, problems)
     for label in sorted(deadlines.keys() & old_deadlines.keys()):
-        if deadlines[label] > old_deadlines[label] and now[label][1] == before[label][1]:
+        if deadlines[label] > old_deadlines[label] and TIMEOUTS.index(now[label][1]) <= TIMEOUTS.index(before[label][1]):
             problems.append(f"{label}: its limit rose from {old_deadlines[label]} s to {deadlines[label]} s (deadline: tag)")
     shards, old_shards = shard_counts(graph, now, problems), shard_counts(base_graph, before, problems)
     for label, count in sorted(shards.items()):
