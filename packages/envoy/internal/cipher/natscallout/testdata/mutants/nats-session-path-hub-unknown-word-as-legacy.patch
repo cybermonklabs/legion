@@ -1,4 +1,4 @@
-# nats-session-path-unknown-word-as-legacy: a stored word that this release does not know is admitted with the rights of legacy.
+# nats-session-path-hub-unknown-word-as-legacy: a stored word that this release does not know is admitted with the rights of legacy.
 # package: ./internal/cipher/natscallout/
 # must fail: TestASessionIsRefusedUnlessItsPathIsKnown/an_unknown_stored_word
 # must fail: TestASessionIsRefusedUnlessItsPathIsKnown/no_stored_word

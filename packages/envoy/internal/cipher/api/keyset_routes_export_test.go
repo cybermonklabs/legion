@@ -10,6 +10,7 @@ const (
 	KeySetService      = "service"
 	KeySetEdgeListener = "edge listener"
 	KeySetOperator     = "operator"
+	KeySetHoldRead     = "hold read"
 )
 
 var keySetClasses = map[routeAuth]string{
@@ -18,6 +19,7 @@ var keySetClasses = map[routeAuth]string{
 	authEdgeListener: KeySetEdgeListener,
 	authOperator:     KeySetOperator,
 	authSessionMove:  KeySetOperator,
+	authHoldRead:     KeySetHoldRead,
 }
 
 type KeySetRoute struct {
