@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/dispatch/api/request_keys.go
++++ b/packages/envoy/internal/dispatch/api/request_keys.go
+@@ -1188,7 +1188,13 @@
+ 			return
+ 		}
+ 	}
+-	held, ended, err := s.heldAnswerNow(r, held)
++	var ended bool
++	var err error
++	if strings.HasPrefix(r.URL.Path, "/api/v1/projects/") && strings.HasSuffix(r.URL.Path, "/related") {
++		ended, err = answerEndedByDelete(r.Context(), s.deps.Store.Pool, held)
++	} else {
++		held, ended, err = s.heldAnswerNow(r, held)
++	}
+ 	if err != nil {
+ 		s.refuseKeyed(w, r, route, err, nil)
+ 		return
