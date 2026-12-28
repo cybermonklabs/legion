@@ -609,9 +609,6 @@ func (c *Consumers) ReconcilePosition(ctx context.Context) (DispatchConsumerPosi
 }
 
 func (c *Consumers) dispatchPosition(ctx context.Context, reconcile bool) (DispatchConsumerPosition, error) {
-	if !c.spec.Scoped {
-		return c.dispatchLanePosition(ctx, dispatchConsumerName(c.spec.Project), reconcile)
-	}
 	var group errgroup.Group
 	var mu sync.Mutex
 	var idleFloor, busyFloor int64
@@ -622,7 +619,7 @@ func (c *Consumers) dispatchPosition(ctx context.Context, reconcile bool) (Dispa
 			continue
 		}
 		group.Go(func() error {
-			position, err := c.dispatchLanePosition(ctx, lane.progress.name, reconcile)
+			position, err := c.dispatchLanePosition(ctx, lane.progress, reconcile)
 			if err != nil {
 				return err
 			}
@@ -647,26 +644,28 @@ func (c *Consumers) dispatchPosition(ctx context.Context, reconcile bool) (Dispa
 	return DispatchConsumerPosition{AckFloorStream: idleFloor, Idle: hasIdle}, nil
 }
 
-func (c *Consumers) dispatchLanePosition(ctx context.Context, name string, reconcile bool) (DispatchConsumerPosition, error) {
-	position, _, info, unconfirmed, err := c.consumerPosition(ctx, name, "Dispatch")
+func (c *Consumers) dispatchLanePosition(ctx context.Context, progress *consumerProgress, reconcile bool) (DispatchConsumerPosition, error) {
+	position, _, info, unconfirmed, err := c.consumerPosition(ctx, progress.name, "Dispatch")
 	if err != nil {
 		return DispatchConsumerPosition{}, err
 	}
-	if c.spec.Scoped && !position.Idle {
+	if !c.spec.Scoped {
+		position.AckFloorStream = int64(progress.handledThrough(info))
+	} else if !position.Idle {
 		return c.busyLanePosition(ctx, position, info)
 	}
 	if unconfirmed != nil {
 		if reconcile {
 			position.Idle = false
 			c.spec.Logger.Warn("intake: the Dispatch consumer's next stored message could not be read, so a reconcile reads the consumer as not idle and holds the keys its listing shows behind their log"+c.positionReadDetail(),
-				"consumer", name, "error", unconfirmed)
+				"consumer", progress.name, "error", unconfirmed)
 		} else if c.spec.Scoped {
 			position.Idle = false
 			c.spec.Logger.Warn("intake: the scoped Dispatch probe did not confirm idle",
-				"consumer", name, "error", unconfirmed)
+				"consumer", progress.name, "error", unconfirmed)
 		} else {
 			c.spec.Logger.Warn("intake: the Dispatch consumer's next stored message could not be read, so its idle is its own count alone, which can miss a message the server stored and has not counted yet"+c.positionReadDetail(),
-				"consumer", name, "error", unconfirmed)
+				"consumer", progress.name, "error", unconfirmed)
 		}
 	}
 	return position, nil
@@ -791,11 +790,16 @@ type consumerProgress struct {
 
 	mu      sync.Mutex
 	handled time.Time
-	held    map[uint64]time.Time
+	held    map[uint64]heldMessage
+}
+
+type heldMessage struct {
+	stored time.Time
+	ending bool
 }
 
 func newConsumerProgress(name string) *consumerProgress {
-	return &consumerProgress{name: name, held: map[uint64]time.Time{}}
+	return &consumerProgress{name: name, held: map[uint64]heldMessage{}}
 }
 
 func (p *consumerProgress) hold(metadata *jetstream.MsgMetadata) {
@@ -804,7 +808,19 @@ func (p *consumerProgress) hold(metadata *jetstream.MsgMetadata) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.held[metadata.Sequence.Stream] = metadata.Timestamp.UTC()
+	p.held[metadata.Sequence.Stream] = heldMessage{stored: metadata.Timestamp.UTC()}
+}
+
+func (p *consumerProgress) end(metadata *jetstream.MsgMetadata) {
+	if metadata == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if message, held := p.held[metadata.Sequence.Stream]; held {
+		message.ending = true
+		p.held[metadata.Sequence.Stream] = message
+	}
 }
 
 func (p *consumerProgress) settle(metadata *jetstream.MsgMetadata, at time.Time) {
@@ -819,19 +835,51 @@ func (p *consumerProgress) settle(metadata *jetstream.MsgMetadata, at time.Time)
 func (p *consumerProgress) oldestHeld(info *jetstream.ConsumerInfo) (oldest uint64, stored time.Time, delivered int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for seq, at := range p.held {
+	for seq, message := range p.held {
 		if seq <= info.AckFloor.Stream {
 			delete(p.held, seq)
 			continue
 		}
 		if oldest == 0 || seq < oldest {
-			oldest, stored = seq, at
+			oldest, stored = seq, message.stored
 		}
 		if seq <= info.Delivered.Stream {
 			delivered++
 		}
 	}
 	return oldest, stored, delivered
+}
+
+func (p *consumerProgress) handledThrough(info *jetstream.ConsumerInfo) uint64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	through, open := info.Delivered.Stream, 0
+	for seq, message := range p.held {
+		if message.ending || seq <= info.AckFloor.Stream || seq > info.Delivered.Stream {
+			continue
+		}
+		open++
+		through = min(through, seq-1)
+	}
+	if open != info.NumAckPending {
+		return info.AckFloor.Stream
+	}
+	return through
+}
+
+type endingMessage struct {
+	jetstream.Msg
+	end func()
+}
+
+func (m endingMessage) Ack() error {
+	m.end()
+	return m.Msg.Ack()
+}
+
+func (m endingMessage) Term() error {
+	m.end()
+	return m.Msg.Term()
 }
 
 func (p *consumerProgress) lastHandled() time.Time {
@@ -1020,6 +1068,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 		subject := message.Subject()
 		inFilter := !c.spec.Scoped || metadata == nil || metadata.NumDelivered < 2 || filterTakes(filter, subject)
 		repositories, wanted := c.deliveryScope(subject)
+		message = endingMessage{Msg: message, end: func() { progress.end(metadata) }}
 		run := consumerRun{spec: c.spec, repositories: repositories, links: c.links, pool: c.pool, maxAge: c.maxAge, created: c.created, names: names,
 			remade: c.remade, refused: refused, applied: applied}
 		handled := false
