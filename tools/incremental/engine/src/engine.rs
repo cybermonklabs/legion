@@ -774,13 +774,25 @@ impl<'a> Engine<'a> {
         self.world.share_looks();
     }
 
-    /// How many looks, while looks are shared, were at a path that had been looked at before ([`World::looked_again`]).
+    /// Runs `work`, which starts no unit and writes nothing, with looks kept as in [`Engine::share_looks`]. Where they were
+    /// not kept before, they are dropped after it: the caller can change a file next, and the engine has to see that.
+    pub fn with_shared_looks<R>(&mut self, work: impl FnOnce(&mut Self) -> R) -> R {
+        if self.world.shares_looks() {
+            return work(self);
+        }
+        self.world.share_looks();
+        let done = work(self);
+        self.world.stop_sharing_looks();
+        done
+    }
+
+    /// How many looks were at a path that had been looked at before ([`World::looked_again`]).
     /// With nothing changed, none.
     pub fn looked_again(&self) -> usize {
         self.world.looked_again()
     }
 
-    /// How many paths, while looks are shared, were looked at, each once ([`World::paths_looked_at`]).
+    /// How many paths were looked at, each once ([`World::paths_looked_at`]).
     pub fn paths_looked_at(&self) -> usize {
         self.world.paths_looked_at()
     }

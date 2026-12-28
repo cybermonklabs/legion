@@ -45,7 +45,7 @@ pub struct World {
     looks: RefCell<Option<Looks>>,
     /// Whether looks may be kept at all: only where the engine starts every unit itself, and so knows when one may write.
     shares: Cell<bool>,
-    /// Each path that was looked at while looks are shared, and how many looks were at one of them once more.
+    /// Each path that was looked at, and how many looks were at one of them once more.
     looked: RefCell<(HashSet<(PathBuf, bool)>, usize)>,
     /// Where set, a kept look from before this time is not used, but taken anew ([`World::anew_since`]).
     fresh: Cell<Option<SystemTime>>,
@@ -265,6 +265,17 @@ impl World {
         self.shares.set(true);
     }
 
+    /// Whether [`World::share_looks`] was called and not ended.
+    pub fn shares_looks(&self) -> bool {
+        self.shares.get()
+    }
+
+    /// Ends [`World::share_looks`] and drops the looks that are kept: whoever goes on with this world can change files.
+    pub fn stop_sharing_looks(&self) {
+        self.shares.set(false);
+        self.moved();
+    }
+
     /// Keeps each look from the moment `at` on, if [`World::share_looks`] allows it, and gives `at`. All that is decided with
     /// them counts from `at`, which is before each of them. A look serves every later decision of the run until
     /// [`World::moved`]: an edit that someone else makes in the meantime counts in the next run.
@@ -281,12 +292,12 @@ impl World {
         self.looks.borrow().as_ref().map(|looks| looks.at)
     }
 
-    /// How many looks, while looks are shared, were at a path that had been looked at before in this process.
+    /// How many looks were at a path that had been looked at before in this process.
     pub fn looked_again(&self) -> usize {
         self.looked.borrow().1
     }
 
-    /// How many paths, while looks are shared, were looked at, each counted once.
+    /// How many paths were looked at, each counted once.
     pub fn paths_looked_at(&self) -> usize {
         self.looked.borrow().0.len()
     }
@@ -314,11 +325,9 @@ impl World {
             }
             is_kept = true;
         }
-        if self.shares.get() {
-            let (once, again) = &mut *self.looked.borrow_mut();
-            if !once.insert((path.to_owned(), follow)) {
-                *again += 1;
-            }
+        let (once, again) = &mut *self.looked.borrow_mut();
+        if !once.insert((path.to_owned(), follow)) {
+            *again += 1;
         }
         let at = SystemTime::now();
         let found = if follow { fs::metadata(path) } else { fs::symlink_metadata(path) };

@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use incremental::Result;
 use incremental::clock::settle;
-use incremental::drive::{End, drive, rerun};
+use incremental::drive::{End, Now, drive, rerun, status};
 use incremental::engine::Engine;
 use incremental::message::{
     Answer, Asked, Asks, Complete, Do, Ended, Full, Given, Handed, Kept, Part, Question, Unit, Verdict, Why,
@@ -635,6 +635,31 @@ fn with_nothing_changed_each_path_is_looked_at_once_in_a_run() {
     let ends = drive(&mut engine, &[], 4).unwrap();
     assert!(ends.values().all(|end| matches!(end, End::Kept(_))), "{ends:?}");
     assert_eq!(engine.looked_again(), 0, "a path was looked at again: {ends:?}");
+}
+
+/// The same for `status`, which runs nothing and writes nothing: many units that read the same files look at each once.
+/// (Pivot's `status` took 4.17 s where a run with nothing to do took 2.23 s: each unit looked at every file again.)
+#[test]
+fn status_looks_at_each_path_once() {
+    let scratch = Scratch::new();
+    const FILES: usize = 10;
+    for file in 0..FILES {
+        scratch.write(&format!("lib/{file}.py"), "same");
+    }
+    let run = |name: &str| {
+        let out = format!("{name}.out");
+        scratch.write(&out, name);
+        let asked = (0..FILES).map(|n| Asked::Alone(file(&format!("lib/{n}.py"))));
+        with_path(done(name, asked.collect()), "text", &out)
+    };
+    let units = vec![unit("one"), needs("two", &["one"]), unit("three"), unit("four")];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    scratch.drive(&mut plugin);
+    let mut engine = scratch.engine(&mut plugin);
+    let now = status(&mut engine, &[]).unwrap();
+    assert!(now.values().all(|one| matches!(one, Now::Holds(_))), "{now:?}");
+    assert!(engine.paths_looked_at() >= FILES, "{} paths", engine.paths_looked_at());
+    assert_eq!(engine.looked_again(), 0, "a path was looked at again: {now:?}");
 }
 
 /// A record holds up to its first note that does not, and nothing after that note decides. `u` ran with its own code as 1, 2

@@ -305,7 +305,8 @@ It works on Linux with an x86-64 processor.
 `incremental-engine run` looks at each path once while no unit runs, and that look serves each later decision of the run until the run itself can change a file: a unit starts, or the engine puts an output back in its place.
 An edit that somebody makes after the look counts in the next run: this run may keep a unit on what it saw, and the next run runs it.
 A file whose times changed and whose bytes, kind, permissions and target did not, as when another environment hard-links it from a shared cache, has not changed.
-`status`, `check` and `host` look anew for each decision.
+`status` looks at each path once as well, since it runs nothing, and so do the reruns of `check`, which the engine starts itself.
+`host` looks anew for each decision: the host runs the units itself.
 
 ## A run without your program
 

@@ -292,6 +292,7 @@ fn say_status(options: &Options) -> Result<()> {
             Now::Waits(need) => println!("waits     {unit}: it needs {need}"),
         }
     }
+    note_counts(&engine);
     drop(engine);
     plugin.end()
 }
