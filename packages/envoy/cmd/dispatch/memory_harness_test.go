@@ -746,10 +746,8 @@ func blockIndexPassIn(window string, opened time.Time) (string, bool) {
 		if !strings.HasPrefix(line.Message, "dispatch: block index") {
 			continue
 		}
-		if value, found := line.Field("time"); found {
-			if stamp, err := time.Parse(time.RFC3339Nano, value); err == nil && stamp.Before(since) {
-				continue
-			}
+		if stamp, err := parseLineTime(line); err == nil && stamp.Before(since) {
+			continue
 		}
 		return line.Raw, true
 	}
