@@ -130,11 +130,12 @@ SERVICES = {
         },
         data = [],
     ),
-    "clickhouse_claims": struct(
-        label = "//bazel/clickhouse:server_claims",
+    "clickhouse_claims_migrated": struct(
+        label = "//bazel/clickhouse:server_claims_migrated",
         env = {
-            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_claims.native}",
-            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_claims.http}",
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_claims_migrated.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_claims_migrated.http}",
         },
         data = [],
     ),
@@ -144,15 +145,6 @@ SERVICES = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_migrated.native}",
             "TELEMETRY_CLICKHOUSE_STATE": "migrated",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_migrated.http}",
-        },
-        data = [],
-    ),
-    "clickhouse_migrated_in_memory": struct(
-        label = "//bazel/clickhouse:server_migrated_in_memory",
-        env = {
-            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_migrated_in_memory.native}",
-            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
-            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_migrated_in_memory.http}",
         },
         data = [],
     ),

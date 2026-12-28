@@ -1,0 +1,5 @@
+kind: Fixed
+body: The telemetry test of the claims memory starts on a ClickHouse test service that restores a migrated store, instead of applying every migration itself, which took it past its 60 seconds on a busy machine.
+time: 2026-12-28T07:10:00Z
+custom:
+  Issue: INFRA-9932
