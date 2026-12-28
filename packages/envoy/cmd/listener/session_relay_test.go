@@ -1222,14 +1222,27 @@ func testDelayedDirectSend(t *testing.T, holdSettlement, withholdFirstCopy bool)
 		t.Fatalf("accept before the paused relay reached the session: got %d %s, want 409 ACCEPT_STALE",
 			premature.Code, premature.Body.String())
 	}
+	var looks atomic.Int32
+	watching := testnats.Connect(t, relay.url)
+	if _, err := watching.Subscribe("$JS.API.STREAM.MSG.GET."+bus.Stream, func(msg *natsgo.Msg) {
+		if bytes.Contains(msg.Data, []byte(bus.DirectSendReceiptPrefix+"handled.")) {
+			looks.Add(1)
+		}
+	}); err != nil {
+		t.Fatalf("watch Dispatch's reads of the stream: %v", err)
+	}
+	if err := watching.Flush(); err != nil {
+		t.Fatalf("flush the watch of Dispatch's reads: %v", err)
+	}
 	forgeries := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		forgeries <- dispatch.asSessionKeyed(t, http.MethodPost, path, "4a9e7c2e-677f-4244-ac4d-077c607e7ecf", map[string]any{
 			"actor": actor["actor"], "first_handling": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
 		})
 	}()
-	accepts.AwaitArmedWhere(t, "Dispatch's wait for the forged receipt's records", func(armed []time.Time) bool {
-		return slices.ContainsFunc(armed, func(end time.Time) bool { return end.Sub(accepts.Now()) <= dispatchapi.DirectSendReceiptWait })
+	testwait.Until(t, "Dispatch to look for the forged receipt's first handling again after an answer that there is none", func() (string, bool) {
+		seen := looks.Load()
+		return fmt.Sprintf("%d reads", seen), seen >= 2 || len(forgeries) != 0
 	})
 	accepts.Advance(dispatchapi.DirectSendReceiptWait)
 	forged := testwait.Receive(t, "Dispatch to answer the forged receipt", forgeries)

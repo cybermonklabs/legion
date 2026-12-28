@@ -27,7 +27,7 @@ const windowBucketAge = 2 * session.GoneHorizon
 func newWindowRig(t *testing.T) *windowRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredPublishes(t))
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), answeredPublishes(t))
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}

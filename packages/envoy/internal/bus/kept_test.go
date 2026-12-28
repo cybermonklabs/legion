@@ -240,9 +240,14 @@ func TestDirectSendOnFrameRequiresOwnDispatchFormAndValidEnrollment(t *testing.T
 	}
 }
 
+func answeredToTheGiveUp(t *testing.T) []bus.ConnectOption {
+	held := clocktest.TimeoutsAtGiveUp(t, clock.Real())
+	return []bus.ConnectOption{bus.WithClock(held), bus.WithPublishAcknowledgementClock(held)}
+}
+
 func TestDispatchDirectSendHandlingRequiresAuthenticatedOrigin(t *testing.T) {
 	t.Parallel()
-	client := keptClient(t, bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	client := keptClient(t, answeredToTheGiveUp(t)...)
 	ctx := testwait.Context(t)
 	const session = "ses_origin_receipt"
 	const message = "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a"
