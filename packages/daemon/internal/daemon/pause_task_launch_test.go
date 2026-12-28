@@ -10,9 +10,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -121,6 +124,13 @@ func (w *pauseTaskWork) bound(issue, session string) bool {
 	return slices.ContainsFunc(w.binding[issue], func(b report.Binding) bool { return b.Session == session })
 }
 
+// taskRoot is the issue's implementing root at the revision give shows: the record give asks for.
+func (r *pauseDaemonRig) taskRoot(issue string) record.Issue {
+	root := r.root(issue, phase.Implementing)
+	root.LastDispatchSeq = pauseTaskWorkRevision
+	return root
+}
+
 // readyInIssueWorkspace is a role ready in its issue pod whose session works in the issue's repository.
 func (r *pauseDaemonRig) readyInIssueWorkspace(issue string, role claim.Role) supervise.Claim {
 	return inIssueWorkspace(r.running(issue, role, supervise.StateReady))
@@ -133,4 +143,20 @@ func inIssueWorkspace(c supervise.Claim) supervise.Claim {
 	repository := ghrepo.MustParse(liveRepo)
 	c.WorkingRepository = &repository
 	return c
+}
+
+// owesLaunch reports whether the pause's stop of the claim ended as stopped with the launch the pause owes
+// it at its end (store.OwePauseLaunchTx): the record of a start the pause took while it was under way.
+func (r *pauseDaemonRig) owesLaunch(pause int64, token claim.Token) bool {
+	r.t.Helper()
+	return r.count(`select count(*) from project_pause_stops where pause_id = $1 and claim = $2 and ended_as = 'stopped' and launch_owed`,
+		pause, string(token)) == 1
+}
+
+// heldOrOwed reports whether the pause holds the claim's start: as a held outbox row, or as the launch its
+// stop owes it at the pause's end.
+func (r *pauseDaemonRig) heldOrOwed(paused *api.PausedView, token claim.Token) bool {
+	r.t.Helper()
+	return slices.ContainsFunc(paused.Held, func(row api.PauseHeldView) bool { return row.Claim == token }) ||
+		r.owesLaunch(paused.ID, token)
 }
