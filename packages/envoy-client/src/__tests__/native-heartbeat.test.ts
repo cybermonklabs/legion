@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { randomFrom } from "../../test/native/random";
 import {
   type HeartbeatAnswer,
   type HeartbeatEvent,
@@ -129,10 +130,68 @@ describe("the session's heartbeat", () => {
 
   test("unavailable is no confirmation", () => {
     const rig = new Rig()
-      .answering({ result: "unavailable" })
+      .answering({ result: "unavailable", retry_after_ms: 1 })
       .on({ kind: "up" })
       .wait(3 * SECOND);
     expect(rig.since()).toEqual(["0 beat regular", "1 beat", "3 beat"]);
+  });
+
+  test("P13: however late each unavailable comes, two are 40 seconds apart at most", () => {
+    const random = randomFrom(9025);
+    for (let run = 0; run < 200; run += 1) {
+      const rig = new Rig(random);
+      const late = random() * 45 * SECOND;
+      const sentAt: number[] = [];
+      const open: { beat: number; at: number }[] = [];
+      const note = () => {
+        for (const what of rig.since()) {
+          if (!what.includes("beat")) continue;
+          sentAt.push(rig.now);
+          open.push({ beat: rig.state.beats, at: rig.now + late * (0.5 + random() / 2) });
+        }
+      };
+      rig.on({ kind: "up" });
+      note();
+      for (; rig.now < 10 * MINUTE; note()) {
+        rig.wait(100);
+        const come = open.findIndex(({ at }) => at <= rig.now);
+        const [answered] = come < 0 ? [] : open.splice(come, 1);
+        if (answered === undefined) continue;
+        const retry_after_ms = Math.ceil(random() * 90 * SECOND);
+        rig.on({
+          kind: "answer",
+          beat: answered.beat,
+          answer: { result: "unavailable", retry_after_ms },
+        });
+      }
+      const waits = sentAt.slice(1).map((at, i) => at - (sentAt[i] ?? 0));
+      expect(Math.max(...waits)).toBeLessThanOrEqual(40 * SECOND);
+    }
+  });
+
+  test("P13: a wait that the service names counts where it is the longer one, up to 30 seconds", () => {
+    for (const [named, again] of [
+      [300, 1],
+      [20 * SECOND, 20],
+      [60 * SECOND, 30],
+    ] as const) {
+      const rig = new Rig()
+        .answering({ result: "unavailable", retry_after_ms: named })
+        .on({ kind: "up" })
+        .answering(undefined)
+        .wait(again * SECOND);
+      expect(rig.since()).toEqual(["0 beat regular", `${again} beat`]);
+    }
+  });
+
+  test("a confirmation that comes after the 10 seconds still counts", () => {
+    const rig = new Rig(() => 0.999).on({ kind: "up" }).wait(70 * SECOND);
+    const { beats, open } = rig.state;
+    expect(open).toBeDefined();
+    rig.wait(15 * SECOND);
+    expect(rig.state.beats).toBe(beats);
+    rig.on({ kind: "answer", beat: beats, answer: STANDS });
+    expect(rig.state.since).toBeUndefined();
   });
 
   test("P9: a wrong one is not repeated, is told once, and the next regular one goes", () => {
@@ -160,5 +219,12 @@ describe("the session's heartbeat", () => {
       .wait(5 * MINUTE);
     expect(rig.since()).toEqual(["89.9 end", "90.15 end", "90.4 end", "90.65 end"]);
     expect(rig.on({ kind: "down" }).on({ kind: "up" }).wait(MINUTE).since()).toEqual([]);
+  });
+
+  test("E1: an end that is answered unavailable goes again as soon as one without an answer", () => {
+    const rig = new Rig().answering(STANDS).on({ kind: "up" }).wait(SECOND);
+    rig.since();
+    rig.answering({ result: "unavailable", retry_after_ms: 60 * SECOND }).on({ kind: "end" });
+    expect(rig.wait(SECOND / 2).since()).toEqual(["1 end", "1.25 end", "1.5 end"]);
   });
 });

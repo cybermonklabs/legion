@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { RoleMailCopy } from "@legion/contracts/envoy-native";
 import { KNOWN } from "../../test/native/envelope-text";
+import { randomFrom } from "../../test/native/random";
 import {
   cut,
   ended,
@@ -34,14 +35,6 @@ interface Open {
   readonly seq: bigint | undefined;
 }
 
-function source(seed: number): () => number {
-  let state = seed >>> 0;
-  return () => {
-    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
-    return state / 2 ** 32;
-  };
-}
-
 class World {
   readonly faults: string[] = [];
   readonly #draw: () => number;
@@ -66,7 +59,7 @@ class World {
   #paused = false;
 
   constructor(seed: number) {
-    this.#draw = source(seed * 2_654_435 + 1);
+    this.#draw = randomFrom(seed * 2_654_435 + 1);
     this.#page = [2, 5, 30][seed % 3] ?? 2;
   }
 
@@ -134,7 +127,7 @@ class World {
       { result: "page", next: end, more: read.more, gap_at: read.gap, copies: read.copies },
       (mail) => {
         const { reads } = this.#stored(mail.copy);
-        return reads === "broken" ? NEVER : reads === "known" ? KNOWN : reads;
+        return { broken: NEVER, known: KNOWN, newer: { newer: 2 } }[reads];
       }
     );
     this.#state = taken.state;

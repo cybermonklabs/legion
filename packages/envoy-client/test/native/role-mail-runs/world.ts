@@ -1046,7 +1046,7 @@ class World {
         reply(undefined, 2 * half);
         break;
       case "answer_unavailable":
-        reply({ result: "unavailable" }, 2 * half);
+        reply({ result: "unavailable", retry_after_ms: ms(fault.after) }, 2 * half);
         break;
       case "answer_refused":
         reply({ result: "refused", code: "bad_request" }, 2 * half);

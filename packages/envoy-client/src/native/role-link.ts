@@ -108,8 +108,9 @@ export class RoleLink implements Omit<RoleWire, "close"> {
         const read = this.#read("a heartbeat", () => decodeHeartbeatAnswer(body));
         if (read === undefined || read.request_id !== request_id) return;
         if ("result" in read) answer({ result: read.result.presence });
-        else if (read.refusal.code === "unavailable") answer({ result: "unavailable" });
-        else answer({ result: "refused", code: read.refusal.code });
+        else if (read.refusal.code === "unavailable") {
+          answer({ result: "unavailable", retry_after_ms: read.refusal.retry_after_ms ?? 0 });
+        } else answer({ result: "refused", code: read.refusal.code });
       }
     );
   }

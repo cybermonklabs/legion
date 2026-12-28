@@ -96,6 +96,7 @@ export class StandInRoleService {
   pageSize = 100;
   instead: ((verb: Verb) => string | undefined) | undefined;
   isSilentTo: (text: string) => boolean = () => false;
+  heartbeatsWait: number | undefined;
   readonly #pushes: NatsConnection;
   readonly #clock: NativeClock;
   readonly #roles = new Map<string, Role>();
@@ -273,6 +274,12 @@ export class StandInRoleService {
       const request = decodeHeartbeatRequest(message.data, sid);
       if ("end" in request) this.#beats.delete(sid + request.end);
       else this.beat(sid, request.presence.client_instance_id);
+      if (this.heartbeatsWait !== undefined) {
+        return encodeHeartbeatAnswer({
+          request_id: request.request_id,
+          refusal: { code: "unavailable", retry_after_ms: this.heartbeatsWait },
+        });
+      }
       const presence = "end" in request ? "ended" : "stands";
       return encodeHeartbeatAnswer({ request_id: request.request_id, result: { presence } });
     }

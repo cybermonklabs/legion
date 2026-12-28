@@ -3,6 +3,7 @@ import type { SessionNotice } from "./host";
 
 const AGAIN_FIRST_MS = 2_000;
 const AGAIN_MAX_MS = 30_000;
+const ANSWER_MAX_MS = 10_000;
 const END_AGAIN_MS = 250;
 const SILENT_MS = 2 * 60_000;
 
@@ -12,14 +13,15 @@ export type HeartbeatEvent =
   | { readonly kind: "answer"; readonly beat: number; readonly answer: HeartbeatAnswer };
 
 export type HeartbeatAnswer =
-  | { readonly result: "stands" | "ended" | "unavailable" }
+  | { readonly result: "stands" | "ended" }
+  | { readonly result: "unavailable"; readonly retry_after_ms: number }
   | { readonly result: "refused"; readonly code: string };
 
 export interface Heartbeat {
   readonly up: boolean;
   readonly ending: "no" | "yes" | "done";
   readonly beats: number;
-  readonly open: number | undefined;
+  readonly open: { readonly beat: number; readonly at: number } | undefined;
   readonly nextAt: number;
   readonly againAt: number | undefined;
   readonly tries: number;
@@ -70,7 +72,7 @@ export function heartbeatStep(
     state = {
       ...state,
       beats: beat,
-      open: beat,
+      open: { beat, at: now },
       tries,
       againAt: now + (isEnd ? END_AGAIN_MS : wait(tries, random)),
       since: state.since ?? now,
@@ -115,10 +117,14 @@ function taken(
         ? { ...state, ending: "yes", open: undefined, againAt: now }
         : state;
     case "answer": {
-      if (event.beat !== state.open) return state;
+      const { open } = state;
+      if (event.beat !== open?.beat) return state;
       const { answer } = event;
       if (answer.result === "unavailable") {
-        return { ...state, open: undefined, againAt: now + wait(state.tries, random) };
+        if (state.ending !== "no" || now >= open.at + ANSWER_MAX_MS) return state;
+        const named = Math.min(answer.retry_after_ms, AGAIN_MAX_MS);
+        const pause = Math.max(wait(state.tries, random), named);
+        return { ...state, open: undefined, againAt: now + pause };
       }
       const quiet = { ...state, open: undefined, againAt: undefined, tries: 0, since: undefined };
       if (state.ending !== "no") return { ...quiet, ending: "done" };

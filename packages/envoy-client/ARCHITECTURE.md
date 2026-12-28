@@ -87,7 +87,8 @@ A lint rule in `biome.json` holds that.
   One that the host asked for outlasts what an older call still answers, and one that follows a lost lease keeps a growing distance to the last one, so that nothing goes round without a pause.
 
 - No role call waits for the heartbeat, and a heartbeat that fails ends no role.
-  It goes again within 30 seconds whatever longer time the service names, since a session that waits looks gone.
+  While none is taken, two of them are 40 seconds apart at most: 10 for an answer and 30 of pause, also where the service names a longer one.
+  The read service relies on that when it judges after an absence of its own which sessions are gone.
 
 - A connection and the rights that its calls state come from one token, so no call states the rights of another.
   A renewed token with the same rights keeps the connection, which comes back with it.
