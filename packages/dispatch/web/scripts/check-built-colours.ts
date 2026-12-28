@@ -1,7 +1,11 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { linkedStylesheets } from "../../../design/checks/built-css-tokens";
-import { ruleDeclarations, topLevelBlocks, withoutComments } from "../../../design/checks/css-source";
+import {
+  ruleDeclarations,
+  topLevelBlocks,
+  withoutComments,
+} from "../../../design/checks/css-source";
 import baseline from "../src/theme/fixtures/colours-main.json";
 
 function declarations(
@@ -66,7 +70,8 @@ const modernValues = declarations(css, true);
 const fallbackValues = declarations(css, false);
 
 const names = Object.keys(frozen);
-if (names.length !== 265) throw new Error(`Expected 265 preserved colour roles, got ${names.length}`);
+if (names.length !== 265)
+  throw new Error(`Expected 265 preserved colour roles, got ${names.length}`);
 const differences: string[] = [];
 for (const [index, scheme] of (["light", "dark"] as const).entries()) {
   for (const [mode, values, expectedOverrides] of [

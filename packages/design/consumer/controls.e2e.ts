@@ -439,7 +439,9 @@ function renderedContrast(target: Locator, paint: "text" | "border"): Promise<nu
 }
 
 for (const scheme of SCHEMES) {
-  test(`the linked theme paints the background and readable text in ${scheme}`, async ({ page }) => {
+  test(`the linked theme paints the background and readable text in ${scheme}`, async ({
+    page,
+  }) => {
     await openPage(page, { hash: "theme", heading: "Colour roles", scheme });
     const swatch = page.locator('[data-role="bg"]');
     await expect(swatch).toBeVisible();
