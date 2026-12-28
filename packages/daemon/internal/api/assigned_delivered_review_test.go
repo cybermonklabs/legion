@@ -59,6 +59,7 @@ func TestAssignedDeliveredReview(t *testing.T) {
 		{name: "mixed_targets", author: "reviewer", pass: true},
 		{name: "mixed_targets_failure", author: "reviewer", fail: true},
 		{name: "mixed_targets_named_failure", author: "reviewer", fail: true},
+		{name: "mixed_targets_with_read_receipt", author: "reviewer", pass: true},
 		{name: "stale_inputs_at_assignment", author: "implementer"},
 		{name: "ordinary_after_report", author: "implementer", pass: true},
 		{name: "replay", author: "implementer", replay: true, pass: true},
@@ -75,6 +76,15 @@ func TestAssignedDeliveredReview(t *testing.T) {
 			}
 			withoutMergeTime := tc.name == "merge_without_timestamp"
 			engine, github := assignedDeliveredFixture(t, h, tc.author, assignedIssue, inputAuthor, withoutMergeTime)
+			if tc.name == "mixed_targets_with_read_receipt" {
+				recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+					compared := map[string]string{"dependency": sideHead, "attestation:dependency:peer:2": sideHead}
+					found := map[string]string{"dependency": sideHead, "attestation:dependency:peer:2": sideHead,
+						record.HeadReadKey(plan.DefaultTask): headSHA}
+					joined := record.ReadAnswered(found, plan.DefaultTask, compared)
+					return records.SetJoinedHeads(ctx, tx, assignedIssue, 1, plan.DefaultTask, headSHA, joined)
+				})
+			}
 			passes := func() int {
 				t.Helper()
 				var n int

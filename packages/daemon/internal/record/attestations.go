@@ -163,15 +163,7 @@ func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]str
 	}
 	var inputs map[string]string
 	if p.Implements(task) {
-		inputs = maps.Clone(row.JoinedInputs)
-		if inputs == nil {
-			inputs = map[string]string{}
-		}
-		for key := range inputs {
-			if strings.HasPrefix(key, "attestation:") || strings.HasPrefix(key, headReadPrefix) || strings.HasPrefix(key, readInputsPrefix) {
-				delete(inputs, key)
-			}
-		}
+		inputs = joinedInputHeads(row.JoinedInputs)
 	} else {
 		var ready bool
 		inputs, ready = p.JoinInputs(task)
@@ -187,6 +179,17 @@ func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]str
 		inputs[id] = input.PassedHead
 	}
 	return inputs, true
+}
+
+func joinedInputHeads(joined map[string]string) map[string]string {
+	inputs := maps.Clone(joined)
+	if inputs == nil {
+		return map[string]string{}
+	}
+	maps.DeleteFunc(inputs, func(key, _ string) bool {
+		return strings.HasPrefix(key, "attestation:") || strings.HasPrefix(key, headReadPrefix) || strings.HasPrefix(key, readInputsPrefix)
+	})
+	return inputs
 }
 
 const (

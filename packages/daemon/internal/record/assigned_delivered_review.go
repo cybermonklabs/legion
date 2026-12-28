@@ -165,7 +165,7 @@ func reviewDeliveryPull(ctx context.Context, records Store, tx pgx.Tx, issue Iss
 
 func deliveryReviewInputs(stored *StoredPlan, task PlanTask) (string, bool) {
 	current, ready := stored.JoinInputs(task.Task)
-	if !ready || !maps.Equal(task.JoinedInputs, current) {
+	if !ready || !maps.Equal(joinedInputHeads(task.JoinedInputs), current) {
 		return "", false
 	}
 	return ReadInputsDigest(map[string]string{
