@@ -11,7 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts/conflictstest"
+	"github.com/sjawhar/envoy/internal/githubrepo/githubrepotest"
 )
 
 const (
@@ -314,7 +314,7 @@ func TestDispatchTakesMergeGroupCancelsTheBootTakes(t *testing.T) {
 
 func TestDispatchMergeGroupCancelRepositoryRule(t *testing.T) {
 	t.Parallel()
-	conflictstest.RepositoryRule(t, func(t *testing.T, repo, want string) {
+	githubrepotest.RepositoryRule(t, func(t *testing.T, repo, want string) {
 		args := dispatchArgs()
 		setMergeGroupCancel(args)
 		args.MergeGroupCancels = []string{repo + "/ci.yaml"}

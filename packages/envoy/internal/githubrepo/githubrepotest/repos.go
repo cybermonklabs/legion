@@ -1,4 +1,4 @@
-package conflictstest
+package githubrepotest
 
 import (
 	"strings"

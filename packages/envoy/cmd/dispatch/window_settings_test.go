@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts/conflictstest"
+	"github.com/sjawhar/envoy/internal/githubrepo/githubrepotest"
 )
 
 func TestMergeWindowRepositoriesSetting(t *testing.T) {
@@ -209,7 +209,7 @@ func TestMergeWindowApprovalCheckSetting(t *testing.T) {
 
 func TestMergeWindowRepositoryRule(t *testing.T) {
 	t.Parallel()
-	conflictstest.RepositoryRule(t, func(t *testing.T, repo, want string) {
+	githubrepotest.RepositoryRule(t, func(t *testing.T, repo, want string) {
 		got, err := mergeWindowRepos(settingValues{
 			"DISPATCH_MERGE_WINDOW_REPOS": {value: repo},
 		}, false)

@@ -1,0 +1,30 @@
+{
+  "id": "20261228044812-shared-githubrepotest",
+  "kind": "go_decl_extract",
+  "sources": ["packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest"],
+  "destinations": ["packages/envoy/internal/githubrepo/githubrepotest/repos.go"],
+  "source_package": "github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts/conflictstest",
+  "dest_package": "github.com/sjawhar/envoy/internal/githubrepo/githubrepotest",
+  "funcs": ["RepositoryRule"],
+  "aliases": false,
+  "patches": ["diffs/build.diff"],
+  "patches_base": "0a8ab0fe75bcaa3ec5e39e5dc6028a6ec38ecb09",
+  "reads": [
+    "packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest",
+    "packages/envoy/internal/githubrepo/githubrepotest",
+    "packages/envoy/cmd/dispatch/window_settings_test.go",
+    "packages/envoy/cmd/dispatch/BUILD.bazel",
+    "packages/envoy/infra/gcp/dispatch_merge_group_cancel_test.go",
+    "packages/envoy/infra/gcp/dispatch_merge_window_test.go",
+    "packages/envoy/infra/gcp/BUILD.bazel"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest",
+    "packages/envoy/internal/githubrepo/githubrepotest",
+    "packages/envoy/cmd/dispatch/window_settings_test.go",
+    "packages/envoy/cmd/dispatch/BUILD.bazel",
+    "packages/envoy/infra/gcp/dispatch_merge_group_cancel_test.go",
+    "packages/envoy/infra/gcp/dispatch_merge_window_test.go",
+    "packages/envoy/infra/gcp/BUILD.bazel"
+  ]
+}

@@ -1,0 +1,65 @@
+diff --git a/packages/envoy/cmd/dispatch/BUILD.bazel b/packages/envoy/cmd/dispatch/BUILD.bazel
+index e2231d2d058d7501e7232991b1a3ac337a7700f5..f13335857911511e542e1d5a5c7951e88a64ba06 100644
+--- a/packages/envoy/cmd/dispatch/BUILD.bazel
++++ b/packages/envoy/cmd/dispatch/BUILD.bazel
+@@ -637,7 +637,6 @@ go_test(
+         "//packages/envoy/internal/dispatch/mergewindow",
+         "//packages/envoy/internal/dispatch/mergewindow/cancel",
+         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+-        "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest",
+         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
+         "//packages/envoy/internal/dispatch/model",
+         "//packages/envoy/internal/dispatch/modelpace",
+@@ -679,6 +678,7 @@ go_test(
+         "//packages/envoy/internal/dpopproof",
+         "//packages/envoy/internal/explaintest",
+         "//packages/envoy/internal/githubappjwt",
++        "//packages/envoy/internal/githubrepo/githubrepotest",
+         "//packages/envoy/internal/githubtest",
+         "//packages/envoy/internal/googleidentity",
+         "//packages/envoy/internal/goroutinetest",
+diff --git a/packages/envoy/infra/gcp/BUILD.bazel b/packages/envoy/infra/gcp/BUILD.bazel
+index 09fa5ef382e281466ddfeb45cbc77504645ca5f8..754136be6717f9a548628b86ad03c94ceb24d237 100644
+--- a/packages/envoy/infra/gcp/BUILD.bazel
++++ b/packages/envoy/infra/gcp/BUILD.bazel
+@@ -216,9 +216,9 @@ go_test(
+         "//packages/envoy/internal/ciphertoken",
+         "//packages/envoy/internal/cmdtest",
+         "//packages/envoy/internal/contracts",
+-        "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest",
+         "//packages/envoy/internal/dispatch/roles",
+         "//packages/envoy/internal/dispatch/store",
++        "//packages/envoy/internal/githubrepo/githubrepotest",
+         "//packages/envoy/internal/oidc/oidctest",
+         "//packages/envoy/internal/testnats",
+         "//packages/envoy/internal/testport",
+diff --git a/packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest/BUILD.bazel b/packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest/BUILD.bazel
+deleted file mode 100644
+index a68e378760ec50d72589bad91b084a1e10df1127..0000000000000000000000000000000000000000
+--- a/packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest/BUILD.bazel
++++ /dev/null
+@@ -1,8 +0,0 @@
+-load("//bazel/go:defs.bzl", "go_library")
+-
+-go_library(
+-    name = "conflictstest",
+-    srcs = ["repos.go"],
+-    importpath = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts/conflictstest",
+-    visibility = ["//packages/envoy:__subpackages__"],
+-)
+diff --git a/packages/envoy/internal/githubrepo/githubrepotest/BUILD.bazel b/packages/envoy/internal/githubrepo/githubrepotest/BUILD.bazel
+index ccc9ca9b5723781adaa797bacbfd2469ca8f7f3a..e658e03b02c6f569b7b35a6b42195c8b72403c79 100644
+--- a/packages/envoy/internal/githubrepo/githubrepotest/BUILD.bazel
++++ b/packages/envoy/internal/githubrepo/githubrepotest/BUILD.bazel
+@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library")
+ 
+ go_library(
+     name = "githubrepotest",
+-    srcs = ["doc.go"],
++    srcs = [
++        "doc.go",
++        "repos.go",
++    ],
+     importpath = "github.com/sjawhar/envoy/internal/githubrepo/githubrepotest",
+     visibility = ["//packages/envoy:__subpackages__"],
+ )
