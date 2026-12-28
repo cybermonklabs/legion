@@ -1247,6 +1247,62 @@ for (const host of ["Claude Code", "Codex"] as const) {
   })
 }
 
+for (const host of ["Claude Code", "Codex"] as const) {
+  for (const [name, askId] of [
+    ["mention of the session", null],
+    ["reply on an ask", "0b3c7f4e-6a51-4c55-9d8e-2f6a1d3b9c10"],
+  ] as const) {
+    // If this test fails because it is brittle, delete it.
+    test(`the cards a ${host} session gets of a ${name} show the comment's id, and its edit time and its attempt where they are set`, async () => {
+      const cards: string[] = []
+      const delivery = createChannelDelivery({
+        identity: new SessionIdentity("ses_claude", "/tmp"),
+        notifier:
+          host === "Codex"
+            ? codexCardNotifier(async ({ content }) => void cards.push(content))
+            : { notification: async ({ content }) => void cards.push(content) },
+        reply: async () => undefined,
+        stderr: () => undefined,
+      })
+      const editedAt = "2026-09-30T00:05:00Z"
+      const copies = [
+        { attempt: undefined, editedAt: undefined },
+        { attempt: "1", editedAt: undefined },
+        { attempt: undefined, editedAt },
+        { attempt: "2", editedAt },
+      ]
+
+      for (const [index, copy] of copies.entries()) {
+        const envelope = JSON.parse(
+          personPostFrame({
+            session: "ses_claude",
+            eventId: `evt-identity-${index}`,
+            postId: DIRECT_POST,
+            body: "Look at the build.",
+            attempt: Number(copy.attempt ?? 1),
+            owner: { direct_session_id: null, issue_key: "CORE-1", artifact_id: null },
+          }),
+        )
+        const frame = JSON.parse(envelope.payload)
+        Object.assign(frame.event.payload, { ask_id: askId, edited_at: copy.editedAt ?? null })
+        envelope.payload = JSON.stringify(copy.attempt === undefined ? frame.event : frame)
+        await delivery.enqueue(
+          { subject: directSubject, raw: JSON.stringify(envelope) },
+          openDelivery,
+        )
+      }
+
+      expect(
+        cards.map((card) => ({
+          id: /^ +(?:comment|id): ([0-9a-f-]{36})$/m.exec(card)?.[1],
+          attempt: /^ {4}attempt: (\d+)$/m.exec(card)?.[1],
+          editedAt: /^ +edited_at: "(.+)"$/m.exec(card)?.[1],
+        })),
+      ).toEqual(copies.map((copy) => ({ id: DIRECT_POST, ...copy })))
+    })
+  }
+}
+
 const WHOLE = "The whole stored body, past the cut."
 const CUT_NOTE = `body_note: the body is its first part only; read it whole with GET /api/v1/messages/${FIRST_SEND}`
 const EDITED_AT = "2026-09-30T01:00:00Z"
