@@ -34,9 +34,7 @@ beforeAll(async () => {
   copy = await mkdtemp(
     join(bunModuleRoot({ outsideRepository: true }), "claude-envoy-build-out-run-"),
   )
-  for (const part of ["bin", "dist"]) {
-    await cp(join(out, part), join(copy, part), { recursive: true })
-  }
+  await cp(out, copy, { recursive: true })
 }, 120_000)
 
 afterAll(async () => {
