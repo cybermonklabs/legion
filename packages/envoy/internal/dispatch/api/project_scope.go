@@ -412,13 +412,18 @@ func (s *server) writeNeedsASignedInPerson(route apiRoute, handler http.HandlerF
 
 func (s *server) signInRequired(r *http.Request) (string, bool, error) {
 	actor, broker, err := s.brokerCredentialActor(r)
-	if err != nil {
+	if err != nil || !broker {
 		return "", false, err
 	}
-	if !broker || actor.Owner != nil || actor.Service == nil || writesAsItsService(actor.Credential) || (actor.Credential != nil && actor.Credential.ReadOnly) {
-		return "", false, nil
+	service, required := signInRequiredOf(actor)
+	return service, required, nil
+}
+
+func signInRequiredOf(actor model.Actor) (string, bool) {
+	if actor.Owner != nil || actor.Service == nil || writesAsItsService(actor.Credential) || (actor.Credential != nil && actor.Credential.ReadOnly) {
+		return "", false
 	}
-	return *actor.Service, true, nil
+	return *actor.Service, true
 }
 
 var writingServiceScopes = []string{ciphertoken.ProjectScopeNamed, ciphertoken.ProjectScopePublic, ciphertoken.ProjectScopeDeploys}
