@@ -16,7 +16,9 @@ import (
 	"github.com/nats-io/nuid"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bodybudget"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/verify"
@@ -160,7 +162,14 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	if route == delivery.Slack {
 		sender = ""
 	}
+	signed, kind, action, size := false, "", "", 0
+	webhook := func(result eventline.WebhookResult) {
+		eventline.NewWebhook(eventline.WebhookRoute(route), kind, action, hook, result, size).Write()
+	}
 	refuse := func(reason Reason, err error) {
+		if signed {
+			webhook(eventline.WebhookRefused)
+		}
 		r.refused(w, route, sender, hook, reason, err)
 	}
 	if request.Method != http.MethodPost {
@@ -208,18 +217,21 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 			return
 		}
 		sender, hook = request.Header.Get("X-GitHub-Delivery"), delivery.HookLabel(request.Header.Get("X-GitHub-Hook-ID"))
+		kind, action = request.Header.Get("X-GitHub-Event"), githubAction(body)
 	} else if !verify.Slack(r.config.SlackSecret, body, request.Header.Get("X-Slack-Request-Timestamp"), request.Header.Get("X-Slack-Signature"), r.config.Clock.Now()) {
 		refuse(BadSignature, nil)
 		return
 	} else {
 		hook = ""
 	}
+	signed, size = true, len(body)
 	event := request.Header.Get("X-GitHub-Event")
 	sum := sha256.Sum256(body)
 	digest := hex.EncodeToString(sum[:])
 	if route == delivery.Slack {
 		var payload map[string]json.RawMessage
 		err := json.Unmarshal(body, &payload)
+		kind = slackKind(payload)
 		if err != nil || payload == nil {
 			identity, _ := (delivery.Delivery{Route: route, Digest: digest}).Identity()
 			sender = identity.Token()
@@ -232,6 +244,7 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 				refuse(StoreTimeout, ctx.Err())
 				return
 			}
+			webhook(eventline.WebhookIgnored)
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]json.RawMessage{"challenge": payload["challenge"]})
 			return
@@ -317,11 +330,12 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 		}
 		return
 	}
-	outcome := "stored"
+	outcome, lineResult := "stored", eventline.WebhookStored
 	if answer.duplicate {
-		outcome = "duplicate"
+		outcome, lineResult = "duplicate", eventline.WebhookDuplicate
 	}
 	r.count(route, hook, outcome)
+	webhook(lineResult)
 	if route == delivery.GitHub {
 		r.config.Logger.Info("intake stored", "sender_id", sender, "outcome", outcome,
 			"X-GitHub-Hook-ID", hook,
@@ -340,6 +354,22 @@ func stringField(payload map[string]json.RawMessage, key string) string {
 	var value string
 	_ = json.Unmarshal(raw, &value)
 	return value
+}
+
+func githubAction(body []byte) string {
+	var payload struct {
+		Action string `json:"action"`
+	}
+	_ = json.Unmarshal(body, &payload)
+	return payload.Action
+}
+
+func slackKind(payload map[string]json.RawMessage) string {
+	var event struct {
+		Type string `json:"type"`
+	}
+	_ = json.Unmarshal(payload["event"], &event)
+	return contracts.SlackKindOf(event.Type)
 }
 
 func refused(err error) bool { return errors.Is(err, ErrStoreFull) || errors.Is(err, ErrRefused) }

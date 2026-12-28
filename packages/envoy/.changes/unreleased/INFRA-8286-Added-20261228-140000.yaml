@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The webhook intake receiver writes the traffic measurement's event lines on standard error, each
+  one JSON object in Cloud Logging's form: `envoy.webhook` for each delivery whose signature
+  checks, with its route, event, action, hook, result and body size; `envoy.jetstream_api_error`
+  for each JetStream API error answer it handles; and `envoy.mark` every 60 seconds. No line holds
+  a body or a hook URL. A write never waits for standard error, and at its stop the receiver writes
+  what is queued until half a second before Cloud Run's kill.
+time: 2026-12-28T14:00:00Z
+custom:
+    Issue: INFRA-8286
