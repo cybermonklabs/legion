@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# shellcheck disable=SC2154 # the names set elsewhere are the gate's
+# shellcheck disable=SC2154 # image_reference, kube_context, running_daemon and work are the gate's
 
 running_images() {
   local namespace=${running_daemon%%/*} name=${running_daemon#*/} selector

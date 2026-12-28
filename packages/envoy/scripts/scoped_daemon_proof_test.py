@@ -101,10 +101,14 @@ esac
         self.assertIn("UNKNOWN", result.stderr)
 
     def test_a_missing_refusal_fails_only_on_a_hub_that_still_answers(self):
-        cut_once = f'if [ ! -e "$0.cut" ]; then touch "$0.cut"; exit 1; fi; {self.refusal}'
-        for answer, code, error in (("echo +OK", 1, "no broker permission refusal"), (cut_once, 3, "scratch database"),
+        def first(answer):
+            return f'if [ ! -e "$0.first" ]; then touch "$0.first"; {answer}; exit; fi; {self.refusal}'
+
+        for answer, code, error in (("echo +OK", 1, "no broker permission refusal"),
+                                    (first("echo +OK"), 3, "at the second try alone"), (first("exit 1"), 3, "at the second try alone"),
                                     ('touch "$0.lost"; exit 1', 3, "STREAM.INFO")):
             with self.subTest(answer=answer):
+                (self.scratch / "nats.first").unlink(missing_ok=True)
                 self.acknowledge(answer)
                 result = self.prove(self.daemon(self.inbox))
                 self.assertEqual(result.returncode, code, result.stdout + result.stderr)

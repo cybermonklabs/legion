@@ -83,11 +83,13 @@ def request(args, env, options, subject, body=''):
 
 
 def refused(args, env, options, subject, action, argv):
-    for _ in range(2):
+    for first in (True, False):
         result = run(args, env, [*options, *argv])
         stderr = result.stderr if isinstance(result.stderr, str) else result.stderr.decode(errors='replace')
         if f'Permissions Violation for {action} to "{subject}"'.casefold() in stderr.casefold():
-            return
+            if first:
+                return
+            raise Unreadable(f'the hub refused {action} to {subject} at the second try alone; run the proof again')
         request(args, env, options, API + 'STREAM.INFO.' + STREAM)
     raise CheckFailed(f'no broker permission refusal for {action} to {subject}')
 

@@ -1255,8 +1255,6 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	case outcomeApplied:
 		run.remember(metadata, decoded)
 		return acknowledged(message, metadata, run, mayHaveFailed)
-	case outcomeNotStored:
-		return acknowledged(message, metadata, run, mayHaveFailed)
 	case outcomeDuplicate:
 		run.remember(metadata, decoded)
 		logDuplicate(log, decoded, consumerOf(metadata), deliveredCount(metadata))
@@ -1285,7 +1283,6 @@ const (
 
 	outcomeDuplicate
 
-	outcomeNotStored
 	outcomeNak
 )
 
@@ -1301,8 +1298,6 @@ func ackOutcome() messageOutcome { return messageOutcome{kind: outcomeAcked} }
 func appliedOutcome() messageOutcome { return messageOutcome{kind: outcomeApplied} }
 
 func duplicateOutcome() messageOutcome { return messageOutcome{kind: outcomeDuplicate} }
-
-func notStoredOutcome() messageOutcome { return messageOutcome{kind: outcomeNotStored} }
 
 func nakOutcome(what, nakWhat string, err error) messageOutcome {
 	return messageOutcome{kind: outcomeNak, what: what, nakWhat: nakWhat, err: err}
@@ -1378,7 +1373,7 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 func readDispatchFact(work context.Context, log messageLog, position *streamPosition, spec ConsumerSpec, pool store.TxPool, decoded decodedMessage) (decodedMessage, messageOutcome, bool) {
 	id, ok := dispatchEventNumber(decoded.EnvelopeID)
 	if !ok {
-		outcome := dropNotStored(work, log, position, pool, decoded,
+		outcome := dropNotStored(log, decoded,
 			"reason", "its event_id is not dispatch-<n> with n a Dispatch event id, so it names no event Dispatch stores, and it was not read")
 		return decoded, outcome, true
 	}
@@ -1413,7 +1408,7 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 		if projectUpdate {
 			answer = fmt.Sprintf("global log first event has an id higher than %d", id)
 		}
-		return decoded, dropNotStored(work, log, position, pool, decoded, "dispatch_answer", answer), true
+		return decoded, dropNotStored(log, decoded, "dispatch_answer", answer), true
 	}
 	var stored dispatchDecoded
 	switch decoded.Fact.(type) {
@@ -1442,13 +1437,10 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 	return decoded, messageOutcome{}, false
 }
 
-func dropNotStored(work context.Context, log messageLog, position *streamPosition, pool store.TxPool, decoded decodedMessage, attributes ...any) messageOutcome {
-	if err := position.clearFailure(work, pool); err != nil {
-		return nakOutcome("delete the open failure of a Dispatch fact Dispatch does not store", "nak the Dispatch fact Dispatch does not store", err)
-	}
+func dropNotStored(log messageLog, decoded decodedMessage, attributes ...any) messageOutcome {
 	log(slog.LevelWarn, DispatchEventNotStoredLine,
 		append([]any{"event_id", decoded.EnvelopeID, "issue", decoded.IssueKey, "project", decoded.ProjectKey, "seq", decoded.ClaimedSeq}, attributes...)...)
-	return notStoredOutcome()
+	return ackOutcome()
 }
 
 func dispatchEventNumber(eventID string) (int64, bool) {
