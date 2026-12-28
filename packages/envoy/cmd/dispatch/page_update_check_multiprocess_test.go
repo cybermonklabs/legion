@@ -231,8 +231,8 @@ func requireCheckedPageRowsUnchanged(t *testing.T, before, after []checkedPageRo
 
 func requireCheckedPageLogCount(t *testing.T, s *checkedPageStack, id, message string, n int) {
 	t.Helper()
-	if lines := append(s.pair.a.logLines(message, "room="+id), s.pair.b.logLines(message, "room="+id)...); len(lines) != n {
-		t.Fatalf("the processes logged %d refusal lines, want %d: %q", len(lines), n, lines)
+	if lines := append(s.pair.a.logLines(logLine(message, "room", id)), s.pair.b.logLines(logLine(message, "room", id))...); len(lines) != n {
+		t.Fatalf("the processes logged %d refusal lines, want %d:\n%s", len(lines), n, rawLines(lines))
 	}
 }
 
@@ -412,7 +412,7 @@ func checkOwnApplies(t *testing.T, s *checkedPageStack) {
 			if fields["connection"] == "" || fields["connection"] == "0" {
 				t.Fatalf("the refusal line names no connection: %v", fields)
 			}
-			if lines := s.pair.a.logLines(checkedPageImmediateLog, "room="+id); len(lines) != 1 {
+			if lines := s.pair.a.logLines(logLine(checkedPageImmediateLog, "room", id)); len(lines) != 1 {
 				t.Fatalf("A, which holds the sender's socket, logged %d refusal lines, want the one", len(lines))
 			}
 		})
