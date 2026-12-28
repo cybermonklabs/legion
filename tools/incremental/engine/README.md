@@ -215,9 +215,7 @@ Name a program that loads the project in the same way:
 ```
 
 - Then say `{"load": "project"}` among what an answer rests on, where the answer comes from your load.
-  The engine starts the load program under the [general recorder](../observer/README.md), with the variables and in the directory of your program, at the same time as your program, and only where something that the load read last time is not the same now.
-  Another load is one with another command, other `leaves_out`, other variables or values of them, or in a run with another `--fact`, `--give` or `--accept`: all that the engine hands the load counts, as the recorder can not see it. Where the project is does not count.
-  A record of the load holds only for the questions that the load program was asked, as it may read what a question needs: where an answer of a run asks another one, the load program runs after the units, is asked every answer that rests on the load, and its record replaces the one before.
+  The engine starts the load program under the [general recorder](../observer/README.md), with the variables and in the directory of your program, at the same time as your program, in each run.
 - The load program says the same first line as your program, with the same name and version, then answers `answer` requests until its input ends.
   It runs no unit and marks nothing, and the engine gives it no `INCREMENTAL_MARK`.
 - Its standard input is the engine's line, as for your program: give a program that the project starts during the load another one, such as `/dev/null`, or it reads the requests.
@@ -226,11 +224,13 @@ Name a program that loads the project in the same way:
   A path there that an answer names in `rests_on` counts as any other.
 - Once the units ended, the engine asks the load program, in one request, each answer of this run that rests on the load.
   It compares the answer, or the digest of the value, and not the text or what the answer rests on.
-- Where every answer is the same, the recorder saw all that the load used, and all of it is still as the load read it, the engine keeps what it read: the next run starts no load program, and an answer that rests on the load holds while all of that is the same.
-  Else standard error says `load: not recorded: …` with why, nothing that rests on the load is kept, the run leaves no set for a run without your program, and the next run starts the load program again.
+- What the load read is known only at the end of a run, and nothing keeps it for the next one.
+  So the engine keeps no answer that rests on the load, also not one that rests on it through another answer: each run asks your program each such answer anew.
+- Where an answer differs, the recorder did not see all that the load used, or something that the load read is not as it read it, standard error says `load: nothing that rests on it is kept: …` with why.
   An answer that says it is not all, a null, a gap, or a load that fails is such a reason.
 - With `INCREMENTAL_PROFILE`, the counts say how long the engine waited for the load program after the units (`load_wait_ms`) and its CPU time (`load_cpu_ms`).
-- `status` starts no load program: an answer that rests on the load holds only where the load that was kept still does.
+- `status` starts no load program, so it cannot know about a unit whose record rests on the load.
+  It says `unknown   <unit>: it rests on the load of the project, which only a run starts`, and a unit behind it waits.
 
 ### What does not know where it is
 
@@ -312,6 +312,7 @@ It works on Linux with an x86-64 processor.
 - `incremental-engine status … -- <plug-in>` says of each unit whether it holds now, and why not.
   It runs nothing.
   A unit behind one that has to run only waits, because nobody knows yet if that one's outputs come out equal.
+  Of a unit whose record rests on the load of the project it says `unknown`: only a run starts the load.
 
 - `incremental-engine check … -- <plug-in>` asks your program every question that a kept answer spares it, and prints each answer that is another one now.
   Run it after an edit, while you write a plug-in: it finds an answer that rests on too little.
@@ -346,19 +347,6 @@ A file whose times changed and whose bytes, kind, permissions and target did not
 `incremental-engine run --force` runs each unit that it settles, whatever holds, and `status --force` says so of each.
 Do not answer `may_keep` with null for this: null means that the unit can never be kept, so it goes into the record of that run, and the next run cannot use that record.
 
-## A run without your program
-
-A run of all units in which each has a result keeps what they rested on: each question that the engine answers itself, with the answer then.
-An answer of your program counts through what it says that it rests on, where it says `"complete": true`.
-Where one answer does not, the run says on standard error which answer of which unit that is, and keeps nothing for this.
-
-`incremental-engine run --if-unchanged --maker <name>=<version> --store … --root …` starts no program.
-Where each of these facts has the same answer as in one of the last 5 runs of all units with that version of your program, and so are the options, it keeps each unit, puts back an output that is missing or that has the bytes of another of those runs, and prints the lines of that run.
-Other bytes at the path of an output are a change, and nothing is put over them; where a fact has another answer once the outputs are back, all is again as it was.
-An option that changes what the work does, and that the engine does not know, goes in as `--fact <name>=<text>`.
-Where nothing holds, it prints nothing, says why on standard error, and ends with 3: then run your program as always.
-A withdrawal since then holds nothing.
-
 ## If something else holds the order
 
 A build tool that decides the order itself calls `incremental-engine host` and writes the `Host` lines of `src/message.rs`.
@@ -369,15 +357,14 @@ Without a plug-in, the host has to see to it that its own known questions have t
 ## What is in the store
 
 The store is a directory.
-`records`, `layers`, `stamps` and `sets` start with their format and the SHA-256 of what follows, and a file with anything wrong in it is not used at all.
+`records`, `layers` and `stamps` start with their format and the SHA-256 of what follows, and a file with anything wrong in it is not used at all.
 `objects` holds outputs under the SHA-256 of their content.
 `withdrawals` holds one numbered file for each time that a record was withdrawn, or that all reuse was switched off or on.
 `incremental-engine withdraw` writes them.
 `stamps` keeps the digest of each file for as long as its time, size and inode stay the same.
-`loads` keeps, for each load program, what it read when its answers were last the same as those of the plug-in, in JSON that starts with its format; a file of another form counts as none.
-`layers`, `stamps`, `sets` and `loads` only save time, and can be deleted at any moment.
-`sets` keeps, for each version of a plug-in, what the last 5 runs of all units rested on.
+`layers` and `stamps` only save time, and can be deleted at any moment.
 `incremental-engine collect` removes the records that nobody used for 30 days, and the objects that nothing names any more.
+It also removes `sets` and `loads`, which older engines kept and this one never reads.
 One engine at most works in a project directory at a time; another one ends with an error.
 Several can share a store.
 A program that writes a file through a memory map may leave its times as they were, and the engine then does not see the change.

@@ -347,8 +347,7 @@ pub enum Reply {
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         places: BTreeMap<String, String>,
         /// A program that loads the project as the plug-in does, and answers the questions whose answers rest on
-        /// [`Question::Load`]. It runs no unit. The engine starts it under the recorder, beside the plug-in, where what it
-        /// read last time is not all the same.
+        /// [`Question::Load`]. It runs no unit. The engine starts it under the recorder, beside the plug-in, in each run.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         load: Option<Load>,
     },

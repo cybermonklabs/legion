@@ -5,8 +5,7 @@ use incremental::engine::Engine;
 use incremental::kit::{change_what_the_plug_in_read, in_another_place, unwaited};
 use incremental::message::{Answer, Load, Observer, Question, Why};
 use incremental::plugin::{Plugin, Program};
-use incremental::sets::{self, Left, Settings};
-use incremental::start::{PLUG_IN, Plain, Start, Watch, handed, never_compared, recorder};
+use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
 use incremental::store::{Maker, Store, Withdrawal};
 use incremental::world::World;
 use incremental::{Error, Result, host, profile};
@@ -19,8 +18,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
-usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--force] [--by <name>=<text>]... [--fact <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
-       incremental-engine run --if-unchanged --maker <name>=<version> --store <dir> [--root <dir>] [--by <name>=<text>]... [--fact <name>=<text>]... [<watch>] [-- <plug-in>...]
+usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--force] [--by <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine status --store <dir> [--root <dir>] [--force] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine check --store <dir> [--root <dir>] [--jobs <n>] [--rerun <n> | --beside <n> | --elsewhere <dir>] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine show --store <dir> <unit>...
@@ -28,9 +26,9 @@ usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--forc
        incremental-engine withdraw --store <dir> (--record <id> | --off | --on) [--why <text>]
        incremental-engine collect --store <dir> [--days <n>] [--drop-refused]
 
-run       settles the units, or all where none is given, and what they need. A run of all in which every unit has a
-          result keeps what they rested on, for a run without the plug-in; where it cannot, it says why on stderr
-status    says of each unit whether it holds now, and why not, and runs nothing
+run       settles the units, or all where none is given, and what they need
+status    says of each unit whether it holds now, and why not, and runs nothing. Of a unit that rests on the load of the
+          project it says that only a run can know
 check     asks the plug-in all that the kept answers spare it, and prints each answer that is another one now;
           then runs so many units again that hold, and prints each that gives something else.
           With --beside it changes so many files that only the plug-in itself read, one at a time. It prints each answer
@@ -41,14 +39,10 @@ check     asks the plug-in all that the kept answers spare it, and prints each a
 show      prints the records of these units, the newest first, one line of JSON for each
 host      answers the lines of a host that holds the order itself
 withdraw  forbids one record, or switches all reuse off or on
-collect   removes records that nobody used for 30 days or that were replaced 16 times, and outputs that no record names
+collect   removes records that nobody used for 30 days or that were replaced 16 times, outputs that no record names, and
+          the directories sets and loads that older engines kept
 
---if-unchanged  starts no plug-in. Where all that a run of all with this version of this plug-in rested on is the same,
-          and so are the options, it keeps each unit, puts back what is missing of their outputs, and prints the lines
-          of that run. Else it prints nothing, says why on stderr, and ends with 3. The command of the plug-in counts
-          where it is given; nothing starts it
 --force   each unit runs, whatever holds. Its record is as that of any run, so the next run without --force keeps it
---fact    something that the client knows and the engine does not, such as the version of a tool. It counts as a fact
 --by      who made a record, such as the directory of the project. It is no question: a unit kept on a record made with
           another text for a name given now says that text
 
@@ -59,7 +53,7 @@ collect   removes records that nobody used for 30 days or that were replaced 16 
 --accept  something that the engine may miss or not compare, by its kind or the start of its text, such as \"host: cpus\"
 
 Exit status 0: every unit has a result, or no answer differs. 1: a unit has none, or an answer differs.
-2: the engine could not do its work, or not all of it, which it says. 3: with --if-unchanged, nothing held.";
+2: the engine could not do its work, or not all of it, which it says.";
 
 #[derive(Clone, Default)]
 struct Options {
@@ -78,9 +72,7 @@ struct Options {
     is_watched: bool,
     beside: usize,
     watch: Watch,
-    if_unchanged: bool,
     is_forced: bool,
-    facts: BTreeMap<String, String>,
 }
 
 fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
@@ -103,12 +95,7 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
                 options.days = text(value()?)?.parse().map_err(|_| Error::new("--days needs a number"))?;
             }
             Some("--drop-refused") => options.drop_refused = true,
-            Some("--if-unchanged") => options.if_unchanged = true,
             Some("--force") => options.is_forced = true,
-            Some("--fact") => {
-                let (name, text) = pair(text(value()?)?)?;
-                options.facts.insert(name, text);
-            }
             Some("--watch") => options.is_watched = true,
             Some("--beside") => {
                 options.beside = text(value()?)?.parse().map_err(|_| Error::new("--beside needs a number"))?;
@@ -151,54 +138,6 @@ fn open(options: &Options) -> Result<(World, Store)> {
         options.root.canonicalize().map_err(|error| Error::new(format!("{}: {error}", options.root.display())))?;
     let world = World::new(root).accepting(options.watch.accepted.clone());
     Ok((world.starting(options.given(), options.plugin.clone()), store))
-}
-
-/// The options of a run that count as facts for a run without the plug-in, and for the load of the plug-in.
-fn settings(options: &Options) -> Settings {
-    let mut settings: Settings =
-        options.facts.iter().map(|(name, text)| (format!("fact {name}"), text.clone())).collect();
-    if options.is_watched {
-        settings.insert(sets::WATCH.to_owned(), String::new());
-    }
-    for (name, all) in [("give", &options.watch.given), ("accept", &options.watch.accepted)] {
-        if !all.is_empty() {
-            settings.insert(name.to_owned(), all.join("\n"));
-        }
-    }
-    settings
-}
-
-/// Keeps each unit without the plug-in, where all that the last runs of all rested on is the same. Gives 3 where that is
-/// not so.
-fn if_unchanged(options: &Options) -> Result<u8> {
-    if !options.units.is_empty() {
-        return Err(Error::new("--if-unchanged is for all units, and takes none by name"));
-    }
-    if options.is_forced {
-        return Err(Error::new("--if-unchanged runs nothing, and --force runs each unit"));
-    }
-    if options.maker.plugin.is_empty() {
-        return Err(Error::new("--if-unchanged needs --maker <name>=<version>: no plug-in starts that could say it"));
-    }
-    let dir = options.store.as_ref().ok_or_else(|| Error::new("--store is missing"))?;
-    let mut store = Store::open_without_records(dir)?;
-    let root =
-        options.root.canonicalize().map_err(|error| Error::new(format!("{}: {error}", options.root.display())))?;
-    let world = World::new(root).accepting(options.watch.accepted.clone());
-    let world = world.starting(options.given(), options.plugin.clone());
-    let _lock = world.lock()?;
-    put_back(&world, &store)?;
-    match sets::unchanged(&world, &mut store, &options.maker, &settings(options))? {
-        Ok(done) => {
-            report(&done.ends, &done.by, &options.maker.by);
-            report_lines(&done.lines);
-            Ok(0)
-        }
-        Err(why) => {
-            eprintln!("incremental: no fact set holds: {}", because(&why));
-            Ok(3)
-        }
-    }
 }
 
 /// The same, with the project for this engine alone, and as it was before a check that was killed.
@@ -250,53 +189,19 @@ fn load_watch(options: &Options) -> Watch {
     Watch { given, accepted, unmarked: true, ..Watch::default() }
 }
 
-/// Starts the load program that the plug-in names ([`load_watch`]), where the recorded load was handed other things than
-/// it would be now, with other options of the run, or what it read is not all the same now ([`incremental::load`]).
+/// Starts the load program that the plug-in names ([`load_watch`]), beside the plug-in, in each run ([`incremental::load`]).
 fn start_load(options: &Options, engine: &mut Engine, load: &Load, root: PathBuf) -> Option<Program> {
     let command: Vec<OsString> = load.command.iter().map(OsString::from).collect();
-    let handover = handed(&load_watch(options), &command, &root).ok();
-    let holds = engine.hold_load(load, handover.as_ref(), settings(options));
-    if holds.inspect_err(|error| eprintln!("load: not recorded: {error}")).unwrap_or(true) {
-        return None;
-    }
-    match launch_load(options, engine, load, root) {
+    let watch = Watch { stamps: engine.stamps(), ..load_watch(options) };
+    match recorder(watch).and_then(|starter| Program::launch(starter, command, root)) {
         Ok(program) => {
-            engine.begin_load();
+            engine.begin_load(load);
             Some(program)
         }
         Err(error) => {
-            eprintln!("load: not recorded: {error}");
+            eprintln!("load: nothing that rests on it is kept: it did not start: {error}");
             None
         }
-    }
-}
-
-/// Starts the load program that the plug-in names, in the way of [`load_watch`].
-fn launch_load(options: &Options, engine: &Engine, load: &Load, root: PathBuf) -> std::result::Result<Program, String> {
-    let command: Vec<OsString> = load.command.iter().map(OsString::from).collect();
-    let watch = Watch { stamps: engine.stamps(), ..load_watch(options) };
-    recorder(watch)
-        .and_then(|starter| Program::launch(starter, command, root))
-        .map_err(|error| format!("it did not start: {error}"))
-}
-
-/// Lets the load program end and keeps what it read ([`Engine::end_load`]). Where the recorded load held, and an answer of
-/// this run that rests on it asks what it was not asked, the load program starts now, after the units.
-fn end_load(
-    options: &Options,
-    engine: &mut Engine,
-    (load, root): (Option<Load>, PathBuf),
-    loader: Option<Program>,
-    left: Option<Left>,
-) -> Result<Option<Left>> {
-    match (loader, load) {
-        (Some(program), _) => engine.end_load(Ok(program), left),
-        (None, Some(load)) if engine.needs_load() => {
-            engine.begin_late_load();
-            let program = launch_load(options, engine, &load, root);
-            engine.end_load(program, left)
-        }
-        _ => Ok(left),
     }
 }
 
@@ -310,36 +215,25 @@ fn run(options: &Options) -> Result<bool> {
         eprintln!("the plug-in is {name} {version}, and --maker says {} {}", named.plugin, named.version);
     }
     let (load, root) = (plugin.load().cloned(), world.place(""));
-    if options.is_forced {
-        store.forget_sets()?;
-    }
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     if options.is_forced {
         engine.force_all();
     }
-    let loader = load.as_ref().and_then(|load| start_load(options, &mut engine, load, root.clone()));
+    let loader = load.as_ref().and_then(|load| start_load(options, &mut engine, load, root));
     let ends = drive(&mut engine, &options.units, options.jobs)?;
-    let left = if options.units.is_empty() { Some(engine.left(&ends, settings(options))?) } else { None };
-    let left = end_load(options, &mut engine, (load, root), loader, left)?;
+    if let Some(program) = loader {
+        engine.end_load(program);
+    }
     tell_clocks(&engine);
     note_counts(&engine);
     let lines = engine.lines();
     let kept = ends.iter().filter(|(_, end)| matches!(end, End::Kept(_) | End::Restored(_)));
     let made_by: MadeBy =
         kept.filter_map(|(unit, _)| Some((unit.clone(), engine.used(unit)?.maker.by.clone()))).collect();
-    let mut store = engine.into_store();
+    drop(engine);
     plugin.end()?;
     report(&ends, &made_by, &options.maker.by);
     report_lines(&lines);
-    // Only a run that ended well keeps a set.
-    if let Some(left) = left {
-        if let Left::Reasons(reasons) = &left {
-            let count = reasons.len();
-            eprintln!("no fact set is kept for a run without the plug-in, for {count} reasons:");
-            reasons.iter().for_each(|why| eprintln!("    {why}"));
-        }
-        store.keep_left(left)?;
-    }
     Ok(ends.values().all(End::is_good))
 }
 
@@ -363,14 +257,7 @@ fn note_counts(engine: &Engine) {
 fn say_status(options: &Options) -> Result<()> {
     let (world, mut store, _lock) = enter(options)?;
     let mut plugin = start(options, &world, &mut store)?;
-    let (load, root) = (plugin.load().cloned(), world.place(""));
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
-    // Nothing runs here, so no load program starts: an answer that rests on the load holds only where its record does.
-    if let Some(load) = load {
-        let command: Vec<OsString> = load.command.iter().map(OsString::from).collect();
-        let handover = handed(&load_watch(options), &command, &root).ok();
-        engine.hold_load(&load, handover.as_ref(), settings(options))?;
-    }
     if options.is_forced {
         engine.force_all();
     }
@@ -380,6 +267,7 @@ fn say_status(options: &Options) -> Result<()> {
             Now::Restores => println!("restores  {unit}"),
             Now::Runs(why) => println!("runs      {unit}: {}", because(&why)),
             Now::Waits(need) => println!("waits     {unit}: it needs {need}"),
+            Now::Unknown => println!("unknown   {unit}: it rests on the load of the project, which only a run starts"),
         }
     }
     note_counts(&engine);
@@ -637,7 +525,6 @@ fn main() -> ExitCode {
     let mut given = std::env::args_os().skip(1);
     let command = given.next();
     let done = options(given).and_then(|options| match command.as_deref().and_then(|command| command.to_str()) {
-        Some("run") if options.if_unchanged => if_unchanged(&options),
         Some("run") => run(&options).map(|good| u8::from(!good)),
         Some("status") => say_status(&options).map(|()| 0),
         Some("check") => check(&options).map(|good| u8::from(!good)),

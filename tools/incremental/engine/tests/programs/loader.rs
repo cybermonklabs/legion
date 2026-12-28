@@ -10,9 +10,11 @@
 //! its answers are not all that they rest on. Where `gap.txt` is there, it asks how much space is free at the path in it, which
 //! the recorder cannot see, reads that file, and lists that directory before it changes. Where `slow.txt` is there, it waits a minute before its first line. The unit `touch` waits until a load has read the project,
 //! and then writes `extra.txt` anew. Where `state/hidden.txt` is there, each param ends with what it holds: the client hands
-//! the project something there that the recorder does not see, as the load leaves `state` out, and says so with `--fact`.
+//! the project something there that the recorder does not see, as the load leaves `state` out.
 //! Where `params/<unit>.txt` is there, the param of that unit ends with what it holds, and only an answer for that unit or
-//! its run reads it. A unit `write_<unit>` waits a moment and then writes `written` to `params/<unit>.txt`.
+//! its run reads it. A unit `write_<unit>` waits a moment and then writes `written` to `params/<unit>.txt`. A unit
+//! `after_<unit>` needs that unit. Where `deep.txt` is there, the known questions of a unit rest on its param, and so on the
+//! load only through another answer.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write, stdin, stdout};
@@ -47,10 +49,18 @@ fn lazy(unit: &str) -> String {
 fn answer(units: &[(String, String)], question: &Value, complete: &Value, odd: bool) -> Value {
     let full = |key: &str, what: Value| json!({key: what, "rests_on": [{"load": "project"}], "complete": complete});
     if question.get("units").is_some() {
-        let all: Vec<Value> = units.iter().map(|(unit, _)| json!({"unit": unit})).collect();
+        let unit = |unit: &str| match unit.strip_prefix("after_") {
+            Some(need) => json!({"unit": unit, "needs": [need]}),
+            None => json!({"unit": unit}),
+        };
+        let all: Vec<Value> = units.iter().map(|(name, _)| unit(name)).collect();
         return full("value", json!(all));
     }
-    if question.get("asks").is_some() {
+    if let Some(unit) = question.get("asks").and_then(Value::as_str) {
+        if Path::new("deep.txt").exists() {
+            let rests_on = json!([{"own": ["param", unit]}]);
+            return json!({"value": {}, "rests_on": rests_on, "complete": complete});
+        }
         return full("value", json!({}));
     }
     if question.get("may_keep").is_some() {

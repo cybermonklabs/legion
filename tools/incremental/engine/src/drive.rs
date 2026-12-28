@@ -80,10 +80,14 @@ pub enum Now {
     Runs(Why),
     /// Nobody can say before this unit, which it needs, is settled.
     Waits(String),
+    /// Its record holds only on answers that rest on the load of the project, which only a run starts and compares
+    /// ([`Engine::rests_on_the_load`]). A unit behind it waits.
+    Unknown,
 }
 
 /// What is so of these units now, or of all where `wanted` is empty. Nothing is run and nothing is put back, so a unit
-/// behind one that has to run only waits: whether that one's outputs come out equal is not known.
+/// behind one that has to run only waits: whether that one's outputs come out equal is not known. Nor is a unit known whose
+/// record rests on the load of the project, as no load starts.
 pub fn status(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, Now>> {
     // Nothing runs here, so a look serves each decision until it returns.
     engine.with_shared_looks(|engine| statuses(engine, wanted))
@@ -102,6 +106,7 @@ fn statuses(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, N
         }
         for (unit, verdict) in ready.iter().zip(engine.hold(&ready)?) {
             let is = match verdict {
+                Verdict::Keep { .. } | Verdict::Restore { .. } if engine.rests_on_the_load(&unit.unit) => Now::Unknown,
                 Verdict::Keep { observed_by, .. } => {
                     engine.settle(&unit.unit);
                     Now::Holds(observed_by)

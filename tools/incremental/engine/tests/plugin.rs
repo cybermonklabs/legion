@@ -57,6 +57,34 @@ fn the_toy_runs_what_changed_and_stops_at_an_equal_output() {
     assert!(matches!(&toy()[1].1, End::Failed(_, word) if word == "lines.txt has no line"));
 }
 
+/// The edit goes before the forced run, so that no older record holds after it.
+#[test]
+fn run_force_runs_each_unit_and_the_next_run_keeps_what_it_made() {
+    let scratch = Scratch::new();
+    let engine = |args: &[&str]| {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+        command.args(args).arg("--store").arg(scratch.store_dir()).arg("--root").arg(scratch.path(""));
+        command.args(["--", env!("CARGO_BIN_EXE_toy-plugin")]).env_remove("INCREMENTAL_PROFILE");
+        command.output().unwrap()
+    };
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let is_each = |done: &std::process::Output, how: &str| {
+        let said = text(&done.stdout);
+        done.status.success() && said.lines().count() == 3 && said.lines().all(|line| line.starts_with(how))
+    };
+    scratch.write("lines.txt", "one\n");
+    assert!(engine(&["run"]).status.success());
+    scratch.write("lines.txt", "two\n");
+    for says in ["lines.txt", "it was asked to run"] {
+        let status = engine(&["status", "--force"]);
+        assert!(text(&status.stdout).contains(says), "{}{}", text(&status.stdout), text(&status.stderr));
+        let done = engine(&["run", "--force"]);
+        assert!(is_each(&done, "ran "), "{}{}", text(&done.stdout), text(&done.stderr));
+    }
+    let next = engine(&["run"]);
+    assert!(is_each(&next, "kept "), "{}{}", text(&next.stdout), text(&next.stderr));
+}
+
 #[test]
 fn several_requests_are_open_at_once_and_a_unit_that_ends_frees_what_needs_it() {
     let scratch = Scratch::new();

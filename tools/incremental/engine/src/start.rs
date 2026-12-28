@@ -6,7 +6,6 @@
 use crate::message::{Answer, Observer, Question};
 use crate::world::Stamps;
 use crate::{Error, On, Result};
-use serde::Serialize;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -24,25 +23,21 @@ pub struct Watch {
     pub given: Vec<String>,
     /// What the client accepts not to know or not to compare ([`accepts`]).
     pub accepted: Vec<String>,
-    /// The digests that are known already, so that no file is read for one. They are not in [`Handover`]: they spare the
-    /// recorder a read, change no answer, and grow from run to run.
+    /// The digests that are known already, so that no file is read for one. They spare the recorder a read, and change no
+    /// answer.
     pub stamps: Stamps,
     /// The program marks no unit, such as a load program: it is told no path to mark, and a look at that path is a look at
     /// a path where nothing is, as any other. So nothing that it used goes to a unit, out of [`Started::whole`].
     pub unmarked: bool,
 }
 
-/// What the engine hands a program that it starts under the recorder, beside the requests on its input, as it is sent
-/// ([`handed`]). None of it comes from a file, so the recorder sees none of it. Each part counts, also one that is added
-/// later, as [`Handover::digest`] is over all of it, but for what is left out below with its reason.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+/// What the engine hands a program that it starts under the recorder, beside the requests on its input, as it is sent. None
+/// of it comes from a file, so the recorder sees none of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Handover {
     /// The program and its arguments.
     pub command: Vec<OsString>,
-    /// The real path of the directory in which it starts. It is not in the digest: where the project is counts for no
-    /// record, as for a unit (`--by`), and what the program reads there is named from it. A variable that names it, such
-    /// as `PWD`, counts where it is given.
-    #[serde(skip)]
+    /// The real path of the directory in which it starts.
     pub root: PathBuf,
     /// Its environment, by name, as it gets it.
     pub environment: Vec<(String, OsString)>,
@@ -52,14 +47,6 @@ pub struct Handover {
     pub accepted: Vec<String>,
     /// The path at which it marks units, where it does.
     pub mark: Option<OsString>,
-}
-
-impl Handover {
-    /// One digest over all of it.
-    pub fn digest(&self) -> Result<String> {
-        let bytes = serde_json::to_vec(self).map_err(|error| Error::new(error.to_string()))?;
-        Ok(crate::world::digest(&bytes))
-    }
 }
 
 /// The environment of a plug-in: `PATH` and these variables, as far as this process has them, or all that this process has.
@@ -126,10 +113,6 @@ pub type Pipes = (Box<dyn Write>, Box<dyn Read + Send>);
 pub trait Started {
     /// Takes its input and its output. They can be taken once.
     fn pipes(&mut self) -> Option<Pipes>;
-    /// What it was handed when it started, where the recorder watches it.
-    fn handed(&self) -> Option<&Handover> {
-        None
-    }
     /// Whether this program is watched, and some process of it marked the begin of this unit.
     fn is_marked(&mut self, unit: &str) -> bool;
     /// What a unit used that has just ended and made these files, or `None` where nobody watched. The plug-in answers for
@@ -211,10 +194,6 @@ mod watched {
         Err(Error::new("a run can only be watched on Linux with an x86-64 processor"))
     }
 
-    pub fn handed(_: &Watch, _: &[OsString], _: &Path) -> Result<Handover> {
-        Err(Error::new("a run can only be watched on Linux with an x86-64 processor"))
-    }
-
     pub fn host(_: &str) -> Answer {
         Answer::Unknown
     }
@@ -235,7 +214,8 @@ mod watched {
         Ok(Box::new(Recorder(watch)))
     }
 
-    pub fn handed(watch: &Watch, command: &[OsString], root: &Path) -> Result<Handover> {
+    /// What a program that is started under the recorder in this way gets.
+    fn handover(watch: &Watch, command: &[OsString], root: &Path) -> Result<Handover> {
         let Watch { given, accepted, unmarked, .. } = watch;
         let mut variables = vec!["PATH".to_owned()];
         variables.extend(given.iter().filter(|name| *name != "PATH").cloned());
@@ -259,7 +239,7 @@ mod watched {
     impl Start for Recorder {
         fn start(&mut self, command: &[OsString], root: &Path) -> Result<Box<dyn Started>> {
             let program = command.first().ok_or_else(|| Error::new("there is no program to start"))?.display();
-            let handed = handed(&self.0, command, root)?;
+            let handed = handover(&self.0, command, root)?;
             let Watch { given, accepted, stamps, .. } = &self.0;
             let environment = environment(Some(given), &handed.root);
             let mut born = vec![(Question::Variables(()), super::variables(&environment))];
@@ -280,7 +260,7 @@ mod watched {
             };
             let process =
                 observer::start(&handed.command, &settings.root, &handed.environment, &settings, true).on(program)?;
-            Ok(Box::new(Watched { process, born, handed }))
+            Ok(Box::new(Watched { process, born }))
         }
     }
 
@@ -295,18 +275,12 @@ mod watched {
         process: observer::Watched,
         /// What the first process got from the engine and what no recorder can see it use. It counts for every unit.
         born: Vec<(Question, Answer)>,
-        /// What the engine handed it.
-        handed: Handover,
     }
 
     impl Started for Watched {
         fn pipes(&mut self) -> Option<Pipes> {
             let (to, from) = self.process.pipes()?;
             Some((Box::new(to), Box::new(from)))
-        }
-
-        fn handed(&self) -> Option<&Handover> {
-            Some(&self.handed)
         }
 
         fn is_marked(&mut self, unit: &str) -> bool {
@@ -392,11 +366,6 @@ pub const ACCEPTED: &str = "accepted";
 /// Starts programs under the general recorder. It fails on a machine that has none.
 pub fn recorder(watch: Watch) -> Result<Box<dyn Start>> {
     watched::recorder(watch)
-}
-
-/// What a program that is started under the general recorder in this way gets ([`Handover`]). It fails where there is none.
-pub fn handed(watch: &Watch, command: &[OsString], root: &Path) -> Result<Handover> {
-    watched::handed(watch, command, root)
 }
 
 /// Today's answer to [`Question::Host`].

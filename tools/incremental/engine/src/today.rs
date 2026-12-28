@@ -104,9 +104,8 @@ pub struct Today {
     asked_at: Cell<Option<SystemTime>>,
     /// What the layers did.
     pub counts: Counts,
-    /// The questions for all whose layer held, or was made, in this run: what each rests on was looked at in it.
-    confirmed: Set<Key>,
-    /// The same for "may it be kept", which is never a layer: each answer of this run that said all that it rests on.
+    /// Each answer to "may it be kept" in this run that said all that it rests on, with what that is. It is never a layer,
+    /// and the load program is asked it where it rests on the load.
     grounds: Map<Key, (Answer, Vec<NoteNo>)>,
 }
 
@@ -168,9 +167,33 @@ impl Today {
         Ok(Self { layers, askers, ..Self::default() })
     }
 
-    /// Keeps the layers in the store.
+    /// Keeps the layers in the store, but none that rests on the load of the project, by itself or through another layer:
+    /// what the load read is known only at the end of a run, and nothing keeps it for the next one (contract, draft 34). In
+    /// this run such a layer still serves, as the answer to the load stays the same in it.
     pub fn close(&self, store: &Store, maker: &Maker) -> Result<()> {
-        store.keep_layers(maker, self.askers.all(), &self.layers)
+        let facts = &store.facts;
+        let mut on_load: Set<QuestionNo> = Set::default();
+        loop {
+            let rests = |note: &NoteNo| {
+                let question = facts.notes.get(*note).question;
+                on_load.contains(&question) || matches!(facts.questions.get(question), Question::Load(_))
+            };
+            let more = self
+                .layers
+                .iter()
+                .filter(|((_, question), layer)| !on_load.contains(question) && layer.notes.iter().any(rests));
+            let more: Vec<QuestionNo> = more.map(|((_, question), _)| *question).collect();
+            if more.is_empty() {
+                break;
+            }
+            on_load.extend(more);
+        }
+        if on_load.is_empty() {
+            return store.keep_layers(maker, self.askers.all(), &self.layers);
+        }
+        let kept = self.layers.iter().filter(|((_, question), _)| !on_load.contains(question));
+        let kept: Map<Key, Layer> = kept.map(|(key, layer)| (*key, layer.clone())).collect();
+        store.keep_layers(maker, self.askers.all(), &kept)
     }
 
     /// The number of an asker.
@@ -388,19 +411,7 @@ impl Today {
         self.found.get(&(None, question))
     }
 
-    /// The answer for all to a question of the plug-in, with all that it rests on, each with its answer, where that was said
-    /// in this run and looked at in it. A layer from an earlier run that this one did not look at is none.
-    pub fn ground(&self, question: QuestionNo) -> Option<(&Answer, &[NoteNo])> {
-        let key = (None, question);
-        if self.confirmed.contains(&key)
-            && let Some(layer) = self.layers.get(&key)
-        {
-            return Some((&layer.found.answer, &layer.notes));
-        }
-        self.grounds.get(&key).map(|(answer, notes)| (answer, notes.as_slice()))
-    }
-
-    /// Each answer that rests on this note, as a layer or as what this run grounded, with who asks it.
+    /// Each answer that rests on this note, as a layer or as an answer to "may it be kept" of this run, with who asks it.
     pub fn resting_on(&self, note: NoteNo) -> Vec<(Key, Answer)> {
         let layers = self.layers.iter().filter(|(_, layer)| layer.notes.contains(&note));
         let mut all: Vec<(Key, Answer)> = layers.map(|(key, layer)| (*key, layer.found.answer.clone())).collect();
@@ -411,26 +422,20 @@ impl Today {
         all
     }
 
-    /// Puts a note in place of another one in each layer and in what this run grounded, or where there is none, drops each
-    /// layer and each ground that rests on it.
-    pub fn replace_note(&mut self, old: NoteNo, new: Option<NoteNo>) {
-        match new {
-            Some(new) => {
-                let lists = self.layers.values_mut().map(|layer| &mut layer.notes);
-                for notes in lists.chain(self.grounds.values_mut().map(|(_, notes)| notes)) {
-                    notes.iter_mut().filter(|one| **one == old).for_each(|one| *one = new);
-                }
+    /// Whether the answer to this question for this asker rests on one of which `is` holds, by what the answers of this
+    /// attempt say that they rest on, also through other answers. The question itself counts.
+    pub fn rests_on(&self, asker: Option<AskerNo>, question: QuestionNo, is: impl Fn(QuestionNo) -> bool) -> bool {
+        let (mut next, mut seen) = (vec![question], Set::default());
+        while let Some(question) = next.pop() {
+            if is(question) {
+                return true;
             }
-            None => {
-                let dropped: Vec<Key> =
-                    self.layers.iter().filter(|(_, layer)| layer.notes.contains(&old)).map(|(key, _)| *key).collect();
-                for key in dropped {
-                    self.layers.remove(&key);
-                    self.confirmed.remove(&key);
-                }
-                self.grounds.retain(|_, (_, notes)| !notes.contains(&old));
+            if seen.insert(question) {
+                let found = [self.key(asker, question), (None, question)].map(|key| self.found.get(&key));
+                next.extend(found.into_iter().flatten().filter_map(|found| found.under.as_deref()).flatten());
             }
         }
+        false
     }
 
     /// The answer for this asker. What nobody found is not known.
@@ -547,9 +552,6 @@ impl Today {
                 if self.rests(from, asker, layer) {
                     self.counts.kept += 1;
                     self.found.insert(key, layer.found.clone());
-                    if key.0.is_none() {
-                        self.confirmed.insert(key);
-                    }
                 } else {
                     self.counts.dropped += 1;
                     let notes = layer.notes.iter().map(|note| from.store.facts.notes.get(*note).question).collect();
@@ -631,13 +633,12 @@ impl Today {
     ) -> Result<Vec<Ask>> {
         self.counts.asked += asks.len();
         let mut again: Vec<Ask> = Vec::new();
-        // Each with whether it is a layer: "may it be kept" never is, but what it rests on counts for a run without the plug-in.
+        // Each with whether it is a layer: "may it be kept" never is, but the load program may be asked it.
         let mut layers: Vec<(Key, Found, Vec<QuestionNo>, bool)> = Vec::new();
         let mut below = Vec::new();
         for ((question, mut with), given) in asks.into_iter().zip(given) {
             let key = (asker, question);
             // What this run said before of what it rests on is no more.
-            self.confirmed.remove(&key);
             self.grounds.remove(&key);
             match given {
                 Given::Answer(answer) => drop(self.found.insert(key, Found::plain(answer))),
@@ -713,8 +714,7 @@ impl Today {
     /// the run keeps its looks, what the layer rests on is looked at anew if the kept look is older than the request: a
     /// layer is for the next run, and an edit after the look counts there (contract, draft 29).
     ///
-    /// Each such answer for all is also what this run grounded, with what it rests on, for a run without the plug-in; so is a
-    /// steady answer to "may it be kept", which is no layer.
+    /// A steady answer to "may it be kept", which is no layer, is kept with what it rests on for this run alone.
     fn keep(
         &mut self,
         from: &mut Sources,
@@ -761,9 +761,6 @@ impl Today {
                     self.grounds.insert(key, (found.answer, notes));
                 }
                 continue;
-            }
-            if key.0.is_none() {
-                self.confirmed.insert(key);
             }
             self.layers.insert(key, Layer { found, notes });
         }

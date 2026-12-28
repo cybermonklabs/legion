@@ -3,10 +3,9 @@
 
 use crate::facts::{Facts, Map, NoteNo, Notes};
 use crate::file;
-use crate::message::{Answer, Complete, Ended, Fact, Kept, Load, Observer, Question, Unit};
+use crate::message::{Answer, Complete, Ended, Kept, Observer, Question, Unit};
 use crate::place::Search;
 use crate::profile::{self, Class, Span};
-use crate::sets::{FactSet, KEPT_SETS, Left};
 use crate::today::{Key, Layer};
 use crate::world::{self, Kind, Object, Stamps};
 use crate::{Error, On, Result};
@@ -149,16 +148,7 @@ pub struct Store {
 impl Store {
     /// Opens the directory, and makes it if it is not there.
     pub fn open(dir: &Path) -> Result<Self> {
-        Self::open_with(dir, true)
-    }
-
-    /// Opens the directory without reading its records: for a run that needs only its fact sets.
-    pub fn open_without_records(dir: &Path) -> Result<Self> {
-        Self::open_with(dir, false)
-    }
-
-    fn open_with(dir: &Path, with_records: bool) -> Result<Self> {
-        for part in ["records", "objects", "withdrawals", "scratch", "halves", "originals", "sets", "loads"] {
+        for part in ["records", "objects", "withdrawals", "scratch", "halves", "originals"] {
             fs::create_dir_all(dir.join(part)).on(dir.join(part).display())?;
         }
         let layers = dir.join("layers");
@@ -178,9 +168,6 @@ impl Store {
             facts: Facts::default(),
             refused: Vec::new(),
         };
-        if !with_records {
-            return Ok(store);
-        }
         let _span = Span::new(Class::Records);
         for entry in fs::read_dir(store.dir.join("records")).on(store.dir.display())? {
             let path = entry.on(store.dir.display())?.path();
@@ -202,56 +189,6 @@ impl Store {
             }
         }
         Ok(store)
-    }
-
-    /// The fact sets that were kept for this version of this plug-in, the newest first.
-    pub fn sets(&mut self, maker: &Maker) -> Result<Vec<FactSet>> {
-        self.read(&sets_of(maker), |facts, bytes| file::read_sets(facts, maker, bytes))
-    }
-
-    /// Keeps the fact set that a run left, before those of earlier runs of its plug-in, and keeps [`KEPT_SETS`] at most. One
-    /// that is the same as an earlier one takes its place. Where the run left none, the earlier ones stay: each holds only
-    /// where every fact on which it rests has the same answer.
-    pub fn keep_left(&mut self, left: Left) -> Result<()> {
-        let Left::Set(set) = left else {
-            return Ok(());
-        };
-        let maker = set.maker.clone();
-        let mut sets = self.sets(&maker)?;
-        sets.retain(|older| !older.is_as(&set));
-        sets.insert(0, set);
-        sets.truncate(KEPT_SETS);
-        self.replace(&self.dir.join(sets_of(&maker)), &file::write_sets(&self.facts, &maker, &sets))
-    }
-
-    /// What the load program of this version of this plug-in read when it was recorded last, each with its answer then, the
-    /// digest of what it was handed ([`crate::load::handed`]), and the questions that it was asked. Nothing where it was
-    /// never recorded, or by an engine that kept no such digest or questions: that is another load.
-    pub fn load(&mut self, maker: &Maker, load: &Load) -> Result<RecordedLoad> {
-        self.read(&load_of(maker, load), |_, bytes| {
-            let (form, handed, read, asked): (String, String, Vec<Fact>, Vec<Question>) =
-                serde_json::from_slice(bytes).map_err(|error| Error::new(error.to_string()))?;
-            if form != LOADS {
-                return Err(Error::new(format!("it is not of the form {LOADS:?}")));
-            }
-            Ok((handed, read, asked))
-        })
-    }
-
-    /// Keeps what this load read, the digest of what it was handed, and what it was asked, in place of what it read before.
-    pub fn keep_load(&self, maker: &Maker, load: &Load, handed: &str, read: &[Fact], asked: &[Question]) -> Result<()> {
-        let bytes = serde_json::to_vec(&(LOADS, handed, read, asked)).map_err(|error| Error::new(error.to_string()))?;
-        self.replace(&self.dir.join(load_of(maker, load)), &bytes)
-    }
-
-    /// Forgets all sets. One from before a forced run names the results that this run replaces, and holds as well.
-    pub fn forget_sets(&self) -> Result<()> {
-        let dir = self.dir.join("sets");
-        for entry in fs::read_dir(&dir).on(dir.display())? {
-            let path = entry.on(dir.display())?.path();
-            fs::remove_file(&path).on(path.display())?;
-        }
-        Ok(())
     }
 
     /// Notes that the result of the record with this name was used.
@@ -759,6 +696,7 @@ impl Store {
     /// Removes each file of records in which no record is among the newest of its unit, or that nobody wrote or used for
     /// `age`, and each object that nothing names any more. An object that was written within the last day stays, because
     /// its record may not be written yet. Where a file was refused, nothing is removed, because nobody knows what it names.
+    /// It also removes what older engines kept and this one never reads ([`OLDER_PARTS`]).
     pub fn collect(&mut self, age: Duration) -> Result<Collected> {
         if let Some(refused) = self.refused.first() {
             let what = "nothing is removed, because a file cannot be read and may name what is in use";
@@ -791,14 +729,8 @@ impl Store {
                 self.name(&content, &mut named)?;
             }
         }
-        // A fact set can put an output back: what it names stays while the set does.
-        self.sweep("sets", |_, written| written < oldest)?;
-        let dir = self.dir.join("sets");
-        for entry in fs::read_dir(&dir).on(dir.display())? {
-            let name = Path::new("sets").join(entry.on(dir.display())?.file_name());
-            for content in self.read(&name.to_string_lossy(), file::outputs_of_sets)? {
-                self.name(&content, &mut named)?;
-            }
+        for part in OLDER_PARTS {
+            remove(&self.dir.join(part))?;
         }
         let day = since(DAY);
         // Another engine can have written a file since this store was opened.
@@ -855,23 +787,11 @@ fn layers_of(maker: &Maker) -> String {
     format!("layers/{}", world::digest(format!("{}\0{}", maker.plugin, maker.version).as_bytes()))
 }
 
-/// Where the fact sets of a version of a plug-in are.
-fn sets_of(maker: &Maker) -> String {
-    format!("sets/{}", world::digest(format!("{}\0{}", maker.plugin, maker.version).as_bytes()))
-}
-
-/// The form of the file of a load.
-const LOADS: &str = "incremental load 3";
-
-/// A record of a load: the digest of what it was handed, what it read with each answer then, and what it was asked.
-pub type RecordedLoad = (String, Vec<Fact>, Vec<Question>);
-
-/// Where what a load of a version of a plug-in read is. Another program, other arguments or other paths that it leaves out
-/// are another load.
-fn load_of(maker: &Maker, load: &Load) -> String {
-    let named = serde_json::to_string(&(&maker.plugin, &maker.version, load)).unwrap_or_default();
-    format!("loads/{}", world::digest(named.as_bytes()))
-}
+/// What older engines kept in the store and this one never reads: `sets`, the fact sets for a run without the plug-in, and
+/// `loads`, what the load program of a plug-in read, which spared the next run its load. A run leaves them alone, so none
+/// fails on them; [`Store::collect`] removes them, as nothing reads them, and their own README says that they can be deleted
+/// at any moment.
+pub const OLDER_PARTS: [&str; 2] = ["sets", "loads"];
 
 /// Removes what is at a path, if something is there.
 pub fn remove(path: &Path) -> Result<()> {

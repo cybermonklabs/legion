@@ -1,4 +1,4 @@
-//! The files that the engine writes for itself: records, layers, stamps and fact sets.
+//! The files that the engine writes for itself: records, layers and stamps.
 //!
 //! The first line has the format and the SHA-256 of all that follows. Then come numbers, seven bits to a byte with the
 //! lowest first, and texts, each after its length. A file with anything wrong in it is refused whole.
@@ -6,7 +6,6 @@
 use crate::facts::{Facts, Map, Note, NoteNo, Notes, QuestionNo};
 use crate::message::{Answer, Complete, Ended, Kept, Observer, Question};
 use crate::place::{Below, ROOT};
-use crate::sets::{FactSet, SetUnit};
 use crate::store::{Maker, Record};
 use crate::today::{Back, Found, Key, Layer};
 use crate::world::{Stamp, Stamps, digest};
@@ -20,7 +19,6 @@ use std::rc::Rc;
 const RECORDS: &str = "incremental records 2";
 const LAYERS: &str = "incremental layers 2";
 const STAMPS: &str = "incremental stamps 1";
-const SETS: &str = "incremental sets 2";
 
 /// Bytes in the making.
 #[derive(Default)]
@@ -648,131 +646,4 @@ pub fn read_stamps(bytes: &[u8]) -> Result<Stamps> {
     });
     let stamps = stamps.filter(|_| from.0.is_empty());
     Ok(stamps.ok_or_else(|| Error::new("it is not written as this version says"))?.into_iter().collect())
-}
-
-fn write_outputs(to: &mut Writer, outputs: &BTreeMap<String, Kept>) {
-    to.count(outputs.len());
-    for (name, kept) in outputs {
-        to.text(name);
-        let (path, content) = match kept {
-            Kept::Path(path, content) => (Some(path), content),
-            Kept::Text(text) => (None, text),
-        };
-        to.maybe(path, |to, path| to.text(&written(path)));
-        to.text(content);
-    }
-}
-
-fn read_outputs(from: &mut Reader) -> Option<BTreeMap<String, Kept>> {
-    let outputs = from.all(|from| {
-        let (name, path, content) = (from.string()?, from.maybe(Reader::string)?, from.string()?);
-        Some((name, path.map_or(Kept::Text(content.clone()), |path| Kept::Path(read(&path), content))))
-    })?;
-    let count = outputs.len();
-    let outputs: BTreeMap<String, Kept> = outputs.into_iter().collect();
-    (outputs.len() == count).then_some(outputs)
-}
-
-/// These fact sets of one version of one plug-in as a file, the newest first. A note that several of them have is written
-/// once.
-pub fn write_sets(facts: &Facts, maker: &Maker, sets: &[FactSet]) -> Vec<u8> {
-    let mut table = Table::new(facts, sets.iter().flat_map(|set| set.facts.iter().copied()));
-    let mut rest = Writer::default();
-    rest.count(sets.len());
-    for set in sets {
-        rest.number(set.at_ms);
-        rest.number(set.withdrawn);
-        rest.count(set.settings.len());
-        for (name, value) in &set.settings {
-            rest.text(name);
-            rest.text(value);
-        }
-        let mut places: Vec<i64> = set.facts.iter().map(|note| table.note(*note) as i64).collect();
-        places.sort_unstable();
-        rest.count(places.len());
-        let mut before = 0;
-        for place in places {
-            rest.step(place - before);
-            before = place;
-        }
-        rest.count(set.units.len());
-        for SetUnit { unit, record, observed_by, outputs, by } in &set.units {
-            rest.text(unit);
-            rest.text(record);
-            rest.0.push(match observed_by {
-                Observer::Engine => 1,
-                Observer::PlugIn => 2,
-            });
-            write_outputs(&mut rest, outputs);
-            rest.count(by.len());
-            for (name, text) in by {
-                rest.text(name);
-                rest.text(text);
-            }
-        }
-        rest.count(set.lines.len());
-        for (unit, text) in &set.lines {
-            rest.text(unit);
-            rest.text(text);
-        }
-    }
-    let mut to = Writer::default();
-    to.maker(&Maker { by: BTreeMap::new(), ..maker.clone() });
-    table.write(&mut to);
-    to.0.extend_from_slice(&rest.0);
-    to.finish(SETS).1
-}
-
-/// Reads a file of fact sets. Those of another plug-in, or of another version of it, are none.
-pub fn read_sets(facts: &mut Facts, maker: &Maker, bytes: &[u8]) -> Result<Vec<FactSet>> {
-    let mut from = Reader::open(SETS, None, bytes)?;
-    let wrong = || Error::new("it is not written as this version says");
-    let of = from.maker().ok_or_else(wrong)?;
-    if (&of.plugin, &of.version) != (&maker.plugin, &maker.version) {
-        return Ok(Vec::new());
-    }
-    sets(&mut from, facts, &of).filter(|_| from.0.is_empty()).ok_or_else(wrong)
-}
-
-fn sets(from: &mut Reader, facts: &mut Facts, maker: &Maker) -> Option<Vec<FactSet>> {
-    let (_, notes) = Table::read(from, facts)?;
-    from.all(|from| {
-        let (at_ms, withdrawn) = (from.number()?, from.number()?);
-        let settings = from.all(|from| Some((from.string()?, from.string()?)))?;
-        let count = settings.len();
-        let settings: BTreeMap<String, String> = settings.into_iter().collect();
-        if settings.len() != count {
-            return None;
-        }
-        let facts = from.list(&notes)?.to_vec();
-        let units = from.all(|from| {
-            let (unit, record) = (from.string()?, from.string()?);
-            let observed_by = match from.byte()? {
-                1 => Observer::Engine,
-                2 => Observer::PlugIn,
-                _ => return None,
-            };
-            let outputs = read_outputs(from)?;
-            let by = from.all(|from| Some((from.string()?, from.string()?)))?;
-            let count = by.len();
-            let by: BTreeMap<String, String> = by.into_iter().collect();
-            (by.len() == count).then_some(SetUnit { unit, record, observed_by, outputs, by })
-        })?;
-        let lines = from.all(|from| Some((from.string()?, from.string()?)))?;
-        Some(FactSet { maker: maker.clone(), at_ms, withdrawn, settings, facts, units, lines })
-    })
-}
-
-/// The contents of all outputs that a file of fact sets names, whatever plug-in made it.
-pub fn outputs_of_sets(facts: &mut Facts, bytes: &[u8]) -> Result<Vec<String>> {
-    let mut from = Reader::open(SETS, None, bytes)?;
-    let wrong = || Error::new("it is not written as this version says");
-    let of = from.maker().ok_or_else(wrong)?;
-    let sets = sets(&mut from, facts, &of).filter(|_| from.0.is_empty()).ok_or_else(wrong)?;
-    let outputs = sets.iter().flat_map(|set| &set.units).flat_map(|unit| unit.outputs.values());
-    let contents = outputs.filter_map(|kept| match kept {
-        Kept::Path(_, content) => Some(content.clone()),
-        Kept::Text(_) => None,
-    });
-    Ok(contents.collect())
 }

@@ -15,7 +15,7 @@
 //!   needs: `lazy` (`params/<unit>.txt`), `q:out:<unit>` (the output of a unit that this one needs), `opt:<name>`
 //!   (`opt/<name>.txt`, which may be missing), `dir:<name>` (the names in `dirs/<name>`), `q:gen` (the names in `gen`, of
 //!   those that the units that this one needs write there), `var` (the variable `V`), `varfile` (`vars/v-<V>.txt`), `hid`
-//!   (`state/hidden.txt`, which the load leaves out: the client hands it, and says so with `--fact`), `hidfile` (the file
+//!   (`state/hidden.txt`, which the load leaves out: the client hands it), `hidfile` (the file
 //!   `vars/<what state/hidden.txt says>.txt`: what the client hands names what the load reads, as a tool loads the file
 //!   that its input names), `stdin:file:<name>` and `stdin:pipe:<name>` (what `/bin/sh -c cat` prints with
 //!   `stdin/<name>.txt` as its standard input, opened by the load, or written into a pipe by it), `child:<name>` (what

@@ -31,7 +31,7 @@ const ENTRIES: [&str; 3] = ["x", "y", "z"];
 const ITEMS: [&str; 3] = ["i", "j", "k"];
 /// The values of the variable `V`, and the files that `varfile` reads for them, `vars/v-.txt` where it has none.
 const VALUES: [&str; 3] = ["a", "b", ""];
-/// What the client hands in `state/hidden.txt` and says with `--fact`, and the files that `hidfile` reads for them.
+/// What the client hands in `state/hidden.txt`, which the load leaves out, and the files that `hidfile` reads for them.
 const HIDDEN: [&str; 3] = ["h0", "h1", "h2"];
 /// The most units in a project.
 const MOST: usize = 5;
@@ -158,10 +158,8 @@ struct State {
     dirs: BTreeSet<&'static str>,
     /// The variable `V`.
     variable: Option<&'static str>,
-    /// What the client hands at `state/hidden.txt`, which it says with `--fact hidden=…`.
+    /// What the client hands at `state/hidden.txt`, which the load leaves out.
     hidden: String,
-    /// Another fact of the client, which nothing reads.
-    fact: Option<&'static str>,
     /// Which variables the plug-in gets beside `PATH`: all, `V`, or `W`.
     give: usize,
     /// Whether the client accepts `host: uname`.
@@ -235,7 +233,7 @@ impl State {
         files.insert("leaves.txt".to_owned(), random.pick(&["", "cache\n"]).to_owned());
         files.insert("looks.txt".to_owned(), looks(random));
         let variable = [None, Some("a"), Some("b")][random.below(3)];
-        State { units, files, dirs, variable, hidden: "h0".to_owned(), fact: None, give: 0, accept: false }
+        State { units, files, dirs, variable, hidden: "h0".to_owned(), give: 0, accept: false }
     }
 
     fn pipeline(&self) -> String {
@@ -287,17 +285,7 @@ impl State {
     fn command(&self, root: &Path, store: &Path, verb: &str, words: &[String], jobs: usize) -> Command {
         let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
         engine.arg(verb).arg("--store").arg(store).arg("--root").arg(root);
-        engine.args([
-            "--maker",
-            "loadgen=1",
-            "--jobs",
-            &jobs.to_string(),
-            "--fact",
-            &format!("hidden={}", self.hidden),
-        ]);
-        if let Some(fact) = self.fact {
-            engine.args(["--fact", &format!("other={fact}")]);
-        }
+        engine.args(["--maker", "loadgen=1", "--jobs", &jobs.to_string()]);
         for name in [&[][..], &["V"], &["W"]][self.give] {
             engine.args(["--give", name]);
         }
@@ -424,8 +412,8 @@ struct Counts {
     held: usize,
     ran: usize,
     loads: usize,
-    /// Runs that say that the load is not recorded.
-    not_recorded: usize,
+    /// Runs that say that nothing that rests on the load is kept.
+    not_kept: usize,
 }
 
 impl Counts {
@@ -440,7 +428,7 @@ impl Counts {
         self.held += other.held;
         self.ran += other.ran;
         self.loads += other.loads;
-        self.not_recorded += other.not_recorded;
+        self.not_kept += other.not_kept;
     }
 
     fn text(&self) -> String {
@@ -452,7 +440,7 @@ impl Counts {
         let kinds = KINDS.iter().zip(self.steps).map(|((kind, _), count)| format!("{kind} {count} ({})", share(count)));
         format!(
             "{} sequences, {steps} steps, {} runs, {} statuses, {} builds from nothing; units kept on a layer {}, kept on \
-             the load's answer {}, held in status {}, ran {}; loads started {}, runs in which the load was not recorded \
+             the load's answer {}, held in status {}, ran {}; loads started {}, runs in which nothing on the load was kept \
              {}; steps: {}",
             self.sequences,
             self.runs,
@@ -463,7 +451,7 @@ impl Counts {
             self.held,
             self.ran,
             self.loads,
-            self.not_recorded,
+            self.not_kept,
             kinds.collect::<Vec<_>>().join(", "),
         )
     }
@@ -508,7 +496,7 @@ impl Search {
         let asked = self.lines("state/asked.log").into_iter().skip(before.1).collect();
         let loads = self.lines("state/loads.log").len().saturating_sub(before.0);
         self.counts.loads += loads;
-        self.counts.not_recorded += usize::from(errors.contains("load: not recorded"));
+        self.counts.not_kept += usize::from(errors.contains("load: nothing that rests on it is kept"));
         let errors = ended.err().map_or(errors.clone(), |why| format!("{errors}\n{why}"));
         Said { code, units: ends(&printed), errors, asked }
     }
@@ -738,7 +726,7 @@ impl Search {
             }
             // What only saves time, and can be deleted at any moment (README).
             _ => {
-                let part = self.random.pick(&["loads", "layers", "stamps", "sets"]);
+                let part = self.random.pick(&["layers", "stamps"]);
                 let _ = fs::remove_dir_all(self.store().join(part));
                 format!("the store's {part} removed by somebody else")
             }
@@ -747,20 +735,16 @@ impl Search {
 
     fn option(&mut self) -> String {
         let value = self.random.below(3);
-        match self.random.below(5) {
+        match self.random.below(4) {
             0 => {
                 self.state.variable = [None, Some("a"), Some("b")][value];
                 format!("V = {:?}", self.state.variable)
             }
             1 => {
                 self.state.hidden = HIDDEN[value].to_owned();
-                format!("--fact hidden={0} and state/hidden.txt = {0}", self.state.hidden)
+                format!("state/hidden.txt = {}", self.state.hidden)
             }
             2 => {
-                self.state.fact = [None, Some("1"), Some("2")][value];
-                format!("--fact other={:?}", self.state.fact)
-            }
-            3 => {
                 self.state.give = value;
                 ["no --give", "--give V", "--give W"][value].to_owned()
             }
@@ -771,9 +755,9 @@ impl Search {
         }
     }
 
-    /// An edit of what one source of the param of one unit reads: its file, its directory, the variable, the fact of the
-    /// client, or the input of the unit whose output it reads, so that unit runs again. Where the unit has no such source,
-    /// an edit of its own input.
+    /// An edit of what one source of the param of one unit reads: its file, its directory, the variable, what the client
+    /// hands, or the input of the unit whose output it reads, so that unit runs again. Where the unit has no such source, an
+    /// edit of its own input.
     fn edit_read(&mut self) -> String {
         let unit = self.random.below(self.state.units.len());
         let value = self.random.below(3);
@@ -822,10 +806,7 @@ impl Search {
             }
             "hid" => {
                 self.state.hidden = HIDDEN[value].to_owned();
-                format!(
-                    "--fact hidden={0} and state/hidden.txt = {0}, which {source} of u{unit} reads",
-                    self.state.hidden
-                )
+                format!("state/hidden.txt = {}, which {source} of u{unit} reads", self.state.hidden)
             }
             // The names in `gen` of the units that this one needs and that write there: one of those runs again.
             "gen" => {
@@ -1078,10 +1059,9 @@ fn what_the_engine_keeps_is_what_a_run_from_nothing_gives() {
     assert!(found.is_empty(), "{}", found[0].1);
 }
 
-/// The recorded load read the output of a unit, and that unit runs again in a run in which the load holds: an answer that
-/// rests on the load is the one of the output from before, and a new load would give another. The search found this.
+/// The load reads the output of a unit, and that unit runs again in the run: an answer that rests on the load has to be the
+/// one of the new output. The search found this as a wrong keep of the held load, which is no more.
 #[test]
-#[ignore = "a wrong keep of the load that is not repaired yet (INFRA-9656)"]
 fn an_answer_on_the_load_that_read_an_output_which_a_unit_of_the_run_writes_anew_is_not_kept() {
     let dir = std::env::temp_dir().join(format!("load-search-output-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -1090,7 +1070,7 @@ fn an_answer_on_the_load_that_read_an_output_which_a_unit_of_the_run_writes_anew
     let units = vec![Spec { param: "p0".to_owned(), words: Vec::new() }, Spec { param: "p1".to_owned(), words }];
     let files = BTreeMap::from([("in/u0.txt".to_owned(), "one".to_owned())]);
     let (dirs, hidden) = (BTreeSet::new(), "h0".to_owned());
-    let state = State { units, files, dirs, variable: None, hidden, fact: None, give: 0, accept: false };
+    let state = State { units, files, dirs, variable: None, hidden, give: 0, accept: false };
     state.put(&root);
     let run = || {
         let (code, printed, errors) = finish(spawn(state.command(&root, &store, "run", &[], 1)));

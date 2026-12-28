@@ -1,16 +1,22 @@
 //! A plug-in that loads its project itself, unwatched, and names a load program that loads it in the same way. The engine
-//! starts that program under the recorder where what it read last time is not all the same now, asks it after the units,
-//! and keeps what it read where both loads agree (contract, draft 30).
+//! starts that program under the recorder in each run, asks it after the units, and compares its answers with the plug-in's.
+//! No layer that rests on the load is kept (contract, draft 34).
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #![allow(missing_docs)]
 
 mod common;
 
 use common::Scratch;
-use serde_json::Value;
-use std::collections::BTreeMap;
+use incremental::message::Question;
+use incremental::store::{Maker, OLDER_PARTS, Store};
+use incremental::world::digest;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
+
+/// What standard error says where nothing that rests on the load may be kept.
+const NOT_KEPT: &str = "load: nothing that rests on it is kept: ";
 
 /// A project of the plug-in `loader-plugin`, which names its load program.
 struct Project {
@@ -66,11 +72,6 @@ impl Project {
         Said { units, counts: profile["profile"]["counts"].clone(), errors }
     }
 
-    /// The exit code of a run without the plug-in.
-    fn if_unchanged(&self) -> Option<i32> {
-        self.engine(&["--if-unchanged"]).status.code()
-    }
-
     /// How many times the load program started.
     fn loads(&self) -> usize {
         std::fs::read_to_string(self.scratch.path("state/loads.log")).map_or(0, |log| log.lines().count())
@@ -84,10 +85,42 @@ impl Project {
         assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
         String::from_utf8(done.stdout).unwrap()
     }
+
+    /// Each layer that the store keeps for the plug-in, as its question, with whether it rests on the load: by itself, or
+    /// through another layer.
+    fn layers(&self) -> BTreeMap<String, bool> {
+        let mut store = Store::open(&self.scratch.store_dir()).unwrap();
+        let maker = Maker { plugin: "loader".to_owned(), version: "1".to_owned(), ..Maker::default() };
+        let layers = store.layers(&maker, |_| 0).unwrap();
+        let text = |question: &Question| serde_json::to_string(question).unwrap();
+        let rests: BTreeMap<String, Vec<String>> = layers
+            .iter()
+            .map(|((_, question), layer)| {
+                let notes = layer.notes.iter().map(|note| text(store.facts.question(*note))).collect();
+                (text(store.facts.questions.get(*question)), notes)
+            })
+            .collect();
+        let load = text(&Question::Load("project".to_owned()));
+        let mut on_load: BTreeSet<&String> = BTreeSet::new();
+        loop {
+            let more: Vec<&String> = rests
+                .iter()
+                .filter(|(question, notes)| {
+                    !on_load.contains(question) && notes.iter().any(|note| *note == load || on_load.contains(note))
+                })
+                .map(|(question, _)| question)
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            on_load.extend(more);
+        }
+        rests.keys().map(|question| (question.clone(), on_load.contains(question))).collect()
+    }
 }
 
 #[test]
-fn a_load_on_which_both_agree_is_kept_and_does_not_start_again() {
+fn the_load_starts_in_each_run_and_a_unit_on_which_both_agree_is_kept() {
     let project = Project::new(&[("a", "one"), ("b", "two")]);
     let first = project.run();
     assert!(first.units.values().all(|how| how.starts_with("ran")), "{:?}", first.units);
@@ -100,33 +133,31 @@ fn a_load_on_which_both_agree_is_kept_and_does_not_start_again() {
     );
     let again = project.run();
     assert!(again.units.values().all(|how| how.starts_with("kept")), "{:?}", again.units);
-    assert_eq!(project.loads(), 1, "what it read is the same, so it does not start: {}", again.errors);
-    assert_eq!(again.counts["questions_to_the_plug_in"], 2, "only \"may it be kept\", asked anew: {}", again.errors);
-    assert!(again.counts.get("load_wait_ms").is_none(), "{}", again.errors);
+    assert_eq!(project.loads(), 2, "it starts in each run: {}", again.errors);
+    assert!(!again.errors.contains("load: "), "{}", again.errors);
+    assert_eq!(again.counts["answers_from_layers"], 0, "each answer rests on the load: {}", again.errors);
+    assert!(again.counts.get("load_wait_ms").is_some(), "{}", again.errors);
 }
 
 #[test]
-fn an_edit_of_an_input_does_not_start_the_load_and_an_edit_of_the_project_does() {
+fn an_edit_of_an_input_or_of_the_project_runs_only_the_unit_that_it_changes() {
     let project = Project::new(&[("a", "one"), ("b", "two")]);
     project.run();
     project.scratch.write("in/a.txt", "other");
     let input = project.run();
     assert!(input.units["a"].starts_with("ran") && input.units["b"].starts_with("kept"), "{:?}", input.units);
-    assert_eq!(project.loads(), 1, "{}", input.errors);
     project.scratch.write("pipeline.txt", "a=three\nb=two\n");
     let edited = project.run();
     assert!(edited.units["a"].starts_with("ran") && edited.units["b"].starts_with("kept"), "{:?}", edited.units);
-    assert_eq!(project.loads(), 2, "{}", edited.errors);
     let after = project.run();
     assert!(after.units.values().all(|how| how.starts_with("kept")), "{:?}", after.units);
-    assert_eq!(project.loads(), 2, "{}", after.errors);
+    assert_eq!(project.loads(), 4, "{}", after.errors);
 }
 
-/// An answer that rests on the load counts as unchanged only where this run looked at all that the recorded load read, or
-/// ran the load. Else it is asked again: in `status`, where the recorded load does not hold, and where the plug-in names no
-/// load, in `status`, in a run of one unit, and in a run of all.
+/// An answer that rests on the load is asked again: in `status`, which starts no load, also where the plug-in names none,
+/// in a run of one unit, and in a run of all.
 #[test]
-fn where_nothing_looked_at_what_the_load_read_what_rests_on_it_is_asked_again() {
+fn an_answer_that_rests_on_the_load_is_asked_again_where_the_load_read_another_thing() {
     // `status` changes nothing, so the first three share a project; the run of `a` does, so the run of all has its own.
     let cases: [&[(&[&str], &[&str])]; 2] =
         [&[(&["status"], &["--load"]), (&["status"], &[]), (&["run", "a"], &[])], &[(&["run"], &[])]];
@@ -147,18 +178,16 @@ fn where_nothing_looked_at_what_the_load_read_what_rests_on_it_is_asked_again() 
     }
 }
 
-/// Each way in which the load is not recorded: nothing that rests on it is kept, the run makes no set, and the next run starts
-/// the load again.
-fn is_not_recorded(fault: &str, what: &str, said: &str) {
+/// Each way in which the load does not agree with the plug-in, or is not seen whole: standard error says why. The first run
+/// asks no param, as the unit has no record; the second asks it for the record of the first, and asks the load it too. It
+/// takes no answer from a layer, and drops none: no layer of the first run rested on the load.
+fn keeps_nothing(fault: &str, what: &str, said: &str) {
     let project = Project::new(&[("a", "one")]);
     project.scratch.write("states/one.txt", "");
     project.scratch.write(fault, what);
-    let first = project.run();
-    assert!(first.errors.contains("load: not recorded: ") && first.errors.contains(said), "{}", first.errors);
-    assert!(first.errors.contains("the load of the project is not recorded"), "no set: {}", first.errors);
-    assert_eq!(project.if_unchanged(), Some(3), "{}", first.errors);
+    project.run();
     let again = project.run();
-    // No layer was kept that rested on the load: the answers that rested on it are asked anew, and none was there to drop.
+    assert!(again.errors.contains(NOT_KEPT) && again.errors.contains(said), "{}", again.errors);
     let (kept, dropped) = (&again.counts["answers_from_layers"], &again.counts["layers_that_no_longer_held"]);
     assert!(kept == 0 && dropped == 0, "{}", again.errors);
     assert_eq!(project.loads(), 2, "{}", again.errors);
@@ -166,19 +195,19 @@ fn is_not_recorded(fault: &str, what: &str, said: &str) {
 
 #[test]
 fn two_loads_that_differ_keep_nothing_that_rests_on_the_load() {
-    is_not_recorded("differ.txt", "", r#"the two loads differ: {"own":["param","a"]}"#);
+    keeps_nothing("differ.txt", "", r#"the two loads differ: {"own":["param","a"]}"#);
 }
 
 #[test]
-fn a_load_that_says_that_an_answer_is_not_all_is_not_recorded() {
-    is_not_recorded("printed.txt", "", "is not all: it printed something");
+fn a_load_that_says_that_an_answer_is_not_all_keeps_nothing_that_rests_on_it() {
+    keeps_nothing("printed.txt", "", "is not all: it printed something");
 }
 
 #[test]
-fn a_load_that_the_recorder_did_not_see_whole_is_not_recorded() {
-    is_not_recorded("gap.txt", ".", "the recorder did not see all that it used");
+fn a_load_that_the_recorder_did_not_see_whole_keeps_nothing_that_rests_on_it() {
+    keeps_nothing("gap.txt", ".", "the recorder did not see all that it used");
     // The load leaves out `state`, and this is another directory.
-    is_not_recorded(
+    keeps_nothing(
         "gap.txt",
         "states",
         "the recorder did not see all that it used: host: states: how much space is free",
@@ -191,137 +220,81 @@ fn a_load_that_the_recorder_did_not_see_whole_is_not_recorded() {
 fn what_the_recorder_cannot_see_at_a_path_that_the_load_leaves_out_does_not_count() {
     let project = Project::new(&[("a", "one")]);
     project.scratch.write("gap.txt", "state");
-    let first = project.run();
-    assert!(!first.errors.contains("load: "), "{}", first.errors);
-    assert_eq!(project.if_unchanged(), Some(0), "{}", first.errors);
-    project.run();
-    assert_eq!(project.loads(), 1, "{}", first.errors);
-    project.scratch.write("extra.txt", "edited");
-    assert_eq!(project.if_unchanged(), Some(3), "what the load read elsewhere still counts");
+    for _ in 0..2 {
+        let said = project.run();
+        assert!(!said.errors.contains("load: "), "{}", said.errors);
+    }
 }
 
 /// `/proc/stat` is another one at each look. A client that accepts that by its name accepts it for the load as well.
 #[test]
-fn a_change_that_the_client_accepts_is_no_reason_not_to_record_the_load() {
+fn a_change_that_the_client_accepts_is_no_reason_against_the_load() {
     let project = Project::new(&[("a", "one")]);
     project.scratch.write("gap.txt", "/proc/stat");
     let space = ["--accept", "host: /proc/stat"];
     let not_accepted = project.run_with(&space);
-    assert!(not_accepted.errors.contains("load: not recorded: ") && not_accepted.errors.contains("moved: /proc/stat"));
+    assert!(not_accepted.errors.contains(NOT_KEPT) && not_accepted.errors.contains("moved: /proc/stat"));
     let accepts = [&space[..], &["--accept", "moved: /proc/stat"]].concat();
-    let first = project.run_with(&accepts);
-    assert!(!first.errors.contains("load: "), "{}", first.errors);
-    project.run_with(&accepts);
-    assert_eq!(project.loads(), 2, "one for each first run above");
+    for _ in 0..2 {
+        let said = project.run_with(&accepts);
+        assert!(!said.errors.contains("load: "), "{}", said.errors);
+    }
+    assert_eq!(project.loads(), 3, "one for each run");
 }
 
-/// What the client says with `--fact` is what the recorder cannot see, such as an open file that the project reads. The plug-in
-/// loads the project with it, so a load that was recorded with another one says nothing about this one.
-#[test]
-fn a_load_that_was_recorded_with_another_fact_of_the_client_does_not_hold() {
-    let project = Project::new(&[("a", "one")]);
-    project.run_with(&["--fact", "hidden=1"]);
-    project.run_with(&["--fact", "hidden=1"]);
-    assert_eq!(project.loads(), 1);
-    let other = project.run_with(&["--fact", "hidden=2"]);
-    assert_eq!(project.loads(), 2, "{}", other.errors);
-    let asked = |said: &Said| said.counts["questions_to_the_plug_in"].as_u64().unwrap();
-    let again = project.run_with(&["--fact", "hidden=2"]);
-    assert_eq!(project.loads(), 2, "{}", again.errors);
-    assert!(asked(&other) > asked(&again), "each answer that rests on the load is asked anew: {}", other.errors);
-    assert!(again.units["a"].starts_with("kept"), "{:?}", again.units);
-    let status = |fact: &str| project.printed(&["status", "--fact", fact], &["--load"]);
-    assert!(status("hidden=2").starts_with("holds"), "{}", status("hidden=2"));
-}
-
-/// The client hands the project something at a path that the load leaves out, and says so with `--fact`. A load in a run with
-/// another fact is another load, also where it reads the same: a layer made with the one holds not with the other, also for
-/// a unit that no run with the other fact asked yet.
+/// The client hands the project something at a path that the load leaves out. A layer made with one such thing must not hold
+/// where the load reads the same with another, also for a unit that no run with the other asked yet.
 #[test]
 fn a_layer_made_with_another_fact_does_not_hold_where_the_load_reads_the_same() {
     let project = Project::new(&[("a", "one"), ("b", "two")]);
     project.scratch.write("state/hidden.txt", "1");
-    project.run_with(&["--fact", "hidden=1"]);
+    project.run();
     assert_eq!(project.scratch.read("out/a.txt"), "one1in");
     project.scratch.write("state/hidden.txt", "2");
-    let b = project.run_with(&["--fact", "hidden=2", "b"]);
+    let b = project.run_with(&["b"]);
     assert_eq!(project.scratch.read("out/b.txt"), "two2in", "{:?} {}", b.units, b.errors);
-    let a = project.run_with(&["--fact", "hidden=2", "a"]);
+    let a = project.run_with(&["a"]);
     assert!(a.units["a"].starts_with("ran"), "{:?} {}", a.units, a.errors);
     assert_eq!(project.scratch.read("out/a.txt"), "one2in");
-    // The load of the run with b was not asked about a: it runs again after the units, with a's question.
-    assert_eq!(project.loads(), 3, "{}", a.errors);
+    assert_eq!(project.loads(), 3, "one in each run: {}", a.errors);
 }
 
-/// What the client accepts goes to the recorder of the load, and the variables that it gives go to the load: a load that was
-/// recorded with others does not hold.
+/// After a run of a project with a load, the store keeps no layer that rests on `{"load": "project"}`, by itself or through
+/// another answer, and the next run takes no answer from such a layer.
 #[test]
-fn a_load_that_was_recorded_with_another_accept_or_give_does_not_hold() {
-    let project = Project::new(&[("a", "one")]);
-    project.run();
-    let accept = ["--accept", "host: uname"];
-    let accepted = project.run_with(&accept);
-    assert_eq!(project.loads(), 2, "another accept: {}", accepted.errors);
-    project.run_with(&accept);
-    assert_eq!(project.loads(), 2);
-    let given = project.run_with(&[&accept[..], &["--give", "PATH"]].concat());
-    assert_eq!(project.loads(), 3, "another give: {}", given.errors);
-}
-
-/// A record of the load by an engine that kept no digest of what the load was handed says nothing of that: the load starts
-/// again, and its new record holds.
-#[test]
-fn a_record_of_the_load_without_a_digest_of_what_it_was_handed_does_not_hold() {
-    let project = Project::new(&[("a", "one")]);
-    project.run();
-    let dir = project.scratch.store_dir().join("loads");
-    let mut older = 0;
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let path = entry.unwrap().path();
-        let kept: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        let read = kept.as_array().unwrap().last().unwrap().clone();
-        std::fs::write(&path, serde_json::to_vec(&serde_json::json!(["incremental load 1", read])).unwrap()).unwrap();
-        older += 1;
+fn the_store_keeps_no_layer_that_rests_on_the_load() {
+    for deep in [false, true] {
+        let project = Project::new(&[("a", "one"), ("b", "two")]);
+        if deep {
+            project.scratch.write("deep.txt", "");
+        }
+        project.run();
+        let layers = project.layers();
+        assert!(layers.values().all(|on_load| !on_load), "deep {deep}: {layers:?}");
+        let again = project.run();
+        assert!(again.units.values().all(|how| how.starts_with("kept")), "deep {deep}: {:?}", again.units);
+        assert_eq!(again.counts["answers_from_layers"], 0, "deep {deep}: {}", again.errors);
     }
-    assert_eq!(older, 1, "one record of the load");
-    let again = project.run();
-    assert_eq!(project.loads(), 2, "{}", again.errors);
-    assert!(!again.errors.contains("load: "), "{}", again.errors);
-    project.run();
-    assert_eq!(project.loads(), 2);
 }
 
-/// A unit writes a file that the load read, after the load read it and before the load program ended. The recorder looks
-/// again at what the load read when it ends, and the engine looks after the run: either way the load is not recorded.
+/// `status` starts no load, so it cannot know about a unit whose record rests on it, and says so. A unit behind it waits.
 #[test]
-fn a_file_that_changed_after_the_load_read_it_shows_in_the_look_after_the_run() {
-    let project = Project::new(&[("touch", "one")]);
+fn status_says_of_a_unit_that_rests_on_the_load_that_only_a_run_can_know() {
+    let project = Project::new(&[("a", "one"), ("after_a", "two"), ("b", "three")]);
     let first = project.run();
-    assert!(first.errors.contains("load: not recorded: ") && first.errors.contains("extra.txt"), "{}", first.errors);
-    assert_eq!(project.if_unchanged(), Some(3), "{}", first.errors);
+    assert!(first.units.values().all(|how| how.starts_with("ran")), "{:?}", first.units);
+    let lines = |plugin: &[&str]| project.printed(&["status"], plugin);
+    let printed = lines(&["--load"]);
+    let unknown =
+        |unit: &str| format!("unknown   {unit}: it rests on the load of the project, which only a run starts");
+    let expected = [unknown("a"), "waits     after_a: it needs a".to_owned(), unknown("b")];
+    assert_eq!(printed.lines().collect::<Vec<_>>(), expected, "{printed}");
 }
 
+/// The engine is killed while it waits for the load program, after it wrote the layers of the run. No layer of that run
+/// rests on the load either, so the next run takes none and drops none.
 #[test]
-fn a_run_leaves_a_set_that_rests_on_what_the_load_read() {
-    let project = Project::new(&[("a", "one"), ("b", "two")]);
-    project.run();
-    assert_eq!(project.if_unchanged(), Some(0));
-    project.scratch.write("extra.txt", "edited");
-    assert_eq!(project.if_unchanged(), Some(3), "only the load reads it");
-    project.scratch.write("extra.txt", "extra");
-    // A run in which the load holds leaves such a set as well. The set before it does not hold: an input of `a` changed.
-    project.scratch.write("in/a.txt", "other");
-    project.run();
-    assert_eq!(project.loads(), 1);
-    assert_eq!(project.if_unchanged(), Some(0));
-    project.scratch.write("extra.txt", "again");
-    assert_eq!(project.if_unchanged(), Some(3));
-}
-
-/// The engine is killed while it waits for the load program, after it wrote the layers of the run. A layer that rests on
-/// the load has an answer of that run alone, so the next run asks the plug-in anew.
-#[test]
-fn a_layer_made_while_the_load_ran_holds_in_no_later_run() {
+fn a_run_that_is_killed_while_the_load_runs_keeps_no_layer_that_rests_on_it() {
     let project = Project::new(&[("a", "one")]);
     project.scratch.write("slow.txt", "");
     let mut engine = project.command(&[]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
@@ -335,64 +308,89 @@ fn a_layer_made_while_the_load_ran_holds_in_no_later_run() {
     engine.wait().unwrap();
     std::fs::remove_file(project.scratch.path("slow.txt")).unwrap();
     let again = project.run();
-    // The layers of the killed run are there, and none of them holds.
     let (kept, dropped) = (&again.counts["answers_from_layers"], &again.counts["layers_that_no_longer_held"]);
-    assert!(kept == 0 && dropped.as_u64() > Some(0), "{}", again.errors);
+    assert!(kept == 0 && dropped == 0, "{}", again.errors);
 }
 
-/// The recorded load holds only for the questions that it was asked: the load reads what a question needs, as the plug-in
-/// does. An answer that rests on the load and asks another question makes the load program run after the units, and what it
-/// read for it goes into the record.
+/// A store as an older engine left it: `loads` has a record of the load in the last form that it wrote, of which all that
+/// the load read still holds, and `sets` has a file. A run ends well, starts the load, and decides each unit on this run's
+/// answers; nothing fails because of these files. `collect` removes both directories.
 #[test]
-fn a_question_that_the_recorded_load_was_not_asked_starts_the_load_after_the_units() {
+fn an_older_store_with_a_held_load_and_sets_fails_nothing_and_is_not_believed() {
+    let project = Project::new(&[("a", "one"), ("b", "two")]);
+    project.run();
+    let store = project.scratch.store_dir();
+    let program = std::fs::canonicalize(env!("CARGO_BIN_EXE_loader-plugin")).unwrap();
+    let load = json!({"command": [program, "load"], "leaves_out": ["state"]});
+    let name = digest(json!(["loader", "1", load]).to_string().as_bytes());
+    let file = |path: &str| {
+        let answer = digest(project.scratch.read(path).as_bytes());
+        json!([{ "file": path }, answer])
+    };
+    let read = json!([file("extra.txt"), file("pipeline.txt")]);
+    let asked = json!([{"own": ["param", "a"]}, {"own": ["param", "b"]}]);
+    let held = json!(["incremental load 3", digest(b"what it was handed"), read, asked]);
+    std::fs::create_dir_all(store.join("loads")).unwrap();
+    std::fs::write(store.join("loads").join(name), held.to_string()).unwrap();
+    std::fs::create_dir_all(store.join("sets")).unwrap();
+    std::fs::write(store.join("sets").join(digest(b"loader\x001")), b"incremental sets 2\nnot read\n").unwrap();
+    // What the load leaves out changes the plug-in's answers, and the record of the load says nothing of it.
+    project.scratch.write("state/hidden.txt", "2");
+    let said = project.run();
+    assert!(!said.errors.contains("load: ") && !said.errors.contains("not used"), "{}", said.errors);
+    assert_eq!(project.loads(), 2, "the load started: {}", said.errors);
+    assert!(said.units.values().all(|how| how.starts_with("ran")), "{:?}", said.units);
+    assert_eq!(
+        (project.scratch.read("out/a.txt"), project.scratch.read("out/b.txt")),
+        ("one2in".into(), "two2in".into())
+    );
+    let mut collect = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+    let collected = collect.arg("collect").arg("--store").arg(&store).output().unwrap();
+    assert!(collected.status.success(), "{}", String::from_utf8_lossy(&collected.stderr));
+    for part in OLDER_PARTS {
+        assert!(!store.join(part).exists(), "{part}");
+    }
+    let after = project.run();
+    assert!(after.units.values().all(|how| how.starts_with("kept")), "{:?}", after.units);
+}
+
+/// A unit writes a file that the load read, after the load read it and before the load program ended. The recorder looks
+/// again at what the load read when it ends, and the engine looks after the run: either way standard error says so.
+#[test]
+fn a_file_that_changed_after_the_load_read_it_shows_in_the_look_after_the_run() {
+    let project = Project::new(&[("touch", "one")]);
+    let first = project.run();
+    assert!(first.errors.contains(NOT_KEPT) && first.errors.contains("extra.txt"), "{}", first.errors);
+}
+
+/// An answer for one unit reads what no other reads, in the plug-in and in the load: each run asks it anew, and the two
+/// loads agree.
+#[test]
+fn an_answer_that_reads_more_for_one_question_is_asked_anew_in_each_run() {
     let project = Project::new(&[("a", "one"), ("b", "two")]);
     project.scratch.write("params/b.txt", "1");
     project.run_with(&["a"]);
     project.run_with(&["b"]);
-    let before = project.loads();
     project.scratch.write("params/b.txt", "2");
     let asked = project.run_with(&["b"]);
     assert!(asked.units["b"].starts_with("ran"), "{:?}", asked.units);
-    assert_eq!(project.loads(), before + 1, "the load program ran after the units: {}", asked.errors);
     assert!(!asked.errors.contains("load: "), "{}", asked.errors);
-    project.scratch.write("params/b.txt", "3");
-    let again = project.run_with(&["b"]);
-    assert!(again.units["b"].starts_with("ran"), "{:?} {}", again.units, again.errors);
-    assert_eq!(project.scratch.read("out/b.txt"), "two3in");
+    assert_eq!(project.scratch.read("out/b.txt"), "two2in");
     let kept = project.run_with(&["b"]);
     assert!(kept.units["b"].starts_with("kept"), "{:?} {}", kept.units, kept.errors);
+    assert_eq!(project.loads(), 4);
 }
 
-/// What the record was asked stays in it, as long as all that the load read holds: once each question was asked, runs of one
-/// unit and of the other start the load no more. A unit asks new questions twice: in its first run what the plug-in says of
-/// it, and in its second the answers that its record has, as a run without a record asks none.
+/// A unit changes what the load reads for a question after the plug-in answered it: the two answers differ, and standard
+/// error says so. The next run asks again.
 #[test]
-fn runs_of_one_unit_and_of_the_other_start_the_load_only_for_a_question_that_is_new() {
-    let project = Project::new(&[("a", "one"), ("b", "two")]);
-    let mut loads = Vec::new();
-    for unit in ["a", "b", "a", "b"] {
-        project.run_with(&[unit]);
-        loads.push(project.loads());
-    }
-    assert_eq!(loads, [1, 2, 3, 4], "one load for each run in which a question is new");
-    let first = project.loads();
-    for unit in ["a", "b", "a", "b"] {
-        let said = project.run_with(&[unit]);
-        assert!(said.units[unit].starts_with("kept"), "{:?} {}", said.units, said.errors);
-    }
-    assert_eq!(project.loads(), first, "no question is new");
-}
-
-/// A unit changes what the load reads for a question after the plug-in answered it: the two answers differ, and nothing that
-/// rests on the load is recorded. The next run asks again.
-#[test]
-fn a_unit_that_changes_what_the_load_reads_for_a_question_leaves_no_record_of_it() {
+fn a_unit_that_changes_what_the_load_reads_for_a_question_is_named_on_standard_error() {
     let project = Project::new(&[("b", "two"), ("write_b", "w")]);
     project.run_with(&["b"]);
     let changed = project.run_with(&["b", "write_b"]);
     assert!(changed.units["b"].starts_with("kept"), "{:?} {}", changed.units, changed.errors);
     assert!(changed.units["write_b"].starts_with("ran"), "{:?}", changed.units);
-    assert!(changed.errors.contains("load: not recorded: the two loads differ"), "{}", changed.errors);
+    assert!(changed.errors.contains(&format!("{NOT_KEPT}the two loads differ")), "{}", changed.errors);
     let after = project.run_with(&["b"]);
     assert!(after.units["b"].starts_with("ran"), "{:?} {}", after.units, after.errors);
     assert_eq!(project.scratch.read("out/b.txt"), "twowrittenin");

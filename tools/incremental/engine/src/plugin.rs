@@ -6,7 +6,7 @@ use crate::message::{
     Request, SPEAKS,
 };
 use crate::profile::{self, Class, Span};
-use crate::start::{ACCEPTED, Handover, PLUG_IN, Plain, Seen, Start, Started};
+use crate::start::{ACCEPTED, PLUG_IN, Plain, Seen, Start, Started};
 use crate::world::Stamps;
 use crate::{Error, On, Result};
 use serde::de::DeserializeOwned;
@@ -199,11 +199,6 @@ impl Program {
             load: None,
             clock,
         })
-    }
-
-    /// What the engine handed the program when it started it, where the recorder watches it ([`Handover`]).
-    pub fn handover(&self) -> Option<&Handover> {
-        self.process.handed()
     }
 
     /// Lets the program end, and gives how it failed, if it did, with what the recorder saw it and all that it started use

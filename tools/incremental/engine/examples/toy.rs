@@ -6,7 +6,7 @@
 //! - `count` counts the lines of upper.txt, so it needs `upper`. Nothing is known before it runs.
 //! - `first` repeats the first line of lines.txt. It asks a question of this language: `["line", "1"]`.
 //!
-//! Each answer says all that it rests on, so a run without the plug-in (`run --if-unchanged`) can keep each unit.
+//! Each answer says all that it rests on, so the engine keeps it, and next time asks only what it rests on.
 
 use serde_json::{Value, json};
 use std::fs;
