@@ -55,9 +55,9 @@ It names the fault, how many roles wait and the oldest of them, and closes once 
 
 | `case` of the alert | What to put right |
 | --- | --- |
-| `role_send_forbidden_caller` | The daemon's row in `ENVOY_ROLE_TRUSTED_SCOPES` is missing or states another scope |
-| `role_send_topic_not_in_project` | The row does not name the project of the role |
-| `role_send_unreadable_request` | The releases of the daemon and of the role service do not fit |
+| `role_send_forbidden_caller` | The daemon's row in `ENVOY_ROLE_TRUSTED_SCOPES`, which is missing or states another scope. If the row is right, the releases of the daemon and of the role service do not fit |
+| `role_send_topic_not_in_project` | The releases of the daemon, the role service and the listener, which do not fit. Read the role service's log line `role send` of that message. Leave the row alone: it cannot cause this case, and with a second project in it the role service does not start |
+| `role_send_unreadable_request` | The releases of the daemon, the role service and the listener, which do not fit. The role service's log line `role send` of that message says who refused it |
 
 ## The way back
 

@@ -2,10 +2,20 @@
 --
 -- The role service can refuse a send for a fault of the setup and not of the message. The message
 -- then waits, and the outbox keeps the fault here with the role and the time of the first refusal
--- for it (record.Store.NoteOutboxRefusal), so that one alert for each fault can say how many roles
+-- for it (record.Store.SettleSendFault), so that one alert for each fault can say how many roles
 -- wait and since when, also after a restart. It is null on every row that waits for no such fault.
 --
--- It carries no way back: a release before this one names each column of outbox that it reads and
--- writes, so it leaves the column as it finds it, and a row that it inserts takes null.
+-- A release before this one names each column of outbox that it reads and writes, so it would leave
+-- the column as it finds it. The way back drops it for the ways back of earlier migrations: one
+-- that puts kept rows back into outbox (20261224031758) names each column that outbox has then, and
+-- its kept rows have none of a later migration. No row is deleted: a message that waited for a fault
+-- waits on, and after a roll forward its hour until the alert begins at its next refusal.
+--
+-- Run it with every daemon of the database stopped.
+--
+-- begin;
+-- alter table outbox drop column if exists send_fault;
+-- delete from schema_version where version = 20261227211801;
+-- commit;
 alter table outbox add column send_fault jsonb;
 create index outbox_send_fault on outbox (project) where send_fault is not null;

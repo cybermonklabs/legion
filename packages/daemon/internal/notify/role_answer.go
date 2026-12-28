@@ -19,8 +19,6 @@ type RoleAnswer struct {
 	RetryAfter time.Duration
 }
 
-const trustedScopes = "ENVOY_ROLE_TRUSTED_SCOPES at the role service"
-
 // Published is the outcome of a send that the role service answered with a: what a sender does with each answer
 // is what it does with the listener's answer of the same meaning.
 func (a RoleAnswer) Published(topic string) (Published, error) {
@@ -55,9 +53,9 @@ func (a RoleAnswer) refusal(role string) error {
 	case "too_large":
 		return ErrMessageRefused{Status: http.StatusRequestEntityTooLarge, Message: a.Reason}
 	case FaultCaller:
-		return &SetupError{Fault: FaultCaller, Role: role, Fix: "the service does not take this daemon as a caller: its entry in " + trustedScopes + " is missing or is not the one that the daemon states"}
+		return &SetupError{Fault: FaultCaller, Role: role, Fix: "the role service does not take this daemon as a caller: its row in ENVOY_ROLE_TRUSTED_SCOPES at the role service is missing, or is not the scope that the daemon states. If the row is right, the releases of the daemon and of the role service do not fit"}
 	case FaultProject:
-		return &SetupError{Fault: FaultProject, Role: role, Fix: "this daemon's entry in " + trustedScopes + " does not name the project of the role"}
+		return &SetupError{Fault: FaultProject, Role: role, Fix: "a listener refused the project of the role, which is this daemon's own, so the releases of the daemon, the role service and the listener do not fit: read the role service's log line `role send` of this message, and leave the daemon's row there as it is"}
 	}
 	return errors.New("the message waits, and goes out again as a new one")
 }
@@ -68,7 +66,7 @@ func RoleServiceError(topic string, code int, text string) error {
 	switch code {
 	case http.StatusBadRequest:
 		return refusedPublish{fmt.Errorf("%w: %w", err, &SetupError{Fault: FaultRequest, Role: strings.TrimPrefix(topic, RoleTopicPrefix),
-			Fix: "the role service cannot read what this daemon sends, so the releases of the daemon and of the role service do not fit"})}
+			Fix: "the role service or a listener cannot read a message of this daemon, so the releases of the daemon, the role service and the listener do not fit: read the role service's log line `role send` of this message, which says who refused it"})}
 	case http.StatusForbidden, http.StatusConflict:
 		return refusedPublish{err}
 	}

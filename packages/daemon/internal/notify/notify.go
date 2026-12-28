@@ -55,11 +55,13 @@ func (e *EndedError) Error() string {
 }
 
 const (
-	// FaultCaller is a role service that has no entry for this daemon, or another one than the daemon states.
+	// FaultCaller is a role service that has no row for this daemon, or another one than the daemon states.
+	// With the right row, the releases of the two do not fit.
 	FaultCaller = "forbidden_caller"
-	// FaultProject is an entry for this daemon that does not name the project of the role.
+	// FaultProject is a listener that refuses the role's project, which is this daemon's own, so the releases do not fit.
+	// The daemon's row cannot cause it, and a row with a second project keeps the role service from starting.
 	FaultProject = "topic_not_in_project"
-	// FaultRequest is a role service that cannot read this daemon's requests.
+	// FaultRequest is a role service or a listener that cannot read a message of this daemon, so the releases do not fit.
 	FaultRequest = "unreadable_request"
 )
 

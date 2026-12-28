@@ -32,7 +32,7 @@ func TestEachAnswerOfTheRoleServiceHasTheOutcomeOfItsListenerTwin(t *testing.T) 
 		{name: "forbidden_mode", answer: RoleAnswer{Outcome: "refused", Reason: "forbidden_mode", Holder: "ses_a"}, is: ErrRefusedByHolder{Holder: "ses_a"}, refused: true},
 		{name: "too_large", answer: refused("too_large"), is: ErrMessageRefused{Status: 413, Message: "too_large"}, refused: true},
 		{name: "forbidden_caller", answer: refused("forbidden_caller"), as: setupFault(FaultCaller, "ENVOY_ROLE_TRUSTED_SCOPES"), refused: true},
-		{name: "topic_not_in_project", answer: refused("topic_not_in_project"), as: setupFault(FaultProject, "ENVOY_ROLE_TRUSTED_SCOPES"), refused: true},
+		{name: "topic_not_in_project", answer: refused("topic_not_in_project"), as: releasesFault(FaultProject), refused: true},
 		{name: "key_taken", answer: refused("key_taken"), refused: true},
 		{name: "a reason of a later release", answer: refused("moved_on"), refused: true},
 		{name: "unavailable", answer: RoleAnswer{Outcome: "unavailable", RetryAfter: time.Second}, after: time.Second},
@@ -80,6 +80,12 @@ func setupFault(fault, names string) func(error) bool {
 	return func(err error) bool {
 		setup := (*SetupError)(nil)
 		return errors.As(err, &setup) && strings.Contains(setup.Fault, fault) && strings.Contains(err.Error(), names)
+	}
+}
+
+func releasesFault(fault string) func(error) bool {
+	return func(err error) bool {
+		return setupFault(fault, "do not fit")(err) && !strings.Contains(err.Error(), "ENVOY_ROLE_TRUSTED_SCOPES")
 	}
 }
 
