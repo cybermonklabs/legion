@@ -928,10 +928,13 @@
 #       in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1), with LOADTEST_JOB_DEADLINE_SECONDS=N: in such
 #       a Job, tenfold, all and up give the runner's Job and the restore's Job that deadline in place
 #       of their own 12 and 24 hours, since the restore, the copy and the replay all run while the
-#       runner made by up lives. In such a Job the copy's multiply must end 3 hours before the
-#       Job's deadline, which the probe, the ranking and the replay after it need: that time is
-#       its limit in place of its own 24 hours, and its loadgen copy -end-by, so it stops after a
-#       replica once the replicas left, each as long, would end it later. The output is plain YAML with no secret
+#       runner made by up lives. In such a Job the copy's multiply must end before the Job's
+#       deadline by the time the steps after it may take: the migrate's deadline and its 300 s
+#       wait, the probe projects' 1.5 h, seed-finish's 40 min, the copy's ranking's 1.5 h,
+#       the replay's --duration (tenfold's) and 30 min for the replay's roll and the teardown.
+#       The note before the multiply gives each part. That end is the multiply's limit in place
+#       of its own 24 hours, and its loadgen copy -end-by, so it stops after a replica once the
+#       replicas left, each as long, would end it later. The output is plain YAML with no secret
 #       value. Submit it with kubectl create -f: kubectl apply's copy of each object in an annotation
 #       passes that annotation's 256 KiB limit for a ConfigMap holding a day's mix.
 #
@@ -1451,7 +1454,8 @@ fi
 export LC_ALL=C TZ=UTC
 
 CLUSTER_ROOT=${LOADTEST_CLUSTER_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest-cluster}
-JOB_DEADLINE_SECONDS=${LOADTEST_JOB_DEADLINE_SECONDS:-} RUNNER_DEADLINE_SECONDS=43200 JOB_STARTED=$EPOCHSECONDS COPY_END_RESERVE_SECONDS=10800
+JOB_DEADLINE_SECONDS=${LOADTEST_JOB_DEADLINE_SECONDS:-} RUNNER_DEADLINE_SECONDS=43200 JOB_STARTED=$EPOCHSECONDS
+COPY_PROBE_SECONDS=5400 COPY_SEED_FINISH_SECONDS=2400 COPY_RANK_COPY_SECONDS=5400 COPY_END_ROLL_SECONDS=1800
 job_pod_deadline() {
   if [[ " prepare derive shape calibrate tenfold all up " == *" ${CMD:-} "* ]] && [ -n "$JOB_DEADLINE_SECONDS" ]; then
     [[ $JOB_DEADLINE_SECONDS =~ ^[1-9][0-9]{0,6}$ ]] ||
@@ -3848,8 +3852,8 @@ copy_multiple_flags() {
 }
 
 copy_run() {
-  local private=$3 resume=$4 snapshot=$5 build_start=$6 rc=0 script tail write_targets="" source_flags="" key private_count=0 pg_since
-  local end_at end_by multiply_limit=86400
+  local private=$3 resume=$4 snapshot=$5 build_start=$6 replay_seconds=$9 rc=0 script tail write_targets="" source_flags="" key private_count=0 pg_since
+  local end_at end_by multiply_limit=86400 migrate reserve parts
   COPY_MULTIPLE=$1 COPY_BASELINES=$2
   pg_since=$(utc_now)
   pg_log_follow_start "$RUN_DIR/stage-logs/postgres-copy.log" "$pg_since"
@@ -3894,12 +3898,15 @@ copy_run() {
   if [ -n "$JOB_DEADLINE_SECONDS" ]; then
     [[ $JOB_DEADLINE_SECONDS =~ ^[1-9][0-9]{0,6}$ ]] ||
       die "copy: LOADTEST_JOB_DEADLINE_SECONDS '$JOB_DEADLINE_SECONDS' is not a whole number of seconds: the run-job Job's own deadline"
-    end_at=$((JOB_STARTED + JOB_DEADLINE_SECONDS - COPY_END_RESERVE_SECONDS))
+    migrate=$(state ".migrate_deadline_seconds // $MIGRATE_DEADLINE_SECONDS") || die "copy: reading the run's migrate deadline from state.json failed"
+    reserve=$((migrate + MIGRATE_WAIT_SLACK_SECONDS + COPY_PROBE_SECONDS + COPY_SEED_FINISH_SECONDS + COPY_RANK_COPY_SECONDS + replay_seconds + COPY_END_ROLL_SECONDS))
+    parts="the migrate's $((migrate + MIGRATE_WAIT_SLACK_SECONDS)) s (its deadline of $migrate s and $MIGRATE_WAIT_SLACK_SECONDS s more), the probe projects' $COPY_PROBE_SECONDS s, seed-finish's $COPY_SEED_FINISH_SECONDS s, the copy's ranking's $COPY_RANK_COPY_SECONDS s, the replay's window of $replay_seconds s and $COPY_END_ROLL_SECONDS s for the replay's roll and the teardown"
+    end_at=$((JOB_STARTED + JOB_DEADLINE_SECONDS - reserve))
     multiply_limit=$((end_at - EPOCHSECONDS))
     ((multiply_limit > 0)) ||
-      die "copy: this Job's deadline leaves the multiply no time: it ends at $(hold_at "$((JOB_STARTED + JOB_DEADLINE_SECONDS))"), and the steps after the multiply need $((COPY_END_RESERVE_SECONDS / 3600)) h of it"
+      die "copy: this Job's deadline leaves the multiply no time: it ends at $(hold_at "$((JOB_STARTED + JOB_DEADLINE_SECONDS))"), and the steps after the multiply need $reserve s of it: $parts"
     end_by=$(hold_at "$end_at")
-    note "copy: the multiply must end by $end_by, $((COPY_END_RESERVE_SECONDS / 3600)) h before this Job's deadline, which the steps after it need; it stops before a replica that would end it later (loadgen copy -end-by)"
+    note "copy: the multiply must end by $end_by, $reserve s before this Job's deadline, which the steps after it need: $parts; it stops before a replica that would end it later (loadgen copy -end-by)"
     tail+=" -end-by $end_by"
   fi
   copy_detached copy-multiply "$multiply_limit" "the multiply (loadgen copy)" "$(copy_script copy-multiply dispatch "" "$tail")"
@@ -3909,13 +3916,13 @@ copy_run() {
   check_stream_replicas
   note "copy: writing the probe projects through the copy's Dispatch (loadgen copy -probe-projects)"
   script=$(copy_script copy-probe dispatch -probe-projects "-server http://dispatch.$NS.svc:8766 -out $COPY_DIR")
-  copy_detached copy-probe 5400 "loadgen copy -probe-projects" "$script"
+  copy_detached copy-probe "$COPY_PROBE_SECONDS" "loadgen copy -probe-projects" "$script"
   note "copy: finishing the seed on the copy (loadgen seed-finish)"
-  copy_detached copy-seed-finish 2400 "loadgen seed-finish" "$(seed_finish_script copy-seed-finish)"
+  copy_detached copy-seed-finish "$COPY_SEED_FINISH_SECONDS" "loadgen seed-finish" "$(seed_finish_script copy-seed-finish)"
 
   note "copy: ranking the copy through the copy's Dispatch (loadgen copy -rank -rank-side copy)"
   script=$(copy_script copy-rank-copy dispatch "-rank -rank-side copy" "-server http://dispatch.$NS.svc:8766 -out $COPY_DIR")
-  copy_detached copy-rank-copy 5400 "loadgen copy -rank -rank-side copy" "$script"
+  copy_detached copy-rank-copy "$COPY_RANK_COPY_SECONDS" "loadgen copy -rank -rank-side copy" "$script"
   pg_stage_log copy "$pg_since"
   copy_migrate_stage
   note "copy done: copy.json, copy-steps.json, census-<snapshot>.md and the two rankings are in the runner pod at $COPY_DIR; replay-mix's replay_collect and replay_judge (loadgen job-files) write them to the Job's log (the Job has no Dispatch credential to upload them)"
@@ -6926,7 +6933,7 @@ cmd_copy() {
   build_start=$(copy_build_start copy)
   trap pg_log_follow_cancel EXIT
   exit_on_signal
-  copy_run "$COPY_MULTIPLE" "$COPY_BASELINES" "$private" "$resume" "$snapshot" "$build_start" "$write_from" "$write_to"
+  copy_run "$COPY_MULTIPLE" "$COPY_BASELINES" "$private" "$resume" "$snapshot" "$build_start" "$write_from" "$write_to" 0
 }
 
 cmd_replay_mix() {
@@ -8779,7 +8786,7 @@ cmd_tenfold() {
       snapshot=$(copy_snapshot tenfold)
       build_start=$(copy_build_start tenfold)
     fi
-    copy_run "$COPY_MULTIPLE" "$COPY_BASELINES" "$private" false "$snapshot" "$build_start" "$write_from" "$write_to"
+    copy_run "$COPY_MULTIPLE" "$COPY_BASELINES" "$private" false "$snapshot" "$build_start" "$write_from" "$write_to" "$(duration_seconds "$duration")"
   fi
   replay_mix_run "$name" "$mix" "$rate" "$sess" "$hour" "$duration" "$probe"
   down_run

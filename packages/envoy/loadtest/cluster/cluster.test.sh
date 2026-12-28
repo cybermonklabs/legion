@@ -4558,13 +4558,14 @@ run_cluster copy --namespace "$ns" "${copy_args[@]}"
 ! grep -q -- '-end-by' "$fake/runner-starts" || fail "a copy in no run-job Job passed the multiply -end-by: $(grep -- -end-by "$fake/runner-starts")"
 kubectl_lines=$(wc -l <"$fake/kubectl.log")
 started=$EPOCHSECONDS
-LOADTEST_JOB_DEADLINE_SECONDS=172800 run_cluster copy --namespace "$ns" "${copy_args[@]}" --resume
+LOADTEST_JOB_DEADLINE_SECONDS=172800 run_cluster copy --namespace "$ns" "${copy_args[@]}" --resume --migrate-deadline 21600
 ended=$EPOCHSECONDS
 ((RC == 0)) || fail "copy --resume exited $RC: $(cat "$tmp/out")"
 end_by=$(grep -oE -- '-end-by [0-9TZ:-]+' "$fake/runner-starts" | tail -n 1 | cut -d' ' -f2) || end_by=""
 end_s=$(date -u -d "$end_by" +%s 2>/dev/null) || end_s=0
-((end_s >= started + 172800 - 10800 && end_s <= ended + 172800 - 10800)) ||
-  fail "copy in a run-job Job of 172800 s started at $started did not pass the multiply -end-by 3 hours before the Job's deadline: '$end_by'"
+reserve=$((21600 + 300 + 5400 + 2400 + 5400 + 1800))
+((end_s >= started + 172800 - reserve && end_s <= ended + 172800 - reserve)) ||
+  fail "copy in a run-job Job of 172800 s with --migrate-deadline 21600, started at $started, did not pass the multiply -end-by $reserve s before the Job's deadline (the migrate's 21900 s, the probe's 5400, seed-finish's 2400, the ranking's 5400 and 1800 for the teardown): '$end_by'"
 first_scale=$(tail -n +"$((kubectl_lines + 1))" "$fake/kubectl.log" | grep -oE 'scale deployment dispatch --replicas [0-9]+' | head -n 1)
 [ "$first_scale" = "scale deployment dispatch --replicas 0" ] ||
   fail "copy --resume's first scale of the copy's Dispatch is '$first_scale', not to 0 before the multiply"
@@ -4575,7 +4576,7 @@ grep -qF "step 2 is skipped" "$tmp/out" || fail "copy --resume did not skip the 
 grep -q '^copy-rank-copy ' "$fake/runner-starts" || fail "copy --resume did not reach the copy's ranking (step 5)"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the resumed copy exited $RC: $(cat "$tmp/out")"
-pass "copy resumes: after a failed multiply, copy --resume skips the source's ranking (already in the step directory) and runs the multiply again, then the probe projects, seed-finish and the copy's ranking; in a run-job Job the multiply must end 3 hours before the Job's deadline (-end-by)"
+pass "copy resumes: after a failed multiply, copy --resume skips the source's ranking (already in the step directory) and runs the multiply again, then the probe projects, seed-finish and the copy's ranking; in a run-job Job the multiply must end before the Job's deadline by the time the steps after it may take, its migrate deadline among them (-end-by)"
 }
 
 pod_up() {
@@ -5928,9 +5929,16 @@ grep -q 'job-files' "$fake/kubectl.log" || fail "tenfold did not run job-files t
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-cloudsql
 export "${dsn_sentinel_env[@]}"
-run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${copy_args[@]}" "${fake_args[@]}" "${mix_args[@]}" \
-  --schedule "$replay_schedule_file" --schedule-start-minute 39
+started=$EPOCHSECONDS
+LOADTEST_JOB_DEADLINE_SECONDS=216000 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${copy_args[@]}" "${fake_args[@]}" "${mix_args[@]}" \
+  --schedule "$replay_schedule_file" --schedule-start-minute 39 --migrate-deadline 3600
+ended=$EPOCHSECONDS
 ((RC == 0)) || fail "tenfold --database cloudsql exited $RC: $(cat "$tmp/out")"
+end_by=$(grep -oE -- '-end-by [0-9TZ:-]+' "$fake/runner-starts" | tail -n 1 | cut -d' ' -f2) || end_by=""
+end_s=$(date -u -d "$end_by" +%s 2>/dev/null) || end_s=0
+reserve=$((3600 + 300 + 5400 + 2400 + 5400 + 120 + 1800))
+((end_s >= started + 216000 - reserve && end_s <= ended + 216000 - reserve)) ||
+  fail "tenfold in a run-job Job of 216000 s with --migrate-deadline 3600 and a 2 min window, started at $started, did not pass the multiply -end-by $reserve s before the Job's deadline, its window among the steps after the multiply: '$end_by'"
 scheduled_start=$(grep '^replay-mix-tf ' "$fake/runner-starts")
 [[ $scheduled_start == *" -schedule /work/steps/tf/schedule/${replay_schedule_file##*/} "* &&
   $scheduled_start == *" -schedule-start-minute 39 "* ]] ||
@@ -5946,7 +5954,7 @@ grep -qE "/work/loadgen copy -target cloudsql .* -multiple 10 -private-projects 
   fail "tenfold's multiply on the outside database lacks -multiple 10, -recovery-point and -build-start: $(grep -- '/work/loadgen copy -target' "$fake/runner-starts")"
 [ ! -s "$fake/pod-cpu.log" ] || fail "tenfold on a database outside the pod ran loadgen pod-cpu"
 [ ! -f "$fake/lock.json" ] || fail "tenfold --database cloudsql did not run down"
-pass "tenfold refuses production's data without --github-fake before external work, requires the webhook rates or their no-record reason with the fake, and leaves --merges-per-day optional; it runs up, restore, copy, replay-mix and down in order on the copy's Postgres pod with the claim of production's size at multiple 7 and the copy choosing its multiple from production's counts, writes the database's CPU, leaves the judge's input in the Job's log and runs no judge; on a database outside the pod it restores nothing; its refusals come before anything is created, loadgen schedule-check's of the schedule among them; its measured run carries -schedule and -schedule-start-minute only when --schedule is given, with the schedule's bytes copied into the step, after loadgen replay-plan checked the schedule against the new copy's record"
+pass "tenfold refuses production's data without --github-fake before external work, requires the webhook rates or their no-record reason with the fake, and leaves --merges-per-day optional; it runs up, restore, copy, replay-mix and down in order on the copy's Postgres pod with the claim of production's size at multiple 7 and the copy choosing its multiple from production's counts, writes the database's CPU, leaves the judge's input in the Job's log and runs no judge; on a database outside the pod it restores nothing; its refusals come before anything is created, loadgen schedule-check's of the schedule among them; its measured run carries -schedule and -schedule-start-minute only when --schedule is given, with the schedule's bytes copied into the step, after loadgen replay-plan checked the schedule against the new copy's record; in a run-job Job its multiply ends before the Job's deadline by the time the steps after it may take, the replay's window among them"
 }
 
 part_tenfold_github_fake() {
