@@ -271,6 +271,15 @@ func dropOwableIndexes(ctx context.Context, database *store.Store) error {
 	return nil
 }
 
+func dropOwableIndexesIn(databaseURL string) error {
+	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
+		if err := dropOwableIndexes(ctx, database); err != nil {
+			return err
+		}
+		return database.CheckNoOwableIndexStandsForTest(ctx)
+	})
+}
+
 // partitionTemplate makes the text_trees partition of this build's display-tree version on the
 // template with the function a server's boot and envoy-dispatch migrate call. That function takes
 // no clock and gives each lock wait its own 500 ms, so its context carries the build's bound: it
