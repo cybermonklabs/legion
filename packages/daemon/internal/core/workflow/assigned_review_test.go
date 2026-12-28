@@ -15,7 +15,7 @@ func assignedReviewCase() (State, Event) {
 			Entry: 42, Generation: 7, TreeGeneration: 12, Task: "delivery", Head: "delivered-head",
 			Claim: "review-claim", Agent: "reviewer", Session: "review-session",
 			Receipt: AssignedReviewReceipt{ID: 1099511627777, Event: AssignedReviewApprove, Entry: 42, Head: "delivered-head", Session: "review-session"},
-			Authors: []AssignedReviewAuthors{{Agents: []string{"builder"}, Known: true}},
+			Targets: map[string]AssignedReviewTarget{"delivery": {Head: "delivered-head", Authors: []string{"builder"}, AuthorsKnown: true}},
 		}}
 	e := NewReport(100, Report{AssignedReview: true, Key: "handoff-key", Role: Reviewer, Claim: "review-claim", Generation: 7,
 		Task: "delivery", Entry: 42, Commit: "delivered-head", Session: "review-session", Record: "saved-report", Version: 1,
@@ -31,6 +31,7 @@ func TestAssignedReviewRefusesWithoutSpending(t *testing.T) {
 		code string
 	}{
 		{"stale_scope", func(s *State, _ *Event) { s.AssignedReview = nil }, "REVIEW_ASSIGNMENT_STALE"},
+		{"no_assigned_targets", func(s *State, _ *Event) { s.AssignedReview.Targets = nil }, "REVIEW_ASSIGNMENT_STALE"},
 		{"wrong_role", func(_ *State, e *Event) { e.Report.Role = Tester }, "REVIEW_ASSIGNMENT_STALE"},
 		{"wrong_claim", func(_ *State, e *Event) { e.Report.Claim = "another-claim" }, "REVIEW_ASSIGNMENT_STALE"},
 		{"wrong_generation", func(_ *State, e *Event) { e.Report.Generation-- }, "REVIEW_ASSIGNMENT_STALE"},
@@ -44,8 +45,30 @@ func TestAssignedReviewRefusesWithoutSpending(t *testing.T) {
 		{"old_receipt_entry", func(s *State, _ *Event) { s.AssignedReview.Receipt.Entry-- }, "ASSIGNED_REVIEW_RECEIPT_REQUIRED"},
 		{"old_receipt_head", func(s *State, _ *Event) { s.AssignedReview.Receipt.Head = "older-head" }, "ASSIGNED_REVIEW_RECEIPT_REQUIRED"},
 		{"old_receipt_session", func(s *State, _ *Event) { s.AssignedReview.Receipt.Session = "older-session" }, "ASSIGNED_REVIEW_RECEIPT_REQUIRED"},
-		{"reviewer_implemented", func(s *State, _ *Event) { s.AssignedReview.Authors[0].Agents = []string{"reviewer"} }, "ASSIGNED_REVIEW_NOT_INDEPENDENT"},
-		{"unknown_authors", func(s *State, _ *Event) { s.AssignedReview.Authors[0].Known = false }, "ASSIGNED_REVIEW_NOT_INDEPENDENT"},
+		{"reviewer_implemented", func(s *State, _ *Event) {
+			s.AssignedReview.Targets["delivery"] = AssignedReviewTarget{Head: "delivered-head", Authors: []string{"reviewer"}, AuthorsKnown: true}
+		}, "ASSIGNED_REVIEW_NOT_INDEPENDENT"},
+		{"unknown_authors", func(s *State, _ *Event) {
+			s.AssignedReview.Targets["delivery"] = AssignedReviewTarget{Head: "delivered-head", Authors: []string{"builder"}}
+		}, "ASSIGNED_REVIEW_NOT_INDEPENDENT"},
+		{"approval_names_failures", func(_ *State, e *Event) {
+			e.Report.FailedTasks = []string{"delivery"}
+		}, "FAILED_TASKS_NEED_REJECTION"},
+		{"rejection_names_unassigned_task", func(s *State, e *Event) {
+			s.AssignedReview.Receipt.Event = AssignedReviewRequestChanges
+			s.AssignedReview.Targets = map[string]AssignedReviewTarget{"dependency": {Head: "dependency-head"}}
+			e.Report.FailedTasks = []string{"delivery"}
+		}, "FAILED_TASK_INVALID"},
+		{"rejection_repeats_task", func(s *State, e *Event) {
+			s.AssignedReview.Receipt.Event = AssignedReviewRequestChanges
+			e.Report.FailedTasks = []string{"delivery", "delivery"}
+		}, "FAILED_TASK_INVALID"},
+		{"judging_rejection_needs_failed_tasks", func(s *State, e *Event) {
+			s.AssignedReview.Receipt.Event = AssignedReviewRequestChanges
+			s.AssignedReview.Targets["dependency"] = AssignedReviewTarget{Head: "dependency-head"}
+			e.JudgeAssignedReview = true
+			e.Report.Record, e.Report.Version = "", 0
+		}, "FAILED_TASKS_REQUIRED"},
 		{"no_handoff_record", func(_ *State, e *Event) { e.Report.Record = "" }, "HANDOFF_REPORT_REQUIRED"},
 		{"no_handoff_version", func(_ *State, e *Event) { e.Report.Version = 0 }, "HANDOFF_REPORT_REQUIRED"},
 		{"already_recorded", func(s *State, _ *Event) { s.AssignedReview.AlreadyRecorded = true }, "HANDOFF_ALREADY_RECORDED"},
@@ -83,24 +106,52 @@ func TestAssignedReviewJudgementWritesNothingBeforeTheHandoffRecord(t *testing.T
 func TestAssignedReviewCompletesFromTheGitHubReceipt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name        string
-		event       AssignedReviewEvent
-		reportSays  string
-		independent bool
-		verdict     string
-		kinds       []EffectKind
+		name       string
+		event      AssignedReviewEvent
+		reportSays string
+		targets    map[string]AssignedReviewTarget
+		failed     []string
+		verdict    string
+		kinds      []EffectKind
+		defects    []Defect
 	}{
-		{"approval", AssignedReviewApprove, VerdictFail, true, "pass", []EffectKind{EffectCompleteAssignedReview, EffectJudgeClose}},
-		{"request_changes", AssignedReviewRequestChanges, VerdictPass, false, "fail", []EffectKind{EffectCompleteAssignedReview, EffectRecordDefect, EffectJudgeClose}},
+		{name: "approval", event: AssignedReviewApprove, reportSays: VerdictFail, verdict: "pass",
+			targets: map[string]AssignedReviewTarget{
+				"delivery":   {Head: "delivered-head", Authors: []string{"reviewer"}, AuthorsKnown: true},
+				"dependency": {Head: "dependency-head", Authors: []string{"builder"}, AuthorsKnown: true},
+			},
+			kinds: []EffectKind{EffectCompleteAssignedReview, EffectJudgeClose}},
+		{name: "request_changes", event: AssignedReviewRequestChanges, reportSays: VerdictPass, verdict: "fail",
+			targets: map[string]AssignedReviewTarget{
+				"dependency": {Head: "dependency-head", Authors: []string{"reviewer"}, AuthorsKnown: true},
+			},
+			kinds:   []EffectKind{EffectCompleteAssignedReview, EffectRecordDefect, EffectJudgeClose},
+			defects: []Defect{{Task: "dependency", Role: Reviewer, Head: "dependency-head"}}},
+		{name: "reject_only_the_named_dependency", event: AssignedReviewRequestChanges, verdict: "fail",
+			targets: map[string]AssignedReviewTarget{
+				"delivery":   {Head: "delivered-head"},
+				"dependency": {Head: "dependency-head"},
+			},
+			failed:  []string{"dependency"},
+			kinds:   []EffectKind{EffectCompleteAssignedReview, EffectRecordDefect, EffectJudgeClose},
+			defects: []Defect{{Task: "dependency", Role: Reviewer, Head: "dependency-head"}}},
+		{name: "reject_both_named_targets", event: AssignedReviewRequestChanges, verdict: "fail",
+			targets: map[string]AssignedReviewTarget{
+				"delivery":   {Head: "delivered-head"},
+				"dependency": {Head: "dependency-head"},
+			},
+			failed: []string{"dependency", "delivery"},
+			kinds:  []EffectKind{EffectCompleteAssignedReview, EffectRecordDefect, EffectRecordDefect, EffectJudgeClose},
+			defects: []Defect{
+				{Task: "dependency", Role: Reviewer, Head: "dependency-head"},
+				{Task: "delivery", Role: Reviewer, Head: "delivered-head"},
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, e := assignedReviewCase()
 			s.AssignedReview.Receipt.Event = tc.event
-			s.AssignedReview.Authors = []AssignedReviewAuthors{{Agents: []string{"reviewer"}, Known: true}}
-			if tc.independent {
-				s.AssignedReview.Authors = append(s.AssignedReview.Authors, AssignedReviewAuthors{Agents: []string{"builder"}, Known: true})
-			}
-			e.Report.Verdict = tc.reportSays
+			s.AssignedReview.Targets = tc.targets
+			e.Report.Verdict, e.Report.FailedTasks = tc.reportSays, tc.failed
 			next, effects := Step(s, e)
 			if kinds := effectKinds(effects); !slices.Equal(kinds, tc.kinds) {
 				t.Fatalf("effects = %v, want %v", kinds, tc.kinds)
@@ -110,10 +161,11 @@ func TestAssignedReviewCompletesFromTheGitHubReceipt(t *testing.T) {
 			if got := effects[0].AssignedReview; got == nil || *got != want {
 				t.Fatalf("assigned review completion = %+v, want %+v", got, want)
 			}
-			if tc.verdict == "fail" {
-				defect := effects[1].Defect
-				if defect.Role != Reviewer || defect.Task != "delivery" || defect.Head != "delivered-head" {
-					t.Fatalf("defect = %+v, want the reviewer defect at the delivered task and head", defect)
+			for i, want := range tc.defects {
+				got := effects[1+i].Defect
+				got.Why = ""
+				if got != want {
+					t.Fatalf("defect %d = %+v, want %+v", i+1, got, want)
 				}
 			}
 			s.Applied = []Applied{{Key: "handoff-key", Report: "review body"}}

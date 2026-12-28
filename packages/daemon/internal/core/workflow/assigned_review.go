@@ -2,6 +2,8 @@ package workflow
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
@@ -17,13 +19,14 @@ type AssignedReview struct {
 	Agent           string
 	Session         string
 	Receipt         AssignedReviewReceipt
-	Authors         []AssignedReviewAuthors
+	Targets         map[string]AssignedReviewTarget
 	AlreadyRecorded bool
 }
 
-type AssignedReviewAuthors struct {
-	Agents []string
-	Known  bool
+type AssignedReviewTarget struct {
+	Head         string
+	Authors      []string
+	AuthorsKnown bool
 }
 
 type AssignedReviewEvent string
@@ -58,7 +61,7 @@ type AssignedReviewCompletion struct {
 func assignedReviewReport(s State, at core.Time, r Report, judge bool) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	a := s.AssignedReview
-	if a == nil || r.Role != Reviewer || r.Claim != a.Claim || r.Generation != a.Generation ||
+	if a == nil || len(a.Targets) == 0 || r.Role != Reviewer || r.Claim != a.Claim || r.Generation != a.Generation ||
 		r.Entry != a.Entry || r.Commit != a.Head || r.Task != a.Task || r.Session == "" || r.Session != a.Session {
 		return st.refuse(409, "REVIEW_ASSIGNMENT_STALE", "The claim does not serve the current assigned review at the delivered head and joined inputs.")
 	}
@@ -69,11 +72,24 @@ func assignedReviewReport(s State, at core.Time, r Report, judge bool) (State, [
 			"Submit a review at the assigned head from this claim's current session before completing the handoff.")
 	}
 	verdict := VerdictPass
+	var failed []string
 	if receipt.Event == AssignedReviewRequestChanges {
 		verdict = VerdictFail
-	} else if !a.independent() {
-		return st.refuse(409, "ASSIGNED_REVIEW_NOT_INDEPENDENT",
-			"The assigned reviewer supplies no independent pass for the delivered implementation. The pass is still owed.")
+		targets := slices.Sorted(maps.Keys(a.Targets))
+		var code string
+		failed, code, _ = attestationReport(r.Task, targets, r.FailedTasks, true)
+		if code != "" {
+			return st.refuse(409, code,
+				fmt.Sprintf("The assigned review covers %v. Name each failed task once in failedTasks. Nothing was recorded.", targets))
+		}
+	} else {
+		switch {
+		case len(r.FailedTasks) > 0:
+			return st.refuse(409, "FAILED_TASKS_NEED_REJECTION", failedNeedRejectionWords)
+		case !a.independent():
+			return st.refuse(409, "ASSIGNED_REVIEW_NOT_INDEPENDENT",
+				"The assigned reviewer supplies no independent pass for the delivered implementation. The pass is still owed.")
+		}
 	}
 	if judge {
 		return s, nil
@@ -89,9 +105,9 @@ func assignedReviewReport(s State, at core.Time, r Report, judge bool) (State, [
 		Entry: a.Entry, Generation: a.Generation, TreeGeneration: a.TreeGeneration, Head: a.Head,
 		Session: a.Session, ReviewID: receipt.ID, Record: r.Record, Verdict: verdict,
 	}})
-	if verdict == VerdictFail {
-		st.emit(Effect{Kind: EffectRecordDefect, Defect: Defect{Task: r.Task, Role: r.Role, Head: r.Commit,
-			Why: fmt.Sprintf("%s (assigned review report %s)", r.Summary, r.Record)}})
+	for _, task := range failed {
+		st.emit(Effect{Kind: EffectRecordDefect, Defect: Defect{Task: task, Role: r.Role, Head: a.Targets[task].Head,
+			Why: fmt.Sprintf("Assigned review report %s failed task %s. %s", r.Record, task, r.Summary)}})
 	}
 	st.emit(Effect{Kind: EffectJudgeClose})
 	return st.s, st.effects
@@ -99,8 +115,8 @@ func assignedReviewReport(s State, at core.Time, r Report, judge bool) (State, [
 
 func (a AssignedReview) independent() bool {
 	passes := []core.AttestedPass{{Agent: a.Agent, Current: true}}
-	for _, authors := range a.Authors {
-		if core.IndependentPassStands(authors.Agents, authors.Known, passes) {
+	for _, target := range a.Targets {
+		if core.IndependentPassStands(target.Authors, target.AuthorsKnown, passes) {
 			return true
 		}
 	}

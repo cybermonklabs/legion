@@ -41,6 +41,7 @@ func (c Core) loadAssignedReview(ctx context.Context, tx pgx.Tx, issue record.Is
 	review := &workflow.AssignedReview{
 		Entry: delivery.Entry, Generation: int64(assignment.Generation), TreeGeneration: int64(assignment.TreeGeneration),
 		Task: delivery.PullTask, Head: assignment.Head, Claim: string(actor.Token), Agent: string(delivery.Agent), Session: actor.Session,
+		Targets: make(map[string]workflow.AssignedReviewTarget, len(delivery.Targets)),
 	}
 	byIssue, err := c.store.SubmittedReviewsOf(ctx, tx, []string{issue.Key})
 	if err != nil {
@@ -50,9 +51,9 @@ func (c Core) loadAssignedReview(ctx context.Context, tx pgx.Tx, issue record.Is
 		review.Receipt = workflow.AssignedReviewReceipt{ID: receipt.ReviewID, Event: workflow.AssignedReviewEvent(receipt.Event),
 			Entry: receipt.Entry, Head: receipt.Head, Session: receipt.Session}
 	}
-	for task := range delivery.Targets {
-		agents, known := stored.ImplementationAuthors(task)
-		review.Authors = append(review.Authors, workflow.AssignedReviewAuthors{Agents: agents, Known: known})
+	for task, target := range delivery.Targets {
+		authors, known := stored.ImplementationAuthors(task)
+		review.Targets[task] = workflow.AssignedReviewTarget{Head: target.Head, Authors: authors, AuthorsKnown: known}
 	}
 	err = tx.QueryRow(ctx, `select exists (select 1 from assigned_review_reports where entry = $1)`, delivery.Entry).Scan(&review.AlreadyRecorded)
 	return review, err
