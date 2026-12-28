@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -147,5 +149,41 @@ func TestAPartitionsFirstGraphBuildFindsItsRepeatsMarked(t *testing.T) {
 	}
 	if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_repeat_queue where project_key = 'LABL'`).Scan(&queued); err != nil || queued == 0 {
 		t.Fatalf("the new repeat's queue row is gone (%v), want it left for the repeat pass", err)
+	}
+}
+
+// TestAGraphPassReadsNoPartitionWhileAnotherHoldsItsKey: another process's pass holds
+// meaningVectorsIndexLockKey, and LABL's partition, which awaits its graphs and holds repeated
+// windows, is locked against every read. A pass answers ErrMeaningVectorIndexBuildHeld at once,
+// with no window marked. Once the key is free, the next pass marks them.
+func TestAGraphPassReadsNoPartitionWhileAnotherHoldsItsKey(t *testing.T) {
+	t.Parallel()
+	db := textRepeatFixture(t)
+	ctx := testwait.Context(t)
+	execFixture(t, ctx, db, "finish the fill", `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
+	release := holdKey(t, ctx, db, fmt.Sprintf(`select pg_advisory_lock(%d)`, meaningVectorsIndexLockKey), false)
+	unreadable, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unreadable.Rollback(context.Background())
+	if _, err := unreadable.Exec(ctx, `lock table meaning_vectors_p_labl in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	if built, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); !errors.Is(err, ErrMeaningVectorIndexBuildHeld) || len(built) != 0 {
+		t.Fatalf("a pass beside another's built %q (%v), want nothing and ErrMeaningVectorIndexBuildHeld", built, err)
+	}
+	if err := unreadable.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if marked := repeats(t, ctx, db); len(marked) != 0 {
+		t.Fatalf("a pass beside another's marked %q, want no window", marked)
+	}
+	release()
+	if built, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); err != nil || len(built) != len(MeaningGraphKinds) {
+		t.Fatalf("the pass once the key is free built %q (%v), want LABL's graphs", built, err)
+	}
+	if marked := repeats(t, ctx, db); len(marked) != 3 {
+		t.Fatalf("the pass once the key is free marked %q, want the fixture's 3 repeats", marked)
 	}
 }

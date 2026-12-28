@@ -319,10 +319,11 @@
 // last repeat pass of this process left for a later pass (store.MarkMeaningVectorRepeats), with no
 // sample before that process's first pass.
 //
-// envoy_dispatch_meaning_graph_misses{graph} is, for each meaning graph the prewarm records warm,
-// the blocks of the graph read from outside shared buffers between the prewarm's last two readings,
-// a pass apart (api.RegisterMeaningGraphMisses). A graph that keeps missing is one shared buffers
-// no longer hold.
+// envoy_dispatch_meaning_graph_misses{kind} is, for each graph kind, the blocks of the kind's meaning
+// graphs that the prewarm records warm read from outside shared buffers between the prewarm's last
+// two readings, a pass apart (api.RegisterMeaningGraphMisses). A kind that keeps missing has graphs
+// that shared buffers no longer hold. It names no graph: a graph's name holds its project's key, which
+// is private, and the prewarm's log line names the graphs.
 //
 // envoy_dispatch_meaning_prewarm_bytes_total{session, scope, read},
 // envoy_dispatch_meaning_prewarm_read_seconds_total{session, scope} and

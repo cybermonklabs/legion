@@ -275,10 +275,7 @@ const (
 	graphStopSearchBuild = "the search index build holds its advisory lock (store.SearchIndexLockKey)"
 )
 
-func (s *Store) runMeaningGraphBuilds(ctx context.Context, budget GraphBuildBudget, builds []MeaningGraphBuild) (built []string, err error) {
-	if len(builds) == 0 {
-		return nil, nil
-	}
+func (s *Store) runMeaningGraphBuilds(ctx context.Context, budget GraphBuildBudget, prepare func(context.Context, *pgx.Conn) ([]MeaningGraphBuild, error)) (built []string, err error) {
 	budget = budget.resolved()
 	pooled, err := s.acquireIndexBuildSession(ctx, meaningVectorsIndexLockKey, ErrMeaningVectorIndexBuildHeld)
 	if err != nil {
@@ -294,6 +291,10 @@ func (s *Store) runMeaningGraphBuilds(ctx context.Context, budget GraphBuildBudg
 	}
 	if held {
 		return nil, fmt.Errorf("another process's meaning graph builds still run (store.MeaningGraphBuildsKey): %w", ErrMeaningVectorIndexBuildHeld)
+	}
+	builds, err := prepare(ctx, conn)
+	if err != nil {
+		return nil, err
 	}
 	locking := s.IndexBuildLocking()
 	locking.IndexBuildTimeout = budget.lockTimeout

@@ -30,6 +30,10 @@ func graphTestBuild(t *testing.T, ctx context.Context, s *Store, table string, r
 		Name: "meaning graph " + table + "_graph", Schema: "public", Table: table, Index: table + "_graph", Definition: definition}}
 }
 
+func awaiting(builds ...MeaningGraphBuild) func(context.Context, *pgx.Conn) ([]MeaningGraphBuild, error) {
+	return func(context.Context, *pgx.Conn) ([]MeaningGraphBuild, error) { return builds, nil }
+}
+
 func readyMeaningFill(t *testing.T, ctx context.Context, s *Store) {
 	t.Helper()
 	if _, err := s.Pool.Exec(ctx, `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`); err != nil {
@@ -137,7 +141,7 @@ func TestGraphPassStartsNothingWhileASearchIndexBuildRuns(t *testing.T) {
 	readyMeaningFill(t, ctx, s)
 	graph := graphTestBuild(t, ctx, s, "gb_beside_search", 200, 65, "")
 	release := holdKey(t, ctx, s, fmt.Sprintf(`select pg_advisory_lock(%d)`, SearchIndexLockKey), false)
-	built, err := s.runMeaningGraphBuilds(ctx, GraphBuildBudget{}, []MeaningGraphBuild{graph})
+	built, err := s.runMeaningGraphBuilds(ctx, GraphBuildBudget{}, awaiting(graph))
 	if err != nil || len(built) != 0 {
 		t.Fatalf("the pass beside a search index build built %v and answered %v, want nothing and no error", built, err)
 	}
@@ -145,7 +149,7 @@ func TestGraphPassStartsNothingWhileASearchIndexBuildRuns(t *testing.T) {
 		t.Fatalf("the pass beside a search index build made %s", graph.Index.Index)
 	}
 	release()
-	if built, err := s.runMeaningGraphBuilds(ctx, GraphBuildBudget{}, []MeaningGraphBuild{graph}); err != nil || !slices.Equal(built, []string{graph.Index.Index}) {
+	if built, err := s.runMeaningGraphBuilds(ctx, GraphBuildBudget{}, awaiting(graph)); err != nil || !slices.Equal(built, []string{graph.Index.Index}) {
 		t.Fatalf("the pass once the search index build ended built %v and answered %v, want %s", built, err, graph.Index.Index)
 	}
 }
@@ -173,7 +177,7 @@ func TestAGraphPassThatGetsNoConnectionEnds(t *testing.T) {
 	}
 	done := make(chan answer, 1)
 	go func() {
-		built, err := s.runMeaningGraphBuilds(ctx, GraphBuildBudget{}, []MeaningGraphBuild{graph})
+		built, err := s.runMeaningGraphBuilds(ctx, GraphBuildBudget{}, awaiting(graph))
 		done <- answer{built, err}
 	}()
 	armed := fake.AwaitArmed(t, "the pass's wait for a build connection", 1)
@@ -225,7 +229,7 @@ func TestAPassStartsNothingBesideAnotherProcesssBuilds(t *testing.T) {
 	defer stop()
 	stopped := make(chan error, 1)
 	go func() {
-		_, err := a.runMeaningGraphBuilds(stopping, GraphBuildBudget{}, []MeaningGraphBuild{outlived})
+		_, err := a.runMeaningGraphBuilds(stopping, GraphBuildBudget{}, awaiting(outlived))
 		stopped <- err
 	}()
 	testwait.Until(t, "A's build to wait for the writer", func() (bool, bool) {
@@ -242,7 +246,7 @@ func TestAPassStartsNothingBesideAnotherProcesssBuilds(t *testing.T) {
 		t.Fatalf("A's stopped pass answered %v, want context.Canceled with its build left to run on", err)
 	}
 
-	built, err := b.runMeaningGraphBuilds(ctx, GraphBuildBudget{lockTimeout: 2 * time.Second}, []MeaningGraphBuild{outlived, rest})
+	built, err := b.runMeaningGraphBuilds(ctx, GraphBuildBudget{lockTimeout: 2 * time.Second}, awaiting(outlived, rest))
 	if !errors.Is(err, ErrMeaningVectorIndexBuildHeld) || len(built) != 0 {
 		t.Fatalf("B's pass beside A's build built %v and answered %v, want nothing and ErrMeaningVectorIndexBuildHeld", built, err)
 	}
@@ -264,7 +268,7 @@ func TestAPassStartsNothingBesideAnotherProcesssBuilds(t *testing.T) {
 		}
 		return valid && !held, valid && !held
 	})
-	built, err = b.runMeaningGraphBuilds(ctx, GraphBuildBudget{}, []MeaningGraphBuild{outlived, rest})
+	built, err = b.runMeaningGraphBuilds(ctx, GraphBuildBudget{}, awaiting(outlived, rest))
 	if err != nil || !slices.Equal(built, []string{rest.Index.Index}) {
 		t.Fatalf("the next pass built %v and answered %v, want %s alone", built, err, rest.Index.Index)
 	}
@@ -297,7 +301,7 @@ func TestOverlappingGraphBuildsWaitOutEachOther(t *testing.T) {
 			}
 			slow := graphTestBuild(t, ctx, s, "gb_slow", 4000, row.slowMB, "slow_kind(k)")
 			quick := graphTestBuild(t, ctx, s, "gb_quick", 600, row.quickMB, "slow_kind(k)")
-			built, err := s.runMeaningGraphBuilds(ctx, GraphBuildBudget{CPUs: 2, lockTimeout: time.Minute}, []MeaningGraphBuild{slow, quick})
+			built, err := s.runMeaningGraphBuilds(ctx, GraphBuildBudget{CPUs: 2, lockTimeout: time.Minute}, awaiting(slow, quick))
 			if err != nil || len(built) != 2 {
 				t.Fatalf("the overlapping builds built %v and answered %v, want both", built, err)
 			}

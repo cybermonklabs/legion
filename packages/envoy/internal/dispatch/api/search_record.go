@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -179,6 +180,12 @@ func (d *searchColdDrops) add(kind, project string) {
 			d.Sample = make([][2]string, 0, searchRecordProjectKeys)
 		}
 		d.Sample = append(d.Sample, [2]string{kind, project})
+	}
+}
+
+func (d *searchColdDrops) keepReadable(viewer model.Viewer) {
+	if d != nil {
+		d.Sample = slices.DeleteFunc(d.Sample, func(slice [2]string) bool { return !viewerReads(viewer, slice[1]) })
 	}
 }
 

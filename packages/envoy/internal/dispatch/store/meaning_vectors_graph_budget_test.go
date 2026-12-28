@@ -86,7 +86,12 @@ func TestOnlyGraphBuildsGetSizedMemoryOrWorkers(t *testing.T) {
 		t.Fatal(err)
 	}
 	readyMeaningFill(t, ctx, s)
-	builds, _, err := s.awaitedMeaningGraphs(ctx)
+	reading, err := s.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	builds, _, err := awaitedMeaningGraphs(ctx, reading.Conn())
+	reading.Release()
 	if err != nil {
 		t.Fatal(err)
 	}

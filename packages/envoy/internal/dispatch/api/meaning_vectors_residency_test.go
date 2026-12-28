@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -101,56 +102,79 @@ func TestARecordedGraphIsReadAgainOnlyOnceItsFileChanges(t *testing.T) {
 	}
 }
 
-func TestTheMissCheckCountsARecordedGraphsMissesAndReadsNothing(t *testing.T) {
+func TestTheMissCheckSumsRecordedGraphsMissesByKindAndReadsNothing(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VMIS")
+	createInteractionIssue(t, w.handler, "VMSB", "Another project's subject", "Its text.")
 	graphs(t, w.database)
 	ctx := context.Background()
 	seedExec(t, w.database, "read the shared buffers", `create extension if not exists pg_buffercache`)
-	partition := meaningVectorPartitionOf(t, w.database, "VMIS")
-	graph := store.MeaningGraphName(partition, "document")
+	partitions := []string{meaningVectorPartitionOf(t, w.database, "VMIS"), meaningVectorPartitionOf(t, w.database, "VMSB")}
+	documents := []string{store.MeaningGraphName(partitions[0], "document"), store.MeaningGraphName(partitions[1], "document")}
 	registry := metrics.New()
 	residency := NewMeaningVectorResidency()
 	RegisterMeaningGraphMisses(registry, residency)
 	sample := func() string {
 		t.Helper()
-		for line := range strings.Lines(string(registry.Text("envoy_dispatch_meaning_graph_misses"))) {
-			if strings.HasPrefix(line, `envoy_dispatch_meaning_graph_misses{graph="`+graph+`"}`) {
-				return strings.TrimSpace(strings.TrimPrefix(line, `envoy_dispatch_meaning_graph_misses{graph="`+graph+`"}`))
+		text := string(registry.Text("envoy_dispatch_meaning_graph_misses"))
+		for _, project := range []string{"vmis", "vmsb"} {
+			if strings.Contains(strings.ToLower(text), project) {
+				t.Errorf("the gauge names the project %s:\n%s", project, text)
+			}
+		}
+		for line := range strings.Lines(text) {
+			if value, found := strings.CutPrefix(line, `envoy_dispatch_meaning_graph_misses{kind="document"}`); found {
+				return strings.TrimSpace(value)
 			}
 		}
 		return ""
 	}
+	blocksRead := func(graph string) (blocks int64) {
+		t.Helper()
+		if err := w.database.Pool.QueryRow(ctx, `select idx_blks_read from pg_statio_all_indexes where indexrelid = $1::regclass`, graph).Scan(&blocks); err != nil {
+			t.Fatal(err)
+		}
+		return blocks
+	}
 	residency.pass(ctx, w.database, time.Minute)
 	residency.pass(ctx, w.database, time.Minute)
 	if got := sample(); got != "0" {
-		t.Fatalf("control: before any walk the graph %s's sample is %q, want 0", graph, got)
+		t.Fatalf("control: before any walk the document graphs' sample is %q, want 0", got)
 	}
-	seedExec(t, w.database, "evict the document graph", `select pg_buffercache_evict_relation($1::regclass)`, graph)
-	tx, err := w.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	for _, statement := range []string{`set local enable_seqscan = off`, `set local enable_bitmapscan = off`, `set local enable_sort = off`,
-		`select pg_stat_force_next_flush()`} {
-		if _, err := tx.Exec(ctx, statement); err != nil {
+	var walked int64
+	for i, graph := range documents {
+		before := blocksRead(graph)
+		seedExec(t, w.database, "evict the document graph", `select pg_buffercache_evict_relation($1::regclass)`, graph)
+		tx, err := w.database.Pool.Begin(ctx)
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	if _, err := tx.Exec(ctx, `select id from `+partition+` where kind = 'document_block'
-		order by document_bits <~> (select document_bits from `+partition+` where document_bits is not null limit 1) limit 5`); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		for _, statement := range []string{`set local enable_seqscan = off`, `set local enable_bitmapscan = off`, `set local enable_sort = off`,
+			`select pg_stat_force_next_flush()`} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := tx.Exec(ctx, `select id from `+partitions[i]+` where kind = 'document_block'
+			order by document_bits <~> (select document_bits from `+partitions[0]+` where document_bits is not null limit 1) limit 5`); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		missed := blocksRead(graph) - before
+		if missed <= 0 {
+			t.Fatalf("control: a walk of the evicted graph %s missed %d blocks, want some", graph, missed)
+		}
+		walked += missed
 	}
 	var blocks int64
 	for _, read := range residency.pass(ctx, w.database, time.Minute) {
 		blocks += read.blocks
 	}
-	if got := sample(); got == "" || got == "0" || blocks != 0 {
-		t.Errorf("after a walk of the evicted graph %s the pass read %d blocks and its sample is %q, want none and above 0", graph, blocks, got)
+	if got := sample(); got != strconv.FormatInt(walked, 10) || blocks != 0 {
+		t.Errorf("after a walk of both evicted document graphs the pass read %d blocks and the sample is %q, want none and the %d blocks both walks missed", blocks, got, walked)
 	}
 }
 

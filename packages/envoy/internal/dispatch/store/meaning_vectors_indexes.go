@@ -101,20 +101,24 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context, budget GraphBuild
 	if !ready || !pending {
 		return nil, nil
 	}
-	builds, first, err := s.awaitedMeaningGraphs(ctx)
-	if err != nil || len(builds) == 0 {
+	return s.runMeaningGraphBuilds(ctx, budget, prepareAwaitedMeaningGraphs)
+}
+
+func prepareAwaitedMeaningGraphs(ctx context.Context, coordinator *pgx.Conn) ([]MeaningGraphBuild, error) {
+	builds, first, err := awaitedMeaningGraphs(ctx, coordinator)
+	if err != nil {
 		return nil, err
 	}
 	for _, partition := range first {
-		if err := s.markPartitionRepeats(ctx, partition); err != nil {
+		if err := markPartitionRepeats(ctx, coordinator, partition); err != nil {
 			return nil, err
 		}
 	}
-	return s.runMeaningGraphBuilds(ctx, budget, builds)
+	return builds, nil
 }
 
-func (s *Store) awaitedMeaningGraphs(ctx context.Context) (builds []MeaningGraphBuild, first []string, err error) {
-	rows, err := s.Pool.Query(ctx, meaningVectorGraphsSQL)
+func awaitedMeaningGraphs(ctx context.Context, conn *pgx.Conn) (builds []MeaningGraphBuild, first []string, err error) {
+	rows, err := conn.Query(ctx, meaningVectorGraphsSQL)
 	if err != nil {
 		return nil, nil, fmt.Errorf("list meaning vector graphs: %w", err)
 	}
@@ -144,7 +148,7 @@ func (s *Store) awaitedMeaningGraphs(ctx context.Context) (builds []MeaningGraph
 				return nil, nil, fmt.Errorf("no graph kind ends %q", g.suffix)
 			}
 			var count int64
-			if err := s.Pool.QueryRow(ctx, `select count(*) from `+pgx.Identifier{"public", g.partition}.Sanitize()+` where kind = $1`,
+			if err := conn.QueryRow(ctx, `select count(*) from `+pgx.Identifier{"public", g.partition}.Sanitize()+` where kind = $1`,
 				kind.VectorKind).Scan(&count); err != nil {
 				return nil, nil, fmt.Errorf("count %s's %s rows: %w", g.partition, kind.VectorKind, err)
 			}
@@ -175,10 +179,10 @@ func meaningGraphKindOfSuffix(suffix string) (MeaningGraphKind, bool) {
 
 const meaningVectorRepeatRanges = 256
 
-func (s *Store) markPartitionRepeats(ctx context.Context, partition string) error {
+func markPartitionRepeats(ctx context.Context, conn *pgx.Conn, partition string) error {
 	var project string
 	var windows bool
-	if err := s.Pool.QueryRow(ctx, `select p.key, exists (select from `+pgx.Identifier{"public", partition}.Sanitize()+`
+	if err := conn.QueryRow(ctx, `select p.key, exists (select from `+pgx.Identifier{"public", partition}.Sanitize()+`
 			where kind in ('document_block', 'comment_block'))
 		from public.projects p where public.meaning_vectors_partition_name(p.key) = $1`, partition).Scan(&project, &windows); err != nil {
 		return fmt.Errorf("read %s's windows: %w", partition, err)
@@ -198,7 +202,7 @@ func (s *Store) markPartitionRepeats(ctx context.Context, partition string) erro
 			hi = &next
 		}
 		for {
-			err := markRepeatRange(ctx, s.Pool, project, lo, hi)
+			err := markRepeatRange(ctx, conn, project, lo, hi)
 			if err == nil {
 				break
 			}
@@ -211,8 +215,8 @@ func (s *Store) markPartitionRepeats(ctx context.Context, partition string) erro
 	return nil
 }
 
-func markRepeatRange(ctx context.Context, pool *Pool, project, lo string, hi *string) error {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+func markRepeatRange(ctx context.Context, conn *pgx.Conn, project, lo string, hi *string) error {
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return err
 	}

@@ -662,25 +662,25 @@ func prewarmMeaningVectorRowsBatch(ctx context.Context, conn *pgxpool.Conn, proj
 }
 
 func (r *MeaningVectorResidency) checkMisses(ctx context.Context, database *store.Store, indexes []store.MeaningVectorIndex, pass *meaningPrewarmPass) {
-	names := map[uint32]string{}
+	recorded := map[uint32]store.MeaningVectorIndex{}
 	for _, index := range indexes {
 		if index.Resident {
-			names[index.Graph.OID] = index.Index
+			recorded[index.Graph.OID] = index
 		}
 	}
 	for _, graph := range pass.graphs {
 		if graph.recorded {
-			names[graph.index.Graph.OID] = graph.index.Index
+			recorded[graph.index.Graph.OID] = graph.index
 		}
 	}
-	readings, err := store.ReadMeaningGraphStatio(ctx, database.Pool, slices.Collect(maps.Keys(names)))
+	readings, err := store.ReadMeaningGraphStatio(ctx, database.Pool, slices.Collect(maps.Keys(recorded)))
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Warn(meaningVectorPrewarmReadFailedLine, "error", err)
 		}
 		return
 	}
-	samples := make([]metrics.GaugeSample, 0, len(readings))
+	kinds := map[string]int64{}
 	statio := make(map[uint32]store.MeaningGraphStatio, len(readings))
 	var missed []string
 	var misses, partitionMisses []int64
@@ -690,13 +690,17 @@ func (r *MeaningVectorResidency) checkMisses(ctx context.Context, database *stor
 		if last, ok := r.statio[reading.Graph]; ok {
 			since = max(reading.IndexRead-last.IndexRead, 0)
 			if partition := max(reading.HeapRead-last.HeapRead, 0); since > 0 || partition > 0 {
-				missed = append(missed, names[reading.Graph])
+				missed = append(missed, recorded[reading.Graph].Index)
 				misses, partitionMisses = append(misses, since), append(partitionMisses, partition)
 			}
 		}
-		samples = append(samples, metrics.GaugeSample{Labels: [][2]string{{"graph", names[reading.Graph]}}, Value: since})
+		kinds[recorded[reading.Graph].Kind] += since
 	}
 	r.statio = statio
+	samples := make([]metrics.GaugeSample, 0, len(kinds))
+	for _, kind := range slices.Sorted(maps.Keys(kinds)) {
+		samples = append(samples, metrics.GaugeSample{Labels: [][2]string{{"kind", kind}}, Value: kinds[kind]})
+	}
 	r.misses.Store(&samples)
 	if len(missed) > 0 {
 		slog.Info(meaningVectorGraphMissesLine, "graphs", missed, "misses", misses, "partition_misses", partitionMisses)
@@ -712,7 +716,7 @@ func RegisterMeaningGraphMisses(registry *metrics.Registry, residency *MeaningVe
 	residency.prewarmPasses = registry.NewCounter(meaningPrewarmPassesMetric,
 		"Meaning prewarm passes, including passes that read nothing, by session ordinal and scope")
 	registry.NewGaugeSetFunc("envoy_dispatch_meaning_graph_misses",
-		"Blocks of each recorded meaning vector graph read from outside shared buffers between the prewarm's last two readings",
+		"Blocks of the recorded meaning vector graphs read from outside shared buffers between the prewarm's last two readings, by graph kind",
 		func() []metrics.GaugeSample {
 			if samples := residency.misses.Load(); samples != nil {
 				return *samples
