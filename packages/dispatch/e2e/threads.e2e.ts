@@ -1,18 +1,20 @@
 /** @stack real replies, resolve and reopen, edits, retractions and suggestion accepts, all server
  *  writes */
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import { plannerMention, plannerSession, setLiveSessions } from "./agents";
 import {
   acceptSuggestion,
   createAsk,
   createComment,
   createIssue,
   createProject,
+  deleteComment,
   getIssueEvents,
   listComments,
   resolveAsk,
 } from "./api";
 import { askBack } from "./ask-card";
-import { conversationFilter, threadCard } from "./editor";
+import { conversationFilter, marginCard, openSpec, threadCard } from "./editor";
 import { inboxRow } from "./inbox-pane";
 import { holdPosts, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
 import { expandedState } from "./settled";
@@ -24,6 +26,8 @@ const bobSession = {
   as: "agent" as const,
 };
 
+const TOUCH_1440 = { hasTouch: true, viewport: { height: 900, width: 1440 } };
+
 async function expandedThread(page: Page, rootId: string): Promise<Locator> {
   const card = threadCard(page, rootId);
   const timelineThread = page.locator(`[data-turn="comment:${rootId}"]`);
@@ -32,6 +36,41 @@ async function expandedThread(page: Page, rootId: string): Promise<Locator> {
   }
   await expect(card).toHaveAttribute("aria-expanded", "true");
   return card;
+}
+
+async function tapped(page: Page, x: number, y: number): Promise<string> {
+  const heard = await page.evaluateHandle(() => {
+    const press = Promise.withResolvers<string>();
+    document.addEventListener(
+      "click",
+      (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const control =
+          event.target instanceof Element ? event.target.closest("a, button, textarea") : null;
+        press.resolve(control?.textContent ?? "no control");
+      },
+      { capture: true, once: true }
+    );
+    return { pressed: press.promise };
+  });
+  await page.touchscreen.tap(x, y);
+  return await heard.evaluate(({ pressed }) => pressed);
+}
+
+async function boxOf(each: Locator) {
+  const box = await each.boundingBox();
+  if (box === null) throw new Error("a control of the card is not drawn");
+  return box;
+}
+
+async function tappedOver(page: Page, name: Locator, link: Locator): Promise<string> {
+  const [over, under] = [await boxOf(name), await boxOf(link)];
+  const left = Math.max(over.x, under.x);
+  const right = Math.min(over.x + over.width, under.x + under.width);
+  expect(right, "the name stands over the link").toBeGreaterThan(left);
+  expect(under.y, "the link is on the line under the name").toBeGreaterThan(over.y);
+  return await tapped(page, (left + right) / 2, over.y + over.height - 2);
 }
 
 test("an ask is a thread: replies before and after answering, then a live agent reply", async ({
@@ -315,6 +354,94 @@ test("only comment authors edit root and reply text in Conversation", async ({ b
       .toContainEqual(expect.objectContaining({ id: reply.id, body: "Edited reply" }));
   } finally {
     await bob.close();
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a thread with two delivered mentions, seeded and opened in the Conversation
+test("on a touch screen 1440 px wide, a tap on an agent's name over a comment's Resolve or a reply's Edit takes the agent, not the link", async ({
+  browser,
+}) => {
+  await setLiveSessions([plannerSession]);
+  await createProject({ key: "TAP", name: "Taps on a card" });
+  const issue = await createIssue({
+    project: "TAP",
+    spec: "The quick brown fox",
+    title: "Tap an agent's name",
+  });
+  const asked = {
+    body: `${plannerMention} read this.`,
+    delivery: "btw" as const,
+    mentions: [{ target: `session:${plannerSession.session_id}` }],
+  };
+  const root = await createComment(issue.key, {
+    ...asked,
+    anchor: { artifact: "spec", quote: "brown" },
+  });
+  await createComment(issue.key, { ...asked, reply_to: root.id });
+  const alice = await asUser(browser, "alice", TOUCH_1440);
+
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const card = await expandedThread(page, root.id);
+    const recipients = card
+      .getByRole("list", { name: "Mention deliveries" })
+      .getByRole("link", { name: plannerSession.title });
+    const edits = card.getByRole("button", { exact: true, name: "Edit" });
+    await expect(recipients).toHaveCount(2);
+    await expect(edits).toHaveCount(2);
+    const resolve = card.getByRole("button", { exact: true, name: "Resolve" });
+    expect(await tappedOver(page, recipients.first(), resolve)).toContain(plannerSession.title);
+    expect(await tappedOver(page, recipients.last(), edits.last())).toContain(plannerSession.title);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): an edit left open while its comment is deleted, on the document's own page
+test("on a touch screen 1440 px wide, a tap 20 px from the middle of Copy my edit, Discard my edit or Resolve takes that link where a narrow margin stacks them", async ({
+  browser,
+}) => {
+  await createProject({ key: "TAP", name: "Taps on a card" });
+  const issue = await createIssue({
+    project: "TAP",
+    spec: "The quick brown fox",
+    title: "Tap a kept edit",
+  });
+  const root = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "brown" },
+    body: "On brown",
+  });
+  const alice = await asUser(browser, "alice", TOUCH_1440);
+
+  try {
+    const page = await alice.newPage();
+    await page.addInitScript(() => {
+      localStorage.setItem("dispatch.shell.margin-width:alice", "280");
+    });
+    await openSpec(page, issue.key, "The quick brown fox");
+    const card = marginCard(page, root.id);
+    await card.getByRole("button", { expanded: false }).click();
+    await card.getByRole("button", { exact: true, name: "Edit" }).click();
+    await card.getByLabel("Edit comment").fill("An edit nobody saved");
+    await deleteComment(root.id);
+    const stacked = ["Copy my edit", "Discard my edit", "Resolve"];
+    let above = Number.NEGATIVE_INFINITY;
+    for (const name of stacked) {
+      const link = card.getByRole("button", { exact: true, name });
+      await expect(link).toBeVisible();
+      const box = await boxOf(link);
+      expect(box.y, `${name} is on a line of its own`).toBeGreaterThan(above);
+      above = box.y + box.height;
+      for (const from of [-20, 20]) {
+        expect(
+          await tapped(page, box.x + 10, box.y + box.height / 2 + from),
+          `a tap ${from} px from the middle of ${name}`
+        ).toBe(name);
+      }
+    }
+  } finally {
     await alice.close();
   }
 });

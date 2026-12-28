@@ -1,4 +1,3 @@
-import { DisclosureButton } from "@legion/design/ui";
 import { type ReactNode, useMemo } from "react";
 
 import type { SaveCommentEdit } from "../conversation/send-request";
@@ -184,9 +183,14 @@ export function ThreadList({
       )}
       {resolvedThreads.length + foldedAskCount === 0 ? null : (
         <>
-          <DisclosureButton onClick={onToggleResolved} open={showResolved}>
-            {`Resolved (${resolvedThreads.length + foldedAskCount})`}
-          </DisclosureButton>
+          <button
+            aria-expanded={showResolved}
+            className="min-h-11 text-sm font-medium"
+            onClick={onToggleResolved}
+            type="button"
+          >
+            Resolved ({resolvedThreads.length + foldedAskCount})
+          </button>
           {showResolved ? (
             <section aria-label="Resolved" className="space-y-3">
               {resolvedThreads.map((thread) => card(thread))}

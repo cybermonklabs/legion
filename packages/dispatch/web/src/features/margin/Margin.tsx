@@ -201,11 +201,13 @@ export function Margin({
           collapsed={railShown}
           desktopControl={
             isCompactViewport || onCollapsedChange === undefined ? undefined : (
-              <IconButton
-                icon="chevron-right"
-                label="Hide margin"
-                onClick={() => onCollapsedChange(true)}
-              />
+              <span className="flex h-11 items-center">
+                <IconButton
+                  icon="chevron-right"
+                  label="Hide margin"
+                  onClick={() => onCollapsedChange(true)}
+                />
+              </span>
             )
           }
           model={model}

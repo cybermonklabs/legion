@@ -59,7 +59,7 @@ export function NameVersionDialog({
         <div
           aria-label="Name this version"
           aria-modal="true"
-          className={`pointer-events-auto w-full max-w-sm space-y-3 rounded-lg border p-4 shadow-xl ${card}`}
+          className={`pointer-events-auto w-full max-w-sm space-y-3 rounded-lg border p-4 shadow-xl xl:any-pointer-coarse:space-y-4 ${card}`}
           ref={dialog.containerRef}
           role="dialog"
         >
