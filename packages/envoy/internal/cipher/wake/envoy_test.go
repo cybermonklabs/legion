@@ -7,11 +7,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -106,23 +109,83 @@ func TestNotifyPresentsTheAccountToken(t *testing.T) {
 	}
 }
 
-func TestNotifySwallowsServerErrorAndLogsIt(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer srv.Close()
+type noticeListener struct {
+	answers []int
+	tries   int
+	stored  []string
+}
 
-	var records []slog.Record
-	logtest.SetDefault(t, capturingHandler{records: &records})
+const answerLost = 0
 
-	e := Envoy{URL: srv.URL, Account: staticAccount("tok"), HTTP: srv.Client()}
-	e.Notify(context.Background(), "sess-123", "req-456", "approved")
-
-	if len(records) == 0 {
-		t.Fatal("expected a warning to be logged for the 500 response, got none")
+func (l *noticeListener) RoundTrip(r *http.Request) (*http.Response, error) {
+	status := l.answers[l.tries]
+	l.tries++
+	var sent listenerwire.SendRequest
+	if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+		return nil, err
 	}
-	if records[0].Level != slog.LevelWarn {
-		t.Fatalf("level: got %v, want Warn", records[0].Level)
+	key := sent.IdempotencyKey
+	if (status == answerLost || status == http.StatusOK) && (key == "" || !slices.Contains(l.stored, key)) {
+		l.stored = append(l.stored, key)
+	}
+	if status == answerLost {
+		return nil, errors.New("the connection was lost before its answer")
+	}
+	return &http.Response{StatusCode: status, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+}
+
+func TestNotifySendsTheSameNoticeAgainUntilAnAnswerIsFinal(t *testing.T) {
+	const unavailable = http.StatusServiceUnavailable
+	once := []string{"secret-request:req-456:expired"}
+	for _, row := range []struct {
+		name    string
+		answers []int
+		within  time.Duration
+		tries   int
+		stored  []string
+		warned  bool
+	}{
+		{name: "the first answer is lost", answers: []int{answerLost, http.StatusOK}, tries: 2, stored: once},
+		{name: "two tries are answered 503", answers: []int{unavailable, unavailable, http.StatusOK}, tries: 3, stored: once},
+		{name: "every try is answered 500", answers: []int{500, 500, 500, 500}, tries: 3, warned: true},
+		{name: "every answer is lost", answers: []int{answerLost, answerLost, answerLost, answerLost}, tries: 3, stored: once, warned: true},
+		{name: "the listener refuses the notice", answers: []int{http.StatusNotFound, http.StatusOK}, tries: 1, warned: true},
+		{name: "the caller's context ends before the second try", answers: []int{unavailable, http.StatusOK}, within: time.Millisecond, tries: 1, warned: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			testwait.Bubble(t, func(t testing.TB) {
+				var records []slog.Record
+				logtest.SetDefault(t, capturingHandler{records: &records})
+				ctx := context.Background()
+				if row.within > 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, row.within)
+					defer cancel()
+				}
+				listener := &noticeListener{answers: row.answers}
+				e := Envoy{URL: "http://listener.invalid", Account: staticAccount("tok"), HTTP: &http.Client{Transport: listener}}
+				e.Notify(ctx, "sess-123", "req-456", "expired")
+				if listener.tries != row.tries {
+					t.Errorf("the notice was sent %d times, want %d", listener.tries, row.tries)
+				}
+				if !slices.Equal(listener.stored, row.stored) {
+					t.Errorf("the listener stored one notice for each of the keys %q, want %q", listener.stored, row.stored)
+				}
+				warnings := 0
+				for _, record := range records {
+					if record.Level == slog.LevelWarn {
+						warnings++
+					}
+				}
+				want := 0
+				if row.warned {
+					want = 1
+				}
+				if warnings != want {
+					t.Errorf("Notify logged %d warnings, want %d: only the last failure of a notice that never got through", warnings, want)
+				}
+			})
+		})
 	}
 }
 
@@ -130,8 +193,8 @@ func TestNotifyLogsNoCredentialOfTheEnvoyURL(t *testing.T) {
 	var records []slog.Record
 	logtest.SetDefault(t, capturingHandler{records: &records})
 	const password, user = "madeUpWakePassword0123", "madeUpWakeUser0123"
-	e := Envoy{URL: "http://" + user + ":" + password + "@" + testport.Refused(t), Account: staticAccount("tok"), HTTP: &http.Client{}}
-	e.Notify(context.Background(), "sess-123", "req-456", "approved")
+	e := Envoy{URL: "http://" + user + ":" + password + "@" + testport.Refused(t), Account: staticAccount("tok"), HTTP: &http.Client{Transport: &http.Transport{}}}
+	testwait.Bubble(t, func(testing.TB) { e.Notify(context.Background(), "sess-123", "req-456", "approved") })
 	if len(records) == 0 {
 		t.Fatal("expected a warning to be logged for the connection failure, got none")
 	}

@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -25,6 +27,11 @@ type secretRequestPayload struct {
 	State     string `json:"state"`
 }
 
+const (
+	notifyTries = 3
+	notifyPause = time.Second
+)
+
 func (e Envoy) Notify(ctx context.Context, sessionID, requestID, state string) {
 	payload, err := json.Marshal(secretRequestPayload{
 		Type:      "secret-request",
@@ -38,9 +45,10 @@ func (e Envoy) Notify(ctx context.Context, sessionID, requestID, state string) {
 	payloadText := string(payload)
 	body, err := json.Marshal(listenerwire.SendRequest{
 		MessageBody: listenerwire.MessageBody{
-			Source:  "envoy",
-			Message: "secret request " + state,
-			Payload: &payloadText,
+			Source:         "envoy",
+			Message:        "secret request " + state,
+			Payload:        &payloadText,
+			IdempotencyKey: "secret-request:" + requestID + ":" + state,
 		},
 		TargetSession: sessionID,
 	})
@@ -48,25 +56,44 @@ func (e Envoy) Notify(ctx context.Context, sessionID, requestID, state string) {
 		slog.Warn("wake envoy: marshal body", "session", sessionID, "request", requestID, "error", err)
 		return
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.URL+"/v1/messages/send", bytes.NewReader(body))
-	if err != nil {
-		slog.Warn("wake envoy: build request", "session", sessionID, "request", requestID, "error", redact.Error(err, e.URL))
-		return
+	for try := 1; ; try++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.URL+"/v1/messages/send", bytes.NewReader(body))
+		if err != nil {
+			slog.Warn("wake envoy: build request", "session", sessionID, "request", requestID, "error", redact.Error(err, e.URL))
+			return
+		}
+		bearer, err := e.Account.Read()
+		if err != nil {
+			slog.Warn("wake envoy: read the broker's account token", "session", sessionID, "request", requestID, "error", err)
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		status, err := e.send(req)
+		if err == nil {
+			return
+		}
+		answered := status != 0
+		final := answered && status < http.StatusInternalServerError
+		if final || try == notifyTries || clock.Real().Sleep(ctx, notifyPause) != nil {
+			attrs := []any{"session", sessionID, "request", requestID}
+			if answered {
+				attrs = append(attrs, "status", status)
+			}
+			slog.Warn("wake envoy: send", append(attrs, "error", redact.Error(err, e.URL))...)
+			return
+		}
 	}
-	bearer, err := e.Account.Read()
-	if err != nil {
-		slog.Warn("wake envoy: read the broker's account token", "session", sessionID, "request", requestID, "error", err)
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+bearer)
+}
+
+func (e Envoy) send(req *http.Request) (status int, err error) {
 	resp, err := e.HTTP.Do(req)
 	if err != nil {
-		slog.Warn("wake envoy: send", "session", sessionID, "request", requestID, "error", redact.Error(err, e.URL))
-		return
+		return 0, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		slog.Warn("wake envoy: send", "session", sessionID, "request", requestID, "status", resp.StatusCode, "error", fmt.Sprintf("unexpected status %d", resp.StatusCode))
+		return resp.StatusCode, fmt.Errorf("unexpected status %d", resp.StatusCode)
 	}
+	return resp.StatusCode, nil
 }
