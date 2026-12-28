@@ -263,7 +263,7 @@ Production data goes to no shared build namespace or bucket; single-machine chec
    Flags add merges (`--merges-per-day`, `--merge-views`, needing `--github-fake`), signed webhooks (`--webhook-rates`, refused unless of `-mix`'s day), access probes, faults and rolls.
    Document reads couple owner/slug marginals over held pairs, not a recorded joint distribution. Plans and *summary.json.mix.documents* report feasible mass, deficit and offered/sent counts; unavailable pairs stay unsent.
    `--create-project KEY` (`-mix-create-project KEY`) moves only creates to a prepared project; empty keeps `original`. Plans and *summary.json.mix* record `mix_mode`, `create_project` and `creates_by_project`.
-   Production `tenfold` needs `--github-fake`; with it, `tenfold` and the pre-window phase need `--webhook-rates` or `--webhook-no-record WHY`; `loadgen webhook-rates -split` needs `-split-why`.
+   Production `tenfold` needs `--github-fake`; with it, `tenfold` and the pre-window phase need `--webhook-rates` ([30 November's](webhook-rates-2026-11-30.json)) or `--webhook-no-record WHY`.
    Split layout's `--background-multiple M` (≤ copy multiple) adds the phase: steps 0 to 3 and 5 to 7, with no step 4, open-documents drive or receipt probe; any failed step stops it.
    Steps count covered background work at both window edges (`loadgen background`), giving reasons for excluded, inactive or unmeasured loops.
    With `--github-fake`, `loadgen pr-subscribers` holds the day's peak PR subscriptions × multiple through teardown.
