@@ -70,14 +70,13 @@ type formats struct {
 	Precise float64   `json:"precise"`
 	Maybe   *int64    `json:"maybe"`
 	Size    uint      `json:"size"`
+	Small   uint8     `json:"small"`
+	Large   uint64    `json:"large"`
 	Data    []byte    `json:"data"`
 	At      time.Time `json:"at"`
 }
 
 func (formats) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
-	for _, name := range []string{"maybe", "size"} {
-		s.Properties[name].Format = ""
-	}
 	s.Properties["data"].ContentEncoding = ""
 	s.Properties["data"].Format = "base64"
 	return s
@@ -89,7 +88,7 @@ type level int
 // that is no pointer, and null to a pointer.
 type integers struct {
 	Plain     int    `json:"plain"`
-	Maybe     *int   `json:"maybe" nullable:"true"`
+	Maybe     *int   `json:"maybe"`
 	Omitted   *int   `json:"omitted,omitempty"`
 	List      []int  `json:"list"`
 	Wide      int64  `json:"wide"`
@@ -98,7 +97,6 @@ type integers struct {
 }
 
 func (integers) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
-	s.Properties["maybe_wide"].Format = ""
 	s.Properties["level"].Format = ""
 	return s
 }
@@ -111,13 +109,6 @@ type nulls struct {
 	Labels map[string]string `json:"labels"`
 	Ref    *lowerThing       `json:"ref"`
 	State  *string           `json:"state" enum:"open,closed"`
-}
-
-func (nulls) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
-	s.Properties["labels"].Nullable = true
-	s.Properties["ref"] = &huma.Schema{AnyOf: []*huma.Schema{s.Properties["ref"], {Type: huma.TypeNull}}}
-	s.Properties["state"].Enum = append(s.Properties["state"].Enum, nil)
-	return s
 }
 
 type answerRequired struct {
@@ -337,6 +328,7 @@ func TestTheRegistryKeepsTodaysSchemaRules(t *testing.T) {
 	t.Run("Formats", func(t *testing.T) {
 		registry := NewRegistry(nil)
 		registry.Schema(reflect.TypeFor[formats](), true, "")
+		FinishSchemas(registry, 1, SchemaSets{})
 		requireJSON(t, "the formats", component(t, registry, "Formats")["properties"], `{
 			"count": {"type": "integer"},
 			"wide": {"type": "integer", "format": "int64"},
@@ -345,6 +337,8 @@ func TestTheRegistryKeepsTodaysSchemaRules(t *testing.T) {
 			"precise": {"type": "number", "format": "double"},
 			"maybe": {"type": ["integer", "null"]},
 			"size": {"type": "integer", "minimum": 0},
+			"small": {"type": "integer", "minimum": 0},
+			"large": {"type": "integer", "minimum": 0},
 			"data": {"type": "string", "format": "base64"},
 			"at": {"type": "string", "format": "date-time"}
 		}`)
@@ -353,6 +347,7 @@ func TestTheRegistryKeepsTodaysSchemaRules(t *testing.T) {
 	t.Run("Integers", func(t *testing.T) {
 		registry := NewRegistry(nil)
 		registry.Schema(reflect.TypeFor[integers](), true, "")
+		FinishSchemas(registry, 1, SchemaSets{})
 		requireJSON(t, "the integers", component(t, registry, "Integers")["properties"], `{
 			"plain": {"type": "integer"},
 			"maybe": {"type": ["integer", "null"]},
@@ -367,6 +362,7 @@ func TestTheRegistryKeepsTodaysSchemaRules(t *testing.T) {
 	t.Run("Null", func(t *testing.T) {
 		registry := NewRegistry(nil)
 		registry.Schema(reflect.TypeFor[nulls](), true, "")
+		FinishSchemas(registry, 1, SchemaSets{})
 		requireJSON(t, "the nullable members", component(t, registry, "Nulls")["properties"], `{
 			"note": {"type": ["string", "null"]},
 			"when": {"type": ["string", "null"], "format": "date-time"},

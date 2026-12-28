@@ -42,9 +42,14 @@ type shownHead struct {
 	ID string `json:"id"`
 }
 
+type pointedHead struct {
+	*Head
+	ID string `json:"id"`
+}
+
 type shelf struct {
 	Lines  []hiddenHead          `json:"lines"`
-	ByName map[string]*ghostNote `json:"by_name"`
+	ByName map[string]*ghostNote `json:"by_name,omitempty"`
 }
 
 type ghostNote struct {
@@ -107,6 +112,112 @@ type aroundARefusal struct {
 	Held refusesAll `json:"held"`
 }
 
+// owned holds each form of a member that an empty value writes as null, a list that its author says
+// is never null, and pointers that an empty value leaves out. The pass after the build lets each be
+// null that has to be.
+type owned struct {
+	Owner   *Head          `json:"owner"`
+	Rank    *int           `json:"rank"`
+	State   *string        `json:"state" enum:"open,closed"`
+	Counts  map[string]int `json:"counts"`
+	Tags    []string       `json:"tags"`
+	Any     any            `json:"any"`
+	Always  []string       `json:"always" nullable:"false"`
+	Omitted *Head          `json:"omitted,omitempty"`
+	Zeroed  *Head          `json:"zeroed,omitzero"`
+	Inline  struct {
+		Owner *Head `json:"owner"`
+	} `json:"inline"`
+}
+
+// statedByHand states its own schema, which the pass leaves as it is, and forgets each null.
+type statedByHand struct {
+	Owner  *Head          `json:"owner"`
+	Counts map[string]int `json:"counts"`
+	Always *Head          `json:"always" nullable:"false"`
+	Inline struct {
+		Owner *Head `json:"owner"`
+	} `json:"inline"`
+}
+
+func (statedByHand) Schema(r huma.Registry) *huma.Schema {
+	head := r.Schema(reflect.TypeFor[Head](), true, "")
+	return &huma.Schema{Type: huma.TypeObject, Properties: map[string]*huma.Schema{
+		"owner": head, "counts": {Type: huma.TypeObject, AdditionalProperties: &huma.Schema{Type: huma.TypeInteger}}, "always": head,
+		"inline": {Type: huma.TypeObject, Properties: map[string]*huma.Schema{"owner": head}},
+	}}
+}
+
+// namesake is a struct that wants the schema name of Head.
+type namesake struct {
+	Owner *Head `json:"owner"`
+}
+
+func (namesake) SchemaName() (string, reflect.Type) { return "Head", reflect.TypeFor[namesake]() }
+
+type lost struct {
+	Held namesake `json:"held"`
+}
+
+// aboveALostNamesake has the namesake below a member that the document lacks, so the document holds
+// one Head alone.
+type aboveALostNamesake struct {
+	lost
+	Head Head `json:"head"`
+}
+
+// besideUnnamed points to a struct with no name, which has a component under a name that Huma makes.
+type besideUnnamed struct {
+	Suggestion *struct {
+		Owner *Head `json:"owner"`
+	} `json:"suggestion"`
+}
+
+type linesByHand struct {
+	Lines []*statedByHand `json:"lines"`
+}
+
+// besideARefusalOfAll holds statedByHand in an answer that has no JSON at all.
+type besideARefusalOfAll struct {
+	Held   refusesAll   `json:"held"`
+	Stated statedByHand `json:"stated"`
+}
+
+type aside struct {
+	Aside string `json:"aside,omitempty"`
+}
+
+type hiddenAside struct {
+	aside
+	ID string `json:"id"`
+}
+
+// pickyNote refuses the filled value's kind, and its empty value leaves members out.
+type pickyNote struct {
+	Kind string      `json:"kind"`
+	Held hiddenAside `json:"held"`
+	Note string      `json:"note,omitempty"`
+}
+
+func (note pickyNote) MarshalJSON() ([]byte, error) {
+	if note.Kind != "" {
+		return nil, errors.New("the kind " + note.Kind + " is none")
+	}
+	type plain pickyNote
+	return json.Marshal(plain(note))
+}
+
+type besideAPickyNote struct {
+	Picky pickyNote   `json:"picky"`
+	Plain hiddenAside `json:"plain"`
+}
+
+// besideItsNamesake holds a member that is never null, and an unexported field of the same name.
+type besideItsNamesake struct {
+	Guest *Head `json:"guest" nullable:"false"`
+	guest string
+}
+
 type recipients struct {
 	Known bool `json:"known"`
 }
@@ -119,7 +230,7 @@ func operationOf(method string, body routing.RequestBody, answers routing.Answer
 	return set.Operations()
 }
 
-func TestAMemberThatOneSideLacksIsNamed(t *testing.T) {
+func TestAMemberThatTheDocumentStatesOtherwiseIsNamed(t *testing.T) {
 	read := func(answer any) []routing.OperationFacts {
 		return operationOf(http.MethodGet, routing.RequestBody{}, routing.AnswerSet{Status: http.StatusOK, Response: answer})
 	}
@@ -133,6 +244,7 @@ func TestAMemberThatOneSideLacksIsNamed(t *testing.T) {
 			"GET /notes: humadoctest.hiddenHead writes title, and the schema HiddenHead does not state it",
 		}, nil},
 		{"an embedded exported struct", read(shownHead{}), nil, nil},
+		{"an embedded pointer to an exported struct", read(pointedHead{}), nil, nil},
 		{"members below a list and a map", read(shelf{}), []string{
 			"GET /notes: humadoctest.shelf at by_name.* never writes ghost, which the schema GhostNote states",
 			"GET /notes: humadoctest.shelf at lines[] writes owner, and the schema HiddenHead does not state it",
@@ -157,6 +269,36 @@ func TestAMemberThatOneSideLacksIsNamed(t *testing.T) {
 			"GET /notes: humadoctest.aroundARefusal at held: humadoctest.refusesAll writes its own JSON, and refuses a filled value: it has no JSON",
 			"GET /notes: humadoctest.aroundARefusal: no member of it is compared, since a type in it refuses its empty value too: it has no JSON",
 		}},
+		{"members that an empty value writes as null", read(owned{}), nil, nil},
+		{"a schema that forgets a null", read(statedByHand{}), []string{
+			"GET /notes: humadoctest.statedByHand at inline writes null for owner where it is empty, and its schema allows none",
+			"GET /notes: humadoctest.statedByHand writes null for counts where it is empty, and its schema allows none",
+			"GET /notes: humadoctest.statedByHand writes null for owner where it is empty, and its schema allows none",
+		}, nil},
+		{"one below a list of pointers", read(linesByHand{}), []string{
+			"GET /notes: humadoctest.linesByHand at lines[] writes null for counts where it is empty, and its schema allows none",
+			"GET /notes: humadoctest.linesByHand at lines[] writes null for owner where it is empty, and its schema allows none",
+			"GET /notes: humadoctest.linesByHand at lines[].inline writes null for owner where it is empty, and its schema allows none",
+		}, nil},
+		{"a type below a member that the document lacks", read(aboveALostNamesake{}), []string{
+			"GET /notes: humadoctest.aboveALostNamesake writes held, and the schema AboveALostNamesake does not state it",
+		}, nil},
+		{"a pointer to a struct with no name", read(besideUnnamed{}), nil, nil},
+		{"a struct that an earlier answer could not be compared for", append(read(besideARefusalOfAll{}), operationOf(http.MethodPost,
+			routing.RequestBody{Kind: routing.BodyJSON, Type: statedByHand{}}, routing.AnswerSet{Status: http.StatusOK, Response: shownHead{}})...), []string{
+			"POST /notes: humadoctest.statedByHand at inline writes null for owner where it is empty, and its schema allows none",
+			"POST /notes: humadoctest.statedByHand writes null for counts where it is empty, and its schema allows none",
+			"POST /notes: humadoctest.statedByHand writes null for owner where it is empty, and its schema allows none",
+		}, []string{
+			"GET /notes: humadoctest.besideARefusalOfAll at held: humadoctest.refusesAll writes its own JSON, and refuses a filled value: it has no JSON",
+			"GET /notes: humadoctest.besideARefusalOfAll: no member of it is compared, since a type in it refuses its empty value too: it has no JSON",
+		}},
+		{"a struct below a type that refuses the filled value, and beside it", read(besideAPickyNote{}), []string{
+			"GET /notes: humadoctest.besideAPickyNote at plain writes aside, and the schema HiddenAside does not state it",
+		}, []string{
+			"GET /notes: humadoctest.besideAPickyNote at picky: humadoctest.pickyNote writes its own JSON, and refuses a filled value: the kind x is none",
+		}},
+		{"a member beside an unexported field of its name", read(besideItsNamesake{guest: ""}), nil, nil},
 		{"a request body", operationOf(http.MethodPost, routing.RequestBody{Kind: routing.BodyJSON, Type: hiddenHead{}},
 			routing.AnswerSet{Status: http.StatusOK, Response: shownHead{}}), []string{
 			"POST /notes: humadoctest.hiddenHead writes owner, and the schema HiddenHead does not state it",
@@ -193,6 +335,35 @@ func TestAMemberThatOneSideLacksIsNamed(t *testing.T) {
 			if !slices.Equal(uncompared, test.uncompared) {
 				t.Errorf("%s at /api/v%d leaves uncompared\n%q\nwant\n%q", test.why, version, uncompared, test.uncompared)
 			}
+		}
+	}
+}
+
+func TestASchemaAllowsNullWhereEachPartOfItDoes(t *testing.T) {
+	schemas := map[string]json.RawMessage{
+		"Closed": json.RawMessage(`{"type":"object"}`), "Open": json.RawMessage(`{"type":["object","null"]}`),
+	}
+	for schema, allowed := range map[string]bool{
+		`{}`:                         true,
+		`{"type":"string"}`:          false,
+		`{"type":["string","null"]}`: true,
+		`{"type":["string","null"],"enum":["a"]}`:      false,
+		`{"type":["string","null"],"enum":["a",null]}`: true,
+		`{"enum":["a"]}`:                         false,
+		`{"const":"a"}`:                          false,
+		`{"$ref":"#/components/schemas/Closed"}`: false,
+		`{"$ref":"#/components/schemas/Open"}`:   true,
+		`{"anyOf":[{"$ref":"#/components/schemas/Closed"},{"type":"null"}]}`:          true,
+		`{"oneOf":[{"type":"string"},{"$ref":"#/components/schemas/Closed"}]}`:        false,
+		`{"allOf":[{"$ref":"#/components/schemas/Open"},{"type":["object","null"]}]}`: true,
+		`{"allOf":[{"$ref":"#/components/schemas/Open"},{"type":"object"}]}`:          false,
+	} {
+		var read map[string]any
+		if err := json.Unmarshal([]byte(schema), &read); err != nil {
+			t.Fatal(err)
+		}
+		if got := AllowsNull(read, schemas); got != allowed {
+			t.Errorf("%s allows null: %t, want %t", schema, got, allowed)
 		}
 	}
 }

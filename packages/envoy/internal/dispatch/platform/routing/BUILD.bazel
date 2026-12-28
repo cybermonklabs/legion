@@ -35,6 +35,7 @@ go_test(
         "binding_test.go",
         "client_shape_test.go",
         "composition_facts_test.go",
+        "finish_fields_test.go",
         "input_reader_test.go",
         "mount_test.go",
         "operation_test.go",

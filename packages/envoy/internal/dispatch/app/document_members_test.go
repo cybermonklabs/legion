@@ -13,8 +13,9 @@ import (
 
 // TestTheDocumentStatesEachMemberThatAnOperationWrites holds each type that an operation of a
 // module answers or reads as JSON to the document: a member that its encoding writes and its schema
-// does not state is named, and so is one that its schema states and its encoding never writes. A
-// type that a filled value cannot test is logged.
+// does not state is named, and so is one that its schema states and its encoding never writes, or
+// that an empty value writes as null where its schema allows none. A type that a filled value cannot
+// test is logged.
 func TestTheDocumentStatesEachMemberThatAnOperationWrites(t *testing.T) {
 	t.Parallel()
 	sets := append(humadoc.Sets(), scratchops.Operations)
