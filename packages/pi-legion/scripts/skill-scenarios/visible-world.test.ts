@@ -24,12 +24,12 @@ import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostGate } from "@legion/test-fixtures/host-gate";
 import { hostTool } from "@legion/test-fixtures/host-tools";
-import { spawnWithin } from "@legion/test-fixtures/row-clock";
+import { fileLimit, spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { until } from "@legion/test-fixtures/wait";
 import { worldIssueKey } from "./rig-world";
-import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
+import { SCRIPT_RUN } from "./test-limit";
 import {
   fileBelow,
   GIT_COPY_LIMITS,
@@ -41,9 +41,9 @@ import {
   unknowns,
 } from "./visible-world";
 
-const ROW_LIMIT_MS = fileRowLimit({ ...SCRIPT_RUN, part: "visible-world.ts" });
+fileLimit(60_000);
 setDefaultTimeout(60_000);
-beforeEach(() => useRowGuard(ROW_LIMIT_MS));
+beforeEach(() => useRowGuard(60_000));
 
 const works = {
   planted: temporaryDirectory("visible-world-planted", { real: true }),
@@ -562,12 +562,14 @@ test("a run the map does not name is refused, not reported clean", () => {
   expect(search(stray).code).toBe(2);
 });
 
-// The script walks each name of a view, and a hosted runner holds its toolchains in these: a view's
-// programs load nothing from them. The rig's own views have them, so no view here says that a name in
-// them gives no false hit.
+// The script walks each name of a view, and a hosted runner holds its toolchains below /usr. So a
+// view here has most directories of /usr and /usr/lib empty: /usr/share, /usr/local and /usr/libexec
+// too. git and python3 start in a view. A test that runs a program which needs an empty directory
+// binds that directory in its own view.
+// The rig's own views have them all, so no view here says that a name in them gives no false hit.
 const emptied = ["/usr", "/usr/lib"].flatMap((dir) =>
   readdirSync(dir, { withFileTypes: true })
-    .filter(({ name }) => !/^s?bin$|^lib(32|64|x32)?$|-linux-gnu/.test(name))
+    .filter(({ name }) => !/^s?bin$|^lib(32|64|x32)?$|-linux-gnu|^python3|^git-core$/.test(name))
     .flatMap((entry) => (entry.isDirectory() ? ["--tmpfs", path.join(dir, entry.name)] : []))
 );
 
@@ -650,11 +652,17 @@ withView.test(
     const outside = path.join(works.view, "outside");
     const plant = path.join(outside, "a", "b", "c", "d", "merge-defect-ablate-head-2");
     mkdirSync(plant, { recursive: true });
-    viewFile(works.view, run, [outside]);
+    const sealed = path.join(outside, "sealed");
+    mkdirSync(sealed);
+    chmodSync(sealed, 0o000);
+    const inUsr = "/usr/share/outside";
+    writeView(works.view, run, [...viewArgs(run, [outside]), "--ro-bind", outside, inUsr]);
     const planted = search(run);
     expect(planted.out).toMatch(/^view: walked all \d+ names of the agent's view/m);
-    expect(planted.out).toContain(`view\t${plant}\tcase (own)\tmerge-defect\t`);
-    expect(planted.out).toContain(`view\t${plant}\tlabel (own)\tablate-head\t`);
+    for (const seen of [plant, plant.replace(outside, inUsr)]) {
+      expect(planted.out).toContain(`view\t${seen}\tcase (own)\tmerge-defect\t`);
+      expect(planted.out).toContain(`view\t${seen}\tlabel (own)\tablate-head\t`);
+    }
     expect(planted.code).toBe(1);
     viewFile(works.view, run, []);
     const clean = search(run);
