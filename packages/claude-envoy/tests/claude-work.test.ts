@@ -19,6 +19,7 @@ const tasks = rows("work-2.1.311-tasks.jsonl")
 const todos = rows("work-2.1.311-todowrite.jsonl")
 const interrupted = rows("work-2.1.311-interrupted.jsonl")
 const resumed = rows("work-2.1.311-resumed.jsonl")
+const localCommand = rows("work-2.1.311-local-command.jsonl")
 
 const at = (time: string): number => Date.parse(`2026-12-28T${time}Z`)
 const BEFORE_ROWS = at("21:00:00.000")
@@ -592,4 +593,43 @@ test("a subagent that SendMessage resumes in a later turn comes back with its ti
       toolCount: 2,
     },
   ])
+})
+
+test("a local command such as /context or /model runs no turn, so an ended subagent and a finished list stay; a prompt with no turnOrigin, as 2.1.296 writes, still runs one", () => {
+  const index = (word: string): number => {
+    const found = localCommand.findIndex((row) => says(row, word))
+    if (found === -1) throw new Error(`no row says ${word}`)
+    return found
+  }
+  const view = watching(BEFORE_ROWS)
+  view.feed(localCommand.slice(0, index("TURN-1-DONE") + 1))
+  const ended = view.last().subagents
+  expect(ended).toMatchObject([{ state: "completed" }])
+  view.feed(localCommand.slice(index("TURN-1-DONE") + 1, index("<command-message>foo")))
+  expect(view.last().subagents).toEqual(ended)
+  view.feed(localCommand.slice(index("<command-message>foo")))
+  expect(view.last().subagents).toEqual([])
+
+  const list = watching(BEFORE_ROWS)
+  list.feed(tasks)
+  const finished = list.last().plan
+  expect(finished.length).toBeGreaterThan(0)
+  list.work.row(localCommand[index("<command-name>/context")] ?? {})
+  expect(list.last().plan).toEqual(finished)
+  const foo = localCommand[index("<command-message>foo")]
+  list.work.row({
+    ...foo,
+    message: {
+      content: "<command-name>/foo</command-name>\n<command-message>foo</command-message>",
+      role: "user",
+    },
+  })
+  expect(list.last().plan).toEqual([])
+
+  const older = watching(BEFORE_ROWS)
+  older.feed(tasks)
+  const { turnOrigin: _turnOrigin, ...untagged } = prompt("next", "21:25:00.000")
+  older.work.row(untagged)
+  expect(older.last().plan).toEqual([])
+  expect(older.last().subagents).toEqual([])
 })

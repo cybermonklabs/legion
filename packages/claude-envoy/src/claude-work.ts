@@ -50,6 +50,7 @@ const NOTIFIED_TOOL_USE = /^<tool-use-id>([^<\n]+)<\/tool-use-id>$/m
 const NOTIFIED_STATUS = /^<status>([^<\n]+)<\/status>$/m
 const NOTIFIED_TOOL_USES = /<tool_uses>(\d+)<\/tool_uses>/g
 const INTERRUPTION = /^\[Request interrupted by user[^\]\n]*\]$/
+const COMMAND_OPEN = "<command-name>"
 
 function taskStatus(value: unknown): TaskStatus | undefined {
   return TASK_STATUSES.find((status) => status === value)
@@ -214,6 +215,7 @@ export class ClaudeWork {
       this.#subagents.turnEnded()
       return
     }
+    if (row["turnOrigin"] === undefined && prompt.trimStart().startsWith(COMMAND_OPEN)) return
     this.#subagents.turnEnded()
     this.#notified(prompt, at)
     this.#mark(this.#subagents.turnStarted())
