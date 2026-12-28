@@ -173,7 +173,7 @@ Coverage repair takes no pass lease because the two configurations in a rolling 
 ### Ranking and paging
 
 A search finds an issue with a terse title by what its spec says, and BM25 can rank the longer issue text below the spec document.
-With `DISPATCH_RERANKER=azure`, a full search of the present whose offset is below 50 sends its first 50 hits to a reranker and shows them in the order it answers.
+With `DISPATCH_RERANKER=azure`, a full search of the present whose offset is below 50 sends its first 50 hits to a reranker and orders them by its answer, except that the issues the query names by key still lead and an issue still stands above its own documents.
 The search statement itself gives the reranker its input (each hit's kind, owner and document name, and the first 600 characters of its indexed text), so the step reads nothing of its own.
 A comment's text there is the text its reader may see, as in the snippet.
 If the reranker fails or passes its timeout, the page keeps the fused order and the answer sets `rerank_fallback`, which says nothing about the meaning half (`degraded`).

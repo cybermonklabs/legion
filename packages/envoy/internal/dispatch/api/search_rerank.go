@@ -44,13 +44,16 @@ func (r SearchReranking) finishPage(ctx context.Context, params searchParameters
 	defer cancel()
 	positions, err := r.Client.Rerank(bound, params.text, page.inputs)
 	outcome := "reranked"
-	if err := ctx.Err(); err != nil {
+	// The caller's own deadline ends the call as the reranker's timeout does, and the hits already
+	// read keep their fused order; only a caller that went away ends the search.
+	ended := ctx.Err()
+	if ended != nil && !errors.Is(ended, context.DeadlineExceeded) {
 		step.end(searchOutcomeCanceled)
-		return err
+		return ended
 	}
 	deadline, _ := bound.Deadline()
 	switch {
-	case !time.Now().Before(deadline), errors.Is(err, context.DeadlineExceeded):
+	case ended != nil, !time.Now().Before(deadline), errors.Is(err, context.DeadlineExceeded):
 		outcome = searchOutcomeTimedOut
 	case err != nil, !applySearchRerank(page, positions, page.ownKeys):
 		outcome = searchOutcomeFailed

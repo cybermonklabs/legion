@@ -409,3 +409,70 @@ func TestSearchRerankBorrowsOnlyFromDocumentsOnTheDisplayedPage(t *testing.T) {
 		}
 	}
 }
+
+// The caller's own deadline, ending while the reranker runs, keeps the hits already read in their
+// fused order and records the rerank as timed out, as the reranker's own timeout does. A caller
+// that went away still ends the search, and the rerank is recorded as canceled. Control: with
+// neither, the reranker's reverse order stands.
+func TestSearchRerankKeepsTheFusedOrderWhenTheCallersDeadlineEnds(t *testing.T) {
+	t.Parallel()
+	fused := []string{"ONE-1", "TWO-1", "THREE-1"}
+	for _, tc := range []struct {
+		name, end         string
+		err               error
+		want              []string
+		fallback, outcome string
+	}{
+		{"no end", "", nil, []string{"THREE-1", "TWO-1", "ONE-1"}, "", "reranked"},
+		{"the caller's deadline", "deadline", nil, fused, searchOutcomeTimedOut, searchOutcomeTimedOut},
+		{"the caller gone", "cancel", context.Canceled, nil, "", searchOutcomeCanceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, leave := context.WithCancel(t.Context())
+			defer leave()
+			if tc.end == "deadline" {
+				var stop context.CancelFunc
+				ctx, stop = context.WithTimeout(ctx, time.Millisecond)
+				defer stop()
+			}
+			ranker := SearchReranking{
+				Timeout: time.Minute,
+				Client: rerankForTest(func(call context.Context, q string, inputs []rerank.Input) ([]int, error) {
+					switch tc.end {
+					case "deadline":
+						<-call.Done()
+						return nil, call.Err()
+					case "cancel":
+						leave()
+						return nil, call.Err()
+					}
+					return reverseRerank(call, q, inputs)
+				}),
+			}
+			page := searchPage{SearchResponse: displaymodel.SearchResponse{Limit: len(fused)}}
+			for _, key := range fused {
+				page.Results = append(page.Results, displaymodel.SearchResult{Kind: "issue", ID: key})
+				page.inputs = append(page.inputs, rerank.Input{Kind: "issue", OwnerKey: key})
+			}
+			trace := newSearchTrace()
+			err := ranker.finishPage(withSearchTrace(ctx, trace), searchParameters{limit: len(fused)}, &page)
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("finishPage answered %v, want %v", err, tc.err)
+			}
+			if len(trace.steps) != 1 || trace.steps[0].Name != searchStepRerank || trace.steps[0].Outcome != tc.outcome {
+				t.Fatalf("steps %+v, want one rerank step %q", trace.steps, tc.outcome)
+			}
+			if err != nil {
+				return
+			}
+			got := make([]string, len(page.Results))
+			for i, row := range page.Results {
+				got[i] = row.ID
+			}
+			if !slices.Equal(got, tc.want) || page.RerankFallback != tc.fallback {
+				t.Errorf("got %v with rerank_fallback %q, want %v with %q", got, page.RerankFallback, tc.want, tc.fallback)
+			}
+		})
+	}
+}

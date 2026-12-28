@@ -82,9 +82,11 @@ func TestSearchRerankerFailureKeepsFusedOrderAndRecordsItsTime(t *testing.T) {
 	}
 	const bound = 50 * time.Millisecond
 	for _, outcome := range []string{"failed", "timed_out"} {
-		var entered time.Time
+		var entered, deadline time.Time
+		var bounded bool
 		served.deps.SearchReranking = SearchReranking{Timeout: bound, Client: rerankForTest(func(ctx context.Context, _ string, _ []rerank.Input) ([]int, error) {
 			entered = time.Now()
+			deadline, bounded = ctx.Deadline()
 			if outcome == "timed_out" {
 				<-ctx.Done()
 				return nil, ctx.Err()
@@ -92,10 +94,9 @@ func TestSearchRerankerFailureKeepsFusedOrderAndRecordsItsTime(t *testing.T) {
 			return nil, errors.New("unavailable")
 		})}
 		response := read()
-		elapsed := time.Since(entered)
 		id := searchIDOf(t, target, response)
-		if elapsed > bound+100*time.Millisecond {
-			t.Errorf("%s: response took %s from entry to the reranker", outcome, elapsed)
+		if !bounded || deadline.Sub(entered) > bound {
+			t.Errorf("%s: the reranker's call ends %s after it began (bounded %t), want at most %s", outcome, deadline.Sub(entered), bounded, bound)
 		}
 		var previous struct {
 			Results   []displaymodel.SearchResult `json:"results"`
