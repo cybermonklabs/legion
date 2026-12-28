@@ -131,7 +131,7 @@ func (s *server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 	return &filtered
 }
 
-func deletedPostError(kind refs.ItemKind) *apiError {
+func deletedPostError(kind refs.ItemKind) *apicode.Refused {
 	return errorf(apicode.PostDeleted, "this %s is deleted", kind)
 }
 
@@ -145,20 +145,20 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, formRefusal.body(code))
 		return
 	}
-	var apiErr *apiError
+	var apiErr *apicode.Refused
 	if errors.As(err, &apiErr) {
-		if apiErr.retryAfter > 0 {
-			w.Header().Set("Retry-After", strconv.Itoa(apiErr.retryAfter))
+		if apiErr.RetryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(apiErr.RetryAfter))
 		}
-		if apiErr.scope != "" {
-			w.Header().Set("WWW-Authenticate", insufficientScopeChallenge(apiErr.scope))
+		if apiErr.Scope != "" {
+			w.Header().Set("WWW-Authenticate", insufficientScopeChallenge(apiErr.Scope))
 		}
-		if apiErr.statusOverride != 0 {
-			writeErrorAt(w, r, apiErr.code, apiErr.statusOverride, apiErr.message)
+		if apiErr.StatusOverride != 0 {
+			writeErrorAt(w, r, apiErr.Code, apiErr.StatusOverride, apiErr.Message)
 			return
 		}
-		writeError(w, r, apiErr.code, apiErr.message)
-		if name, status, _ := codePair(requestAPIVersion(r), apiErr.code); status == http.StatusInternalServerError && !closed {
+		writeError(w, r, apiErr.Code, apiErr.Message)
+		if name, status, _ := codePair(requestAPIVersion(r), apiErr.Code); status == http.StatusInternalServerError && !closed {
 			s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err, "code", name)
 		}
 		return

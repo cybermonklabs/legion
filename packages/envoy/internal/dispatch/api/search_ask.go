@@ -6,7 +6,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -44,7 +43,7 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, who model.Actor
 	for rows.Next() {
 		var nodeAnswer []byte
 		var scope *string
-		ask, err := docs.ScanAsk(rows, &nodeAnswer, &scope)
+		ask, err := asks.Scan(rows, &nodeAnswer, &scope)
 		if err != nil {
 			return fmt.Errorf("scan search ask state: %w", err)
 		}
@@ -122,7 +121,7 @@ func attachItemAuthors(ctx context.Context, q queryer, who model.Actor, results 
 	return nil
 }
 
-var searchAskStatesQuery = `select ` + docs.AskColumns + `, ` + asks.NodeAnswerColumn("a") + `, ` + askReaderScopeColumn(2) + ` from asks a where a.id = any($1::uuid[])`
+var searchAskStatesQuery = `select ` + asks.Columns + `, ` + asks.NodeAnswerColumn("a") + `, ` + askReaderScopeColumn(2) + ` from asks a where a.id = any($1::uuid[])`
 
 var searchHitAuthorsQuery = `
 		select 'comment', c.id::text, c.author, ` + refs.ScopeColumn("comment", "c.id", "$3") + ` from comments c where c.id = any($1::uuid[])

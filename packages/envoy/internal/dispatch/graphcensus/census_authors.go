@@ -129,10 +129,9 @@ var commentWriterPeople = `
 // whose answer a reopen took off the row is still the person that answer named: every person an
 // ask's answered_by or decided_by ever named, asserted or retracted since, is read here off the
 // store's own log, which holds that answer still. Only an answer the store took names anybody so,
-// and an answer a build before the store wrote and took off again names nobody, since the
-// backfill states a row's answer as it stands (graphcensus' asks pass). The log is read from the
-// person's node through graph_tuples_as_of_in, whose partial predicate the arm states beside its
-// join, so the planner keys the index rather than reading the table whole.
+// and an answer a build before the store wrote and took off again names nobody. The log is read
+// from the person's node through graph_tuples_as_of_in, whose partial predicate the arm states
+// beside its join, so the planner keys the index rather than reading the table whole.
 //
 // Who wrote each decision, reading and ask the store holds an authored_by or decided_by of names
 // people too, and so does every person an ask's answer ever named, and every author of a lens, a

@@ -39,4 +39,71 @@ Run each command from `packages/envoy`, unless it names another directory.
 
 - A transaction that appends events for more than one owner calls `events.Broker.LockOwners` on all of them before its first `Append`, or two writers can deadlock (`internal/dispatch/events/broker.go`).
 
+- No check asks these questions about a change to the Dispatch server, and a wrong answer gives no caller an error.
+  Ask each one of a change that adds what it names:
+
+  - An insert into `events`: does it go through `events.Broker.QueueAppendWithLogins` (`internal/dispatch/events/broker.go`)?
+    Otherwise an open page can miss a comment.
+
+  - A write of the CI record (the tables of `internal/dispatch/cievents`): does it keep the order of the deliveries, as `ApplyBatch` does (`internal/dispatch/cievents/apply.go`)?
+    Otherwise an older result can replace a newer one.
+
+  - A new decision for whom a question waits: does it use `AskedOfPersonExpression` (`internal/dispatch/asks/rows/waiting.go`)?
+    Otherwise the question can be missing from the right person's Inbox.
+
+  - A saved approval: does it go through `queueReview` (`internal/dispatch/docs/approval_review.go`)?
+    Otherwise it can rank below older ones.
+
+  - A document's block index marked as current: does `BlockIndexing.queueStand` (`internal/dispatch/refs/block_stand.go`) mark it?
+    Otherwise an old index can replace a newer one.
+
+  - A new comment, document block or block reference, or a change of what the graph says about one: does the same transaction write its node and its links?
+    Compare `queueCommentRow` and `queueCommentCreated` (`internal/dispatch/api/comment_create.go`), and `storeArtifact` (`internal/dispatch/api/artifacts.go`).
+    Otherwise links show wrong data.
+
+  - A change of an issue's status or parent, or a new issue under a parent: does it ask the parent's rule first, as `writeIssueAttempt` does (`internal/dispatch/api/issue_patch.go`)?
+    Otherwise a child can break that rule.
+
+  - A write that can take a label off an issue: does it ask `checkLegionLabelRemoval` first (`internal/dispatch/api/issue_status_rights.go`)?
+    Otherwise it can take the issue out of Legion.
+
+  - A write of `search_items`: does its transaction take `lockSearchItemsQuery` (`internal/dispatch/store/search_items.go`) before it reads the item, and does it run outside a person's or an agent's write?
+    Otherwise an older read can replace a newer row, or that write waits for the worker.
+    Database triggers already queue the item for the worker, so a write beside the worker's does nothing more.
+
+  - A move of a document or an issue to another project: does a test make the move, and then search as a reader of each project for its comments, asks and messages?
+    Otherwise search can miss them or show them in the wrong project.
+
+  - A statement whose answer reaches a reader: can that reader learn something that they may not see?
+    No rule of the database checks this.
+    Compare `Node` (`internal/dispatch/refs/graph.go`), which takes the reader.
+
+  - Code behind the caller gate that acts for the request's caller: can it act for somebody whom the gate did not admit?
+    Compare `admittedCallerOf` (`internal/dispatch/api/route_callers.go`).
+
+  - A route that stores the text of a comment or a message: can the text hold an ask block, which shows a question that nobody can answer?
+    Compare `blockBoundError(itemblocks.Check(...))` (`internal/dispatch/api/comment_create.go`).
+
+  - A read that takes one review for the newest: can an older one come out?
+    Compare `docs.ReviewOrder` (`internal/dispatch/docs/approval_review.go`).
+
+  - An address that Dispatch sends a message to, built from a session's id: can the id make it another address, for example with a dot in it, so that the message does not reach that session?
+    Compare `addDirectSession` (`internal/dispatch/outbox/publisher.go`), which checks the id.
+
+  - A message that Dispatch sends and that wants no reply: does it leave `expects_reply` out, as `envelope` does (`internal/dispatch/outbox/publisher.go`), and not set it to false?
+    Otherwise an old listener drops the message.
+
+  - A change or a deletion of a comment, a message or an ask: can one of two changes made at once be lost?
+    Compare `lockedComment` (`internal/dispatch/api/comment_actions.go`), which takes the lock of the item's owner and then reads what it changes.
+
+  - A write that a route makes: can a repeat of the request make it twice and do harm?
+    Compare `markRequestKeyCommitted` (`internal/dispatch/api/request_keys.go`), which marks the request's `Idempotency-Key` in the transaction that makes the write.
+    A statement on the pool itself marks no key.
+
+  - Text that is cut and that Dispatch draws with its links: can the cut leave a part of a reference, such as an issue key, which then links to something else?
+    Compare `refs.FirstLine` and `refs.BlockExcerpt` (`internal/dispatch/refs/heads.go`).
+
+  - A link or a node of the graph that ends: does every row of `graph_nodes` and `graph_tuples` stay, so that a past time still reads as it was?
+    Compare the removal of a document (`internal/dispatch/api/artifact_removal.go`).
+
 - A Dispatch route whose answer holds a credential goes in `answerHoldsSecret` (`internal/dispatch/api/request_keys.go`), or the keyed-write layer persists the credential in its cached answer.
