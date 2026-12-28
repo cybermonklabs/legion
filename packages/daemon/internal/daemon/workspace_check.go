@@ -149,7 +149,7 @@ func finalWorkspaceSaveStatus(ctx context.Context, reader runtime.PodWorkspaceSa
 	}
 	switch state {
 	case shimwire.WorkspaceSaveLocal, shimwire.WorkspaceSaveStored, shimwire.WorkspaceSaveSuperseded:
-		return false, true, "the final workspace save state is " + state
+		return false, true, "the final workspace save state last read was " + state
 	default:
 		return true, true, ""
 	}

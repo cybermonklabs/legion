@@ -171,7 +171,7 @@ func TestProjectReleaseWaitsForTheFinalWorkspaceSave(t *testing.T) {
 			release := &projectReleaser{reread: time.Second}
 			start := time.Now()
 			reason := release.waitForWorkspaceSave(t.Context(), pods, "LEGION-208", "uid-208", start.Add(1500*time.Millisecond))
-			want := "the final workspace save was unconfirmed at the release bound: the final workspace save state is local"
+			want := "the final workspace save was unconfirmed at the release bound: the final workspace save state last read was local"
 			if elapsed := time.Since(start); reads != 2 || reason != want || elapsed != 1500*time.Millisecond {
 				t.Fatalf("read %d times in %s and noted %q, want 2 reads in 1.5s noting %q", reads, elapsed, reason, want)
 			}
@@ -221,10 +221,10 @@ func testProjectReleaseLateSaveRead(t *testing.T) {
 		wantRun  time.Duration // how long the wait runs
 	}{
 		{name: "virtual pod, bound spent", bound: -time.Second, answer: answers("local"),
-			wantNote: "the final workspace save was unconfirmed at the release bound: the final workspace save state is local",
+			wantNote: "the final workspace save was unconfirmed at the release bound: the final workspace save state last read was local",
 			wantRun:  300 * time.Millisecond},
 		{name: "virtual pod, bound nearly spent", bound: 10 * time.Millisecond, answer: answers("stored"),
-			wantNote: "the final workspace save was unconfirmed at the release bound: the final workspace save state is stored",
+			wantNote: "the final workspace save was unconfirmed at the release bound: the final workspace save state last read was stored",
 			wantRun:  300 * time.Millisecond},
 		{name: "pod with no virtual workspace, bound spent", bound: -time.Second,
 			answer:  func(context.Context) (string, error) { return shimwire.WorkspaceSaveCheckout, nil },
