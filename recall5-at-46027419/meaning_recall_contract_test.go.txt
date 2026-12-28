@@ -1,0 +1,1009 @@
+//go:build measure
+
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgproto3"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+func mrValidEnv() map[string]string {
+	env := map[string]string{
+		"CB_RECALL_COPY_DSN":         "postgres://user@127.0.0.1:5432/dispatch?sslmode=disable",
+		"CB_RECALL_COPY_HOST":        "127.0.0.1",
+		"CB_RECALL_PROD_ADDRESS":     "192.0.2.10",
+		"CB_RECALL_HEAD_SHA":         strings.Repeat("a", 40),
+		"CB_RECALL_MAIN_SHA":         strings.Repeat("b", 40),
+		"CB_RECALL_COPY_MULTIPLE":    "10",
+		"CB_RECALL_NEIGHBOUR_PREFIX": "nbrload_",
+		"CB_RECALL_INSTANCE_PREFIX":  "scratch-",
+		"CB_RECALL_FROZEN_AT":        "2026-12-26T00:00:00Z",
+		"CB_RECALL_OUT":              "/tmp/out",
+		"CB_RECALL_FILES":            "/tmp/files",
+	}
+	for _, kind := range store.MeaningGraphKinds {
+		p := "CB_RECALL_" + strings.ToUpper(kind.Key) + "_"
+		env[p+"L"] = strconv.Itoa(kind.L)
+		env[p+"D"] = strconv.Itoa(kind.D)
+		env[p+"ONE"] = strconv.Itoa(kind.OneProjectDepth)
+		env[p+"X"] = strconv.Itoa(kind.ExactBound)
+		if kind.FilteredExactWindows > 0 {
+			env[p+"T"] = strconv.FormatInt(kind.FilteredExactWindows, 10)
+			env[p+"CAP"] = strconv.Itoa(kind.FilteredScanTuples)
+			env[p+"R"] = strconv.FormatInt(kind.FilteredPassRows, 10)
+		}
+	}
+	return env
+}
+
+func mrLookup(env map[string]string) func(string) (string, bool) {
+	return func(k string) (string, bool) { v, ok := env[k]; return v, ok }
+}
+
+func TestMeaningRecallRejectsInputsBeforeOpening(t *testing.T) {
+	_, name := mrInputs(mrLookup(map[string]string{}))
+	if name != "CB_RECALL_COPY_DSN" {
+		t.Fatalf("first refusal = %q, want CB_RECALL_COPY_DSN", name)
+	}
+	if _, refused := mrInputs(mrLookup(mrValidEnv())); refused != "" {
+		t.Fatalf("valid env refused: %q", refused)
+	}
+	for _, opt := range []string{"CB_RECALL_SESSIONS", "CB_RECALL_WORKERS", "CB_RECALL_FILTER_SHARE", "CB_RECALL_RAISE_GUARD"} {
+		env := mrValidEnv()
+		env[opt] = ""
+		if _, refused := mrInputs(mrLookup(env)); refused != opt {
+			t.Fatalf("present-but-empty %s refused %q, want %s", opt, refused, opt)
+		}
+	}
+	env := mrValidEnv()
+	env["CB_RECALL_COPY_HOST"] = "fe80::1%eth0"
+	if _, refused := mrInputs(mrLookup(env)); refused != "CB_RECALL_COPY_HOST" {
+		t.Fatalf("zoned IPv6 refused %q, want CB_RECALL_COPY_HOST", refused)
+	}
+	env = mrValidEnv()
+	env["CB_RECALL_RAISE_GUARD"] = "14401"
+	if _, refused := mrInputs(mrLookup(env)); refused != "CB_RECALL_RAISE_GUARD" {
+		t.Fatalf("over-4h guard refused %q, want CB_RECALL_RAISE_GUARD", refused)
+	}
+	for _, value := range []string{"", "2026-02-30T00:00:00Z", "not-a-date"} {
+		if _, ok := mrTime(value); ok {
+			t.Fatalf("accepted frozen_at %q", value)
+		}
+	}
+}
+
+func TestMeaningRecallRequiredExactNeedsExecutedPath(t *testing.T) {
+	good := mrSliceResult{
+		Copies:          10001,
+		Pass:            "ok",
+		Count:           2,
+		T:               2,
+		Path:            "read_codes",
+		Completed:       true,
+		AllowanceNS:     int64(time.Second),
+		ElapsedNS:       int64(time.Millisecond),
+		PassAllowanceNS: int64(time.Second),
+		PreparationNS:   int64(time.Millisecond),
+		Ready:           true,
+		Admitted:        true,
+	}
+	if !mrRequiredExact([]mrSliceResult{good}) {
+		t.Fatal("completed bounded exact path did not qualify")
+	}
+	for _, mutate := range []func(*mrSliceResult){
+		func(s *mrSliceResult) { s.Pass = "row_bound" },
+		func(s *mrSliceResult) { s.Pass = "timed_out" },
+		func(s *mrSliceResult) { s.Pass = "indexes_missing" },
+		func(s *mrSliceResult) { s.Path = "walked_capped" },
+		func(s *mrSliceResult) { s.Completed = false },
+		func(s *mrSliceResult) { s.Count++ },
+		func(s *mrSliceResult) { s.ElapsedNS = s.AllowanceNS + 1 },
+		func(s *mrSliceResult) { s.PassAllowanceNS = 0 },
+		func(s *mrSliceResult) { s.PreparationNS = s.PassAllowanceNS + 1 },
+		func(s *mrSliceResult) { s.Ready = false },
+		func(s *mrSliceResult) { s.Admitted = false },
+		func(s *mrSliceResult) { s.Count = -1 },
+	} {
+		bad := good
+		mutate(&bad)
+		if mrRequiredExact([]mrSliceResult{bad}) {
+			t.Fatalf("qualified invalid exact path: %+v", bad)
+		}
+	}
+	if mrRequiredExact(nil) || mrRequiredExact([]mrSliceResult{{Copies: 10000}}) {
+		t.Fatal("qualified without a slice above 10000")
+	}
+}
+
+func TestMeaningRecallDiagnosticDoesNotChangeCountedBounds(t *testing.T) {
+	countedDoc, countedComment := meaningVectorDocumentArm.graph, meaningVectorCommentArm.graph
+	docBudget, commentBudget := meaningFilteredBudgets["document"], meaningFilteredBudgets["comment"]
+	raised := mrRaisedBounds(4*time.Hour, 20000000, 1000000, 100)
+	if raised.Search <= SearchStatementBound || raised.Allowance <= meaningFilteredCommentAllowance ||
+		raised.R <= commentBudget.passRows || raised.Scan <= int64(countedComment.FilteredScanTuples) ||
+		raised.MemoryMultiplier <= 1 {
+		t.Fatalf("diagnostic bounds not raised: %+v", raised)
+	}
+	if raised.Search.Milliseconds() > math.MaxInt32 {
+		t.Fatal("diagnostic deadline exceeds PostgreSQL statement_timeout")
+	}
+	served := &server{}
+	restore := mrApplyDiagnostic(served, raised, mrServerSettings{ScanMemMultiplier: "1", WorkMemRaw: "4MB"})
+	if served.meaningFilteredBudgetOf(&meaningVectorDocumentArm).allowance != raised.Allowance ||
+		meaningVectorDocumentArm.graph.FilteredScanTuples != int(raised.Scan) {
+		t.Fatal("diagnostic did not apply the raised bounds")
+	}
+	restore()
+	if meaningVectorDocumentArm.graph.FilteredScanTuples != countedDoc.FilteredScanTuples ||
+		meaningVectorCommentArm.graph.FilteredScanTuples != countedComment.FilteredScanTuples ||
+		meaningFilteredBudgets["document"] != docBudget || meaningFilteredBudgets["comment"] != commentBudget ||
+		served.meaningFilteredTuning != nil || served.meaningWalkSettings != nil {
+		t.Fatal("diagnostic settings leaked into counted searches")
+	}
+	for _, result := range []mrDiagnostic{
+		{Complete: false},
+		{Complete: true, BoundStop: true},
+		{Complete: true, TimedOut: true},
+		{Complete: true, GuardStop: true},
+		{Complete: true, Missing: 1},
+		{Complete: true, Marked: true},
+		{Complete: true, StopReasons: []string{"short_walk_bound_not_observable"}},
+	} {
+		if result.passes() {
+			t.Fatalf("inconclusive or omitting diagnostic passed: %+v", result)
+		}
+	}
+	if mrDiagnosticShort(9, 10) != "short_walk_bound_not_observable" || mrDiagnosticShort(10, 10) != "" {
+		t.Fatal("short diagnostic did not remain inconclusive")
+	}
+	if !(mrDiagnostic{Complete: true}).passes() {
+		t.Fatal("completed unmarked diagnostic did not pass")
+	}
+}
+
+func TestMeaningRecallReferenceSQLAndSelfAdjustment(t *testing.T) {
+	for _, arm := range meaningVectorArmKinds {
+		owner := mrOwnerOf(arm)
+		if owner.owners == "" || owner.key == "" || owner.status == "" || owner.author == "" || owner.written == "" {
+			t.Fatalf("incomplete owner mapping for %s: %+v", arm.graph.Key, owner)
+		}
+	}
+	if got := mrReferenceBitsSQL(meaningVectorIssueArm, 11); got != "" {
+		t.Fatalf("prefix arm got unexpected bits predicate %q", got)
+	}
+	if got := mrReferenceBitsSQL(&meaningVectorDocumentArm, 11); !strings.Contains(got, "v.document_bits is not null") || !strings.Contains(got, "$11::text[]") {
+		t.Fatalf("document arm bits predicate = %q", got)
+	}
+	valid := map[string]bool{"P1\x00a": true, "P1\x00b": true}
+	queries := []mrQuery{{Project: "P1", ID: "a"}, {Project: "P2", ID: "z"}}
+	minPos, maxCount := mrAdjustForQueries(valid, queries, "P1")
+	if minPos != 1 || maxCount != 2 {
+		t.Fatalf("adjusted counts = (%d, %d), want (1, 2)", minPos, maxCount)
+	}
+}
+
+func TestMeaningRecallRanksTiesByProjectAndID(t *testing.T) {
+	rows := []mrRow{
+		{Project: "B", ID: "b", Distance: 0.1},
+		{Project: "A", ID: "b", Distance: 0.1},
+		{Project: "A", ID: "a", Distance: 0.1},
+		{Project: "A", ID: "c", Distance: 0.2},
+	}
+	var top []mrRow
+	for _, row := range rows {
+		top = mrKeep(top, row, 3)
+	}
+	if len(top) != 3 || top[0].ID != "a" || top[1].ID != "b" || top[2].Project != "B" {
+		t.Fatalf("tie order = %+v", top)
+	}
+	if mean, low, ok := mrFloor([]float64{1, 0.94}); ok || math.Abs(mean-0.97) > 1e-9 || low != 0.94 {
+		t.Fatalf("floor = %v %v %t", mean, low, ok)
+	}
+	if _, _, ok := mrFloor(nil); ok {
+		t.Fatal("empty judged set passed")
+	}
+}
+
+func TestMeaningRecallCountsRowsTiedWithTheHundredth(t *testing.T) {
+	reference := func(rows ...mrRow) mrRun {
+		var exact mrRun
+		for _, row := range rows {
+			exact.Rows = mrKeep(exact.Rows, row, 100)
+		}
+		return exact
+	}
+	tied := make([]mrRow, 500)
+	for i := range tied {
+		tied[i] = mrRow{Project: "P", ID: fmt.Sprintf("tied_%03d", i), Distance: 0.2}
+	}
+	farther := mrRow{Project: "P", ID: "farther", Distance: 0.3}
+	unfiltered := mrRow{Project: "P", ID: "misses_the_filter", Distance: 0.1}
+	exact, others := reference(append([]mrRow{farther}, tied...)...), tied[400:]
+	for _, test := range []struct {
+		name    string
+		walk    []mrRow
+		exact   mrRun
+		hits, k int
+		recall  float64
+	}{
+		{"a hundred others of 500 tied rows", others, exact, 100, 100, 1},
+		{"one farther row", append(slices.Clone(others[:99]), farther), exact, 99, 100, 0.99},
+		{"fifty rows of the reference", others[:50], exact, 50, 100, 0.5},
+		{"a nearer row that misses the filter", append([]mrRow{unfiltered}, others[:99]...), exact, 99, 100, 0.99},
+		{"a row held twice where the exact read has forty", append(slices.Clone(tied[:39]), tied[0]), reference(tied[:40]...), 39, 40, 0.975},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			hits, k, recall := mrRecall(mrRun{Rows: test.walk}, test.exact)
+			if hits != test.hits || k != test.k || math.Abs(recall-test.recall) > 1e-9 {
+				t.Fatalf("recall = %d of %d, %v; want %d of %d, %v", hits, k, recall, test.hits, test.k, test.recall)
+			}
+		})
+	}
+}
+
+func TestMeaningRecallHalvesToTen(t *testing.T) {
+	l, d := 1000, 3000
+	steps := 0
+	for l > 10 || d > 10 {
+		l, d = mrHalf(l, d)
+		steps++
+		if steps > 10 || l < 10 || d < 10 {
+			t.Fatalf("invalid ladder at (%d,%d)", l, d)
+		}
+	}
+	if steps != 9 {
+		t.Fatalf("document ladder has %d steps, want 9", steps)
+	}
+}
+
+func TestMeaningRecallInterruptedCountedUnitLeavesNoClaim(t *testing.T) {
+	root, signal := context.WithCancelCause(context.Background())
+	defer signal(nil)
+	var out, records bytes.Buffer
+	m := &mrMeasure{version: "version", encoder: json.NewEncoder(&records)}
+	units := mrNewObservation(root, time.Time{}, &out, m.retain)
+	f := &mrForm{Arm: &meaningVectorDocumentArm, Case: mrCase{Name: "author_t", Filter: "author"}, Form: "every"}
+	done := units.add("document_author_t_every_01", "counted", 0)
+	cut := units.add("document_author_t_every_02", "counted", 0)
+	later := units.add("document_author_t_every_03", "counted", 0)
+	if err := m.counted(units, done, f, mrQuery{Pick: 1}, func(context.Context) (mrRun, error) {
+		return mrRun{Rows: []mrRow{{Project: "P", ID: "a"}}}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	err := m.counted(units, cut, f, mrQuery{Pick: 2}, func(ctx context.Context) (mrRun, error) {
+		signal(errors.New("terminated signal received"))
+		<-ctx.Done()
+		return mrRun{Error: mrError(ctx.Err())}, nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted counted unit returned %v", err)
+	}
+	called := false
+	if err := m.counted(units, later, f, mrQuery{Pick: 3}, func(context.Context) (mrRun, error) {
+		called = true
+		return mrRun{}, nil
+	}); !errors.Is(err, context.Canceled) || called {
+		t.Fatalf("counted unit after the signal: called=%t error=%v", called, err)
+	}
+	if status := m.interrupted(units, err); status != 5 {
+		t.Fatalf("interrupted check exit = %d, want 5", status)
+	}
+	if done.State != "completed" || cut.State != "incomplete" || later.State != "unstarted" {
+		t.Errorf("unit states: %s %s %s", done.State, cut.State, later.State)
+	}
+	if len(f.Runs) != 1 || cut.Counts["rows"] != nil || done.Counts["rows"] == nil || *done.Counts["rows"] != 1 {
+		t.Fatalf("interrupted counted unit was claimed: runs=%d counts=%v", len(f.Runs), cut.Counts)
+	}
+	kinds := map[string]int{}
+	decoder := json.NewDecoder(&records)
+	for decoder.More() {
+		var record struct {
+			Kind  string         `json:"kind"`
+			Value map[string]any `json:"value"`
+		}
+		if err := decoder.Decode(&record); err != nil {
+			t.Fatal(err)
+		}
+		kinds[record.Kind]++
+		if record.Kind == "counted" && record.Value["query"] != float64(1) {
+			t.Fatalf("interrupted counted search was retained: %v", record.Value)
+		}
+		if record.Kind == "manifest" && record.Value["outcome"] != "incomplete" {
+			t.Fatalf("interrupted manifest outcome = %v", record.Value["outcome"])
+		}
+	}
+	if len(kinds) != 4 || kinds["counted"] != 1 || kinds["cancellation"] != 1 || kinds["unit"] != 3 || kinds["manifest"] != 1 {
+		t.Fatalf("interrupted check records: %v", kinds)
+	}
+	text := out.String()
+	if !strings.Contains(text, "O|summary|incomplete|") ||
+		!strings.Contains(text, "O|unit|document_author_t_every_01|counted|rank|0|state|completed|") ||
+		!strings.Contains(text, "O|unit|document_author_t_every_02|counted|rank|0|state|incomplete|") ||
+		!strings.Contains(text, "O|unit|document_author_t_every_03|counted|rank|0|state|unstarted|") {
+		t.Fatalf("interrupted check output: %s", text)
+	}
+}
+
+func TestMeaningRecallInterruptedDiagnosticClaimsNoStop(t *testing.T) {
+	var records bytes.Buffer
+	m := &mrMeasure{encoder: json.NewEncoder(&records)}
+	form := func() *mrForm {
+		return &mrForm{
+			Arm: &meaningVectorDocumentArm, Case: mrCase{Name: "author_t", Filter: "author"}, Form: "every", Verdict: "pass",
+			Queries: []mrQuery{{Pick: 1}}, Runs: []mrRun{{Causes: []string{searchCauseFilterBudget}}},
+		}
+	}
+	root, signal := context.WithCancel(context.Background())
+	expired := form()
+	if err := m.diagnostic(root, expired); err != nil {
+		t.Fatal(err)
+	}
+	if expired.Reason != "diagnostic_inconclusive" || !strings.Contains(records.String(), `"guard_stop":true`) {
+		t.Fatalf("expired guard was not recorded: reason=%q records=%s", expired.Reason, records.String())
+	}
+	records.Reset()
+	signal()
+	interrupted := form()
+	if err := m.diagnostic(root, interrupted); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted diagnostic returned %v", err)
+	}
+	if interrupted.Verdict != "pass" || interrupted.Reason != "" || records.Len() != 0 {
+		t.Fatalf("interrupted diagnostic claimed a stop: verdict=%q reason=%q records=%s", interrupted.Verdict, interrupted.Reason, records.String())
+	}
+}
+
+type mrWriterFunc func([]byte) (int, error)
+
+func (write mrWriterFunc) Write(data []byte) (int, error) { return write(data) }
+
+func TestMeaningRecallInterruptedReportGivesNoVerdict(t *testing.T) {
+	report := func(interrupt bool) (*mrObservationUnit, error, string, int) {
+		root, signal := context.WithCancel(context.Background())
+		defer signal()
+		file, err := os.Create(filepath.Join(t.TempDir(), "evidence.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = file.Close() }()
+		var out bytes.Buffer
+		forms := 0
+		m := &mrMeasure{file: file, encoder: json.NewEncoder(mrWriterFunc(func(data []byte) (int, error) {
+			if bytes.Contains(data, []byte(`"kind":"form"`)) {
+				forms++
+				if interrupt {
+					signal()
+				}
+			}
+			return len(data), nil
+		}))}
+		for _, form := range []string{"every", "one"} {
+			m.forms = append(m.forms, &mrForm{Arm: &meaningVectorDocumentArm, Case: mrCase{Name: "author_t", Filter: "author"}, Form: form, Verdict: "pass"})
+		}
+		units := mrNewObservation(root, time.Time{}, &out, m.retain)
+		unit := units.add("report", "report", 0)
+		err = m.publish(units, unit)
+		return unit, err, out.String(), forms
+	}
+	unit, err, text, forms := report(false)
+	if err != nil || unit.State != "completed" || forms != 2 || !strings.HasPrefix(text, "K|") || strings.Count(text, "\nK|") != 1 || !strings.HasSuffix(text, "\nV|pass\n") {
+		t.Fatalf("completed report: state=%s forms=%d error=%v output=%s", unit.State, forms, err, text)
+	}
+	unit, err, text, forms = report(true)
+	if !errors.Is(err, context.Canceled) || unit.State != "incomplete" || forms != 1 || text != "" {
+		t.Fatalf("interrupted report: state=%s forms=%d error=%v output=%s", unit.State, forms, err, text)
+	}
+}
+
+// mrScored is a form with one query for each number in found: how many of its reference's hundred rows the walk
+// returned, or -1 for an answer with the filter_budget mark.
+func mrScored(name string, found ...int) *mrForm {
+	reference := make([]mrRow, 100)
+	for i := range reference {
+		reference[i] = mrRow{Project: "P", ID: strconv.Itoa(i), Distance: 0.2}
+	}
+	f := &mrForm{Arm: &meaningVectorDocumentArm, Case: mrCase{Name: name, Filter: name}, Form: "every", Verdict: "pass"}
+	for i, rows := range found {
+		run := mrRun{Causes: []string{searchCauseFilterBudget}}
+		if rows >= 0 {
+			run = mrRun{Rows: reference[:rows]}
+		}
+		f.Queries = append(f.Queries, mrQuery{Pick: i + 1})
+		f.Runs = append(f.Runs, run)
+		f.Exact = append(f.Exact, mrRun{Rows: reference, Found: true})
+	}
+	return f
+}
+
+func mrLines(text string, prefixes ...string) []string {
+	var lines []string
+	for line := range strings.Lines(text) {
+		if slices.ContainsFunc(prefixes, func(prefix string) bool { return strings.HasPrefix(line, prefix) }) {
+			lines = append(lines, strings.TrimSuffix(line, "\n"))
+		}
+	}
+	return lines
+}
+
+func TestMeaningRecallInterruptedCheckScoresFinishedForms(t *testing.T) {
+	root, signal := context.WithCancel(context.Background())
+	defer signal()
+	finished := mrScored("author", append(slices.Repeat([]int{100}, 19), 93)...)
+	// One exact read serves both forms of a case, so a stop leaves both partly read.
+	every, one := mrScored("status", 100, 100), mrScored("status", 100, 100)
+	every.Exact, one.Exact, one.Form = nil, nil, "one"
+	var out, records bytes.Buffer
+	m := &mrMeasure{
+		config:  mrConfig{DSN: mrHeldServer(t, signal, func() {})},
+		encoder: json.NewEncoder(&records),
+		queries: map[string][]mrQuery{"document": every.Queries},
+		forms:   []*mrForm{finished, every, one},
+	}
+	units := mrNewObservation(root, time.Time{}, &out, m.retain)
+	err := units.track(units.add("exact_references", "reference", 0), func(ctx context.Context) error {
+		return m.reference(ctx, every.Arm, every, one)
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted exact read returned %v", err)
+	}
+	if status := m.interrupted(units, err); status != 5 {
+		t.Fatalf("interrupted check exit = %d, want 5", status)
+	}
+	if lines := mrLines(out.String(), "P|", "V|"); !slices.Equal(lines, []string{"P|document_block|author|every|20|0.9965|0.93|1"}) {
+		t.Fatalf("a stop with one finished form printed %q in: %s", lines, out.String())
+	}
+}
+
+func TestMeaningRecallInterruptedCheckRepeatsTheKLineScore(t *testing.T) {
+	file, err := os.Create(filepath.Join(t.TempDir(), "evidence.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	root, signal := context.WithCancel(context.Background())
+	signal()
+	var out bytes.Buffer
+	m := &mrMeasure{file: file, encoder: json.NewEncoder(file), forms: []*mrForm{
+		mrScored("none", 98, 97, 100), mrScored("author", 99, 99, 100, -1), mrScored("status", -1, -1),
+	}}
+	m.interrupted(mrNewObservation(root, time.Time{}, &out, m.retain), root.Err())
+	partial := mrLines(out.String(), "P|")
+	if !slices.Equal(partial, []string{
+		"P|document_block|none|every|3|0.9833|0.97|1",
+		"P|document_block|author|every|3|0.9933|0.99|0",
+		"P|document_block|status|every|0|||0",
+	}) {
+		t.Fatalf("partial lines: %q", partial)
+	}
+	m.forms = m.forms[:2]
+	for _, f := range m.forms {
+		m.judge(f)
+	}
+	text, _, err := m.report(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	judged := mrLines(text, "K|")
+	if len(judged) != 2 {
+		t.Fatalf("K lines: %q", judged)
+	}
+	for i, line := range judged {
+		k, p := strings.Split(line, "|"), strings.Split(partial[i], "|")
+		if !slices.Equal([]string{k[1], k[2], k[3], k[14], k[16], k[17]}, p[1:7]) {
+			t.Errorf("%q does not repeat the score of %q", partial[i], line)
+		}
+	}
+}
+
+// mrHeldServer accepts PostgreSQL sessions and answers no statement: it calls held at a session's first one, and
+// ends every session once it has served a cancel request, which it does only when serve is not nil.
+func mrHeldServer(t *testing.T, held func(), serve func()) string {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				backend := pgproto3.NewBackend(conn, conn)
+				message, err := backend.ReceiveStartupMessage()
+				if err != nil {
+					return
+				}
+				if _, cancel := message.(*pgproto3.CancelRequest); cancel {
+					if serve != nil {
+						serve()
+						close(ended)
+					}
+					return
+				}
+				backend.Send(&pgproto3.AuthenticationOk{})
+				backend.Send(&pgproto3.BackendKeyData{ProcessID: 1, SecretKey: []byte{0, 0, 0, 1}})
+				backend.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+				if backend.Flush() != nil {
+					return
+				}
+				if _, err := conn.Read(make([]byte, 1)); err != nil {
+					return
+				}
+				held()
+				go func() { _, _ = io.Copy(io.Discard, conn) }()
+				<-ended
+			}()
+		}
+	}()
+	return "postgres://smoke@" + listener.Addr().String() + "/dispatch?sslmode=disable"
+}
+
+func TestMeaningRecallSignalBoundsAnUnansweredRollback(t *testing.T) {
+	root, signal := context.WithCancel(context.Background())
+	defer signal()
+	conn, err := pgx.Connect(context.Background(), mrHeldServer(t, signal, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &mrMeasure{pooled: []net.Conn{conn.PgConn().Conn()}}
+	m.boundReturn(root, 100*time.Millisecond)
+	returned := make(chan error, 1)
+	go func() {
+		_, err := conn.Exec(context.WithoutCancel(root), "rollback")
+		returned <- err
+	}()
+	select {
+	case err := <-returned:
+		if err == nil {
+			t.Fatal("a rollback that the server never answered succeeded")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a rollback that the server never answered outlasted the signal's limit")
+	}
+}
+
+func TestMeaningRecallCloseWaitsForCancelRequests(t *testing.T) {
+	ctx, signal := context.WithCancel(context.Background())
+	defer signal()
+	var served atomic.Bool
+	m := &mrMeasure{config: mrConfig{DSN: mrHeldServer(t, signal, func() {
+		time.Sleep(200 * time.Millisecond)
+		served.Store(true)
+	})}}
+	if _, err := m.snapshotConn(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted statement returned %v", err)
+	}
+	if closed := m.closeConnections(); !closed || !served.Load() {
+		t.Fatalf("the check closed before a statement's cancel request was served: closed=%t served=%t", closed, served.Load())
+	}
+}
+
+func TestMeaningRecallObservationCancellationAndUnknown(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var out bytes.Buffer
+	o := mrNewObservation(ctx, time.Now().Add(time.Minute), &out, func(string, any) error { return nil })
+	first := o.add("first", "setup", 0)
+	second := o.add("second", "setup", 0)
+	third := o.add("third", "setup", 0)
+	fourth := o.add("fourth", "setup", 0)
+	if err := o.run(first, func(context.Context) error {
+		first.Counts["rows"] = new(int64(0))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.run(second, func(context.Context) error {
+		cancel()
+		return context.Canceled
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled unit returned %v", err)
+	}
+	called := false
+	if err := o.run(third, func(context.Context) error { called = true; return nil }); !errors.Is(err, context.Canceled) || called {
+		t.Fatalf("post-cancel work started: called=%t error=%v", called, err)
+	}
+	if first.State != "completed" || second.State != "incomplete" || third.State != "refused" {
+		t.Fatalf("states: %s %s %s", first.State, second.State, third.State)
+	}
+	if first.Counts["rows"] == nil || *first.Counts["rows"] != 0 || second.Counts["rows"] != nil {
+		t.Fatal("unknown cardinality was replaced with zero")
+	}
+	if err := o.finish("fixture", "version"); err != nil {
+		t.Fatal(err)
+	}
+	if fourth.State != "unstarted" {
+		t.Fatalf("unreached unit changed state: %s", fourth.State)
+	}
+	if strings.Contains(out.String(), "V|") || strings.Contains(out.String(), "\nE|") ||
+		!strings.Contains(out.String(), "O|summary|fixture|measurement_only|version|version") {
+		t.Fatalf("observation output entered the qualifying protocol: %s", out.String())
+	}
+	data, err := json.Marshal(second)
+	if err != nil || !bytes.Contains(data, []byte(`"rows":null`)) {
+		t.Fatalf("unknown serialized as %s: %v", data, err)
+	}
+}
+
+func TestMeaningRecallObservationDeadlineAndSelection(t *testing.T) {
+	var out bytes.Buffer
+	o := mrNewObservation(context.Background(), time.Now().Add(-time.Second), &out, func(string, any) error { return nil })
+	u := o.add("expired", "setup", 0)
+	called := false
+	if err := o.run(u, func(context.Context) error { called = true; return nil }); !errors.Is(err, context.DeadlineExceeded) || called {
+		t.Fatalf("expired work started: called=%t error=%v", called, err)
+	}
+	if _, err := o.statementContext(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("statement admitted after deadline: %v", err)
+	}
+	trace := &mrObservationTrace{observation: o}
+	refusedContext := trace.TraceQueryStart(context.Background(), nil, pgx.TraceQueryStartData{})
+	if !errors.Is(refusedContext.Err(), context.DeadlineExceeded) {
+		t.Fatalf("statement trace admitted expired work: %v", refusedContext.Err())
+	}
+	arm := &meaningVectorDocumentArm
+	candidates := []mrObservationSlice{
+		{slice: meaningSlice{arm: arm, project: "B", reach: store.MeaningReach{Copies: 20000}}, exact: new(int64(30000))},
+		{slice: meaningSlice{arm: arm, project: "A", reach: store.MeaningReach{Copies: 20000}}, exact: new(int64(30000))},
+		{slice: meaningSlice{arm: arm, project: "C", reach: store.MeaningReach{Copies: 20000}}, exact: new(int64(20000))},
+	}
+	selected, ok := mrObservationLargest(candidates)
+	if !ok || selected.slice.project != "A" {
+		t.Fatalf("largest stable selection = %+v, %t", selected, ok)
+	}
+	candidates[2].exact = nil
+	if _, ok := mrObservationLargest(candidates); ok {
+		t.Fatal("selected largest while an eligible exact cardinality was unknown")
+	}
+}
+
+func TestMeaningRecallObservationRequiresFortyPrerequisites(t *testing.T) {
+	queries := make([]mrQuery, 20)
+	every := &mrForm{Queries: queries, Runs: make([]mrRun, 20)}
+	one := &mrForm{Queries: queries, Runs: make([]mrRun, 19)}
+	if mrObservationReferenceReady(every, one) {
+		t.Fatal("grouped reference accepted 39 logical-search prerequisites")
+	}
+	one.Runs = append(one.Runs, mrRun{})
+	if !mrObservationReferenceReady(every, one) {
+		t.Fatal("grouped reference refused 40 completed logical-search prerequisites")
+	}
+	one.Runs[19].Error = "deadline"
+	if mrObservationReferenceReady(every, one) {
+		t.Fatal("grouped reference accepted an incomplete logical search")
+	}
+}
+
+func TestMeaningRecallObservationRefusesBeforeOpening(t *testing.T) {
+	for _, test := range []struct{ name, value string }{
+		{"CB_RECALL_COPY_MULTIPLE", "1"},
+		{"CB_RECALL_OBSERVATION_CACHE", ""},
+		{"CB_RECALL_OBSERVATION_CACHE", "cold"},
+		{"CB_RECALL_OBSERVATION_ATTEMPT", ""},
+		{"CB_RECALL_OBSERVE_DEADLINE", ""},
+		{"CB_RECALL_OBSERVE_DEADLINE", "3601"},
+		{"CB_RECALL_OBSERVE_DEADLINE", "NaN"},
+	} {
+		env := mrValidEnv()
+		env["CB_RECALL_OBSERVATION_CACHE"] = "unknown"
+		env["CB_RECALL_OBSERVATION_ATTEMPT"] = "fixture"
+		env[test.name] = test.value
+		if _, _, refused := mrObservationInputs(mrLookup(env)); refused != test.name {
+			t.Fatalf("%s=%q refused %q", test.name, test.value, refused)
+		}
+	}
+	env := mrValidEnv()
+	env["CB_RECALL_OBSERVATION_CACHE"] = "unknown"
+	env["CB_RECALL_OBSERVATION_ATTEMPT"] = "fixture"
+	if _, _, refused := mrObservationInputs(mrLookup(env)); refused != "" {
+		t.Fatalf("valid observation refused %s", refused)
+	}
+}
+
+func TestMeaningRecallObservationInterruptedUnitAndCustody(t *testing.T) {
+	var out bytes.Buffer
+	var records bytes.Buffer
+	m := &mrMeasure{encoder: json.NewEncoder(&records)}
+	o := mrNewObservation(context.Background(), time.Now().Add(time.Minute), &out, m.retain)
+	m.observation = o
+	unit := o.add("interrupted", "setup", 0)
+	if err := o.run(unit, func(ctx context.Context) error {
+		o.deadline = time.Now().Add(-time.Second)
+		expired, err := o.statementContext(ctx)
+		if err == nil || expired.Err() == nil {
+			t.Fatal("deadline mutation left statement admission open")
+		}
+		return context.DeadlineExceeded
+	}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("interrupted work returned %v", err)
+	}
+	if unit.State != "incomplete" || unit.Counts["rows"] != nil {
+		t.Fatalf("interrupted unit became complete or zero-filled: %+v", unit)
+	}
+	if err := m.observationClose(o); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.finish("incomplete", "version"); err != nil {
+		t.Fatal(err)
+	}
+	decoder := json.NewDecoder(&records)
+	collection := false
+	for decoder.More() {
+		var envelope struct {
+			Kind  string         `json:"kind"`
+			Value map[string]any `json:"value"`
+		}
+		if err := decoder.Decode(&envelope); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(envelope.Kind, "observation_") {
+			t.Fatalf("qualifying evidence kind emitted: %s", envelope.Kind)
+		}
+		if envelope.Kind == "observation_collection_readiness" {
+			collection = true
+			if envelope.Value["host_resume_permitted"] != false ||
+				envelope.Value["backend_terminal_confirmation"] != "pending_external_exact_identity_check" {
+				t.Fatalf("local closure became backend/custody authority: %+v", envelope.Value)
+			}
+		}
+	}
+	if !collection || strings.Contains(out.String(), "V|") || strings.Contains(out.String(), "\nE|") {
+		t.Fatalf("missing collection hold or qualifying output: %s", out.String())
+	}
+}
+
+func TestMeaningRecallObservationCancellationCannotCompleteNilWork(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var out bytes.Buffer
+	o := mrNewObservation(ctx, time.Now().Add(time.Minute), &out, func(string, any) error { return nil })
+	unit := o.add("cancellation", "setup", 0)
+	err := o.run(unit, func(context.Context) error {
+		cancel()
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || unit.State != "incomplete" || unit.Counts["rows"] != nil {
+		t.Fatalf("cancellation completed nil-returning work: state=%s error=%v counts=%v", unit.State, err, unit.Counts)
+	}
+}
+
+// mrScoringForm is a form of twenty walks, each with the rows of its reference: rows rows that are equally near.
+func mrScoringForm(rows int) *mrForm {
+	reference := make([]mrRow, rows)
+	for i := range reference {
+		reference[i] = mrRow{Project: "P", ID: strconv.Itoa(i), Distance: 0.2}
+	}
+	f := &mrForm{Arm: &meaningVectorDocumentArm, Case: mrCase{Name: "author", Filter: "author"}, Form: "every", Verdict: "pass"}
+	for i := range 20 {
+		f.Queries = append(f.Queries, mrQuery{Pick: i + 1})
+		f.Runs = append(f.Runs, mrRun{Rows: slices.Clone(reference), PlansOK: true})
+		f.Exact = append(f.Exact, mrRun{Rows: reference, Found: true})
+	}
+	return f
+}
+
+// mrScoringLines returns the fields of each line that a check of this one form prints, by the line's letter, and the P
+// line of a stop.
+func mrScoringLines(t *testing.T, f *mrForm) (lines map[string][]string, partial string) {
+	t.Helper()
+	file, err := os.Create(filepath.Join(t.TempDir(), "evidence.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	m := &mrMeasure{
+		file: file, encoder: json.NewEncoder(file), forms: []*mrForm{f},
+		cases: map[string][]mrCase{"document": {{Name: "status"}, {Name: "author"}, {Name: "written"}}},
+	}
+	partial = m.partial()
+	m.judge(f)
+	var out bytes.Buffer
+	units := mrNewObservation(context.Background(), time.Time{}, &out, m.retain)
+	if err := m.publish(units, units.add("report", "report", 0)); err != nil {
+		t.Fatal(err)
+	}
+	lines = map[string][]string{}
+	for _, line := range mrLines(out.String(), "K|", "A|", "V|") {
+		fields := strings.Split(line, "|")
+		lines[fields[0]] = fields
+	}
+	if lines["K"] == nil || lines["V"] == nil {
+		t.Fatalf("report: %q", out.String())
+	}
+	return lines, partial
+}
+
+func TestMeaningRecallFloorIncludesItsLimits(t *testing.T) {
+	for _, test := range []struct {
+		name                      string
+		others, last              int
+		verdict, mean, low, below string
+	}{
+		{"twenty queries at 99 of 100", 99, 99, "pass", "0.9900", "0.99", "0"},
+		{"one of them at 98", 99, 98, "miss", "0.9895", "0.98", "1"},
+		{"one query at 94 of 100", 100, 94, "pass", "0.9970", "0.94", "0"},
+		{"that query at 93", 100, 93, "miss", "0.9965", "0.93", "1"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := mrScoringForm(100)
+			for i := range f.Runs {
+				hits := test.others
+				if i == 19 {
+					hits = test.last
+				}
+				for j := hits; j < 100; j++ {
+					f.Runs[i].Rows[j] = mrRow{Project: "P", ID: "farther_" + strconv.Itoa(j), Distance: 0.3}
+				}
+			}
+			lines, partial := mrScoringLines(t, f)
+			k, verdict := lines["K"], strings.Join(lines["V"], "|")
+			want := "P|document_block|author|every|20|" + test.mean + "|" + test.low + "|" + test.below + "\n"
+			if k[16] != test.mean || k[17] != test.low || k[24] != test.verdict || verdict != "V|"+test.verdict || partial != want {
+				t.Fatalf("K=%q V=%q P=%q; want verdict %s and %q", k, verdict, partial, test.verdict, want)
+			}
+		})
+	}
+}
+
+func TestMeaningRecallFloorAllowsOnlyForRounding(t *testing.T) {
+	for _, test := range []struct {
+		others, last float64
+		met          bool
+	}{
+		{0.99 - 5e-10, 0.99 - 5e-10, true},
+		{0.99 - 2e-9, 0.99 - 2e-9, false},
+		{1, 0.94 - 5e-10, true},
+		{1, 0.94 - 2e-9, false},
+	} {
+		if _, _, met := mrFloor(append(slices.Repeat([]float64{test.others}, 19), test.last)); met != test.met {
+			t.Errorf("nineteen queries at %.10f and one at %.10f: met=%t, want %t", test.others, test.last, met, test.met)
+		}
+	}
+}
+
+func TestMeaningRecallRejectsAReferenceCutShort(t *testing.T) {
+	for _, test := range []struct {
+		name                     string
+		more                     func(walk []mrRow) []mrRow
+		causes                   []string
+		found                    bool
+		verdict, reason, partial string
+	}{
+		{"ten rows held twice", func(walk []mrRow) []mrRow { return append(walk, walk[:10]...) }, nil, true,
+			"invalid", "reference_cut_short", "20|||"},
+		{"ten rows held twice in an answer with the filter_budget mark", func(walk []mrRow) []mrRow { return append(walk, walk[:10]...) }, []string{searchCauseFilterBudget}, true,
+			"invalid", "reference_cut_short", "19|||"},
+		{"ten rows that miss the filter", func(walk []mrRow) []mrRow {
+			for i := range 10 {
+				walk = append(walk, mrRow{Project: "P", ID: "misses_the_filter_" + strconv.Itoa(i), Distance: 0.1})
+			}
+			return walk
+		}, nil, false, "invalid", "run_not_found_again", "20|||"},
+		{"a slice of ninety rows", func(walk []mrRow) []mrRow { return walk }, nil, true, "pass", "", "20|1.0000|1.00|0"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := mrScoringForm(90)
+			f.Runs[7].Rows, f.Runs[7].Causes, f.Exact[7].Found = test.more(f.Runs[7].Rows), test.causes, test.found
+			lines, partial := mrScoringLines(t, f)
+			k, verdict := lines["K"], strings.Join(lines["V"], "|")
+			if k[24] != test.verdict || k[28] != test.reason || verdict != "V|"+test.verdict || partial != "P|document_block|author|every|"+test.partial+"\n" {
+				t.Fatalf("K=%q V=%q P=%q; want verdict %s, reason %q and %q", k, verdict, partial, test.verdict, test.reason, test.partial)
+			}
+		})
+	}
+}
+
+func TestMeaningRecallTimesAnExactReadWithoutAGraph(t *testing.T) {
+	file, err := os.Create(filepath.Join(t.TempDir(), "evidence.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	m := &mrMeasure{file: file, encoder: json.NewEncoder(file), forms: []*mrForm{{
+		Arm: meaningVectorIssueArm, Case: mrCase{Name: "status", Filter: "status"}, Form: "every", Queries: []mrQuery{{Pick: 1}}, Exact: []mrRun{{}},
+		Runs: []mrRun{{Slices: []mrSliceResult{
+			{Project: "A", Path: "read_exactly_bound", ElapsedNS: int64(time.Second)},
+			{Project: "B", Path: "read_exactly_missing", ElapsedNS: int64(2 * time.Second)},
+		}}},
+	}}}
+	text, _, err := m.report(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := mrLines(text, "Z|"); !slices.Equal(lines, []string{"Z|issue|status|every|0|0|0|0|1|3.0|2000|0|0|0"}) {
+		t.Fatalf("exact reads of 1 s and, without a graph, of 2 s: %q", lines)
+	}
+}
+
+func TestMeaningRecallScoresAShortWalk(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		rows, unfound    int
+		verdict, reason  string
+		mean, low, below string
+	}{
+		{"60 rows of a reference of 100", 60, 0, "miss", "", "0.9800", "0.60", "1"},
+		// The words of the approval (dispatch://INFRA-7302/comment/e47354e0-e36b-4c27-ac77-93c0b114e1b6).
+		{"a walk that returns 50 rows of the reference gives 0.5", 50, 0, "miss", "", "0.9750", "0.50", "1"},
+		{"99 rows", 99, 0, "pass", "", "0.9995", "0.99", "0"},
+		{"50 rows, one of which the exact read did not find", 49, 1, "invalid", "run_not_found_again", "0.9745", "0.49", "1"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := mrScoringForm(100)
+			f.Runs[7].Rows, f.Exact[7].Found = f.Runs[7].Rows[:test.rows], test.unfound == 0
+			for i := range test.unfound {
+				f.Runs[7].Rows = append(f.Runs[7].Rows, mrRow{Project: "P", ID: "misses_the_filter_" + strconv.Itoa(i), Distance: 0.1})
+			}
+			lines, partial := mrScoringLines(t, f)
+			k := lines["K"]
+			want := "P|document_block|author|every|20|" + test.mean + "|" + test.low + "|" + test.below + "\n"
+			if k[16] != test.mean || k[17] != test.low || k[24] != test.verdict || k[28] != test.reason || lines["V"][1] != test.verdict || partial != want {
+				t.Fatalf("K=%q V=%q P=%q; want verdict %s, reason %q and %q", k, lines["V"], partial, test.verdict, test.reason, want)
+			}
+		})
+	}
+}
+
+func TestMeaningRecallKeepsTheReasonOfAFailedSearch(t *testing.T) {
+	for _, graphs := range []bool{true, false} {
+		t.Run("graphs and plans ok "+strconv.FormatBool(graphs), func(t *testing.T) {
+			f := mrScoringForm(100)
+			f.Runs[7] = mrRun{Error: "deadline", PlansOK: graphs}
+			lines, _ := mrScoringLines(t, f)
+			if k := lines["K"]; k[24] != "invalid" || k[28] != "search_failed" || lines["V"][1] != "invalid" {
+				t.Fatalf("K=%q V=%q; want invalid, search_failed", k, lines["V"])
+			}
+		})
+	}
+}
+
+func TestMeaningRecallPrintsNoScoreOfAReferenceCutShort(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		causes  []string
+		queries string
+		marked  []string
+	}{
+		{"ten of 100 rows miss the filter", nil, "20", nil},
+		{"ten of 100 rows miss the filter in an answer with the filter_budget mark", []string{searchCauseFilterBudget}, "19", []string{"1", "", "", "1"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := mrScoringForm(90)
+			for i := range 10 {
+				f.Runs[7].Rows = append(f.Runs[7].Rows, mrRow{Project: "P", ID: "misses_the_filter_" + strconv.Itoa(i), Distance: 0.1})
+			}
+			f.Runs[7].Causes, f.Exact[7].Found = test.causes, false
+			lines, partial := mrScoringLines(t, f)
+			var marked []string
+			if a := lines["A"]; a != nil {
+				marked = a[9:13]
+			}
+			k, want := lines["K"], "P|document_block|author|every|"+test.queries+"|||\n"
+			if k[14] != test.queries || k[16] != "" || k[17] != "" || k[24] != "invalid" || !slices.Equal(marked, test.marked) || partial != want {
+				t.Fatalf("K=%q A=%q P=%q; want no mean and no lowest in any of them", k, lines["A"], partial)
+			}
+		})
+	}
+}
