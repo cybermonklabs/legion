@@ -29,7 +29,6 @@ repositoryParser();
 
 fileLimit(60_000);
 setDefaultTimeout(60_000);
-beforeEach(() => useRowGuard(60_000));
 
 restoreEnvironment(["DISPATCH_E2E_PORT", "PLAYWRIGHT_BASE_URL"]);
 let forwardSeed: typeof forwardSeedModule;
@@ -569,6 +568,7 @@ let dispatch: FakeDispatch;
 let fetchSpy: ReturnType<typeof spyOn<typeof globalThis, "fetch">>;
 let logSpy: ReturnType<typeof spyOn<typeof console, "log">>;
 beforeEach(() => {
+  useRowGuard(60_000);
   dispatch = new FakeDispatch();
   fetchSpy = spyOn(globalThis, "fetch").mockImplementation(dispatch.fetch as typeof fetch);
   logSpy = spyOn(console, "log").mockImplementation(() => {});
