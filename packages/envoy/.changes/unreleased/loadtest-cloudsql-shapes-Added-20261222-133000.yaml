@@ -220,6 +220,8 @@ body: |-
   records out for reading, or deletes them once each attempt claim they name has a published
   deletion, and `recall-dispose` on a restored state collects an attempt's private files again from
   its own claim, held to its collection receipt.
+  `loadgen link-load` sends large answers, small answers or arithmetic directly or through the Cloud SQL Auth Proxy, and
+  `loadgen link-cost` reads what the proxy costs the instance for a gigabyte, a thousand calls and a second of work.
   After its run `shape` measures the most bytes the instance sends one pod (`loadgen server-network`, *network-limit.json*), and the
   campaign's result sets the hour's highest minute over it. Two runs' drivers share no machine.
   A campaign deletes the instance of a run that failed before it shipped its name or whose pod died, makes a delete that failed again, goes on past a copy's move that

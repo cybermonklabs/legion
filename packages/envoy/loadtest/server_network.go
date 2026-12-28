@@ -78,19 +78,27 @@ func (c countedConn) Read(b []byte) (int, error) {
 	return n, err
 }
 
-func measureServerNetwork(ctx context.Context, dsn string, conns int, warmup, duration time.Duration) (networkLimit, error) {
+func countedConfig(dsn string, read *atomic.Int64) (*pgx.ConnConfig, error) {
 	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
-		return networkLimit{}, fmt.Errorf("read the instance's login: %w", err)
+		return nil, fmt.Errorf("read the instance's login: %w", err)
 	}
-	var read atomic.Int64
 	dial := cfg.DialFunc
 	cfg.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		c, err := dial(ctx, network, addr)
 		if err != nil {
 			return nil, err
 		}
-		return countedConn{Conn: c, read: &read}, nil
+		return countedConn{Conn: c, read: read}, nil
+	}
+	return cfg, nil
+}
+
+func measureServerNetwork(ctx context.Context, dsn string, conns int, warmup, duration time.Duration) (networkLimit, error) {
+	var read atomic.Int64
+	cfg, err := countedConfig(dsn, &read)
+	if err != nil {
+		return networkLimit{}, err
 	}
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
@@ -105,7 +113,7 @@ func measureServerNetwork(ctx context.Context, dsn string, conns int, warmup, du
 		wg.Go(func() {
 			defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
 			for ctx.Err() == nil {
-				if err := takeServerRows(ctx, c); err != nil {
+				if err := takeServerRows(ctx, c, serverNetworkSQL); err != nil {
 					stop(fmt.Errorf("take the instance's rows: %w", err))
 				}
 			}
@@ -122,8 +130,8 @@ func measureServerNetwork(ctx context.Context, dsn string, conns int, warmup, du
 	return networkLimit{At: at.UTC(), Seconds: took, Conns: conns, BytesPerS: float64(read.Load()-before) / took}, nil
 }
 
-func takeServerRows(ctx context.Context, c *pgx.Conn) error {
-	results := c.PgConn().Exec(ctx, serverNetworkSQL)
+func takeServerRows(ctx context.Context, c *pgx.Conn, sql string) error {
+	results := c.PgConn().Exec(ctx, sql)
 	for results.NextResult() {
 		for rows := results.ResultReader(); rows.NextRow(); {
 		}

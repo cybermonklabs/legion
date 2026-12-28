@@ -178,6 +178,7 @@ go_library(
         "judge_standins.go",
         "keptlines.go",
         "legion_settings.go",
+        "link_cost.go",
         "live.go",
         "live_documents.go",
         "lockprobe.go",
@@ -2281,6 +2282,7 @@ go_test(
 
 # gazelle:exclude graph_walkable_test.go
 # gazelle:exclude hnsw_test.go
+# gazelle:exclude link_cost_test.go
 # gazelle:exclude pgstats_db_test.go
 # gazelle:exclude server_network_test.go
 # gazelle:exclude server_speed_test.go
@@ -2294,6 +2296,7 @@ go_test(
         "graph_walkable_test.go",
         "hnsw_test.go",
         "judge_fixture_test.go",
+        "link_cost_test.go",
         "pgstats_db_test.go",
         "server_network_test.go",
         "server_speed_test.go",

@@ -124,6 +124,9 @@ A ruling on `forecast` counts for each of the three figures by itself, and where
 A limit passed further still stops the calibration.
 The setting also holds the forecast with ten times production's calls alone and with ten times its work, each statement that no trial ran, which keeps ten times production's calls, and each trial's own figures.
 `loadgen server-speed` times one fixed computation on the server, over no table: on an idle instance it compares two instances' processors, and under a load it shows what the load costs one connection.
+`loadgen link-load` and `loadgen link-cost` show what the Cloud SQL Auth Proxy costs an instance that does nothing else.
+The first sends 1 MB answers, 1 kB answers or plain arithmetic at a steady rate, directly or through the proxy, and the second reads the CPU of the whole instance in those minutes and solves it for a gigabyte, a thousand calls and a second of work.
+The proxy's process on the instance stands in no session, so `pg_stat_statements` does not show its cost.
 `neighbour-drive` times it three times before its load and once in minutes 45, 46 and 49, and counts in each minute the sessions that wait for their client to take their rows, which grow where a network limit and not the processor holds the load back.
 A database's blocks for each call are those of its reads that ran, ours (`server_mean_blocks`, and `added_mean_blocks` of the calls run inside an explain) and production's (`production_mean_blocks`), each statement weighted in both by the calls the run sent of it, so that they compare what a call reads and not the mix.
 The post sets that share in the hour's last 15 minutes over its first 15 beside it (`last_of_first_quarter`), which leaves 1 where the load fills or empties its tables.
