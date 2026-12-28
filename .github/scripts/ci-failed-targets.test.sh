@@ -334,6 +334,41 @@ class FailedTargets(unittest.TestCase):
             ('//demo:x/run-1-shard-1-attempt-2', 1, 'missing_xml', None),
         ])
 
+    def test_a_marked_archive_recovers_both_reports_without_the_uri_index(self):
+        retry = test_attempt('//demo:x', cas_uri(XML), attempt=2)
+        nested = test_attempt('//demo:x/run-1-shard-1-attempt-2', cas_uri(OTHER_XML))
+        legacy_path = 'test-reports/demo/x/run-1-shard-1-attempt-2/test.xml'
+        nested_path = (
+            'test-reports/by-label/F4XWIZLNN45HQL3SOVXC2MJNONUGC4TEFUYS2YLUORSW24DUFUZA/'
+            'run-1-shard-1-attempt-1/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855/test.xml'
+        )
+        archive = {legacy_path: XML, nested_path: OTHER_XML, 'test-report-layout': '1\n'}
+        self.assertEqual(self.hosted_attempts([retry, nested], archive), [
+            ('//demo:x', 2, 'reported_cases', legacy_path),
+            ('//demo:x/run-1-shard-1-attempt-2', 1, 'reported_cases', nested_path),
+        ])
+
+    def test_a_literal_by_label_package_remains_readable_in_an_older_archive(self):
+        events = [test_attempt('//by-label:demo', cas_uri(XML))]
+        path = 'test-reports/by-label/demo/test.xml'
+        self.assertEqual(self.hosted_attempts(events, {path: XML}), [
+            ('//by-label:demo', 1, 'reported_cases', path),
+        ])
+        self.assertEqual(self.hosted_attempts(events, {path: XML, 'test-report-layout': '1\n'}), [
+            ('//by-label:demo', 1, 'missing_xml', None),
+        ])
+
+    def test_an_unknown_report_layout_keeps_the_bazel_verdict_but_refuses_case_attribution(self):
+        label = '//demo:broken'
+        report = test_attempt(label, cas_uri(XML))
+        summary = event('testSummary', {'overallStatus': 'FAILED'}, label)
+        archived = {'failed-tests/demo/broken/test.xml': XML, 'test-report-layout': '2\n'}
+        record = self.record('test', 'exited', 3, [start('test'), report, summary, finish('TESTS_FAILED', 3)],
+                             producer='github-actions', archived=archived)
+        self.assertEqual([row['label'] for row in record['failed_targets']], [label])
+        self.assertEqual([(row['case_evidence'], row['xml_path']) for row in record['test_attempts']],
+                         [('unreadable_xml', None)])
+
     def test_a_hosted_report_at_a_symlink_is_unreadable(self):
         events = [test_attempt('//demo:linked', cas_uri(XML))]
         path = 'test-reports/demo/linked/test.xml'

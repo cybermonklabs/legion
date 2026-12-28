@@ -2,6 +2,7 @@
 """Write the diagnostic failed-target record for one Bazel invocation."""
 
 import argparse
+from base64 import b32encode
 from collections import Counter
 from dataclasses import dataclass, field
 from hashlib import sha256
@@ -23,6 +24,13 @@ CAS_XML = re.compile(r'bytestream://[^/?#]+/(?:[^?#]+/)?blobs/' + CAS_KEY)
 HOSTED_CAS_XML = re.compile(r'bytestream://127\.0\.0\.1:9092/blobs/' + CAS_KEY)
 LOCAL_RUN_SHARD = re.compile(r'shard_(?P<shard>\d+)_of_\d+(?:_run_(?P<run>\d+)_of_\d+)?'
                             r'|run_(?P<run_only>\d+)_of_\d+')
+HOSTED_REPORT_LAYOUT = 'test-report-layout'
+HOSTED_REPORT_LAYOUT_VERSION = b'1\n'
+REPORT_NAMESPACE = 'by-label'
+LEGACY_REPORT_COMPONENT = re.compile(
+    r'test\.(?:xml|log|part|outputs)|attempt_\d+\.(?:xml|log)|run-\d+-shard-\d+-attempt-\d+'
+    r'|[0-9a-f]{64}|shard_\d+_of_\d+|run_\d+_of_\d+|test_attempts')
+
 # One error that Bazel printed, up to its next line of another kind. The errors left out say only that a command ended.
 CONSOLE_ERROR = re.compile(
     r'^ERROR: (?!build interrupted|Build did NOT complete|No test targets were found).*?'
@@ -185,7 +193,32 @@ def report_target(label):
     return None
 
 
-def hosted_report_paths(evidence):
+def namespaced_report_directory(label, target, configuration, run, shard, attempt):
+    # A label component can also be an attempt directory or report filename.
+    # Encode the whole label so those components and the package boundary cannot alias.
+    if (target.parts[0] != REPORT_NAMESPACE and '/' not in label.split(':', 1)[1]
+            and not any(LEGACY_REPORT_COMPONENT.fullmatch(part) for part in target.parts)):
+        return None
+    encoded = b32encode(label.encode()).decode('ascii').rstrip('=')
+    components = [encoded[i:i + 200] for i in range(0, len(encoded), 200)]
+    return Path(REPORT_NAMESPACE, *components, f'run-{run}-shard-{shard}-attempt-{attempt}',
+                sha256(configuration.encode()).hexdigest())
+
+
+def read_hosted_report_layout(archive_root):
+    marker = archive_root / HOSTED_REPORT_LAYOUT
+    try:
+        if marker.is_symlink():
+            return b''
+        with marker.open('rb') as source:
+            return source.read(len(HOSTED_REPORT_LAYOUT_VERSION) + 1)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return b''
+
+
+def hosted_report_paths(evidence, namespaced):
     """Derive the GitHub collector's label, attempt, and configuration destinations."""
     repeated = Counter((raw_label, *key[2:]) for key, (raw_label, _) in evidence.attempts.items())
     paths = {}
@@ -200,6 +233,11 @@ def hosted_report_paths(evidence):
         folders = ('failed-tests',) if failed else ('test-reports',)
         if not failed and evidence.state != 'complete':
             folders += ('failed-tests',)
+        if namespaced:
+            directory = namespaced_report_directory(raw_label, target, configuration, run, shard, attempt)
+            if directory is not None:
+                paths[key] = tuple((folder / directory / 'test.xml').as_posix() for folder in folders)
+                continue
         if (run, shard, attempt) != (1, 1, 1):
             target /= f'run-{run}-shard-{shard}-attempt-{attempt}'
         repeated_attempt = repeated[(raw_label, run, shard, attempt)] > 1
@@ -272,7 +310,9 @@ def test_attempts(evidence, xml_index, archive_root):
         except (OSError, ValueError, RuntimeError):
             files, bad_index = {}, True
 
-    paths = hosted_report_paths(evidence) if hosted else {}
+    layout = read_hosted_report_layout(root) if hosted else None
+    bad_layout = layout not in (None, HOSTED_REPORT_LAYOUT_VERSION)
+    paths = hosted_report_paths(evidence, layout is not None) if hosted and not bad_layout else {}
     last_attempt = {}
     outputs_by_attempt = {}
     for key, (_, result) in evidence.attempts.items():
@@ -305,7 +345,8 @@ def test_attempts(evidence, xml_index, archive_root):
 
         xml_path = None
         index_needed = not (hosted and blob)
-        state, signals = ('unreadable_xml' if uri and bad_index and index_needed else 'missing_xml'), []
+        unreadable = uri and (bad_layout or bad_index and index_needed)
+        state, signals = ('unreadable_xml' if unreadable else 'missing_xml'), []
         for filename in candidates:
             if uri.startswith('bytestream://') and not blob:
                 state = 'unreadable_xml'
