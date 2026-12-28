@@ -1,21 +1,19 @@
 """Go vet as rules_go's nogo, with supplemental vet checks for specific platforms and tags.
 
 MODULE.bazel's go_sdk.nogo makes //bazel/go:nogo, the analyzers of the SDK's cmd/vet (VET_ANALYZERS)
-and packages/envoy's code rules (//packages/envoy/internal/lint:analyzers.bzl), run beside each
-compile of a Go package in the configured modules as a validation action:
-a finding fails that target's build, and Bazel keeps each package's result until its sources, the
-files its build constraints leave out among them, or the facts and export data of its imports
-change, so a change re-vets the packages it changes and those whose imports' export data changed,
-nothing else. Every other Go package is analyzed only for the facts those packages import, as go
-vet does a package's dependencies. A code rule reports only in packages/envoy's own files
-(nogo_config.bzl).
+and two of this repository, run beside each compile of a Go package in the configured modules as a
+validation action: a finding fails that target's build, and Bazel keeps each package's result until
+its sources, the files its build constraints leave out among them, or the facts and export data of
+its imports change, so a change re-vets the packages it changes and those whose imports' export data
+changed, nothing else. Every other Go package is analyzed only for the facts those packages import,
+as go vet does a package's dependencies.
 
 A vet test reads nogo's findings under each requested platform and tag set.
 Its vet twins keep the test's build inputs without its runfiles, race flag or tags;
 Bazel does not link their binaries.
 
-A darwin_arm64 variant's tag sets, and a host variant's where the vet says they are derived, follow
-the module's build constraints: bazel/go/vet_tag_sets.bzl reads them off the tags its packages
+A darwin_arm64 variant's tag sets, and the host sets a vet takes as `derived_host`, follow the
+module's build constraints: bazel/go/vet_tag_sets.bzl reads them off the tags its packages
 declare and the files' own constraints, and `<name>_tag_sets` checks them with
 bazel/go/go_build_tags.py.
 A darwin_arm64 variant analyzes every Go target of the module on a platform with no registered
@@ -261,8 +259,13 @@ def vet_tag_sources(packages):
         if owner == module and not any([_tag_scan_skips_dir(part) for part in package[len(module):].split("/")])
     ]
 
-def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, tags = [], tag_sources = [], tag_set_test_tags = []):
-    """Vets the given package aggregates and checks any derived tag matrix."""
+def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = [], tags = [], tag_sources = [], tag_set_test_tags = []):
+    """Vets the given package aggregates and checks any derived tag matrix.
+
+    The host is vetted under each set of `derived_host` beside those `variants` names for it.
+    """
+    if derived_host:
+        variants = dict(variants, host = variants.get("host", []) + derived_host)
     go_vet_test(
         name = name,
         size = "small",
@@ -274,7 +277,7 @@ def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, ta
     if variants.get("darwin_arm64"):
         derived.append(("darwin", "arm64", variants["darwin_arm64"]))
     if derived_host:
-        derived.append(("linux", "host", variants["host"]))
+        derived.append(("linux", "host", derived_host))
     if not derived:
         return
     if len(derived) > 1:
@@ -313,9 +316,7 @@ def _go_vet_suite_test_impl(ctx):
         template = ctx.file._check,
         output = executable,
         substitutions = {
-            "@@CODE_RULES@@": ctx.executable.code_rules.short_path,
             "@@NOGO@@": ctx.executable.nogo.short_path,
-            "@@NOGO_RACE@@": ctx.executable.nogo_race.short_path,
             "@@SDK_VET@@": vet[0].short_path,
         },
         is_executable = True,
@@ -323,22 +324,20 @@ def _go_vet_suite_test_impl(ctx):
     return [DefaultInfo(
         executable = executable,
         runfiles = ctx.runfiles(
-            files = [vet[0], ctx.executable.code_rules, ctx.executable.nogo, ctx.executable.nogo_race] + ctx.files.data,
+            files = [vet[0], ctx.executable.nogo] + ctx.files.data,
         ),
     )]
 
 go_vet_suite_test = rule(
     implementation = _go_vet_suite_test_impl,
     attrs = {
-        "code_rules": attr.label(mandatory = True, cfg = "target", executable = True),
         "data": attr.label_list(allow_files = True),
         "nogo": attr.label(mandatory = True, cfg = "exec", executable = True),
-        "nogo_race": attr.label(mandatory = True, cfg = "exec", executable = True),
         "_check": attr.label(default = ":vet-suite-check.sh", allow_single_file = True),
     },
     test = True,
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "Compares the analyzers in the built nogo tools with cmd/vet and cmd/code-rules.",
+    doc = "Compares the analyzers in the built nogo tool with cmd/vet's and this repository's.",
 )
 
 nogo_test_findings = go_test_nogo_rule()
@@ -353,7 +352,7 @@ def _nogo_findings_impl(ctx):
 nogo_findings = go_rule(
     _nogo_findings_impl,
     attrs = {
-        "srcs": attr.label_list(allow_files = [".go"], doc = "The package's Go files, whatever their build constraints."),
+        "srcs": attr.label_list(allow_files = [".go", ".s"], doc = "The package's files, whatever their build constraints."),
         "importpath": attr.string(mandatory = True),
         "_go_context_data": attr.label(default = "@rules_go//:go_context_data"),
         "_nogo": attr.label(default = "//bazel/go:nogo", cfg = "exec"),
