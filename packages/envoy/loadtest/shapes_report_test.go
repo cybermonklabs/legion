@@ -739,12 +739,15 @@ func TestShapesReportNamesNoShapeWhileAMissStandsAtTheCampaignsServerCommit(t *t
 		flags  []string
 		named  bool
 		row    string
+		// provisional is a check that never finished, whatever was ruled on it.
+		provisional bool
 	}{
 		{name: "a miss", record: map[string]any{"outcome": "miss", "verdict": "miss"}, row: "miss"},
 		{name: "a miss read at the limit", record: map[string]any{"outcome": "miss", "limit": map[string]any{"seconds": 7200}, "reason": "the check reached its limit of 7200 s"}, row: "limit of 7200 s"},
 		{name: "a miss ruled to stand", record: map[string]any{"outcome": "miss", "verdict": "miss", "decided_by": "ruling-b"}, row: "ruled a miss by ruling-b"},
 		{name: "a miss at another server commit", record: map[string]any{"outcome": "miss", "verdict": "miss", "server_commit": "0ddba11"}, named: true, row: "miss"},
 		{name: "a miss ruled a pass", record: map[string]any{"outcome": "pass", "verdict": "miss", "decided_by": "ruling-b"}, named: true, row: "ruled a pass by ruling-b"},
+		{name: "a miss read at the limit, ruled a pass", record: map[string]any{"outcome": "pass", "limit": map[string]any{"seconds": 7200}, "decided_by": "ruling-b"}, named: true, row: "ruled a pass by ruling-b", provisional: true},
 		{name: "no check gating", record: map[string]any{"outcome": "miss", "verdict": "miss"}, flags: []string{"-recall-not-gating"}, named: true, row: "miss"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -774,6 +777,9 @@ func TestShapesReportNamesNoShapeWhileAMissStandsAtTheCampaignsServerCommit(t *t
 			if tc.named {
 				if err != nil || sum.Named == nil || *sum.Named != "a" || sum.RecallMissed != nil {
 					t.Errorf("named %v, recall_missed %v, err %v, want a named: no miss stands at the campaign's server commit", sum.Named, sum.RecallMissed, err)
+				}
+				if (sum.Provisional != nil) != tc.provisional || tc.provisional && !strings.Contains(*sum.Provisional, "ruling-b") {
+					t.Errorf("the name is provisional for %v, want that %t", sum.Provisional, tc.provisional)
 				}
 				return
 			}

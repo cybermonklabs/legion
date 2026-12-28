@@ -2023,6 +2023,8 @@ job_pod_deadline() {
   fi
 }
 LOCK=${P}dispatch-loadtest-lock
+# A pod can wait long for its node: the quota that the region's node pools share can hold a new one back.
+POD_WAIT_SECONDS=2700
 STALE_SECONDS=900
 LOCK_READ_TRIES=3
 LOCK_READ_RETRY_SECONDS=2
@@ -4158,9 +4160,9 @@ dispatch_roll() {
   copy_is_ours "deployment $d" ||
     die "refusing to roll deployment $d in $NS: the lock does not give this run that deployment (above), and rolling it would replace another run's copy under it"
   apply_dispatch_one "$i" current
-  if ! kube_for 960 rollout status "deployment/$d" --timeout=900s >/dev/null; then
+  if ! kube_for $((POD_WAIT_SECONDS + 60)) rollout status "deployment/$d" --timeout="${POD_WAIT_SECONDS}s" >/dev/null; then
     [ "$(state '.migrate_step // false')" != true ] || body=$(readyz_of "$d")
-    die "deployment $d did not finish rolling to $(state .images.dispatch) within 900 s${body:+; /readyz answers $body} (kubectl -n $NS describe deployment $d says why)"
+    die "deployment $d did not finish rolling to $(state .images.dispatch) within $POD_WAIT_SECONDS s${body:+; /readyz answers $body} (kubectl -n $NS describe deployment $d says why)"
   fi
   note "deployment $d rolled to $(state .images.dispatch), one pod at a time (RollingUpdate maxSurge 1 maxUnavailable 0); kubectl rollout history deployment/$d:"$'\n'"$(kube_read rollout history "deployment/$d" 2>&1 || true)"
 }
@@ -6448,10 +6450,10 @@ resize_postgres() {
   state_set '.postgres = $tier + {volume: .postgres.volume, compute_class: .postgres.compute_class, claim_multiple: .postgres.claim_multiple}' --argjson tier "$tier"
   stop_copy
   apply_manifest postgres.yaml
-  kube_for 960 rollout status statefulset/postgres --timeout=900s >/dev/null ||
-    die "the Postgres StatefulSet did not roll out within 15 min"
-  kube_for 960 wait --for=condition=Ready pod/postgres-0 --timeout=900s >/dev/null ||
-    die "postgres-0 was not ready within 15 min"
+  kube_for $((POD_WAIT_SECONDS + 60)) rollout status statefulset/postgres --timeout="${POD_WAIT_SECONDS}s" >/dev/null ||
+    die "the Postgres StatefulSet did not roll out within $((POD_WAIT_SECONDS / 60)) min"
+  kube_for $((POD_WAIT_SECONDS + 60)) wait --for=condition=Ready pod/postgres-0 --timeout="${POD_WAIT_SECONDS}s" >/dev/null ||
+    die "postgres-0 was not ready within $((POD_WAIT_SECONDS / 60)) min"
   want="$((cpu * 100000)) 100000"
   got=$(kube_read exec postgres-0 -c postgres -- cat /sys/fs/cgroup/cpu.max) || die "reading postgres-0's cpu.max failed"
   [ "$got" = "$want" ] || die "postgres-0's cpu.max reads '$got', not '$want'"
@@ -7369,13 +7371,13 @@ up_run() {
   apply_dispatch
   apply_manifest runner.yaml create -f -
   if [ "$DATABASE" = cloudsql ]; then hub_claims_wait 0; else hub_claims_wait "${pg_volume%Gi}"; fi
-  [ "$DATABASE" = cloudsql ] || kube_for 960 rollout status statefulset/postgres --timeout=900s >/dev/null || die "Postgres was not ready within 15 min"
-  kube_for 960 rollout status "statefulset/${P}nats" --timeout=900s >/dev/null || die "NATS was not ready within 15 min"
-  kube_for 960 rollout status "deployment/${P}nats-box" --timeout=900s >/dev/null || die "nats-box was not ready within 15 min"
-  kube_for 960 wait --for=condition=Ready pod -l "job-name=${P}runner" --timeout=900s >/dev/null || die "the runner Job's pod was not ready within 15 min"
+  [ "$DATABASE" = cloudsql ] || kube_for $((POD_WAIT_SECONDS + 60)) rollout status statefulset/postgres --timeout="${POD_WAIT_SECONDS}s" >/dev/null || die "Postgres was not ready within $((POD_WAIT_SECONDS / 60)) min"
+  kube_for $((POD_WAIT_SECONDS + 60)) rollout status "statefulset/${P}nats" --timeout="${POD_WAIT_SECONDS}s" >/dev/null || die "NATS was not ready within $((POD_WAIT_SECONDS / 60)) min"
+  kube_for $((POD_WAIT_SECONDS + 60)) rollout status "deployment/${P}nats-box" --timeout="${POD_WAIT_SECONDS}s" >/dev/null || die "nats-box was not ready within $((POD_WAIT_SECONDS / 60)) min"
+  kube_for $((POD_WAIT_SECONDS + 60)) wait --for=condition=Ready pod -l "job-name=${P}runner" --timeout="${POD_WAIT_SECONDS}s" >/dev/null || die "the runner Job's pod was not ready within $((POD_WAIT_SECONDS / 60)) min"
   resolve_runner_pod
-  kube_for 960 rollout status "deployment/${P}oidc-issuer" --timeout=900s >/dev/null ||
-    die "the copy's token issuer (deployment ${P}oidc-issuer) was not ready within 15 min, and without it the listener takes no send's role mark from Dispatch (an older listener exits, a newer one answers Dispatch's token 503)"
+  kube_for $((POD_WAIT_SECONDS + 60)) rollout status "deployment/${P}oidc-issuer" --timeout="${POD_WAIT_SECONDS}s" >/dev/null ||
+    die "the copy's token issuer (deployment ${P}oidc-issuer) was not ready within $((POD_WAIT_SECONDS / 60)) min, and without it the listener takes no send's role mark from Dispatch (an older listener exits, a newer one answers Dispatch's token 503)"
   put_loadgen
   stub_chat_start
   stub_identity_start
@@ -7918,8 +7920,8 @@ replay_mix_hooks() {
       die "replay-mix: the lock does not give this run the Dispatch deployment $d, so its test hooks are not set"
     note "replay-mix $name: setting the server's test hooks on deployment/$d before the run (${env[*]})"
     kube set env "deployment/$d" "${env[@]}" >/dev/null || die "replay-mix: setting the Dispatch test hooks on $d failed"
-    kube_for 960 rollout status "deployment/$d" --timeout=900s >/dev/null ||
-      die "replay-mix: Dispatch ($d) did not finish rolling with the test hooks within 900 s"
+    kube_for $((POD_WAIT_SECONDS + 60)) rollout status "deployment/$d" --timeout="${POD_WAIT_SECONDS}s" >/dev/null ||
+      die "replay-mix: Dispatch ($d) did not finish rolling with the test hooks within $POD_WAIT_SECONDS s"
   done
   wait_dispatch_healthy
 }

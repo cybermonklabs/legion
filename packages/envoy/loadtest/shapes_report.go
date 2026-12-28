@@ -338,14 +338,15 @@ func ruleRecalls(runs []judgedRun, recalls []shapeRecall) (voided []int) {
 func provisionalRecall(recalls []shapeRecall, commit string) *string {
 	var at []string
 	for _, c := range recalls {
-		if c.Outcome == shapeRecallIncompleteAtLimit && c.ServerCommit == commit {
-			at = append(at, fmt.Sprintf("copy %s's on dump %s", c.Copy, c.DumpSnapshot.UTC().Format(time.RFC3339)))
+		ruled := c.Outcome == shapeRecallPass && c.Limit != nil
+		if (ruled || c.Outcome == shapeRecallIncompleteAtLimit) && c.ServerCommit == commit {
+			at = append(at, fmt.Sprintf("copy %s's on dump %s%s", c.Copy, c.DumpSnapshot.UTC().Format(time.RFC3339), ruledBy(ruled, c.DecidedBy)))
 		}
 	}
 	if len(at) == 0 {
 		return nil
 	}
-	why := fmt.Sprintf("the recall at ten times is not shown: the recall check was stopped at its limit, no pass and no miss (%s, server commit %s)", strings.Join(at, ", "), commit)
+	why := fmt.Sprintf("the recall at ten times is not shown: the recall check was stopped at its limit before it had read every form (%s, server commit %s)", strings.Join(at, ", "), commit)
 	return &why
 }
 
