@@ -4,7 +4,7 @@ import { createHandler } from "../../http";
 import { openModel } from "../../model";
 import type { StoreReader } from "../../sources/store";
 import { StoreResponseError } from "../../sources/store";
-import type { Sources } from "../../sources/types";
+import type { CoverageRecord, Sources } from "../../sources/types";
 import { migrations, routes } from "./index";
 import {
   readSessionSkills,
@@ -137,7 +137,7 @@ test("a reset after the cutoff clears skill evidence for the selected session", 
   });
 });
 
-test("a transcript append preserves committed reads and marks the coverage partial", async () => {
+test("a transcript append preserves committed reads but leaves the count unknown", async () => {
   const appended: StoreReader = async function* (sql, params, decode, signal) {
     yield* store(sql, params, decode, signal);
     if (sql === skillHistoryCallsQuery) {
@@ -147,9 +147,14 @@ test("a transcript append preserves committed reads and marks the coverage parti
       });
     }
   };
-  const { sessions } = await readSessionSkills(appended, target, new AbortController().signal);
+  const { sessions, transcriptIssue } = await readSessionSkills(
+    appended,
+    target,
+    new AbortController().signal
+  );
+  expect(transcriptIssue?.source).toBe("skill transcript loading");
   expect(sessions[0]).toMatchObject({
-    callsObserved: 2,
+    callsObserved: null,
     appended: true,
     reads: [{ state: "loaded" }],
   });
@@ -233,6 +238,7 @@ test("a tool result after the window end cannot prove a load inside it", async (
 const transcriptStates: Record<string, string> = {
   silent: "present",
   loading: "loading",
+  "loading-empty": "loading",
   invalidated: "changed",
   reset: "changed",
   worker: "present",
@@ -293,17 +299,19 @@ const routeStore: StoreReader = async function* (sql, params, decode, signal) {
       ? candidates.filter((row) => params.child === row.sessionId)
       : candidates;
     const offset = Number(params.offset);
-    if (!params.issue) {
-      yield decode({
-        sessionId: "",
-        role: null,
-        total: rows.length,
-        transcript,
-        loading: Number(!params.child && experimentPage?.loading === true),
-      });
-    }
+    yield decode({
+      sessionId: "",
+      role: null,
+      total: rows.length,
+      transcript: params.issue ? null : transcript,
+      loading: Number(
+        !params.issue &&
+          experimentPage?.loading === true &&
+          (!params.child || (session === "experiment-parent" && params.child === "pending-child"))
+      ),
+    });
     for (const { sessionId, role } of rows.slice(offset, offset + Number(params.limit))) {
-      yield decode({ sessionId, role, total: rows.length, transcript: null, loading: 0 });
+      yield decode({ sessionId, role, total: null, transcript: null, loading: 0 });
     }
   } else {
     throw new Error("Unrecognized Skills store read");
@@ -316,7 +324,10 @@ type GetSkillRoute = (
   params?: Record<string, string>
 ) => Promise<Response>;
 
-async function withSkillRoutes(run: (get: GetSkillRoute) => Promise<void>) {
+async function withSkillRoutes(
+  run: (get: GetSkillRoute) => Promise<void>,
+  transcriptCoverage?: CoverageRecord
+) {
   const sources: Sources = {
     async *issues() {
       yield { key: target.issue, project: "DEMO", title: "Example", status: "open", ancestors: [] };
@@ -342,6 +353,7 @@ async function withSkillRoutes(run: (get: GetSkillRoute) => Promise<void>) {
         "missing",
         "invalidated",
         "loading",
+        "loading-empty",
         "only-loading-parent",
       ]) {
         yield {
@@ -358,7 +370,12 @@ async function withSkillRoutes(run: (get: GetSkillRoute) => Promise<void>) {
     },
     async *activity() {},
     async *transcriptSpans() {
-      for (const sessionId of [...mapped, "experiment-parent", "only-loading-parent"]) {
+      for (const sessionId of [
+        ...mapped,
+        "experiment-parent",
+        "only-loading-parent",
+        "loading-empty",
+      ]) {
         yield { host: target.host, sessionId, from: start + 1, to: target.to };
       }
     },
@@ -366,7 +383,7 @@ async function withSkillRoutes(run: (get: GetSkillRoute) => Promise<void>) {
     async *markers() {},
     async coverage() {
       return [
-        {
+        transcriptCoverage ?? {
           source: "transcripts",
           host: target.host,
           through: target.to,
@@ -558,17 +575,77 @@ test("Skill subagent pagination distinguishes issue links, a known empty transcr
       },
       total: 1,
     });
-    const reasons = new Set<string>();
-    for (const session of ["missing", "invalidated", "only-loading-parent"]) {
+    for (const [session, code] of [
+      ["missing", "skill_transcript_absent"],
+      ["invalidated", "skill_transcript_changed"],
+      ["loading-empty", "skill_transcript_loading"],
+      ["only-loading-parent", "skill_subagents_loading"],
+    ] as const) {
       const response = await get("skill-subagents", session, experiment);
       expect(response.status).toBe(409);
       const { error } = await response.json();
       expect(error).toMatchObject({
-        code: "skill_subagents_unknown",
+        code,
         message: expect.stringMatching(/\S/),
       });
-      reasons.add(error.message);
     }
-    expect(reasons.size).toBe(3);
   });
 });
+
+test("an empty issue-map page keeps the total of all its child rows", async () => {
+  await withSkillRoutes(async (get) => {
+    const response = await get("skill-subagents", "missing", { offset: "20" });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ subagents: [], total: 2, next: null });
+  });
+});
+
+test("both Skills routes distinguish a pending child of a verified experiment parent", async () => {
+  await withSkillRoutes(async (get) => {
+    for (const route of ["skills", "skill-subagents"]) {
+      const response = await get(route, "pending-child", {
+        experiment: "trial",
+        parent: "experiment-parent",
+      });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ error: { code: "skill_subagents_loading" } });
+      const unrelated = await get(route, "pending-child", {
+        experiment: "trial",
+        parent: "missing",
+      });
+      expect(unrelated.status).toBe(404);
+    }
+  });
+});
+
+test.each([
+  { name: "has a held load", completeThrough: undefined, status: 409 },
+  { name: "has a known import boundary", completeThrough: target.to - 1, status: 200 },
+] as const)(
+  "experiment child coverage when the host $name",
+  async ({ completeThrough, status }) => {
+    const detail = "The fixture host has an in-flight load.";
+    await withSkillRoutes(
+      async (get) => {
+        const response = await get("skill-subagents", "experiment-child", {
+          experiment: "trial",
+          parent: "experiment-parent",
+        });
+        expect(response.status).toBe(status);
+        expect(await response.json()).toMatchObject(
+          status === 409
+            ? { error: { code: "skill_subagents_loading", message: detail } }
+            : { subagents: [], total: 0, next: null }
+        );
+      },
+      {
+        source: "transcripts",
+        host: target.host,
+        through: target.to - 1,
+        ...(completeThrough === undefined ? {} : { completeThrough }),
+        state: "partial",
+        detail: completeThrough === undefined ? detail : null,
+      }
+    );
+  }
+);

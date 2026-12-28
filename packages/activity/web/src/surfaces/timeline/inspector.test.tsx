@@ -410,7 +410,12 @@ test.each([
   }
 );
 
-test("the Skills tab explains an unavailable transcript-based subagent list", async () => {
+test.each([
+  { code: "skill_subagents_unknown", status: 409 },
+  { code: "skill_subagents_loading", status: 409 },
+  { code: "skills_timeout", status: 503 },
+  { code: "skills_unavailable", status: 503 },
+])("the Skills tab shows the subagent request's $code reason", async ({ code, status }) => {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   const { host, sessionId } = session;
   const params = {
@@ -428,11 +433,11 @@ test("the Skills tab explains an unavailable transcript-based subagent list", as
         return Response.json(
           {
             error: {
-              code: "skill_subagents_unknown",
+              code,
               message: reason,
             },
           },
-          { status: 409 }
+          { status }
         );
       },
       { preconnect: globalThis.fetch.preconnect }

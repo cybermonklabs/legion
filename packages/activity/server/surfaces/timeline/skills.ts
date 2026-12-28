@@ -43,69 +43,75 @@ const transcriptChildren = latestVisibleSessions(
   onHost
 );
 
-function childrenList(source: string) {
-  return `SELECT session_id AS sessionId, role, count() OVER () AS total
-  FROM (${source})
-  WHERE ${childSelection}
-  ORDER BY sessionId LIMIT {limit:UInt32} OFFSET {offset:UInt32}`;
+function issueLinks(fields: readonly string[], filter: string) {
+  const columns = fields.map((field, index) => `link.${index + 1} AS ${field}`);
+  return `SELECT host, session_id, ${columns.join(", ")}
+  FROM (
+    SELECT host, session_id, argMax(tuple(${fields.join(", ")}), version) AS link
+    FROM events.issue_sessions
+    WHERE issue_key = {issue:String} AND version < toUInt64({observedAt:Int64}) * 1000
+      AND (${filter})
+    GROUP BY host, session_id
+  )`;
 }
 
-const skillSubagentsQuery = childrenList(`
-  SELECT session_id, nullIf(role, '') AS role
-  FROM events.issue_sessions FINAL
-  WHERE issue_key = {issue:String} AND ${onHost} AND parent_session = {session:String}
-    AND NOT is_deleted AND version < toUInt64({observedAt:Int64}) * 1000
-    AND ${startedBeforeEnd}`);
-
-const transcriptSubagentsQuery = `WITH committed AS (${committedLoads}),
-  visible_children AS (
-    SELECT session_id, nullIf(role, '') AS role
-    FROM (${transcriptChildren}) WHERE ${childrenOfParent} AND (${childSelection})
-  ), child_page AS (${childrenList("SELECT session_id, role FROM visible_children")})
-SELECT sessionId, role, total, CAST(NULL AS Nullable(String)) AS transcript, toUInt8(0) AS loading
+function subagentPage(children: string, coverage?: { transcript: string; loading: string }) {
+  return `WITH ${coverage ? `committed AS (${committedLoads}),` : ""}
+  visible_children AS (${children}),
+  child_page AS (
+    SELECT session_id AS sessionId, role FROM visible_children
+    ORDER BY sessionId LIMIT {limit:UInt32} OFFSET {offset:UInt32}
+  )
+SELECT sessionId, role, CAST(NULL AS Nullable(UInt64)) AS total,
+  CAST(NULL AS Nullable(String)) AS transcript, toUInt8(0) AS loading
 FROM child_page
 UNION ALL
-SELECT '', NULL, (SELECT count() FROM visible_children),
-  if((SELECT count() FROM (${transcriptChanges})) > 0, 'changed', ${transcriptState}),
-  toUInt8((SELECT count() FROM transcripts.sessions
-    WHERE ${onHost} AND ${childrenOfParent} AND (${childSelection})
-      AND batch NOT IN (SELECT batch FROM committed)
-      AND session_id NOT IN (SELECT session_id FROM visible_children)) > 0)`;
+SELECT '', NULL, count(), ${coverage?.transcript ?? "NULL"}, toUInt8(${coverage?.loading ?? "0"})
+FROM visible_children`;
+}
+
+const issueChildren = issueLinks(
+  ["role", "parent_session", "started_at", "is_deleted"],
+  `${onHost} AND (${childSelection})`
+);
+const skillSubagentsQuery = subagentPage(`
+  SELECT session_id, nullIf(role, '') AS role
+  FROM (${issueChildren})
+  WHERE NOT is_deleted AND ${childrenOfParent}`);
+
+const transcriptSubagentsQuery = subagentPage(
+  `SELECT session_id, nullIf(role, '') AS role
+   FROM (${transcriptChildren}) WHERE ${childrenOfParent} AND (${childSelection})`,
+  {
+    transcript: `if((SELECT count() FROM (${transcriptChanges})) > 0, 'changed', ${transcriptState})`,
+    loading: `(SELECT count() FROM transcripts.sessions
+      WHERE ${onHost} AND ${childrenOfParent} AND (${childSelection})
+        AND batch NOT IN (SELECT batch FROM committed)
+        AND session_id NOT IN (SELECT session_id FROM visible_children)) > 0`,
+  }
+);
 
 export async function readSkillSubagents(
   store: StoreReader,
   params: Omit<SkillSelection, "selectedRole"> & { child: string; limit: number; offset: number },
   signal: AbortSignal
 ) {
-  if (params.issue) {
-    const rows = await Array.fromAsync(
-      readSkillRows(
-        store,
-        skillSubagentsQuery,
-        params,
-        subagentRow.parse,
-        signal,
-        "subagent metadata"
-      )
-    );
-    return { rows, total: rows[0]?.total ?? params.offset, transcriptIssue: null, loading: false };
-  }
   const result = await Array.fromAsync(
     readSkillRows(
       store,
-      transcriptSubagentsQuery,
+      params.issue ? skillSubagentsQuery : transcriptSubagentsQuery,
       params,
-      transcriptSubagentRow.parse,
+      subagentRow.parse,
       signal,
       "subagent metadata"
     )
   );
-  const status = result.find((row) => row.transcript !== null);
-  if (!status?.transcript) throw new Error("Missing transcript subagent metadata");
+  const status = result.find((row) => row.total !== null);
+  if (status?.total == null) throw new Error("Missing transcript subagent metadata");
   return {
-    rows: result.filter((row) => row.transcript === null),
+    rows: result.filter((row) => row.total === null),
     total: status.total,
-    transcriptIssue: skillTranscriptIssue(status.transcript),
+    transcriptIssue: status.transcript === null ? null : skillTranscriptIssue(status.transcript),
     loading: status.loading === 1,
   };
 }
@@ -130,8 +136,12 @@ SELECT toString(s.host) AS host, s.session_id AS sessionId, v.role AS role
 FROM (${visitSessions}) AS s INNER JOIN visit_roles AS v ON s.session_id = v.session_id
 WHERE s.host != '' AND s.started_at < ${upper} AND (s.ended_at IS NULL OR s.ended_at >= ${lower})
   AND (s.host, s.session_id) NOT IN (
-    SELECT host, session_id FROM events.issue_sessions FINAL
-    WHERE issue_key = {issue:String} AND NOT is_deleted AND version < toUInt64({observedAt:Int64}) * 1000
+    SELECT host, session_id
+    FROM (${issueLinks(
+      ["is_deleted"],
+      "(empty({host:String}) OR host = {host:String}) AND session_id IN (SELECT session_id FROM visit_roles)"
+    )})
+    WHERE NOT is_deleted
   )
 ORDER BY sessionId, host LIMIT {limit:UInt32}`;
 
@@ -183,19 +193,22 @@ async function* readSkillRows<T>(
   }
 }
 
-type TranscriptIssue = { source: SkillTranscriptSource; detail: string };
+type TranscriptIssue = { source: SkillTranscriptSource; detail: string; code: string };
 
 const transcriptIssues = {
   absent: {
     source: "skill transcript absent",
+    code: "skill_transcript_absent",
     detail: "The store has no transcript row for this session.",
   },
   loading: {
     source: "skill transcript loading",
+    code: "skill_transcript_loading",
     detail: "A transcript batch for this session was not committed before the selected generation.",
   },
   changed: {
     source: "skill transcript changed",
+    code: "skill_transcript_changed",
     detail: "This transcript was reset or invalidated after the selected generation.",
   },
 } satisfies Record<string, TranscriptIssue>;
@@ -206,12 +219,15 @@ function skillTranscriptIssue(state: z.infer<typeof transcriptStateSchema>) {
 
 type SkillPeriod = "all" | "window" | "before";
 
+function callPeriod(field: string, period: SkillPeriod) {
+  if (period === "before") return `${field} < ${lower}`;
+  return `${period === "window" ? `${field} >= ${lower} AND ` : ""}${field} < ${upper}`;
+}
+
 function skillEvidenceQuery(period: SkillPeriod) {
   const beforeWindow = period === "before";
-  const timeScope = beforeWindow
-    ? `started_at < ${lower}`
-    : `${period === "window" ? `started_at >= ${lower} AND ` : ""}started_at < ${upper}`;
-  const callScope = `${sessionScope} AND ${timeScope}`;
+  const timeScope = callPeriod("started_at", period);
+  const countScope = callPeriod("at", period === "all" ? "window" : period);
   const receiptScope = period === "window" ? `AND (m.ts IS NULL OR m.ts >= ${lower})` : "";
   return `WITH
   committed AS (${committedLoads}),
@@ -221,14 +237,20 @@ function skillEvidenceQuery(period: SkillPeriod) {
     WHERE ${sessionScope} AND scope IS NULL AND batch IN (SELECT batch FROM committed)
     GROUP BY host, session_id, raw_file
   ),
-  current_calls AS (
-    SELECT session_id, batch, started_at FROM transcripts.calls WHERE ${callScope}
+  call_versions AS (
+    SELECT c.session_id AS session_id, c.call_id AS call_id,
+      argMaxIf(tuple(c.started_at), tuple(c.batch, c.rev), c.batch IN (SELECT batch FROM committed)).1 AS at,
+      countIf(c.batch NOT IN (SELECT batch FROM committed) AND ${callPeriod("c.started_at", period)}) AS pending
+    FROM transcripts.tool_calls AS c
+    LEFT ANY JOIN file_resets USING (host, session_id, raw_file)
+    WHERE c.host = {host:String} AND c.session_id = {session:String}
+      AND c.batch >= ifNull(reset_batch, 0)
+    GROUP BY c.session_id, c.call_id
   ),
   call_counts AS (
-    SELECT session_id, countIf(batch IN (SELECT batch FROM committed)
-      ${period === "all" ? `AND started_at >= ${lower}` : ""}) AS callsObserved,
-      toUInt8(countIf(batch NOT IN (SELECT batch FROM committed)) > 0) AS appended
-    FROM current_calls ${beforeWindow ? "WHERE batch NOT IN (SELECT batch FROM committed)" : ""}
+    SELECT session_id, countIf(${countScope}) AS callsObserved,
+      toUInt8(max(pending) > 0) AS appended
+    FROM call_versions
     GROUP BY session_id
   ),
   candidate_keys AS (
@@ -295,7 +317,7 @@ function skillEvidenceQuery(period: SkillPeriod) {
     GROUP BY session_id
   )
 SELECT if(empty(counts.session_id), reads.session_id, counts.session_id) AS sessionId,
-  greatest(counts.callsObserved, length(${period === "all" ? `arrayFilter(c -> c.2 >= {from:Int64}, reads.candidates)` : "reads.candidates"})) AS callsObserved,
+  counts.callsObserved AS callsObserved,
   reads.candidates AS candidates, toUInt8(0) AS changed,
   CAST(NULL AS Nullable(String)) AS payload, counts.appended AS appended, CAST(NULL AS Nullable(String)) AS transcript
 FROM call_counts AS counts FULL JOIN read_candidates AS reads ON counts.session_id = reads.session_id
@@ -336,9 +358,10 @@ const int = z
   .pipe(z.int());
 const flag = z.union([z.literal(0), z.literal(1)]);
 const transcriptStateSchema = z.enum(["present", "loading", "absent", "changed"]);
-const subagentRow = z.object({ sessionId: z.string().min(1), role: text, total: int });
-const transcriptSubagentRow = subagentRow.extend({
+const subagentRow = z.object({
   sessionId: z.string(),
+  role: text,
+  total: int.nullable(),
   transcript: transcriptStateSchema.nullable(),
   loading: flag,
 });
@@ -481,7 +504,9 @@ export async function readSessionSkills(
     };
   }
   if (!transcript) throw new Error("Missing session transcript status");
-  const transcriptIssue = skillTranscriptIssue(changed ? "changed" : transcript);
+  const transcriptIssue = skillTranscriptIssue(
+    changed ? "changed" : appended ? "loading" : transcript
+  );
   const present = transcriptIssue === null;
   return {
     ...(transcriptIssue ? { transcriptIssue } : {}),

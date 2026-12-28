@@ -7,7 +7,6 @@ import {
   type SkillRead,
   skillSubagentsLoadingSource,
   skillSubagentsSchema,
-  skillSubagentsUnknown,
   skillTranscriptCoverage,
   unmatchedSkillOffers,
   workflowSkillSessionsSchema,
@@ -325,7 +324,7 @@ function SkillSubagents({
   if (query.error)
     return (
       <p className="ins-note">
-        {query.error instanceof ActivityReadError && query.error.code === skillSubagentsUnknown
+        {query.error instanceof ActivityReadError
           ? `Subagents unknown. ${query.error.message}`
           : "The subagent list could not be checked."}
       </p>

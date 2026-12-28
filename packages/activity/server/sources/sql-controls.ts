@@ -420,24 +420,37 @@ function readClickHouse(tq: string, sql: string) {
 export async function verifySkillTranscriptCoverage(read: (sql: string) => string) {
   const committedAt = time(sqlCut.observedAt - at - 1);
   const cutoff = time(sqlCut.observedAt - at);
+  const publishedVersion = sqlCut.observedAt * 1000;
   const relations = {
     "transcripts.loads": `values('host String, batch Int32, loaded_at DateTime64(3)',
-      ('${h}',1,${committedAt}), ('${h}',2,${cutoff}), ('${other}',1,${committedAt}))`,
+      ('${h}',1,${committedAt}), ('${h}',2,${cutoff}), ('${h}',4,${committedAt}), ('${other}',1,${committedAt}))`,
     "transcripts.calls": `values('host String, session_id String, batch Int32, started_at Nullable(DateTime64(3))',
-      ('${h}','held',1,${time(10)}))`,
+      ('${h}','held',1,${time(10)}), ('${h}','append-only',2,${time(10)}),
+      ('${h}','earlier-call',1,${time(-1)}), ('${h}','replaced-file',1,${time(10)}))`,
     "transcripts.tool_calls": `values('host String, session_id String, call_id String, raw_file String, tool Nullable(String), command Nullable(String), started_at Nullable(DateTime64(3)), ended_at Nullable(DateTime64(3)), is_error Nullable(Bool), exit_code Nullable(Int64), is_async Nullable(Bool), result_line Nullable(Int64), batch Int32, rev Int32',
-      ('${h}','held','read','fixture.jsonl','read','{"path":"skill://fixture"}',${time(10)},${time(11)},false,NULL,false,2,1,1))`,
+      ('${h}','held','read','fixture.jsonl','read','{"path":"skill://fixture"}',${time(10)},${time(11)},false,NULL,false,2,1,1),
+      ('${h}','append-only','append','fixture.jsonl','ordinary','',${time(10)},NULL,NULL,NULL,NULL,NULL,2,1),
+      ('${h}','earlier-call','earlier','fixture.jsonl','ordinary','',${time(-1)},NULL,NULL,NULL,NULL,NULL,1,1),
+      ('${h}','replaced-file','old','fixture.jsonl','ordinary','',${time(10)},NULL,NULL,NULL,NULL,NULL,1,1))`,
     "transcripts.messages": `values('host String, session_id String, batch Int32, ts Nullable(DateTime64(3)), kind String, text String, raw_file String, raw_line Int64, tool_call_id Nullable(String)',
       ('${h}','held',1,${time(11)},'tool_result','[Skill file: /fixture/SKILL.md]','fixture.jsonl',2,'read'))`,
-    "transcripts.resets":
-      "values('host String, batch Int32, session_id String, scope Nullable(String), raw_file String', ('other',1,'spare',NULL,'fixture.jsonl'))",
+    "transcripts.resets": `values('host String, batch Int32, session_id String, scope Nullable(String), raw_file String',
+      ('${h}',4,'replaced-file',NULL,'fixture.jsonl'))`,
     "transcripts.system_prompts":
       "values('host String, session_id String, raw_file String, ts Nullable(DateTime64(3)), kind String, block_index Int32, payload String, batch Int32', ('other','spare','fixture.jsonl',NULL,'none',0,'',1))",
+    "events.issue_sessions": `values('issue_key String, host String, session_id String, parent_session Nullable(String), role String, started_at Nullable(DateTime64(3)), is_deleted UInt8, version UInt64',
+      ('DEMO-6','${h}','retained-link','issue-parent','tester',${time(10)},0,${publishedVersion - 1}),
+      ('DEMO-6','${h}','retained-link','other-parent','reviewer',${time(10)},0,${publishedVersion}),
+      ('DEMO-6','${h}','deleted-link','issue-parent','tester',${time(10)},0,${publishedVersion - 2}),
+      ('DEMO-6','${h}','deleted-link','issue-parent','tester',${time(10)},1,${publishedVersion - 1}))`,
   };
   let retainOlder = true;
   const store: StoreReader = async function* (sql, params, decode) {
     const sessions = `values('host String, session_id String, batch Int32, parent_session Nullable(String), role Nullable(String), started_at DateTime64(3)',
       ('${h}','silent',1,NULL,NULL,${time(10)}),
+      ('${h}','append-only',1,NULL,NULL,${time(10)}),
+      ('${h}','earlier-call',1,NULL,NULL,${time(-1)}),
+      ('${h}','replaced-file',1,NULL,NULL,${time(10)}),
       ('${other}','wrong-host',1,NULL,NULL,${time(10)}),
       ('${h}','held',2,NULL,NULL,${time(10)}),
       ('${h}','uncommitted',3,NULL,NULL,${time(10)}),
@@ -474,6 +487,16 @@ export async function verifySkillTranscriptCoverage(read: (sql: string) => strin
     const evidence = await readSessionSkills(store, { ...selection, session }, signal);
     assert.equal(evidence.sessions[0].callsObserved, count, session);
     assert.equal(evidence.transcriptIssue?.source, reason, session);
+  }
+  for (const [session, period, count, reason] of [
+    ["append-only", "window", null, "skill transcript loading"],
+    ["earlier-call", "before", 1, undefined],
+    ["earlier-call", "window", 0, undefined],
+    ["replaced-file", "window", 0, undefined],
+  ] as const) {
+    const evidence = await readSessionSkills(store, { ...selection, session }, signal, period);
+    assert.equal(evidence.sessions[0].callsObserved, count, `${session}/${period}`);
+    assert.equal(evidence.transcriptIssue?.source, reason, `${session}/${period}`);
   }
   for (const retain of [true, false]) {
     retainOlder = retain;
@@ -515,7 +538,23 @@ export async function verifySkillTranscriptCoverage(read: (sql: string) => strin
     mixed.rows.map(({ sessionId }) => sessionId),
     ["confirmed-child"]
   );
-  console.log("skill transcript control: host, cutoff, retained reads and loading child pages");
+  const issueChildren = {
+    ...selection,
+    issue: "DEMO-6",
+    session: "issue-parent",
+    child: "",
+    limit: 20,
+  };
+  const first = await readSkillSubagents(store, { ...issueChildren, offset: 0 }, signal);
+  assert.deepEqual(
+    first.rows.map(({ sessionId, role }) => [sessionId, role]),
+    [["retained-link", "tester"]]
+  );
+  assert.equal(first.total, 1);
+  const pastEnd = await readSkillSubagents(store, { ...issueChildren, offset: 20 }, signal);
+  assert.deepEqual(pastEnd.rows, []);
+  assert.equal(pastEnd.total, 1);
+  console.log("skill transcript control: host, cutoff, retained reads, and child pages");
 }
 
 if (import.meta.main) {
@@ -568,6 +607,9 @@ if (import.meta.main) {
       ('${other}','visit-only',2,'Same ID on another host',NULL,NULL,NULL,${time(10)},${time(700)}),
       ('${h}','check-only',1,'Check only',NULL,NULL,NULL,${time(10)},${time(700)}),
       ('${h}','${s}',1,'Mapped',NULL,NULL,NULL,${time(10)},${time(700)}))`,
+    "events.issue_sessions": `values('issue_key String, host String, session_id String, is_deleted UInt8, version UInt64',
+      ('DEMO-1','${h}','${s}',0,${sqlCut.observedAt * 1000 - 1}),
+      ('DEMO-1','${h}','${s}',1,${sqlCut.observedAt * 1000}))`,
   };
   const visitMembers = readClickHouse(
     tq,

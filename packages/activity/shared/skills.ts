@@ -47,7 +47,7 @@ const skillTranscriptCoverageSchema = coverageSchema.extend({
 
 export type SkillTranscriptSource = z.infer<typeof skillTranscriptSourceSchema>;
 export const skillSubagentsLoadingSource = "skill subagents loading";
-export const skillSubagentsUnknown = "skill_subagents_unknown";
+export const skillSubagentsLoadingCode = "skill_subagents_loading";
 
 const sessionSkillReadsSchema = z.strictObject({
   sessionId: z.string().min(1),
@@ -66,9 +66,7 @@ const sessionSkillReadsSchema = z.strictObject({
   appended: z
     .literal(true)
     .optional()
-    .describe(
-      "The transcript grew after the selected generation. Unmatched offers remain unknown."
-    ),
+    .describe("The store has call rows outside the selected generation's commit cutoff."),
   reads: z.array(skillReadSchema),
   earlierReads: z
     .array(skillReadSchema)

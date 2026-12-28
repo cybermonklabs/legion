@@ -1,31 +1,44 @@
 # Skill evidence in the Timeline
 
 The Skills tab reads evidence for the selected session and host at the Timeline generation's observation cutoff.
-For `GET /api/timeline/skills`, a transcript committed before the cutoff can have `callsObserved: 0` and no skill reads.
+By default, `GET /api/timeline/skills` counts calls in `[from, to)` and reports earlier reads separately.
+`period=window` limits evidence to `[from, to)`.
+`period=before` counts calls that started before `from`.
+The count uses the latest retained, committed version of each call and excludes records removed by a committed file reset.
+An available transcript with no calls in the requested count interval has `callsObserved: 0`.
 When the count is `null`, exactly one `receipt.coverage` entry names the requested host and gives the reason in `detail`.
 
 - `skill transcript absent` means the store has no session row for that host and session.
 
-- `skill transcript loading` means a batch for the session did not commit before the cutoff, even if the store still holds an older session row.
+- `skill transcript loading` means a retained session row, or a call row in the requested evidence period, belongs to a batch outside the commit cutoff.
+  An earlier pending call makes the default request incomplete because the default includes earlier skill evidence.
 
 - `skill transcript changed` means a reset batch has yet to commit at the cutoff or the transcript was invalidated at or after the cutoff.
 
 Issue links and host coverage can remain available while the requested transcript is unavailable.
-An append preserves confirmed reads from committed batches and leaves unmatched offers unknown.
-If a session row is absent or loading, committed reads can still be visible, and the count, offer inventory and completeness of the earlier reads are unknown.
-A reset or invalidation clears the affected transcript's skill evidence.
+Loading transcripts can still show confirmed reads from committed records.
+The call count and the offer inventory remain unknown.
+An unknown count also means the earlier read list can be incomplete.
+The `skill transcript changed` state clears the affected session's skill evidence.
 The Timeline's selected session supplies its worker role when available.
 An absent role stays unknown.
 
 `GET /api/timeline/skill-subagents` lists direct children by role and session ID, up to 20 per page.
-An issue-backed list uses the issue session map and remains readable when the selected transcript is unavailable.
-An experiment list uses retained transcript metadata and counts visible children in `total`.
-The list keeps those children when another child's transcript metadata is still loading and adds a `skill subagents loading` coverage entry with state `partial`.
-A child's earlier committed row can still establish its link and role while a replacement batch is loading.
-If that earlier row is gone and its replacement is still loading, the child is omitted and the receipt marks the list incomplete.
-If the parent transcript is unavailable, the list can still show visible children with the appropriate `skill transcript` reason and state `partial`.
-If the list has no visible children and either the parent transcript is unavailable or a child batch is still loading, the route returns HTTP 409 with `skill_subagents_unknown` and a reason.
-Opening a child checks that child's own transcript evidence.
+Both lists include direct children that began before `to` or have no recorded start.
+They include children that finished before `from`.
+An issue-backed list reads the retained issue map at the cutoff.
+The store can remove older link versions when it merges the rows.
+The reader can only use versions still retained.
+The `total` counts the matching children before pagination, even on a page with no rows.
+An experiment list uses retained transcript metadata.
+When a child batch is pending or the selected host has no known import boundary, confirmed children remain visible with a `skill subagents loading` entry.
+A partial list also carries the parent's transcript reason when its own transcript is unavailable.
+A hold can hide new links on the host while committed records still establish a count for a specific transcript.
+A retained committed child row can establish the link and role while a replacement waits.
+When the list has no visible children and coverage is incomplete, the route returns HTTP 409 without a total.
+A parent transcript problem uses `skill_transcript_absent`, `skill_transcript_loading`, or `skill_transcript_changed`.
+Incomplete child coverage uses `skill_subagents_loading`.
+Both Skills endpoints return `skill_subagents_loading` when a pending transcript row names a verified experiment parent and no committed row verifies that child's link.
 
 The issue inspector's **Workflow skills** tab finds sessions named in the issue's workflow visits.
 It resolves hosts from committed transcripts and shows sessions missing from the issue session map.
