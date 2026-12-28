@@ -638,12 +638,26 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 		return nil, err
 	}
 	if query.list.checked {
-		rows, err := q.Query(ctx, statement+edgeRowsOrder, plannedWithValues(args)...)
-		if err != nil {
+		_, inTransaction := q.(pgx.Tx)
+		var edges []edgeRow
+		batch := &pgx.Batch{}
+		if !inTransaction {
+			store.QueueExec(batch, "begin the checked edge read", "begin transaction read only")
+		}
+		store.QueueExec(batch, "plan the checked edge read generically", "set local plan_cache_mode = force_generic_plan")
+		batch.Queue(statement+edgeRowsOrder, args...).Query(func(rows pgx.Rows) error {
+			edges, err = scanEdgeRows(rows)
+			return err
+		})
+		if inTransaction {
+			store.QueueExec(batch, "restore the plan mode after the checked edge read", "reset plan_cache_mode")
+		} else {
+			store.QueueExec(batch, "end the checked edge read", "rollback")
+		}
+		if err := q.SendBatch(ctx, batch).Close(); err != nil {
 			return nil, fmt.Errorf("read graph edges: %w", err)
 		}
-		defer rows.Close()
-		return scanEdgeRows(rows)
+		return edges, nil
 	}
 	var edges []edgeRow
 	batch := &pgx.Batch{}
