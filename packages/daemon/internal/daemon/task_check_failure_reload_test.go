@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -437,5 +438,46 @@ func reloadFailureSnapshot(project, issue string, c reloadFailureCase, failed bo
 		"tasks": slots, "attempts": attempts, "failure_rounds": []any{},
 		"checks": sets, "pull_requests": pulls,
 		"defects": []any{}, "ci_failures": []any{},
+	}
+}
+
+func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	w := &workflowRuntime{pool: st.Pool(), records: record.NewStore(), bootStore: st, log: quietLogger()}
+	task := dispatch.WorkflowTask{ID: "work", Role: "implementer", Repository: liveRepo, PullRequest: reloadFailurePull}
+	pull := dispatch.WorkflowPull{Repository: liveRepo, Number: reloadFailurePull, Head: reloadFailureHead, State: "open"}
+	snapshot := dispatch.WorkflowSnapshot{
+		Issue: custodyTestIssue, Open: true, Plan: &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{task}},
+		Tasks:        []dispatch.WorkflowTaskSlot{{ID: task.ID, Key: task.ID, Role: task.Role}},
+		PullRequests: []dispatch.WorkflowPull{pull},
+		Checks: []dispatch.WorkflowCheckSet{{Repository: pull.Repository, Head: pull.Head, Current: true, Serial: 1,
+			Checks: []dispatch.WorkflowCheck{{ID: reloadFailureCheck, State: "no", Reason: "no_result", CI: "skipped", Cursor: 1}}}},
+	}
+	notices := func() []string {
+		t.Helper()
+		var messages []string
+		err := st.Pool().QueryRow(ctx, `select array(select payload->>'body' from outbox where issue = $1 and kind = $2 order by id)`,
+			snapshot.Issue, string(record.OutboxKindRoleMessage)).Scan(&messages)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return messages
+	}
+	if err := w.tellTaskCheckFailures(ctx, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if got := notices(); len(got) != 0 {
+		t.Fatalf("the skipped check queued %q, want no notices", got)
+	}
+	snapshot.Checks[0].Serial = 2
+	snapshot.Checks[0].Checks[0] = dispatch.WorkflowCheck{ID: reloadFailureCheck, State: "no", Reason: "fail", CI: "failure", Cursor: 2}
+	if err := w.tellTaskCheckFailures(ctx, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("The CI job for check %q failed for %s#%d at %s.", reloadFailureCheck, pull.Repository, pull.Number, pull.Head)
+	if got := notices(); len(got) != 1 || !strings.HasPrefix(got[0], want) {
+		t.Fatalf("the failed check queued %q, want a notice beginning %q", got, want)
 	}
 }
