@@ -36,6 +36,7 @@ type listenerFrames struct {
 type listenerRequest struct {
 	Method string `json:"method"`
 	Target string `json:"target"`
+	Reads  string `json:"reads,omitempty"`
 	Body   string `json:"body,omitempty"`
 }
 
@@ -52,7 +53,12 @@ func clientRequests(t *testing.T) map[string]listenerRequest {
 		if err != nil {
 			t.Errorf("read the request to %s: %v", r.URL, err)
 		}
-		made <- listenerRequest{Method: r.Method, Target: r.URL.RequestURI(), Body: string(body)}
+		request := listenerRequest{Method: r.Method, Target: r.URL.RequestURI(), Reads: r.Header.Get(listenerwire.ReadsHeader), Body: string(body)}
+		select {
+		case made <- request:
+		default:
+			t.Errorf("the client made a second request for one call: %+v", request)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodGet {
 			_, _ = w.Write([]byte(`{"session_id":"` + requestTarget + `","title":"target","machine_id":"test-machine"}`))
@@ -74,6 +80,10 @@ func clientRequests(t *testing.T) map[string]listenerRequest {
 			_, err := client.SessionIncludingStopped(t.Context(), requestTarget)
 			return err
 		},
+		"the lookup of a role": func() error {
+			_, err := client.Role(t.Context(), requestRole)
+			return err
+		},
 		"a send": func() error {
 			_, err := client.Send(t.Context(), SendInput{TargetSession: requestTarget, Message: "a send", Payload: frame, IdempotencyKey: "fixture-send:steer"})
 			return err
@@ -89,7 +99,8 @@ func clientRequests(t *testing.T) map[string]listenerRequest {
 				Delivery any         `json:"delivery"`
 			}{frameAPIEvent("", "message.created", frameMessagePayload("", body, "session:"+requestTarget)), map[string]any{"attempt": 1, "mode": "steer"}})
 			_, err := client.Send(t.Context(), SendInput{TargetSession: requestTarget, Message: body, Payload: json.RawMessage(direct),
-				IdempotencyKey: frameMessage + ":steer", DirectSend: &listenerwire.DirectSend{MessageID: frameMessage, Attempt: 1}})
+				IdempotencyKey: frameMessage + ":steer", ExpectsReply: contracts.ExpectsReplyOptional,
+				DirectSend: &listenerwire.DirectSend{MessageID: frameMessage, Attempt: 1}})
 			return err
 		},
 	} {
@@ -255,14 +266,9 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 		frameAPIEvent("PRIV-1", "message.created", frameMessagePayload("PRIV-1", "PRIV's message", target)), mention, "m-1:steer", "")
 	frames["control: the token's project's document event on the document's topic"] = routedFrame(t,
 		frameDocumentEvent("PRIV", "artifact.updated", map[string]any{"version": 2}), "notifications.dispatch.document.PRIV.spec.artifact.updated", "", "")
-	for _, p := range []string{"OTHER", "INFRA"} {
-		frames["owner route: "+p+"'s issue event"] = routedFrame(t,
-			frameIssueEvent(p, "comment.created", frameCommentPayload(p+"-1", p+"'s comment")), own, "", "")
-	}
-	frames["role forward: PRIV's issue event on a lane naming no project"] = routedFrame(t,
-		frameIssueEvent("PRIV", "comment.created", frameCommentPayload("PRIV-1", "PRIV's comment")), contracts.RoleTopicPrefix+"lead-reviewer",
-		contracts.RoleForwardDedupeKey(contracts.Envelope{DedupeKey: "dispatch-41"}, frameSession), "")
-	contradictory := frameIssueEvent("PRIV", "comment.created", frameCommentPayload("PRIV-1", "PRIV's comment"))
+	frames["owner route: INFRA's issue event"] = routedFrame(t,
+		frameIssueEvent("INFRA", "comment.created", frameCommentPayload("INFRA-1", "INFRA's comment")), own, "", "")
+	contradictory := frameIssueEvent("PRIV", "comment.created", frameCommentPayload("PRIV-1", "private"))
 	infraKey := "INFRA-1"
 	contradictory.IssueKey = &infraKey
 	frames["a Dispatch event of PRIV whose issue key is INFRA's"] = routedFrame(t, contradictory, own, "", "")

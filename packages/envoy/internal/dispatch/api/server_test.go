@@ -374,13 +374,15 @@ func withAdmittedCaller(t testing.TB, served *server, request *http.Request) *ht
 	return request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: actor, human: human}))
 }
 
+const testEnvoyAccountToken = "dispatch-test-account-token"
+
 func testEnvoyAccountTokenFile(t testing.TB, envoyURL string) string {
 	t.Helper()
 	if envoyURL == "" {
 		return ""
 	}
 	path := filepath.Join(t.TempDir(), "envoy-account-token")
-	if err := os.WriteFile(path, []byte("dispatch-test-account-token\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(testEnvoyAccountToken+"\n"), 0o600); err != nil {
 		t.Fatalf("write Dispatch's test account token: %v", err)
 	}
 	return path

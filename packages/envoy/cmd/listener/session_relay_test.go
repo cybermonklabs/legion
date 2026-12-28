@@ -1123,16 +1123,22 @@ func testDelayedDirectSend(t *testing.T, withholdFirstCopy bool) {
 	resume := sentAt.Add(backoff)
 	fake.AwaitArmedAt(t, "the relay's first pause backoff", resume)
 
+	read := httptest.NewRecorder()
+	routes.ServeHTTP(read, dispatchsRequest(t, "a delivery's read of a session by its id", sessionID, "", "", "Bearer "+token))
+	var found listenerwire.SessionInfo
+	if err := json.Unmarshal(read.Body.Bytes(), &found); err != nil || read.Code != http.StatusOK || found.SessionID != sessionID ||
+		found.State != session.Live || !slices.Equal(found.Capabilities, dispatchModes) {
+		t.Fatalf("Dispatch's read of the session whose relay is paused: status=%d body=%s (%v), want 200 naming it live, with the modes %v", read.Code, read.Body.String(), err, dispatchModes)
+	}
 	stored := httptest.NewRecorder()
 	routes.ServeHTTP(stored, dispatchsRequest(t, send, sessionID, "", "", "Bearer "+token))
 	if stored.Code != http.StatusOK {
 		t.Fatalf("store the Send: status=%d body=%s", stored.Code, stored.Body.String())
 	}
-	var answer struct {
-		EventID string `json:"event_id"`
-	}
-	if err := json.Unmarshal(stored.Body.Bytes(), &answer); err != nil || answer.EventID == "" {
-		t.Fatalf("the listener stored the Send with %s, want its envelope id (%v)", stored.Body.String(), err)
+	var answer listenerwire.SendResponse
+	if err := json.Unmarshal(stored.Body.Bytes(), &answer); err != nil || answer.EventID == "" ||
+		answer.Recipient != sessionID || answer.State != sessionStateConnected {
+		t.Fatalf("the listener stored the Send with %s, want its envelope id and the session, whose relay is paused, connected (%v)", stored.Body.String(), err)
 	}
 	envelopeID := answer.EventID
 	if standIn.probed.Load() == 0 {
@@ -1214,6 +1220,9 @@ func testDelayedDirectSend(t *testing.T, withholdFirstCopy bool) {
 	cancel()
 	if err != nil || at.IsZero() || event != envelopeID {
 		t.Fatalf("first handling proof missing for the delayed Send %s: event %q, error %v", envelopeID, event, err)
+	}
+	if age := time.Since(at); age < 0 || age > time.Minute {
+		t.Fatalf("the first handling of the delayed Send is dated %s, %s ago: Dispatch accepts it only as handled in the last minute", at, age)
 	}
 	standIn.reply(frame, bus.RelayReplyDone)
 }

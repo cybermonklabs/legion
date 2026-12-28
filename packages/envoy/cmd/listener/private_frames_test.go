@@ -178,9 +178,9 @@ func TestPrivateProjectFramesOnAnAgentSubjectAreWithheld(t *testing.T) {
 		{"ambiguous role mark on the session's own Dispatch form", "notifications.dispatch.agent.INFRA." + payloadSession,
 			[]byte(`{"topic":"` + own + `","role":"","Role":"legion-priv-priv-1-tester"}`), frameDrop},
 		{"forwarded issue", own, []byte(`{"topic":"notifications.dispatch.issue.PRIV.PRIV-1.comment.created"}`), frameDrop},
-		{"Dispatch issue", own, dispatchFrame(t, "owner route: PRIV's issue event"), frameDrop},
-		{"Dispatch issue on a lane naming no project", freeLane, dispatchFrame(t, "role forward: PRIV's issue event on a lane naming no project"), frameDrop},
-		{"public Dispatch issue", own, dispatchFrame(t, "owner route: PUB's issue event"), framePass},
+		{"Dispatch issue", own, dispatchComment(t, "PRIV", "private", own, ""), frameDrop},
+		{"Dispatch issue on a lane naming no project", freeLane, dispatchComment(t, "PRIV", "private", freeLane, ""), frameDrop},
+		{"public Dispatch issue", own, dispatchComment(t, "PUB", "public", own, ""), framePass},
 		{"the token's role", own, []byte(`{"topic":"notifications.role.INFRA.lead-reviewer"}`), framePass},
 		{"a person's message in its own conversation", own, person, framePass},
 		{"a direct send", own, []byte(`{"topic":"` + own + `","source":"agent","payload":"{\"project\":\"PRIV\"}"}`), framePass},
@@ -307,7 +307,7 @@ func TestARoleClaimedWhileItsProjectWasPublicHandsNothingOnceItIsPrivate(t *test
 				}
 				return item.EventID
 			}
-			dispatched := stored(dispatchFrame(t, "owner route: PRIV's issue event"))
+			dispatched := stored(dispatchComment(t, "PRIV", "private", own, ""))
 			person := stored(dispatchFrame(t, "a person's message in the session's own conversation"))
 			marker, _ := rig.storeEvent(t, infraEvent)
 			want := []string{published.EventID, dispatched, person, marker.EventID}
@@ -363,6 +363,9 @@ func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
 			if frames[0].item.EventID != child.EventID || frames[1].item.EventID != marker.EventID {
 				t.Errorf("the subscriber naming both projects received %s then %s, want the child's event %s then the marker %s",
 					frames[0].item.EventID, frames[1].item.EventID, child.EventID, marker.EventID)
+			}
+			if got := frames[0].item.Payload; got != child.Payload {
+				t.Errorf("the subscriber naming both projects received the child's event with the payload %s, want it as Dispatch wrote it: %s", got, child.Payload)
 			}
 		})
 	}

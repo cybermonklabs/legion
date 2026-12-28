@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -14,7 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func roleRouteListener(t *testing.T, rig *listenerRig) (http.Handler, clusterIssuer, *ciphertokentest.StubBroker, *ciphertokentest.Caller) {
@@ -52,6 +56,14 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		holder := rig.register(t, "ses_route_continues", "Holder")
 		rig.claim(t, holder.id, role)
 		rig.crash(t, holder)
+		looked := rig.dispatchRequest(t, "the lookup of a role", "", role)
+		var lapsed listenerwire.RoleRefusal
+		if looked.Code != http.StatusNotFound || json.Unmarshal(looked.Body.Bytes(), &lapsed) != nil ||
+			lapsed.Holder != holder.id || lapsed.HolderState != session.Unresponsive {
+			t.Fatalf("the cold listener answered Dispatch's lookup of %s, whose holder crashed, with %d %s, want 404 naming %s unresponsive",
+				role, looked.Code, looked.Body.String(), holder.id)
+		}
+		requireFoundIn(t, holder, rig.dispatchRequest(t, "the read of a session by its id", holder.id, ""), session.Unresponsive)
 		texts := []string{"Continues message", "Continues mention"}
 		for _, text := range texts {
 			sent := httptest.NewRecorder()
@@ -80,6 +92,14 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		const role = "route-principal"
 		holder := rig.register(t, "ses_route_principal", "Holder")
 		rig.claim(t, holder.id, role)
+		looked := httptest.NewRecorder()
+		listener.ServeHTTP(looked, dispatchsRequest(t, "the lookup of a role", "", role, "", "Bearer "+issuer.token(t, rigDispatchPrincipal)))
+		var held listenerwire.RoleHolder
+		if looked.Code != http.StatusOK || json.Unmarshal(looked.Body.Bytes(), &held) != nil ||
+			held.Holder != holder.id || held.HolderState != session.Live || !slices.Equal(held.Capabilities, dispatchModes) {
+			t.Fatalf("the cold listener answered Dispatch's lookup of %s with %d %s, want 200 naming %s live, with the modes %v",
+				role, looked.Code, looked.Body.String(), holder.id, dispatchModes)
+		}
 
 		const session = "ses_route_principal_caller"
 		broker.Says("session-broker-token", sessionAnswer(session, "ada@example.com", caller.JKT()))
@@ -122,6 +142,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		if first.Code != http.StatusOK {
 			t.Fatalf("Dispatch's send on the first token: status %d %s, want 200", first.Code, first.Body.String())
 		}
+		requireSent(t, holder, first)
 		rotated := issuer.issuer.Claims(rigDispatchPrincipal, listenerTestAudience)
 		rotated["exp"] = expiry.Add(time.Hour).Unix()
 		rotatedToken := issuer.issuer.Mint(t, issuer.key, rotated)
@@ -134,6 +155,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		if second.Code != http.StatusOK {
 			t.Fatalf("Dispatch's send on the rotated token after the first expired: status %d %s, want 200", second.Code, second.Body.String())
 		}
+		requireSent(t, holder, second)
 		texts := []string{before, after}
 		receivedOnce(t, holder, role, rig.heard(t, holder, texts), texts...)
 	})

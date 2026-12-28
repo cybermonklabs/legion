@@ -202,6 +202,9 @@ func dispatchsRequest(t *testing.T, name, target, role, text, authorize string) 
 		t.Fatalf("%s holds no request %q", dispatchFramesFile, name)
 	}
 	path := strings.Replace(made.Target, "/"+dispatchRequestTarget, "/"+target, 1)
+	if role != "" {
+		path = strings.Replace(path, "/"+dispatchRequestRole, "/"+role, 1)
+	}
 	var body io.Reader
 	if made.Body != "" {
 		var fields map[string]any
@@ -230,6 +233,9 @@ func dispatchsRequest(t *testing.T, name, target, role, text, authorize string) 
 	request := httptest.NewRequestWithContext(testwait.Context(t), made.Method, path, body)
 	request.Host = "127.0.0.1:9020"
 	request.Header.Set("Content-Type", "application/json")
+	if made.Reads != "" {
+		request.Header.Set(listenerwire.ReadsHeader, made.Reads)
+	}
 	if authorize != "" {
 		request.Header.Set("Authorization", authorize)
 	}

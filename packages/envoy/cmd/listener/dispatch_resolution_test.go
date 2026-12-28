@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,10 +17,13 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
+
+var dispatchModes = []string{"aside", "btw", "steer"}
 
 func sendText(t *testing.T, name string) string {
 	t.Helper()
@@ -34,28 +38,33 @@ func sendText(t *testing.T, name string) string {
 
 func requireFound(t *testing.T, s *rigSession, answer *httptest.ResponseRecorder) {
 	t.Helper()
+	requireFoundIn(t, s, answer, session.Live)
+}
+
+func requireFoundIn(t *testing.T, s *rigSession, answer *httptest.ResponseRecorder, state session.State) {
+	t.Helper()
 	var info listenerwire.SessionInfo
-	if answer.Code != http.StatusOK || json.Unmarshal(answer.Body.Bytes(), &info) != nil || info.SessionID != s.id || info.Title != s.title {
-		t.Fatalf("the cold listener answered Dispatch's read of %s with %d %s, want 200 naming it and its title %q",
-			s.id, answer.Code, answer.Body.String(), s.title)
+	if answer.Code != http.StatusOK || json.Unmarshal(answer.Body.Bytes(), &info) != nil || info.SessionID != s.id || info.Title != s.title ||
+		info.State != state || !slices.Equal(info.Capabilities, dispatchModes) {
+		t.Fatalf("the cold listener answered Dispatch's read of %s with %d %s, want 200 naming it %s, with its title %q and the modes %v",
+			s.id, answer.Code, answer.Body.String(), state, s.title, dispatchModes)
 	}
 }
 
 func requireSent(t *testing.T, s *rigSession, answer *httptest.ResponseRecorder) {
 	t.Helper()
-	var sent struct {
-		Recipient string `json:"recipient"`
-	}
-	if answer.Code != http.StatusOK || json.Unmarshal(answer.Body.Bytes(), &sent) != nil || sent.Recipient != s.id {
-		t.Fatalf("the cold listener answered Dispatch's send to %s with %d %s, want 200 naming it", s.id, answer.Code, answer.Body.String())
+	var sent listenerwire.SendResponse
+	if answer.Code != http.StatusOK || json.Unmarshal(answer.Body.Bytes(), &sent) != nil || sent.Recipient != s.id || sent.State != sessionStateConnected {
+		t.Fatalf("the cold listener answered Dispatch's send to %s with %d %s, want 200 naming it as connected: Dispatch records any other send as queued", s.id, answer.Code, answer.Body.String())
 	}
 }
+
 func TestDispatchMentionResolvesASessionTheCacheHasNotRefilled(t *testing.T) {
 	t.Parallel()
 	rig := newListenerRig(t, nil)
 	planner := rig.registerSession(t, "ses_planner", "Planner")
 
-	requireFound(t, planner, rig.dispatchRequest(t, "the read of a session by its id", planner.id, ""))
+	requireFound(t, planner, rig.dispatchRequest(t, "a delivery's read of a session by its id", planner.id, ""))
 	requireSent(t, planner, rig.dispatchRequest(t, "a send", planner.id, ""))
 	if text, frame := sendText(t, "a send"), planner.awaitFrame(t); !strings.Contains(frame, text) {
 		t.Fatalf("the frame %s received = %q, want the send's message %q", planner.id, frame, text)
@@ -70,7 +79,7 @@ func TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled(t *testing.T) {
 
 	text := sendText(t, "a send")
 	for _, live := range []*rigSession{planner, tester} {
-		requireFound(t, live, rig.dispatchRequest(t, "the read of a session by its id", live.id, ""))
+		requireFound(t, live, rig.dispatchRequest(t, "a delivery's read of a session by its id", live.id, ""))
 		requireSent(t, live, rig.dispatchRequest(t, "a send", live.id, ""))
 	}
 	for _, live := range []*rigSession{planner, tester} {
@@ -82,6 +91,11 @@ func TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled(t *testing.T) {
 
 const stalledReadAnswers = "testdata/stalled-session-read-answer.json"
 
+type stalledAnswer struct {
+	sentAnswer
+	AnsweredAfter string `json:"answered_after"`
+}
+
 func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
@@ -90,11 +104,14 @@ func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
 	tester := rig.registerSession(t, "ses_tester", "Tester")
 	stallSessionReads(t, rig.cold.consumers, rig.cold.sessions)
 
-	var answer sentAnswer
+	var answer stalledAnswer
 	for _, s := range []*rigSession{planner, tester} {
 		answered := make(chan *httptest.ResponseRecorder, 1)
-		go func() { answered <- rig.dispatchRequest(t, "the read of a session by its id", s.id, "") }()
-		bound := fake.Now().Add(roleHolderReadTimeout)
+		go func() {
+			answered <- rig.dispatchRequest(t, "a delivery's read of a session by its id", s.id, "")
+		}()
+		began := fake.Now()
+		bound := began.Add(roleHolderReadTimeout)
 		fake.AwaitArmedAt(t, "the cold listener's bound on its read of "+s.id, bound)
 		fake.Set(bound)
 		recorder := testwait.Receive(t, "the cold listener's answer to Dispatch's read of "+s.id, answered)
@@ -102,7 +119,10 @@ func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
 			t.Fatalf("the cold listener answered Dispatch's read of %s, whose record it could not read, %d %s: want neither a session nor its absence",
 				s.id, recorder.Code, recorder.Body.String())
 		}
-		answer = sentAnswer{Status: recorder.Code, RetryAfter: recorder.Header().Get("Retry-After")}
+		answer = stalledAnswer{
+			sentAnswer:    sentAnswer{Status: recorder.Code, RetryAfter: recorder.Header().Get("Retry-After")},
+			AnsweredAfter: fake.Now().Sub(began).String(),
+		}
 		if err := json.Unmarshal(recorder.Body.Bytes(), &answer.Body); err != nil {
 			t.Fatalf("decode the cold listener's answer %s: %v", recorder.Body.String(), err)
 		}
@@ -119,7 +139,7 @@ func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
 			t.Fatalf("write %s: %v", stalledReadAnswers, err)
 		}
 	} else {
-		var held sentAnswer
+		var held stalledAnswer
 		data, err := os.ReadFile(stalledReadAnswers)
 		if err == nil {
 			err = json.Unmarshal(data, &held)
@@ -165,7 +185,7 @@ func (rig *listenerRig) agentWakesStored(t *testing.T, sessionID string) []bus.S
 func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 	t.Parallel()
 	rig := newListenerRig(t, nil)
-	queued := loadDispatchFrames(t).QueuedMessage
+	const body, key = "Pick the release back up.", "5a660655-04ad-4ce0-8a9b-93dd03c412b7:steer"
 
 	for _, tc := range []struct {
 		session string
@@ -185,8 +205,9 @@ func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 				tc.session, read.Code, read.Body.String())
 		}
 
-		item := contracts.AgentSendEnvelope(tc.session, queued.IdempotencyKey, contracts.Message{
-			Source: queued.Source, Text: queued.Text, Payload: queued.Payload, Urgency: queued.Urgency, ExpectsReply: queued.ExpectsReply,
+		payload := payloadOf(t, personsSend(t, tc.session, tc.session, "", body, "", key))
+		item := contracts.AgentSendEnvelope(tc.session, key, contracts.Message{
+			Source: "dispatch", Text: body, Payload: &payload, ExpectsReply: contracts.ExpectsReplyOptional,
 		})
 		if _, err := rig.warm.client.PublishReportingDuplicateWithin(testwait.Context(t), item); err != nil {
 			t.Fatalf("publish Dispatch's queued copy for %s: %v", tc.session, err)

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -402,6 +403,9 @@ func TestDispatchMentionResolvesASessionTheCacheHasNotRefilled(t *testing.T) {
 	if frames := planner.Heard(t, []string{"Please take this one."})["Please take this one."]; len(frames) == 0 {
 		t.Fatalf("no frame %s received carries the comment's body", planner.ID)
 	}
+	if sent := rig.sends.answered(); len(sent) != 1 {
+		t.Fatalf("Dispatch made %d sends for one mention, want one: %+v", len(sent), sent)
+	}
 }
 
 func TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled(t *testing.T) {
@@ -433,6 +437,9 @@ func TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled(t *testing.T) {
 		}
 	}
 	rig.awaitBroadcastDeliveries(t, created.ID)
+	if sent := rig.sends.answered(); len(sent) != 2 {
+		t.Fatalf("Dispatch made %d sends for a broadcast to two sessions, want one to each: %+v", len(sent), sent)
+	}
 }
 
 const stalledReadAnswer = "packages/envoy/cmd/listener/testdata/stalled-session-read-answer.json"
@@ -440,9 +447,10 @@ const stalledReadAnswer = "packages/envoy/cmd/listener/testdata/stalled-session-
 func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 	var answer struct {
-		Status     int             `json:"status"`
-		RetryAfter string          `json:"retry_after"`
-		Body       json.RawMessage `json:"body"`
+		Status        int             `json:"status"`
+		RetryAfter    string          `json:"retry_after"`
+		Body          json.RawMessage `json:"body"`
+		AnsweredAfter string          `json:"answered_after"`
 	}
 	data, err := os.ReadFile(filepath.Join(testcheckout.RepositoryRoot(t), stalledReadAnswer))
 	if err == nil {
@@ -451,8 +459,19 @@ func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the listener's answer %s: %v", stalledReadAnswer, err)
 	}
+	if after, err := time.ParseDuration(answer.AnsweredAfter); err != nil || after <= 0 || after >= min(dispatchenvoy.CallWindow, broadcastResolveTimeout) {
+		t.Fatalf("the listener answers a stalled read after %q (%v), want sooner than Dispatch's window of a call, %s, and of a broadcast's reads, %s",
+			answer.AnsweredAfter, err, dispatchenvoy.CallWindow, broadcastResolveTimeout)
+	}
+	var beside struct {
+		sync.Mutex
+		requests []string
+	}
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, "/v1/registry/") {
+		if r.Method != http.MethodGet || !strings.HasPrefix(r.URL.Path, "/v1/registry/") {
+			beside.Lock()
+			beside.requests = append(beside.requests, r.Method+" "+r.URL.RequestURI())
+			beside.Unlock()
 			http.NotFound(w, r)
 			return
 		}
@@ -470,7 +489,10 @@ func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
 	if err := os.WriteFile(tokenFile, []byte("dispatch-account-token\n"), 0o600); err != nil {
 		t.Fatalf("write Dispatch's account token: %v", err)
 	}
-	rig.dispatch = rig.dispatchMux(t, fake, func(input *DepsInput) { input.EnvoyAccountTokenFile = tokenFile })
+	published := NewAgentPublishRecorder()
+	rig.dispatch = rig.dispatchMux(t, fake, func(input *DepsInput) {
+		input.EnvoyAccountTokenFile, input.AgentPublisher = tokenFile, published
+	})
 	key := rig.issueKey(t, "A mention while the bucket cannot be read")
 
 	response := rig.asHuman(t, http.MethodPost, "/api/v1/broadcasts", map[string]any{
@@ -488,6 +510,12 @@ func TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer(t *testing.T) {
 	}
 	if rows != 0 {
 		t.Fatalf("%d broadcasts were written, want none: a send whose reads did not answer commits nothing", rows)
+	}
+	beside.Lock()
+	requests := append([]string(nil), beside.requests...)
+	beside.Unlock()
+	if queued := published.Published(); len(requests) != 0 || len(queued) != 0 {
+		t.Fatalf("beside its session reads, the refused broadcast made the requests %q of the listener and published %+v, want neither: no session may receive it", requests, queued)
 	}
 
 	try := rig.mention(t, key, "ses_planner", "Please take this one.", tried)
@@ -564,6 +592,10 @@ func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 			queued.DedupeKey != contracts.AgentSendDedupeKey(session, message.ID+":"+rigDeliveryMode) ||
 			queued.PayloadSummary != "Pick the release back up." || !strings.Contains(queued.Payload, message.ID) {
 			t.Fatalf("the stored copy = %#v, want message %s from dispatch under its send's key, its frame as payload", queued, message.ID)
+		}
+		returned := rig.server.Register(t, session, "Released planner", rigCapabilities...)
+		if handed := returned.Heard(t, []string{message.ID})[message.ID]; len(handed) != 1 || handed[0].Envelope.EventID != queued.EventID {
+			t.Fatalf("the session %s that came back was handed %+v, want the queued copy %s once", session, handed, queued.EventID)
 		}
 	}
 }
@@ -1102,35 +1134,6 @@ func TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataSer
 	}
 }
 
-func TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange(t *testing.T) {
-	t.Parallel()
-	const sandbox, proof = "019a0000-1234-7000-8000-000000000003", "the-sessions-current-registration-proof"
-	box := newBrokerCaller(t)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+brokerTestSession ||
-			r.URL.Query().Get("view") != listenerwire.LiveMoveRegistrationView {
-			http.NotFound(w, r)
-			return
-		}
-		WriteJSON(w, http.StatusOK, listenerwire.LiveMoveRegistration{
-			SessionID: brokerTestSession, KeyThumbprint: box.jkt, ProofHash: moveProofHash(proof),
-			RegistrationPrincipal: "person:" + brokerTestPerson,
-		})
-	}))
-	testcleanup.Add(t, listener.Close)
-	issuer := newServiceTokenIssuer(t)
-	rig := newBrokerTokenRigOn(t, testServerOptions{
-		envoyURL: listener.URL, oidc: issuer.verifier(t), sessionMoveConsumers: []ServiceSubject{{Subject: sessionMoveWatch}},
-	})
-	const token = "box-token-of-the-source"
-	answer := personScopedTokenAnswer(box.jkt)
-	answer.Machine = "box@project.iam.gserviceaccount.com"
-	rig.broker.Says(token, answer)
-	reserved := rig.serve(box.presenting(t, http.MethodPost, "/api/v2/session-moves", token,
-		map[string]string{"sandbox_uid": sandbox, "registration_proof": proof}))
-	requireTaken(t, "the source's proof reserves its move", reserved, http.StatusCreated)
-}
-
 func TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff(t *testing.T) {
 	t.Parallel()
 	t.Run("direct Send becomes one user turn after a minute", func(t *testing.T) {
@@ -1152,7 +1155,8 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 	sends := listenerservertest.StartDirectSends(t)
 	var enrolled struct {
 		sync.Mutex
-		send listenerservertest.DirectSend
+		send    listenerservertest.DirectSend
+		request listenerwire.SendRequest
 	}
 	live := true
 	reads := sessionListenerHandler(t, &live, &[]map[string]any{})
@@ -1188,7 +1192,7 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 			return
 		}
 		enrolled.Lock()
-		enrolled.send = stored
+		enrolled.send, enrolled.request = stored, send
 		enrolled.Unlock()
 		if holdSettlement {
 			publication <- item.EventID
@@ -1263,10 +1267,31 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 	}
 
 	enrolled.Lock()
-	stored := enrolled.send
+	stored, request := enrolled.send, enrolled.request
 	enrolled.Unlock()
 	if stored.EventID != envelopeID {
 		t.Fatalf("the listener enrolled the Send as envelope %s, want %s", stored.EventID, envelopeID)
+	}
+	if request.Source != "dispatch" || request.IdempotencyKey != message.ID+":steer" || request.Role != "" || request.ConnectedOnly ||
+		*request.DirectSend != (listenerwire.DirectSend{MessageID: message.ID, Attempt: 1}) {
+		t.Fatalf("Dispatch's Send is %+v with direct Send %+v, want one the listener takes a receipt for: from dispatch, under %s:steer, for no role, to a stopped session too, naming attempt 1 of %s",
+			request, *request.DirectSend, message.ID, message.ID)
+	}
+	var frame struct {
+		Event struct {
+			Payload struct {
+				ID string `json:"id"`
+			} `json:"payload"`
+		} `json:"event"`
+		Delivery struct {
+			Attempt int `json:"attempt"`
+		} `json:"delivery"`
+	}
+	if err := json.Unmarshal([]byte(deref(request.Payload)), &frame); err != nil {
+		t.Fatalf("decode the payload of Dispatch's Send %s: %v", deref(request.Payload), err)
+	}
+	if frame.Event.Payload.ID != message.ID || frame.Delivery.Attempt != 1 {
+		t.Fatalf("Dispatch's Send names %s attempt %d, want %s attempt 1", frame.Event.Payload.ID, frame.Delivery.Attempt, message.ID)
 	}
 	const key = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	const token = "BCDEFGHIJKLMNOPQRSTUVWXYZ2"

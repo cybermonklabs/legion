@@ -157,6 +157,7 @@ func sendAsDispatch(t *testing.T, d *listenerDeps, mux http.Handler, target stri
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set(listenerwire.ReadsHeader, listenerwire.ReadsKeyTaken)
 	type sent struct {
 		answer sentAnswer
 		err    error

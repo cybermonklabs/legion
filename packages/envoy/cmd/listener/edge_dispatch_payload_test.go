@@ -44,6 +44,7 @@ type dispatchFrames struct {
 	Requests map[string]struct {
 		Method string `json:"method"`
 		Target string `json:"target"`
+		Reads  string `json:"reads"`
 		Body   string `json:"body"`
 	} `json:"requests"`
 }
@@ -141,7 +142,6 @@ func withTopic(t *testing.T, frame []byte, topic string) []byte {
 	return []byte(payloadJSON(t, item))
 }
 
-// replacedIn is payload with old, which Dispatch's frame name holds count times, replaced by new.
 func replacedIn(t *testing.T, name, payload, old, new string, count int) string {
 	t.Helper()
 	if got := strings.Count(payload, old); got != count {
@@ -150,10 +150,6 @@ func replacedIn(t *testing.T, name, payload, old, new string, count int) string 
 	return strings.ReplaceAll(payload, old, new)
 }
 
-// dispatchComment is the outbox's frame of a person's comment on project's issue project-1 saying
-// body, on topic under dedupeKey (empty keeps the event's own): the frame Dispatch writes of such
-// a comment on PRIV-1, its project, issue and body replaced, so the event keeps Dispatch's fields
-// in Dispatch's order.
 func dispatchComment(t *testing.T, project, body, topic, dedupeKey string) []byte {
 	t.Helper()
 	const name = "owner route: PRIV's issue event"
@@ -171,10 +167,6 @@ func dispatchComment(t *testing.T, project, body, topic, dedupeKey string) []byt
 	return []byte(payloadJSON(t, item))
 }
 
-// personsSend is the Send Dispatch's API makes to session, under key, of a person's direct message
-// to target on issue (none when empty) saying body, in thread's thread (none when empty): the
-// payload Dispatch writes for such a message to the fixture's session, its target, body, issue and
-// thread replaced, so the event keeps Dispatch's fields in Dispatch's order.
 func personsSend(t *testing.T, session, target, issue, body, thread, key string) []byte {
 	t.Helper()
 	const name = "a person's message in the session's own conversation"

@@ -3,6 +3,8 @@ package envoy
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,9 +18,9 @@ import (
 const sendMaybeStoredAnswers = "packages/envoy/cmd/listener/testdata/send-maybe-stored-answers.json"
 
 type listenerAnswer struct {
-	Status     int             `json:"status"`
-	RetryAfter string          `json:"retry_after"`
-	Body       json.RawMessage `json:"body"`
+	Status     int            `json:"status"`
+	RetryAfter string         `json:"retry_after"`
+	Body       map[string]any `json:"body"`
 }
 
 func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) {
@@ -37,6 +39,12 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		if !ok {
 			t.Fatalf("%s holds no answer %q", sendMaybeStoredAnswers, row)
 		}
+		whole := maps.Clone(answer.Body)
+		whole["error"] = fmt.Sprintf("%s: context deadline exceeded", answer.Body["error"])
+		body, err := json.Marshal(whole)
+		if err != nil {
+			t.Fatalf("encode the listener's answer %q: %v", row, err)
+		}
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != sendRoute {
 				http.NotFound(w, r)
@@ -47,11 +55,11 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 				w.Header().Set("Retry-After", answer.RetryAfter)
 			}
 			w.WriteHeader(answer.Status)
-			_, _ = w.Write(answer.Body)
+			_, _ = w.Write(body)
 		}))
 		t.Cleanup(listener.Close)
 		tokenFile, _ := identityTokenFile(t)
-		_, err := New(listener.URL, WithClock(clocktest.Held()), WithAccountTokenFile(tokenFile)).Send(t.Context(), SendInput{
+		_, err = New(listener.URL, WithClock(clocktest.Held()), WithAccountTokenFile(tokenFile)).Send(t.Context(), SendInput{
 			TargetSession: "ses_maybe_stored", Message: "may be stored", Payload: json.RawMessage(`{}`), IdempotencyKey: "maybe-stored",
 		})
 		return err

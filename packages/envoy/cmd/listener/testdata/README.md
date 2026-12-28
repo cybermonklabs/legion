@@ -2,7 +2,7 @@
 
 ## dispatch-frames.json and dispatch-kept-copies.json
 
-The listener's tests read no package of Dispatch, so the frames, events and requests Dispatch makes of the listener come from these two files, which Dispatch's own tests write.
+The listener's tests import no package of Dispatch, apart from `event_store_route_test.go`, which runs the event store's cases of Dispatch's `telemetrytest`, so the frames, events and requests Dispatch makes of the listener come from these two files, which Dispatch's own tests write.
 `dispatch-frames.json` holds frames and events as Dispatch's types write them, the JSON keys of `model.Event` and `model.MessageEventPayload`, the message of the copy Dispatch queues for a session no store holds, and the requests Dispatch's envoy client makes of the listener.
 `TestTheListenersDispatchFramesAreWhatDispatchWrites` (`internal/dispatch/envoy/listener_fixtures_test.go`) writes it, and fails once Dispatch writes otherwise.
 `dispatch-kept-copies.json` holds, by the name of each test of `internal/dispatch/outbox/listener_kept_copies_test.go`, the copies Dispatch's outbox kept on a role's kept lane, with each database id, uuid and moment written as a fixed one, and the tests of the same name in `dispatch_kept_role_test.go` and `dispatch_kept_second_mention_test.go` put those copies on a lane.
@@ -19,7 +19,8 @@ bunx --package @biomejs/biome@2.5.15 biome format --write packages/envoy/cmd/lis
 ## send-maybe-stored-answers.json and stalled-session-read-answer.json
 
 These hold the listener's own answers that Dispatch's tests read: the send route's 503 for a send whose publish went out and was never acknowledged, and for one that sent nothing (`TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored`), and the registry route's answer to a read of a session whose record the session bucket cannot give (`TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer`).
-Each answer's error is cut to the listener's own prefix, which names what went wrong, and a session's id in it is written as `ses_fixture_target`.
+A send's error is cut to the listener's own prefix, which names what went wrong; the stalled read's error is kept whole, with the session's id in it written as `ses_fixture_target`.
+The stalled read's answer also says how long the listener waited for the bucket before it gave that answer, which Dispatch's test holds under Dispatch's own windows.
 `TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored` compares the whole of `send-maybe-stored-answers.json` with the answers of its rows, so a row whose subtest is gone fails it.
 Each test fails once the listener answers otherwise, and writes its file again with `-update`, from `packages/envoy`, then the formatter from the repository root:
 

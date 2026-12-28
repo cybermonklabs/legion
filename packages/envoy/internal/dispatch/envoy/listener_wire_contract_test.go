@@ -67,7 +67,11 @@ func TestDispatchClientSendUsesListenerWireContract(t *testing.T) {
 	wires := make(chan string, 1)
 	listener := throughProxy(t, server, func(r *http.Request, body string, _ *httptest.ResponseRecorder) {
 		if r.URL.Path == "/v1/messages/send" {
-			wires <- body
+			select {
+			case wires <- body:
+			default:
+				t.Errorf("Dispatch made a second send: %s", body)
+			}
 		}
 	})
 	payload := string(readTargetedDelivery(t))
