@@ -17,7 +17,7 @@ func seedStarted(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, s
 	seedSlottedInPhase(t, pool, testProject, key, key, at, shape)
 }
 
-func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
+func TestAWaitingIssueKeepsItsSlotMarkedWaiting(t *testing.T) {
 	t.Parallel()
 	const (
 		blocker     = "LEGION-90"
@@ -97,27 +97,31 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 
 	tick(t, pool, admission, "tick")
 
-	assertRowHolders(t, pool, allDone, noLink, onPerson, gateClosed)
+	assertRowHolders(t, pool, implBlocked, childWait, testing_, heldBlocked, noRow, carriesRun, allDone, noLink, onPerson, gateClosed)
 
 	for _, key := range []string{implBlocked, childWait, testing_, heldBlocked, noRow, carriesRun} {
-		released := issue(t, pool, key)
-		if released.ReleasedForWaitAt == nil || !released.ReleasedForWaitAt.Equal(fixedNow) {
-			t.Errorf("%s was released at %v, want the moment of the pass, %v: the mark is what tells it from an issue that never started", key, released.ReleasedForWaitAt, fixedNow)
+		if kept := issue(t, pool, key); kept.ReleasedForWaitAt != nil {
+			t.Errorf("%s carries the release mark %v, want none: it keeps its slot through its wait (R58)", key, kept.ReleasedForWaitAt)
+		}
+		if since := slotWaitSince(t, pool, key); since == nil || !since.Equal(fixedNow) {
+			t.Errorf("%s's slot is marked waiting since %v, want the moment of the pass, %v (R58)", key, since, fixedNow)
+		}
+	}
+	for _, key := range []string{allDone, noLink} {
+		if since := slotWaitSince(t, pool, key); since != nil {
+			t.Errorf("%s's slot is marked waiting since %v, want no mark: it waits on no issue", key, since)
 		}
 	}
 	if got := issue(t, pool, implBlocked).Phase; got != phase.Implementing {
-		t.Errorf("the released issue stands in %s, want implementing: taking the slot away stops nothing of its work", got)
+		t.Errorf("the waiting issue stands in %s, want implementing: the wait stops nothing of its work", got)
 	}
 	if got := issue(t, pool, heldBlocked); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != phase.Implementing {
-		t.Errorf("the released held issue = %#v, want it held from implementing exactly as it stood", got)
-	}
-	for _, key := range []string{implBlocked, childWait, testing_, heldBlocked, noRow, carriesRun} {
-		assertWaitsOnce(t, pool, key)
+		t.Errorf("the waiting held issue = %#v, want it held from implementing exactly as it stood", got)
 	}
 	line := waitingLine(t, pool, testProject, nil)
-	for _, key := range []string{allDone, noLink, onPerson, gateClosed} {
+	for _, key := range []string{implBlocked, childWait, testing_, heldBlocked, noRow, carriesRun, allDone, noLink, onPerson, gateClosed} {
 		if slices.Contains(line, key) {
-			t.Errorf("%s stands in the waiting line %v, want it out of the line: it holds its slot and waits for none", key, line)
+			t.Errorf("%s stands in the waiting line %v, want it out of the line: it holds its slot (R58)", key, line)
 		}
 	}
 	for _, key := range []string{merging, accepting} {
@@ -187,10 +191,11 @@ func TestAReleasedIssueThatPassesItsReviewLeavesTheLine(t *testing.T) {
 	seedMirror(t, pool, blocker, "in_progress")
 	seedStarted(t, pool, key, phase.Reviewing, nil)
 	seedMirror(t, pool, key, "in_progress", blocker)
+	releaseForWait(t, pool, key)
 
-	tick(t, pool, admission, "release")
+	tick(t, pool, admission, "the-wait-stands")
 	if released := issue(t, pool, key); released.ReleasedForWaitAt == nil || holdsSlot(t, pool, key) {
-		t.Fatalf("%s = %+v holding a slot %t, want it released for its wait: the premise is an issue in reviewing that a link holds",
+		t.Fatalf("%s = %+v holding a slot %t, want the release an earlier daemon made for its wait to stand: the premise is an issue in reviewing that a link holds (R58 releases no slot for a wait, so the release is seeded)",
 			key, released, holdsSlot(t, pool, key))
 	}
 	if line := waitingLine(t, pool, testProject, nil); !slices.Contains(line, key) {

@@ -123,9 +123,7 @@ func TestStartedGenerationKeepsItsMergedInputAfterReopen(t *testing.T) {
 	t.Parallel()
 	const blocker, dependent = "CODE-1", "CODE-2"
 	issue := record.Issue{Key: dependent, Tree: dependent, Phase: phase.Implementing}
-	rule := record.MainRule
-	rule.LinkWaitGivesBack = false
-	facts := record.LineFacts{Rule: rule}
+	facts := record.LineFacts{Rule: record.MainRule}
 	for _, accepted := range []string{"", "done", "merge"} {
 		t.Run("acceptance="+accepted, func(t *testing.T) {
 			row := Row{Blockers: []string{blocker}}

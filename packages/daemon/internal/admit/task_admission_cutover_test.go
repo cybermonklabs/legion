@@ -42,41 +42,50 @@ func TestTaskAdmissionOfFirstPhaseDoesNotAdvancePositionalWork(t *testing.T) {
 	}
 }
 
-func TestTaskAdmissionKeepsAPendingNativeTakeBesideAChildWait(t *testing.T) {
+func TestAParentWaitingOnItsChildKeepsItsSlotWhateverItsNativeTakes(t *testing.T) {
 	t.Parallel()
-	for _, pending := range []bool{false, true} {
-		name := "only the child is runnable"
-		if pending {
-			name = "independent native work is being taken"
-		}
-		t.Run(name, func(t *testing.T) {
-			const parent, child = "LEGION-100", "LEGION-101"
+	const ruling = "Main's ruling of 2026-12-28 10:47:26Z: R58 keeps the slot through typed waits, and only stop, close or refusal of the uncommitted grant releases it"
+	for _, tc := range []struct {
+		name             string
+		custody, pending bool
+	}{
+		{name: "no task custody"},
+		{name: "task custody and no take", custody: true},
+		{name: "task custody and a native take pending", custody: true, pending: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := quiet(t, 2)
-			spSeedParent(t, pool, parent, phase.Implementing, true, nil)
-			facts := record.LineFacts{
-				Waits:      map[string]record.StartedWait{parent: {Issues: []string{child}}},
-				ChildWaits: map[string]record.ChildWait{parent: {Open: []record.OpenChild{{Key: child}}}},
-			}
-			stored := issue(t, pool, parent)
-			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-				if pending {
-					if _, err := tx.Exec(ctx, `with custody as (
-						insert into task_issue_custody (issue) values ($1) returning issue, team_run
-					)
-					insert into task_take_requests (issue, task_key, team_run, readiness_revision)
-					select issue, 'default/a', team_run, 1 from custody`, parent); err != nil {
-						return err
+			spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
+			putIssue(t, pool, record.Issue{Key: spChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: testProject, Title: spChild, Tree: spParent, Parent: record.ParentOf(spParent), Phase: phase.Testing,
+				Generation: 1, Status: "testing", DispatchStatus: "testing", Rank: spChild, LastDispatchSeq: 1})
+			seedMirrorChild(t, pool, spChild, "testing", spParent)
+			if tc.custody {
+				inTx(t, pool, func(tx pgx.Tx) {
+					if _, err := tx.Exec(t.Context(), `insert into task_issue_custody (issue) values ($1)`, spParent); err != nil {
+						t.Fatal(err)
 					}
-				}
-				_, err := admission.releaseSlotsForWaits(ctx, tx, []record.Issue{stored},
-					[]record.Slot{{Issue: parent}}, facts, &passMoves{})
-				return err
-			}); err != nil {
-				t.Fatal(err)
+					if !tc.pending {
+						return
+					}
+					if _, err := tx.Exec(t.Context(), `insert into task_take_requests (issue, task_key, team_run, readiness_revision)
+						select issue, 'default/a', team_run, 1 from task_issue_custody where issue = $1`, spParent); err != nil {
+						t.Fatal(err)
+					}
+				})
 			}
-			if held := holdsSlot(t, pool, parent); held != pending {
-				t.Fatalf("parent still holds the slot = %t, want %t with pending native take = %t", held, pending, pending)
+
+			spPass(t, pool, admission)
+
+			if !tc.custody {
+				if got := issue(t, pool, spParent); got.Phase != phase.AwaitingChildren {
+					t.Fatalf("%s while its child works stands in %s, want awaiting_children: the premise of this case", spParent, got.Phase)
+				}
+			}
+			if !holdsSlot(t, pool, spParent) || issue(t, pool, spParent).ReleasedForWaitAt != nil {
+				t.Fatalf("%s while it waits on %s holds a slot %t with release mark %v, want its slot kept and no mark: %s",
+					spParent, spChild, holdsSlot(t, pool, spParent), issue(t, pool, spParent).ReleasedForWaitAt, ruling)
 			}
 		})
 	}
@@ -353,7 +362,10 @@ func testReturnedSlotAuthority(t *testing.T) {
 					if err := records.PutSlot(t.Context(), tx, record.Slot{Issue: member, Index: 1, AdmittedAt: fixedNow}); err != nil {
 						t.Fatal(err)
 					}
-					if err := records.ReleaseSlotForWait(t.Context(), tx, member, fixedNow); err != nil {
+					if err := records.ReleaseSlot(t.Context(), tx, member); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := tx.Exec(t.Context(), `update issues set released_for_wait_at = $2 where key = $1`, member, fixedNow); err != nil {
 						t.Fatal(err)
 					}
 					if _, err := records.MarkProcessed(t.Context(), tx, "task-wait-deadline", "verified-native-wait"); err != nil {

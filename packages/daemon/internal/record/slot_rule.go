@@ -8,13 +8,12 @@ import (
 )
 
 type SlotRule struct {
-	Name              string
-	KeepsSlotIn       []phase.Phase
-	BindsPastReview   bool
-	LinkWaitGivesBack bool
-	Order             LineOrder
-	StartsNow         bool
-	Signals           signals.Mode
+	Name            string
+	KeepsSlotIn     []phase.Phase
+	BindsPastReview bool
+	Order           LineOrder
+	StartsNow       bool
+	Signals         signals.Mode
 }
 
 type LineOrder string
@@ -26,12 +25,11 @@ const (
 
 var MainRule = SlotRule{
 	Name: "main",
-	KeepsSlotIn: []phase.Phase{phase.Admitted, phase.AwaitingPerson, phase.Planning, phase.Implementing, phase.Testing,
-		phase.Reviewing, phase.Step, phase.Accepting, phase.Retro, phase.Merging, phase.Held},
-	BindsPastReview:   true,
-	LinkWaitGivesBack: true,
-	Order:             LineReturnedOldestFirst,
-	StartsNow:         true,
+	KeepsSlotIn: []phase.Phase{phase.Admitted, phase.AwaitingPerson, phase.AwaitingChildren, phase.Planning, phase.Implementing,
+		phase.Testing, phase.Reviewing, phase.Step, phase.Accepting, phase.Retro, phase.Merging, phase.Held},
+	BindsPastReview: true,
+	Order:           LineReturnedOldestFirst,
+	StartsNow:       true,
 }
 
 func (r SlotRule) OrMain() SlotRule {

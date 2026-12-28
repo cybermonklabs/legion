@@ -58,9 +58,13 @@ func TestTheAskOfAWorkerWithNoTaskIsAnsweredWhileAnotherWorkerOfItsIssueWaits(t 
 			r.key, err, r.diagnose())
 	}
 	var pending int
-	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from pending_task_deliveries where claim_token = $1`,
-		string(asker.token)).Scan(&pending); err != nil || pending != 0 {
-		t.Fatalf("b's claim holds %d pending deliveries (%v), want none: its first task's delivery was confirmed", pending, err)
+	var pendingErr error
+	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
+		pendingErr = r.st.Pool().QueryRow(context.Background(), `select count(*) from pending_task_deliveries where claim_token = $1`,
+			string(asker.token)).Scan(&pending)
+		return pendingErr == nil && pending == 0
+	}) {
+		t.Fatalf("b's claim holds %d pending deliveries (%v), want none: its first task's delivery was confirmed", pending, pendingErr)
 	}
 
 	ask := func(c *stepClaimant) api.ClaimTaskResponse {

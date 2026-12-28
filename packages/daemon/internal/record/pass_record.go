@@ -23,9 +23,6 @@ type SlotTakenReason string
 
 const (
 	TakenPastReview     SlotTakenReason = "past_review"
-	TakenLinkWait       SlotTakenReason = "link_wait"
-	TakenChildrenWait   SlotTakenReason = "children_wait"
-	TakenDeclaredWait   SlotTakenReason = "declared_wait"
 	TakenOutOfWork      SlotTakenReason = "out_of_work"
 	TakenTreeLingers    SlotTakenReason = "tree_lingers"
 	TakenRootReadmitted SlotTakenReason = "root_readmitted"

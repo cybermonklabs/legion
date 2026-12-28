@@ -391,7 +391,6 @@ type Store interface {
 	Run(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, bool, error)
 	PutRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, token claim.Token, wait RunWait) error
 	EndRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, id, cause, by string, at time.Time) (bool, error)
-	MarkDeclaredWaitRelease(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error
 	DeclaredWaitReleases(ctx context.Context, tx pgx.Tx, issues []string) (map[string]struct{}, error)
 	RunOfWait(ctx context.Context, tx pgx.Tx, issue, id string) (Run, bool, error)
 
@@ -623,8 +622,6 @@ type Store interface {
 	ReleaseStaleAdmissionReservations(ctx context.Context, tx pgx.Tx, project string) error
 
 	MarkSlotWait(ctx context.Context, tx pgx.Tx, issue string, waits bool, at time.Time) error
-
-	ReleaseSlotForWait(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error
 
 	ClearReleasedForWait(ctx context.Context, tx pgx.Tx, issue string) error
 

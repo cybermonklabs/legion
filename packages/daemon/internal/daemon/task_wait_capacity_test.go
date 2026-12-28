@@ -1120,7 +1120,10 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 	if !retained && status == http.StatusOK && os.Getenv("LEGION_TEST_TASK_WAIT_SLOT_REPLACEMENT_CONTROL") == "1" {
 		records := record.NewStore()
 		if err := store.TransactScoped(ctx, built.store.Pool(), "plant a release and regrant of the identical slot", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-			if err := records.ReleaseSlotForWait(ctx, tx, issue.Key, time.Now()); err != nil {
+			if err := records.ReleaseSlot(ctx, tx, issue.Key); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `update issues set released_for_wait_at = $2 where key = $1`, issue.Key, time.Now()); err != nil {
 				return err
 			}
 			if err := records.PutSlot(ctx, tx, record.Slot{Issue: issue.Key, Index: original.index, AdmittedAt: original.admitted}); err != nil {

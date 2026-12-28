@@ -1,0 +1,11 @@
+kind: Changed
+body: >-
+  A started issue keeps its admission slot through every wait: on a person, a review, an unfinished `blocked_by`
+  dependency, an open child (a parent in `awaiting_children` included) and a declared wait. No wait gives a slot back;
+  a stop, a close, or Dispatch's refusal of a slot the daemon reserved and has not yet granted releases it.
+  `legion state` lists a slot holder that waits under `admission.active` and `admission.blocked`. The tick names no
+  worker of a waiting issue as silent. An issue an earlier release took out of its slot for a wait still comes back
+  through the line once the wait ends.
+time: 2026-12-28T12:37:00Z
+custom:
+  Issue: INFRA-3570

@@ -625,7 +625,7 @@ func TestARunningChildsNextChangeSurvivesTodoAndBootBeforeWithdrawal(t *testing.
 			r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}),
 				issues, config.Project{DefaultSteps: steps})
 			if held {
-				r.restartWith(func() { r.cfg.AdmissionCap = 1 })
+				r.restartWith(func() { r.cfg.AdmissionCap = 2 })
 				r.waitBoots(2)
 			}
 			r.givePlan("implementer", "reviewer")
@@ -907,9 +907,11 @@ func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int6
 	}
 	var holders []string
 	if held {
-		holders = []string{r.issues[1].key}
-		if got := slots(); r.cfg.AdmissionCap != 1 || !reflect.DeepEqual(got, holders) {
-			t.Fatalf("held-capacity setup: cap %d, slots %v, want cap 1 full with %v", r.cfg.AdmissionCap, got, holders)
+		holders = []string{r.key, r.issues[1].key}
+		slices.Sort(holders)
+		if got := slots(); r.cfg.AdmissionCap != 2 || !reflect.DeepEqual(got, holders) {
+			t.Fatalf("held-capacity setup: cap %d, slots %v, want cap 2 full with %v (R58): the root keeps its slot while it awaits its children, so the cap the child waits on is the root's and the sibling's",
+				r.cfg.AdmissionCap, got, holders)
 		}
 	}
 	r.heldOutbox.hold(child, record.OutboxKindDispatchStatus)

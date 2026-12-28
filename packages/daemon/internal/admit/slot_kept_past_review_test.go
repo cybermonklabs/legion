@@ -218,16 +218,18 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		const released, prerequisite, control = "LEGION-220", "LEGION-920", "LEGION-310"
 		slottedRoot(t, pool, released, phase.Reviewing, "needs_review", "B", 0, prerequisite)
 		seedMirror(t, pool, prerequisite, "in_progress")
+		releaseForWait(t, pool, released)
 		seedGate(t, pool, record.DesignGate{Issue: released, ArtifactID: "spec-220", LatestVersion: 1, ApprovedVersion: new(1)})
 		competing(t, pool, competitor)
 
 		tick(t, pool, admission, "pass-in-reviewing")
 		if got := issue(t, pool, released); holdsSlot(t, pool, released) || got.ReleasedForWaitAt == nil {
-			t.Fatalf("%s on slots %#v carries the release mark %v, want its slot given back for its wait on %s",
-				released, slots(t, pool), got.ReleasedForWaitAt, prerequisite)
+			t.Fatalf("%s on slots %#v carries the release mark %v, want the slot an earlier daemon gave back for its wait on %s still given back: "+
+				"the premise of this case (R20), seeded because no pass gives a slot back for a wait (%s)",
+				released, slots(t, pool), got.ReleasedForWaitAt, prerequisite, slotsRuling)
 		}
 		if !holdsSlot(t, pool, competitor) {
-			t.Fatalf("slots = %#v, want %s holding the slot the wait gave back", slots(t, pool), competitor)
+			t.Fatalf("slots = %#v, want %s holding the slot the earlier release gave back", slots(t, pool), competitor)
 		}
 
 		approvedRecord := issue(t, pool, released)

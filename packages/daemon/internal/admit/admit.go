@@ -809,7 +809,7 @@ func (a *Admission) tickRead(ctx context.Context, tx pgx.Tx, final func() (*pass
 	if err != nil {
 		return tickReading{}, err
 	}
-	silent, err := a.silentWorkers(ctx, tx, judged.issues, judged.facts)
+	silent, err := a.silentWorkers(ctx, tx, judged.issues, judged.judgedFacts)
 	if err != nil {
 		return tickReading{}, err
 	}
@@ -991,7 +991,8 @@ func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []recor
 	for _, held := range workers {
 		run := runs[held.token]
 		gate := facts.Gates[held.issue.Tree]
-		stepped := workflow.SilentPhaseWorker(held.issue, held.root, gate, held.role, held.step.Phase, run, a.workerSilence, now)
+		stepped := !facts.Waits[held.issue.Key].Waits() &&
+			workflow.SilentPhaseWorker(held.issue, held.root, gate, held.role, held.step.Phase, run, a.workerSilence, now)
 		background := !stepped && workflow.BackgroundStalledWorker(held.issue, held.root, gate, held.role, held.step.Phase, run, a.workerBackground, now)
 		if !stepped && !background {
 			continue
@@ -1836,73 +1837,6 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
 	return released, nil
 }
 
-func (a *Admission) releaseSlotsForWaits(ctx context.Context, tx pgx.Tx, issues []record.Issue,
-	slots []record.Slot, facts record.LineFacts, moves *passMoves,
-) ([]string, error) {
-	own := record.OwnSlots(issues, slots)
-	inUse := len(own)
-	byKey := make(map[string]record.Issue, len(issues))
-	for _, issue := range issues {
-		byKey[issue.Key] = issue
-	}
-	var released []string
-	for _, slot := range own {
-		waits, waiting := facts.Waits[slot.Issue]
-		if !waiting {
-			continue
-		}
-		nativeWait, err := a.hasStandingTaskWait(ctx, tx, byKey[slot.Issue])
-		if err != nil {
-			return released, err
-		}
-		if nativeWait {
-			continue
-		}
-		reason := waitReason(slot.Issue, waits, facts)
-		if reason == record.TakenChildrenWait || len(waits.Issues) == 0 {
-			typed, err := hasTaskCustody(ctx, tx, slot.Issue)
-			if err != nil {
-				return released, err
-			}
-			if typed {
-				if len(waits.Issues) == 0 {
-					continue
-				}
-				allowed, err := taskWaitReleaseAllowed(ctx, tx, slot.Issue)
-				if err != nil {
-					return released, err
-				}
-				if !allowed {
-					continue
-				}
-			}
-		}
-		if store.InAdmission(ctx) {
-			stands, err := lockIssueForAdmission(ctx, tx, byKey[slot.Issue])
-			if err != nil {
-				return released, err
-			}
-			if !stands {
-				continue
-			}
-		}
-		at := a.now()
-		if err := a.store.ReleaseSlotForWait(ctx, tx, slot.Issue, at); err != nil {
-			return released, fmt.Errorf("release the slot of %s for what it waits on: %w", slot.Issue, err)
-		}
-		if reason == record.TakenDeclaredWait {
-			if err := a.store.MarkDeclaredWaitRelease(ctx, tx, slot.Issue, at); err != nil {
-				return released, err
-			}
-		}
-		inUse--
-		released = append(released, slot.Issue)
-		a.logSlot(ctx, "released", slot.Issue, inUse)
-		moves.take(slot.Issue, reason, inUse)
-	}
-	return released, nil
-}
-
 func (a *Admission) childrenWaits(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot, facts record.LineFacts,
 	held func(string) bool,
 ) (bool, error) {
@@ -2304,17 +2238,6 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	}
 	read.slots = slots
 	judgement := a.judged(read, rows, facts, line, dropped)
-	waiting, err := a.releaseSlotsForWaits(ctx, tx, issues, slots, facts, &moves)
-	if err != nil {
-		return 0, append(released, waiting...), err
-	}
-	released = append(released, waiting...)
-	if len(waiting) > 0 {
-		if err := refreshLine(); err != nil {
-			return 0, released, err
-		}
-		judgement = a.judged(read, rows, facts, line, dropped)
-	}
 	restored, err := a.restoreOwedSlots(ctx, tx, issues, slots, facts, &moves)
 	if err != nil {
 		return 0, released, err

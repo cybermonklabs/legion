@@ -250,7 +250,7 @@
 ["TestAttestationInputsFollowNonImplementingChainsAndExcludeAcceptance"]	300
 ["TestAttestationModeIsChosenOncePerRun"]	300
 ["TestAttestationsSurvivePhaseClearsAndCarriedRuns"]	300
-["TestAwaitingChildrenHoldsNoSlotIsNotAtWorkAndCarriesItsRun"]	300
+["TestAwaitingChildrenKeepsItsSlotIsNotAtWorkAndCarriesItsRun"]	300
 ["TestBlockerMergeStoreFencesReadsAndAcceptances"]	300
 ["TestBlockerMergeUsesThePlanAndStepInForceAtTheMoment"]	300
 ["TestBlockerMergeWaitsForTheNewGenerationPlan"]	300

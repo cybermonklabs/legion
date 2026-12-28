@@ -42,14 +42,6 @@ func slotsChild(key, tree, status string, stands phase.Phase, rank string) recor
 	return issue
 }
 
-func linkWaitKeepsTheSlot() record.SlotRule {
-	rule := record.MainRule
-	rule.Name = "main with a link wait that keeps the slot"
-	rule.KeepsSlotIn = slices.Clone(rule.KeepsSlotIn)
-	rule.LinkWaitGivesBack = false
-	return rule
-}
-
 type slotsFixture struct {
 	store  projectionStore
 	claims []supervise.Claim
@@ -267,7 +259,7 @@ func TestTheFiveStatesAddUpToTheSlotsInUse(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &slotsFixture{rule: linkWaitKeepsTheSlot(), cap: tc.cap}
+			f := &slotsFixture{rule: record.MainRule, cap: tc.cap}
 			tc.build(t, f)
 			state := f.project(t)
 			holders := 0
@@ -585,7 +577,7 @@ func waitingOrder(t *testing.T, f *slotsFixture) record.RankBand {
 }
 
 func TestHolderStatesInTheState(t *testing.T) {
-	f := &slotsFixture{rule: linkWaitKeepsTheSlot(), cap: 11}
+	f := &slotsFixture{rule: record.MainRule, cap: 11}
 	admitted := slotsBefore(180)
 	implementing := func(key, rank string) record.Issue {
 		return slotsRoot(key, "in_progress", phase.Implementing, rank)

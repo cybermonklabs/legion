@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
-	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -936,34 +935,6 @@ func readOutsideTaskSnapshot(ctx context.Context, read func(context.Context, str
 	return snapshot, nil
 }
 
-func (w *workflowRuntime) clearedOutsideTakes(ctx context.Context, client dispatch.TaskPlanClient, issue, team string) ([]string, error) {
-	takes, err := w.bootStore.RecordedOutsideTakesBeforeLaunch(ctx, issue, team)
-	if err != nil {
-		return nil, err
-	}
-	bySource := make(map[string][]dispatch.WorkflowTaskSlot)
-	var cleared []string
-	for _, take := range takes {
-		slots, read := bySource[take.Issue]
-		if !read {
-			source, err := readOutsideTaskSnapshot(ctx, client.WorkflowSnapshot, take.Issue)
-			if err != nil {
-				return cleared, err
-			}
-			slots = taskSlots(source)
-			bySource[take.Issue] = slots
-		}
-		if !slices.ContainsFunc(slots, func(slot dispatch.WorkflowTaskSlot) bool {
-			return slot.Key == take.Task && slot.Attempt == take.Attempt && !slot.Cancelled
-		}) {
-			cleared = append(cleared, take.RequestID)
-		} else if w.taskIssues != nil {
-			w.taskIssues.trackOutsideIssue(take.Issue, issue)
-		}
-	}
-	return cleared, nil
-}
-
 func (q *taskIssueQueue) requireStopRelease(ctx context.Context, snapshot dispatch.WorkflowSnapshot, event string) ([]string, error) {
 	team, err := store.ReadOnly(ctx, q.work.pool, "read local custody affected by the stop", func(ctx context.Context, tx pgx.Tx) (string, error) {
 		var team string
@@ -1409,13 +1380,6 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		w.wakeIssueReconcile(snapshot.Issue)
 	}
 	facts, slots, waitingOn := taskGraphInputs(snapshot, local, team, w.clockNow())
-	if w.admission != nil && facts.Runnable && waitingOn != "" {
-		cleared, err := w.clearedOutsideTakes(ctx, plans, snapshot.Issue, team)
-		if err != nil {
-			outsideErr = errors.Join(outsideErr, err)
-		}
-		ctx = admit.WithReleasedOutsideTakes(ctx, snapshot.Issue, cleared)
-	}
 	if err := w.reconcileTaskWaitAdmission(ctx, snapshot, facts, waitingOn, local.releasedForWait); err != nil {
 		return err
 	}

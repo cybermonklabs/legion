@@ -205,7 +205,10 @@ func (r *observedRig) seedObserved(t *testing.T) {
 			}
 		}
 		for _, key := range []string{"LEGION-170", "LEGION-180"} {
-			if err := records.ReleaseSlotForWait(ctx, tx, key, releasedAt); err != nil {
+			if err := records.ReleaseSlot(ctx, tx, key); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `update issues set released_for_wait_at = $2 where key = $1`, key, releasedAt); err != nil {
 				return err
 			}
 		}

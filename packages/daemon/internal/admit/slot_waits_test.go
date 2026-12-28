@@ -15,8 +15,7 @@ import (
 func TestAHolderThatKeepsItsSlotThroughAWaitIsMarkedWhenTheWaitBegan(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	rule := ruleWith("main with a link wait that keeps the slot", func(rule *record.SlotRule) { rule.LinkWaitGivesBack = false })
-	admission := ruledAdmission(t, 2, rule, silent())
+	admission := ruledAdmission(t, 2, record.MainRule, silent())
 	seedSlottedInPhase(t, pool, acmeProject, "ACME-1", "a", phase.Implementing, nil)
 	seedSlottedInPhase(t, pool, acmeProject, "ACME-2", "b", phase.Implementing, nil)
 	seedMirrorIn(t, pool, acmeProject, "ACME-1", "in_progress", "ACME-9")

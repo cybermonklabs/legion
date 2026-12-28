@@ -6,15 +6,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
+func TestParentWaitsKeepsItsSlotAndComesBack(t *testing.T) {
 	t.Parallel()
 	parent := startedParent
 	filed := dispatch.IssueSummary{Key: filedChild, Status: "triage", Parent: &parent, LastSeq: 1}
@@ -40,8 +43,14 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		if moved.Phase != phase.AwaitingChildren || moved.ChildrenWait == nil || moved.ChildrenWait.Start != phase.Implementing {
 			t.Fatalf("%s after the turn = phase %s, held start %+v; want awaiting_children holding implementing", startedParent, moved.Phase, moved.ChildrenWait)
 		}
-		if slotted := tickSlotted(t, pool); slices.Contains(slotted, startedParent) {
-			t.Fatalf("slots = %v, want none for the waiting parent", slotted)
+		slots, err := store.ReadOnly(ctx, pool, "read the admission slots", func(ctx context.Context, tx pgx.Tx) ([]record.Slot, error) {
+			return record.NewStore().Slots(ctx, tx)
+		})
+		if err != nil {
+			t.Fatalf("read the admission slots: %v", err)
+		}
+		if at := slices.IndexFunc(slots, func(slot record.Slot) bool { return slot.Issue == startedParent }); at < 0 || slots[at].WaitsSince == nil {
+			t.Fatalf("slots = %+v, want %s to keep its slot, marked as waiting on its child (R58)", slots, startedParent)
 		}
 
 		restartedStore, err := testpg.OpenStore(ctx, pool.Config().ConnString())

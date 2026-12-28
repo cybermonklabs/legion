@@ -774,7 +774,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestADecisionOnARootThatWaitsForNoSlotKeepsNothing"]	300	["//packages/daemon/internal/admit:admit_test_shard_7","go",["TestADecisionOnARootThatWaitsForNoSlotKeepsNothing"]]
 //packages/daemon/internal/admit:admit_test	go	["TestADecisionWhileARootWaitsForItsSlotIsNamedAtItsStart"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestADecisionWhileARootWaitsForItsSlotIsNamedAtItsStart"]]
 //packages/daemon/internal/admit:admit_test	go	["TestADecisionWithoutRevisionsComparesSequences"]	300	-
-//packages/daemon/internal/admit:admit_test	go	["TestADeclaredWaitGivesTheSlotBackAndItsReturnNeedsNoSpareSlot"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestADeclaredWaitGivesTheSlotBackAndItsReturnNeedsNoSpareSlot"]]
+//packages/daemon/internal/admit:admit_test	go	["TestADeclaredWaitKeepsTheSlotUntilItsNewsEndsIt"]	300	["//packages/daemon/internal/admit:admit_test","go",["TestADeclaredWaitGivesTheSlotBackAndItsReturnNeedsNoSpareSlot"]]
 //packages/daemon/internal/admit:admit_test	go	["TestADefectAReadmissionLeftCarriedStartsTheNextChange"]	300	["//packages/daemon/internal/admit:admit_test_shard_7","go",["TestADefectAReadmissionLeftCarriedStartsTheNextChange"]]
 //packages/daemon/internal/admit:admit_test	go	["TestADesignDecisionsNoticeCarriesDispatchsMarkOfTheReview"]	300	["//packages/daemon/internal/admit:admit_test_shard_6","go",["TestADesignDecisionsNoticeCarriesDispatchsMarkOfTheReview"]]
 //packages/daemon/internal/admit:admit_test	go	["TestADispatchIssueFactThatSetsOrChangesAParentRunsItsOwnPass"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestADispatchIssueFactThatSetsOrChangesAParentRunsItsOwnPass"]]
@@ -983,7 +983,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestARootReadmittedOnAnOlderApprovalIsToldBothVersions"]	300	-
 //packages/daemon/internal/admit:admit_test	go	["TestARootReadmittedTwiceWithNoStartDeliveredIsStillToldBothVersions"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestARootReadmittedTwiceWithNoStartDeliveredIsStillToldBothVersions"]]
 //packages/daemon/internal/admit:admit_test	go	["TestARootReopenedInItsLingerKeepsItsChildren"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestARootReopenedInItsLingerKeepsItsChildren"]]
-//packages/daemon/internal/admit:admit_test	go	["TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndHoldsItsSlotUntilItsGateOpens"]	300	["//packages/daemon/internal/admit:admit_test_shard_8","go",["TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndHoldsItsSlotUntilItsGateOpens"]]
+//packages/daemon/internal/admit:admit_test	go	["TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndKeepsItsSlotThroughItsChildWait"]	300	["//packages/daemon/internal/admit:admit_test","go",["TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndHoldsItsSlotUntilItsGateOpens"]]
 //packages/daemon/internal/admit:admit_test	go	["TestARootThatRanAsATreeOfItsOwnKeepsQueueingUnderALiveTree"]	300	["//packages/daemon/internal/admit:admit_test_shard_8","go",["TestARootThatRanAsATreeOfItsOwnKeepsQueueingUnderALiveTree"]]
 //packages/daemon/internal/admit:admit_test	go	["TestARootThatRanKeepsQueueingUnderAnUnreleasedChild"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestARootThatRanKeepsQueueingUnderAnUnreleasedChild"]]
 //packages/daemon/internal/admit:admit_test	go	["TestARootThatWaitsForItsChecksIsNotReleasedAsUnslotted"]	300	["//packages/daemon/internal/admit:admit_test_shard_7","go",["TestARootThatWaitsForItsChecksIsNotReleasedAsUnslotted"]]
@@ -1000,7 +1000,8 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestASignalDeadlineFactRunsOnlyThePass"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestASignalDeadlineFactRunsOnlyThePass"]]
 //packages/daemon/internal/admit:admit_test	go	["TestASignalOverItsLimitTakesNoSlotBack"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestASignalOverItsLimitTakesNoSlotBack"]]
 //packages/daemon/internal/admit:admit_test	go	["TestASignalReaderErrorEndsThePassAndChangesNothing"]	300	-
-//packages/daemon/internal/admit:admit_test	go	["TestASignalRuleGivesBackAndStartsAtATickAsTheDaemonsRuleDoes"]	300	["//packages/daemon/internal/admit:admit_test_shard_6","go",["TestASignalRuleGivesBackAndStartsAtATickAsTheDaemonsRuleDoes"]]
+//packages/daemon/internal/admit:admit_test	go	["TestASignalRuleKeepsAWaitingSlotAndStartsAtATickAsTheDaemonsRuleDoes"]	300	["//packages/daemon/internal/admit:admit_test","go",["TestASignalRuleGivesBackAndStartsAtATickAsTheDaemonsRuleDoes"]]
+//packages/daemon/internal/admit:admit_test	go	["TestASlotAnEarlierReleaseGaveBackForAWaitComesBackWhenTheLastWaitEnds"]	300	["//packages/daemon/internal/admit:admit_test","go",["TestTheSlotComesBackWhenTheLastWaitEnds"]]
 //packages/daemon/internal/admit:admit_test	go	["TestASlotFreeWakeStaysOnePerProject"]	300	-
 //packages/daemon/internal/admit:admit_test	go	["TestASlotHolderIsReadAsTheClaimOfItsStepsAgent"]	300	["//packages/daemon/internal/admit:admit_test_shard_6","go",["TestASlotHolderIsReadAsTheClaimOfItsStepsAgent"]]
 //packages/daemon/internal/admit:admit_test	go	["TestASlotIsFreeWhenEveryRootInTheQueueIsBlocked"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestASlotIsFreeWhenEveryRootInTheQueueIsBlocked"]]
@@ -1010,7 +1011,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestAStaleHandoverEventAfterTheRootReopensKeepsTheChild"]	300	["//packages/daemon/internal/admit:admit_test_shard_7","go",["TestAStaleHandoverEventAfterTheRootReopensKeepsTheChild"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAStaleRegistrationStillQueuesItsGateSeed"]	300	["//packages/daemon/internal/admit:admit_test_shard_7","go",["TestAStaleRegistrationStillQueuesItsGateSeed"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAStartOwedBeforeAParkIsFinishedRatherThanCarriedAcrossIt"]	300	-
-//packages/daemon/internal/admit:admit_test	go	["TestAStartedIssueThatGaveItsSlotBackForAWaitIsAWaitByDesign"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestAStartedIssueThatGaveItsSlotBackForAWaitIsAWaitByDesign"]]
+//packages/daemon/internal/admit:admit_test	go	["TestAStartedIssueThatKeepsItsSlotThroughAWaitIsAWaitByDesign"]	300	["//packages/daemon/internal/admit:admit_test","go",["TestAStartedIssueThatGaveItsSlotBackForAWaitIsAWaitByDesign"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAStartedRootSetBackToTodoHoldingItsRowIsNotPromotedAgain"]	300	["//packages/daemon/internal/admit:admit_test_shard_7","go",["TestAStartedRootSetBackToTodoHoldingItsRowIsNotPromotedAgain"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAStatusThatMovesTheWorkflowOrTodoIsSetBackFromTheOwningArchitect"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestAStatusThatMovesTheWorkflowOrTodoIsSetBackFromTheOwningArchitect"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion"]]
@@ -1039,10 +1040,12 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestAWaitForChecksIsNeverToldWhateverTheLineDoes"]	300	["//packages/daemon/internal/admit:admit_test_shard_8","go",["TestAWaitForChecksIsNeverToldWhateverTheLineDoes"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAWaitHeldByUntakenWorkStartsOnTheOwedPass"]	300	["//packages/daemon/internal/admit:admit_test_shard_6","go",["TestAWaitHeldByUntakenWorkStartsOnTheOwedPass"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAWaitOnAChildIsAWaitByDesignOnlyOnceTheChildIsReleased"]	300	["//packages/daemon/internal/admit:admit_test_shard_6","go",["TestAWaitOnAChildIsAWaitByDesignOnlyOnceTheChildIsReleased"]]
-//packages/daemon/internal/admit:admit_test	go	["TestAWaitingIssueHoldsNoSlot"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestAWaitingIssueHoldsNoSlot"]]
+//packages/daemon/internal/admit:admit_test	go	["TestAWaitOnAnotherIssueStopsNothing"]	300	["//packages/daemon/internal/admit:admit_test","go",["TestReturningASlotStopsNothing"]]
+//packages/daemon/internal/admit:admit_test	go	["TestAWaitingIssueKeepsItsSlotMarkedWaiting"]	300	["//packages/daemon/internal/admit:admit_test","go",["TestAWaitingIssueHoldsNoSlot"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAWaitingRequestOfAPersonOutlivesTheMergeTheRecordFinds"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestAWaitingRequestOfAPersonOutlivesTheMergeTheRecordFinds"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAWaitingRootLeavingTheWorkflowLeavesTheOperatorsTreeUnderItsKeyAlone"]	300	["//packages/daemon/internal/admit:admit_test_shard_8","go",["TestAWaitingRootLeavingTheWorkflowLeavesTheOperatorsTreeUnderItsKeyAlone"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow"]]
+//packages/daemon/internal/admit:admit_test	go	["TestAWorkerOfASlotHolderThatWaitsOnAnotherIssueIsNeverNamedSilent"]	300	["//packages/daemon/internal/admit:admit_test","go",["TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsOutOfTheTickListUnderADay"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns"]	300	-
 //packages/daemon/internal/admit:admit_test	go	["TestAWorkersStatusOnAChildIsSetBack"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestAWorkersStatusOnAChildIsSetBack"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAWorkingTreeIsNeverReportedStalled"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestAWorkingTreeIsNeverReportedStalled"]]
@@ -1156,8 +1159,8 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestOnlyAnIssueCarryingTheLegionLabelIsAdmitted"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestOnlyAnIssueCarryingTheLegionLabelIsAdmitted"]]
 //packages/daemon/internal/admit:admit_test	go	["TestOnlyPhasesUpToReviewHoldASlot"]	300	["//packages/daemon/internal/admit:admit_test_shard_6","go",["TestOnlyPhasesUpToReviewHoldASlot"]]
 //packages/daemon/internal/admit:admit_test	go	["TestParentWaitsHoldsEveryPhaseStart"]	300	["//packages/daemon/internal/admit:admit_test_shard_6","go",["TestParentWaitsHoldsEveryPhaseStart"]]
-//packages/daemon/internal/admit:admit_test	go	["TestParentWaitsHoldsNoSlotAndComesBack"]	300	["//packages/daemon/internal/admit:admit_test_shard_7","go",["TestParentWaitsHoldsNoSlotAndComesBack"]]
 //packages/daemon/internal/admit:admit_test	go	["TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore"]	300	["//packages/daemon/internal/admit:admit_test_shard_8","go",["TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore"]]
+//packages/daemon/internal/admit:admit_test	go	["TestParentWaitsKeepsItsSlotAndComesBack"]	300	["//packages/daemon/internal/admit:admit_test","go",["TestParentWaitsHoldsNoSlotAndComesBack"]]
 //packages/daemon/internal/admit:admit_test	go	["TestPhaseWorkersOfReadsEachTasksStepsAgent"]	300	["//packages/daemon/internal/admit:admit_test_shard_8","go",["TestPhaseWorkersOfReadsEachTasksStepsAgent"]]
 //packages/daemon/internal/admit:admit_test	go	["TestPromotingAWaitingRootReentersAChildStrandedWhileItsLabelWasOff"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestPromotingAWaitingRootReentersAChildStrandedWhileItsLabelWasOff"]]
 //packages/daemon/internal/admit:admit_test	go	["TestPromotionHoldsADeferredRootAcrossUnrelatedFactsUntilTheStreamPositionCatchesUp"]	300	["//packages/daemon/internal/admit:admit_test_shard_8","go",["TestPromotionHoldsADeferredRootAcrossUnrelatedFactsUntilTheStreamPositionCatchesUp"]]
@@ -1217,16 +1220,14 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestRepositoryCorrectionFollowsAHandOver"]	300	["//packages/daemon/internal/admit:admit_test_shard_6","go",["TestRepositoryCorrectionFollowsAHandOver"]]
 //packages/daemon/internal/admit:admit_test	go	["TestRepositoryCorrectionIsNotMadeByAHandOverWhoseDispatchReadAnsweredNoRepository"]	300	["//packages/daemon/internal/admit:admit_test_shard_7","go",["TestRepositoryCorrectionIsNotMadeByAHandOverWhoseDispatchReadAnsweredNoRepository"]]
 //packages/daemon/internal/admit:admit_test	go	["TestRepositoryCorrectionOfAHandOverOntoAnUnservedRepositoryWaitsOnTheRecord"]	300	["//packages/daemon/internal/admit:admit_test_shard_8","go",["TestRepositoryCorrectionOfAHandOverOntoAnUnservedRepositoryWaitsOnTheRecord"]]
-//packages/daemon/internal/admit:admit_test	go	["TestReturningASlotStopsNothing"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestReturningASlotStopsNothing"]]
 //packages/daemon/internal/admit:admit_test	go	["TestRootsArrivingWithinOneRestAreAdmittedInLineOrder"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestRootsArrivingWithinOneRestAreAdmittedInLineOrder"]]
-//packages/daemon/internal/admit:admit_test	go	["TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsOutOfTheTickListUnderADay"]	300	["//packages/daemon/internal/admit:admit_test_shard_5","go",["TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsOutOfTheTickListUnderADay"]]
 //packages/daemon/internal/admit:admit_test	go	["TestSlotKeptFromApprovalToMerge"]	300	-
 //packages/daemon/internal/admit:admit_test	go	["TestSlotPerPhase"]	300	["//packages/daemon/internal/admit:admit_test_shard_8","go",["TestSlotPerPhase"]]
 //packages/daemon/internal/admit:admit_test	go	["TestStrandedMergedChildrenUseTheContinuation"]	300	-
 //packages/daemon/internal/admit:admit_test	go	["TestTakingTheLabelOffAWaitingRootDequeuesItButStopsNoRunningTree"]	300	["//packages/daemon/internal/admit:admit_test_shard_6","go",["TestTakingTheLabelOffAWaitingRootDequeuesItButStopsNoRunningTree"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheAdmissionPassLeavesTheseParentsWhereTheyStand"]	300	["//packages/daemon/internal/admit:admit_test_shard_8","go",["TestTheAdmissionPassLeavesTheseParentsWhereTheyStand"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds"]	300	["//packages/daemon/internal/admit:admit_test_shard_7","go",["TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds"]]
-//packages/daemon/internal/admit:admit_test	go	["TestTheArchitectOfARootReleasedForAWaitIsStillReached"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestTheArchitectOfARootReleasedForAWaitIsStillReached"]]
+//packages/daemon/internal/admit:admit_test	go	["TestTheArchitectOfARootThatKeepsItsSlotThroughAWaitIsStillReached"]	300	["//packages/daemon/internal/admit:admit_test","go",["TestTheArchitectOfARootReleasedForAWaitIsStillReached"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject"]	300	["//packages/daemon/internal/admit:admit_test_shard_6","go",["TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheArchitectSweepRaisesTheEntryOfARootWhoseArchitectRowNamesNone"]	300	["//packages/daemon/internal/admit:admit_test_shard_6","go",["TestTheArchitectSweepRaisesTheEntryOfARootWhoseArchitectRowNamesNone"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheArchitectSweepReachesEveryRootWhoseArchitectIsOwedItsEntry"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestTheArchitectSweepReachesEveryRootWhoseArchitectIsOwedItsEntry"]]
@@ -1299,7 +1300,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestTheRootIsAdmittedOnItsLastBlockersCloseExactlyAsAnUnblockedOneIs"]	300	["//packages/daemon/internal/admit:admit_test_shard_8","go",["TestTheRootIsAdmittedOnItsLastBlockersCloseExactlyAsAnUnblockedOneIs"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheSameEventsInAnyOrderGiveTheArchitectTheSameTask"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestTheSameEventsInAnyOrderGiveTheArchitectTheSameTask"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheSignalReaderReadsThroughThePassTransaction"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestTheSignalReaderReadsThroughThePassTransaction"]]
-//packages/daemon/internal/admit:admit_test	go	["TestTheSlotComesBackWhenTheLastWaitEnds"]	300	-
 //packages/daemon/internal/admit:admit_test	go	["TestTheSlotsReadingNamesAWaitingParentAndARootWaitingOnAPerson"]	300	["//packages/daemon/internal/admit:admit_test_shard_6","go",["TestTheSlotsReadingNamesAWaitingParentAndARootWaitingOnAPerson"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheStalledTextGivesTheTurnToTheRoleOfEachRunningStep"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestTheStalledTextGivesTheTurnToTheRoleOfEachRunningStep"]]
 //packages/daemon/internal/admit:admit_test	go	["TestTheStalledTreeNoticeCountsNoTimeAPauseHeldTheProject"]	300	["//packages/daemon/internal/admit:admit_test_shard_3","go",["TestTheStalledTreeNoticeCountsNoTimeAPauseHeldTheProject"]]
@@ -6903,7 +6903,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/record:record_test	go	["TestAttestationInputsFollowNonImplementingChainsAndExcludeAcceptance"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAttestationModeIsChosenOncePerRun"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestAttestationsSurvivePhaseClearsAndCarriedRuns"]	300	-
-//packages/daemon/internal/record:record_test	go	["TestAwaitingChildrenHoldsNoSlotIsNotAtWorkAndCarriesItsRun"]	300	-
+//packages/daemon/internal/record:record_test	go	["TestAwaitingChildrenKeepsItsSlotIsNotAtWorkAndCarriesItsRun"]	300	["//packages/daemon/internal/record:record_test","go",["TestAwaitingChildrenHoldsNoSlotIsNotAtWorkAndCarriesItsRun"]]
 //packages/daemon/internal/record:record_test	go	["TestBlockerMergeStoreFencesReadsAndAcceptances"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestBlockerMergeUsesThePlanAndStepInForceAtTheMoment"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestBlockerMergeWaitsForTheNewGenerationPlan"]	300	-
@@ -10841,7 +10841,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheGateMessageIsOfEveryGatedStepAndNotTheOneTheEventNames"]	300	-
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheGateOfATaskThatMergesMergedStaysShutWhileAnotherTaskRuns"]	300	-
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheGateOpeningDoesNotStartAHeldChild"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_9","go",["TestTheGateOpeningDoesNotStartAHeldChild"]]
-//packages/daemon/internal/workflow:workflow_test	go	["TestTheGateOpeningLeavesARootWaitingOnItsBlockerWithItsSlotGivenBack"]	300	-
+//packages/daemon/internal/workflow:workflow_test	go	["TestTheGateOpeningLeavesARootWaitingOnItsBlockerInItsSlot"]	300	["//packages/daemon/internal/workflow:workflow_test","go",["TestTheGateOpeningLeavesARootWaitingOnItsBlockerWithItsSlotGivenBack"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheGatesOpeningWritesItsRowsInOneOrderForEveryPlan"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_10","go",["TestTheGatesOpeningWritesItsRowsInOneOrderForEveryPlan"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheGatesRequestIsNoPersonsActWhateverTheOrder"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_2","go",["TestTheGatesRequestIsNoPersonsActWhateverTheOrder"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestTheGatesRequestLeavingThePersonMovesOrAnswersTheWait"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestTheGatesRequestLeavingThePersonMovesOrAnswersTheWait"]]

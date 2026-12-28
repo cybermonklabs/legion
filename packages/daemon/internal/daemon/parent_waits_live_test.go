@@ -226,15 +226,15 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 		return state.Issues[r.key].Phase == phase.AwaitingChildren && slices.Contains(blockedBy(state, r.key), r.child)
 	})
 	root := state.Issues[r.key]
-	if root.Slot != nil || slices.Contains(state.Admission.Active, r.key) || slices.Contains(state.Admission.Waiting, r.key) {
-		t.Fatalf("%s holds slot %s, admission.active %v, admission.waiting %v; want no slot and in neither list while it waits on %s",
+	if root.Slot == nil || !slices.Contains(state.Admission.Active, r.key) || slices.Contains(state.Admission.Waiting, r.key) {
+		t.Fatalf("%s holds slot %s, admission.active %v, admission.waiting %v; want it to keep its slot, in admission.active and not admission.waiting, while it waits on %s (R58)",
 			r.key, slotOf(root), state.Admission.Active, state.Admission.Waiting, r.child)
 	}
 	if child := state.Issues[r.child]; child.Tree != r.key {
 		t.Fatalf("%s is recorded in the tree of %q, want %s's", r.child, child.Tree, r.key)
 	}
-	r.note("read back: %s in %s, status %s, no slot, in admission.blocked waiting on %v, in neither admission.active %v nor admission.waiting %v",
-		r.key, root.Phase, root.Status, blockedBy(state, r.key), state.Admission.Active, state.Admission.Waiting)
+	r.note("read back: %s in %s, status %s, keeping slot %s, in admission.blocked waiting on %v and in admission.active %v, not in admission.waiting %v",
+		r.key, root.Phase, root.Status, slotOf(root), blockedBy(state, r.key), state.Admission.Active, state.Admission.Waiting)
 
 	notices := r.waitArchitectNotices(r.key, string(workflow.AwaitingChildrenNoticeKind), 1)
 	for _, want := range []string{r.key + " is in awaiting_children, holding the start of implementing", r.child + " (todo)"} {
@@ -278,12 +278,12 @@ func (r *parentWaitsLive) endedPhaseRefused() {
 	var root api.Issue
 	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
 		root = r.issue(r.key)
-		return root.Phase != phase.AwaitingChildren || root.Slot != nil
+		return root.Phase != phase.AwaitingChildren || root.Slot == nil
 	}) {
-		t.Fatalf("%s is %s holding slot %s within %s of the refusal, want awaiting_children with no slot", r.key, root.Phase, slotOf(root), liveSettle)
+		t.Fatalf("%s is %s holding slot %s within %s of the refusal, want awaiting_children keeping its slot (R58)", r.key, root.Phase, slotOf(root), liveSettle)
 	}
 	r.quoted(fmt.Sprintf("after %s", liveSettle))
-	r.note("read back over %s: %s stayed in awaiting_children with no slot", liveSettle, r.key)
+	r.note("read back over %s: %s stayed in awaiting_children on its slot", liveSettle, r.key)
 }
 
 func (r *parentWaitsLive) rootComesBack() {

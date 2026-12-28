@@ -655,7 +655,10 @@ func TestNoIssueIsBothUnstartedAndUnreported(t *testing.T) {
 			t.Fatalf("%s = %s, want it held at admitted by its unfinished blocker", key, got.Phase)
 		}
 	}
-	assertSlots(t, pool, nil)
+	assertSlots(t, pool, []record.Slot{{Issue: slotted, Index: 0, AdmittedAt: fixedNow}})
+	if since := slotWaitSince(t, pool, slotted); since == nil || !since.Equal(fixedNow) {
+		t.Fatalf("%s's slot is marked waiting since %v, want %s: it keeps its slot through its wait on %s (R58)", slotted, since, fixedNow, blocker)
+	}
 	assertBlocked("after the gate opened", append([]record.BlockedIssue{{Issue: slotted, BlockedBy: []string{blocker}}}, held...))
 }
 

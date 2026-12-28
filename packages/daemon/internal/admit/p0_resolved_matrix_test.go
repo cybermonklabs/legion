@@ -356,10 +356,11 @@ func TestEveryLineKindOfAnInheritedP0IssueTakesItsSlotAtAFullCap(t *testing.T) {
 			admission := quiet(t, 1)
 			seedStarted(t, pool, waiter, phase.Implementing, k.shape)
 			seedMirror(t, pool, waiter, "in_progress", blocker)
+			releaseForWait(t, pool, waiter)
 			seedStarted(t, pool, other, phase.Implementing, func(issue *record.Issue) { issue.Priority = record.P1 })
 			seedMirror(t, pool, other, "in_progress")
 			seedMirror(t, pool, blocker, "in_progress")
-			tick(t, pool, admission, "the-wait-begins")
+			tick(t, pool, admission, "the-wait-stands")
 			assertRowHolders(t, pool, other)
 			assertStandsAs(t, pool, waiter, record.LineWaitingOnIssue, record.PartReturned, false)
 

@@ -82,6 +82,14 @@ func blockedNow(t *testing.T, pool *pgxpool.Pool, admission *Admission) []record
 	return blocked
 }
 
+func cfKeepsItsSlot(t *testing.T, pool *pgxpool.Pool, waits ...string) {
+	t.Helper()
+	assertSlots(t, pool, []record.Slot{{Issue: cfRoot, Index: 0, AdmittedAt: fixedNow}})
+	if since := slotWaitSince(t, pool, cfRoot); since == nil || !since.Equal(fixedNow) {
+		t.Fatalf("%s's slot is marked waiting since %v, want %s: it keeps its slot through its wait on %v (R58)", cfRoot, since, fixedNow, waits)
+	}
+}
+
 func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -95,7 +103,7 @@ func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 	if root.Phase != phase.Admitted {
 		t.Fatalf("the root at its gate's opening = %s, want it still at admitted while its children are open", root.Phase)
 	}
-	assertSlots(t, pool, nil)
+	cfKeepsItsSlot(t, pool, cfFirst, cfSecond)
 	told := childrenFirstNotices(t, pool, cfRoot)
 	if len(told) != 1 {
 		t.Fatalf("children-first notices = %+v, want exactly one", told)
@@ -126,7 +134,7 @@ func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: cfRoot, Index: 0, AdmittedAt: fixedNow}})
 }
 
-func TestOpenChildOnlyReleasesAParentSlotUnderPositionalAdmission(t *testing.T) {
+func TestOpenChildOnlyMakesAParentWaitUnderPositionalAdmission(t *testing.T) {
 	t.Parallel()
 	bound := &dispatch.WorkflowPlan{ID: "default-parent", Source: "default", Tasks: []dispatch.WorkflowTask{
 		{ID: "independent", Role: "implementer"},
@@ -138,22 +146,22 @@ func TestOpenChildOnlyReleasesAParentSlotUnderPositionalAdmission(t *testing.T) 
 		plan     *dispatch.WorkflowPlan
 		children []dispatch.WorkflowChild
 		err      error
-		keeps    bool
+		waits    bool
 	}{
-		{name: "default plan with a bound open child", plan: bound, keeps: true,
+		{name: "default plan with a bound open child", plan: bound,
 			children: []dispatch.WorkflowChild{{TaskKey: "default/delegate", WorkflowIssueState: dispatch.WorkflowIssueState{
 				Issue: cfFirst, Status: "in_progress", Open: true,
 			}}}},
-		{name: "default plan with an unbound open child", keeps: true, plan: &dispatch.WorkflowPlan{
+		{name: "default plan with an unbound open child", plan: &dispatch.WorkflowPlan{
 			ID: "default-unbound", Source: "default", Tasks: []dispatch.WorkflowTask{{ID: "independent", Role: "implementer"}},
 		}},
-		{name: "owner plan with an unbound open child", keeps: true, plan: &dispatch.WorkflowPlan{
+		{name: "owner plan with an unbound open child", plan: &dispatch.WorkflowPlan{
 			ID: "owner-unbound", Source: "owner", Tasks: []dispatch.WorkflowTask{{ID: "independent", Role: "implementer"}},
 		}},
-		{name: "positional plan on the supported route", plan: &dispatch.WorkflowPlan{
+		{name: "positional plan on the supported route", waits: true, plan: &dispatch.WorkflowPlan{
 			ID: "positional", Source: "owner", Tasks: []dispatch.WorkflowTask{{ID: "work"}},
 		}},
-		{name: "Dispatch without the workflow route", err: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"}},
+		{name: "Dispatch without the workflow route", waits: true, err: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -178,10 +186,11 @@ func TestOpenChildOnlyReleasesAParentSlotUnderPositionalAdmission(t *testing.T) 
 			if _, err := intake.ApplyFact(ctx, factsPool, "test-child-wait", "parent workflow", intake.ControllerTick{}, admission); err != nil {
 				t.Fatal(err)
 			}
-			if !tc.keeps {
-				assertSlots(t, pool, nil)
-				if got := issue(t, pool, cfRoot); got.ReleasedForWaitAt == nil {
-					t.Fatal("the positional child wait did not record its slot release")
+			if tc.waits {
+				cfKeepsItsSlot(t, pool, cfFirst)
+				if got := issue(t, pool, cfRoot); got.ReleasedForWaitAt != nil {
+					t.Fatalf("the positional child wait marked %s released for a wait at %s, want no release: the parent keeps its slot (R58)",
+						cfRoot, got.ReleasedForWaitAt)
 				}
 				return
 			}
@@ -222,7 +231,7 @@ func TestAParentBelowTheRootWaitsForItsOwnChild(t *testing.T) {
 	if got := issue(t, pool, cfFirst); got.Phase != phase.Admitted {
 		t.Fatalf("the released child with an open child of its own = %#v, want it held at admitted", got)
 	}
-	assertSlots(t, pool, nil)
+	cfKeepsItsSlot(t, pool, cfFirst)
 	told := childrenFirstNotices(t, pool, cfFirst)
 	if len(told) != 1 || !strings.Contains(told[0].Reason, grandchild+" (backlog)") {
 		t.Fatalf("the child's children-first notices = %+v, want one naming %s", told, grandchild)

@@ -116,6 +116,9 @@ func Blocked(rows map[string]Row, issues []record.Issue, line []record.LineEntry
 		if waits := Holds(rows, issue); len(waits) > 0 {
 			add(record.BlockedIssue{Issue: issue.Key, BlockedBy: waits})
 		}
+		if wait, kept := facts.Waits[issue.Key]; kept && len(wait.Issues) > 0 {
+			add(record.BlockedIssue{Issue: issue.Key, BlockedBy: wait.Issues})
+		}
 	}
 	for _, row := range more {
 		add(row)
@@ -205,13 +208,17 @@ func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) re
 	if record.QueuedRoot(issue, facts.Lifecycles[issue.Tree], facts.Gates[issue.Tree]) {
 		return record.StartedWait{}
 	}
-	var waits record.StartedWait
-	if rule.LinkWaitGivesBack {
-		waits.Issues = slices.Clone(startedIssueLinks(rows, issue.Key, facts))
-	}
+	waits := record.StartedWait{Issues: slices.Clone(startedIssueLinks(rows, issue.Key, facts))}
 	for _, child := range facts.ChildWaits[issue.Key].Open {
 		if !slices.Contains(waits.Issues, child.Key) {
 			waits.Issues = append(waits.Issues, child.Key)
+		}
+	}
+	if issue.WaitsOnChildren() {
+		for _, child := range facts.StartedParentWaits[issue.Key].Open {
+			if !slices.Contains(waits.Issues, child.Key) {
+				waits.Issues = append(waits.Issues, child.Key)
+			}
 		}
 	}
 	if declared, stands := facts.DeclaredWaits[issue.Key]; stands {

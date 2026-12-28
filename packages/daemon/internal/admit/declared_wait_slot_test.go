@@ -22,7 +22,17 @@ import (
 
 const ciWait = "CI on head-42"
 
-func TestADeclaredWaitGivesTheSlotBackAndItsReturnNeedsNoSpareSlot(t *testing.T) {
+func releaseForDeclaredWait(t *testing.T, pool *pgxpool.Pool, key string) {
+	t.Helper()
+	releaseForWait(t, pool, key)
+	marked, err := pool.Exec(context.Background(), `update step_starts set declared_wait = declared_wait || jsonb_build_object('slotReleasedAt', $2::timestamptz)
+		where issue = $1 and run = 'open' and declared_wait is not null and not (declared_wait ? 'endedAt')`, key, fixedNow)
+	if err != nil || marked.RowsAffected() == 0 {
+		t.Fatalf("mark the declared waits %s gave its slot back for, as a daemon that gave slots back for waits did: %d rows, %v", key, marked.RowsAffected(), err)
+	}
+}
+
+func TestADeclaredWaitKeepsTheSlotUntilItsNewsEndsIt(t *testing.T) {
 	t.Parallel()
 	const (
 		filler = "LEGION-50"
@@ -56,17 +66,16 @@ func TestADeclaredWaitGivesTheSlotBackAndItsReturnNeedsNoSpareSlot(t *testing.T)
 	pwApplied(t, pool, admission, "api", "wait-declared:ci", intake.WaitDeclared{Run: run.Ref, Claim: implementer, Session: session,
 		ID: "ci-wait", WaitingOn: ciWait, At: fixedNow, WakeAt: fixedNow.Add(time.Hour), TakenEntry: run.Entry.Entry})
 
-	assertRowHolders(t, pool, filler, root)
-	if released := issue(t, pool, waiter); released.ReleasedForWaitAt == nil {
-		t.Fatalf("%s holds no row and carries no release mark, want the mark of the row its declared wait gave back", waiter)
+	assertRowHolders(t, pool, filler, waiter)
+	if kept := issue(t, pool, waiter); kept.ReleasedForWaitAt != nil {
+		t.Fatalf("%s carries the release mark %v, want none: its declared wait keeps its slot (R58)", waiter, kept.ReleasedForWaitAt)
 	}
 	state := pnState(t, pool, admission)
 	if by, listed := pnBlocked(state, waiter); listed {
 		t.Fatalf("admission.blocked names %s blocked by %v, want no row: a declared wait is no issue", waiter, by)
 	}
-	entry := spEntry(spLine(t, pool), waiter)
-	if entry == nil || entry.Kind != record.LineWaitingOnIssue || entry.WaitingOn != ciWait || len(entry.Waits) != 0 {
-		t.Fatalf("the line holds %s as %+v, want a member that gave its slot back for its worker's declared wait %q and no issue", waiter, entry, ciWait)
+	if entry := spEntry(spLine(t, pool), waiter); entry != nil {
+		t.Fatalf("the line holds %s as %+v, want it in no line: it keeps its slot through its worker's declared wait %q (R58)", waiter, entry, ciWait)
 	}
 	pwApplied(t, pool, admission, "github", "settled", intake.PullRequestChecks{Repo: "acme/widgets", Number: 42, HeadSHA: "head-42",
 		Generation: 1, Snapshot: "settled-head-42", CheckRuns: []record.AttemptRun{{Name: "unit", ID: 70}}, Failing: []string{"unit"},
@@ -78,16 +87,19 @@ func TestADeclaredWaitGivesTheSlotBackAndItsReturnNeedsNoSpareSlot(t *testing.T)
 	if !told {
 		t.Fatalf("the role messages of %s = %+v, want the settlement told to %s", waiter, pwPayloads[record.RoleMessage](t, pool, waiter), implementer)
 	}
-	assertRowHolders(t, pool, filler, root)
+	assertRowHolders(t, pool, filler, waiter)
 	pwApplied(t, pool, admission, "api", "wait-redeclared:ci", intake.WaitDeclared{Run: run.Ref, Claim: implementer, Session: session,
 		ID: "ci-wait", WaitingOn: ciWait, At: fixedNow.Add(time.Minute), WakeAt: fixedNow.Add(time.Hour), TakenEntry: run.Entry.Entry})
-	assertRowHolders(t, pool, filler, root)
+	assertRowHolders(t, pool, filler, waiter)
 
 	pwApplied(t, pool, admission, "api", "wait-news:ci", intake.WaitNews{Issue: waiter, Claim: implementer, Session: session, ID: "ci-wait"})
 
-	assertRowHolders(t, pool, filler, root, waiter)
+	assertRowHolders(t, pool, filler, waiter)
 	if back := issue(t, pool, waiter); back.ReleasedForWaitAt != nil || back.Phase != phase.Implementing {
-		t.Fatalf("%s after its wait ended = phase %s, release mark %v; want implementing with the mark gone", waiter, back.Phase, back.ReleasedForWaitAt)
+		t.Fatalf("%s after its wait ended = phase %s, release mark %v; want implementing with no mark (R58)", waiter, back.Phase, back.ReleasedForWaitAt)
+	}
+	if holdsSlot(t, pool, root) {
+		t.Fatalf("slots = %#v, want %s waiting: the cap stays full while %s keeps its slot (R58)", slots(t, pool), root, waiter)
 	}
 }
 
@@ -117,12 +129,12 @@ func TestTheSlotADeclaredWaitReleasedComesBackHoweverTheWaitEnds(t *testing.T) {
 		})
 		return run
 	}
-	declare := func(t *testing.T, r rig, id string) {
+	declare := func(t *testing.T, r rig, id string, holders ...string) {
 		t.Helper()
 		run := openRun(t, r)
 		pwApplied(t, r.pool, r.admission, "api", "wait-declared:"+id, intake.WaitDeclared{Run: run.Ref, Claim: r.implementer, Session: r.session,
 			ID: id, WaitingOn: ciWait, At: fixedNow, WakeAt: fixedNow.Add(time.Hour), TakenEntry: run.Entry.Entry})
-		assertRowHolders(t, r.pool, filler)
+		assertRowHolders(t, r.pool, holders...)
 	}
 	news := func(t *testing.T, r rig, id string) {
 		t.Helper()
@@ -133,7 +145,7 @@ func TestTheSlotADeclaredWaitReleasedComesBackHoweverTheWaitEnds(t *testing.T) {
 		ends func(*testing.T, rig)
 	}{
 		{"another declared wait replaces it, and news ends that one", func(t *testing.T, r rig) {
-			declare(t, r, "second-wait")
+			declare(t, r, "second-wait", filler)
 			news(t, r, "second-wait")
 		}},
 		{"new work is delivered to the waiting run", func(t *testing.T, r rig) {
@@ -151,7 +163,7 @@ func TestTheSlotADeclaredWaitReleasedComesBackHoweverTheWaitEnds(t *testing.T) {
 		}},
 		{"new work starts another run of the step, and news ends that run's own wait", func(t *testing.T, r rig) {
 			startRoleStep(t, r.pool, waiter, claim.RoleImplementer, r.implementer, 2)
-			declare(t, r, "second-wait")
+			declare(t, r, "second-wait", filler)
 			news(t, r, "second-wait")
 		}},
 		{"a followed topic wakes its session", func(t *testing.T, r rig) {
@@ -176,7 +188,13 @@ func TestTheSlotADeclaredWaitReleasedComesBackHoweverTheWaitEnds(t *testing.T) {
 			seedMirror(t, r.pool, filler, "todo")
 			tick(t, r.pool, r.admission, "before-the-wait")
 			assertRowHolders(t, r.pool, waiter)
-			declare(t, r, wait)
+			declare(t, r, wait, waiter)
+			if kept := issue(t, r.pool, waiter); kept.ReleasedForWaitAt != nil {
+				t.Fatalf("%s carries the release mark %v after its declared wait, want none: the wait keeps its slot (R58)", waiter, kept.ReleasedForWaitAt)
+			}
+			releaseForDeclaredWait(t, r.pool, waiter)
+			tick(t, r.pool, r.admission, "the-freed-slot-moves")
+			assertRowHolders(t, r.pool, filler)
 
 			tc.ends(t, r)
 
@@ -188,7 +206,7 @@ func TestTheSlotADeclaredWaitReleasedComesBackHoweverTheWaitEnds(t *testing.T) {
 	}
 }
 
-func TestAnIssueGivesItsSlotBackForDeclaredWaitsOnlyWhileNoTaskHasWork(t *testing.T) {
+func TestAnIssueKeepsItsSlotThroughItsTasksDeclaredWaitsAndAnEarlierReleaseComesBackForTaskWork(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-52"
 	pool := migratedPool(t)
@@ -246,10 +264,11 @@ func TestAnIssueGivesItsSlotBackForDeclaredWaitsOnlyWhileNoTaskHasWork(t *testin
 	}
 
 	declare(1, "wait-b")
-	assertRowHolders(t, pool)
-	if released := issue(t, pool, key); released.ReleasedForWaitAt == nil {
-		t.Fatalf("%s holds no row and carries no release mark while both its tasks wait", key)
+	assertRowHolders(t, pool, key)
+	if kept := issue(t, pool, key); kept.ReleasedForWaitAt != nil {
+		t.Fatalf("%s carries the release mark %v while both its tasks wait, want none: it keeps its slot through every declared wait (R58)", key, kept.ReleasedForWaitAt)
 	}
+	releaseForDeclaredWait(t, pool, key)
 	for _, filler := range []string{"LEGION-53", "LEGION-54"} {
 		seedStarted(t, pool, filler, phase.Implementing, nil)
 		seedMirror(t, pool, filler, "in_progress")
@@ -355,9 +374,16 @@ func TestALinkWaitReturnNeedsASpareSlotBesideATasksDeclaredWait(t *testing.T) {
 			releasedAt := fixedNow.Add(time.Minute)
 			step(releasedAt)
 			dispatchEvent(t, pool, admission, "link-wait-begins", key, "in_progress", blocker)
+			assertRowHolders(t, pool, key)
+			if kept := issue(t, pool, key); kept.ReleasedForWaitAt != nil {
+				t.Fatalf("%s carries the release mark %v once its link wait begins, want none: the wait keeps its slot (R58)", key, kept.ReleasedForWaitAt)
+			}
+			releaseForWaitAt(t, pool, key, releasedAt)
+			tick(t, pool, admission, "the-freed-slot-moves")
 			assertRowHolders(t, pool, filler)
 			if released := issue(t, pool, key); released.ReleasedForWaitAt == nil || !released.ReleasedForWaitAt.Equal(releasedAt) {
-				t.Fatalf("%s released its slot at %v, want its link's release at %s", key, released.ReleasedForWaitAt, releasedAt)
+				t.Fatalf("%s carries the release mark %v, want the earlier link release's %s (R58 releases no slot for a wait, so the release is seeded)",
+					key, released.ReleasedForWaitAt, releasedAt)
 			}
 			if endDeclaration {
 				step(releasedAt.Add(time.Minute))
@@ -406,10 +432,16 @@ func TestADeclaredWaitReleaseWithoutItsCauseNeedsASpareSlot(t *testing.T) {
 	})
 	pwApplied(t, pool, admission, "api", "wait-declared:legacy", intake.WaitDeclared{Run: run.Ref, Claim: implementer, Session: session,
 		ID: "legacy-wait", WaitingOn: ciWait, At: fixedNow, WakeAt: fixedNow.Add(time.Hour), TakenEntry: run.Entry.Entry})
-	assertRowHolders(t, pool, filler)
+	assertRowHolders(t, pool, waiter)
+	if kept := issue(t, pool, waiter); kept.ReleasedForWaitAt != nil {
+		t.Fatalf("%s carries the release mark %v after its declared wait, want none: the wait keeps its slot (R58)", waiter, kept.ReleasedForWaitAt)
+	}
+	releaseForDeclaredWait(t, pool, waiter)
 	if _, err := pool.Exec(context.Background(), `update step_starts set declared_wait = declared_wait - 'slotReleasedAt' where issue = $1`, waiter); err != nil {
 		t.Fatalf("remove the release cause absent before the upgrade: %v", err)
 	}
+	tick(t, pool, admission, "the-freed-slot-moves")
+	assertRowHolders(t, pool, filler)
 
 	pwApplied(t, pool, admission, "api", "wait-news:legacy", intake.WaitNews{Issue: waiter, Claim: implementer, Session: session, ID: "legacy-wait"})
 	assertRowHolders(t, pool, filler)

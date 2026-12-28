@@ -257,8 +257,9 @@ func TestAFactWithNoDebtOwesAsBefore(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("apply the tick on the engine's ctx: %v", err)
 	}
-	if back := issue(t, pool, spParent); back.Phase != phase.Testing || holdsSlot(t, pool, spParent) {
-		t.Fatalf("the parent after the tick = phase %s, holding a slot %t; want testing, holding none", back.Phase, holdsSlot(t, pool, spParent))
+	if back := issue(t, pool, spParent); back.Phase != phase.Testing || !holdsSlot(t, pool, spParent) {
+		t.Fatalf("the parent after the tick = phase %s, holding a slot %t; want testing on the slot it kept through its child wait (R58)",
+			back.Phase, holdsSlot(t, pool, spParent))
 	}
 	if owed, paid := owedCounts(admission); owed != before || paid != before {
 		t.Fatalf("after the tick with no debt, owed %d and paid %d; want both %d", owed, paid, before)
@@ -418,7 +419,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		intake.ClaimLaunched{}, intake.OlderPluginTask{},
 		intake.GateRequestFound{}, intake.LingerExpired{}, intake.OwnersAcceptanceRepair{}, intake.CheckReport{},
 		intake.CheckWakeDue{}, intake.CheckLookEnded{}, intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{}, intake.ListenerWake{},
-		intake.DefectReport{}, intake.DefectWithdrawal{},
+		intake.DefectReport{}, intake.DefectWithdrawal{}, intake.StopReached{},
 	} {
 		rows[factName(fact)] = row{rule: owesItsPass, arrange: waiting(fact)}
 	}

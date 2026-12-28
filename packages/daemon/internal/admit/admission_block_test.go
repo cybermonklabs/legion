@@ -303,7 +303,7 @@ func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheBlockAPassPublishesIsTheBlockTheStateServesAfterIt(t *testing.T) {
 	t.Parallel()
-	const run, first, blocker = "LEGION-100", "LEGION-101", "LEGION-199"
+	const run, first = "LEGION-100", "LEGION-101"
 	published := func(t *testing.T, pool *pgxpool.Pool, admission *Admission, active []string, writes int) {
 		t.Helper()
 		before := len(admissionEvents(t, pool))
@@ -340,9 +340,10 @@ func TestTheBlockAPassPublishesIsTheBlockTheStateServesAfterIt(t *testing.T) {
 	t.Run("a pass that releases a slot", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := publishingAdmission(t, 1)
-		seedSlottedInPhase(t, pool, testProject, run, "0", phase.Implementing, nil)
-		seedMirror(t, pool, run, "in_progress", blocker)
-		seedMirror(t, pool, blocker, "in_progress")
+		seedSlottedInPhase(t, pool, testProject, run, "0", phase.Accepting, func(issue *record.Issue) {
+			issue.Status, issue.DispatchStatus = "needs_review", "needs_review"
+		})
+		seedMirror(t, pool, run, "needs_review")
 		applySweep(t, pool, admission, "sweep")
 		if events := admissionEvents(t, pool); len(events) != 1 {
 			t.Fatalf("the sweep wrote %d admission events, want the first block", len(events))

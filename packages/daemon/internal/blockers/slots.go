@@ -10,10 +10,9 @@ import (
 )
 
 func KeptWaits(rows map[string]Row, issue record.Issue, facts record.LineFacts) []string {
-	given := waitsOf(rows, issue, facts).Issues
-	var kept []string
+	kept := waitsOf(rows, issue, facts).Issues
 	keep := func(key string) {
-		if !slices.Contains(given, key) && !slices.Contains(kept, key) {
+		if !slices.Contains(kept, key) {
 			kept = append(kept, key)
 		}
 	}

@@ -100,15 +100,17 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 		const released, prerequisite = "LEGION-220", "LEGION-920"
 		reviewedRoot(t, pool, released, 0, prerequisite)
 		seedMirror(t, pool, prerequisite, "in_progress")
+		releaseForWait(t, pool, released)
 		queuedWork(t, pool)
 
 		tick(t, pool, admission, "pass-in-reviewing")
 		if got := issue(t, pool, released); holdsSlot(t, pool, released) || got.ReleasedForWaitAt == nil {
-			t.Fatalf("%s on slots %#v carries the release mark %v, want its slot given back for its wait on %s",
-				released, slots(t, pool), got.ReleasedForWaitAt, prerequisite)
+			t.Fatalf("%s on slots %#v carries the release mark %v, want the slot an earlier daemon gave back for its wait on %s still given back: "+
+				"the premise of this case (R20), seeded because no pass gives a slot back for a wait (%s)",
+				released, slots(t, pool), got.ReleasedForWaitAt, prerequisite, slotsRuling)
 		}
 		if !holdsSlot(t, pool, "LEGION-91") || holdsSlot(t, pool, "LEGION-90") {
-			t.Fatalf("slots = %#v, want the slot the wait gave back on the ordinary issue at the head of the line, and none on the P0 issue past the bound",
+			t.Fatalf("slots = %#v, want the slot the earlier release gave back on the ordinary issue at the head of the line, and none on the P0 issue past the bound",
 				slots(t, pool))
 		}
 		holders := slots(t, pool)
@@ -164,6 +166,7 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 		const reviewed, prerequisite = "LEGION-220", "LEGION-920"
 		reviewedRoot(t, pool, reviewed, 0, prerequisite)
 		seedMirror(t, pool, prerequisite, "in_progress")
+		releaseForWait(t, pool, reviewed)
 		seedWaiting(t, pool, "LEGION-91", "Z")
 		inTx(t, pool, func(tx pgx.Tx) {
 			records, ctx := record.NewStore(), t.Context()
@@ -176,7 +179,7 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 				t.Fatalf("record the pull request's newer head: %v", err)
 			}
 		})
-		tick(t, pool, admission, "release-before-approval")
+		tick(t, pool, admission, "pass-before-approval")
 		heldWithNoSlot(t, pool, reviewed)
 		holders := slots(t, pool)
 
@@ -205,8 +208,9 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 			pwPullRequest(t, pool, work, record.PullRequestOpen)
 			seedKeptSlotPlan(t, pool, work, 1, tc.steps...)
 			seedMirror(t, pool, prerequisite, "in_progress")
+			releaseForWait(t, pool, work)
 			seedWaiting(t, pool, "LEGION-91", "Z")
-			tick(t, pool, admission, "release-in-implementing")
+			tick(t, pool, admission, "pass-in-implementing")
 			heldWithNoSlot(t, pool, work)
 			holders := slots(t, pool)
 

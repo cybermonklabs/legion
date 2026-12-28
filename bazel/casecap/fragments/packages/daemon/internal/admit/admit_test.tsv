@@ -47,7 +47,7 @@
 ["TestADecisionOnARootThatWaitsForNoSlotKeepsNothing"]	300
 ["TestADecisionWhileARootWaitsForItsSlotIsNamedAtItsStart"]	300
 ["TestADecisionWithoutRevisionsComparesSequences"]	300
-["TestADeclaredWaitGivesTheSlotBackAndItsReturnNeedsNoSpareSlot"]	300
+["TestADeclaredWaitKeepsTheSlotUntilItsNewsEndsIt"]	300
 ["TestADefectAReadmissionLeftCarriedStartsTheNextChange"]	300
 ["TestADesignDecisionsNoticeCarriesDispatchsMarkOfTheReview"]	300
 ["TestADispatchIssueFactThatSetsOrChangesAParentRunsItsOwnPass"]	300
@@ -256,7 +256,7 @@
 ["TestARootReadmittedOnAnOlderApprovalIsToldBothVersions"]	300
 ["TestARootReadmittedTwiceWithNoStartDeliveredIsStillToldBothVersions"]	300
 ["TestARootReopenedInItsLingerKeepsItsChildren"]	300
-["TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndHoldsItsSlotUntilItsGateOpens"]	300
+["TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndKeepsItsSlotThroughItsChildWait"]	300
 ["TestARootThatRanAsATreeOfItsOwnKeepsQueueingUnderALiveTree"]	300
 ["TestARootThatRanKeepsQueueingUnderAnUnreleasedChild"]	300
 ["TestARootThatWaitsForItsChecksIsNotReleasedAsUnslotted"]	300
@@ -273,7 +273,8 @@
 ["TestASignalDeadlineFactRunsOnlyThePass"]	300
 ["TestASignalOverItsLimitTakesNoSlotBack"]	300
 ["TestASignalReaderErrorEndsThePassAndChangesNothing"]	300
-["TestASignalRuleGivesBackAndStartsAtATickAsTheDaemonsRuleDoes"]	300
+["TestASignalRuleKeepsAWaitingSlotAndStartsAtATickAsTheDaemonsRuleDoes"]	300
+["TestASlotAnEarlierReleaseGaveBackForAWaitComesBackWhenTheLastWaitEnds"]	300
 ["TestASlotFreeWakeStaysOnePerProject"]	300
 ["TestASlotHolderIsReadAsTheClaimOfItsStepsAgent"]	300
 ["TestASlotIsFreeWhenEveryRootInTheQueueIsBlocked"]	300
@@ -283,7 +284,7 @@
 ["TestAStaleHandoverEventAfterTheRootReopensKeepsTheChild"]	300
 ["TestAStaleRegistrationStillQueuesItsGateSeed"]	300
 ["TestAStartOwedBeforeAParkIsFinishedRatherThanCarriedAcrossIt"]	300
-["TestAStartedIssueThatGaveItsSlotBackForAWaitIsAWaitByDesign"]	300
+["TestAStartedIssueThatKeepsItsSlotThroughAWaitIsAWaitByDesign"]	300
 ["TestAStartedRootSetBackToTodoHoldingItsRowIsNotPromotedAgain"]	300
 ["TestAStatusThatMovesTheWorkflowOrTodoIsSetBackFromTheOwningArchitect"]	300
 ["TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion"]	300
@@ -312,10 +313,12 @@
 ["TestAWaitForChecksIsNeverToldWhateverTheLineDoes"]	300
 ["TestAWaitHeldByUntakenWorkStartsOnTheOwedPass"]	300
 ["TestAWaitOnAChildIsAWaitByDesignOnlyOnceTheChildIsReleased"]	300
-["TestAWaitingIssueHoldsNoSlot"]	300
+["TestAWaitOnAnotherIssueStopsNothing"]	300
+["TestAWaitingIssueKeepsItsSlotMarkedWaiting"]	300
 ["TestAWaitingRequestOfAPersonOutlivesTheMergeTheRecordFinds"]	300
 ["TestAWaitingRootLeavingTheWorkflowLeavesTheOperatorsTreeUnderItsKeyAlone"]	300
 ["TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow"]	300
+["TestAWorkerOfASlotHolderThatWaitsOnAnotherIssueIsNeverNamedSilent"]	300
 ["TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns"]	300
 ["TestAWorkersStatusOnAChildIsSetBack"]	300
 ["TestAWorkingTreeIsNeverReportedStalled"]	300
@@ -429,8 +432,8 @@
 ["TestOnlyAnIssueCarryingTheLegionLabelIsAdmitted"]	300
 ["TestOnlyPhasesUpToReviewHoldASlot"]	300
 ["TestParentWaitsHoldsEveryPhaseStart"]	300
-["TestParentWaitsHoldsNoSlotAndComesBack"]	300
 ["TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore"]	300
+["TestParentWaitsKeepsItsSlotAndComesBack"]	300
 ["TestPhaseWorkersOfReadsEachTasksStepsAgent"]	300
 ["TestPromotingAWaitingRootReentersAChildStrandedWhileItsLabelWasOff"]	300
 ["TestPromotionHoldsADeferredRootAcrossUnrelatedFactsUntilTheStreamPositionCatchesUp"]	300
@@ -490,16 +493,14 @@
 ["TestRepositoryCorrectionFollowsAHandOver"]	300
 ["TestRepositoryCorrectionIsNotMadeByAHandOverWhoseDispatchReadAnsweredNoRepository"]	300
 ["TestRepositoryCorrectionOfAHandOverOntoAnUnservedRepositoryWaitsOnTheRecord"]	300
-["TestReturningASlotStopsNothing"]	300
 ["TestRootsArrivingWithinOneRestAreAdmittedInLineOrder"]	300
-["TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsOutOfTheTickListUnderADay"]	300
 ["TestSlotKeptFromApprovalToMerge"]	300
 ["TestSlotPerPhase"]	300
 ["TestStrandedMergedChildrenUseTheContinuation"]	300
 ["TestTakingTheLabelOffAWaitingRootDequeuesItButStopsNoRunningTree"]	300
 ["TestTheAdmissionPassLeavesTheseParentsWhereTheyStand"]	300
 ["TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds"]	300
-["TestTheArchitectOfARootReleasedForAWaitIsStillReached"]	300
+["TestTheArchitectOfARootThatKeepsItsSlotThroughAWaitIsStillReached"]	300
 ["TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject"]	300
 ["TestTheArchitectSweepRaisesTheEntryOfARootWhoseArchitectRowNamesNone"]	300
 ["TestTheArchitectSweepReachesEveryRootWhoseArchitectIsOwedItsEntry"]	300
@@ -572,7 +573,6 @@
 ["TestTheRootIsAdmittedOnItsLastBlockersCloseExactlyAsAnUnblockedOneIs"]	300
 ["TestTheSameEventsInAnyOrderGiveTheArchitectTheSameTask"]	300
 ["TestTheSignalReaderReadsThroughThePassTransaction"]	300
-["TestTheSlotComesBackWhenTheLastWaitEnds"]	300
 ["TestTheSlotsReadingNamesAWaitingParentAndARootWaitingOnAPerson"]	300
 ["TestTheStalledTextGivesTheTurnToTheRoleOfEachRunningStep"]	300
 ["TestTheStalledTreeNoticeCountsNoTimeAPauseHeldTheProject"]	300

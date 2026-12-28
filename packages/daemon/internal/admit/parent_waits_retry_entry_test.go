@@ -62,7 +62,7 @@ func TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore(t *test
 
 	spPass(t, pool, admission)
 
-	wait := pwHeld(t, pool, spParent, phase.Implementing, "the admission pass stopped the implementer's implementing phase", spChild+" (todo)")
+	wait := pwHeldInItsSlot(t, pool, spParent, phase.Implementing, "the admission pass stopped the implementer's implementing phase", spChild+" (todo)")
 	if wait.Task != fixed.Task {
 		t.Fatalf("the held task = %q, want the work entry 4 was raised with, %q, not the task of the retry of entry 3, %q",
 			wait.Task, fixed.Task, retry.Task)

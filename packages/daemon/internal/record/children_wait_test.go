@@ -164,15 +164,15 @@ func TestSetChildrenWaitMarksTheMoveIntoTheWaitAlone(t *testing.T) {
 	}
 }
 
-func TestAwaitingChildrenHoldsNoSlotIsNotAtWorkAndCarriesItsRun(t *testing.T) {
+func TestAwaitingChildrenKeepsItsSlotIsNotAtWorkAndCarriesItsRun(t *testing.T) {
 	t.Parallel()
 	waiting := Issue{Key: "LEGION-231", Tree: "LEGION-230", Project: "LEGION", Phase: phase.AwaitingChildren,
 		Status: "in_progress", Parent: ParentOf("LEGION-230")}
-	if MainRule.PhaseKeepsSlot(phase.AwaitingChildren) {
-		t.Errorf("PhaseKeepsSlot(awaiting_children) = true, want false: a parent waiting on its children holds no slot")
+	if !MainRule.PhaseKeepsSlot(phase.AwaitingChildren) {
+		t.Errorf("PhaseKeepsSlot(awaiting_children) = false, want true: a parent waiting on its children keeps its slot (R58)")
 	}
-	if KeepsSlot(waiting) {
-		t.Errorf("KeepsSlot = true, want false: the phase keeps none of the cap's slots")
+	if !KeepsSlot(waiting) {
+		t.Errorf("KeepsSlot = false, want true: the phase keeps the slot the parent holds through its wait (R58)")
 	}
 	if AtWork(waiting, TreeGate{}) {
 		t.Errorf("AtWork(awaiting_children) = true, want false: no worker of it has work in the phase")

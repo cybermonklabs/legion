@@ -170,29 +170,24 @@ func admissionPassHolding(t *testing.T, pool *pgxpool.Pool, engine *Engine, held
 		if err != nil {
 			t.Fatalf("list the mirror: %v", err)
 		}
-		rows := blockers.Rows(mirrored)
-		rows, facts, _, _, err = blockers.JudgeLine(scoped, tx, store, "LEGION", issues, slots, facts, rows, time.Now())
+		rows, facts, line, _, err := blockers.JudgeLine(scoped, tx, store, "LEGION", issues, slots, facts, blockers.Rows(mirrored), time.Now())
 		if err != nil {
 			t.Fatalf("judge the line: %v", err)
 		}
-		for _, slot := range slots {
-			if _, waits := facts.Waits[slot.Issue]; !waits {
+		for _, slot := range record.OwnSlots(issues, slots) {
+			waits := len(blockers.KeptWaits(rows, byKey[slot.Issue], facts)) > 0
+			if waits == (slot.WaitsSince != nil) {
 				continue
 			}
-			if err := store.ReleaseSlotForWait(scoped, tx, slot.Issue, time.Date(2026, 11, 13, 8, 0, 0, 0, time.UTC)); err != nil {
-				t.Fatalf("release the slot of %s for what it waits on: %v", slot.Issue, err)
+			if err := store.MarkSlotWait(scoped, tx, slot.Issue, waits, time.Date(2026, 11, 13, 8, 0, 0, 0, time.UTC)); err != nil {
+				t.Fatalf("mark the wait of %s's slot: %v", slot.Issue, err)
 			}
-		}
-		issues, slots, facts = read()
-		rows, _, line, _, err := blockers.JudgeLine(scoped, tx, store, "LEGION", issues, slots, facts, rows, time.Now())
-		if err != nil {
-			t.Fatalf("judge the line again: %v", err)
 		}
 		for _, entry := range line {
 			if held != nil && held(entry.Issue.Key) {
 				break
 			}
-			if entry.Kind != record.LineFirstPhase || len(blockers.Holds(rows, entry.Issue)) > 0 {
+			if entry.Kind != record.LineFirstPhase || len(blockers.Holds(rows, entry.Issue)) > 0 || facts.Waits[entry.Issue.Key].Waits() {
 				continue
 			}
 			if err := engine.StartFirstPhase(scoped, tx, entry.Issue, rows[entry.Issue.Key].Blockers); err != nil {
@@ -745,15 +740,17 @@ func assertRootWaitsOnItsChild(t *testing.T, pool *pgxpool.Pool, root string) {
 	if got := phaseOf(t, pool, root); got != phase.Admitted {
 		t.Fatalf("the root = %s, want admitted: its first phase waits for its open child", got)
 	}
-	var slotted int
-	if err := pool.QueryRow(t.Context(), "select count(*) from slots where issue = $1", root).Scan(&slotted); err != nil {
+	var slotted, marked int
+	if err := pool.QueryRow(t.Context(), `select count(*), count(slot_waits.issue) from slots
+		left join slot_waits on slot_waits.issue = slots.issue where slots.issue = $1`, root).Scan(&slotted, &marked); err != nil {
 		t.Fatalf("count the slot rows of %s: %v", root, err)
 	}
-	if slotted != 0 {
-		t.Fatalf("%s holds %d slot rows, want none: it gave its row back for the wait on its child", root, slotted)
+	if slotted != 1 || marked != 1 {
+		t.Fatalf("%s holds %d slot rows, %d of them marked waiting; want its one row kept and marked: it keeps its slot through the wait on its child (R58)",
+			root, slotted, marked)
 	}
-	if got := issueRecord(t, pool, root); got == nil || got.ReleasedForWaitAt == nil {
-		t.Fatalf("%s = %+v, want it marked released for a wait", root, got)
+	if got := issueRecord(t, pool, root); got == nil || got.ReleasedForWaitAt != nil {
+		t.Fatalf("%s = %+v, want it recorded with no release for a wait: no wait gives its slot back (R58)", root, got)
 	}
 }
 

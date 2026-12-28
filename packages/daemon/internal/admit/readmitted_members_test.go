@@ -469,8 +469,11 @@ func TestReadmittedMembersOfARootTheConsumerStillHoldsWaitForTheRelease(t *testi
 func releaseForWait(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().ReleaseSlotForWait(context.Background(), tx, key, fixedNow); err != nil {
-			t.Fatalf("release the slot of %s for a wait: %v", key, err)
+		if err := record.NewStore().ReleaseSlot(context.Background(), tx, key); err != nil {
+			t.Fatalf("release the slot of %s: %v", key, err)
+		}
+		if _, err := tx.Exec(context.Background(), `update issues set released_for_wait_at = $2 where key = $1`, key, fixedNow); err != nil {
+			t.Fatalf("mark %s released for a wait: %v", key, err)
 		}
 	})
 }

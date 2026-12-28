@@ -225,7 +225,7 @@ func TestAnUnblockedChildWaitsForItsTreesGate(t *testing.T) {
 	assertOutboxKinds(t, pool, []string{})
 }
 
-func TestTheGateOpeningLeavesARootWaitingOnItsBlockerWithItsSlotGivenBack(t *testing.T) {
+func TestTheGateOpeningLeavesARootWaitingOnItsBlockerInItsSlot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
@@ -253,15 +253,17 @@ func TestTheGateOpeningLeavesARootWaitingOnItsBlockerWithItsSlotGivenBack(t *tes
 			if got := phaseOf(t, pool, "LEGION-208"); got != phase.Admitted {
 				t.Fatalf("the admitted root = %s when its tree's gate opened, want admitted: its first phase waits on its unfinished blocker", got)
 			}
-			var slotted int
-			if err := pool.QueryRow(t.Context(), "select count(*) from slots where issue = 'LEGION-208'").Scan(&slotted); err != nil {
+			var slotted, marked int
+			if err := pool.QueryRow(t.Context(), `select count(*), count(slot_waits.issue) from slots
+				left join slot_waits on slot_waits.issue = slots.issue where slots.issue = 'LEGION-208'`).Scan(&slotted, &marked); err != nil {
 				t.Fatalf("count the root's slot rows: %v", err)
 			}
-			if slotted != 0 {
-				t.Fatalf("the root holds %d slot rows once its gate opened, want none: it gave its row back for the wait", slotted)
+			if slotted != 1 || marked != 1 {
+				t.Fatalf("the root holds %d slot rows, %d of them marked waiting, once its gate opened; want its one row kept and marked: "+
+					"it keeps its slot through the wait on its blocker (R58)", slotted, marked)
 			}
-			if got := issueRecord(t, pool, "LEGION-208"); got == nil || got.ReleasedForWaitAt == nil {
-				t.Fatalf("the root = %+v, want it marked released for a wait", got)
+			if got := issueRecord(t, pool, "LEGION-208"); got == nil || got.ReleasedForWaitAt != nil {
+				t.Fatalf("the root = %+v, want it not marked released for a wait: no wait gives its slot back (R58)", got)
 			}
 			var started int
 			if err := pool.QueryRow(t.Context(), "select count(*) from outbox where kind = 'supervise' and issue = 'LEGION-208' and payload->>'role' = 'planner'").Scan(&started); err != nil {

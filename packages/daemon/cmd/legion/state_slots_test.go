@@ -211,7 +211,10 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 			if err := running(ctx, tx, root(released.key, "in_progress", phase.Implementing, released.rank), true, true); err != nil {
 				return err
 			}
-			if err := records.ReleaseSlotForWait(ctx, tx, released.key, released.at); err != nil {
+			if err := records.ReleaseSlot(ctx, tx, released.key); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `update issues set released_for_wait_at = $2 where key = $1`, released.key, released.at); err != nil {
 				return err
 			}
 			slotIndex--

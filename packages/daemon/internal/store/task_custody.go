@@ -164,51 +164,6 @@ func (s *Store) UnreleasedOutsideTaskSources(ctx context.Context, team, run stri
 	})
 }
 
-const beforeFirstTaskReservation = `not exists (
-	select 1 from task_agent_launches l
-	where l.issue = r.issue and l.task_key = r.task_key and l.team_run = r.team_run and l.attempt = r.attempt)`
-
-func (s *Store) RecordedOutsideTakesBeforeLaunch(ctx context.Context, issue, team string) ([]SavedTaskTake, error) {
-	return ReadOnly(pg.WithFirst(ctx), s.pool, "read recorded outside takes before their first reservation", func(ctx context.Context, tx pgx.Tx) ([]SavedTaskTake, error) {
-		rows, err := tx.Query(ctx, `select r.issue, r.task_key, r.team_run::text, r.request_id::text, r.readiness_revision, r.attempt::text
-			from task_take_requests r join task_issue_custody c on c.team_run = r.team_run
-			where c.issue = $1 and c.team_run::text = $2 and r.issue <> c.issue
-			  and r.attempt is not null and not r.refused and `+beforeFirstTaskReservation+`
-			order by r.issue, r.task_key, r.request_id`, issue, team)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (SavedTaskTake, error) {
-			var take SavedTaskTake
-			err := row.Scan(&take.Issue, &take.Task, &take.TeamRun, &take.RequestID, &take.ReadinessRevision, &take.Attempt)
-			return take, err
-		})
-	})
-}
-
-func TaskWaitReleaseAllowed(ctx context.Context, tx pgx.Tx, issue string, clearedRequests []string) (bool, error) {
-	var locked bool
-	if err := tx.QueryRow(ctx, `select exists (
-		select 1 from task_issue_custody where issue = $1 for update skip locked
-	)`, issue).Scan(&locked); err != nil || !locked {
-		return false, err
-	}
-	var active bool
-	err := tx.QueryRow(ctx, `select exists (
-		select 1 from task_issue_custody team join task_take_requests r on r.team_run = team.team_run
-		where team.issue = $1 and not r.refused and (r.attempt is null or
-			(r.issue <> team.issue and `+beforeFirstTaskReservation+`
-			 and r.request_id::text <> all(coalesce($2::text[], '{}'::text[]))))
-		union all
-		select 1 from task_issue_custody team join task_agent_launches l on l.team_run = team.team_run
-		left join claims c on c.token = l.claim_token and c.issue = team.issue
-		where team.issue = $1 and l.ended_at is null and (l.process_generation = 0 or (
-			c.generation = l.process_generation and c.process_ended_generation is distinct from c.generation
-			and c.state in ('queued', 'launch_uncertain', 'launching', 'shim_connected', 'registered', 'ready', 'working')))
-	)`, issue, clearedRequests).Scan(&active)
-	return !active, err
-}
-
 func (s *Store) PendingTaskTake(ctx context.Context, issue, task string) (SavedTaskTake, bool, error) {
 	saved, err := ReadOnly(ctx, s.pool, "read the pending task take", func(ctx context.Context, tx pgx.Tx) (SavedTaskTake, error) {
 		saved := SavedTaskTake{Issue: issue, Task: task}

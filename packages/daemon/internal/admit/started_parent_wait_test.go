@@ -235,7 +235,7 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 		}
 	})
 
-	t.Run("a parent whose worker is mid-phase holds that phase, frees its slot and tells its worker", func(t *testing.T) {
+	t.Run("a parent whose worker is mid-phase holds that phase, keeps its slot and tells its worker", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 2)
 		const given = "Continue LEGION-300. Issue: LEGION-300. Phase: implementing. Reason: a review asked for changes."
@@ -256,7 +256,10 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 			!strings.Contains(ended[0].Reason, "the admission pass stopped the implementer's implementing phase") {
 			t.Fatalf("phase-ended messages = %+v, want one to the implementer out of implementing naming %s", ended, spChild)
 		}
-		assertSlots(t, pool, nil)
+		assertSlots(t, pool, []record.Slot{{Issue: spParent, Index: 0, AdmittedAt: fixedNow}})
+		if since := slotWaitSince(t, pool, spParent); since == nil || !since.Equal(fixedNow) {
+			t.Fatalf("%s's slot is marked waiting since %v, want %s: it keeps its slot through its wait on %s (R58)", spParent, since, fixedNow, spChild)
+		}
 		if starts := startsOf(t, pool, spParent); len(starts) != 0 {
 			t.Fatalf("starts of %s = %+v, want none", spParent, starts)
 		}
@@ -266,6 +269,7 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 			t.Fatalf("task retirements = %+v, want %+v", retired, want)
 		}
 		var held []record.HeldIssue
+		var blocked []record.BlockedIssue
 		inTx(t, pool, func(tx pgx.Tx) {
 			reading, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) {
 				return (&operation{Admission: admission}).finalJudgement(context.Background(), tx)
@@ -273,11 +277,14 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read what is held: %v", err)
 			}
-			held = reading.held
+			held, blocked = reading.held, reading.blocked
 		})
-		want := record.HeldIssue{Issue: spParent, Reason: record.HeldAwaitingChildren, HeldBy: []string{spChild}}
-		if !slices.ContainsFunc(held, func(row record.HeldIssue) bool { return reflect.DeepEqual(row, want) }) {
-			t.Fatalf("the held list = %+v, want %+v: the held word names the open children", held, want)
+		if slices.ContainsFunc(held, func(row record.HeldIssue) bool { return row.Issue == spParent }) {
+			t.Fatalf("the held list = %+v, want no row of %s: it keeps its slot, and the held list names issues that hold none (R58)", held, spParent)
+		}
+		want := record.BlockedIssue{Issue: spParent, BlockedBy: []string{spChild}}
+		if !slices.ContainsFunc(blocked, func(row record.BlockedIssue) bool { return reflect.DeepEqual(row, want) }) {
+			t.Fatalf("the blocked list = %+v, want %+v: the slot it keeps waits on its open child (R58)", blocked, want)
 		}
 	})
 

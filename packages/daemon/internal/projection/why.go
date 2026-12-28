@@ -69,6 +69,11 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 				}
 			}
 			links := blockers.Holds(rows, issue)
+			if len(links) == 0 {
+				links = slices.DeleteFunc(slices.Clone(blocked[issue.Key]), func(key string) bool {
+					return slices.ContainsFunc(facts.ChildWaits[issue.Key].Open, func(child record.OpenChild) bool { return child.Key == key })
+				})
+			}
 			why = &api.WhyView{State: api.WhyBlocked, Reason: blockedReason(cycle, facts.ChildWaits[issue.Key], links)}
 		default:
 			if _, placed := active[issue.Key]; placed {

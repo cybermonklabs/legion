@@ -355,13 +355,28 @@ func pwHeld(t *testing.T, pool *pgxpool.Pool, key string, start phase.Phase, cau
 	if got.Status != "in_progress" || got.ChildrenWaitedAt == nil || !got.ChildrenWaitedAt.Equal(fixedNow) {
 		t.Fatalf("%s = status %s, waited at %v; want in_progress, %s", key, got.Status, got.ChildrenWaitedAt, fixedNow)
 	}
-	if holdsSlot(t, pool, key) {
-		t.Fatalf("slots = %+v, want none for %s: awaiting_children keeps none", slots(t, pool), key)
-	}
 	if starts := pwWorkerStarts(t, pool, key); len(starts) != 0 {
 		t.Fatalf("worker starts of %s = %+v, want none: no phase of a waiting parent starts", key, starts)
 	}
 	return *wait
+}
+
+func pwHeldInItsSlot(t *testing.T, pool *pgxpool.Pool, key string, start phase.Phase, cause string, open ...string) record.ChildrenWait {
+	t.Helper()
+	wait := pwHeld(t, pool, key, start, cause, open...)
+	if since := slotWaitSince(t, pool, key); since == nil || !since.Equal(fixedNow) {
+		t.Fatalf("%s's slot is marked waiting since %v, want %s: it keeps its slot through its wait on %v (R58)", key, since, fixedNow, open)
+	}
+	return wait
+}
+
+func pwHeldWithoutSlot(t *testing.T, pool *pgxpool.Pool, key string, start phase.Phase, cause string, open ...string) record.ChildrenWait {
+	t.Helper()
+	wait := pwHeld(t, pool, key, start, cause, open...)
+	if holdsSlot(t, pool, key) {
+		t.Fatalf("slots = %+v, want none for %s: it held no slot before its wait, and its wait takes none (R58)", slots(t, pool), key)
+	}
+	return wait
 }
 
 type pwMove struct {
@@ -428,7 +443,7 @@ func pwHoldsMove(t *testing.T, move pwMove) {
 
 	pwApplied(t, pool, admission, move.source, "move", pwRouted(t, pool, move.fact))
 
-	pwHeld(t, pool, spParent, move.start, move.cause, spChild+" (todo)")
+	pwHeldInItsSlot(t, pool, spParent, move.start, move.cause, spChild+" (todo)")
 	notice := pwNotice(t, pool, move.from, move.start, move.cause, spChild+" (todo)")
 	if notice.Summary != move.summary || notice.Verdict != move.verdict {
 		t.Fatalf("the notice = %+v, want the summary %q and the verdict %q of the notice it replaces", notice, move.summary, move.verdict)
@@ -626,7 +641,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		spPass(t, pool, admission)
 
 		const cause = "the admission pass stopped the tester's testing phase"
-		wait := pwHeld(t, pool, spParent, phase.Testing, cause, spChild+" (todo)")
+		wait := pwHeldInItsSlot(t, pool, spParent, phase.Testing, cause, spChild+" (todo)")
 		if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 0 {
 			t.Fatalf("worker starts = %+v, want none: the pass started no phase", starts)
 		}
@@ -643,7 +658,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		pwApplied(t, pool, admission, "dispatch", "released", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets", Seq: 1,
 			Type: "issue.updated", Status: "todo", Title: spChild, Parent: spParent, Rank: spChild, HandedOver: true})
 
-		wait := pwHeld(t, pool, spParent, phase.Testing, "the admission pass stopped the tester's testing phase", spChild+" (todo)")
+		wait := pwHeldInItsSlot(t, pool, spParent, phase.Testing, "the admission pass stopped the tester's testing phase", spChild+" (todo)")
 		pwToldR10(t, pwPayloads[record.PhaseEnded](t, pool, spParent), claim.RoleTester, phase.Testing, wait.Reason)
 	})
 
@@ -680,7 +695,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 				spPass(t, pool, admission)
 
 				const cause = "the head the step before accepting passed waited in accepting for the architect's sign-off"
-				wait := pwHeld(t, pool, spParent, phase.Accepting, cause, spChild+" (todo)")
+				wait := pwHeldWithoutSlot(t, pool, spParent, phase.Accepting, cause, spChild+" (todo)")
 				pwNotice(t, pool, phase.Accepting, phase.Accepting, cause, spChild+" (todo)")
 				pwStatuses(t, pool, spParent, pwInProgressOver("needs_review"))
 				if ended := pwPayloads[record.PhaseEnded](t, pool, spParent); len(ended) != 0 {
@@ -722,7 +737,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		spPass(t, pool, admission)
 
 		const cause = "its start of implementing was written and had not reached the implementer"
-		if wait := pwHeld(t, pool, spParent, phase.Implementing, cause, spChild+" (todo)"); wait.Task != pwTask(spParent, phase.Implementing) {
+		if wait := pwHeldWithoutSlot(t, pool, spParent, phase.Implementing, cause, spChild+" (todo)"); wait.Task != pwTask(spParent, phase.Implementing) {
 			t.Fatalf("the held task = %q, want the task the implementer's phases row keeps for entry 2", wait.Task)
 		}
 		pwNotice(t, pool, phase.Implementing, phase.Implementing, cause, spChild+" (todo)")
@@ -791,7 +806,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 				Role: claim.RoleImplementer, Claim: pwRoleToken(t, spParent, claim.RoleImplementer), Summary: "implemented", Commit: "head-42", HandoffRecord: "implement-1", HandoffVersion: 1})
 
 			open := spChild + " (" + kind.status + ")"
-			pwHeld(t, pool, spParent, phase.Testing, "the implementer completed implementing", open)
+			pwHeldInItsSlot(t, pool, spParent, phase.Testing, "the implementer completed implementing", open)
 			pwNotice(t, pool, phase.Implementing, phase.Testing, "the implementer completed implementing", open)
 		})
 	}
@@ -824,7 +839,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			t.Fatalf("the released child = tree %s, phase %s; want it recorded in %s's tree at admitted", child.Tree, child.Phase, spParent)
 		}
 		const cause = "the admission pass stopped the implementer's implementing phase"
-		wait := pwHeld(t, pool, spParent, phase.Implementing, cause, spChild+" (todo)")
+		wait := pwHeldInItsSlot(t, pool, spParent, phase.Implementing, cause, spChild+" (todo)")
 		if wait.Task != pwTask(spParent, phase.Implementing) {
 			t.Fatalf("the held task = %q, want the implementer's task %q", wait.Task, pwTask(spParent, phase.Implementing))
 		}
@@ -857,7 +872,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 
 		spPass(t, pool, admission)
 
-		wait := pwHeld(t, pool, spParent, phase.Implementing, "the admission pass stopped the implementer's implementing phase", spChild+" (todo)")
+		wait := pwHeldInItsSlot(t, pool, spParent, phase.Implementing, "the admission pass stopped the implementer's implementing phase", spChild+" (todo)")
 		pwToldR10(t, pwPayloads[record.PhaseEnded](t, pool, spParent), claim.RoleImplementer, phase.Implementing, wait.Reason)
 		pwRefused(t, pwApply(t, pool, admission, "api", "late", pwLate(spParent, claim.RoleImplementer, token, "implement-late")),
 			"HANDOFF_NOT_CURRENT_PHASE", "the completion of the implementer whose turn ran at the pass")
@@ -867,7 +882,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		pool, admission, _ := pwStopTester(t)
 
 		const cause = "the admission pass stopped the tester's testing phase"
-		wait := pwHeld(t, pool, spParent, phase.Testing, cause, spChild+" (todo)")
+		wait := pwHeldInItsSlot(t, pool, spParent, phase.Testing, cause, spChild+" (todo)")
 		pwNotice(t, pool, phase.Testing, phase.Testing, cause, spChild+" (todo)")
 		pwToldR10(t, pwPayloads[record.PhaseEnded](t, pool, spParent), claim.RoleTester, phase.Testing, wait.Reason)
 		pwStatuses(t, pool, spParent, pwInProgressOver("testing"))
@@ -909,7 +924,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 
 		spPass(t, pool, admission)
 
-		wait := pwHeld(t, pool, spParent, phase.Implementing, "the admission pass stopped the implementer's implementing phase", spChild+" (todo)")
+		wait := pwHeldInItsSlot(t, pool, spParent, phase.Implementing, "the admission pass stopped the implementer's implementing phase", spChild+" (todo)")
 		if wait.Task != pwTask(spParent, phase.Implementing) {
 			t.Fatalf("the held task = %q, want the work of the entry the implementer stands on, %q, not the resume task %q",
 				wait.Task, pwTask(spParent, phase.Implementing), resume.Task)
@@ -971,7 +986,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 
 			spPass(t, pool, admission)
 
-			wait := pwHeld(t, pool, spParent, phase.Implementing, "the admission pass stopped the implementer's implementing phase", spChild+" (todo)")
+			wait := pwHeldInItsSlot(t, pool, spParent, phase.Implementing, "the admission pass stopped the implementer's implementing phase", spChild+" (todo)")
 			if wait.Task != pwTask(spParent, phase.Implementing) {
 				t.Fatalf("the held task = %q, want the work of %s, %q, not the task %q given for %s",
 					wait.Task, tc.entry, pwTask(spParent, phase.Implementing), given, tc.givenFor)
@@ -997,7 +1012,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 
 		spPass(t, pool, admission)
 
-		wait := pwHeld(t, pool, spParent, phase.Testing, "the admission pass stopped the tester's testing phase", spChild+" (todo)")
+		wait := pwHeldInItsSlot(t, pool, spParent, phase.Testing, "the admission pass stopped the tester's testing phase", spChild+" (todo)")
 		if wait.Task != pwTask(spParent, phase.Testing) {
 			t.Fatalf("the held task = %q, want the tester's task with no base-merge sentence, %q", wait.Task, pwTask(spParent, phase.Testing))
 		}
@@ -1269,7 +1284,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			HandoffRecord: "implement-2", HandoffVersion: 1})
 
 		const cause = "the implementer completed implementing"
-		pwHeld(t, pool, spParent, phase.Testing, cause, spChild+" (backlog)")
+		pwHeldInItsSlot(t, pool, spParent, phase.Testing, cause, spChild+" (backlog)")
 		pwNotice(t, pool, phase.Implementing, phase.Testing, cause, spChild+" (backlog)")
 	})
 }

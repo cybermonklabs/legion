@@ -2,9 +2,7 @@ package admit
 
 import (
 	"context"
-	"slices"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -57,24 +55,6 @@ func releaseReason(issue, root record.Issue, running bool) record.SlotTakenReaso
 		return record.TakenTreeLingers
 	case !running || !record.InWorkflow(issue):
 		return record.TakenOutOfWork
-	case record.StandsAt(issue) == phase.AwaitingChildren:
-		return record.TakenChildrenWait
 	}
 	return record.TakenPastReview
-}
-
-func waitReason(issue string, waits record.StartedWait, facts record.LineFacts) record.SlotTakenReason {
-	if len(waits.Issues) == 0 {
-		return record.TakenDeclaredWait
-	}
-	if !facts.Rule.OrMain().LinkWaitGivesBack {
-		return record.TakenChildrenWait
-	}
-	open := facts.ChildWaits[issue].Open
-	for _, key := range waits.Issues {
-		if !slices.ContainsFunc(open, func(child record.OpenChild) bool { return child.Key == key }) {
-			return record.TakenLinkWait
-		}
-	}
-	return record.TakenChildrenWait
 }
