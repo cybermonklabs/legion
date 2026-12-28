@@ -23,13 +23,11 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-var (
-	orderSeed = flag.Uint64("order-seed", 0, "run this seed of TestTwoEnginesInEveryOrder alone, and print its order")
-	orderPart = flag.String("order-part", "1/1", "run this part of the seeds of TestTwoEnginesInEveryOrder, such as 2/4")
-)
+var orderSeed = flag.Uint64("order-seed", 0, "run this seed of TestTwoEnginesInEveryOrder alone, and print its order")
 
 const (
 	orderSeeds  = 10_000
+	orderParts  = 4
 	orderShards = 16
 	noticeID    = "notice.role."
 )
@@ -50,12 +48,12 @@ func TestTwoEnginesInEveryOrder(t *testing.T) {
 		}
 		return
 	}
-	var part, parts uint64
-	if n, err := fmt.Sscanf(*orderPart, "%d/%d", &part, &parts); n != 2 || err != nil || part < 1 || part > parts {
-		t.Fatalf("-order-part=%s is no part, such as 2/4", *orderPart)
-	}
-	if seed, problem, order := firstProblem(t, nil, part, parts); seed != 0 {
-		t.Fatalf("seed %d: %s\n%s\nrun it again with -order-seed=%d", seed, problem, strings.Join(order[max(0, len(order)-60):], "\n"), seed)
+	for part := uint64(1); part <= orderParts; part++ {
+		t.Run(fmt.Sprintf("part %d", part), func(t *testing.T) {
+			if seed, problem, order := firstProblem(t, nil, part, orderParts); seed != 0 {
+				t.Fatalf("seed %d: %s\n%s\nrun it again with -order-seed=%d", seed, problem, strings.Join(order[max(0, len(order)-60):], "\n"), seed)
+			}
+		})
 	}
 }
 

@@ -1,6 +1,11 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 
-_ORDER_PARTS = 4
+_ORDER_PARTS = [
+    "part_1",
+    "part_2",
+    "part_3",
+    "part_4",
+]
 
 go_library(
     name = "roleservice",
@@ -64,7 +69,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(["TestTwoEnginesInEveryOrder"]),
+        "^TestTwoEnginesInEveryOrder$$/^(" + "|".join(_ORDER_PARTS) + ")$$",
     ],  # keep
     embed = [":roleservice"],
     shared_inner = True,  # keep
@@ -83,19 +88,15 @@ go_test(
 # keep
 [
     go_test_part(
-        name = "roleservice_orders_%d_test" % part,
+        name = "roleservice_orders_%s_test" % part,
         size = "small",
         of = "roleservice_test",
         args = [
             "-test.run",
-            anchored(["TestTwoEnginesInEveryOrder"]),
-            "-order-part=%d/%d" % (part, _ORDER_PARTS),
+            "^TestTwoEnginesInEveryOrder$$/^%s$$" % part,
         ],
         deadline = 60,
         shared = True,
     )
-    for part in range(
-        1,
-        _ORDER_PARTS + 1,
-    )
+    for part in _ORDER_PARTS
 ]
