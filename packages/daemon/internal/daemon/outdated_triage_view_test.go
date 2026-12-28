@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-func TestAPreparedTriageViewQueuesThePersonsHandoverItsOutdatedEventDoesNot(t *testing.T) {
+func TestAPreparedTriageViewThePersonMovedBackAfterTheLabelQueuesNothing(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-757"
 	ctx := context.Background()
@@ -41,7 +41,8 @@ func TestAPreparedTriageViewQueuesThePersonsHandoverItsOutdatedEventDoesNot(t *t
 	branches.read["acme/widgets"] = defaultBranchRead{repository: ghbranch.Repository{Name: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, at: time.Now()}
 	shown := shownUnder(key, "triage", "", true)
 	shown.LastSeq = 4
-	shown.StatusSeq, shown.LegionLabelSeq, shown.LegionLabelBy = 4, 4, "user"
+	shown.Labels = []string{dispatch.LegionLabel}
+	shown.StatusSeq, shown.LegionLabelSeq, shown.LegionLabelBy = 4, 1, "user"
 	client := &eventLogDispatch{}
 	client.issues = map[string]dispatch.Issue{key: shown}
 	client.logs = map[string][]json.RawMessage{key: {issueEvent(1, "issue.created", "triage"), issueEvent(3, "issue.updated", "todo"),
@@ -70,8 +71,8 @@ func TestAPreparedTriageViewQueuesThePersonsHandoverItsOutdatedEventDoesNot(t *t
 		count(*) filter (where kind = 'controller_notice' and payload->>'kind' = 'triage') from outbox where issue = $1`, key).Scan(&handovers, &notices); err != nil {
 		t.Fatalf("read the outbox of %s: %v", key, err)
 	}
-	if handovers != 1 || notices != 0 {
-		t.Errorf("the outbox holds %d person's handovers and %d triage notices of %s, want 1 and 0: the view at 4 is the person's labelled triage root",
+	if handovers != 0 || notices != 0 {
+		t.Errorf("the outbox holds %d person's handovers and %d triage notices of %s, want none: the person moved it back to triage at 4, after their label at 1",
 			handovers, notices, key)
 	}
 	if want := []int64{0, 4}; outdated[0] != want[0] || outdated[1] != want[1] {
