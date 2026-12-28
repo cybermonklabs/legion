@@ -34,6 +34,8 @@ const (
 	verdictSecret = "s"
 	verdictHead   = "abcdef1234567890abcdef1234567890abcdef12"
 
+	buildSuite = 900
+
 	verdictSubject = "notifications.github.acme.widgets.pr.42.checks"
 	verdictMarker  = "marker: published once the summary passes ended"
 )
@@ -135,19 +137,23 @@ func (l *verdictListener) run(id int, name, conclusion string, app int) {
 	l.handler("check_run", fmt.Sprintf(`{
 		"action": "completed",
 		"check_run": {"id": %d, "name": %q, "status": "completed", "conclusion": %q, "completed_at": "2026-11-20T03:00:00Z",
-			"head_sha": %q, "app": {"id": %d}, "check_suite": {"id": 900}, "pull_requests": [{"number": 42}]},
+			"head_sha": %q, "app": {"id": %d}, "check_suite": {"id": %d}, "pull_requests": [{"number": 42}]},
 		"repository": {"name": "widgets", "owner": {"login": "acme"}, "full_name": "acme/widgets"}
-	}`, id, name, conclusion, verdictHead, app))
+	}`, id, name, conclusion, verdictHead, app, buildSuite))
 }
 
 func (l *verdictListener) suite(id int, action, status, conclusion string, app int) {
 	l.t.Helper()
+	runs := 0
+	if id == buildSuite {
+		runs = 1
+	}
 	l.handler("check_suite", fmt.Sprintf(`{
 		"action": %q,
 		"check_suite": {"id": %d, "status": %q, "conclusion": %q, "updated_at": "2026-11-20T03:00:00Z",
-			"head_sha": %q, "app": {"id": %d}, "latest_check_runs_count": 0, "pull_requests": [{"number": 42}]},
+			"head_sha": %q, "app": {"id": %d}, "latest_check_runs_count": %d, "pull_requests": [{"number": 42}]},
 		"repository": {"name": "widgets", "owner": {"login": "acme"}, "full_name": "acme/widgets"}
-	}`, action, id, status, conclusion, verdictHead, app))
+	}`, action, id, status, conclusion, verdictHead, app, runs))
 }
 
 func (l *verdictListener) suiteWithoutApp(id int, action, status, conclusion string) {

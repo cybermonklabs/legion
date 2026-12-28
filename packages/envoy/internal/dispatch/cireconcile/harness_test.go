@@ -532,6 +532,7 @@ func (h *harness) putRecordAt(owner, repo string, pull fakePull, st cistore.Stat
 
 func (h *harness) completedRecord() cistore.State {
 	return cistore.State{
+		RunsWhole: true,
 		Checks: map[string]cistore.Check{
 			"ci-ok": {Name: "ci-ok", CheckRunID: 1, URL: "https://github.com/" + gitHubRepository + "/runs/1", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-05T03:01:00Z"},
 		},
@@ -544,6 +545,7 @@ const runningRunID = 3000
 
 func (h *harness) runningRecord() cistore.State {
 	return cistore.State{
+		RunsWhole: true,
 		Checks: map[string]cistore.Check{
 			"ci-ok": {Name: "ci-ok", CheckRunID: runningRunID, URL: fmt.Sprintf("https://github.com/%s/runs/%d", gitHubRepository, runningRunID), Status: "in_progress", ObservedAt: "2026-11-05T03:01:00Z"},
 		},
@@ -554,7 +556,8 @@ func (h *harness) runningRecord() cistore.State {
 
 func (h *harness) approvalRecord() cistore.State {
 	return cistore.State{
-		Checks: map[string]cistore.Check{},
+		RunsWhole: true,
+		Checks:    map[string]cistore.Check{},
 		Suites: map[string]cistore.Suite{
 			"900": {ID: "900", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "action_required", ObservedAt: "2026-11-05T02:55:00Z", NoPullRequest: true},
 		},

@@ -22,13 +22,19 @@ func checkRun(id int64, name, status, conclusion string, appID int, observedAt s
 
 func checkSuite(id int64, status, conclusion string, appID int, observedAt string) object {
 	return object{
-		"id":         id,
-		"status":     status,
-		"conclusion": conclusion,
-		"head_sha":   headSHA,
-		"app":        object{"id": appID},
-		"updated_at": observedAt,
+		"id":                      id,
+		"status":                  status,
+		"conclusion":              conclusion,
+		"head_sha":                headSHA,
+		"app":                     object{"id": appID},
+		"updated_at":              observedAt,
+		"latest_check_runs_count": 1,
 	}
+}
+
+func inActionsSuite(id int64, run object) object {
+	run["app"], run["check_suite"] = object{"id": githubActionsApp}, object{"id": id}
+	return run
 }
 
 func atHead(repository, sha string, item object) object {

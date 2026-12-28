@@ -53,7 +53,7 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 
 func settlementCandidate(fact intake.PullRequestChecks) classify.SettlementCandidate {
 	return classify.SettlementCandidate{Head: fact.HeadSHA, CheckRuns: fact.CheckRuns, Generation: fact.Generation, Snapshot: fact.Snapshot,
-		Failing: fact.Failing, Cancelled: fact.Cancelled, Concluded: fact.Concluded, Statuses: fact.Statuses}
+		Failing: fact.Failing, Cancelled: fact.Cancelled, Concluded: fact.Concluded, Statuses: fact.Statuses, Report: fact.Report}
 }
 
 func (e *Engine) logUnappliedSettlement(ctx context.Context, fact intake.PullRequestChecks, pr record.PullRequest, candidate classify.SettlementCandidate) {
@@ -207,6 +207,7 @@ type settledView struct {
 	shown    map[string]string
 	runs     map[string]int64
 	statuses string
+	report   *record.CheckRunReport
 }
 
 func settledViewOf(pr record.PullRequest) settledView {
@@ -232,15 +233,18 @@ func settledViewOf(pr record.PullRequest) settledView {
 	}
 	runs := make(map[string]int64, len(pr.CheckRuns))
 	for _, run := range pr.CheckRuns {
-		shown[run.Name] = shownAs(run, conclusions[run.Name])
+		shown[run.Name] = shownAs(pr, run, conclusions[run.Name])
 		runs[run.Name] = run.ID
 	}
-	return settledView{head: pr.CheckedHead, shown: shown, runs: runs, statuses: namedStatuses(keptStatuses(pr, pr.CheckedHead))}
+	return settledView{head: pr.CheckedHead, shown: shown, runs: runs, statuses: namedStatuses(keptStatuses(pr, pr.CheckedHead)), report: pr.CurrentReport()}
 }
 
 func (v settledView) line() string {
 	if v.head == "" {
 		return ""
+	}
+	if v.report != nil {
+		return "CI settled at " + v.head + v.statuses
 	}
 	if len(v.shown) == 0 {
 		return "CI settled at " + v.head + " reporting no check" + v.statuses
@@ -249,7 +253,7 @@ func (v settledView) line() string {
 }
 
 func (v settledView) changesOnlySkippedRuns(told settledView) bool {
-	if told.head == "" || v.head != told.head || v.statuses != told.statuses {
+	if told.head == "" || v.head != told.head || v.statuses != told.statuses || !reportChangesOnlySkipped(v.report, told.report) {
 		return false
 	}
 	for name, word := range told.shown {
@@ -274,14 +278,18 @@ func (v settledView) changesOnlySkippedRuns(told settledView) bool {
 			return false
 		}
 	}
-	return skipped
+	return skipped || !sameReportNews(v.report, told.report)
 }
 
 func headChecks(pr record.PullRequest) string {
+	if classify.Settled(pr) && pr.CurrentReport() != nil {
+		checks, statuses := detailedCIListed(pr, pr.CurrentReport(), false)
+		return "GitHub reported on head " + pr.HeadSHA + checks + reportSkippedClause(pr.CurrentReport()) + statuses
+	}
 	runs := classify.HeadRuns(pr)
 	shown := make(map[string]string, len(runs))
 	for _, run := range runs {
-		shown[run.Name] = shownAs(run, run.Conclusion)
+		shown[run.Name] = shownAs(pr, run, run.Conclusion)
 	}
 	if len(shown) == 0 {
 		return ""
@@ -290,14 +298,37 @@ func headChecks(pr record.PullRequest) string {
 	if classify.Settled(pr) {
 		statuses = keptStatuses(pr, pr.HeadSHA)
 	}
-	return "GitHub reported on head " + pr.HeadSHA + ": " + namedConclusions(shown) + namedStatuses(statuses) + skippedClause(shown)
+	return "GitHub reported on head " + pr.HeadSHA + ": " + namedConclusions(shown) + "; " + runResultUnknown +
+		namedStatuses(statuses) + skippedClause(shown)
 }
 
-func shownAs(run record.AttemptRun, conclusion record.RunConclusion) string {
+func shownAs(pr record.PullRequest, run record.AttemptRun, conclusion record.RunConclusion) string {
+	word := string(conclusion)
 	if run.GitHubConclusion != "" && run.Conclusion == conclusion {
-		return run.GitHubConclusion
+		word = run.GitHubConclusion
 	}
-	return string(conclusion)
+	if isListedUnderReplaced(pr, run, conclusion) {
+		word += listedUnderReplaced
+	}
+	return word
+}
+
+const listedUnderReplaced = ", listed under a run that an earlier event named as replaced"
+
+func isListedUnderReplaced(pr record.PullRequest, run record.AttemptRun, conclusion record.RunConclusion) bool {
+	report := pr.AcceptedReport()
+	if report == nil || pr.CurrentReport() != nil || conclusion != record.RunFailed && conclusion != record.RunCancelled {
+		return false
+	}
+	listed := run.ID
+	if run.RanNothing() && run.Verdict.ID != 0 {
+		listed = run.Verdict.ID
+	}
+	return slices.Contains(report.Superseded, listed) &&
+		!slices.ContainsFunc(report.Hidden, func(held record.CheckRunDetail) bool {
+			return held.Name == run.Name && (held.Group == record.GroupFailed || held.Group == record.GroupCancelled)
+		}) &&
+		!slices.ContainsFunc(report.NamedOnly, func(outcome record.NamedOutcome) bool { return outcome.Name == run.Name })
 }
 
 func namedConclusions(shown map[string]string) string {
@@ -352,7 +383,7 @@ const settlementUnnamedLine = "workflow: a CI settlement left out a recipient wh
 func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, statusesUnread bool) error {
 	now := settledViewOf(*pr)
 	settled := now.line()
-	if settled == "" || settled == told.line() || now.changesOnlySkippedRuns(told) {
+	if settled == "" || settled == told.line() && sameReportNews(now.report, told.report) || now.changesOnlySkippedRuns(told) {
 		return nil
 	}
 	recorded, err := e.store.Issue(ctx, tx, pr.Issue)
@@ -457,7 +488,12 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	}
 	bodyOf := func(pr record.PullRequest) string {
 		checks, statuses := ciListed(pr, statusesUnread)
-		return "Pull request " + prName(pr.Repo, pr.Number) + ": CI settled at " + now.head + checks + skippedClause(settledViewOf(pr).shown) + statuses + ciMessageEnd
+		view := settledViewOf(pr)
+		skipped := skippedClause(view.shown)
+		if view.report != nil {
+			skipped = reportSkippedClause(view.report)
+		}
+		return "Pull request " + prName(pr.Repo, pr.Number) + ": CI settled at " + now.head + checks + skipped + statuses + ciMessageEnd
 	}
 	body := bodyOf(*pr)
 	for _, to := range addressed {

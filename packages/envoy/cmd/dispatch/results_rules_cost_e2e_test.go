@@ -802,7 +802,7 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 		}
 	})
 
-	t.Run("the head's first import reads the repository once for its default branch and the map file's blob once; its import of the moved head makes the base's requests there, with one listing of .dispatch in place of the listing of .dispatch/architecture, and no read of the repository and no blob read", func(t *testing.T) {
+	t.Run("the head's first import reads the repository once for its default branch and the map file's blob once; its import of the moved head makes the base's requests", func(t *testing.T) {
 		requireRan(t, builds...)
 		first := head.steps.of(costStepImport)
 		if read := costCount(first, "/repos/"+rulesRepo); read != 1 {
@@ -811,17 +811,9 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 		if read := costPrefixed(first, "/repos/"+rulesRepo+"/git/blobs/"); read != 1 {
 			t.Errorf("%s: the head read %d blobs, want the map file's once", costStepImport, read)
 		}
-		baseListing, headListing := "GET "+costTreePath(costCommitMoved, ".dispatch/architecture"), "GET "+costTreePath(costCommitMoved, ".dispatch")
-		var want []string
-		for _, call := range costCalls(base.steps.of(costStepMoved)) {
-			if call == baseListing {
-				call = headListing
-			}
-			want = append(want, call)
-		}
-		slices.Sort(want)
-		if !slices.Contains(want, headListing) {
-			t.Errorf("%s: the base's loopback GitHub answered %q, which holds no %s", costStepMoved, want, baseListing)
+		want := costCalls(base.steps.of(costStepMoved))
+		if listing := "GET " + costTreePath(costCommitMoved, ".dispatch"); !slices.Contains(want, listing) {
+			t.Errorf("%s: the base's loopback GitHub answered %q, which holds no %s", costStepMoved, want, listing)
 		}
 		if got := costCalls(head.steps.of(costStepMoved)); !slices.Equal(got, want) {
 			t.Errorf("%s: the head's loopback GitHub answered %q, want %q", costStepMoved, got, want)
