@@ -143,6 +143,7 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
   const bindings = new WeakMap<Socket, BoundConnection>();
   const allConnectedSockets = new Set<Socket>();
 
+  const everSubscribed = new Map<string, number>();
   const subscribers = new Map<string, Socket>();
   const pendingDeliveries = new Map<
     number,
@@ -396,6 +397,7 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
       }
 
       subscribers.set(bound.session, socket);
+      everSubscribed.set(bound.session, bound.generation);
       respond(socket, requestId, { ok: true, result: { subscribed: true } });
       return;
     }
@@ -449,6 +451,7 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
       if (existing !== undefined) {
         clearSessionSubscription(registration.session);
         invalidateSessionBindings(registration.session);
+        everSubscribed.delete(registration.session);
       }
       sessions.set(registration.session, {
         registration,
@@ -459,6 +462,7 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
       sessions.delete(session);
       clearSessionSubscription(session);
       invalidateSessionBindings(session);
+      everSubscribed.delete(session);
     },
     onMethod(method: string, handler: HostAbiMethodHandler) {
       methods.set(method, handler);
@@ -466,12 +470,18 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
     deliver(session: string, id: string, data: unknown): Promise<HostAbiDisposition> {
       const sub = subscribers.get(session);
       if (sub === undefined) {
-        return Promise.reject(
-          new HostAbiDeliveryError(
-            `no subscriber for session ${JSON.stringify(session)}`,
-            "NO_SUBSCRIBER"
-          )
-        );
+        const record = sessions.get(session);
+        const subscribedGen = everSubscribed.get(session);
+        const wasSubscribed =
+          record !== undefined &&
+          subscribedGen !== undefined &&
+          subscribedGen === record.generation;
+        const code = wasSubscribed ? "SUBSCRIBER_DISCONNECTED" : "NO_SUBSCRIBER";
+        const msg =
+          code === "NO_SUBSCRIBER"
+            ? `no subscriber for session ${JSON.stringify(session)}`
+            : `subscriber disconnected for session ${JSON.stringify(session)}`;
+        return Promise.reject(new HostAbiDeliveryError(msg, code));
       }
 
       const record = sessions.get(session);
@@ -514,6 +524,7 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
         }
       }
       allConnectedSockets.clear();
+      everSubscribed.clear();
       subscribers.clear();
 
       const { promise, resolve } = Promise.withResolvers<void>();

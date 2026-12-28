@@ -556,7 +556,7 @@ describe("event delivery over host-abi", () => {
       expect.unreachable("old session should have no subscriber");
     } catch (err) {
       expect(err).toBeInstanceOf(HostAbiDeliveryError);
-      expect((err as HostAbiDeliveryError).code).toBe("NO_SUBSCRIBER");
+      expect((err as HostAbiDeliveryError).code).toBe("SUBSCRIBER_DISCONNECTED");
     }
 
     conn.close();
@@ -962,7 +962,7 @@ describe("event delivery over host-abi", () => {
       expect.unreachable("session A should have no subscriber after rebind to B");
     } catch (err) {
       expect(err).toBeInstanceOf(HostAbiDeliveryError);
-      expect((err as HostAbiDeliveryError).code).toBe("NO_SUBSCRIBER");
+      expect((err as HostAbiDeliveryError).code).toBe("SUBSCRIBER_DISCONNECTED");
     }
 
     const dB = await server.deliver(sessionB, "evt-b", { type: "noop" });
@@ -1199,9 +1199,26 @@ describe("event delivery over host-abi", () => {
   test("server decodes split multi-byte UTF-8 from client correctly", async () => {
     const session = registerSession(uniqueSession("dispatch"));
 
+    const proxyPath = join(mkdtempSync(join(tmpdir(), "host-abi-utf8p-")), "sock");
+    const { promise: serverSideReady, resolve: resolveServerSide } =
+      Promise.withResolvers<Socket>();
+    const proxy = createServer((clientSide) => {
+      const upstream = createConnection(server.socketPath, () => {
+        resolveServerSide(upstream);
+      });
+      clientSide.on("data", (chunk) => upstream.write(chunk));
+      upstream.on("data", (chunk) => clientSide.write(chunk));
+      clientSide.on("close", () => upstream.end());
+      upstream.on("close", () => clientSide.end());
+    });
+    const { promise: proxyListening, resolve: onProxy } = Promise.withResolvers<void>();
+    proxy.listen(proxyPath, () => onProxy());
+    await proxyListening;
+
     const { promise: connPromise, resolve: resolveConn } = Promise.withResolvers<Socket>();
-    const raw = createConnection(server.socketPath, () => resolveConn(raw));
+    const raw = createConnection(proxyPath, () => resolveConn(raw));
     const sock = await connPromise;
+    const serverSide = await serverSideReady;
 
     function readResponse(): Promise<unknown> {
       const { promise, resolve } = Promise.withResolvers<unknown>();
@@ -1232,17 +1249,24 @@ describe("event delivery over host-abi", () => {
     expect(splitAt).toBeGreaterThan(0);
 
     const splitResp = readResponse();
-    sock.write(buf.subarray(0, splitAt + 1));
-    sock.write(buf.subarray(splitAt + 1));
+    serverSide.write(buf.subarray(0, splitAt + 1));
+    await new Promise((r) => setImmediate(r));
+    serverSide.write(buf.subarray(splitAt + 1));
     const resp = await splitResp;
     expect(resp).toEqual(expect.objectContaining({ id: 2, ok: true, result: "世界" }));
 
     const wholeResp = readResponse();
-    sock.write(`${JSON.stringify({ id: 3, call: { method: "echo", params: "世界" } })}\n`);
+    serverSide.write(
+      Buffer.from(
+        `${JSON.stringify({ id: 3, call: { method: "echo", params: "世界" } })}\n`,
+        "utf8"
+      )
+    );
     const whole = await wholeResp;
     expect(whole).toEqual(expect.objectContaining({ id: 3, ok: true, result: "世界" }));
 
     sock.end();
+    proxy.close();
   });
 
   test("null JSON response rejects pending instead of TypeError", async () => {
@@ -1284,5 +1308,177 @@ describe("event delivery over host-abi", () => {
 
     expect(results).toEqual(["first", "second", "third"]);
     conn.close();
+  });
+
+  test("onClose fires after pending calls are rejected", async () => {
+    const socketDir2 = mkdtempSync(join(tmpdir(), "host-abi-onclose-"));
+    const server2 = await startHostAbiServer({
+      hostPid: readPpid(),
+      socketDir: socketDir2,
+    });
+    server2.onMethod("echo", async (_session, params) => params);
+
+    const session = uniqueSession("dispatch");
+    server2.register({
+      session,
+      major: HOST_ABI_MAJOR,
+      capabilities: ["subscribe"],
+    });
+    const client = new HostAbiClient({ socketPath: server2.socketPath });
+    const conn = await client.connect(session);
+
+    let closeFired = false;
+    const { promise: closed, resolve: onClosed } = Promise.withResolvers<void>();
+
+    conn.onClose(() => {
+      closeFired = true;
+      onClosed();
+    });
+
+    await server2.stop();
+    await closed;
+
+    expect(closeFired).toBe(true);
+
+    try {
+      await conn.call("echo", "post-close");
+      expect.unreachable("call after close should reject");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiError);
+      expect((err as HostAbiError).code).toBe("NOT_CONNECTED");
+    }
+  });
+
+  test("truly standalone session returns NO_SUBSCRIBER", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+
+    try {
+      await server.deliver(session, "evt-standalone", { type: "noop" });
+      expect.unreachable("standalone session should reject");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiDeliveryError);
+      expect((err as HostAbiDeliveryError).code).toBe("NO_SUBSCRIBER");
+    }
+  });
+
+  test("subscriber loss returns SUBSCRIBER_DISCONNECTED", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+    const conn = await client.connect(session);
+    conn.onEvent(async (e) => ({ id: e.id, accepted: true }));
+    await conn.subscribe();
+
+    const { promise: closed, resolve: onClosed } = Promise.withResolvers<void>();
+    conn.onClose(() => onClosed());
+    conn.close();
+    await closed;
+
+    try {
+      await server.deliver(session, "evt-after-loss", { type: "noop" });
+      expect.unreachable("lost subscriber should reject");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiDeliveryError);
+      expect((err as HostAbiDeliveryError).code).toBe("SUBSCRIBER_DISCONNECTED");
+    }
+  });
+
+  test("reconnect on same session after disconnect returns SUBSCRIBER_DISCONNECTED then recovers", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+
+    const conn1 = await client.connect(session);
+    conn1.onEvent(async (e) => ({ id: e.id, accepted: true, result: "first" }));
+    await conn1.subscribe();
+
+    const { promise: closed1, resolve: onClosed1 } = Promise.withResolvers<void>();
+    conn1.onClose(() => onClosed1());
+    conn1.close();
+    await closed1;
+
+    try {
+      await server.deliver(session, "evt-mid-reconnect", { type: "noop" });
+      expect.unreachable("should be SUBSCRIBER_DISCONNECTED between connections");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiDeliveryError);
+      expect((err as HostAbiDeliveryError).code).toBe("SUBSCRIBER_DISCONNECTED");
+    }
+
+    const conn2 = await client.connect(session);
+    conn2.onEvent(async (e) => ({ id: e.id, accepted: true, result: "reconnected" }));
+    await conn2.subscribe();
+
+    const d = await server.deliver(session, "evt-reconnected", { type: "noop" });
+    expect(d.result).toBe("reconnected");
+
+    conn2.close();
+  });
+
+  test("generation replacement resets everSubscribed to NO_SUBSCRIBER", async () => {
+    const session = uniqueSession("dispatch");
+    server.register({
+      session,
+      major: HOST_ABI_MAJOR,
+      capabilities: ["subscribe"],
+    });
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+
+    const conn1 = await client.connect(session);
+    conn1.onEvent(async (e) => ({ id: e.id, accepted: true }));
+    await conn1.subscribe();
+
+    const { promise: closed1, resolve: onClosed1 } = Promise.withResolvers<void>();
+    conn1.onClose(() => onClosed1());
+    conn1.close();
+    await closed1;
+
+    server.register({
+      session,
+      major: HOST_ABI_MAJOR,
+      capabilities: ["subscribe"],
+    });
+
+    try {
+      await server.deliver(session, "evt-after-regen", { type: "noop" });
+      expect.unreachable("new generation without subscriber should be NO_SUBSCRIBER");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiDeliveryError);
+      expect((err as HostAbiDeliveryError).code).toBe("NO_SUBSCRIBER");
+    }
+  });
+
+  test("no subscriber leakage across sessions", async () => {
+    const sessionA = registerSession(uniqueSession("dispatch-a"));
+    const sessionB = registerSession(uniqueSession("dispatch-b"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+
+    const connA = await client.connect(sessionA);
+    connA.onEvent(async (e) => ({ id: e.id, accepted: true }));
+    await connA.subscribe();
+
+    try {
+      await server.deliver(sessionB, "evt-b-standalone", { type: "noop" });
+      expect.unreachable("session B should be standalone");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiDeliveryError);
+      expect((err as HostAbiDeliveryError).code).toBe("NO_SUBSCRIBER");
+    }
+
+    connA.close();
+  });
+
+  test("setup failure returns NO_SUBSCRIBER not SUBSCRIBER_DISCONNECTED", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+    const conn = await client.connect(session);
+
+    conn.close();
+
+    try {
+      await server.deliver(session, "evt-never-subscribed", { type: "noop" });
+      expect.unreachable("connected but never subscribed should be NO_SUBSCRIBER");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiDeliveryError);
+      expect((err as HostAbiDeliveryError).code).toBe("NO_SUBSCRIBER");
+    }
   });
 });
