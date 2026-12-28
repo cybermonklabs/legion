@@ -602,7 +602,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 			}
 		}
 	}
-	factWake := sooner(peerWake, e.waitForFacts(ctx, lease, s, evaluation, decisionAt))
+	factWake := sooner(peerWake, e.waitForFacts(ctx, lease, m, s, evaluation, decisionAt))
 	e.setLabels(ctx, lease, m.repo, s, decisions, labels)
 	m.labelsSet = true
 	if e.OnEvaluation != nil {

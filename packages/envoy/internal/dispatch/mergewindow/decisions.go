@@ -78,44 +78,66 @@ func boundPeerReads(ctx context.Context, lease *pgxpool.Conn, s Snapshot, e Eval
 	return wake, nil
 }
 
+// missingFacts is what merge_window_passes.missing_facts holds: when the repository was last judged,
+// and from when each fact that judgement lacked has been missing.
+type missingFacts struct {
+	JudgedAt time.Time            `json:"judged_at"`
+	Since    map[string]time.Time `json:"since"`
+}
+
 // waitForFacts marks each head of v whose verdict only lacks facts that have been missing for less
 // than FactWait (waitsFor), so that the pass writes nothing to its check run (planPosts), and answers
-// the first moment one of those facts reaches it. The time each fact has been missing from stands in
-// the repository's pass row, since the next judgement can be another replica's. Where that row cannot
-// be read or written the facts count from now, and the pass runs again in a minute.
-func (e *Evaluator) waitForFacts(ctx context.Context, lease *pgxpool.Conn, s Snapshot, v Evaluation, now time.Time) time.Time {
-	var prior map[string]time.Time
-	err := lease.QueryRow(ctx, `select coalesce(missing_since, '{}') from merge_window_passes where repo = $1`, s.Repo).Scan(&prior)
+// the first moment one of those facts reaches it. The times stand in the repository's pass row, since
+// the next judgement can be another replica's. Where that row cannot be read or written the facts
+// count from now, and the pass runs again in a minute. A fact that a head waits for has the
+// repository judged again within its bound, so times last judged more than two bounds ago are of
+// before a stop, as a window switched off, and are dropped.
+func (e *Evaluator) waitForFacts(ctx context.Context, lease *pgxpool.Conn, m *member, s Snapshot, v Evaluation, now time.Time) time.Time {
+	var stored missingFacts
+	err := lease.QueryRow(ctx, `select coalesce(missing_facts, '{}') from merge_window_passes where repo = $1`, m.repo).Scan(&stored)
+	prior := stored.Since
+	if now.Sub(stored.JudgedAt) > 2*GitHubReadBound {
+		prior = nil
+	}
 	missing := missingSince(s, v, prior, now)
-	if err == nil && !maps.EqualFunc(prior, missing, time.Time.Equal) {
-		_, err = lease.Exec(ctx, `update merge_window_passes set missing_since = $2 where repo = $1`, s.Repo, missing)
+	if err == nil && len(stored.Since)+len(missing) > 0 {
+		_, err = lease.Exec(ctx, `update merge_window_passes set missing_facts = $2 where repo = $1`, m.repo, missingFacts{JudgedAt: now, Since: missing})
 	}
 	wake := v.waitForFacts(s, missing, now, cmp.Or(e.FactWait, GitHubReadBound))
 	if err != nil {
-		e.log().Error("dispatch: merge window: keep the times facts are missing from", "repository", s.Repo, "error", err)
+		m.log.Error("dispatch: merge window: keep the times facts are missing from", "error", err)
 		wake = sooner(wake, now.Add(time.Minute))
 	}
 	return wake
 }
 
-// missingSince is the time each fact v could not read has been missing from: from prior where the
-// judgement before could not read it either, whichever heads it kept from a verdict, else from now. A
-// judgement that lacks the whole repository's facts or the merge bot's names that one fact alone
-// (judgeRun) and says nothing of the others, so they stay as they were.
+// missingSince is the time each fact that a verdict of v lacks has been missing from: from prior
+// where a verdict of the judgement before lacked it too, on whichever head, else from now. A
+// judgement without the whole repository's facts or the merge bot's says nothing of the others
+// (judgeRun), so their times stay as they were.
 func missingSince(s Snapshot, v Evaluation, prior map[string]time.Time, now time.Time) map[string]time.Time {
 	missing := map[string]time.Time{}
-	if !s.GiveWay && (s.Unread != "" || s.Bot != nil && s.Bot.Unread != "") {
-		maps.Copy(missing, prior)
+	var lacked []string
+	if s.Unread != "" {
+		lacked = append(lacked, s.Unread)
 	}
-	for _, h := range v.Heads {
-		for _, p := range h.PullRequests {
-			for _, fact := range p.Unread {
-				if since, known := prior[fact]; known {
-					missing[fact] = since
-				} else {
-					missing[fact] = now
-				}
+	if s.Bot != nil && s.Bot.Unread != "" {
+		lacked = append(lacked, s.Bot.Unread)
+	}
+	if len(lacked) > 0 {
+		maps.Copy(missing, prior)
+	} else {
+		for _, h := range v.Heads {
+			for _, p := range h.PullRequests {
+				lacked = append(lacked, p.Unread...)
 			}
+		}
+	}
+	for _, fact := range lacked {
+		if since, known := prior[fact]; known {
+			missing[fact] = since
+		} else {
+			missing[fact] = now
 		}
 	}
 	return missing

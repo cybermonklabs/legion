@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -292,38 +293,108 @@ func TestAKnownHoldIsPostedWhileAnotherQuestionHasNoAnswer(t *testing.T) {
 	r.requireRun(t, "with every answer", head[3], "failure", "Held by #1, #2")
 }
 
-// A head is held only where each of its top pull requests is. #31, the upper layer of stack 7, and
-// #33 share a head and a rank, and #33 is free, so a whole pass frees the head although #31's lower
-// layer conflicts with #20. While #31's own comparison has no answer the head is Not judged, and its
-// title names no holder.
-func TestASharedHeadNamesNoHolderItsOtherTopIsFreeOf(t *testing.T) {
+// The check run names a holder of a pull request that is Not judged only where nothing unread can lift
+// the hold: a pull request above it in its stack can lend it a higher rank once its facts are read,
+// and another at its head can free the head.
+func TestOnlyAHoldNoUnreadFactCanLiftIsNamed(t *testing.T) {
 	t.Parallel()
-	s := window(pull(20, issueAt("ACME", 5)),
-		pull(30, issueAt("ACME", 10), layerOf(7, "main")),
-		pull(31, issueAt("ACME", 10), layerOf(7, "b30")),
-		pull(33, issueAt("ACME", 10), atHead(headOf(31))))
-	whole := answer(s, edge{headOf(30), headOf(20)})
-	if h, _ := verdictOf(t, mergewindow.Evaluate(s, whole).Heads, 33); h.Conclusion != "success" {
-		t.Fatalf("the shared head in the whole pass: %+v, want a success", h)
-	}
-	for key, a := range whole {
-		if key.Head == headOf(31) && key.Below == headOf(30) {
-			whole[key] = deadlineError(a.Question)
+	codeOwnersUnread := func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadCodeOwners} }
+	unreadPeers := func(peers int) []mergewindow.PullRequest {
+		prs := []mergewindow.PullRequest{pull(1, issueAt("ACME", 5)), pull(3, issueAt("ACME", 90))}
+		for n := 10; n < 10+peers; n++ {
+			prs = append(prs, pull(n, issueAt("ACME", n), codeOwnersUnread))
 		}
+		return prs
 	}
-	if h, _ := verdictOf(t, mergewindow.Evaluate(s, whole).Heads, 31); h.Conclusion != "failure" || !strings.HasPrefix(h.Title, "Not judged: ") {
-		t.Fatalf("the shared head without #31's own comparison: %+v, want a failure titled Not judged", h)
+	unreadPeerEdges := []edge{{headOf(3), headOf(1)}}
+	for n := 10; n < 20; n++ {
+		unreadPeerEdges = append(unreadPeerEdges, edge{headOf(3), headOf(n)})
 	}
-	alone := window(s.PullRequests[:3]...)
-	whole = answer(alone, edge{headOf(30), headOf(20)})
-	for key, a := range whole {
-		if key.Head == headOf(31) && key.Below == headOf(30) {
-			whole[key] = deadlineError(a.Question)
-		}
+	for _, row := range []struct {
+		name       string
+		prs        []mergewindow.PullRequest
+		edges      []edge
+		unanswered []edge
+		subject    int
+		title      string
+	}{
+		{"alone at its head, one question unanswered",
+			[]mergewindow.PullRequest{pull(1, issueAt("ACME", 5)), pull(2, issueAt("ACME", 6)), pull(3, issueAt("ACME", 90))},
+			[]edge{{headOf(3), headOf(1)}}, []edge{{headOf(3), headOf(2)}}, 3, "Held by #1"},
+		{"a layer below an upper layer with an unread fact",
+			[]mergewindow.PullRequest{pull(21, issueAt("ACME", 40), layerOf(9, "main")), pull(22, issueAt("ACME", 5), layerOf(9, "b21"), codeOwnersUnread),
+				pull(23, issueAt("ACME", 20)), pull(24, issueAt("ACME", 21))},
+			[]edge{{headOf(21), headOf(23)}}, []edge{{headOf(21), headOf(24)}}, 21, "Not judged: "},
+		{"a layer above a lower layer with an unread fact",
+			[]mergewindow.PullRequest{pull(20, issueAt("ACME", 5)), pull(30, issueAt("ACME", 10), layerOf(7, "main"), codeOwnersUnread), pull(31, issueAt("ACME", 10), layerOf(7, "b30"))},
+			[]edge{{headOf(30), headOf(20)}}, []edge{{headOf(31), headOf(20)}}, 31, "Not judged: "},
+		{"a stack whose facts are all read",
+			[]mergewindow.PullRequest{pull(20, issueAt("ACME", 5)), pull(30, issueAt("ACME", 10), layerOf(7, "main")), pull(31, issueAt("ACME", 10), layerOf(7, "b30"))},
+			[]edge{{headOf(30), headOf(20)}}, []edge{{headOf(31), headOf(20)}}, 31, "Held by #20"},
+		{"a head another pull request shares",
+			[]mergewindow.PullRequest{pull(20, issueAt("ACME", 5)), pull(30, issueAt("ACME", 10), layerOf(7, "main")), pull(31, issueAt("ACME", 10), layerOf(7, "b30")),
+				pull(33, issueAt("ACME", 10), atHead(headOf(31)))},
+			[]edge{{headOf(30), headOf(20)}}, []edge{{headOf(31), headOf(20)}}, 31, "Not judged: "},
+		{"more unread peers than a replay takes", unreadPeers(5), unreadPeerEdges, nil, 3, "Held by #1"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := window(row.prs...)
+			given := answer(s, row.edges...)
+			for key, a := range given {
+				if slices.Contains(row.unanswered, edge{key.Head, key.Protected}) {
+					given[key] = deadlineError(a.Question)
+				}
+			}
+			h, v := verdictOf(t, mergewindow.Evaluate(s, given).Heads, row.subject)
+			if v.Kind != mergewindow.NotJudged || h.Conclusion != "failure" || !strings.HasPrefix(h.Title, row.title) {
+				t.Fatalf("#%d is kind %d in %+v, want Not judged in a failure titled %q", row.subject, v.Kind, h, row.title)
+			}
+		})
 	}
-	if h, _ := verdictOf(t, mergewindow.Evaluate(alone, whole).Heads, 31); h.Title != "Held by #20" {
-		t.Fatalf("control: #31 alone at its head: %+v, want the title Held by #20", h)
-	}
+}
+
+// Times of before a stop count for nothing after it: with the window off for an hour, nothing says
+// that a fact missing on both sides of the hour was missing in it.
+//
+// Fails where the stored times have no end: the first pass after the stop posts Not judged.
+func TestTheTimesOfBeforeAStopAreDropped(t *testing.T) {
+	t.Parallel()
+	r := factWaitRig(t)
+	r.issue("ACME-1", "ACME", 1, "0010")
+	head := r.open(1, "ACME-1", true, "s.txt")
+	r.pass(true)
+	r.later(2 * time.Hour)
+	r.h.Evaluator.Bot = botWithNoFacts{r.h.Evaluator.Bot}
+	r.later(time.Second)
+	r.requireNotJudged(t, "before the stop", 1, "the merge bot's groups")
+	r.later(time.Hour)
+	r.requireNotJudged(t, "after the stop", 1, "the merge bot's groups")
+	r.requireRun(t, "after the stop", head, "success", freeTitle(1))
+	r.later(mergewindow.GitHubReadBound)
+	r.requireRun(t, "at the bound after the stop", head, "failure", "Not judged: the merge bot's groups")
+}
+
+// A pass that cannot read or write the stored times posts nothing it is not sure of, has the
+// repository judged again in a minute, and leaves the times as they were for the next pass that can.
+//
+// Fails without that minute: the input is complete until the facts, counted from the failed pass,
+// reach the bound, so the pass a minute later judges nothing.
+func TestAPassThatCannotReadTheTimesRunsAgainInAMinute(t *testing.T) {
+	t.Parallel()
+	r := factWaitRig(t)
+	r.issue("ACME-1", "ACME", 1, "0010")
+	head := r.h.Commit(r.base, "#1 edits s.txt", map[string]string{"s.txt": "#1\n"})
+	r.h.OpenLinked(1, "ACME-1", head, "b1", "main")
+	r.h.Approve(1, head)
+	r.h.Pass()
+	r.requireNotJudged(t, "the first pass", 1, "the checks of #1")
+	r.h.Exec(`alter table merge_window_passes rename column missing_facts to missing_facts_away`)
+	r.later(mergewindow.GitHubReadBound)
+	r.requireNoRun(t, "without the times", head)
+	r.h.Exec(`alter table merge_window_passes rename column missing_facts_away to missing_facts`)
+	r.later(time.Minute)
+	r.requireRun(t, "with the times again", head, "failure", "Not judged: the checks of #1")
 }
 
 func workerWithoutAnswersOn(t *testing.T, worker *conflicts.Client, protected string) *conflicts.Client {

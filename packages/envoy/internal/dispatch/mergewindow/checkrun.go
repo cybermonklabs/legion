@@ -33,7 +33,7 @@ const maxTitleBytes = 255
 const maxCauseRunes = 200
 
 // headTitle is the title for a head with no queued pull request: a hold names every holder, also
-// where another question of a held pull request has no answer yet (PullRequestVerdict.confirmed);
+// where the pull request may have more of them (PullRequestVerdict.confirmed);
 // else the first unread fact or give-way names its reason; else the first pull request that waits
 // gives the title, naming the layer below it in its stack where it waits for that layer, and itself
 // and the cap where it waits for the queue cap; else a pass names a pull request, preferring a top

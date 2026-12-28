@@ -143,8 +143,11 @@ GitHub answers the queue in pages, so a queue that moves between two of them can
 While each fact that a head's verdict lacks has been missing for less than 15 minutes (`mergewindow.GitHubReadBound`), a pass writes nothing to that head's `merge-window` check run: a posted run stays, and a head with none gets none.
 So a posted `Not judged` means that one of the facts it names stayed unread for 15 minutes, or that a ruleset requires the check.
 The time counts for each fact, not for each head: a head whose facts go missing one after another can keep its check run for longer than 15 minutes.
-It stands in the repository's pass row (`merge_window_passes.missing_since`), because replicas take the passes in turn, and a pass that cannot read the merge bot's facts, or the repository, leaves the times of the other facts as they are.
-A hold that the conflict worker confirmed is posted at once and names its holder, also while another conflict question of that pull request has no answer.
+It stands in the repository's pass row (`merge_window_passes.missing_facts`), because replicas take the passes in turn, and a pass that cannot read the merge bot's facts, or the repository, leaves the times of the other facts as they are.
+Times whose last judgement is more than 30 minutes old are dropped, as after a time with the window off.
+A hold is posted at once, also while another fact of the verdict is missing, if nothing missing can lift it: the pull request is alone at its head, and every fact of it, of its lower layers and of the layers above it is read.
+Any other hold waits with the facts that could lift it.
+A posted failure stays in that time too, with its old title, so it can name a fact that was read since or a holder that merged.
 Where a ruleset requires the window's check nothing waits, because GitHub could merge on the success that a wait leaves standing; the window reads no branch protection rule, so require the check by a ruleset.
 The label, the decision journal and what the merge bot takes keep their own rules, so the label can differ from the check run in that time.
 The `waits_for` field of a `dispatch: merge window: computed the check-run plan` line names the facts a head waits for.
@@ -161,7 +164,7 @@ For a snapshot read in the legacy serving mode, the view keeps an answer only if
 
 A fact of the bot's that the pass cannot read, an issue's results or design gate whose read failed among them, makes each verdict it could change not judged.
 After a failed read of an issue's results or design gate the pass is due again by itself, since no input of the window moves when that read works again: 5 seconds after the pass ends at first, and at most a minute, or at the end of a mint hold that is later for a replica with no cached check token.
-No other unread fact sets such a retry; a fact that a head waits for only has the pass run again when it has been missing for 15 minutes.
+No other unread fact sets such a retry.
 One of the snapshot's moves the input when its read works, and the pull request's own `ci`, which the bot reads at GitHub, is asked for again at the next pass that judges the repository.
 It then asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
 

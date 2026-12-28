@@ -136,9 +136,9 @@ type PullRequestVerdict struct {
 	// cannot enter the queue before; 0 for every other verdict.
 	LowerLayer int
 	Line       string
-	// confirmed is, for a pull request that is Not judged because a conflict question of its run has
-	// no answer, the holders its answered questions name. They may not be all of its holders, so the
-	// verdict stays Not judged and only the check run's words name them.
+	// confirmed is, for a Not judged pull request that is held whatever the unread facts say
+	// (holdStands), the holders its answered questions name. They may not be all of its holders, so
+	// the verdict stays Not judged and only the check run's words name them.
 	confirmed []Holder
 	// judgedNotJudged is whether the window judged this pull request Not judged and publishes it
 	// as a conflict with the default branch (render), so the decision journal can record the
@@ -1270,7 +1270,11 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	case w.s.GiveWay:
 		return judgement{kind: GivesWay, unread: unread, subjectUnread: true}
 	case unanswered:
-		return judgement{kind: NotJudged, confirmed: holders, unread: unread, subjectUnread: true, unanswered: true, runUnread: runUnread,
+		var confirmed []Holder
+		if len(holders) > 0 && w.holdStands(i) {
+			confirmed = holders
+		}
+		return judgement{kind: NotJudged, confirmed: confirmed, unread: unread, subjectUnread: true, unanswered: true, runUnread: runUnread,
 			conflictReadOnly: unread.kinds == unreadConflict && !baseConflict && len(holders) == 0}
 	case len(holders) > 0:
 		return judgement{kind: Held, holders: holders, unread: unread, subjectUnread: subjectUnread, runUnread: runUnread, baseSettled: baseSettled}
@@ -1281,6 +1285,25 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 		return judgement{kind: ConflictsWithBase, baseSettled: baseSettled}
 	}
 	return judgement{kind: Free}
+}
+
+// holdStands is whether nothing unread can lift a hold that pull request i's answered questions
+// name: i is alone at its head, and every fact is read of i, of each layer its merge lands and of
+// each pull request above one of those, which could lend it a higher rank. Any other unread fact and
+// a conflict question with no answer can only add a holder.
+func (w *window) holdStands(i int) bool {
+	if len(w.chain[i]) == 0 || len(w.atHead[w.prs[i].Head]) != 1 {
+		return false
+	}
+	for u := range w.prs {
+		if !slices.ContainsFunc(w.chain[i], func(layer int) bool { return u == layer || w.reach[u][layer] }) {
+			continue
+		}
+		if w.readiness[u].Unread != "" || !w.trunkKnown[u] || w.stackUnread(u) || w.unstable(u) {
+			return false
+		}
+	}
+	return true
 }
 
 // score orders a verdict's weight at a shared head: a hold above an unread fact above a pass.
@@ -1444,13 +1467,6 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 	var shared []judgement
 	var ownRunKept []bool
 	if len(tops) > 0 {
-		// A head is held only where every top is, so one top that is not held frees the head of the
-		// holders another's answered questions name.
-		if slices.ContainsFunc(tops, func(k int) bool { return own[k].kind != Held && len(own[k].confirmed) == 0 }) {
-			for k := range judged {
-				judged[k].confirmed = nil
-			}
-		}
 		best := 2
 		for _, k := range tops {
 			best = min(best, score(own[k].kind))

@@ -51,6 +51,12 @@ func (w *window) stackFact(i int) bool {
 	return w.s.QueueCap > 0 && w.chain[i] != nil && (!w.trunkKnown[i] || slices.Contains(w.prs[i].Unread, UnreadStack))
 }
 
+// unstable is whether an unread fact of pull request i can change the ranks it holds or is judged at.
+func (w *window) unstable(i int) bool {
+	return !w.prs[i].Rank.Known || w.unreadLayer[i].Unread != "" || QueuePlaceUnread(w.prs[i]) ||
+		w.botUnread(i) != "" || w.priority[i] == rankCarryUnread || w.stackFact(i)
+}
+
 func (w *window) completionIndex() completionIndex {
 	x := completionIndex{
 		questions: make([][]question, len(w.prs)), lenders: make([][]int, len(w.prs)),
@@ -82,13 +88,9 @@ func (w *window) completionIndex() completionIndex {
 		}
 	}
 	x.underCap = w.s.QueueCap != 0 && places+len(w.s.Queue) > w.s.QueueCap
-	unstable := func(i int) bool {
-		return !w.prs[i].Rank.Known || w.unreadLayer[i].Unread != "" || QueuePlaceUnread(w.prs[i]) ||
-			w.botUnread(i) != "" || w.priority[i] == rankCarryUnread || w.stackFact(i)
-	}
 	var mutable = make([]bool, len(w.prs))
 	for i := range w.prs {
-		mutable[i] = unstable(i) || slices.ContainsFunc(x.lenders[i], unstable)
+		mutable[i] = w.unstable(i) || slices.ContainsFunc(x.lenders[i], w.unstable)
 	}
 	for i := range w.prs {
 		if !w.subject(i) || w.queued(i) || w.chain[i] == nil || !w.trunkKnown[i] && !w.stackFact(i) {
@@ -770,6 +772,10 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				h.judged[m] = judgement{kind: NotJudged, unread: unread,
 					peerReadOnly:     w.samePeerReads(original, unread, inputs),
 					conflictReadOnly: original.conflictReadOnly && original.onlySameReads(unread)}
+				// Too many unread facts to replay (maxCompletionFacts), none of which can lift the hold.
+				if len(worlds) == 0 && original.kind == Held && w.holdStands(i) {
+					h.judged[m].confirmed = original.holders
+				}
 				h.kept = false
 				if c, exists := byNumber[n]; exists && original.kind != NotJudged {
 					byNumber[n] = w.admission(i, h.head, NotJudged, c.Reason)

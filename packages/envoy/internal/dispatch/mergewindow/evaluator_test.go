@@ -534,6 +534,7 @@ func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Evaluator.FactWait = -1
 	w := &writes{h: h}
 	base := h.Origin.SHA("main")
 	head := func(digit string) string { return strings.Repeat(digit, 40) }
