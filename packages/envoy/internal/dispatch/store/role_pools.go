@@ -95,10 +95,7 @@ func (r PoolRow) checkRoles(set roles.Set) error {
 }
 
 // DefaultFor is the size of the row's setting in a process of the roles that sets none: the lease
-// pool's is the lease callers the roles declare, and every other row's is its Default. Where the
-// roles include worker, the shared pool's setting also counts the background index builds' pool
-// that the process opens beside it (IndexBuildConnections), so its shared pool is the setting less
-// those, set or not, and the two hold together what the shared pool alone holds elsewhere.
+// pool's is the lease callers the roles declare, and every other row's is its Default.
 func (r PoolRow) DefaultFor(set roles.Set) int {
 	if r.Field == "leases" {
 		return LeaseCallersFor(set)
@@ -109,7 +106,7 @@ func (r PoolRow) DefaultFor(set roles.Set) int {
 // FloorFor is the smallest size of the row's setting that a process of the roles accepts: the
 // lease pool's is the lease callers the roles declare, the shared pool's where the roles include
 // worker is its Floor above the background index builds' pool that the setting counts there
-// (DefaultFor), and every other row's is its Floor.
+// (indexBuildsShare), and every other row's is its Floor.
 func (r PoolRow) FloorFor(set roles.Set) int {
 	if r.Field == "leases" {
 		return LeaseCallersFor(set)
@@ -117,6 +114,10 @@ func (r PoolRow) FloorFor(set roles.Set) int {
 	return r.Floor + r.indexBuildsShare(set)
 }
 
+// indexBuildsShare is the part of the row's setting that the background index builds' pool takes
+// (IndexBuildConnections): where the roles include worker, the shared pool's setting counts that
+// pool, which the process opens beside it, so its shared pool is the setting less those, set or
+// not, and the two hold together what the shared pool alone holds elsewhere.
 func (r PoolRow) indexBuildsShare(set roles.Set) int {
 	if r.Field == "pool" && set.Has(roles.Worker) {
 		return IndexBuildConnections

@@ -969,10 +969,11 @@ func storeWithPool(t *testing.T, databaseURL string, configure func(*pgxpool.Con
 	if err != nil {
 		t.Fatalf("open the isolated pool: %v", err)
 	}
+	wrapped := NewPool(pool)
 	t.Cleanup(func() {
-		testwait.Returns(t, "every connection of the isolated pool to come back, so the pool closes", pool.Close)
+		testwait.Returns(t, "every connection of the isolated pool and the pools it opened to come back, so they close", wrapped.Close)
 	})
-	return withTestDeadline(t, &Store{Pool: NewPool(pool)})
+	return withTestDeadline(t, &Store{Pool: wrapped})
 }
 
 // poolOf is openIsolatedStoreWithPool's configure for a pool of that many connections.

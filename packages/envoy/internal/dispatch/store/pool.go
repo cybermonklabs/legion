@@ -207,7 +207,7 @@ func (p *Pool) textTreeVersions() *ensuredVersions {
 // ConnectionsPerProcess holds them without growing for them. Where the roles include worker, the
 // setting also counts the background index builds' own pool (IndexBuildConnections), for the same
 // reason, so the shared pool there is the setting less those, 45 at the default
-// (PoolRow.DefaultFor). A request takes a connection for each statement in turn. At about 240
+// (PoolRow.indexBuildsShare). A request takes a connection for each statement in turn. At about 240
 // agent requests a minute, a pool of sixteen runs out of connections and other requests wait
 // seconds for one.
 // The database bounds it from above. Dispatch's database is the gcp:Dispatch
@@ -1065,7 +1065,7 @@ const HNSWFreezeConnections = 1
 // that holds its key and the lock watch that reads what that session waits for, and each takes its
 // session before it takes its key and reads the others', so all three can hold theirs at once. In
 // such a process the shared pool's setting counts these, set or not, so the shared pool is the
-// setting less these (PoolRow.DefaultFor), and like the HNSW freeze's connection the pool is the
+// setting less these (PoolRow.indexBuildsShare), and like the HNSW freeze's connection the pool is the
 // same at every test budget. A store whose roles do not include worker opens no such pool: its
 // builds take their session and their lock watch from the shared pool, as the index retirement
 // (RetireIndexes) does in every process.

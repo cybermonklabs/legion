@@ -173,19 +173,14 @@ var (
 	deferredIndexBuildKey       = indexBuildKey{deferredIndexKey, "the deferred index builds' key of the release before this one (the advisory key INBOXIDX)"}
 )
 
-var indexBuildKeysHeldSQL = `select coalesce(array_agg(k order by o), '{}') from unnest($1::bigint[]) with ordinality u(k, o)
-	where ` + advisoryKeyHeldSQL("k")
-
-const indexBuildKeysRefusedSQL = `select coalesce(array_agg(k order by o), '{}') from unnest($1::bigint[]) with ordinality u(k, o)
-	where not pg_try_advisory_lock(k)`
-
-func indexBuildKeysMatching(ctx context.Context, conn *pgx.Conn, query string, keys []indexBuildKey) ([]indexBuildKey, error) {
+func indexBuildKeysWhere(ctx context.Context, conn *pgx.Conn, predicate string, keys []indexBuildKey) ([]indexBuildKey, error) {
 	values := make([]int64, len(keys))
 	for i, key := range keys {
 		values[i] = key.key
 	}
 	var matched []int64
-	if err := conn.QueryRow(ctx, query, pgx.QueryExecModeExec, values).Scan(&matched); err != nil {
+	if err := conn.QueryRow(ctx, `select coalesce(array_agg(k), '{}') from unnest($1::bigint[]) k where `+predicate,
+		pgx.QueryExecModeExec, values).Scan(&matched); err != nil {
 		return nil, err
 	}
 	var found []indexBuildKey
@@ -198,7 +193,7 @@ func indexBuildKeysMatching(ctx context.Context, conn *pgx.Conn, query string, k
 }
 
 func heldIndexBuildKeys(ctx context.Context, conn *pgx.Conn, keys ...indexBuildKey) ([]indexBuildKey, error) {
-	held, err := indexBuildKeysMatching(ctx, conn, indexBuildKeysHeldSQL, keys)
+	held, err := indexBuildKeysWhere(ctx, conn, advisoryKeyHeldSQL("k"), keys)
 	if err != nil {
 		return nil, fmt.Errorf("read whether a session holds another index build's key: %w", err)
 	}
@@ -207,18 +202,14 @@ func heldIndexBuildKeys(ctx context.Context, conn *pgx.Conn, keys ...indexBuildK
 
 func deferToIndexBuildKeys(ctx context.Context, conn *pgx.Conn, keys ...indexBuildKey) error {
 	held, err := heldIndexBuildKeys(ctx, conn, keys...)
-	if err != nil || len(held) == 0 {
+	if err != nil {
 		return err
 	}
-	reasons := make([]error, len(held))
-	for i, key := range held {
-		reasons[i] = fmt.Errorf("a session holds %s, and this build's last wait would wait for the snapshot of that session's statement", key.name)
-	}
-	return deferredIndexBuild{reasons: reasons}
+	return deferredOnKeys(held, "a session holds %s, and this build's last wait would wait for the snapshot of that session's statement")
 }
 
 func takeIndexBuildKeys(ctx context.Context, conn *pgx.Conn, keys ...indexBuildKey) ([]indexBuildKey, error) {
-	refused, err := indexBuildKeysMatching(ctx, conn, indexBuildKeysRefusedSQL, keys)
+	refused, err := indexBuildKeysWhere(ctx, conn, "not pg_try_advisory_lock(k)", keys)
 	if err != nil {
 		return nil, fmt.Errorf("take another index build's key: %w", err)
 	}
@@ -228,14 +219,18 @@ func takeIndexBuildKeys(ctx context.Context, conn *pgx.Conn, keys ...indexBuildK
 			taken = append(taken, key)
 		}
 	}
-	if len(refused) == 0 {
-		return taken, nil
+	return taken, deferredOnKeys(refused, "another session holds %s, which this build takes for as long as it builds, so that no build or drop under it queues a statement this build's last wait would wait for")
+}
+
+func deferredOnKeys(keys []indexBuildKey, format string) error {
+	if len(keys) == 0 {
+		return nil
 	}
-	reasons := make([]error, len(refused))
-	for i, key := range refused {
-		reasons[i] = fmt.Errorf("another session holds %s, which this build takes for as long as it builds, so that no build or drop under it queues a statement this build's last wait would wait for", key.name)
+	reasons := make([]error, len(keys))
+	for i, key := range keys {
+		reasons[i] = fmt.Errorf(format, key.name)
 	}
-	return taken, deferredIndexBuild{reasons: reasons}
+	return deferredIndexBuild{reasons: reasons}
 }
 
 var owedIndexOnTable = `left join pg_namespace n on n.nspname = w.schema
