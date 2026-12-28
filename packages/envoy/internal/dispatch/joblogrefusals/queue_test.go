@@ -408,8 +408,10 @@ func TestALogReadsCleanOnlyWhereItsReceiptCountsNoRefusal(t *testing.T) {
 // A claim whose worker stopped before the finish is taken again at its expiry with no notice: the
 // worker's loop (duty.RunWoken), woken by nothing after its first pass, holds its one timer at the
 // earliest live claim's expiry (claimed_at plus Lease), and the pass at that time takes the row and
-// reads it. Mutant m-M2 (Pass returns no time for a live claim): the loop rests after its first
-// pass, and job 131 waits for a notice that never comes; fails.
+// reads it. The test reads the loop's waits after a pass only (the loop also reports the wait for
+// its boot pass, before any pass). Mutants: m-M2 (Pass returns no time for a live claim): the loop
+// rests after its first pass, and job 131 waits for a notice that never comes; fails. m-M2b (a
+// claim taken only after its expiry, not at it): the pass at the expiry asks for no log; fails.
 func TestAClaimItsWorkerLeftIsTakenAgainAtItsExpiryWithNoNotice(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -423,20 +425,31 @@ func TestAClaimItsWorkerLeftIsTakenAgainAtItsExpiryWithNoNotice(t *testing.T) {
 	github := &countedLogs{}
 	reader := &Reader{DB: pool, GitHub: github, Log: slog.New(slog.NewJSONHandler(io.Discard, nil)), Now: fake.Now}
 	type wait struct {
-		at time.Time
-		ok bool
+		at     time.Time
+		ok     bool
+		passes int
 	}
 	waits := make(chan wait)
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
+	// passes counts the loop's passes; Pass and Waiting both run on the loop's goroutine.
+	passes := 0
 	go func() {
 		defer close(done)
-		duty.RunWoken(ctx, duty.WokenLoop{MinGap: PassGap, Clock: fake, Pass: reader.Pass, Waiting: func(at time.Time, ok bool) {
-			select {
-			case waits <- wait{at, ok}:
-			case <-ctx.Done():
-			}
-		}})
+		duty.RunWoken(ctx, duty.WokenLoop{MinGap: PassGap, Clock: fake,
+			Pass: func(ctx context.Context) time.Time {
+				passes++
+				return reader.Pass(ctx)
+			},
+			Waiting: func(at time.Time, ok bool) {
+				if passes == 0 {
+					return
+				}
+				select {
+				case waits <- wait{at, ok, passes}:
+				case <-ctx.Done():
+				}
+			}})
 	}()
 	t.Cleanup(func() {
 		stop()
@@ -444,8 +457,9 @@ func TestAClaimItsWorkerLeftIsTakenAgainAtItsExpiryWithNoNotice(t *testing.T) {
 	})
 	expiry := claimed.Add(Lease)
 	first := testwait.Receive(t, "the reader's loop to wait after its first pass", waits)
-	if !first.ok || !first.at.Equal(expiry) {
-		t.Fatalf("after its first pass the loop waits for %s (timer %v), want its timer at job 131's claim's expiry %s", first.at, first.ok, expiry)
+	if first.passes != 1 || !first.ok || !first.at.Equal(expiry) {
+		t.Fatalf("after pass %d the loop waits for %s (timer %v), want after its first pass its timer at job 131's claim's expiry %s",
+			first.passes, first.at, first.ok, expiry)
 	}
 	if len(github.asked) != 0 {
 		t.Fatalf("the first pass asked for the logs of %v during job 131's live claim, want none", github.asked)

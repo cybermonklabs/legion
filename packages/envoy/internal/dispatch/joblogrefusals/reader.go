@@ -247,13 +247,6 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 			earliest(until)
 		}
 	}
-	var claimed *time.Time
-	if err := r.DB.QueryRow(context.WithoutCancel(ctx), `select min(claimed_at) from ci_job_logs_owed
-		where result is null and claimed_at > $1::timestamptz - make_interval(secs => $2)`, r.now(), Lease.Seconds()).Scan(&claimed); err != nil {
-		r.log().Error("dispatch job logs: read the live claims", "error", err)
-	} else if claimed != nil {
-		earliest(claimed.Add(Lease))
-	}
 	return next
 }
 
