@@ -12,7 +12,7 @@ Without that override, and with `TWO_BUILDS_PREVIOUS` unset in the shell, Bazel 
 Use `//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test` to run both sides from this tree.
 Except for the next-release and planted-migration builds, this tree's servers in both targets build under the tag set of their inner test, so that each package they share compiles once.
 CI runs only `small` tests, so it runs neither comparison.
-On a pull request it runs `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test`, which starts the previous release on this tree's schema.
+On a pull request whose change reaches `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test`, it runs that test, which starts the previous release on this tree's schema.
 If that release does not start, the failure names no route: read the release's log in it.
 CI's browser targets `//packages/dispatch:e2e_cross_build_previous*` migrate the database to this tree's schema while the previous release serves, but never open its priorities, search or broadcasts.
 See [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) for what two builds serving together must accept.

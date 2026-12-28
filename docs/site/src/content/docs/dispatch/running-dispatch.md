@@ -1666,11 +1666,12 @@ server that takes over after another dies starts from what is left.
 An upgrade can remove or rename a table or column.
 Saved SQL, your own database tools and a secrets broker that uses Dispatch's tables are not checked and can break.
 
-Above one replica, and without `replaceUnderHold` on `gcp:Dispatch`, a new version rolls into the running one: a migration is written to leave the
+With a replica count, or an autoscaler minimum, above one, and without `replaceUnderHold` on
+`gcp:Dispatch`, a new version rolls into the running one: a migration is written to leave the
 version before it able to read and write the database, so both can run against it while the roll
 lasts ([Running more than one copy](#running-more-than-one-copy)). A change that cannot be
-written that way is split across releases that can. At one replica, the default on
-`gcp:Dispatch`, the Deployment stops the old pod before the new one starts
+written that way is split across releases that can. At one, the default on
+`gcp:Dispatch`, the Deployment stops every old pod before a new one starts
 (`strategy: Recreate`). The stop-the-world migrations `0113`, `0117` and `20261111210103` break
 the rule, and each is crossed only with every server of the earlier version stopped.
 On `gcp:Dispatch` with `migrateStep` on, one replica is not enough for that: the migrate Job runs

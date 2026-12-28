@@ -107,7 +107,7 @@ The [deployment component](https://github.com/cybermonklabs/legion/blob/main/pac
 Increase database capacity before starting processes whose combined connection demand would exceed it.
 
 Use direct PostgreSQL connections rather than a transaction-mode pooler.
-A duty lease is a session-level advisory lock tied to one backend for the pass, while [transaction pooling](https://www.pgbouncer.org/features.html) can assign the next transaction to another backend and does not support session advisory locks or `LISTEN`.
+A lease that a loop holds for a pass (`duty.Exclusive`) is a session-level advisory lock tied to one backend, while [transaction pooling](https://www.pgbouncer.org/features.html) can assign the next transaction to another backend and does not support session advisory locks or `LISTEN`.
 
 `maxConnAge` retires reused HTTP connections so new processes receive traffic.
 `maxConnAge` redistributes load rather than draining shutdown: Go's HTTP server disables keepalive reuse when `Shutdown` begins.
