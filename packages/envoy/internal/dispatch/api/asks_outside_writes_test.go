@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -75,7 +76,10 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 		}
 		return strings.Join(held, ", ")
 	}
-	answerKinds := []string{"answer", "selected", "answered_at", "answered_by", "decided_by"}
+	answer := func(t *testing.T, ask string) (string, string) {
+		t.Helper()
+		return facts(t, ask, "answer", "answered_by", "decided_by", "selected"), facts(t, ask, "answered_at")
+	}
 	takeOut := map[string]any{"ops": []map[string]string{{"op": "delete", "block": "way"}}}
 	withBlock := "A spec.\n\n" + outsideAskBlock("way", "Which way?")
 	beside := createOutsideIssue(t, rig.handler, "ODDWRITES", "The asks that give or take a node's answer", "A spec.\n")
@@ -90,11 +94,11 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 		status  int
 		code    string
 		events  []string
-		answers bool
+		answer  string
 		removed string
 	}{
 		{
-			name: "an answer", ask: question, answers: true, status: http.StatusOK, events: []string{"ask.answered of the ask"},
+			name: "an answer", ask: question, answer: "answer East., answered_by alice, decided_by alice, selected []", status: http.StatusOK, events: []string{"ask.answered of the ask"},
 			write: send(alice, http.MethodPut, "/api/v2/asks/{ask}/state", map[string]any{"state": "answered", "text": "East.", "expected_edited_at": nil}),
 		},
 		{
@@ -130,7 +134,7 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 			write: send(another, http.MethodPost, "/api/v2/artifacts/{spec}/approval-requests", nil),
 		},
 		{
-			name: "a review of the document", ask: request, answers: true, status: http.StatusCreated, events: []string{"ask.answered of the ask", "artifact.approved of the ask"},
+			name: "a review of the document", ask: request, answer: `answered_by alice, decided_by alice, selected ["Approve"]`, status: http.StatusCreated, events: []string{"ask.answered of the ask", "artifact.approved of the ask"},
 			write: send(alice, http.MethodPost, "/api/v2/artifacts/{spec}/reviews", map[string]any{"state": "approved"}),
 		},
 		{
@@ -231,7 +235,8 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 				row.node(t, beside, other)
 				putAsksAtOdds(t, rig.database, other, odd)
 			}
-			before, held := len(outsideEventsOf(t, rig.handler, issue.Key)), facts(t, odd, answerKinds...)
+			before := len(outsideEventsOf(t, rig.handler, issue.Key))
+			held, heldAt := answer(t, odd)
 
 			answered := row.write(t, issue, odd)
 
@@ -251,8 +256,12 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 			if !slices.Equal(events, row.events) {
 				t.Errorf("the write appends %q, want %q", events, row.events)
 			}
-			if holds := facts(t, odd, answerKinds...); (holds != held) != row.answers {
-				t.Errorf("the node held the answer %q and holds %q, want it changed: %t", held, holds, row.answers)
+			holds, holdsAt := answer(t, odd)
+			if want := cmp.Or(row.answer, held); holds != want {
+				t.Errorf("the node held %q and holds %q, want %q", held, holds, want)
+			}
+			if (holdsAt != heldAt) != (row.answer != "") {
+				t.Errorf("the node held %q and holds %q, want a new time only of a new answer", heldAt, holdsAt)
 			}
 			if removed := facts(t, odd, "removed_by"); removed != row.removed {
 				t.Errorf("the graph states %q of who removed the block, want %q", removed, row.removed)
@@ -305,6 +314,9 @@ func TestARewriteTestsOpenByTheRowAndItsRefineByTheNodeAndThenTheRow(t *testing.
 			})
 			if len(records) != 1 || records[0]["outcome"] != "rewritten" || records[0]["refined_ms"] != "0" {
 				t.Errorf("the runs' records are %v, want one with its rewrite and no refine", records)
+			}
+			if rewrite := rewriteOf(t, rig.handler, "/api/v1/asks/"+odd, "alice", odd); rewrite == nil || rewrite.State != model.RewriteRewritten {
+				t.Errorf("the ask's rewrite reads %+v, want it rewritten", rewrite)
 			}
 			if calls := len(rig.rewriteRequests()); calls != row.calls {
 				t.Errorf("the model got %d calls, want %d", calls, row.calls)
