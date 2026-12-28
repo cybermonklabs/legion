@@ -687,6 +687,14 @@ for (const pageProcess of ["b", "a"] as const) {
       ]);
       const mark = (await proxiedRequests()).length;
       reloading = true;
+      await page.route(`**/issues/${issue.key}/conversation`, async (route) => {
+        const seen = failed;
+        const until = Date.now() + 9_000;
+        while (Date.now() < until && failed === seen && posts.length === failed) await sleep(50);
+        await sleep(300);
+        console.error(`PLANT the reload's page waited: failed ${seen} -> ${failed}, posts ${posts.length}`);
+        await route.fallback();
+      });
       await measuredLoad(page, other, pageProcess, () => page.reload());
       expect(prompts, "the page asked before the tab left it").toEqual(["beforeunload"]);
 
