@@ -67,6 +67,7 @@ The action's server runs with `fixed_clock.c` preloaded: its clock stands at the
 Every copy therefore has the same system identifier and the same password verifier, which is fine only for a test's own server on loopback.
 No test's server has the library; `dispatch_server_clock_test` checks that.
 A row that a migration wrote with `now()` carries the newest migration's time in a copy, not the test's: a test that needs a fresh row writes it.
+A migration that stores random values, such as those of `gen_random_uuid()`, gives each build other bytes, so `dispatch_snapshot_bytes_test` fails on it.
 When you change the action, also compare the SHA-256 of two builds with no cache on two machines: where nothing was cached, that test compares two builds of one machine.
 
 A PostgreSQL service of a test with `size = "small"` keeps its data directory and the log it writes in a private directory under `/dev/shm`, so that a busy disk does not delay it, where that memory filesystem has room for what the service reserves: 512 MiB, or 2,048 MiB for `postgres_large`.
