@@ -196,7 +196,7 @@ func (s *RepairStep) publishStored(ctx context.Context, subject string, ids []st
 // whose answer does not decode is set aside (setAsideStoredAnswer). No NATS call waits for a
 // connection that is down (bus.WithLockHeld).
 func (s *RepairStep) publishOutbox(ctx context.Context) (int64, error) {
-	ctx = bus.WithLockHeld(ctx)
+	_ = bus.WithLockHeld(ctx)
 	notifications, err := s.Publisher.Bus.NotificationStreamInfo(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("read the incarnation of the notification stream: %w", err)
