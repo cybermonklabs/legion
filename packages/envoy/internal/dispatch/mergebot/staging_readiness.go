@@ -21,6 +21,9 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 	if !found || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() || seen.evaluation.InputFingerprint == "" {
 		return nil, false, false, false
 	}
+	if !seen.unreadUntil.IsZero() && b.now().Before(seen.unreadUntil) {
+		return nil, false, false, false
+	}
 	input, err := b.Stagings.StagingWindowInput(ctx, s.Repo)
 	if err != nil {
 		return nil, false, true, false

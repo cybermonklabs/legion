@@ -290,3 +290,123 @@ func TestStagingConclusionWithoutAJudgedWindowStillStalls(t *testing.T) {
 		t.Fatalf("an unavailable boot judgement defeated the database stall bound: %+v", got)
 	}
 }
+
+func TestStagingConclusionWaitsForUnreadWindow(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{"bot_facts", "github"} {
+		t.Run(source+"/recovers", func(t *testing.T) { testStagingUnreadWindow(t, source, false) })
+		t.Run(source+"/expires", func(t *testing.T) { testStagingUnreadWindow(t, source, true) })
+	}
+}
+
+type stagingWindowBotView struct {
+	mergewindow.BotView
+	unread bool
+}
+
+func (v *stagingWindowBotView) Facts(ctx context.Context, s mergewindow.Snapshot) (*mergewindow.BotFacts, error) {
+	if v.unread {
+		return nil, errors.New("bot facts read timed out")
+	}
+	return v.BotView.Facts(ctx, s)
+}
+
+func testStagingUnreadWindow(t *testing.T, source string, expires bool) {
+	t.Helper()
+	w := newBotWindow(t, mergebot.ModeStage)
+	w.h.Clock = clocktest.New(w.h.Clock.Now())
+	w.h.Evaluator.Clock = w.h.Clock
+	w.bot.Now = w.h.Clock.Now
+	const repo = mergewindowtest.Repo
+	builder := &stagingBuilder{runs: &stagingPushRuns{}}
+	reads := &stagingReads{builder: builder, jobs: map[int64][]mergebot.RunJob{100: {{Name: "shard", Status: "in_progress"}}}}
+	w.bot.Stagings, w.bot.StagingGitHub = w.store, reads
+	w.bot.Builder, w.bot.Tokens = builder, &stagingTokens{}
+	view := &stagingWindowBotView{BotView: mergebot.View{Bot: w.bot, Store: w.store}}
+	w.h.Evaluator.Bot = view
+	w.h.Pass()
+	w.bot.Step(t.Context())
+	staged, _, active, err := w.store.InFlightStaging(t.Context(), repo)
+	if err != nil || !active || len(staged.Pushes) != 1 || len(staged.Members) != 1 || staged.Members[0].Head != w.head {
+		t.Fatalf("the ready member did not start a staging: %+v, active=%t err=%v", staged, active, err)
+	}
+
+	view.unread = source == "bot_facts"
+	githubUnread := source == "github"
+	load := w.h.Evaluator.Load
+	w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		s, err := load(ctx, repo, now)
+		if githubUnread {
+			s.Unread = "the GitHub repository read is unavailable"
+		}
+		return s, err
+	}
+	forward := w.h.Evaluator.OnEvaluation
+	var seen mergewindow.Evaluation
+	w.h.Evaluator.OnEvaluation = func(ctx context.Context, repo string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
+		seen = e
+		forward(ctx, repo, s, e)
+	}
+	w.h.Pass()
+	firstUnread := seen.PassAt
+	if firstUnread.IsZero() || len(seen.Admissions) != 0 {
+		t.Fatalf("the unread pass did not reach the bot without admissions: %+v", seen)
+	}
+	w.h.Clock.Set(firstUnread.Add(time.Second))
+	reads.jobs[100] = greenStagingJobs()
+	w.bot.Step(t.Context())
+	mergebot.StagingStepForTest(t.Context(), w.bot, repo)
+	got, found, err := w.store.Staging(t.Context(), repo, staged.ID)
+	if err != nil || !found || got.Verdict != "" || !got.EndedAt.IsZero() || len(got.Pushes) != 1 ||
+		len(got.Cancels) != 0 || got.Pushes[0].Run != 100 || got.Pushes[0].CompletedAt.IsZero() {
+		t.Errorf("the unread pass did not keep the completed run open: %+v, found=%t err=%v", got, found, err)
+	}
+
+	want := mergebot.StagingPassed
+	if expires {
+		want = mergebot.StagingNotReady
+		w.h.Evaluator.Build = "second-window-build"
+		w.h.Pass()
+		if !seen.PassAt.After(firstUnread) || len(seen.Admissions) != 0 {
+			t.Fatalf("no later unread pass reached the bot: %+v", seen)
+		}
+		deadline := firstUnread.Add(15 * time.Minute)
+		w.h.Clock.Set(deadline.Add(-time.Nanosecond))
+		w.bot.Step(t.Context())
+		mergebot.StagingStepForTest(t.Context(), w.bot, repo)
+		got, found, err = w.store.Staging(t.Context(), repo, staged.ID)
+		if err != nil || !found || got.Verdict != "" || !got.EndedAt.IsZero() {
+			t.Errorf("the unread pass ended the run before its deadline: %+v, found=%t err=%v", got, found, err)
+		}
+		left, err := w.store.DayStagingLeft(t.Context(), repo, staged.StartedAt)
+		if err != nil || len(left) != 0 {
+			t.Errorf("the unread pass recorded departures before its deadline: %+v, err=%v", left, err)
+		}
+		w.h.Clock.Set(deadline)
+	} else {
+		view.unread, githubUnread = false, false
+		w.h.Pass()
+		if !seen.PassAt.After(firstUnread) || len(seen.Admissions) != 1 || seen.Admissions[0].Head != w.head {
+			t.Fatalf("the recovered pass did not admit the staged head: %+v", seen)
+		}
+	}
+	w.bot.Step(t.Context())
+	mergebot.StagingStepForTest(t.Context(), w.bot, repo)
+	got, found, err = w.store.Staging(t.Context(), repo, staged.ID)
+	if err != nil || !found || got.Verdict != want || got.EndedAt.IsZero() ||
+		len(got.Pushes) != 1 || got.Pushes[0].Run != 100 || len(got.Cancels) != 0 {
+		t.Fatalf("the same completed run has verdict %q, want %q: %+v, found=%t err=%v", got.Verdict, want, got, found, err)
+	}
+	left, err := w.store.DayStagingLeft(t.Context(), repo, staged.StartedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if expires {
+		if len(left) != 1 || left[0].Staging != staged.ID || left[0].Number != 1 || left[0].Head != w.head ||
+			left[0].Reason != "not_ready" || left[0].Test != "no merge window admission at this head" {
+			t.Fatalf("expired window read recorded the wrong departures: %+v", left)
+		}
+	} else if len(left) != 0 {
+		t.Fatalf("recovered window read recorded a departure: %+v", left)
+	}
+}

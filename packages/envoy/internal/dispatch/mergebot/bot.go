@@ -177,10 +177,11 @@ type Teller interface {
 }
 
 type evaluated struct {
-	at         time.Time
-	sequence   uint64
-	snapshot   mergewindow.Snapshot
-	evaluation mergewindow.Evaluation
+	at          time.Time
+	sequence    uint64
+	snapshot    mergewindow.Snapshot
+	evaluation  mergewindow.Evaluation
+	unreadUntil time.Time
 }
 
 func (b *Bot) init() {
@@ -311,6 +312,12 @@ func (b *Bot) Step(ctx context.Context) {
 			if !b.recordGroup(ctx, repo, seen) {
 				blocked[repo] = true
 				break
+			}
+			if seen.evaluation.PassAt.IsZero() || seen.snapshot.UnreadJudgementReason() != "" {
+				seen.unreadUntil = b.latest[repo].unreadUntil
+				if seen.unreadUntil.IsZero() && !seen.evaluation.PassAt.IsZero() {
+					seen.unreadUntil = seen.evaluation.PassAt.Add(mergewindow.GitHubReadBound)
+				}
 			}
 			b.latest[repo], processed[repo] = seen, true
 			b.mu.Lock()

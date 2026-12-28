@@ -480,12 +480,16 @@ The live bot does not start or continue keyed retries. A staging with a stored r
 `retry_unproven`, without a pass or blame. A landing that had already accepted a retry does not
 start another merge. The staging report keeps the original records for historical inspection.
 
-Before judging a concluded non-incomplete run, [stagingReadyAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go)
+Before judging a concluded non-incomplete run, [notReadyAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go)
 uses the bot's latest judged window evaluation. If this process has no judged evaluation yet,
 or the window's recorded input has moved past that evaluation, the verdict waits; the stall
 bounds still apply. Outside-cancel recovery runs before this read and can restart the same
-staging without waiting for a judgement. Once the evaluation matches the recorded input, a
-failed read or a fact that is read and fails is not ready.
+staging without waiting for a judgement.
+
+At the end of a run, the bot keeps the staging and its completed run if the window could not
+read the repository or the bot's facts and did not give way. The ordinary readiness rules
+resume on a readable pass, a give-way pass, or 15 minutes after the first unread pass the bot
+process recorded. A restart can start another wait. The staging's stall bound still applies.
 
 A moved head keeps the staging's existing run-verdict rule: the landing rereads each head before
 its merge. In stage mode, where GitHub's queue may still take and land members, a member queued at
@@ -493,7 +497,8 @@ its staged head, or absent from the window's read because it merged, keeps the r
 same way. In drain and land mode, a member absent from the window's read is not ready.
 Every other still-current staged head needs an admission and ordinary `Ready`, using the
 snapshot's required checks and approval policy. Linked issue acceptance and `before_merge`
-results are reread using the member's own base. If only conflict-worker answers are missing, or
+results are reread using the member's own base. A failed readiness read or a fact that fails
+makes the member not ready. If only conflict-worker answers are missing, or
 only another pull request's facts are missing within the window's read bound, the bot keeps
 the same staging and completed run for the next judgment. It starts no replacement and merges
 no member on the pending judgment. The peer-read bound does not apply to conflict-worker answers.

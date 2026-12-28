@@ -55,6 +55,20 @@ type Snapshot struct {
 	approvalCarry map[conflicts.ForwardMergePair]rankEligibility
 }
 
+// UnreadJudgementReason returns the repository-wide read failure that prevents judgement, if any.
+func (s Snapshot) UnreadJudgementReason() string {
+	if s.GiveWay {
+		return ""
+	}
+	if s.Unread != "" {
+		return s.Unread
+	}
+	if s.Bot != nil {
+		return s.Bot.Unread
+	}
+	return ""
+}
+
 // BranchRules is what a complete read of a branch's rules found beside the names they require: by
 // required status check, the integration_id of each App a rule takes it from alone (CheckApps, a
 // check no rule pins to an App absent), and whether a merge_queue rule applies (MergeQueue). Read
@@ -1159,12 +1173,8 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	if w.queued(i) {
 		return judgement{kind: Queued}
 	}
-	if w.s.Unread != "" && !w.s.GiveWay {
-		return judgement{kind: NotJudged, unread: factOf(w.s.Unread, ""), subjectUnread: true}
-	}
-	if w.s.Bot != nil && w.s.Bot.Unread != "" && !w.s.GiveWay {
-		// Any pull request may be a member in flight, which holds at any rank.
-		return judgement{kind: NotJudged, unread: factOf(w.s.Bot.Unread, ""), subjectUnread: true}
+	if reason := w.s.UnreadJudgementReason(); reason != "" {
+		return judgement{kind: NotJudged, unread: factOf(reason, ""), subjectUnread: true}
 	}
 	var unread facts
 	unreadKind := NotJudged

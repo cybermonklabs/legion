@@ -1,0 +1,5 @@
+kind: Fixed
+body: The merge bot keeps a completed staging run when the merge window cannot read the repository or the bot's facts and has not given way. The bot process waits up to 15 minutes from the first unread pass it recorded.
+time: 2026-12-28T16:10:55Z
+custom:
+    Issue: INFRA-7964
