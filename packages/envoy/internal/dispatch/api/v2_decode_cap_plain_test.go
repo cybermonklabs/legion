@@ -6,20 +6,29 @@ import (
 	"context"
 	"maps"
 	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/google/uuid"
+	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var decodeCapRefusals = map[string][]tourRefusal{
+	"POST /api/v2/artifacts/{id}/edits": {
+		{Name: "an edit of a document at the decode cap whose room a browser holds open", Change: refusalEditPastTheDecodeCap, Code: apicode.CapExceededTooLarge},
+	},
 	"PUT /api/v2/asks/{id}/state": {
 		{Name: "an answer of a block ask whose document is at the decode cap", Change: refusalAnswerPastTheDecodeCap, Code: apicode.CapExceededTooLarge},
 	},
@@ -45,7 +54,9 @@ var decodeCapRefusals = map[string][]tourRefusal{
 // tour's refusals are held to: the code and its listing in the operation's x-refusal-codes and
 // responses (holdRefusalAnswer), and no refusal written with a code the row does not declare
 // (sendHeld). It runs apart from the route tour, alone and without the race detector, and closes
-// each step's room when the step ends.
+// each step's room when the step ends. An edit's step holds its document's room open in a
+// browser's socket: with no room open, an edit past the decode cap rebuilds the document's history
+// and is answered 200.
 //
 //nolint:paralleltest // each step's document holds about a million CRDT items, in its room and in the write's fork.
 func TestAV2WritePastTheDecodeCapAnswersTheRefusalItsRowDeclares(t *testing.T) {
@@ -125,6 +136,34 @@ func (tour *routeTour) askBlockAtTheDecodeCap(t *testing.T, issueKey string) str
 	ask := blockAskID(t, tour.handler, issueKey, "tour-cap")
 	tour.atTheDecodeCap(t, document.ID)
 	return ask
+}
+
+func (tour *routeTour) holdRoomOpen(t *testing.T, artifactID string) {
+	t.Helper()
+	documents := routedDocuments(t, tour.served)
+	sockets := &servedSockets{finished: make(map[string]chan struct{})}
+	server := httptest.NewServer(sockets.serve(func(w http.ResponseWriter, r *http.Request) {
+		documents.ServeHTTP(w, r.WithContext(docs.WithSocketCaller(r.Context(), docs.PersonCaller("alice"))))
+	}))
+	testcleanup.Add(t, server.Close)
+	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + artifactID + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+	socket, response, err := dialLive(t, gws.DefaultDialer, url, http.Header{socketHeader: {artifactID}})
+	if err != nil {
+		t.Fatalf("open the room of %s: response=%v error=%v", artifactID, response, err)
+	}
+	testcleanup.Add(t, func() {
+		if err := socket.Close(); err != nil {
+			t.Errorf("close the socket to the room of %s: %v", artifactID, err)
+		}
+		testwait.Receive(t, "the document server to let go of the closed socket", sockets.done(artifactID))
+	})
+}
+
+func refusalEditPastTheDecodeCap(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	tour.atTheDecodeCap(t, request.Path["id"])
+	tour.holdRoomOpen(t, request.Path["id"])
+	return request
 }
 
 func refusalAnswerPastTheDecodeCap(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
