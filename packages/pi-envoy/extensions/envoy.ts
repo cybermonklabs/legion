@@ -173,7 +173,6 @@ import {
 import { postSlackReply } from "@legion/envoy-client/slack-post";
 import { openAskAge, sanitizeAskQuestionHead } from "@legion/envoy-client/stale-asks";
 import {
-  interestMatchForms,
   namedShortRegistryRemovals,
   reachesPrivateStreamSubject,
   registrySubscriptionTopics,
@@ -4875,7 +4874,7 @@ function installDelivery(
         return;
       }
       if (vars.hasRelayedSubagentTopics) {
-        const forms = interestMatchForms(frame.subject);
+        const forms = topicForms(frame.subject);
         const namedOnly = forms.map(githubNamedOnlyKind).find((kind) => kind !== undefined);
         const sinceLimit = frame.storedAtMs + FOLLOW_CLOCK_ALLOWANCE_MS;
         const reaches = (topic: string): boolean =>

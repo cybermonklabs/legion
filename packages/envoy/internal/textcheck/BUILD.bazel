@@ -1,5 +1,4 @@
 load("@legion_workspace_packages//:packages.bzl", "PACKAGES")  # keep
-load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
@@ -17,17 +16,15 @@ go_test(
         "agent_secrets_env_analyzer_test.go",
         "agent_secrets_env_reads_test.go",
         "environment_reads_test.go",
-        "orbit_imports_test.go",
     ],
     args = [
         "-test.skip",
-        "^(TestOnlyTheBusImportsOrbit|TestTheAgentSecretsClientEnvironmentReadsAreListed)$$",
+        "^TestTheAgentSecretsClientEnvironmentReadsAreListed$$",
     ],  # keep
     data = [":environment_read_sources"],  # keep
     embed = [":textcheck"],
     deps = [
         "//packages/envoy/testgo",
-        "@org_golang_x_sync//errgroup",
     ],
 )
 
@@ -46,21 +43,6 @@ go_test_part(
     ],
     tags = [],
     tools = ["go"],
-)
-
-# keep
-go_test_part(
-    name = "textcheck_orbit_imports_test",
-    size = "small",
-    timeout = "short",
-    of = "textcheck_test",
-    args = [
-        "-test.run",
-        "^TestOnlyTheBusImportsOrbit$$",
-    ],
-    data = [":orbit_import_go_files"],
-    deadline = 60,
-    tags = [],
 )
 
 # keep
@@ -85,11 +67,4 @@ filegroup(
             ]
         ])
     ],
-)
-
-# keep
-tree_files(
-    name = "orbit_import_go_files",
-    srcs = ["//:tree"],
-    name_suffixes = [".go"],
 )

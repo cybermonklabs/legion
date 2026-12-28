@@ -46,18 +46,15 @@ func (s *server) queueForUnknownSession(
 	}
 	duplicate, err := s.publishQueuedMessage(ctx, envelope)
 	if err != nil {
-		if errors.Is(err, errQueuedPublishNotStartedAtExit) {
+		if errors.Is(err, errQueuedPublishNotStartedAtExit) || errors.Is(err, errQueuedPublishWaitAtExit) {
 			return sendOutcome{}, err
 		}
-		if errors.Is(err, errQueuedPublishWaitAtExit) {
-			return sendOutcome{sendMade: true}, err
-		}
-		return sendOutcome{failure: queueFailure(failure, err), sendMade: true}, nil
+		return sendOutcome{failure: queueFailure(failure, err)}, nil
 	}
 	if duplicate {
-		return sendOutcome{duplicate: true, queued: true, sendMade: true}, nil
+		return sendOutcome{duplicate: true, queued: true}, nil
 	}
-	return sendOutcome{envelopeID: &envelope.EventID, queued: true, sendMade: true}, nil
+	return sendOutcome{envelopeID: &envelope.EventID, queued: true}, nil
 }
 
 var (

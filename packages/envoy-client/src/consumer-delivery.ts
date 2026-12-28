@@ -11,7 +11,6 @@ import {
   type DedupeIdentity,
   DedupeIdentitySchema,
   type InboundEnvelope,
-  inboundInterestSubject,
   renderInbound,
 } from "./delivery";
 import { type DeliveryLedger, envoyNoticeText } from "./delivery-ledger";
@@ -540,8 +539,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         ? frame.reply
         : undefined;
     if (firstHandling && firstPending === undefined) send(frame.reply, "received");
-    const interestSubject = inboundInterestSubject(frame.data, frame.subject);
-    const since = interestSubject === undefined ? undefined : followedAt(interestSubject);
+    const since = followedAt(frame.subject);
     const unfollowed = since === undefined || frame.storedAtMs < since - FOLLOW_CLOCK_ALLOWANCE_MS;
     const identity = unfollowed ? undefined : parseIdentity(frame.data);
     if (unfollowed || alreadyWritten(identity)) {

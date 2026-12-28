@@ -95,11 +95,10 @@ func TestACheckHeavyIssuesVisitsReadInMemoryThatFollowsTheirSum(t *testing.T) {
 func checkHeavyFill(visits, results int) []string {
 	return []string{
 		issuesCreated("HVY", 9500000, []string{"HVY-1"}),
-		fmt.Sprintf(`INSERT INTO events.dispatch_records (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, subject, project_key, written_at)
+		fmt.Sprintf(`INSERT INTO events.dispatch_records (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at)
 SELECT 9500100 + number, 'step.recorded', 'HVY', 'HVY-1', 'session', 'legion-daemon:HVY', started,
     concat('{"id":"', toString(number), '","kind":"step","role":"tester","session":"ses_', toString(number), '","attempt":1,"result":"passed","started_at":"',
-        formatDateTime(started, '%%FT%%TZ'), '","ended_at":"', formatDateTime(started + INTERVAL 30 MINUTE, '%%FT%%TZ'), '"}'),
-    'notifications.dispatch.record.HVY.HVY-1.step.recorded', 'HVY', now64(3)
+        formatDateTime(started, '%%FT%%TZ'), '","ended_at":"', formatDateTime(started + INTERVAL 30 MINUTE, '%%FT%%TZ'), '"}'), now64(3)
 FROM (SELECT number, toDateTime64('2026-12-01 01:00:00', 3, 'UTC') + toIntervalHour(number) AS started FROM numbers(%d))`, visits),
 		fmt.Sprintf(`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
 SELECT 9600000 + number, 'result.recorded', 'HVY', 'HVY-1', '', 'session', concat('ses_', toString(visit)),
@@ -139,12 +138,11 @@ func checkStepsStore(t *testing.T) *telemetrytest.Store {
 
 var checkStepsFill = []string{
 	issuesCreated("NXT", 9400000, strings.Fields("NXT-1 NXT-2 NXT-3 NXT-4 NXT-5 NXT-6 NXT-7 NXT-8")),
-	`INSERT INTO events.dispatch_records (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, subject, project_key, written_at)
+	`INSERT INTO events.dispatch_records (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at)
 SELECT 9400100 + number, 'step.recorded', 'NXT', key, 'session', 'legion-daemon:NXT', started,
     concat('{"id":"', key, '-', toString(s), '","kind":"step","role":"', ['tester', 'reviewer', 'implementer'][s % 3 + 1],
         '","session":"', if(s = 3, '', concat('ses_', toString(s))), '","attempt":1,"started_at":"', formatDateTime(started, '%FT%TZ'), '"',
-        if(s = 7, '', concat(',"result":"passed","ended_at":"', formatDateTime(started + toIntervalMinute(if(s % 4 = 0, 210, 30)), '%FT%TZ'), '"')), '}'),
-    concat('notifications.dispatch.record.NXT.', key, '.step.recorded'), 'NXT', now64(3)
+        if(s = 7, '', concat(',"result":"passed","ended_at":"', formatDateTime(started + toIntervalMinute(if(s % 4 = 0, 210, 30)), '%FT%TZ'), '"')), '}'), now64(3)
 FROM (SELECT number, number % 8 AS s, concat('NXT-', toString(intDiv(number, 8) + 1)) AS key,
     toDateTime64('2026-12-01 01:00:00', 3, 'UTC') + toIntervalHour(s) AS started FROM numbers(64))`,
 	`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)

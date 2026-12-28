@@ -417,7 +417,7 @@ const DispatchMergeBotRunnerDurable = "merge-bot-runner-events"
 // Connect, reads (natsgrant.ClickHouse), over the subjects whose owners publish their own facts
 // (ClickHouseDurableConfig). The reader binds only a durable that exists, and its grant creates
 // none, so the listener whose user holds the session consumers' calls creates it at its start when
-// it is absent (EnsureClickHouseDurable).
+// it is absent (EnsureClickHouseDurable), and never updates it.
 const ClickHouseDurable = "clickhouse-notifications"
 
 // ListenerDurable is the durable consumer of the stream that the listener of machine machineID
@@ -741,12 +741,9 @@ func ParseKeptRoleSubject(subject string) (role string, keepFor time.Duration, o
 
 const streamDuplicateWindow = contracts.DeliveryDuplicateWindow
 
-const privateRecordFilter = contracts.PrivatePrefix + "*." + contracts.DispatchRecordTopicPrefix + ">"
-
 var streamSubjects = []string{
 	"notifications.agent.>",
 	DispatchTopicPrefix + ">",
-	privateRecordFilter,
 	"notifications.github.>",
 	"notifications.slack.>",
 	"notifications.legion.>",
@@ -962,31 +959,35 @@ func StreamCarriedSubjects() []string {
 	return slices.Clone(streamCarriedSubjects)
 }
 
-// StreamCaptures reads a publish topic literally; only the stream's filters interpret NATS wildcard tokens.
+// StreamCaptures reports whether the stream retains a publish to topic: some subject this binary
+// compiles into the stream matches it. Every such subject is a literal prefix followed by `.>`
+// (TestEveryStreamSubjectIsALiteralPrefixAndWildcard), which matches a literal topic exactly when
+// the topic extends that prefix by at least one token, so no subject is split. A topic is read
+// literally: a `*` or `>` in it is a character of the topic, not a wildcard, which is what nats.go
+// publishes it as.
 func StreamCaptures(topic string) bool {
-	return subjectsCapture(streamCarriedSubjects, topic)
+	for _, subject := range streamCarriedSubjects {
+		prefix := strings.TrimSuffix(subject, ">")
+		if len(topic) > len(prefix) && strings.HasPrefix(topic, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func subjectsCapture(subjects []string, topic string) bool {
+	topicTokens := strings.Split(topic, ".")
 	return slices.ContainsFunc(subjects, func(subject string) bool {
-		remaining := topic
-		for {
-			token, rest, more := strings.Cut(subject, ".")
-			topicToken, topicRest, topicMore := strings.Cut(remaining, ".")
+		subjectTokens := strings.Split(subject, ".")
+		for index, token := range subjectTokens {
 			if token == ">" {
-				return true
+				return len(topicTokens) > index
 			}
-			if token != "*" && token != topicToken {
+			if index >= len(topicTokens) || (token != "*" && token != topicTokens[index]) {
 				return false
 			}
-			if !more {
-				return !topicMore
-			}
-			if !topicMore {
-				return false
-			}
-			subject, remaining = rest, topicRest
 		}
+		return len(subjectTokens) == len(topicTokens)
 	})
 }
 
@@ -998,10 +999,7 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 	return info.Config.Subjects, nil
 }
 
-// streamConfigGeneration is stamped on the stream by every write of this build. From
-// generation 10 the writer keeps allow_batched as the stream holds it, which a writer of a lower
-// generation drops, so such a writer leaves the stream alone (newerBuild).
-const streamConfigGeneration = 11
+const streamConfigGeneration = 9
 
 const streamGenerationKey = "dispatch.stream-generation"
 
@@ -1029,9 +1027,7 @@ func (c *Client) versionRead() func(context.Context, *nats.Conn) (string, error)
 	return c.connectedVersion
 }
 
-// WithConnectedVersion supplies a test's stand-in for the connected server's version.
-// No program sets it.
-func WithConnectedVersion(read func(context.Context, *nats.Conn) (string, error)) ConnectOption {
+func withConnectedVersion(read func(context.Context, *nats.Conn) (string, error)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.connectedVersion = read })
 }
 
@@ -1104,12 +1100,10 @@ func purgeLegacyRoleMessages(js nats.JetStreamContext) error {
 	return nil
 }
 
-const legacyConsumerFilter = "notifications.>"
-
 func consumerFilterSubjects(subjects []string) []string {
 	lanes := slices.Concat(listenerOwnStreamLanes, readerOwnStreamLanes)
 	return slices.DeleteFunc(slices.Clone(subjects), func(subject string) bool {
-		return !SubjectContains(legacyConsumerFilter, subject) || slices.ContainsFunc(lanes, func(lane string) bool {
+		return slices.ContainsFunc(lanes, func(lane string) bool {
 			return subjectsOverlap(subject, lane)
 		})
 	})
@@ -1133,7 +1127,7 @@ func migrateLegacyConsumerFilters(ctx context.Context, js nats.JetStreamContext,
 		if err != nil {
 			return err
 		}
-		if info.Config.FilterSubject != legacyConsumerFilter {
+		if info.Config.FilterSubject != "notifications.>" {
 			continue
 		}
 		config := info.Config
@@ -1270,8 +1264,8 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	ctx = withReadLimit(ctx)
 	limits := readLimitOf(ctx)
 	read, create := Stream+" STREAM.INFO", Stream+" STREAM.CREATE"
-	streamInfo := func() (servedStream, error) { return readServedStream(js, Stream) }
-	readStream := func() (servedStream, error) { return readAgain(ctx, logger, read, limits, streamInfo) }
+	streamInfo := func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) }
+	readStream := func() (*nats.StreamInfo, error) { return readAgain(ctx, logger, read, limits, streamInfo) }
 	checkMessageTTL := func(current *nats.StreamInfo, mustBeEnabled bool) error {
 		if !cfg.AllowMsgTTL {
 			return nil
@@ -1284,7 +1278,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		}
 		return nil
 	}
-	served, err := readStream()
+	info, err := readStream()
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		created := *cfg
 		created.Metadata = stampGeneration(cfg.Metadata)
@@ -1309,7 +1303,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		if !errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
 			return nil, refusedSettings(err, nil, &created)
 		}
-		served, err = awaitApplied(ctx, logger, "the stream",
+		info, err = awaitApplied(ctx, logger, "the stream",
 			"envoy nats stream another start created has not reached the member yet, waiting", slog.String("stream", Stream), streamNotFound, readStream)
 	}
 	if unanswered(err) || ctx.Err() != nil {
@@ -1318,7 +1312,6 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	if err != nil {
 		return nil, err
 	}
-	info := served.info
 	if err := checkMessageTTL(info, false); err != nil {
 		return nil, err
 	}
@@ -1361,7 +1354,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		reconciled, _ := reconciledStream(current, cfg, defaultsAnUnsetCap)
 		return reconciled, true
 	}
-	update, err := updateStream(ctx, logger, js, info, served.settings, reconcile, func(again *nats.StreamInfo) bool {
+	update, err := updateStream(ctx, logger, js, info, reconcile, func(again *nats.StreamInfo) bool {
 		reconciled, write := reconcile(again)
 		return write && reflect.DeepEqual(reconciled, again.Config)
 	})
@@ -1398,7 +1391,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		if err != nil {
 			return nil, fmt.Errorf("%s=true: read back %s: %w", NotificationsAllowMsgTTLEnvVar, Stream, err)
 		}
-		if err := checkMessageTTL(applied.info, true); err != nil {
+		if err := checkMessageTTL(applied, true); err != nil {
 			return nil, err
 		}
 	}
@@ -1518,24 +1511,8 @@ type streamUpdate struct {
 	declined bool
 }
 
-// updateStream keeps the settings the legacy configuration drops (servedSettings) only on Stream:
-// a bucket's stream holds none of them, so its update and read stay nats.go's calls.
-func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.StreamInfo, settings servedSettings, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {
+func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.StreamInfo, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {
 	name := info.Config.Name
-	keeps := name == Stream
-	send := func(update *nats.StreamConfig) (*nats.StreamInfo, error) {
-		if keeps {
-			return updateServedStream(js, update, settings)
-		}
-		return js.UpdateStream(update)
-	}
-	read := func() (servedStream, error) {
-		if keeps {
-			return readServedStream(js, name)
-		}
-		again, err := js.StreamInfo(name)
-		return servedStream{info: again}, err
-	}
 	result := streamUpdate{from: info}
 	for overlaps := 0; ; {
 		update, write := change(result.from)
@@ -1544,7 +1521,7 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 			return result, nil
 		}
 		result.sent = update
-		_, answered, err := Bounded(ctx, nil, func() (*nats.StreamInfo, error) { return send(&update) })
+		_, answered, err := Bounded(ctx, nil, func() (*nats.StreamInfo, error) { return js.UpdateStream(&update) })
 		switch {
 		case !answered:
 			return result, fmt.Errorf("the update drew no answer when the wait ended: %w", context.Cause(ctx))
@@ -1555,9 +1532,9 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 		}
 		limit := readLimitOf(ctx)
 		awaitReconnect(ctx, limit.clock, err)
-		again, readErr := readAgain(ctx, logger, name+" STREAM.INFO", limit, read)
+		again, readErr := readAgain(ctx, logger, name+" STREAM.INFO", limit, func() (*nats.StreamInfo, error) { return js.StreamInfo(name) })
 		switch {
-		case readErr == nil && holds(again.info):
+		case readErr == nil && holds(again):
 			return result, nil
 		case readErr != nil:
 			return result, fmt.Errorf("%w, and the read after it: %w", err, readErr)
@@ -1567,7 +1544,7 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 		if ended := pause(ctx, bucketAppliedInterval); ended != nil {
 			return result, fmt.Errorf("%w, and the wait ended before it was sent again: %w", err, ended)
 		}
-		result.from, settings = again.info, again.settings
+		result.from = again
 	}
 }
 

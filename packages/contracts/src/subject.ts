@@ -3,7 +3,6 @@ import { sha256Hex } from "./sha256";
 
 export const AGENT_TOPIC_PREFIX = "notifications.agent." as const;
 export const ROLE_TOPIC_PREFIX = "notifications.role." as const;
-export const PRIVATE_PREFIX = "private." as const;
 
 export const SHORT_TOPIC_NAMESPACES = [
   "github",

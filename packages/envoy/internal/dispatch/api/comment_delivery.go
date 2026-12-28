@@ -76,7 +76,6 @@ type sendOutcome struct {
 	refused     *ResolvedMention
 	reached     string
 	roleNotKept bool
-	sendMade    bool
 }
 
 func refusedWith(answer *ResolvedMention) sendOutcome {
@@ -130,12 +129,6 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	}
 	input.DirectSend = d.directSend
 	send, err := s.deps.Envoy.Send(ctx, input)
-	outcome := sendAnswer(target, send, err)
-	outcome.sendMade = true
-	return outcome
-}
-
-func sendAnswer(target ResolvedMention, send dispatchenvoy.SendResult, err error) sendOutcome {
 	if target.redirect != nil && errors.Is(err, dispatchenvoy.ErrNotFound) {
 		return refusedWith(&target.redirect.listenerAnswer)
 	}
@@ -225,9 +218,9 @@ func (s *server) publishForRole(ctx context.Context, d resolvedDelivery) sendOut
 		ExpectsReply:   deliveryExpectsReply(d.target.Delivery, d.wanted),
 	})
 	if err != nil {
-		return sendOutcome{failure: listenerFailureText(err), sendMade: true}
+		return sendOutcome{failure: listenerFailureText(err)}
 	}
-	return sendOutcome{envelopeID: &published.EnvelopeID, queued: published.Kept, reached: published.Session, sendMade: true}
+	return sendOutcome{envelopeID: &published.EnvelopeID, queued: published.Kept, reached: published.Session}
 }
 
 func keptRoleAttempt(target, sessionID, state string) bool {
