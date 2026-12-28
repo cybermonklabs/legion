@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { mkdir, readFile } from "node:fs/promises";
 import { DISPATCH_AS_OF_HEADER, DISPATCH_ASKS_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -6,24 +6,15 @@ import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Server } from "bun";
 import { z } from "zod";
-import type { DispatchBlocks } from "./dispatch-blocks";
 import { captureDispatch } from "./dispatch-capture";
-import { builtParserCheck, dispatchIssue, repositoryParser } from "./dispatch-fixtures";
+import { builtParserCheck, dispatchIssue, repositoryParser, send } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { caseWorldReads } from "./planning-capture";
 import { rebuild } from "./rebuild";
 import { RebuildCase, StagedCase } from "./rebuild-case";
 import { ReplayWrites } from "./replay-writes";
-import { onScenarioClock, PARSER_BUILD } from "./test-limit";
-
-let parser: DispatchBlocks;
-beforeAll(
-  onScenarioClock(() => {
-    parser = repositoryParser();
-  }, PARSER_BUILD),
-  965_000
-);
+import { PARSER_BUILD, rowWithLimit } from "./test-limit";
 
 const fresh = temporaryDirectories("skill-stage-reads");
 const servers: Server<undefined>[] = [];
@@ -63,6 +54,16 @@ const document = (id: string, kind = "doc") => ({
   versions: [{ number: 1 }],
 });
 
+const marked = {
+  ...document("art-marked"),
+  slug: "old-notes",
+  name: "Old notes",
+  issue_key: "DEMO-21",
+  project: "DEMO",
+  deleted_at: "2025-12-20T00:00:00Z",
+  deleted_by: { kind: "user", id: "alice" },
+};
+
 function world(): Map<string, unknown> {
   const answers = new Map<string, unknown>();
   for (const [key, parent, artifacts] of [
@@ -84,9 +85,18 @@ function world(): Map<string, unknown> {
     answers.set(`${route}/comments`, []);
     answers.set(`${route}/asks`, [{ id: `ask-${key}`, state: "answered" }]);
     answers.set(`${route}/artifacts`, artifacts);
+    answers.set(
+      `${route}/artifacts?include_deleted=true`,
+      key === "DEMO-21" ? [...artifacts, marked] : artifacts
+    );
     answers.set(`${route}/events?after=0&limit=10`, []);
     answers.set(`${route}/events`, []);
   }
+  answers.set("/api/v1/issues/DEMO-21/artifacts/spec-md", document("art-21"));
+  answers.set("/api/v1/issues/DEMO-21/artifacts?versions=latest", [
+    document("art-21"),
+    document("file-21", "file"),
+  ]);
   answers.set("/api/v1/issues/DEMO-99/comments", []);
   answers.set("/api/v1/issues/DEMO-99/asks", [{ id: "outside-ask", state: "open" }]);
   for (const id of ["art-21", "art-20", "art-24", "ancestor-document", "outside"]) {
@@ -217,6 +227,50 @@ test("the stage captures each read issue's documents list and bare events, and e
   }
 });
 
+test("the replay uses the captured issue inventory at the cut, with marked documents only in that inventory", async () => {
+  const list = "/api/v1/issues/DEMO-21/artifacts";
+  const inventory = `${list}?include_deleted=true`;
+  const named = `${list}/spec-md`;
+  const { bundle, requested } = await stage([named]);
+  expect(requested.filter(({ route }) => route === inventory)).toEqual([
+    { route: inventory, at, asks: null },
+  ]);
+  const server = await dispatchReplayStandIn(fresh(), {
+    issueReadCounts: true,
+    reads: bundle.dispatch,
+    withheld: [],
+    at,
+    session: "ses-owner",
+    onFault(fault) {
+      throw new Error(fault.fault);
+    },
+  });
+  servers.push(server);
+  const read = async (route: string, cut = at) => {
+    const url = new URL(route, server.url);
+    url.searchParams.set("as_of", cut);
+    const response = await fetch(url);
+    return [response.status, response.headers.get(DISPATCH_AS_OF_HEADER), await response.json()];
+  };
+  expect(await read(inventory)).toEqual([
+    200,
+    at,
+    [document("art-21"), document("file-21", "file"), marked],
+  ]);
+  expect(await read(list)).toEqual([200, at, [document("art-21"), document("file-21", "file")]]);
+  expect(await read(named)).toEqual([200, at, document("art-21")]);
+  for (const [route, cut] of [
+    [`${list}/uncaptured-slug`, at],
+    [inventory, "2026-01-01T00:00:01Z"],
+  ] as const) {
+    expect(await read(route, cut)).toEqual([
+      404,
+      null,
+      { code: "REBUILD_NOT_CAPTURED", error: "no captured dispatch read for this route" },
+    ]);
+  }
+});
+
 test("the stage closes turn-specific reads over outside-fixed-set document blocks and issue asks", async () => {
   const reads = [
     "/api/v1/artifacts/outside/text",
@@ -255,7 +309,8 @@ test("the stage follows a document's text only from an artifact read Dispatch an
   expect(reads).not.toContain("/api/v1/artifacts/unanswered/text?blocks=true");
 });
 
-test("a staged blocks read names Dispatch's blocks and an edit anchored on those ids succeeds", async () => {
+async function editsAStagedBlock() {
+  const parser = repositoryParser();
   const { bundle } = await stage();
   const writes = new ReplayWrites(bundle.dispatch, { at }, parser);
   const directory = fresh();
@@ -301,4 +356,64 @@ test("a staged blocks read names Dispatch's blocks and an edit anchored on those
     version: 2,
     blocks: [{ id: "b-dispatch-title" }],
   });
-});
+}
+
+test(
+  "a staged blocks read names Dispatch's blocks and an edit anchored on those ids succeeds",
+  ...rowWithLimit(editsAStagedBlock, PARSER_BUILD)
+);
+
+test(
+  "a replay upload updates the captured artifact inventories without filling an uncaptured one",
+  ...rowWithLimit(async () => {
+    const latest = "/api/v1/issues/DEMO-21/artifacts?versions=latest";
+    const { bundle } = await stage([latest]);
+    const list = "/api/v1/issues/DEMO-21/artifacts";
+    const inventory = `${list}?include_deleted=true`;
+    const parser = repositoryParser();
+    for (const complete of [true, false]) {
+      const reads = complete
+        ? bundle.dispatch
+        : bundle.dispatch.filter((read) => read.path !== inventory);
+      const writes = new ReplayWrites(reads, { at }, parser);
+      const live = [{ id: "art-21" }, { id: "file-21" }];
+      const server = await dispatchReplayStandIn(fresh(), {
+        issueReadCounts: true,
+        reads,
+        writes,
+        withheld: [],
+        at,
+        session: "ses-owner",
+        onFault(fault) {
+          throw new Error(fault.fault);
+        },
+      });
+      servers.push(server);
+      const read = async (route: string) => {
+        const answer = await fetch(new URL(route, server.url));
+        return { status: answer.status, body: await answer.json() };
+      };
+      expect(await read(latest)).toMatchObject({ status: 200, body: live });
+      const uploaded = await send(writes, "POST", list, {
+        name: "plan.md",
+        content: "# Plan of DEMO-21\n",
+        actor: { kind: "session", id: "ses-owner" },
+      });
+      expect(uploaded.status).toBe(201);
+      const { artifact } = z
+        .object({ artifact: z.object({ id: z.string() }) })
+        .parse(uploaded.body);
+      const plan = { id: artifact.id };
+      expect(await read(list)).toMatchObject({ status: 200, body: [...live, plan] });
+      expect(await read(inventory)).toMatchObject(
+        complete
+          ? { status: 200, body: [...live, marked, plan] }
+          : { status: 404, body: { code: "REBUILD_NOT_CAPTURED" } }
+      );
+      expect(await read(latest)).toMatchObject({
+        status: 404,
+        body: { code: "REBUILD_NOT_CAPTURED" },
+      });
+    }
+  }, PARSER_BUILD)
+);

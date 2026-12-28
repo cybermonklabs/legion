@@ -10,6 +10,7 @@ import {
   responseAttributionHeader,
   webDistOf,
 } from "./harness-processes";
+import { type Attribution, matchProxyResponse, proxyRequests } from "./proxy-client";
 import type { ProxiedRequest } from "./round-robin-proxy";
 import type { Page, Response, TestInfo } from "./test";
 import { type Dist, distCommit } from "./two-builds-pair";
@@ -62,12 +63,6 @@ export interface BrowserBuildSide {
   readonly side: string;
 }
 
-interface Attribution {
-  readonly id: string;
-  readonly origin: string;
-  readonly process: string;
-}
-
 interface RuntimeInsertion {
   readonly format: "dispatch-rum-config/application-json-v1";
   readonly offset: number;
@@ -94,12 +89,6 @@ interface BrowserResponseExpectation {
   readonly sha256: string | undefined;
   readonly process: DispatchProcess;
   readonly runtimeRum: boolean;
-}
-
-async function proxyRequests(origin: string): Promise<ProxiedRequest[]> {
-  const response = await fetch(new URL("/_proxy/requests", origin));
-  if (response.status !== 200) throw new Error(`proxy request log answered ${response.status}`);
-  return (await response.json()) as ProxiedRequest[];
 }
 
 function compiledDocument(bytes: Buffer): {
@@ -186,33 +175,13 @@ async function measureBrowserResponse(
       problems.push(`${component}: ${String(error)}`);
     }
   }
-  const raw = await response.headerValue(responseAttributionHeader);
-  let attribution: Attribution | null = null;
-  try {
-    const parsed = JSON.parse(raw ?? "null");
-    if (
-      typeof parsed?.id !== "string" ||
-      typeof parsed?.origin !== "string" ||
-      typeof parsed?.process !== "string"
-    ) {
-      throw new Error("missing proxy attribution");
-    }
-    attribution = parsed;
-  } catch {
-    problems.push(`${component}: no valid ${responseAttributionHeader}`);
-  }
-  const url = new URL(response.url());
-  const forwarded = requests.filter((request) => request.id === attribution?.id);
-  if (
-    attribution === null ||
-    attribution.process !== expectedProcess ||
-    before.has(attribution.id) ||
-    forwarded.length !== 1 ||
-    forwarded[0]?.upstream !== expectedProcess ||
-    forwarded[0]?.method !== "GET" ||
-    forwarded[0]?.path !== `${url.pathname}${url.search}` ||
-    response.fromServiceWorker()
-  ) {
+  const { attribution, recorded, request } = await matchProxyResponse(response, requests, {
+    before,
+    method: "GET",
+    process: expectedProcess,
+  });
+  if (attribution === null) problems.push(`${component}: no valid ${responseAttributionHeader}`);
+  if (request === null) {
     problems.push(`${component}: no fresh server response from Dispatch ${expectedProcess}`);
   }
   if (response.status() !== 200) problems.push(`${component}: answered ${response.status()}`);
@@ -233,7 +202,7 @@ async function measureBrowserResponse(
     runtime_insertion: insertion,
     named_entry: namedEntry,
     attribution,
-    proxy_request: forwarded[0] ?? null,
+    proxy_request: recorded,
   };
 }
 

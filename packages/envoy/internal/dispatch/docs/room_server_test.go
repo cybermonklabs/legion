@@ -17,6 +17,47 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestRoomTeardownEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+	t.Run("close gate", func(t *testing.T) {
+		server := newRoomServer(nil)
+		gate := server.acquireGate("room")
+		if !gate.TryRLock() {
+			t.Fatal("the test could not hold the room gate for reading")
+		}
+		defer server.releaseGate("room", gate)
+		defer gate.RUnlock()
+
+		waiting := make(chan struct{})
+		var observed sync.Once
+		server.awaitingCloseGate = func(string) { observed.Do(func() { close(waiting) }) }
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		returned := make(chan error, 1)
+		go func() {
+			returned <- server.closeWhenFree(ctx, "room", func() error {
+				return errors.New("closing a room while its gate is held")
+			})
+		}()
+		testwait.Receive(t, "teardown to reach the held close gate", waiting)
+		cancel()
+		requireCancelledRoomTeardown(t, returned)
+	})
+	t.Run("provider persistence drain", testCancelledDeletedRoomDrain)
+}
+
+func requireCancelledRoomTeardown(t *testing.T, returned <-chan error) {
+	t.Helper()
+	select {
+	case err := <-returned:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("teardown returned %v, want %v", err, context.Canceled)
+		}
+	case <-time.After(100 * time.Millisecond):
+		t.Error("teardown must return within 100 ms of cancellation while the wait is still blocked")
+	}
+}
+
 func TestCloseGatesDoNotOutliveTheirRooms(t *testing.T) {
 	t.Parallel()
 	service, first := newTestService(t)
@@ -62,7 +103,9 @@ func TestARepairRefusesRatherThanWaitsForACloseUnderWay(t *testing.T) {
 	generation := owedStamp(t, service, artifactID)
 
 	closing := service.srv.acquireGate(artifactID)
-	closing.Lock()
+	if err := closing.LockContext(t.Context()); err != nil {
+		t.Fatalf("hold the room gate for closing: %v", err)
+	}
 	released := false
 	release := func() {
 		if !released {
@@ -215,10 +258,11 @@ func TestAnEvictionHandsOverFailureOnlyAfterTheRoomCloses(t *testing.T) {
 			service := &Service{srv: newRoomServer(websocket.NewServer())}
 			state := newRoomState()
 			state.failed = errors.New("failed room")
+			state.failedDone = make(chan struct{})
 			service.rooms.Store("room", state)
 			var closed bool
 			service.afterRoomClosed = func(string) { closed = true }
-			err := service.forgetEvicted("room", state, test.err)
+			err := service.forgetEvicted("room", roomEvictionState{state: state, failedDone: state.failedDone}, test.err)
 			if test.closed && err != nil || !test.closed && !errors.Is(err, test.err) {
 				t.Fatalf("eviction error = %v, close error = %v", err, test.err)
 			}

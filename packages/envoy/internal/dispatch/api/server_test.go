@@ -197,6 +197,7 @@ type testServerOptions struct {
 	newIssueSession          string
 	specRoots                string
 	testHooks                bool
+	documentDeleteFile       string
 	documentTestHooks        bool
 	searchItemsWorkerRuns    bool
 	servedOrigins            []string
@@ -476,6 +477,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		ShutdownLeavesOwedSettlements: leaveOwed,
 		NoCompactionQueue:             options.noCompactionQueue, Metrics: options.metrics, RoomIdleTimeout: options.documentRoomIdle,
 		SafeDeleteHooks: safeDeleteHooks, TestHooks: options.documentTestHooks,
+		DocumentDeleteFile: options.documentDeleteFile,
 	})
 	atEnd(func() {
 		finishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)
@@ -530,6 +532,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		EnvoyURL:                 options.envoyURL,
 		EnvoyTimeout:             options.envoyTimeout,
 		SafeDeleteHooks:          safeDeleteHooks,
+		DocumentDeleteFile:       options.documentDeleteFile,
 		EnvoyAccountTokenFile:    testEnvoyAccountTokenFile(t, options.envoyURL),
 		ListenerTakeoverWindow:   cmp.Or(options.takeoverWindow, testTakeoverWindow),
 		DefineBound:              options.defineBound,

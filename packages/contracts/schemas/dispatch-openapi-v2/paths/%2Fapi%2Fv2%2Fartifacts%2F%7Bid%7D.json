@@ -130,7 +130,7 @@
     }
   },
   "delete": {
-    "description": "Remove a document of an open issue that is still untouched: made by typing a title and never written in (the person scope; any other credential is 403 OAUTH_SCOPE_REQUIRED). The removal is permanent: it answers 204, appends artifact.removed on the issue, leaves no row of the document behind and marks nothing deleted, so the document's name takes a new upload and no restore brings it back. A document that holds writing or a later version, an edit that has not settled, or a comment, ask, review, approval request, check result, read mark or link from anything in Dispatch is 409 ARTIFACT_NOT_UNTOUCHED, saying which of those it is; the issue's spec, a document that plays a role and an artifact that is no document read the same refusal; a project's document is 400 ARTIFACT_PROJECT_DOCUMENT; a closed issue's 409 ISSUE_CLOSED. A document a database holds marked deleted answers 204 and nothing changes. A removal stopped at the 5 s bound of one server transaction before its commit, behind another writer, is 503 TRANSACTION_TIMEOUT and removed nothing; one whose bound ends while its commit runs is 503 TRANSACTION_OUTCOME_UNKNOWN, and a read of the document shows whether it went. Sending either again is safe. 404 ARTIFACT_NOT_FOUND.",
+    "description": "Delete a document {actor?}. When marked deletion is enabled for the project, this applies to project documents and to documents of open or closed issues, with or without written content. Any writer of the document's project may mark or restore a document. A session supplies actor when its credential does not identify it. A person acting with a browser cookie or a personal token with the person scope omits actor. Dispatch keeps the document and its history, records who deleted it and when, increments delete_count and appends artifact.removed to the issue's history or the project document's events. Delete withdraws its open block asks and approval requests with resolution kind document_deleted. It also changes asks withdrawn when the issue closed to document_deleted without notifying anyone. An answered ask stays answered. A second delete answers 204 without changing the mark or appending an event. A text read of a marked document answers 410 ARTIFACT_DELETED. Issue and project artifact lists omit the document unless the request sets include_deleted=true. POST /api/v2/artifacts/{id}/restores clears the mark. The issue's primary document, a role document or a decisions document awaiting conversion gets 409 ARTIFACT_NOT_DELETABLE. A file, image or agent conversation attachment gets 400 ARTIFACT_KIND_MISMATCH.\n\nWhen marked deletion is disabled for the project, only a credential with the person scope can remove a document. A writer without that scope gets 403 OAUTH_SCOPE_REQUIRED. The body does not select the actor in this mode. Removal applies only to an untouched document of an open issue. It permanently removes the document and marks its lenses and their descendants gone in the same transaction. It appends artifact.removed to the issue. The document's name can be reused and restore cannot recover the document. Writing, later versions, unsettled edits, comments, asks, reviews, approval requests, check results, read marks or links prevent removal with 409 ARTIFACT_NOT_UNTOUCHED. The issue's spec, a role document and a non-document artifact get the same refusal. A project document gets 400 ARTIFACT_PROJECT_DOCUMENT. A closed issue's document gets 409 ISSUE_CLOSED. If the document is already marked deleted, removal changes nothing.\n\nA successful delete or removal answers 204 with no body. A read-only token gets 403 READ_ONLY_TOKEN. A token that does not cover the project gets 403 PROJECT_SCOPE. An artifact the caller cannot see or that does not exist answers 404 ARTIFACT_NOT_FOUND. The transaction has a 5 s bound. If it reaches the bound before commit, it answers 503 TRANSACTION_TIMEOUT and writes nothing. If the bound ends during commit, it answers 503 TRANSACTION_OUTCOME_UNKNOWN. Read the document to see whether the write took effect. Retrying the request is safe.",
     "operationId": "deleteApiV2ArtifactsById",
     "parameters": [
       {
@@ -219,13 +219,17 @@
       }
     },
     "x-auth": "any",
+    "x-oauth-alternative": "document-delete",
     "x-oauth-scopes": [
       "person"
     ],
     "x-refusal-codes": {
+      "ACTOR_KIND": 400,
       "ACTOR_SESSION_MISMATCH": 403,
       "ANSWER_NOT_KEPT": "*",
       "APPROVE_ONLY_TOKEN": 403,
+      "ARTIFACT_KIND_MISMATCH": 400,
+      "ARTIFACT_NOT_DELETABLE": 409,
       "ARTIFACT_NOT_FOUND": 404,
       "ARTIFACT_NOT_UNTOUCHED": 409,
       "ARTIFACT_PROJECT_DOCUMENT": 400,

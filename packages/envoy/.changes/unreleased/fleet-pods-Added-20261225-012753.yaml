@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch's `/healthz` adds `fleet_pods` to show live pod commits and their reported
+  document-delete flags during a rollout. `fleet_pods_age_ms` shows how old the roster is.
+  The existing `fleet_commit` field is unchanged.
+time: 2026-12-25T01:27:53Z
+custom:
+  Issue: INFRA-9179

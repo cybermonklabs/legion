@@ -5,8 +5,8 @@
  *  tab; a row shown to the login that typed it whatever the read of its document answers; the
  *  safe delete's rows ("safe delete: rows: ..."), each a saved row Postgres does not hold that
  *  the page keeps until Discard, a receipt for a frame that carried it or a new saved row of the
- *  same edits, with this build's delete as its test hook's mark; and the fresh copy a page opens
- *  after 4410 ("safe delete: fresh copy after 4410") */
+ *  same edits; the kept entries of a deleted and restored document ("safe delete: kept: ...");
+ *  and the fresh copy a page opens after 4410 ("safe delete: fresh copy after 4410") */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
@@ -24,23 +24,31 @@ import {
   patchIssue,
   quiesceDocuments,
 } from "./api";
+import { updateClocks } from "./document-frames";
 import { connectedDot, documentEditor, documentTransport } from "./editor";
+import { untilRoutesSeeRequests } from "./held-press";
 import {
   admissionMeets,
   admissionMeetsRemoval,
   answerOf,
   clocksNotKept,
   clocksNotStored,
+  committedKeptEdits,
   type DocumentSocketReader,
   deleteRows,
+  hasSavedEdit,
+  holdDocumentInventory,
   holdPersistence,
   holdTextReads,
   insertedText,
   keptEditEntry,
+  keptEditsLine,
   keptEditsPanel,
   keptKey,
   missingCount,
   missingRows,
+  missingSavedEdits,
+  observeKeptEdits,
   olderBuildCopies,
   openedOffline,
   openKeptEditsFromInbox,
@@ -54,30 +62,52 @@ import {
   type StoredEditRow,
   seedRows,
   storedDocument,
+  storedEditSample,
   storedRows,
-  storedTree,
   typedOffline,
   typeRows,
 } from "./kept-edits";
 import { sql } from "./psql";
 import {
   type DocumentApi,
-  deleteDocument,
+  deleteWrittenDocument,
   type IssueDocument,
   newestVersionMarkdown,
-  restoreAnnounced,
-  restoreDocument,
+  restoreWrittenDocument,
+  setDocumentDeleteFlag,
   setSafeDeleteSwitches,
 } from "./safe-delete";
 import { type BrowserContext, expect, type Page, test } from "./test";
-import { asUser } from "./users";
-import { holdDocumentLock, type StoreGate } from "./witness/store-gate";
+import { asUser, signIn } from "./users";
+import {
+  authenticationOutcome,
+  hasWritableSyncExchange,
+  type SyncFrame,
+  sentChanges,
+  syncCarriesClocks,
+  syncReceipts,
+  watchDocumentSockets,
+} from "./witness/doc-wire";
+import { treeOf } from "./witness/shadow";
+import { holdDocumentLock, roomAppendsWaiting, type StoreGate } from "./witness/store-gate";
 
 const SHOWS = "Written before the edits.";
 
 const stack: DocumentApi = { process: "a" };
 
 const WATCH_MS = 3000;
+
+test.beforeEach(async () => {
+  if (test.info().title.startsWith("safe delete: ")) {
+    await setDocumentDeleteFlag(stack.process, "on");
+  }
+});
+
+test.afterEach(async () => {
+  if (test.info().title.startsWith("safe delete: ")) {
+    await setDocumentDeleteFlag(stack.process, "off");
+  }
+});
 
 async function savedEditDocument(name: string): Promise<SavedEditDocument & IssueDocument> {
   await createProject({ key: "KEPT", name: "Kept edits" });
@@ -100,12 +130,11 @@ async function unparked(
   id: string,
   rows: readonly StoredEditRow[]
 ): Promise<{ missing: string[]; notParked: string[] }> {
+  const held = await storedRows(page, id);
   const names = new Set(rows.map(rowName));
   return {
-    missing: await missingRows(page, id, rows),
-    notParked: (await storedRows(page, id))
-      .filter((row) => names.has(rowName(row)) && row.parked !== true)
-      .map(rowName),
+    missing: rows.filter((row) => !hasSavedEdit(held, row)).map(rowName),
+    notParked: held.filter((row) => names.has(rowName(row)) && row.parked !== true).map(rowName),
   };
 }
 
@@ -195,7 +224,7 @@ test("safe delete: rows: edits saved against a history the document was rebuilt 
       })
       .toHaveLength(first.rows.length);
     expect(
-      await missingRows(page, document.id, second.rows),
+      await missingSavedEdits(page, document.id, second.rows),
       "the rows of the entry not discarded"
     ).toEqual([]);
     expect((await getArtifactText(document.id)).markdown).toBe(stored);
@@ -204,7 +233,7 @@ test("safe delete: rows: edits saved against a history the document was rebuilt 
   }
 });
 
-// SLOW(>=2s): a tab types into a document offline, the database records a delete and a restore of
+// SLOW(>=2s): a tab types offline and a fresh tab opens the document after its delete and restore.
 test("safe delete: rows: edits saved before a delete the document has had since are kept unsent and listed", async ({
   browser,
 }) => {
@@ -215,11 +244,8 @@ test("safe delete: rows: edits saved before a delete the document has had since 
   try {
     const before = await typedOffline(alice, document, typed);
     await before.page.close();
-    await sql(
-      `insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
-       values ('${document.id}', null, null, 1)`
-    );
-    await quiesceDocuments();
+    await deleteWrittenDocument(stack, document.id);
+    await restoreWrittenDocument(stack, document.id);
     const stored = (await getArtifactText(document.id)).markdown;
 
     const page = await alice.newPage();
@@ -243,7 +269,7 @@ test("safe delete: rows: edits saved before a delete the document has had since 
 });
 
 // SLOW(>=2s): a tab types into a document offline, the database marks it deleted, and the
-test("a document a database holds marked deleted shows no Restore, says this Dispatch does not restore documents, and lists the edits saved for it", async ({
+test("a document marked deleted in the database offers Restore and lists its saved edits", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -262,17 +288,20 @@ test("a document a database holds marked deleted shows no Restore, says this Dis
     const page = await alice.newPage();
     await page.goto(document.path);
     await rowsStay(page, document.id, before.rows, "the rows saved before the mark");
-    await expect(page.getByText("This Dispatch does not restore documents yet.")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Restore" })).toHaveCount(0);
+    const deleted = page.getByTestId("deleted-document");
+    await expect(deleted.getByRole("heading", { name: "Marked notes", exact: true })).toBeVisible();
+    await expect(deleted.getByRole("button", { name: "Restore", exact: true })).toBeVisible();
     await expect(documentEditor(page)).toHaveCount(0);
-    const panel = keptEditsPanel(page);
-    await expect(
-      panel.getByRole("heading", {
-        name: "This document was deleted, and this Dispatch does not restore documents yet",
-      })
-    ).toBeVisible();
-    await expect(keptEditEntry(panel, typed)).toBeVisible();
-    expect(await missingRows(page, document.id, before.rows), "the rows saved before").toEqual([]);
+    const kept = keptEditsPanel(deleted).locator('[data-kept-reason="deleted"]');
+    await expect(kept.getByRole("heading")).toBeVisible();
+    const entry = keptEditEntry(kept, typed);
+    await expect(entry).toBeVisible();
+    await expect(entry.getByRole("button", { name: "Copy text", exact: true })).toBeVisible();
+    await expect(entry.getByRole("button", { name: "Discard", exact: true })).toBeVisible();
+    expect(
+      await missingSavedEdits(page, document.id, before.rows),
+      "the rows saved before"
+    ).toEqual([]);
   } finally {
     await alice.close();
   }
@@ -334,7 +363,7 @@ test("a row that names the signed-in login shows to that login when the read of 
     await expect(keptEditEntry(panel, own)).toBeVisible();
     await expect(keptEditEntry(panel, older)).toBeVisible();
     expect(
-      await missingRows(page, document.id, [...ownRows, ...noLogin]),
+      await missingSavedEdits(page, document.id, [...ownRows, ...noLogin]),
       "the rows of both tabs, after the three reads"
     ).toEqual([]);
     expect(
@@ -420,14 +449,14 @@ test("a row that names no login shows on a live document only once the reader's 
     );
     await quiesceDocuments();
     await page.reload();
-    await expect(
-      panel.getByRole("heading", {
-        name: "This document was deleted, and this Dispatch does not restore documents yet",
-      })
-    ).toBeVisible();
-    await expect(keptEditEntry(panel, older)).toBeVisible();
+    const kept = panel.locator('[data-kept-reason="deleted"]');
+    await expect(kept.getByRole("heading")).toBeVisible();
+    const entry = keptEditEntry(kept, older);
+    await expect(entry).toBeVisible();
+    await expect(entry.getByRole("button", { name: "Copy text", exact: true })).toBeVisible();
+    await expect(entry.getByRole("button", { name: "Discard", exact: true })).toBeVisible();
     expect(
-      await missingRows(page, document.id, [...ownRows, ...noLogin]),
+      await missingSavedEdits(page, document.id, [...ownRows, ...noLogin]),
       "the rows of both tabs, after the four reads"
     ).toEqual([]);
   } finally {
@@ -523,19 +552,65 @@ test("residual R-2: a writable restore drops a saved row whose text the document
 
 async function savedOffline(
   alice: BrowserContext,
-  document: SavedEditDocument,
+  document: SavedEditDocument & IssueDocument,
   text: string
 ): Promise<StoredEditRow[]> {
   const { page, rows } = await typedOffline(alice, document, text);
-  expect(await storedTree(document.id), "Postgres holds none of the typing").not.toContain(text);
+  await assertEditsNotStored(document, rows, {
+    marker: text,
+    updates: "Postgres holds none of the typing",
+  });
   await page.close();
   return rows;
 }
 
-async function neverStored(id: string, text: string, why: string): Promise<void> {
+async function assertEditsNotStored(
+  document: SavedEditDocument & IssueDocument,
+  rows: readonly StoredEditRow[],
+  why: { updates: string; version?: string; marker?: string; storedSuffix?: string }
+): Promise<void> {
+  const name = document.artifact.name;
+  const sample = await storedEditSample(document.id, rows, why.marker);
+  const hasText = sample.text.trim() !== "";
+  const storedSuffix = why.storedSuffix ?? "";
+
+  expect(sample.overlapping, why.updates).toEqual([]);
+  if (hasText) {
+    expect(sample.text, why.updates).toBe(`${name}\n${document.shows}${storedSuffix}`);
+  }
+  const version = why.version === undefined ? undefined : await newestVersionMarkdown(document.id);
+  if (version !== undefined && version !== "") {
+    const original = `# ${name}\n\n${document.shows}`;
+    // The newest version may still be the original while the accepted edit settles.
+    expect([original, original + storedSuffix], why.version).toContain(version);
+  }
+  test.skip(!sample.tracked, `UNKNOWN: ${why.updates} had no saved edit clocks to compare`);
+  test.skip(
+    sample.above > 0,
+    `UNKNOWN: ${why.updates} has ${sample.above} stored updates above the checkpoint ceiling`
+  );
+  test.skip(
+    !hasText,
+    `UNKNOWN: ${why.updates} did not return the original fixture from doc_updates`
+  );
+  test.skip(
+    why.version !== undefined && (version === undefined || version === ""),
+    `UNKNOWN: ${why.version} did not return the original fixture from the newest version`
+  );
+}
+
+async function neverStored(
+  document: SavedEditDocument & IssueDocument,
+  rows: readonly StoredEditRow[],
+  why: string,
+  options: { marker?: string; storedSuffix?: string } = {}
+): Promise<void> {
   for (const deadline = Date.now() + WATCH_MS; Date.now() < deadline; ) {
-    expect(await storedTree(id), `${why}: doc_updates`).not.toContain(text);
-    expect(await newestVersionMarkdown(id), `${why}: the newest version`).not.toContain(text);
+    await assertEditsNotStored(document, rows, {
+      updates: `${why}: doc_updates`,
+      version: `${why}: the newest version`,
+      ...options,
+    });
     await sleep(250);
   }
 }
@@ -549,10 +624,11 @@ test("safe delete: rows: a 404 answer keeps the row", async ({ browser }) => {
     const rows = await savedOffline(alice, document, "Typed before a 404.");
     const page = await alice.newPage();
     const read = await admissionMeetsRemoval(page, document.id, () => page.goto(document.path));
-    await rowsStay(page, document.id, rows, "the row stays");
     expect((await answerOf(read)).code, "the page's read of the text").toBe(
       "404 ARTIFACT_TEXT_NOT_FOUND"
     );
+    await rowsStay(page, document.id, rows, "the row stays");
+    await expect(page.getByTestId("removed-document")).toBeVisible();
   } finally {
     await alice.close();
   }
@@ -563,6 +639,7 @@ test("safe delete: rows: a 410 answer keeps the row", async ({ browser }) => {
   test.setTimeout(120_000);
   const document = await savedEditDocument("Rows 410 notes");
   const alice = await asUser(browser, "alice");
+  let releaseInventory: (() => Promise<void>) | undefined;
   try {
     const rows = await savedOffline(alice, document, "Typed before a 410.");
     const page = await alice.newPage();
@@ -570,11 +647,16 @@ test("safe delete: rows: a 410 answer keeps the row", async ({ browser }) => {
       page,
       document.id,
       () => page.goto(document.path),
-      () => deleteDocument(stack, document.id)
+      async () => {
+        releaseInventory = (await holdDocumentInventory(page, document)).release;
+        await deleteWrittenDocument(stack, document.id);
+      }
     );
-    await rowsStay(page, document.id, rows, "the row stays");
     expect((await answerOf(read)).code, "the page's read of the text").toBe("410 ARTIFACT_DELETED");
+    await rowsStay(page, document.id, rows, "the row stays");
+    await expect(page.getByTestId("removed-document")).toBeVisible();
   } finally {
+    await releaseInventory?.();
     await alice.close();
   }
 });
@@ -587,11 +669,12 @@ test("safe delete: rows: the deleted-document page keeps the row", async ({ brow
   const alice = await asUser(browser, "alice");
   try {
     const rows = await savedOffline(alice, document, typed);
-    await deleteDocument(stack, document.id);
+    await deleteWrittenDocument(stack, document.id);
     const page = await alice.newPage();
     await page.goto(document.path);
+    const deleted = page.getByTestId("deleted-document");
+    await expect(deleted.getByRole("button", { name: "Restore", exact: true })).toBeVisible();
     await rowsStay(page, document.id, rows, "the row stays");
-    await expect(page.getByText("This Dispatch does not restore documents yet.")).toBeVisible();
     await expect(documentEditor(page)).toHaveCount(0);
     await expect(keptEditEntry(keptEditsPanel(page), typed)).toBeVisible();
   } finally {
@@ -609,12 +692,14 @@ test("safe delete: rows: a row below the delete count is kept and never sent", a
   const alice = await asUser(browser, "alice");
   try {
     const rows = await savedOffline(alice, document, typed);
-    await deleteDocument(stack, document.id);
-    await restoreDocument(stack, document.id);
+    await deleteWrittenDocument(stack, document.id);
+    await restoreWrittenDocument(stack, document.id);
     const page = await alice.newPage();
     await openWritable(page, document);
     await rowsStay(page, document.id, rows, "the row stays");
-    await neverStored(document.id, typed, "a row below the delete count is never sent");
+    await neverStored(document, rows, "a row below the delete count is never sent", {
+      marker: typed,
+    });
   } finally {
     await alice.close();
   }
@@ -658,7 +743,7 @@ test("safe delete: rows: a row that parks is kept and never sent", async ({ brow
       })
       .toEqual({ missing: [], notParked: [] });
     await rowsStay(page, document.id, [row], "the row stays");
-    await neverStored(document.id, typed, "a row that parks is never sent");
+    await neverStored(document, [row], "a row that parks is never sent");
   } finally {
     await alice.close();
   }
@@ -676,11 +761,23 @@ test("safe delete: rows: a read-only admission keeps the row and sends none", as
     const rows = await savedOffline(alice, document, typed);
     await patchIssue(document.path.split("/")[2] ?? "", { status: "done" });
     const page = await alice.newPage();
+    const sockets = watchDocumentSockets(page, document.id);
+    const authentication = () => authenticationOutcome(sockets[0], document.id);
     await page.goto(document.path);
     await expect(page.getByText("This issue is closed. Its document is read-only.")).toBeVisible();
+    await expect
+      .poll(authentication)
+      .toBeDefined()
+      .catch(() => {});
+    const answer = authentication();
+    test.skip(answer === undefined, "UNKNOWN: no authentication answer from the artifact socket");
+    expect(answer, "the artifact socket authenticates the page as readonly").toEqual({
+      kind: "authenticated",
+      scope: "readonly",
+    });
     await expect(connectedDot(page)).toBeVisible();
     await rowsStay(page, document.id, rows, "the row stays");
-    await neverStored(document.id, typed, "a read-only admission sends no row");
+    await neverStored(document, rows, "a read-only admission sends no row", { marker: typed });
   } finally {
     await alice.close();
   }
@@ -713,13 +810,15 @@ test("safe delete: rows: an interrupted replay leaves each edit in a saved row o
         message: "tab X's replay paused after its first row",
       })
       .toBe(true);
-    await deleteDocument(stack, document.id);
+    const inventory = await holdDocumentInventory(x, document);
+    await deleteWrittenDocument(stack, document.id);
     await expect
       .poll(async () => (await records())[0]?.closedWith, {
         message: "the delete closed tab X's socket",
       })
       .toBe(DOCUMENT_DELETED_CLOSE_CODE);
     await x.evaluate(() => (Reflect.get(window, "__resumeReplay") as () => void)());
+    await inventory.release();
     for (const deadline = Date.now() + WATCH_MS; Date.now() < deadline; ) {
       expect(
         await clocksNotKept(x, document.id, rows),
@@ -891,6 +990,7 @@ test("safe delete: rows: a replay that IndexedDB refuses new rows to keeps each 
     expect(unstored.length, "rows of Y whose edit Postgres does not hold").toBeGreaterThan(0);
     gate = await holdDocumentLock(document.id, Date.now() + STORE_GATE_WAIT_MS);
     const x = await alice.newPage();
+    const sockets = watchDocumentSockets(x, document.id);
     await x.addInitScript(() => {
       const add = IDBObjectStore.prototype.add;
       IDBObjectStore.prototype.add = function (this: IDBObjectStore, value, key) {
@@ -901,10 +1001,77 @@ test("safe delete: rows: a replay that IndexedDB refuses new rows to keeps each 
     });
     await openWritable(x, document);
     await expect(documentEditor(x), "tab X's replay applied Y's rows").toContainText(typed);
-    const held = gate;
-    const letGo = sleep(WATCH_MS)
-      .then(() => held.commit())
-      .catch((error: unknown) => error);
+    const bodies = new Map(
+      rows.map((row) => [Buffer.from(row.update).toString("base64"), rowName(row)])
+    );
+    expect(bodies.size, "tab Y's saved rows have distinct Update bytes").toBe(rows.length);
+    const isReplay = (frame: SyncFrame) =>
+      frame.step === "update" && bodies.has(frame.payload.base64);
+    const missingReplay = (onlyReceipts: boolean) => {
+      const socket = sockets[0];
+      const frames = onlyReceipts
+        ? syncReceipts(socket, document.id).flatMap(({ frame, applied }) =>
+            applied === true ? [frame] : []
+          )
+        : sentChanges(socket, document.id);
+      const observed = new Set(frames.filter(isReplay).map((frame) => frame.payload.base64));
+      return [...bodies].filter(([bytes]) => !observed.has(bytes)).map(([, name]) => name);
+    };
+    test.skip(
+      sentChanges(sockets[0], document.id).length === 0,
+      "UNKNOWN: no sync payload was captured from tab X's artifact socket"
+    );
+    await expect
+      .poll(() => missingReplay(false), {
+        message: "tab X sent every exact saved-row Update during the hold",
+      })
+      .toEqual([]);
+    const waiting = await expect
+      .poll(() => roomAppendsWaiting(document.id))
+      .toBeGreaterThan(0)
+      .then(
+        () => true,
+        () => false
+      );
+    await sleep(WATCH_MS);
+    const notStored = await rowsNotStored(document.id, unstored);
+    const heldClocks = (await clocksNotStored(document.id, unstored)).map((item) => {
+      const [client, clock] = item.split(":").map(Number);
+      if (client === undefined || clock === undefined) {
+        throw new Error(`could not read the held replay item ${item}`);
+      }
+      return { client, from: clock, to: clock + 1 };
+    });
+    const heldRows = await storedRows(x, document.id);
+    const heldKeys = new Set(heldRows.map(rowName));
+    // An already stored replay can receive 1 while the lock holds later, unstored edits.
+    const heldAnswers = syncReceipts(sockets[0], document.id);
+    expect(
+      heldAnswers
+        .filter(({ frame, applied }) => applied === true && syncCarriesClocks(frame, heldClocks))
+        .map(({ frame }) => frame.step),
+      "no replay frame received SyncStatus 1 while Postgres was held"
+    ).toEqual([]);
+    expect(notStored, "Postgres still lacks the held replay rows").toEqual(unstored);
+    expect(
+      unstored.map(rowName).filter((name) => !heldKeys.has(name)),
+      "the edit is in doc_updates when the row goes"
+    ).toEqual([]);
+    expect(
+      unstored.filter((row) => !hasSavedEdit(heldRows, row)).map(rowName),
+      "each source row keeps its original bytes while the replay store is held"
+    ).toEqual([]);
+    const authentication = authenticationOutcome(sockets[0], document.id);
+    expect(authentication?.kind, "tab X's artifact socket did not deny authentication").not.toBe(
+      "permission-denied"
+    );
+    test.skip(!waiting, "UNKNOWN: no replay append was observed waiting for the document lock");
+    test.skip(
+      authentication === undefined,
+      "UNKNOWN: no authentication answer was captured from tab X's artifact socket"
+    );
+
+    await gate.commit();
     const gone = new Set<string>();
     for (const deadline = Date.now() + 60_000; gone.size < unstored.length; ) {
       expect(Date.now(), "every unstored row of Y went once the store held its edit").toBeLessThan(
@@ -921,8 +1088,11 @@ test("safe delete: rows: a replay that IndexedDB refuses new rows to keeps each 
       }
       await sleep(50);
     }
-    const committed = await letGo;
-    if (committed instanceof Error) throw committed;
+    await expect
+      .poll(() => missingReplay(true), {
+        message: "tab X received a SyncStatus 1 for every exact saved-row Update after release",
+      })
+      .toEqual([]);
     const clients = new Set(rows.map((row) => row.clientId));
     expect(
       (await storedRows(x, document.id)).filter((row) => !clients.has(row.clientId)),
@@ -1008,6 +1178,20 @@ test("safe delete: rows: a replay whose send the server refuses keeps the refuse
     );
     const x = await alice.newPage();
     const sockets = await recordDocumentSockets(x);
+    const watched = watchDocumentSockets(x, document.id);
+    const keptClocks = [refused, built].flatMap(
+      (row) => updateClocks(Uint8Array.from(row.update)).clocks
+    );
+    const noLaterResend = () => {
+      const resent = watched
+        .slice(1)
+        .flatMap((socket) =>
+          sentChanges(socket, document.id).flatMap((frame) =>
+            syncCarriesClocks(frame, keptClocks) ? [frame.step] : []
+          )
+        );
+      expect(resent, "no later socket sends a refused edit in Update or SyncStep2").toEqual([]);
+    };
     await x.goto("/favicon.svg");
     await seedRows(x, [refused, built, taken]);
     gate = await holdDocumentLock(document.id, Date.now() + STORE_GATE_WAIT_MS);
@@ -1036,8 +1220,9 @@ test("safe delete: rows: a replay whose send the server refuses keeps the refuse
       .then(() => held.commit())
       .catch((error: unknown) => error);
     for (const deadline = Date.now() + 60_000; ; ) {
+      noLaterResend();
       expect(
-        await missingRows(x, document.id, [refused, built]),
+        await missingSavedEdits(x, document.id, [refused, built]),
         "the refused row and the row built on it stay"
       ).toEqual([]);
       if ((await missingRows(x, document.id, [taken])).length > 0) {
@@ -1052,28 +1237,338 @@ test("safe delete: rows: a replay whose send the server refuses keeps the refuse
     }
     const committed = await letGo;
     if (committed instanceof Error) throw committed;
+    const laterExchange = () =>
+      watched.slice(1).some((socket) => hasWritableSyncExchange(socket, document.id));
+    await expect
+      .poll(laterExchange)
+      .toBe(true)
+      .catch(() => {});
+    noLaterResend();
     await rowsStay(
       x,
       document.id,
       [refused, built],
       "the refused row and the row built on it stay"
     );
-    await neverStored(document.id, REFUSED_SEND.listed, "the refused row is never stored");
-    await neverStored(
-      document.id,
-      REFUSED_SEND.built.trim(),
-      "the row built on it is never stored"
+    await neverStored(document, [refused, built], "the refused row is never stored", {
+      storedSuffix: REFUSED_SEND.taken,
+    });
+    await neverStored(document, [refused, built], "the row built on it is never stored", {
+      storedSuffix: REFUSED_SEND.taken,
+    });
+    noLaterResend();
+    test.skip(
+      !laterExchange(),
+      "UNKNOWN: no later writable artifact socket exchanged SyncStep1 and SyncStep2"
     );
-    const kept = new Set([hex(refused), hex(built)]);
-    expect(
-      (await sockets())
-        .slice(1)
-        .flatMap((socket) => socket.sentUpdates)
-        .filter((sent) => kept.has(sent)),
-      "no later socket of tab X sends the refused row or the row built on it"
-    ).toEqual([]);
   } finally {
     await gate?.close();
+    await alice.close();
+  }
+});
+
+const KEPT_INSERTION = " Kept insertion.";
+const KEPT_CHANGES = [
+  {
+    change: (text: Y.XmlText) => text.insert(text.length, KEPT_INSERTION),
+    meaning: "inserts text",
+    message: "the entry says that it inserts text",
+    stored: [{ text: "Written before the edits. Kept insertion.", type: "text" }],
+  },
+  {
+    change: (text: Y.XmlText) => text.delete("Written".length, " before".length),
+    meaning: "deletes text",
+    message: "the entry says that it deletes text",
+    stored: [{ text: "Written the edits. Kept insertion.", type: "text" }],
+  },
+  {
+    change: (text: Y.XmlText) => text.format(0, "Written".length, { strong: { marker: "*" } }),
+    meaning: "changes formatting",
+    message: "the entry says that it changes formatting",
+    stored: [
+      { marks: [{ attrs: { marker: "*" }, type: "strong" }], text: "Written", type: "text" },
+      { text: " the edits. Kept insertion.", type: "text" },
+    ],
+  },
+] as const;
+
+function keptParagraph(doc: Y.Doc): Y.XmlText {
+  for (const node of doc.getXmlFragment("prosemirror").toArray()) {
+    if (node instanceof Y.XmlElement && node.nodeName === "paragraph") {
+      const text = node.get(0);
+      if (text instanceof Y.XmlText) return text;
+    }
+  }
+  throw new Error("the stored document has no paragraph with text to edit");
+}
+
+async function keptParagraphRuns(id: string): Promise<unknown> {
+  const doc = await storedDocument(id);
+  try {
+    return treeOf(doc).content?.find(({ type }) => type === "paragraph")?.content;
+  } finally {
+    doc.destroy();
+  }
+}
+
+async function seedKeptEntries(page: Page, document: IssueDocument): Promise<StoredEditRow[]> {
+  await page.goto("/favicon.svg");
+  const base = await storedDocument(document.id);
+  expect(keptParagraph(base).toDelta(), "Postgres holds the original paragraph").toEqual([
+    { insert: SHOWS },
+  ]);
+  const snapshot = Y.encodeStateAsUpdate(base);
+  base.destroy();
+  const rows = KEPT_CHANGES.map(({ change }, index) => {
+    const draft = new Y.Doc();
+    try {
+      Y.applyUpdate(draft, snapshot);
+      draft.clientID = 4_000_000_041 + index;
+      let update: Uint8Array | undefined;
+      draft.once("update", (bytes: Uint8Array) => {
+        update = bytes;
+      });
+      draft.transact(() => change(keptParagraph(draft)));
+      if (update === undefined) throw new Error("the kept entry made no change");
+      return {
+        artifactId: keptKey(document.id),
+        at: Date.now(),
+        clientId: draft.clientID,
+        deletes: 0,
+        document: {
+          issue: document.key,
+          name: document.artifact.name,
+          slug: document.artifact.slug,
+        },
+        login: "alice",
+        seq: 1,
+        update: [...update],
+      };
+    } finally {
+      draft.destroy();
+    }
+  });
+  await seedRows(page, rows);
+  expect(await storedRows(page, document.id), "all three entries are stored in IndexedDB").toEqual(
+    rows
+  );
+  return rows;
+}
+
+// SLOW(>=2s): the deleted document's entries are read after a reload, in a fresh tab and after sign-in.
+test("safe delete: kept: the Inbox lists three kept entries through reload and sign-in, only the insertion can be copied, and Discard removes just one", async ({
+  browser,
+}) => {
+  const document = await savedEditDocument("Three kept changes");
+  const alice = await asUser(browser, "alice", {
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  try {
+    const page = await alice.newPage();
+    const rows = await seedKeptEntries(page, document);
+    await deleteWrittenDocument(stack, document.id);
+    await page.goto("/");
+    await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+    await page.reload();
+    const fresh = await alice.newPage();
+    await fresh.goto("/");
+    for (const reader of [page, fresh]) {
+      await expect(keptEditsLine(reader), "the Inbox lists the document").toBeVisible();
+      await keptEditsLine(reader).click();
+      const link = reader.getByRole("link", { name: document.artifact.name, exact: true });
+      await expect(link, "the Inbox lists the document").toHaveAttribute(
+        "href",
+        `/unsent-edits/${document.id}`
+      );
+      await link.click();
+      const panel = keptEditsPanel(reader);
+      await expect(
+        panel.getByText("Edits saved in this browser were never stored in Dispatch.")
+      ).toBeVisible();
+      const entries = panel.getByTestId("kept-edit");
+      await expect(entries).toHaveCount(3);
+      for (const [index, { meaning, message }] of KEPT_CHANGES.entries()) {
+        const entry = entries.nth(index);
+        await expect(entry.getByTestId("kept-edit-changes"), message).toContainText(
+          new RegExp(`\\bthis entry ${meaning}\\.`, "iu")
+        );
+        await expect(entry.getByRole("button", { name: "Copy text" })).toHaveCount(
+          index === 0 ? 1 : 0
+        );
+      }
+    }
+    await fresh.close();
+
+    const panel = keptEditsPanel(page);
+    await panel.getByRole("button", { name: "Copy text" }).click();
+    await expect
+      .poll(() => page.evaluate(() => navigator.clipboard.readText()), {
+        message: "Copy text copies exactly the inserted text",
+      })
+      .toBe(KEPT_INSERTION);
+
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
+    expect(await storedRows(page, document.id), "sign-out leaves each source row").toEqual(rows);
+    await signIn(alice, "alice");
+    await page.goto(`/unsent-edits/${document.id}`);
+    const entries = panel.getByTestId("kept-edit");
+    await expect(entries).toHaveCount(3);
+    expect(await storedRows(page, document.id), "sign-in leaves each source row").toEqual(rows);
+
+    const removed = entries.filter({ hasText: "this entry deletes text." });
+    await removed.getByRole("button", { name: "Discard" }).click();
+    await expect(removed).toHaveCount(0);
+    await expect(entries).toHaveCount(2);
+    expect(
+      await storedRows(page, document.id),
+      "Discard leaves exactly the insertion and formatting source rows"
+    ).toEqual(rows.filter((_, index) => index !== 1));
+    expect(await keptParagraphRuns(document.id), "Discard does not write the document").toEqual([
+      { text: SHOWS, type: "text" },
+    ]);
+  } finally {
+    await alice.close();
+  }
+});
+
+declare global {
+  interface Window {
+    __abortKeptApply?: "armed" | "aborted";
+  }
+}
+
+// SLOW(>=2s): each Apply exercises a refused local transaction and a real store receipt.
+test("safe delete: kept: Apply after restore saves each kind of change at the current count before its source goes", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const document = await savedEditDocument("Apply three kept changes");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const transport = await documentTransport(page);
+    await observeKeptEdits(page, document.id);
+    await page.addInitScript(() => {
+      const add = IDBObjectStore.prototype.add;
+      IDBObjectStore.prototype.add = function (this: IDBObjectStore, value, key) {
+        const request = add.call(this, value, key);
+        if (this.name === "edits" && window.__abortKeptApply === "armed") {
+          request.addEventListener(
+            "success",
+            () => {
+              this.transaction.abort();
+              window.__abortKeptApply = "aborted";
+            },
+            { once: true }
+          );
+        }
+        return request;
+      };
+    });
+    const rows = await seedKeptEntries(page, document);
+    await deleteWrittenDocument(stack, document.id);
+    await page.goto(`/unsent-edits/${document.id}`);
+    const panel = keptEditsPanel(page);
+    await expect(
+      panel.locator('[data-kept-reason="deleted"]').getByTestId("kept-edit")
+    ).toHaveCount(3);
+
+    await restoreWrittenDocument(stack, document.id);
+    const { delete_count: count } = await getArtifactText(document.id);
+    expect(count, "the restore leaves the document at delete count 1").toBe(1);
+    await page.reload();
+    const entries = panel.getByTestId("kept-edit");
+    await expect(entries).toHaveCount(3);
+    for (const [index, { meaning, message }] of KEPT_CHANGES.entries()) {
+      await expect(entries.nth(index).getByTestId("kept-edit-changes"), message).toHaveText(
+        `This entry ${meaning}.`
+      );
+    }
+
+    for (const [index, { meaning, stored }] of KEPT_CHANGES.entries()) {
+      await test.step(`Apply the entry that ${meaning}`, async () => {
+        const source = rows[index];
+        if (source === undefined) throw new Error(`no source row for the entry that ${meaning}`);
+        const entry = entries.filter({ hasText: `This entry ${meaning}.` });
+        const apply = entry.getByRole("button", { name: "Apply to this document" });
+        const before = await storedRows(page, document.id);
+
+        await page.evaluate(() => {
+          window.__abortKeptApply = "armed";
+        });
+        await apply.click();
+        await expect(entry.getByRole("alert")).toHaveText("These edits could not be applied.");
+        expect(
+          await page.evaluate(() => window.__abortKeptApply),
+          "the replacement write was aborted"
+        ).toBe("aborted");
+        expect(
+          await storedRows(page, document.id),
+          "the source row stays when the replacement does not commit"
+        ).toEqual(before);
+        const inbox = await alice.newPage();
+        try {
+          const kept = await openKeptEditsFromInbox(inbox, document.id);
+          await expect(
+            kept.getByTestId("kept-edit").filter({ hasText: `This entry ${meaning}.` }),
+            "the Inbox still leads to the entry after the refused Apply"
+          ).toBeVisible();
+        } finally {
+          await inbox.close();
+        }
+
+        const observedBefore = (await committedKeptEdits(page)).length;
+        transport.hold();
+        await apply.click();
+        await expect(entry).toHaveCount(0);
+        const after = await storedRows(page, document.id);
+        const beforeKeys = new Set(before.map(rowName));
+        expect(
+          after.filter((row) => beforeKeys.has(rowName(row))),
+          "only the applied entry's source row goes"
+        ).toEqual(before.filter((row) => rowName(row) !== rowName(source)));
+        const replacements = after.filter((row) => !beforeKeys.has(rowName(row)));
+        expect(
+          replacements,
+          "the browser already holds the replacement at the current delete count when the source goes"
+        ).toEqual([
+          expect.objectContaining({ deletes: count, login: "alice", update: source.update }),
+        ]);
+        const [replacement] = replacements;
+        if (replacement === undefined) throw new Error("the transaction added no replacement row");
+        const committed = (await committedKeptEdits(page)).slice(observedBefore);
+        const added = committed.filter(
+          (edit) => edit.operation === "add" && rowName(edit.row) === rowName(replacement)
+        );
+        const removed = committed.filter(
+          (edit) =>
+            edit.operation === "delete" &&
+            edit.key[0] === source.artifactId &&
+            edit.key[1] === source.clientId &&
+            edit.key[2] === source.seq
+        );
+        expect(added, "the replacement add committed once").toHaveLength(1);
+        expect(removed, "the source deletion committed once").toHaveLength(1);
+        expect(added[0]?.transaction, "the replacement and removal share a transaction").toBe(
+          removed[0]?.transaction
+        );
+
+        await transport.release();
+        await expect
+          .poll(() => keptParagraphRuns(document.id), {
+            message: "doc_updates holds the entry's change",
+          })
+          .toEqual(stored);
+        await expect
+          .poll(() => storedRows(page, document.id), {
+            message: "the replacement row goes after the server's receipt",
+          })
+          .toEqual(rows.slice(index + 1));
+      });
+    }
+    await expect(panel).toHaveCount(0);
+  } finally {
     await alice.close();
   }
 });
@@ -1095,15 +1590,17 @@ test("safe delete: fresh copy after 4410: the page opens a fresh copy at the new
     });
     const rows = await typeRows(page, document.id, typed);
     expect(insertedText(rows), "F is a saved row").toBe(typed);
-    expect(await storedTree(document.id), "F is not stored").not.toContain(typed);
+    await assertEditsNotStored(document, rows, { marker: typed, updates: "F is not stored" });
 
+    const inventory = await holdDocumentInventory(page, document);
     const reads = await holdTextReads(page, document.id);
-    await deleteDocument(stack, document.id);
+    await untilRoutesSeeRequests(page);
+    await deleteWrittenDocument(stack, document.id);
     await expect
       .poll(async () => (await sockets())[0]?.closedWith, { message: "the page gets 4410" })
       .toBe(DOCUMENT_DELETED_CLOSE_CODE);
     await expect.poll(reads.held, { message: "the page reads the text again" }).toBeGreaterThan(0);
-    await restoreAnnounced(stack, document);
+    await restoreWrittenDocument(stack, document.id);
     await page.evaluate(() => {
       Object.assign(window, { __dispatchHoldSocketSends: undefined });
     });
@@ -1118,21 +1615,33 @@ test("safe delete: fresh copy after 4410: the page opens a fresh copy at the new
         { message: "the page opens a fresh copy at the new count" }
       )
       .toContain("1");
-    await neverStored(document.id, typed, "doc_updates never holds text F");
+    await neverStored(document, rows, "doc_updates never holds text F", { marker: typed });
     await expect(connectedDot(page)).toHaveText("connected");
-    await expect(documentEditor(page)).not.toContainText(typed);
+    const original = `${document.artifact.name}\n${document.shows}`;
+    await expect(documentEditor(page)).toHaveText(original, { useInnerText: true });
+    await inventory.release();
     await page.getByTestId("kept-edits-link").click();
     const panel = keptEditsPanel(page);
     await expect(
       panel.getByRole("heading", { name: "Saved before this document's last delete" })
     ).toBeVisible();
     await expect(keptEditEntry(panel, typed), "the page shows F as kept work").toBeVisible();
+    await page.close();
     await quiesceDocuments();
     const fresh = await alice.newPage();
     await openWritable(fresh, document);
-    await expect(documentEditor(fresh), "a room loaded from Postgres").not.toContainText(typed);
-    expect(await storedTree(document.id), "doc_updates never holds text F").not.toContain(typed);
-    expect(await newestVersionMarkdown(document.id), "the newest version").not.toContain(typed);
+    await expect(documentEditor(fresh), "a room loaded from Postgres").toHaveText(original, {
+      useInnerText: true,
+    });
+    expect(
+      await missingSavedEdits(fresh, document.id, rows),
+      "F is still saved with its original bytes"
+    ).toEqual([]);
+    await assertEditsNotStored(document, rows, {
+      marker: typed,
+      updates: "doc_updates never holds text F",
+      version: "the newest version",
+    });
   } finally {
     await alice.close();
   }

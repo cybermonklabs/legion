@@ -211,6 +211,7 @@ export interface DocumentToolbar {
   versions: Version[];
   versionCount?: number | undefined;
   approvedVersion?: number | undefined;
+  documentDelete?: boolean | undefined;
 }
 
 export interface ProofDocumentProps {
@@ -407,6 +408,7 @@ export function ProofDocument({
     queryFn: () => api.getArtifact(artifact.id),
   });
   const liveTextQuery = useQuery(liveTextQueryOptions(artifact.id));
+  const documentDelete = liveTextQuery.isSuccess ? liveTextQuery.data.document_delete : undefined;
   const uploadOwner = owner.kind === "issue" ? { issue: owner.key } : { project: owner.project };
   const [admission, setAdmission] = useState<AdmissionBlock | undefined>(undefined);
   const readmitRef = useRef<(() => void) | undefined>(undefined);
@@ -792,6 +794,7 @@ export function ProofDocument({
       versions,
       versionCount,
       approvedVersion,
+      documentDelete,
     });
   }, [
     artifact.id,
@@ -805,6 +808,7 @@ export function ProofDocument({
     versions,
     versionCount,
     approvedVersion,
+    documentDelete,
   ]);
 
   useEffect(() => {

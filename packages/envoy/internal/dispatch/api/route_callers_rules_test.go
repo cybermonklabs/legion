@@ -150,12 +150,13 @@ func (call callerCall) writer() (string, bool) {
 }
 
 var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, call callerCall) callerAdmission{
-	callerNone:          func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
-	callerSignedIn:      func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
-	callerPerson:        func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
-	callerPersonApprove: func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
-	callerSignInPerson:  callerSignedRunRule,
-	callerSignInApprove: callerSignedRunRule,
+	callerNone:           func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
+	callerSignedIn:       func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
+	callerPerson:         func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
+	callerArtifactDelete: func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
+	callerPersonApprove:  func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
+	callerSignInPerson:   callerSignedRunRule,
+	callerSignInApprove:  callerSignedRunRule,
 	callerThePerson: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		return callerExpect(!call.credential().PersonPod, false)
 	},
