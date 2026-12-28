@@ -8,6 +8,10 @@
       ],
       "type": "string"
     },
+    "decided_at": {
+      "format": "date-time",
+      "type": "string"
+    },
     "head": {
       "type": "string"
     },
@@ -21,6 +25,13 @@
         "failed",
         "unknown"
       ],
+      "type": "string"
+    },
+    "pass_id": {
+      "type": "integer"
+    },
+    "sent_at": {
+      "format": "date-time",
       "type": "string"
     },
     "written_at": {

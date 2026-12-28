@@ -36,6 +36,45 @@ func windowPullRequestBody(action string, number int, head, updatedAt string, ch
 	}
 }
 
+func TestWindowLabelJournalUsesTheWebhookLabelAndActor(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	for _, row := range []struct {
+		number int
+		action string
+		extra  map[string]any
+		want   string
+	}{
+		{7, "labeled", map[string]any{
+			"label": map[string]any{"name": "merge-window:held"}, "sender": map[string]any{"login": "label-writer[bot]"},
+			"installation": map[string]any{"id": 99}, "performed_via_github_app": map[string]any{"id": 42},
+		}, "labeled merge-window:held label-writer[bot] 42"},
+		{8, "unlabeled", map[string]any{
+			"label": map[string]any{"name": "priority"}, "sender": map[string]any{"login": "octocat"},
+			"installation": map[string]any{"id": 99},
+		}, "unlabeled priority octocat -"},
+		{9, "labeled", map[string]any{"sender": nil}, "labeled - - -"},
+		{10, "synchronize", map[string]any{"label": map[string]any{"name": "priority"}}, "push - - -"},
+		{11, "unlabeled", map[string]any{"label": "malformed", "performed_via_github_app": map[string]any{"id": "invalid"}}, "unlabeled - octocat -"},
+	} {
+		body := windowPullRequestBody(row.action, row.number, "head", "2026-09-03T12:02:00Z", 3, 40, 2)
+		for key, value := range row.extra {
+			body[key] = value
+		}
+		envelope := windowBodyEnvelope(t, fmt.Sprintf("label-delivery-%d", row.number), fmt.Sprintf("pr.%d", row.number), "pull_request", body)
+		if _, err := in.route(ctx, nil, envelope); err != nil {
+			t.Fatalf("route %s: %v", envelope.SourceEventID, err)
+		}
+		var got string
+		if err := pool.QueryRow(ctx, `
+			select kind || ' ' || coalesce(label_name, '-') || ' ' || coalesce(actor_login, '-') || ' ' || coalesce(actor_app_id::text, '-')
+			from merge_window_events where repo = 'acme/widgets' and number = $1`, row.number).Scan(&got); err != nil || got != row.want {
+			t.Fatalf("journal for #%d = %q, %v; want %q", row.number, got, err, row.want)
+		}
+	}
+}
+
 func windowReviewBody(number int, id int64, reviewer, state, commit, head, submittedAt string) map[string]any {
 	return map[string]any{
 		"action": "submitted",

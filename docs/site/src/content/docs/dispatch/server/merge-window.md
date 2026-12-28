@@ -911,16 +911,34 @@ A plan that lists nothing is a `200` whose `refused` says why, and a repository 
 The window journals each event that can change a verdict in a repository it serves in `merge_window_events`, at the event's own time.
 The delivery intake writes a row for each GitHub event of a pull request (a push, a close or reopen, a draft change, an approval given or dismissed, a review submitted that asks for changes, a queue entry or exit, a label change and a change of base branch) and each push to the default branch, with GitHub's time: `updated_at`, the push's `pushed_at`, the review's `submitted_at`, and, for a queue move, the time of its event in the pull request's timeline, which the intake reads as the envelope arrives and without which it writes no row.
 A dismissal and a push to the default branch whose listener forwarded no `pushed_at` take the time the row is written.
+A `labeled` or `unlabeled` row carries `label_name` from the webhook's top-level `label.name`, `actor_login` from `sender.login` and `actor_app_id` from `performed_via_github_app.id` where supplied.
 The CI intake writes a row for the newest concluded run of each required check other than the window's and the bot's own at an open pull request's current head, as it records the view of that head (`journalWindowCheckRuns`), with the run's `completed_at` as Dispatch's CI record holds it, or the time the row is written where the record holds none.
 A change of an issue's rank, issue link or results, of its plan or of a run of one of its acceptance steps (a change of results), and of its design gates (`design_gate_changes`), is recorded by its own write's trigger in `merge_window_dispatch_changes`, which reads only whether the window has read a repository (`merge_window_repositories`), so that write does not depend on the window's other tables and a Dispatch whose window never ran records none; each pass of the evaluator turns those records into a row for each open pull request they touch, with Dispatch's time, before it reads the journal.
 The start and end of a merge-bot staging write their rows directly, with the staging's time.
-Each pass that judges a repository fills the rows written before its snapshot with its verdict of the row's pull request (`held`, `free` or `unread`), whether it changed, its holders and its time, in one transaction with `merge_window_decisions`, the verdicts it decided, of which it writes only those that changed, and `merge_window_decision_inputs`, the completed input they are of; a pass whose input did not change fills new rows from those.
-Each process whose roles include `worker`, whether or not its window runs, deletes every five minutes the journal's rows whose event is older than 30 days, of any repository, decided or not, the Dispatch changes no pass journalled within a day, and each write of the held label older than 30 days that does not count or that a later counted write followed (`mergewindow.RunJournalPrune`).
+Each pass that judges a repository fills the rows written before its snapshot with its verdict of the row's pull request (`held`, `free` or `unread`), whether it changed, its holders and its time, in one transaction with `merge_window_decisions`, the verdicts it decided, of which it writes only those that changed, and `merge_window_decision_inputs`, the input they are of.
+A pass that reuses a recorded judgement can fill new journal rows from it without committing another decision set.
+The input upsert records a pass header and the complete decision set in the same transaction, including unchanged decisions and a header for an empty set.
+Each process whose roles include `worker`, whether or not its window runs, deletes every five minutes journal rows whose event is older than 30 days, decision passes recorded more than 30 days ago with their decision sets, Dispatch changes no pass journalled within a day, and held label writes older than 30 days that do not count or that a later counted write followed (`mergewindow.RunJournalPrune`).
 `GET /api/v2/merge-window/decisions?repo=<owner/name>&day=<YYYY-MM-DD>` answers a UTC day's rows of a repository, oldest first, to every authenticated full member, and writes nothing.
 Its Dispatch rows carry the events of the issues its pull requests link, of any project, and no statement holds them to the caller yet, so the sight gate refuses a restricted member `403 RESTRICTED_MEMBER` (`sightUntilPrivate`).
 
+The decisions response also gives `latest_committed_input`, with `pass_id` when the current input has a matching retained record.
+Add `pull_request=<number>` to read `pass_history` for that pull request with `events` empty.
+The page contains up to 100 retained pass headers for the repository in ascending `pass_id`, with the named pull request's `decision` when it belonged to each set.
+`complete` confirms that the number of retained decisions equals the header's `decision_count`.
+An omitted `decision` establishes absence from a complete pass.
+Continue with the same repository and pull request, passing `next_after_pass_id` as `after_pass_id` and repeating `through_pass_id`.
+An absent `through_pass_id` means there is no proven tip for the requested page.
+To certify an interval, check that the pages reach the pinned tip, that each pass in the interval is complete, and that every successor names its preceding pass in `previous_pass_id`.
+A missing predecessor or a predecessor outside the retained evidence leaves the interval before that pass unproved.
+`recorded_at` is a database timestamp taken inside the decision transaction before commit.
+The read snapshot establishes that a returned pass had committed before the database sampled `observed_at`.
+
 The window journals each write of `merge-window:held` in `merge_window_label_writes`: the pull request, the head it judged, the action (`add` or `remove`), its time and its outcome (`written`; `absent` for a removal of a label the pull request did not hold; `failed` for a write GitHub refused with a 4xx other than 408, or one never sent, such as one the shared rate limit held, which changed nothing; or `unknown` for one that ended with no answer, a 408, a server error or an unreadable answer, which may have landed).
 The last counted write of each pull request is kept, since the removal of the window's own labels when a repository leaves `DISPATCH_MERGE_WINDOW_CI_GATE` reads it.
+`sent_at` is the process clock read immediately before Dispatch calls the label writer.
+An attempt from a fresh judgement also carries `decided_at`, and `pass_id` identifies its committed decision set when known.
+Retries from recorded decisions and cleanup attempts omit both origin fields.
 `GET /api/v2/merge-window/labels?repo=<owner/name>&day=<YYYY-MM-DD>` answers a UTC day's writes of a repository, oldest first, to every authenticated full member, and writes nothing; the sight gate refuses a restricted member `403 RESTRICTED_MEMBER` (`sightOpenOnly`), as it does the merge bot's reads.
 
 An issue's design gates change with no Dispatch event, on purpose: an event would feed the daemon's intake with facts it caused.

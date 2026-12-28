@@ -1,6 +1,12 @@
 {
   "additionalProperties": false,
   "properties": {
+    "actor_app_id": {
+      "type": "integer"
+    },
+    "actor_login": {
+      "type": "string"
+    },
     "changed": {
       "type": "boolean"
     },
@@ -49,6 +55,9 @@
         "group_ended",
         "peer_read_decision"
       ],
+      "type": "string"
+    },
+    "label_name": {
       "type": "string"
     },
     "mergeable": {

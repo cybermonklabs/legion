@@ -176,16 +176,23 @@ type verdictSimPush struct {
 	activity repoActivity
 }
 
+type verdictSimPass struct {
+	sampled, committed time.Duration
+	decisions          []verdictSimDecision
+}
+
 type verdictSimHistory struct {
-	day       time.Time
-	options   verdictSimOptions
-	pulls     []verdictSimPull
-	decisions []verdictSimDecision
-	rows      []verdictSimRow
-	requests  []verdictSimRequest
-	queued    []verdictSimMutation
-	mutations []verdictSimMutation
-	pushes    []verdictSimPush
+	day          time.Time
+	options      verdictSimOptions
+	pulls        []verdictSimPull
+	decisions    []verdictSimDecision
+	passes       []verdictSimPass
+	recordPasses bool
+	rows         []verdictSimRow
+	requests     []verdictSimRequest
+	queued       []verdictSimMutation
+	mutations    []verdictSimMutation
+	pushes       []verdictSimPush
 }
 
 func newVerdictSimHistory(options verdictSimOptions, count int) verdictSimHistory {
@@ -413,6 +420,9 @@ func (h *verdictSimHistory) pass(snapshot, sampleLag, commitLag, sendLag, insert
 				})
 			}
 		}
+	}
+	if !fail && h.recordPasses {
+		h.passes = append(h.passes, verdictSimPass{sampled: at, committed: commit, decisions: slices.Clone(judged[:len(plans)])})
 	}
 	return h.writeBatch(commit+sendLag, insertLag, held[:len(plans)], judged[:len(plans)], plans)
 }
@@ -643,6 +653,72 @@ func (h *verdictSimHistory) collect(githubRead, dispatchRead time.Duration) verd
 			Action: action, WrittenAt: written, Outcome: outcome})
 	}
 	return output
+}
+
+type verdictSimCloserKind uint8
+
+const (
+	verdictSimCommittedCloser verdictSimCloserKind = iota
+	verdictSimRolledBackCloser
+	verdictSimInFlightCloser
+	verdictSimNoCloser
+)
+
+func simulateRecordedVerdictCloser(kind verdictSimCloserKind) (verdictSimulation, time.Time) {
+	h := newVerdictSimHistory(verdictSimOptions{}, 1)
+	h.recordPasses = true
+	start := 12 * time.Hour
+	h.rank(0, start-30*time.Second)
+	h.pass(start-30*time.Second, 0, time.Second, 0, 0, false, []verdictSimPlan{
+		{verdict: "held", applyAfter: 500 * time.Millisecond},
+	})
+	h.rank(0, start)
+	finished := h.pass(start, 0, time.Second, 0, 0, false, []verdictSimPlan{
+		{verdict: "free", reply: verdictSimApplyAfterTimeout, applyAfter: 30 * time.Second, loseInsert: true},
+	})
+	closerAt := finished + 2*time.Second
+	switch kind {
+	case verdictSimInFlightCloser:
+		h.pass(closerAt, 0, 2*time.Minute, 0, 0, false, []verdictSimPlan{{verdict: "held"}})
+	case verdictSimCommittedCloser, verdictSimRolledBackCloser:
+		h.pass(closerAt, 0, time.Second, 0, 0, kind == verdictSimRolledBackCloser, []verdictSimPlan{{verdict: "held"}})
+	}
+	if kind != verdictSimInFlightCloser {
+		h.pass(start+90*time.Second, 0, time.Second, 0, 0, false, []verdictSimPlan{{verdict: "free"}})
+	}
+	return h.collectWithPasses(start + 2*time.Minute), h.process(start)
+}
+
+func (h *verdictSimHistory) collectWithPasses(read time.Duration) verdictSimulation {
+	sim := h.collect(read, read)
+	page := verdictPassPage{Number: 1, ObservedAt: h.database(read)}
+	var previous int64
+	for i, committed := range h.passes {
+		if committed.committed > read {
+			break
+		}
+		id := int64((i + 1) * 2)
+		pass := verdictPass{
+			ID: id, Previous: previous, Input: "fingerprint-" + strconv.Itoa(i+1), DecidedAt: h.process(committed.sampled),
+			RecordedAt: h.database(committed.committed - time.Millisecond), DecisionCount: new(int64(len(committed.decisions))), Complete: true,
+		}
+		for _, d := range committed.decisions {
+			if d.pull == 0 {
+				pass.Decision = &verdictPassDecision{Head: d.head, Verdict: d.verdict, Holders: []pullHead{}, Mergeable: "MERGEABLE"}
+				if d.peer {
+					until := h.process(d.until)
+					pass.Decision.PeerReadUntil = &until
+				}
+			}
+		}
+		page.Passes = append(page.Passes, pass)
+		previous = id
+	}
+	tip := page.Passes[len(page.Passes)-1]
+	page.Through = tip.ID
+	sim.Record.LatestCommittedInput = &verdictCommittedInput{Input: tip.Input, DecidedAt: tip.DecidedAt, PassID: tip.ID}
+	sim.Record.DecisionPassPages = map[int][]verdictPassPage{1: {page}}
+	return sim
 }
 
 func simulateVerdictTime(seed uint64, options verdictSimOptions) verdictSimulation {

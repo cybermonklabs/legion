@@ -43,12 +43,18 @@ func verdictDayQuery(repo string, day time.Time) url.Values {
 func (c *apiClient) collectVerdictDispatch(ctx context.Context, r *verdictTimeRecord, day time.Time) {
 	decisions := []journalRow{}
 	for _, offset := range []int{-1, 0, 1} {
-		rows, err := dispatchList[journalRow](ctx, c, "merge-window/decisions", verdictDayQuery(r.Repo, day.AddDate(0, 0, offset)), "events")
+		rows, envelope, err := dispatchListEnvelope[journalRow](ctx, c, "merge-window/decisions", verdictDayQuery(r.Repo, day.AddDate(0, 0, offset)), "events")
 		if !r.readOK(err) {
 			decisions = nil
 			break
 		}
 		decisions = append(decisions, rows...)
+		if offset == 1 {
+			var input verdictCommittedInput
+			if raw := envelope["latest_committed_input"]; len(raw) > 0 && json.Unmarshal(raw, &input) == nil && !input.DecidedAt.IsZero() {
+				r.LatestCommittedInput = &input
+			}
+		}
 	}
 	r.Decisions = decisions
 	var writes []labelWrite
@@ -76,6 +82,7 @@ func (c *apiClient) collectVerdictDispatch(ctx context.Context, r *verdictTimeRe
 	default:
 		r.readOK(err)
 	}
+	c.collectVerdictPasses(ctx, r, day)
 	if changes, err := dispatchList[designGateChange](ctx, c, "design-gate-changes", url.Values{"day": {r.Day}}, "changes"); r.readOK(err) {
 		r.DesignGateChanges = changes
 	}
@@ -104,16 +111,21 @@ func (c *apiClient) collectVerdictDispatch(ctx context.Context, r *verdictTimeRe
 }
 
 func dispatchList[T any](ctx context.Context, c *apiClient, path string, query url.Values, key string) ([]T, error) {
+	list, _, err := dispatchListEnvelope[T](ctx, c, path, query, key)
+	return list, err
+}
+
+func dispatchListEnvelope[T any](ctx context.Context, c *apiClient, path string, query url.Values, key string) ([]T, map[string]json.RawMessage, error) {
 	var envelope map[string]json.RawMessage
 	if err := c.dispatchRead(ctx, path, query, &envelope); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var list []T
 	if raw, ok := envelope[key]; !ok || json.Unmarshal(raw, &list) != nil || list == nil {
 		//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
-		return nil, fmt.Errorf("Dispatch %s: the answer holds no %s list", path, key)
+		return nil, nil, fmt.Errorf("Dispatch %s: the answer holds no %s list", path, key)
 	}
-	return list, nil
+	return list, envelope, nil
 }
 
 func (c *apiClient) verdictEvents(ctx context.Context, day time.Time) ([]dispatchEvent, error) {

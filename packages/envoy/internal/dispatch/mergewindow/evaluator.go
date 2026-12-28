@@ -580,7 +580,8 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		m.judgement = evaluation.Judgement
 	}
 	decisions := decisionsOf(s, evaluation)
-	if err := e.decide(ctx, lease, m.repo, m.fingerprint, decisions, m.undecided, decisionAt, evaluation.Judgement); err != nil {
+	passID, err := e.decide(ctx, lease, m.repo, m.fingerprint, decisions, m.undecided, decisionAt, evaluation.Judgement)
+	if err != nil {
 		log.Error("dispatch: merge window: record the pass's decisions", "error", err)
 		if !peerWake.IsZero() {
 			peerWake, peerErr = time.Time{}, err
@@ -593,7 +594,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	} else if !peerWake.IsZero() {
 		keepPeerReadPublications(s, evaluation, decisionAt)
 	}
-	e.setLabels(ctx, lease, m.repo, s, decisions, labels)
+	e.setLabels(ctx, lease, m.repo, s, decisions, decisionOrigin{decidedAt: &decisionAt, passID: passID}, labels)
 	m.labelsSet = true
 	if e.OnEvaluation != nil {
 		e.OnEvaluation(ctx, m.repo, s, evaluation)

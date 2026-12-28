@@ -148,14 +148,14 @@ func (e *Evaluator) undecided(ctx context.Context, lease *pgxpool.Conn, repo str
 	return ids, rows.Err()
 }
 
-func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input string, decisions []decision, ids []int64, now time.Time, judgement int64) error {
+func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input string, decisions []decision, ids []int64, now time.Time, judgement int64) (*int64, error) {
 	numbers := make([]int32, len(decisions))
 	heads, verdicts, holders, mergeables := make([]string, len(decisions)), make([]string, len(decisions)), make([]string, len(decisions)), make([]string, len(decisions))
 	peerReadUntil := make([]*time.Time, len(decisions))
 	for i, d := range decisions {
 		encoded, err := json.Marshal(d.holders)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		numbers[i], heads[i], verdicts[i], holders[i], mergeables[i] = int32(d.number), d.head, d.verdict, string(encoded), d.mergeable
 		if !d.peerReadUntil.IsZero() {
@@ -164,7 +164,7 @@ func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input
 	}
 	tx, err := lease.Begin(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `with next_decision as (
@@ -194,10 +194,10 @@ func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input
 		from next_decision d where d.peer_changed and not exists (
 			select 1 from filled f where f.number=d.number and f.head=d.head and f.changed)
 		on conflict do nothing`, repo, numbers, heads, verdicts, holders, mergeables, peerReadUntil, now, input, ids); err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := tx.Exec(ctx, `delete from merge_window_decisions where repo = $1 and not (number = any($2::int[]))`, repo, numbers); err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := tx.Exec(ctx, `insert into merge_window_decisions (repo, number, head, verdict, holders, mergeable, peer_read_until)
 		select $1, d.number, d.head, d.verdict, d.holders::jsonb, d.mergeable, d.peer_read_until
@@ -207,14 +207,23 @@ func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input
 		where (merge_window_decisions.head, merge_window_decisions.verdict, merge_window_decisions.holders, merge_window_decisions.mergeable, merge_window_decisions.peer_read_until)
 			is distinct from (excluded.head, excluded.verdict, excluded.holders, excluded.mergeable, excluded.peer_read_until)`,
 		repo, numbers, heads, verdicts, holders, mergeables, peerReadUntil); err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := tx.Exec(ctx, `insert into merge_window_decision_inputs (repo, input, decided_at, judgement) values ($1, $2, $3, $4)
 		on conflict (repo) do update set input = excluded.input, decided_at = excluded.decided_at, judgement = excluded.judgement`,
 		repo, input, now, judgement); err != nil {
-		return err
+		return nil, err
 	}
-	return tx.Commit(ctx)
+	var passID *int64
+	if err := tx.QueryRow(ctx, `select (select p.pass_id from (
+		select pass_id, writer_xid from merge_window_decision_passes where repo=$1 order by pass_id desc limit 1
+	) p where p.writer_xid = pg_current_xact_id())`, repo).Scan(&passID); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return passID, nil
 }
 
 func (e *Evaluator) fillDecided(ctx context.Context, lease *pgxpool.Conn, repo string, ids []int64, now time.Time) error {
@@ -243,6 +252,9 @@ func RunJournalPrune(ctx context.Context, pool *store.Pool, log *slog.Logger) {
 
 func PruneJournal(ctx context.Context, pool *store.Pool, now time.Time) error {
 	if _, err := pool.Exec(ctx, `delete from merge_window_events where event_at < $1`, now.Add(-journalLife)); err != nil {
+		return err
+	}
+	if _, err := pool.Exec(ctx, `delete from merge_window_decision_passes where recorded_at < $1`, now.Add(-journalLife)); err != nil {
 		return err
 	}
 	if _, err := pool.Exec(ctx, `delete from merge_window_dispatch_changes where changed_at < $1`, now.Add(-dispatchChangeLife)); err != nil {

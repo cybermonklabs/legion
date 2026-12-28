@@ -74,6 +74,10 @@ type verdictTimeRecord struct {
 	HeadActivity         map[string][]repoActivity `json:"head_activity,omitempty"`
 	Rulesets             []dayRuleset              `json:"rulesets"`
 	PullRequests         []dayPull                 `json:"pull_requests"`
+
+	LatestCommittedInput *verdictCommittedInput    `json:"latest_committed_input,omitempty"`
+	DecisionPassPages    map[int][]verdictPassPage `json:"decision_pass_pages,omitempty"`
+	DecisionPassNotes    []string                  `json:"decision_pass_notes,omitempty"`
 }
 
 type journalRow struct {
@@ -89,6 +93,9 @@ type journalRow struct {
 	Mergeable     string     `json:"mergeable"`
 	Holders       []pullHead `json:"holders"`
 	PeerReadUntil *time.Time `json:"peer_read_until,omitempty"`
+	LabelName     string     `json:"label_name,omitempty"`
+	ActorLogin    string     `json:"actor_login,omitempty"`
+	ActorAppID    int64      `json:"actor_app_id,omitempty"`
 }
 
 func (row journalRow) inPeerGap() bool {
@@ -101,11 +108,14 @@ type pullHead struct {
 }
 
 type labelWrite struct {
-	Number    int       `json:"number"`
-	Head      string    `json:"head"`
-	Action    string    `json:"action"`
-	WrittenAt time.Time `json:"written_at"`
-	Outcome   string    `json:"outcome"`
+	Number    int        `json:"number"`
+	Head      string     `json:"head"`
+	Action    string     `json:"action"`
+	WrittenAt time.Time  `json:"written_at"`
+	Outcome   string     `json:"outcome"`
+	DecidedAt *time.Time `json:"decided_at,omitempty"`
+	SentAt    *time.Time `json:"sent_at,omitempty"`
+	PassID    int64      `json:"pass_id,omitempty"`
 }
 
 const (
@@ -222,6 +232,7 @@ type issueEvent struct {
 	App *struct {
 		ID int64 `json:"id"`
 	} `json:"performed_via_github_app,omitempty"`
+	Actor           *runActor `json:"actor,omitempty"`
 	DismissedReview *struct {
 		ReviewID int64 `json:"review_id"`
 	} `json:"dismissed_review,omitempty"`

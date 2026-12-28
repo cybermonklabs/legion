@@ -6,6 +6,12 @@
         "$ref": "#/components/schemas/MergeWindowDecisionEventV2"
       },
       "type": "array"
+    },
+    "latest_committed_input": {
+      "$ref": "#/components/schemas/MergeWindowInputV2"
+    },
+    "pass_history": {
+      "$ref": "#/components/schemas/MergeWindowPassHistoryV2"
     }
   },
   "required": [

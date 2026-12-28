@@ -20,11 +20,12 @@ type labelDecisionKey struct {
 }
 
 type labelDecisionAnswer struct {
-	verdict    labelVerdict
-	row        journalRow
-	closer     time.Time
-	reason     string
-	hiddenOnly bool
+	verdict           labelVerdict
+	row               journalRow
+	closer            time.Time
+	reason            string
+	hiddenOnly        bool
+	closerCouldDecide bool
 }
 
 func (r *verdictTimeRecord) labelDecisions(day, end time.Time, pulls map[int]*dayPull, bounded bool) map[labelDecisionKey]labelDecisionAnswer {
@@ -33,6 +34,10 @@ func (r *verdictTimeRecord) labelDecisions(day, end time.Time, pulls map[int]*da
 	covered := labelMoment{day.Add(labelGitHubProcessSkew), end.Add(-labelGitHubProcessSkew)}
 	for number, rows := range labelDecisionGroups(r.Decisions, day, end) {
 		timeline, matches := labelTimeline(pulls[number], day, end, population[number])
+		var passes []verdictPass
+		if bounded {
+			passes = verifiedVerdictPasses(r.DecisionPassPages[number], number, r.LatestCommittedInput)
+		}
 		for _, row := range rows {
 			if !within(row.EventAt, day, end) {
 				continue
@@ -54,13 +59,16 @@ func (r *verdictTimeRecord) labelDecisions(day, end time.Time, pulls map[int]*da
 				answers[key] = labelDecisionAnswer{row: row, reason: "the journal has conflicting decisions at this time"}
 				continue
 			}
-			answers[key] = decideLabel(timeline, covered, row, closer)
+			if recorded := recordedVerdictCloser(row, passes); !recorded.IsZero() && !recorded.After(covered.last) && (closer.IsZero() || recorded.Before(closer)) {
+				closer = recorded
+			}
+			answers[key] = decideLabel(timeline, covered, row, rows, closer)
 		}
 	}
 	return answers
 }
 
-func decideLabel(events []labelTimelineEvent, covered labelMoment, row journalRow, closer time.Time) labelDecisionAnswer {
+func decideLabel(events []labelTimelineEvent, covered labelMoment, row journalRow, rows []journalRow, closer time.Time) labelDecisionAnswer {
 	answer := labelDecisionAnswer{row: row, closer: closer}
 	at := *row.DecidedAt
 	if at.Before(covered.first) || !at.Before(covered.last) {
@@ -110,6 +118,7 @@ func decideLabel(events []labelTimelineEvent, covered labelMoment, row journalRo
 		}
 	}
 	possibleTamper, possibleReversal, hiddenChangesMet := true, false, true
+	possibleMatchedTamper, possibleMatchedReversal := false, false
 	for place := 0; place <= beforeHi; place++ {
 		if place > 0 {
 			event := events[place-1]
@@ -120,14 +129,21 @@ func decideLabel(events []labelTimelineEvent, covered labelMoment, row journalRo
 				}
 				if event.add != want {
 					possibleTamper = !event.app || event.name == "" && possibleTamper
+					if !event.app {
+						matched, _ := labelTriggerCandidates(row, rows, event)
+						possibleMatchedTamper = matched || event.name == "" && possibleMatchedTamper
+					} else if event.name != "" {
+						possibleMatchedTamper = false
+					}
 				} else if possibleTamper && event.maybeHuman {
 					possibleReversal = true
+					possibleMatchedReversal = possibleMatchedReversal || possibleMatchedTamper
 				}
 				if event.name == "" {
 					state |= after
 				} else {
 					if event.add == want {
-						possibleTamper = false
+						possibleTamper, possibleMatchedTamper = false, false
 					}
 					state = after
 				}
@@ -139,6 +155,9 @@ func decideLabel(events []labelTimelineEvent, covered labelMoment, row journalRo
 		if state&wantState != 0 {
 			if possibleReversal {
 				answer.reason = "S1: a person could have reversed a label-only change before the decision"
+				if !possibleMatchedReversal {
+					answer.reason += ", with no matching webhook in the decision journal"
+				}
 				return answer
 			}
 			matching = true
@@ -155,9 +174,11 @@ func decideLabel(events []labelTimelineEvent, covered labelMoment, row journalRo
 		answer.verdict = labelMissed
 		if closer.IsZero() || covered.last.Before(closer) {
 			answer.verdict = labelUnresolved
+			answer.closerCouldDecide = true
 			answer.reason = "a repair could occur outside the manifest's coverage before the window closes"
 		}
 	case firstRepair >= 0:
+		answer.closerCouldDecide = !matching
 		answer.reason = "a decision missing from the journal may close the window before a possible App repair"
 		answer.hiddenOnly = hiddenChangesMet
 	default:
@@ -227,6 +248,7 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 			out.unread("#%d's %s decision at %s: %s", key.number, answer.row.Verdict, at, answer.reason)
 		}
 	}
+	out.summary = append(out.summary, r.DecisionPassNotes...)
 	attempts, unmatched, unread := labelUnmatchedWrites(r.LabelWrites, pulls, day, end)
 	out.summary = append(out.summary,
 		fmt.Sprintf("label decisions on %s: %d met, %d missed, %d unknown, %d unknown due to a possible hidden closer; %d attempts, %d successful rows with no plausible observed App event, %d with unread issue events",
