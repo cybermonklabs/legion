@@ -641,7 +641,6 @@ func TestSessionPolicyFunctionsUseCanonicalMetadataAndKeepNamedCompatibility(t *
 	}
 	for _, trigger := range []string{
 		"projects_made_private_reached", "route_roster_session_projects_sync", "projects_session_projects_swept",
-		"project_access_grant_removed_reached", "projects_owner_changed_reached",
 	} {
 		var exists bool
 		if err := database.Pool.QueryRow(ctx, `select exists(select from pg_trigger where tgname = $1 and not tgisinternal)`, trigger).Scan(&exists); err != nil || !exists {

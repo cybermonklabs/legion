@@ -243,9 +243,6 @@ The three share one module, which pins their dependency versions, and one image;
 - A change of a session's keys reaches the graph tuples that name it: up to 200 in the same commit, and more through a mark in `session_tuple_marks`, which a worker of its own walks in committed steps.
   While everything is public that worker takes turns with the key fill, under its pause and pace; otherwise it goes at once (the store's README, "Key fill").
 
-- Two database triggers record in `session_reached_projects` each project a person loses when their grant is removed or the project changes owner, for every session tied to them, because an earlier build that still serves hides those sessions by that record and this build's code neither writes nor reads it.
-  They are dropped no later than that table, since a trigger left behind would make those changes fail.
-
 - A write that changes a document's keys, such as a move, waits for a running write of the embedder to that document's windows; an edit that changes no key does not.
   Both take the windows in the order of their kind and id.
 
