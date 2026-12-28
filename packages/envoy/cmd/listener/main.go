@@ -1102,8 +1102,10 @@ func main() {
 	roleKeptSweepHoldAge := met.NewGauge("envoy_role_kept_sweep_hold_age_seconds", "Age in seconds, by the listener's clock, of the kept role copy the kept-role sweep's next walk starts at because a role's lane holds it unfinished (copies past its cursor, or a head read that did not answer); 0 when no copy holds the walk. Set by each completed pass")
 	deliveryDuration := met.NewHistogram("envoy_delivery_duration_seconds", "Duration of message delivery attempts", metrics.DefaultBuckets)
 	var ciLegacyHeld *metrics.Gauge
+	var ciReadAsks *metrics.FixedCounter
 	if webhookCfg.GitHub != nil {
 		ciLegacyHeld = met.NewGauge("envoy_ci_legacy_records_held", "CI records a head-gated listener left unsettled that the summary loop's last pass held back")
+		ciReadAsks = cistore.NewReadAsks(met)
 	}
 	registerListGauges(met, &v1Deps)
 	brokerTokenAuth.registerGauges(met)
@@ -1215,7 +1217,7 @@ func main() {
 		ciStore, err = openExisting(awaitBuckets, func() (*cistore.Store, error) {
 			return cistore.Open(starting, client.Conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(bus.CIStateBucketMaxAge),
 				cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp), cistore.WithMergeBotApp(mergeBotApp),
-				cistore.WithVerdictApp(webhookCfg.GitHub.VerdictAppID))
+				cistore.WithVerdictApp(webhookCfg.GitHub.VerdictAppID), cistore.WithReadAsks(ciReadAsks))
 		})
 		if err != nil {
 			log.Fatalf("open the CI store: %v", err)

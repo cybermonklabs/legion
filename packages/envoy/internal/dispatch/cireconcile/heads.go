@@ -254,6 +254,7 @@ func (r *Reconciler) recordWorkflowRuns(ctx context.Context, writer Writer, head
 			Owner: head.owner, Repo: head.repo, Number: head.number, SHA: head.sha,
 			SuiteID: suite, Event: run.Event, Path: run.Path, RunID: restGitHubID(run.ID),
 			Attempt: run.RunAttempt, RunStartedAt: run.RunStartedAt,
+			RunCompletedAt: contracts.WorkflowRunCompletedAt(run.Status, run.Conclusion, run.UpdatedAt),
 		})
 	}
 	changed, err := writer.RecordWorkflowRuns(ctx, contracts.CIHead{Owner: head.owner, Repo: head.repo, Number: head.number, SHA: head.sha}, runs, suites)

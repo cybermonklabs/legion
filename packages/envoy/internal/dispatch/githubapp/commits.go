@@ -358,7 +358,9 @@ func missingStatusMember(status *github.RepoStatus) string {
 
 // HeadWorkflowRun is one GitHub Actions workflow run of a head commit: its id, the id of the check
 // suite it runs as, the event that started it, lower case as GitHub spells it, its workflow file,
-// its attempt and when that attempt started, as GitHub gives it ("" where it gives none).
+// its attempt and when that attempt started, and the attempt's status, conclusion and updated_at,
+// which name its completion (contracts.WorkflowRunCompletedAt), as GitHub gives them ("" where it
+// gives none).
 type HeadWorkflowRun struct {
 	ID           int64  `json:"id"`
 	CheckSuiteID int64  `json:"check_suite_id"`
@@ -366,6 +368,9 @@ type HeadWorkflowRun struct {
 	Path         string `json:"path"`
 	RunAttempt   int    `json:"run_attempt"`
 	RunStartedAt string `json:"run_started_at"`
+	Status       string `json:"status"`
+	Conclusion   string `json:"conclusion"`
+	UpdatedAt    string `json:"updated_at"`
 }
 
 // HeadWorkflowRuns lists GET /repos/{owner}/{repo}/actions/runs?head_sha={sha} within

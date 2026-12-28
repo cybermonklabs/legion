@@ -26,12 +26,13 @@ type cachedRecord struct {
 	ready            bool
 	waiting          bool
 	stopped          bool
+	readDues         []readDue
 	snapshot         [sha256.Size]byte
 }
 
 func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 	snapshot := st.snapshot()
-	return cachedRecord{
+	row := cachedRecord{
 		CIHead:           st.head(),
 		Revision:         revision,
 		Generation:       st.Generation,
@@ -50,6 +51,15 @@ func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 		stopped:          st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
 		snapshot:         snapshot,
 	}
+	switch {
+	case row.waiting:
+		row.readDues = readPlan(st)
+	case !row.ready && st.Webhook && readyButSuites(st):
+		if dues := suiteEndPlan(st, verdictApp); dues != nil {
+			row.waiting, row.readDues = true, dues
+		}
+	}
+	return row
 }
 
 func (r cachedRecord) Hash() string {

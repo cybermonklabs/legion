@@ -311,6 +311,9 @@ type summarizer struct {
 	verifying  map[string]verifyWait
 	reads      map[string]readAsk
 	owedReads  []owedRead
+	// restoring is true from the loop's start, and from a read of its copy again, through the first
+	// pass that finds the copy servable: a covered record's asks then replay its plan (firstAsk).
+	restoring bool
 }
 
 type heldMark struct {
@@ -333,11 +336,13 @@ func newSummarizer(store *Store, debounce time.Duration) *summarizer {
 		heldLogged: map[string]heldMark{},
 		verifying:  map[string]verifyWait{},
 		reads:      map[string]readAsk{},
+		restoring:  true,
 	}
 }
 
 func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Logger, now int64) (held int, next int64, ok bool) {
 	z.mu.Lock()
+	served := z.store.CacheServable()
 	keys, reset := z.store.takeChanges()
 	if reset {
 		z.queue = deadlineQueue{index: map[string]int{}}
@@ -345,6 +350,7 @@ func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Lo
 		z.heldLogged = map[string]heldMark{}
 		z.verifying = map[string]verifyWait{}
 		z.reads = map[string]readAsk{}
+		z.restoring = true
 	}
 	var waits []string
 	for key, wait := range z.verifying {
@@ -389,6 +395,9 @@ func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Lo
 	z.askOwedReads(ctx, logger, now)
 	z.mu.Lock()
 	defer z.mu.Unlock()
+	if served {
+		z.restoring = false
+	}
 	if z.queue.Len() > 0 {
 		next, ok = z.queue.entries[0].at, true
 	}
@@ -418,10 +427,17 @@ func (z *summarizer) fileLocked(key string, now int64) (cachedRecord, bool) {
 		delete(z.heldLogged, key)
 		delete(z.reads, key)
 	case verdictWait:
+		if reason == reasonNotReady && st.waiting && st.readDues != nil {
+			at = min(at, z.oweReadLocked(key, st, now))
+		}
 		z.queue.set(key, at)
 	case verdictStuck:
 		z.oweHeldLocked(key, st)
-		z.oweReadLocked(key, st, now)
+		if st.waiting {
+			z.queue.set(key, z.oweReadLocked(key, st, now))
+		} else {
+			delete(z.reads, key)
+		}
 	case verdictHeld:
 		z.held[key] = struct{}{}
 		if at := heldLineAt(st); now < at {
@@ -523,7 +539,8 @@ func logHeld(logger *logging.Logger, line owedLine, st State, verdictApp string)
 	for i, gap := range gaps {
 		held[i] = gap.suite + " " + string(gap.reason)
 	}
-	logger.LogEvent(level, "checks held a head", append(line.headFields(),
+	fields := line.headFields()
+	fields = append(fields,
 		slog.Int("checks", len(st.Checks)),
 		slog.Bool("every_check_finished", everyCheckFinished),
 		slog.Any("running", running),
@@ -531,7 +548,16 @@ func logHeld(logger *logging.Logger, line owedLine, st State, verdictApp string)
 		slog.Any("suites", suites),
 		slog.Any("held", held),
 		slog.Bool("no_run_id", !hasCheckRunID(st)),
-	)...)
+	)
+	switch dues := line.row.readDues; {
+	case !line.row.waiting:
+	case dues == nil:
+		fields = append(fields, slog.String("read_reason", readHeld.String()))
+	default:
+		fields = append(fields, slog.String("read_reason", dues[0].why.String()),
+			slog.String("read_at", time.UnixMilli(dues[0].at).UTC().Format(time.RFC3339)))
+	}
+	logger.LogEvent(level, "checks held a head", fields...)
 }
 
 func (z *summarizer) settle(ctx context.Context, pub Publisher, logger *logging.Logger, key string, cached cachedRecord, now int64) {
