@@ -316,7 +316,7 @@ func (p *repairPass) quota(id int64, read func() (quotaReading, error)) (quotaRe
 		p.quotas[id] = q
 	}
 	p.quotaMu.Unlock()
-	q.once.Do(func() { q.reading, q.err = read() })
+	q.reading, q.err = read()
 	return q.reading, q.err
 }
 
