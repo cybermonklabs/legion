@@ -221,10 +221,10 @@ The history of this check.
     );
     await page.getByRole("tab", { name: "Dashboard" }).click();
     const [compact, coverage] = await Promise.all([dashboardResults, dashboardCoverage]);
-    expect(compact.ok()).toBe(true);
-    expect(compact.request().headers()["dispatch-trees"]).toBeUndefined();
-    expect(coverage.ok()).toBe(true);
-    expect(coverage.request().headers()["dispatch-trees"]).toBe("1");
+    for (const answer of [compact, coverage]) {
+      expect(answer.ok()).toBe(true);
+      expect(answer.request().headers()["dispatch-trees"]).toBeUndefined();
+    }
     await expect(page.getByRole("meter", { name: "Checks passed" })).toHaveAttribute(
       "aria-valuenow",
       "1"

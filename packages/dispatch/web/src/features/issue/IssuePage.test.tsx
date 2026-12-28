@@ -111,7 +111,7 @@ const issue = {
   decisions_artifact_id: "",
   primary_artifact_id: "artifact-1",
   project: "CORE",
-  referenced_by_count: 0,
+  referenced_by_count: null,
   route: null,
   repo: null,
   resolved_repo: null,
@@ -1900,7 +1900,7 @@ const ANSWERED = coverageAnswer([
   coverageRow("r2", REQUIREMENT_WORDS.r2, ["has no check", "has no plan task"]),
 ]);
 
-const COVERAGE_KEY = issueCoverageQuery("CORE-1").queryKey;
+const COVERAGE_KEY = issueCoverageQuery("CORE-1", false).queryKey;
 
 type CoverageAnswer = IssueCoverage | 500 | Promise<IssueCoverage | 500>;
 
