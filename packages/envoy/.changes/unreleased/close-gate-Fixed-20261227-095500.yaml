@@ -1,22 +1,24 @@
 kind: Fixed
 body: |-
-  Dispatch closes an issue with a merged pull request only when its checks pass twice:
-  in the read the close makes, and again when the same decision runs over one database
-  snapshot of the stored facts it read, including links, repository and parent the close
-  would change. Check results, retractions, the document version and deploys are read
-  by statements of their own. Commit ancestry, default branches and CI runs are taken
-  as the read took them, an unknown answer included; those it lacks are read through
-  the read's own sources before the transaction, never in it. A pull request head or
+  Dispatch closes an issue with a merged pull request, by a PATCH or by a status
+  change that is not a dry run, only when its checks pass twice: in the read the
+  close makes, and again when the same decision runs over one database snapshot of
+  the stored facts it read, including links, repository and parent the close would
+  change. Check results, retractions, the document version and deploys are read by
+  statements of their own. One close request takes each GitHub answer and each CI
+  answer once, and every attempt and the decision over the snapshot read it from
+  there; what the snapshot lacks is read through those sources before the
+  transaction, never in it, and until then answers not known. A pull request head or
   merge known only to the request, after a failed store or another request's held
   fetch, can refuse a close but never permit one. A check that does not pass in the
   snapshot, or check results that changed after the read, make the close read again;
-  it returns ISSUE_CHECKS_CHANGED after three attempts of a PATCH or of a status
-  change's transaction, and after four that a status change makes for each issue
-  before any write, or that its dry run makes. A dry run gives the close's answer,
-  or, where the close's own store fails, the answer the close gives when that store
-  succeeds. A status change confirms a refusal against the stored facts as the
-  PATCH does. When it closes several issues, it confirms each of them before it
-  changes any status, so a refusal found then changes no status.
+  it returns ISSUE_CHECKS_CHANGED after three windows of a PATCH, and after four
+  windows in which a status change confirms every issue it closes before any write.
+  A status change confirms a refusal against the stored facts as the PATCH does, and
+  when it closes several issues it confirms every issue again after one of them is
+  read again and stores facts the others read, so a refusal found before the first
+  write changes no status. A status change's dry run reads, checks the proposed
+  basis and answers as before, with no confirmation.
 time: 2026-12-27T09:55:00Z
 custom:
   Issue: INFRA-8661
