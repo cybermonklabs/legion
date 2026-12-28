@@ -241,7 +241,7 @@ func TestASendWhoseWithdrawalMeetsAnUnreadCopyStoresNoSecondForward(t *testing.T
 			})
 			held, release := rig.holdForward(message)
 			answered := make(chan *httptest.ResponseRecorder, 1)
-			go func() { answered <- rig.send(rig.mux, http.MethodPost, publishRoute, body) }()
+			go func() { answered <- rig.serve(rig.mux, http.MethodPost, publishRoute, body) }()
 			testwait.Receive(t, "the publish's forward to "+a+" passing its fence and waiting", held)
 			rig.claim(rig.mux, b, role)
 			rig.idle(rig.cfg(), role)
