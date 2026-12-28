@@ -6,6 +6,7 @@ dir="${TEST_TMPDIR:?}/clickhouse-${CLICKHOUSE_HTTP_PORT:?}"
 runtime=${CLICKHOUSE_RUNTIME_DIR:-$dir}
 if [[ -n $LEGION_REPLICA ]]; then
   runtime="$(readlink -e -- "$TEST_TMPDIR/clickhouse-replicas-${CLICKHOUSE_KEEPER_PORT:?}")/$LEGION_REPLICA"
+  rm -rf -- "$runtime"
   mkdir -p -- "$runtime"
 fi
 restored="$runtime/.restored"
