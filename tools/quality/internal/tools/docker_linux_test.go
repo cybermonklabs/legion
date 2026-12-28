@@ -14,9 +14,9 @@ import (
 func TestDockerCancellationRemovesOnlyItsOwnedContainer(t *testing.T) {
 	image := dockerTestImage(t)
 	root := t.TempDir()
-	ctx := dockerWaitContext(t)
-	target := startDockerContainer(t, ctx, root, image)
-	sibling := startDockerContainer(t, ctx, root, image)
+	ctx, report := dockerContexts(t)
+	target := startDockerContainer(t, ctx, report, root, image)
+	sibling := startDockerContainer(t, ctx, report, root, image)
 	targetID := waitDockerContainer(t, ctx, root, target.name)
 	siblingID := waitDockerContainer(t, ctx, root, sibling.name)
 	if targetID == siblingID {
@@ -30,29 +30,34 @@ func TestDockerCancellationRemovesOnlyItsOwnedContainer(t *testing.T) {
 	if returned >= 10*time.Second {
 		t.Fatalf("Docker cancellation took %v, outside the 10s abandonment allowance", returned)
 	}
-	requireDockerContainerRemoved(t, ctx, root, targetID)
+	requireDockerContainerRemoved(t, ctx, report, root, targetID)
 	if got := waitDockerContainer(t, ctx, root, sibling.name); got != siblingID {
 		t.Fatalf("cancelling the target changed its sibling: ID %s, want %s", got, siblingID)
 	}
 	t.Logf("target command returned after %v; exact container absent after %v; sibling still running", returned, time.Since(started))
 	sibling.cancel()
 	sibling.wait(t, ctx)
-	requireDockerContainerRemoved(t, ctx, root, siblingID)
+	requireDockerContainerRemoved(t, ctx, report, root, siblingID)
 }
 
-// dockerWaitContext ends where this test stops waiting on Docker: go test's alarm less a quarter
-// of the time left at the case's start, at most 30 s, which the failure report and the fixtures'
-// removal keep. A loaded machine can make Docker as slow as it likes; only the test's own end
-// gives up on it.
-func dockerWaitContext(t *testing.T) context.Context {
+// dockerContexts returns where this test stops waiting on Docker, and where the calls that report
+// its failure and remove its fixtures stop. The first ends at go test's alarm less a quarter of the
+// time left at the case's start, at most 30 s; the second ends halfway into that quarter, so a
+// Docker that stops answering still gets each of those calls' own line before the alarm. A loaded
+// machine can make Docker as slow as it likes; only the test's own end gives up on it. With no
+// alarm, the first is the case's own context and the second has no end.
+func dockerContexts(t *testing.T) (wait, report context.Context) {
 	t.Helper()
-	ctx := t.Context()
+	wait, report = t.Context(), context.Background()
 	if deadline, ok := t.Deadline(); ok {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-min(30*time.Second, time.Until(deadline)/4)))
-		t.Cleanup(cancel)
+		reserve := min(30*time.Second, time.Until(deadline)/4)
+		var cancelWait, cancelReport context.CancelFunc
+		wait, cancelWait = context.WithDeadline(wait, deadline.Add(-reserve))
+		report, cancelReport = context.WithDeadline(report, deadline.Add(-reserve/2))
+		t.Cleanup(cancelReport)
+		t.Cleanup(cancelWait)
 	}
-	return ctx
+	return wait, report
 }
 
 type dockerContainer struct {
@@ -62,14 +67,14 @@ type dockerContainer struct {
 	err    error
 }
 
-func startDockerContainer(t *testing.T, parent context.Context, root, image string) *dockerContainer {
+func startDockerContainer(t *testing.T, parent, report context.Context, root, image string) *dockerContainer {
 	t.Helper()
 	ctx, cancel := context.WithCancel(parent)
 	c := &dockerContainer{name: "quality-cancel-" + strings.ToLower(rand.Text()), cancel: cancel, done: make(chan struct{})}
 	t.Cleanup(func() {
 		cancel()
-		c.wait(t, context.Background())
-		out, err := command(context.Background(), root, nil, "docker", "rm", "-f", "-v", c.name)
+		c.wait(t, report)
+		out, err := command(report, root, nil, "docker", "rm", "-f", "-v", c.name)
 		if err != nil || out.Exit != 0 {
 			t.Errorf("fixture removal of %s: %+v, %v", c.name, out, err)
 		}
@@ -118,7 +123,7 @@ func waitDockerContainer(t *testing.T, ctx context.Context, root, name string) s
 	return ""
 }
 
-func requireDockerContainerRemoved(t *testing.T, ctx context.Context, root, id string) {
+func requireDockerContainerRemoved(t *testing.T, ctx, report context.Context, root, id string) {
 	t.Helper()
 	var (
 		last    output
@@ -137,7 +142,7 @@ func requireDockerContainerRemoved(t *testing.T, ctx context.Context, root, id s
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
-	state, stateErr := command(context.WithoutCancel(ctx), root, nil, "docker", "inspect", "--format", "{{.State.Status}}", id)
+	state, stateErr := command(report, root, nil, "docker", "inspect", "--format", "{{.State.Status}}", id)
 	t.Fatalf("owned container %s was not removed before the test stopped waiting (%v): Docker then read its state as %q (stderr %q, %v); the last inspect that finished before that: %+v, %v",
 		id, ctx.Err(), strings.TrimSpace(string(state.Stdout)), strings.TrimSpace(string(state.Stderr)), stateErr, last, lastErr)
 }
