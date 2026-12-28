@@ -230,7 +230,7 @@ var (
 
 // Release gives a role up, so that another session can take it. It returns at once. The role goes once the
 // host has answered the items of it that it has and the service has taken the receipts, and after Times.End
-// at the latest. It waits Times.Repeat longer for a receipt that could not go out before.
+// at the latest. It waits Times.Repeat longer for a receipt that has not gone out over the present connection.
 func (s *Session) Release(role Role) { s.giveUp(role, native.RoleReleaseModeRelease) }
 
 // HandBack gives a role back in the same way: it becomes free after a while, in which this session can

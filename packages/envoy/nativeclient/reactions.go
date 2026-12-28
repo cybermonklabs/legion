@@ -172,13 +172,11 @@ func beforeHardClaim(raw []byte, s standing) (v verdict, epoch *uint64, err erro
 	case a.Result == native.LeaseResultNotAllowed:
 		return verdict{do: forbid}, nil, nil
 	case h != nil && h.Session == s.session && h.ClientInstanceID == s.instance:
-		switch {
-		case !s.wanted && !h.HandedBack:
-			return verdict{do: giveUp, epoch: a.HolderEpoch}, nil, nil
-		case s.held && a.HolderEpoch == s.epoch && !h.HandedBack:
+		if s.wanted && s.held && a.HolderEpoch == s.epoch && !h.HandedBack {
 			return verdict{do: hold, epoch: s.epoch}, nil, nil
 		}
-		return verdict{do: claimSoftly}, nil, nil
+		v, err = afterRead(raw, s)
+		return v, nil, err
 	case a.Result == native.LeaseResultLease:
 		return verdict{}, &a.HolderEpoch, nil
 	}

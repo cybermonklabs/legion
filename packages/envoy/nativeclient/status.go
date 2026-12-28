@@ -112,7 +112,7 @@ func (h *holder) watch(now time.Time) {
 		if paused {
 			waitsFor = "a pause that the service named for " + c.verb
 		}
-	case h.link == nil && h.wanted && !h.forbidden:
+	case h.lacksAConnection():
 		since = h.waitsForAConnection()
 	}
 	if mail := h.silent[native.RoleCallVerbCatchup]; !mail.IsZero() && !noRights && (since.IsZero() || mail.Before(since)) {
@@ -149,6 +149,10 @@ func (h *holder) watch(now time.Time) {
 	h.report(now, c, paused, asked)
 }
 
+func (h *holder) lacksAConnection() bool {
+	return h.link == nil && (h.wanted && !h.forbidden || h.releasing != 0)
+}
+
 func (h *holder) waitsForAConnection() time.Time {
 	if h.wantedAt.After(h.offline) && !h.offline.IsZero() {
 		return h.wantedAt
@@ -176,7 +180,7 @@ func (h *holder) report(now time.Time, c *call, paused bool, asked time.Time) {
 		s.Reason, s.Since = ReasonPause, c.since
 	case c != nil && (c.tries > 1 || h.link == nil):
 		s.Reason, s.Since = ReasonNoAnswer, c.since
-	case h.link == nil && h.wanted && !h.forbidden:
+	case h.lacksAConnection():
 		s.Reason, s.Since = ReasonNoAnswer, h.waitsForAConnection()
 	case !h.held && c == nil:
 		s.Reason = ReasonNotHeld

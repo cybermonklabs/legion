@@ -273,7 +273,7 @@ func (h *holder) nextAsk(now time.Time) *call {
 			return nil
 		}
 		for _, c := range h.ends {
-			if c.went.IsZero() && !c.paused {
+			if c.went.IsZero() && !h.due(c).After(now) {
 				h.releaseBy = now.Add(h.s.times.Repeat)
 				return nil
 			}
@@ -395,6 +395,7 @@ func (h *holder) leased(epoch uint64, now time.Time) {
 	h.epoch, h.leaseless = epoch, false
 	for _, c := range h.ends {
 		c.again(now)
+		c.since = time.Time{}
 	}
 }
 

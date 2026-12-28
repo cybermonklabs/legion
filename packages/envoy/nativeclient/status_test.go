@@ -732,3 +732,23 @@ func TestStatusSinceIsTheTimeOfTheCallThatWaits(t *testing.T) {
 		})
 	}
 }
+
+func TestAReleaseWithoutAConnectionIsNotSilent(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.start(t)
+		after(20 * time.Second)
+		lost := time.Now()
+		r.svc.lose(errors.New("the server is not there"))
+		after(time.Second)
+		r.Release(reviewer)
+		after(3 * time.Minute)
+		if s := statusOf(t, r, reviewer); s.Reason != nativeclient.ReasonNoAnswer || !s.Since.Equal(lost) {
+			t.Errorf("the role that waits for its release has the status %+v, want %s since %s", s, nativeclient.ReasonNoAnswer, lost)
+		}
+		if n := len(r.logs.lines("ERROR")); n != 1 {
+			t.Errorf("%d errors were logged, want one: %q", n, r.logs.lines("ERROR"))
+		}
+	})
+}

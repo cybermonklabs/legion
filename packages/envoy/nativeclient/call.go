@@ -237,6 +237,7 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 		h.leaseGone = true
 	}
 	c.stop()
+	c.since = time.Time{}
 	delete(h.pauses, c.key)
 	delete(h.silent, c.key)
 	h.movedAt = now

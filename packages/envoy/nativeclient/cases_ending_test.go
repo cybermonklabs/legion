@@ -1213,8 +1213,10 @@ func TestTheReadBeforeAClaimByForceReleasesALeaseThatNobodyWants(t *testing.T) {
 			r.Release(reviewer)
 			after(5 * time.Second)
 			tenureClaim(t, r, reviewer, true)
-			for len(r.svc.sent(native.RoleCallVerbRead, reviewer)) < 2 {
-				after(10 * time.Millisecond)
+			after(time.Second)
+			after(time.Until(statusOf(t, r, reviewer).NextTry))
+			if n := len(r.svc.sent(native.RoleCallVerbRead, reviewer)); n != 2 {
+				t.Fatalf("%d reads went out, want the second one now", n)
 			}
 			after(again)
 			r.Release(reviewer)
@@ -1253,15 +1255,23 @@ func TestAReceiptOutlivesTheReleaseOfALostLease(t *testing.T) {
 
 func TestCase_E3_TheReceiptGoesFirstOnANewConnection(t *testing.T) {
 	t.Parallel()
-	for _, changed := range []bool{false, true} {
-		t.Run(fmt.Sprintf("under new rights %t", changed), func(t *testing.T) {
+	for name, run := range map[string]struct{ changed, told bool }{
+		"it broke":                     {},
+		"the rights changed":           {changed: true},
+		"the receipt was told to wait": {told: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t, reviewer)
 				r.host.answers = func(*given) *nativeclient.Answer { return nil }
 				r.svc.store(reviewer, "one")
-				dead, slow := false, false
+				dead, slow, told := false, false, run.told
 				r.svc.treat = func(q request, _ int) *treatment {
 					switch {
+					case told && q.Verb == native.RoleCallVerbReceipt:
+						told = false
+						return &treatment{answer: unavailable(q.Verb, 8*time.Second)}
 					case dead:
 						return &treatment{loseRequest: true}
 					case slow && q.Verb == native.RoleCallVerbReceipt:
@@ -1271,16 +1281,21 @@ func TestCase_E3_TheReceiptGoesFirstOnANewConnection(t *testing.T) {
 				}
 				r.start(t)
 				after(10 * time.Second)
-				r.svc.with(func() { dead = true })
+				r.svc.with(func() { dead = !run.told })
 				r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
 				after(time.Second)
 				r.Release(reviewer)
-				r.svc.await(native.RoleCallVerbRelease, reviewer, 1, 10*time.Millisecond)
-				after(10 * time.Second)
-				r.svc.with(func() { dead, slow = false, true })
-				if changed {
-					r.SetRights(rights("other"))
+				if run.told {
+					r.svc.lose(errors.New("the server is not there"))
 				} else {
+					r.svc.await(native.RoleCallVerbRelease, reviewer, 1, 10*time.Millisecond)
+				}
+				after(15 * time.Second)
+				r.svc.with(func() { dead, slow, r.svc.refuse = false, true, nil })
+				switch {
+				case run.changed:
+					r.SetRights(rights("other"))
+				case !run.told:
 					r.svc.lose(nil)
 				}
 				after(time.Minute)
@@ -1289,6 +1304,66 @@ func TestCase_E3_TheReceiptGoesFirstOnANewConnection(t *testing.T) {
 				}
 				if l := r.svc.leaseOf(reviewer); !l.free {
 					t.Errorf("the lease is %+v, want a free one", l)
+				}
+			})
+		})
+	}
+}
+
+func TestAReceiptWaitsAnewUnderANewHold(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]struct {
+		release, silent, late bool
+	}{
+		"the host had given the role up":                                  {release: true},
+		"the host had given the role up, and the receipt had no answer":   {release: true, silent: true},
+		"the receipt was answered at last, and the claim is told to wait": {late: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = func(*given) *nativeclient.Answer { return nil }
+				mute, wait := false, time.Duration(0)
+				r.svc.treat = func(q request, _ int) *treatment {
+					switch {
+					case mute && q.Verb == native.RoleCallVerbReceipt:
+						return &treatment{loseAnswer: true}
+					case wait != 0 && q.Verb == native.RoleCallVerbClaim:
+						defer func() { wait = 0 }()
+						return &treatment{answer: unavailable(q.Verb, wait)}
+					}
+					return nil
+				}
+				r.svc.store(reviewer, "one")
+				r.start(t)
+				after(91 * time.Second)
+				if run.release {
+					r.Release(reviewer)
+					after(2 * time.Second)
+				}
+				r.svc.with(func() {
+					delete(r.svc.leases, reviewer)
+					mute = run.silent || run.late
+					if run.late {
+						wait = 90 * time.Second
+					}
+				})
+				after(time.Second)
+				r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
+				if run.release {
+					after(150 * time.Second)
+					_ = r.Claim(reviewer, false)
+				} else {
+					after(20 * time.Second)
+				}
+				r.svc.with(func() { mute = false })
+				after(3 * time.Minute)
+				if l := r.svc.leaseOf(reviewer); !tenureMine(l) {
+					t.Fatalf("the lease is %+v, want this process with it", l)
+				}
+				if words := wordsOf(r, reviewer, nativeclient.WordStill); len(words) != 0 {
+					t.Errorf("the host heard that the role stands still since %v, and no call waited for two minutes", words[0].Since)
 				}
 			})
 		})
