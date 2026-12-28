@@ -334,24 +334,24 @@ func listCorpusRowsRead(t *testing.T, database *store.Store, since time.Time) ma
 		}
 		selects[c.Table] = append(selects[c.Table], value)
 	}
-	read := map[string][]string{}
-	statements := map[string]string{"(sequences)": `
-		select format('%I.%I %s', schemaname, sequencename, coalesce(last_value::text, 'never called')) from pg_sequences`}
-	for table, values := range selects {
-		statements[table] = fmt.Sprintf("select row(%s)::text from only %s t", strings.Join(values, ", "), table)
+	// Every table in one statement for each database, not one statement for each table.
+	branches := []string{`select '(sequences)', format('%I.%I %s', schemaname, sequencename, coalesce(last_value::text, 'never called')) from pg_sequences`}
+	for _, table := range slices.Sorted(maps.Keys(selects)) {
+		branches = append(branches, fmt.Sprintf("select '%s', row(%s)::text from only %s t",
+			strings.ReplaceAll(table, "'", "''"), strings.Join(selects[table], ", "), table))
 	}
-	for table, statement := range statements {
-		texts, err := database.Pool.Query(ctx, statement)
-		if err != nil {
-			t.Fatalf("read the rows of %s: %v", table, err)
-		}
-		lines, err := pgx.CollectRows(texts, pgx.RowTo[string])
-		if err != nil {
-			t.Fatalf("read the rows of %s: %v", table, err)
-		}
-		if len(lines) > 0 {
-			read[table] = lines
-		}
+	texts, err := database.Pool.Query(ctx, strings.Join(branches, "\nunion all\n"))
+	if err != nil {
+		t.Fatalf("read the rows of every table: %v", err)
+	}
+	type tableRow struct{ Table, Row string }
+	lines, err := pgx.CollectRows(texts, pgx.RowToStructByPos[tableRow])
+	if err != nil {
+		t.Fatalf("read the rows of every table: %v", err)
+	}
+	read := map[string][]string{}
+	for _, line := range lines {
+		read[line.Table] = append(read[line.Table], line.Row)
 	}
 	listCorpusPlaceMarks(read)
 	return read
