@@ -238,10 +238,10 @@ func TestEveryKindStatesTheFactsTheRouterReadsOfIt(t *testing.T) {
 		why   string
 		facts callerKindFacts
 	}{
-		{"no auth", callerKindFacts{code: apicode.ProjectScope, message: "refused", refuses: refuses}},
-		{"a test of the caller and no code", callerKindFacts{auth: "any", refuses: refuses}},
-		{"a code and no part of the gate that gives it", callerKindFacts{auth: "any", code: apicode.ProjectScope, message: "refused"}},
-		{"a code and no message", callerKindFacts{auth: "any", code: apicode.ProjectScope, refuses: refuses}},
+		{"no auth", callerKindFacts{name: "made-up", code: apicode.ProjectScope, message: "refused", refuses: refuses}},
+		{"a test of the caller and no code", callerKindFacts{name: "made-up", auth: "any", refuses: refuses}},
+		{"a code and no part of the gate that gives it", callerKindFacts{name: "made-up", auth: "any", code: apicode.ProjectScope, message: "refused"}},
+		{"a code and no message", callerKindFacts{name: "made-up", auth: "any", code: apicode.ProjectScope, refuses: refuses}},
 	} {
 		if lack := partial.facts.lacks(); lack == "" {
 			t.Errorf("facts with %s lack nothing, want the fact they leave out named", partial.why)

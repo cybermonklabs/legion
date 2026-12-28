@@ -61,6 +61,7 @@ const (
 )
 
 type callerKindFacts struct {
+	name               string
 	auth               string
 	scopes             routeScopeSet
 	alternative        scopeRule
@@ -82,156 +83,158 @@ type callerKindFacts struct {
 
 func callerKindFactsOf(kind CallerKind) callerKindFacts {
 	switch kind {
+	case callerUndeclared:
+		return callerKindFacts{name: "callerUndeclared"}
 	case callerNone:
-		return callerKindFacts{auth: "public", noCredential: true}
+		return callerKindFacts{name: "callerNone", auth: "public", noCredential: true}
 	case callerSignedIn:
-		return callerKindFacts{auth: "any"}
+		return callerKindFacts{name: "callerSignedIn", auth: "any"}
 	case callerBearer:
-		return callerKindFacts{auth: "bearer", refuse: refuseBearer,
+		return callerKindFacts{name: "callerBearer", auth: "bearer", refuse: refuseBearer,
 			refuses: func(_ *server, _ *http.Request, _ model.Actor, human bool) bool { return human }}
 	case callerBrowser:
-		return callerKindFacts{auth: "any", code: apicode.BrowserSignInRequired,
+		return callerKindFacts{name: "callerBrowser", auth: "any", code: apicode.BrowserSignInRequired,
 			message: "a GitHub account is linked to a person's verified browser sign-in, and this request's credential is no verified browser sign-in",
 			refuses: func(_ *server, _ *http.Request, _ model.Actor, human bool) bool { return !human }}
 	case callerPerson:
-		return callerKindFacts{auth: "any", scopes: v2PersonScope, intoAnotherSession: true}
+		return callerKindFacts{name: "callerPerson", auth: "any", scopes: v2PersonScope, intoAnotherSession: true}
 	case callerPersonApprove:
-		return callerKindFacts{auth: "any", scopes: v2SettlesScope, intoAnotherSession: true}
+		return callerKindFacts{name: "callerPersonApprove", auth: "any", scopes: v2SettlesScope, intoAnotherSession: true}
 	case callerOwnSession:
-		return callerKindFacts{auth: "any", ownSession: true}
+		return callerKindFacts{name: "callerOwnSession", auth: "any", ownSession: true}
 	case callerLegionDaemon:
-		return callerKindFacts{auth: "any", code: apicode.StepWriter, path: "key", record: true,
+		return callerKindFacts{name: "callerLegionDaemon", auth: "any", code: apicode.StepWriter, path: "key", record: true,
 			refuse: (*server).refuseNotTheDaemon, refuses: refusesAPerson, lateGate: (*server).gateDaemonWriter}
 	case callerRoleHolderDaemon:
-		return callerKindFacts{auth: "any", code: apicode.RoleHolderForbidden, path: "key",
+		return callerKindFacts{name: "callerRoleHolderDaemon", auth: "any", code: apicode.RoleHolderForbidden, path: "key",
 			refuse: (*server).refuseNotTheDaemon, refuses: refusesAPerson, lateGate: (*server).gateDaemonWriter}
 	case callerNoticeDaemon:
-		return callerKindFacts{auth: "any", code: apicode.NoticeDaemonRequired,
+		return callerKindFacts{name: "callerNoticeDaemon", auth: "any", code: apicode.NoticeDaemonRequired,
 			message: "only the credential-proven daemon of this issue's project can post a notice",
 			refuses: func(_ *server, _ *http.Request, actor model.Actor, _ bool) bool {
 				return actor.Kind != "session" || actor.Project == nil || actor.ID != legionDaemonSessionPrefix+*actor.Project
 			}}
 	case callerResultsToken:
-		return callerKindFacts{auth: "any", code: apicode.ResultsScopeRequired,
+		return callerKindFacts{name: "callerResultsToken", auth: "any", code: apicode.ResultsScopeRequired,
 			message: "only a CI job's results token writes the result of a spec check, and this request's credential is not one",
 			lateRefuses: func(_ *server, _ *http.Request, actor model.Actor, _ bool) bool {
 				return !provesResultsToken(actor.Credential)
 			}}
 	case callerAuthor:
-		return callerKindFacts{auth: "any", code: apicode.GoingAskerNamesNobody,
+		return callerKindFacts{name: "callerAuthor", auth: "any", code: apicode.GoingAskerNamesNobody,
 			message: "this credential names nobody, so the run it asked for would be nobody's to read: ask under a credential that names a session, a person or a workload",
 			refuses: func(_ *server, _ *http.Request, actor model.Actor, _ bool) bool {
 				return !graphstore.ProvesAuthor(actor.Recorded())
 			}}
 	case callerFollower:
-		return callerKindFacts{auth: "any", code: apicode.FollowerForbidden, path: "session_id",
+		return callerKindFacts{name: "callerFollower", auth: "any", code: apicode.FollowerForbidden, path: "session_id",
 			message:  "a session may follow or unfollow only itself; acting for another session needs the person scope",
 			lateGate: (*server).gatePathSession}
 	case callerAccessAccount:
-		return callerKindFacts{auth: "bearer", code: apicode.AccessAccountRequired, browserLate: true,
+		return callerKindFacts{name: "callerAccessAccount", auth: "bearer", code: apicode.AccessAccountRequired, browserLate: true,
 			message: "only a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names reads the access answers",
 			lateRefuses: func(s *server, _ *http.Request, actor model.Actor, _ bool) bool {
 				return !listsServiceAccount(actor, s.deps.AccessAccounts)
 			}}
 	case callerProjectRepositoryReader:
-		return callerKindFacts{auth: "any", code: apicode.ProjectRepositoryReaderRequired,
+		return callerKindFacts{name: "callerProjectRepositoryReader", auth: "any", code: apicode.ProjectRepositoryReaderRequired,
 			message: "only a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names reads a project's repositories",
 			refuses: func(s *server, _ *http.Request, actor model.Actor, _ bool) bool {
 				return !listsServiceAccount(actor, s.deps.ProjectRepositoryReaders)
 			}}
 	case callerServiceAlone:
-		return callerKindFacts{auth: "any", code: apicode.ServiceCallerRequired,
+		return callerKindFacts{name: "callerServiceAlone", auth: "any", code: apicode.ServiceCallerRequired,
 			message: "only a verified service-account token, or the broker token of an account entry that names no person and no project, reads the covered repositories",
 			refuses: func(_ *server, _ *http.Request, actor model.Actor, _ bool) bool { return !provesServiceAlone(actor) }}
 	case callerSubscriptionRemover:
-		return callerKindFacts{auth: "any", code: apicode.OAuthScopeRequired, path: "session_id",
+		return callerKindFacts{name: "callerSubscriptionRemover", auth: "any", code: apicode.OAuthScopeRequired, path: "session_id",
 			refuse: refuseRemovalOfAnotherSession, lateGate: (*server).gatePathSession}
 	case callerUnscoped:
-		return callerKindFacts{auth: "any", code: apicode.ProjectScope,
+		return callerKindFacts{name: "callerUnscoped", auth: "any", code: apicode.ProjectScope,
 			message: "a project-scoped credential cannot list Legion admission blocks",
 			refuses: func(s *server, r *http.Request, _ model.Actor, _ bool) bool {
 				_, scoped, err := s.callerProject(r)
 				return err != nil || scoped
 			}}
 	case callerProjectController:
-		return callerKindFacts{auth: "any", code: apicode.RoleHolderForbidden, path: "key",
+		return callerKindFacts{name: "callerProjectController", auth: "any", code: apicode.RoleHolderForbidden, path: "key",
 			refuse: refuseControllerWriter, lateGate: (*server).gateProjectController}
 	case callerIssueCreator:
-		return callerKindFacts{auth: "any", code: apicode.IssueCreateScopeRequired,
+		return callerKindFacts{name: "callerIssueCreator", auth: "any", code: apicode.IssueCreateScopeRequired,
 			refuse: refuseIssueCreateWithNeitherScope, refuses: refusesIssueCreator}
 	case callerStepWriter:
-		return callerKindFacts{auth: "any", code: apicode.StepWriter, path: "key", record: true,
+		return callerKindFacts{name: "callerStepWriter", auth: "any", code: apicode.StepWriter, path: "key", record: true,
 			refuse: (*server).refuseNotTheDaemon, lateGate: (*server).gateDaemonWriter}
 	case callerProjectDaemon:
-		return callerKindFacts{auth: "any", code: apicode.RoleHolderForbidden, path: "key",
+		return callerKindFacts{name: "callerProjectDaemon", auth: "any", code: apicode.RoleHolderForbidden, path: "key",
 			message:  "only this project's Legion daemon, on its own broker token that holds legion-status, makes this write",
 			lateGate: (*server).gateProjectDaemon}
 	case callerPageOrBrokerToken:
-		return callerKindFacts{auth: "any", code: apicode.DocSocketCredentialRefused,
+		return callerKindFacts{name: "callerPageOrBrokerToken", auth: "any", code: apicode.DocSocketCredentialRefused,
 			message: docSocketCredentialRefusal, socketGate: (*server).refuseDocumentSocketCredential}
 	case callerThePerson:
-		return callerKindFacts{auth: "any", scopes: v2PersonScope, intoAnotherSession: true, code: apicode.PersonPodToken,
+		return callerKindFacts{name: "callerThePerson", auth: "any", scopes: v2PersonScope, intoAnotherSession: true, code: apicode.PersonPodToken,
 			message: personPodDecisionRefusal("this route makes the person's own decision"),
 			refuses: refusesAPersonsPod}
 	case callerPersonalCredential:
-		return callerKindFacts{auth: "any", code: apicode.RunNeedsPersonCredential,
+		return callerKindFacts{name: "callerPersonalCredential", auth: "any", code: apicode.RunNeedsPersonCredential,
 			message: "start a run with your own sign-in or personal agent token", lateGate: (*server).gateRunGrant}
 	case callerAdmin:
-		return callerKindFacts{auth: "any", scopes: v2PersonScope, code: apicode.AdminRequired,
+		return callerKindFacts{name: "callerAdmin", auth: "any", scopes: v2PersonScope, code: apicode.AdminRequired,
 			message: adminRequiredText, lateRefuses: refusesAllButAnAdmin}
 	case callerAdminApprove:
-		return callerKindFacts{auth: "any", scopes: v2SettlesScope, code: apicode.AdminRequired,
+		return callerKindFacts{name: "callerAdminApprove", auth: "any", scopes: v2SettlesScope, code: apicode.AdminRequired,
 			message: adminRequiredText, lateRefuses: refusesAllButAnAdmin}
 	case callerSettings:
-		return callerKindFacts{auth: "any", scopes: settingsScope}
+		return callerKindFacts{name: "callerSettings", auth: "any", scopes: settingsScope}
 	case callerSettingsOrController:
-		return callerKindFacts{auth: "any", scopes: settingsScope, alternative: controllerRule}
+		return callerKindFacts{name: "callerSettingsOrController", auth: "any", scopes: settingsScope, alternative: controllerRule}
 	case callerExclusionRosterReader:
-		return callerKindFacts{auth: "any", code: apicode.ServiceCallerRequired, path: exclusionRosterPath,
+		return callerKindFacts{name: "callerExclusionRosterReader", auth: "any", code: apicode.ServiceCallerRequired, path: exclusionRosterPath,
 			message: "only the read-only broker service configured for this project reads its exclusion roster",
 			lateRefuses: func(s *server, r *http.Request, actor model.Actor, _ bool) bool {
 				return !readsExclusionRoster(actor, s.deps.ExclusionRosterReaders[r.PathValue(exclusionRosterPath)])
 			}}
 	case callerBoxSession:
-		return callerKindFacts{auth: "any", code: apicode.NotAuthor,
+		return callerKindFacts{name: "callerBoxSession", auth: "any", code: apicode.NotAuthor,
 			message: "only a session's own box sign-in token may reserve the move of its id",
 			lateRefuses: func(_ *server, _ *http.Request, actor model.Actor, _ bool) bool {
 				return !provesBoxSession(actor)
 			}}
 	case callerSessionMoveConsumer:
-		return callerKindFacts{auth: "any", code: apicode.SessionMoveConsumerRequired,
+		return callerKindFacts{name: "callerSessionMoveConsumer", auth: "any", code: apicode.SessionMoveConsumerRequired,
 			message: "only a verified service-account token listed in DISPATCH_SESSION_MOVE_CONSUMERS can record or read a session move assignment",
 			lateRefuses: func(s *server, _ *http.Request, actor model.Actor, _ bool) bool {
 				return !listsServiceAccount(actor, s.deps.SessionMoveConsumers)
 			}}
 	case callerBrowserSignIn:
-		return callerKindFacts{auth: "browser", code: apicode.BrowserSignInRequired,
+		return callerKindFacts{name: "callerBrowserSignIn", auth: "browser", code: apicode.BrowserSignInRequired,
 			message:      "sign in to Dispatch in a browser to use this route",
 			scopeRefuses: func(_ *server, _ *http.Request, _ model.Actor, human bool) bool { return !human }}
 	case callerSignInPerson:
-		return callerKindFacts{auth: "sign-in", scopes: v2PersonScope, code: apicode.OAuthScopeRequired,
+		return callerKindFacts{name: "callerSignInPerson", auth: "sign-in", scopes: v2PersonScope, code: apicode.OAuthScopeRequired,
 			message: "sign in yourself to review or undo a command run", lateGate: (*server).gateSignedRunGrant}
 	case callerSignInApprove:
-		return callerKindFacts{auth: "sign-in", scopes: v2SettlesScope, code: apicode.OAuthScopeRequired,
+		return callerKindFacts{name: "callerSignInApprove", auth: "sign-in", scopes: v2SettlesScope, code: apicode.OAuthScopeRequired,
 			message: "sign in yourself to review or undo a command run", lateGate: (*server).gateSignedRunGrant}
 	case callerProvenSession:
-		return callerKindFacts{auth: "any", code: apicode.ParentApproverRequired,
+		return callerKindFacts{name: "callerProvenSession", auth: "any", code: apicode.ParentApproverRequired,
 			message: "Only the child's parent architect can approve it. Use that session's proven credential.",
 			lateRefuses: func(s *server, r *http.Request, actor model.Actor, _ bool) bool {
 				_, session, err := s.callerSession(r)
 				return err != nil || !session || !actor.Proven
 			}}
 	case callerPrivacyStore:
-		return callerKindFacts{auth: "any", code: apicode.PrivacyStoreRequired, message: privacyStoreMessage,
+		return callerKindFacts{name: "callerPrivacyStore", auth: "any", code: apicode.PrivacyStoreRequired, message: privacyStoreMessage,
 			lateRefuses: func(s *server, r *http.Request, actor model.Actor, _ bool) bool {
 				listed, named := s.privacyStoreOf(actor), r.PathValue(projectPrivacyStorePath)
 				return listed == "" || (named != "" && named != listed)
 			}}
 	case callerReportSession:
-		return callerKindFacts{auth: "bearer", code: apicode.RunReportForbidden, browserLate: true,
+		return callerKindFacts{name: "callerReportSession", auth: "bearer", code: apicode.RunReportForbidden, browserLate: true,
 			message: reportSessionRefusal, lateGate: (*server).gateRunReport}
 	case callerReportDaemon:
-		return callerKindFacts{auth: "bearer", code: apicode.RunReportForbidden, browserLate: true, path: "key",
+		return callerKindFacts{name: "callerReportDaemon", auth: "bearer", code: apicode.RunReportForbidden, browserLate: true, path: "key",
 			message: reportDaemonRefusal, lateGate: (*server).gateRunReport}
 	}
 	return callerKindFacts{}
@@ -262,34 +265,10 @@ func refusesAPerson(_ *server, _ *http.Request, actor model.Actor, _ bool) bool 
 	return actor.Credential.Holds(model.ScopePerson)
 }
 
-// Name is the kind's name as this file declares it, from the one list of the kinds' names, and
-// whether the list names the kind: a kind past its end or in a gap of it has none.
+// Name is the kind's name as its facts state it, and whether they state one.
 func (kind CallerKind) Name() (string, bool) {
-	names := [...]string{
-		CallerUndeclared: "callerUndeclared", CallerNone: "callerNone", CallerSignedIn: "callerSignedIn",
-		CallerBearer: "callerBearer", CallerBrowser: "callerBrowser", CallerPerson: "callerPerson",
-		CallerPersonApprove: "callerPersonApprove", CallerOwnSession: "callerOwnSession",
-		CallerLegionDaemon: "callerLegionDaemon", CallerRoleHolderDaemon: "callerRoleHolderDaemon",
-		CallerNoticeDaemon: "callerNoticeDaemon",
-		CallerResultsToken: "callerResultsToken", CallerAuthor: "callerAuthor", CallerFollower: "callerFollower",
-		CallerProjectRepositoryReader: "callerProjectRepositoryReader", CallerAccessAccount: "callerAccessAccount",
-		CallerServiceAlone: "callerServiceAlone", CallerSubscriptionRemover: "callerSubscriptionRemover",
-		CallerUnscoped: "callerUnscoped", CallerProjectController: "callerProjectController",
-		CallerIssueCreator: "callerIssueCreator", CallerStepWriter: "callerStepWriter",
-		CallerProjectDaemon: "callerProjectDaemon", CallerPageOrBrokerToken: "callerPageOrBrokerToken",
-		CallerExclusionRosterReader: "callerExclusionRosterReader", CallerThePerson: "callerThePerson",
-		CallerPersonalCredential: "callerPersonalCredential", CallerAdmin: "callerAdmin",
-		CallerAdminApprove: "callerAdminApprove", CallerSettings: "callerSettings",
-		CallerSettingsOrController: "callerSettingsOrController", CallerBoxSession: "callerBoxSession",
-		CallerSessionMoveConsumer: "callerSessionMoveConsumer", CallerBrowserSignIn: "callerBrowserSignIn",
-		CallerProvenSession: "callerProvenSession", CallerPrivacyStore: "callerPrivacyStore",
-		CallerSignInPerson: "callerSignInPerson", CallerSignInApprove: "callerSignInApprove",
-		CallerReportSession: "callerReportSession", CallerReportDaemon: "callerReportDaemon",
-	}
-	if int(kind) < len(names) && names[kind] != "" {
-		return names[kind], true
-	}
-	return "", false
+	name := callerKindFactsOf(kind).name
+	return name, name != ""
 }
 
 // String is the kind's name, and a numbered name for a kind that Name does not name.
