@@ -8876,13 +8876,17 @@ type MainBlurLanding =
 
 function MainBlurOutline({
   landing,
+  navigation,
   targetPending,
 }: {
   readonly landing: MainBlurLanding;
+  readonly navigation: { navigate?: NavigateFunction };
   readonly targetPending: boolean;
 }): ReactNode {
   const acts = useFollowingReaderActs();
-  const { key } = useLocation();
+  const { key, pathname, search } = useLocation();
+  navigation.navigate = useNavigate();
+  const route = parseIssuePath(pathname, search);
   const first = node({ id: "head-a", type: "comment" });
   const addressed = node({ id: "head-b", type: "comment" });
   const question = node({ id: "ask-1", question: true, type: "ask", waiting: true });
@@ -8890,6 +8894,10 @@ function MainBlurOutline({
   if (landing === "the waiting question") children.push(question);
   if (!targetPending) children.push(addressed);
   const root = node({ children, id: KEY, type: "issue" });
+  const target =
+    landing === "the addressed comment" && route?.kind === "comment"
+      ? children.find((child) => child.id === route.id)
+      : undefined;
   return (
     <IssueTree
       addressActs={acts}
@@ -8919,7 +8927,7 @@ function MainBlurOutline({
       onEditing={() => {}}
       published={publishedTree(root)}
       readsSettled={!targetPending}
-      reveal={landing === "the addressed comment" && !targetPending ? [root, addressed] : undefined}
+      reveal={target === undefined ? undefined : [root, target]}
       root={root}
       rootRow
     />
@@ -8937,6 +8945,7 @@ function renderMainBlurOutline(landing: MainBlurLanding) {
       : `/issues/${KEY}/conversation`;
   const hold: { pending?: Promise<void>; set?: () => void } = {};
   const shell: { land?: (blurAfterFocus?: boolean) => void } = {};
+  const navigation: { navigate?: NavigateFunction } = {};
   const draw = (targetPending = false) => (
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={client}>
@@ -8949,7 +8958,11 @@ function renderMainBlurOutline(landing: MainBlurLanding) {
                   <ShellMain landing={shell}>
                     <Suspense fallback={<p data-testid="fallback">Loading</p>}>
                       <FollowingReaderActsProvider>
-                        <MainBlurOutline landing={landing} targetPending={targetPending} />
+                        <MainBlurOutline
+                          landing={landing}
+                          navigation={navigation}
+                          targetPending={targetPending}
+                        />
                       </FollowingReaderActsProvider>
                       <Suspending hold={hold} />
                     </Suspense>
@@ -8965,6 +8978,10 @@ function renderMainBlurOutline(landing: MainBlurLanding) {
   const view = render(draw());
   const main = view.getByTestId("page-main");
   return {
+    back: () =>
+      act(async () => {
+        await navigation.navigate?.(-1);
+      }),
     async comeBack(heldOn?: HTMLElement, { blurInShell = false, targetPending = false } = {}) {
       const pending = Promise.withResolvers<void>();
       await act(async () => {
@@ -8994,6 +9011,10 @@ function renderMainBlurOutline(landing: MainBlurLanding) {
       expect(document.activeElement).toBe(blurInShell ? document.body : (heldOn ?? main));
     },
     drawTarget: () => act(async () => view.rerender(draw())),
+    follow: (to: string) =>
+      act(async () => {
+        await navigation.navigate?.(to);
+      }),
     main,
     unmount() {
       view.unmount();
@@ -9144,6 +9165,73 @@ test.each(["in the shell effect", "before the addressed row is drawn"] as const)
     }
   }
 );
+
+test.each([
+  [
+    "a blur on the return to the addressed comment ends only that following: following B lands, and Back to A lands again",
+    false,
+  ],
+  [
+    "a blur while the addressed comment is pending does not stop a following to another drawn comment",
+    true,
+  ],
+] as const)("%s", async (_name, targetPending) => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const frames = framesByHand();
+  const page = renderMainBlurOutline("the addressed comment");
+  const { main } = page;
+  const addressA = "head-b";
+  const addressB = "head-a";
+  try {
+    const tree = main.querySelector('[role="tree"]');
+    expect(tree).not.toBeNull();
+    await frames.run();
+    await frames.run();
+    expect(focusedRow(main), "the initial address A did not land").toBe(addressA);
+
+    for (const blur of [false, true]) {
+      await user.keyboard("{Shift}");
+      await page.comeBack(undefined, { targetPending });
+      expect(main.querySelector('[role="tree"]')).toBe(tree);
+      if (targetPending) {
+        expect(rowsFor(main, addressA), "address A was already drawn").toHaveLength(0);
+        expect(rowsFor(main, addressB), "address B was also pending").toHaveLength(1);
+      }
+      if (blur) {
+        act(() => main.blur());
+        expect(document.activeElement).toBe(document.body);
+      }
+      await frames.run();
+      await frames.run();
+      if (blur) {
+        expect(document.activeElement).toBe(document.body);
+      } else if (targetPending) {
+        expect(document.activeElement).toBe(main);
+      } else {
+        expect(focusedRow(main), "returning without blur did not land on A").toBe(addressA);
+      }
+
+      await page.follow(buildIssuePath({ id: addressB, key: KEY, kind: "comment" }));
+      await frames.run();
+      await frames.run();
+      expect(main.querySelector('[role="tree"]')).toBe(tree);
+      expect(focusedRow(main), `following address B did not land (blur: ${blur})`).toBe(addressB);
+
+      if (targetPending) await page.drawTarget();
+      await page.back();
+      await frames.run();
+      await frames.run();
+      expect(main.querySelector('[role="tree"]')).toBe(tree);
+      expect(focusedRow(main), `Back from B did not land on A (blur: ${blur})`).toBe(addressA);
+    }
+  } finally {
+    page.unmount();
+    frames.restore();
+    names.mockRestore();
+  }
+});
 
 async function mainRedrawOpensNothing(before: "no act" | "a key"): Promise<void> {
   setViewport(1440);

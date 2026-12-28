@@ -481,12 +481,11 @@ export function IssueTree({
         : rowKeyOf(first);
 
   const opening = useRef<{
-    blurred?: boolean;
+    blurredIn?: string;
     done: boolean;
     failed?: boolean;
     from?: HTMLElement;
     landing?: { readonly from: Element | null; readonly signal: AbortSignal };
-    landingKey?: string;
     lost?: boolean;
     next?: { readonly frame: number; readonly row: HTMLElement };
     placed?: string;
@@ -503,11 +502,13 @@ export function IssueTree({
   const targetId = target?.id;
   const following = useFollowing();
   useEffect(() => {
-    if (landingKey === undefined || targetId === undefined || !focusReveal) return;
     const arrived = opening.current;
-    arrived.landingKey ??= landingKey;
+    if (arrived.blurredIn !== undefined && arrived.blurredIn !== following) {
+      arrived.blurredIn = undefined;
+    }
+    if (landingKey === undefined || targetId === undefined || !focusReveal) return;
     const held = taken.current?.key === landingKey ? taken.current : undefined;
-    if (held === undefined && arrived.blurred === true && arrived.landingKey === landingKey) return;
+    if (held === undefined && arrived.blurredIn !== undefined) return;
     const loose = focusIsLoose(body.current);
     if (held !== undefined && (held.acts.signal.aborted || !loose)) return;
     const selector =
@@ -540,6 +541,7 @@ export function IssueTree({
     addressActs,
     arrival,
     focusReveal,
+    following,
     landingKey,
     landingReport,
     reportHere,
@@ -596,7 +598,7 @@ export function IssueTree({
         if (held.from === undefined || event.target !== held.from) return;
         if (event.relatedTarget !== null || document.activeElement === held.from) return;
         held.from = undefined;
-        held.blurred = true;
+        held.blurredIn = arrivedFor.current;
         held.done = true;
         if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
         held.next = undefined;
