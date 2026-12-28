@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 const migrationsPath = "packages/envoy/internal/dispatch/store/migrations"
@@ -23,96 +26,13 @@ const mainRef = "refs/remotes/origin/main"
 
 const driverPath = "packages/envoy/internal/dispatch/store/cmd/baselinedriver"
 
-const driverMain = `// Command baselinedriver migrates, with this commit's runner, the database whose URL is the first
-// line of its standard input.
-package main
+//go:embed driver_main.go.txt
+var driverMain string
 
-import (
-	"bufio"
-	"context"
-	"fmt"
-	"os"
-	"strings"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-)
-
-func main() {
-	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "baselinedriver: read the database's URL from standard input:", err)
-		os.Exit(2)
-	}
-	ctx := context.Background()
-	database, err := store.Open(ctx, strings.TrimSuffix(line, "\n"))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "baselinedriver:", err)
-		os.Exit(1)
-	}
-	if err := database.Migrate(ctx); err != nil {
-		fmt.Fprintln(os.Stderr, "baselinedriver:", err)
-		os.Exit(1)
-	}
-}
-`
-
-const sourceDriverMain = `package main
-
-import (
-	"bufio"
-	"context"
-	"encoding/json"
-	"fmt"
-	"os"
-	"strings"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-)
-
-func main() {
-	if len(os.Args) == 2 && os.Args[1] == "--applied-texts" {
-		set, err := store.EmbeddedMigrations()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "baselinedriver:", err)
-			os.Exit(1)
-		}
-		applied := make(map[int]string, len(set))
-		for _, m := range set {
-			applied[m.Version] = m.AppliedChecksum()
-		}
-		if err := json.NewEncoder(os.Stdout).Encode(applied); err != nil {
-			fmt.Fprintln(os.Stderr, "baselinedriver:", err)
-			os.Exit(1)
-		}
-		return
-	}
-	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "baselinedriver: read the database's URL from standard input:", err)
-		os.Exit(2)
-	}
-	ctx := context.Background()
-	database, err := store.Open(ctx, strings.TrimSuffix(line, "\n"))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "baselinedriver:", err)
-		os.Exit(1)
-	}
-	if err := database.Migrate(ctx); err != nil {
-		fmt.Fprintln(os.Stderr, "baselinedriver:", err)
-		os.Exit(1)
-	}
-}
-`
+//go:embed source_driver_main.go.txt
+var sourceDriverMain string
 
 var driverBuildMu sync.Mutex
-
-func buildDriver(ctx context.Context, repo, commit, dir string) (string, error) {
-	return buildDriverMain(ctx, repo, commit, dir, driverMain, "auto")
-}
-
-func buildSourceDriver(ctx context.Context, repo, commit, dir string) (string, error) {
-	return buildDriverMain(ctx, repo, commit, dir, sourceDriverMain, "auto")
-}
 
 func buildDriverMain(ctx context.Context, repo, commit, dir, main, toolchain string) (string, error) {
 	driverBuildMu.Lock()
@@ -143,8 +63,21 @@ func buildDriverMain(ctx context.Context, repo, commit, dir, main, toolchain str
 }
 
 func runDriver(ctx context.Context, driver, databaseURL string) error {
+	bare, password, given, err := pgdsn.WithoutPassword(databaseURL)
+	if err != nil {
+		return err
+	}
 	cmd := exec.CommandContext(ctx, driver)
-	cmd.Stdin = strings.NewReader(databaseURL + "\n")
+	if given {
+		env := cmd.Environ()
+		for _, entry := range env {
+			if strings.HasPrefix(entry, "PGSERVICE=") {
+				return errors.New("the driver refused a URL password with PGSERVICE set (the URL is not printed)")
+			}
+		}
+		cmd.Env = append(env, "PGPASSWORD="+password)
+	}
+	cmd.Stdin = strings.NewReader(bare + "\n")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("the driver did not migrate the database: %w\n%s", err, out)
 	}

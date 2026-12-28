@@ -12,12 +12,15 @@ admin=${INBOX_SPEED_ADMIN_URL:?INBOX_SPEED_ADMIN_URL must name a superuser login
 : "${PGPASSWORD:?PGPASSWORD is the password the role legion_test gets}"
 reader=inbox-reader@example.com
 root=$(git rev-parse --show-toplevel)
+# shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
+. "$root/packages/envoy/scripts/lib/pg-url.sh"
 
-sql() { psql "$admin" -v ON_ERROR_STOP=1 -qAtc "$1"; }
+sql() { pg_url_run "$admin" psql -v ON_ERROR_STOP=1 -qAtc "$1"; }
 port=$(sql "select inet_server_port()")
 
 if [ -z "$(sql "select 1 from pg_roles where rolname = 'legion_test'")" ]; then
-  sql "create role legion_test login superuser password '$PGPASSWORD'"
+  printf "create role legion_test login superuser password '%s'\n" "$PGPASSWORD" |
+    pg_url_run "$admin" psql -v ON_ERROR_STOP=1 -qAt
 fi
 seed_url="postgres://legion_test@127.0.0.1:$port/inbox_seed?sslmode=disable"
 if [ -z "$(sql "select 1 from pg_database where datname = 'inbox_seed'")" ]; then

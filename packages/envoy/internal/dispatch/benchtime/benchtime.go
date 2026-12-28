@@ -14,7 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const DatabaseURLEnv = "DISPATCH_BENCH_DATABASE_URL"
@@ -90,7 +91,8 @@ func OpenStore(t *testing.T, databaseURL string) *store.Store {
 		t.Fatalf("open the measurement database: %v", err)
 	}
 	t.Cleanup(database.Pool.Close)
-	return storetest.WithTestDeadline(t, database)
+	database.SetLockingDeadlineForTest(pgmigrate.DeadlineForTest(testwait.GiveUpAt(t)))
+	return database
 }
 
 func (r *Runner) Subjects() Subjects { return r.subjects }

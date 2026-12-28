@@ -45,6 +45,15 @@ func holdTimelineRefreshes(t *testing.T, store *telemetrytest.Store) {
 	}
 }
 
+func stopRefreshes(t *testing.T, store *telemetrytest.Store, views ...string) {
+	t.Helper()
+	for _, view := range views {
+		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM STOP VIEW events."+view); err != nil {
+			t.Fatalf("stop events.%s's refresh: %v", view, err)
+		}
+	}
+}
+
 func runRefreshable(t *testing.T, store *telemetrytest.Store, view string) {
 	t.Helper()
 	admin := store.Client(telemetrytest.Admin)
@@ -455,12 +464,7 @@ FROM (SELECT number AS n FROM numbers(%[1]d)) ARRAY JOIN [0, 1] AS later`, issue
 func TestTimelineHistoryAndCredits(t *testing.T) {
 	store := migratedStore(t)
 	// The cases read live views and the insert-triggered change feed, not refreshed rows.
-	admin := store.Client(telemetrytest.Admin)
-	for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciDue} {
-		if err := admin.Exec(t.Context(), "SYSTEM STOP VIEW events."+view); err != nil {
-			t.Fatalf("stop events.%s's refresh: %v", view, err)
-		}
-	}
+	stopRefreshes(t, store, timelineRefresh, timelineReconcile, ciRefresh, ciDue)
 	t.Run("TestALiveDispatchEventOutranksItsHistoryCopy", func(t *testing.T) {
 		liveDispatchEventOutranksItsHistoryCopy(t, store)
 	})
