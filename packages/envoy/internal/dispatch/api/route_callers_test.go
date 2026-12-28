@@ -42,7 +42,7 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 			kinds := map[string]int{}
 			for _, route := range routes {
 				declared[route.Method+" "+route.Pattern] = true
-				kinds[route.Caller.Kind.String()]++
+				kinds[callerKindName(route.Caller.Kind)]++
 				t.Logf("%s %s: %s", route.Method, route.Pattern, ruleText(route.Caller))
 			}
 			mux := &routing.RecordingMux{}
@@ -75,7 +75,7 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 }
 
 func ruleText(rule callerRule) string {
-	text := rule.Kind.String()
+	text := callerKindName(rule.Kind)
 	if scopes := callerRuleScopes(rule); len(scopes) > 0 {
 		text += " (scopes " + strings.Join(scopes, ", ") + ")"
 	}
@@ -206,18 +206,18 @@ func TestEveryKindStatesTheFactsTheRouterReadsOfIt(t *testing.T) {
 	names := map[string]CallerKind{}
 	for value := range 256 {
 		kind := CallerKind(value)
-		name, declared := kind.Name()
 		facts := callerKindFactsOf(kind)
+		name := facts.name
 		switch {
 		case kind == callerUndeclared:
 			continue
-		case !declared:
+		case name == "":
 			if facts.auth != "" {
-				t.Errorf("kind %d states its facts and has no name of its own: String() is %q", value, kind.String())
+				t.Errorf("kind %d states its facts and has no name of its own: callerKindName gives %q", value, callerKindName(kind))
 			}
 			continue
-		case name != kind.String():
-			t.Errorf("kind %d is named %s and its String() is %q", value, name, kind.String())
+		case name != callerKindName(kind):
+			t.Errorf("kind %d is named %s and callerKindName gives %q", value, name, callerKindName(kind))
 		}
 		if lack := facts.lacks(); lack != "" {
 			t.Errorf("%s %s", name, lack)
@@ -230,8 +230,8 @@ func TestEveryKindStatesTheFactsTheRouterReadsOfIt(t *testing.T) {
 	if len(names) == 0 {
 		t.Fatal("route_callers.go declares no kind of caller rule past callerUndeclared")
 	}
-	if undeclared := CallerKind(250); undeclared.String() != "callerKind(250)" {
-		t.Errorf("an undeclared kind is named %q, want the numbered name callerKind(250)", undeclared.String())
+	if undeclared := callerKindName(250); undeclared != "callerKind(250)" {
+		t.Errorf("an undeclared kind is named %q, want the numbered name callerKind(250)", undeclared)
 	}
 	refuses := func(*server, *http.Request, model.Actor, bool) bool { return true }
 	for _, partial := range []struct {
@@ -704,7 +704,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		}
 		served := rule.served
 		for _, c := range rule.cases {
-			t.Run(route.Caller.Kind.String()+"/"+rule.route+"/"+c.why, func(t *testing.T) {
+			t.Run(callerKindName(route.Caller.Kind)+"/"+rule.route+"/"+c.why, func(t *testing.T) {
 				t.Parallel()
 				reached := 0
 				var received []byte
