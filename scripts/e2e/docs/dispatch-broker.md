@@ -13,7 +13,7 @@
   `WriteHandoff` is refused 403 `HANDOFF_FORBIDDEN`: only the issue's own-project daemon with its broker token writes its step handoff.
   `OutageJoin` and `OutageEnd` are refused 403 `PROJECT_SCOPE`: that project's outage endpoint takes that project's token.
   `PostNoticeComment` posts raw marker-bearing text and bounded artifact-refusal metadata as the issue's own-project daemon.
-  The project Q control is refused 403 `PROJECT_SCOPE` on project P's issue because the notice route accepts only P's proven daemon there.
+  The project Q control is refused 403 `NOTICE_DAEMON_REQUIRED` on project P's issue, since that token's session is no daemon's.
   An upload into another session's conversation is refused 403 `SESSION_SCOPE`;
   and `TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession`, under the tmux runtime with `dispatch_token_broker` on a tmux server of its own: the managing architect's pane runs `dispatch issue-update --status todo` on a triage child of its Legion root in a project under Dispatch's parent-status rule, and Dispatch accepts it as the pane's own session, which the daemon registered at the broker with a key of the pane's own; the same move with the shared bearer is refused 403 `STATUS_WRITE_NOT_PERMITTED`, and with another pane's key the broker trades nothing;
 
