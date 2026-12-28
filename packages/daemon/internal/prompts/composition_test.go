@@ -176,6 +176,7 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 		}
 		return string(body)
 	}
+	reviewType := plan.BuiltinRoles()[string(claim.RoleReviewer)].Type
 	for _, review := range reviews {
 		t.Run(string(review), func(t *testing.T) {
 			composer, err := newComposer(t.TempDir(), source, review)
@@ -190,7 +191,7 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			var stepText strings.Builder
-			for _, path := range composer.ComposeStep(plan.TypeReview, promptFile).RolePromptPaths {
+			for _, path := range composer.ComposeStep(reviewType, promptFile).RolePromptPaths {
 				stepText.WriteString(read(t, []string{path}, nil))
 				stepText.WriteByte('\n')
 			}

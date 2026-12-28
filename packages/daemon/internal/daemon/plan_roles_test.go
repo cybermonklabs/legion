@@ -21,20 +21,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 const (
-	planProber            claim.Role = "prober"
-	planProberModel                  = "prober-model"
-	planProberPrompt                 = "# Prober\n\nProbe the change."
-	planFuzzer            claim.Role = "fuzzer"
-	planFuzzerPrompt                 = "# Fuzzer\n\nFuzz the change."
-	planFuzzerFile                   = "---\ntype: testing\nmodel: " + planProberModel + "\n---\n" + planFuzzerPrompt + "\n"
-	planPodPartMarker                = "FIXTURE_PLAN_POD_PART"
-	planTestingPartMarker            = "FIXTURE_PLAN_TESTING_PART"
-	planCommonPartMarker             = "FIXTURE_PLAN_COMMON_PART"
+	planProber           claim.Role = "prober"
+	planProberModel                 = "prober-model"
+	planProberPrompt                = "# Prober\n\nProbe the change."
+	planFuzzer           claim.Role = "fuzzer"
+	planFuzzerPrompt                = "# Fuzzer\n\nFuzz the change."
+	planFuzzerFile                  = "---\ntype: testing\nmodel: " + planProberModel + "\n---\n" + planFuzzerPrompt + "\n"
+	planPodPartMarker               = "FIXTURE_PLAN_POD_PART"
+	planCommonPartMarker            = "FIXTURE_PLAN_COMMON_PART"
 )
 
 const planRolesMigration = "_plan_roles.up.sql"
@@ -142,10 +142,14 @@ func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
 	r := newPlanRolesRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 5,
 		servingRoleFile(planFuzzer, func() string { return *fuzzerFile.Load() }))
 	writeRolePartFixture(t, r.cfg.StateDir, "pod.md", planPodPartMarker)
-	writeRolePartFixture(t, r.cfg.StateDir, "tester.md", planTestingPartMarker)
+	typed := markBuiltinRoleParts(t, r.cfg.StateDir)
+	testingPart := typed[stepplan.TypeTesting]
+	if testingPart == "" {
+		t.Fatal("the built-in role catalog declares no testing prompt part")
+	}
 	writeRolePartFixture(t, r.cfg.StateDir, "common.md", planCommonPartMarker)
 	walkTestingRole := func(role claim.Role, prompt string) error {
-		return r.walkImplementerThen(role, planProberModel, planPodPartMarker, planTestingPartMarker, prompt, planCommonPartMarker)
+		return r.walkImplementerThen(role, planProberModel, planPodPartMarker, testingPart, prompt, planCommonPartMarker)
 	}
 	runs, otherModel, noBlock, fromFile, pinned := r.issues[0].key, r.issues[1].key, r.issues[2].key, r.issues[3].key, r.issues[4].key
 
@@ -319,10 +323,32 @@ func (r *planRolesRig) walkImplementerThen(role claim.Role, model string, prompt
 	return nil
 }
 
+func markBuiltinRoleParts(t *testing.T, stateDir string) map[stepplan.Type]string {
+	t.Helper()
+	roles := stepplan.BuiltinRoles()
+	markers := make(map[stepplan.Type]string)
+	for _, name := range prompts.ComposedRoles() {
+		role, ok := roles[string(name)]
+		if !ok {
+			continue
+		}
+		marker := "FIXTURE_BUILTIN_ROLE_" + string(name)
+		writeRolePartFixture(t, stateDir, string(name)+".md", marker)
+		markers[role.Type] = marker
+	}
+	return markers
+}
+
 func writeRolePartFixture(t *testing.T, stateDir, name, marker string) {
 	t.Helper()
 	path := filepath.Join(stateDir, "prompts", "roles", name)
-	if err := os.WriteFile(path, []byte(marker+"\n"), 0o600); err != nil {
-		t.Fatalf("write the role prompt fixture %s: %v", path, err)
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0)
+	if err != nil {
+		t.Fatalf("open the daemon's prompt part %s: %v", path, err)
+	}
+	_, writeErr := file.WriteString(marker + "\n")
+	closeErr := file.Close()
+	if writeErr != nil || closeErr != nil {
+		t.Fatalf("write the role prompt fixture %s: write: %v, close: %v", path, writeErr, closeErr)
 	}
 }

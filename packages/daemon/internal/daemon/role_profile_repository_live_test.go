@@ -56,28 +56,24 @@ const (
 	roleProfileAddedType = "curation"
 	typedRolePod         = "ROLE_PROFILE_FIXTURE_POD"
 	typedRoleCommon      = "ROLE_PROFILE_FIXTURE_COMMON"
-	typedRolePlanning    = "ROLE_PROFILE_FIXTURE_MAKE_A_PLAN"
-	typedRoleWriting     = "ROLE_PROFILE_FIXTURE_WRITE_THE_CHANGE"
-	typedRoleTesting     = "ROLE_PROFILE_FIXTURE_EXERCISE_THE_CHANGE"
-	typedRoleReview      = "ROLE_PROFILE_FIXTURE_REVIEW_THE_CHANGE"
 )
 
-var typedRepositoryRoles = []struct {
+type typedRepositoryRole struct {
 	name string
 	typ  stepplan.Type
-	part string
-}{
-	{name: "outliner", typ: "planning", part: typedRolePlanning},
-	{name: "builder", typ: "implementation", part: typedRoleWriting},
-	{name: "prober", typ: "testing", part: typedRoleTesting},
-	{name: "critic", typ: "review", part: typedRoleReview},
-	{name: "designer", typ: "design"},
-	{name: "curator", typ: roleProfileAddedType},
+}
+
+func typedRepositoryRoles() []typedRepositoryRole {
+	var roles []typedRepositoryRole
+	for _, typ := range append(stepplan.BuiltinTypes(), roleProfileAddedType) {
+		roles = append(roles, typedRepositoryRole{name: "custom-" + string(typ), typ: typ})
+	}
+	return roles
 }
 
 func typedRepositoryRoleLaunches() []roleProfileRole {
-	roles := make([]roleProfileRole, 0, len(typedRepositoryRoles))
-	for i, role := range typedRepositoryRoles {
+	var roles []roleProfileRole
+	for i, role := range typedRepositoryRoles() {
 		roles = append(roles, roleProfileRole{slug: role.name, issue: i + 1, role: claim.Role(role.name), row: string(role.typ), phase: phase.Step})
 	}
 	return roles
@@ -92,18 +88,19 @@ func TestRepositoryRolesSendTheirTypedPartsInTheFirstRequestLive(t *testing.T) {
 	defer l.stop()
 	r.check(l.spec.name+"-boot", l.boot)
 
-	parts := []struct{ file, marker string }{
-		{"pod.md", typedRolePod},
-		{"planner.md", typedRolePlanning},
-		{"implementer.md", typedRoleWriting},
-		{"tester.md", typedRoleTesting},
-		{"reviewer.md", typedRoleReview},
-		{"common.md", typedRoleCommon},
-	}
-	for _, part := range parts {
-		writeRolePartFixture(t, l.stateDir, part.file, part.marker)
-	}
-	for _, role := range typedRepositoryRoles {
+	writeRolePartFixture(t, l.stateDir, "pod.md", typedRolePod)
+	writeRolePartFixture(t, l.stateDir, "common.md", typedRoleCommon)
+	parts := markBuiltinRoleParts(t, l.stateDir)
+	for _, role := range typedRepositoryRoles() {
+		part := parts[role.typ]
+		switch role.typ {
+		case stepplan.TypeDesign, roleProfileAddedType:
+			part = ""
+		default:
+			if part == "" {
+				t.Fatalf("the built-in role catalog declares no %s prompt part", role.typ)
+			}
+		}
 		w := l.claim(role.name)
 		r.check(l.spec.name+"-"+string(role.typ), func(c *roleProfileCheck) {
 			l.release(w)
@@ -111,7 +108,7 @@ func TestRepositoryRolesSendTheirTypedPartsInTheFirstRequestLive(t *testing.T) {
 			if first := w.first(); first != nil {
 				system := first.req.systemText()
 				position := -1
-				for _, marker := range []string{typedRolePod, role.part, r.repoRoleMarker(w.role), typedRoleCommon} {
+				for _, marker := range []string{typedRolePod, part, r.repoRoleMarker(w.role), typedRoleCommon} {
 					if marker == "" {
 						continue
 					}
@@ -125,9 +122,9 @@ func TestRepositoryRolesSendTheirTypedPartsInTheFirstRequestLive(t *testing.T) {
 					}
 					position = at
 				}
-				for _, part := range parts[1 : len(parts)-1] {
-					if part.marker != role.part && strings.Contains(system, part.marker) {
-						c.failFor(w, "the first request holds the unrelated fixture marker %q (%s)", part.marker, first.file)
+				for _, marker := range parts {
+					if marker != part && strings.Contains(system, marker) {
+						c.failFor(w, "the first request holds the unrelated fixture marker %q (%s)", marker, first.file)
 					}
 				}
 			}
@@ -341,7 +338,7 @@ func (r *roleProfileRun) copyFiles(served roleProfileCopy) map[string]string {
 		}
 		return files
 	case served == roleProfileCopyTyped:
-		for _, role := range typedRepositoryRoles {
+		for _, role := range typedRepositoryRoles() {
 			path := roleProfileRoleFiles + "/" + role.name + ".md"
 			files[path] = fmt.Sprintf("---\ntype: %s\n---\n# %s\n", role.typ, r.repoRoleMarker(claim.Role(role.name)))
 		}

@@ -107,7 +107,9 @@ Each `--control` removes a behavior that the normal proof requires:
 
 The `unfiltered-community-skills` control installs a scratch-built plugin but reads expectations from the unchanged checkout.
 No community extension runs.
-The script requires a nonzero driver result and the named `FAIL` line for each control.
+The script requires a nonzero driver result for each control.
+For `typed-part-omitted`, it checks the six requests and their failures in `report.json`.
+For the other controls, it checks for the named `FAIL` line.
 No comparison with an old prompt system runs.
 
 The package-removal observation runs in the normal tmux proof, not as a daemon role or a separately mutated driver.

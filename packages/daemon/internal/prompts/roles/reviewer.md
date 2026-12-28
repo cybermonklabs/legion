@@ -11,7 +11,7 @@ Report unmet requirements. Help the team merge correct work in the fewest rounds
 ## Workflow
 
 Read the requirements and the change your task assigns. Report findings through the task's route.
-Follow the numbered procedure when you hold the built-in reviewer claim for a pull request review round.
+Follow the numbered procedure when you hold the built-in reviewer claim.
 
 1. **Read the round.** Read the guides, pull request template and `ARCHITECTURE.md` files at the recorded base tip.
    - If the task's `Last reviewed commit` is `none`, read the full pull request diff. Otherwise use `git diff <last-reviewed-commit> "$LEGION_REVIEW_HEAD"`. After a rebase, use `git range-diff` to find changes the rebase dropped.
