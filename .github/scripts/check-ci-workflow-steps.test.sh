@@ -63,6 +63,8 @@ base_step='      - name: Find the comparison base
         run: echo base'
 divide_step='      - name: Divide the selection into parts
         run: echo divide'
+selector_trace_step='      - name: Capture selector cache access
+        run: echo capture'
 keep_step='      - name: Keep the selection for the parts
         run: echo keep'
 fetch_step="      - name: Fetch the run's selection
@@ -76,7 +78,7 @@ build_step='      - name: Build and test
 docker_step='      - name: Start isolated test Docker
         run: |
           settings=$(bash bazel/tools/test-docker.sh)'
-select_steps=$(steps "$checkout_step" "$base_step" "$divide_step" "$keep_step")
+select_steps=$(steps "$checkout_step" "$base_step" "$divide_step" "$selector_trace_step" "$keep_step")
 
 permitted_input="restore-repository-cache: 'false'"
 shared_input="bazel-diff: 'true'"
@@ -174,10 +176,14 @@ run_check "$(pair no-take "$ci_steps" "$cache_no_take")"
 check "a part that takes no targets fails" "$(is "$status" 1)"
 check "counts it" \
   "$(contains "$out" "::error::.github/workflows/main-cache.yaml: job main-cache has 0 steps named 'Take this part of the selection', not 1")"
-run_check "$(pair no-divide "$ci_steps" "$cache_steps" "$(steps "$checkout_step" "$base_step" "$keep_step")")"
+run_check "$(pair no-divide "$ci_steps" "$cache_steps" "$(steps "$checkout_step" "$base_step" "$selector_trace_step" "$keep_step")")"
 check "a selection that is not divided fails" "$(is "$status" 1)"
 check "counts it" \
   "$(contains "$out" "::error::.github/workflows/main-cache.yaml: job select has 0 steps named 'Divide the selection into parts', not 1")"
+run_check "$(pair no-selector-trace "$ci_steps" "$cache_steps" "$(steps "$checkout_step" "$base_step" "$divide_step" "$keep_step")")"
+check "a selector without capture fails the workflow comparison" "$(is "$status" 1)"
+check "the missing selector trace step is named" \
+  "$(contains "$out" "::error::.github/workflows/main-cache.yaml: job select has 0 steps named 'Capture selector cache access', not 1")"
 
 echo "case: another setting of the setup-bazel step differing is refused"
 ci_setup_if=$(steps "$base_step" "$checkout_step" \
@@ -208,10 +214,10 @@ select_only='      - name: Select affected targets with bazel-diff
 ci_selecting=$(steps "$base_step" "$checkout_step" "$select_only" \
   "$(setup_step "$permitted_input" "$shared_input")" "$docker_step" "$build_step")
 run_check "$(pair select-only "$ci_selecting" "$cache_steps" \
-  "$(steps "$checkout_step" "$base_step" "$select_only" "$divide_step" "$keep_step")")"
+  "$(steps "$checkout_step" "$base_step" "$select_only" "$divide_step" "$selector_trace_step" "$keep_step")")"
 check "exits 0" "$(is "$status" 0)"
 run_check "$(pair select-differs "$ci_selecting" "$cache_steps" \
-  "$(steps "$checkout_step" "$base_step" "${select_only/echo select/echo all}" "$divide_step" "$keep_step")")"
+  "$(steps "$checkout_step" "$base_step" "${select_only/echo select/echo all}" "$divide_step" "$selector_trace_step" "$keep_step")")"
 check "fails" "$(is "$status" 1)"
 check "names the job and the step" \
   "$(contains "$out" "$(differs select 'Select affected targets with bazel-diff')")"

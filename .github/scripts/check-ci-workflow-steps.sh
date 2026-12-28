@@ -12,7 +12,7 @@ CI = ".github/workflows/ci.yaml"
 MAIN_CACHE = ".github/workflows/main-cache.yaml"
 OWN_BASE = "Find the comparison base"
 MAIN_CACHE_JOBS = {
-    "select": {OWN_BASE, "Divide the selection into parts", "Keep the selection for the parts"},
+    "select": {OWN_BASE, "Divide the selection into parts", "Capture selector cache access", "Keep the selection for the parts"},
     "main-cache": {"Fetch the run's selection", "Take this part of the selection"},
 }
 SETUP_BAZEL = "./.github/actions/setup-bazel"
