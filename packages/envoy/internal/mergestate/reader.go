@@ -228,10 +228,6 @@ func (r *Reader) resolveTopic(ctx context.Context, b Bucket, scope *passScope, r
 					current.InstallationRetries = max(current.InstallationRetries, rec.InstallationRetries)
 					// The repositories the listing found may be the ones the topic's event added, so a
 					// read of them needs a token minted after that event, as the topic's call did.
-					current.InstallSeq = max(current.InstallSeq, claim.InstallSeq)
-					if held || !need {
-						current.heldFreshToken(claim)
-					}
 					for _, session := range rec.Observed {
 						if !slices.Contains(current.Observed, session) {
 							current.Observed = append(current.Observed, session)
