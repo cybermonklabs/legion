@@ -60,9 +60,12 @@ Outside a pod, sessions in their own process, such as `codex --no-daemon` or `co
 In a registered pod only the app server of the Codex whose process ID the launcher puts in `CODEX_ENVOY_POD_REGISTRATION_PID` registers with Envoy and takes messages from the NATS hub, even when the app server runs inside the Codex terminal process.
 It uses `AGENT_SESSION_OMP_ID` to sign in through Cipher, as do the Codex hooks and the `dispatch` tool, including in a second Codex process.
 One loaded thread receives the pod's messages at a time; its Codex id still selects its transcript, inbox and delivery into Codex.
-Codex asks again for each new version of the plugin. When Codex installs a new version, it deletes
-the old version's directory; a session started from the old version keeps its Envoy and `dispatch`
-tools, but Codex runs none of its hooks again, so restart that session.
+Codex asks again for each new version of the plugin. When Codex installs a newer version, it deletes
+the old version's directory, and a session started from the old version puts it back within a second
+or two, so the hooks of a turn that is running go on. A terminal session starts its next turn on the
+newer version: approve the new hooks in that session, or restart it. After you remove the plugin or
+install an older version, restart each running session: it keeps its Envoy and `dispatch` tools, but
+Codex runs none of its hooks again.
 
 ```bash
 codex plugin marketplace add cybermonklabs/legion
