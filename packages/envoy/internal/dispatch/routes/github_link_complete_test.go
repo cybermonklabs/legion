@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -119,7 +120,7 @@ func newLinkCompletionRigOn(t *testing.T, github *linkGitHub, wire func(*pgxpool
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}
-	handler, background := New(ctx, roles.All)
+	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	return linkCompletionRig{
 		handler:     handler,

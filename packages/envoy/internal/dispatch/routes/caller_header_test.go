@@ -113,7 +113,7 @@ func newCallerRig(t *testing.T) *callerRig {
 		t.Fatalf("build context: %v", err)
 	}
 	mux := &routing.RecordingMux{}
-	_, background := mount(ctx, mux, roles.All)
+	_, background := mountOn(ctx, mux, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	for _, login := range []string{callerAlice, callerBob, callerCarol} {
 		if err := people.Record(t.Context(), login); err != nil {
