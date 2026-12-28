@@ -1,8 +1,10 @@
 import {
   githubNamedOnlyKind,
   legacyAgentSubject,
+  perSessionForm,
   topicForms,
   topicNamesGithubKind,
+  underPerSessionFormPrefix,
 } from "@legion/contracts";
 import { z } from "zod";
 import {
@@ -236,7 +238,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const monotonic = options.monotonic ?? (() => performance.now());
   const repeat = options.every ?? every;
   const ownSubject = legacyAgentSubject(sessionID);
-  const ownsSubject = (subject: string): boolean => topicForms(subject).includes(ownSubject);
+  const ownsSubject = (subject: string): boolean =>
+    topicForms(subject).includes(ownSubject) || perSessionForm(subject)?.session === sessionID;
 
   const receiver = `receipt-v1-${crypto.randomUUID()}.`;
   let currentEpoch: ConsumerEpoch = { id: receiver + crypto.randomUUID(), startedAt: now() };
@@ -363,6 +366,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   };
 
   const reachedThrough = (topics: Iterable<string>, frame: HeldFrame): boolean => {
+    if (underPerSessionFormPrefix(frame.subject)) return false;
     const forms = topicForms(frame.subject);
     const namedOnly = forms.map(githubNamedOnlyKind).find((kind) => kind !== undefined);
     for (const topic of topics) {
