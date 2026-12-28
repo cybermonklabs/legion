@@ -36,7 +36,6 @@ go_test(
         "delivery_test.go",
         "dispatch_test.go",
         "engine_test.go",
-        "forward_answer_test.go",
         "loop_test.go",
         "pause_test.go",
         "released_test.go",

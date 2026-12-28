@@ -199,7 +199,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		clock: clk,
 		answer: &answerer{issuer: issuer, xkey: xkey, account: account, deps: deps, services: settings.Services, decide: decide,
 			clock: clk, refusalWork: rs.refusalWork, drops: &drops{}, hub: newHubClock(),
-			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}},
+			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}, unread: &tally{clock: clk}},
 		slots:      make(chan struct{}, rs.slots),
 		delivered:  make(chan struct{}),
 		done:       make(chan struct{}),
@@ -334,6 +334,7 @@ type answerer struct {
 	refusalWork                 func()
 	drops                       *drops
 	dropped, refusals, failures *tally
+	unread                      *tally
 	hub                         *hubClock
 }
 
@@ -394,6 +395,7 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 		UserNkey: claims.UserNkey, ServerID: claims.Server.ID,
 		Nonce: claims.ClientInformation.Nonce, Token: claims.ConnectOptions.Token, Sig: claims.ConnectOptions.SignedNonce,
 		User: claims.ConnectOptions.Username, Password: claims.ConnectOptions.Password, Host: claims.ClientInformation.Host,
+		ClientName: claims.ConnectOptions.Name,
 		ServerTags: claims.Server.Tags,
 	}
 	kind := credentialKind(req)
@@ -427,6 +429,9 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 			}
 			return detail
 		})
+	}
+	if decision.UnreadAuthority != nil {
+		a.unread.add("unread_authority", func() string { return decision.Name + ": " + decision.UnreadAuthority.Error() })
 	}
 }
 

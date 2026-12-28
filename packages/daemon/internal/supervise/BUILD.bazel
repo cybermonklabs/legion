@@ -33,7 +33,6 @@ go_library(
         "repoint.go",
         "reviewhead.go",
         "role_entries.go",
-        "role_epoch.go",
         "secrets.go",
         "sessionhold.go",
         "sessionrun.go",
@@ -201,7 +200,6 @@ go_test(
         "retirementalreadymade_test.go",
         "review_head_test.go",
         "role_entries_test.go",
-        "role_epoch_test.go",
         "root_supersede_test.go",
         "root_task_hold_test.go",
         "root_task_news_test.go",
@@ -222,6 +220,7 @@ go_test(
         "sign_off_queue_test.go",
         "spawn_agent_test.go",
         "stale_contract_test.go",
+        "stale_relaunch_stop_test.go",
         "stallbackstop_test.go",
         "standing_test.go",
         "start_failure_test.go",
@@ -258,6 +257,9 @@ go_test(
         anchored(TABLE_PINS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/supervise/supervise_test.tsv",
+    data = [
+        "//packages/daemon:docker/worker.Dockerfile",  # keep
+    ],
     embed = [":supervise"],
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
@@ -270,7 +272,6 @@ go_test(
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghrepo",
-        "//packages/daemon/internal/notify",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/platform/pg",

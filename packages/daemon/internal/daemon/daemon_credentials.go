@@ -204,6 +204,16 @@ func listenerUnanswered(err error) bool {
 	return !errors.As(err, &refused) && !errors.As(err, &unreadable) && tradeTransient(err)
 }
 
+// roles is the side that serves the daemon's roles. It is chosen here alone, and every sender and every reader of a
+// role's holder takes it from here.
+func (p plan) roles(envoyURL string) notify.Roles {
+	listener := p.listener.publisher(envoyURL)
+	if p.roleService == nil {
+		return listener
+	}
+	return notify.BySide(p.roleService, listener)
+}
+
 func (c listenerCredential) publisher(envoyURL string) *notify.HTTPPublisher {
 	if c.transport != nil {
 		return notify.NewWithTransport(envoyURL, c.transport)

@@ -512,9 +512,11 @@ minute that was not stored.
 
 The daemon publishes on its own NATS connection, the one its intake uses, through JetStream, and
 never through the listener's HTTP route, which refuses the github_rate subjects. The grant the
-NATS auth service gives a `daemon/-/*` entry of `BROKER_NATS_SERVICES` publishes
-`notifications.envoy.github_rate.>`, those three forms, and no other notification subject, and
-receives the stream's acknowledgements on `_INBOX.>`. A message takes at most 65,536 bytes in the
+NATS auth service gives a `daemon/-/*` or `daemon/-/-` entry of `BROKER_NATS_SERVICES` publishes
+`notifications.envoy.github_rate.>`, those three forms, and no other notification subject. A
+`daemon/-/*` entry receives the stream's acknowledgements on `_INBOX.>`. A `daemon/-/-` entry,
+whose grant the auth service narrows to the account's exchange projects, receives them on
+`_INBOX.<account>.>` alone, the account escaped to one NATS token. A message takes at most 65,536 bytes in the
 stream, its subject, headers and checksum included: a minute whose one message would take more
 goes as parts, each a message of its own under the next `seq`, the first with the windows, then
 whole callers, then whole holds, every part with the minute's `read_at` and `leaving`. Each message
@@ -649,10 +651,8 @@ next refresh.
 Under `runtime: kubernetes` the bundle is each role's Secret, and each role of a pod projects the
 directories of its bundle as they were at the pod's creation.
 An issue launch names the owners for which its slot can use credentials in the pod it starts
-in. A new installation of the slot's App does not open an update round. The next pod mounts
-the new owner's files. If the slot changes Apps and lacks an owner of its new App, an update
-round replaces the pod. A pod made under narrowed credentials also opens a round if its slot
-lacks an owner of its current App.
+in. An owner that the pod lacks opens no update round. The next pod mounts the new owner's
+files.
 The controller has no update round. The daemon replaces its pod at the next launch when the
 review App gains an owner that the pod lacks.
 An uninstall opens no round and replaces no pod: the next bundle holds no directory for the
@@ -1342,8 +1342,15 @@ What each part is for:
   reads the state. A file that cannot be read refuses the start.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
-- **`consumer_names`** (optional) is how the daemon names its four durable consumers,
-  `legion-go-<project>-dispatch`, `-github`, `-wake` and the hand-off consumer
+- **`role_service`** (optional) is which side serves the roles of the daemon's stack: `true` for the
+  Envoy role service, `false` (the default) for the Envoy listener. That side takes each message of
+  the daemon to a role and answers who holds a role. The daemon never tries the other side after a
+  failed call. `true` needs `dispatch_url`, `nats_daemon_service_token_file`, `scoped_nats_intake: true`
+  and a `daemon/-/-` entry of the broker, and the daemon's row in the role service's
+  `ENVOY_ROLE_TRUSTED_SCOPES`. The daemon asks one question at its start: a missing row ends the
+  start with an error that names that setting, and no answer keeps the daemon waiting and not ready.
+- **`consumer_names`** (optional) is how the daemon names its five durable consumers,
+  `legion-go-<project>-dispatch`, `-github`, `-wake`, `-kept` and the hand-off consumer
   `legion-go-<token>-answers`, `<token>` the project's letters and digits in lower case: `fixed` (the default) keeps those names,
   and `fresh` makes a new name at each creation, `<logical>~<id>`, which the daemon's
   `intake_consumers` table selects. An absent key, or one with no value (null), is the default; an
@@ -1357,8 +1364,10 @@ What each part is for:
   ServiceAccount token, which its NATS connection presents in place of a seed, as user `service`,
   to a hub whose connections the [Secrets Broker](/legion/broker/)'s NATS auth service admits.
   Mount the token for the broker's `BROKER_NATS_K8S_AUDIENCE`, for at most 3600 seconds, and list
-  the daemon's account under a `daemon/-/*` entry of the broker's `BROKER_NATS_SERVICES`. The
-  daemon reads the file again at each connect. The key outranks the variable
+  the daemon's account under a `daemon/-/*` entry of the broker's `BROKER_NATS_SERVICES`, or under
+  `daemon/-/-` with `scoped_nats_intake: true`. A scoped daemon still reads public Dispatch and GitHub events and the shared wake. It reads private intake only for its account's exchange projects.
+  The scoped grant does not let the daemon delete either name of its project wake consumer.
+  The daemon reads the file again at each connect. The key outranks the variable
   `NATS_DAEMON_SERVICE_TOKEN_FILE`. Either one beside a setting of the daemon's own seed
   (`nats_daemon_nkey_seed_file`, `NATS_DAEMON_NKEY_SEED_FILE`, `NATS_DAEMON_NKEY_SEED`) refuses
   the start, naming both; the agents' seed stays allowed beside it. The daemon waits out a refusal
@@ -2087,9 +2096,10 @@ Closing the terminal leaves the project without one, and the daemon logs
 4. **Running agents carry on.** The restarted daemon re-adopts every running pod and its session. A
    pod keeps the image it started with until it is replaced.
    A new image opens no update round and replaces no issue pod: an issue pod on another image keeps working, and a launch into it keeps it.
-   The issue's next pod, made after a move to `backlog` and a `todo`, after a launch finds the pod gone or ended, or by an update round that drift of a kind that breaks opens, runs the new image, and each agent comes back on it in its own session.
-   A release whose daemon can no longer serve an older pod raises the floor, and the round
-   that the floor opens replaces each pod below it (`docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md` in the repository,
+   The issue's next pod, made after a move to `backlog` and a `todo`, after a launch finds the pod gone or ended, or by an update round (for a waiting role, a corrected repository or `replace_pod`), runs the new image, and each agent comes back on it in its own session.
+   A release whose daemon can no longer serve an older pod raises the floor. The daemon keeps each
+   pod below it, so have the roles of those issues push, move the issues to `backlog` before you take
+   the release and to `todo` once it runs and their old pods are gone (`docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md` in the repository,
    "Pinning a release that drops what a running pod still uses"). At a release that moves the
    daemon API contract, the daemon moves its own controller (`controller: daemon`) for you where it
    knows a plugin pair to install: it relaunches the controller at once onto the release's plugins,
@@ -2168,6 +2178,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   consumer legion-go-WIDGETS-dispatch: 0 waiting
   consumer legion-go-WIDGETS-github: 3 waiting, oldest 2s
   consumer legion-go-WIDGETS-wake: 0 waiting
+  consumer legion-go-WIDGETS-kept: 0 waiting
   intake give-ups legion-go-WIDGETS-dispatch: 1 open, newest seq 48213
   intake give-up 412 legion-go-WIDGETS-dispatch notifications.dispatch.issue.WIDGETS-14.issue.updated seq 48213 gave up 2026-10-03T08:55:02Z after 1 deliveries (undecodable): Envoy envelope payload is not JSON
   ```
@@ -2439,7 +2450,12 @@ Closing the terminal leaves the project without one, and the daemon logs
   The `consumer` lines are the lag of the daemon's durable consumers on the
   `ENVOY_NOTIFICATIONS` stream: `legion-go-<project>-dispatch` (Dispatch's issue events),
   `legion-go-<project>-github` (the GitHub events of the project's
-  repositories) and `legion-go-<project>-wake` (the Envoy listener's wake reports). Each says how
+  repositories), `legion-go-<project>-wake` (the Envoy listener's wake reports) and
+  `legion-go-<project>-kept` (the notices Envoy stores for the project's daemon on
+  `notifications.envoy.kept.daemon.<project>.>`, each saying that a message Envoy kept for one of
+  the project's roles ended undelivered; nothing publishes them yet, and
+  [Envoy](/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver) says what they
+  carry and what the daemon does with each). Each says how
   many messages wait for the consumer, delivered and not yet handled or not yet delivered, the
   events the daemon will acknowledge without acting on included, and how long ago the oldest of
   them was stored (`oldest unknown` when that message could not be read). A message is handled
@@ -2537,7 +2553,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   `webhook App missing` lines from, this release's and one of contract 152's alike — and `caches`,
   the caches of repositories no live record names, each kept until its `retainedUntil`; a plugin
   of an earlier contract is served the block in the shape it reads),
-  `consumers` (each durable consumer's `name`; `waiting`; `oldestAt` and `oldestAgeSeconds`, the
+  `consumers` (one entry for each of those durable consumers, in the order of the `consumer`
+  lines: its `name`; `waiting`; `oldestAt` and `oldestAgeSeconds`, the
   stream time of the oldest waiting message and its age in whole seconds, both null when nothing
   waits or that message could not be read; `lastHandledAt`, null before the first; `stalled`; and
   `unavailable`, present only when a NATS read failed),

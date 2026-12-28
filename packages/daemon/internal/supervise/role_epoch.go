@@ -8,6 +8,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
+// RoleRules is the value of the label org.cybermonklabs.envoy.role-rules of the daemon's image: what a daemon of this
+// build promises about role messages. A deployment reads the label before it starts the image where the role service
+// serves the Legion roles, and refuses a lower value and an image without the label. It counts with native.RoleRules,
+// the label of the Envoy image. Of its values the daemon has one:
+//
+//   - 2: the daemon sends a refused message again under a new key, reads its stored notices, sends to roles through the
+//     role service where role_service is set, and lets no answer about an earlier holder change anything.
+const RoleRules = 2
+
 // RuleSuperseded is the rule of a write that rests on an answer about an earlier holder of a role.
 const RuleSuperseded = "superseded"
 

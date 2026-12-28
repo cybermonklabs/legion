@@ -17,6 +17,9 @@ body: |-
   who asked for the clear gets a refusal.
   A session that the role service has given up (`gone`) does not stand in the way of a clear.
   Some log lines and refusals that named the listener now name the side that answered, or none.
+  The worker image carries the label `org.cybermonklabs.envoy.role-rules` with the value 2, which says
+  that its daemon does all of this and reads its stored notices. `legion version --role-rules` prints
+  the value, and the image's build fails where the two differ.
   Two migrations, `20261227210444_role_epochs` and `20261227211801_outbox_send_fault`, carry no way
   back. `docs/rollbacks/20261227210444_role_epochs.md` gives the order in which the keys leave
   `legion.yaml` before a rollback.
