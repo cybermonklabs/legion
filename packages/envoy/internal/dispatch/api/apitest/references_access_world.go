@@ -53,10 +53,12 @@ const (
 // of the other database sends; the request; whether it is the backlinks read of an issue; whether
 // the second reader may read the node it reads; and, of a read the first reader sends, the status
 // it answers on the full seed, where she may read every row, so that a read that addresses no node
-// fails at once rather than answering every reader alike. A read by Windows is every window of one
-// row of its list, which Send answers as one body.
+// fails at once rather than answering every reader alike. Of names the node or the issue it reads,
+// each of which needs a read of the first reader. A read by Windows is every window of one row of
+// its list, which Send answers as one body.
 type ReferencesAccessRead struct {
 	Name              string
+	Of                string
 	Method            string
 	Path              string
 	Login             string
@@ -850,8 +852,8 @@ type referencesAccessNode struct {
 // address the full seed's database holds it at, which names no row here. The second reader sends
 // every form of each. The first sends one form for each node and issue, which shows that the seed
 // holds it and that a comparison can fail. The third, whose whole read the route refuses before it
-// looks for a node, sends every backlinks read and the whole reads of one readable and one hidden
-// node.
+// looks for a node, sends every backlinks read, the whole reads of one readable and one hidden
+// node, and one page.
 func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 	var reads []ReferencesAccessRead
 	trees := []http.Header{nil, {referencesAccessTreeHeader: {"1"}}}
@@ -891,7 +893,7 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 						reads = append(reads, ReferencesAccessRead{
 							Name: fmt.Sprintf("GET /api/%s/references %s=%s as %s%s%s",
 								version, direction, node.label, reader, treesName(header), w.pairName()),
-							Method: http.MethodGet, Path: "/api/" + version + "/references?" + direction + "=" + url.QueryEscape(address),
+							Of: "node " + node.label, Method: http.MethodGet, Path: "/api/" + version + "/references?" + direction + "=" + url.QueryEscape(address),
 							Login: reader, Header: header, Readable: node.readable, FirstReaderStatus: firstReaderStatus(node.label),
 						})
 					}
@@ -902,11 +904,16 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 	if w.seed == referencesAccessSeed {
 		for offset := 0; offset <= w.full.windows; offset++ {
 			for _, header := range trees {
-				reads = append(reads, ReferencesAccessRead{
-					Name:   fmt.Sprintf("GET /api/v2/references to=X limit=1 offset=%d as %s%s", offset, ReferencesAccessSecondReader, treesName(header)),
-					Method: http.MethodGet, Path: fmt.Sprintf("/api/v2/references?limit=1&offset=%d&to=%s", offset, url.QueryEscape(w.readAddress("X"))),
-					Login: ReferencesAccessSecondReader, Header: header, Readable: true,
-				})
+				for _, reader := range []string{ReferencesAccessSecondReader, ReferencesAccessThirdReader} {
+					if reader == ReferencesAccessThirdReader && (offset > 0 || header != nil) {
+						continue
+					}
+					reads = append(reads, ReferencesAccessRead{
+						Name: fmt.Sprintf("GET /api/v2/references to=X limit=1 offset=%d as %s%s", offset, reader, treesName(header)),
+						Of:   "node X", Method: http.MethodGet, Path: fmt.Sprintf("/api/v2/references?limit=1&offset=%d&to=%s", offset, url.QueryEscape(w.readAddress("X"))),
+						Login: reader, Header: header, Readable: true,
+					})
+				}
 			}
 		}
 	}
@@ -936,6 +943,7 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 					}
 					reads = append(reads, ReferencesAccessRead{
 						Name:   fmt.Sprintf("%s of %s as %s%s%s", route.name, issue, reader, treesName(header), w.pairName()),
+						Of:     "issue " + issue,
 						Method: http.MethodGet, Path: route.path, Login: reader, Header: header, Backlinks: true, Readable: true, Windows: route.windows, FirstReaderStatus: http.StatusOK,
 					})
 				}

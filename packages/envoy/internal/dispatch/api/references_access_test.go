@@ -252,10 +252,14 @@ func compareReferencesAccess(t *testing.T, full, without referencesAccessArm, co
 	}
 	type readPair struct{ full, without apitest.ReferencesAccessRead }
 	var pairs []readPair
+	sent, controlled := map[string]bool{}, map[string]bool{}
 	for _, read := range full.world.Reads() {
-		if !compares(read) {
+		compared := compares(read)
+		sent[read.Login] = sent[read.Login] || compared
+		if !compared {
 			continue
 		}
+		controlled[read.Of] = controlled[read.Of] || read.Login == apitest.ReferencesAccessFirstReader
 		other, ok := paired[read.Name]
 		if !ok {
 			t.Errorf("%s: the world without the second reader's rows sends no read of that name", read.Name)
@@ -263,6 +267,16 @@ func compareReferencesAccess(t *testing.T, full, without referencesAccessArm, co
 		}
 		delete(paired, read.Name)
 		pairs = append(pairs, readPair{read, other})
+	}
+	for _, reader := range slices.Sorted(maps.Keys(sent)) {
+		if !sent[reader] {
+			t.Errorf("%s sends none of the reads compared here", reader)
+		}
+	}
+	for _, of := range slices.Sorted(maps.Keys(controlled)) {
+		if !controlled[of] {
+			t.Errorf("the first reader sends no read of %s, so a wrong address would answer alike on both databases", of)
+		}
 	}
 	type answers struct {
 		fullStatus, withoutStatus int
