@@ -400,13 +400,7 @@ async function bundleFromPackageRoot(
   await writeFile(join(outdir, "THIRD_PARTY_NOTICES"), await thirdPartyNotices(inputs, packageRoot))
 }
 
-const PLUGIN_SOURCES = [
-  ".claude-plugin",
-  ".mcp.json",
-  ".omp-plugin",
-  "bin",
-  "hooks",
-] as const
+const PLUGIN_SOURCES = [".claude-plugin", ".mcp.json", ".omp-plugin", "bin", "hooks"] as const
 
 export function shippedSkills(
   plugin: "claude-envoy" | "codex-envoy",
