@@ -112,6 +112,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -173,19 +174,22 @@ func Open(t testing.TB) *store.Store {
 
 // migrateWithThisTree migrates the database databaseURL names with this tree's runner over the
 // embedded set, runs each of templateSteps on it, in order (migrateTemplate), then builds the
-// search indexes (store.Store.BuildSearchIndexesOn) and drops the indexes this release retires
-// (store.Store.RetireIndexesOn), as a boot does after its migrations on a table this small and once
+// search indexes (store.Store.BuildSearchIndexesOn), drops the indexes this release retires
+// (store.Store.RetireIndexesOn) and makes the text_trees partition of this build's display-tree
+// version (partitionTemplate), as a boot does after its migrations on a table this small and once
 // it serves: a build of Open's template. So every clone of it, and every Filled and Built copy,
-// holds the search indexes and no retired index, and a search reads them as on a booted server;
-// templateForm names both steps. The templates of a database history (migrateWith's callers) hold
-// no search index and every index their migrations built, as a boot of that history left them, and
-// the later Migrate a test runs over one builds and drops none either.
+// holds the search indexes, no retired index and that partition, and a search and a first store
+// find them as on a booted server; templateForm names each step. The templates of a database
+// history (migrateWith's callers) hold no search index, no such partition and every index their
+// migrations built, as a boot of that history left them, and the later Migrate a test runs over
+// one builds and drops none either.
 // The migrations, search index builds and retirement run on one clock whose bounds end at the test binary's
 // give-up (testwait.MainGiveUpAt, templateClock). Their lock_timeout and the migration retry budget
 // end there too; transactional statements' and standalone drops' statement_timeout ends testwait.CleanupShare after it
 // (templateBounds, store.Store.MigrateOn). Concurrent builds keep statement_timeout and
 // transaction_timeout at 0 through the runner's existing build path. Each store copy keeps the
 // MainGiveUpAt Deadline throughStore set for session-settings restore and holder diagnosis.
+// The partition step ends at the give-up on the same clock.
 // The pool closes before this returns, so the build is left with no connection.
 //
 // With production's discipline, each lock wait ends after 5 s and the run tries again within its
@@ -215,8 +219,21 @@ func migrateWithThisTree(databaseURL string) error {
 		if _, err := database.RetireIndexesOn(ctx, c, lockTimeout, statementTimeout); err != nil {
 			return fmt.Errorf("retire the retired indexes on the template: %w", err)
 		}
-		return nil
+		return partitionTemplate(ctx, database, c, end)
 	})
+}
+
+// partitionTemplate makes the text_trees partition of this build's display-tree version on the
+// template with the function a server's boot and envoy-dispatch migrate call. That function takes
+// no clock and gives each lock wait its own 500 ms, so its context carries the build's bound: it
+// ends at end, the give-up of c (templateClock), and has no end where the build has none.
+func partitionTemplate(ctx context.Context, database *store.Store, c clock.Clock, end time.Time) error {
+	ctx, cancel := c.WithDeadline(ctx, end)
+	defer cancel()
+	if err := store.EnsureTextTreePartition(ctx, database.Pool, pmdoc.DisplayTreeVersion); err != nil {
+		return fmt.Errorf("make the display tree partition on the template: %w", err)
+	}
+	return nil
 }
 
 // templateBounds is the lock_timeout and the statement_timeout of a template build whose give-up is
@@ -486,12 +503,23 @@ const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = f
 // drains the queue first (api's drainThenAnalyze).
 const searchItemsStatistics = `alter table search_items set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
+const readRoleGrants = `do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    revoke all on all tables in schema public from dispatch_reader;
+    revoke usage on schema public from dispatch_reader;
+  end if;
+end
+$$`
+
+const readRoleColumnsVersion = "20261224052013"
+
 // templateSteps are the statements storetest runs, each in turn and in this order, on each
 // template it builds, after the migrations: Open's template (migrateTemplate), and
 // OpenAtSendRequestKeyColumn's template and the two question revision templates (migrateWith).
 // The list also names Open's template alone (templateForm, server_template.go), so a step added
 // here changes that template's name.
-var templateSteps = []string{embeddingsStatistics, searchItemsStatistics}
+var templateSteps = []string{embeddingsStatistics, searchItemsStatistics, readRoleGrants}
 
 // ready makes sure the package's TestMain runs Run, skips t when DISPATCH_TEST_DATABASE_URL is
 // unset, and opens the admin pool, once: here, in the first test that asks, with that test's
