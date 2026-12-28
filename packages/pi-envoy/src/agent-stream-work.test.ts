@@ -169,7 +169,7 @@ describe("a session's to-do list and subagents together", () => {
       expect(published.at(-1)?.plan).toHaveLength(2);
       session.restore([...finished, reply, later], true);
       expect(published.at(-1)?.plan).toEqual([]);
-      session.restore([...finished, reply, later], false);
+      session.refresh([...finished, reply, later]);
       expect(published.at(-1)?.plan).toEqual([]);
 
       const open = todoResult([phase("Plan", { content: "Open", status: "in_progress" })]);
@@ -184,8 +184,18 @@ describe("a session's to-do list and subagents together", () => {
     session.restore([], true);
     session.turnStarted([]);
     session.messageEnded(finished[0]?.message);
-    session.restore([...finished, person], false);
+    session.refresh([...finished, person]);
     expect(published.at(-1)?.plan).toHaveLength(2);
+  });
+
+  test("a move within the session back to a finished list a later turn followed shows it cleared", () => {
+    const person = { type: "message", message: { role: "user", content: "Next." } };
+    const newer = todoResult([phase("Land", { content: "Merge", status: "completed" })]);
+    const { published, session } = work();
+    session.restore([...finished, person, newer], true);
+    expect(published.at(-1)?.plan).toHaveLength(1);
+    session.restore([...finished, person], false);
+    expect(published.at(-1)?.plan).toEqual([]);
   });
 
   test("a subagent whose end an earlier turn took leaves when the next turn starts, and running ones stay", () => {

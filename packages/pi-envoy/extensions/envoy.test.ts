@@ -21924,6 +21924,42 @@ describe("envoy OMP extension", () => {
       ]);
     });
 
+    test("a move back within the session to a finished list a later turn followed shows it cleared", async () => {
+      const done = { type: "message", id: "todo-3", message: todo("completed") };
+      const person = { type: "message", id: "ask-4", message: { role: "user", content: "Next." } };
+      const newer = {
+        type: "message",
+        id: "todo-5",
+        message: {
+          ...todo("completed"),
+          details: {
+            op: "update",
+            phases: [{ name: "Land", tasks: [{ content: "Merge", status: "completed" }] }],
+          },
+        },
+      };
+      const branch: unknown[] = [done, person, newer];
+      const { context, fixture } = await bootDirectSession("work-tree-back", { branch });
+      const { after } = await watched();
+      expect(after[0]).toMatchObject({ entries: [{ content: "Merge" }], kind: "plan" });
+
+      branch.splice(0, branch.length, done, person);
+      await fixture.handlers.get("session_tree")?.({}, context);
+      expect(lastOf("plan")?.entries).toEqual([]);
+    });
+
+    test("a person's message during the turn leaves a finished list shown at the next watch", async () => {
+      const branch: unknown[] = [];
+      const { context, fixture } = await bootDirectSession("work-steer-watch", { branch });
+      await watched();
+      await fixture.handlers.get("agent_start")?.({}, context);
+      branch.push({ type: "message", id: "todo-6", message: todo("completed") });
+      await fixture.handlers.get("message_end")?.({ message: todo("completed") }, context);
+      branch.push({ type: "message", id: "steer-7", message: { role: "user", content: "Also." } });
+      const { after } = await replay();
+      expect(after[0]).toMatchObject({ entries: [{ status: "completed" }], kind: "plan" });
+    });
+
     test("a session moved to lists none of the subagents of the session it left", async () => {
       const { fixture } = await bootDirectSession("work-session-moved");
       await watched();

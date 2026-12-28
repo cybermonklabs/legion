@@ -6305,7 +6305,7 @@ function installAgentStream(
           }
           const live = vars.activeSessionContext;
           if (session === vars.sessionID && live !== undefined) {
-            agentStreamWork.restore(live.sessionManager.getBranch?.() ?? [], false);
+            agentStreamWork.refresh(live.sessionManager.getBranch?.() ?? []);
           }
           const ring = agentStreamOf(session);
           if (vars.activeSessionContext !== undefined) {

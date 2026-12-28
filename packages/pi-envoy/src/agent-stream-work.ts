@@ -247,10 +247,15 @@ export class SessionWork {
     if (!kept) this.#clearedPlan = undefined;
     const { phases, followed } = newestSnapshot(branch);
     const plan = planOf(phases);
-    if (moved && followed && finished(plan)) this.#clearedPlan = JSON.stringify(plan);
+    if (followed && finished(plan)) this.#clearedPlan = JSON.stringify(plan);
     this.#show(plan);
     if (kept) this.publish();
     else this.#subagents.clear();
+  }
+
+  refresh(branch: readonly unknown[]): void {
+    this.#show(latestPlan(branch));
+    this.publish();
   }
 
   messageEnded(message: unknown): void {
