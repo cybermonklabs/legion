@@ -489,12 +489,23 @@ func TestAReopenedIssueOpensItsRequestInTurnWithItsQuestions(t *testing.T) {
 	t.Parallel()
 	rig := newOutsideRig(t)
 	alice, session := outsidePerson("alice"), outsideSession("session-asks")
-	issue := createOutsideIssue(t, rig.handler, "TURN", "A request between questions", "A spec.\n")
-	request := decodeBody[outsideApprovalAnswer](t, session.must(t, rig.handler, http.MethodPost, approvalRequestsAt("v2", issue.Spec), nil, http.StatusCreated)).Ask.ID
-	asks := []string{request}
-	for slices.Max(asks) == request || slices.Min(asks) == request {
-		asks = append(asks, decodeBody[outsideAsk](t, session.must(t, rig.handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks",
-			map[string]any{"question": fmt.Sprintf("Which way, for the %d time?", len(asks))}, http.StatusCreated)).ID)
+	// Asks open again in the order of their ids, which are random. An issue shows the turn only
+	// where the request's id stands between those of its questions, as in half of all issues.
+	const issues = 20
+	var issue outsideIssue
+	var request string
+	var asks []string
+	for tried := 0; request == "" || slices.Max(asks) == request || slices.Min(asks) == request; tried++ {
+		if tried == issues {
+			t.Fatalf("none of %d issues has its request between its questions", issues)
+		}
+		issue = createOutsideIssue(t, rig.handler, "TURN", fmt.Sprintf("A request between questions, %d", tried), "A spec.\n")
+		request = decodeBody[outsideApprovalAnswer](t, session.must(t, rig.handler, http.MethodPost, approvalRequestsAt("v2", issue.Spec), nil, http.StatusCreated)).Ask.ID
+		asks = []string{request}
+		for _, question := range []string{"Which way?", "Which day?", "Which crew?"} {
+			asks = append(asks, decodeBody[outsideAsk](t, session.must(t, rig.handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks",
+				map[string]any{"question": question}, http.StatusCreated)).ID)
+		}
 	}
 	slices.Sort(asks)
 	alice.must(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"status": "done"}, http.StatusOK)

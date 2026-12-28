@@ -168,7 +168,8 @@ func OfBlocks(ctx context.Context, u *Unsent, lock store.OwnerLock, artifactID s
 }
 
 // OpenRequest returns the open approval request that names one of the documents, as the queue
-// leaves it, or nil: the newest of several.
+// leaves it, or nil: the newest of several. A request that this transaction moved or answered is
+// the request of its documents for the rest of it, whichever others are open.
 func OpenRequest(ctx context.Context, u *Unsent, lock store.OwnerLock, artifactIDs ...string) (*Ask, error) {
 	if err := u.refusal(); err != nil {
 		return nil, err
@@ -181,16 +182,20 @@ func OpenRequest(ctx context.Context, u *Unsent, lock store.OwnerLock, artifactI
 			return ask, nil
 		}
 	}
+	newest, changed := u.changedRequests(artifactIDs)
 	read, err := u.read(ctx, lock, false, `a.kind = 'approval' and a.state = 'open' and `+approvalDocuments+` ?| $1::text[]
-		order by a.created_at desc, a.id desc limit 1`, artifactIDs)
+		and a.id <> all($2::uuid[])
+		order by a.created_at desc, a.id desc limit 1`, artifactIDs, changed)
 	if err != nil {
 		return nil, fmt.Errorf("read open approval ask: %w", err)
 	}
 	if len(read) == 0 {
-		return nil, nil
+		return newest, nil
 	}
-	ask := read[0].bare()
-	return &ask, nil
+	if ask := read[0].bare(); newest == nil || isNewerRequest(ask, *newest) {
+		return &ask, nil
+	}
+	return newest, nil
 }
 
 func (u *Unsent) read(ctx context.Context, lock store.OwnerLock, opened bool, where string, args ...any) ([]known, error) {

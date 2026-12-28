@@ -8,6 +8,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
 
 type outsideApprovalAnswer struct {
@@ -200,7 +203,7 @@ func TestAJointApprovalRequestJoinsTheNewerOfTwoOpenRequests(t *testing.T) {
 func TestAnApprovalRequestedAgainStatesWhatItAsksAboutAndTellsItsFollowers(t *testing.T) {
 	t.Parallel()
 	rig := newOutsideRig(t)
-	session := outsideSession("session-asks-again")
+	session, follower := outsideSession("session-asks-again"), outsideSession("session-follows-the-request")
 	for _, names := range [][]string{{"spec.md"}, {"spec.md", "verification.md"}} {
 		t.Run(fmt.Sprint(names), func(t *testing.T) {
 			cited := createOutsideIssue(t, rig.handler, "AGAIN", fmt.Sprintf("Cited with %d", len(names)), "Cited.\n")
@@ -216,6 +219,7 @@ func TestAnApprovalRequestedAgainStatesWhatItAsksAboutAndTellsItsFollowers(t *te
 				return decodeBody[outsideApprovalAnswer](t, session.must(t, rig.handler, http.MethodPost, approvalRequestsAt("v2", issue.Spec), body, http.StatusCreated)).Ask.ID
 			}
 			ask := request()
+			follower.must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+ask+"/followers/"+follower.session, nil, http.StatusOK)
 			for _, name := range names {
 				uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, name, "# Revised\n\nTwo.\n")
 				rig.settle(t, documents[name])
@@ -244,6 +248,15 @@ func TestAnApprovalRequestedAgainStatesWhatItAsksAboutAndTellsItsFollowers(t *te
 			edited := events[len(events)-1]
 			if edited.Payload.Quiet {
 				t.Errorf("the ask.edited of the second request is quiet, so nobody is told of its new summary")
+			}
+			told, err := outbox.SelectWriteDestinations(t.Context(), outbox.Deps{Store: rig.database}, []int64{edited.ID})
+			if err != nil {
+				t.Fatalf("read whom the ask.edited goes to: %v", err)
+			}
+			if !slices.ContainsFunc(told[0].Items, func(item model.WriteRecipient) bool {
+				return item.Kind == "session" && item.ID == follower.session
+			}) {
+				t.Errorf("the ask.edited of the second request goes to %+v, want the follower %s among them", told[0].Items, follower.session)
 			}
 			if edited.Payload.Approval.RequestedVersion != 2 || len(edited.Payload.Approval.Documents) != len(names) {
 				t.Errorf("the ask.edited of the second request states %s, want version 2 of %v", asJSON(t, edited.Payload.Approval), names)

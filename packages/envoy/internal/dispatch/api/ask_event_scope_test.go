@@ -410,20 +410,20 @@ var askScopeScenarios = map[string]askScopeScenario{
 		}
 		return map[byte]scopedAsk{scopeShapeAnchored: anchored, scopeShapeBoth: both}
 	}},
-	"an approval request on an issue's document": {producer: "usecases/approval.go RequestApproval", key: "the issue's approval request", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"an approval request on an issue's document": {producer: "usecases/asking/approval.go RequestApproval", key: "the issue's approval request", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		request := approvalChain(t, f, f.approvals)
 		f.byShape[scopeShapeIssueOnly] = append(f.byShape[scopeShapeIssueOnly], request)
 		return map[byte]scopedAsk{scopeShapeIssueOnly: {id: request, scope: f.spec}}
 	}},
-	"a renewal that adds a follower to an issue's approval request":         {producer: "usecases/approval.go RequestApproval", key: "the issue's approval request"},
+	"a renewal that adds a follower to an issue's approval request":         {producer: "usecases/asking/approval.go RequestApproval", key: "the issue's approval request"},
 	"a version that moves an issue's approval request":                      {producer: "docs/approval_ask.go moveApprovalAsk", key: "the issue's approval request"},
-	"a hand-back of an issue's approval request":                            {producer: "usecases/approval.go RequestApproval", key: "the issue's approval request"},
+	"a hand-back of an issue's approval request":                            {producer: "usecases/asking/approval.go RequestApproval", key: "the issue's approval request"},
 	"a carried approval that answers an issue's approval request":           {producer: "docs/approval_carry.go carryNewestApproval", key: "the issue's approval request"},
-	"an approval request on a project document":                             {producer: "usecases/approval.go RequestApproval", key: "the project document's approval request", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk { return projectApproval(t, f) }},
+	"an approval request on a project document":                             {producer: "usecases/asking/approval.go RequestApproval", key: "the project document's approval request", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk { return projectApproval(t, f) }},
 	"a version that moves a project document's approval request":            {producer: "docs/approval_ask.go moveApprovalAsk", key: "the project document's approval request"},
-	"a hand-back of a project document's approval request":                  {producer: "usecases/approval.go RequestApproval", key: "the project document's approval request"},
+	"a hand-back of a project document's approval request":                  {producer: "usecases/asking/approval.go RequestApproval", key: "the project document's approval request"},
 	"a carried approval that answers a project document's approval request": {producer: "docs/approval_carry.go carryNewestApproval", key: "the project document's approval request"},
-	"the issue's close": {producer: "usecases/issue.go Withdrawal.Write", key: "the issue's close and reopen", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"the issue's close": {producer: "usecases/asking/issue.go Withdrawal.Write", key: "the issue's close and reopen", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		block, _, _ := f.shapeBlock(t)
 		both, _, _ := f.shapeBoth(t)
 		asks := map[byte]scopedAsk{
@@ -444,8 +444,8 @@ var askScopeScenarios = map[string]askScopeScenario{
 		}
 		return asks
 	}},
-	"the issue's reopen": {producer: "usecases/issue.go RestoreOfIssue", key: "the issue's close and reopen"},
-	"a reopen that leaves an approval request resolved": {producer: "usecases/issue.go RestoreOfIssue", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
+	"the issue's reopen": {producer: "usecases/asking/issue.go RestoreOfIssue", key: "the issue's close and reopen"},
+	"a reopen that leaves an approval request resolved": {producer: "usecases/asking/issue.go RestoreOfIssue", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		tree := f.specForm
 		fault := formFaults[0]
 		reopened := createFormIssue(t, tree.handler, tree.outside, "Reopened under the root", fault.document(fault.broken))
@@ -523,9 +523,9 @@ var askScopeTable = map[string][5]askScopeCell{
 		driven("the resolve route"),
 	},
 	"ask.handed_back": {
-		excluded("usecases/approval.go RequestApproval: only an approval request is handed back, and it is inserted with no anchor and no block"),
-		excluded("usecases/approval.go RequestApproval: only an approval request is handed back, and it is inserted with no anchor and no block"),
-		excluded("usecases/approval.go RequestApproval: only an approval request is handed back, and it is inserted with no anchor and no block"),
+		excluded("usecases/asking/approval.go RequestApproval: only an approval request is handed back, and it is inserted with no anchor and no block"),
+		excluded("usecases/asking/approval.go RequestApproval: only an approval request is handed back, and it is inserted with no anchor and no block"),
+		excluded("usecases/asking/approval.go RequestApproval: only an approval request is handed back, and it is inserted with no anchor and no block"),
 		driven("a hand-back of an issue's approval request"),
 		driven("a hand-back of a project document's approval request"),
 	},

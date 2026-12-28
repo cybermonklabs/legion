@@ -45,6 +45,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `internal/dispatch/asks` alone writes an ask, and hands every other package what it reads of one.
   A write takes the proof that its caller holds the lock of the ask's owner (`store.OwnerLock`), and refuses the ask of any other owner, so no write forgets the lock.
+  The restore and the catch-up of the decisions step still write without that proof (`internal/dispatch/docs/decision_restore.go`, `asks.SettleAtOnce` and `asks.CatchUpFollower`), and go with that step.
   A write leaves its result with the transaction (`asks.Unsent`), and the next write of the same ask starts from it and not from the table.
   Who follows an ask, and whom it waits on, are read from the tables.
   It hands its caller the event to append, and a commit that misses one of those events fails, so no ask changes without an open page hearing of it.

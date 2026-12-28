@@ -6,6 +6,7 @@ body: |-
   in `internal/dispatch/usecases`. Answers and stored rows stay as they were, and so do events but for
   one: where an issue closes before an edit of a quoted text is saved as a version, the event of the
   ask that the close withdraws carries the quote as edited, as the ask's row already did.
+  The restore and the catch-up of the decisions step still write asks on their own, until they go.
 time: 2026-12-28T08:30:00Z
 custom:
   Issue: INFRA-8427

@@ -39,6 +39,7 @@ func (a *Asks) PrepareWithdrawal(ctx context.Context, ledger *docs.Ledger, lock 
 func (a *Asks) PrepareLateWithdrawal(
 	ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, issue string, who model.Actor, ended []asks.Ask,
 ) (*Withdrawal, []docs.BlockRef, error) {
+	// kept for one release: roll-window-attributes
 	return a.prepareWithdrawal(ctx, ledger, lock, issue, who, ended, true)
 }
 

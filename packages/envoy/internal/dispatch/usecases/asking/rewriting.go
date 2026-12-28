@@ -21,7 +21,8 @@ type RunEdit struct {
 	Record func(b *store.WriteBatch, at time.Time)
 }
 
-// EditRefused is an edit that the ask, its owner or its document does not take.
+// EditRefused is an edit that the ask, its owner or its document does not take. Err can also be
+// a read that failed on the way to that answer, which is no refusal.
 type EditRefused struct{ Err error }
 
 func (e *EditRefused) Error() string { return e.Err.Error() }

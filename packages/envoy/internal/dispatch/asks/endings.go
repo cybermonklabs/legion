@@ -155,6 +155,7 @@ func Settle(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, end
 	}
 	next := current
 	next.ask.State, next.ask.Answer, next.ask.Resolution = settled.Ask.State, settled.Ask.Answer, settled.Ask.Resolution
+	next.followed = current.followed || next.ask.Approval != nil && next.ask.State == StateAnswered
 	if ending.beside != nil {
 		if err := ending.beside(next.ask); err != nil {
 			return Ask{}, nil, err

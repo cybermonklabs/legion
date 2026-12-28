@@ -101,6 +101,7 @@ func RenewApproval(ctx context.Context, u *Unsent, lock store.OwnerLock, id stri
 	previous := model.NewAskEditPrevious(current.ask)
 	before := current.ask.Approval.Documents
 	next := current
+	next.followed = true
 	next.ask.Question = ApprovalQuestion(renewal.Documents, renewal.Summary)
 	next.ask.EditedAt = timestamp(&editedAt)
 	approval, err := next.setDocuments(renewal.Documents)

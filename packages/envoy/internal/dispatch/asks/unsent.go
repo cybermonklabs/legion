@@ -35,6 +35,9 @@ type known struct {
 	blockHeld bool
 	opened    *int64
 	changed   bool
+	// followed is whether the transaction moved this approval request to other versions of its
+	// documents, or answered it.
+	followed bool
 }
 
 // UnsentAnchor is the anchor of an open ask as a queued refresh leaves it.
@@ -184,14 +187,14 @@ func pendingBlockAsk(ask Ask) refs.PendingBlockAsk {
 }
 
 // Approval returns the approval request that names the document as the queue leaves it, or nil
-// where the queue changes none: the newest open one, else one that the queue closes.
+// where the transaction neither moved nor answered one: the newest open one, else an answered one.
 func (u *Unsent) Approval(artifactID string) *Ask {
 	if !u.held() {
 		return nil
 	}
 	var newest *Ask
 	for _, kept := range u.known {
-		if !kept.changed || kept.ask.Approval == nil || kept.ask.Approval.Document(artifactID) == nil {
+		if !kept.followed || kept.ask.Approval.Document(artifactID) == nil {
 			continue
 		}
 		if ask := kept.ask; newest == nil || isNewerRequest(ask, *newest) {
@@ -199,6 +202,24 @@ func (u *Unsent) Approval(artifactID string) *Ask {
 		}
 	}
 	return newest
+}
+
+// changedRequests returns the ids of the approval requests that name one of the documents and that
+// the queue changes, and the newest of those that it leaves open, or nil.
+func (u *Unsent) changedRequests(artifactIDs []string) (newest *Ask, changed []string) {
+	changed = []string{}
+	for id, kept := range u.known {
+		if !kept.changed || kept.ask.Approval == nil || !slices.ContainsFunc(artifactIDs, func(artifactID string) bool {
+			return kept.ask.Approval.Document(artifactID) != nil
+		}) {
+			continue
+		}
+		changed = append(changed, id)
+		if ask := kept.ask; ask.State == StateOpen && (newest == nil || isNewerRequest(ask, *newest)) {
+			newest = &ask
+		}
+	}
+	return newest, changed
 }
 
 func isNewerRequest(ask, than Ask) bool {
