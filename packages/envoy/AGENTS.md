@@ -115,4 +115,4 @@ Run each command from `packages/envoy`, unless it names another directory.
   - A link or a node of the graph that ends: does every row of `graph_nodes` and `graph_tuples` stay, so that a past time still reads as it was?
     Compare the removal of a document (`internal/dispatch/api/artifact_removal.go`).
 
-- A Dispatch route whose answer holds a credential goes in `answerHoldsSecret` (`internal/dispatch/api/request_keys.go`), or the keyed-write layer persists the credential in its cached answer.
+- A Dispatch route whose answer holds a credential states `AnswerHoldsSecret` on its declaration (`internal/dispatch/api/routes_table.go`), or the keyed-write layer persists the credential in its cached answer.
