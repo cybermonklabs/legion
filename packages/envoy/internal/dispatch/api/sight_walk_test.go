@@ -341,7 +341,9 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 		return nil
 	}
 	var decoded any
-	if err := json.Unmarshal([]byte(body), &decoded); err != nil {
+	numbers := json.NewDecoder(strings.NewReader(body))
+	numbers.UseNumber()
+	if !json.Valid([]byte(body)) || numbers.Decode(&decoded) != nil {
 		return []string{"(body)"}
 	}
 	found := map[string]bool{}
@@ -361,6 +363,10 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 			}
 		case string:
 			if holds(value) {
+				found[path] = true
+			}
+		case json.Number:
+			if holds(value.String()) {
 				found[path] = true
 			}
 		}
@@ -413,7 +419,9 @@ func requireKnownGlobalSightPositive(t *testing.T, route apiRoute) bool {
 //     HIDDEN when the control's answer differs from sightOutsider's. A row that does none of these
 //     is blind and fails, since a walk that read nothing of HIDDEN there could not have seen a leak
 //     of it. A sightUntilPrivate row is not held to reading HIDDEN: the walk checks no full
-//     member's answer there for a leak, so reading HIDDEN would prove nothing of it.
+//     member's answer there for a leak, so reading HIDDEN would prove nothing of it. Each marker of
+//     walkReads has to be in one of these answers, since a stored row that no route reads proves
+//     nothing either.
 //
 // The rows walked and the test hooks left out are held to the rows the server mounts.
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
@@ -476,7 +484,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	markers := f.hiddenMarkers()
 	mounted := len(f.rig.served.routeIndex) + len(f.rig.served.routeIndexV2)
 	walked, hooks, blind := 0, 0, 0
-	unheld := map[string]bool{}
+	unheld, found := map[string]bool{}, map[string]bool{}
 	checkLeaks := func(route apiRoute, call sightCall, login string, response *httptest.ResponseRecorder) {
 		name := route.Method + " " + route.Pattern
 		scanned, scanCall, err := relationshipOwnMarkScan(route, call, response.Code, response.Body.Bytes(), f.hiddenSession)
@@ -597,6 +605,9 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 			}
 			seen = relationshipSightGraphPositive(t, f, route, call, response.Code, response.Body.Bytes()) || seen
 			held := heldMarkers(markers, call, response.Body.String())
+			for _, marker := range held {
+				found[marker] = true
+			}
 			switch route.Sight {
 			case sightOwn, sightDeployment:
 				if len(held) > 0 {
@@ -634,6 +645,11 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 					checkLeaks(route, call, login, f.serve(route, call, login))
 				}
 			}
+		}
+	}
+	for _, marker := range f.walkReads {
+		if !found[marker] {
+			t.Errorf("no answer to %s holds %s, so the walk could not have seen it leak", sightControl, marker)
 		}
 	}
 	if len(reportPaths) != 0 {

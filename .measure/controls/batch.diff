@@ -1,0 +1,24 @@
+--- a/packages/envoy/internal/dispatch/mergebot/mergebotstore/batch_rows.go	2026-12-28 10:51:01.414530526 +0000
++++ b/packages/envoy/internal/dispatch/mergebot/mergebotstore/batch_rows.go	2026-12-28 10:52:22.174463337 +0000
+@@ -2,7 +2,6 @@
+ 
+ import (
+ 	"context"
+-	"slices"
+ 	"strings"
+ 	"time"
+ 
+@@ -45,12 +44,7 @@
+ 	if sight.Server {
+ 		return run(s.q, "")
+ 	}
+-	condition := ""
+-	if !sight.Everything {
+-		admits, values := sight.Admits(numbers, len(args)+1)
+-		condition, args = " and "+admits, slices.Concat(args, values)
+-	}
+-	return store.AsOwnerIn(ctx, s.q, store.OwnerReadsMergeBatches, func(q store.Queryer) error { return run(q, condition) })
++	return store.AsOwnerIn(ctx, s.q, store.OwnerReadsMergeBatches, func(q store.Queryer) error { return run(q, "") })
+ }
+ 
+ func (s *Store) readQueueReadTime(ctx context.Context, repo, statement string, args ...any) (at time.Time, found bool, err error) {
