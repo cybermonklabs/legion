@@ -358,13 +358,12 @@ The three share one module, which pins their dependency versions, and one image;
   The package imports neither NATS nor Pulumi, so a recovery runs it, through `envoy-infra roles generation`, with neither the store nor the role service up.
 
 - A lease keeps a singleton loop to one holder but does not stop a late write of a holder that lost it.
-  A late write does harm in three of Dispatch's loops: the merge window reconcile, the check states settler and the Legion state intake.
+  Three of Dispatch's loops check for such a write, because it does harm there: the merge window reconcile, the check states settler and the Legion state intake.
   A holder of one of their leases or holds advances its generation (`duty_lease_generations`) before its first write, and every write of these loops, save a wake (`pg_notify`), the GitHub client's rate ledger and the intake's age-based read prune, goes through the fenced calls of `internal/dispatch/duty`, which check the generation in the write's own transaction.
   A write made through the pool alone lands after the lease is lost, and nothing reports it.
   The check compares generations, never how fresh the fact is, since a guard on freshness needs its own rule for each kind of write and misses some of them.
-  In every other leased loop a late write does no harm: it is a claim, a compare-and-set or an idempotent write, or it only makes a later pass read something again.
-  For example, a late GitHub readiness repair or sweep can clear a retry that a newer read set, and the next sweep then reads that pull request again.
-  Add a write that is none of these only through the fenced calls.
+  The other leased loops write without that check.
+  Write there only what does no harm when it lands late: a claim, a compare-and-set, or a value that the next pass reads again.
 
 - A NATS subject Envoy sends has one exported name in its owning package, and `natsgrant` builds every grant from those names, so a client and its grant agree.
 
