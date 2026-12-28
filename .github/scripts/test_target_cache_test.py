@@ -85,7 +85,9 @@ class TestTargetSharedCache(unittest.TestCase):
                 returncode = 1
         return self.exited(subprocess.CompletedProcess(argv, returncode, stdout.getvalue(), stderr.getvalue()), succeeds)
 
-    def command_line(self, *args, succeeds=True):
+    def command_line(self, *args, succeeds=True, bazel_step_outcome="success"):
+        if args[0] == "collect" and bazel_step_outcome is not None:
+            args = (*args, f"--bazel-step-outcome={bazel_step_outcome}")
         result = subprocess.run(
             [sys.executable, "-S", "-B", str(HELPER), *map(str, args)], text=True, capture_output=True, timeout=10,
         )
@@ -383,6 +385,27 @@ class TestTargetSharedCache(unittest.TestCase):
         self.assertEqual(row["cases"], [{"name": "TestOptIn", "classname": None}])
         self.assertEqual(row["evidence"], "UNVERIFIED")
         self.assertEqual((self.output / row["report"]).read_text(), xml)
+
+    def test_collect_requires_a_successful_hosted_step_or_explicit_replay(self):
+        self.prepare()
+        xml = '<testsuite tests="1"><testcase name="TestAssertion"/></testsuite>'
+        self.write_test_result(xml=xml)
+        command = ("collect", "--tested-checkout", self.tested, "--output", self.output)
+        for outcome in ("failure", "cancelled", "skipped", "", None):
+            with self.subTest(outcome=outcome):
+                result = self.command_line(*command, bazel_step_outcome=outcome, succeeds=False)
+                proof = json.loads((self.output / "proof.json").read_text())
+                self.assertEqual(proof["exit_code"], 0)
+                self.assertEqual(proof["execution_status"], "unverified")
+                self.assertEqual(proof["certification_status"], "refused")
+                self.assertEqual(proof["cases"], {})
+                self.assertNotIn("status=PASSED", result.stdout)
+                row, = (row for row in proof["unverified_reports"] if row["report"].endswith("/test.xml"))
+                self.assertEqual((self.output / row["report"]).read_text(), xml)
+        self.command_line(*command, bazel_step_outcome="success")
+        self.command_line(*command, "--replay", bazel_step_outcome=None)
+        proof = json.loads((self.output / "proof.json").read_text())
+        self.assertEqual(proof["cases"], {LABEL: 1})
 
     def test_collect_requires_current_invocation_and_recognized_strategy(self):
         fixtures = self.root

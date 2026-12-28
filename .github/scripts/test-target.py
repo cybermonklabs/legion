@@ -1091,6 +1091,13 @@ def collect(args):
                 execution_errors.append(f"Bazel client was interrupted (signal {-exit_code})")
     except (OSError, ValueError) as error:
         execution_errors.append(f"missing Bazel command result: {error}")
+    step_outcome = args.bazel_step_outcome
+    if step_outcome not in {"success", "failure", "cancelled", "skipped"}:
+        step_outcome = None
+    successful_step = args.replay or step_outcome == "success"
+    if not successful_step:
+        execution_errors.append(f"GitHub Bazel step outcome: {step_outcome or 'unknown'}")
+    observed_failure = step_outcome in {"failure", "cancelled"} and exit_code is not None and exit_code > 0
     if termination != "prerequisite_failed" and request["evidence"] == "go-cases":
         try:
             producers = go_producers(args.output, request["labels"])
@@ -1191,7 +1198,10 @@ def collect(args):
     if started and unbound_invocation:
         execution_errors.append("BEP invocation does not match the current Bazel command")
     complete_stream = last_message and finished_count == 1 and not bep_malformed
-    trust_attempts = termination == "exited" and not unbound_invocation and complete_stream
+    trust_attempts = (
+        termination == "exited" and not unbound_invocation and complete_stream
+        and (successful_step or observed_failure)
+    )
     diagnostic_results = results.copy() if trust_attempts else {}
     if not complete_stream or finished_code != 0:
         execution_errors.append("BEP has no successful, complete buildFinished stream")
@@ -1350,6 +1360,7 @@ def collect(args):
         "workflow_sha": request["workflow_sha"], "tested_sha": request["tested_sha"],
         "request_id": request["request_id"], "labels": request["labels"],
         "evidence": request["evidence"], "termination": termination, "exit_code": exit_code,
+        "bazel_step_outcome": step_outcome,
         "execution_status": execution_status, "certification_status": certification_status,
         "xml_skips": xml_skips,
         "cases": counts, "report_evidence": evidence, "unverified_reports": unverified, "errors": errors,
@@ -1384,6 +1395,9 @@ def main():
     for name in ("check", "run", "collect"):
         command = commands.add_parser(name)
         command.add_argument("--tested-checkout", type=Path, required=True)
+    outcome = commands.choices["collect"].add_mutually_exclusive_group()
+    outcome.add_argument("--bazel-step-outcome", help="outcome of the GitHub Actions step that ran Bazel")
+    outcome.add_argument("--replay", action="store_true", help="replay saved evidence without a GitHub step outcome")
     commands.add_parser("cache")
     for command in commands.choices.values():
         command.add_argument("--output", type=lambda value: Path(value).resolve(), required=True)
