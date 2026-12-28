@@ -463,7 +463,7 @@ func TestTheSnapshotWalksALandingExactlyWhereLandingHoldsAnswersHolds(t *testing
 		queries.Landings = append(queries.Landings, CloseLandingQuery{Repo: repos[index], Branch: "case", Merge: merges[index]})
 	}
 
-	snapshot, err := ReadCloseFacts(ctx, pool, issue, queries, HeadAnswers{})
+	snapshot, err := ReadCloseFacts(ctx, pool, issue, queries)
 	if err != nil {
 		t.Fatalf("ReadCloseFacts: %v", err)
 	}

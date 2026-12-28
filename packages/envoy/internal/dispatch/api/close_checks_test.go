@@ -1093,10 +1093,22 @@ func TestACloseSnapshotThatLacksAFactAnswersItNotKnown(t *testing.T) {
 		if facts.misses.keys.size() != 1 {
 			t.Errorf("the read recorded misses %+v, want the one commit", facts.misses.keys)
 		}
-		asked := newStoredFacts(issue, delivery.CloseFacts{Predicates: []delivery.CloseHeadFact{{Repo: closeCheckRepo, Commit: headCommit}}},
-			closeKeySet{}, &closeCopies{}, time.Now())
-		if answer := asked.Predicate(t.Context(), closeCheckRepo, headCommit, issue); answer != (predicateAnswer{}) {
-			t.Errorf("the discovery at an asked commit storage holds no head of = %+v, want neither learned nor failed", answer)
+		askedFacts := delivery.CloseFacts{Predicates: []delivery.CloseHeadFact{{Repo: closeCheckRepo, Commit: headCommit}}}
+		key := [2]string{strings.ToLower(closeCheckRepo), headCommit}
+		for _, row := range []struct {
+			name    string
+			request *closeRequest
+			want    predicateAnswer
+		}{
+			{"no live discovery", nil, predicateAnswer{failed: true}},
+			{"a live discovery that failed", &closeRequest{predicates: map[[2]string]predicateAnswer{key: {failed: true}}}, predicateAnswer{failed: true}},
+			{"a live discovery that answered", &closeRequest{predicates: map[[2]string]predicateAnswer{key: {}}}, predicateAnswer{}},
+			{"a live discovery that learned the head", &closeRequest{predicates: map[[2]string]predicateAnswer{key: {learned: true}}}, predicateAnswer{}},
+		} {
+			asked := newStoredFacts(issue, askedFacts, closeKeySet{}, &closeCopies{request: row.request}, time.Now())
+			if answer := asked.Predicate(t.Context(), closeCheckRepo, headCommit, issue); answer != row.want {
+				t.Errorf("the discovery at an asked commit storage holds no head of, with %s, = %+v, want %+v", row.name, answer, row.want)
+			}
 		}
 	})
 	t.Run("a decision whose answers all pass", func(t *testing.T) {
