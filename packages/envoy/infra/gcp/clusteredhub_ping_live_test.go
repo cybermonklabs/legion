@@ -4,10 +4,12 @@ package gcp_test
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -42,11 +44,36 @@ var routePinEntry = regexp.MustCompile(`"ping_(interval|max)":\s*("30s"|2),?\s*`
 
 type routedPair struct {
 	a, b     *hubServer
+	aRoute   uint64
+	bRoute   uint64
 	pub      *natsgo.Conn
 	received atomic.Int64
 }
 
-func (p *routedPair) staleRoutes() int { return p.a.count(staleRoute) + p.b.count(staleRoute) }
+func (p *routedPair) closedStale() bool {
+	closed := func(s *hubServer, rid uint64) bool {
+		return s.count(fmt.Sprintf(" - rid:%d - %s", rid, staleRoute)) > 0
+	}
+	return closed(p.a, p.aRoute) || closed(p.b, p.bRoute)
+}
+
+func (s *hubServer) routeOf(subject string) (uint64, error) {
+	var routez struct {
+		Routes []struct {
+			Rid  uint64   `json:"rid"`
+			Subs []string `json:"subscriptions_list"`
+		} `json:"routes"`
+	}
+	if err := getJSON("http://"+net.JoinHostPort(s.host, strconv.Itoa(s.monitor))+"/routez?subs=1", &routez); err != nil {
+		return 0, err
+	}
+	for _, route := range routez.Routes {
+		if slices.Contains(route.Subs, subject) {
+			return route.Rid, nil
+		}
+	}
+	return 0, fmt.Errorf("no route of %s carries %s yet", s.name, subject)
+}
 
 func routeAToB(t *testing.T, sender, r *clusteredHubRender, binary, natsConf string) *routedPair {
 	t.Helper()
@@ -94,6 +121,16 @@ func routeAToB(t *testing.T, sender, r *clusteredHubRender, binary, natsConf str
 		}
 		return nil
 	})
+	_, err = pub.Subscribe("load.back", func(*natsgo.Msg) {})
+	require.NoError(t, err)
+	require.NoError(t, pub.FlushWithContext(testnats.Context(t)))
+	within(t, "both servers name the route between the two clients", func() (err error) {
+		if pair.aRoute, err = a.routeOf("load.burst"); err != nil {
+			return err
+		}
+		pair.bRoute, err = b.routeOf("load.back")
+		return err
+	})
 	pair.pub = pub
 	return pair
 }
@@ -109,11 +146,11 @@ func (p *routedPair) publish(t *testing.T, subject string, burst int) {
 
 func (p *routedPair) drained(t *testing.T, burst int64) bool {
 	t.Helper()
-	began, before := time.Now(), p.staleRoutes()
+	began := time.Now()
 	p.publish(t, "load.burst", int(burst))
-	crossed := testwait.Until(t, "the burst to cross the route, or a server to close the route as stale", func() (int64, bool) {
+	crossed := testwait.Until(t, "the burst to cross the route, or a server to close its route as stale", func() (int64, bool) {
 		crossed := p.received.Load()
-		return crossed, crossed == burst || p.staleRoutes() > before
+		return crossed, crossed == burst || p.closedStale()
 	})
 	t.Logf("%d of the burst's %d bytes had crossed %s after it began", crossed, burst, time.Since(began).Round(time.Millisecond))
 	return crossed == burst
@@ -160,7 +197,7 @@ func TestClusteredNatsHubRoutesKeepTheirPingBesideACallout(t *testing.T) {
 		pair := routeAToB(t, &sender, r, natsServer, withoutPin)
 		pair.publish(t, "load.elsewhere", routeBurst)
 		published := len(pair.a.proc.Output.String())
-		testwait.Until(t, "five ping timers of one idle route on A, which closes a route at the fourth when no ping is answered", func() (map[string]int, bool) {
+		testwait.Until(t, fmt.Sprintf("%d ping timers of one idle route on A, which closes a route at timer %d when no ping is answered", routePingMax+2, routePingMax+1), func() (map[string]int, bool) {
 			timers := map[string]int{}
 			for _, timer := range routePingTimer.FindAllStringSubmatch(pair.a.proc.Output.String()[published:], -1) {
 				timers[timer[1]]++

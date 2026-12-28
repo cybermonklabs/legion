@@ -27,6 +27,21 @@ func memoryDirectoryOrDisk(t testing.TB) string {
 	return dir.Path
 }
 
+// StoreDirectory returns a new directory for the store of a NATS server that the test runs as a
+// process of its own. It is in memory where there is room, since a Raft member writes its term and
+// vote synchronously before each vote, and on a busy disk an election then outlasts the test.
+// Elsewhere it is a directory of the test on the disk. Call it before the server starts, so that the
+// server has stopped when the directory goes.
+func StoreDirectory(t testing.TB) string {
+	t.Helper()
+	dir := memoryDirectoryOrDisk(t)
+	if dir == "" {
+		return t.TempDir()
+	}
+	t.Cleanup(func() { requireStoresWithinRoom(t, dir) })
+	return dir
+}
+
 func reportFullMemory(t testing.TB, servers []*Server) {
 	t.Helper()
 	for _, server := range servers {

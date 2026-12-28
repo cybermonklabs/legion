@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The clustered hub's live tests no longer run out of time while the hub's servers elect a leader on
+  a slow disk: each server keeps its store in memory where there is room. The route ping test counts
+  only the close of the route that carries its burst, not the close of another account's route.
+time: 2026-12-28T05:10:00Z
+custom:
+  Issue: INFRA-8088
