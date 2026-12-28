@@ -83,8 +83,8 @@ func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut 
 	defer func() { _ = tx.Rollback(ctx) }()
 	var wrote []delivery.CIGapRange
 	if gap := plan.Gap; gap != nil {
-		if err = delivery.LockCIIntakePosition(ctx, tx); err != nil {
-			fmt.Fprintf(errOut, "ci-purge: lock the CI intake's position: %v\n", err)
+		if err = cievents.LockCIGapRows(ctx, tx); err != nil {
+			fmt.Fprintf(errOut, "ci-purge: lock the CI gap rows: %v\n", err)
 			return 1
 		}
 		if err = operator.RecheckCIPurgeGap(ctx, plan); err != nil {
@@ -135,7 +135,8 @@ func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut 
 	fmt.Fprintf(out, "ci-purge: purged stream messages before sequence %d\n", plan.Cutoff)
 	// The purge removed every copy below the cutoff, so it marks the part below the cutoff of every
 	// ci_purge row of the epoch: its own, and those of an earlier run whose purge or mark failed,
-	// splitting off the rest of a row that reaches past it.
+	// splitting off the rest of a row that reaches past it. Each marked part ends now, when its
+	// copies left the stream, and the open heads are marked owed.
 	if err = delivery.MarkCIPurged(ctx, db.Pool, plan.Epoch, plan.Cutoff, time.Now().UTC()); err != nil {
 		fmt.Fprintf(errOut, "ci-purge: the purge succeeded, but its gap rows are not marked as purged: %v; "+
 			"the CI intake marks them once it finds their copies gone, or run the command again\n", err)

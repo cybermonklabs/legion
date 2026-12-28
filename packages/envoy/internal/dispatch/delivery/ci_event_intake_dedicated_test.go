@@ -721,12 +721,12 @@ func TestACIPurgeThatRemovesAFailedRunsCopiesMovesTheGapEnd(t *testing.T) {
 
 // ci-purge and the intake can split one row at once: a run whose purge succeeded marks the part of
 // an earlier run's row below its cutoff (MarkCIPurged) while the intake finds the same copies gone.
-// Both lock the intake's position row before any gap row, and the split rechecks the mark on the
-// row it updates, so one of them splits and the other finds the split done: one marked part, one
-// unmarked part, and the row's copies counted once. The test holds the row against writes until
-// both wait on a lock.
+// Both take the lock of the gap rows (cievents.LockCIGapRows) before any gap row, and the split
+// rechecks the mark on the row it updates, so one of them splits and the other finds the split done:
+// one marked part, ending at the loss, one unmarked part with the row's times, and the row's copies
+// counted once. The test holds the row against writes until both wait on a lock.
 //
-// Mutant: the split takes no position lock and does not recheck the mark (both write the rest; fails).
+// Mutant: neither takes the lock and the split does not recheck the mark (both write the rest; fails).
 func TestCIPurgeAndTheIntakeSplitOneRowOnce(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -742,8 +742,8 @@ func TestCIPurgeAndTheIntakeSplitOneRowOnce(t *testing.T) {
 		t.Fatalf("the first bind counted %+v, err=%v; want nothing", counted, err)
 	}
 	var id int64
-	if err := pool.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, reason)
-		values (101, 11, 14, $1, $2, $2, $3) returning id`, now, now.Add(time.Minute), CIGapPurged).Scan(&id); err != nil {
+	if err := pool.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, detected_at, reason)
+		values (101, 11, 14, $1, $2, $2, $3, $4) returning id`, now, now.Add(time.Minute), now.Add(90*time.Second), CIGapPurged).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	counts := 0
@@ -793,10 +793,13 @@ func TestCIPurgeAndTheIntakeSplitOneRowOnce(t *testing.T) {
 	}
 	counts += len(counted)
 	type part struct {
-		first, last int64
-		marked      bool
+		first, last      int64
+		marked           bool
+		from, to         time.Time
+		closed, detected time.Time
 	}
-	rows, err := pool.Query(ctx, `select first_seq, last_seq, operator_purge from ci_event_gaps order by first_seq, id`)
+	rows, err := pool.Query(ctx, `select first_seq, last_seq, operator_purge, gap_from, gap_to, closed_at, detected_at
+		from ci_event_gaps order by first_seq, id`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -804,7 +807,7 @@ func TestCIPurgeAndTheIntakeSplitOneRowOnce(t *testing.T) {
 	var got []part
 	for rows.Next() {
 		var p part
-		if err := rows.Scan(&p.first, &p.last, &p.marked); err != nil {
+		if err := rows.Scan(&p.first, &p.last, &p.marked, &p.from, &p.to, &p.closed, &p.detected); err != nil {
 			t.Fatal(err)
 		}
 		got = append(got, p)
@@ -812,7 +815,12 @@ func TestCIPurgeAndTheIntakeSplitOneRowOnce(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if want := []part{{11, 12, true}, {13, 14, false}}; !slices.Equal(got, want) || counts != 1 {
+	ranAt, detectedAt, lostAt := now.Add(time.Minute), now.Add(90*time.Second), now.Add(3*time.Minute)
+	samePart := func(a, b part) bool {
+		return a.first == b.first && a.last == b.last && a.marked == b.marked && a.from.Equal(b.from) && a.to.Equal(b.to) &&
+			a.closed.Equal(b.closed) && a.detected.Equal(b.detected)
+	}
+	if want := []part{{11, 12, true, now, lostAt, ranAt, detectedAt}, {13, 14, false, now, ranAt, ranAt, detectedAt}}; !slices.EqualFunc(got, want, samePart) || counts != 1 {
 		t.Fatalf("after MarkCIPurged at 13 and the watch of the loss of 11..12 at once, ci_event_gaps holds %+v and the watches counted %d; "+
 			"want %+v, counted once", got, counts, want)
 	}

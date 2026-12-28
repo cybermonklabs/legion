@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -519,10 +520,11 @@ func TestASecondCIPurgeRunWritesNoSecondRowForItsRange(t *testing.T) {
 }
 
 // The intake records a lost range while ci-purge waits between its inspection and its write. The
-// test's transaction stands in for the intake's watch: it locks the intake's position row, as the
-// watch does, and also holds ci_event_gaps against writes, so that a command that takes no lock
-// still waits until the range is recorded. ci-purge then writes no second row for the range: it
-// reads the stream again under the intake's lock, finds the planned copies gone, and stops.
+// test's transaction stands in for the intake's watch: it takes the lock of the gap rows and locks
+// the intake's position row, as the watch does, and also holds ci_event_gaps against writes, so that
+// a command that takes no lock still waits until the range is recorded. ci-purge then writes no
+// second row for the range: it reads the stream again under the lock, finds the planned copies gone,
+// and stops.
 func TestCIPurgeWritesNoRowForARangeTheIntakeRecordedAfterItsInspection(t *testing.T) {
 	ctx := testnats.Context(t)
 	db := storetest.Open(t)
@@ -541,6 +543,9 @@ func TestCIPurgeWritesNoRowForARangeTheIntakeRecordedAfterItsInspection(t *testi
 		t.Fatal(err)
 	}
 	defer func() { _ = intake.Rollback(context.Background()) }()
+	if err := cievents.LockCIGapRows(ctx, intake); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := intake.Exec(ctx, `select 1 from ci_event_positions where durable = $1 and worker = 0 for update`, bus.DispatchCICopiesPosition); err != nil {
 		t.Fatal(err)
 	}
