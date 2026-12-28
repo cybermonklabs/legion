@@ -41,6 +41,8 @@ structure Project where
   admission : Except (FilePath × String) Admission
   /-- `Admitted.other?` of the toolchain. -/
   otherToolchain? : Option String
+  /-- `Admitted.stamps` of the toolchain. -/
+  stamps : Array (FilePath × String)
   tool : Tool
   compilerDigest : Lake.Sha256
   coreContribDigest : Lake.Sha256
@@ -219,16 +221,11 @@ def Project.readSource (p : Project) (m : Lake.Module) : IO Source := do
   let noSource := p.compilerDigest
   unless ← m.leanFile.pathExists do return bad noSource s!"there is no file {p.name m.leanFile}"
   try
-    let mut sha256 ← p.store.memo.sha256File m.leanFile
     if let some s := (← p.sources.get)[m.name]? then
-      if s.sha256 == sha256 then return {s with module := m, clash? := none}
-    let mut text ← IO.FS.readFile m.leanFile
-    repeat
-      -- somebody may write it just now, and the text has to be the one with this digest
-      let now ← p.store.memo.sha256File m.leanFile
-      if now == sha256 then break
-      sha256 := now
-      text ← IO.FS.readFile m.leanFile
+      if s.sha256 == (← p.store.memo.sha256File m.leanFile) then return {s with module := m, clash? := none}
+    let text ← IO.FS.readFile m.leanFile
+    -- of the text that was read: somebody may write the file just now
+    let sha256 := sha256Bytes text.toUTF8
     match ← (Lean.parseImports' text (p.name m.leanFile)).toBaseIO with
     | .error e => return bad sha256 (toString e)
     | .ok header => return {
@@ -407,7 +404,8 @@ def Project.load (cache : FilePath) : IO Project := do
   let tool ← Tool.new store.memo lean.sysroot man.exact?
   let toolchain := (({} : Enc).varray man.paths fun e file => e.str file |>.str ((man.exact? file).getD "")).finish
   let p : Project := {
-    ws, store, tool, admission := admitted.admission, otherToolchain? := admitted.other?, compilerDigest, env
+    ws, store, tool, admission := admitted.admission, otherToolchain? := admitted.other?, stamps := admitted.stamps
+    compilerDigest, env
     records := ← Records.new store.memo tool.records
     coreContribDigest := Lake.Usage.coreContribDigest man.paths man.exact?
     runtimeDigest := (← IO.wait runtime).bind Sha256.ofHex?

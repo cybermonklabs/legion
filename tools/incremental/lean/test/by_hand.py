@@ -63,6 +63,11 @@ class PlugIn:
         self.say({"answer": {"asker": asker, "questions": list(questions), "values": []}})
         return self.read()["answers"]
 
+    def many(self, *groups):
+        """The answers to one request for several askers."""
+        self.say({"answer_many": [{"asker": asker, "questions": questions} for asker, questions in groups]})
+        return self.read()["answers"]
+
     def one(self, question, asker=None):
         given = self.answer(question, asker=asker)[0]
         return given["answer"] if isinstance(given, dict) and "answer" in given else given
@@ -254,15 +259,40 @@ def main():
     check("and when it is whole, each answer is as it was", [*map(lean.one, questions)] == before)
     # The engine puts an older result back after it asked whether the module may be kept, and asks for no units after that
     lean.one({"may_keep": "Garden.Shed"})
-    new = record.with_name("new")
-    new.write_bytes(older)
-    new.rename(record)
+
+    def put(data):
+        new = record.with_name("new")
+        new.write_bytes(data)
+        new.rename(record)
+
+    put(older)
     without = [g["answer"] for g in lean.answer(*of_all)]
     lean.answer({"units": None})
     with_units = [g["answer"] for g in lean.answer(*of_all)]
     record.write_bytes(whole)
     lean.answer({"units": None})
     check("a request that does not ask for the units sees a result that was put back too", without == with_units != whole_of_all)
+    # nobody asks about Shed any more, so only the units show that its record is another one
+    below, states = own("below", "Garden.Near"), []
+    for _ in range(2):
+        lean.one({"may_keep": "Garden.Near"})
+    for data in (whole, older):
+        put(data)
+        states.append(lean.many(("Garden.Near", [below]), (None, [{"units": None}]))[0]["answer"])
+        states.append(lean.one(below, "Garden.Near"))
+    check("nor does it matter who else asks for the units in a request", states[0] == states[1] != states[2] == states[3], states)
+    # what a module sees finds the change by itself in a plug-in that has not looked at the record since it began
+    put(whole)
+    other = PlugIn(options, project)
+    other.answer({"units": None})
+    before = other.one(own("records", ""))
+    put(older)
+    together = other.answer(own("records", ""), own("sees", "Garden.Near"))[0]["answer"]
+    after = other.one(own("records", ""))
+    other.process.stdin.close()
+    check("what all records hold is said after what the other answers found there", together == after != before, [before, together, after])
+    put(whole)
+    lean.answer({"units": None})
     # then its source, which was compiled when it was whole. Another process answers, since this one knows what it saw before
     questions = own("graph", "Garden.Near"), own("sees", "Garden.Near")
     before, whole = [*map(lean.one, questions)], shed.read_bytes()
@@ -295,7 +325,8 @@ def main():
     ran = lean.ran("Garden.Path")
     check("a module that reads PATH is not called complete", ran["ended"] == "done" and "PATH" in str(ran["complete"]), ran["complete"])
 
-    # What no question stands for: who holds a lock, what a process finds under its own name, and what a device gives
+    # What no question stands for: who holds a lock, what a process finds under its own name, what a device gives, what a
+    # program did, and where a file went
     opened = 'let h ← IO.FS.Handle.mk "{}" .read\n  discard <| h.{}'.format
     unasked = {
         "Gate": (opened("notes.txt", "tryLock"), "lock"),
@@ -303,6 +334,8 @@ def main():
         "Twice": ('discard <| IO.FS.readFile "//proc/self/cwd/notes.txt"', "//proc/self"),
         "Beside": ('discard <| IO.FS.readFile "/dev/fd/../cwd/notes.txt"', "/dev/fd"),
         "Dice": (opened("/dev/urandom", "read 4"), "/dev/urandom"),
+        "Helper": ('discard <| IO.Process.output {cmd := (← IO.appPath).toString, args := #["--version"]}', "`exec` of"),
+        "Mover": ('let d ← IO.FS.createTempDir\n  IO.FS.writeFile (d / "a") ""\n  IO.FS.rename (d / "a") (d / "b")\n  IO.FS.removeDirAll d', "`rename` of"),
     }
     for name, (act, _) in unasked.items():
         (project / f"Garden/{name}.lean").write_text(f"import Lean.Elab.Command\n\nrun_cmd do\n  {act}\n")
@@ -311,6 +344,28 @@ def main():
     for name, (_, word) in unasked.items():
         ran = lean.ran(f"Garden.{name}")
         check(f"nor is one that reads this: {word}", ran["ended"] == "done" and word in str(ran["complete"]), ran.get("complete", ran.get("word")))
+
+    # `..` leads out of the toolchain, and after a link not to where it seems to lead
+    outside = pathlib.Path(options.work).resolve() / "outside"
+    (outside / "deep").mkdir(parents=True, exist_ok=True)
+    (outside / "note.txt").write_text("a note\n")
+    (project / "turn").symlink_to(outside / "deep")
+    library = pathlib.Path(options.toolchain) / "lib/lean"
+    ways = {"Out": f"{library}/{os.path.relpath(outside, library.resolve())}/note.txt", "Turn": "turn/../note.txt"}
+    for name, path in ways.items():
+        (project / f"Garden/{name}.lean").write_text(f'import Lean.Elab.Command\n\nrun_cmd do\n  discard <| IO.FS.readFile "{path}"\n')
+        root.write_text(root.read_text() + f"import Garden.{name}\n")
+    lean.answer({"units": None})
+    for name, path in ways.items():
+        ran = lean.ran(f"Garden.{name}")
+        read = [one[0]["file"] if isinstance(one, list) else one.get("file") for one in ran["asked"] if "file" in (one[0] if isinstance(one, list) else one if isinstance(one, dict) else {})]
+        found = [p for p in read if (project / p).resolve() == outside / "note.txt"]
+        check(f"a file read as {path} is an input", ran["complete"] is True and len(found) == 1, [ran["complete"], read])
+
+    # What it made for itself is no input, and the toolchain's solver reads only that
+    for name in ("Drafts", "Solved"):
+        ran = lean.ran(f"Garden.{name}")
+        check(f"a module that uses files of its own is complete: {name}", ran["ended"] == "done" and ran["complete"] is True, ran.get("complete"))
 
     # Where Lean ran out of heartbeats it does not say what counted
     low = own("below", "Garden.Tired")
@@ -323,11 +378,17 @@ def main():
     lean.run("Garden.Num")
     check("and that changes with a theorem that it never asked for", before != lean.one(low))
 
+    # A line that comes too early is in the tick of the last write only now and then, so this takes many
+    for _ in range(30):
+        lean.ran("Garden.Lane")
+
     # The input ends while a module compiles: the next engine works in the same directory
     stages, olean = project / ".lake/build/leanplug", project / ".lake/build/lib/lean/Garden/Slow.olean"
     lean.say({"run": {"id": lean.runs, "units": [{"unit": "Garden.Slow", "why": "no_record"}]}})
-    while not list(stages.glob("Garden.Slow*/*")):
+    # it has this directory from its start, and files in it only at its end
+    while not list(stages.glob("Garden.Slow.*")):
         time.sleep(0.05)
+    time.sleep(2)
     lean.process.stdin.close()
     began = time.monotonic()
     lean.process.wait()

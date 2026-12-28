@@ -87,6 +87,46 @@ def ofKernel (path : String) : Bool := Id.run do
     if ["proc", "sys", "dev"].contains (there.headD "") then return true
   return false
 
+/-- What a compile made for itself: files and directories at random names (`mktemp`), and what it made in such a directory. What
+it does with these is no input, as for Lake (`ModuleReads.classify`), unless it moves one away. -/
+structure Scratch where
+  /-- Each by its path, device and inode: another file can get the inode of one that is gone. -/
+  made : Std.HashSet (String × String × String) := {}
+  /-- The directories, each with the names that the compile made there. -/
+  dirs : Std.HashMap String (Array String) := {}
+
+/-- The directory that `path` is in, and its name there. -/
+def splitPath (path : String) : String × String :=
+  let file : FilePath := path
+  ((file.parent.map (·.toString)).getD "", file.fileName.getD path)
+
+/-- What the rows of a read record say that the compile made for itself. -/
+def Scratch.ofRows (rows : Array (Array String)) : Scratch := Id.run do
+  let mut s : Scratch := {}
+  -- a directory comes before what is in it
+  for r in rows.qsort (·[0]!.length < ·[0]!.length) do
+    let #[path, op, _, state, dev, ino, "1", _] := r | continue
+    let some path := ReadRecord.normalizePath path | continue
+    let (dir, name) := splitPath path
+    unless op == "mktemp" || s.dirs.contains dir do continue
+    s := {s with made := s.made.insert (path, dev, ino), dirs := s.dirs.modify dir (·.push name)}
+    if state.startsWith "dir:" then s := {s with dirs := s.dirs.insert path #[]}
+  return s
+
+/-- Whether this row of a read record is of something that the compile made for itself. -/
+def Scratch.has (s : Scratch) (path op state dev ino : String) : Bool := Id.run do
+  let some path := ReadRecord.normalizePath path | return false
+  let isMade := s.made.contains (path, dev, ino)
+  let isInside := s.dirs.contains (splitPath path).1
+  -- the record does not say where it went. Lake takes this too for the compile's own
+  if op == "rename" then return false
+  if ["remove", "rmdir", "link"].contains op then return isInside || isMade
+  if op == "readdir" && isMade then
+    -- a list of what others put there too is an input
+    let names := ((state.drop 5).toString.splitOn "/").filter (!·.isEmpty)
+    return names.toArray.qsort (· < ·) == ((s.dirs[path]?).getD #[]).qsort (· < ·)
+  return isMade || isInside && dev.isEmpty
+
 /-- What the read record at `file` says that the compile used, besides the imports of `setup`, the scratch directory
 `stage` and the setup file: files and directories, and what no question can stand for. -/
 def readsOf (p : Project) (file : FilePath) (setup : ModuleSetup) (stage setupFile : FilePath) :
@@ -100,17 +140,22 @@ def readsOf (p : Project) (file : FilePath) (setup : ModuleSetup) (stage setupFi
   let handed : Std.HashSet String := setup.importArts.foldl (init := {}) fun s _ a =>
     if a.origin? == some .toolchain then s else a.toArrays.foldl (init := s) fun s part =>
       part.foldl (init := s) (·.insert ·.toString)
+  let scratch := Scratch.ofRows rows
+  -- What a program does is in no list. The toolchain's solver reads the file that it is given, and tactics give it one that
+  -- the compile made. Lake trusts every program of the toolchain, and `lean` or `clang` can read any file
+  let solver := (p.lean.sysroot / "bin" / "cadical" |>.addExtension FilePath.exeExtension).toString
   let mut used : Std.HashSet Used := {}
   let mut parts : Std.HashSet String := {}
   let mut missing := #[]
   for r in rows do
-    let #[path, op, phases, state, _, _, _, read] := r | return bad "its list of read files is damaged"
+    let #[path, op, phases, state, dev, ino, _, read] := r | return bad "its list of read files is damaged"
     if op == "getenv" then
       -- the compile's environment is fixed (`compileLeanModule`), and its identity holds each variable but these three,
       -- which name the places of the toolchain and the project
       if state != "unset" && ["LEAN_PATH", "LD_LIBRARY_PATH", "PATH"].contains path then missing := missing.push s!"it read the variable {path}"
       continue
     if path == setupFile.toString || path.startsWith (stage.toString ++ "/") || path == stage.toString then continue
+    if scratch.has path op state dev ino then continue
     if handed.contains path && phases == "h" then
       parts := parts.insert (p.name path)
       continue
@@ -120,6 +165,7 @@ def readsOf (p : Project) (file : FilePath) (setup : ModuleSetup) (stage setupFi
     if state.startsWith "other" || ofKernel path then
       missing := missing.push s!"no question stands for what it read from {path}"
       continue
+    let op := if op == "exec" && path == solver then "open" else op
     match op with
     | "open" | "digest" | "exists" | "mmap" =>
       used := used.insert (if state == "absent" then .absent (p.name path) else .file (p.name path))

@@ -96,6 +96,7 @@ structure Counts where
   /-- How often the plug-in waited for the clock of a file system (`waitForClock`), and nanoseconds in it. -/
   waits : Nat := 0
   waiting : Nat := 0
+  checking : Nat := 0
 
 /-- Where the units, their answers and their results come from: a project (`Project.backend`), or records of builds
 that were captured (`programs/captured.lean`). -/
@@ -120,6 +121,8 @@ structure Backend where
   /-- What answers for a module, or why it may not be kept. -/
   answerer : Name → IO (Except String Answerer)
   run : Name → IO Compiled
+  /-- Why what has compiled until now may be the work of another Lean than the one that the answers are for. -/
+  otherLean? : IO (Option String) := pure none
   /-- Reads the record of a module again. -/
   look : Name → IO Unit := fun _ => pure ()
   finish : IO Unit := pure ()
@@ -270,10 +273,8 @@ structure Part where
   ofRecords : Bool := false
   text : IO String
 
-/-- The parts of the answers to these questions of `asker?`, or of all. -/
-def Server.answers (s : Server) (asker? : Option Name) (asks : Array Ask) : IO (Array Part) := do
-  -- this reads the project again, and everything else has to be of the state after it
-  let units ← if asks.any (· matches .units) then s.answer .units else pure .null
+/-- The parts of the answers to these questions of `asker?`, or of all. `units` is the answer to the question for the units. -/
+def Server.answers (s : Server) (units : Json) (asker? : Option Name) (asks : Array Ask) : IO (Array Part) := do
   let mut parts : Array Part := #[]
   let mut lake := #[]
   let lakePart (asks : Array Question) : Part := {ofRecords := asker?.isNone, text := s.lakeAnswers asker? asks}
@@ -391,7 +392,11 @@ def Server.ran (s : Server) (m : Name) (c : Compiled) : IO Unit := do
   s.still.atomically (m := IO) do
     -- also those of other threads, and nothing if another thread has said the line of this one meanwhile
     let ended ← s.ended.atomically (m := BaseIO) (modifyGet fun all => (all, #[]))
-    let lines ← ended.mapM fun e => try e.settle; pure e.done catch why => pure (e.failed (toString why))
+    -- after these compiles, and before anybody may use what they made
+    let other? ← if ended.isEmpty then pure none else s.timed (fun n t => {n with checking := n.checking + t}) s.backend.otherLean?
+    let lines ← ended.mapM fun e => do
+      if let some why := other? then return e.failed why
+      try e.settle; pure e.done catch why => pure (e.failed (toString why))
     unless ended.isEmpty do
       s.timed (fun n t => {n with waits := n.waits + 1, waiting := n.waiting + t}) (ended.forM (·.wait))
     for line in lines do s.sayLine line
@@ -407,6 +412,8 @@ def Server.run (s : Server) (id : Nat) (units : Array Name) : IO Unit := do
 
 def Project.backend (p : Project) : Backend := {
   records := p.records, githash := p.lean.githash, finish := p.save, run := p.compile, look := p.readRecord
+  otherLean? := return (← rewritten? p.stamps).map fun file =>
+    s!"{file} of the toolchain was written since this build began, so another Lean may have compiled this"
   units := do
     let sources ← p.readSources
     for (m, _) in ← p.records.held.get do
@@ -437,7 +444,7 @@ def serve (backend : Backend) (view : Closure → Option Digest → Digest := st
     ended := ← Std.Mutex.new #[]
     decided := ← IO.mkRef (#[], #[]) }
   s.say <| Json.mkObj [("plugin", Json.mkObj [("speaks", 3), ("name", .str "lean"),
-    ("version", .str s!"11, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true),
+    ("version", .str s!"12, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true),
     ("askers", .bool true), ("places", Json.mkObj (backend.places.toList.map fun (name, at_) => (name, .str at_)))])]
   -- the questions in `a`, for the asker in it or for all
   let asksOf (a : Json) : IO (Option Name × Array Ask) := do
@@ -455,7 +462,9 @@ def serve (backend : Backend) (view : Closure → Option Digest → Digest := st
     s.counts.modify fun n =>
       {n with requests := n.requests + 1, forAll := n.forAll + count false, forOne := n.forOne + count true}
     s.look (all.flatMap fun (_, asks) => asks.filterMap fun | .mayKeep m => some m | _ => none)
-    let line ← inOrder (← all.flatMapM fun (asker?, asks) => s.answers asker? asks)
+    -- this reads the project again, and everything else has to be of the state after it
+    let units ← if all.any (·.2.any (· matches .units)) then s.answer .units else pure .null
+    let line ← inOrder (← all.flatMapM fun (asker?, asks) => s.answers units asker? asks)
     s.timed (fun n t => {n with writing := n.writing + t}) (s.sayLine ("{\"answers\":[" ++ line ++ "]}"))
   let stdin ← IO.getStdin
   repeat
@@ -480,7 +489,8 @@ def serve (backend : Backend) (view : Closure → Option Digest → Digest := st
         discard <| IO.asTask (prio := .dedicated) (s.run id (units.map (·.toName)))
     catch e => s.say <| Json.mkObj [("failed", .str (toString e))]
   -- the engine is gone, and the next one works in the same directory: a compile that still runs may put nothing there
-  if (← s.running.get) != 0 then IO.Process.exit 1
+  -- (`exit` would wait for that compile)
+  if (← s.running.get) != 0 then IO.Process.forceExit 1
   if let some file ← IO.getEnv "LEANPLUG_COUNTS" then
     let n ← s.counts.get
     let (names, facts) ← s.numbers.count.atomically (m := BaseIO) get
@@ -489,7 +499,7 @@ def serve (backend : Backend) (view : Closure → Option Digest → Digest := st
       ("before_ms", toJson (n.before / 1000000)), ("seeing_ms", toJson (n.seeing / 1000000)), ("answering_all_ms", toJson (n.answeringAll / 1000000)),
       ("answering_one_ms", toJson (n.answeringOne / 1000000)), ("writing_ms", toJson (n.writing / 1000000)),
       ("compiling_ms", toJson (n.compiling / 1000000)), ("telling_ms", toJson (n.telling / 1000000)),
-      ("waits", toJson n.waits), ("waiting_ms", toJson (n.waiting / 1000000)),
+      ("waits", toJson n.waits), ("waiting_ms", toJson (n.waiting / 1000000)), ("checking_ms", toJson (n.checking / 1000000)),
       ("asks_of_runs", toJson n.asks), ("questions", toJson names), ("facts", toJson facts)]
     let h ← IO.FS.Handle.mk file .append
     h.putStrLn line.compress

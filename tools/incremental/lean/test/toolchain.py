@@ -6,19 +6,45 @@
 DIR gets a copy of the toolchain, about 3.5 GB, whose files change here. A file that comes out with the bytes that it had
 changes nothing. With other bytes every module compiles and none is kept. Where nobody can tell which of the two it is, each
 module that would compile fails, with the reason. It also says how long the plug-in takes to start, and what Lake compiles in
-each case.
+each case. At the end a file changes while a build runs.
 """
 
 import argparse
 import pathlib
 import shutil
+import subprocess
 import sys
+import threading
 import time
 
 import by_hand
 from run_edits import HERE, UNIT, Builds, built, compare, replace_tree
 
 LISTED = "is not the file that the toolchain's manifest lists"
+
+# A message of Lean's own, in `libleanshared.so`, and a module that puts it into its outputs
+SAYS, SAYS_ELSE = b"declaration uses `", b"declaration USES `"
+PLOT = {
+    "lakefile.toml": 'name = "plot"\ndefaultTargets = ["Garden"]\n\n[[lean_lib]]\nname = "Garden"\n',
+    "Garden.lean": "import Garden.B\n",
+    "Garden/A.lean": "import Lean.Elab.Command\n\nrun_cmd IO.sleep 12000\n",
+    "Garden/B.lean": """import Garden.A
+import Lean
+
+open Lean Elab Term
+
+elab "the_warning" : term => do
+  let before := (← getThe Core.State).messages
+  modifyThe Core.State fun s => {s with messages := {}}
+  let value := mkApp2 (mkConst ``sorryAx [levelZero]) (mkConst ``False) (mkConst ``Bool.true)
+  warnIfUsesSorry (.thmDecl {name := `gap, levelParams := [], type := mkConst ``False, value})
+  let said ← (← getThe Core.State).messages.toList.mapM fun m => m.data.toString
+  modifyThe Core.State fun s => {s with messages := before}
+  return mkStrLit (String.intercalate " " said)
+
+def gapWarning : String := the_warning
+""",
+}
 
 
 def main():
@@ -132,6 +158,55 @@ def main():
     file.rmdir()
     file.write_bytes(whole)
     check("and when it is back, all is kept", (found := build())[:2] == kept, found[0])
+
+    # A file with other bytes comes while a build runs, and goes again
+    library = toolchain / "lib/lean/libleanshared.so"
+    aside, whole = work / "libleanshared.so", library.read_bytes()
+
+    def swap():
+        library.rename(aside)
+        library.write_bytes(whole.replace(SAYS, SAYS_ELSE))
+        shutil.copymode(aside, library)
+
+    def plant(name):
+        given = Builds(options, work / name)
+        shutil.rmtree(given.work, ignore_errors=True)
+        for path, text in PLOT.items():
+            file = given.work / "plot" / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(text)
+        return given, given.work / "plot"
+
+    # Lake writes no records with files that it has not compared again, and then Lean makes other files
+    subprocess.run([*builds.wrap, str(toolchain / "bin/lean"), "--verify-toolchain"], env=builds.env, check=True, capture_output=True)
+    fresh, plot = plant("plot-lake")
+    done = fresh.with_lake(plot, fresh.work / "cache")[1]
+    right = built(plot)
+    swap()
+    fresh, plot = plant("plot-lake-else")
+    fresh.with_lake(plot, fresh.work / "cache")
+    says = b"declaration USES" in (plot / ".lake/build/lib/lean/Garden/B.olean").read_bytes()
+    check("another Lean makes something else", done.returncode == 0 and says, done.stderr[-300:])
+    aside.replace(library)
+
+    during, plot = plant("plot-engine")
+
+    def change():
+        # a compile has this directory from its start, and files in it only at its end
+        while not list((plot / ".lake/build/leanplug").glob("Garden.A.*")):
+            time.sleep(0.05)
+        time.sleep(4)
+        swap()
+
+    thread = threading.Thread(target=change, daemon=True)
+    thread.start()
+    ran, done, _ = during.with_engine(plot)
+    thread.join(60)
+    check("a file of the toolchain is written during a build: what ends after that fails, with the reason", done.returncode == 1 and list(ran) == ["Garden.A"] and str(library) in ran["Garden.A"], ran)
+    aside.replace(library)
+    ran, done, _ = during.with_engine(plot)
+    check("and with the right file again it is built", done.returncode == 0 and len(ran) == 3, ran)
+    check("as Lake builds it from nothing", (differ := compare(built(plot), right)) == [], differ)
     print(f"{len(by_hand.failures)} failed")
     return 1 if by_hand.failures else 0
 

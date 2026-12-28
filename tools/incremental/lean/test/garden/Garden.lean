@@ -10,6 +10,7 @@ import Garden.Box.Use
 import Garden.Count
 import Garden.Doc
 import Garden.DocRead
+import Garden.Drafts
 import Garden.Each
 import Garden.EachBefore
 import Garden.EachUsed
@@ -40,6 +41,7 @@ import Garden.Soil.Kind
 import Garden.Soil.Mix
 import Garden.Soil.Sand
 import Garden.SoilUsed
+import Garden.Solved
 import Garden.Start
 import Garden.StartMore
 import Garden.StartMoreUsed

@@ -12,6 +12,7 @@ The plug-in with one thing left out on purpose, to show that the tests can fail:
 - `still`: the graph below a module, on which what it sees rests, never changes.
 - `blind`: what a module asks where Lean lost track of its reads, all that is below it, never changes.
 - `shared`: every module gets the answers of the module that asked first.
+- `trusting`: nobody looks whether a file of the toolchain was written while a module compiled.
 - `late`: no fault. The last write of a module comes right before the line that it ended.
 - `unwaited`: the same, and the line does not wait until the clock of the file system has moved past that write.
 -/
@@ -40,6 +41,7 @@ def main (args : List String) : IO UInt32 := do
   | "stale" => serve backend (digest := return .absent)
   | "still" => serve {backend with below := fun m => return (← backend.below m).map fun b => {b with graph := .absent}}
   | "blind" => serve {backend with below := fun m => return (← backend.below m).map fun b => {b with deep := .absent}}
+  | "trusting" => serve {backend with otherLean? := pure none}
   | "late" => serve {backend with run := fun m => return writesLate (← backend.run m)}
   | "unwaited" => serve {backend with run := fun m => return {writesLate (← backend.run m) with wait := pure ()}}
   | "shared" =>

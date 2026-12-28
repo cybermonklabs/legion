@@ -126,6 +126,21 @@ def Tool.importArts (t : Tool) (self : Name) (level : UsagePlan.ImporterLevel) (
   let roots := own.foldl (init := outside {} imports) fun roots n _ => (headers n).elim roots (outside roots ·.imports)
   return own.foldl (init := ← t.arts roots.toArray) fun arts n a => arts.insert n a
 
+/-- The files of the toolchain at `root`, each with the stamp that it has in `text`, the text of a `.verified` file. -/
+def stampsIn (root : FilePath) (text : String) : Array (FilePath × String) :=
+  (text.splitOn "\n").toArray.filterMap fun line =>
+    let fields := line.splitOn "\t"
+    if fields.length < 6 then none else some (root / (fields[5]! : String), "\t".intercalate (fields.take 5))
+
+/-- One of these files that has another stamp now. -/
+def rewritten? (stamps : Array (FilePath × String)) : IO (Option FilePath) := do
+  let part := stamps.size / 16 + 1
+  let looks ← (Array.range 16).mapM fun i => IO.asTask do
+    for (file, stamp) in stamps.extract (i * part) ((i + 1) * part) do
+      if (← Toolchain.stampOf file) != some stamp then return some file
+    return none
+  return (← looks.mapM fun look => do IO.ofExcept (← IO.wait look)).findSome? id
+
 /-- What is known of the toolchain when the plug-in starts. -/
 structure Admitted where
   /-- The toolchain for Lake's checks, or the file that stands against it, and why. -/
@@ -133,6 +148,8 @@ structure Admitted where
   manifest : Except String Toolchain.Manifest
   /-- Why it is another toolchain than its manifest says, if it is. `lake build` then compiles every module and keeps none. -/
   other? : Option String := none
+  /-- The stamps that its files had, if they are the ones of the manifest. -/
+  stamps : Array (FilePath × String) := #[]
 
 /-- Admits the toolchain at `root`, whose manifest is `listed`. Lake trusts no file that has another stamp than it had when all
 files were compared with the manifest, until somebody runs `lean --verify-toolchain`. But a file that was written again can
@@ -149,20 +166,22 @@ def admit (root dir : FilePath) (listed : Toolchain.Manifest) : IO Admitted := d
       | .error _ => pure !(← file.pathExists)
     unless isOther do return refused file why
     IO.FS.createDirAll dir
-    IO.FS.writeFile other file.toString
+    -- below the root, which has another name for whoever comes by another link
+    IO.FS.writeFile other (file.toString.drop (root.toString.length + 1)).toString
     return {refused file why with other? := some s!"{file} is not the file that the toolchain's manifest lists"}
   if let .ok file ← (IO.FS.readFile other).toBaseIO then
-    let found ← refusedOrOther file "it is not the file that the manifest lists"
+    let found ← refusedOrOther (root / file) "it is not the file that the manifest lists"
     if found.other?.isSome then return found
-    IO.FS.removeFile other
+    -- another plug-in that starts now may have removed it
+    discard (IO.FS.removeFile other).toBaseIO
   let run (args : IO.Process.SpawnArgs) : IO IO.Process.Output := IO.Process.output {args with stdin := .null}
   let first ← Toolchain.admitPinned root dir run
   let (file, why) ← match first with
-    | .ok pin => return {admission := Admission.ofStart first, manifest := .ok pin.manifest}
+    | .ok pin => return {admission := Admission.ofStart first, manifest := .ok pin.manifest, stamps := stampsIn root pin.text}
     | .error e => pure e
   let again (text : String) : IO (Except (FilePath × String) Admitted) := do
     return (← Toolchain.admitText root stamps text).map fun m =>
-      {admission := .ok ((private% Lake.Build.Usage.Store Lake.Usage.Admission.mk) root m.exact?), manifest := .ok m}
+      {admission := .ok ((private% Lake.Build.Usage.Store Lake.Usage.Admission.mk) root m.exact?), manifest := .ok m, stamps := stampsIn root text}
   if let .ok text ← (IO.FS.readFile stamps).toBaseIO then
     if let .ok admitted ← again text then return admitted
   let found ← refusedOrOther file why

@@ -50,6 +50,10 @@ def main():
     found, count = failed(options, options.plugin)
     good &= found == []
     print(f"the plug-in: {count} checks, failed: {found}", flush=True)
+    # its last write comes right before the line, where without a wait the line is often too early
+    found, count = failed(options, f"{options.planted} late")
+    good &= found == []
+    print(f"the plug-in that writes late: {count} checks, failed: {found}", flush=True)
     for fault, check in FAULTS.items():
         found, count = failed(options, f"{options.planted} {fault}")
         caught = found is not None and any(line.startswith(check) for line in found)

@@ -71,6 +71,10 @@ Lake writes no records in such a compile, and `lean` then gives an `.olean` othe
 Once the right bytes are back, each module has its result from before.
 Where a file can't be read, nobody knows which of the two it is, and each module that would compile fails, with the reason.
 
+After each compile, and before the line that the module ended, the plug-in looks at the stamps of all files again.
+If one was written since the build began, the module fails and nothing of it is kept, as with Lake: another Lean may have compiled it.
+Modules that end together share one look (`checking_ms` in the counts).
+
 ## What makes it slow
 
 `LEANPLUG_COUNTS=FILE` appends one line of JSON for each run: how many questions the engine asked, and the time in each step.
@@ -105,13 +109,25 @@ Modules that import each other stop the whole build, and `lake build` builds the
 It has no reuse of single commands in a module that has to compile.
 
 **What is never kept:** a module that asks for something that no question of the engine stands for.
-That is one of the variables `PATH`, `LEAN_PATH` and `LD_LIBRARY_PATH`, a device, a file below `/proc`, `/sys` or `/dev`, or a lock on a file.
+That is one of the variables `PATH`, `LEAN_PATH` and `LD_LIBRARY_PATH`, a device, a file below `/proc`, `/sys` or `/dev`, a lock on a file, or a program that the compile starts.
+Only after the toolchain's own `cadical` can a module be kept: `bv_decide` gives it a file that the compile made.
+A file or directory that a compile makes for itself under a random name is no input, unless it renames it: Lean does not write down where it went.
 
 **What a kept module can miss:**
 
-- Lean does not write down that a compile asked it for random bytes (`IO.getRandomBytes`), and the clock only under `usage.strict`.
-  Such a module is kept with the result of its last compile, by this plug-in and by Lake.
+- Code that runs during the compile can go by the clock or by random numbers (`IO.monoNanosNow`, `IO.rand`), and then take another way each time.
+  Lean writes down what this compile asked, but not that it asked for the time or for a random number.
+  So the module is kept until something changes on the way that it took last, and a build from nothing could take the other way and give something else.
+  `lake build` keeps such a module too.
+  The same should happen where a source catches the error of `bv_decide` after its time limit (`sat.timeout`) and goes on in another way: that is from reading the code, no test has tried it.
+  `incremental-engine check --rerun N` compiles up to `N` kept modules again and names each that gives something else this time.
 - The plug-in sees that a file is below `/proc` by its path. It does not see it where a link elsewhere leads there.
+
+**What it leaves out of the engine's optional words:**
+
+- `start`: each compile states the whole toolchain as one of its inputs, so there is no file of `lean` to leave out.
+- `older` (a unit also rests on what its last runs asked) and `beside` (what it could have used and did not): for the same inputs a compile asks the same questions.
+  The exception is the module above that goes by the clock or by random numbers, and nothing that Lean writes down says which modules those are.
 
 ## Tests
 
@@ -119,7 +135,8 @@ That is one of the variables `PATH`, `LEAN_PATH` and `LD_LIBRARY_PATH`, a device
   It compares every file, every message and how the build ended, and fails where the engine compiled a module that Lake kept.
 - `test/by_hand.py` asks the plug-in without an engine, as the engine's own tests ask of every language.
 - `test/controls.py` shows that `test/by_hand.py` can fail: each fault of `test/programs/planted.lean` must fail the check that is there for it.
-- `test/toolchain.py` writes to files of a copy of the toolchain and builds the garden with it, beside `lake build`.
+- `test/toolchain.py` writes to files of a copy of the toolchain, before and during a build, and builds with it beside `lake build`.
+  With the fault `trusting` of `test/programs/planted.lean` its check of a file that changes during a build fails.
 - `test/faulty_edits.py` shows that `test/run_edits.py` can fail: with each of these faults, some edit must leave something else than a build from nothing does.
 - `programs/replay.lean` decides captured builds of another project from their records, and holds each answer against Lake's.
 - `programs/captured.lean` serves the same captured builds as a plug-in, so that the engine decides them itself.
