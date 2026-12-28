@@ -314,7 +314,7 @@ if [ -n "${XML_OUTPUT_FILE:-}" ]; then
   junit_env=(PLAYWRIGHT_JUNIT_OUTPUT_FILE="$XML_OUTPUT_FILE" PLAYWRIGHT_JUNIT_INCLUDE_PROJECT_IN_TEST_NAME=1 PLAYWRIGHT_JUNIT_INCLUDE_RETRIES=1)
 fi
 NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
-  env --default-signal=INT,QUIT "${junit_env[@]}" setsid bun x playwright test --config e2e/playwright.config.ts "${project_args[@]}" "${specs[@]}" "${shard_args[@]}" --workers "$workers" \
+  env --default-signal=INT,QUIT "${junit_env[@]}" setsid bun x playwright test --config e2e/playwright.config.ts "${project_args[@]}" "${specs[@]}" "${shard_args[@]}" --repeat-each=60 --max-failures=0 --grep "below 1280 px another tab dismissing the Inbox's one thread open in the reading view|pressing Dashboard from Spec sends only R8's reads" --workers "$workers" \
   --output "$RUNNER_TEMP/test-results" \
   --reporter="$reporters" > "$RUNNER_TEMP/playwright.pipe" 2>&1 &
 browser=$!
@@ -324,6 +324,7 @@ stop_browser
 stop_owned_group "$sampler" TERM 5 sampler
 sampler=
 report_status=0
+while read -r context; do echo "=== page state $context"; sed -n 1,140p "$context"; done < <(find "$RUNNER_TEMP/test-results" -name error-context.md | head -4)
 wait "$reporter" || report_status=$?
 reporter=
 [ "$status" -ne 0 ] || status=$report_status
