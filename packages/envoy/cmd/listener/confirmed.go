@@ -554,6 +554,9 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 			attempt.HolderEpoch = envelopeHolderEpoch(send.holderEpoch)
 			keep := past.keep
 			keep.OriginDropped = originDropped
+			if past.msgID != "" && !keep.Since.IsZero() {
+				keep.Since = resolvedAt
+			}
 			if past.msgID == "" && send.keep {
 				keep.Receipt = owedReceipt(role, msgID, sendersKey(item.DedupeKey), send.item, retention)
 			}
