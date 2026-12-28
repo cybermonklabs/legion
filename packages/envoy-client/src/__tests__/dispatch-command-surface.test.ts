@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { dispatchToolSpecs } from "@legion/contracts";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
+import { commandHelp, parseCommand } from "../dispatch-command";
 import type { ExecFn } from "../dispatch-cwd";
 import { executeDispatchTool } from "../dispatch-execute";
 import { DISPATCH_WRITE_RETRY, type DispatchWriteRetry } from "../dispatch-http";
@@ -275,7 +276,16 @@ function answerFor(
       ]);
     }
     if (rest === "artifacts") return response([artifactBody("spec.md")]);
-    if (rest === "references") return response({ members: [], truncated: false });
+    if (rest === "references") {
+      const node = { kind: "issue", id: segments[3] };
+      return response({
+        members: [],
+        truncated: false,
+        links: [],
+        linked_from: [],
+        ...(query.get("graph") === "true" ? { graph: { node, incoming: [], outgoing: [] } } : {}),
+      });
+    }
     if (rest === "results" && method === "POST") return response(checkResultRecordedBody(), 201);
     if (rest === "results") return response(issueResultsBody());
     if (rest === "coverage") return response(coverageBody());
@@ -726,13 +736,27 @@ async function runCommand(tool: string, call: string, args: Record<string, unkno
     (result) => ({ outcome: "result" as const, text: result.text }),
     (error: Error) => ({ outcome: "error" as const, text: error.message })
   );
+  const text = run.text.split("\n");
+  if (tool === "dispatch_read" && run.outcome === "error") {
+    const [allowed, example = ""] = text.splice(-2);
+    const helpFlags = [...commandHelp(tool).matchAll(/^  (--[\w-]+)/gm)].map((match) => match[1]);
+    expect(helpFlags.length).toBeGreaterThan(0);
+    expect(allowed).toBe(`- Allowed flags: ${helpFlags.join(", ")}`);
+    expect(example).toStartWith("- Example: dispatch ");
+    const parsed = parseCommand(example.slice("- Example: dispatch ".length).split(" "), {
+      readText: (file) => {
+        throw new Error(`unexpected example file: ${file}`);
+      },
+    });
+    expect(parsed).toMatchObject({ kind: "call", tool, dryRun: false });
+  }
   const recorded: RecordedRun = {
     tool,
     call,
     args: normalize(args),
     requests,
     outcome: run.outcome,
-    text: run.text.split("\n"),
+    text,
   };
   return recorded;
 }
@@ -1014,12 +1038,12 @@ describe("the Dispatch command surface", () => {
     for (const spec of dispatchToolSpecs) {
       runs.push(await runCommand(spec.name, "valid", { ...spec.example }));
     }
+    runs.push(await runCommand("dispatch_read", "valid: issue summary", { issue: ISSUE }));
     for (const refusal of refusals) {
       runs.push(await runCommand(refusal.tool, `refusal: ${refusal.call}`, refusal.args));
     }
     runs.sort(compare);
-    const record = { runs };
-    const text = `${JSON.stringify(record, null, 2)}\n`;
+    const text = `${JSON.stringify({ runs }, null, 2)}\n`;
     if (UPDATE) {
       writeFileSync(GOLDEN, text);
       return;
