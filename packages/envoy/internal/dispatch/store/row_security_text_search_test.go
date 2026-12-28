@@ -458,7 +458,7 @@ func TestOnlyARequestAndTheOwnerRunTheTextSearchFunctions(t *testing.T) {
 		if table.name == "search_text_versions" {
 			key = "kind text, id text, event_seq integer"
 		}
-		returns[table.function+"(tsquery,text,integer)"] = "TABLE(" + key + ", rank real)"
+		returns[table.function+"(tsquery,text,integer)"] = "TABLE(" + key + ", rank real, item tid)"
 	}
 	for function, want := range returns {
 		var definer, stable, safe, pinned, public, limited, request bool
