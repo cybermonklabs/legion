@@ -644,6 +644,10 @@ func TestTaskTesterSettlesWhenOnlyVerificationBasisClears(t *testing.T) {
 	}
 }
 
+// TestTaskTesterSettlesAsStaleAfterReleaseOfItsExactInput releases the exact input of a waiting
+// tester. A release ends the stopped launch but keeps the input's accepted pass standing (spec.md:213:
+// a release waives no evidence; TestTaskStopKeepsItsSelectedPassButRefusesItsLaunchUntilRelease), so
+// the tester's inputs stay current and its waiting report settles as pass once its check passes.
 func TestTaskTesterSettlesAsStaleAfterReleaseOfItsExactInput(t *testing.T) {
 	f := newTaskSettlementFixture(t, joinedTask(), map[string]any{"id": "test", "role": "tester", "attests": []string{"join"}})
 	joined := f.take(t, "join", f.team)
@@ -662,10 +666,14 @@ func TestTaskTesterSettlesAsStaleAfterReleaseOfItsExactInput(t *testing.T) {
 	wantStatus(t, "release the exact input before the test checks settle", f.call(t, http.MethodPost, "/tasks/join/release/open", f.daemon,
 		report.TaskOpenInput{TeamRun: f.team, ReleaseID: release.ReleaseID, Ended: ended}), http.StatusOK)
 	f.publishAt(t, taskWorkflowHead, nil, checkStateAt{check: "functional-proof", state: "yes", version: 1})
-	f.requireStoredDecision(t, receipt.ID, "stale")
-	got := taskAttemptIn(t, f.workflow(t), attempt)
-	if got.PassStands || got.Report == nil || got.Report.ID != receipt.ID {
-		t.Fatalf("the newly passing check replaced or revived the report at obsolete inputs: %+v", got)
+	f.requireStoredDecision(t, receipt.ID, "pass")
+	workflow := f.workflow(t)
+	if input := taskAttemptIn(t, workflow, joined); !input.PassStands {
+		t.Fatalf("the release dropped the exact input's accepted pass: %+v", input)
+	}
+	got := taskAttemptIn(t, workflow, attempt)
+	if !got.PassStands || got.Report == nil || got.Report.ID != receipt.ID {
+		t.Fatalf("the tester's report on its released but standing input did not settle as its pass: %+v", got)
 	}
 }
 
