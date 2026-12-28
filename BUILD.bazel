@@ -123,7 +123,11 @@ tool_harness_test(
     data = [
         ".github/workflows/ci.yaml",
         ".github/workflows/main-cache.yaml",
+        "MODULE.bazel",
+        "//bazel:archives.MODULE.bazel",
         "//bazel/go:lint_repository.bzl",
+        "//bazel/images:images.MODULE.bazel",
+        "//bazel/tools:tools.MODULE.bazel",
     ],
     tags = ["block-network"],
     tools = ["pyyaml"],

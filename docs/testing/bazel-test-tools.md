@@ -184,10 +184,11 @@ The test uses those imports to type-check both the checked-in workflow source an
 
 ## Go module proxy selection
 
-The four non-pinned `go_module_proxy_repository` declarations (`@go_module_proxy`, `@go_module_proxy_served`, `@go_module_proxy_go_licenses` and `@go_module_proxy_graph`) take a finite source-set `kind` instead of main-repository target labels.
+The `go_module_proxy_repository` declarations in `MODULE.bazel` take a finite source-set `kind` instead of main-repository target labels.
 Repository setup writes only their generated `BUILD.bazel` files, while each generated `go_module_proxy` action still declares the exact manifests, checksum files and graph inputs it reads.
 `pinned_go_module_proxy` keeps its source-label attributes because repository setup reads those files directly.
 
-Both `.github/workflows/ci.yaml` and `.github/workflows/main-cache.yaml` pass `--fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph` to both the base and head `bazel-diff generate-hashes` captures.
-That option queries each named proxy repository's targets directly and matches repositories by complete apparent or mapped canonical name, so manifest edits inside or outside `//:go_work` (including the NATS fixture module) reach their actual proxy consumers without fanning out across sibling root repositories.
-Other external repositories keep their existing hashing.
+In `.github/workflows/ci.yaml` and `.github/workflows/main-cache.yaml`, both `bazel-diff generate-hashes` captures of the selection step name each of these repositories in `--fineGrainedHashExternalRepos`.
+`//:check_ci_workflow_steps` fails where the option and the declarations differ: a manifest edit would select too little through a repository that the option leaves out.
+With the option, bazel-diff hashes the targets of each named repository, so a manifest edit selects the targets that use that proxy and not each target that uses another external repository.
+An edit of `packages/envoy`'s `go.mod` or `go.sum`, or of the pinned NATS reloader's, still selects nearly every target, because a `pinned_go_module_proxy` names these files.

@@ -41,13 +41,14 @@ read_log "$tagged" "The fixture's nogo log under its build tag"
 check "under its tag, the finding in tagged.go is reported" "$(reported 'tagged.go:6:[0-9]+' "$self")"
 check "under its tag, the write behind //nolint is reported" "$(reported 'helper.go:7:[0-9]+')"
 echo "case: a package that names no tag, and imports one whose facts change with a tag"
-wrong='.*Logf format %d has arg "a string" of wrong type string'
+wrong=' format %d has arg "a string" of wrong type string'
 echo
 read_log "$importer" "The importer's nogo log"
-check "without the import's tag, the call of Logf is not reported" "$(unreported 'importer.go:6:[0-9]+' "$wrong" "$testdata/importer")"
+check "without the import's tag, the call of Printf is reported" "$(reported 'importer.go:10:[0-9]+' "fmt.Printf$wrong" "$testdata/importer")"
+check "without the import's tag, the call of Logf is not reported" "$(unreported 'importer.go:11:[0-9]+' ".*Logf$wrong" "$testdata/importer")"
 echo
 read_log "$importer_tagged" "The importer's nogo log under the import's tag"
-check "under the import's tag, the call of Logf is reported" "$(reported 'importer.go:6:[0-9]+' "$wrong" "$testdata/importer")"
+check "under the import's tag, the call of Logf is reported" "$(reported 'importer.go:11:[0-9]+' ".*Logf$wrong" "$testdata/importer")"
 
 echo
 echo "Results: $PASS passed, $FAIL failed"

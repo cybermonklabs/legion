@@ -341,12 +341,13 @@ jobs:
           else
             git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
             bazel_bin=${BAZEL:-$(command -v bazel)}
+            proxies=--fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph
             bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
               --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
-              --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
+              "$proxies" \
               --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
             bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
-              --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
+              "$proxies" \
               --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$scratch/base.json" \
               --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$scratch/head.json"
             bazel-diff get-impacted-targets --startingHashes "$scratch/base.json" \

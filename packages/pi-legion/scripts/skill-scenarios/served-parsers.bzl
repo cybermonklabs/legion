@@ -5,7 +5,7 @@ tests (served-parsers.ts, served-parsers.sh).
 The actions reach no network. Each served commit's source is a declared repository (MODULE.bazel's
 http_archive of this repository's archive of the commit, held to its digest), and its modules come
 from @go_module_proxy_served, the served commits' own GOPROXY=file:// tree, which holds them because
-MODULE.bazel names the commit's go.mod and go.sum (bazel/tools/served-modules/<commit>); the action
+bazel/go/module_proxy.bzl names the commit's go.mod and go.sum (bazel/tools/served-modules/<commit>); the action
 fails where those checked-in files are not the commit's own. This checkout's builds read Go sources
 from the compile dependencies, workspace files from //:go_work, and modules from @go_module_proxy."""
 

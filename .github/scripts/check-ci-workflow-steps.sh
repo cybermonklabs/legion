@@ -37,6 +37,11 @@ LINT_PASS = (
     """\nif [[ $validate == false ]]; then\n""",
     """\n  ci_lint_every_package "$status" "${{bazel_flags[@]}}" || status=$?\nfi\nexit "$status"\n""",
 )
+# An edit of a go.mod or go.sum reaches the targets that use its modules only where both bazel-diff
+# captures name the repository that holds them. A repository left out would select too little, and no
+# error would say so.
+SELECT = "Select affected targets with bazel-diff"
+MODULE = "MODULE.bazel"
 
 
 def job_settings(path, job):
@@ -86,6 +91,30 @@ def permits_ci_cache_skip(ci_step, cache_step):
     return {**ci_step, "with": shared_inputs} == cache_step
 
 
+def declared_proxies():
+    try:
+        texts = [(root / MODULE).read_text()]
+        for package, name in re.findall(r'^include\("//([^:"]*):([^"]+)"\)', texts[0], re.M):
+            texts.append((root / package / name).read_text())
+    except OSError as error:
+        sys.exit(f"::error::{MODULE}: cannot read the module proxies it declares: {error}")
+    calls = re.findall(r"^go_module_proxy_repository\((.*?)\)$", "\n".join(texts), re.M | re.S)
+    names = re.findall(r'\bname = "([^"]+)"', "\n".join(calls))
+    if not names or len(names) != len(calls):
+        sys.exit(f"::error::{MODULE} gives {len(names)} names for {len(calls)} go_module_proxy_repository calls")
+    return sorted("@" + name for name in names)
+
+
+def names_proxies(run, proxies):
+    options = re.findall(r"^ *proxies=--fineGrainedHashExternalRepos=(\S+)$", run, re.M)
+    captures = re.findall(r"^ *bazel-diff generate-hashes (.*)$", run.replace("\\\n", " "), re.M)
+    return (
+        [sorted(option.split(",")) for option in options] == [proxies]
+        and len(captures) == 2
+        and all('"$proxies"' in capture.split() for capture in captures)
+    )
+
+
 ci_timeout, ci = shared(CI, "ci", {OWN_BASE})
 cache_timeout, main_cache = shared(MAIN_CACHE, "main-cache", {OWN_BASE, SAVE})
 unique_docker_steps = all(
@@ -113,6 +142,9 @@ if len(lint_programs) != 1:
 runs = [str(step.get("run")) for step in ci if step.get("name") == BUILD]
 if len(runs) != 1 or not all(part.format(lint_programs[0]) in runs[0] for part in LINT_PASS):
     problems.append(f"{CI}'s step {BUILD} does not lint every package where the selection names {lint_programs[0]}")
+proxies = declared_proxies()
+if not names_proxies("\n".join(str(step.get("run")) for step in ci if step.get("name") == SELECT), proxies):
+    problems.append(f"{CI}'s step {SELECT} does not name exactly {','.join(proxies)} in both captures")
 if problems:
     for problem in problems:
         print(f"::error::{problem}")
