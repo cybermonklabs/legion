@@ -55,8 +55,9 @@ export function MembersSection(): ReactNode {
       void queryClient.invalidateQueries({ exact: true, queryKey: meQuery().queryKey });
     },
   });
-  if (!canManageMembers || members.isPending || isNotOfferedYet(members.error)) return null;
   const page = members.data;
+  if (!canManageMembers || members.isPending) return null;
+  if (page === undefined && isNotOfferedYet(members.error)) return null;
   const items = page?.items ?? [];
   const held = save.isPending || members.isError || members.isPlaceholderData;
   return (

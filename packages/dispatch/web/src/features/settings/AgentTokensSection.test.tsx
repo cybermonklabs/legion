@@ -19,9 +19,9 @@ import { http } from "msw";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { holdNotifications } from "../../__tests__/commits";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld } from "../../__tests__/held-press";
-import { expectKept, noAnswer } from "../../__tests__/kept-page";
+import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
+import { focusedName, pressHeld } from "../../__tests__/held-press";
+import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import { installResizeObserver } from "../../__tests__/scroll-box";
@@ -29,6 +29,7 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { inlineWarningText } from "../../theme/classes";
@@ -2093,7 +2094,8 @@ async function mintLostWith(
   user: UserEvent,
   listed: AgentToken[],
   confirmAnswers: boolean[] = [],
-  boxes: readonly DispatchTokenScope[] = []
+  boxes: readonly DispatchTokenScope[] = [],
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 ) {
   const now = Date.now();
   const listAgentTokens = spyOn(api, "listAgentTokens")
@@ -2110,7 +2112,6 @@ async function mintLostWith(
     asked.push(message ?? "");
     return confirmAnswers.shift() ?? false;
   };
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const { unmount } = render(
     <QueryClientProvider client={queryClient}>
@@ -2137,6 +2138,7 @@ async function mintLostWith(
   return {
     asked,
     createAgentToken,
+    listAgentTokens,
     queryClient,
     restore: () => {
       cleanup();
@@ -2900,6 +2902,288 @@ test("Save keeps the focus, and the page, when the read after it gets no answer"
     setAgentTokenScopes.mockRestore();
   }
 });
+
+async function heldAnswer<T>(answer: () => T): Promise<T> {
+  await frameAndTasks();
+  await frameAndTasks();
+  return answer();
+}
+
+const savedBefore = () =>
+  heldAnswer<never>(() => {
+    throw new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
+  });
+const NEW_VALUE = "Copy this token now. It will not be shown again.";
+
+interface TokensPage {
+  readonly client: DispatchQueryClient;
+  readonly create: Mock<typeof api.createAgentToken>;
+  readonly list: Mock<typeof api.listAgentTokens>;
+  readonly restore: () => void;
+  readonly revoke: Mock<typeof api.revokeAgentToken>;
+  readonly setScopes: Mock<typeof api.setAgentTokenScopes>;
+}
+
+async function renderBeforeRefusal(): Promise<TokensPage> {
+  const personOnly: AgentToken = { ...token, scopes: ["person"] };
+  const list = spyOn(api, "listAgentTokens").mockResolvedValue([personOnly]);
+  const create = spyOn(api, "createAgentToken").mockImplementation(() =>
+    heldAnswer(() => ({
+      ...token,
+      id: "22222222-2222-2222-2222-222222222222",
+      name: "reviewer",
+      token: MINTED,
+    }))
+  );
+  const setScopes = spyOn(api, "setAgentTokenScopes").mockImplementation(() =>
+    heldAnswer(() => ({ ...personOnly, scopes: ["person", "approve"] }))
+  );
+  const revoke = spyOn(api, "revokeAgentToken").mockImplementation(() =>
+    heldAnswer(() => undefined)
+  );
+  const confirm = spyOn(window, "confirm").mockReturnValue(true);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  render(
+    <QueryClientProvider client={client}>
+      <main>
+        <AgentTokensSection />
+      </main>
+    </QueryClientProvider>
+  );
+  await screen.findByRole("cell", { name: "dsp_AbCdEf12" });
+  return {
+    client,
+    create,
+    list,
+    restore: () => {
+      cleanup();
+      client.clear();
+      stopFocusFixup();
+      for (const spy of [list, create, setScopes, revoke, confirm]) spy.mockRestore();
+    },
+    revoke,
+    setScopes,
+  };
+}
+
+async function holdListRead(
+  list: Mock<typeof api.listAgentTokens>,
+  client: QueryClient,
+  earlier: boolean
+): Promise<{ readonly refuse: (status: number) => Promise<void>; readonly reads: number }> {
+  const read = Promise.withResolvers<AgentToken[]>();
+  list.mockReturnValue(read.promise);
+  if (earlier) {
+    await act(async () => {
+      void client.invalidateQueries({ queryKey: ["agent-tokens"] });
+    });
+  }
+  return {
+    reads: list.mock.calls.length,
+    refuse: async (status) => {
+      await afterFrameAndTasks();
+      await afterFrameAndTasks();
+      await act(async () => read.reject(new ApiError(status, { error: "not yours" })));
+      await screen.findByText("Couldn't load agent tokens.");
+      await afterFrameAndTasks();
+    },
+  };
+}
+
+async function editByKey(user: UserEvent): Promise<HTMLElement> {
+  act(() => screen.getByRole("button", { name: "Edit architect" }).focus());
+  await user.keyboard("{Enter}");
+  const dialog = await screen.findByRole("dialog", { name: "Edit architect" });
+  act(() => box("Approve and control credentials", "architect").focus());
+  await user.keyboard(" ");
+  return dialog;
+}
+
+type ReachPress = (user: UserEvent, page: TokensPage) => Promise<HTMLElement>;
+
+const LIST_PRESSES: readonly (readonly [string, number, boolean, ReachPress])[] = [
+  [
+    "Save in the Edit dialog, while an earlier read is out,",
+    403,
+    true,
+    async (user) => within(await editByKey(user)).getByRole("button", { name: "Save" }),
+  ],
+  [
+    "Save in the Edit dialog, saved before,",
+    404,
+    false,
+    async (user, { setScopes }) => {
+      setScopes.mockImplementation(savedBefore);
+      return within(await editByKey(user)).getByRole("button", { name: "Save" });
+    },
+  ],
+  [
+    "Enter in a scope box of the Edit dialog",
+    404,
+    true,
+    async (user) => {
+      await editByKey(user);
+      return box("Approve and control credentials", "architect");
+    },
+  ],
+  [
+    "Retry of a refused scope change",
+    403,
+    true,
+    async (user, { setScopes }) => {
+      setScopes.mockRejectedValueOnce(refusal());
+      const dialog = await editByKey(user);
+      act(() => within(dialog).getByRole("button", { name: "Save" }).focus());
+      await user.keyboard("{Enter}");
+      return within(dialog).findByRole("button", { name: "Retry" });
+    },
+  ],
+  [
+    "Revoke, while an earlier read is out,",
+    404,
+    true,
+    async () => screen.getByRole("button", { name: "Revoke architect" }),
+  ],
+  [
+    "Revoke, saved before,",
+    403,
+    false,
+    async (_user, { revoke }) => {
+      revoke.mockImplementation(savedBefore);
+      return screen.getByRole("button", { name: "Revoke architect" });
+    },
+  ],
+];
+
+test.each(LIST_PRESSES)(
+  "%s hands the focus to the error's Retry when Dispatch answers the read after it with %i",
+  async (_press, status, earlier, reach) => {
+    const user = userEvent.setup();
+    const page = await renderBeforeRefusal();
+    try {
+      const pressed = await reach(user, page);
+      await afterFrameAndTasks();
+      const { reads, refuse } = await holdListRead(page.list, page.client, earlier);
+      act(() => pressed.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(page.list.mock.calls.length).toBeGreaterThan(reads));
+      await refuse(status);
+      expectReplaced("Couldn't load agent tokens.");
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+const MINT_PRESSES: readonly (readonly [string, string, number, ReachPress])[] = [
+  [
+    "Create token",
+    NEW_VALUE,
+    403,
+    async () => screen.getByRole("button", { name: "Create token" }),
+  ],
+  ["Enter in the new token's Label", NEW_VALUE, 404, async () => screen.getByLabelText("Label")],
+  [
+    "Create token, saved before,",
+    "New token",
+    404,
+    async (_user, { create }) => {
+      create.mockImplementation(savedBefore);
+      return screen.getByRole("button", { name: "Create token" });
+    },
+  ],
+];
+
+test.each(MINT_PRESSES)(
+  "%s leaves the focus on “%s” when Dispatch answers the read after it with %i",
+  async (_press, landing, status, reach) => {
+    const user = userEvent.setup();
+    const page = await renderBeforeRefusal();
+    try {
+      act(() => screen.getByRole("button", { name: "New token" }).focus());
+      await user.keyboard("{Enter}");
+      await screen.findByRole("dialog", { name: "New token" });
+      await writeLabel(user, "reviewer");
+      const pressed = await reach(user, page);
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Create token" })).not.toHaveAttribute(
+          "aria-disabled"
+        )
+      );
+      const { reads, refuse } = await holdListRead(page.list, page.client, landing === NEW_VALUE);
+      act(() => pressed.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(page.list).toHaveBeenCalledTimes(reads + 1));
+      await refuse(status);
+      expect(focusedName(screen.getByText(landing), landing)).toBe(landing);
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test.each([
+  ["Revoke it and mint another", ["lost"], 403],
+  ["Revoke the one created", ["first", "second"], 404],
+] as const)(
+  "%s, answered with nothing for %j, hands the focus to the error's Retry when Dispatch answers the read after it with %i",
+  async (name, made, status) => {
+    const listed = made.map((id, index) => madeAt(id, "reviewer", 60_000 * (index + 1)));
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const page = await mintLostWith(userEvent.setup(), [...listed, token], [true], [], client);
+    page.revokeAgentToken.mockImplementation(() => heldAnswer(() => undefined));
+    page.createAgentToken.mockImplementation(savedBefore);
+    try {
+      const [pressed] = await screen.findAllByRole("button", { name: new RegExp(`^${name}`) });
+      if (pressed === undefined) throw new Error(`The section drew no ${name}`);
+      await afterFrameAndTasks();
+      const { reads, refuse } = await holdListRead(page.listAgentTokens, client, false);
+      act(() => pressed.focus());
+      await page.user.keyboard("{Enter}");
+      await waitFor(() => expect(page.listAgentTokens).toHaveBeenCalledTimes(reads + 1));
+      expect(page.createAgentToken).toHaveBeenCalledTimes(2);
+      await refuse(status);
+      expectReplaced("Couldn't load agent tokens.");
+    } finally {
+      page.restore();
+      stopFocusFixup();
+    }
+  }
+);
+
+test.each([
+  ["Revoke it and mint another", ["lost"], 404],
+  ["Revoke the one created", ["first", "second"], 403],
+] as const)(
+  "%s, answered with a value for %j, leaves the focus on the value's first line when Dispatch answers the read after it with %i",
+  async (name, made, status) => {
+    const listed = made.map((id, index) => madeAt(id, "reviewer", 60_000 * (index + 1)));
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const page = await mintLostWith(userEvent.setup(), [...listed, token], [true], [], client);
+    page.revokeAgentToken.mockImplementation(() => heldAnswer(() => undefined));
+    page.createAgentToken.mockImplementation(() =>
+      heldAnswer(() => ({ ...token, id: "replacement", name: "reviewer", token: MINTED }))
+    );
+    try {
+      const [pressed] = await screen.findAllByRole("button", { name: new RegExp(`^${name}`) });
+      if (pressed === undefined) throw new Error(`The section drew no ${name}`);
+      await afterFrameAndTasks();
+      const { reads, refuse } = await holdListRead(page.listAgentTokens, client, true);
+      act(() => pressed.focus());
+      await page.user.keyboard("{Enter}");
+      const value = await screen.findByText(NEW_VALUE);
+      expect(page.listAgentTokens.mock.calls.length).toBeGreaterThan(reads);
+      await refuse(status);
+      expect(focusedName(value, NEW_VALUE)).toBe(NEW_VALUE);
+    } finally {
+      page.restore();
+      stopFocusFixup();
+    }
+  }
+);
 
 test("a mint the reader stopped says Retry asks again under its key", async () => {
   const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([]);
