@@ -69,6 +69,10 @@ export const ENVOY_SESSION_ID_MAX_BYTES = 253;
 export const ENVOY_SESSION_ID_PATTERN = /^[-/_=A-Za-z0-9]+$/;
 
 export const ENVOY_CATCHUP_VERB_MAX_BYTES = 15;
+/** The most UTF-8 bytes a role holds: the longest role whose mailbox subject fits SUBJECT_MAX_BYTES. */
+export const ENVOY_ROLE_MAX_BYTES =
+  SUBJECT_MAX_BYTES - `${ENVOY_ROLE_MAILBOX_PREFIX}${NO_PROJECT}.`.length;
+export const ENVOY_HEARTBEAT_VERB = "heartbeat" as const;
 export const ENVOY_CATCHUP_VERB_PATTERN = new RegExp(
   `^[a-z][a-z0-9_-]{0,${ENVOY_CATCHUP_VERB_MAX_BYTES - 1}}$`
 );
@@ -247,6 +251,11 @@ function partitionToken(partition: number | bigint): string {
 function legionToken(token: string): string {
   if (!isLegionProjectToken(token)) refuse("not a Legion project token", token);
   return token;
+}
+
+/** Whether `role` is one subject token of at most ENVOY_ROLE_MAX_BYTES, a role some project's mailbox subject can name. */
+export function isRole(role: string): boolean {
+  return utf8Bytes(role) <= ENVOY_ROLE_MAX_BYTES && isSubjectToken(role);
 }
 
 export function sessionMailboxSubject(sid: string, ctx: string): string {
