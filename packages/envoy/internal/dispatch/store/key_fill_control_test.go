@@ -109,13 +109,13 @@ func TestABackgroundBatchIsPacedWhetherOrNotItFailed(t *testing.T) {
 			clock.MoveAtEachArm(t)
 			var measured time.Duration
 			var walBytes int64
-			around := database.pausedAndPaced(clock, func(elapsed time.Duration, written int64) time.Duration {
+			around := database.pausedAndPaced(clock, func(_ float64, _ int64, elapsed time.Duration, written int64) time.Duration {
 				measured, walBytes = elapsed, written
 				if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 					_, err := tx.Exec(t.Context(), `lock table paced_batch in access exclusive mode nowait`)
 					return err
 				}); err != nil {
-					t.Errorf("the pace is read while a batch still holds its table: %v", err)
+					t.Errorf("the wait is asked for while a batch still holds its table: %v", err)
 				}
 				return 7 * time.Second
 			})
@@ -133,7 +133,7 @@ func TestABackgroundBatchIsPacedWhetherOrNotItFailed(t *testing.T) {
 				t.Errorf("the paced batch answers done=%t (%v), want its own answer %t (%v)", done, err, failure == nil, failure)
 			}
 			if measured != 2*time.Second || walBytes < 100_000 {
-				t.Errorf("the pace is given %s and %d bytes of write-ahead log, want 2s and at least the 100000 bytes the batch stored", measured, walBytes)
+				t.Errorf("the wait is asked for with %s and %d bytes of write-ahead log, want 2s and at least the 100000 bytes the batch stored", measured, walBytes)
 			}
 			if passed := clock.Now().Sub(time.Unix(0, 0)); passed != 9*time.Second {
 				t.Errorf("the batch and its wait take %s, want 2s and then 7s", passed)
@@ -191,6 +191,29 @@ func TestTheKeyFillHasOnePause(t *testing.T) {
 	} {
 		if _, err := database.Pool.Exec(t.Context(), row.statement); !ReadSQLState(err).Is(row.state) {
 			t.Errorf("%s: %v, want SQLSTATE %s", row.statement, err, row.state)
+		}
+	}
+}
+
+func TestTheKeyFillTakesOnlyAPaceInBounds(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	for _, row := range []struct{ pace, state string }{
+		{`duty = 0`, "23514"},
+		{`duty = 0.0009`, "23514"},
+		{`duty = 1.5`, "23514"},
+		{`duty = 'NaN'`, "23514"},
+		{`duty = null`, "23502"},
+		{`wal_bytes_per_second = 0`, "23514"},
+		{`wal_bytes_per_second = null`, "23502"},
+	} {
+		if _, err := database.Pool.Exec(t.Context(), `update key_fill_control set `+row.pace); !ReadSQLState(err).Is(row.state) {
+			t.Errorf("a pace of %s: %v, want SQLSTATE %s", row.pace, err, row.state)
+		}
+	}
+	for _, pace := range []string{`duty = 0.001, wal_bytes_per_second = 1`, `duty = 1`} {
+		if _, err := database.Pool.Exec(t.Context(), `update key_fill_control set `+pace); err != nil {
+			t.Errorf("a pace of %s: %v, want it taken", pace, err)
 		}
 	}
 }

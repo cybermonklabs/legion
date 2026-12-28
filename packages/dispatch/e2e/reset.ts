@@ -344,7 +344,7 @@ const kept: Readonly<Record<string, string>> = {
   priority_members_order_fill: keptRetiredFill,
   issue_resolved_fill: keptRetiredFill,
   key_fill_control:
-    "the key fill's one row (migration 20261227022148), whether an operator has paused it, which its migration inserts: without it the fill stops for good and never reads done (store.ErrKeyFillsGone)",
+    "the key fill's one row (migration 20261227022148), whether an operator has paused it and the pace it keeps to, which its migration inserts: without it the fill stops for good and never reads done (store.ErrKeyFillsGone)",
   row_security_switch:
     "whether an operator has turned the row policies on (migration 20261225163007), one row that its migration inserts and a trigger keeps: without it every request would run under the policies (dispatch_role_for_build)",
   key_fills:

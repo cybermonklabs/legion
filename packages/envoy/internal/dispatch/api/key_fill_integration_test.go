@@ -24,14 +24,14 @@ const unkeyedHandoffs = 600
 
 var unpacedKeyFill = FillPacing{Duty: 1, WALBytesPerSecond: math.MaxInt64}
 
-func startKeyFill(t *testing.T, database *store.Store, c clock.Clock, pacing FillPacing) (returned <-chan struct{}, stop func()) {
+func startKeyFill(t *testing.T, database *store.Store, c clock.Clock) (returned <-chan struct{}, stop func()) {
 	t.Helper()
 	leases := sweepLeases(t, database)
 	ctx, cancel := context.WithCancel(context.Background())
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
-		runKeyFillOn(ctx, c, database, leases, pacing, 0)
+		runKeyFillOn(ctx, c, database, leases, 0)
 	}()
 	stop = sync.OnceFunc(func() {
 		cancel()
@@ -64,6 +64,11 @@ func keyFillReturned(t *testing.T, what string, fake *clocktest.Fake, returned <
 func setKeyFillPaused(t *testing.T, database *store.Store, paused bool) {
 	t.Helper()
 	seedExec(t, database, "the key fill's pause", `update key_fill_control set paused = $1`, paused)
+}
+
+func setKeyFillPace(t *testing.T, database *store.Store, pace FillPacing) {
+	t.Helper()
+	seedExec(t, database, "the key fill's pace", `update key_fill_control set duty = $1, wal_bytes_per_second = $2`, pace.Duty, pace.WALBytesPerSecond)
 }
 
 func pauseAfterFirstHandoffs(t *testing.T, database *store.Store) {
@@ -118,8 +123,9 @@ func TestAPausedKeyFillWritesNothingUntilItIsStarted(t *testing.T) {
 	database := storetest.Open(t)
 	plantUnkeyedHandoffs(t, database)
 	setKeyFillPaused(t, database, true)
+	setKeyFillPace(t, database, unpacedKeyFill)
 	fake := clocktest.New(fillClockStart)
-	returned, _ := startKeyFill(t, database, fake, unpacedKeyFill)
+	returned, _ := startKeyFill(t, database, fake)
 
 	if keyFillReturned(t, "the paused fill to return, or to wait before it reads the pause again", fake, returned) {
 		t.Fatalf("the background fill ran to its end while it was paused and gave %d handoffs their key, want none", keyedHandoffs(t, database))
@@ -149,7 +155,7 @@ func TestAnUpgradedDatabasesKeyFillStaysPausedAcrossARestart(t *testing.T) {
 			t.Fatalf("migrate %s: %v", start, err)
 		}
 		fake := clocktest.New(fillClockStart)
-		returned, stop := startKeyFill(t, database, fake, unpacedKeyFill)
+		returned, stop := startKeyFill(t, database, fake)
 		if ended := keyFillReturned(t, "the fill "+start+" to return, or to wait before it reads the pause again", fake, returned); ended || keyedHandoffs(t, database) != 0 {
 			t.Fatalf("%s the fill returned=%t and gave %d handoffs their key; want it to wait for an operator with none", start, ended, keyedHandoffs(t, database))
 		}
@@ -164,7 +170,7 @@ func TestANewDatabasesKeyFillNeedsNoOperator(t *testing.T) {
 	plantUnkeyedHandoffs(t, database)
 	fake := clocktest.New(fillClockStart)
 	fake.MoveAtEachArm(t)
-	returned, _ := startKeyFill(t, database, fake, DefaultKeyFillPacing)
+	returned, _ := startKeyFill(t, database, fake)
 	testwait.Receive(t, "the fill of a new database to finish", returned)
 	if keyed := keyedHandoffs(t, database); keyed != unkeyedHandoffs {
 		t.Errorf("the fill gave %d handoffs their key, want %d", keyed, unkeyedHandoffs)
@@ -178,8 +184,9 @@ func TestAKeyFillPausedPartWayStopsAtItsBatchAndGoesOnFromThere(t *testing.T) {
 	ctx := context.Background()
 	plantUnkeyedHandoffs(t, database)
 	pauseAfterFirstHandoffs(t, database)
+	setKeyFillPace(t, database, unpacedKeyFill)
 	fake := clocktest.New(fillClockStart)
-	returned, _ := startKeyFill(t, database, fake, unpacedKeyFill)
+	returned, _ := startKeyFill(t, database, fake)
 	ended := keyFillReturned(t, "the fill paused part way to return, or to wait before it reads the pause again", fake, returned)
 	if batches := countRows(t, database, `select count(*) from key_fill_batches`); ended || batches != 1 {
 		t.Fatalf("the background fill committed %d batches of handoffs, where the first one set the pause, and returned=%t; want it to stop after the first", batches, ended)
@@ -252,15 +259,28 @@ func TestTheKeyFillLeavesTheRestOfTheTimeAfterEachBatch(t *testing.T) {
 	oneSecondBatches := clocktest.WithNow(fake, func() time.Time {
 		return fillClockStart.Add(time.Duration(readings.Add(1)) * time.Second)
 	})
-	returned, _ := startKeyFill(t, database, oneSecondBatches, FillPacing{Duty: 0.25, WALBytesPerSecond: math.MaxInt64})
+	setKeyFillPace(t, database, FillPacing{Duty: 0.25, WALBytesPerSecond: math.MaxInt64})
+	returned, _ := startKeyFill(t, database, oneSecondBatches)
 	if wait := keyFillsFirstWait(t, database, fake, returned); wait != 3*time.Second {
 		t.Fatalf("after a batch of one second the fill waits %s, want the three seconds that leave it a quarter of the time", wait)
+	}
+	setKeyFillPace(t, database, FillPacing{Duty: 0.5, WALBytesPerSecond: math.MaxInt64})
+	fake.Set(fake.Armed()[0])
+	second := testwait.Until(t, "the fill to wait after its second batch", func() (time.Duration, bool) {
+		armed := fake.Armed()
+		if len(armed) == 0 {
+			return 0, false
+		}
+		return armed[0].Sub(fake.Now()), true
+	})
+	if second != time.Second {
+		t.Fatalf("once its duty is a half the fill waits %s after the next batch of one second, want the one second that leaves it half of the time", second)
 	}
 	fake.MoveAtEachArm(t)
 	testwait.Receive(t, "the paced fill to finish", returned)
 	saves := countRows(t, database, `select count(*) from key_fill_saves`)
-	if waited := fake.Now().Sub(fillClockStart); saves < 2 || waited < time.Duration(saves)*3*time.Second {
-		t.Errorf("the fill waited %s over %d batches of one second, want three seconds after each", waited, saves)
+	if waited, want := fake.Now().Sub(fillClockStart), time.Duration(saves+2)*time.Second; saves < 2 || waited < want {
+		t.Errorf("the fill waited %s over %d batches of one second, want at least %s: three seconds after the first and one after each later one", waited, saves, want)
 	}
 }
 
@@ -272,11 +292,17 @@ func TestTheKeyFillWaitsForTheWriteAheadLogItsBatchWrote(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake := clocktest.New(fillClockStart)
-	returned, _ := startKeyFill(t, database, fake, FillPacing{Duty: 1, WALBytesPerSecond: 1})
+	setKeyFillPace(t, database, FillPacing{Duty: 1, WALBytesPerSecond: 1})
+	returned, _ := startKeyFill(t, database, fake)
 	wait := keyFillsFirstWait(t, database, fake, returned)
 	written := time.Duration(countRows(t, database, `select pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint`, start)) * time.Second
 	if wait <= 0 || wait > written {
 		t.Errorf("at one byte a second the fill waits %s after a batch, want more than none and no more than the %s of all the bytes written since it began", wait, written)
+	}
+	setKeyFillPace(t, database, unpacedKeyFill)
+	fake.Set(fake.Armed()[0])
+	if !keyFillReturned(t, "the fill to finish once its rate has no bound, or to wait as at one byte a second", fake, returned) {
+		t.Errorf("once its rate has no bound the fill still waits %s after a batch, want no wait for the write-ahead log", fake.Armed()[0].Sub(fake.Now()))
 	}
 }
 
@@ -286,10 +312,11 @@ func TestAPausedKeyFillSaysSoOnceForEachPause(t *testing.T) {
 	plantUnkeyedHandoffs(t, database)
 	pauseAfterFirstHandoffs(t, database)
 	setKeyFillPaused(t, database, true)
+	setKeyFillPace(t, database, unpacedKeyFill)
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	fake := clocktest.New(fillClockStart)
-	returned, _ := startKeyFill(t, database, fake, unpacedKeyFill)
+	returned, _ := startKeyFill(t, database, fake)
 	requirePauses := func(when string, want int) {
 		t.Helper()
 		if keyFillReturned(t, "the fill "+when+" to return, or to wait before it reads the pause again", fake, returned) {
@@ -326,7 +353,7 @@ func TestTheKeyFillStopsWithoutItsControl(t *testing.T) {
 			plantUnkeyedHandoffs(t, database)
 			seedExec(t, database, "no control", gone)
 			fake := clocktest.New(fillClockStart)
-			returned, _ := startKeyFill(t, database, fake, unpacedKeyFill)
+			returned, _ := startKeyFill(t, database, fake)
 			if ended := keyFillReturned(t, "the fill to return, or to wait before another try", fake, returned); !ended || keyedHandoffs(t, database) != 0 {
 				t.Errorf("without its control the fill returned=%t and gave %d handoffs their key; want it to stop with none", ended, keyedHandoffs(t, database))
 			}

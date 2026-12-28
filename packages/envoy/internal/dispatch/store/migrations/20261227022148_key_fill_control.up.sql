@@ -1,8 +1,10 @@
--- 20261227022148_key_fill_control.up.sql — whether an operator holds the background key fill paused.
+-- 20261227022148_key_fill_control.up.sql — whether an operator holds the background key fill paused, and its pace.
 --
--- key_fill_control holds one row. The server's background key fill reads paused before each batch
--- and starts none while it is true, and store.KeyFillsDone answers false. No server writes the row:
--- an operator starts the fill, and pauses it again, with one update of paused.
+-- key_fill_control holds one row. The server's background key fill reads it before each batch. It
+-- starts none while paused is true, and store.KeyFillsDone answers false. After the batch it sleeps
+-- until the batch took no more than the share duty of the time, and the cluster wrote no more than
+-- wal_bytes_per_second of write-ahead log. No server writes the row: an operator starts the fill,
+-- pauses it and changes its pace, each with one update that holds from the next batch.
 --
 -- The row is made here, once, so no restart or later release changes what the operator chose. It
 -- starts paused where projects, issues, events or agent_sessions holds a row, since the fill then has
@@ -16,7 +18,9 @@ set local lock_timeout = '500ms';
 
 create table public.key_fill_control (
   singleton boolean primary key default true check (singleton),
-  paused boolean not null
+  paused boolean not null,
+  duty double precision not null default 0.25 check (duty between 0.001 and 1),
+  wal_bytes_per_second bigint not null default 2097152 check (wal_bytes_per_second > 0)
 );
 
 insert into public.key_fill_control (paused)
@@ -28,7 +32,7 @@ select exists (select from public.projects)
 do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-    grant select (singleton, paused) on public.key_fill_control to dispatch_reader;
+    grant select (singleton, paused, duty, wal_bytes_per_second) on public.key_fill_control to dispatch_reader;
   end if;
 end
 $$;

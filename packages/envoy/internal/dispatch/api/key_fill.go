@@ -16,19 +16,17 @@ const keyFillLease = "key-fill"
 
 const keyFillRetry = 5 * time.Minute
 
-var DefaultKeyFillPacing = FillPacing{Duty: 0.25, WALBytesPerSecond: 2 << 20}
-
-// RunKeyFill runs store.FillKeysInBackground at pacing under one lease, and tries again until every table is
+// RunKeyFill runs store.FillKeysInBackground under one lease, and tries again until every table is
 // filled and the fill is not paused, after retry each time or, where that is zero, five minutes.
-func RunKeyFill(ctx context.Context, database *store.Store, leases duty.Leases, pacing FillPacing, retry time.Duration) {
-	runKeyFillOn(ctx, clock.Real(), database, leases, pacing, retry)
+func RunKeyFill(ctx context.Context, database *store.Store, leases duty.Leases, retry time.Duration) {
+	runKeyFillOn(ctx, clock.Real(), database, leases, retry)
 }
 
-func runKeyFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, pacing FillPacing, retry time.Duration) {
+func runKeyFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, retry time.Duration) {
 	saidPaused := false
-	wait := func(elapsed time.Duration, walBytes int64) time.Duration {
+	wait := func(share float64, walBytesPerSecond int64, elapsed time.Duration, walBytes int64) time.Duration {
 		saidPaused = false
-		return pacing.pause(elapsed, walBytes)
+		return FillPacing{Duty: share, WALBytesPerSecond: walBytesPerSecond}.pause(elapsed, walBytes)
 	}
 	runLeasedFill(ctx, c, leases, keyFillLease, fillLoop{
 		fill: func(ctx context.Context) (int64, error) {
