@@ -56,6 +56,11 @@ func TestThreadPagesHoldTheirBoundOnTheLargestIssues(t *testing.T) {
 	database := openBoundDatabase(t, databaseURL)
 	handler, _, _ := newTestServer(t, testServerOptions{store: database})
 	shape := seedBound(t, handler, database)
+	timingControl = os.Getenv("W15_CONTROL")
+	timingControlIssue = shape.second
+	if timingControl == "time" {
+		timingControlIssue = shape.large
+	}
 	logBoundSettings(t, database)
 
 	views := []boundView{

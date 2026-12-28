@@ -26,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
+var timingControl, timingControlIssue string
+
 func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -82,6 +84,23 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who m
 			return
 		}
 	}
+	var excess []shapedComment
+	if page != nil && (*owner.IssueKey == timingControlIssue) {
+		rows, err := s.loadOwnerComments(r.Context(), s.deps.Store.Pool, everyReader, who, owner, artifactFilter)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		reader := s.readDisplayTrees(r.Context(), trees)
+		excess = shapedComments(rows, reader)
+		reader.resolve()
+		if timingControl == "time" {
+			if _, err := encodeListAnswer(excess); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
+	}
 	var reads any
 	var err error
 	if page == nil {
@@ -101,6 +120,20 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who m
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if len(excess) > 0 {
+		body := reads.(commentThreadPage)
+		switch timingControl {
+		case "members":
+			reads = struct {
+				commentThreadPage
+				Everything []shapedComment `json:"everything"`
+			}{body, excess}
+		case "bytes":
+			for i := range body.Threads {
+				body.Threads[i].Replies = excess
+			}
+		}
 	}
 	encoded, err := encodeListAnswer(reads)
 	if err != nil {
