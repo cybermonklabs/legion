@@ -40,6 +40,14 @@ const (
 	ciGapRetentionTail = "retention_tail_unproved"
 )
 
+// ciGapProvedReasons are the reasons of a range the durable's deliveries proved lost: it names its
+// copies exactly, and its loss range and gap rows are the durable's proof.
+var ciGapProvedReasons = map[string]bool{ciGapRetentionPrefix: true}
+
+// ciGapUnprovedReasons are the reasons of a span that names its copies exactly but that no delivery
+// proved lost. A gap of a reason in neither set is of unknown extent.
+var ciGapUnprovedReasons = map[string]bool{ciGapRetentionTail: true, ciGapUnattributedJump: true, ciGapFilterNarrowed: true}
+
 type ciStreamReading struct {
 	firstSeq, lastSeq   uint64
 	firstTime, lastTime time.Time
@@ -448,11 +456,11 @@ func watchCIPositionHolding(ctx context.Context, pool *store.Pool, positionKey s
 		}
 		for _, gap := range finding.gaps {
 			capture, last := cievents.CaptureCILossRange, gap.lastSeq
-			switch gap.reason {
-			case ciGapRetentionPrefix:
-			case ciGapConsumerRecreated:
+			switch {
+			case ciGapProvedReasons[gap.reason]:
+			case gap.reason == ciGapConsumerRecreated:
 				capture, last = cievents.CaptureCIUnprovedRange, reading.lastSeq
-			case ciGapRetentionTail, ciGapUnattributedJump, ciGapFilterNarrowed:
+			case ciGapUnprovedReasons[gap.reason]:
 				capture = cievents.CaptureCIUnprovedRange
 			default:
 				continue
@@ -661,9 +669,8 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 	var counted []ciGap
 	changed := false
 	for _, gap := range finding.gaps {
-		switch gap.reason {
-		case ciGapRetentionPrefix, ciGapRetentionTail, ciGapUnattributedJump, ciGapFilterNarrowed:
-		default:
+		proved := ciGapProvedReasons[gap.reason]
+		if !proved && !ciGapUnprovedReasons[gap.reason] {
 			var id int64
 			var updated bool
 			err := tx.QueryRow(ctx, `with prior as materialized (
@@ -696,7 +703,6 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 			changed = changed || updated
 			continue
 		}
-		proved := gap.reason == ciGapRetentionPrefix
 		if proved {
 			anchored, err := proveCIGapRows(ctx, tx, gap)
 			if err != nil {
