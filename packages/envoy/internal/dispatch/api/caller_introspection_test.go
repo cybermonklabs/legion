@@ -187,11 +187,15 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 				if !strings.HasSuffix(message, " and the caller-introspection routes (GET /api/v2/openapi): nothing ran") {
 					t.Errorf("the shared %s refusal does not name GET /api/v2/openapi as caller introspection: %q", row.code, message)
 				}
+				visits := visitsOf(t, true, row.listed)
 				for _, route := range table {
-					name := route.Method + " " + route.Pattern
-					if row.listed(route) && !strings.Contains(message, name) {
+					if !row.listed(route) {
+						continue
+					}
+					if name := route.Method + " " + route.Pattern; !strings.Contains(message, name) {
 						t.Errorf("the shared %s refusal does not name listed route %s", row.code, name)
 					}
+					visits.add(route)
 				}
 			})
 		}

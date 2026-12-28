@@ -595,6 +595,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	if len(undeclared) == 0 {
 		t.Fatal("UNKNOWN: the route table holds no undeclared mutating route of a document, an ask or a comment, so no route was held to writing none")
 	}
+	visits := visitsOf(t, true, func(route apiRoute) bool { return declared[composedName(route)] || undeclared[composedName(route)] })
 	probed := map[string]bool{}
 	reached := 0
 	for _, probe := range probes {
@@ -611,6 +612,9 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		}
 		if requestsTo(probe.route) == requests {
 			t.Errorf("%s answered %d and the run's count of requests by route (routeCounting) holds none to it", probe.route, answered.Code)
+		}
+		if declared[probe.route] || undeclared[probe.route] {
+			visits.addNamed(probe.route)
 		}
 		wrote := contentWritesUnder(probe.route, probe.document) - before
 		switch {

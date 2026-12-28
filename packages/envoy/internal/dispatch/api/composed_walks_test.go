@@ -101,10 +101,12 @@ func visitsOf(t *testing.T, hooks bool, inClass func(apiRoute) bool) *visits {
 	return walk
 }
 
-func (v *visits) add(route apiRoute) {
+func (v *visits) add(route apiRoute) { v.addNamed(composedName(route)) }
+
+func (v *visits) addNamed(name string) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	v.reached[composedName(route)] = true
+	v.reached[name] = true
 }
 
 // everyRoute is the class of a walk that takes the whole composition.

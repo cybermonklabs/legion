@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"maps"
+	"net/http"
 	"slices"
 	"testing"
 )
@@ -11,6 +12,14 @@ import (
 // composes (composedByApp).
 func SetComposition(mount func(RouteMux, context.Context, Deps) Background, routes func(Deps) []Route) {
 	composedByApp = composition{Mount: mount, Routes: routes}
+}
+
+// NewServerOver is a server of this package's request tests that mounts with mount, a composition
+// of the caller's own, in place of the module list.
+func NewServerOver(t *testing.T, mount func(RouteMux, context.Context, Deps) Background) http.Handler {
+	t.Helper()
+	handler, _, _ := newTestServer(t, testServerOptions{composition: &composition{Mount: mount}})
+	return handler
 }
 
 // WithFrozenHandlerKey is deps for a server whose registries declare the route named name, its

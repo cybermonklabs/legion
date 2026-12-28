@@ -165,6 +165,7 @@ func v2RouteTour(t *testing.T, table []apiRoute) {
 		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		contract := newTourContract(t)
+		visits := visitsOf(t, true, apiRoute.v2Bound)
 		for _, step := range steps {
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
@@ -174,6 +175,7 @@ func v2RouteTour(t *testing.T, table []apiRoute) {
 					t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
 				}
 				contract.hold(t, route, response)
+				visits.add(route)
 			})
 		}
 	})

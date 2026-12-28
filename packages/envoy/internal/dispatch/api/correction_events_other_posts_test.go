@@ -14,18 +14,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
+func deletesAPost(route apiRoute) bool {
+	if route.Version != apiV1 || route.Method != http.MethodDelete || route.IDs == nil || !strings.HasSuffix(route.Pattern, "/{id}") {
+		return false
+	}
+	_, _, err := postHistoryOwner(refs.ItemKind(route.IDs.Kind))
+	return err == nil
+}
+
 func correctionDeleteRoutes(t *testing.T) map[refs.ItemKind]string {
 	t.Helper()
 	routes := map[refs.ItemKind]string{}
 	for _, route := range composedTable(false) {
-		if route.Version != apiV1 || route.Method != http.MethodDelete || route.IDs == nil || !strings.HasSuffix(route.Pattern, "/{id}") {
+		if !deletesAPost(route) {
 			continue
 		}
 		path := route.Pattern
 		kind := refs.ItemKind(route.IDs.Kind)
-		if _, _, err := postHistoryOwner(kind); err != nil {
-			continue
-		}
 		if held, twice := routes[kind]; twice {
 			t.Fatalf("two routes delete a %s, %s and %s: give the second posts of its own", kind, held, path)
 		}
@@ -39,6 +44,7 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 	documentService, handler, database := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Every correction event", "The zarquoninsertedwords quick brown fox")
 	routes := correctionDeleteRoutes(t)
+	visits := visitsOf(t, false, deletesAPost)
 
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "zarquonmessageroot opens the thread\n\nIts second paragraph.",
@@ -175,6 +181,7 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 		if response := dispatchRequest(t, handler, http.MethodDelete, path, nil, post.author); response.Code != http.StatusOK {
 			t.Fatalf("delete %s through DELETE %s: status=%d body=%s", post.name, routes[post.kind], response.Code, response.Body.String())
 		}
+		visits.addNamed(http.MethodDelete + " " + routes[post.kind])
 		appended, err := database.Pool.Query(context.Background(), `
 			select type, coalesce(payload->>'id', '') from events where id > $1 order by id
 		`, before)
