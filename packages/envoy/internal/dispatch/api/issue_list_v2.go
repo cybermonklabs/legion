@@ -554,12 +554,10 @@ func issueBoardRootsArmV2(roots, viewer string) string {
 
 var issueBoardIndexArmsV2 = `
 	  and ` + issueBoardRootsArmV2("$4", "$3") + `
-	  and ($5::jsonb is null or i.key not in (
+	  and ($5::text[] is null or i.key not in (
 	    select claimed.key from issues claimed
 	    where claimed.claimed_by is not null
-	      and (claimed.claimed_by->>'kind' = 'session' and case
-	        when $5::jsonb->'listed' ? (claimed.claimed_by->>'id') then not ($5::jsonb->'blocked' ? (claimed.claimed_by->>'id'))
-	        else ($5::jsonb->>'unlisted_takeable')::boolean end) is not true
+	      and (claimed.claimed_by->>'kind' = 'session' and not (claimed.claimed_by->>'id' = any($5::text[]))) is not true
 	  ))
 	  and (not $6::boolean or i.key not in (select claimed.key from issues claimed where claimed.claimed_by is not null))
 	  and ($7::text is null or i.key not in (
