@@ -464,11 +464,11 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	}
 	var fence *handoverFence
 	if handover {
-		fence = &handoverFence{cfg: cfg, previous: record.Previous, successor: successor}
+		fence = &handoverFence{cfg: cfg, previous: record.Previous, successor: successor, notShown: record.NotShown}
 	}
 	verdict := passCopies
 	switch {
-	case holder == record.Previous:
+	case holder == record.Previous && !record.NotShown:
 		verdict = passWaits
 	case fence != nil:
 		if verdict, err = fence.judge(ctx); err != nil {
@@ -611,6 +611,7 @@ const (
 	passWaits
 	passRefused
 	passPending
+	passNotShown
 )
 
 func takeoverBase(record bus.TakeoverRecord) time.Time {
