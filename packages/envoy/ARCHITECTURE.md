@@ -19,6 +19,15 @@ The three share one module, which pins their dependency versions, and one image;
   It reads bodies against the body budget the listener also uses (`internal/bodybudget`) and boots through Envoy's service settings table (`internal/serviceboot`), and it links no listener, broker, CI store, Dispatch or GitHub client code.
   Its image holds only `envoy-intake-receiver` and its runtime and license files.
 
+- The read service (`cmd/catchup`, `internal/catchup`) takes the heartbeats of the sessions of the native path, which store nothing themselves, and writes each process's presence.
+  Several replicas share the heartbeats through one queue group.
+  It uses two logins, so that the one that answers a session has no right on any store.
+  It works out the address of each answer from the request's subject and `request_id`, and never uses one that it is given: between two accounts nobody can see where that leads.
+  It keeps a record of itself beside the presences, since every reader of a missing presence relies on it.
+  A replica writes that record only while it takes heartbeats, and only once it has taken them for 41 seconds without a break: otherwise a service that comes back only for a moment, again and again, would make sessions at work look gone.
+  The hub ends each login after at most 10 minutes, so a replica signs in anew before that and leaves the old logins only once the new ones take heartbeats.
+  `cmd/catchup/README.md` holds its settings, metrics, logs and lifecycle.
+
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
 
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views and writes counts from a replay of the default branch, not its patches.
@@ -56,13 +65,16 @@ The three share one module, which pins their dependency versions, and one image;
   The stream resolves access again before each replay batch; the graph selects source access and frame payload in one statement snapshot using the request's resolved viewer.
   A viewer that sees every row omits project and conversation predicates, but every source must still exist.
 
-- The reads of the reference graph rest on five things that Dispatch's writes hold, and guard no state that breaks one of them.
+- The reads of the reference graph rest on rules that Dispatch's writes hold.
   A comment or an ask names a document, an ask and a comment of its own issue or project document alone, and a lens or a risk stands on a node of its own issue.
-  A document of an issue is made in the issue's project, and a document never changes its issue, its project or its slug, so its address and its blocks' addresses name it alone.
+  A document of an issue is made in the issue's project, so whoever may read the issue may read its documents and their blocks.
+  A document never changes its issue, its project or its slug, so its address and its blocks' addresses name it alone.
   Only a lens, a finding, a risk, a constraint and an interaction can be reserved for their author.
   Nothing that every reader may see stands under a node its author reserved.
   A file of an agent's conversation takes no comment and no ask.
-  A change that breaks one of the five first gives each read of `internal/dispatch/refs` a rule for the state it adds.
+  A read that loads a node tests a reservation on it, whatever its kind, and holds a comment or an ask on a conversation's file to that conversation's parties.
+  The reads guard no other state that breaks one of these rules.
+  A change that breaks one first gives each read of `internal/dispatch/refs` a rule for the state it adds.
 
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process whose roles include `worker` drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
@@ -95,6 +107,18 @@ The three share one module, which pins their dependency versions, and one image;
   An issue's transaction orders launch retirement and report acceptance; cancellation after acceptance keeps the receipt without allowing it to advance work.
   A proven worker session may submit its bound report while its daemon is unavailable.
   Accepting a report does not approve or certify its work; an older daemon and plugin keep using the legacy handoff and step records.
+
+- `envoybus.RoleService` is Dispatch's client of Envoy's role service, on a NATS connection of its own; no production call starts it.
+  It takes the `send` and `read` endpoints alone, refuses any other subject before it connects, and reads neither body.
+  The role service answers under Dispatch's own reply prefix alone, so the client refuses an empty prefix.
+  NATS acknowledges no subscription, so under a refused reply right a request would arrive and its answer never would.
+  The client therefore probes the prefix on each new connection before a request goes out, and fails each request while the server refuses the probe.
+  It then connects again every 30 seconds, since the server gives a connection its rights at the sign-in.
+  It dials another connection where the NATS library closes one for good, which it does on a server error that it does not know.
+  It publishes a request at most once: a request whose connection is lost after the publish ends with that loss, and its caller decides whether to ask again.
+  A request that meets a reconnect can still go out before the new connection's probe, and then reads as one that the service can have taken.
+  Each error of a request says whether the role service can have taken it (`RoleService.Request`), since a caller decides on a repeat by it.
+  NATS refuses a send by its subject and names no request, so a refusal that can be another request's reads as one that the service can have taken.
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
@@ -198,6 +222,7 @@ The three share one module, which pins their dependency versions, and one image;
 - `natslayout` declares each step of the hub's move out of NATS's global account: the step's accounts, where each identity sits, the imports and exports between them, and the server tag that names the step.
   It is the one source of the layout: Cipher's callout places a client by the step its server's tags name, `infra/core` renders a step's accounts from it, and the writer hold's command reads the same declaration.
   Its one NATS configuration scanner, `PrepareConf`, which the broker also links through `internal/cipher/config`, accepts only the forms the renders and the bundled chart write and refuses everything else, and resolves in memory only the includes and variables its caller allows, so nats-server's parser reads no file and no environment variable.
+  `staticcensus` reads a rendered `auth.conf` through it with nothing allowed.
   The declared-graph digest reads rendered configuration through it with nothing allowed, and excludes only the declaration's closed per-stack crossing kinds.
   `infra/core`'s closed-limit check reads generated hub configuration through it with the chart's `auth.conf` include and its three route and server-name variables allowed.
 
@@ -218,9 +243,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Its import path lies under this module's, so it may import `internal/` packages such as `internal/bus`, but it builds apart.
 
-- The provider's layout-step invoke reads the hub's ConfigMap and StatefulSet on previews and updates, with an explicit kubeconfig.
-  A writer hold does not stop that read, so a deploy during a pause still learns its step; only the census refuses a reading under another caller's hold.
-  The separate census gate starts no external work during preview and checks a fresh reading on every update.
+- The provider's census gate starts no external work during preview and checks a fresh reading on every update.
   Its live mode and the census command share one UID-fenced Job starter, while its output mode binds a reading to the consuming run, attempt and commit.
   Both modes use the same connection and guarded-window evaluator.
 
@@ -229,6 +252,7 @@ The three share one module, which pins their dependency versions, and one image;
   Every census hold read requests verified-snapshot mode through `natsholdwire.SnapshotHeader` (`X-Envoy-Hold-Snapshot: 1`) and requires the matching acknowledgment before accepting a `200` row or `404 no_row`.
   Marked reads verify signatures and the shared floor for every admitted role: a listed reader, Google operator or Kubernetes operator.
   A census read against an older broker fails closed as `hold_unreadable`.
+  The hold row is the census's only evidence of a pause: it reads no ConfigMap and no pod of the hub, and no hold excuses a server that the hub's StatefulSet declares from answering.
   `natsholdwire` defines those additive read and no-row responses and snapshot header constants without importing broker or infrastructure code, and effective phase metadata never replaces the stored signed fields.
 
 - Each package `infra/core` imports becomes a release input of the plugin, so `core` copies small listener rules rather than import them.
@@ -363,6 +387,9 @@ The three share one module, which pins their dependency versions, and one image;
 - A subject family that only named writers publish (`natsgrant.ProtectedFamilies`) is denied where a grant leaves Envoy, by the auth service's answer and the hub's render, to `Host`, `Dispatch` and the four shared-listener grants, unless the grant is one of the family's writers and whatever its builder holds.
   Some of these denies are in a builder too: `Host` holds both project wake lanes, and `listenerGrant` both stream barriers.
   `natsgrant.ProtectedFamilies` states each family and its writers, and `natsgrant.Builders` each grant with these denies, so a deployment's check reads the same rows that make the denies.
+  `staticcensus` judges the static users of a rendered `auth.conf` by those rows, those of the `authorization` block and of each account.
+  In each block it reads, it refuses a key or a form that `infra/core` does not write, since nats-server reads more forms than the census does and one passed over could hide a publisher.
+  A key the render gains there is added to the census too.
   `natsgrant.DeniedFamilies` computes from the two which families every grant but a writer's refuses, for a check outside this repository.
   An entry of `natsgrant.Builders` lacks the protected-consumer denies, which come from a deployment's own lists.
 
@@ -378,11 +405,24 @@ The three share one module, which pins their dependency versions, and one image;
   Go code tells a per-session form and its session only through `contracts.PerSessionFormOf`; a statement or configuration that reads one builds its pattern from the form's native prefix, or a test holds its literal to that prefix.
 
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
+  So is `launcherwire`, except its reader (`read.go`): the lines of the launcher's local connection, and the files of the requests that the `dispatch` command saves.
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
+  The listener writes one presence record before it answers a registration it accepts, and deletes a stopped process's; the role service reads them to decide whether a role's holder is alive, so a failed write is logged and counted but refuses no registration (`docs/architecture.md`, "The presence record").
+  Dispatch's NATS user may read the records and write none.
+  `presence.ReadSession` and `ReadSessions` read named sessions from the stream's leader, and only their answer without an error says that a session has no record; `ListSessions` reads every session that has not gone, from any copy of the stream, for a list that may be a moment behind.
+  A session's heartbeat to the read service, its answer, and that service's record of itself are contracts of `listenerwire/native` too.
+  For a session whose presence the read service writes, the age that `SessionPresence.StateAt` judges by is not enough: a missing or old presence says that the session is away only while the service's own record was stored at most 90 seconds from the reader's clock, before or after it, and counts from at least 300 seconds ago (`presence.ServiceRecord.AbsenceKnown`).
+  Otherwise the presence is unknown, since the service may have been away itself.
+
+- `internal/rolemailruns` plays the shared fault runs for role mail (`packages/contracts/fixtures/envoy-native/role-mail-runs.json`) on any client that implements its `Client`, against a model of the role service and of the host, on a virtual clock.
+  Its own tests play them on a sample client.
+  They also give the sample one defect at a time, and the judge has to find each by the check that is for it, so a judge that sees nothing fails too.
+  Two more right clients, the sample at a quicker and at a slower speed, play a part of the list each, so a judge that asks for the sample's own timing fails too.
+  The ordinary tests play the calls that the file names, and the test argument `-every` plays each fault at every call that goes out.
 
 - `publish` stores the daemon's state lane and agent-input family in the notification stream, over the daemon's own connection and grant.
   A publication id ends in a nonce that the daemon stores in its outbox row before the first publish, so a duplicate answer is always the row's own earlier publish.
@@ -407,9 +447,12 @@ The three share one module, which pins their dependency versions, and one image;
 - Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.
   An existing exception names the exact import or member and its issue in a `//envoyboundary:allow` directive above that file’s `package` declaration.
   It does not exempt other imports or members in the file.
-  Module notes separately govern imports between Dispatch packages; `cmd/dispatch-modules/baseline.txt` records existing exceptions to that order.
-  Run `go run ./cmd/dispatch-modules write` after a change that can change its outputs: it writes the markers under `internal/dispatch/tables/lint-packages/` and sorts the baseline.
-  Run `check --exact` to compare markers and the baseline with `write`'s output; the plain check allows a build constraint to change which files are active.
+  The order of Dispatch's subjects is held by depguard: `checks/subject-order/depguard.yml` names, for each subject, the subjects whose packages it may not import, and refuses every subject to each other folder of `internal/dispatch`, a new one too, but the folders that it excepts because they still import one.
+  Each subject's rule comes with the pull request that makes its imports hold, so the file holds only rules that pass.
+  The same file holds the wire families' rule, under which a family imports only the standard library and `dispatchwire` and never `net/http`, and lib's rules: lib imports no pgx and no `net/http`, and from the Envoy module only its own packages and what lib's note depends on outside Dispatch.
+  Lib's rule also denies each Dispatch directory's own import-path prefix and allows lib's packages by longer exact lines, so it holds lib to its own packages without relying on the Envoy module's path.
+  The independent evaluation, `internal/dispatch/evals/independent`, may import nothing of the Envoy module but its own package, so it shares none of the code that it evaluates.
+  The file has golangci-lint read generated files, which it otherwise skips.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 
 - With no layout step, the hub's render and Cipher's placement are the single-account ones: the render declares no account and carries no step tag, and every client but the hold census's user sits in the account `BROKER_NATS_ACCOUNT` names.
@@ -423,16 +466,32 @@ The three share one module, which pins their dependency versions, and one image;
 - No message reaches two service imports of one account, but those of a listed disjoint pair.
   A JetStream API request that a JetStream-enabled account imports from another account, other than a direct get or a pull's next, crosses under a `$JS.<alias>.API.` alias whose token no JetStream domain in reach uses, so adding a JetStream domain or a leaf node re-judges every alias.
 
-- The intake receiver sits alone in `INTAKE`, whose families cross only from there into the account that holds each store.
+- The read service signs in with one token as `catchup-store`, whose grant writes the sessions' presences, and as `catchup-answer`, whose grant answers the sessions, so the login that answers holds no right on a store.
+  The two logins do their work only on a hub with one account.
+  With a layout step, `CATCHUP_STORE` imports neither the presence bucket's keys nor the direct get of its key `_read_service`, and `SERVING` exports none of the addresses at which `catchup-answer` answers the sessions.
+  The intake receiver sits alone in `INTAKE`, whose families cross only from there into the account that holds each store.
   `catchup-store` sits alone in `CATCHUP_STORE`, which imports only the calls of the declaration's catch-up storage input and `$JS.API.INFO`; production's input is empty, so it has no storage import.
   The verifier judges those rows against the family table but reads only the captures the code declares.
   Neither account has JetStream, and each reaches its stores only through same-name service imports from the account that holds them.
   At the containment cut no account but `INTAKE` or `CATCHUP_STORE` and the store account's reader account imports a call of those stores, and `CLIENTS` imports none.
   At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach them, as they reach every store there.
 
+- Each store has one row in `natslayout`'s table, which decides its account and whether `CLIENTS` keeps today's calls of it and its flow-control replies at the containment cut.
+  Every other crossing of a store into `CLIENTS` is the declaration's own, such as Dispatch's two reads of the control store.
+  `topology`'s table adds only the stores that have no row of their own.
+
+- No account relays a service: the verifier refuses an account that exports a service subject which overlaps the local name of one of its own service imports, except under `$JS.FC.`.
+  The declaration has no account mappings, and a change that adds them extends that rule, since a mapping from an exported subject onto an imported one relays too.
+
+- At the first hold and at the containment cut no client of `CLIENTS`, a session included, publishes on catch-up's session subjects, `envoy.catchup.v1.*.session.>`.
+  The verifier refuses a static user there that does, and an import of these subjects into any other account, under their own name or another.
+
 - ENVOY_CONTROL, a store today's clients do not reach, sits in `JETSTREAM` at the first hold and in `STORE` at the containment cut, where `CLIENTS` imports of it only Dispatch's two leader reads, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`.
   At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach it, as they reach every store there.
   No allow of Dispatch's grant reaches a direct get of it, and from the containment cut no import into an account that holds Dispatch, fan-out or `catchup-store` does: the verifier's rule `control-direct-get` refuses each.
+
+- The presence bucket `envoy_presence` sits in `JETSTREAM` at the first hold and in `PRESENCE` at the containment cut, where `CLIENTS` imports of it only its key writes, the two leader reads, `$JS.API.STREAM.INFO.KV_envoy_presence` and `$JS.API.STREAM.MSG.GET.KV_envoy_presence`, the batched direct get `$JS.API.DIRECT.GET.KV_envoy_presence`, and its flow-control replies.
+  No consumer call on it crosses there, since the create of a consumer under a free name could change fan-out's reader of the bucket, so `presence` lists the sessions with no consumer.
 
 - The mark stores `envoy_session_marks` and `envoy_session_ends` sit in `JETSTREAM` at the first hold and `STORE` at containment, where `CLIENTS` imports none of their API, acknowledgement, flow-control or key routes.
   At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach them, as they reach every store there.
@@ -446,6 +505,11 @@ The three share one module, which pins their dependency versions, and one image;
   The code-rule analyzer `internal/lint/searchitemswriters` holds the writers of `search_items` to the lock and keeps them out of every route's path.
 
 - A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.
+  The read service of the heartbeats has no gate.
+  It writes and removes a presence on no condition and reads none, so the fault cannot touch one.
+  Its own record is the only thing that it reads, and the only one that it writes on a condition.
+  If the hub wrongly answers that there is none, the service counts anew, and absences are unknown for 300 seconds; if the hub refuses the write, the record gets older and the alert `envoy_catchup_away` fires.
+  A service that stores or serves session mail needs the gate.
   nats.go keeps no `git_commit`, so the bus's dialer keeps the first INFO line of every socket it dials, and a connection the bus did not dial cannot be checked.
   The rule lives in `natsversion`, a root package, so the daemon's module can read it too.
 
@@ -476,7 +540,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 ## Build and deploy
 
-- `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, `envoy-probe`, `event-jobs` and the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
+- `docker/Dockerfile` builds the Envoy image (the servers, the read service, `agent-secrets`, `envoy-probe`, `event-jobs` and the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
 
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
 
@@ -499,7 +563,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 The notes in `.dispatch/architecture/` at the repository root that describe this module:
 
-- `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-intake.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the webhook intake receiver, the MCP bridge and the contracts.
+- `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-intake.md`, `envoy-read-service.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the webhook intake receiver, the read service, the MCP bridge and the contracts.
 
 - `envoy-infra.md`: the Pulumi components of `infra/` and the `envoy-infra` command.
 

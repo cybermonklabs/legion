@@ -11,6 +11,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude layout_fanout_live_test.go
 # gazelle:exclude layout_first_hold_live_test.go
 # gazelle:exclude layout_listener_own_keys_live_test.go
+# gazelle:exclude layout_read_service_live_test.go
 # gazelle:exclude layout_reader_census_live_test.go
 # gazelle:exclude layout_reader_live_test.go
 # gazelle:exclude layout_todays_operations_live_test.go
@@ -221,6 +222,8 @@ _LAYOUTLIVE_PARTS = {
         "TestTheHoldCensusSeesEveryAccount",
         "TestTheHoldCensusSeesEveryContainmentAccount",
     ],
+    "layoutlive_imports_test": ["TestEachImportCarriesOnlyItsDeclaredOperation"],
+    "layoutlive_operations_test": ["TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS"],
     "layoutlive_push_test": [
         "TestARefusedPlacementLetsAPushConsumerLand",
         "TestNoAimedEphemeralReachesAnotherAccount",
@@ -246,6 +249,7 @@ go_test(
         "layout_first_hold_live_test.go",
         "layout_helpers_test.go",
         "layout_listener_own_keys_live_test.go",
+        "layout_read_service_live_test.go",
         "layout_reader_census_live_test.go",
         "layout_reader_live_test.go",
         "layout_todays_operations_live_test.go",
@@ -274,9 +278,11 @@ go_test(
     })},  # keep
     race = "on",  # keep
     shared_inner = True,
+    tags = ["cpu:2"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/testnats",
@@ -288,6 +294,7 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/natslayout/reviewed",
+        "//packages/envoy/natslayout/verify",
         "//packages/envoy/topology",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_nats_io_jwt_v2//:jwt",
@@ -310,6 +317,7 @@ go_test(
             anchored(tests),
         ],
         shared = True,
+        tags = ["cpu:4" if name == "layoutlive_push_test" else "cpu:2"],
     )
     for name, tests in _LAYOUTLIVE_PARTS.items()
 ]

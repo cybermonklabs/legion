@@ -17,6 +17,7 @@ The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the 
 | `agent-secrets` | `cmd/cipher` | the Envoy image, and the `agent-secrets` archives of each `legion-envoy-v` release |
 | `agent-secrets-helper` | `cmd/cipher-helper` | the Linux `agent-secrets` archives of each `legion-envoy-v` release |
 | `event-jobs` | `cmd/event-jobs` | the Envoy image |
+| `envoy-catchup` | `cmd/catchup` | the Envoy image |
 | `envoy-merge-window` | `cmd/merge-window` | the merge window's image |
 | `envoy-infra` and `pulumi-resource-envoy-infra` | `infra/cmd/envoy-infra` and `infra/cmd/pulumi-resource-envoy-infra` | the archives of each `envoy-infra-v` release, from `.github/workflows/release-envoy-infra.yaml` |
 
@@ -91,14 +92,13 @@ go test -timeout 20m ./...
 go test -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
 go vet ./...
-go run ./cmd/dispatch-modules lint
+bazel test //packages/envoy/checks/subject-order:subject_order_test
 bash scripts/code-rules-vet.sh
 ```
 
 Bazel's `dispatchboundary` Go analyzer checks Dispatch's imports of Envoy internals and raw bus handles when it compiles each package.
-`go run ./cmd/dispatch-modules lint` checks the separate module-order rules.
-It fills a temporary configuration from the module notes and `cmd/dispatch-modules/baseline.txt`, then runs the pinned golangci-lint release.
-Pass `--exact` after changing inputs that can affect the output of `write`.
+`checks/subject-order/depguard.yml` holds the order of Dispatch's subjects, the wire families' imports, lib's, and the independent evaluation's, which golangci-lint's depguard checks over every tree of Dispatch's code, generated files included.
+CI runs it as `//packages/envoy/checks/subject-order:subject_order_test`, with golangci-lint at the version `.github/ci-tools.yaml` pins.
 
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
 run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the
@@ -596,6 +596,7 @@ A hold or a general value rests on at least one listed patched build, and a hold
 The rule is unset until the first hold, general value or minimum, and while it does not check a service, that service's check passes every hub and reads nothing.
 
 A service on the hub serves only while `bus.HubGate`'s `Serving` answers nil; each gate is made for one service and every connection it holds to the hub (`bus.NewHubGate(natsversion.ServiceFanOut, connections...)`), and a refusal wraps `natsversion.ErrHubNotFixed` for a build the rule does not pass, or `natsversion.ErrHubUnread` for a build it could not read or a gate with no connection.
+The read service's heartbeats have no gate, and `ARCHITECTURE.md` says why.
 `bus.NewHubGateForTest` is the same gate checking a rule a test gives, in place of the hub's own (`natsversion.CurrentHubRule`).
 A binary built with the tag `hubruletest` takes its hub rule from `ENVOY_TEST_HUB_RULE`, a `HubRule` as JSON such as `{"General":true,"Patched":[{"Version":"2.15.4","GitCommit":"abc1234"}]}`, logs that it did, and stops at its start on a value it cannot read or a rule no release may carry; a build without the tag has no such code, for a test that runs a service's built binary.
 The gate checks the server its connection is on, at start and again once a reconnect, or a client's replacement connection, puts it on another server; it reads no other server.

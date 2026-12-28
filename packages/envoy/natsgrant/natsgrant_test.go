@@ -584,6 +584,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
 		{"consumer-drill", natsgrant.ConsumerDrill(), natsgrant.ConsumerDrillInbox, nil},
 		{"capture-read", natsgrant.CaptureRead(), natsgrant.CaptureReadInbox, nil},
+		{"catchup-store", natsgrant.CatchupStore(), natsgrant.CatchupStoreInbox, nil},
 		{"hold-census", natsgrant.HoldCensus(), natsgrant.HoldCensusInbox, nil},
 		{"clickhouse", natsgrant.ClickHouse(), "", []string{"_INBOX.>"}},
 		{"edge", edge(t, "m", "PRIV"), "", []string{"_INBOX_envoy_edge_m.>"}},
@@ -924,7 +925,7 @@ func TestNamesSystemSubject(t *testing.T) {
 				system = append(system, entry)
 			}
 		}
-		require.Equal(t, []string{natsgrant.HoldCensusConnz, natsgrant.HoldCensusAccountz, natsgrant.HoldCensusKick}, system, name)
+		require.Equal(t, []string{"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.PING.JSZ", "$SYS.REQ.SERVER.*.KICK"}, system, name)
 		require.Equal(t, []string{natsgrant.HoldCensusInbox + ".>"}, grant.Subscribe, name)
 	}
 }

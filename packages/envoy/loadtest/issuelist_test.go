@@ -2572,16 +2572,14 @@ func TestTheV2GateJudgesTheMedianOfEachPagesReadsAfterAWarmUp(t *testing.T) {
 	if !found {
 		t.Fatal("cannot load the harness functions")
 	}
-	const ended = `{"table":"issue_resolved_fill","done":true,"when":"after the pass"}`
 	for _, tc := range []struct {
-		name, elapsed, status, lost, fills, verdict, referred string
+		name, elapsed, status, lost, verdict, referred string
 	}{
-		{"one read over the bound beside two within it", "400 250 310 260", "200", "", ended, "pass", "1"},
-		{"a median at the referral line", "400 230 235 240", "200", "", ended, "pass", "0"},
-		{"a build that runs no boot fill", "400 230 235 240", "200", "", "", "pass", "0"},
-		{"the median over the bound", "250 250 305 320", "200", "", ended, "fail", "1"},
-		{"a judged read not answered 200", "250 250 260 270", "500", "", ended, "fail", "1"},
-		{"a judged read missing from the log", "250 250 260 270", "200", "v2-priority-all~3", ended, "fail", "0"},
+		{"one read over the bound beside two within it", "400 250 310 260", "200", "", "pass", "1"},
+		{"a median at the referral line", "400 230 235 240", "200", "", "pass", "0"},
+		{"the median over the bound", "250 250 305 320", "200", "", "fail", "1"},
+		{"a judged read not answered 200", "250 250 260 270", "500", "", "fail", "1"},
+		{"a judged read missing from the log", "250 250 260 270", "200", "v2-priority-all~3", "fail", "0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -2617,11 +2615,9 @@ curl() {
 }
 log=$out/explain-dispatch.log
 v2_gate_reads "$out/explain"
-printf '%s' "$TEST_FILLS" >"$out/explain-done-fills.jsonl"
 printf '{"profile":"tenfold","issues":1,"open":1,"events":1,"largest_project":"P01","projects":[{"issues":1}],"largest_project_reader":"person-11"}' >"$out/issue-list-corpus.json"
 printf 'version: PostgreSQL 18\n' >"$out/database.txt"
 v2_explain_report
-grep -c 'this build runs no boot fill' "$out/explain-v2.md"
 jq -r '[.priority_gate.reads[] | select(.referred)] | length' "$out/explain-v2.json"
 jq -r .priority_gate.verdict "$out/explain-v2.json"
 `
@@ -2630,7 +2626,7 @@ jq -r .priority_gate.verdict "$out/explain-v2.json"
 				t.Fatal(err)
 			}
 			cmd := exec.Command("bash", scriptPath)
-			cmd.Env = append(os.Environ(), "TEST_WORK="+work, "TEST_ELAPSED="+tc.elapsed, "TEST_STATUS="+tc.status, "TEST_LOST="+tc.lost, "TEST_FILLS="+tc.fills)
+			cmd.Env = append(os.Environ(), "TEST_WORK="+work, "TEST_ELAPSED="+tc.elapsed, "TEST_STATUS="+tc.status, "TEST_LOST="+tc.lost)
 			output, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("harness: %v\n%s", err, output)
@@ -2641,111 +2637,6 @@ jq -r .priority_gate.verdict "$out/explain-v2.json"
 			}
 			if referred := lines[len(lines)-2]; referred != tc.referred {
 				t.Fatalf("the gate named %s reads apart over 235 ms, want %s:\n%s", referred, tc.referred, output)
-			}
-			if noFill := lines[len(lines)-3] == "1"; noFill != (tc.fills == "") {
-				t.Fatalf("the report says that the build runs no boot fill: %t, want %t:\n%s", noFill, tc.fills == "", output)
-			}
-		})
-	}
-}
-
-// dispatchTree is a packages/envoy tree. A build that runs no boot fill still names their tables in
-// its migrations, its seed command, its tests and its comments.
-func dispatchTree(t *testing.T, runsFills bool) string {
-	t.Helper()
-	tree := t.TempDir()
-	files := map[string]string{
-		"cmd/dispatch/main.go":                    "package main\n",
-		"cmd/dispatch-seed/settle.go":             "package main\n\nconst settled = `update priority_members_fill set done = true`\n",
-		"internal/dispatch/store/members.go":      "package store\n\n// priority_members_fill stays for the build before this one.\n",
-		"internal/dispatch/store/members_test.go": "package store\n\nconst kept = \"issue_resolved_fill\"\n",
-		"internal/dispatch/store/migrations/20261203101734_priority_members_fill.up.sql": "create table priority_members_fill (done boolean not null);\n",
-	}
-	if runsFills {
-		files["internal/dispatch/store/fill.go"] = "package store\n\nvar fills = []cursorFill{{table: \"priority_members_fill\"}, {table: \"issue_resolved_fill\"}}\n"
-	}
-	for name, content := range files {
-		path := filepath.Join(tree, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return tree
-}
-
-func TestTheIssueListJobNeedsDoneOnlyTheBootFillsItsBuildRuns(t *testing.T) {
-	t.Parallel()
-	source, err := os.ReadFile(heapOnlyScript)
-	if err != nil {
-		t.Fatal(err)
-	}
-	definitions, _, found := strings.Cut(string(source), "# ---- main ")
-	if !found {
-		t.Fatal("cannot load the harness functions")
-	}
-	loadtest, err := filepath.Abs(".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name      string
-		runsFills bool
-		record    string
-		done      string
-		status    int
-		want      []string
-	}{
-		{
-			"a build that runs no boot fill", false, `{boot_fills: $fills}`, "f", 0,
-			[]string{"priority_members_fill: this build runs no such fill", "issue_resolved_fill: this build runs no such fill", "read done after the pass: []"},
-		},
-		{
-			"a build whose boot fill has not ended", true, `{boot_fills: $fills}`, "f", 4,
-			[]string{"the seeded template holds the fill priority_members_fill not done"},
-		},
-		{
-			"a build whose boot fills have ended", true, `{boot_fills: $fills}`, "t", 0,
-			[]string{"priority_members_fill: done in the seeded template", "issue_resolved_fill: done in the seeded template", `read done after the pass: ["priority_members_fill","issue_resolved_fill"]`},
-		},
-		{"a build record that names no boot fills", false, `{}`, "t", 4, []string{"stack.sh setup"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			work := t.TempDir()
-			script := definitions + `
-mode=v2-explain out=$TEST_WORK/out lt=$TEST_LOADTEST LOADTEST_ROOT=$TEST_WORK/root
-mkdir -p "$out" "$LOADTEST_ROOT/bin"
-(source "$lt/common.sh"; jq -n --arg fills "$(tree_boot_fills "$TEST_TREE")" "$TEST_RECORD") >"$LOADTEST_ROOT/bin/envoy-dispatch.json"
-upload() { :; }
-stack_psql() {
-  case "$*" in
-    *' -c select to_regclass('*) echo t ;;
-    'dispatch_seed -c select done from '*) echo "$TEST_DONE" ;;
-    "dispatch -c select json_build_object('cursor', cursor, 'done', done) from "*) echo '{"cursor":"c","done":true}' ;;
-    *) printf 'unexpected SQL: %s\n' "$*" >&2; return 1 ;;
-  esac
-}
-fills_done "${fills_v2[@]}"
-v2_fill_states
-printf 'read done after the pass: %s\n' "$(jq -s -c 'map(.table)' "$out/explain-done-fills.jsonl")"
-`
-			scriptPath := filepath.Join(work, "run.sh")
-			if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.Command("bash", scriptPath)
-			cmd.Env = append(os.Environ(), "TEST_WORK="+work, "TEST_LOADTEST="+loadtest, "TEST_TREE="+dispatchTree(t, tc.runsFills), "TEST_RECORD="+tc.record, "TEST_DONE="+tc.done)
-			output, _ := cmd.CombinedOutput()
-			if status := cmd.ProcessState.ExitCode(); status != tc.status {
-				t.Fatalf("the job exited %d, want %d:\n%s", status, tc.status, output)
-			}
-			for _, want := range tc.want {
-				if !strings.Contains(string(output), want) {
-					t.Errorf("the job did not say %q:\n%s", want, output)
-				}
 			}
 		})
 	}

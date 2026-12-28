@@ -57,6 +57,7 @@ import {
   sessionLiveSubject,
   sessionMailboxSubject,
   sessionReplyPrefix,
+  sessionServiceReplyPrefix,
   sessionServiceSubject,
   transferKeySubject,
 } from "./envoy-native-subjects";
@@ -147,6 +148,7 @@ const builders: Record<string, (args: Args) => string> = {
   sessionServiceSubject: (a) => sessionServiceSubject(text(a, 0), text(a, 1), text(a, 2)),
   roleCallSubject: (a) => roleCallSubject(text(a, 0) as RoleCallVerb, text(a, 1), text(a, 2)),
   roleHoldersSubject: (a) => roleHoldersSubject(text(a, 0)),
+  sessionServiceReplyPrefix: (a) => sessionServiceReplyPrefix(text(a, 0), text(a, 1)),
   roleChainSubject: (a) => roleChainSubject(text(a, 0), text(a, 1)),
   roleChainReplyPrefix: (a) => roleChainReplyPrefix(text(a, 0), text(a, 1)),
   dispatchEndpointSubject: (a) => dispatchEndpointSubject(text(a, 0), text(a, 1)),
@@ -367,6 +369,7 @@ const SESSION_ID_BUILDERS = [
   "sessionReplyPrefix",
   "sessionServiceSubject",
   "roleCallSubject",
+  "sessionServiceReplyPrefix",
   "transferKeySubject",
   "presenceKeySubject",
   "nativePositionKeySubject",

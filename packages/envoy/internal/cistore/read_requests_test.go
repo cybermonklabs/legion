@@ -32,6 +32,7 @@ func readRequestOf(t *testing.T, s *Store, h head) (jetstream.KeyValueEntry, boo
 
 // If this test fails because it is brittle, delete it.
 func TestAHeldHeadWaitingOnAnEndAsksDispatchToReadItOnABackoff(t *testing.T) {
+	t.Parallel()
 	r := newHeldRig(t)
 	h := head{"example-org", "example-repo", "51", "5e1d000000000000000000000000000000000051"}
 	r.record(h.check("build", 9501, "completed", "success", "2026-11-30T01:00:00Z"))
@@ -109,6 +110,7 @@ func TestAHeldHeadWaitingOnAnEndAsksDispatchToReadItOnABackoff(t *testing.T) {
 }
 
 func TestARecordOnlyDispatchsReadWroteCarriesNothingAndAsksNoRead(t *testing.T) {
+	t.Parallel()
 	r := newHeldRig(t)
 	h := head{"example-org", "example-repo", "59", "5e1d000000000000000000000000000000000059"}
 	writer := &Writer{store: r.store}
@@ -152,6 +154,7 @@ func (r *heldRig) wantMarkedAndAsked(h head, now int64) {
 
 // If this test fails because it is brittle, delete it.
 func TestARecordWrittenWithoutTheWebhookMarkAsksNoReadUntilAWebhookMarksIt(t *testing.T) {
+	t.Parallel()
 	r, fake := newHeldRigOnFake(t)
 	h := head{"example-org", "example-repo", "60", "5e1d000000000000000000000000000000000060"}
 	lastEventAt := fake.Now().Add(-time.Minute).UnixMilli()
@@ -190,6 +193,7 @@ func forkSuiteWaiting(h head, id string) contracts.CIObservation {
 
 // If this test fails because it is brittle, delete it.
 func TestAForkHeadWaitingForApprovalOfAWorkflowRunIsHeldAndAsksForARead(t *testing.T) {
+	t.Parallel()
 	r := newHeldRig(t)
 	h := head{"example-org", "example-repo", "56", "5e1d000000000000000000000000000000000056"}
 	r.record(h.check("lint", 9561, "completed", "success", "2026-11-30T05:32:00Z"))
@@ -214,6 +218,7 @@ func TestAForkHeadWaitingForApprovalOfAWorkflowRunIsHeldAndAsksForARead(t *testi
 
 // If this test fails because it is brittle, delete it.
 func TestASuiteWaitingForApprovalIsWrittenInAFormTheListenerOfTheReleaseBeforeHolds(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -278,6 +283,7 @@ func asTheOlderListenerReads(t *testing.T, s *Store, h head) State {
 
 // If this test fails because it is brittle, delete it.
 func TestAnActionRequiredSuiteThatListsItsPullRequestOrIsAnotherAppsHoldsNothing(t *testing.T) {
+	t.Parallel()
 	r := newHeldRig(t)
 	own := head{"example-org", "example-repo", "4209", "7f035bfa41000000000000000000000000000000"}
 	r.record(own.check("lint", 9581, "completed", "success", "2026-11-30T05:32:00Z"))
@@ -297,6 +303,7 @@ func TestAnActionRequiredSuiteThatListsItsPullRequestOrIsAnotherAppsHoldsNothing
 }
 
 func TestASuiteWrittenAgainWithOnlyItsPullRequestListingChangedSettlesNothingAgain(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -339,6 +346,7 @@ func TestASuiteWrittenAgainWithOnlyItsPullRequestListingChangedSettlesNothingAga
 
 // If this test fails because it is brittle, delete it.
 func TestAHeldHeadThatWaitsOnNoEndAsksNoRead(t *testing.T) {
+	t.Parallel()
 	t.Run("an overflowed record", func(t *testing.T) {
 		r := newHeldRig(t)
 		h := head{"example-org", "example-repo", "52", "5e1d000000000000000000000000000000000052"}
@@ -371,6 +379,7 @@ func TestAHeldHeadThatWaitsOnNoEndAsksNoRead(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAReadRequestIsListedByDispatchAloneAndIsNoRecord(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)

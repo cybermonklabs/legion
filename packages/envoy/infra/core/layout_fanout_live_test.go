@@ -271,26 +271,9 @@ func TestTheFanoutTakeoverReadKeepsEveryReply(t *testing.T) {
 				storeOn(t, side.Conn, key, "value of "+key)
 			}
 			c := connectStatic(t, s.url, reader)
-			inbox := c.NewInbox()
-			sub, err := c.SubscribeSync(inbox)
-			require.NoError(t, err)
-			body, err := json.Marshal(map[string][]string{"multi_last": keys})
-			require.NoError(t, err)
-			require.NoError(t, c.PublishRequest(fanoutStreamGet, inbox, body))
-			ctx := rigContext(t)
-			var subjects []string
-			for range keys {
-				msg, err := sub.NextMsgWithContext(ctx)
-				require.NoError(t, err, "a reply of the takeover read was lost")
-				subjects = append(subjects, msg.Header.Get("Nats-Subject"))
+			for _, msg := range requireWholeBatch(t, c.Conn, fanoutStreamGet, keys) {
 				require.Equal(t, "value of "+msg.Header.Get("Nats-Subject"), string(msg.Data))
 			}
-			require.ElementsMatch(t, keys, subjects)
-			end, err := sub.NextMsgWithContext(ctx)
-			require.NoError(t, err, "the end of the batch was lost")
-			require.Empty(t, end.Data)
-			require.Equal(t, "204", end.Header.Get("Status"))
-			require.Equal(t, "0", end.Header.Get("Nats-Num-Pending"))
 		})
 	}
 }
@@ -402,9 +385,9 @@ var fixtureReaders = []natslayout.Reader{
 	{Stream: kvStream(native.PositionsBucket), Durable: "fanout-positions-0"},
 }
 
-// Fan-out's readers' resets cross into FANOUT alone: with fixture reader names and one stored
-// message in each reader's stream, a FANOUT client's pull of each reader delivers that message and
-// its info names the reader. The role account's reset of the reader draws the server's
+// Fan-out's readers' resets cross into FANOUT alone: with fixture reader names and two stored
+// messages in each reader's stream, a FANOUT client's pull of each reader delivers the first alone
+// and its info names the reader. The role account's reset of the reader draws the server's
 // no-responders status and leaves the message delivered (role-reset); FANOUT's reset succeeds and
 // takes the delivery back (fanout-reset). FANOUT's create of the reader with a description draws
 // no responders and leaves the reader with none, and the store side's same create sets it
@@ -430,6 +413,7 @@ func TestFanoutsReaderResetsCrossIntoFanoutAlone(t *testing.T) {
 		require.NoError(t, err)
 		readers[r.Durable] = consumer
 		storeOn(t, side.Conn, keys+"k1", "stored")
+		storeOn(t, side.Conn, keys+"k2", "left for a second pull")
 	}
 	f, c := static(t, s.url, fanout.name, fanout.seed), static(t, s.url, clients.name, clients.seed)
 	for _, r := range fixtureReaders {
@@ -444,7 +428,7 @@ func TestFanoutsReaderResetsCrossIntoFanoutAlone(t *testing.T) {
 			pulled := requireAPIAnswer(t, f.Conn, "$JS.API.CONSUMER.MSG.NEXT."+consumer, pullUntilDelivered(t))
 			requireDeliveredBy(t, r.Stream, r.Durable, pulled)
 			require.Equal(t, "stored", string(pulled.Data), "FANOUT's pull of %s", consumer)
-			require.EqualValues(t, 1, info(t).Delivered.Stream, "FANOUT's pull of %s delivered nothing", consumer)
+			require.EqualValues(t, 1, info(t).Delivered.Stream, "FANOUT's one pull of %s reached it more than once", consumer)
 			var named struct {
 				Name string `json:"name"`
 			}
