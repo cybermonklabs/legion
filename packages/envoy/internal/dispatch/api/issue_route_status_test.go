@@ -584,11 +584,6 @@ func TestAStoredRowFromBeforeSessionStatesReadsItsSessionsLive(t *testing.T) {
 	}
 }
 
-// A route is judged against the stored listener answer, the route_roster row. When the database
-// cannot read that row, the failure is the database's: a filter for a judged state answers it as
-// one, never as the listener's silence (503 ENVOY_UNAVAILABLE, whose remedy - route_status=unknown
-// - points an operator at the listener). A read that only shows a route still serves the issue,
-// with its route unknown.
 func TestARouteStatusFilterNeedsTheListenerForASessionsClaimAlone(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
@@ -616,6 +611,11 @@ func TestARouteStatusFilterNeedsTheListenerForASessionsClaimAlone(t *testing.T) 
 	}
 }
 
+// A route is judged against the stored listener answer, the route_roster row. When the database
+// cannot read that row, the failure is the database's: a filter for a judged state answers it as
+// one, never as the listener's silence (503 ENVOY_UNAVAILABLE, whose remedy - route_status=unknown
+// - points an operator at the listener). A read that only shows a route still serves the issue,
+// with its route unknown.
 func TestARouteStatusFilterAnswersAFailedRosterReadAsTheDatabases(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}

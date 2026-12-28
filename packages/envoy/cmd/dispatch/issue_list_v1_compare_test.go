@@ -1530,7 +1530,7 @@ func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1R
 	if len(listed) <= blocks.first {
 		t.Fatalf("the listing of every issue holds %d issues, no more than the stream's first block of %d, so no row of it comes after the first write", len(listed), blocks.first)
 	}
-	anchor := listed[len(listed)-1].Key
+	anchor := listed[blocks.first].Key
 	if first {
 		anchor = listed[0].Key
 	}
@@ -1600,12 +1600,12 @@ func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1R
 		rows := v1WholeIssues(c.head.body)
 		repaired.requireGoneTakeable(t, c.read.name+" (repaired base)", v1CompareNow)
 		head, base := c.head.body, repaired.body
-		if repaired.status != http.StatusOK || repaired.cut != nil || !bytes.HasPrefix(base, head) || rows < blocks.first {
+		if repaired.status != http.StatusOK || repaired.cut != nil || !bytes.HasPrefix(base, head) || rows != blocks.first {
 			at := 0
 			for at < min(len(head), len(base)) && head[at] == base[at] {
 				at++
 			}
-			t.Errorf("%s: the head's cut body of %d bytes and %d whole issues is no prefix of at least one block of the base's listing once %s is repaired (%d, %d bytes, %v): they first differ at byte %d: head %q, base %q",
+			t.Errorf("%s: the head's cut body of %d bytes and %d whole issues is not the first block of the base's listing once %s is repaired (%d, %d bytes, %v): they first differ at byte %d: head %q, base %q",
 				c.read.name, len(c.head.body), rows, refused, repaired.status, len(repaired.body), repaired.cut,
 				at, head[max(at-60, 0):min(at+60, len(head))], base[max(at-60, 0):min(at+60, len(base))])
 			continue

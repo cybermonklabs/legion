@@ -2858,6 +2858,7 @@ func TestAStreamResolvesAStaleRosterBeforeItHoldsAConnection(t *testing.T) {
 }
 
 func TestAStreamHoldsNoConnectionWhileItWritesItsLastBlock(t *testing.T) {
+	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	seedSmallStreamIssues(t, database, "LAST", 5)
 	base := database.Pool.Stat().AcquiredConns()
@@ -2869,23 +2870,21 @@ func TestAStreamHoldsNoConnectionWhileItWritesItsLastBlock(t *testing.T) {
 		{"one block", 5, 6, []int32{0}},
 		{"three blocks", 2, 2, []int32{1, 1, 0}},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			setIssueStreamBlocks(served, c.first, c.largest)
-			var held []int32
-			writer := &failingStreamWriter{ResponseRecorder: httptest.NewRecorder(), onWrite: func(int, []byte) {
-				held = append(held, database.Pool.Stat().AcquiredConns()-base)
-			}}
-			request := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project=LAST", nil)
-			request.Header.Set("X-Dispatch-User", "alice")
-			handler.ServeHTTP(writer, request)
-			if got := decodeBody[[]displaymodel.IssueSummary](t, writer.ResponseRecorder); writer.Code != http.StatusOK || len(got) != 5 {
-				t.Fatalf("status=%d with %d issues, want 200 with 5", writer.Code, len(got))
-			}
-			if !slices.Equal(held, c.held) {
-				t.Errorf("the stream holds %v connections during its writes, want %v", held, c.held)
-			}
-			requireStreamPoolClean(t, database, base)
-		})
+		setIssueStreamBlocks(served, c.first, c.largest)
+		var held []int32
+		writer := &failingStreamWriter{ResponseRecorder: httptest.NewRecorder(), onWrite: func(int, []byte) {
+			held = append(held, database.Pool.Stat().AcquiredConns()-base)
+		}}
+		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project=LAST", nil)
+		request.Header.Set("X-Dispatch-User", "alice")
+		handler.ServeHTTP(writer, request)
+		if got := decodeBody[[]displaymodel.IssueSummary](t, writer.ResponseRecorder); writer.Code != http.StatusOK || len(got) != 5 {
+			t.Fatalf("%s: status=%d with %d issues, want 200 with 5", c.name, writer.Code, len(got))
+		}
+		if !slices.Equal(held, c.held) {
+			t.Errorf("%s: the stream holds %v connections during its writes, want %v", c.name, held, c.held)
+		}
+		requireStreamPoolClean(t, database, base)
 	}
 }
 
