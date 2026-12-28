@@ -1,0 +1,481 @@
+import { dlopen, FFIType } from "bun:ffi";
+import { afterEach, describe, expect, test } from "bun:test";
+import { closeSync, mkdtempSync, openSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { IDEMPOTENCY_REPLAYED_HEADER } from "@legion/contracts/dispatch-api-constants";
+import {
+  parseResendArgv,
+  RESEND_COMMAND,
+  resendHelp,
+  resendSavedRequest,
+} from "../dispatch-resend";
+import {
+  newIdempotencyKey,
+  readSavedAnswer,
+  reportReceiptPath,
+  type SavedReportFields,
+  type SavedWaitFields,
+  saveAnswer,
+  saveRequest,
+} from "../dispatch-saved-request";
+
+const flockLib = process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6";
+const { flock: flockSyscall } = dlopen(flockLib, {
+  flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+}).symbols;
+const LOCK_EX = 2;
+const LOCK_NB = 4;
+
+const dirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of dirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "resend-test-"));
+  dirs.push(dir);
+  return dir;
+}
+
+function sampleReport(
+  dir: string,
+  overrides: Partial<SavedReportFields> = {}
+): {
+  filePath: string;
+  fields: SavedReportFields;
+} {
+  const issue = overrides.issue ?? "INFRA-100";
+  const attempt = overrides.attempt ?? "attempt-1";
+  const fields: SavedReportFields = {
+    key: newIdempotencyKey(),
+    kind: "report",
+    method: "PUT",
+    path: `/api/v2/issues/${issue}/runs/${attempt}/reports`,
+    body: JSON.stringify({ status: "DONE", text: "All passed." }),
+    issue,
+    attempt,
+    launch: 1,
+    binding_id: "bind-1",
+    session: "session-1",
+    saved_at: new Date().toISOString(),
+    ...overrides,
+  };
+  saveRequest(dir, fields);
+  return { filePath: join(dir, `${fields.key}.json`), fields };
+}
+
+function sampleWait(dir: string): {
+  filePath: string;
+  fields: SavedWaitFields;
+} {
+  const fields: SavedWaitFields = {
+    key: newIdempotencyKey(),
+    kind: "wait",
+    body: JSON.stringify({ waiting_on: "approval", wake_at: "2026-12-29T12:00:00Z" }),
+    issue: "INFRA-100",
+    attempt: "attempt-1",
+    launch: 1,
+    binding_id: "bind-1",
+    session: "session-1",
+    saved_at: new Date().toISOString(),
+  };
+  saveRequest(dir, fields);
+  return { filePath: join(dir, `${fields.key}.json`), fields };
+}
+
+describe("parseResendArgv", () => {
+  test("returns help on empty args", () => {
+    expect(parseResendArgv([])).toEqual({ filePath: undefined, help: true });
+  });
+
+  test("returns help on --help", () => {
+    expect(parseResendArgv(["--help"])).toEqual({ filePath: undefined, help: true });
+  });
+
+  test("returns the file path", () => {
+    const result = parseResendArgv(["/tmp/saved/key.json"]);
+    expect(result.filePath).toBe("/tmp/saved/key.json");
+    expect(result.help).toBe(false);
+  });
+});
+
+describe("resendHelp", () => {
+  test("covers the protocol: report-only, idempotent, receipt fallback", () => {
+    const help = resendHelp();
+    expect(help).toMatch(/report/i);
+    expect(help).toMatch(/declare-wait|waits.*launcher/);
+    expect(help).toContain("KEY_COMMITTED");
+    expect(help).toContain("ANSWER_NOT_KEPT");
+  });
+
+  test("describes the daemon handoff from contract line 124/138", () => {
+    const help = resendHelp();
+    expect(help).toMatch(/daemon/);
+    expect(help).toMatch(/original session/);
+    expect(help).toMatch(/session field/);
+  });
+});
+
+describe("RESEND_COMMAND", () => {
+  test("is resend", () => {
+    expect(RESEND_COMMAND).toBe("resend");
+  });
+});
+
+describe("resendSavedRequest", () => {
+  test("sends the saved body with exact original bytes and original key", async () => {
+    const dir = tempDir();
+    const { filePath, fields } = sampleReport(dir);
+
+    let sentKey = "";
+    let sentBody = "";
+    let sentMethod = "";
+    let sentUrl = "";
+
+    const result = await resendSavedRequest(filePath, {
+      credential: "test-token",
+      dispatchUrl: "http://dispatch.test",
+      fetchImpl: async (input, init) => {
+        sentUrl = String(input);
+        sentMethod = init?.method ?? "GET";
+        const headers = init?.headers;
+        if (headers && typeof headers === "object" && !Array.isArray(headers)) {
+          sentKey = (headers as Record<string, string>)["Idempotency-Key"] ?? "";
+        }
+        sentBody = typeof init?.body === "string" ? init.body : "";
+        return new Response(JSON.stringify({ receipt: "r-1" }), { status: 200 });
+      },
+    });
+
+    expect(result.sent).toBe(true);
+    expect(result.alreadyAnswered).toBe(false);
+    expect(result.refusalReason).toBeUndefined();
+    expect(result.receiptFetched).toBe(false);
+    expect(sentKey).toBe(fields.key);
+    expect(sentBody).toBe(fields.body);
+    expect(sentMethod).toBe("PUT");
+    expect(sentUrl).toBe(`http://dispatch.test${fields.path}`);
+    expect(result.answer?.status).toBe(200);
+
+    const persisted = readSavedAnswer(dir, fields.key);
+    expect(persisted?.status).toBe(200);
+  });
+
+  test("refuses to resend a wait (reports only)", async () => {
+    const dir = tempDir();
+    const { filePath } = sampleWait(dir);
+
+    const result = await resendSavedRequest(filePath, {
+      credential: "test-token",
+      dispatchUrl: "http://dispatch.test",
+      fetchImpl: async () => {
+        throw new Error("should not be called");
+      },
+    });
+
+    expect(result.sent).toBe(false);
+    expect(result.refusalReason).toContain("only reports can be resent");
+  });
+
+  test("returns alreadyAnswered when an answer file exists", async () => {
+    const dir = tempDir();
+    const { filePath, fields } = sampleReport(dir);
+    saveAnswer(dir, fields.key, {
+      status: 200,
+      body: '{"receipt":"r-1"}',
+      at: "2026-12-28T07:00:00Z",
+    });
+
+    const result = await resendSavedRequest(filePath, {
+      credential: "test-token",
+      dispatchUrl: "http://dispatch.test",
+      fetchImpl: async () => {
+        throw new Error("should not be called");
+      },
+    });
+
+    expect(result.sent).toBe(false);
+    expect(result.alreadyAnswered).toBe(true);
+    expect(result.answer?.status).toBe(200);
+  });
+
+  test("refuses a path not in the report endpoint allowlist", async () => {
+    const dir = tempDir();
+    const { filePath } = sampleReport(dir, {
+      path: "/api/v1/issues/INFRA-100/comments",
+    });
+
+    const result = await resendSavedRequest(filePath, {
+      credential: "test-token",
+      dispatchUrl: "http://dispatch.test",
+    });
+
+    expect(result.sent).toBe(false);
+    expect(result.refusalReason).toContain("not in the report endpoint allowlist");
+  });
+
+  test("does not save a 5xx non-final answer", async () => {
+    const dir = tempDir();
+    const { filePath, fields } = sampleReport(dir);
+
+    await resendSavedRequest(filePath, {
+      credential: "test-token",
+      dispatchUrl: "http://dispatch.test",
+      fetchImpl: async () => new Response(JSON.stringify({ code: "UNAVAILABLE" }), { status: 503 }),
+    });
+
+    expect(readSavedAnswer(dir, fields.key)).toBeUndefined();
+  });
+
+  test("does not save a 401 (retriable auth failure)", async () => {
+    const dir = tempDir();
+    const { filePath, fields } = sampleReport(dir);
+
+    const result = await resendSavedRequest(filePath, {
+      credential: "expired-token",
+      dispatchUrl: "http://dispatch.test",
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ code: "UNAUTHORIZED" }), { status: 401 }),
+    });
+
+    expect(result.sent).toBe(true);
+    expect(result.answer?.status).toBe(401);
+    expect(readSavedAnswer(dir, fields.key)).toBeUndefined();
+  });
+
+  test("does not save 409 KEY_IN_FLIGHT (retriable)", async () => {
+    const dir = tempDir();
+    const { filePath, fields } = sampleReport(dir);
+
+    await resendSavedRequest(filePath, {
+      credential: "test-token",
+      dispatchUrl: "http://dispatch.test",
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ code: "KEY_IN_FLIGHT" }), {
+          status: 409,
+          headers: { "Retry-After": "1" },
+        }),
+    });
+
+    expect(readSavedAnswer(dir, fields.key)).toBeUndefined();
+  });
+
+  test("on 409 KEY_COMMITTED fetches receipt with GET and saves it", async () => {
+    const dir = tempDir();
+    const { filePath, fields } = sampleReport(dir);
+
+    let callCount = 0;
+    const result = await resendSavedRequest(filePath, {
+      credential: "test-token",
+      dispatchUrl: "http://dispatch.test",
+      fetchImpl: async (input, init) => {
+        callCount++;
+        if (callCount === 1) {
+          expect(init?.method).toBe("PUT");
+          return new Response(JSON.stringify({ code: "KEY_COMMITTED" }), { status: 409 });
+        }
+        expect(init?.method).toBe("GET");
+        expect(String(input)).toBe(`http://dispatch.test${reportReceiptPath(fields.path)}`);
+        return new Response(JSON.stringify({ receipt: "r-recovered" }), { status: 200 });
+      },
+    });
+
+    expect(result.sent).toBe(true);
+    expect(result.receiptFetched).toBe(true);
+    expect(result.answer?.status).toBe(200);
+    expect(callCount).toBe(2);
+
+    const persisted = readSavedAnswer(dir, fields.key);
+    expect(persisted?.status).toBe(200);
+    expect(persisted?.body).toContain("r-recovered");
+  });
+
+  test("on ANSWER_NOT_KEPT fetches receipt with GET and saves it", async () => {
+    const dir = tempDir();
+    const { filePath, fields } = sampleReport(dir);
+
+    let callCount = 0;
+    const result = await resendSavedRequest(filePath, {
+      credential: "test-token",
+      dispatchUrl: "http://dispatch.test",
+      fetchImpl: async (_input, init) => {
+        callCount++;
+        if (callCount === 1) {
+          expect(init?.method).toBe("PUT");
+          return new Response(JSON.stringify({ code: "ANSWER_NOT_KEPT" }), {
+            status: 200,
+            headers: { [IDEMPOTENCY_REPLAYED_HEADER]: "true" },
+          });
+        }
+        expect(init?.method).toBe("GET");
+        return new Response(JSON.stringify({ receipt: "r-fresh" }), { status: 200 });
+      },
+    });
+
+    expect(result.sent).toBe(true);
+    expect(result.receiptFetched).toBe(true);
+    expect(callCount).toBe(2);
+
+    const persisted = readSavedAnswer(dir, fields.key);
+    expect(persisted?.body).toContain("r-fresh");
+  });
+
+  test("saves a final 409 KEY_REUSED answer (not KEY_COMMITTED)", async () => {
+    const dir = tempDir();
+    const { filePath, fields } = sampleReport(dir);
+
+    await resendSavedRequest(filePath, {
+      credential: "test-token",
+      dispatchUrl: "http://dispatch.test",
+      fetchImpl: async () => new Response(JSON.stringify({ code: "KEY_REUSED" }), { status: 422 }),
+    });
+
+    const persisted = readSavedAnswer(dir, fields.key);
+    expect(persisted?.status).toBe(422);
+  });
+
+  test("refuses when the file cannot be read", async () => {
+    const result = await resendSavedRequest("/nonexistent/file.json", {
+      credential: "test-token",
+      dispatchUrl: "http://dispatch.test",
+    });
+
+    expect(result.sent).toBe(false);
+    expect(result.refusalReason).toContain("cannot read saved request");
+  });
+
+  test("uses identical bytes: the body sent matches the body saved exactly", async () => {
+    const dir = tempDir();
+    const originalBody = JSON.stringify({
+      status: "DONE",
+      text: "Report with unicode: \u00e9\u00e8\u00ea and newlines\n\nend.",
+    });
+    const { filePath } = sampleReport(dir, { body: originalBody });
+
+    let capturedBody = "";
+    await resendSavedRequest(filePath, {
+      credential: "test-token",
+      dispatchUrl: "http://dispatch.test",
+      fetchImpl: async (_input, init) => {
+        capturedBody = typeof init?.body === "string" ? init.body : "";
+        return new Response(JSON.stringify({ receipt: "r-2" }), { status: 200 });
+      },
+    });
+
+    expect(capturedBody).toBe(originalBody);
+  });
+
+  test("a live flock holder prevents concurrent resend", async () => {
+    const dir = tempDir();
+    const { filePath } = sampleReport(dir);
+
+    const lockFd = openSync(`${filePath}.lock`, "a");
+    expect(flockSyscall(lockFd, LOCK_EX | LOCK_NB)).toBe(0);
+
+    try {
+      let httpHits = 0;
+      const lockedResult = await resendSavedRequest(filePath, {
+        credential: "test-token",
+        dispatchUrl: "http://dispatch.test",
+        fetchImpl: async () => {
+          httpHits++;
+          return new Response("{}", { status: 200 });
+        },
+      });
+      expect(lockedResult.sent).toBe(false);
+      expect(lockedResult.refusalReason).toContain("lock");
+      expect(httpHits).toBe(0);
+    } finally {
+      closeSync(lockFd);
+    }
+  });
+
+  test("resend succeeds after flock holder exits (kernel releases)", async () => {
+    const dir = tempDir();
+    const { filePath } = sampleReport(dir);
+
+    const lockFd = openSync(`${filePath}.lock`, "a");
+    expect(flockSyscall(lockFd, LOCK_EX | LOCK_NB)).toBe(0);
+    closeSync(lockFd);
+
+    const result = await resendSavedRequest(filePath, {
+      credential: "test-token",
+      dispatchUrl: "http://dispatch.test",
+      fetchImpl: async () => new Response(JSON.stringify({ receipt: "r-3" }), { status: 200 }),
+    });
+
+    expect(result.sent).toBe(true);
+    expect(result.answer?.status).toBe(200);
+  });
+
+  test("final answer written under the lock is visible to subsequent resend", async () => {
+    const dir = tempDir();
+    const { filePath } = sampleReport(dir);
+
+    await resendSavedRequest(filePath, {
+      credential: "test-token",
+      dispatchUrl: "http://dispatch.test",
+      fetchImpl: async () => new Response(JSON.stringify({ receipt: "r-final" }), { status: 200 }),
+    });
+
+    let httpHits = 0;
+    const result = await resendSavedRequest(filePath, {
+      credential: "test-token",
+      dispatchUrl: "http://dispatch.test",
+      fetchImpl: async () => {
+        httpHits++;
+        return new Response("{}", { status: 200 });
+      },
+    });
+
+    expect(result.alreadyAnswered).toBe(true);
+    expect(result.sent).toBe(false);
+    expect(httpHits).toBe(0);
+  });
+
+  test("earlier attempt / no current assignment: resend with original fields", async () => {
+    const dir = tempDir();
+    const { filePath, fields } = sampleReport(dir, {
+      attempt: "earlier-attempt",
+      launch: 2,
+      binding_id: "earlier-binding",
+      session: "earlier-session",
+    });
+
+    let sentKey = "";
+    const result = await resendSavedRequest(filePath, {
+      credential: "current-token",
+      dispatchUrl: "http://dispatch.test",
+      fetchImpl: async (_input, init) => {
+        const headers = init?.headers;
+        if (headers && typeof headers === "object" && !Array.isArray(headers)) {
+          sentKey = (headers as Record<string, string>)["Idempotency-Key"] ?? "";
+        }
+        return new Response(JSON.stringify({ receipt: "r-4" }), { status: 200 });
+      },
+    });
+
+    expect(result.sent).toBe(true);
+    expect(sentKey).toBe(fields.key);
+  });
+
+  test("control: 503 CHECK_STATES_UNSETTLED is saved as final (not retried)", async () => {
+    const dir = tempDir();
+    const { filePath, fields } = sampleReport(dir);
+
+    await resendSavedRequest(filePath, {
+      credential: "test-token",
+      dispatchUrl: "http://dispatch.test",
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ code: "CHECK_STATES_UNSETTLED" }), { status: 503 }),
+    });
+
+    const persisted = readSavedAnswer(dir, fields.key);
+    expect(persisted).not.toBeUndefined();
+    expect(persisted?.status).toBe(503);
+  });
+});

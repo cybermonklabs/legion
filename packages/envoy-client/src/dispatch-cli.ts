@@ -50,6 +50,20 @@ import {
   finishedWriteText,
   stillRunningText,
 } from "./dispatch-http";
+import {
+  isAgentCommand,
+  isDeclareWaitCommand,
+  isFirstSendCommand,
+  isLauncherManaged,
+  isResendCommand,
+  isStartTaskCommand,
+  launcherIdentity,
+  runAgentCommand,
+  runDeclareWaitCommand,
+  runFirstSendCommand,
+  runResendCommand,
+  runStartTaskCommand,
+} from "./dispatch-launcher-cli";
 import { LOGIN_COMMAND } from "./dispatch-login-command";
 import { runDispatchProxy, socketPathTaken } from "./dispatch-proxy";
 import { PROXY_COMMAND, parseProxyArgv, proxyExitLine, proxyHelp } from "./dispatch-proxy-command";
@@ -305,7 +319,9 @@ async function runProxyCommand(
  */
 function answeredStatus(error: unknown): number | undefined {
   const held = (value: unknown): unknown =>
-    typeof value === "object" && value !== null ? (value as { status?: unknown }).status : undefined;
+    typeof value === "object" && value !== null
+      ? (value as { status?: unknown }).status
+      : undefined;
   const nested =
     typeof error === "object" && error !== null
       ? (error as { details?: unknown }).details
@@ -383,6 +399,44 @@ export async function runDispatchCli(
     });
   }
 
+  if (isResendCommand(argv)) {
+    return await runResendCommand(argv.slice(1), rawEnv, {
+      stdout: (text) => io.stdout(text),
+      stderr: (text) => io.stderr(text),
+      fetchImpl: io.fetchImpl,
+    });
+  }
+
+  if (isAgentCommand(argv)) {
+    return await runAgentCommand(rawEnv, {
+      stdout: (text) => io.stdout(text),
+      stderr: (text) => io.stderr(text),
+    });
+  }
+
+  if (isStartTaskCommand(argv)) {
+    return await runStartTaskCommand(rawEnv, {
+      stdout: (text) => io.stdout(text),
+      stderr: (text) => io.stderr(text),
+      fetchImpl: io.fetchImpl,
+    });
+  }
+
+  if (isDeclareWaitCommand(argv)) {
+    return await runDeclareWaitCommand(argv.slice(1), rawEnv, {
+      stdout: (text) => io.stdout(text),
+      stderr: (text) => io.stderr(text),
+    });
+  }
+
+  if (isFirstSendCommand(argv)) {
+    return await runFirstSendCommand(argv.slice(1), rawEnv, {
+      stdout: (text) => io.stdout(text),
+      stderr: (text) => io.stderr(text),
+      fetchImpl: io.fetchImpl,
+    });
+  }
+
   const job = isJobResult(argv);
   let parsed: ParsedCommand;
   try {
@@ -404,6 +458,22 @@ export async function runDispatchCli(
           USAGE,
           parsed.tool
         );
+  }
+
+  if (isLauncherManaged(rawEnv)) {
+    try {
+      const identity = await launcherIdentity(rawEnv);
+      if (identity !== undefined) {
+        env.DISPATCH_SESSION_ID = identity.session;
+      } else {
+        return refuse("dispatch: launcher socket set but identity unavailable", REFUSED);
+      }
+    } catch (error) {
+      return refuse(
+        `dispatch: launcher identity failed: ${error instanceof Error ? error.message : String(error)}`,
+        REFUSED
+      );
+    }
   }
   const command = dispatchCommands[parsed.tool as DispatchToolName];
   const documentFields = command?.documentFields ?? [];

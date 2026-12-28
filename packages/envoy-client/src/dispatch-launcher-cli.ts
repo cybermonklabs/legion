@@ -1,0 +1,533 @@
+import { join } from "node:path";
+import { LauncherWaitBodySchema } from "@legion/contracts/launcher";
+import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
+import {
+  declareWait,
+  isLauncherManaged,
+  launcherSocketPath,
+  queryAgentIdentity,
+  queryStartTask,
+} from "./dispatch-launcher-identity";
+import { parseResendArgv, RESEND_COMMAND, resendHelp, resendSavedRequest } from "./dispatch-resend";
+import {
+  isAllowedReportPath,
+  newIdempotencyKey,
+  type SavedReportFields,
+  type SavedWaitFields,
+  saveRequest,
+} from "./dispatch-saved-request";
+import type { LauncherAgentIdentity } from "./launcher-client";
+import { LAUNCHER_SOCKET_VARIABLE, LauncherSocket } from "./launcher-client";
+
+export { RESEND_COMMAND };
+
+function reportPath(taskIssue: string, attempt: string): string {
+  return `/api/v2/issues/${taskIssue}/runs/${attempt}/reports`;
+}
+
+function validateIdentityStrings(
+  fields: { issue: string; attempt: string; binding_id: string; session: string },
+  command: string,
+  io: LauncherCliIo
+): boolean {
+  for (const [name, value] of Object.entries(fields)) {
+    if (value.length === 0) {
+      io.stderr(`dispatch ${command}: identity field ${name} is empty\n`);
+      return false;
+    }
+  }
+  return true;
+}
+
+function authenticatedTaskRead(
+  _issue: string,
+  _task: string,
+  _attempt: string,
+  _launch: number,
+  _bindingId: string,
+  _env: Readonly<Record<string, string | undefined>>,
+  _io: LauncherCliIo
+): { ok: false; reason: string } {
+  return {
+    ok: false,
+    reason:
+      "task read route not available: Dispatch has no route for the authenticated " +
+      "task read yet (connection-v9 point 7). start-task stops after may-start " +
+      "until the route exists.",
+  };
+}
+
+export const FIRST_SEND_COMMAND = "first-send";
+export const DECLARE_WAIT_COMMAND = "declare-wait";
+
+export interface LauncherCliIo {
+  stdout(text: string): void;
+  stderr(text: string): void;
+  readonly fetchImpl?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+}
+
+export function isResendCommand(argv: readonly string[]): boolean {
+  return argv[0] === RESEND_COMMAND;
+}
+
+export function isAgentCommand(argv: readonly string[]): boolean {
+  return argv[0] === "agent";
+}
+
+export function isStartTaskCommand(argv: readonly string[]): boolean {
+  return argv[0] === "start-task";
+}
+
+export function isDeclareWaitCommand(argv: readonly string[]): boolean {
+  return argv[0] === DECLARE_WAIT_COMMAND;
+}
+
+export function isFirstSendCommand(argv: readonly string[]): boolean {
+  return argv[0] === FIRST_SEND_COMMAND;
+}
+
+function connectSocket(
+  env: Readonly<Record<string, string | undefined>>
+): LauncherSocket | undefined {
+  const path = launcherSocketPath(env);
+  if (path === undefined) return undefined;
+  const socket = new LauncherSocket(path);
+  socket.connect();
+  return socket;
+}
+
+export async function launcherIdentity(
+  env: Readonly<Record<string, string | undefined>>
+): Promise<LauncherAgentIdentity | undefined> {
+  const socket = connectSocket(env);
+  if (socket === undefined) return undefined;
+  try {
+    return await queryAgentIdentity(socket);
+  } finally {
+    socket.destroy();
+  }
+}
+
+export async function runResendCommand(
+  argv: readonly string[],
+  env: Readonly<Record<string, string | undefined>>,
+  io: LauncherCliIo
+): Promise<number> {
+  const parsed = parseResendArgv(argv);
+  if (parsed.help) {
+    io.stdout(`${resendHelp()}\n`);
+    return OK;
+  }
+  if (parsed.filePath === undefined) {
+    io.stderr("dispatch resend: missing file path\n");
+    return USAGE;
+  }
+
+  const dispatchUrl = env.DISPATCH_URL ?? undefined;
+  const credential = env.DISPATCH_TOKEN ?? undefined;
+
+  if (dispatchUrl === undefined) {
+    io.stderr("dispatch resend: DISPATCH_URL is not set\n");
+    return REFUSED;
+  }
+  if (credential === undefined) {
+    io.stderr("dispatch resend: no credential available\n");
+    return REFUSED;
+  }
+
+  const result = await resendSavedRequest(parsed.filePath, {
+    credential,
+    dispatchUrl,
+    fetchImpl: io.fetchImpl,
+  });
+
+  if (result.refusalReason !== undefined) {
+    io.stderr(`dispatch resend: ${result.refusalReason}\n`);
+    return REFUSED;
+  }
+  if (result.alreadyAnswered) {
+    io.stdout(`dispatch resend: already answered (status ${result.answer?.status})\n`);
+    return OK;
+  }
+  if (result.sent && result.answer !== undefined) {
+    io.stdout(`dispatch resend: sent, status ${result.answer.status}\n`);
+    return result.answer.status >= 200 && result.answer.status < 300 ? OK : REFUSED;
+  }
+  io.stderr("dispatch resend: send failed\n");
+  return REFUSED;
+}
+
+export async function runAgentCommand(
+  env: Readonly<Record<string, string | undefined>>,
+  io: LauncherCliIo
+): Promise<number> {
+  const socket = connectSocket(env);
+  if (socket === undefined) {
+    io.stderr(
+      `dispatch agent: not in a managed session (${LAUNCHER_SOCKET_VARIABLE} is not set)\n`
+    );
+    return REFUSED;
+  }
+
+  try {
+    const identity = await queryAgentIdentity(socket);
+    io.stdout(`${JSON.stringify(identity, null, 2)}\n`);
+    return OK;
+  } catch (error) {
+    io.stderr(`dispatch agent: ${error instanceof Error ? error.message : String(error)}\n`);
+    return REFUSED;
+  } finally {
+    socket.destroy();
+  }
+}
+
+export async function runStartTaskCommand(
+  env: Readonly<Record<string, string | undefined>>,
+  io: LauncherCliIo
+): Promise<number> {
+  const socket = connectSocket(env);
+  if (socket === undefined) {
+    io.stderr(
+      `dispatch start-task: not in a managed session (${LAUNCHER_SOCKET_VARIABLE} is not set)\n`
+    );
+    return REFUSED;
+  }
+
+  try {
+    const result = await queryStartTask(socket);
+    switch (result.state) {
+      case "may-start": {
+        const read = authenticatedTaskRead(
+          result.issue,
+          result.task,
+          result.attempt,
+          result.launch,
+          result.binding_id,
+          env,
+          io
+        );
+        if (!read.ok) {
+          io.stderr(`dispatch start-task: ${read.reason}\n`);
+          return REFUSED;
+        }
+        return OK;
+      }
+      case "wait":
+        io.stderr(`dispatch start-task: wait: ${result.reason}\n`);
+        return REFUSED;
+      case "none":
+        io.stderr("dispatch start-task: no task is waiting\n");
+        return REFUSED;
+    }
+  } catch (error) {
+    io.stderr(`dispatch start-task: ${error instanceof Error ? error.message : String(error)}\n`);
+    return REFUSED;
+  } finally {
+    socket.destroy();
+  }
+}
+
+export async function runDeclareWaitCommand(
+  argv: readonly string[],
+  env: Readonly<Record<string, string | undefined>>,
+  io: LauncherCliIo
+): Promise<number> {
+  if (argv.length === 0 || argv[0] === "--help") {
+    io.stdout(
+      `${[
+        "dispatch declare-wait --body <json>",
+        "dispatch declare-wait --waiting-on <text> --wake-at <iso> --own-job | --no-own-job",
+        "",
+        "Save a wait to the durable store, then declare it to the launcher.",
+        "The wait is saved atomically before declaring.",
+        "--body: exact JSON text with waiting_on, wake_at and own_job.",
+        "--own-job: the agent waits for a job of its own in this pod.",
+        "  Such a wait keeps the pod awake and holds a planned replacement back.",
+      ].join("\n")}\n`
+    );
+    return argv[0] === "--help" ? OK : USAGE;
+  }
+
+  let rawBody: string | undefined;
+  let waitingOn: string | undefined;
+  let wakeAt: string | undefined;
+  let ownJob: boolean | undefined;
+  let sawOwnJob = false;
+  let sawNoOwnJob = false;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--body" && i + 1 < argv.length) {
+      rawBody = argv[++i];
+    } else if (argv[i] === "--waiting-on" && i + 1 < argv.length) {
+      waitingOn = argv[++i];
+    } else if (argv[i] === "--wake-at" && i + 1 < argv.length) {
+      wakeAt = argv[++i];
+    } else if (argv[i] === "--own-job") {
+      ownJob = true;
+      sawOwnJob = true;
+    } else if (argv[i] === "--no-own-job") {
+      ownJob = false;
+      sawNoOwnJob = true;
+    }
+  }
+
+  if (
+    rawBody !== undefined &&
+    (waitingOn !== undefined || wakeAt !== undefined || sawOwnJob || sawNoOwnJob)
+  ) {
+    io.stderr(
+      "dispatch declare-wait: --body cannot be combined with --waiting-on, --wake-at, --own-job or --no-own-job\n"
+    );
+    return USAGE;
+  }
+  if (sawOwnJob && sawNoOwnJob) {
+    io.stderr("dispatch declare-wait: --own-job and --no-own-job cannot both be given\n");
+    return USAGE;
+  }
+
+  let parsed: { waiting_on: string; wake_at: string; own_job: boolean };
+  if (rawBody !== undefined) {
+    let raw: unknown;
+    try {
+      raw = JSON.parse(rawBody);
+    } catch {
+      io.stderr("dispatch declare-wait: --body is not valid JSON\n");
+      return USAGE;
+    }
+    const result = LauncherWaitBodySchema.safeParse(raw);
+    if (!result.success) {
+      io.stderr(`dispatch declare-wait: body does not match schema: ${result.error.message}\n`);
+      return USAGE;
+    }
+    parsed = result.data;
+  } else {
+    if (waitingOn === undefined || wakeAt === undefined) {
+      io.stderr("dispatch declare-wait: --body or both --waiting-on and --wake-at are required\n");
+      return USAGE;
+    }
+    if (ownJob === undefined) {
+      io.stderr("dispatch declare-wait: --own-job or --no-own-job is required\n");
+      return USAGE;
+    }
+    const result = LauncherWaitBodySchema.safeParse({
+      waiting_on: waitingOn,
+      wake_at: wakeAt,
+      own_job: ownJob,
+    });
+    if (!result.success) {
+      io.stderr(`dispatch declare-wait: ${result.error.message}\n`);
+      return USAGE;
+    }
+    parsed = result.data;
+  }
+  const body = JSON.stringify(parsed);
+
+  const socket = connectSocket(env);
+  if (socket === undefined) {
+    io.stderr(
+      `dispatch declare-wait: not in a managed session (${LAUNCHER_SOCKET_VARIABLE} is not set)\n`
+    );
+    return REFUSED;
+  }
+
+  try {
+    const identity = await queryAgentIdentity(socket);
+    if (
+      identity.attempt === undefined ||
+      identity.launch === undefined ||
+      identity.binding_id === undefined
+    ) {
+      io.stderr("dispatch declare-wait: agent has no current task launch\n");
+      return REFUSED;
+    }
+
+    const issueForRequest = identity.task_issue;
+    if (issueForRequest === undefined) {
+      io.stderr("dispatch declare-wait: agent has no task issue\n");
+      return REFUSED;
+    }
+
+    if (
+      !validateIdentityStrings(
+        {
+          issue: issueForRequest,
+          attempt: identity.attempt,
+          binding_id: identity.binding_id,
+          session: identity.session,
+        },
+        "declare-wait",
+        io
+      )
+    ) {
+      return REFUSED;
+    }
+
+    const key = newIdempotencyKey();
+    const fields: SavedWaitFields = {
+      key,
+      kind: "wait",
+      body,
+      issue: issueForRequest,
+      attempt: identity.attempt,
+      launch: identity.launch,
+      binding_id: identity.binding_id,
+      session: identity.session,
+      saved_at: new Date().toISOString(),
+    };
+
+    saveRequest(identity.saved, fields);
+
+    const result = await declareWait(socket, key);
+    switch (result.state) {
+      case "answered":
+        io.stdout(
+          `${JSON.stringify({ key, state: "answered", status: result.status }, null, 2)}\n`
+        );
+        return OK;
+      case "saved":
+        io.stdout(`${JSON.stringify({ key, state: "saved" })}\n`);
+        return OK;
+    }
+  } catch (error) {
+    io.stderr(`dispatch declare-wait: ${error instanceof Error ? error.message : String(error)}\n`);
+    return REFUSED;
+  } finally {
+    socket.destroy();
+  }
+}
+
+export async function runFirstSendCommand(
+  argv: readonly string[],
+  env: Readonly<Record<string, string | undefined>>,
+  io: LauncherCliIo
+): Promise<number> {
+  if (argv.length === 0 || argv[0] === "--help") {
+    io.stdout(
+      `${[
+        "dispatch first-send --body <json>",
+        "",
+        "Save a report to the durable store, then send it.",
+        "In a managed session, the identity comes from the launcher.",
+        "The report is saved before sending; resend uses the same bytes and key.",
+      ].join("\n")}\n`
+    );
+    return argv[0] === "--help" ? OK : USAGE;
+  }
+
+  let body: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--body" && i + 1 < argv.length) {
+      body = argv[++i];
+    }
+  }
+  if (body === undefined) {
+    io.stderr("dispatch first-send: --body is required\n");
+    return USAGE;
+  }
+
+  const socket = connectSocket(env);
+  if (socket === undefined) {
+    io.stderr(
+      `dispatch first-send: not in a managed session (${LAUNCHER_SOCKET_VARIABLE} is not set)\n`
+    );
+    return REFUSED;
+  }
+
+  try {
+    const identity = await queryAgentIdentity(socket);
+    if (
+      identity.attempt === undefined ||
+      identity.launch === undefined ||
+      identity.binding_id === undefined
+    ) {
+      io.stderr("dispatch first-send: agent has no current task launch\n");
+      return REFUSED;
+    }
+
+    const issueForRequest = identity.task_issue;
+    if (issueForRequest === undefined) {
+      io.stderr("dispatch first-send: agent has no task issue\n");
+      return REFUSED;
+    }
+
+    if (
+      !validateIdentityStrings(
+        {
+          issue: issueForRequest,
+          attempt: identity.attempt,
+          binding_id: identity.binding_id,
+          session: identity.session,
+        },
+        "first-send",
+        io
+      )
+    ) {
+      return REFUSED;
+    }
+
+    const key = newIdempotencyKey();
+    const path = reportPath(issueForRequest, identity.attempt);
+
+    if (!isAllowedReportPath(path)) {
+      io.stderr(`dispatch first-send: generated path ${path} is not a valid report path\n`);
+      return REFUSED;
+    }
+
+    const fields: SavedReportFields = {
+      key,
+      kind: "report",
+      method: "PUT",
+      path,
+      body,
+      issue: issueForRequest,
+      attempt: identity.attempt,
+      launch: identity.launch,
+      binding_id: identity.binding_id,
+      session: identity.session,
+      saved_at: new Date().toISOString(),
+    };
+
+    saveRequest(identity.saved, fields);
+
+    const dispatchUrl = env.DISPATCH_URL;
+    const credential = env.DISPATCH_TOKEN;
+    if (dispatchUrl === undefined) {
+      io.stderr("dispatch first-send: DISPATCH_URL is not set; report saved but not sent\n");
+      io.stdout(`${JSON.stringify({ key, saved: true, sent: false })}\n`);
+      return OK;
+    }
+    if (credential === undefined) {
+      io.stderr("dispatch first-send: no credential; report saved but not sent\n");
+      io.stdout(`${JSON.stringify({ key, saved: true, sent: false })}\n`);
+      return OK;
+    }
+
+    const filePath = join(identity.saved, `${key}.json`);
+    const result = await resendSavedRequest(filePath, {
+      credential,
+      dispatchUrl,
+      fetchImpl: io.fetchImpl,
+    });
+
+    if (result.refusalReason !== undefined) {
+      io.stderr(`dispatch first-send: ${result.refusalReason}\n`);
+      io.stdout(`${JSON.stringify({ key, saved: true, sent: false })}\n`);
+      return REFUSED;
+    }
+    if (result.sent && result.answer !== undefined) {
+      io.stdout(
+        `${JSON.stringify({ key, saved: true, sent: true, status: result.answer.status })}\n`
+      );
+      return result.answer.status >= 200 && result.answer.status < 300 ? OK : REFUSED;
+    }
+    io.stderr("dispatch first-send: send failed after save\n");
+    io.stdout(`${JSON.stringify({ key, saved: true, sent: false })}\n`);
+    return REFUSED;
+  } catch (error) {
+    io.stderr(`dispatch first-send: ${error instanceof Error ? error.message : String(error)}\n`);
+    return REFUSED;
+  } finally {
+    socket.destroy();
+  }
+}
+
+export { isLauncherManaged, launcherSocketPath };

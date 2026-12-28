@@ -22,6 +22,7 @@ import {
 import { NotUtf8Error } from "./dispatch-file-text";
 import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-command";
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
+import { RESEND_COMMAND, resendHelp } from "./dispatch-resend";
 import { messageFor } from "./errors";
 import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
 import { shellQuote } from "./shell-quote";
@@ -42,6 +43,29 @@ export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
     name: ENVOY_CREDENTIAL_COMMAND,
     sentence: ENVOY_CREDENTIAL_SENTENCE,
     help: envoyCredentialHelp,
+  },
+  {
+    name: RESEND_COMMAND,
+    sentence: "Resend a saved report",
+    help: resendHelp,
+  },
+  {
+    name: "agent",
+    sentence: "Show the agent identity from the launcher",
+    help: () =>
+      "dispatch agent\n\nShow the agent identity from the launcher.\nRequires ENVOY_LAUNCHER_SOCKET.",
+  },
+  {
+    name: "start-task",
+    sentence: "Ask the launcher to authorize the current task",
+    help: () =>
+      "dispatch start-task\n\nAsk the launcher to authorize the current task.\nReturns the issue and task on success.\nRequires ENVOY_LAUNCHER_SOCKET.",
+  },
+  {
+    name: "declare-wait",
+    sentence: "Declare a saved wait to the launcher",
+    help: () =>
+      "dispatch declare-wait <key>\n\nDeclare a saved wait to the launcher by its key.\nThe launcher passes it to the daemon, which declares it in Dispatch.\nRequires ENVOY_LAUNCHER_SOCKET.",
   },
 ];
 

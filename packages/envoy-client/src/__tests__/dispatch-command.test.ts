@@ -399,7 +399,15 @@ describe("the dispatch command surface", () => {
   // If this test fails because it is brittle, delete it.
   test("dispatch --help lists every command as a row, and an unknown command's refusal names each", () => {
     const outside = COMMANDS_OUTSIDE_THE_SPECS.map(({ name }) => name);
-    expect(outside).toEqual(["proxy", "login", "envoy-credential"]);
+    expect(outside).toEqual([
+      "proxy",
+      "login",
+      "envoy-credential",
+      "resend",
+      "agent",
+      "start-task",
+      "declare-wait",
+    ]);
     const names = [...dispatchToolSpecs.map((spec) => commandName(spec.name)), ...outside];
     const rows = commandsHelp(hostlessTools)
       .split("\n")
@@ -953,10 +961,12 @@ describe("a bare - given to a text flag", () => {
     for (const spec of dispatchToolSpecs) {
       const command = commandName(spec.name);
       const rows = new Map(
-        commandHelp(spec.name).split("\n").flatMap((line) => {
-          const row = /^ {2}(--[a-z0-9-]+)(?: (<[^>]*>))?$/.exec(line);
-          return row === null ? [] : [[String(row[1]), row[2] ?? ""] as const];
-        })
+        commandHelp(spec.name)
+          .split("\n")
+          .flatMap((line) => {
+            const row = /^ {2}(--[a-z0-9-]+)(?: (<[^>]*>))?$/.exec(line);
+            return row === null ? [] : [[String(row[1]), row[2] ?? ""] as const];
+          })
       );
       let checked = 0;
       for (const [fileFlag, placeholder] of rows) {
