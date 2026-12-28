@@ -190,6 +190,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		P0BoundConfigured:    cfg.AdmissionP0Bound,
 		PodReleases:          st,
 		IssuePods:            issuePods,
+		PendingCalls:         st,
 	})
 
 	group, serving := errgroup.WithContext(ctx)

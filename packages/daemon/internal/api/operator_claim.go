@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -45,6 +46,36 @@ type OperatorClaim struct {
 	LeakCheckCause     string            `json:"leakCheckCause,omitempty"`
 	LaunchProfile      string            `json:"launchProfile,omitempty"`
 	ConvertedStopRow   int64             `json:"convertedStopRow,omitempty"`
+	PendingCalls       []PendingCallView `json:"pendingCalls,omitempty"`
+}
+
+// PendingCallView is an external call that the v36 upgrade conversion found uncertain and no sweep
+// has settled, on the claim or on its issue: while it stays pending the claim may not launch, and
+// Reason says why it stays.
+type PendingCallView struct {
+	ID          int64     `json:"id"`
+	Operation   string    `json:"operation"`
+	Incarnation string    `json:"incarnation,omitempty"`
+	PodUID      string    `json:"podUid,omitempty"`
+	Reason      string    `json:"reason"`
+	Since       time.Time `json:"since"`
+}
+
+// PendingCallReader reads the unsettled effect reconciliations of a Dispatch project, oldest first.
+type PendingCallReader interface {
+	PendingEffects(ctx context.Context, project string) ([]store.EffectReconciliation, error)
+}
+
+func withPendingCalls(views []OperatorClaim, effects []store.EffectReconciliation) {
+	for i := range views {
+		for _, e := range effects {
+			if e.Claim != views[i].Token && (e.Claim != "" || e.Issue == "" || e.Issue != views[i].Issue) {
+				continue
+			}
+			views[i].PendingCalls = append(views[i].PendingCalls, PendingCallView{ID: e.ID, Operation: string(e.Operation),
+				Incarnation: e.Incarnation, PodUID: e.PodUID, Reason: e.Reason, Since: e.WrittenAt.UTC()})
+		}
+	}
 }
 
 type BudgetsView struct {

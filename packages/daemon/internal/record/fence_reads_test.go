@@ -167,6 +167,9 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		"store Store.RecordObservedTaskExit": func(ctx context.Context, _ pgx.Tx) error {
 			return st.RecordObservedTaskExit(ctx, launch, runtime.Observation{Kind: runtime.Gone, Locator: locator, At: time.Now()})
 		},
+		"store Store.RecordHeldTaskRetake": func(ctx context.Context, _ pgx.Tx) error {
+			return st.RecordHeldTaskRetake(ctx, "A-1", rowID, "B-1", taskID, 1, rowID, rowID)
+		},
 		"store Store.RecordTaskTake": func(ctx context.Context, _ pgx.Tx) error {
 			return st.RecordTaskTake(ctx, store.SavedTaskTake{
 				Issue: "A-1", Task: taskID, TeamRun: rowID, RequestID: rowID, ReadinessRevision: 1,
@@ -180,6 +183,13 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		"store Store.ReserveOutsideTaskTake": func(ctx context.Context, _ pgx.Tx) error {
 			_, err := st.ReserveOutsideTaskTake(ctx, "A-1", rowID, "B-1", taskID, 1, "test approval")
 			return err
+		},
+		"store Store.SettleEffect": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.SettleEffect(ctx, store.EffectSettlement{ID: 1, Outcome: "absent", ReleaseObligation: 1})
+			return err
+		},
+		"store Store.KeepEffectPending": func(ctx context.Context, _ pgx.Tx) error {
+			return st.KeepEffectPending(ctx, 1, "", "the read fence's test")
 		},
 		"record Postgres.RetractCheckResultDefect": func(ctx context.Context, tx pgx.Tx) error {
 			return records.RetractCheckResultDefect(ctx, tx, "A-1", "test-check", rowID, "test-head", time.Now())
@@ -230,6 +240,10 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := store.OpenPauseStopsTx(ctx, tx, 1)
 			return err
 		},
+		"record Postgres.EnqueueStart": func(ctx context.Context, tx pgx.Tx) error {
+			return records.EnqueueStart(ctx, tx, OutboxRow{Kind: OutboxKindSupervise, Issue: "A-1",
+				Payload: []byte(`{"op":"start","tree":"A-1","role":"implementer","task":"carry on","phase":"implementing","generation":1}`)})
+		},
 	}
 }
 
@@ -255,7 +269,6 @@ var silentRefusals = []string{
 	"record Postgres.EnqueueGatedSteps",
 	"record Postgres.EnqueueID",
 	"record Postgres.EnqueueProjectController",
-	"record Postgres.EnqueueStart",
 	"record Postgres.EnqueueStateChange",
 	"record Postgres.EndRun",
 	"record Postgres.EndRunWait",

@@ -183,6 +183,57 @@ func TestOutsideTaskTransferKeepsHeldGrant(t *testing.T) {
 	}
 }
 
+func TestAnExplicitRetakeOfAHeldOutsideAttemptHandsAStopMarkedWorkerItsStart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		refused bool
+	}{
+		{name: "Dispatch grants the re-take"},
+		{name: "control: Dispatch refuses the re-take", refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			st, take := newOutsideBeforeReservation(t)
+			var stop int64
+			if err := st.Pool().QueryRow(ctx, `select nextval(pg_get_serial_sequence('outbox', 'id'))`).Scan(&stop); err != nil {
+				t.Fatal(err)
+			}
+			stopped := supervise.Claim{StoppedStartRow: stop}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.refused {
+					w.WriteHeader(http.StatusConflict)
+					return
+				}
+				writeOutsideTaskTestJSON(t, w, dispatch.TaskGrant{Task: take.Task, Attempt: custodyTestAttempt, TeamRun: take.TeamRun})
+			}))
+			t.Cleanup(server.Close)
+			client := dispatch.New(server.URL, 1, server.Client().Transport)
+			work := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", log: quietLogger()}
+			queue, err := newTaskIssueQueue(work, client, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			_, err = queue.takeOutsideTask(ctx, custodyTestIssue, take.TeamRun, "session-authenticated-architect",
+				outsideBeforeReservationSnapshot(take, true), take.Task, nil, ctx.Err)
+			if (err != nil) != tc.refused {
+				t.Fatalf("the re-take of the held attempt answered %v, want refused %t", err, tc.refused)
+			}
+
+			row, err := st.TaskTakeStartRow(ctx, take.Issue, custodyTestAttempt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if outlives := stopped.StopOutlives(row); outlives != tc.refused {
+				t.Fatalf("the held attempt's start row after the re-take is %d, and the stop at row %d outlives it %t; want %t",
+					row, stop, outlives, tc.refused)
+			}
+		})
+	}
+}
+
 func TestOutsideTaskTransferRemembersExactRelease(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

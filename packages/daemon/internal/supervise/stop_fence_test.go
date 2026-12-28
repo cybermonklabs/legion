@@ -304,6 +304,42 @@ func TestAHoldsConsumptionReleasesNoStopAndItsLaunchIsRefused(t *testing.T) {
 	}
 }
 
+func TestAStopsRefusalWhoseReturnToQueuedFailsToWriteAnswersTheWriteFailureAlone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		refuse bool
+	}{
+		{name: "the write of the claim's return to queued fails", refuse: true},
+		{name: "control: the write lands"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := heldClaim("operator")
+			c.State, c.Generation, c.LastStartRow, c.StoppedStartRow = StateQueued, 3, stopRow, stopRow
+			h, s := refusingHarness(t, c)
+			wantRefusedOrNone(t, h.handle(RequestSpawn{Claim: h.token}))
+			h.wantStarts(h.token, 0)
+			if tc.refuse {
+				s.refuseWhere(func(method string, c Claim) bool {
+					return (method == "PutClaim" || method == "PutClaimAndDelivery") && c.State == StateQueued
+				})
+			}
+
+			err := h.handle(ConsumeHold{Claim: h.token, By: AskedByOperator})
+
+			h.wantStarts(h.token, 0)
+			if tc.refuse && (!errors.Is(err, s.err) || errors.Is(err, ErrStopFenced) || stopFencedAlone(err)) {
+				t.Fatalf("the consumption answered %v; want the failed write (%v) and not the stop's refusal (%v), which its callers read as a launch the stop refused and nothing failed",
+					err, s.err, ErrStopFenced)
+			}
+			if !tc.refuse && (!errors.Is(err, ErrStopFenced) || !stopFencedAlone(err)) {
+				t.Fatalf("the consumption answered %v, want the stop's refusal alone (%v)", err, ErrStopFenced)
+			}
+		})
+	}
+}
+
 func TestAStopsRefusalOfATimersLaunchIsLoggedAsRoutine(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

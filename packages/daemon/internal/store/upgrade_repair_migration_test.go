@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -319,11 +320,14 @@ func TestTheUpgradeRepairsWayBackLeavesTheReleaseBeforeAbleToServeAndRollsForwar
 func TestTheUpgradeRepairsWayBackRefusesWhatAnEarlierReleaseCannotKeep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		seed string
+		name   string
+		seed   string
+		refuse string
 	}{
-		{name: "an open pause that holds the controller",
-			seed: `insert into project_pauses (project, began_at, by_kind, reason, holds_controller) values ('TEST', now(), 'operator', 'down', true)`},
+		{name: "an open operator's pause that does not hold the controller", refuse: "controller scope",
+			seed: `insert into project_pauses (project, began_at, by_kind, reason, holds_controller) values ('TEST', now(), 'operator', 'down', false)`},
+		{name: "an open controller's pause that holds the controller", refuse: "controller scope",
+			seed: `insert into project_pauses (project, began_at, by_kind, by_session, reason, holds_controller) values ('TEST', now(), 'controller', 'ses_controller', 'down', true)`},
 		{name: "a standing claim hold", seed: `insert into claim_holds (conversion_id, token, class, project, role, tree_epoch, claim_generation, held_at)
 			select conversion_id, 'legion-test-test-7-implementer', 'operator', 'TEST', 'implementer', 1, 1, now() from upgrade_cutover`},
 		{name: "a standing person hold", seed: `insert into person_holds (conversion_id, issue, generation, plan_version, held_at, captured_seq)
@@ -338,13 +342,29 @@ func TestTheUpgradeRepairsWayBackRefusesWhatAnEarlierReleaseCannotKeep(t *testin
 			t.Parallel()
 			st := migratedStore(t)
 			execAll(t, st, tc.seed)
-			if _, err := st.Pool().Exec(t.Context(), wayBackOf(t, migrations.UpgradeRepair, "upgrade repair")); err == nil {
-				t.Fatalf("the way back ran over %s", tc.name)
+			_, err := st.Pool().Exec(t.Context(), wayBackOf(t, migrations.UpgradeRepair, "upgrade repair"))
+			if err == nil || !strings.Contains(err.Error(), tc.refuse) {
+				t.Fatalf("the way back over %s = %v, want a refusal that says %q", tc.name, err, tc.refuse)
 			}
 			if got := rowsAsText(t, st, `select count(*)::text from schema_version where version = $1`, migrations.UpgradeRepair); !slices.Equal(got, []string{"1"}) {
 				t.Fatalf("the refused way back left version rows %q, want the repair still recorded", got)
 			}
 		})
+	}
+}
+
+func TestTheUpgradeRepairsWayBackRunsOverOpenPausesWhoseScopeTheReleaseBeforeReadsAlike(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	execAll(t, st,
+		`insert into project_pauses (project, began_at, by_kind, reason, holds_controller) values ('TEST', now(), 'operator', 'down', true)`,
+		`insert into project_pauses (project, began_at, by_kind, by_session, reason, holds_controller) values ('OTHER', now(), 'controller', 'ses_controller', 'down', false)`,
+		`insert into project_pauses (project, began_at, by_kind, reason, holds_controller, ended_at, ended_by_kind, ended_by_session) values ('TEST', now() - interval '2 hours', 'operator', 'inherited', false, now() - interval '1 hour', 'operator', '')`)
+	if _, err := st.Pool().Exec(t.Context(), wayBackOf(t, migrations.UpgradeRepair, "upgrade repair")); err != nil {
+		t.Fatalf("the way back over an open operator's pause that holds the controller, an open controller's pause that does not, and an ended operator's pause that does not = %v, want it to run", err)
+	}
+	if got := rowsAsText(t, st, `select count(*)::text from schema_version where version = $1`, migrations.UpgradeRepair); !slices.Equal(got, []string{"0"}) {
+		t.Fatalf("the way back left version rows %q, want the repair's gone", got)
 	}
 }
 

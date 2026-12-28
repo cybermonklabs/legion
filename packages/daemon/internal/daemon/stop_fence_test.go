@@ -259,7 +259,7 @@ func TestAHoldConsumedBeforeADaemonDiedLaunchesItsClaimOnceAtTheReboot(t *testin
 			if tc.consumed {
 				if _, err := store.ConsumeClaimHold(r.ctx, r.pool, store.ConsumeClaimHoldRequest{Token: c.Token, By: store.HoldByOperator,
 					ConsumptionID: "the consumption a dead daemon committed",
-					IssueStands:   func(issuePhase, status string) bool { return true }}); err != nil {
+					OutOfWorkflow: func(status string) bool { return false }}); err != nil {
 					t.Fatalf("consume the hold of %s in the store alone: %v", c.Token, err)
 				}
 			}

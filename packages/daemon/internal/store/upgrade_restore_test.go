@@ -178,13 +178,13 @@ func TestAResumeConsumesEachConvertedHoldOnceAtTheGenerationOfItsIssue(t *testin
 	}
 	for _, token := range []claim.Token{servedTester, treeArchitect, neverServed} {
 		taken, err := ConsumeClaimHold(t.Context(), st.Pool(), ConsumeClaimHoldRequest{Token: token, By: HoldByOperator,
-			Session: "ses_operator", ConsumptionID: "resume-" + string(token), IssueStands: issueStands})
+			Session: "ses_operator", ConsumptionID: "resume-" + string(token), OutOfWorkflow: record.OutOfWorkflow})
 		if err != nil || !taken.Consumed {
 			t.Errorf("the operator's resume of %s = %+v, %v, want the hold consumed", token, taken, err)
 		}
 	}
 	again, err := ConsumeClaimHold(t.Context(), st.Pool(), ConsumeClaimHoldRequest{Token: servedTester, By: HoldByOperator,
-		Session: "ses_operator", ConsumptionID: "resume-again", IssueStands: issueStands})
+		Session: "ses_operator", ConsumptionID: "resume-again", OutOfWorkflow: record.OutOfWorkflow})
 	if err != nil || again.Consumed || again.ConsumptionID != "resume-"+string(servedTester) {
 		t.Errorf("a second resume of %s = %+v, %v, want it to consume nothing and answer the first consumption",
 			servedTester, again, err)

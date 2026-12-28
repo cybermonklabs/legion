@@ -55,8 +55,9 @@ type Pause struct {
 
 func (p Pause) Ended() bool { return !p.EndedAt.IsZero() }
 
-// HoldsController is whether the pause holds the controller, stored when the pause began
-// (project_pauses.holds_controller).
+// HoldsController is whether the pause holds the controller (project_pauses.holds_controller):
+// stored when the daemon opened the pause, or filled by the upgrade repair for a pause that began
+// before it ran.
 func (p Pause) HoldsController() bool { return p.holdsController }
 
 type AlreadyPausedError struct {

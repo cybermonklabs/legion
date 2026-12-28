@@ -339,6 +339,49 @@ func TestAPersonHoldOfTheIssueRefusesEveryTaskAndEveryTake(t *testing.T) {
 	}
 }
 
+func TestAPersonHoldOfTheIssueRefusesATakeSavedBeforeItAndKeepsIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		slot dispatch.WorkflowTaskSlot
+	}{
+		{name: "the slot no longer offered", slot: dispatch.WorkflowTaskSlot{Key: "plan"}},
+		{name: "the slot offered again", slot: dispatch.WorkflowTaskSlot{Key: "plan", Ready: true, ReadinessRevision: 7}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHeldLaunchRig(t)
+			if _, err := h.st.ReserveTaskTake(t.Context(), custodyTestIssue, "plan", 5); err != nil {
+				t.Fatal(err)
+			}
+			seedPersonHold(t, h.st.Pool(), custodyTestIssue, 1, "", "")
+			send := func(w *workflowRuntime) {
+				t.Helper()
+				if err := w.launchSelectedTask(t.Context(), h.snapshot(), tc.slot); err != nil {
+					t.Fatalf("send the saved take of task plan: %v", err)
+				}
+			}
+
+			send(h.runtime())
+			send(h.rebooted())
+
+			if taken := h.client.taken(); len(taken) != 0 {
+				t.Fatalf("Dispatch was asked to take %q while the issue is held for a person, want the saved take not sent", taken)
+			}
+			if saved, pending, err := h.st.PendingTaskTake(t.Context(), custodyTestIssue, "plan"); err != nil || !pending || saved.Attempt != "" {
+				t.Fatalf("the saved take of task plan is pending=%t with attempt %q (%v), want it kept unsent", pending, saved.Attempt, err)
+			}
+
+			h.releaseByPersonsTodo()
+			send(h.rebooted())
+
+			if taken := h.client.taken(); len(taken) != 1 || taken[0] != "plan" {
+				t.Fatalf("Dispatch was asked to take %q after the release, want the saved take of task plan sent once", taken)
+			}
+		})
+	}
+}
+
 func TestAPersonHoldOfOneTaskLeavesItsRunningSiblingRunning(t *testing.T) {
 	t.Parallel()
 	h := newHeldLaunchRig(t, "build", "check")
@@ -642,11 +685,13 @@ func TestAResumeOfAHeldWorkersClaimStartsItsTaskOnceWithNoOtherLaunchCall(t *tes
 	for _, tc := range []struct {
 		name   string
 		held   bool
+		wake   bool
 		status int
 		code   string
 		starts int
 	}{
 		{name: "a held queued claim", held: true, status: http.StatusOK, starts: 1},
+		{name: "a held queued claim whose hold held a wake start", held: true, wake: true, status: http.StatusOK, starts: 1},
 		{name: "a claim with no hold", status: http.StatusConflict, code: "CLAIM_NOT_HELD"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -671,9 +716,10 @@ func TestAResumeOfAHeldWorkersClaimStartsItsTaskOnceWithNoOtherLaunchCall(t *tes
 				values ('legion', $1, 1, 'workflow') on conflict do nothing`, custodyTestIssue); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := createPinnedForTest(t, h.issue.sup, t.Context(), supervise.Claim{Token: worker, Project: "legion",
+			machine, _, err := createPinnedForTest(t, h.issue.sup, t.Context(), supervise.Claim{Token: worker, Project: "legion",
 				Tree: custodyTestIssue, Issue: custodyTestIssue, Role: claim.RoleImplementer, State: supervise.StateQueued, Generation: 1,
-				Session: "ses-held", Held: held}); err != nil {
+				Session: "ses-held", Held: held})
+			if err != nil {
 				t.Fatal(err)
 			}
 			if tc.held {
@@ -701,6 +747,14 @@ func TestAResumeOfAHeldWorkersClaimStartsItsTaskOnceWithNoOtherLaunchCall(t *tes
 			}
 			if tc.held {
 				h.launch(w, "build")
+				if tc.wake {
+					if err := machine.Handle(t.Context(), supervise.RequestSpawn{Claim: worker}); err != nil {
+						t.Fatalf("the wake start of the held worker: %v", err)
+					}
+					if got := machine.View().Generation; got != 1 {
+						t.Fatalf("the held worker's wake start moved it to generation %d before its resume, want it parked at 1", got)
+					}
+				}
 				if n := started(); n != 0 {
 					t.Fatalf("the held worker started %d processes before its resume, want none", n)
 				}

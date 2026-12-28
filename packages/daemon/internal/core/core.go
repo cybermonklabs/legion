@@ -85,10 +85,10 @@ func TaskDelivered(mergeSelected, settledAtMerge bool) bool {
 }
 
 type TaskInput struct {
-	PassedHead, JoinedHead                           string
-	Merges, Implements, SettledAtMerge               bool
+	PassedHead, JoinedHead                            string
+	Merges, Implements, SettledAtMerge                bool
 	Running, StepsPassed, AtMergeGate, AtRetroOrMerge bool
-	Returning                                        bool
+	Returning                                         bool
 }
 
 func (in TaskInput) ReadyToAttest() bool {

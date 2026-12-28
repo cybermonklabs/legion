@@ -261,11 +261,10 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 	if err := json.Unmarshal(stage.Tasks, &all); err != nil {
 		return dispatch.TaskWorkflowImport{}, fmt.Errorf("decode staged tasks of %s: %w", issue, err)
 	}
-	normalized, err := source.LegacyTaskSource.WithEndedReports(issue)
+	source, err := source.withEndedReports(issue)
 	if err != nil {
 		return dispatch.TaskWorkflowImport{}, err
 	}
-	source.LegacyTaskSource = normalized
 	generation := int64(0)
 	for _, task := range all {
 		generation = max(generation, task.Generation)
@@ -601,6 +600,76 @@ func (s legacyTaskWorkflow) keepApprovedReview(issue string, task legacyTaskDefi
 	}
 }
 
+func (s legacyTaskWorkflow) withEndedReports(issue string) (legacyTaskWorkflow, error) {
+	normalized, err := s.LegacyTaskSource.WithEndedReports(issue)
+	if err != nil {
+		return s, err
+	}
+	s.LegacyTaskSource = normalized
+	s.Runs = s.phaseEnds()
+	return s, nil
+}
+
+func (s legacyTaskWorkflow) phaseEnds() []store.LegacyTaskRun {
+	runs := slices.Clone(s.Runs)
+	for _, p := range s.Phases {
+		if p.Handoff == "" || p.CompletedAt == nil || !commitid.Valid(p.Commit) || p.Decision != nil {
+			continue
+		}
+		at, tied := -1, false
+		for i, run := range runs {
+			if run.Kind != "step" || run.Role != p.Role || run.Task != p.Task || run.Place != p.Place || run.Claim != p.Claim ||
+				run.StartedAt == nil || run.StartedAt.After(*p.CompletedAt) {
+				continue
+			}
+			switch {
+			case at < 0 || run.StartedAt.After(*runs[at].StartedAt):
+				at, tied = i, false
+			case run.StartedAt.Equal(*runs[at].StartedAt):
+				tied = true
+			}
+		}
+		if at < 0 || tied {
+			continue
+		}
+		run := &runs[at]
+		if run.State != "ended" || run.Record.Result != "" || run.EndCommit != p.Commit {
+			continue
+		}
+		result, returnTo, ok := phaseEndResult(runs, *run, p)
+		if !ok {
+			continue
+		}
+		run.Record.Result, run.Record.ReturnTo, run.Record.EndedAt, run.Record.EndCommit = result, returnTo, p.CompletedAt, p.Commit
+		run.Record.Report, run.Record.Session = p.Handoff, p.Session
+	}
+	return runs
+}
+
+func phaseEndResult(runs []store.LegacyTaskRun, ended store.LegacyTaskRun, p legacyTaskPhaseReport) (string, *int, bool) {
+	switch {
+	case p.Role == string(claim.RoleTester) && p.Verdict == "pass",
+		p.Role != string(claim.RoleTester) && p.Role != string(claim.RoleReviewer) && p.Verdict == "":
+		return "passed", nil, true
+	case p.Role != string(claim.RoleTester) || p.Verdict != "fail":
+		return "", nil, false
+	}
+	place := 0
+	for _, run := range runs {
+		if run.Kind != "step" || run.Role != string(claim.RoleImplementer) || run.Task != ended.Task || run.Generation != ended.Generation {
+			continue
+		}
+		if place != 0 && place != run.Place {
+			return "", nil, false
+		}
+		place = run.Place
+	}
+	if place <= 0 || place >= ended.Place {
+		return "", nil, false
+	}
+	return "failed", &place, true
+}
+
 func legacyResult(issue string, attempt dispatch.TaskImportAttempt, run store.LegacyTaskRun) (*report.Receipt, string) {
 	var verdict string
 	switch run.Record.Result {
@@ -760,11 +829,10 @@ func (w *workflowRuntime) continueImportedRun(ctx context.Context, issue string,
 
 func (s legacyTaskWorkflow) continuation(issue, team string, stage store.TaskWorkflowImportStage, original dispatch.TaskWorkflowImport, bindings []store.LegacyTaskBinding) (dispatch.TaskImportContinuation, error) {
 	var next dispatch.TaskImportContinuation
-	normalized, err := s.LegacyTaskSource.WithEndedReports(issue)
+	s, err := s.withEndedReports(issue)
 	if err != nil {
 		return next, err
 	}
-	s.LegacyTaskSource = normalized
 	live, err := s.LiveTaskLaunches(issue, stage.Generation, bindings)
 	if err != nil {
 		return next, err

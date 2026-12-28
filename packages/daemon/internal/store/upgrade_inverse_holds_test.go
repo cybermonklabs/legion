@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -212,7 +213,7 @@ func holdScopeFacts() []holdFact {
 func resumeHeldClaim(t *testing.T, st *Store, token claim.Token, by HoldClass, consumption string) ClaimHoldConsumption {
 	t.Helper()
 	taken, err := ConsumeClaimHold(t.Context(), st.Pool(), ConsumeClaimHoldRequest{Token: token, By: by,
-		Session: "ses_" + string(by), ConsumptionID: consumption, IssueStands: issueStands})
+		Session: "ses_" + string(by), ConsumptionID: consumption, OutOfWorkflow: record.OutOfWorkflow})
 	if err != nil {
 		t.Fatalf("the %s's resume %s of %s: %v", by, consumption, token, err)
 	}

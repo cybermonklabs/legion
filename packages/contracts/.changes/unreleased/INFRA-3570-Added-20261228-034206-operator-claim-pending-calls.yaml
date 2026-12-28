@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `src/legion-api.ts` reads `pendingCalls` on an operator claim, optional: each external call the
+  v36 upgrade conversion left pending for the claim or its issue, with `id`, `operation`, optional
+  `incarnation` and `podUid`, `reason` and `since`, which the daemon serves from contract entry
+  20261228033515 (`operator-claim-pending-calls`).
+time: 2026-12-28T03:42:06Z
+custom:
+    Issue: INFRA-3570
