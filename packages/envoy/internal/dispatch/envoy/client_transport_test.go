@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -81,5 +82,21 @@ func TestTheListenerClientKeepsMoreThanTwoIdleConnections(t *testing.T) {
 	}
 	if second := round("second"); second != 0 {
 		t.Fatalf("the second round opened %d new connections, want none: the first round's %d, idle again, carry it", second, atOnce)
+	}
+}
+
+func TestAReadTheTransportEndsAtItsWindowNamesTheWindow(t *testing.T) {
+	const reads, window = 20, 20 * time.Millisecond
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	t.Cleanup(listener.Close)
+	client := New(listener.URL, WithTimeout(window))
+	t.Cleanup(client.httpClient.CloseIdleConnections)
+	for read := range reads {
+		_, err := client.Sessions(context.Background())
+		if named, ok := EndedWindow(err); !ok || named != window.String() {
+			t.Fatalf("read %d, which its %v window ended, = %v, and EndedWindow reads %q, %v from it; want %q, true", read+1, window, err, named, ok, window)
+		}
 	}
 }

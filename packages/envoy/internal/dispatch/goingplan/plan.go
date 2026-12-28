@@ -75,6 +75,30 @@ type Refusal struct{ Reason string }
 
 func (r Refusal) Error() string { return r.Reason }
 
+type refusalContext struct {
+	prefix string
+	err    error
+}
+
+func (e *refusalContext) Error() string { return e.prefix + e.err.Error() }
+
+func (e *refusalContext) Unwrap() error { return e.err }
+
+// RefusalText trusts no arbitrary wrapper, which can add upstream text even
+// when its cause is a Refusal.
+func RefusalText(err error) (string, bool) {
+	for cause := err; ; {
+		switch causeError := cause.(type) {
+		case Refusal:
+			return err.Error(), true
+		case *refusalContext:
+			cause = causeError.err
+		default:
+			return "", false
+		}
+	}
+}
+
 var registeredWrites = func() map[string]goingtools.Tool {
 	writes := goingtools.Writes()
 	byName := make(map[string]goingtools.Tool, len(writes))
@@ -149,7 +173,7 @@ func refusal(format string, args ...any) error {
 }
 
 func changeError(index int, tool string, err error) error {
-	return fmt.Errorf("change %d (%s): %w", index, tool, err)
+	return &refusalContext{prefix: fmt.Sprintf("change %d (%s): ", index, tool), err: err}
 }
 
 type proposalInput struct {

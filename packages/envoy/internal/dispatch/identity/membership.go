@@ -111,7 +111,7 @@ func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, 
 	}
 	session, err := m.SignIn.Refresh(ctx, membership.RefreshToken)
 	if errors.Is(err, oidc.ErrGrantRefused) {
-		return 0, m.end(ctx, email, membership.Subject, err.Error())
+		return 0, m.end(ctx, email, membership.Subject, oidc.ErrGrantRefused.Error())
 	}
 	if err != nil {
 		slog.Warn("dispatch: the sign-in issuer could not confirm a lapsed membership; the request is refused and the sign-in kept", "error", redact.Class(err))
